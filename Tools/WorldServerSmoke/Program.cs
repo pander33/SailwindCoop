@@ -301,6 +301,7 @@ internal static partial class Program
         Test("Dedicated clean disconnect applies the last needs on real UDP", () => TestCharacterDepartureSnapshot(tempRoot));
         Test("Dedicated operator-pinned World Content catalog and transactions", () => TestWorldContentCatalog(tempRoot));
         Test("Dedicated World Content single item purchase and restart", () => TestWorldContentSingleItem(tempRoot));
+        Test("Herald mirror: private scope and coalescing", () => TestHeraldMirrorRelay(tempRoot));
         Test("Herald scroll presentation: authoritative open, close and custody", () => TestHeraldScrollPresentation(tempRoot, false));
         Test("Herald scroll presentation: mixed capabilities and handover", () => TestHeraldScrollPresentation(tempRoot, true));
         Test("Dedicated World Content starter belt issuance/replay/capacity", () => TestWorldContentStarterBelt(tempRoot));

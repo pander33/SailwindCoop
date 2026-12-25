@@ -940,7 +940,7 @@ namespace SailwindCoop.WorldServer
 
         internal void HandleModStateWriteExternal(WorldClientSession session, ModStateWriteMsg modWrite, long logicNowMs, long wallNowMs, int payloadBytes)
         {
-            if (session.Stage == PeerJoinStage.Playing)
+            if (session.Stage == PeerJoinStage.Playing && modWrite.ModId != ScopedPageMirrorWire.ModId)
                 HandleModStateWrite(session, modWrite, logicNowMs, wallNowMs, payloadBytes);
         }
 

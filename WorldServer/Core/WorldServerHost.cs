@@ -507,6 +507,7 @@ namespace SailwindCoop.WorldServer
                     SealCrateRequest = HandleSealCrate,
                     ConsumableRequest = HandleConsumableRequest,
                     SwapLureRequest = HandleSwapLurePacket,
+                    MirrorRequest = HandleMirrorPacket,
                     IsWorldContentMod = modId => _worldContent != null && _worldContent.Mods.ContainsKey(modId),
                     WorldContentRequest = HandleWorldContentRequest,
                 };
@@ -780,6 +781,7 @@ namespace SailwindCoop.WorldServer
                 StepClustering(logicNowMs, forceRun: false);
             }
 
+            PumpMirror(logicNowMs);
             ReplayNativeWaterEchoes(logicNowMs);
 
             if (Config.StoreIdleStarterBoatAfterDays > 0 &&
@@ -1162,6 +1164,7 @@ namespace SailwindCoop.WorldServer
         {
             if (_disposed) return;
             _disposed = true; // Callbacks must not acquire a second cleanup attempt.
+            ClearMirrorMemory();
             Exception first = null;
             void Release(Action release)
             {

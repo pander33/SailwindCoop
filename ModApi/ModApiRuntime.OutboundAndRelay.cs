@@ -51,6 +51,7 @@ namespace SailwindCoop.ModApi
             Action<ModPayloadWriter> write)
         {
             if (IsWorldOperationMessage(owner.ModId, messageId) || ReservedConsumableMessage(owner.ModId, messageId)) return;
+            if (owner.ModId == ScopedPageMirrorWire.ModId && (target != ModRoutingTarget.ToWorldServer || messageId != ScopedPageMirrorWire.RequestId)) return;
             byte[] payload = SerializeModPayload(owner, write);
             if (payload.Length > ModPacketReliableMsg.MaxPayloadBytes)
             {
@@ -102,6 +103,7 @@ namespace SailwindCoop.ModApi
             Action<ModPayloadWriter> write)
         {
             if (IsWorldOperationMessage(owner.ModId, messageId) || ReservedConsumableMessage(owner.ModId, messageId)) return;
+            if (owner.ModId == ScopedPageMirrorWire.ModId) return; // the private endpoint is reliable-only
             byte[] payload = SerializeModPayload(owner, write);
             if (payload.Length > ModPacketUnreliableMsg.MaxPayloadBytes)
             {

@@ -144,6 +144,13 @@ namespace SailwindCoop.WorldServer
         internal bool SupportsCrewPreparedMissionDelivery;
         internal bool SupportsReleasedMissionDelivery;
         internal bool OfferedWorldContentScrollPresentation, SupportsWorldContentScrollPresentation;
+        // Independent, monotonic, ephemeral position observation for close-range private page delivery.
+        internal readonly Guid MirrorSessionStamp = Guid.NewGuid();
+        internal bool HasMirrorPose;
+        internal long MirrorPoseTick = long.MinValue, MirrorPoseAt;
+        internal Vector3 MirrorPose; // hull-local when MirrorPoseVessel is set
+        internal Guid MirrorPoseVessel;
+        internal uint MirrorPoseGeneration, MirrorPoseBubble, MirrorPoseEpoch;
         internal Dictionary<uint, WorldServerHost.ReleasedMissionObserverReceipt> ReleasedMissionObserverReceipts;
         internal bool SupportsPreparedMissionHistory;
         internal bool SurveyedVanillaMissionScene;

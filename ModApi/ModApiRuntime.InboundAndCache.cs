@@ -136,6 +136,7 @@ namespace SailwindCoop.ModApi
         private static void OnReliablePacket(ModPacketReliableMsg msg, NetPeer fromPeer)
         {
             if (msg == null || msg.ModId == 0u) return;
+            if (msg.ModId == ScopedPageMirrorWire.ModId && (msg.MessageId != ScopedPageMirrorWire.ResponseId || msg.PeerNetId != 1u)) return;
             if (IsWorldOperationMessage(msg.ModId, msg.MessageId))
             {
                 OnWorldOperationPacket(msg, fromPeer);
@@ -180,7 +181,7 @@ namespace SailwindCoop.ModApi
 
         private static void OnUnreliablePacket(ModPacketUnreliableMsg msg)
         {
-            if (msg == null || msg.ModId == 0u || IsWorldOperationMessage(msg.ModId, msg.MessageId) ||
+            if (msg == null || msg.ModId == 0u || msg.ModId == ScopedPageMirrorWire.ModId || IsWorldOperationMessage(msg.ModId, msg.MessageId) ||
                 ReservedConsumableMessage(msg.ModId, msg.MessageId)) return;
 
             if (!TryGetHandleById(msg.ModId, out ModHandle handle)) return;

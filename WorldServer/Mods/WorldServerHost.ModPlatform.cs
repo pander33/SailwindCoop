@@ -1326,7 +1326,7 @@ namespace SailwindCoop.WorldServer
             private static bool IsReservedPluginPacket(uint modId, ushort messageId) =>
                 modId == 0u ||
                 modId == ModStateStore.SystemPeerDirectoryModId ||
-                modId == SystemServerEndpointsModId ||
+                modId == SystemServerEndpointsModId || modId == ScopedPageMirrorWire.ModId ||
                 messageId == ModConsumable.RequestId ||
                 messageId == ModConsumable.ResponseId;
 

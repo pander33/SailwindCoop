@@ -54,6 +54,7 @@ namespace SailwindCoop.WorldServer
         internal Action<WorldClientSession, SealCrateWire.Request> SealCrateRequest;
         internal Action<WorldClientSession, ModConsumable.Request> ConsumableRequest;
         internal Action<WorldClientSession, ModPacketReliableMsg> SwapLureRequest;
+        internal Action<WorldClientSession, ScopedPageMirrorWire.Frame, long> MirrorRequest;
         internal Func<uint, bool> IsWorldContentMod;
         internal Action<WorldClientSession, uint, ModConsumable.Request> WorldContentRequest;
         public const int ReliablePktsPerSec = 30;
@@ -378,6 +379,18 @@ namespace SailwindCoop.WorldServer
                 if (v.IsDenied) return;
             }
 
+            if (msg.ModId == ScopedPageMirrorWire.ModId)
+            {
+                if (msg.MessageId == ScopedPageMirrorWire.RequestId && msg.RoutingTarget == ModRoutingTarget.ToWorldServer &&
+                    sender.Stage == PeerJoinStage.Playing && msg.PeerNetId == sender.NetId && msg.ScopeRef == 0 &&
+                    msg.Flags == ModPacketReliableMsg.FlagRequireSchemaMatch && msg.BubbleEpoch == sender.Routing.BubbleEpoch &&
+                    senderSchema == ScopedPageMirrorWire.Schema && Array.Exists(senderMods, ScopedPageMirrorWire.IsRegistration) &&
+                    MirrorRequest != null && ScopedPageMirrorWire.ReadRequest(msg.Payload, out var mirror))
+                    MirrorRequest(sender, mirror, nowMs);
+                else DroppedByAuthorityCount++;
+                return; // private application namespace can never become an ordinary relay
+            }
+
             if (msg.ModId == SealCrateWire.ModId)
             {
                 if (msg.MessageId == SealCrateWire.RequestId && msg.RoutingTarget == ModRoutingTarget.ToWorldServer &&
@@ -544,7 +557,7 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            if (msg.ModId == SwapLureWire.ModId || msg.ModId == SealCrateWire.ModId || sender.ReservesWorldOperation(msg.ModId, msg.MessageId))
+            if (msg.ModId == ScopedPageMirrorWire.ModId || msg.ModId == SwapLureWire.ModId || msg.ModId == SealCrateWire.ModId || sender.ReservesWorldOperation(msg.ModId, msg.MessageId))
             { DroppedByAuthorityCount++; return; }
 
             if ((msg.ModId == ModConsumable.ModId || IsWorldContentMod?.Invoke(msg.ModId) == true) &&
@@ -672,7 +685,7 @@ namespace SailwindCoop.WorldServer
             long nowMs)
         {
             if (sender == null || chunk == null || chunk.ModId == 0u ||
-                chunk.ModId == ModStateStore.SystemPeerDirectoryModId ||
+                chunk.ModId == ScopedPageMirrorWire.ModId || chunk.ModId == ModStateStore.SystemPeerDirectoryModId ||
                 !TryGetNegotiatedSchema(senderMods, chunk.ModId, out ushort senderSchema))
             {
                 DroppedByAuthorityCount++;

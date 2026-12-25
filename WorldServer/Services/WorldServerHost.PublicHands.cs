@@ -11,6 +11,10 @@ namespace SailwindCoop.WorldServer
         internal ItemStateMsg State;
         internal uint Producer, VesselGeneration;
         internal Guid VesselId;
+        // Exact ephemeral identity for the private page mirror. Public hand
+        // replay's existing generic revision/custody rules remain unchanged.
+        internal ItemRecord MirrorRow;
+        internal uint MirrorLife;
     }
 
     public sealed partial class WorldServerHost
@@ -37,7 +41,8 @@ namespace SailwindCoop.WorldServer
                 !state.Sold || state.InventorySlot >= 0 || state.CrateId != 0 || state.CargoPort >= 0 ||
                 state.Attached || !IsFinite(state.Pos) || !IsFinite(state.Rot) || !IsFinite(state.Vel)) return;
 
-            var sample = new PublicHandSample { State = state, Producer = producer.NetId };
+            var sample = new PublicHandSample { State = state, Producer = producer.NetId,
+                MirrorRow = item, MirrorLife = item.LifecycleRevision };
             if (state.Frame == CoordFrame.Boat)
             {
                 if (!Database.TryGetVesselByBoatIndex(state.BoatIndex, out var v) || v.IsStored ||
@@ -73,6 +78,7 @@ namespace SailwindCoop.WorldServer
                 if (hands.Count >= MaxPublicHandSamplesPerSession) hands.RemoveAt(0);
             }
             hands.Add(sample);
+            MirrorObserveHeld(item,state.Details); // only the canonical accepted sample may close the private view
 
             // A previously private belt row, for example, was not in other
             // players' bootstrap. Name a new hand identity on the lifecycle

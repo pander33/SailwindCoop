@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <Compile Include="..\..\Net\BoatGenerationQueue.cs" Link="Net\BoatGenerationQueue.cs" />
+    <Compile Include="..\..\Net\ScopedPageMirrorWire.cs" Link="Net\ScopedPageMirrorWire.cs" />
     <Compile Include="..\..\Net\BoatGenerationBook.cs" Link="Net\BoatGenerationBook.cs" />
     <Compile Include="..\..\Net\Messages\RefitMessages.cs" Link="Net\Messages\RefitMessages.cs" />
     <Compile Include="..\..\Net\Messages\EoTraderFleet.cs" Link="Net\Messages\EoTraderFleet.cs" />

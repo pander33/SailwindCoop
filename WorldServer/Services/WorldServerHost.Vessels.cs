@@ -190,6 +190,7 @@ namespace SailwindCoop.WorldServer
         {
             session.AboardBoatIndex = 0;
             session.Routing.RealPos = shore.RealPos;
+            session.HasMirrorPose = false;
             session.PendingTeleportVesselId = Guid.Empty;
             session.PendingTeleportGuardUntilMs = logicNowMs + 2500L;
             session.PendingTeleportTargetPos = shore.RealPos;

@@ -608,6 +608,7 @@ namespace SailwindCoop.WorldServer
                     session.PendingTeleportVesselId = vr.VesselId;
                     session.AboardBoatIndex = 0;
                     session.Routing.RealPos = vr.RealPos;
+                    session.HasMirrorPose = false;
                     session.PendingTeleportTargetPos = vr.RealPos;
                     session.PendingTeleportTargetBoatIndex = vr.BoatIndex;
                     session.PendingTeleportGuardUntilMs = logicNowMs + 20000L; // Client waits up to 15 s, plus network grace.

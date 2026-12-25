@@ -312,6 +312,7 @@ namespace SailwindCoop.WorldServer
             session.PendingTeleportVesselId = Guid.Empty;
             session.PendingTeleportGuardUntilMs = 0L;
             session.PendingTeleportTargetBoatIndex = 0;
+            session.HasMirrorPose = false; // wait for a fresh monotonic observation at the restored position
             session.AboardBoatIndex = 0;
             session.Routing.RealPos = session.PendingTeleportSourcePos;
             if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord source) &&
@@ -432,6 +433,15 @@ namespace SailwindCoop.WorldServer
                 }
             }
             session.Routing.RealPos = realPos;
+            if (state.Tick > session.MirrorPoseTick)
+            {
+                session.HasMirrorPose = true; session.MirrorPoseTick = state.Tick;
+                session.MirrorPoseAt = CurrentLogicMs(); session.MirrorPoseBubble = session.Routing.BubbleId;
+                session.MirrorPoseEpoch = session.Routing.BubbleEpoch;
+                session.MirrorPoseVessel = allowBoatAttach && vr != null ? vr.VesselId : Guid.Empty;
+                session.MirrorPoseGeneration = allowBoatAttach && vr != null ? vr.Generation : 0;
+                session.MirrorPose = allowBoatAttach && vr != null ? state.Pos : realPos;
+            }
             return true;
         }
 

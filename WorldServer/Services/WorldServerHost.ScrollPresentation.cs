@@ -14,6 +14,7 @@ namespace SailwindCoop.WorldServer
         {
             internal ItemRecord Row;
             internal uint Life, Revision;
+            internal Guid OpenerStamp;
             internal bool Matches(ItemRecord current) => ReferenceEquals(Row, current) &&
                 Life == current.LifecycleRevision && Revision == current.ItemRevision;
         }
@@ -74,6 +75,7 @@ namespace SailwindCoop.WorldServer
                 IsDeckAuthorityPending(itemId: row.ItemId)) return;
             bool open = _openGroundScrolls.TryGetValue(row.ItemId, out var state) && state.Matches(row);
             bool invalidated = !open && state != null && _openGroundScrolls.Remove(row.ItemId);
+            if (invalidated) MirrorRetirePhysical(row.ItemId);
 
             // Never use the request's pose, frame, holder, amount, health or other instrument fields.
             // Rejection alone acknowledges unchanged state. An invalidated open lease, however, has
@@ -96,8 +98,8 @@ namespace SailwindCoop.WorldServer
                 return;
             }
             if (m.Details.ScrollOpen)
-                _openGroundScrolls[row.ItemId] = new OpenGroundScroll { Row=row, Life=row.LifecycleRevision, Revision=row.ItemRevision };
-            else _openGroundScrolls.Remove(row.ItemId);
+                _openGroundScrolls[row.ItemId] = new OpenGroundScroll { Row=row, Life=row.LifecycleRevision, Revision=row.ItemRevision, OpenerStamp=actor.MirrorSessionStamp };
+            else { _openGroundScrolls.Remove(row.ItemId); MirrorRetirePhysical(row.ItemId); }
             ++_scrollPresentationSerial;
             PublishGroundScroll(bubble, modId, row, m.Details.ScrollOpen, actor, m.RequestId);
         }
@@ -124,12 +126,13 @@ namespace SailwindCoop.WorldServer
         // fixture, different row or incarnation ends the old floor display, including at the same item revision.
         private void ObserveGroundScrollPlacement(ItemRecord row, uint beforeRevision, ActiveBubble bubble)
         {
+            MirrorObservePlacement(row);
             if (_openGroundScrolls.Count == 0 || !_openGroundScrolls.TryGetValue(row.ItemId, out var state)) return;
             bool keep = ReferenceEquals(state.Row, row) && state.Life == row.LifecycleRevision &&
                 state.Revision == beforeRevision && IsFreeGroundScroll(row);
             if (keep && state.Revision == row.ItemRevision) return;
             if (keep) state.Revision = row.ItemRevision;
-            else _openGroundScrolls.Remove(row.ItemId);
+            else { _openGroundScrolls.Remove(row.ItemId); MirrorRetirePhysical(row.ItemId); }
             ++_scrollPresentationSerial;
             if (TryGroundScrollProduct(row.PrefabIndex, out var product) && CanProjectScroll(bubble, product.Mod.Registration.ModId))
                 PublishGroundScroll(bubble, product.Mod.Registration.ModId, row, keep);

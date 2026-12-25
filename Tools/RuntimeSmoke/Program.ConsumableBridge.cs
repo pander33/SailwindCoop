@@ -164,6 +164,24 @@ internal static partial class Program
                 Calls("NotifyDrop", "ForgetPublicScrollPresentationForItem"),
                 "pickup/drop/remote custody edges retire the previous free visual state");
         });
+        Test("Herald mirror: current scope and accepted item revision reflection seam", () =>
+        {
+            using var dll = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var sync = dll.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+            var bridge = dll.MainModule.GetType("SailwindCoop.ModApi.CoopModApiBridgeEntry");
+            bool Calls(TypeDefinition t,string method,string target) => t.Methods.Single(m=>m.Name==method).Body.Instructions.Any(i=>i.Operand is MethodReference c&&c.Name==target);
+            Assert(Calls(sync,"TryGetHeraldMirrorItem","PublicScrollCurrentRevision") && Calls(sync,"TryGetHeraldMirrorItem","PublicScrollRetired") &&
+                Calls(sync,"TryGetHeraldMirrorItem","CanProjectHeraldGroundScroll") && Calls(sync,"TryGetHeraldMirrorItem","IsCurrentItemEntry"),
+                "the optional view must use the tracked post-pickup revision, exact Herald template, and current non-retired object");
+            Assert(Calls(bridge,"TryGetHeraldMirrorRoute","get_HasPublishedWorldSession") && Calls(bridge,"TryGetHeraldMirrorRoute","get_HasBubbleAssignment") &&
+                Calls(bridge,"TryGetHeraldMirrorItem","TryGetHeraldMirrorItem"),"optional reflection helpers bind only to a published live scoped replica");
+            Assert(Calls(bridge,"TryGetHeraldMirrorCustody","TryGetHeraldMirrorCustody") &&
+                Calls(sync,"TryGetHeraldMirrorCustody","TryGetHeraldMirrorItem") &&
+                Calls(sync,"TryGetHeraldMirrorCustody","PublicScrollIsFreeNative") &&
+                Calls(sync,"TryGetHeraldMirrorCustody","InPersonalInventory") &&
+                Calls(sync,"TryGetHeraldMirrorCustody","DeckAuthorityHeld"),
+                "custody witness is fail-closed for retired, belt/container, pending, frozen or nonexact native instances");
+        });
         Test("WorldContent: public scroll composer waits for its own exact receipt token", () =>
         {
             const System.Reflection.BindingFlags f = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic |
