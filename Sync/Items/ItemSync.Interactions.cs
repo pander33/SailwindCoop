@@ -469,6 +469,7 @@ namespace SailwindCoop.Sync
             else
             {
                 if (target.nailed) e.WasActive = false;
+                else WakeSupportedItems(target, includeSelf: true);
                 var state = BuildState(e, tick);
                 RecordHostSentPose(e, state, clearDeferredFar: true);
                 if (!target.nailed && !InCrate(target) && !ItemComponents.InStove(target) && !IsHanging(target))
@@ -553,6 +554,7 @@ namespace SailwindCoop.Sync
             }
             else
             {
+                if (CrateIdOf(item) > 0) WakeSupportedItems(item);
                 CancelCrateRequest(e.InstanceId);
                 var state = BuildState(e, tick);
                 RecordHostSentPose(e, state, clearDeferredFar: true);
@@ -663,6 +665,7 @@ namespace SailwindCoop.Sync
                 SessionGateway.Send(BuildRequest(e, ItemAction.Cargo, tick), LiteNetLib.DeliveryMethod.ReliableOrdered);
             else
             {
+                if (port >= 0) WakeSupportedItems(item);
                 var state = BuildState(e, tick);
                 RecordHostSentPose(e, state, clearDeferredFar: true);
                 SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
@@ -821,6 +824,7 @@ namespace SailwindCoop.Sync
             RestoreLocalInventoryVisual(item, inInventory: slot >= 0);
             if (SessionGateway.IsBubbleLeader())
             {
+                if (slot >= 0) WakeSupportedItems(item);
                 e.Revision = Math.Max(e.Revision, GetTrackedRevision(id));
                 if (slot >= 0 && !wasTracked)
                     BroadcastSpawn(e, snapshot: true);

@@ -73,6 +73,12 @@ namespace SailwindCoop.Sync
 
             // Do not run physical mutation after the sender's request has aged out.
             bool expired = now >= pending.Deadline || pending.Companions.Overflowed;
+            if (!expired && pending.Message.CargoPort >= 0 && CargoPortOf(entry.Item) != pending.Message.CargoPort)
+            {
+                var targetCarrier = TargetCargoCarrier(pending.Message.CargoPort);
+                if (targetCarrier != null && targetCarrier.cargo != null)
+                    WakeSupportedItems(entry.Item);
+            }
             ItemApplyStatus status = expired ? ItemApplyStatus.Pending :
                 TryApplyCargoMembership(entry.Item, pending.Message.CargoPort, reportFault: false);
             var outcome = ItemCargoMembershipPolicy.Decide(true, expired, status);

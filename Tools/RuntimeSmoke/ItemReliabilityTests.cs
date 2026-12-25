@@ -383,6 +383,8 @@ internal static class ItemReliabilityTests
         test("unseal needs a ready baseline and exact canonical crate", VerifyUnsealIdentity);
         test("Better Fishing blocks non-atomic lure swaps on WorldServer without starting the vendor coroutine", VerifyDedicatedLureSwapGuard);
         test("production item sync reliability and cleanup paths are wired", VerifyItemSyncFixes);
+        test("support removal wakes stacked and sleeping mesh cargo across leader paths", VerifySupportWakePaths);
+        test("support wake query bounds and candidate policy handle stacked columns and exclusions", VerifySupportWakePolicy);
         test("installed HarmonyX honors Priority.First prefixes and suppresses patched mod callbacks", VerifyHarmonyModCompatBehavior);
         DedicatedItemTests.Run(test);
     }
@@ -1042,6 +1044,141 @@ internal static class ItemReliabilityTests
                     mr.DeclaringType.FullName == "SailwindCoop.Sync.PowerfulOarCompat" && mr.Name == "Init")),
                 "CoopBehaviour must initialize PowerfulOarCompat");
         }
+    }
+
+    private static void VerifySupportWakePaths()
+    {
+        var resolver = new DefaultAssemblyResolver();
+        string game = GameDirPath();
+        resolver.AddSearchDirectory(Path.Combine(game, "BepInEx", "core"));
+        resolver.AddSearchDirectory(Path.Combine(game, "Sailwind_Data", "Managed"));
+        using (var plugin = AssemblyDefinition.ReadAssembly(PluginPath(), new ReaderParameters { AssemblyResolver = resolver }))
+        {
+            var items = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.ItemSync");
+            var patches = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.ItemPatches");
+
+            var applyReq = Method(items, "ApplyAcceptedItemRequest");
+            var applyCalls = applyReq.Body.Instructions
+                .Where(i => i.Operand is MethodReference)
+                .Select(i => ((MethodReference)i.Operand).Name)
+                .ToList();
+            int wakeCount = applyCalls.Count(n => n == "WakeSupportedItems");
+            Assert(wakeCount >= 5, "ApplyAcceptedItemRequest must call WakeSupportedItems for Pickup, Consume, Inventory, Crate, and Nail (found " + wakeCount + ")");
+            Assert(CalledBefore(applyReq, "WakeSupportedItems", "DestroyItem") &&
+                   CalledBefore(applyReq, "WakeSupportedItems", "TryApplyCrateMembership") &&
+                   CalledBefore(applyReq, "WakeSupportedItems", "EnterRemoteInventoryHidden") &&
+                   CalledBefore(applyReq, "WakeSupportedItems", "EnterRemoteHeldVisual"),
+                "ApplyAcceptedItemRequest must wake stacked items before mutating or removing the support");
+
+            Assert(Calls(Method(items, "NotifyPickup"), "WakeSupportedItems"),
+                "ItemSync.NotifyPickup must call WakeSupportedItems on leader pickup");
+            Assert(Calls(Method(items, "OnLocalNail"), "WakeSupportedItems") &&
+                   Calls(Method(items, "OnLocalCrate"), "WakeSupportedItems") &&
+                   Calls(items.Methods.Single(m => m.Name == "OnLocalCargo" && m.Parameters.Count == 2), "WakeSupportedItems") &&
+                   Calls(Method(items, "SyncServerBeltTransition"), "WakeSupportedItems"),
+                "Local leader support-removal interactions must call WakeSupportedItems");
+            Assert(CalledBefore(Method(items, "AdvanceCargoRequest"), "WakeSupportedItems", "TryApplyCargoMembership") &&
+                   CalledBefore(Method(items, "TryProjectManagedCarrier"), "WakeSupportedItems", "TryApplyCargoMembership"),
+                "Cargo carrier projections must call WakeSupportedItems before moving the support into the carrier");
+
+            var wakeItems = Method(items, "WakeSupportedItems");
+            Assert(Calls(wakeItems, "IsBubbleLeader") && Calls(wakeItems, "OverlapBoxNonAlloc") &&
+                   Calls(wakeItems, "ComputeQueryBox") && Calls(wakeItems, "WakeSupportedCandidate"),
+                "WakeSupportedItems must guard leader, use zero-alloc OverlapBoxNonAlloc, and dispatch candidates");
+
+            var wakeCandidate = Method(items, "WakeSupportedCandidate");
+            Assert(Calls(wakeCandidate, "ShouldWakeCandidate") &&
+                   Calls(wakeCandidate, "HoldsSleepingCargo") &&
+                   Calls(wakeCandidate, "FreezeCargoBody") &&
+                   Calls(wakeCandidate, "EnsureDynamicColTimer") &&
+                   Calls(wakeCandidate, "SetKinematic") &&
+                   Calls(wakeCandidate, "WakeUp") &&
+                   Calls(wakeCandidate, "InvalidateLooseCache"),
+                "WakeSupportedCandidate must handle sleeping deferral, dynamicColTimer lift, kinematic unlock, WakeUp, and loose cache invalidation");
+
+            var postFixed = Method(patches, "PostItemRigidbodyFixedUpdate");
+            Assert(postFixed.Parameters.Any(p => p.Name == "__instance" && p.ParameterType.Name == "ItemRigidbody") &&
+                   Calls(postFixed, "ShouldKeepDeferredDynamicTimer") &&
+                   Calls(postFixed, "OnDeferredMeshReleaseAwake") &&
+                   Calls(postFixed, "RestoreCargoCollisionMode"),
+                "PostItemRigidbodyFixedUpdate must wake deferred MeshCollider releases instead of immediately re-locking them kinematic");
+
+            var onAwake = Method(items, "OnDeferredMeshReleaseAwake");
+            Assert(Calls(onAwake, "WakeUp") && Calls(onAwake, "InvalidateLooseCache"),
+                "OnDeferredMeshReleaseAwake must wake the rigidbody and arm host streaming");
+        }
+    }
+
+    private delegate void ComputeWakeBox(
+        float minX, float minY, float minZ,
+        float maxX, float maxY, float maxZ,
+        out float centerX, out float centerY, out float centerZ,
+        out float halfX, out float halfY, out float halfZ);
+
+    private static void VerifySupportWakePolicy()
+    {
+        Program.WithRuntimeAssembly(asm =>
+        {
+            var policy = asm.GetType("SailwindCoop.Sync.SupportWakePolicy");
+            Assert(policy != null, "SupportWakePolicy helper missing from plugin assembly");
+
+            var computeMethod = policy.GetMethod("ComputeQueryBox", BindingFlags.Static | BindingFlags.NonPublic);
+            Assert(computeMethod != null, "SupportWakePolicy.ComputeQueryBox missing");
+            var compute = (ComputeWakeBox)Delegate.CreateDelegate(typeof(ComputeWakeBox), computeMethod);
+
+            compute(0f, 0f, 0f, 1f, 1f, 1f, out float cx, out float cy, out float cz, out float hx, out float hy, out float hz);
+            Assert(Math.Abs(cx - 0.5f) < 1e-5f && Math.Abs(cy - 1.725f) < 1e-5f && Math.Abs(cz - 0.5f) < 1e-5f &&
+                   Math.Abs(hx - 0.65f) < 1e-5f && Math.Abs(hy - 1.775f) < 1e-5f && Math.Abs(hz - 0.65f) < 1e-5f,
+                "ComputeQueryBox did not expand stacked column bounds by (-0.15,-0.05,-0.15) .. (+0.15,+2.50,+0.15)");
+
+            compute(2f, 3f, 4f, 2f, 3f, 4f, out cx, out cy, out cz, out hx, out hy, out hz);
+            Assert(Math.Abs(cx - 2f) < 1e-5f && Math.Abs(cy - 4.225f) < 1e-5f && Math.Abs(cz - 4f) < 1e-5f &&
+                   Math.Abs(hx - 0.15f) < 1e-5f && Math.Abs(hy - 1.275f) < 1e-5f && Math.Abs(hz - 0.15f) < 1e-5f,
+                "ComputeQueryBox failed on zero-volume bounds");
+
+            var candidateMethod = policy.GetMethod("ShouldWakeCandidate", BindingFlags.Static | BindingFlags.NonPublic);
+            Assert(candidateMethod != null, "SupportWakePolicy.ShouldWakeCandidate missing");
+            bool Candidate(
+                bool sold = true, bool nailed = false, bool locallyHeld = false, bool active = true,
+                bool sameBoatOrSelf = true, bool irbEnabled = true, bool irbAttached = false, bool irbInStove = false,
+                bool inBox = false, bool inInvSlot = false, bool hanging = false, bool compInStove = false,
+                bool hasEntry = true, bool deckAuthHeld = false, uint holderNetId = 0u,
+                int trackedInvSlot = -1, bool trackedInStove = false, int crateId = 0, int cargoPort = -1)
+                => (bool)candidateMethod.Invoke(null, new object[]
+                {
+                    sold, nailed, locallyHeld, active, sameBoatOrSelf, irbEnabled, irbAttached, irbInStove,
+                    inBox, inInvSlot, hanging, compInStove, hasEntry, deckAuthHeld, holderNetId,
+                    trackedInvSlot, trackedInStove, crateId, cargoPort
+                });
+
+            Assert(Candidate(), "valid free tracked item was rejected");
+            Assert(Candidate(hasEntry: false, deckAuthHeld: true, holderNetId: 7u, trackedInvSlot: 1, trackedInStove: true, crateId: 9, cargoPort: 2),
+                "untracked free item should ignore entry-only flags");
+            Assert(!Candidate(sold: false), "unsold item must not wake");
+            Assert(!Candidate(nailed: true), "nailed item must not wake");
+            Assert(!Candidate(locallyHeld: true), "held item must not wake");
+            Assert(!Candidate(active: false), "inactive item must not wake");
+            Assert(!Candidate(sameBoatOrSelf: false), "item on a different boat must not wake");
+            Assert(!Candidate(irbEnabled: false), "disabled proxy must not wake");
+            Assert(!Candidate(irbAttached: true), "wall-attached item must not wake");
+            Assert(!Candidate(irbInStove: true), "stove proxy must not wake");
+            Assert(!Candidate(inBox: true), "boxed item must not wake");
+            Assert(!Candidate(inInvSlot: true), "slotted item must not wake");
+            Assert(!Candidate(hanging: true), "hanging item must not wake");
+            Assert(!Candidate(compInStove: true), "stove component item must not wake");
+            Assert(!Candidate(deckAuthHeld: true), "deck-authority-held item must not wake");
+            Assert(!Candidate(holderNetId: 4u), "remotely held item must not wake");
+            Assert(!Candidate(trackedInvSlot: 0), "belt item must not wake");
+            Assert(!Candidate(trackedInStove: true), "tracked stove item must not wake");
+            Assert(!Candidate(crateId: 12), "crated item must not wake");
+            Assert(!Candidate(cargoPort: 0), "cargo-carrier item must not wake");
+
+            var keepMethod = policy.GetMethod("ShouldKeepDeferredDynamicTimer", BindingFlags.Static | BindingFlags.NonPublic);
+            Assert(keepMethod != null, "SupportWakePolicy.ShouldKeepDeferredDynamicTimer missing");
+            bool Keep(bool saved, bool kin) => (bool)keepMethod.Invoke(null, new object[] { saved, kin });
+            Assert(Keep(true, false) && !Keep(true, true) && !Keep(false, false) && !Keep(false, true),
+                "deferred dynamic timer should only stay lifted when a saved deferred release became dynamic");
+        });
     }
 
     private sealed class HarmonyCompatTarget

@@ -335,13 +335,21 @@ namespace SailwindCoop.Sync
             catch (Exception e) { WarnPatch("[ItemPatches] Freezing sleeping cargo: " + e.Message); }
         }
 
-        private static void PostItemRigidbodyFixedUpdate(CargoStepState __state, ref float ___dynamicColTimer)
+        private static void PostItemRigidbodyFixedUpdate(ItemRigidbody __instance, CargoStepState __state, ref float ___dynamicColTimer)
         {
             if (__state.Body == null) return;
             try
             {
-                if (__state.SavedDynamicTimer.HasValue) ___dynamicColTimer = __state.SavedDynamicTimer.Value;
                 ItemSync.RestoreCargoCollisionMode(__state.Body);
+                if (SupportWakePolicy.ShouldKeepDeferredDynamicTimer(__state.SavedDynamicTimer.HasValue, __state.Body.isKinematic))
+                {
+                    ___dynamicColTimer = Mathf.Max(___dynamicColTimer, SupportWakePolicy.DeferredReleaseDynamicTimerMin);
+                    ItemSync.OnDeferredMeshReleaseAwake(__instance, __state.Body);
+                }
+                else if (__state.SavedDynamicTimer.HasValue)
+                {
+                    ___dynamicColTimer = __state.SavedDynamicTimer.Value;
+                }
             }
             catch (Exception e) { WarnPatch("[ItemPatches] Restoring cargo collision mode: " + e.Message); }
         }

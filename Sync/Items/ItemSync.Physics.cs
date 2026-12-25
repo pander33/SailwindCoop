@@ -8,6 +8,57 @@ using UnityEngine;
 
 namespace SailwindCoop.Sync
 {
+    internal static class SupportWakePolicy
+    {
+        internal const float HorizontalPad = 0.15f;
+        internal const float DownwardPad = 0.05f;
+        internal const float UpwardReach = 2.50f;
+        internal const float FallbackBoxSize = 0.8f;
+        internal const float WakeDynamicTimerMin = 1.0f;
+        internal const float DeferredReleaseDynamicTimerMin = 0.5f;
+        internal const float WakeHostMovingWindow = 0.45f;
+
+        internal static void ComputeQueryBox(
+            float minX, float minY, float minZ,
+            float maxX, float maxY, float maxZ,
+            out float centerX, out float centerY, out float centerZ,
+            out float halfX, out float halfY, out float halfZ)
+        {
+            float qMinX = minX - HorizontalPad;
+            float qMinY = minY - DownwardPad;
+            float qMinZ = minZ - HorizontalPad;
+            float qMaxX = maxX + HorizontalPad;
+            float qMaxY = maxY + UpwardReach;
+            float qMaxZ = maxZ + HorizontalPad;
+            centerX = (qMinX + qMaxX) * 0.5f;
+            centerY = (qMinY + qMaxY) * 0.5f;
+            centerZ = (qMinZ + qMaxZ) * 0.5f;
+            halfX = Math.Max(0f, (qMaxX - qMinX) * 0.5f);
+            halfY = Math.Max(0f, (qMaxY - qMinY) * 0.5f);
+            halfZ = Math.Max(0f, (qMaxZ - qMinZ) * 0.5f);
+        }
+
+        internal static bool ShouldWakeCandidate(
+            bool sold, bool nailed, bool locallyHeld, bool activeInHierarchy,
+            bool sameBoatOrSelf, bool irbEnabled, bool irbAttached, bool irbInStove,
+            bool inBox, bool inInventorySlot, bool hanging, bool componentInStove,
+            bool hasTrackedEntry, bool deckAuthorityHeld, uint holderNetId,
+            int trackedInventorySlot, bool trackedInStove, int crateId, int cargoPort)
+        {
+            if (!sold || nailed || locallyHeld || !activeInHierarchy) return false;
+            if (!sameBoatOrSelf) return false;
+            if (!irbEnabled || irbAttached || irbInStove || inBox || inInventorySlot) return false;
+            if (hanging || componentInStove) return false;
+            if (hasTrackedEntry && (deckAuthorityHeld || holderNetId != 0 || trackedInventorySlot >= 0 ||
+                trackedInStove || crateId != 0 || cargoPort >= 0))
+                return false;
+            return true;
+        }
+
+        internal static bool ShouldKeepDeferredDynamicTimer(bool hasSavedTimer, bool isKinematic)
+            => hasSavedTimer && !isKinematic;
+    }
+
     public sealed partial class ItemSync
     {
         private static readonly List<Collider> PuppetColliders = new List<Collider>();
@@ -1374,11 +1425,13 @@ namespace SailwindCoop.Sync
         {
             // A puppet is already kinematic. A deferred release still owes it the same
             // dynamic mesh collision mode that SetKinematic(false) would restore.
-            bool deferredMesh = deferRelease && UsesSpeculativeMesh(body);
-            var mode = deferredMesh
+            bool speculativeMesh = UsesSpeculativeMesh(body);
+            bool hasMesh = speculativeMesh || (deferRelease && body.GetComponent<MeshCollider>() != null);
+            bool deferredMesh = deferRelease && hasMesh;
+            var mode = speculativeMesh
                 ? CollisionDetectionMode.ContinuousDynamic
                 : body.collisionDetectionMode;
-            if (mode == CollisionDetectionMode.Continuous || mode == CollisionDetectionMode.ContinuousDynamic)
+            if (mode == CollisionDetectionMode.Continuous || mode == CollisionDetectionMode.ContinuousDynamic || deferredMesh)
             {
                 if (!SleepingCargoModes.TryGetValue(body, out var pending))
                 {
@@ -1404,6 +1457,199 @@ namespace SailwindCoop.Sync
             if (body.collisionDetectionMode == CollisionDetectionMode.ContinuousSpeculative)
                 body.collisionDetectionMode = original.Value;
             return true;
+        }
+
+        private static AccessTools.FieldRef<ItemRigidbody, float> _refDynamicColTimer;
+        private static FieldInfo _fDynamicColTimer;
+        private static bool _dynamicColTimerRefTried;
+
+        private static readonly Collider[] _wakeOverlapHits = new Collider[48];
+        private static readonly HashSet<ShipItem> _wakeVisited = new HashSet<ShipItem>();
+
+        private static void EnsureDynamicColTimer(ItemRigidbody irb, float minSeconds)
+        {
+            if (irb == null) return;
+            try
+            {
+                if (!_dynamicColTimerRefTried)
+                {
+                    _dynamicColTimerRefTried = true;
+                    try { _refDynamicColTimer = AccessTools.FieldRefAccess<ItemRigidbody, float>("dynamicColTimer"); }
+                    catch { _refDynamicColTimer = null; }
+                    if (_refDynamicColTimer == null)
+                    {
+                        try { _fDynamicColTimer = typeof(ItemRigidbody).GetField("dynamicColTimer", BindingFlags.NonPublic | BindingFlags.Instance); }
+                        catch { _fDynamicColTimer = null; }
+                    }
+                }
+                if (_refDynamicColTimer != null)
+                {
+                    ref float timer = ref _refDynamicColTimer(irb);
+                    if (timer < minSeconds) timer = minSeconds;
+                }
+                else if (_fDynamicColTimer != null)
+                {
+                    float current = (float)_fDynamicColTimer.GetValue(irb);
+                    if (current < minSeconds) _fDynamicColTimer.SetValue(irb, minSeconds);
+                }
+            }
+            catch { }
+        }
+
+        internal void WakeSupportedItems(ShipItem support, bool includeSelf = false)
+        {
+            if (support == null || !SessionGateway.IsBubbleLeader()) return;
+            try
+            {
+                var supportIrb = support.itemRigidbodyC;
+                if (supportIrb == null) return;
+
+                Bounds bounds = default;
+                bool hasBounds = false;
+                supportIrb.GetComponentsInChildren(true, PuppetColliders);
+                try
+                {
+                    for (int i = 0; i < PuppetColliders.Count; i++)
+                    {
+                        var col = PuppetColliders[i];
+                        if (col == null || !col.enabled || col.isTrigger) continue;
+                        var b = col.bounds;
+                        if (b.size.sqrMagnitude <= 1e-6f) continue;
+                        if (!hasBounds) { bounds = b; hasBounds = true; }
+                        else bounds.Encapsulate(b);
+                    }
+                    if (!hasBounds)
+                    {
+                        for (int i = 0; i < PuppetColliders.Count; i++)
+                        {
+                            var col = PuppetColliders[i];
+                            if (col == null) continue;
+                            var b = col.bounds;
+                            if (b.size.sqrMagnitude <= 1e-6f) continue;
+                            if (!hasBounds) { bounds = b; hasBounds = true; }
+                            else bounds.Encapsulate(b);
+                        }
+                    }
+                }
+                finally { PuppetColliders.Clear(); }
+
+                if (!hasBounds)
+                {
+                    float fallback = SupportWakePolicy.FallbackBoxSize;
+                    bounds = new Bounds(supportIrb.transform.position, new Vector3(fallback, fallback, fallback));
+                }
+
+                SupportWakePolicy.ComputeQueryBox(
+                    bounds.min.x, bounds.min.y, bounds.min.z,
+                    bounds.max.x, bounds.max.y, bounds.max.z,
+                    out float cx, out float cy, out float cz,
+                    out float hx, out float hy, out float hz);
+                var center = new Vector3(cx, cy, cz);
+                var halfExtents = new Vector3(hx, hy, hz);
+
+                int count = Physics.OverlapBoxNonAlloc(center, halfExtents, _wakeOverlapHits,
+                    Quaternion.identity, ~0, QueryTriggerInteraction.Ignore);
+                try
+                {
+                    if (includeSelf && _wakeVisited.Add(support))
+                        WakeSupportedCandidate(support, support.currentActualBoat, isSelf: true);
+
+                    int hitCount = Math.Min(count, _wakeOverlapHits.Length);
+                    for (int i = 0; i < hitCount; i++)
+                    {
+                        var col = _wakeOverlapHits[i];
+                        if (col == null) continue;
+                        var upperIrb = col.GetComponentInParent<ItemRigidbody>();
+                        if (upperIrb == null) continue;
+                        var upper = upperIrb.GetShipItem();
+                        if (upper == null || (!includeSelf && upper == support) || !_wakeVisited.Add(upper))
+                            continue;
+                        WakeSupportedCandidate(upper, support.currentActualBoat, isSelf: upper == support);
+                    }
+                }
+                finally
+                {
+                    _wakeVisited.Clear();
+                    if (count > 0) Array.Clear(_wakeOverlapHits, 0, Math.Min(count, _wakeOverlapHits.Length));
+                }
+            }
+            catch { }
+        }
+
+        private void WakeSupportedCandidate(ShipItem upper, Transform supportBoat, bool isSelf)
+        {
+            if (upper == null) return;
+            var irb = upper.itemRigidbodyC;
+            if (irb == null) return;
+            var body = irb.GetBody();
+            if (body == null) return;
+
+            bool hasEntry = _byItem.TryGetValue(upper, out var entry);
+            if (!SupportWakePolicy.ShouldWakeCandidate(
+                sold: upper.sold,
+                nailed: upper.nailed,
+                locallyHeld: upper.held != null,
+                activeInHierarchy: upper.gameObject.activeInHierarchy,
+                sameBoatOrSelf: isSelf || upper.currentActualBoat == supportBoat,
+                irbEnabled: irb.enabled,
+                irbAttached: irb.attached,
+                irbInStove: irb.inStove,
+                inBox: irb.GetCurrentBox() != null,
+                inInventorySlot: irb.GetCurrentInventorySlot() != null,
+                hanging: IsHanging(upper),
+                componentInStove: ItemComponents.InStove(upper),
+                hasTrackedEntry: hasEntry,
+                deckAuthorityHeld: hasEntry && DeckAuthorityHeld(entry),
+                holderNetId: hasEntry ? entry.HolderNetId : 0u,
+                trackedInventorySlot: hasEntry ? entry.InventorySlot : -1,
+                trackedInStove: hasEntry && InStove(entry),
+                crateId: hasEntry ? CrateIdOf(entry) : 0,
+                cargoPort: hasEntry ? CargoPortOf(upper) : -1))
+                return;
+
+            if (HoldsSleepingCargo(upper))
+            {
+                FreezeCargoBody(body, deferRelease: true);
+                return;
+            }
+
+            EnsureDynamicColTimer(irb, SupportWakePolicy.WakeDynamicTimerMin);
+            if (body.isKinematic)
+            {
+                bool waitingForVanillaCollider = irb.GetComponentInChildren<Collider>() == null;
+                if (!waitingForVanillaCollider)
+                    SetKinematic(body, false);
+            }
+            if (!body.isKinematic)
+                body.WakeUp();
+
+            if (entry != null)
+            {
+                entry.WasActive = true;
+                entry.HostMoving = true;
+                entry.HostMovingUntil = Mathf.Max(entry.HostMovingUntil, Time.time + SupportWakePolicy.WakeHostMovingWindow);
+                InvalidateLooseCache();
+            }
+        }
+
+        internal static void OnDeferredMeshReleaseAwake(ItemRigidbody proxy, Rigidbody body)
+        {
+            if (body == null || body.isKinematic) return;
+            try
+            {
+                body.WakeUp();
+                var inst = Instance;
+                if (inst == null || proxy == null) return;
+                var item = proxy.GetShipItem();
+                if (item != null && inst._byItem.TryGetValue(item, out var entry))
+                {
+                    entry.WasActive = true;
+                    entry.HostMoving = true;
+                    entry.HostMovingUntil = Mathf.Max(entry.HostMovingUntil, Time.time + SupportWakePolicy.WakeHostMovingWindow);
+                    inst.InvalidateLooseCache();
+                }
+            }
+            catch { }
         }
 
         private static void ComputeProxyPoseForItem(ShipItem item, out Vector3 pos, out Quaternion rot)

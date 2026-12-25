@@ -31,6 +31,7 @@ namespace SailwindCoop.Sync
             _pendingBootstrapMemberships.Remove(pickedId);
             if (SessionGateway.IsBubbleLeader())
             {
+                WakeSupportedItems(item);
                 CancelCrateRequest(pickedId);
                 _pendingCargoRequests.Remove(pickedId);
                 PublishStagedLeaderFreightPickup(pointer, item);
@@ -470,6 +471,7 @@ namespace SailwindCoop.Sync
                 if (ce != null && ce.Item != null)
                 {
                     var item = ce.Item;
+                    WakeSupportedItems(item);
                     _localHeld.Remove(item);
                     _authoredIdentity.Remove(item);
                     _baselineItems.Remove(item);
@@ -521,6 +523,7 @@ namespace SailwindCoop.Sync
                 {
                     ne.Item.nailed = msg.Nailed;
                     if (msg.Nailed) ne.WasActive = false;
+                    else WakeSupportedItems(ne.Item, includeSelf: true);
                     var nailState = BuildState(ne, _clock.ServerTick);
                     ZeroInactiveStateVelocity(ne, nailState);
                     RecordHostSentPose(ne, nailState, clearDeferredFar: true);
@@ -541,6 +544,7 @@ namespace SailwindCoop.Sync
             if (msg.Action == ItemAction.Crate)
             {
                 var pending = CaptureCrateRequest(e, msg, actor, fromPeer);
+                if (msg.CrateId > 0) WakeSupportedItems(e.Item);
                 var status = TryApplyCrateMembership(e.Item, msg.CrateId);
                 if (status == ItemApplyStatus.Pending)
                     _pendingCrateRequests[e.InstanceId] = pending;
@@ -609,6 +613,7 @@ namespace SailwindCoop.Sync
                         SetHolder(ie, actor);
                         if (ie.Item is ShipItemOar invOar) RecordRemoteOarAmount(invOar, -1f);
                         _localHeld[ie.Item] = actor;
+                        WakeSupportedItems(ie.Item);
                         EnterRemoteInventoryHidden(ie.Item, "host inventory in #" + ie.Index);
                     }
                     else
@@ -802,6 +807,7 @@ namespace SailwindCoop.Sync
                 Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsReleasedMissionDelivery == true;
             if (msg.Action == ItemAction.Pickup)
             {
+                WakeSupportedItems(e.Item);
                 if (e.Item is ShipItemLampHook pickedHook) ReleaseLegacyHookOccupant(pickedHook);
                 e.InventorySlot = -1;
                 SetHolder(e, actor);

@@ -81,6 +81,8 @@ namespace SailwindCoop.Sync
                     ReleaseHeldFromPointer(item.held, item);
                     if (item.held != null && item.held.GetHeldItem() == item) return false;
                 }
+                if (stored && SessionGateway.IsBubbleLeader() && CargoPortOf(item) != msg.CargoPort)
+                    WakeSupportedItems(item);
                 if (TryApplyCrateMembership(item, 0) != ItemApplyStatus.Applied ||
                     TryApplyCargoMembership(item, msg.CargoPort, projectAge: false) != ItemApplyStatus.Applied)
                     return false;
