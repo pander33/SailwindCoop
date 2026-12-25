@@ -272,6 +272,7 @@ namespace SailwindCoop.WorldServer
                 HelloExtServerFlags.PreparedMissionReputationFence);
 
             session.ChallengeIssued = true;
+            session.OfferedWorldContentScrollPresentation = _worldContent != null;
             ModFeatures mode0Features = Config.PinFirstClientMods && ModCompat != null
                 ? ModCompat.GetEffectiveModFeatures()
                 : ModFeatures.None;
@@ -292,6 +293,7 @@ namespace SailwindCoop.WorldServer
                 AtomicNativeWaterV1 = _requireAtomicNativeWater,
                 NativeWaterReceiptV3 = _requireAtomicNativeWater,
                 NativeDomainContracts = true,
+                WorldContentScrollPresentation = session.OfferedWorldContentScrollPresentation,
                 WorldId = Database.WorldId,
                 SessionId = session.SessionId,
                 AssignedNetId = 0u,
@@ -1229,6 +1231,8 @@ namespace SailwindCoop.WorldServer
             session.SupportsAtomicStarterSet = (hello.CoreFeatures & HelloExtClientFeatures.AtomicStarterSetV1) != 0;
             if (session.SupportsDeckHandoverFence) flags |= (uint)HelloExtServerFlags.DeckHandoverFence;
             session.Routing.SupportsScopedItemStreams = (hello.CoreFeatures & HelloExtClientFeatures.ScopedItemStreamsV1) != 0;
+            session.SupportsWorldContentScrollPresentation = session.OfferedWorldContentScrollPresentation &&
+                (flags & (uint)HelloExtServerFlags.WorldContent) != 0 && hello.RequestsWorldContentScrollPresentation;
             session.SupportsBubbleModProducers = (hello.CoreFeatures & HelloExtClientFeatures.BubbleModProducers) != 0;
             if (session.SupportsBubbleModProducers) flags |= (uint)HelloExtServerFlags.BubbleModProducers;
             session.SupportsStampedNpcBoats = (hello.RequestedMode & HelloExtMsg.ModeFlagStampedNpcBoats) != 0;
@@ -1274,6 +1278,7 @@ namespace SailwindCoop.WorldServer
                 AtomicNativeWaterV1 = _requireAtomicNativeWater,
                 NativeWaterReceiptV3 = _requireAtomicNativeWater,
                 NativeDomainContracts = hello.NativeDomains != NativeDomainContract.None,
+                WorldContentScrollPresentation = session.SupportsWorldContentScrollPresentation,
                 WorldId = Database.WorldId,
                 WorldEpoch = Database.WorldEpoch,
                 SessionId = session.SessionId,

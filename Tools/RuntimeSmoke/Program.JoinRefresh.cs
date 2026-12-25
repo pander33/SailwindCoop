@@ -26,6 +26,7 @@ internal static partial class Program
         Test("HostThisGame T22: JoinRefresh fails closed on damaged snapshot or grant without complete snapshot", TestJoinRefreshDamagedAndMissingSnapshot);
         Test("HostThisGame T22: JoinRefresh fails closed on mismatched or malformed LiveGranted", TestJoinRefreshMismatchedLiveGrant);
         Test("HostThisGame T22: JoinRefresh preserves post-grant leases, paid offers, handover snapshots and deck charts when lanes overtake", TestJoinRefreshPostGrantLaneOvertaking);
+        Test("Public scroll receipt survives post-grant bulk lag and in-place reconnect", TestScrollPresentationPostGrant);
         Test("HostThisGame T22: ClientBootstrapSynthesizer refresh chunk assembly, corruption rejection, single-refresh guard and pier fallback", TestClientBootstrapSynthesizerRefreshAndFallback);
         Test("HostThisGame T22: DedicatedClientSession wires JoinRefresh, in-place reconcile and missing-boat recovery", VerifyJoinRefreshClientWiring);
     }
@@ -428,6 +429,102 @@ internal static partial class Program
                ((System.Collections.IList)Field("_pendingDetachedWater")).Count == 1 &&
                ((System.Collections.IList)Field("_pendingJoinWater")).Count == 0,
             "after route assignment the leader receives both live updates exactly once");
+    });
+
+    private static void TestScrollPresentationPostGrant() => WithRuntimeAssembly(asm =>
+    {
+        const System.Reflection.BindingFlags f = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static |
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+        var session = asm.GetType("SailwindCoop.Runtime.DedicatedClientSession", true);
+        var client = Activator.CreateInstance(session, Activator.CreateInstance(asm.GetType("SailwindCoop.Sync.CoopSessionContext")), null, null, null);
+        object Field(string name) => session.GetField(name, f).GetValue(client);
+        void Flag(string name, bool value) => session.GetField(name, f).SetValue(client, value);
+        void Set(string name, object value) => session.GetProperty(name, f).SetValue(client, value);
+        void State(string value) => Set("State", Enum.Parse(session.GetProperty("State").PropertyType, value));
+        Set("SupportsScopedAuthorityV1", true);
+        Set("SupportsWorldContentScrollPresentation", true);
+        Set("InPlaceReconnectMode", true);
+        State("WaitingLiveGrant");
+        var peer = (LiteNetLib.NetPeer)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(LiteNetLib.NetPeer));
+        typeof(LiteNetLib.NetPeer).GetFields(f).Single(x => x.FieldType == typeof(LiteNetLib.ConnectionState))
+            .SetValue(peer, LiteNetLib.ConnectionState.Connected);
+        session.GetField("_serverPeer", f).SetValue(client, peer);
+        var login = Activator.CreateInstance(asm.GetType("SailwindCoop.WorldServer.SecureClientLogin", true), true);
+        login.GetType().GetProperty("Transcript", f).SetValue(login, new byte[32]);
+        session.GetField("_secure", f).SetValue(client, login);
+        var attempt = Field("_joinAttempt");
+        attempt.GetType().GetField("_now", f).SetValue(attempt, new Func<double>(() => 0d));
+        var ticket = attempt.GetType().GetMethod("Begin", f).Invoke(attempt, null);
+        var gate = Field("_scopedRefreshGate");
+        object Gate(string name, params object[] args) => gate.GetType().GetMethod(name, f).Invoke(gate, args);
+        Gate("ArmInitial", 15u, 1u, 2u, 3u, null);
+        Assert((bool)Gate("OnRefreshFence", 15u, 4u, 5u, 6u, new Func<bool>(() => true), null) &&
+               (bool)Gate("OnBarrier", (byte)0, 15u, (byte)0, 4u, null) &&
+               (bool)Gate("OnBarrier", (byte)1, 15u, (byte)1, 5u, null) &&
+               (bool)Gate("OnLiveGrant", 15u, 4u, 5u, 6u, false, false, null), "interactive LiveGranted overtakes bulk");
+        var item = Activator.CreateInstance(asm.GetType("SailwindCoop.Net.ItemRequestMsg", true));
+        var action = item.GetType().GetField("Action");
+        action.SetValue(item, Enum.ToObject(action.FieldType, 14));
+        var type = item.GetType().GetProperty("Type").GetValue(item);
+        // Trace the classified packet before invoking Unity's unavailable desktop internal calls.
+        Assert((bool)session.GetMethod("HandleScopedPacket", f).Invoke(client,
+            new object[] { type, item, peer, (byte)0, LiteNetLib.DeliveryMethod.ReliableOrdered, 16 }),
+            "valid scroll receipt enters the scoped join mailbox");
+        var after = (System.Collections.IList)gate.GetType().GetProperty("AfterBarriers", f).GetValue(gate);
+        Assert(after.Count == 1, "post-interactive-barrier replay must be retained while bulk is in flight");
+        Assert((bool)session.GetMethod("IsPostGrantScopedPacket", f).Invoke(null, new[] { after[0] }),
+            "Action14 must be classified for committed live replay, not dropped while projecting the refresh");
+        after.Clear();
+        var listener = (LiteNetLib.INetEventListener)client;
+        var mgr = new LiteNetLib.NetManager(listener) { AutoRecycle = true };
+        var write = asm.GetType("SailwindCoop.Net.Protocol").GetMethod("Write");
+        void Receive(bool interaction, byte lane, LiteNetLib.DeliveryMethod method)
+        {
+            item.GetType().GetField("IsInteraction").SetValue(item, interaction);
+            var reader = (LiteNetLib.NetPacketReader)Activator.CreateInstance(typeof(LiteNetLib.NetPacketReader),
+                f, null, new object[] { mgr, null }, null);
+            reader.SetSource((LiteNetLib.Utils.NetDataWriter)write.Invoke(null, new[] { item }));
+            listener.OnNetworkReceive(peer, reader, lane, method);
+        }
+        Receive(true, 0, LiteNetLib.DeliveryMethod.ReliableOrdered);
+        Receive(false, 1, LiteNetLib.DeliveryMethod.ReliableOrdered);
+        Receive(false, 0, LiteNetLib.DeliveryMethod.Unreliable);
+        Set("SupportsWorldContentScrollPresentation", false);
+        Receive(false, 0, LiteNetLib.DeliveryMethod.ReliableOrdered);
+        Assert(after.Count == 0, "legacy grant, wrong lane/method, or forwarded interaction cannot enter replay");
+        Set("SupportsWorldContentScrollPresentation", true);
+        Receive(false, 0, LiteNetLib.DeliveryMethod.ReliableOrdered);
+        Assert(after.Count == 1, "real network receipt must reach the post-barrier queue");
+        Assert((bool)Gate("OnSnapshotBegin", new object[] { null }) &&
+               (bool)Gate("OnSnapshotComplete", new object[] { null }) &&
+               (bool)Gate("OnBarrier", (byte)2, 15u, (byte)2, 6u, null) &&
+               (bool)gate.GetType().GetProperty("IsReadyToApplyRefresh", f).GetValue(gate), "bulk closes actual refresh cut");
+        var deferred = (System.Collections.IList)Activator.CreateInstance(after.GetType());
+        State("Playing");
+        Flag("_projectingScopedJoin", true);
+        var canReceive = session.GetProperty("CanReceivePublicScrollPresentation", f);
+        Assert(canReceive != null && !(bool)canReceive.GetValue(client), "provisional refresh cannot receive public scrolls");
+        Assert((bool)session.GetMethod("ReplayScoped", f).Invoke(client, new[] { ticket, after, deferred }) &&
+               after.Count == 0 && deferred.Count == 1, "receipt not applied prematurely");
+        Flag("_scopedLiveReceived", true);
+        Flag("_joinCommitted", true);
+        Flag("_projectingScopedJoin", false);
+        Assert((bool)canReceive.GetValue(client) && (bool)session.GetProperty("InPlaceReconnectMode", f).GetValue(client),
+            "committed receive is allowed before reconnect UI unlocks gameplay input");
+        Assert((bool)session.GetMethod("ReplayPostGrantScoped", f).Invoke(client, new[] { ticket, deferred }) && deferred.Count == 0,
+            "exactly once post-grant replay");
+        session.GetField("_serverPeer", f).SetValue(client, null);
+        Assert(!(bool)canReceive.GetValue(client), "departed link cannot project a retained visual state");
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var methods = plugin.MainModule.Types.Single(t => t.Name == "DedicatedClientSession").Methods;
+        bool Calls(string method, string target) => methods.Single(m => m.Name == method).Body.Instructions.Any(
+            i => i.Operand is MethodReference call && call.Name == target);
+        Assert(Calls("ReplayPostGrantScoped", "DispatchWorldContentScrollPresentation") &&
+               Calls("HandleWorldContentScrollPresentationPacket", "DispatchWorldContentScrollPresentation") &&
+               Calls("DispatchWorldContentScrollPresentation", "ReceiveWorldContentScrollPresentation") &&
+               Calls("DispatchWorldContentScrollPresentation", "IsServerPeer") &&
+               !Calls("DispatchWorldContentScrollPresentation", "HandleGameplayOrCatchUpFallback"),
+            "only direct negotiated receipt reaches the visual-only projector, not generic gameplay during reconnect");
     });
 
     private static void TestRefreshReconnect() => WithRuntimeAssembly(asm =>

@@ -41,6 +41,7 @@ namespace SailwindCoop.ModApi
         private sealed class ContentSlot
         {
             internal ContentPackage Owner;
+            internal string ProductKey;
             internal int Unit, Capacity;
             internal bool IsBox;
             internal GameObject Template;
@@ -96,11 +97,11 @@ namespace SailwindCoop.ModApi
                     unitId < ModConsumable.FirstWorldContentPrefab || unitId > short.MaxValue ||
                     ContentSlots.ContainsKey(boxId) || package.Slots.ContainsKey(boxId))
                     return false;
-                package.Slots.Add(boxId, new ContentSlot { Owner = package, Unit = unitId, Capacity = capacities[i], IsBox = true });
+                package.Slots.Add(boxId, new ContentSlot { Owner = package, ProductKey = keys[i], Unit = unitId, Capacity = capacities[i], IsBox = true });
                 if (unitId != boxId)
                 {
                     if (ContentSlots.ContainsKey(unitId) || package.Slots.ContainsKey(unitId)) return false;
-                    package.Slots.Add(unitId, new ContentSlot { Owner = package, Unit = unitId, Capacity = capacities[i], IsBox = false });
+                    package.Slots.Add(unitId, new ContentSlot { Owner = package, ProductKey = keys[i], Unit = unitId, Capacity = capacities[i], IsBox = false });
                 }
                 package.Products[i] = new HostThisGameContentCatalog.Product(keys[i], boxId, unitId, capacities[i]);
                 rows.Add(string.Format(CultureInfo.InvariantCulture, "{0}:{1}:{2}:{3}",
@@ -340,6 +341,13 @@ namespace SailwindCoop.ModApi
                 saved != null && saved.prefabIndex == id && IsWorldContentItem(id, item),
                 slot.Owner.Negotiated, slot.IsBox, id, slot.Unit, slot.Capacity);
         }
+
+        // The new negotiated ground presentation is Herald-specific. Other
+        // native scroll products keep their ordinary page replication.
+        internal static bool CanProjectHeraldGroundScroll(int id, ShipItem item)
+            => ContentSlots.TryGetValue(id, out var slot) &&
+               WorldContentSlotPolicy.IsHeraldGroundScrollProduct(slot.Owner.Handle.ModGuid, slot.ProductKey) &&
+               CanMirrorWorldContentScroll(id, item, true);
 
         internal static int WorldContentBoxCapacity(int id) =>
             ContentSlots.TryGetValue(id, out var slot) && id != slot.Unit ? slot.Capacity : 0;

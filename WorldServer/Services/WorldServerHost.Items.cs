@@ -232,6 +232,8 @@ namespace SailwindCoop.WorldServer
                 _transport.SendToPeer(peer.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, first);
                 if (second != null)
                     _transport.SendToPeer(peer.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, second);
+                if (peer.Stage == PeerJoinStage.Playing && first is SpawnObjectMsg snapshot)
+                    ReplayMaterializedGroundScroll(peer, snapshot);
             }
             else if (peer.Stage == PeerJoinStage.LoadingBootstrap)
             {
@@ -601,6 +603,7 @@ namespace SailwindCoop.WorldServer
             if (isNew)
                 rec = new ItemRecord { ItemId = iid, MissionIndex = sp.MissionIndex, Placement = ItemPlacementKind.WorldShore };
             Guid previousHand = rec.Placement == ItemPlacementKind.PlayerHand ? rec.HolderPlayerId : Guid.Empty;
+            uint previousItemRevision = rec.ItemRevision;
             int previousCarrier = CargoCarrierIndex(rec);
             Vector3 previousCarrierPos = previousCarrier >= 0 ? rec.LocalPos : Vector3.zero;
 
@@ -713,6 +716,7 @@ namespace SailwindCoop.WorldServer
                 PublishOwnership(rec);
                 RefreshExactFreightProjection(author.CrewId);
             }
+            ObserveGroundScrollPlacement(rec, previousItemRevision, stateBubble);
             SaveItemDetails(rec, sp.Details);
             ModCompat?.RecordCompatItemDetails(rec.ItemId, sp.Details);
             CommitCargoStorageAge(rec, previousCarrier, previousCarrierPos);
@@ -1084,6 +1088,7 @@ namespace SailwindCoop.WorldServer
                     ForgetPublicHandSample(rec.HolderPlayerId, iid);
             }
             ObservePublicHand(stateBubble, leaderSess, holderSess, rec, st);
+            ObserveGroundScrollPlacement(rec, previousItemRevision, stateBubble);
             if (rec.MissionIndex >= 0 && _missionReleases.Count != 0)
                 ConfirmMissionRelease(stateBubble, leaderSess, rec, st, previousHand);
             if (AtomicMissionStageConfigured)

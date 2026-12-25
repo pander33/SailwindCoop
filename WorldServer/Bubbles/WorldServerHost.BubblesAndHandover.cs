@@ -183,6 +183,7 @@ namespace SailwindCoop.WorldServer
         private void ApplySettledCheckpointPose(WorldClientSession session, BubbleCheckpointMsg cp,
             SettledItemPoseDto si, ItemRecord ir, Guid effectiveVesselId, bool waterFence, uint revision, bool sameStream)
         {
+            uint previousItemRevision = ir.ItemRevision;
             ApplyDeckPose(ir, effectiveVesselId, si.LocalPos, si.LocalRot, revision);
             if (cp.Tick > 0 && (!sameStream || cp.Tick > ir.LastLoosePose.SampleTick))
                 ir.LastLoosePose = new ItemRecord.LoosePoseClock
@@ -192,6 +193,9 @@ namespace SailwindCoop.WorldServer
                     Attached = sameStream && ir.LastLoosePose.Attached
                 };
             ir.Nailed = si.Nailed;
+            if (_openGroundScrolls.Count != 0 && Clusterer.CurrentBubbles.TryGetValue(cp.BubbleId, out var scrollBubble) &&
+                scrollBubble.BubbleEpoch == cp.BubbleEpoch)
+                ObserveGroundScrollPlacement(ir, previousItemRevision, scrollBubble);
             // A settled pose may confirm placement at the exact commit
             // revision, but it does not author a newer consumption scalar.
             if (!waterFence && (ir.NativeConsumeRevision == 0 || si.ItemRevision > ir.NativeConsumeRevision))
@@ -287,7 +291,12 @@ namespace SailwindCoop.WorldServer
                     live.ItemRevision < ir.ItemRevision || !IsItemInBubbleScope(ir, bubble))
                     continue;
 
-                if (commit) CommitFormerLeaderFinalPose(ir, vr, live, snap, producer);
+                if (commit)
+                {
+                    uint previousItemRevision = ir.ItemRevision;
+                    CommitFormerLeaderFinalPose(ir, vr, live, snap, producer);
+                    ObserveGroundScrollPlacement(ir, previousItemRevision, bubble);
+                }
                 else
                 {
                     ObserveFormerLeaderFinalOffer(ir, snap, producer);
@@ -780,6 +789,7 @@ namespace SailwindCoop.WorldServer
                     if (_sessionsByNetId.TryGetValue(netId, out WorldClientSession sess) && sess.Stage == PeerJoinStage.Playing)
                     {
                         if (changedBubble) ReplayBubbleWorldState(sess, nowMs);
+                        ReplayGroundScrolls(sess, bubble);
                         // Both role changes start with an empty hand playback buffer. In
                         // particular, a demoted leader can still see the same stationary
                         // holder: the normal cross-bubble replay deliberately skips that pair.

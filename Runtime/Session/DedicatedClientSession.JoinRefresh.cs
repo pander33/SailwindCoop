@@ -237,9 +237,44 @@ namespace SailwindCoop.Runtime
                 (water.SubType == NativeWaterCommitWire.CommitSubtype || water.SubType == NativeWaterCommitWire.DetachedSubtype) ||
              entry.Channel == PeerExt.InteractiveChannel && water.SubType == NativeWaterCommitWire.IntentSubtype);
 
+        // Server sends the public scroll route status and bit on the same ordered lane
+        // as LiveGranted. The grant may overtake the bulk refresh snapshot.
+        internal bool CanReceivePublicScrollPresentation =>
+            !_stopping && SupportsWorldContentScrollPresentation && HasPublishedWorldSession && IsConnected;
+
+        private void HandleWorldContentScrollPresentationPacket(ItemRequestMsg msg, LiteNetLib.NetPeer peer,
+            byte channel, LiteNetLib.DeliveryMethod method, int packetBytes)
+        {
+            if (!SupportsWorldContentScrollPresentation || msg == null || msg.Action != ItemAction.ScrollPresentation ||
+                msg.IsInteraction || !IsServerPeer(peer) || channel != PeerExt.InteractiveChannel ||
+                method != LiteNetLib.DeliveryMethod.ReliableOrdered) return;
+            if (CanReceivePublicScrollPresentation)
+            {
+                DispatchWorldContentScrollPresentation(msg, peer);
+                return;
+            }
+            if (SupportsScopedAuthorityV1 && !_joinCommitted && _joinAttempt.Pending &&
+                State == DedicatedClientState.WaitingLiveGrant && _scopedRefreshGate.RefreshGrantReceived &&
+                _scopedRefreshGate.AfterBarrier(channel))
+                BufferScopedJoinPacket(msg.Type, msg, peer, channel, packetBytes);
+        }
+
+        // Visual-only receipts use the committed connection, not the global input
+        // gate: a warm rejoin has not yet fired OnInPlaceReconnectCompleted here.
+        private void DispatchWorldContentScrollPresentation(ItemRequestMsg msg, LiteNetLib.NetPeer peer)
+        {
+            if (!CanReceivePublicScrollPresentation || msg == null || msg.Action != ItemAction.ScrollPresentation ||
+                msg.IsInteraction || !IsServerPeer(peer) || Bubbles.CurrentEnvelopeSenderNetId != 0u) return;
+            var coop = CoopBehaviour.Instance;
+            if (ReferenceEquals(coop?.Dedicated, this))
+                coop.Items?.ReceiveWorldContentScrollPresentation(msg, peer);
+        }
+
         private static bool IsPostGrantScopedPacket(PendingModBaseline entry)
         {
             if (IsLiveWater(entry)) return true;
+            if (entry.Channel == PeerExt.InteractiveChannel && entry.Message is ItemRequestMsg scroll &&
+                scroll.Action == ItemAction.ScrollPresentation && !scroll.IsInteraction) return true;
             var msg = entry.Message;
             if (msg is VesselHandoverSnapshotMsg) return true;
             if (msg is WorldAdminEnvelopeMsg admin && admin.SubType == DeckChartWire.Subtype) return true;
@@ -261,7 +296,12 @@ namespace SailwindCoop.Runtime
             {
                 if (!IsCurrentJoin(ticket)) return false;
                 var entry = deferredPostGrant[i];
-                if (IsLiveWater(entry))
+                if (entry.Message is ItemRequestMsg scroll && scroll.Action == ItemAction.ScrollPresentation &&
+                    entry.Channel == PeerExt.InteractiveChannel)
+                {
+                    DispatchWorldContentScrollPresentation(scroll, entry.Peer);
+                }
+                else if (IsLiveWater(entry))
                 {
                     ReceiveNativeWater((WorldAdminEnvelopeMsg)entry.Message);
                 }

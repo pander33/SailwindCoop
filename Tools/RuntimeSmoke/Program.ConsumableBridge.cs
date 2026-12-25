@@ -71,6 +71,98 @@ internal static partial class Program
                    proof.Body.Instructions.Any(i => i.Operand is TypeReference t && t.Name == "ShipItemScroll"),
                 "Guide/manual and unrelated prefab numeric IDs never use this exception");
         });
+        Test("WorldContent: authoritative free-scroll presentation has its own revision and never changes placement", () =>
+        {
+            var policy = typeof(WorldContentSlotPolicy).GetMethod("AcceptScrollSnapshot",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            Assert(policy != null, "shared free-scroll replies currently fall through to ordinary ItemRequest routing");
+            bool Accept(bool negotiated, bool source, uint revision, uint current, long seq, long last, uint proof = 11) =>
+                (bool)policy.Invoke(null, new object[] { negotiated, source, revision, current, seq, last, proof });
+            Assert(Accept(true, true, 11, 11, 7, 6), "fresh exact server presentation");
+            Assert(!Accept(false, true, 11, 11, 7, 6) && !Accept(true, false, 11, 11, 7, 6) &&
+                    !Accept(true, true, 10, 11, 8, 6) && !Accept(true, true, 11, 11, 6, 6),
+                "legacy session, peer-originated, old custody revision and duplicate presentation are rejected");
+            var route = typeof(WorldContentSlotPolicy).GetMethod("MatchesScrollRoute",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            bool Matches(uint bubble, uint epoch, int wb, int we) => (bool)route.Invoke(null, new object[] { bubble, epoch, wb, we });
+            Assert(Matches(9, 20, 9, 20) && !Matches(9, 21, 9, 20) && !Matches(8, 20, 9, 20) &&
+                !Matches(0, 0, 0, 0), "old bubble/leader epoch cannot replay a stale public bit");
+            var requestRevision = typeof(WorldContentSlotPolicy).GetMethod("ScrollRequestRevision",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            Assert(requestRevision != null, "current native ItemState and a direct accepted proof must advance scroll request revision beyond old ledger");
+            uint RequestRev(uint ledger, uint tracked, uint proof) => (uint)requestRevision.Invoke(null, new object[] { ledger, tracked, proof });
+            Assert(RequestRev(11, 13, 0) == 13 && RequestRev(11, 13, 14) == 14 && RequestRev(11, 13, 12) == 13,
+                "after pickup/drop at revision 13 use native state, then after direct receipt use verified revision 14");
+            Assert(Accept(true, true, 14, 13, 7, 7, 13) &&
+                !Accept(true, true, 12, 14, 9, 7, 14) && !Accept(true, true, 14, 14, 7, 7, 14),
+                "Open -> semantic ItemState revision++ -> same-bit acknowledgement -> Close uses latest proof; old custody rejected");
+            var identity = typeof(WorldContentSlotPolicy).GetMethod("IsHeraldGroundScrollProduct",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            Assert(identity != null, "ground presentation must not clamp other registered scroll mods");
+            bool Herald(string guid, string key) => (bool)identity.Invoke(null, new object[] { guid, key });
+            Assert(Herald("com.pander33.sailwind.heraldchat.content", "herald-scroll") &&
+                !Herald("other.mod", "herald-scroll") && !Herald("com.pander33.sailwind.heraldchat.content", "manual"),
+                "exact negotiated owner and product key are required");
+            var receipt = typeof(WorldContentSlotPolicy).GetMethod("AcknowledgesScrollRequest",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            Assert(receipt != null, "same-bit rejection acknowledges exact pending intent without visual mutation");
+            bool Ack(uint sent, uint received, bool exact, uint rev, uint current, long seq, long last, bool same)
+                => (bool)receipt.Invoke(null, new object[] { sent, received, exact, rev, current, seq, last, same });
+            Assert(Ack(9, 9, true, 14, 14, 7, 7, true) &&
+                Ack(9, 9, true, 15, 14, 8, 7, false) &&
+                !Ack(9, 8, true, 14, 14, 7, 7, true) && !Ack(9, 9, false, 14, 14, 7, 7, true) &&
+                !Ack(9, 9, true, 13, 14, 7, 7, true) && !Ack(9, 9, true, 14, 14, 6, 7, true) &&
+                !Ack(9, 9, true, 14, 14, 7, 7, false),
+                "only same current route/item request resolves, even on a no-change rejection; stale custody/serial denied");
+            var availability = typeof(WorldContentSlotPolicy).GetMethod("GroundScrollAvailability",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            Assert(availability != null, "ground scroll distinguishes legacy and temporarily blocked route");
+            int Availability(bool cap, bool known, bool supported, bool leader, bool ready)
+                => (int)availability.Invoke(null, new object[] { cap, known, supported, leader, ready });
+            Assert(Availability(false, false, false, false, false) == 0 &&
+                Availability(true, true, false, true, false) == 0 &&
+                Availability(true, false, false, true, true) == 1 &&
+                Availability(true, true, false, false, true) == 1 &&
+                Availability(true, true, true, true, false) == 1 &&
+                Availability(true, true, true, true, true) == 2,
+                "only proven old routes fall back; unknown assignment, freeze/pending drop and leaderless wait");
+            using var dll = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var sync = dll.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+            bool Calls(string method, string target) => sync.Methods.Single(m => m.Name == method).Body.Instructions.Any(
+                i => i.Operand is MethodReference m && m.Name == target);
+            Assert(Calls("OnItemRequest", "ReceiveWorldContentScrollPresentation") &&
+                Calls("ReceiveWorldContentScrollPresentation", "IsServerPushInDedicated") &&
+                Calls("ReceiveWorldContentScrollPresentation", "AcceptScrollSnapshot") &&
+                Calls("ApplyPublicScrollReply", "ApplyInstruments") &&
+                !Calls("ApplyPublicScrollReply", "ApplyWirePose") && !Calls("ApplyPublicScrollReply", "ApplyScalarState"),
+                "the server-originated presentation route may only apply native instruments");
+            Assert(Calls("RequestWorldContentScrollPresentation", "TryGetWorldContentScrollPresentation") &&
+                Calls("RequestWorldContentScrollPresentation", "Send") &&
+                Calls("RequestWorldContentScrollPresentation", "PublicScrollCurrentRevision") &&
+                !Calls("RequestWorldContentScrollPresentation", "BuildRequest"),
+                "explicit free toggle sends only a visual request, not generic pose/scalars");
+            Assert(Calls("ReceiveWorldContentScrollPresentation", "get_SupportsPublicScrollProtocol"),
+                "the reserved route-status packet is ignored without a negotiated protocol");
+            Assert(Calls("TryGetWorldContentScrollPresentation", "get_SupportsPublicScrolls"),
+                "mixed old-leader routes stay local-only and never send new action");
+            Assert(Calls("GetWorldContentScrollPresentationAvailability", "GroundScrollAvailability") &&
+                Calls("RequestWorldContentScrollPresentation", "GetWorldContentScrollPresentationAvailability") &&
+                Calls("RetirePublicScrollPages", "PublicScrollIsFreeNative") &&
+                Calls("ObservePublicScrollRoute", "RetirePublicScrollPages") &&
+                Calls("TryGetWorldContentScrollPresentation", "PublicScrollIsFreeNative"),
+                "visual free-page retirement and accepted bit are independent of whether input is frozen");
+            var instruments = dll.MainModule.GetType("SailwindCoop.Sync.ItemComponents");
+            var nativeApply = instruments.Methods.Single(m => m.Name == "ApplyNativeScroll");
+            Assert(nativeApply.Body.Instructions.Any(i => i.Operand is MethodReference m &&
+                m.Name == "TryGetWorldContentScrollPresentation") &&
+                instruments.Methods.Single(m => m.Name == "CompleteScrollLoad").Body.Instructions.Any(
+                    i => i.Operand is MethodReference m && m.Name == "ApplyNativeScroll"),
+                "interleaved ordinary closed/open and delayed native load cannot undo the accepted free visual bit");
+            Assert(Calls("SetHolder", "ForgetPublicScrollPresentation") &&
+                Calls("NotifyPickup", "ForgetPublicScrollPresentationForItem") &&
+                Calls("NotifyDrop", "ForgetPublicScrollPresentationForItem"),
+                "pickup/drop/remote custody edges retire the previous free visual state");
+        });
         Test("Classic supply: guest payment survives disconnect and reconciles exactly once", () =>
         {
             var journal = new ConsumableEscrow();

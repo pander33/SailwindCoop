@@ -104,6 +104,19 @@ namespace SailwindCoop.WorldServer
                 return;
 
             bool handshaked = session.Stage != PeerJoinStage.Connected;
+            ItemRequestMsg directItem = null;
+            if (type == MsgType.ItemRequest)
+            {
+                if (session.Stage != PeerJoinStage.Playing || payload.Array == null) return;
+                var r = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+                directItem = Protocol.ReadBody(type, r) as ItemRequestMsg;
+                if (directItem == null) return;
+                if (directItem.Action == ItemAction.ScrollPresentation)
+                {
+                    HandleGroundScrollIntent(session, channel, method, directItem);
+                    return; // consumed even when rejected: never enter the legacy peer-physics relay
+                }
+            }
             if (type == MsgType.SpawnObject && TryReceiveFormerLeaderSpawn(session, payload)) return;
             if ((_formerLeaderSpawns.Count != 0 || _pendingFreightSpawns.Count != 0) &&
                 (type == MsgType.ItemRequest || type == MsgType.DespawnObject) &&
@@ -239,16 +252,14 @@ namespace SailwindCoop.WorldServer
                     if (type == MsgType.ItemRequest && (!session.Routing.IsBubbleLeader ||
                         _cargoTradeCatalog?.Credit != null || Handovers.ActiveCount != 0 || RequiresScopedAuthorityV1))
                     {
-                        var itemReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
-                        if (!(Protocol.ReadBody(type, itemReader) is ItemRequestMsg action) ||
-                            RequiresScopedAuthorityV1 && !itemReader.EndOfData ||
-                            !Database.Players.ContainsKey(session.PlayerId)) return;
+                        var action = directItem; // already decoded with strict payload boundary
+                        if (!Database.Players.ContainsKey(session.PlayerId)) return;
                         SupersedeLeaderlessShoreRelease(session, action);
                         bool frozen = IsDeckAuthorityPending(action.Frame == CoordFrame.Boat ? action.BoatIndex : (ushort)0,
                             (uint)Math.Max(0, action.InstanceId), (uint)Math.Max(0, action.CrateId));
                         if (frozen || session.BeltWithdrawal != null)
                             ObserveFrozenBeltRequest(session, dualBubble, action, payload, channel, method,
-                                frozen && itemReader.AvailableBytes == 0);
+                                frozen);
                         if (frozen) return;
                         if (IsLegacyNativeLampRequest(action) || IsManagedCarrierItem(action.InstanceId) ||
                             (action.Action == ItemAction.Cargo && BlocksLegacyManagedCarrier(null, action.CargoPort))) return;
@@ -269,7 +280,7 @@ namespace SailwindCoop.WorldServer
                             if (action.Action == ItemAction.Inventory && action.InventorySlot == -1 &&
                                 item.Placement == ItemPlacementKind.PlayerBelt && item.HolderPlayerId == session.PlayerId)
                                 RestoreBeltReplicaForWithdrawal(dualBubble, session, item);
-                            if (dualBubble.LeaderNetId == 0 && itemReader.EndOfData && (action.Action == ItemAction.Inventory ||
+                            if (dualBubble.LeaderNetId == 0 && (action.Action == ItemAction.Inventory ||
                                 action.Action == ItemAction.Pickup || action.Action == ItemAction.Drop))
                                 ObserveLeaderlessShoreRelease(session, dualBubble, item, action, payload, channel, method);
                             if (action.Action == ItemAction.Drop && item.MissionIndex >= 0)
@@ -612,7 +623,7 @@ namespace SailwindCoop.WorldServer
                                 return;
                             }
                             var innerMessage = Protocol.ReadBody(innerType, innerReader);
-                            if (innerMessage == null ||
+                            if (innerMessage == null || innerMessage is ItemRequestMsg reserved && reserved.Action == ItemAction.ScrollPresentation ||
                                 (RequiresScopedAuthorityV1 && !ScopedMayRouteBoatMessage(session, innerType, innerMessage)))
                             {
                                 RejectedByDirectionGateCount++;
@@ -964,7 +975,15 @@ namespace SailwindCoop.WorldServer
             SendPreparedMissionHistory(session);
             ReplayBubbleWorldState(session, logicNowMs);
             if (Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out var bubble))
+            {
                 ReplayPublicHands(session, bubble);
+                ReplayGroundScrolls(session, bubble);
+                // A sole/loading simulator can become Playing without a different bubble ID or epoch.
+                if (bubble.LeaderNetId == session.NetId && session.SupportsWorldContentScrollPresentation)
+                    foreach (uint net in bubble.MemberNetIds)
+                        if (net != session.NetId && _sessionsByNetId.TryGetValue(net, out var viewer))
+                            ReplayGroundScrolls(viewer, bubble);
+            }
             ReplayUnlockedOnsenToSession(session);
             SendNativeShelfStockBaseline(session);
             UpdateServerSleepState(logicNowMs, out _, out _, out _, out _, out _);

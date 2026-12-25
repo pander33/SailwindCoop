@@ -182,6 +182,8 @@ namespace SailwindCoop.Runtime
         internal bool SupportsBubbleModProducers { get; private set; }
         internal bool SupportsCrewPreparedMissionDelivery { get; private set; }
         internal bool SupportsReleasedMissionDelivery { get; private set; }
+        internal bool SupportsWorldContentScrollPresentation { get; private set; }
+        private bool _offeredWorldContentScrollPresentation;
         internal bool SupportsPreparedMissionReputationFence { get; private set; }
         internal bool NoMissionDeadline { get; private set; }
         internal bool SupportsBoundMissionCargo { get; private set; }
@@ -704,6 +706,7 @@ namespace SailwindCoop.Runtime
                 _appliedMissionReputationGeneration = 0;
                 ResetPreparedMissionBook();
                 SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery = false;
+                SupportsWorldContentScrollPresentation = _offeredWorldContentScrollPresentation = false;
                 SupportsVanillaWarehouseStockFence = SupportsVanillaWarehouseCheckout = false;
                 SupportsAtomicStarterSet = false;
                 SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
@@ -848,6 +851,7 @@ namespace SailwindCoop.Runtime
             _appliedMissionReputationGeneration = 0;
             ResetPreparedMissionBook();
             SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery = false;
+            SupportsWorldContentScrollPresentation = _offeredWorldContentScrollPresentation = false;
             SupportsVanillaWarehouseStockFence = SupportsVanillaWarehouseCheckout = false;
             SupportsAtomicStarterSet = false;
             SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
@@ -1027,6 +1031,13 @@ namespace SailwindCoop.Runtime
                 NetTrafficStats.RecordRecv(type, packetBytes);
                 INetMessage msg = Protocol.ReadBody(type, reader);
                 if (msg == null || !ReceiveSecureLogin(peer, msg)) return;
+                if (msg is ItemRequestMsg scrollPresentation && scrollPresentation.Action == ItemAction.ScrollPresentation)
+                {
+                    if (!SupportsWorldContentScrollPresentation || !reader.EndOfData || scrollPresentation.IsInteraction ||
+                        !IsServerPeer(peer) || channelNumber != PeerExt.InteractiveChannel || deliveryMethod != DeliveryMethod.ReliableOrdered) return;
+                    HandleWorldContentScrollPresentationPacket(scrollPresentation, peer, channelNumber, deliveryMethod, packetBytes);
+                    return; // Direct server-only presentation, never a generic gameplay or peer command.
+                }
                 if (msg is DisconnectMsg drain && drain.Reason == DisconnectMsg.WorldServerDrainReason &&
                     reader.EndOfData && channelNumber == PeerExt.InteractiveChannel && deliveryMethod == DeliveryMethod.ReliableOrdered)
                 {

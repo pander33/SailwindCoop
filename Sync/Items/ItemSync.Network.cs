@@ -18,6 +18,7 @@ namespace SailwindCoop.Sync
             if (!IsConnectedSession) return;
             var item = pickup as ShipItem;
             if (item == null || PaidCartNativeHooks.InProgress(item)) return;
+            ForgetPublicScrollPresentationForItem(item);
             if (pointer != null && pointer.GetHeldItem() == item)
                 HooksHangMoreCompat.OnLocalPickup(item);
             if (item is ShipItemOar pickupOar) RecordRemoteOarAmount(pickupOar, -1f);
@@ -130,6 +131,7 @@ namespace SailwindCoop.Sync
             if (!IsConnectedSession) return;
             var item = pickup as ShipItem;
             if (item == null || PaidCartNativeHooks.InProgress(item)) return;
+            ForgetPublicScrollPresentationForItem(item);
             bool isMember = SessionGateway.IsBubbleMember();
             if (_pendingHeldItem == item) _pendingHeldItem = null;
             if (_rowingOar?.Item == item) FlushOarStroke();
@@ -305,6 +307,11 @@ namespace SailwindCoop.Sync
 
         public void OnItemRequest(ItemRequestMsg msg, LiteNetLib.NetPeer fromPeer)
         {
+            if (msg.Action == ItemAction.ScrollPresentation)
+            {
+                ReceiveWorldContentScrollPresentation(msg, fromPeer);
+                return;
+            }
             if (SessionGateway.IsBubbleMember())
             {
                 if (msg.Action == ItemAction.AltActivate)

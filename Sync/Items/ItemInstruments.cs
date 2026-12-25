@@ -351,6 +351,11 @@ namespace SailwindCoop.Sync
         {
             // Held manuals still consume the same authoritative page state. A
             // local overlay owns its own presentation, not the native page index.
+            // For an exact negotiated free scroll, Action14—not a delayed
+            // ordinary ItemState or OnLoad callback—owns the physical bit.
+            if (ItemSync.Instance != null &&
+                ItemSync.Instance.TryGetWorldContentScrollPresentation(scroll, out bool acceptedOpen))
+                open = acceptedOpen;
             var pages = Read<Texture[]>(scroll, "pages");
             if (pages == null || pages.Length == 0)
             {

@@ -351,7 +351,11 @@ namespace SailwindCoop.Sync
         {
             if (e == null) return;
             bool holderChanged = e.HolderNetId != holderNetId;
-            if (holderChanged) InvalidateLooseCache();
+            if (holderChanged)
+            {
+                InvalidateLooseCache();
+                if (e.Item is ShipItemScroll) ForgetPublicScrollPresentation(e.InstanceId, preserveCurrentFreeReply: holderNetId == 0);
+            }
             if (holderNetId != 0) e.ReleasedCargoRevision = 0;
             e.AssignHolder(holderNetId);
             if (e.Item is ShipItemOar oar && (holderChanged || holderNetId == 0 || holderNetId == SessionGateway.LocalNetId()))
@@ -1813,6 +1817,7 @@ namespace SailwindCoop.Sync
             bool isLeader = SessionGateway.IsBubbleLeader();
             RefreshItems(dt);
             RetryItemProjectionLosses();
+            RetryPublicScrollPresentations();
             FlushRestoredItems();
             if (isMember || isLeader) RetryDeferredBootstrapSpawns();
             if ((isMember || isLeader && SessionGateway.IsDedicatedPlaying) && _baselineReady && _pendingSpawns.Count != 0)
@@ -3189,6 +3194,7 @@ namespace SailwindCoop.Sync
 
         public void Clear()
         {
+            ClearPublicScrollPresentations();
             EconomyOverhaulCompat.ClearConditions();
             _wallPreview = null;
             HeldProbe.Reset();
