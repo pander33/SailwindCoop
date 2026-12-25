@@ -19,25 +19,41 @@ namespace SailwindCoop.WorldServer
         {
             if (!db.Sidecars.TryGetValue(Key(id),out byte[] b)) return null;
             if (b==null || b.Length>BucketBytes) throw new InvalidDataException("Invalid mod operation history.");
-            using (var stream=new MemoryStream(b,false))
-            using (var r=new BinaryReader(stream))
+            byte[] actorBytes = actor.ToByteArray(), idBytes = id.ToByteArray();
+            // The v1 header is actor(16), mod(4), id(16), intent(32), size(2), little endian.
+            for (int offset = 0; offset < b.Length;)
             {
-                while(stream.Position<stream.Length)
+                if (b.Length - offset < HeaderBytes) throw new InvalidDataException("Truncated mod operation history.");
+                int payload = offset + HeaderBytes;
+                int size = b[payload - 2] | b[payload - 1] << 8;
+                if (size < 21 || size > MaxResultBytes || size > b.Length - payload)
+                    throw new InvalidDataException("Invalid mod receipt length.");
+                uint storedMod = (uint)(b[offset + 16] | b[offset + 17] << 8 | b[offset + 18] << 16 | b[offset + 19] << 24);
+                if (storedMod == mod && Matches(b, offset, actorBytes) && Matches(b, offset + 20, idBytes))
                 {
-                    if(stream.Length-stream.Position<70)throw new InvalidDataException("Truncated mod operation history.");
-                    Guid who=new Guid(r.ReadBytes(16)); uint m=r.ReadUInt32(); Guid key=new Guid(r.ReadBytes(16));
-                    byte[] identity=r.ReadBytes(32); int size=r.ReadUInt16();
-                    if(size<21 || size>MaxResultBytes || size>stream.Length-stream.Position)throw new InvalidDataException("Invalid mod receipt length.");
-                    if(who!=actor || m!=mod || key!=id){stream.Position+=size;continue;}
-                    if(hash!=null && !hash.SequenceEqual(identity))
-                        return new Wire.Reply{Id=id,Status=OperationReceiptStatus.Conflict,Error=Wire.KeyConflictError};
-                    if(!Wire.TryRead(r.ReadBytes(size),out Wire.Reply reply) || reply.Attempt!=Guid.Empty || reply.Id!=id || !reply.Durable || !reply.Intent.SequenceEqual(identity) || !Terminal(reply.Status))
+                    if (hash != null && (hash.Length != 32 || !Matches(b, offset + 36, hash)))
+                        return new Wire.Reply { Id = id, Status = OperationReceiptStatus.Conflict, Error = Wire.KeyConflictError };
+                    var outcome = new byte[size];
+                    Buffer.BlockCopy(b, payload, outcome, 0, size);
+                    if (!Wire.TryRead(outcome, out Wire.Reply reply) || reply.Attempt != Guid.Empty || reply.Id != id ||
+                        !reply.Durable || reply.Intent.Length != 32 || !Matches(b, offset + 36, reply.Intent) || !Terminal(reply.Status))
                         throw new InvalidDataException("Invalid terminal mod operation receipt.");
                     return reply;
                 }
+                offset = payload + size;
             }
             return null;
         }
+
+        private const int HeaderBytes = 70;
+
+        private static bool Matches(byte[] source, int offset, byte[] value)
+        {
+            for (int i = 0; i < value.Length; i++)
+                if (source[offset + i] != value[i]) return false;
+            return true;
+        }
+
         internal static bool Terminal(OperationReceiptStatus s) => s==OperationReceiptStatus.Applied ||
             s==OperationReceiptStatus.Rejected || s==OperationReceiptStatus.Conflict;
         // Reserve the largest possible terminal outcome, not just the successful reply.
@@ -45,7 +61,7 @@ namespace SailwindCoop.WorldServer
         {
             if (!db.Sidecars.TryGetValue(Key(id),out byte[] old)) return CheckpointWriter.HasSidecarRoom(db,
                 db.Sidecars.ContainsKey(DurableWorldLayout.FeatureSidecar)?1:2);
-            return old!=null && old.Length+70+MaxResultBytes<=BucketBytes;
+            return old!=null && old.Length+HeaderBytes+MaxResultBytes<=BucketBytes;
         }
         internal static void Record(WorldDatabase db,Guid actor,uint mod,byte[] hash,Wire.Reply result)
         {
@@ -53,13 +69,15 @@ namespace SailwindCoop.WorldServer
             if(!result.Durable || !Terminal(result.Status) || hash.Length!=32 || !result.Intent.SequenceEqual(hash) || !HasRoom(db,id) || Find(db,actor,mod,id,null)!=null)
                 throw new InvalidDataException("Invalid duplicate or full mod operation history.");
             string key=Key(id);db.Sidecars.TryGetValue(key,out byte[] prior);
-            using(var stream=new MemoryStream((prior?.Length??0)+70+outcome.Length))
+            var segment = new byte[(prior?.Length ?? 0) + HeaderBytes + outcome.Length];
+            using(var stream=new MemoryStream(segment, writable: true))
             using(var w=new BinaryWriter(stream))
             {
                 if(prior!=null) w.Write(prior);
                 w.Write(actor.ToByteArray());w.Write(mod);w.Write(id.ToByteArray());w.Write(hash);
-                w.Write((ushort)outcome.Length);w.Write(outcome);db.Sidecars[key]=stream.ToArray();
+                w.Write((ushort)outcome.Length);w.Write(outcome);
             }
+            db.Sidecars[key] = segment;
         }
     }
 }

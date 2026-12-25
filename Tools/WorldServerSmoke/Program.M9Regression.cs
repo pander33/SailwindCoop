@@ -19,13 +19,14 @@ internal static partial class Program
             grid.Add(1, 0.5f, 2000 * i);
             grid.Add(2, 0.6f, 2000 * i);
             grid.Add(3, 5000, 2000 * i);
-            int pairs = 0;
+            int pairs = 0, count = 0;
             grid.ForEachNeighborCandidatePair((a, b) =>
             {
                 Assert(a < b && b < 3, "stale or distant grid pair");
+                count++;
                 pairs |= 1 << (4 * a + b);
             });
-            Assert(pairs == 70, "missing grid pair across zero");
+            Assert(count == 3 && pairs == ((1 << 1) | (1 << 2) | (1 << 6)), "incorrect grid pairs across zero");
         }
         var cells = (IDictionary)typeof(SpatialGrid).GetField("_cells", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(grid);
         Assert(cells.Count == 3, "grid retained historical cell keys: " + cells.Count);
@@ -64,6 +65,15 @@ internal static partial class Program
             ModWorldOperationHistory.Find(db, actor, mod + 1, reply.Id, hash) == null, "history ownership");
         Assert(ModWorldOperationHistory.Find(db, actor, mod, reply.Id, new byte[31]).Status ==
             OperationReceiptStatus.Conflict, "history conflict");
+        Assert(ModWorldOperationHistory.Find(db, actor, mod, reply.Id, new byte[32]).Status ==
+            OperationReceiptStatus.Conflict, "history identity mismatch");
+        try
+        {
+            ModWorldOperationHistory.Record(db, actor, mod, hash, reply);
+            throw new Exception("duplicate history entry was appended");
+        }
+        catch (InvalidDataException) { }
+        Assert(ReferenceEquals(original, db.Sidecars[key]), "duplicate replaced the segment");
         foreach (int length in new[] { 1, 69, 70, original.Length - 1, 256 * 1024 + 1 })
         {
             byte[] broken = new byte[length];
