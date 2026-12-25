@@ -234,6 +234,102 @@ namespace SailwindCoop.Runtime
             }
         }
 
+        private long _automaticEmbeddedSpawnTicket;
+        private string _automaticEmbeddedSpawnWarning = "";
+
+        // The sole typed host option is an explicit capability from the chosen,
+        // authenticated server. Never infer Embedded from a LAN address, Steam
+        // friend, host name or the normal list of vessel/region choices.
+        private static bool TryGetEmbeddedHostSpawnOption(SpawnOptionsMsg packet, out SpawnOptionDto selected, out bool malformed)
+        {
+            selected = null;
+            malformed = false;
+            var options = packet?.Options;
+            if (options == null) return false;
+            bool advertised = false;
+            foreach (var option in options)
+                if (option?.Kind == SpawnOptionDto.KindEmbeddedHost) advertised = true;
+            if (!advertised) return false;
+            var candidate = options.Length == 1 ? options[0] : null;
+            if (candidate == null || candidate.Kind != SpawnOptionDto.KindEmbeddedHost ||
+                candidate.OptionId != 1 || packet.DefaultRegion > 2 || candidate.Region != packet.DefaultRegion ||
+                candidate.VesselId != Guid.Empty || candidate.BoatIndex != 0)
+            {
+                malformed = true;
+                return false;
+            }
+            selected = candidate;
+            return true;
+        }
+
+        // Reuse the normal T21 typed payload and local-journal lifecycle; do
+        // not deserialize the old save on the server, or transmit the file.
+        private bool TrySelectEmbeddedHostSpawn(SpawnOptionDto option, out string failure)
+        {
+            failure = "";
+            if (!_joinAttempt.Pending || JoinTicket <= 0 ||
+                _automaticEmbeddedSpawnTicket == JoinTicket || State != DedicatedClientState.WaitingSpawnSelection ||
+                !TryGetEmbeddedHostSpawnOption(PendingSpawnOptions, out var selected, out _) ||
+                !ReferenceEquals(option, selected))
+            {
+                failure = "The host's automatic spawn selection is no longer current.";
+                return false;
+            }
+            // One automatic choice per exact join, even if a stale packet or
+            // callback is received. On a new join the server decides whether
+            // the prior WAL commit completed, exactly as with ordinary T21.
+            _automaticEmbeddedSpawnTicket = JoinTicket;
+            _automaticEmbeddedSpawnWarning = "";
+            try
+            {
+                if (PendingSpawnOptions.AllowOldCharacters)
+                {
+                    var profile = PendingLegacyProfile;
+                    if (profile == null || profile.Status == LegacyGuestProfileStatus.Unreadable)
+                    {
+                        failure = LegacyGuestCharacter.FormatUnreadableMessage(profile?.Error);
+                        return false;
+                    }
+                    if (profile.Status == LegacyGuestProfileStatus.Readable)
+                    {
+                        if (!ChooseBringLegacyCharacter())
+                        {
+                            failure = "Your earlier co-op character could not be prepared for this hosted game.";
+                            return false;
+                        }
+                        _automaticEmbeddedSpawnWarning = LegacyGuestCharacter.FormatUnknownItemsWarning(profile);
+                    }
+                    else if (profile.Status != LegacyGuestProfileStatus.Missing)
+                    {
+                        failure = "The earlier co-op character has an invalid read result.";
+                        return false;
+                    }
+                }
+                if (!SelectSpawnOption(option))
+                {
+                    failure = "The hosted game could not start the guest character.";
+                    return false;
+                }
+            }
+            catch (Exception)
+            {
+                failure = "Your earlier co-op character could not be prepared for this hosted game.";
+                return false;
+            }
+            // The profile choice is already dispatched. A presentation fault
+            // must not turn it into a failed/duplicated first spawn.
+            if (!string.IsNullOrEmpty(_automaticEmbeddedSpawnWarning))
+            {
+                try
+                {
+                    Plugin.Logger?.LogInfo("[Dedicated] " + _automaticEmbeddedSpawnWarning);
+                    CoopBehaviour.Instance?.ShowToast(_automaticEmbeddedSpawnWarning, 12f);
+                }
+                catch (Exception) { }
+            }
+            return true;
+        }
+
         internal bool ChooseBringLegacyCharacter()
         {
             if (!NeedsLegacyProfileDecision ||

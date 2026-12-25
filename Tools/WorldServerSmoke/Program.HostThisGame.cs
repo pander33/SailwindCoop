@@ -6,6 +6,8 @@ internal static partial class Program
     private static void RunHostThisGameTests(string root)
     {
         RunHostCrewTests(root);
+        Test("Nearby shore cargo recovery is limited to live current support", TestNearbyShoreHydration);
+
         Test("HostThisGame: private resume restores exact support and consumes once", () => TestHostExactResume(root));
         Test("HostThisGame: only the bound owner bypasses location choice on authentic join", () => TestHostExactResumeGate(root));
         RunOwnerExportViewTests(root);
@@ -24,6 +26,45 @@ internal static partial class Program
         Test("HostThisGame T19: full WorldPack retains slot/receipt in both directions and portable JSON refuses loss", () => TestSwapLureWorldPack(root));
         Test("HostThisGame BetterFishing: both atomic layouts coexist after WAL replay", () => TestBetterFishingCombined(root));
         RunJoinRefreshTests(root);
+    }
+
+    private static void TestNearbyShoreHydration()
+    {
+        var marker = typeof(SailwindCoop.Net.SpawnObjectMsg).Assembly.GetType("SailwindCoop.Net.NearbyShoreHydrationSnapshot")
+            ?.GetMethod("IsSnapshot", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        var ingress = typeof(WorldServerHost).GetMethod("HandleBubbleLeaderSpawnObject",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        var snapshot = new SailwindCoop.Net.SpawnObjectMsg {
+            Kind = (byte)SailwindCoop.Net.NetObjKind.Item, Frame = SailwindCoop.Net.CoordFrame.World,
+            InstanceId = 42, PrefabIndex = 213, Revision = 3, IsSnapshot = true, Sold = true };
+        Assert(marker != null && (bool)marker.Invoke(null, new object[] { snapshot }), "server marker is not recognized");
+        // A reserved peer packet must fail before touching session/bubble/DB state.
+        var uninitialized = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(WorldServerHost));
+        Assert(!(bool)ingress.Invoke(uninitialized, new object[] { null, null, snapshot, 0L, false }),
+            "leader could forge raw server-only hydration");
+        snapshot.BoatIndex = ushort.MaxValue;
+        Assert(!(bool)marker.Invoke(null, new object[] { snapshot }), "ordinary world manifest was accidentally reserved");
+        var select = typeof(WorldServerHost).GetMethod("IsNearbyShoreHydrationItem",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        Assert(select != null, "server must select nearby live shore rows independent of movement updates");
+        var row = new ItemRecord { ItemId = 42, ItemRevision = 3, PrefabIndex = 213,
+            LocalPos = new UnityEngine.Vector3(10, 2, 10) };
+        bool Eligible() => (bool)select.Invoke(null, new object[] { row, UnityEngine.Vector3.zero });
+        Assert(Eligible(), "unchanged nearby cargo must be replayed");
+        row.LocalPos = new UnityEngine.Vector3(10000, 0, 0);
+        Assert(!Eligible(), "distant item leaked");
+        row.LocalPos = UnityEngine.Vector3.zero;
+        row.Placement = ItemPlacementKind.Tombstone;
+        Assert(!Eligible(), "tombstone leaked");
+        row.Placement = ItemPlacementKind.WorldShore;
+        row.HolderPlayerId = Guid.NewGuid();
+        Assert(!Eligible(), "held item leaked");
+        row.HolderPlayerId = Guid.Empty;
+        row.VesselId = Guid.NewGuid();
+        Assert(!Eligible(), "vessel item leaked");
+        row.VesselId = Guid.Empty;
+        row.ParentItemId = 17;
+        Assert(!Eligible(), "container child needs its own support route");
     }
 
     private static void TestHostSnapshotIsolation()

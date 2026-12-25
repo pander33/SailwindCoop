@@ -141,13 +141,19 @@ namespace SailwindCoop.Sync
             public float HostMovingUntil; // host: keeps knockdown watch alive across ThrowItemAfterDelay / release
             public int InventorySlot = -1;
             public bool DropWithoutProxyVelocity;
-            public bool PendingDrop;
+            private bool _pendingDrop;
+            public bool PendingDrop
+            {
+                get => _pendingDrop;
+                set { _pendingDrop = value; if (!value) DropShape = null; }
+            }
             public bool NativeContainerReplica;
             public CoordFrame PendingDropFrame;
             public ushort PendingDropBoatIndex;
             public Vector3 PendingDropPos;
             public Quaternion PendingDropRot;
             public Vector3 PendingDropVel;
+            public DropProxyFootprint DropShape;
             public float PendingDropUntil;
             public Vector3 DropBlendOffset;
             public float DropBlendDuration;
@@ -2724,9 +2730,9 @@ namespace SailwindCoop.Sync
                     Vector3 prevWorld = boat.TransformPoint(e.PendingDropPos);
                     Vector3 nextPos = e.PendingDropPos + e.PendingDropVel * dt;
                     Vector3 nextWorld = boat.TransformPoint(nextPos);
-                    if (TryClampPendingDropRay(e, prevWorld, nextWorld, out Vector3 hitWorld, out Vector3 hitNormalWorld))
+                    if (TryClampPendingDropRay(e, prevWorld, nextWorld, boat.rotation * e.PendingDropRot, out Vector3 hitWorld, out Vector3 hitNormalWorld))
                     {
-                        e.PendingDropPos = boat.InverseTransformPoint(hitWorld + hitNormalWorld * 0.02f);
+                        e.PendingDropPos = boat.InverseTransformPoint(hitWorld);
                         Vector3 nLocal = boat.InverseTransformDirection(hitNormalWorld);
                         float vn = Vector3.Dot(e.PendingDropVel, nLocal);
                         if (vn < 0f) e.PendingDropVel -= nLocal * vn;
@@ -2749,9 +2755,9 @@ namespace SailwindCoop.Sync
                 Vector3 prevWorld = CoordSpace.Ready ? CoordSpace.RealToLocal(e.PendingDropPos) : e.PendingDropPos;
                 Vector3 step = e.PendingDropVel * dt;
                 Vector3 nextWorld = prevWorld + step;
-                if (TryClampPendingDropRay(e, prevWorld, nextWorld, out Vector3 hitWorld, out Vector3 hitNormalWorld))
+                if (TryClampPendingDropRay(e, prevWorld, nextWorld, e.PendingDropRot, out Vector3 hitWorld, out Vector3 hitNormalWorld))
                 {
-                    Vector3 clamped = hitWorld + hitNormalWorld * 0.02f;
+                    Vector3 clamped = hitWorld;
                     e.PendingDropPos = CoordSpace.Ready ? CoordSpace.LocalToReal(clamped) : clamped;
                     float vn = Vector3.Dot(e.PendingDropVel, hitNormalWorld);
                     if (vn < 0f) e.PendingDropVel -= hitNormalWorld * vn;
@@ -2765,35 +2771,54 @@ namespace SailwindCoop.Sync
             target.rotation = e.PendingDropRot;
         }
 
-        private static bool TryClampPendingDropRay(ItemEntry e, Vector3 fromWorld, Vector3 toWorld, out Vector3 hitPoint, out Vector3 hitNormal)
+        private static bool TryClampPendingDropRay(ItemEntry e, Vector3 fromWorld, Vector3 toWorld, Quaternion rotation,
+            out Vector3 hitPoint, out Vector3 hitNormal)
         {
             hitPoint = toWorld;
             hitNormal = Vector3.up;
             Vector3 delta = toWorld - fromWorld;
             float dist = delta.magnitude;
             if (dist <= 1e-4f) return false;
-            const int mask = ~((1 << 2) | (1 << 4));
-            int hits = Physics.RaycastNonAlloc(fromWorld, delta / dist, _pendingDropHits, dist + 0.03f, mask, QueryTriggerInteraction.Ignore);
+            // The native pier/walk surface is an actual solid on Ignore Raycast (layer 2).
+            // Preserve the water exclusion; layer-2 hits get additional physical support checks below.
+            const int mask = ~(1 << 4);
+            float distance = dist + (e.DropShape?.SearchDistance ?? PendingDropContact.Skin) + 0.01f;
+            var buffer = _pendingDropHits;
+            int hits = Physics.RaycastNonAlloc(fromWorld, delta / dist, buffer, distance, mask, QueryTriggerInteraction.Ignore);
+            if (hits == buffer.Length) // NonAlloc does not retain the nearest hits when full.
+            {
+                buffer = Physics.RaycastAll(fromWorld, delta / dist, distance, mask, QueryTriggerInteraction.Ignore);
+                hits = buffer.Length;
+            }
             Transform itemRoot = e.Item.transform;
-            ItemRigidbody itemRb = e.Item.GetItemRigidbody();
+            ItemRigidbody itemRb = e.Item.itemRigidbodyC;
             Transform proxyRoot = itemRb != null ? itemRb.transform : null;
-            float bestDist = float.MaxValue;
+            float bestFraction = float.MaxValue;
             bool found = false;
             for (int i = 0; i < hits; i++)
             {
-                Collider col = _pendingDropHits[i].collider;
+                Collider col = buffer[i].collider;
                 if (col == null || col is CharacterController) continue;
                 Transform ct = col.transform;
                 if (ct == itemRoot || ct.IsChildOf(itemRoot)) continue;
                 if (proxyRoot != null && (ct == proxyRoot || ct.IsChildOf(proxyRoot))) continue;
                 if (col.GetComponentInParent<CharacterController>() != null || IsAvatarCollider(ct)) continue;
-                if (_pendingDropHits[i].distance < bestDist)
-                {
-                    bestDist = _pendingDropHits[i].distance;
-                    hitPoint = _pendingDropHits[i].point;
-                    hitNormal = _pendingDropHits[i].normal;
-                    found = true;
-                }
+                if (col.gameObject.layer == 2 && !PendingDropContact.SupportsIgnoreRaycastHit(
+                    Physics.GetIgnoreLayerCollision(e.DropShape?.Layer ?? 2, 2),
+                    col.GetComponentInParent<ItemRigidbody>() != null,
+                    col.GetComponentInParent<PickupableItem>() != null)) continue;
+
+                var hit = buffer[i];
+                float approach = -Vector3.Dot(delta, hit.normal);
+                float clearance = e.DropShape?.SurfaceClearance(hit.normal, rotation) ?? PendingDropContact.Skin;
+                float above = Vector3.Dot(fromWorld - hit.point, hit.normal);
+                if (!PendingDropContact.TryContact(above, approach, clearance, out float fraction) ||
+                    fraction >= bestFraction) continue;
+                bestFraction = fraction;
+                Vector3 contact = fromWorld + fraction * delta;
+                hitPoint = contact + hit.normal * Mathf.Max(0f, clearance - Vector3.Dot(contact - hit.point, hit.normal));
+                hitNormal = hit.normal;
+                found = true;
             }
             return found;
         }
@@ -3065,6 +3090,7 @@ namespace SailwindCoop.Sync
             _byItem.Clear();
             _byInstanceId.Clear();
             _localHeld.Clear();
+            _ownShoreDrops.Clear();
             _poseScratch.Clear();
             _pendingDynamic.Clear();
             _suppressNextDrop.Clear();

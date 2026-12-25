@@ -791,6 +791,7 @@ namespace SailwindCoop.WorldServer
                         else if (changedBubble)
                             ReplayPublicHands(sess, bubble, prevBubblesByNetId);
                     }
+                FlushLeaderlessShoreReleases(bubble);
             }
 
             if (ModCompat != null)
@@ -896,6 +897,7 @@ namespace SailwindCoop.WorldServer
             StepModScopes();
             EmitPrewarmNotifications(step);
             FlushPendingRestoredVesselItems();
+            PumpNearbyShoreHydration(nowMs);
             if (step.Transitions.Count > 0 && Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.BubbleTopologyChangedEvent>())
             {
                 var bubbleSnaps = new SailwindCoop.Server.Contracts.BubbleSnapshot[step.Bubbles.Count];

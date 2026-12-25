@@ -27,6 +27,7 @@
     <Compile Include="..\..\ModApi\ModEndpointRegistry.cs" Link="ModEndpointRegistry.cs" />
     <Compile Include="..\..\ModApi\ModItemScopeClient.cs" Link="ModItemScopeClient.cs" />
     <Compile Include="..\..\Sync\Items\ItemStateGate.cs" Link="Sync\ItemStateGate.cs" />
+    <Compile Include="..\..\Sync\Items\ShoreDropWitness.cs" Link="Sync\ShoreDropWitness.cs" />
     <Compile Include="..\..\Sync\Items\ItemResultProgress.cs" Link="Sync\ItemResultProgress.cs" />
     <Compile Include="..\..\Runtime\UI\CrewMenu.cs" Link="Runtime\CrewMenu.cs" />
     <Compile Include="..\..\Runtime\UI\StableList.cs" Link="Runtime\StableList.cs" />

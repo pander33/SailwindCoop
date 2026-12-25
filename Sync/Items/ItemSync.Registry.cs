@@ -274,14 +274,14 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogWarning("[ItemSync] Failed to index cached items for rejoin: " + e.Message); }
         }
 
-        private static HashSet<int> CachedLocalItemIds()
+        private static HashSet<int> CachedLocalItemIds(bool failClosed = false)
         {
             var ids = new HashSet<int>();
             try
             {
                 if (_fBoatCachedItems == null)
                     _fBoatCachedItems = typeof(BoatLocalItems).GetField("cachedItems", BindingFlags.NonPublic | BindingFlags.Instance);
-                if (_fBoatCachedItems == null) return ids;
+                if (_fBoatCachedItems == null) return failClosed ? null : ids;
                 foreach (var localItems in UnityEngine.Object.FindObjectsOfType<BoatLocalItems>())
                 {
                     var list = _fBoatCachedItems.GetValue(localItems) as List<SavePrefabData>;
@@ -289,7 +289,11 @@ namespace SailwindCoop.Sync
                     foreach (var data in list) if (data != null) ids.Add(data.instanceId);
                 }
             }
-            catch (Exception e) { Plugin.Logger.LogWarning("[ItemSync] Failed to read cached items: " + e.Message); }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[ItemSync] Failed to read cached items: " + e.Message);
+                if (failClosed) return null;
+            }
             return ids;
         }
 
@@ -297,6 +301,7 @@ namespace SailwindCoop.Sync
         {
             if (OlderThanManagedCarrier(msg.InstanceId, msg.Revision) || BlocksNativeLampLegacyItem(msg.InstanceId) ||
                 BlocksNativeLampLegacyItem(msg.CrateId)) return;
+            if (TryApplyNearbyShoreSnapshot(msg, fromPeer)) return;
             if (ItemDedicatedBridge.IsDedicatedServerRestorePush(msg, fromPeer))
             {
                 // Lure grants allocate fresh IDs; they are not explicit revocations of tombstones.

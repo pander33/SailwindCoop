@@ -15,6 +15,124 @@ internal static partial class Program
         void Case(string name, Action<LegacyProfileFixture> check) =>
             Test("HostThisGame T21: " + name, () => WithRuntimeAssembly(a => check(new LegacyProfileFixture(a, root))));
 
+        Case("only the exact sole server-advertised Embedded host option can select automatically", f =>
+        {
+            var session = f.CreateDedicatedSession();
+            Type optionType = f.Asm.GetType("SailwindCoop.Net.SpawnOptionDto", true);
+            Type optionsType = f.Asm.GetType("SailwindCoop.Net.SpawnOptionsMsg", true);
+            object option = Activator.CreateInstance(optionType);
+            object packet = Activator.CreateInstance(optionsType);
+            f.SetField(packet,"DefaultRegion",(byte)1);
+            f.SetField(option,"Region",(byte)1);
+            f.SetField(option,"OptionId",(byte)1);
+            void Options(params object[] entries)
+            {
+                var array = Array.CreateInstance(optionType, entries.Length);
+                for (int i=0; i<entries.Length; ++i) array.SetValue(entries[i],i);
+                f.SetField(packet,"Options",array);
+            }
+            void Check(bool expectAuto, bool expectMalformed)
+            {
+                object[] args = { packet, null, false };
+                bool actual = (bool)f.Invoke(session,"TryGetEmbeddedHostSpawnOption",args);
+                Assert(actual==expectAuto && (bool)args[2]==expectMalformed &&
+                    (!actual || ReferenceEquals(args[1],option)),
+                    "wrong embedded spawn classification");
+            }
+            Options(option); Check(false,false); // ordinary RegionStarter
+            f.SetField(option,"Kind",(byte)1); Check(false,false); // ordinary CrewVessel
+            f.SetField(option,"Kind",(byte)2); Check(true,false);
+            Options(option,Activator.CreateInstance(optionType)); Check(false,true);
+            Options(option); f.SetField(option,"OptionId",(byte)2); Check(false,true);
+            f.SetField(option,"OptionId",(byte)1); f.SetField(option,"Region",(byte)2); Check(false,true);
+            f.SetField(option,"Region",(byte)1); f.SetField(option,"VesselId",Guid.NewGuid()); Check(false,true);
+            f.SetField(option,"VesselId",Guid.Empty); f.SetField(option,"BoatIndex",(ushort)1); Check(false,true);
+            f.SetField(option,"BoatIndex",(ushort)0); Check(true,false);
+        });
+        Case("Embedded auto selects the existing readable profile or fresh character once, never an unreadable one", f =>
+        {
+            string dir = f.MakeDir("auto-profile");
+            var overlay = new OverlayFixture(f.Asm);
+            var source = f.Make0145Profile(new[] { 777,-9,23,1 },1,new[] { 50,1,2,3 },
+                new[] { new LegacyProfileFixture.BeltSpec(0,88,1f,1f,0), new LegacyProfileFixture.BeltSpec(4,98765,1f,2f,0) });
+            overlay.Fill(source,9);
+            string primary = Path.Combine(dir,"coop_profile.dat");
+            byte[] before = f.WriteBinaryProfile(primary,source);
+            var readable = f.Read(dir, resolveName: n => n==98765 ? "Old Mod Lantern" : null);
+            var missing = f.Read(f.MakeDir("auto-missing"));
+            string badDir=f.MakeDir("auto-damaged");
+            File.WriteAllBytes(Path.Combine(badDir,"coop_profile.dat"),new byte[]{1,2,3});
+            var unreadable=f.Read(badDir);
+            Assert(f.Status(readable)=="Readable" && f.Status(missing)=="Missing" && f.Status(unreadable)=="Unreadable",
+                "fixture profile status");
+            Type optionType=f.Asm.GetType("SailwindCoop.Net.SpawnOptionDto",true);
+            Type optionsType=f.Asm.GetType("SailwindCoop.Net.SpawnOptionsMsg",true);
+            var decisions=f.Asm.GetType("SailwindCoop.Sync.LegacyProfileDecision",true);
+            foreach (var profile in new[]{readable,missing,unreadable,null})
+            {
+                var session=f.CreateDedicatedSession(); var boot=f.Get(session,"Bootstrap");
+                Guid actor=Guid.NewGuid();
+                f.SetSessionContext(session,"embedded-auto",99UL,actor,"WaitingSpawnSelection",false,false,true,false,beginJoinAttempt:true);
+                var option=Activator.CreateInstance(optionType); var packet=Activator.CreateInstance(optionsType);
+                f.SetField(option,"Kind",(byte)2); f.SetField(option,"OptionId",(byte)1);
+                var opts=Array.CreateInstance(optionType,1);opts.SetValue(option,0);
+                f.SetField(packet,"Options",opts); f.SetField(packet,"AllowOldCharacters",profile!=null);
+                void Arm()
+                {
+                    f.SetSessionContext(session,"embedded-auto",99UL,actor,"WaitingSpawnSelection",false,false,true,false);
+                    f.SetProp(session,"PendingSpawnOptions",packet);
+                    f.SetProp(session,"PendingLegacyProfile",profile);
+                    f.SetProp(session,"PendingLegacyDecision",Enum.Parse(decisions,
+                        profile==null || ReferenceEquals(profile,missing) ? "NotApplicable" : "Undecided"));
+                }
+                Arm();
+                object[] args={option,null};
+                bool succeeded=(bool)f.Invoke(session,"TrySelectEmbeddedHostSpawn",args);
+                if (ReferenceEquals(profile,unreadable))
+                {
+                    Assert(!succeeded && ((string)args[1]).Contains("could not be read") &&
+                        f.Get(session,"State").ToString()=="WaitingSpawnSelection", "unreadable profile must not silently spawn fresh");
+                    continue;
+                }
+                Assert(succeeded && f.Get(session,"State").ToString()=="LoadingBootstrap" &&
+                    f.Get(session,"PendingSpawnOptions")==null, "automatic offer left a spawn picker active");
+                object Journal()=>f.Invoke(boot,"GetLegacyGuestPersonalSource","embedded-auto",99UL,actor);
+                Assert((Journal()!=null)==ReferenceEquals(profile,readable),"wrong legacy journal source");
+                if(ReferenceEquals(profile,readable))
+                    Assert(((string)f.Get(session,"_automaticEmbeddedSpawnWarning")).Contains("Old Mod Lantern"),
+                        "skipped unknown item warning not retained for playing");
+                Arm(); object[] replay={option,null};
+                Assert(!(bool)f.Invoke(session,"TrySelectEmbeddedHostSpawn",replay) &&
+                    (Journal()!=null)==ReferenceEquals(profile,readable),"repeat offer replaced the accepted legacy source");
+            }
+            Assert(File.ReadAllBytes(primary).SequenceEqual(before),"legacy source file changed");
+            Assert(File.ReadAllBytes(Path.Combine(badDir,"coop_profile.dat")).SequenceEqual(new byte[]{1,2,3}),"unreadable source file changed");
+        });
+        Case("authenticated receive auto picks only Embedded offers, ordinary server retains native picker", f =>
+        {
+            Type optionType=f.Asm.GetType("SailwindCoop.Net.SpawnOptionDto",true);
+            Type optionsType=f.Asm.GetType("SailwindCoop.Net.SpawnOptionsMsg",true);
+            var msgType=Enum.Parse(f.Asm.GetType("SailwindCoop.Net.MsgType",true),"SpawnOptions");
+            foreach (byte kind in new byte[]{0,1,2})
+            {
+                var session=f.CreateDedicatedSession();
+                f.SetSessionContext(session,"authenticated-world",7UL,Guid.NewGuid(),"LoadingBootstrap",
+                    false,false,true,false,beginJoinAttempt:true);
+                f.SetProp(session,"SessionId",701UL);
+                f.SetProp(session,"AssignedNetId",12u);
+                // Synthetic proof of a verified template; no real user profile path
+                // is used because this server did not offer legacy import.
+                f.SetField(f.Get(session,"Bootstrap"),"_cachedTemplateBytes",new byte[]{7});
+                var option=Activator.CreateInstance(optionType); var packet=Activator.CreateInstance(optionsType);
+                f.SetField(option,"Kind",kind); f.SetField(option,"OptionId",(byte)1);
+                var opts=Array.CreateInstance(optionType,1);opts.SetValue(option,0);
+                f.SetField(packet,"Options",opts);
+                f.Invoke(session,"HandleMessage",msgType,packet,null);
+                Assert(f.Get(session,"State").ToString()==(kind==2?"LoadingBootstrap":"WaitingSpawnSelection") &&
+                    (kind==2? f.Get(session,"PendingSpawnOptions")==null : ReferenceEquals(packet,f.Get(session,"PendingSpawnOptions"))),
+                    "actual receive path left an automatic picker or changed an ordinary Dedicated selection");
+            }
+        });
         Case("missing profile gives Missing status and leaves spawn choice unchanged", f =>
         {
             string dir = f.MakeDir("missing");
@@ -485,6 +603,11 @@ internal static partial class Program
                 !CallsDirect(boot, "Reset", "ClearLegacyGuestPersonalSource") &&
                 CallsDirect(boot, "OnJoinBootstrapEnd", "GetLegacyGuestPersonalSource"),
                 "session and bootstrap wire persistent-until-Playing legacy guest import in exact order");
+            Assert(OrderedCalls(session, "HandleMessage", "TryGetEmbeddedHostSpawnOption", "ClearLegacyGuestPersonalSource",
+                "TrySelectEmbeddedHostSpawn") &&
+                OrderedCalls(session, "TrySelectEmbeddedHostSpawn", "ChooseBringLegacyCharacter", "SelectSpawnOption") &&
+                CallsDirect(session, "HandleMessage", "EndLink"),
+                "automatic receive must validate the typed option, reuse T21 and end a failed choice instead of waiting for F8");
         });
 
         Case("3D menu legacy prompt layout fits 4 currencies, belt count, up to 5 unknown prefabs and long Rule 8 error without truncation", f =>

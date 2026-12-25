@@ -162,7 +162,8 @@ namespace SailwindCoop.WorldServer
             bool claimPrivateImport = false,
             LegacyCharacterImportDto legacyCharacter = null,
             ItemCatalogService itemCatalog = null,
-            Func<int, bool> isExtraKnownPrefab = null)
+            Func<int, bool> isExtraKnownPrefab = null,
+            Guid directedEmbeddedOwner = default)
         {
             createdNewVessel = false;
             affectedVessel = null;
@@ -254,7 +255,41 @@ namespace SailwindCoop.WorldServer
                 }
 
                 var host = HostCrewRecord.Read(_db);
-                if (host != null && host.OwnerPlayerId != playerId)
+                if (directedEmbeddedOwner != Guid.Empty)
+                {
+                    // The auth path supplied a live exact owner publication, not a
+                    // SpawnSelect coordinate. Resolve its current committed support under
+                    // this transaction lock, then serialize that concrete anchor in the
+                    // same ordinary/legacy spawn WAL record as the rest of the character.
+                    if (isSingle || host == null || host.OwnerPlayerId != directedEmbeddedOwner ||
+                        host.OwnerPlayerId == playerId || host.CrewId == Guid.Empty ||
+                        !_db.Players.TryGetValue(directedEmbeddedOwner, out var hostPlayer) ||
+                        !hostPlayer.HasCompletedInitialSpawn || hostPlayer.CrewId != host.CrewId ||
+                        !_db.Crews.ContainsKey(host.CrewId) || !WorldServerHost.IsReasonablePos(hostPlayer.SupportPos) ||
+                        hostPlayer.SupportPos == Vector3.zero)
+                        return false;
+                    spawnPos = hostPlayer.SupportPos;
+                    // SupportRot is not updated by player position packets in all frames.
+                    // Start upright in the chosen native frame; no unverified direction or position offset.
+                    spawnRot = Quaternion.identity;
+                    if (hostPlayer.SupportKind == SupportAnchorKind.Vessel)
+                    {
+                        if (hostPlayer.SupportPos.sqrMagnitude >= 10000f || hostPlayer.SupportVesselId == Guid.Empty ||
+                            !_db.Vessels.TryGetValue(hostPlayer.SupportVesselId, out var support) || support.IsStored ||
+                            support.BoatIndex != hostPlayer.SupportBoatIndex || support.OwnerCrewId != host.CrewId)
+                            return false;
+                        spawnAboardVessel = true;
+                        spawnVesselId = support.VesselId;
+                        spawnBoatIdx = support.BoatIndex;
+                        affectedVessel = support;
+                    }
+                    else if (hostPlayer.SupportKind != SupportAnchorKind.Shore ||
+                        hostPlayer.SupportVesselId != Guid.Empty || hostPlayer.SupportBoatIndex != 0)
+                        return false;
+                    claimPrivateImport = false;
+                    grantStarterBoat = true;
+                }
+                else if (host != null && host.OwnerPlayerId != playerId)
                 {
                     // Do not complete a first guest spawn before the owner's imported crew exists.
                     // The owner's next join completes the pending import and enables retry.

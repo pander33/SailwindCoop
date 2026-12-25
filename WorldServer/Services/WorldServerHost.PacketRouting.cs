@@ -243,6 +243,7 @@ namespace SailwindCoop.WorldServer
                         if (!(Protocol.ReadBody(type, itemReader) is ItemRequestMsg action) ||
                             RequiresScopedAuthorityV1 && !itemReader.EndOfData ||
                             !Database.Players.ContainsKey(session.PlayerId)) return;
+                        SupersedeLeaderlessShoreRelease(session, action);
                         bool frozen = IsDeckAuthorityPending(action.Frame == CoordFrame.Boat ? action.BoatIndex : (ushort)0,
                             (uint)Math.Max(0, action.InstanceId), (uint)Math.Max(0, action.CrateId));
                         if (frozen || session.BeltWithdrawal != null)
@@ -268,6 +269,9 @@ namespace SailwindCoop.WorldServer
                             if (action.Action == ItemAction.Inventory && action.InventorySlot == -1 &&
                                 item.Placement == ItemPlacementKind.PlayerBelt && item.HolderPlayerId == session.PlayerId)
                                 RestoreBeltReplicaForWithdrawal(dualBubble, session, item);
+                            if (dualBubble.LeaderNetId == 0 && itemReader.EndOfData && (action.Action == ItemAction.Inventory ||
+                                action.Action == ItemAction.Pickup || action.Action == ItemAction.Drop))
+                                ObserveLeaderlessShoreRelease(session, dualBubble, item, action, payload, channel, method);
                             if (action.Action == ItemAction.Drop && item.MissionIndex >= 0)
                                 ObserveMissionRelease(session, dualBubble, item, action);
                             if (action.Action == ItemAction.Inventory || action.Action == ItemAction.Drop || action.Action == ItemAction.Pickup)

@@ -350,6 +350,26 @@ namespace SailwindCoop.WorldServer
             return seat.Owner != null ? ownerKey : player != _origin.OwnerPlayerId;
         }
 
+        internal bool IsGuestSession(WorldClientSession session)
+        {
+            var seat = session == null ? null : Find(session.SessionId);
+            return seat?.GuestsOf != null && seat.Owner == null && IsExactSession(seat, session);
+        }
+
+        // Guest spawning must use the exact currently published owner of this seat,
+        // never merely a world provenance record or a claimed network address.
+        internal bool TryGetPublishedOwnerForGuest(WorldClientSession guest, out WorldClientSession owner)
+        {
+            owner = null;
+            var seat = guest == null ? null : Find(guest.SessionId);
+            var publication = seat?.GuestsOf;
+            if (publication == null || seat.Owner != null || !IsExactSession(seat, guest) ||
+                !CanAdvance(seat) || !IsExactSession(seat, guest) || !IsPublishedServerOwner(publication))
+                return false;
+            owner = publication.Owner.Seat.Session;
+            return owner != null && owner.PlayerId == _origin.OwnerPlayerId && owner.PlayerId != guest.PlayerId;
+        }
+
         private bool IsExactSession(Seat seat, WorldClientSession session) =>
             seat != null && !seat.ServerRetired && session != null && ReferenceEquals(seat.Session, session) &&
             seat.SessionId == session.SessionId && session.Routing.PeerSessionId == seat.SessionId &&

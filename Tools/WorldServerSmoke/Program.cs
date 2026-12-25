@@ -231,6 +231,11 @@ internal static partial class Program
         Test("Dedicated carrier ages agree in warm state, cold bootstrap and restart", () => TestCanonicalCargoAge(tempRoot));
         Test("Dedicated stale loose-item poses cannot undo a newer anchor", () => TestLooseItemPoseOrder(tempRoot));
         Test("Dedicated public hand identity survives rejoin, merge and belt withdrawal", () => TestDedicatedPublicHands(tempRoot));
+        Test("Leaderless shore release self receipt needs the exact native witness", TestLeaderlessShoreWitness);
+        Test("Leaderless shore release reaches the elected other simulator once", () => TestLeaderlessShoreRelease(tempRoot, false));
+        Test("Leaderless shore release reaches the newly elected holder once", () => TestLeaderlessShoreRelease(tempRoot, true));
+        Test("Leaderless shore release from a canonical belt reaches another simulator in order", () => TestLeaderlessShoreRelease(tempRoot, false, true));
+        Test("Leaderless shore release from a canonical belt crosses self election in order", () => TestLeaderlessShoreRelease(tempRoot, true, true));
         Test("Scoped public hand baseline is sent after the matching live grant", () => TestScopedPublicHandAfterGrant(tempRoot));
         Test("A split leader and the demoted merge observer receive a stationary companion hand after assignment", () => TestSplitPublicHands(tempRoot));
         Test("Item structural ancestry follows the exact container root and rejects broken edges", TestStructuralItemAncestry);

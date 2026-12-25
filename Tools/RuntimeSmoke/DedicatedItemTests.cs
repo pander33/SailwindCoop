@@ -41,6 +41,30 @@ internal static class DedicatedItemTests
 
     internal static void Run(Action<string, Action> test)
     {
+        test("Nearby stationary shore snapshots hydrate only a missing authoritative item", () =>
+        {
+            var policy = typeof(ItemDisappearancePolicy).GetMethod("CanHydrateColdShore",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            Check(policy != null, "missing cold-shore hydration policy");
+            bool Eligible(params object[] args) => (bool)policy.Invoke(null, args);
+            Check(Eligible(true, true, true, false), "near live shore row with no replica must hydrate");
+            Check(!Eligible(false, true, true, false) && !Eligible(true, false, true, false) &&
+                  !Eligible(true, true, false, false) && !Eligible(true, true, true, true),
+                "foreign, stale/tombstoned, far or already reserved replica must not hydrate");
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+            bool Calls(string method, string target) => items.Methods.Any(m => m.Name == method &&
+                m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == target));
+            Check(Calls("OnSpawnObject", "TryApplyNearbyShoreSnapshot") &&
+                  Calls("TryApplyNearbyShoreSnapshot", "IsServerPushInDedicated") &&
+                  Calls("TryApplyNearbyShoreSnapshot", "CanHydrateColdShore") &&
+                  Calls("TryApplyNearbyShoreSnapshot", "CachedLocalItemIds") &&
+                  Calls("TryApplyNearbyShoreSnapshot", "Active") &&
+                  Calls("TryApplyNearbyShoreSnapshot", "MayRecreateLostProjection") &&
+                  Calls("TryApplyNearbyShoreSnapshot", "BindClientSpawn") &&
+                  Calls("TryApplyNearbyShoreSnapshot", "SpawnClientItem"),
+                "cold recovery must be wired to the actual dedicated snapshot dispatch and preserve native identities");
+        });
         test("Verified current spawn repairs an evicted replica at its new position, not its old one", () =>
         {
             Check(ItemDisappearancePolicy.ProjectionPoseInReach(true, true, false), "near current authority spawn blocked by distant eviction");

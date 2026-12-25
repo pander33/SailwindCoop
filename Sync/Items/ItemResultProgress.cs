@@ -20,6 +20,9 @@ namespace SailwindCoop.Sync
         internal static bool SpawnNotOlder(uint revision, long tick, uint minimumRevision, long minimumTick)
             => revision > minimumRevision || (revision == minimumRevision && tick >= minimumTick);
 
+        internal static bool CanHydrateColdShore(bool authoritative, bool liveCurrent, bool near, bool reserved)
+            => authoritative && liveCurrent && near && !reserved;
+
         internal static bool ProjectionPoseInReach(bool validatedSpawn, bool spawnInReach, bool oldProjectionInReach)
             => validatedSpawn ? spawnInReach : oldProjectionInReach;
     }

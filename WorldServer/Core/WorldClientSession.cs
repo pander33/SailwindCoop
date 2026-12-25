@@ -150,6 +150,7 @@ namespace SailwindCoop.WorldServer
         internal bool HasBetterPortsForMissionPolicy;
         public ushort AboardBoatIndex;
         internal DeferredBeltWithdrawal BeltWithdrawal;
+        internal List<LeaderlessShoreRelease> LeaderlessShoreDrops;
         internal List<WorldServerHost.WaterCustodyIntent> WaterBeltIntents, WaterMoveIntents;
         internal List<PublicHandSample> PublicHands;
         public Vector3 PendingTeleportTargetPos;

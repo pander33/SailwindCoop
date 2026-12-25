@@ -1418,6 +1418,25 @@ namespace SailwindCoop.WorldServer
                     CompleteAutomaticInitialSpawn(session, logicNowMs, wallNowMs);
                     return;
                 }
+                // An explicit Embedded guest seat means one internal host-directed option.
+                // Keep the legacy payload exchange for capable clients, while old noninteractive
+                // clients join the same authoritative support without a legacy payload.
+                if (IsDirectedEmbeddedGuest(session))
+                {
+                    if (session.SupportsInteractiveSpawn)
+                    {
+                        session.Stage = PeerJoinStage.WaitingSpawnChoice;
+                        session.SpawnChoiceStartedMs = Math.Max(1L, logicNowMs);
+                        _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                            BuildDirectedEmbeddedGuestOffer(session));
+                    }
+                    else
+                    {
+                        if (DeferScopedInitialSpawn(session, selection: null, logicNowMs)) return;
+                        CompleteAutomaticInitialSpawn(session, logicNowMs, wallNowMs);
+                    }
+                    return;
+                }
                 if (session.SupportsInteractiveSpawn &&
                     string.Equals(Config.NormalizedSpawnPolicy, ServerConfig.SpawnPolicyPlayerChoice, StringComparison.Ordinal))
                 {
@@ -1452,6 +1471,11 @@ namespace SailwindCoop.WorldServer
 
         private void CompleteAutomaticInitialSpawn(WorldClientSession session, long logicNowMs, long wallNowMs)
         {
+            if (IsDirectedEmbeddedGuest(session))
+            {
+                CompleteDirectedEmbeddedGuestSpawn(session, null, logicNowMs, wallNowMs);
+                return;
+            }
             if (!CompletePlayerSpawnAndNotify(session, 0, Database.StartRegion, Guid.Empty, logicNowMs, wallNowMs,
                 preserveExistingWorldSpawn: ShouldPreserveImportedSpawn(session.PlayerId, 0, Database.StartRegion),
                 automatic: true))
@@ -1606,8 +1630,69 @@ namespace SailwindCoop.WorldServer
         private SpawnOptionsMsg BuildSpawnOptionsMsg(PlayerRecord joiner)
             => BuildSpawnOptionsMsgForSession(null, joiner);
 
+        private bool IsDirectedEmbeddedGuest(WorldClientSession session) =>
+            _embeddedGuestAdmission?.IsGuestSession(session) == true;
+
+        private int DirectedEmbeddedOfferRegion => Math.Max(0, Math.Min(2, Database.StartRegion));
+
+        private SpawnOptionsMsg BuildDirectedEmbeddedGuestOffer(WorldClientSession session)
+        {
+            byte region = (byte)DirectedEmbeddedOfferRegion;
+            // Do not write host world/deck coordinates or the selected vessel into the offer.
+            // Legacy-aware clients need the offer to read a local file, not to choose a spawn.
+            // Even when ledger capacity is exhausted, a readable legacy profile must fail at
+            // commit rather than be silently replaced by a fresh character.
+            return new SpawnOptionsMsg
+            {
+                CrewMode = 0, DefaultRegion = region, AllowOldCharacters = true,
+                ExtraKnownPrefabs = CollectExtraKnownBeltPrefabs(session),
+                Options = new[] { new SpawnOptionDto
+                {
+                    OptionId = 1, Kind = SpawnOptionDto.KindEmbeddedHost, Region = region,
+                    VesselId = Guid.Empty, BoatIndex = 0, Title = "Join host", CurrencyRegion = region,
+                } },
+            };
+        }
+
+        private void RefuseDirectedGuestSpawn(WorldClientSession session, string detail)
+        {
+            DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked, detail);
+            OnPeerDisconnected(session.SessionId, "directed-guest-spawn-denied");
+        }
+
+        private void CompleteDirectedEmbeddedGuestSpawn(WorldClientSession session, LegacyCharacterImportDto legacy,
+            long logicNowMs, long wallNowMs)
+        {
+            // Both the immediate and deferred scoped paths repeat the admission check,
+            // then sample the owner publication and current server profile at commit time.
+            if (!ContinueEmbeddedReadyJoin(session)) return;
+            if (_embeddedGuestAdmission == null ||
+                !_embeddedGuestAdmission.TryGetPublishedOwnerForGuest(session, out var owner) ||
+                owner.PendingTeleportVesselId != Guid.Empty || owner.PendingTeleportGuardUntilMs > logicNowMs ||
+                !Database.Players.TryGetValue(owner.PlayerId, out var ownerProfile) ||
+                owner.AboardBoatIndex != ownerProfile.SupportBoatIndex)
+            {
+                RefuseDirectedGuestSpawn(session, "The host's current position is not available. Wait for the host and reconnect.");
+                return;
+            }
+            if (legacy != null &&
+                (!Database.Players.TryGetValue(session.PlayerId, out var guest) ||
+                 !CanOfferOldCharacterImport(session, guest) || !LegacyCharacterImport.Validate(legacy, out _)))
+            {
+                RefuseDirectedGuestSpawn(session, "Your earlier co-op character cannot be imported now. No new character was created.");
+                return;
+            }
+            int region = WorldPortCatalog.FindNearestPort(owner.Routing.RealPos, out var nearest, out _)
+                ? nearest.Region : DirectedEmbeddedOfferRegion;
+            if (!CompletePlayerSpawnAndNotify(session, 0, region, Guid.Empty, logicNowMs, wallNowMs,
+                automatic: true, legacyCharacter: legacy, directedEmbeddedOwner: owner.PlayerId)) return;
+            BeginBootstrapForSession(session, logicNowMs);
+        }
+
         private SpawnOptionsMsg BuildSpawnOptionsMsgForSession(WorldClientSession session, PlayerRecord joiner)
         {
+            if (IsDirectedEmbeddedGuest(session))
+                return BuildDirectedEmbeddedGuestOffer(session);
             var options = new List<SpawnOptionDto>();
             bool isSingle = Config.IsSingleCrewMode;
             var host = HostCrewRecord.Read(Database);
@@ -1784,6 +1869,23 @@ namespace SailwindCoop.WorldServer
 
         private void ApplySpawnSelection(WorldClientSession session, SpawnSelectMsg msg, long logicNowMs, long wallNowMs)
         {
+            if (!ContinueEmbeddedReadyJoin(session)) return;
+            if (IsDirectedEmbeddedGuest(session))
+            {
+                if (msg.Kind != SpawnOptionDto.KindEmbeddedHost || msg.OptionId != 1 ||
+                    msg.Region != DirectedEmbeddedOfferRegion || msg.VesselId != Guid.Empty)
+                {
+                    RefuseDirectedGuestSpawn(session, "The hosted guest must use the server-directed host spawn.");
+                    return;
+                }
+                CompleteDirectedEmbeddedGuestSpawn(session, msg.LegacyCharacter, logicNowMs, wallNowMs);
+                return;
+            }
+            if (msg.Kind == SpawnOptionDto.KindEmbeddedHost)
+            {
+                RefuseDirectedGuestSpawn(session, "No server-directed Embedded host spawn was offered.");
+                return;
+            }
             int kind = msg.Kind == 1 ? 1 : 0;
             int region;
             if (kind == 1)
@@ -1876,7 +1978,8 @@ namespace SailwindCoop.WorldServer
             long wallNowMs,
             bool preserveExistingWorldSpawn = false,
             bool automatic = false,
-            LegacyCharacterImportDto legacyCharacter = null)
+            LegacyCharacterImportDto legacyCharacter = null,
+            Guid directedEmbeddedOwner = default)
         {
             if (!ContinueEmbeddedReadyJoin(session)) return false;
             if (!Economy.CompleteInitialPlayerSpawn(
@@ -1891,7 +1994,8 @@ namespace SailwindCoop.WorldServer
                 claimPrivateImport: legacyCharacter == null && MayClaimPrivateImport(session.PlayerId, session.IdentityPubKeyHex),
                 legacyCharacter: legacyCharacter,
                 itemCatalog: ItemCatalog,
-                isExtraKnownPrefab: prefab => IsWorldContentPrefab(prefab) || IsManagedConsumablePrefab(session, prefab)))
+                isExtraKnownPrefab: prefab => IsWorldContentPrefab(prefab) || IsManagedConsumablePrefab(session, prefab),
+                directedEmbeddedOwner: directedEmbeddedOwner))
             {
                 if (!automatic && session.Stage == PeerJoinStage.WaitingSpawnChoice &&
                     Database.Players.TryGetValue(session.PlayerId, out PlayerRecord retry))
@@ -1900,7 +2004,8 @@ namespace SailwindCoop.WorldServer
                 }
                 else
                 {
-                    DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked, "Starter spawn unavailable.");
+                    DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked, directedEmbeddedOwner == Guid.Empty
+                        ? "Starter spawn unavailable." : "The host support or your character could not be committed. No new character was created. Reconnect when the host is ready.");
                     OnPeerDisconnected(session.SessionId, "spawn-denied");
                 }
                 return false;

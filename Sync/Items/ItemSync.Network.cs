@@ -8,6 +8,9 @@ namespace SailwindCoop.Sync
 {
     public sealed partial class ItemSync
     {
+        private readonly ShoreDropWitness _ownShoreDrops = new ShoreDropWitness();
+        internal void ObserveShoreDropRoute(uint bubble, uint epoch, uint leader) => _ownShoreDrops.Assigned(bubble, epoch, leader);
+
         public void NotifyPickup(GoPointer pointer, PickupableItem pickup)
         {
             if (InteractionContext.Suppressed) return;
@@ -217,6 +220,11 @@ namespace SailwindCoop.Sync
                     msg.CargoIndex = -2; // settle without leaking a stale proxy velocity
                 }
                 e.DropWithoutProxyVelocity = false;
+                var coop = Runtime.CoopBehaviour.Instance;
+                var auth = coop?.Authority;
+                if (auth != null) _ownShoreDrops.Remember(msg, e, coop.Dedicated, SessionGateway.LocalNetId(),
+                    auth.ActiveBubbleId, auth.ActiveBubbleEpoch, auth.LeaderNetId == 0, Time.unscaledTime,
+                    coop.Dedicated.JoinTicket, GetTrackedRevision(e.InstanceId));
             SessionGateway.Send(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
             SetHolder(e, SessionGateway.LocalNetId());  // keep ApplyRemote off until the host sends the free state
             ResetItemPose(e);
@@ -228,6 +236,7 @@ namespace SailwindCoop.Sync
                 e.PendingDropPos = msg.Pos;
                 e.PendingDropRot = msg.Rot;
                 e.PendingDropVel = msg.Vel;
+                e.DropShape = DropProxyFootprint.Capture(item);
                 e.PendingDropUntil = Time.unscaledTime + 0.60f;
             }
             SetPuppet(item, true);    // wait for the host's authoritative free pose
@@ -313,11 +322,33 @@ namespace SailwindCoop.Sync
             if (!SessionGateway.IsBubbleLeader()) return;
 
             uint actor = SessionGateway.SenderNetId();
-            if (actor == 0 || actor == SessionGateway.LocalNetId()) return;
+            if (actor == 0) return;
+            if (actor == SessionGateway.LocalNetId())
+            {
+                var coop = Runtime.CoopBehaviour.Instance;
+                if ((msg.Action != ItemAction.Drop && msg.Action != ItemAction.Pickup && msg.Action != ItemAction.Inventory) ||
+                    coop?.Dedicated?.IsServerPeer(fromPeer) != true || _tombstones.Contains(msg.InstanceId) ||
+                    coop.Dedicated.ItemLedger.IsTombstoned((uint)msg.InstanceId) ||
+                    !_byInstanceId.TryGetValue(msg.InstanceId, out var e) || !IsCurrentItemEntry(e) || e.Item == null) return;
+                msg = _ownShoreDrops.TakeOriginals(msg, e, coop.Dedicated, coop.Dedicated.JoinTicket, actor,
+                    coop.Authority.ActiveBubbleId, coop.Authority.ActiveBubbleEpoch, e.LastLocalRequest, GetTrackedRevision(e.InstanceId),
+                    e.HolderNetId == actor && e.InventorySlot < 0 && !LocalHand(e.Item) && !InPersonalInventory(e.Item) &&
+                    !DeckAuthorityHeld(e), Time.unscaledTime, out var withdrawal, out var pickup);
+                if (msg == null) return;
+                if (withdrawal != null) ApplyAcceptedItemRequest(withdrawal, fromPeer, actor, exactEntry:e);
+                if (pickup != null) ApplyAcceptedItemRequest(pickup, fromPeer, actor, exactEntry:e);
+                ApplyAcceptedItemRequest(msg, fromPeer, actor, exactEntry:e);
+                if (IsCurrentItemEntry(e) && e.HolderNetId == 0 && e.AckRequester == actor && e.AckRequest == msg.RequestId)
+                {
+                    e.Gate.Cancel(actor,msg.RequestId,actor);
+                    e.PendingDrop = e.PendingDropHandover = false;
+                }
+                return;
+            }
             ApplyAcceptedItemRequest(msg, fromPeer, actor);
         }
 
-        private void ApplyAcceptedItemRequest(ItemRequestMsg msg, LiteNetLib.NetPeer fromPeer, uint actor, bool replayOrdered = false)
+        private void ApplyAcceptedItemRequest(ItemRequestMsg msg, LiteNetLib.NetPeer fromPeer, uint actor, bool replayOrdered = false, ItemEntry exactEntry = null)
         {
             // Ready-ping (InstanceId == 0): a client finished loading and asks for the full item set so
             // it can match/remap its own copies to host ids. Reply with a SpawnObject for every item.
@@ -350,7 +381,9 @@ namespace SailwindCoop.Sync
                     FlushRestoredItems();
                 }
             }
-            var e = pose || consume ? HostLookup(msg.InstanceId, msg.PrefabIndex) : null;
+            if (exactEntry != null && (!IsCurrentItemEntry(exactEntry) || exactEntry.InstanceId != msg.InstanceId ||
+                exactEntry.PrefabIndex != msg.PrefabIndex || exactEntry.Item == null)) return;
+            var e = exactEntry ?? (pose || consume ? HostLookup(msg.InstanceId, msg.PrefabIndex) : null);
             if (consume && e != null && _destroyingItems.Contains(e.Item)) return;
             if (!IsCurrentItemEntry(e))
             {
@@ -1133,6 +1166,7 @@ namespace SailwindCoop.Sync
                 msg.CrateId == 0 && msg.CargoPort < 0 && !msg.Attached && !msg.Nailed &&
                 e.PendingDropFrame == msg.Frame &&
                 (msg.Frame != CoordFrame.Boat || e.PendingDropBoatIndex == msg.BoatIndex);
+            var keptDropShape = keepPendingDrop ? e.DropShape : null;
             bool freePendingCancel = e.PendingDrop && !keepPendingDrop && e.Item != null &&
                 msg.HolderNetId == 0 && msg.InventorySlot < 0 && msg.CrateId == 0 &&
                 msg.CargoPort < 0 && !msg.Attached && !msg.Nailed;
@@ -1140,7 +1174,11 @@ namespace SailwindCoop.Sync
             if (!attachmentChanged && frameChanged && msg.HolderNetId != 0)
                 e.Net.Clear();
             else if (frameChanged || attachmentChanged) ResetItemPose(e);
-            if (keepPendingDrop) e.PendingDrop = true;
+            if (keepPendingDrop)
+            {
+                e.PendingDrop = true;
+                e.DropShape = keptDropShape;
+            }
             else if (freePendingCancel)
             {
                 e.PendingDropHandover = true;
@@ -1369,6 +1407,13 @@ namespace SailwindCoop.Sync
             if (e == null || e.Item == null) return;
             if (SessionGateway.IsBubbleMember() && !_hostIds.Contains(e.InstanceId)) return;
             var msg = BuildRequest(e, action, _clock.ServerTick);
+            if (reliable && (action == ItemAction.Inventory || action == ItemAction.Pickup))
+            {
+                var coop = Runtime.CoopBehaviour.Instance;
+                if (coop?.Authority != null && coop.Dedicated != null)
+                    _ownShoreDrops.RememberPart(msg,e,coop.Dedicated,coop.Dedicated.JoinTicket,SessionGateway.LocalNetId(),
+                        coop.Authority.ActiveBubbleId,Time.unscaledTime);
+            }
             SessionGateway.Send(msg, reliable ? LiteNetLib.DeliveryMethod.ReliableOrdered : LiteNetLib.DeliveryMethod.Unreliable);
         }
 

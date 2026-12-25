@@ -439,6 +439,10 @@ namespace SailwindCoop.WorldServer
         {
             if (sp == null)
                 return false;
+            // Raw relay packets use the same transport peer as server pushes.
+            // Reject the server-only recovery discriminator before any peer
+            // snapshot may mutate the ledger or be forwarded to another player.
+            if (NearbyShoreHydrationSnapshot.IsSnapshot(sp)) return false;
             if (sp.Kind != (byte)NetObjKind.Item || sp.InstanceId <= 0 || sp.PrefabIndex <= 0)
                 return true;
             if (BlocksNativeLampPlacement((uint)sp.InstanceId) ||
@@ -1307,6 +1311,126 @@ namespace SailwindCoop.WorldServer
                     Pos = entry.Pos,
                     RemainingMs = (int)(entry.ExpiresAtLogicMs - logicNowMs),
                 });
+            }
+        }
+
+        internal const float NearbyShoreHydrationRadius = 120f;
+        private const int ShoreHydrationSendBudget = 24, ShoreHydrationScanBudget = 512;
+        private sealed class ShoreHydrationCursor
+        {
+            public uint Bubble;
+            public Vector3 Viewer;
+            public long ScanAgainAt;
+            public int Next, GridOffset;
+            public readonly List<uint> Rows = new List<uint>();
+        }
+        private readonly Dictionary<WorldClientSession, ShoreHydrationCursor> _shoreHydration =
+            new Dictionary<WorldClientSession, ShoreHydrationCursor>();
+        private long _nextShoreHydrationAt;
+
+        private static bool IsLooseShoreHydrationRoot(ItemRecord item)
+            => item != null && item.ItemId != 0 && item.ItemId <= int.MaxValue && item.PrefabIndex > 0 &&
+               item.ItemRevision != 0 && item.Placement == ItemPlacementKind.WorldShore && item.IsSold && !item.Nailed &&
+               item.ParentItemId == 0 && item.VesselId == Guid.Empty && item.HolderPlayerId == Guid.Empty &&
+               !HasNonWorldSceneMetadata(item.SceneKey) && item.NativeSocket == NativeSocketKind.None && !item.NativeWall.HasValue &&
+               IsReasonablePos(item.LocalPos) && IsFinite(item.LocalRot);
+
+        internal static bool IsNearbyShoreHydrationItem(ItemRecord item, Vector3 viewer)
+            => IsLooseShoreHydrationRoot(item) && IsReasonablePos(viewer) &&
+                (item.LocalPos - viewer).sqrMagnitude <= NearbyShoreHydrationRadius * NearbyShoreHydrationRadius;
+
+        private static int HydrationCell(float v) => (int)Math.Floor(v / NearbyShoreHydrationRadius);
+        private static long HydrationCellKey(int x, int z) => ((long)x << 32) | (uint)z;
+        private Dictionary<long, List<ItemRecord>> BuildShoreHydrationGrid()
+        {
+            var grid = new Dictionary<long, List<ItemRecord>>();
+            foreach (var item in Database.Items.Values)
+            {
+                if (!IsLooseShoreHydrationRoot(item)) continue;
+                long key = HydrationCellKey(HydrationCell(item.LocalPos.x), HydrationCell(item.LocalPos.z));
+                if (!grid.TryGetValue(key, out var rows)) grid[key] = rows = new List<ItemRecord>();
+                rows.Add(item);
+            }
+            return grid;
+        }
+
+        // At most nine cells, 512 candidates, 512 retained IDs per viewer. A
+        // rotating offset lets every row in an unusually crowded port be seen.
+        private static void FillNearbyShoreHydrationRows(ShoreHydrationCursor cursor,
+            Dictionary<long, List<ItemRecord>> grid, Vector3 viewer, long nowMs)
+        {
+            var cells = new List<List<ItemRecord>>(9);
+            int x = HydrationCell(viewer.x), z = HydrationCell(viewer.z), total = 0;
+            for (int dx = -1; dx <= 1; dx++)
+                for (int dz = -1; dz <= 1; dz++)
+                    if (grid.TryGetValue(HydrationCellKey(x + dx, z + dz), out var rows))
+                    { cells.Add(rows); total += rows.Count; }
+            cursor.Rows.Clear();
+            cursor.Next = 0;
+            if (total == 0) { cursor.GridOffset = 0; cursor.ScanAgainAt = nowMs + 15000; return; }
+            int start = cursor.GridOffset % total, examined = 0;
+            int budget = Math.Min(ShoreHydrationScanBudget, total);
+            // The interval can wrap once. Skipping entire buckets is O(9).
+            for (int pass = 0; pass < 2 && examined < budget; pass++)
+            {
+                int skip = pass == 0 ? start : 0;
+                foreach (var rows in cells)
+                {
+                    if (skip >= rows.Count) { skip -= rows.Count; continue; }
+                    for (int i = skip; i < rows.Count && examined < budget; i++, examined++)
+                        if (IsNearbyShoreHydrationItem(rows[i], viewer)) cursor.Rows.Add(rows[i].ItemId);
+                    skip = 0;
+                    if (examined >= budget) break;
+                }
+            }
+            cursor.GridOffset = (start + examined) % total;
+            cursor.ScanAgainAt = nowMs + (total > budget ? 1000 : 15000);
+        }
+
+        // The authority may have loaded a native cargo item long before a distant
+        // joiner's scene did, and a stationary row emits no new pose. Replay the
+        // durable current root identity after entering range or changing bubble,
+        // never the entire global save manifest. Retry occasionally after scene load.
+        private void PumpNearbyShoreHydration(long nowMs)
+        {
+            if (nowMs < _nextShoreHydrationAt) return;
+            _nextShoreHydrationAt = nowMs + 1000;
+            foreach (var obsolete in new List<WorldClientSession>(_shoreHydration.Keys))
+                if (obsolete.Stage != PeerJoinStage.Playing ||
+                    !_sessionsByNetId.TryGetValue(obsolete.NetId, out var active) || !ReferenceEquals(active, obsolete))
+                    _shoreHydration.Remove(obsolete);
+            Dictionary<long, List<ItemRecord>> grid = null; // one global scan at most per pump
+            foreach (var session in _sessionsByNetId.Values)
+            {
+                if (session.Stage != PeerJoinStage.Playing || session.Routing.BubbleId == 0 ||
+                    !Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out var bubble) ||
+                    !bubble.MemberNetIds.Contains(session.NetId)) continue;
+                if (bubble.LeaderNetId == 0) { _shoreHydration.Remove(session); continue; }
+                if (!_shoreHydration.TryGetValue(session, out var cursor))
+                    _shoreHydration[session] = cursor = new ShoreHydrationCursor();
+                Vector3 viewer = session.Routing.RealPos;
+                if (!IsReasonablePos(viewer)) continue;
+                bool moved = cursor.Bubble != bubble.BubbleId || (cursor.Viewer - viewer).sqrMagnitude > 40f * 40f;
+                if (moved || (cursor.Next >= cursor.Rows.Count && nowMs >= cursor.ScanAgainAt))
+                {
+                    if (moved) cursor.GridOffset = 0;
+                    cursor.Bubble = bubble.BubbleId;
+                    cursor.Viewer = viewer;
+                    FillNearbyShoreHydrationRows(cursor, grid ??= BuildShoreHydrationGrid(), viewer, nowMs);
+                }
+                int sent = 0, examined = 0;
+                while (cursor.Next < cursor.Rows.Count && sent < ShoreHydrationSendBudget && examined++ < 64)
+                {
+                    uint id = cursor.Rows[cursor.Next++];
+                    if (!Database.Items.TryGetValue(id, out var item) || !IsNearbyShoreHydrationItem(item, viewer)) continue;
+                    var snapshot = BuildDirectItemSpawnMsg(item, null);
+                    // Ordinary authoritative snapshot; unlike explicit baseline restore
+                    // this cannot revive a retired client incarnation or reset a live pose.
+                    snapshot.IsBaselineItem = false;
+                    snapshot.Tick = Database.ServerTick;
+                    SendItemMessageToPeer(session, snapshot, BuildOwnershipMessage(item));
+                    sent++;
+                }
             }
         }
 

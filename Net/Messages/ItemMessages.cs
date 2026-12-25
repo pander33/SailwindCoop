@@ -270,6 +270,18 @@ namespace SailwindCoop.Net
     /// <see cref="NetObjKind"/> tag (only <c>Item</c> is used today; the field keeps the
     /// channel open for non-item spawns later).
     /// </summary>
+    // Reserved for a WorldServer-originated, current loose shore row. Peer
+    // manifests use the world NoBoat sentinel (65535); flag combination is not
+    // an explicit baseline restoration and cannot revoke a tombstone.
+    internal static class NearbyShoreHydrationSnapshot
+    {
+        internal static bool IsSnapshot(SpawnObjectMsg msg) => msg != null && msg.IsSnapshot && !msg.IsBaselineItem &&
+            msg.Kind == (byte)NetObjKind.Item && msg.Frame == CoordFrame.World && msg.BoatIndex == 0 &&
+            msg.InstanceId > 0 && msg.PrefabIndex > 0 && msg.Revision != 0 && msg.Sold && !msg.Nailed && !msg.Attached &&
+            msg.HolderNetId == 0 && msg.CrateId == 0 && msg.CargoPort < 0 && msg.InventorySlot < 0 &&
+            msg.AuthorRequester == 0 && msg.AuthorRequestId == 0 && msg.Requester == 0 && msg.RequestId == 0;
+    }
+
     public sealed class SpawnObjectMsg : INetMessage
     {
         public uint AuthorRequester;

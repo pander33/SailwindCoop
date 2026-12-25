@@ -33,6 +33,8 @@ internal static partial class Program
 
     private static void RunM4EmbeddedGuestAdmissionTests(string parent)
     {
+        Test("Embedded directed first guest spawn is bound to the current published owner and exact support",
+            () => TestEmbeddedDirectedGuestSpawn(parent));
         Test("M4 explicit loopback guest start checks the exact candidate and capacity before opening or binding",
             () => TestM4EmbeddedGuestPreparation(parent));
         Test("M4 owner reserves the first ordinary seat; a full world allows only its scoped owner replacement",
@@ -60,6 +62,96 @@ internal static partial class Program
         Test("M4 canonical LAN bind gates LanHost advertisement on owner publication/lock/stop and ListSummaries is strictly read-only",
             () => TestM4EmbeddedLanBindAndOwnedWorldList(parent));
         Test("M4 session passcode and player limit cannot relax the saved world policy", TestEmbeddedSessionRestrictions);
+    }
+
+    private static void TestEmbeddedDirectedGuestSpawn(string parent)
+    {
+        foreach (bool aboard in new[] { false, true })
+        {
+            using var f = new M4EmbeddedGuestHarness(parent, "embedded-directed-" + aboard, maximum: 3);
+            var a = f.PublishFirstOwner(out _);
+            var owner = f.Host.Database.Players[f.A.PlayerId];
+            var crew = f.Host.Database.Crews[owner.CrewId];
+            var ownerMoney = (int[])owner.Currencies.Clone();
+            var b = f.Hello(2, f.B);
+            f.Send(b, new ModSyncResultMsg { Decision = ModSyncDecision.Proceed });
+            f.Send(b, new TemplateRequestMsg { TemplateSha256 = f.Host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
+            var offer = f.Sent<SpawnOptionsMsg>(2).Single();
+            Assert(offer.AllowOldCharacters && offer.Options.Length == 1 && offer.Options[0].Kind == SpawnOptionDto.KindEmbeddedHost &&
+                offer.Options[0].OptionId == 1 && offer.Options[0].VesselId == Guid.Empty && offer.Options[0].BoatIndex == 0,
+                "Embedded guest receives only the server-directed host option, never regional choices");
+            var p = f.Host.Database.Players[f.B.PlayerId];
+            Assert(!p.HasCompletedInitialSpawn, "offer does not complete spawn before legacy decision");
+            // Move the host after the offer: guest spawn is resolved at commit, not at offer time.
+            Guid vesselId = Guid.Empty;
+            ushort boatIndex = 0;
+            Vector3 current = new Vector3(-43626f, 4f, -44073f);
+            if (aboard)
+            {
+                var vr = new VesselRecord
+                {
+                    VesselId = Guid.NewGuid(), PrefabIndex = 10, BoatIndex = 10, Generation = 1,
+                    OwnerCrewId = crew.CrewId, OriginalOwnerPlayerId = owner.PlayerId,
+                    RealPos = current, Rot = new Quaternion(0f, .6f, 0f, .8f)
+                };
+                f.Host.Database.Vessels.Add(vr.VesselId, vr);
+                f.Host.Database.VesselByBoatIndex.Add(vr.BoatIndex, vr.VesselId);
+                crew.OwnedVesselIds.Add(vr.VesselId);
+                vesselId = vr.VesselId;
+                boatIndex = vr.BoatIndex;
+                a.Routing.RealPos = current;
+                current = new Vector3(2f, 3f, -1.5f);
+            }
+            f.Send(a, new PlayerStateMsg { NetId = a.NetId, Frame = aboard ? CoordFrame.Boat : CoordFrame.World,
+                BoatIndex = boatIndex, Pos = current, Rot = Quaternion.identity, Vel = Vector3.zero });
+            Assert(owner.SupportPos.Equals(current) && owner.SupportBoatIndex == boatIndex, "real host pose accepted");
+            int vessels = f.Host.Database.Vessels.Count;
+            var legacy = aboard ? SampleLegacyPayload(withDebt: true) : null;
+            var opt = offer.Options[0];
+            f.Send(b, new SpawnSelectMsg { OptionId = opt.OptionId, Kind = opt.Kind, Region = opt.Region,
+                VesselId = opt.VesselId, LegacyCharacter = legacy });
+            Assert(p.HasCompletedInitialSpawn && p.SupportPos.Equals(current) && p.SupportBoatIndex == boatIndex &&
+                p.SupportVesselId == vesselId && p.SupportKind == owner.SupportKind &&
+                f.Host.Database.Vessels.Count == vessels && p.CrewId == owner.CrewId && p.StarterBoatGranted,
+                "guest joins the host's current support in the same spawn without a new ship");
+            Assert(ownerMoney.SequenceEqual(owner.Currencies) && owner.SupportPos.Equals(current), "guest spawn cannot mutate owner");
+            if (legacy != null)
+                Assert(legacy.Currencies.SequenceEqual(p.Currencies) && p.Food == legacy.Food && p.BeltItemIds[0] != 0 &&
+                    LegacyCharacterImport.HasImported(f.Host.Database, p.PlayerId), "legacy character and exact support share one spawn");
+            else
+                Assert(!LegacyCharacterImport.HasImported(f.Host.Database, p.PlayerId), "missing profile remains a new character");
+            long committed = (long)f.Host.Database.LastOperationId;
+            f.Send(b, new SpawnSelectMsg { OptionId = opt.OptionId, Kind = opt.Kind, Region = opt.Region,
+                VesselId = opt.VesselId, LegacyCharacter = legacy });
+            Assert((long)f.Host.Database.LastOperationId == committed, "duplicate automatic selection cannot grant twice");
+            var key = ScopedSent(f.Transport.Wire, b.SessionId, ScopedAuthorityOp.JoinBegin).Single();
+            Assert(ScopedAuthorityWire.TryKey(key, out var scope), "guest receives bootstrap");
+            ScopedSceneReady(f.Host, scope);
+            f.Apply(b, ScopedFence(f.Transport.Wire, scope));
+            // Returning guest retains his own point even after the host moves.
+            p.SupportPos = aboard ? new Vector3(1f, 2f, 1f) : current + new Vector3(1f, 0f, 1f);
+            Vector3 returning = p.SupportPos;
+            f.Host.OnPeerDisconnected(b.SessionId, "directed-guest-reconnect");
+            var next = f.Hello(3, f.B);
+            f.Apply(next, f.ReachFence(next));
+            Assert(f.Sent<SpawnOptionsMsg>(3).Length == 0 && p.SupportPos.Equals(returning),
+                "returning character skips both choices and retains its persisted point");
+        }
+
+        using (var f = new M4EmbeddedGuestHarness(parent, "embedded-directed-forged", maximum: 3))
+        {
+            var a = f.PublishFirstOwner(out _);
+            var b = f.Hello(2, f.B);
+            f.Send(b, new ModSyncResultMsg { Decision = ModSyncDecision.Proceed });
+            f.Send(b, new TemplateRequestMsg { TemplateSha256 = f.Host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
+            int before = f.Host.Database.Vessels.Count;
+            f.Send(b, new SpawnSelectMsg { OptionId = 1, Kind = 0, Region = 2, VesselId = Guid.NewGuid(),
+                LegacyCharacter = SampleLegacyPayload() });
+            Assert(!f.Host.Database.Players[f.B.PlayerId].HasCompletedInitialSpawn &&
+                f.Host.Database.Vessels.Count == before &&
+                !LegacyCharacterImport.HasImported(f.Host.Database, f.B.PlayerId) &&
+                a.Stage == PeerJoinStage.Playing, "forged regional/boat authority cannot mutate a directed spawn");
+        }
     }
 
     private static void TestEmbeddedSessionRestrictions()
@@ -359,7 +451,7 @@ internal static partial class Program
         f.Send(b, new ModSyncResultMsg { Decision = ModSyncDecision.Proceed });
         f.Send(b, new TemplateRequestMsg { TemplateSha256 = f.Host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
         var option = f.Transport.Wire.Sent.Where(p => p.SessionId == b.SessionId).Select(p => p.Msg)
-            .OfType<SpawnOptionsMsg>().Single().Options.First(o => o.Kind == 0);
+            .OfType<SpawnOptionsMsg>().Single().Options.Single(o => o.Kind == SpawnOptionDto.KindEmbeddedHost);
         ulong cut = f.Host.Database.LastOperationId;
         int vessels = f.Host.Database.Vessels.Count;
         hasOwnerLink = false;
@@ -838,7 +930,8 @@ internal static partial class Program
             EmbeddedWorldOrigin.RecordNew(seed, A.PlayerId, ownerKey);
             var profile = seed.GetOrCreatePlayer(A.PlayerId, "A", "npc:auto|scoped");
             profile.SupportKind = SupportAnchorKind.Shore;
-            profile.SupportPos = Vector3.zero;
+            // A published fixture owner must have a real support point for directed first guests.
+            profile.SupportPos = new Vector3(-43634f, 4f, -44085f);
             profile.HasCompletedInitialSpawn = true;
             using (var writer = new CheckpointWriter(world))
             {
@@ -907,7 +1000,8 @@ internal static partial class Program
             var options = Sent<SpawnOptionsMsg>(peer.SessionId).SingleOrDefault();
             if (options != null)
             {
-                var spawn = options.Options.First(o => o.Kind == 0);
+                var spawn = options.Options.SingleOrDefault(o => o.Kind == SpawnOptionDto.KindEmbeddedHost)
+                    ?? options.Options.First(o => o.Kind == 0);
                 Send(peer, new SpawnSelectMsg
                     { OptionId = spawn.OptionId, Kind = spawn.Kind, Region = spawn.Region, VesselId = spawn.VesselId });
             }
@@ -941,7 +1035,7 @@ internal static partial class Program
 
         internal void Send(WorldClientSession peer, INetMessage message) => ScopedSend(Host, peer.SessionId, message);
         internal int Count<T>(uint sid) where T : class, INetMessage => Sent<T>(sid).Length;
-        private T[] Sent<T>(uint sid) where T : class, INetMessage =>
+        internal T[] Sent<T>(uint sid) where T : class, INetMessage =>
             Transport.Wire.Sent.Where(p => p.SessionId == sid).Select(p => p.Msg).OfType<T>().ToArray();
 
         public void Dispose()

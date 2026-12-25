@@ -147,6 +147,7 @@ namespace SailwindCoop.Runtime
                     _session.WaveSlewer.Clear();
                 _session.PruneScopedOffers();
                 _session.FarBoats.OnAssignment();
+                CoopBehaviour.Instance?.Items?.ObserveShoreDropRoute(authority.ActiveBubbleId, authority.ActiveBubbleEpoch, authority.LeaderNetId);
                 bool itemProducerChanged = oldBubble != authority.ActiveBubbleId || oldLeader != authority.LeaderNetId;
                 if (_session.SupportsScopedItemStreams && authority.HasBubbleAssignment &&
                     (itemProducerChanged || oldEpoch != authority.ActiveBubbleEpoch))

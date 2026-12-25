@@ -2083,8 +2083,11 @@ namespace SailwindCoop.Net
 
     public sealed class SpawnOptionDto
     {
+        // Same option record/wire shape. This one server-defined option means join
+        // the currently published Embedded owner's support, not a client-selected vessel.
+        public const byte KindEmbeddedHost = 2;
         public byte OptionId;
-        public byte Kind; // 0 = RegionStarter, 1 = CrewVessel
+        public byte Kind; // 0 = RegionStarter, 1 = CrewVessel, 2 = server-directed Embedded host
         public byte Region;
         public Guid VesselId;
         public ushort BoatIndex;

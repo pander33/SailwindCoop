@@ -198,6 +198,107 @@ namespace SailwindCoop.Sync
 
         private static bool FiniteProjectionValue(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
 
+        // A non-baseline, direct world-frame snapshot is a server witness of a
+        // current loose shore row, not a tombstone revocation or a leader's pose
+        // manifest. It also recovers the item for the current leader if the native
+        // scene discarded it before our registry observed the loaded identity.
+        private bool TryApplyNearbyShoreSnapshot(SpawnObjectMsg msg, NetPeer peer)
+        {
+            if (!NearbyShoreHydrationSnapshot.IsSnapshot(msg) ||
+                peer == null || !SessionGateway.IsServerPushInDedicated(peer)) return false;
+
+            var coop = Runtime.CoopBehaviour.Instance;
+            if (!SessionGateway.IsGameplayConnected() || coop?.Authority?.HasBubbleAssignment != true || coop.Authority.LeaderNetId == 0 ||
+                !GameState.playing || GameState.currentlyLoading || !_baselineReady || !CoordSpace.Ready) return true;
+            var id = msg.InstanceId;
+            var ledger = coop.Dedicated?.ItemLedger;
+            bool liveCurrent = ledger != null && ledger.TryGet((uint)id, out var row) && !row.IsTombstone &&
+                row.Revision == msg.Revision && row.BoatIndex == 0 && row.ParentItemId == 0 &&
+                GetTrackedRevision(id) <= msg.Revision;
+            if (!liveCurrent || _tombstones.Contains(id) || _localClaimed.Contains(id) || _serverBeltIds.Contains(id) ||
+                _restoringItems.ContainsKey(id) || _pendingDedicatedBootstrapSpawns.TryGet(id, out _) ||
+                _pendingBootstrapMemberships.TryGet(id, out _)) return true;
+            if (_pendingStates.TryGetValue(id, out var state) &&
+                !ItemDisappearancePolicy.SpawnNotOlder(msg.Revision, msg.Tick, state.Revision, state.Tick) ||
+                _pendingSpawns.TryGetValue(id, out var spawn) &&
+                !ItemDisappearancePolicy.SpawnNotOlder(msg.Revision, msg.Tick, spawn.Revision, spawn.Tick)) return true;
+
+            var camera = Camera.main;
+            bool near = camera != null && LooseSpawnFrameAllowed(msg) &&
+                (camera.transform.position - CoordSpace.RealToLocal(msg.Pos)).sqrMagnitude <=
+                    SailwindCoop.WorldServer.WorldServerHost.NearbyShoreHydrationRadius *
+                    SailwindCoop.WorldServer.WorldServerHost.NearbyShoreHydrationRadius;
+            if (!near) return true;
+            if (_byInstanceId.TryGetValue(id, out var existing))
+            {
+                // An existing exact native replica is never moved/rendered twice by this
+                // replay. Don't bind a local pickup or pending operation as free cargo.
+                if (existing != null && existing.PrefabIndex == msg.PrefabIndex && IsCurrentItemEntry(existing) &&
+                    !_pendingClientItems.Contains(existing.Item) && !IsOperationCreated(existing.Item) &&
+                    !existing.PendingDrop && existing.HolderNetId == 0 && existing.InventorySlot < 0 &&
+                    !LocalHand(existing.Item) && !InPersonalInventory(existing.Item))
+                    RecordHostSharedId(id);
+                return true;
+            }
+            // A saved identity with a different prefab means a conflicting generation;
+            // never remap it or evict cached native objects to manufacture this replica.
+            foreach (var saved in _saveIdentity.Entries)
+                if (saved.Key == id && saved.Value != msg.PrefabIndex) return true;
+            if (_projectionLosses.TryGet(id, out var loss))
+            {
+                // The verified newest pose and native destroy end-of-frame fence
+                // still apply to this same ID, even on a direct server replay.
+                ObserveProjectionSpawn(msg, peer);
+                if (!ReferenceEquals(loss.VerifiedSpawn, msg) || !MayRecreateLostProjection(id, msg.PrefabIndex, loss, msg))
+                    return true;
+            }
+            var cached = CachedLocalItemIds(failClosed: true);
+            bool reserved = SaveablePrefab.existingInstanceIds?.Contains(id) == true || cached == null || cached.Contains(id);
+            if (!ItemDisappearancePolicy.CanHydrateColdShore(true, liveCurrent, near, reserved)) return true;
+            // Awake can precede the network index, and a native object in that
+            // window must not be remapped or cloned (even with a mismatched prefab).
+            foreach (var other in ShipItemRegistry.Active())
+                if (other != null && InstanceIdOf(other) == id) return true;
+            using (InteractionContext.Begin(InteractionSource.Baseline))
+            {
+                var item = SpawnClientItem(id, msg.PrefabIndex, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot,
+                    msg.Amount, msg.Health, msg.Sold, msg.Nailed);
+                if (item == null) return true;
+                var bound = BindClientSpawn(item, id, msg.PrefabIndex, confirmedGrant: true);
+                if (bound == null || bound.Item != item || bound.PrefabIndex != msg.PrefabIndex)
+                {
+                    _destroyingItems.Add(item);
+                    try { item.GetComponent<SaveablePrefab>()?.Unregister(); }
+                    catch (Exception e) { Plugin.Logger.LogWarning("[ItemSync] Failed to unregister unbound shore item: " + e.Message); }
+                    UnityEngine.Object.Destroy(item.gameObject);
+                    return true;
+                }
+                RecordHostSharedId(id);
+                _saveIdentity.Add(id, msg.PrefabIndex);
+                _lastLoadedSaveIdentity.Add(id, msg.PrefabIndex);
+                _seededServerRevisions[id] = msg.Revision;
+                _projectionLosses.Remove(id);
+                bound.Revision = Math.Max(bound.Revision, msg.Revision);
+                ApplyScalarState(item, msg.Amount, msg.Health, msg.Sold, msg.Nailed);
+                ApplyMissionIndex(item, id, msg.MissionIndex);
+                ItemComponents.RestoreSavedValues(item, new SailwindCoop.WorldServer.ItemRecord {
+                    Amount = msg.Amount, Health = msg.Health, ExtraValues = msg.Extras });
+                if (!SessionGateway.IsBubbleLeader())
+                {
+                    var initial = new ItemStateMsg {
+                        InstanceId = id, PrefabIndex = msg.PrefabIndex, Revision = msg.Revision, Tick = msg.Tick,
+                        Frame = msg.Frame, BoatIndex = BoatLocator.NoBoat, Pos = msg.Pos, Rot = msg.Rot,
+                        Amount = msg.Amount, Health = msg.Health, Sold = true, CargoPort = -1, InventorySlot = -1,
+                        Extras = msg.Extras, Details = msg.Details };
+                    if (TryApplyItemState(initial) != ItemApplyStatus.Applied) QueueState(initial);
+                }
+                _pendingSpawns.Remove(id);
+                _spawnWait.Remove(id);
+                Remember("nearby shore hydration id=" + id);
+            }
+            return true;
+        }
+
         private bool MayRecreateLostProjection(int id, int prefab, LostItemProjection loss, SpawnObjectMsg spawn)
         {
             if (loss.PrefabIndex != prefab || Time.unscaledTime < loss.ReadyAt) return false;

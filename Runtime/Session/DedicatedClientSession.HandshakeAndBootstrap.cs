@@ -319,6 +319,22 @@ namespace SailwindCoop.Runtime
 
                 case SpawnOptionsMsg spawnOpts:
                     if (!_joinAttempt.Pending) break;
+                    // If the automatic choice was already sent, another picker
+                    // is not a second consent. Never discard the detached local
+                    // journal source from a possibly committed first spawn.
+                    if (_automaticEmbeddedSpawnTicket > 0 && _automaticEmbeddedSpawnTicket == JoinTicket)
+                    {
+                        EndLink("embedded-guest-spawn-repeated", "The host did not accept the automatic guest spawn. Rejoin to retry safely.");
+                        break;
+                    }
+                    bool autoHostSpawn = TryGetEmbeddedHostSpawnOption(spawnOpts, out var autoOption, out bool malformedAuto);
+                    if (malformedAuto || (autoHostSpawn && (State != DedicatedClientState.LoadingBootstrap ||
+                        !Bootstrap.TemplateReady || WorldEpoch == 0UL || string.IsNullOrEmpty(WorldId) ||
+                        SessionId == 0UL || PlayerId == Guid.Empty || AssignedNetId == 0u)))
+                    {
+                        EndLink("embedded-guest-spawn-invalid", "The host sent an invalid automatic guest spawn option.");
+                        break;
+                    }
                     Bootstrap.ClearLegacyGuestPersonalSource(WorldId, WorldEpoch, PlayerId);
                     if (InPlaceReconnectMode)
                     {
@@ -343,6 +359,10 @@ namespace SailwindCoop.Runtime
                         PendingLegacyDecision = LegacyProfileDecision.NotApplicable;
                     }
                     State = DedicatedClientState.WaitingSpawnSelection;
+                    // This is synchronous in the receive batch: the UI never
+                    // observes the automatic path in WaitingSpawnSelection.
+                    if (autoHostSpawn && !TrySelectEmbeddedHostSpawn(autoOption, out string autoFailure))
+                        EndLink("embedded-guest-spawn-unavailable", autoFailure);
                     break;
 
                 case ItemOwnershipMsg ownership when State != DedicatedClientState.LoadingBootstrap && State != DedicatedClientState.WaitingCatchUp:

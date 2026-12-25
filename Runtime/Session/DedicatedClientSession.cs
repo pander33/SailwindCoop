@@ -791,6 +791,7 @@ namespace SailwindCoop.Runtime
                 PendingSpawnOptions = null;
                 PendingLegacyProfile = null;
                 PendingLegacyDecision = LegacyProfileDecision.NotApplicable;
+                _automaticEmbeddedSpawnWarning = "";
                 LatestCrewRoster = null;
                 ItemOwnership.Clear();
                 IsEconomyAuthority = false;
@@ -864,6 +865,7 @@ namespace SailwindCoop.Runtime
             PendingSpawnOptions = null;
             PendingLegacyProfile = null;
             PendingLegacyDecision = LegacyProfileDecision.NotApplicable;
+            _automaticEmbeddedSpawnWarning = "";
             LatestCrewRoster = null;
             _nextVesselRosterRequestAt = 0f;
             ItemOwnership.Clear();
