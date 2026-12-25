@@ -128,6 +128,7 @@
     <Compile Include="..\..\Net\Transport\DedicatedLinkProbeWindow.cs" Link="Net\Transport\DedicatedLinkProbeWindow.cs" />
     <Compile Include="..\..\Net\Transport\DatagramTunnel.cs" Link="Net\Transport\DatagramTunnel.cs" />
     <Compile Include="..\..\Net\Transport\RouterPortMapping.cs" Link="Net\Transport\RouterPortMapping.cs" />
+    <Compile Include="..\..\Runtime\Session\EmbeddedHostController.Internet.cs" Link="EmbeddedHostController.Internet.cs" />
     <Compile Include="..\..\Net\Transport\EmbeddedRelayDatagrams.cs" Link="Net\Transport\EmbeddedRelayDatagrams.cs" />
     <Compile Include="..\..\Net\Transport\EmbeddedRelayAdapter.cs" Link="Net\Transport\EmbeddedRelayAdapter.cs" />
     <Compile Include="..\..\Net\Transport\EmbeddedRelayLifetime.cs" Link="Net\Transport\EmbeddedRelayLifetime.cs" />

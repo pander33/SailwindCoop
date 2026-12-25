@@ -151,6 +151,17 @@ namespace SailwindCoop.Runtime
                 }, _window.ViewCanOpenPreviewRelayInvites));
                 actions.Add(Control(status.Locked ? "Unlock session" : "Lock session", HostPreviewCommand.Lock));
                 actions.Add(Control(status.Paused ? "Resume world" : "Pause world", HostPreviewCommand.Pause));
+                if (_window.PreviewInternetOffered)
+                {
+                    if (_window.PreviewInternetState == InternetAccess.Opening)
+                    {
+                        actions.Add(new Entry(_window.PreviewInternetButton, () => { }, false));
+                        actions.Add(Control("Close to internet", HostPreviewCommand.CloseInternet));
+                    }
+                    else actions.Add(Control(_window.PreviewInternetButton, _window.PreviewInternetCommand));
+                    if (_window.PreviewInternetState == InternetAccess.Open)
+                        actions.Add(Control("Copy address", HostPreviewCommand.CopyInternet));
+                }
                 actions.Add(Control("Save checkpoint", HostPreviewCommand.Save));
             }
             else
@@ -163,7 +174,8 @@ namespace SailwindCoop.Runtime
             }
             PaginateEntries(actions, rows, ref _hostControlsPage, delta => { _hostControlsPage += delta; Refresh(); });
             primary = Control("Save and stop...", HostPreviewCommand.ConfirmStop);
-            return _window.PreviewHostText;
+            return _hostControlsOpen && !string.IsNullOrEmpty(_window.PreviewInternetDetails)
+                ? _window.PreviewInternetDetails : _window.PreviewHostText;
         }
     }
 }

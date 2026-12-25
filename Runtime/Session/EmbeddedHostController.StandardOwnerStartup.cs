@@ -170,6 +170,9 @@ namespace SailwindCoop.Runtime
             {
                 if (!IsCurrent(host)) return false;
                 if (ReferenceEquals(host._directGuestTicket, Owner.Candidate)) host._directGuestSources.Refresh();
+#if EMBEDDED_HOST
+                host._internet.Poll(Owner.Candidate);
+#endif
                 host.PumpSteamRelayToWorld(this);
                 bool ok = host._startCandidates.TryPollOwner(Owner.Candidate,
                     () => host.CanAdvanceOwnerAttempt(Owner, Attempt) && IsCurrent(host),

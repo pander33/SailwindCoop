@@ -10,6 +10,7 @@ internal static partial class Program
         M4OwnerControlsTests.RunHostThisGame(Test);
         EmbeddedRelayGuestRouteTests.RunScope(Test);
         RunRouterPortTests();
+        RunOpenToInternetTests();
         Test("HostThisGame T01: disposing an unpublished slot preserves the original bytes", () => TestUnpublishedHostSlot(root));
         RunHostedSlotBackupTests(root);
         RunHostedSlotLinkTests(root);

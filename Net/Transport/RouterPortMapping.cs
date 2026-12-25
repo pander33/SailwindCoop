@@ -32,6 +32,7 @@ namespace SailwindCoop.Net
         private readonly int _leaseSeconds;
         private Task<RouterPortResult> _opening;
         private Task _worker = Task.CompletedTask;
+        private Task _closing;
         private Task _renew = Task.CompletedTask;
         private bool _disposed, _sharedAddress;
         private int _port;
@@ -49,6 +50,17 @@ namespace SailwindCoop.Net
             _leaseSeconds = leaseSeconds;
         }
         internal IPAddress ExternalAddress { get { lock (_gate) return _external; } }
+
+        // Address and its reason for disappearing must refer to the same renewal.
+        internal RouterPortResult ReadLease(out IPAddress address)
+        {
+            lock (_gate)
+            {
+                address = _external;
+                if (address != null) return RouterPortResult.Opened;
+                return _sharedAddress ? RouterPortResult.SharedAddress : RouterPortResult.Refused;
+            }
+        }
 
         internal Task<RouterPortResult> OpenAsync(int udpPort, CancellationToken stop)
         {
@@ -183,33 +195,39 @@ namespace SailwindCoop.Net
             finally { lock (_gate) _external = null; }
         }
 
-        public void Dispose()
+        // The bounded Dispose wait may expire before the physical deletion. Return the actual
+        // close task so another session cannot race a late deletion using the same IGD key.
+        internal Task CloseAsync()
         {
-            Task opening, cleanup;
             lock (_gate)
             {
-                if (_disposed) return;
+                if (_closing != null) return _closing;
                 _disposed = true;
                 _external = null;
-                opening = _worker;
+                var opening = _worker;
+                return _closing = Task.Run(() => FinishClose(opening));
             }
-            // Never run cancellation callbacks or socket I/O on the game thread.
-            cleanup = Task.Run(async () =>
+        }
+
+        private async Task FinishClose(Task opening)
+        {
+            try
             {
-                try
-                {
-                    _stop.Cancel();
-                    await opening.ConfigureAwait(false);
-                    Task renewal;
-                    Lease owned;
-                    lock (_gate) { renewal = _renew; owned = _lease; _lease = null; }
-                    await renewal.ConfigureAwait(false);
-                    if (owned != null) Cleanup(owned);
-                }
-                catch (Exception ex) { Log("Closing: " + ex.Message); }
-                finally { _stop.Dispose(); }
-            });
-            try { if (!cleanup.Wait(1900)) Log("Gateway did not finish closing before the deadline."); }
+                _stop.Cancel();
+                await opening.ConfigureAwait(false);
+                Task renewal;
+                Lease owned;
+                lock (_gate) { renewal = _renew; owned = _lease; _lease = null; }
+                await renewal.ConfigureAwait(false);
+                if (owned != null) Cleanup(owned);
+            }
+            catch (Exception ex) { Log("Closing: " + ex.Message); }
+            finally { _stop.Dispose(); }
+        }
+
+        public void Dispose()
+        {
+            try { if (!CloseAsync().Wait(1900)) Log("Gateway did not finish closing before the deadline."); }
             catch (Exception ex) { Log("Closing: " + ex.Message); }
         }
 

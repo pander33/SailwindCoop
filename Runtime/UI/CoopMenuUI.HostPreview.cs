@@ -94,7 +94,7 @@ namespace SailwindCoop.Runtime
         }
     }
 
-    internal enum HostPreviewCommand { Lock, Pause, Save, ConfirmStop, Cancel, Stop }
+    internal enum HostPreviewCommand { Lock, Pause, Save, ConfirmStop, Cancel, Stop, OpenInternet, CloseInternet, CopyInternet }
 
     public sealed partial class CoopMenuUI
     {
@@ -123,6 +123,18 @@ namespace SailwindCoop.Runtime
         internal HostPreviewSetup PreviewSetup => _previewSetup;
         internal bool PreviewHosting => _previewHosting;
         internal EmbeddedHostStatus PreviewStatus => _previewStatus;
+        internal bool PreviewInternetOffered => _previewHosting &&
+            EmbeddedInternetSession.CanOffer(_previewStatus.Stage == EmbeddedHostStage.Running, !_previewStatus.LoopbackOnly, _previewStatus.UdpPort);
+        internal InternetAccess PreviewInternetState { get; private set; }
+        internal string PreviewInternetButton => PreviewInternetState switch
+        {
+            InternetAccess.Opening => "Opening...",
+            InternetAccess.Open or InternetAccess.OpenManually => "Close to internet",
+            _ => "Open to internet"
+        };
+        internal HostPreviewCommand PreviewInternetCommand => PreviewInternetState == InternetAccess.Open ||
+            PreviewInternetState == InternetAccess.OpenManually ? HostPreviewCommand.CloseInternet : HostPreviewCommand.OpenInternet;
+        internal string PreviewInternetDetails { get; private set; }
         internal string PreviewHostText
         {
             get
@@ -154,6 +166,17 @@ namespace SailwindCoop.Runtime
             _previewHosting = RecoveryScope == null && _coop.HasCanonicalOwnerSession && _coop.EmbeddedOwnerPlaying;
             _previewStatus = _previewHosting ? _coop.HostActions.ReadStatus() : default;
             _previewScope = _previewHosting ? _coop.CaptureMainMenuExitApproval() : null;
+            var host = _coop.EmbeddedHost;
+            PreviewInternetState = PreviewInternetOffered ? host.Internet : InternetAccess.Closed;
+            PreviewInternetDetails = PreviewInternetOffered ? host.InternetText : "";
+            if (PreviewInternetOffered && !host.InternetPasscodeSet)
+            {
+                // In 3D the first line also carries the page number. Leave space for it;
+                // the following result (including IPv6) and setup hint fit the four-line parchment.
+                PreviewInternetDetails = "Anyone with the address can join.\n" +
+                    (PreviewInternetDetails.Length == 0 ? "" : PreviewInternetDetails + "\n") +
+                    "Set Passcode in Host setup before restarting.";
+            }
             if (!_previewHosting || _previewStop?.Matches(_previewScope) != true) _previewStop = null;
             SnapshotRelayInvitePreview();
         }
@@ -264,6 +287,20 @@ namespace SailwindCoop.Runtime
             }
             switch (action)
             {
+                case HostPreviewCommand.OpenInternet:
+                case HostPreviewCommand.CloseInternet:
+                case HostPreviewCommand.CopyInternet:
+                    var host = _coop.EmbeddedHost;
+                    if (host == null || !PreviewInternetOffered || live.LoopbackOnly || live.UdpPort != displayed.UdpPort ||
+                        host.Internet != PreviewInternetState) return;
+                    if (action == HostPreviewCommand.OpenInternet)
+                    {
+                        if (!host.TryOpenToInternet(out string problem)) _status = problem;
+                    }
+                    else if (action == HostPreviewCommand.CloseInternet) host.CloseToInternet();
+                    else if (host.Internet == InternetAccess.Open && host.InternetEndpoint.Length > 0)
+                        GUIUtility.systemCopyBuffer = host.InternetEndpoint;
+                    break;
                 case HostPreviewCommand.Lock:
                     _status = gateway.TrySetSessionLocked(!live.Locked, out bool locked)
                         ? locked ? "Session locked" : "Session unlocked" : "Cannot change access right now.";
@@ -375,6 +412,17 @@ namespace SailwindCoop.Runtime
             Button(state.Paused ? "Resume world" : "Pause world", HostPreviewCommand.Pause);
             if (ViewCanOpenPreviewRelayInvites && GUILayout.Button("Invite via Steam", _smallButton))
                 OpenPreviewRelayInvites(_previewScope);
+            if (PreviewInternetOffered)
+            {
+                if (!string.IsNullOrEmpty(PreviewInternetDetails)) GUILayout.Label(PreviewInternetDetails, _muted);
+                if (PreviewInternetState == InternetAccess.Opening)
+                {
+                    GUILayout.Label(PreviewInternetButton, _muted);
+                    Button("Close to internet", HostPreviewCommand.CloseInternet);
+                }
+                else Button(PreviewInternetButton, PreviewInternetCommand);
+                if (PreviewInternetState == InternetAccess.Open) Button("Copy address", HostPreviewCommand.CopyInternet);
+            }
             Button("Save checkpoint", HostPreviewCommand.Save);
             Button("Save and stop...", HostPreviewCommand.ConfirmStop);
         }
