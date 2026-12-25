@@ -18,6 +18,7 @@ namespace SailwindCoop.Runtime
 		private readonly List<Entry> _entries = new List<Entry>();
 		private readonly List<string> _drawTexts = new List<string>();
 		private GUIStyle _style;
+		private readonly GUIContent _drawContent = new GUIContent();
 
 		public void Add(string text, float lifetimeSec = LifetimeSec)
 		{
@@ -73,7 +74,7 @@ namespace SailwindCoop.Runtime
 				for (int i = 0; i < _entries.Count; i++)
 					_drawTexts.Add(_entries[i].Text);
 			}
-			if (_drawTexts.Count == 0) return;
+			if (_drawTexts.Count == 0 || Event.current.type != EventType.Repaint) return;
 
 			if (_style == null)
 			{
@@ -82,16 +83,31 @@ namespace SailwindCoop.Runtime
 					fontSize = 14,
 					alignment = TextAnchor.MiddleLeft,
 					wordWrap = true,
+					padding = new RectOffset(12, 12, 9, 9),
+					fixedWidth = 0f,
+					fixedHeight = 0f,
 					normal = { textColor = new Color(0.96f, 0.90f, 0.78f) }
 				};
 			}
 
-			float width = Mathf.Min(380f, Screen.width - 24f);
-			GUILayout.BeginArea(new Rect(Screen.width - width - 12f, 12f, width, 120f));
+			// Measure against the actual wrapping width. Each notice gets its own padded
+			// rectangle, so a multiline hint or additional notice cannot squeeze another.
+			float width = NoticeWidth(Screen.width);
+			if (width <= 0f) return;
+			float x = Screen.width - width - 12f;
+			float y = 12f;
 			for (int i = 0; i < _drawTexts.Count; i++)
-				GUILayout.Label(_drawTexts[i], _style, GUILayout.MinHeight(30f));
-			GUILayout.EndArea();
+			{
+				_drawContent.text = _drawTexts[i];
+				float height = NoticeHeight(_style.CalcHeight(_drawContent, width));
+				GUI.Label(new Rect(x, y, width, height), _drawContent, _style);
+				y = NextNoticeY(y, height);
+			}
 		}
+
+		private static float NoticeWidth(float screenWidth) => Mathf.Max(0f, Mathf.Min(500f, screenWidth - 24f));
+		private static float NoticeHeight(float measuredHeight) => Mathf.Max(42f, Mathf.Ceil(measuredHeight) + 2f);
+		private static float NextNoticeY(float y, float height) => y + height + 6f;
 
 		public void Remove(string text)
 		{
