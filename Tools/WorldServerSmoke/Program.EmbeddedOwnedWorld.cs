@@ -353,6 +353,22 @@ internal static partial class Program
                 missing == EmbeddedOwnerSaveRefusal.DeckCoverage && !stop.HasConfirmedDrain,
                 "the selected owner cannot save without accounting for the canonical map");
             stop.Cancel();
+            Assert(!candidate.TryCaptureOwnerExport(ticket, out _), "a running game is not captured for the owner's slot");
+            Assert(stop.TryPrepare(), "prepare a stop that also writes the owner's slot");
+            OwnerExportSource captured = null;
+            bool recorded = false;
+            Assert(!candidate.TrySaveOwner(ticket, aScope, checkpoint, character, retained, out var slotError, out var slotRefusal,
+                    () =>
+                    {
+                        Assert(candidate.TryCaptureOwnerExport(ticket, out captured), "capture after the owner's state was applied");
+                        throw new IOException("injected slot failure");
+                    }, _ => recorded = true) &&
+                slotError.Contains("injected slot failure") && slotRefusal == EmbeddedOwnerSaveRefusal.None && !recorded &&
+                captured.Owner == playerA && captured.World.Players.ContainsKey(playerB) && captured.World.Players[playerA].Food == 74f &&
+                !stop.HasConfirmedDrain && !stop.RequiresRecovery(prepared: true) && PublishedRoute() && !b.WasDisconnected,
+                "a slot that cannot be written leaves the owner and the guest playing: " + slotRefusal + " / " + slotError);
+            stop.Cancel();
+            character.ConsumeSequence++; // the client numbers every capture anew
             Assert(stop.TryPrepare(), "prepare the still-current owned stop");
             Assert(candidate.TrySaveOwner(ticket, aScope, checkpoint, character, retained, out var error, out var refusal) &&
                 stop.HasConfirmedDrain, "canonical scoped owner retained the stationary map: " + refusal + " / " + error);

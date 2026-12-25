@@ -1,9 +1,25 @@
 using System;
 using System.Diagnostics;
 using SailwindCoop.Net;
+using SailwindCoop.Sync;
 
 namespace SailwindCoop.WorldServer
 {
+    // One detached cut of the hosted world for the owner's own save.
+    internal sealed class OwnerExportSource
+    {
+        internal readonly WorldDatabase World;
+        internal readonly Guid Owner;
+        internal readonly byte[] TemplateBytes;
+
+        internal OwnerExportSource(WorldDatabase world, Guid owner, byte[] templateBytes)
+        {
+            World = world;
+            Owner = owner;
+            TemplateBytes = templateBytes;
+        }
+    }
+
     internal sealed partial class EmbeddedStartCandidates
     {
         private FixedTickCadence _ownerCadence;
@@ -97,13 +113,25 @@ namespace SailwindCoop.WorldServer
 
         internal bool TrySaveOwner(Ticket ticket, ScopedJoinKey scope, BubbleCheckpointMsg vessels,
             PlayerCharacterStateMsg character, EmbeddedWallDeckRetention[] retainedWalls, out string error,
-            out EmbeddedOwnerSaveRefusal refusal)
+            out EmbeddedOwnerSaveRefusal refusal, Func<AtomicSaveFile.PreparedSlot> stageVanilla = null,
+            Action<WorldDatabase> recordStop = null)
         {
             refusal = EmbeddedOwnerSaveRefusal.Candidate;
             error = "The Embedded server is not ready to save.";
             if (!OwnsCandidate(ticket) || _transport?.IsBoundEmbeddedOwnerLoopback != true ||
                 !_host.PreparingStop || !_host.CanPumpEmbeddedWorld || !scope.IsValid) return false;
-            return _host.TrySaveEmbeddedOwner(_transport.RequiredLoopbackOwner, scope, vessels, character, retainedWalls, out error, out refusal);
+            return _host.TrySaveEmbeddedOwner(_transport.RequiredLoopbackOwner, scope, vessels, character, retainedWalls,
+                out error, out refusal, stageVanilla, recordStop);
+        }
+
+        // Only during the prepared stop of this exact world, for its recorded owner.
+        internal bool TryCaptureOwnerExport(Ticket ticket, out OwnerExportSource source)
+        {
+            source = null;
+            if (!OwnsCandidate(ticket) || _transport?.IsBoundEmbeddedOwnerLoopback != true ||
+                !_host.PreparingStop || !_host.CanPumpEmbeddedWorld) return false;
+            source = _host.CaptureOwnerExport(_transport.RequiredLoopbackOwner.OwnerPlayerId);
+            return true;
         }
 
         internal bool TryPollOwner(Ticket ticket, Func<bool> ownsAttempt)
@@ -169,9 +197,13 @@ namespace SailwindCoop.WorldServer
             session.SubscriptionId == scope.Subscription && session.ScopedJoin.Equals(scope) &&
             session.NetId == netId && session.PlayerId == player && session.IdentityPubKeyHex == publicKey;
 
+        internal OwnerExportSource CaptureOwnerExport(Guid owner) =>
+            new OwnerExportSource(CaptureVanillaExportSnapshot(shuttingDown: false), owner, Checkpoints?.TemplateBytes);
+
         internal bool TrySaveEmbeddedOwner(EmbeddedWorldOrigin origin, ScopedJoinKey scope,
             BubbleCheckpointMsg vessels, PlayerCharacterStateMsg character, EmbeddedWallDeckRetention[] retainedWalls,
-            out string error, out EmbeddedOwnerSaveRefusal refusal)
+            out string error, out EmbeddedOwnerSaveRefusal refusal, Func<AtomicSaveFile.PreparedSlot> stageVanilla = null,
+            Action<WorldDatabase> recordStop = null)
         {
             refusal = EmbeddedOwnerSaveRefusal.Origin;
             error = "The final owner state could not be applied. Wait for synchronization and try again.";
@@ -186,7 +218,7 @@ namespace SailwindCoop.WorldServer
             if (!TryApplyEmbeddedClientFlush(origin.OwnerPlayerId, vessels, character, scope.Session, retainedWalls,
                 out refusal, origin, scope)) return false;
             long generation = Checkpoints.CurrentGeneration;
-            if (!TrySaveAndDrainForMenu(hasOwner: true, stageVanilla: null, out error)) return false;
+            if (!TrySaveRecordAndDrain(hasOwner: true, stageVanilla, recordStop, out error)) return false;
             if (Checkpoints.CurrentGeneration <= generation)
             {
                 error = "The hosted stop checkpoint was not confirmed.";

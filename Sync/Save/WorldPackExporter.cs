@@ -606,6 +606,24 @@ namespace SailwindCoop.Sync
                 preserveBackup);
         }
 
+        // The owner's own save after hosting. The caller made the view once and also verifies and records it.
+        // Used lure and crate-seal operations do not refuse here, or such a host could never save and stop. The
+        // hosted world keeps their receipts; the one thing a vanilla save loses is which lure is on a rod.
+        internal static byte[] BuildHostedSave(OwnerExportView view, Guid owner, byte[] templateBytes, byte[] currentSlot,
+            LiveSceneExportOverlay liveOverlay)
+        {
+            WorldDatabase db = view.Database;
+            if (!db.Players.TryGetValue(owner, out PlayerRecord player))
+                throw new InvalidDataException("The hosted world has no record of its owner.");
+            db.Crews.TryGetValue(player.CrewId, out CrewRecord crew);
+            JoinBootstrapData bootstrap = JoinBootstrapCodec.Decode(
+                db.BuildJoinBootstrapRaw(owner, db.ServerTick, fullWorldExport: true));
+            return ClientBootstrapSynthesizer.SynthesizeSaveBytesForExportFromDatabase(templateBytes, bootstrap,
+                currentSlot, liveOverlay, VanillaExportState.ReadModData(db), db.CurrencyRates,
+                VanillaExportState.HasImportedCurrencyRates(db), crew?.SavedMissions ?? new List<MissionEntry>(),
+                ServerModCompatCoordinator.ReadVanillaMarketForExport(db), hostedOwner: true);
+        }
+
         private static byte[] SynthesizeSaveBytesFromDatabase(
             WorldDatabase db,
             byte[] templateBytes,

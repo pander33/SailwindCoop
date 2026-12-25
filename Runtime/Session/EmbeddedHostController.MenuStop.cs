@@ -24,6 +24,7 @@ namespace SailwindCoop.Runtime
             bool Current() => OwnsPublishedCut() && approved() && link.MatchesApproval(this) && OwnsPublishedCut();
             bool CanSample() => MenuStopStillOwned && Current() && MenuStopStillOwned;
             if (!Current()) return false;
+            var slot = BeginHostedSlotWrite(candidate);
             bool WriteStop(out string failure)
             {
                 failure = notReady;
@@ -33,7 +34,7 @@ namespace SailwindCoop.Runtime
                 // The exact scoped update goes directly to the single writer.
                 // Neither a periodic acknowledgment nor a queued send is proof.
                 bool saved = _startCandidates.TrySaveOwner(candidate, scope, vessels, character, retainedWalls,
-                    out failure, out var refusal);
+                    out failure, out var refusal, slot?.Stage, slot?.RecordStop);
                 if (!saved && refusal != EmbeddedOwnerSaveRefusal.None)
                 {
                     try { Plugin.Logger?.LogWarning("[EmbeddedHost] Final owner checkpoint rejected: " + refusal + "."); }

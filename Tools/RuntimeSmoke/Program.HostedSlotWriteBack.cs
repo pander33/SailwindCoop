@@ -1,0 +1,690 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Formatters.Binary;
+using System.Security.Cryptography;
+using SailwindCoop.Sync;
+
+internal static partial class Program
+{
+    private const BindingFlags AnyMember = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+
+    private static void RunHostedSlotWriteBackTests(string root)
+    {
+        void Case(string name, Action<HostedSlotFixture> body) =>
+            Test("HostThisGame T05: " + name, () => WithVanillaSaveTypes((plugin, save) =>
+            {
+                using var f = new HostedSlotFixture(plugin, save, Path.Combine(root, "host-t05-" + Guid.NewGuid().ToString("N")));
+                body(f);
+            }));
+
+        Case("the slot is replaced once, after the backup and the verified checkpoint", f =>
+        {
+            var order = new List<string>();
+            f.Checkpoint(() => order.Add("checkpoint"));
+            f.Publishing = digest =>
+            {
+                Assert(File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && f.Backups().Length == 1, "backup exists, slot is still the old one");
+                f.Published = null;
+                order.Add("publishing:" + digest);
+            };
+            f.AfterPublish = () => order.Add("published:" + HostedSlotFixture.Digest(File.ReadAllBytes(f.Slot)));
+            Assert(f.Stop(out string error), "stop: " + error);
+            string digestNow = HostedSlotFixture.Digest(File.ReadAllBytes(f.Slot));
+            Assert(string.Join("|", order) == "checkpoint|checkpoint|publishing:" + digestNow + "|published:" + digestNow, string.Join("|", order));
+            Assert(digestNow != f.SourceDigest && f.Backups().Length == 1 &&
+                File.ReadAllBytes(f.Backups()[0]).SequenceEqual(f.Original), "one dated backup with the exact old bytes");
+            Assert(!f.Running && f.Drained, "the session is stopped");
+        });
+
+        Case("the written save holds the owner's game and nothing of an online guest", f =>
+        {
+            Assert(f.Stop(out string error), "stop: " + error);
+            object saved = f.ReadSlot();
+            Assert(((int[])f.Get(saved, "playerCurrency")).Take(4).SequenceEqual(new[] { 900, 0, 0, 0 }), "owner's money only");
+            var scenes = ((IEnumerable)f.Get(saved, "savedObjects")).Cast<object>()
+                .Where(o => (bool)f.Get(o, "extraSetting")).Select(o => (int)f.Get(o, "sceneIndex")).ToArray();
+            Assert(scenes.SequenceEqual(new[] { 20 }), "owner's boat only: " + string.Join(",", scenes));
+            var items = ((IEnumerable)f.Get(saved, "savedPrefabs")).Cast<object>().ToDictionary(p => (int)f.Get(p, "instanceId"));
+            Assert(items.Keys.OrderBy(i => i).SequenceEqual(new[] { 701, 702, 703, 704 }), "owner's items only: " + string.Join(",", items.Keys));
+            Assert((int)f.Get(items[701], "inventorySlot") == 1 && (int)f.Get(items[703], "crateId") == 702 &&
+                (int)f.Get(items[702], "itemParentObject") == 20, "belt, crate and deck");
+            var missions = (Array)f.Get(saved, "savedMissions");
+            Assert(missions.Length == 5 && missions.GetValue(2) != null && missions.Cast<object>().Count(m => m != null) == 1 &&
+                (int)f.Get(items[704], "itemMissionIndex") == 2, "the active mission and its crate accepted by the guest");
+
+            object world = f.ReadWorld();
+            Assert(f.Count(world, "Players") == 2 && f.Vessel(world, f.GuestBoat) != null && f.Item(world, 801u) != null &&
+                ((int[])f.Get(f.Player(world, f.Guest), "Currencies"))[0] == 77, "the guest's boat, item and money stay in the world");
+            var left = new object[] { world, null, null };
+            Assert((bool)f.Static("SailwindCoop.WorldServer.HostLeftBehind", "TryRead", left) &&
+                ((Guid[])left[1]).SequenceEqual(new[] { f.GuestBoat }) && ((uint[])left[2]).SequenceEqual(new[] { 801u }),
+                "the world remembers what stayed behind");
+        });
+
+        Case("old missions of the slot do not return when the owner has none", f =>
+        {
+            Assert(((Array)f.Get(f.ReadSlot(), "savedMissions")).GetValue(4) != null, "fixture slot has an old mission");
+            f.ClearMissions();
+            Assert(f.Stop(out string error), "stop: " + error);
+            Assert(((Array)f.Get(f.ReadSlot(), "savedMissions")).Cast<object>().All(m => m == null), "no mission came back from the old slot");
+        });
+
+        // Each refusal leaves the slot byte-identical and the host running. The same host then stops normally.
+        void Refuses(string name, string expected, Action<HostedSlotFixture> arrange, Action<HostedSlotFixture> repair, int backups = 0) =>
+            Case(name + ": slot unchanged, second attempt works", f =>
+            {
+                arrange(f);
+                byte[] before = File.ReadAllBytes(f.Slot);
+                bool stopped = f.Stop(out string error);
+                Assert(!stopped && error.Contains(expected), "wanted \"" + expected + "\", got: " + error);
+                Assert(File.ReadAllBytes(f.Slot).SequenceEqual(before) && f.Running && !f.Drained && !f.Recovery, "slot and session stay: " + error);
+                Assert(f.Backups().Length == backups, "backups: " + f.Backups().Length);
+                Assert(Directory.GetFiles(Path.GetDirectoryName(f.Slot), "*.tmp").Length == 0, "no staged file is left");
+                Assert(f.Vessel(f.Database, f.OwnerBoat) != null && f.Get(f.Vessel(f.Database, f.OwnerBoat), "SimState").ToString() == "Simulated",
+                    "the live boat is not parked");
+                repair(f);
+                Assert(f.Stop(out error) && f.Backups().Length == 1 && f.ReadSlot() != null, "second attempt: " + error);
+            });
+
+        Refuses("first checkpoint fails", "injected checkpoint", f => f.FailCheckpoint(1), f => f.Checkpoint(null));
+        Refuses("final checkpoint fails", "injected checkpoint", f => f.FailCheckpoint(2), f => f.Checkpoint(null), backups: 1);
+        Refuses("the save cannot be built", "injected build", f => f.BuildFailure = new IOException("injected build failure"), f => f.BuildFailure = null);
+        Refuses("the built save differs", "does not match the hosted game (item 702", f => f.Corrupt = 702u, f => f.Corrupt = 0u);
+        Refuses("the backup cannot be written", "slot-backups", f =>
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(f.BackupFolder));
+                File.WriteAllText(f.BackupFolder, "not a folder");
+            }, f => File.Delete(f.BackupFolder));
+        Refuses("dice stakes are open", "dice", f => f.SetDice(true), f => f.SetDice(false));
+        Refuses("the link cannot be written", "injected link", f => f.Publishing = _ => throw new IOException("injected link failure"),
+            f => f.Publishing = null, backups: 1);
+        Case("the slot was changed since hosting began", f =>
+        {
+            byte[] other = f.Original.Concat(new byte[] { 0 }).ToArray();
+            File.WriteAllBytes(f.Slot, other);
+            Assert(!f.Stop(out string error) && error == "This save was changed outside the hosted game. It was not overwritten.", error);
+            Assert(File.ReadAllBytes(f.Slot).SequenceEqual(other) && f.Running && f.Backups().Length == 0, "the foreign save is untouched");
+            File.WriteAllBytes(f.Slot, f.Original);
+            Assert(f.Stop(out error), "second attempt: " + error);
+        });
+        Case("a locked slot", f =>
+        {
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT) return;
+            using (File.Open(f.Slot, FileMode.Open, FileAccess.Read, FileShare.Read))
+                Assert(!f.Stop(out string error) && error.Contains(f.Slot) && f.Running && !f.Drained && !f.Recovery, "locked: " + error);
+            Assert(File.ReadAllBytes(f.Slot).SequenceEqual(f.Original), "a locked slot keeps its bytes");
+            Assert(!f.HasLeftBehind(f.ReadWorld()), "the continuing checkpoint is the live world again");
+            Assert(f.Stop(out string again) && f.Backups().Length == 1, "second attempt reuses the backup: " + again);
+        });
+
+        Case("an uncertain checkpoint pointer keeps the slot and asks for recovery", f =>
+        {
+            int writes = 0;
+            f.Checkpoint(() =>
+            {
+                if (++writes != 2) return;
+                string newest = Directory.GetDirectories(Path.Combine(f.World, "generations")).OrderBy(d => d).Last();
+                byte[] staged = File.ReadAllBytes(Path.Combine(newest, "manifest.json"));
+                AtomicSaveFile.Write(Path.Combine(f.World, "current.manifest"), s => s.Write(staged, 0, staged.Length));
+                throw new IOException("injected lost acknowledgement");
+            });
+            Assert(!f.Stop(out string error) && f.Recovery, "recovery is requested: " + error);
+            Assert(File.ReadAllBytes(f.Slot).SequenceEqual(f.Original), "the slot is unchanged");
+        });
+
+        Case("a lost acknowledgement while returning to the live world keeps the game going", f =>
+        {
+            int writes = 0;
+            f.Checkpoint(() =>
+            {
+                if (++writes != 3) return; // live world, stop, live world again
+                string newest = Directory.GetDirectories(Path.Combine(f.World, "generations")).OrderBy(d => d).Last();
+                byte[] staged = File.ReadAllBytes(Path.Combine(newest, "manifest.json"));
+                AtomicSaveFile.Write(Path.Combine(f.World, "current.manifest"), s => s.Write(staged, 0, staged.Length));
+                throw new IOException("injected lost acknowledgement");
+            });
+            f.Publishing = _ => throw new IOException("injected link failure");
+            Assert(!f.Stop(out string error) && writes == 3 && f.Running && !f.Recovery, "the game goes on: " + error);
+            Assert(File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && !f.HasLeftBehind(f.ReadWorld()), "the slot is unchanged, the world is the live one");
+            f.Publishing = null;
+            Assert(f.Stop(out error) && f.HasLeftBehind(f.ReadWorld()), "second attempt: " + error);
+        });
+
+        Case("an unreadable old save is not replaced by one without its journals", f =>
+        {
+            byte[] damaged = f.Original.Take(f.Original.Length / 2).ToArray();
+            File.WriteAllBytes(f.Slot, damaged);
+            f.SourceDigest = HostedSlotFixture.Digest(damaged);
+            Assert(!f.Stop(out string error) && error.Contains("could not be read") && f.Running && f.Backups().Length == 0 &&
+                File.ReadAllBytes(f.Slot).SequenceEqual(damaged), "refused: " + error);
+        });
+
+        Case("a full crate in the owner's hands goes back on deck with its contents", f =>
+        {
+            object crate = f.Item(f.Database, 702u), inside = f.Item(f.Database, 703u);
+            f.Set(crate, "Placement", "PlayerHand");
+            f.Set(crate, "HolderPlayerId", f.Owner);
+            f.Set(crate, "VesselId", Guid.Empty);
+            f.Set(crate, "LastConfirmedKind", "Vessel");
+            f.Set(crate, "LastConfirmedVesselId", f.OwnerBoat);
+            f.Set(crate, "LastConfirmedPos", f.Vector(1f, 2f, 3f));
+            f.Set(inside, "VesselId", Guid.Empty);
+            Assert(f.Stop(out string error), "stop: " + error);
+            var items = ((IEnumerable)f.Get(f.ReadSlot(), "savedPrefabs")).Cast<object>().ToDictionary(p => (int)f.Get(p, "instanceId"));
+            Assert((int)f.Get(items[702], "itemParentObject") == 20 && (int)f.Get(items[703], "itemParentObject") == 20 &&
+                (int)f.Get(items[703], "crateId") == 702, "crate and contents are on the boat");
+        });
+
+        Case("failures after the replacement are only logged", f =>
+        {
+            f.AfterPublish = () => throw new IOException("injected link failure after publication");
+            Assert(f.Stop(out string error), "the stop is successful: " + error);
+            Assert(!File.ReadAllBytes(f.Slot).SequenceEqual(f.Original), "the slot was replaced");
+        });
+
+        Case("without a target no slot and no backup folder is touched", f =>
+        {
+            f.UseTarget = false;
+            Assert(f.Stop(out string error), "ordinary stop: " + error);
+            Assert(File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && !Directory.Exists(Path.GetDirectoryName(f.BackupFolder)) &&
+                !f.HasLeftBehind(f.ReadWorld()), "nothing but the world was written");
+        });
+
+        Case("held items, a house and a broken number do not stop the owner", f =>
+        {
+            object held = f.AddItem(f.Database, 705u, 12, "PlayerHand", Guid.Empty);
+            f.Set(held, "HolderPlayerId", f.Owner);
+            f.Set(held, "LastConfirmedKind", "Vessel");
+            f.Set(held, "LastConfirmedVesselId", f.OwnerBoat);
+            f.Set(held, "LastConfirmedPos", f.Vector(1f, 2f, 3f));
+            f.Set(f.Item(f.Database, 703u), "Amount", float.NaN);
+            var houses = (IDictionary)f.Get(f.Database, "OwnedHouses");
+            houses[(ushort)201] = f.Get(f.Player(f.Database, f.Owner), "CrewId");
+            ((IDictionary)f.Get(f.Database, "OwnedHouseOriginalBuyers"))[(ushort)201] = f.Owner;
+            Assert(f.Stop(out string error), "stop: " + error);
+            object saved = f.ReadSlot();
+            object item = ((IEnumerable)f.Get(saved, "savedPrefabs")).Cast<object>().Single(p => (int)f.Get(p, "instanceId") == 705);
+            Assert((int)f.Get(item, "itemParentObject") == 20 && (int)f.Get(item, "inventorySlot") == -1, "the held item lies on the boat");
+            Assert(((IEnumerable)f.Get(saved, "savedObjects")).Cast<object>().Any(o => (int)f.Get(o, "sceneIndex") == 201 &&
+                (bool)f.Get(o, "extraSetting")), "the house is still owned");
+        });
+
+        Case("a world without a host crew is never written into a slot", f =>
+        {
+            f.Sidecars.Remove("host_crew");
+            Assert(!f.Stop(out string error) && error.Contains("host crew") && f.Running &&
+                File.ReadAllBytes(f.Slot).SequenceEqual(f.Original), "refused: " + error);
+        });
+
+        Case("used Better Fishing operations do not trap the host", f =>
+        {
+            f.RequireFeature("SealCrateV1", "SwapLureV1");
+            object view = f.View();
+            Assert(f.Matches(f.Build(view), view, out string difference), "hosted save is built and matches: " + difference);
+        });
+
+        Case("the verifier names each lost or changed value", f =>
+        {
+            object view = f.View();
+            byte[] good = f.Build(view);
+            Assert(f.Matches(good, view, out string none) && none == "", "the untouched save matches: " + none);
+            void Differs(string expected, Action change, Action undo)
+            {
+                change();
+                bool same = f.Matches(good, view, out string difference);
+                undo();
+                Assert(!same && difference.Contains(expected), "wanted " + expected + ", got: " + difference);
+            }
+            void Field(string expected, object target, string name, object value)
+            {
+                object old = f.Get(target, name);
+                Differs(expected, () => f.Set(target, name, value), () => f.Set(target, name, old));
+            }
+            object db = f.Get(view, "Database"), boat = f.Vessel(db, f.OwnerBoat), owner = f.Player(db, f.Owner);
+            object crate = f.Item(db, 702u), inside = f.Item(db, 703u), belt = f.Item(db, 701u);
+            object mission = ((IEnumerable)f.Get(((IDictionary)f.Get(db, "Crews"))[f.Get(owner, "CrewId")], "SavedMissions")).Cast<object>().Single();
+            Field("day", db, "GameDay", 77);
+            Field("money", owner, "Currencies", new[] { 901, 0, 0, 0 });
+            Field("position", boat, "RealPos", f.Vector(100.02f, 1f, 200f));
+            Field("sails", boat, "Sails", Array.CreateInstance(f.Get(boat, "Sails").GetType().GetElementType(), 0));
+            Field("colours", boat, "HullColors", new[] { 1, 2, 9 });
+            f.Set(boat, "AnchorLength", 0.4f);
+            Field("anchor", boat, "AnchorSet", true);
+            Field("item 702", crate, "PrefabIndex", 33);
+            Field("item 702", crate, "Amount", 5.001f);
+            Field("item 703", inside, "ParentItemId", 704u);
+            Field("item 701", belt, "SlotKey", (byte)3);
+            var journal = (IList)f.Get(((IDictionary)f.Get(db, "Crews"))[f.Get(owner, "CrewId")], "SavedMissions");
+            void Mission(int price) { f.Set(mission, "TotalPrice", price); journal[0] = mission; } // a struct
+            Differs("mission", () => Mission(251), () => Mission(250));
+            Differs("mission", () => journal.Clear(), () => journal.Add(mission));
+            var items = (IDictionary)f.Get(db, "Items");
+            object removed = items[703u];
+            Differs("item 703", () => items.Remove(703u), () => items[703u] = removed);
+            var boats = (IDictionary)f.Get(db, "Vessels");
+            Differs("boat", () => boats.Remove(f.OwnerBoat), () => boats[f.OwnerBoat] = boat);
+            Assert(!f.Matches(new byte[] { 1, 2, 3 }, view, out string unreadable) && unreadable != "", "unreadable bytes are a difference");
+        });
+
+        Case("the verifier reads anchors and mooring lines", f =>
+        {
+            object view = f.View(), boat = f.Vessel(f.Get(view, "Database"), f.OwnerBoat);
+            byte[] without = f.Build(view);
+            f.Set(boat, "AnchorSet", true);
+            f.Set(boat, "AnchorLength", 0.35f);
+            object line = f.NewCore("MooringLinkDto", "SailwindCoop.Net.");
+            f.Set(line, "MooringIndex", (byte)2);
+            f.Set(line, "IsActive", true);
+            f.Set(line, "TargetRealPos", f.Vector(105f, 2f, 203f));
+            f.Set(line, "SpringLength", 7.5f);
+            ((IList)f.Get(boat, "Moorings")).Add(line);
+            Assert(!f.Matches(without, view, out string difference) && difference.Contains("anchor"), "a lost anchor: " + difference);
+            Assert(f.Matches(f.Build(view), view, out difference), "the export keeps the anchor and line of a stock hull: " + difference);
+            byte[] with = f.AddGear(without, boat, anchorScene: 29, ropeScene: 23, line);
+            Assert(f.Matches(with, view, out difference), "anchor and line are found: " + difference);
+            f.Set(line, "SpringLength", 9f);
+            Assert(!f.Matches(with, view, out difference) && difference.Contains("mooring"), "changed line length: " + difference);
+            f.Set(line, "SpringLength", 7.5f);
+            f.Set(boat, "AnchorLength", 0.5f);
+            Assert(!f.Matches(with, view, out difference) && difference.Contains("anchor"), "changed anchor length: " + difference);
+            f.Set(boat, "AnchorLength", 0.35f);
+            ((IList)f.Get(boat, "Moorings")).Clear();
+            Assert(!f.Matches(with, view, out difference) && difference.Contains("mooring"), "an extra line: " + difference);
+        });
+
+        Test("HostThisGame T05: the connected owner's stop passes the slot to the single writer", () =>
+        {
+            using var module = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var host = module.MainModule.GetType("SailwindCoop.Runtime.EmbeddedHostController");
+            bool Calls(Mono.Cecil.TypeDefinition type, string from, string to) =>
+                type.Methods.Concat(type.NestedTypes.SelectMany(n => n.Methods)).Any(m => m.Name.Contains(from) && m.HasBody &&
+                    m.Body.Instructions.Any(i => i.Operand is Mono.Cecil.MethodReference r && r.Name == to));
+            Assert(Calls(host, "TryStopPublishedOwner", "BeginHostedSlotWrite") && Calls(host, "TryStopPublishedOwner", "TrySaveOwner") &&
+                Calls(host, "BeginHostedSlotWrite", "TryCaptureOwnerExport"), "owner stop uses the hosted slot");
+        });
+    }
+
+    // A real WorldServerHost with an owner, a guest in the same crew and a vanilla slot, all in one temporary folder.
+    private sealed class HostedSlotFixture : IDisposable
+    {
+        internal readonly string Slot, World, Config;
+        internal readonly byte[] Original;
+        internal string SourceDigest;
+        internal readonly Guid Owner, Guest = Guid.NewGuid();
+        private static readonly string OwnerKey = string.Concat(Enumerable.Repeat("ab", 32));
+        private object _target;
+        internal Guid OwnerBoat, GuestBoat;
+        internal Action<string> Publishing;
+        internal Action Published, AfterPublish;
+        internal Exception BuildFailure;
+        internal uint Corrupt;
+        internal bool UseTarget = true;
+        private readonly Assembly _plugin;
+        private readonly Type _save;
+        private readonly object _host, _transport, _controller;
+
+        internal HostedSlotFixture(Assembly plugin, Type save, string root)
+        {
+            _plugin = plugin;
+            _save = save;
+            var identity = new object[] { OwnerKey, Guid.Empty };
+            Assert((bool)Static("SailwindCoop.WorldServer.IdentityStore", "TryDerivePlayerIdFromHexKey", identity), "owner identity");
+            Owner = (Guid)identity[1];
+            Config = root;
+            World = Path.Combine(root, "world");
+            Slot = Path.Combine(root, "saves", "slot3.save");
+            Directory.CreateDirectory(Path.GetDirectoryName(Slot));
+            object old = OldSave();
+            using (var stream = new MemoryStream())
+            {
+                new BinaryFormatter().Serialize(stream, old);
+                Original = stream.ToArray();
+            }
+            File.WriteAllBytes(Slot, Original);
+            SourceDigest = Digest(Original);
+
+            string worldId = Guid.NewGuid().ToString("N");
+            object config = NewCore("ServerConfig");
+            Set(config, "WorldId", worldId);
+            _transport = Activator.CreateInstance(Core("LiteNetLibWorldTransport"), 15, 45000, 0);
+            _host = Activator.CreateInstance(Core("WorldServerHost"), World, _transport, config);
+            Set(_host, "EmbeddedOwnerPlayerId", Owner);
+            Set(_host, "_lastClusterTickMs", 1000000000L);
+            Seed();
+            _controller = Activator.CreateInstance(plugin.GetType("SailwindCoop.Runtime.EmbeddedHostController", true));
+            Set(_controller, "_host", _host);
+            Set(_controller, "_transport", _transport);
+            Set(_controller, "_running", true);
+        }
+
+        internal object Database => Get(_host, "Database");
+        internal IDictionary Sidecars => (IDictionary)Get(Database, "Sidecars");
+        internal bool Running => (bool)Get(_controller, "IsRunning");
+        internal bool Recovery => (bool)Get(_controller, "RecoveryRequired");
+        internal bool Drained => (bool)Get(_host, "IsDraining");
+        internal string BackupFolder => Path.Combine(Config, "SailwindCoop", "slot-backups");
+        internal string[] Backups() => Directory.Exists(BackupFolder) ? Directory.GetFiles(BackupFolder) : new string[0];
+        internal static string Digest(byte[] bytes)
+        {
+            using var sha = SHA256.Create();
+            return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+        }
+
+        // The same reversible stop as the controller's, with the owner's authenticated capture replaced by the live database.
+        internal bool Stop(out string error)
+        {
+            if (UseTarget && _target == null)
+            {
+                object target = _target = Activator.CreateInstance(_plugin.GetType("SailwindCoop.Runtime.HostedSlotTarget", true), true);
+                Set(target, "Slot", 3);
+                Set(target, "Path", Slot);
+                Set(target, "ConfigRoot", Config);
+                Set(target, "SourceDigest", SourceDigest);
+                Set(target, "Publishing", (Action<string>)(d => Publishing?.Invoke(d)));
+                Set(target, "Published", (Action)(() => AfterPublish?.Invoke()));
+                Set(_controller, "SlotTarget", target);
+            }
+            Type controller = _controller.GetType();
+            string last = "";
+            MethodInfo begin = controller.GetMethods(AnyMember).Single(m => m.Name == "BeginHostedSlotWrite" && m.GetParameters().Length == 2);
+            object write = begin.Invoke(_controller, new object[] { CaptureDelegate(), null });
+            Assert((write != null) == UseTarget, "a slot write exists exactly when a target is set");
+            Type writeStop = controller.GetNestedType("WriteMenuStop", AnyMember);
+            object stopTarget = Activator.CreateInstance(Core("EmbeddedMenuStopTarget"), AnyMember, null,
+                new object[] { _host, (Func<bool>)(() => Running) }, null);
+            bool Write(out string failure)
+            {
+                var args = new object[] { true, write == null ? null : Get(write, "Stage"), write == null ? null : Get(write, "RecordStop"), null };
+                bool ok = (bool)Core("WorldServerHost").GetMethod("TrySaveRecordAndDrain", AnyMember).Invoke(_host, args);
+                failure = last = (string)args[3];
+                return ok;
+            }
+            var run = new object[] { stopTarget, World, Delegate.CreateDelegate(writeStop, new StopWriter(Write), "Invoke"),
+                (Func<bool>)(() => { controller.GetMethod("StopNow", AnyMember).Invoke(_controller, null); return !Running; }), null };
+            bool stopped = (bool)controller.GetMethod("TryRunMenuStop", AnyMember).Invoke(_controller, run);
+            error = (string)run[4] ?? last;
+            return stopped;
+        }
+
+        private delegate bool WriteStop(out string failure);
+        private sealed class StopWriter
+        {
+            private readonly WriteStop _write;
+            internal StopWriter(WriteStop write) { _write = write; }
+            public bool Invoke(out string failure) => _write(out failure);
+        }
+
+        private Delegate CaptureDelegate()
+        {
+            Type source = Core("OwnerExportSource");
+            return Delegate.CreateDelegate(typeof(Func<>).MakeGenericType(source),
+                Activator.CreateInstance(typeof(Capture<>).MakeGenericType(source), (Func<object>)CaptureSource), "Read");
+        }
+        private sealed class Capture<T>
+        {
+            private readonly Func<object> _read;
+            public Capture(Func<object> read) { _read = read; }
+            public T Read() => (T)_read();
+        }
+
+        private object CaptureSource()
+        {
+            if (BuildFailure != null) throw BuildFailure;
+            object source = Invoke(_host, "CaptureOwnerExport", Owner);
+            if (Corrupt != 0u)
+            {
+                // Two rows with one native id: the importer has to renumber one, so the save cannot match.
+                object db = Get(source, "World"), copy = Invoke(Item(db, Corrupt), "Clone");
+                Set(copy, "Amount", 9f);
+                ((IDictionary)Get(db, "Items"))[Corrupt + 5000u] = copy;
+            }
+            return source;
+        }
+
+        internal object View() => Static("SailwindCoop.WorldServer.OwnerExportView", "Create", new[] { Database, Owner });
+        internal byte[] Build(object view) => (byte[])Static("SailwindCoop.Sync.WorldPackExporter", "BuildHostedSave",
+            new[] { view, Owner, null, Original, null });
+        internal bool Matches(byte[] bytes, object view, out string difference)
+        {
+            var args = new object[] { bytes, view, null };
+            bool same = (bool)Static("SailwindCoop.Sync.HostedSlotVerifier", "Matches", args);
+            difference = (string)args[2];
+            return same;
+        }
+
+        internal byte[] AddGear(byte[] bytes, object boat, int anchorScene, int ropeScene, object line)
+        {
+            object container;
+            using (var stream = new MemoryStream(bytes)) container = new BinaryFormatter().Deserialize(stream);
+            MethodInfo add = _plugin.GetType("SailwindCoop.Sync.ClientBootstrapSynthesizer", true).GetMethod("TryAddVanillaBoatAttachment", AnyMember);
+            object rotation = Get(boat, "Rot");
+            Assert((bool)add.Invoke(null, new[] { container, boat, 20, anchorScene, Vector(101f, -5f, 201f), rotation, true, 0, 0f }), "add the anchor row");
+            Assert((bool)add.Invoke(null, new[] { container, boat, 20, ropeScene, Get(line, "TargetRealPos"), rotation, false, 4, Get(line, "SpringLength") }),
+                "add the rope row");
+            using var output = new MemoryStream();
+            new BinaryFormatter().Serialize(output, container);
+            return output.ToArray();
+        }
+
+        internal void Checkpoint(Action hook) => Set(Get(_host, "Checkpoints"), "BeforeCurrentManifestPublishForTest", hook);
+        internal void FailCheckpoint(int which)
+        {
+            int writes = 0;
+            Checkpoint(() => { if (++writes == which) throw new IOException("injected checkpoint failure"); });
+        }
+
+        internal void ClearMissions()
+        {
+            foreach (object crew in ((IDictionary)Get(Database, "Crews")).Values) ((IList)Get(crew, "SavedMissions")).Clear();
+            ((IDictionary)Get(Database, "Items")).Remove(704u);
+        }
+
+        internal void RequireFeature(params string[] names)
+        {
+            Type features = Core("DurableWorldFeatures");
+            int value = names.Sum(n => Convert.ToInt32(Enum.Parse(features, n))) | Convert.ToInt32(Get(Database, "RequiredDurableFeatures"));
+            Type layout = Core("DurableWorldLayout");
+            string key = (string)layout.GetField("FeatureSidecar", AnyMember).GetValue(null);
+            Sidecars[key] = layout.GetMethod("Encode", AnyMember).Invoke(null, new[] { Enum.ToObject(features, value | RequiredBy(layout, features)) });
+        }
+        private static int RequiredBy(Type layout, Type features) =>
+            Convert.ToInt32(layout.Assembly.GetType("SailwindCoop.WorldServer.DedicatedWorldProfile", true)
+                .GetField("RequiredFeatures", AnyMember).GetValue(null));
+
+        private Guid _escrow;
+        internal void SetDice(bool open)
+        {
+            object economy = Get(_host, "Economy");
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (open)
+            {
+                _escrow = Guid.NewGuid();
+                Assert((bool)Invoke(economy, "TryFundDiceEscrow", _escrow, (byte)0, 10, new[] { Owner, Guest }, now), "fund a round");
+            }
+            else Invoke(economy, "RecoverDiceEscrows", true, now);
+        }
+
+        internal object ReadSlot()
+        {
+            using var stream = File.OpenRead(Slot);
+            object result = new BinaryFormatter().Deserialize(stream);
+            Assert(_save.IsInstanceOfType(result), "the slot is not a vanilla save");
+            return result;
+        }
+
+        internal object ReadWorld()
+        {
+            var args = new object[] { World, null, null, null };
+            Assert((bool)Static("SailwindCoop.WorldServer.CheckpointWriter", "TryLoadLatestValidReadOnly", args), "the world is unreadable");
+            return args[1];
+        }
+        internal bool HasLeftBehind(object world) => ((IDictionary)Get(world, "Sidecars")).Contains("host_left_behind");
+
+        internal object Player(object db, Guid id) => ((IDictionary)Get(db, "Players"))[id];
+        internal object Vessel(object db, Guid id) => ((IDictionary)Get(db, "Vessels"))[id];
+        internal object Item(object db, uint id) => ((IDictionary)Get(db, "Items"))[id];
+        internal int Count(object db, string name) => ((IDictionary)Get(db, name)).Count;
+        internal object NewCore(string name, string space = "SailwindCoop.WorldServer.") =>
+            Activator.CreateInstance(_plugin.GetType(space + name, true), true);
+        internal object Vector(float x, float y, float z) => Activator.CreateInstance(Core("VesselRecord").GetField("RealPos").FieldType, x, y, z);
+
+        internal object Get(object target, string name)
+        {
+            for (Type t = target.GetType(); t != null; t = t.BaseType)
+            {
+                FieldInfo field = t.GetField(name, AnyMember | BindingFlags.DeclaredOnly);
+                if (field != null) return field.GetValue(target);
+                PropertyInfo property = t.GetProperty(name, AnyMember | BindingFlags.DeclaredOnly);
+                if (property != null) return property.GetValue(target);
+            }
+            throw new MissingMemberException(target.GetType().Name, name);
+        }
+        internal void Set(object target, string name, object value)
+        {
+            Type t = target.GetType();
+            FieldInfo field = t.GetField(name, AnyMember);
+            if (field != null) field.SetValue(target, field.FieldType.IsEnum && value is string text ? Enum.Parse(field.FieldType, text) : value);
+            else (t.GetProperty(name, AnyMember) ?? throw new MissingMemberException(t.Name, name)).SetValue(target, value);
+        }
+
+        internal object Static(string type, string method, object[] args) => Call(_plugin.GetType(type, true), null, method, args);
+        private object Invoke(object target, string method, params object[] args) => Call(target.GetType(), target, method, args);
+        private static object Call(Type type, object target, string method, object[] args)
+        {
+            MethodInfo found = type.GetMethods(AnyMember).Where(m => m.Name == method && m.GetParameters().Length >= args.Length &&
+                m.GetParameters().Skip(args.Length).All(p => p.IsOptional)).OrderBy(m => m.GetParameters().Length).FirstOrDefault() ??
+                throw new MissingMethodException(type.Name, method);
+            ParameterInfo[] parameters = found.GetParameters();
+            if (parameters.Length > args.Length) args = args.Concat(parameters.Skip(args.Length).Select(p => p.DefaultValue)).ToArray();
+            try { return found.Invoke(target, args); }
+            catch (TargetInvocationException e) { throw new InvalidOperationException(method + ": " + e.InnerException.Message, e.InnerException); }
+        }
+        private Type Core(string name) => _plugin.GetType("SailwindCoop.WorldServer." + name, true);
+
+        private object OldSave()
+        {
+            object result = FormatterServices.GetUninitializedObject(_save);
+            Set(result, "day", 9);
+            Set(result, "gameVersion", 1);
+            Set(result, "time", 8f);
+            Set(result, "playerCurrency", new[] { 500, 0, 0, 0 });
+            Set(result, "modData", new Dictionary<string, string> { ["some.mod"] = "kept" });
+            FieldInfo missions = _save.GetField("savedMissions");
+            Type mission = missions.FieldType.GetElementType();
+            Array journal = Array.CreateInstance(mission, 5);
+            journal.SetValue(Activator.CreateInstance(mission, 4, 0, 1, 5, 6, 111, 0.1f, 20f, 1, 17), 4);
+            missions.SetValue(result, journal);
+            foreach (string list in new[] { "savedObjects", "savedPrefabs" })
+                Set(result, list, Activator.CreateInstance(_save.GetField(list).FieldType));
+            return result;
+        }
+
+        private void Seed()
+        {
+            object db = Database;
+            foreach (string name in new[] { "Vessels", "VesselByBoatIndex", "Items" }) ((IDictionary)Get(db, name)).Clear();
+            Set(db, "GameDay", 12);
+            Static("SailwindCoop.WorldServer.EmbeddedWorldOrigin", "RecordNew", new[] { db, Owner, OwnerKey });
+            object owner = Invoke(db, "GetOrCreatePlayerWithOptions", Owner, "Owner", "", false, true);
+            object guest = Invoke(db, "GetOrCreatePlayerWithOptions", Guest, "Guest", "", false, true);
+            var crews = (IDictionary)Get(db, "Crews");
+            Guid crewId = Guid.NewGuid();
+            object crew = NewCore("CrewRecord");
+            crews.Clear();
+            Set(crew, "CrewId", crewId);
+            Set(crew, "LeaderPlayerId", Owner);
+            Set(crew, "IsExplicitTeam", true);
+            Set(crew, "UseSharedTreasury", false);
+            crews[crewId] = crew;
+            foreach (object player in new[] { owner, guest })
+            {
+                Set(player, "CrewId", crewId);
+                Set(player, "HasCompletedInitialSpawn", true);
+                ((IList)Get(crew, "MemberPlayerIds")).Add(Get(player, "PlayerId"));
+            }
+            Static("SailwindCoop.WorldServer.HostCrewRecord", "Record", new[] { db, Owner, crewId });
+            Set(owner, "Currencies", new[] { 900, 0, 0, 0 });
+            Set(guest, "Currencies", new[] { 77, 0, 0, 0 });
+
+            OwnerBoat = AddBoat(db, 20, Owner, crewId, 100f);
+            GuestBoat = AddBoat(db, 40, Guest, crewId, 300f);
+            object boat = Vessel(db, OwnerBoat);
+            Type sail = Get(boat, "Sails").GetType().GetElementType();
+            Array sails = Array.CreateInstance(sail, 1);
+            object first = Activator.CreateInstance(sail);
+            Set(first, "Prefab", 7);
+            Set(first, "Mast", 1);
+            Set(first, "Color", 3);
+            Set(first, "Height", 2.25f);
+            Set(first, "Health", 0.8f);
+            sails.SetValue(first, 0);
+            Set(boat, "Sails", sails);
+            Set(boat, "HasCustomRig", true);
+            Set(boat, "HullColors", new[] { 1, 2, 3 });
+            Set(boat, "WaterLevel", 0.25f);
+
+            object belt = AddItem(db, 701u, 5, "PlayerBelt", Guid.Empty);
+            Set(belt, "HolderPlayerId", Owner);
+            Set(belt, "SlotKey", (byte)1);
+            ((uint[])Get(owner, "BeltItemIds"))[1] = 701u;
+            AddItem(db, 702u, 30, "VesselDeck", OwnerBoat);
+            Set(AddItem(db, 703u, 31, "Container", OwnerBoat), "ParentItemId", 702u);
+            object crate = AddItem(db, 704u, 55, "VesselDeck", OwnerBoat);
+            Set(crate, "MissionIndex", 2);
+            Set(crate, "AccessMode", "Personal");
+            Set(crate, "OwnerPlayerId", Guest); // the guest accepted the crew's mission
+            Set(AddItem(db, 801u, 8, "VesselDeck", GuestBoat), "OwnerPlayerId", Guest);
+            object mission = Activator.CreateInstance(Get(crew, "SavedMissions").GetType().GetGenericArguments()[0]);
+            Set(mission, "MissionIndex", (byte)2);
+            Set(mission, "GoodPrefabIndex", 55);
+            Set(mission, "GoodCount", 1);
+            Set(mission, "TotalPrice", 250);
+            Set(mission, "DueDay", 30);
+            ((IList)Get(crew, "SavedMissions")).Add(mission);
+        }
+
+        private Guid AddBoat(object db, int model, Guid owner, Guid crew, float x)
+        {
+            object boat = NewCore("VesselRecord");
+            Guid id = Guid.NewGuid();
+            Set(boat, "VesselId", id);
+            Set(boat, "BoatIndex", (ushort)model);
+            Set(boat, "PrefabIndex", model);
+            Set(boat, "Generation", Convert.ChangeType(1, Core("VesselRecord").GetField("Generation").FieldType));
+            Set(boat, "OwnerCrewId", crew);
+            Set(boat, "OriginalOwnerPlayerId", owner);
+            Set(boat, "RealPos", Vector(x, 1f, 200f));
+            Set(boat, "Rot", Get(boat, "Rot").GetType().GetProperty("identity").GetValue(null));
+            Set(boat, "SimState", "Simulated");
+            ((IDictionary)Get(db, "Vessels"))[id] = boat;
+            ((IDictionary)Get(db, "VesselByBoatIndex"))[(ushort)model] = id;
+            return id;
+        }
+
+        internal object AddItem(object db, uint id, int prefab, string placement, Guid boat)
+        {
+            object item = NewCore("ItemRecord");
+            Set(item, "ItemId", id);
+            Set(item, "PrefabIndex", prefab);
+            Set(item, "MissionIndex", -1);
+            Set(item, "Placement", placement);
+            Set(item, "VesselId", boat);
+            Set(item, "LocalPos", Vector(0.5f, 1f, 1.5f));
+            Set(item, "Amount", 5f);
+            Set(item, "Health", 1f);
+            Set(item, "ItemRevision", Convert.ChangeType(1, Core("ItemRecord").GetField("ItemRevision").FieldType));
+            ((IDictionary)Get(db, "Items"))[id] = item;
+            return item;
+        }
+
+        public void Dispose()
+        {
+            try { ((IDisposable)_host).Dispose(); } catch (Exception) { }
+        }
+    }
+}
