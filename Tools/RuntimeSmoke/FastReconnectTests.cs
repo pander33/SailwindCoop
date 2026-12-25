@@ -448,7 +448,9 @@ internal static class FastReconnectTests
                 Calls(Method(items, "ApplyScalarState"), "HideInventory"),
                 "DestroyClientEntry must detach items from CrateInventory/CargoCarrier and ApplyScalarState must refresh resealed crates");
             Assert(Calls(Method(windTotem, "RemoteOrb"), "get_IsConnectedSession") &&
-                Calls(Method(windTotem, "NotifyOrb"), "get_IsConnectedSession") &&
+                Calls(Method(windTotem, "NotifyOrb"), "NotifyOrbCore") &&
+                Calls(Method(windTotem, "ForceNotifyOrbDrop"), "NotifyOrbCore") &&
+                CalledBefore(Method(windTotem, "NotifyOrbCore"), "get_IsConnectedSession", "BindOrb") &&
                 GatesAwaitingWorldSync(Method(windTotem, "get_IsConnectedSession")) &&
                 Calls(Method(charts, "Prepare"), "get_IsConnectedSession") &&
                 Calls(Method(charts, "NotifyChanged"), "get_IsConnectedSession") &&
