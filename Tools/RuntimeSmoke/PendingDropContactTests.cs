@@ -25,18 +25,79 @@ internal static class PendingDropContactTests
             Require(step.Body.Instructions.Count(i => (i.Operand as MethodReference)?.Name == clamp.Name) == 2,
                 "world and boat-frame member prediction must use the same checked contact");
         });
-        test("pending drop contact: skip ignore-raycast hand geometry while accepting physical supports", () =>
+        test("pending drop contact: skip ignore-raycast hand geometry while accepting physical and solid cargo supports", () =>
             Program.WithRuntimeAssembly(asm =>
             {
                 var policy = asm.GetType("SailwindCoop.Sync.PendingDropContact");
                 var check = policy?.GetMethod("SupportsIgnoreRaycastHit", BindingFlags.Static | BindingFlags.NonPublic);
                 Require(check != null, "no explicit self/item/physics-pair filter for ignore-raycast geometry");
-                bool Accept(bool pairIgnored, bool itemBody, bool heldVisual) =>
-                    (bool)check.Invoke(null, new object[] {pairIgnored, itemBody, heldVisual});
+                bool Accept(bool pairIgnored, bool itemBody, bool heldVisual, bool solidCargoSupport = false) =>
+                    (bool)check.Invoke(null, new object[] {pairIgnored, itemBody, heldVisual, solidCargoSupport});
                 Require(Accept(false, false, false) && !Accept(true, false, false) &&
                     !Accept(false, true, false) && !Accept(false, false, true),
                     "solid dock/walk deck should support prediction, not pickup proxies or a disabled layer pair");
+                Require(!Accept(false, true, false, false) &&
+                    Accept(false, true, false, true) &&
+                    !Accept(false, true, true, true) &&
+                    !Accept(true, true, false, true),
+                    "free solid cargo proxies should support stacked drops, while non-solid bodies, held visuals, and ignored pairs stay excluded");
             }));
+        test("client crest float support: settled non-floating item supports stacked cargo above water", () =>
+            Program.WithRuntimeAssembly(asm =>
+            {
+                var policy = asm.GetType("SailwindCoop.Sync.PendingDropContact");
+                var check = policy?.GetMethod("IsSettledItemSupport", BindingFlags.Static | BindingFlags.NonPublic);
+                Require(check != null, "no explicit settled-item support filter for client Crest float");
+                bool Supports(uint holderNetId, int inventorySlot, bool floatingOnCrest, bool floatChecked, bool onBoat) =>
+                    (bool)check.Invoke(null, new object[] {holderNetId, inventorySlot, floatingOnCrest, floatChecked, onBoat});
+                Require(Supports(0, -1, false, true, false) &&
+                    Supports(0, -1, false, false, true) &&
+                    !Supports(0, -1, false, false, false) &&
+                    !Supports(0, -1, true, true, false) &&
+                    !Supports(7, -1, false, true, false) &&
+                    !Supports(0, 2, false, true, false),
+                    "only free, unslotted, non-floating, settled (or boat-borne) items may count as solid support below");
+            }));
+        test("leader promotion resets host stream baseline and preserves wall attachments on un-puppet", () =>
+        {
+            using var dll = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var sync = dll.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+            var promote = sync.Methods.Single(m => m.Name == "OnBubbleAuthorityChanged");
+            var ops = promote.Body.Instructions;
+            bool ResetsBoolField(string fieldName) => ops.Any(i =>
+                i.OpCode.Code == Code.Stfld &&
+                i.Operand is FieldReference f && f.Name == fieldName &&
+                i.Previous != null && i.Previous.OpCode.Code == Code.Ldc_I4_0);
+            Require(ResetsBoolField("HasHostSentPose") &&
+                ResetsBoolField("HaveLast") &&
+                ResetsBoolField("DeferredFarSync") &&
+                ops.Any(i => i.OpCode.Code == Code.Stfld &&
+                    i.Operand is FieldReference f && f.Name == "FarQuietSeconds" &&
+                    i.Previous != null && i.Previous.OpCode.Code == Code.Ldc_R4 &&
+                    Convert.ToSingle(i.Previous.Operand) == 0f),
+                "OnBubbleAuthorityChanged must reset HasHostSentPose, HaveLast, DeferredFarSync, and FarQuietSeconds on promotion");
+
+            var preserveUnpuppetCalls = ops.Where(i =>
+                i.Operand is MethodReference mr &&
+                mr.Name == "SetPuppet" &&
+                mr.Parameters.Count == 3 &&
+                mr.Parameters[0].ParameterType.Name == "ShipItem" &&
+                mr.Parameters[1].ParameterType.Name == "Boolean" &&
+                mr.Parameters[2].ParameterType.Name == "Boolean").ToList();
+            Require(preserveUnpuppetCalls.Count == 1 &&
+                preserveUnpuppetCalls[0].Previous != null &&
+                preserveUnpuppetCalls[0].Previous.OpCode.Code == Code.Ldc_I4_1 &&
+                preserveUnpuppetCalls[0].Previous.Previous != null &&
+                preserveUnpuppetCalls[0].Previous.Previous.OpCode.Code == Code.Ldc_I4_0,
+                "OnBubbleAuthorityChanged must call 3-arg SetPuppet(ShipItem, false, preserveAttachment: true)");
+
+            var clamp = sync.Methods.Single(m => m.Name == "TryClampPendingDropRay");
+            Require(clamp.Body.Instructions.Any(i => (i.Operand as MethodReference)?.Name == "SolidCargo"),
+                "TryClampPendingDropRay must check SolidCargo for stacked cargo support");
+            var support = sync.Methods.Single(m => m.Name == "HasSolidSupportBelow");
+            Require(support.Body.Instructions.Any(i => (i.Operand as MethodReference)?.Name == "IsSettledItemSupport"),
+                "HasSolidSupportBelow must route item hits through PendingDropContact.IsSettledItemSupport");
+        });
         test("pending drop contact: ordinary owner and guest releases use the same pier without false water or early contact", () =>
             Program.WithRuntimeAssembly(asm =>
             {

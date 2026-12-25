@@ -489,9 +489,21 @@ namespace SailwindCoop.Sync
                     if (tracked > e.Revision) e.Revision = tracked;
                     e.PuppetSettled = false;
                     e.PuppetSettledWorld = false;
+                    e.HasHostSentPose = false;
+                    e.HaveLast = false;
+                    e.DeferredFarSync = false;
+                    e.FarQuietSeconds = 0f;
                     if (e.Item != null && (e.HolderNetId == 0 || e.HolderNetId == myNetId) &&
                         !IsBeltProjectionPending(e.InstanceId) && !PreserveStoredItemOnPromotion(e))
-                        SetPuppet(e, DeckAuthorityHeld(e), e.Item.itemRigidbodyC);
+                    {
+                        if (DeckAuthorityHeld(e))
+                            SetPuppet(e, true, e.Item.itemRigidbodyC);
+                        else
+                        {
+                            e.PuppetApplied = false;
+                            SetPuppet(e.Item, false, preserveAttachment: true);
+                        }
+                    }
                 }
                 PublishUnansweredItems();
                 _refreshTimer = 2f;
@@ -2559,7 +2571,20 @@ namespace SailwindCoop.Sync
                 var ct = col.transform;
                 if (itemRoot != null && (ct == itemRoot || ct.IsChildOf(itemRoot))) continue;
                 if (proxyRoot != null && (ct == proxyRoot || ct.IsChildOf(proxyRoot))) continue;
-                if (ct.GetComponentInParent<ShipItem>() != null || ct.GetComponentInParent<ItemRigidbody>() != null) continue;
+                var hitIrb = ct.GetComponentInParent<ItemRigidbody>();
+                var hitShipItem = hitIrb == null ? ct.GetComponentInParent<ShipItem>() : null;
+                if (hitIrb != null || hitShipItem != null)
+                {
+                    ShipItem supportItem = hitIrb != null ? hitIrb.GetShipItem() : hitShipItem;
+                    if (supportItem != null && supportItem != item && Instance != null &&
+                        Instance._byItem.TryGetValue(supportItem, out var supportEntry) &&
+                        PendingDropContact.IsSettledItemSupport(
+                            supportEntry.HolderNetId, supportEntry.InventorySlot,
+                            supportEntry.ClientFloatingOnCrest, supportEntry.ClientFloatChecked,
+                            supportItem.currentActualBoat != null))
+                        return true;
+                    continue;
+                }
                 if (ct.GetComponentInParent<CharacterController>() != null) continue;
                 var attachedBody = col.attachedRigidbody;
                 if (attachedBody != null &&
@@ -2833,10 +2858,17 @@ namespace SailwindCoop.Sync
                 if (ct == itemRoot || ct.IsChildOf(itemRoot)) continue;
                 if (proxyRoot != null && (ct == proxyRoot || ct.IsChildOf(proxyRoot))) continue;
                 if (col.GetComponentInParent<CharacterController>() != null || IsAvatarCollider(ct)) continue;
-                if (col.gameObject.layer == 2 && !PendingDropContact.SupportsIgnoreRaycastHit(
-                    Physics.GetIgnoreLayerCollision(e.DropShape?.Layer ?? 2, 2),
-                    col.GetComponentInParent<ItemRigidbody>() != null,
-                    col.GetComponentInParent<PickupableItem>() != null)) continue;
+                if (col.gameObject.layer == 2)
+                {
+                    var hitIrb = col.GetComponentInParent<ItemRigidbody>();
+                    bool isSolidCargo = hitIrb != null && SolidCargo(hitIrb.GetShipItem());
+                    if (!PendingDropContact.SupportsIgnoreRaycastHit(
+                        Physics.GetIgnoreLayerCollision(e.DropShape?.Layer ?? 2, 2),
+                        hitIrb != null,
+                        col.GetComponentInParent<PickupableItem>() != null,
+                        solidCargoSupport: isSolidCargo))
+                        continue;
+                }
 
                 var hit = buffer[i];
                 float approach = -Vector3.Dot(delta, hit.normal);

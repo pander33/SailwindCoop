@@ -388,9 +388,10 @@ internal static class DedicatedItemTests
             var promote = Find("OnBubbleAuthorityChanged").Body.Instructions;
             var stored = promote.Single(i => Called(i) == "PreserveStoredItemOnPromotion");
             var branch = stored.Next;
+            var setPuppets = promote.Where(i => Called(i) == "SetPuppet").ToList();
             Check((branch.OpCode.Code == Mono.Cecil.Cil.Code.Brtrue || branch.OpCode.Code == Mono.Cecil.Cil.Code.Brtrue_S) &&
-                branch.Operand is Mono.Cecil.Cil.Instruction skip && promote.IndexOf(skip) >
-                promote.IndexOf(promote.Single(i => Called(i) == "SetPuppet")),
+                branch.Operand is Mono.Cecil.Cil.Instruction skip && setPuppets.Count > 0 &&
+                setPuppets.All(s => promote.IndexOf(skip) > promote.IndexOf(s)),
                 "the actual promotion callback must not unpuppet a protected stored object");
             var preserve = Find("PreserveStoredItemOnPromotion").Body.Instructions;
             Check(preserve.Any(i => Called(i) == "TryGet") &&

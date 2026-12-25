@@ -8,10 +8,18 @@ namespace SailwindCoop.Sync
     {
         internal const float Skin = 0.02f;
 
-        // Native piers and pickup/hand helpers both use Ignore Raycast. Only add the former,
-        // and only if a real item on this layer can physically collide with it.
-        internal static bool SupportsIgnoreRaycastHit(bool pairIgnored, bool itemBody, bool heldVisual)
-            => !pairIgnored && !itemBody && !heldVisual;
+        // Native piers, pickup/hand helpers, and free solid cargo proxies all use Ignore Raycast.
+        // Accept non-item physical supports and free solid cargo proxies, only when a real item
+        // on this layer can physically collide with layer 2.
+        internal static bool SupportsIgnoreRaycastHit(bool pairIgnored, bool itemBody, bool heldVisual,
+            bool solidCargoSupport = false)
+            => !pairIgnored && !heldVisual && (!itemBody || solidCargoSupport);
+
+        // Stacked cargo resting on another free, non-floating, settled item on a low pier
+        // is supported above water and must not enter local Crest wave-bobbing.
+        internal static bool IsSettledItemSupport(
+            uint holderNetId, int inventorySlot, bool clientFloatingOnCrest, bool clientFloatChecked, bool onBoat)
+            => holderNetId == 0 && inventorySlot < 0 && !clientFloatingOnCrest && (clientFloatChecked || onBoat);
 
         internal static float Clearance(float centerOnNormal, float axisX, float axisY, float axisZ)
             => Math.Max(Skin, Math.Abs(axisX) + Math.Abs(axisY) + Math.Abs(axisZ) - centerOnNormal + Skin);
