@@ -13,21 +13,60 @@ bottles = {10, 11, 12, 13, 40, 55, 56, 57, 58, 59, 70, 100, 101, 102, 103, 206, 
 food = {31,32,33,34,35,36,37,38,39,41,42,43,44,45,46,48,49,50,51,52,53,54,140,141,142,143,144,145,146,147,148,149,150,151,152,153,154,155,*range(342,370)}
 domains = {'Caulk': {166}, 'Meals': bottles | food | {96,97,98,156,157}, 'Water': bottles | {156,157,382,383,384}, 'Charts': set(range(115,120))}
 
-# 27613042 renumbered MonoScripts, leaving all 33 canonical evidence rows unchanged.
-METADATA_106 = "22f4276b9a7c8442426c8cc77bf60756c129aab4bd0f34b504c4fbf4f3816462"
+# Canonical v1 MonoScript IDs resolved by (Assembly, Namespace, ClassName) across all 1.0.x builds.
+CANONICAL_SCRIPTS = {
+    ('Assembly-CSharp.dll', '', 'ShipItemOakum'): 173,
+    ('Assembly-CSharp.dll', '', 'ShipItemBottle'): 249,
+    ('Assembly-CSharp.dll', '', 'CookableFoodSoup'): 308,
+    ('Assembly-CSharp.dll', '', 'Mug'): 382,
+    ('Assembly-CSharp.dll', '', 'SoupSpill'): 514,
+    ('Assembly-CSharp.dll', '', 'ShipItemElixir'): 520,
+    ('Assembly-CSharp.dll', '', 'PrefabsDirectory'): 728,
+    ('Assembly-CSharp.dll', '', 'ShipItemFood'): 848,
+    ('Assembly-CSharp.dll', '', 'ShipItemSoup'): 911,
+    ('Assembly-CSharp.dll', '', 'SaveablePrefab'): 912,
+    ('Assembly-CSharp.dll', '', 'CookableFoodKettle'): 950,
+    ('Assembly-CSharp.dll', '', 'ShipItemRandomElixir'): 990,
+    ('Assembly-CSharp.dll', '', 'FoodState'): 1060,
+    ('Assembly-CSharp.dll', '', 'Good'): 1150,
+    ('Assembly-CSharp.dll', '', 'ShipItemKettle'): 1166,
+    ('Assembly-CSharp.dll', '', 'CookableFood'): 1185,
+    ('Assembly-CSharp.dll', '', 'BottleDrinking'): 1266,
+    ('Assembly-CSharp.dll', '', 'ShipItemFoldable'): 1338,
+}
 
-def canonical_script(i, shifted):
-    if not shifted or i < 308:
-        return i
-    if i == 308:
-        raise ValueError("Unexpected script outside the surveyed layout")
-    return i - 1
+def build_script_map(ggm_file):
+    by_key = {}
+    ambiguous = set()
+    for pid, obj in ggm_file.objects.items():
+        if obj.serialized_type.class_id != 115:
+            continue
+        d = obj.read()
+        key = (d.m_AssemblyName, d.m_Namespace, d.m_ClassName)
+        if key in ambiguous:
+            continue
+        if key in by_key:
+            del by_key[key]
+            ambiguous.add(key)
+        else:
+            by_key[key] = pid
+    actual_to_canonical = {}
+    for key, canon_id in CANONICAL_SCRIPTS.items():
+        if key in ambiguous or key not in by_key:
+            raise ValueError(f"Missing or ambiguous canonical MonoScript: {key}")
+        actual_to_canonical[by_key[key]] = canon_id
+    return actual_to_canonical
 
-def canonical_bytes(o, payload, shifted):
-    if not shifted or o.serialized_type.class_id != 114:
+def canonical_script(i, actual_to_canonical):
+    if i not in actual_to_canonical:
+        raise ValueError(f"Unexpected script PathID {i} outside the surveyed layout")
+    return actual_to_canonical[i]
+
+def canonical_bytes(o, payload, actual_to_canonical):
+    if o.serialized_type.class_id != 114:
         return payload
     script, = struct.unpack_from('<q', payload, 20)
-    return payload[:20] + struct.pack('<q', canonical_script(script, shifted)) + payload[28:]
+    return payload[:20] + struct.pack('<q', canonical_script(script, actual_to_canonical)) + payload[28:]
 
 def descriptor(result, o, path_id):
     t = o.serialized_type
@@ -39,7 +78,7 @@ def descriptor(result, o, path_id):
 def survey(data):
     import UnityPy
     a = game['Assets'](data, ['level24','globalgamemanagers.assets'])
-    shifted = game['digest'](data / 'globalgamemanagers.assets') == METADATA_106
+    actual_to_canonical = build_script_map(a.files['globalgamemanagers.assets'])
     directory, raw = a.read_scene()['PrefabsDirectory'][0]
     table, = struct.unpack_from('<i',raw,32)
     assert 385 <= table <= 4096
@@ -60,7 +99,7 @@ def survey(data):
         add_script(directory, raw)
         sig=hashlib.sha256()
         descriptor(sig,directory,directory.path_id)
-        sig.update(canonical_bytes(directory, raw[:32], shifted))
+        sig.update(canonical_bytes(directory, raw[:32], actual_to_canonical))
         for slot in sorted(slots):
             i,j=struct.unpack_from('<iq',raw,36+12*slot)
             sig.update(struct.pack('<iiq',slot,i,j))
@@ -84,12 +123,16 @@ def survey(data):
         row('directory',a.level.name,[directory.path_id,*sorted(slots)],sig.hexdigest())
         for name,ids in sorted(objects.items()):
             h=hashlib.sha256()
+            entries = sorted(
+                ((canonical_script(id, actual_to_canonical) if name == 'globalgamemanagers.assets' else id), id)
+                for id in ids
+            )
             canonical = []
-            for id in sorted(ids):
-                o=a.files[name].objects[id]
-                canonical.append(canonical_script(id, shifted) if name == 'globalgamemanagers.assets' else id)
-                descriptor(h,o,canonical[-1])
-                b=canonical_bytes(o,o.get_raw_data(),shifted)
+            for canon_id, actual_id in entries:
+                o=a.files[name].objects[actual_id]
+                canonical.append(canon_id)
+                descriptor(h,o,canon_id)
+                b=canonical_bytes(o,o.get_raw_data(),actual_to_canonical)
                 h.update(struct.pack('<i',len(b))); h.update(b)
             row('objects',name,canonical,h.hexdigest())
     return '\n'.join(rows)+'\n'

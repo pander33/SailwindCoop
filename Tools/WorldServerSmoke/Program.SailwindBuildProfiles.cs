@@ -16,17 +16,24 @@ internal static partial class Program
             current.MissionSceneDigest != live.MissionSceneDigest && current.MissionMetadataDigest != live.MissionMetadataDigest,
             "1.0.5 has a separately surveyed assembly, scene and metadata.");
 
-        var latest = SailwindBuildProfile.FindCatalog("1.0.6", "27613042", SailwindBuildProfile.Assembly106);
-        Assert(latest != null && latest.ModuleId == new Guid("13f021ee-fed6-4005-b1a5-d0f7dbe59990") &&
-            latest.MissionSceneDigest != current.MissionSceneDigest && latest.MissionMetadataDigest != current.MissionMetadataDigest &&
+        var v106 = SailwindBuildProfile.FindCatalog("1.0.6", "27613042", SailwindBuildProfile.Assembly106);
+        Assert(v106 != null && v106.ModuleId == new Guid("13f021ee-fed6-4005-b1a5-d0f7dbe59990") &&
+            v106.MissionSceneDigest != current.MissionSceneDigest && v106.MissionMetadataDigest != current.MissionMetadataDigest &&
             SailwindBuildProfile.FindClient("1.0.6", SailwindBuildProfile.Assembly105) == null &&
             SailwindBuildProfile.FindCatalog("1.0.6", "27539301", SailwindBuildProfile.Assembly106) == null,
             "1.0.6 must match its own binary and survey.");
 
+        var latest = SailwindBuildProfile.FindCatalog("1.0.7", "27660374", SailwindBuildProfile.Assembly107);
+        Assert(latest != null && latest.ModuleId == new Guid("49688f5d-3fcb-4006-adf8-11d16422a6c2") &&
+            latest.MissionSceneDigest != v106.MissionSceneDigest && latest.MissionMetadataDigest != v106.MissionMetadataDigest &&
+            SailwindBuildProfile.FindClient("1.0.7", SailwindBuildProfile.Assembly106) == null &&
+            SailwindBuildProfile.FindCatalog("1.0.7", "27613042", SailwindBuildProfile.Assembly107) == null,
+            "1.0.7 must match its own binary and survey.");
+
         const SailwindBuildCapability qualifiedShared = SailwindBuildCapability.VanillaMissionScene |
             SailwindBuildCapability.NativeConsumptionV1 | SailwindBuildCapability.DeckCharts |
             SailwindBuildCapability.NativeWater | SailwindBuildCapability.NativeCaulk;
-        foreach (var profile in new[] { live, current, latest })
+        foreach (var profile in new[] { live, current, v106, latest })
             foreach (SailwindBuildCapability feature in Enum.GetValues(typeof(SailwindBuildCapability)))
             {
                 bool expected = feature != SailwindBuildCapability.None && (feature & qualifiedShared) == feature;

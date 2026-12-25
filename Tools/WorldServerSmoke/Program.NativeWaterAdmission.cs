@@ -10,6 +10,9 @@ internal static partial class Program
     private static void TestNativeDomainAdmission(string root)
     {
         foreach (var row in new[] {
+            (label: "1.0.7", proof: NativeDomainContract.All, accepted: true),
+            (label: "1.0.7", proof: NativeDomainContract.None, accepted: false),
+            (label: "1.0.7", proof: NativeDomainContract.Meals | NativeDomainContract.Charts, accepted: false),
             (label: "1.0.6", proof: NativeDomainContract.All, accepted: true),
             (label: "1.0.6", proof: NativeDomainContract.None, accepted: false),
             (label: "1.0.6", proof: NativeDomainContract.Meals | NativeDomainContract.Charts, accepted: false),

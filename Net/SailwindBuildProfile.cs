@@ -31,6 +31,8 @@ namespace SailwindCoop.Net
         internal const string Assembly105 = "3721a35947d2ea75803a34d3e8f02a723e85bbd7ee191a3f7c19af2fccffeb71";
         internal const string Assembly106 = "27a7107c8c840ec02740e78dfb1e6f42f96ae5dc6f4493e3606a970733f5d08f";
         internal const string Metadata106 = "22f4276b9a7c8442426c8cc77bf60756c129aab4bd0f34b504c4fbf4f3816462";
+        internal const string Assembly107 = "87d95676a47e1f31361f7ef46d9e319f38a00dfef46e77ca9768260d2c96cde8";
+        internal const string Metadata107 = "5e590e36e826366c436f0c3e15e97928c89a2686fd4ba99500318958be74b16b";
         internal const SailwindBuildCapability SharedNative =
             SailwindBuildCapability.VanillaMissionScene | SailwindBuildCapability.NativeConsumptionV1 |
             SailwindBuildCapability.DeckCharts | SailwindBuildCapability.NativeWater | SailwindBuildCapability.NativeCaulk;
@@ -67,6 +69,11 @@ namespace SailwindCoop.Net
                 SharedNative,
                 "328d3e1ac7c47bb341e2c64507b83a454dab728e2de8a6edcabe52ded0ebed9e",
                 Metadata106),
+            // 27660374: same five native contracts and 32 freight ports. No optional checkout grants.
+            new SailwindBuildProfile("1.0.7", "27660374", Assembly107, "49688f5d-3fcb-4006-adf8-11d16422a6c2",
+                SharedNative,
+                "ed1cc123b304a87374b3c677d29687e5a628aabe59af7e700042fee3d2f28f45",
+                Metadata107),
         };
 
         internal readonly string GameVersion, SteamBuild, AssemblySha256;

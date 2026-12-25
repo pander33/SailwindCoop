@@ -7,7 +7,9 @@
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <Reference Include="Mono.Cecil"><HintPath>$(GameDir)\BepInEx\core\Mono.Cecil.dll</HintPath></Reference>
     <Compile Include="..\..\Runtime\NativeGameplayShape.cs" Link="NativeGameplayShape.cs" />
+    <Compile Include="..\..\Runtime\UnitySerializedFile.cs" Link="UnitySerializedFile.cs" />
     <Compile Include="..\..\Runtime\NativeGameplayAssets.cs" Link="NativeGameplayAssets.cs" />
+    <Compile Include="..\..\Runtime\NativeFreightScene.cs" Link="NativeFreightScene.cs" />
     <Compile Include="..\..\Net\ModVersions.cs" Link="ModVersions.cs" />
     <Compile Include="..\..\Net\SailwindBuildProfile.cs" Link="SailwindBuildProfile.cs" />
     <Compile Include="..\..\Net\Messages\NativeDomainContract.cs" Link="NativeDomainContract.cs" />

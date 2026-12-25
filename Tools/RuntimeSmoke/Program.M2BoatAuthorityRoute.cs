@@ -55,6 +55,26 @@ internal static partial class Program
                 kinematic.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "rigidbody") && Calls(kinematic, "set_isKinematic") &&
                 Calls(game.MainModule.Types.Single(t => t.Name == "BoatHorizonPerformanceSwitcher").Methods.Single(m => m.Name == "SetHidden"), "SetActive"),
                 "native radius changes physics after DistanceCheck; SetHidden only controls activation");
+            var boatMass = game.MainModule.Types.Single(t => t.Name == "BoatMass");
+            var boatMassTick = boatMass.Methods.SingleOrDefault(m => m.Name == "FixedUpdate" && m.Parameters.Count == 0)
+                ?? boatMass.Methods.SingleOrDefault(m => m.Name == "Update" && m.Parameters.Count == 0);
+            var applyIl = Hook("Apply").Body.Instructions;
+            var boatMassLookups = new System.Collections.Generic.List<string>();
+            for (int i = 0; i < applyIl.Count; i++)
+            {
+                if (applyIl[i].OpCode.Code != Mono.Cecil.Cil.Code.Ldtoken ||
+                    !(applyIl[i].Operand is TypeReference tr) || tr.Name != "BoatMass") continue;
+                for (int j = i + 1; j < applyIl.Count; j++)
+                {
+                    if (applyIl[j].OpCode.Code == Mono.Cecil.Cil.Code.Ldtoken &&
+                        applyIl[j].Operand is TypeReference next && next.FullName != "System.String") break;
+                    if (applyIl[j].OpCode.Code == Mono.Cecil.Cil.Code.Ldstr)
+                        boatMassLookups.Add((string)applyIl[j].Operand);
+                    if (applyIl[j].Operand is MethodReference mr && (mr.Name == "Install" || mr.Name == "InstallAny")) break;
+                }
+            }
+            Assert(boatMassTick != null && boatMassLookups.Contains(boatMassTick.Name),
+                "BoatActivityPatches.Apply must look up the installed BoatMass tick method: " + (boatMassTick?.Name ?? "<missing>"));
         }
         var npc = plugin.MainModule.Types.Single(t => t.Name == "NpcBoatPatches").Methods.Single(m => m.Name == "PostDistanceCheck");
         Assert(Calls(npc, "CrewNearNpc") && npc.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "NPCBoat") &&

@@ -12,7 +12,7 @@ In the removed Classic implementation, the host combined three roles that cannot
 | **`BubbleLeader`** | The server assigns a `Sailwind.exe` client to simulate physics for an active bubble `(BubbleId, BubbleEpoch)`. It runs `PhysX`, GPU-based `Crest` simulation, and calculations for sail forces, anchors, mooring lines, and loose items within the bubble. It broadcasts `BoatState`/`ControlState` updates and sends periodic `BubbleCheckpoint` messages. | On the lead player's machine in each bubble. If a second crew sails to another archipelago on a separate boat, its bubble gets its own `BubbleLeader`. |
 | **`BubbleMember`** | All other clients in the same `BubbleId`. | On each member's machine. Members keep hulls in the bubble kinematic (`BoatSync` + `NetTransform`), send control commands to the bubble, and use `CrestWaterSync` to synchronize water phases with the leader. |
 
-The public client can join a Dedicated server on Sailwind 1.0.6. In-game Embedded Host and its Steam Relay are available in both editions; they are new and still being tested. The Dedicated server runs the shared **WorldServer** core on .NET 10 without referencing UnityEngine.
+The public client can join a Dedicated server on Sailwind 1.0.7. In-game Embedded Host and its Steam Relay are available in both editions; they are new and still being tested. The Dedicated server runs the shared **WorldServer** core on .NET 10 without referencing UnityEngine.
 
 ## Building the shared `Net/` layer without Unity
 

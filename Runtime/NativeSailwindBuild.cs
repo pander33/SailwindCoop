@@ -12,11 +12,13 @@ namespace SailwindCoop.Runtime
         private static SailwindBuildProfile _profile;
         private static bool _attempted;
         private static SailwindBuildCapability _nativeCapabilities;
-        private static bool _missionSceneVerified, _recoverySceneVerified, _onsenSceneVerified;
+        private static bool _missionSceneVerified, _exactMissionSceneVerified, _recoverySceneVerified, _onsenSceneVerified;
         internal static string CaulkCatalogIdentity { get; private set; } = "";
         // Only Initialize publishes an exact live-module identity. Structural
-        // fallback contracts do not impersonate a previously surveyed build.
+        // contracts do not impersonate a previously surveyed build profile.
         internal static SailwindBuildProfile ObservedExactProfile => _profile;
+        internal static Guid VerifiedModuleId { get; private set; }
+        internal static bool SoloCopyVerified { get; private set; }
 
         internal static NativeMooringLayout MooringLayout { get; private set; }
         internal static bool SavesMooringLength => MooringLayout == NativeMooringLayout.SavedLength;
@@ -38,27 +40,57 @@ namespace SailwindCoop.Runtime
                     var found = SailwindBuildProfile.FindClient(label, IdentityCrypto.ToHex(sha256.ComputeHash(input)));
                     // Never qualify a module installed on disk after process startup.
                     if (found != null && loaded == found.ModuleId)
-                    {
                         _profile = found;
-                        MooringLayout = found.AssemblySha256 == SailwindBuildProfile.Assembly106
-                            ? NativeMooringLayout.SavedLength : NativeMooringLayout.Legacy;
-                        if (found.Supports(SailwindBuildCapability.NativeConsumptionV1))
-                            _nativeCapabilities = NativeGameplayAssets.Verify(Application.dataPath);
-                        VerifyMissionScene(found);
-                        VerifyRecoveryScene(found);
-                        VerifyOnsenScene(found);
-                    }
-                    else if (SailwindBuildProfile.IsNativePatchFamily(label))
+
+                    if (SailwindBuildProfile.IsNativePatchFamily(label) && loaded != Guid.Empty)
                     {
                         input.Position = 0;
-                        var code = NativeGameplayShape.Verify(input, loaded, label, out var layout);
+                        var code = NativeGameplayShape.Verify(input, loaded, out var layout, out bool soloCopyCode);
+                        if (code != SailwindBuildCapability.None || layout != NativeMooringLayout.Unsupported)
+                            VerifiedModuleId = loaded;
                         MooringLayout = layout;
-                        var prefabs = NativeGameplayAssets.Verify(Application.dataPath);
+
+                        MonoScriptTable scripts = null;
+                        try { scripts = MonoScriptTable.Load(Application.dataPath); }
+                        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException ||
+                            e is InvalidDataException || e is ArgumentException || e is OverflowException)
+                        {
+                            Plugin.Logger?.LogWarning("[GameBuild] Could not index native MonoScripts (" + e.GetType().Name + ").");
+                        }
+
+                        var prefabs = scripts != null
+                            ? NativeGameplayAssets.Verify(Application.dataPath, scripts)
+                            : SailwindBuildCapability.None;
                         _nativeCapabilities = code & prefabs;
-                        if ((code & SailwindBuildCapability.VanillaMissionScene) != 0)
-                            _missionSceneVerified = VerifyKnownFreightData();
-                        Plugin.Logger?.LogInfo("[GameBuild] Native contract probe: " + _nativeCapabilities +
-                            "; freight scene " + (_missionSceneVerified ? "verified." : "not qualified."));
+
+                        var scene = scripts != null
+                            ? NativeFreightScene.Analyze(Application.dataPath, scripts)
+                            : default;
+                        if (_profile != null)
+                            VerifyMissionScene(_profile);
+                        if ((code & SailwindBuildCapability.VanillaMissionScene) != 0 && scene.FreightVerified)
+                            _missionSceneVerified = true;
+                        else if (_exactMissionSceneVerified)
+                            _missionSceneVerified = true;
+
+                        SoloCopyVerified = VerifiedModuleId == loaded && soloCopyCode &&
+                            layout == NativeMooringLayout.SavedLength && scene.SoloCopyVerified;
+
+                        Plugin.Logger?.LogInfo("[GameBuild] Native contract probe (" + label + "): " + _nativeCapabilities +
+                            "; mooring=" + MooringLayout +
+                            "; freight=" + (_missionSceneVerified ? "verified" : "unavailable") +
+                            "; soloCopy=" + (SoloCopyVerified ? "verified" : "unavailable") + ".");
+                    }
+                    else if (_profile != null)
+                    {
+                        VerifyMissionScene(_profile);
+                        _missionSceneVerified = _exactMissionSceneVerified;
+                    }
+
+                    if (_profile != null)
+                    {
+                        VerifyRecoveryScene(_profile);
+                        VerifyOnsenScene(_profile);
                     }
                     VerifyCaulkCatalog(_profile);
                 }
@@ -70,49 +102,30 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        // A DLL-only hotfix may use a surveyed freight scene. A changed scene cannot
-        // change server hand-in positions, port regions or grants solely via its version label.
-        private static bool VerifyKnownFreightData()
-        {
-            try
-            {
-                foreach (var known in new[] { SailwindBuildProfile.FindClient("1.0.6", SailwindBuildProfile.Assembly106),
-                    SailwindBuildProfile.FindClient("1.0.5", SailwindBuildProfile.Assembly105),
-                    SailwindBuildProfile.FindClient("1.0.4", SailwindBuildProfile.Assembly104) })
-                    if (MatchFile("level24", known.MissionSceneDigest) && MatchFile("globalgamemanagers.assets", known.MissionMetadataDigest))
-                        return true;
-            }
-            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
-            { Plugin.Logger?.LogWarning("[GameBuild] Native freight evidence is unavailable; other verified adapters are unchanged."); }
-            return false;
-        }
-
+        // Exact file-level scene pin used for legacy 1.0.2/1.0.3 freight fallback and
+        // exact-pin optional capabilities (1.0.3 recovery, 1.0.4 legacy CAP11 interop).
         private static void VerifyMissionScene(SailwindBuildProfile profile)
         {
             if (!profile.Supports(SailwindBuildCapability.VanillaMissionScene)) return;
             try
             {
-                // File identity is a separate proof from managed patch ABI.
-                // Keep this one read at initialization, never in gameplay.
-                _missionSceneVerified = !string.IsNullOrEmpty(profile.MissionSceneDigest) &&
+                _exactMissionSceneVerified = !string.IsNullOrEmpty(profile.MissionSceneDigest) &&
                     !string.IsNullOrEmpty(profile.MissionMetadataDigest) &&
                     MatchFile("level24", profile.MissionSceneDigest) &&
                     MatchFile("globalgamemanagers.assets", profile.MissionMetadataDigest);
-                if (!_missionSceneVerified)
-                    Plugin.Logger?.LogWarning("[GameBuild] Native freight scene does not match; prepared freight is unavailable.");
             }
             catch (Exception error)
             {
-                Plugin.Logger?.LogWarning("[GameBuild] Could not verify the native freight scene (" +
+                Plugin.Logger?.LogWarning("[GameBuild] Could not verify the exact native scene pin (" +
                     error.GetType().Name + "). Other native capabilities are unchanged.");
             }
         }
 
         private static void VerifyRecoveryScene(SailwindBuildProfile profile)
         {
-            // Reuse the exact level24 + globalgamemanagers.assets checks, but never
-            // promote a freight grant alone into a recovery capability.
-            if (!_missionSceneVerified || !NativeRecoveryCatalog.MatchesGame(profile.GameVersion,
+            // Recovery requires the exact level24 + globalgamemanagers.assets pin, never
+            // semantic freight verification alone.
+            if (!_exactMissionSceneVerified || !NativeRecoveryCatalog.MatchesGame(profile.GameVersion,
                 profile.AssemblySha256, NativeRecoveryCatalog.GameSceneDigest)) return;
             try { _recoverySceneVerified = MatchFile("globalgamemanagers", NativeRecoveryCatalog.ManagersDigest); }
             catch (Exception error)
@@ -165,9 +178,9 @@ namespace SailwindCoop.Runtime
             // directory, oakum root/components and MonoScripts. Freight is not a dependency.
             if ((_nativeCapabilities & SailwindBuildCapability.NativeCaulk) == 0) return;
             CaulkCatalogIdentity = NativeCaulkCatalog.ContractDigest;
-            // Keep interoperability with older CAP11 servers for the actually pinned 1.0.4.
-            // A new/structurally matched binary never claims the old assembly or scene digest.
-            if (profile?.AssemblySha256 != SailwindBuildProfile.Assembly104 || !_missionSceneVerified) return;
+            // Keep interoperability with older CAP11 servers for the actually pinned 1.0.4
+            // (requires the exact 1.0.4 level24 + globalgamemanagers.assets + sharedassets1.assets pins).
+            if (profile?.AssemblySha256 != SailwindBuildProfile.Assembly104 || !_exactMissionSceneVerified) return;
             try
             {
                 if (MatchFile("sharedassets1.assets", NativeCaulkCatalog.Legacy104PrefabDigest))

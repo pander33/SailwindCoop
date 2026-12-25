@@ -9,7 +9,7 @@ namespace SailwindCoop.Runtime
         public const string MinSupportedGame = "0.41.1";
 
         /// <summary>Latest surveyed Sailwind build; a patch number alone does not disqualify another member of this family.</summary>
-        public const string SupportedGame = "1.0.6";
+        public const string SupportedGame = "1.0.7";
 
         public static string Describe(string gameVersion, string fault)
             => DescribeRange(MinSupportedGame, SupportedGame, gameVersion, fault, allowPatchFamily: true);

@@ -1,7 +1,7 @@
-#requires -Version 7.2
+﻿#requires -Version 7.2
 <#
 .SYNOPSIS
-    Read-only Solo save reference precheck for exact Sailwind 1.0.5 and 1.0.6 assemblies.
+    Read-only Solo save reference precheck for exact Sailwind 1.0.5, 1.0.6 and 1.0.7 assemblies.
 .DESCRIPTION
     Inspects the stock slot writer and loader with a trusted local Mono.Cecil.
     A pass records the observed contract, not approval of any projection or export.
@@ -49,8 +49,9 @@ function FindField($method, [string]$opcode, [string]$field) {
 $GameDir = (Resolve-Path -LiteralPath $GameDir).Path
 if (!$CecilPath) { $CecilPath = Join-Path $GameDir 'BepInEx/core/Mono.Cecil.dll' }
 $path = Join-Path $GameDir 'Sailwind_Data/Managed/Assembly-CSharp.dll'
-# The scene writer stays gated to 1.0.3 in-game. An audited assembly is evidence
-# for its own managed call paths only, never a grant for a new scene or save slot.
+# Read-only managed-IL precheck for surveyed 1.0.5–1.0.7 assemblies.
+# At runtime, Solo copy qualification requires both the structural save/rig IL
+# contract and the semantic level24 port/dock/hull scene verification.
 $profiles = @{
     '3721A35947D2EA75803A34D3E8F02A723E85BBD7EE191A3F7C19AF2FCCFFEB71' = @{
         Game = '1.0.5'; Build = '27539301'; Module = [Guid]'2327da23-1c21-44fb-81e4-e9fab92b4c69'
@@ -58,11 +59,14 @@ $profiles = @{
     '27A7107C8C840EC02740E78DFB1E6F42F96AE5DC6F4493E3606A970733F5D08F' = @{
         Game = '1.0.6'; Build = '27613042'; Module = [Guid]'13f021ee-fed6-4005-b1a5-d0f7dbe59990'
     }
+    '87D95676A47E1F31361F7EF46D9E319F38A00DFEF46E77CA9768260D2C96CDE8' = @{
+        Game = '1.0.7'; Build = '27660374'; Module = [Guid]'49688f5d-3fcb-4006-adf8-11d16422a6c2'
+    }
 }
 $stream = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
 try {
     $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream))
-    Need ($profiles.ContainsKey($digest)) 'This is not an audited 1.0.5 or 1.0.6 native save assembly.'
+    Need ($profiles.ContainsKey($digest)) 'This is not an audited 1.0.5, 1.0.6 or 1.0.7 native save assembly.'
     $profile = $profiles[$digest]
     $stream.Position = 0
     Add-Type -Path (Resolve-Path -LiteralPath $CecilPath).Path
@@ -195,4 +199,4 @@ try {
 }
 finally { $stream.Dispose() }
 
-Write-Output "4 read-only checks passed. No native export enabled for $($profile.Game); scene projection and a cold Solo load are not proven."
+Write-Output "4 read-only managed-IL checks passed for Sailwind $($profile.Game); runtime Solo copy also requires semantic level24 scene verification."

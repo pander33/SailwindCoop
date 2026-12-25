@@ -73,21 +73,30 @@ internal static partial class Program
         var plugin = Assembly.LoadFrom(ItemReliabilityTests.PluginPath());
         const BindingFlags hidden = BindingFlags.NonPublic | BindingFlags.Static;
         var profiles = plugin.GetType("SailwindCoop.Net.SailwindBuildProfile", true);
-        var qualifies = plugin.GetType("SailwindCoop.Sync.PortableTransferAuthoring", true).GetMethod("QualifiesNativeCopy", hidden);
+        var authoring = plugin.GetType("SailwindCoop.Sync.PortableTransferAuthoring", true);
+        var qualifies = authoring.GetMethod("QualifiesNativeCopy", hidden);
         Assert(qualifies != null, "The Solo copy writer has no single build decision");
+        var layoutType = qualifies.GetParameters()[3].ParameterType;
         object Profile(string version, string assembly) => profiles.GetMethod("FindClient", hidden)
             .Invoke(null, new[] { version, profiles.GetField(assembly, hidden).GetRawConstantValue() });
         Guid Module(object profile) => (Guid)profile.GetType().GetField("ModuleId", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(profile);
-        bool Ask(Guid module, object observed) => (bool)qualifies.Invoke(null, new[] { module, observed });
-        object v103 = Profile("1.0.3", "Assembly103"), v105 = Profile("1.0.5", "Assembly105"), v106 = Profile("1.0.6", "Assembly106");
-        Assert(Ask(Module(v103), v103), "Sailwind 1.0.3 lost its verified Solo copy");
-        Assert(Ask(Module(v106), v106), "The exact verified Sailwind 1.0.6 must support an experimental Solo copy in every edition");
-        var constructor = profiles.GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic).Single();
-        object badHash = constructor.Invoke(new object[] { "1.0.6", "27613042", new string('0', 64),
-            Module(v106).ToString(), Enum.ToObject(constructor.GetParameters()[4].ParameterType, 0), "", "" });
-        Assert(!Ask(Module(v106), null) && !Ask(Module(v106), v105) && !Ask(Guid.NewGuid(), v106) &&
-            !Ask(Module(v106), badHash),
-            "An unobserved build or mismatched module/hash was accepted as 1.0.6");
-        Assert(!Ask(Module(v105), v105), "Sailwind 1.0.5 was never checked and must stay closed");
+        bool Ask(Guid loaded, Guid verified, bool soloVerified, string layout) =>
+            (bool)qualifies.Invoke(null, new object[] { loaded, verified, soloVerified, Enum.Parse(layoutType, layout) });
+
+        object v103 = Profile("1.0.3", "Assembly103"), v105 = Profile("1.0.5", "Assembly105"),
+            v106 = Profile("1.0.6", "Assembly106"), v107 = Profile("1.0.7", "Assembly107");
+        Guid future108 = Guid.NewGuid();
+        Assert(Ask(Module(v103), Guid.Empty, false, "Legacy"), "Sailwind 1.0.3 lost its verified Solo copy");
+        Assert(Ask(Module(v106), Module(v106), true, "SavedLength"), "Verified Sailwind 1.0.6 must qualify for Solo copy");
+        Assert(Ask(Module(v107), Module(v107), true, "SavedLength"), "Verified Sailwind 1.0.7 must qualify for Solo copy");
+        Assert(Ask(future108, future108, true, "SavedLength"), "Any structurally verified 1.0.x SavedLength build must qualify (Variant A)");
+        Assert(!Ask(Module(v106), Module(v106), false, "SavedLength") &&
+            !Ask(Module(v107), Guid.Empty, true, "SavedLength") &&
+            !Ask(Guid.Empty, Guid.Empty, true, "SavedLength") &&
+            !Ask(future108, Module(v107), true, "SavedLength") &&
+            !Ask(Module(v107), Module(v107), true, "Legacy") &&
+            !Ask(Module(v107), Module(v107), true, "Unsupported") &&
+            !Ask(Module(v105), Module(v105), false, "Legacy"),
+            "An unverified build, mismatched module ID, or non-SavedLength layout must be refused");
     }
 }

@@ -19,17 +19,22 @@ namespace SailwindCoop.Sync
         private static readonly SailwindBuildProfile VerifiedNativeCopyBuild =
             SailwindBuildProfile.FindCatalog("1.0.3", "27456040", SailwindBuildProfile.Assembly103);
 
-        // The 1.0.6 native writer and reader were surveyed for the exact build only.
-        // Keep the live scene checks and detached write verification in every edition.
-        private static bool QualifiesNativeCopy(Guid loadedModule, SailwindBuildProfile observed)
+        // Verified 1.0.3 keeps its legacy path; 1.0.6+ qualifies automatically whenever the
+        // loaded module's structural save/rig IL, SavedLength mooring layout, and level24
+        // port/dock/hull scene contract all match (Variant A). Detached write verification
+        // stays mandatory in every edition.
+        private static bool QualifiesNativeCopy(Guid loadedModule, Guid verifiedModule,
+            bool soloCopyVerified, NativeMooringLayout layout)
         {
             if (VerifiedNativeCopyBuild != null && loadedModule == VerifiedNativeCopyBuild.ModuleId) return true;
-            return observed != null && observed.ModuleId == loadedModule &&
-                observed.AssemblySha256 == SailwindBuildProfile.Assembly106;
+            return soloCopyVerified && layout == NativeMooringLayout.SavedLength &&
+                loadedModule != Guid.Empty && loadedModule == verifiedModule;
         }
 
         internal static bool SupportsNativeCopy =>
-            QualifiesNativeCopy(typeof(SaveContainer).Module.ModuleVersionId, NativeSailwindBuild.ObservedExactProfile) &&
+            QualifiesNativeCopy(typeof(SaveContainer).Module.ModuleVersionId,
+                NativeSailwindBuild.VerifiedModuleId, NativeSailwindBuild.SoloCopyVerified,
+                NativeSailwindBuild.MooringLayout) &&
             NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaMissionScene);
 
         internal static string Preview(Func<Guid> identity, out string digest, out bool ownerCopy)
@@ -191,6 +196,8 @@ namespace SailwindCoop.Sync
 
             foreach (var item in world.Items)
             {
+                if (SailwindCoop.Net.CoopGuideScrollPolicy.IsGuide(item.PrefabIndex, item.Amount))
+                    continue;
                 var prefab = item.PrefabIndex < prefabs.directory.Length ? prefabs.directory[item.PrefabIndex] : null;
                 var native = prefab != null ? prefab.GetComponent<SaveablePrefab>() : null;
                 var physical = prefab != null ? prefab.GetComponents<ShipItem>() : null;

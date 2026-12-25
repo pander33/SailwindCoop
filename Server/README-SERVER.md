@@ -8,7 +8,7 @@ Both the **Full** and **Thunderstore** client editions use the same wire protoco
 
 - **.NET 10.0 Runtime** (unless using a `-SelfContained` server archive or Docker)
 - **UDP port `7777`** forwarded/allowed in your firewall (configurable via `Port` or `--port`)
-- Sailwind **1.0.6** and matching SailwindCoop Dedicated server and client builds (protocol **144**). The current world profile is mandatory; the protocol number alone is not sufficient.
+- Sailwind **1.0.7** and matching SailwindCoop Dedicated server and client builds (protocol **144**). The current world profile is mandatory; the protocol number alone is not sufficient.
 
 ## Teams and ownership
 
@@ -32,7 +32,7 @@ Normal item interactions require the item to be available, not in somebody else'
 
 ### Shared chart marks
 
-Shared marks on public paper charts placed directly on deck are part of the Dedicated world format. All clients must support this format on Sailwind 1.0.6. Use a generated or explicit UUID as `WorldId`; use `WorldName` for the display name.
+Shared marks on public paper charts placed directly on deck are part of the Dedicated world format. All clients must support this format on Sailwind 1.0.7. Use a generated or explicit UUID as `WorldId`; use `WorldName` for the display name.
 
 Hold a native chart, choose **Make held item public** in Teams, and place it directly on your boat's deck. Once the crew can see the chart, draw or erase as usual. The server confirms edits before sharing them. Confirmed public marks follow that chart after rescue or transfer to another public deck. Removing the last mark saves an empty chart. A private, held, nested, shore or modded chart is **not** shared by this feature. Private edits do not replace an existing server document. Cursor previews on eligible charts are transient and aren't saved.
 
@@ -184,10 +184,11 @@ The first finished or staked Deck Dice game marks the world as one with match
 history. Server builds before 0.20.0 refuse to open such a world, and the mark
 cannot be removed. Only a backup taken before that game works with them.
 
-### Offline copy for Sailwind 1.0.3 and 1.0.6 (experimental)
+### Offline copy for Sailwind 1.0.3 and 1.0.6+ (experimental)
 
-The client can create a separate save on the verified Sailwind 1.0.3 and exact 1.0.6 builds.
-On 1.0.6, the writer and its checks have been verified offline; loading the resulting copy in
+The client can create a separate save on the verified Sailwind 1.0.3 build and on any Sailwind 1.0.6+ build
+whose native save/rig IL and `level24` port/dock/hull scene pass structural contract verification.
+On 1.0.6+, the writer and its checks have been verified offline; loading the resulting copy in
 the game is still pending live acceptance. Keep the original world and try the result in an unused
 Solo slot before relying on it. No game slot is changed by the copy action.
 

@@ -19,15 +19,23 @@ internal static partial class Program
         var profile = plugin.GetType("SailwindCoop.Net.SailwindBuildProfile", true);
         object Profile(string version, string field) => profile.GetMethod("FindClient", hidden).Invoke(null,
             new[] { version, profile.GetField(field, BindingFlags.NonPublic | BindingFlags.Static).GetRawConstantValue() });
-        var v103 = Profile("1.0.3", "Assembly103"); var v106 = Profile("1.0.6", "Assembly106");
+        var v103 = Profile("1.0.3", "Assembly103"); var v106 = Profile("1.0.6", "Assembly106"); var v107 = Profile("1.0.7", "Assembly107");
         var m103 = (Guid)v103.GetType().GetField("ModuleId", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(v103);
         var m106 = (Guid)v106.GetType().GetField("ModuleId", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(v106);
-        string Select(Guid module, object observed, string format) => author.GetMethod("ExportMooringLayout", hidden)
-            .Invoke(null, new object[] { module, observed, Enum.Parse(layout, format) }).ToString();
-        Assert(Select(m103, v103, "Legacy") == "Legacy" && Select(m106, v106, "SavedLength") == "SavedLength" &&
-            Select(m106, null, "SavedLength") == "Unsupported" && Select(m106, v106, "Legacy") == "Unsupported" &&
-            Select(Guid.NewGuid(), v106, "SavedLength") == "Unsupported",
-            "A build label, structural hint or 1.0.3 profile must not grant an unverified 1.0.6 rope encoding.");
+        var m107 = (Guid)v107.GetType().GetField("ModuleId", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(v107);
+        Guid future108 = Guid.NewGuid();
+        string Select(Guid loaded, Guid verified, bool soloVerified, string format) => author.GetMethod("ExportMooringLayout", hidden)
+            .Invoke(null, new object[] { loaded, verified, soloVerified, Enum.Parse(layout, format) }).ToString();
+        Assert(Select(m103, Guid.Empty, false, "Legacy") == "Legacy" &&
+            Select(m106, m106, true, "SavedLength") == "SavedLength" &&
+            Select(m107, m107, true, "SavedLength") == "SavedLength" &&
+            Select(future108, future108, true, "SavedLength") == "SavedLength" &&
+            Select(m107, m107, false, "SavedLength") == "Unsupported" &&
+            Select(m107, m106, true, "SavedLength") == "Unsupported" &&
+            Select(m107, m107, true, "Legacy") == "Unsupported" &&
+            Select(Guid.Empty, Guid.Empty, true, "SavedLength") == "Unsupported" &&
+            Select(Guid.NewGuid(), m106, true, "SavedLength") == "Unsupported",
+            "Only verified 1.0.3 or structurally verified SavedLength modules may select a detached rope encoding.");
         var witness = author.GetNestedType("DockWitness", BindingFlags.NonPublic);
         object W(int slot, int registered, int hash, object position) => Activator.CreateInstance(witness,
             BindingFlags.NonPublic | BindingFlags.Instance, null, new object[] { slot, registered, hash, position }, null);

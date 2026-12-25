@@ -48,27 +48,44 @@ namespace SailwindCoop.Runtime
         internal const string ChartsId = "c67fa8fb7d9e8faab5e6539c782ef60855f89dde07e246a242fb1b62d3554584";
         internal const string FreightId = "7ab04ff4e8f76e523c57ac3653acb468d160437c8b9444ea123e39253e2e8d01";
 
-        // 27613042 restores extraValue1 after MoorTo, and slot zero uses ForceMoorToClosest.
+        // 27613042+ restores extraValue1 after MoorTo, and slot zero uses ForceMoorToClosest.
         // Include the registration and update paths that assign the slot and latch lengthKnown.
         private const string Mooring = "PickupableBoatMooringRope:MoorTo,LoadLength,ForceMoorToClosest,Update,ExtraLateUpdate Moorings:RegisterMoorings SaveableObject:Load";
         private const string Mooring106Id = "7c91fd62cb7c3491ad6b909f0837fa0c6c78e739a2f055afe6f02321a7bc03f2";
 
-        internal static NativeMooringLayout MooringLayout(ModuleDefinition module, string label)
+        // Native Solo copy writer/loader contract: SaveContainer DTOs, slot serializer/loader,
+        // hull rig customization, and MooringSet dock-rope scene index assignment.
+        internal const string SoloCopy =
+            "SaveContainer:.ctor SaveObjectData SavePrefabData SaveMissionData " +
+            "SaveBoatCustomizationData:.ctor SaveSailData " +
+            "SaveLoadManager:SaveGame,DoSaveGame,LoadGame,LoadNeeds " +
+            "SaveSlots:PushBackups,GetCurrentSavePath,GetSlotSavePath " +
+            "SaveableObject:Load SaveableBoatCustomization:LoadData,GetData " +
+            "MooringSet:Awake";
+        internal const string SoloCopyId = "92293c8646c3de3cb6ca6db25c578eb3fcbb069aac1b6e49fd684cbb3ecb8fc3";
+
+        internal static NativeMooringLayout MooringLayout(ModuleDefinition module, string label = null)
         {
             var rope = module.GetType("PickupableBoatMooringRope");
             if (rope == null) return NativeMooringLayout.Unsupported;
-            if (label != "1.0.6" && !rope.Methods.Any(m => m.Name == "LoadLength") &&
+            if (!rope.Methods.Any(m => m.Name == "LoadLength") &&
                 !rope.Fields.Any(f => f.Name == "lengthKnown")) return NativeMooringLayout.Legacy;
             return Digest(module, Mooring) == Mooring106Id ? NativeMooringLayout.SavedLength : NativeMooringLayout.Unsupported;
         }
 
         internal static SailwindBuildCapability Verify(Stream source, Guid runningModule, string label, out NativeMooringLayout mooring)
+            => Verify(source, runningModule, out mooring, out _);
+
+        internal static SailwindBuildCapability Verify(Stream source, Guid runningModule,
+            out NativeMooringLayout mooring, out bool soloCopyCode)
         {
             mooring = NativeMooringLayout.Unsupported;
+            soloCopyCode = false;
             using (var module = ModuleDefinition.ReadModule(source))
             {
                 if (runningModule == Guid.Empty || module.Mvid != runningModule) return SailwindBuildCapability.None;
-                mooring = MooringLayout(module, label);
+                mooring = MooringLayout(module);
+                soloCopyCode = Digest(module, SoloCopy) == SoloCopyId;
                 var flags = SailwindBuildCapability.None;
                 if (Digest(module, Meals) == MealsId) flags |= SailwindBuildCapability.NativeConsumptionV1;
                 if (Digest(module, Water) == WaterId) flags |= SailwindBuildCapability.NativeWater;

@@ -97,7 +97,7 @@ internal static partial class Program
     private static void VerifyStartupTextForNativePatchFamily()
     {
         const string fault = "TypeLoadException: source reason\nstack";
-        foreach (string game in new[] { "1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6", "1.0.71" })
+        foreach (string game in new[] { "1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6", "1.0.7", "1.0.71" })
         {
             string message = StartupText.Describe(game, fault);
             Assert(message.Contains("(" + game + ")") && message.Contains("source reason") &&
@@ -106,7 +106,7 @@ internal static partial class Program
         foreach (string game in new[] { "1.1", "2.0" })
         {
             string message = StartupText.Describe(game, fault);
-            Assert(message.Contains("built for Sailwind 1.0.6") && message.Contains(game) &&
+            Assert(message.Contains("built for Sailwind 1.0.7") && message.Contains(game) &&
                 message.Contains("Update Sailwind Co-op") && !message.Contains("source reason"),
                 game + " must warn when the game is newer than the build target");
         }

@@ -1999,36 +1999,36 @@ internal static partial class Program
             });
             Test("a mod that did not start names the game version, or the reason on a supported one", () => {
                 string old = SailwindCoop.Runtime.StartupText.Describe("0.39", "TypeLoadException: Could not load type\nstack");
-                Assert(old.Contains("needs Sailwind 0.41.1 or 1.0.6") && old.Contains("this game is 0.39") &&
+                Assert(old.Contains("needs Sailwind 0.41.1 or 1.0.7") && old.Contains("this game is 0.39") &&
                     old.Contains("Update the game") && !old.Contains("TypeLoad"), old);
                 string olderMinor = SailwindCoop.Runtime.StartupText.Describe("0.41", "fault");
-                Assert(olderMinor.Contains("needs Sailwind 0.41.1 or 1.0.6") && olderMinor.Contains("Update the game"), olderMinor);
+                Assert(olderMinor.Contains("needs Sailwind 0.41.1 or 1.0.7") && olderMinor.Contains("Update the game"), olderMinor);
                 string newer = SailwindCoop.Runtime.StartupText.Describe("1.1", "TypeLoadException: Could not load type\nstack");
-                Assert(newer.Contains("built for Sailwind 1.0.6") && newer.Contains("this game is 1.1") &&
+                Assert(newer.Contains("built for Sailwind 1.0.7") && newer.Contains("this game is 1.1") &&
                     newer.Contains("Update Sailwind Co-op") && !newer.Contains("Update the game") && !newer.Contains("TypeLoad"), newer);
                 string newerPatch = SailwindCoop.Runtime.StartupText.Describe("1.0.71", "fault");
                 Assert(newerPatch.Contains("fault") && !newerPatch.Contains("Update"), newerPatch);
                 string newerMajor = SailwindCoop.Runtime.StartupText.Describe("2.0", "fault");
-                Assert(newerMajor.Contains("built for Sailwind 1.0.6") && newerMajor.Contains("Update Sailwind Co-op"), newerMajor);
-                foreach (string supportedVer in new[] { "0.41.1", "0.41.1b", "0.41.1.0", "0.41.10", "1.0", "1.0b", "v1.0", "1.0.1", "1.0.1-beta", "1.0.6" })
+                Assert(newerMajor.Contains("built for Sailwind 1.0.7") && newerMajor.Contains("Update Sailwind Co-op"), newerMajor);
+                foreach (string supportedVer in new[] { "0.41.1", "0.41.1b", "0.41.1.0", "0.41.10", "1.0", "1.0b", "v1.0", "1.0.1", "1.0.1-beta", "1.0.6", "1.0.7" })
                 {
                     string ok = SailwindCoop.Runtime.StartupText.Describe(supportedVer, "TypeLoadException: Could not load type\nstack");
                     Assert(ok.Contains("(" + supportedVer + ")") && ok.Contains("TypeLoadException: Could not load type") &&
                         !ok.Contains("stack") && !ok.Contains("Update"), supportedVer + " -> " + ok);
                 }
                 string unknown = SailwindCoop.Runtime.StartupText.Describe(null, null);
-                Assert(unknown.Contains("needs Sailwind 0.41.1 or 1.0.6") && unknown.Contains("this game is unknown") &&
+                Assert(unknown.Contains("needs Sailwind 0.41.1 or 1.0.7") && unknown.Contains("this game is unknown") &&
                     unknown.Contains("Check that your game and mod versions match"), unknown);
                 string unparseable = SailwindCoop.Runtime.StartupText.Describe("dev", null);
-                Assert(unparseable.Contains("needs Sailwind 0.41.1 or 1.0.6") && unparseable.Contains("this game is dev") &&
+                Assert(unparseable.Contains("needs Sailwind 0.41.1 or 1.0.7") && unparseable.Contains("this game is dev") &&
                     unparseable.Contains("Check that your game and mod versions match"), unparseable);
                 string bareInt = SailwindCoop.Runtime.StartupText.Describe("1", "fault");
-                Assert(bareInt.Contains("needs Sailwind 0.41.1 or 1.0.6") && bareInt.Contains("this game is 1") &&
+                Assert(bareInt.Contains("needs Sailwind 0.41.1 or 1.0.7") && bareInt.Contains("this game is 1") &&
                     bareInt.Contains("Check that your game and mod versions match"), bareInt);
                 foreach (string badVer in new[] { "1.0.1.2.3", "1.0.1..2", "0.41.1..2", "1.0.", "1.0--beta", "1.0-a--beta", "1.0.1/bad", "1.0.1.99999999999" })
                 {
                     string rejected = SailwindCoop.Runtime.StartupText.Describe(badVer, "fault");
-                    Assert(rejected.Contains("needs Sailwind 0.41.1 or 1.0.6") &&
+                    Assert(rejected.Contains("needs Sailwind 0.41.1 or 1.0.7") &&
                         rejected.Contains("Check that your game and mod versions match") &&
                         !rejected.Contains("fault"), badVer + " -> " + rejected);
                 }
@@ -3885,6 +3885,7 @@ internal static partial class Program
             { "PortDude", new[] { "OnTriggerEnter(Collider)" } },
         };
         VerifyAssemblyMembers(gamePath, "Assembly-CSharp", gameFields, gameMethods);
+        VerifyHarmonyTargetAudit(gamePath);
         VerifyNativeSettingsMenuMetadata(gamePath);
 
         var crestFields = new Dictionary<string, string[]>

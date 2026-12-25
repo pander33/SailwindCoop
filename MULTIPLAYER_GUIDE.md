@@ -3,7 +3,7 @@
 This guide is for the 0.20.0 Dedicated development build. It explains what changes when you sail with other players.
 
 A Dedicated server, or the game of the player who hosts, runs the world and keeps your character
-progress. Use Sailwind **1.0.6** and matching SailwindCoop client and server
+progress. Use Sailwind **1.0.7** and matching SailwindCoop client and server
 builds (protocol **144**). Previous Open World profiles are not migrated. Keep their files
 separately and start in a new directory, or restore a compatible Dedicated backup.
 
@@ -11,7 +11,7 @@ separately and start in a new directory, or restore a compatible Dedicated backu
 
 1. Get the matching build from the server operator, plus the address and passcode if the server is
    not listed on the **Co-op** page.
-   The client and server need matching SailwindCoop **0.20.0** builds (protocol **144**), Sailwind **1.0.6**
+   The client and server need matching SailwindCoop **0.20.0** builds (protocol **144**), Sailwind **1.0.7**
    and a matching world profile.
 2. Install SailwindCoop as described in the README or use the server's download link, then start
    Sailwind.

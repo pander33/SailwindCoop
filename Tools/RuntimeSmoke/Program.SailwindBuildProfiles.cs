@@ -17,9 +17,10 @@ internal static partial class Program
                 Calls(initialize, "OpenRead") && Calls(initialize, "get_ModuleVersionId") && Calls(initialize, "FindClient") &&
                 !Calls(Find("NativeSailwindBuild", "Supports"), "Initialize"),
                 "the production path reads only during startup and matches both the loaded module and disk bytes");
-            Assert(Calls(initialize, "VerifyMissionScene") && Calls(Find("NativeSailwindBuild", "MatchFile"), "OpenRead") &&
+            Assert(Calls(initialize, "VerifyMissionScene") && Calls(initialize, "Analyze") &&
+                Calls(Find("NativeSailwindBuild", "MatchFile"), "OpenRead") &&
                 !Calls(Find("NativeSailwindBuild", "Supports"), "MatchFile"),
-                "the scene pin reads both required files only during startup");
+                "the scene verification reads required files only during startup");
             var beginFreight = Find("MissionSync", "BeginFreight");
             var classify = Find("MissionSync", "TryClassifyFreightGood");
             var handIn = Find("MissionSync", "RequestLeaderDelivery").Body.Instructions.ToList();

@@ -4,7 +4,9 @@ All notable user-facing changes are documented in this file.
 
 ## [Unreleased]
 
-Target version **0.20.0**. Host a world from the game or join a Dedicated server. Use Sailwind **1.0.6** and matching client and server builds (protocol **144**). New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.
+Target version **0.20.0**. Host a world from the game or join a Dedicated server. Use Sailwind **1.0.7** and matching client and server builds (protocol **144**). New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.
+
+- Sailwind 1.0.7 support: recognizes the updated prefab metadata, hooks `BoatMass.FixedUpdate` (falling back to `Update` on earlier builds), and enables the verified native freight and Solo copy checks on 1.0.7 without changing the protocol.
 
 - Host from the game (new, still being tested): **Co-op → Host a world** starts or continues a co-op world inside your game, for yourself, for players on LAN or VPN, or for Steam friends. A co-op world can also be made from a copy of a solo save. The world runs while your game is open; finish with **Save and stop**.
 - The **Co-op** page now shows public servers, so a new player can join one without typing an address. The list is read from `servers.txt` in the mod's GitHub repository; turn it off with `Network.PublicServers`.

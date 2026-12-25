@@ -18,12 +18,14 @@ namespace SailwindCoop.Sync
         }
 
         // This chooses the rope encoding only. It never authorizes a save or a scene.
-        private static NativeMooringLayout ExportMooringLayout(Guid loadedModule, SailwindBuildProfile observed, NativeMooringLayout layout)
+        private static NativeMooringLayout ExportMooringLayout(Guid loadedModule, Guid verifiedModule,
+            bool soloCopyVerified, NativeMooringLayout layout)
         {
             if (VerifiedNativeCopyBuild != null && loadedModule == VerifiedNativeCopyBuild.ModuleId)
                 return NativeMooringLayout.Legacy;
-            return observed != null && observed.ModuleId == loadedModule && observed.AssemblySha256 == SailwindBuildProfile.Assembly106 &&
-                layout == NativeMooringLayout.SavedLength ? layout : NativeMooringLayout.Unsupported;
+            return soloCopyVerified && layout == NativeMooringLayout.SavedLength &&
+                loadedModule != Guid.Empty && loadedModule == verifiedModule
+                ? layout : NativeMooringLayout.Unsupported;
         }
 
         private static IEnumerable<DockWitness> ObserveNativeDocks(GPButtonDockMooring[] docks)
@@ -41,7 +43,8 @@ namespace SailwindCoop.Sync
         private static bool ProjectSceneDockRope(SaveContainer save, VesselRecord ship, int hullScene, int ropeScene, MooringLinkDto link)
         {
             var layout = ExportMooringLayout(typeof(SaveContainer).Module.ModuleVersionId,
-                NativeSailwindBuild.ObservedExactProfile, NativeSailwindBuild.MooringLayout);
+                NativeSailwindBuild.VerifiedModuleId, NativeSailwindBuild.SoloCopyVerified,
+                NativeSailwindBuild.MooringLayout);
             int candidate = layout == NativeMooringLayout.SavedLength ? MooringSync.NativeSaveSlot(link) : 0;
             return ProjectDockRope(save, ship, hullScene, ropeScene, link, layout, candidate,
                 candidate > 0 && Moorings.instance != null ? ObserveNativeDocks(Moorings.instance.moorings) : null);

@@ -40,48 +40,32 @@ namespace SailwindCoop.Sync
 
         public static void Apply(Harmony harmony)
         {
-            int patched = 0;
+            var hooks = new PatchHookCatalog();
 
-            var setHidden = typeof(BoatHorizonPerformanceSwitcher).GetMethod("SetHidden", BindingFlags.NonPublic | BindingFlags.Instance);
-            if (setHidden != null)
-            {
-                harmony.Patch(setHidden, prefix: new HarmonyMethod(typeof(BoatActivityPatches), nameof(PreSetHidden)));
-                patched++;
-            }
+            hooks.Install(typeof(BoatHorizonPerformanceSwitcher), "SetHidden",
+                new[] { typeof(BoatHorizon), typeof(bool) },
+                m => harmony.Patch(m, prefix: new HarmonyMethod(typeof(BoatActivityPatches), nameof(PreSetHidden))));
 
-            var distCheck = typeof(BoatHorizon).GetMethod("DistanceCheck", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
             var horizonBody = typeof(BoatHorizon).GetField("rigidbody", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly);
-            if (distCheck != null && horizonBody?.FieldType == typeof(Rigidbody))
-            {
-                harmony.Patch(distCheck, postfix: new HarmonyMethod(typeof(BoatActivityPatches), nameof(PostDistanceCheck)));
-                patched++;
-            }
+            if (horizonBody?.FieldType == typeof(Rigidbody))
+                hooks.Install(typeof(BoatHorizon), "DistanceCheck", Type.EmptyTypes,
+                    m => harmony.Patch(m, postfix: new HarmonyMethod(typeof(BoatActivityPatches), nameof(PostDistanceCheck))));
+            else
+                hooks.InspectType(null, "BoatHorizon.rigidbody");
 
-            var massUpdate = typeof(BoatMass).GetMethod("Update", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-            if (massUpdate != null)
-            {
-                harmony.Patch(
-                    massUpdate,
+            hooks.InstallAny(typeof(BoatMass), new[] { "FixedUpdate", "Update" }, Type.EmptyTypes,
+                m => harmony.Patch(
+                    m,
                     prefix: new HarmonyMethod(typeof(BoatActivityPatches), nameof(PreBoatMassUpdate)),
-                    postfix: new HarmonyMethod(typeof(BoatActivityPatches), nameof(PostBoatMassUpdate)));
-                patched++;
-            }
+                    postfix: new HarmonyMethod(typeof(BoatActivityPatches), nameof(PostBoatMassUpdate))));
 
-            var reefRefresh = typeof(ReefEffectAnimUniversal).GetMethod("RefreshCloth", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-            if (reefRefresh != null)
-            {
-                harmony.Patch(reefRefresh, postfix: new HarmonyMethod(typeof(BoatActivityPatches), nameof(PostReefRefreshCloth)));
-                patched++;
-            }
+            hooks.Install(typeof(ReefEffectAnimUniversal), "RefreshCloth", Type.EmptyTypes,
+                m => harmony.Patch(m, postfix: new HarmonyMethod(typeof(BoatActivityPatches), nameof(PostReefRefreshCloth))));
 
-            var reefUpdate = typeof(ReefEffectAnimUniversal).GetMethod("Update", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-            if (reefUpdate != null)
-            {
-                harmony.Patch(reefUpdate, prefix: new HarmonyMethod(typeof(BoatActivityPatches), nameof(PreReefUpdate)));
-                patched++;
-            }
+            hooks.Install(typeof(ReefEffectAnimUniversal), "Update", Type.EmptyTypes,
+                m => harmony.Patch(m, prefix: new HarmonyMethod(typeof(BoatActivityPatches), nameof(PreReefUpdate))));
 
-            PatchHealth.Report("BoatActivity", patched, 5);
+            PatchHealth.Report("BoatActivity", hooks);
         }
 
         private static bool HasLiveBoatAssignment(CoopBehaviour runtime) =>
@@ -203,7 +187,7 @@ namespace SailwindCoop.Sync
 
         /// <summary>
         /// In a WorldServer world, unpurchased showroom boats are not synced by
-        /// BoatSync, so running vanilla BoatMass.Update() only on the peer whose GameState.lastBoat
+        /// BoatSync, so running vanilla BoatMass.FixedUpdate() (Update() on earlier builds) only on the peer whose GameState.lastBoat
         /// matches that hull adds +1100–1300 kg locally and shifts waterline depth relative to other
         /// players. Keep stock hull mass uniform across all peers until the boat is purchased.
         /// </summary>

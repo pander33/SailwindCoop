@@ -71,6 +71,49 @@ namespace SailwindCoop.Runtime
         internal bool Install(Type type, string method, Type[] args, Action<MethodInfo> install)
             => Resolve(type, type == null ? "<missing type>" : type.Name, method, args, install, null);
 
+        internal bool InstallAny(Type type, string[] methods, Type[] args, Action<MethodInfo> install)
+        {
+            string typeName = type == null ? "<missing type>" : type.Name;
+            string joined = methods == null || methods.Length == 0 ? "<none>" : string.Join("|", methods);
+            string signature = Signature(typeName, joined, args);
+            if (_entries.TryGetValue(signature, out var previous)) return previous.Result == Result.Ready;
+            var entry = new Entry();
+            _entries.Add(signature, entry);
+            try
+            {
+                MethodInfo target = null;
+                if (type != null && methods != null)
+                {
+                    for (int i = 0; i < methods.Length; i++)
+                    {
+                        if (string.IsNullOrEmpty(methods[i])) continue;
+                        var candidate = type.GetMethod(methods[i], BindingFlags.Instance | BindingFlags.Static |
+                            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly, null, args, null);
+                        if (candidate != null && !candidate.IsAbstract) { target = candidate; break; }
+                    }
+                }
+                if (target == null)
+                {
+                    entry.Result = Result.Missing;
+                    entry.Reason = "required declared signature absent";
+                    return false;
+                }
+                if (install != null && !_installed.Contains(target))
+                {
+                    install(target);
+                    _installed.Add(target);
+                }
+                entry.Result = Result.Ready;
+                return true;
+            }
+            catch (Exception error)
+            {
+                entry.Result = Result.Failed;
+                entry.Reason = error.GetType().Name + ": " + error.Message;
+                return false;
+            }
+        }
+
         internal bool Inspect(Type type, string typeName, string method, Type[] args, string pending)
             => Resolve(type, typeName, method, args, null, pending);
 
