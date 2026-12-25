@@ -204,6 +204,10 @@ namespace SailwindCoop.Runtime
 
         private bool ReleaseCandidateResources(EmbeddedStartCandidates.Ticket ticket)
         {
+#if EMBEDDED_HOST
+            CloseToInternet();
+            _internet.WaitForRemoval();
+#endif
             bool retired = false;
             // The relay carries the server's farewell, so it retires between the final save and the
             // close of the world's socket.
