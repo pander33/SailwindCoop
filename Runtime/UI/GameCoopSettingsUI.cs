@@ -14,6 +14,7 @@ namespace SailwindCoop.Runtime
     {
         internal Action Pressed;
         internal Action Disabled;
+        internal string HoverHint;
 
         public override void OnActivate()
         {
@@ -45,32 +46,50 @@ namespace SailwindCoop.Runtime
         private const float FrontZ = -0.10f;
         private const float LabelZ = -0.06f;
         private const float TabY = 1.20f;
-        private const float HintY = -0.17f;
+        private const float TopDividerY = 1.065f;
+        private const float BottomDividerY = -0.115f;
+        private const float HintY = -0.160f;
         private const float PrimaryY = -0.54f;
         private const float BackY = -0.83f;
 
         private const float LabelX = -0.84f;
-        private const float GeneralTopY = 0.96f;
+        private const float GeneralTopY = 0.94f;
         private const float GeneralStepY = 0.160f;
-        private const float AudioTopY = 0.99f;
-        private const float AudioStepY = 0.144f;
+        private const float AudioTopY = 0.96f;
+        private const float AudioStepY = 0.148f;
         private const float AudioBtnH = 0.130f;
+        private const float CheckboxX = 0.04f;
+        private const float CheckboxSize = 0.145f;
+        private const float CheckboxStatusX = 0.17f;
+        private const float WheelInterval = 0.10f;
 
         private static readonly FieldInfo ToggleOnMat = AccessTools.Field(typeof(GPButtonControlToggle), "onMaterial");
         private static readonly FieldInfo ToggleOffMat = AccessTools.Field(typeof(GPButtonControlToggle), "offMaterial");
+        private static readonly FieldInfo CheckOffMat = AccessTools.Field(typeof(GPButtonSettingsCheckbo), "offMat");
 
-        private static readonly Color ListenColor = new Color(0.003f, 0.035f, 0.22f, 1f);
-        private static readonly Color WarnColor = new Color(0.18f, 0.010f, 0.0f, 1f);
+        private static readonly Color ListenColor = GameMenuVisuals.AccentInkColor;
+        private static readonly Color WarnColor = GameMenuVisuals.WarnInkColor;
 
         private sealed class AudioRowView
         {
             internal ConfigEntry<float> Entry;
             internal float MinVolume, MaxVolume = 1f;
+            internal float ClickStep = 0.05f;
             internal CoopMenuButton MinusBtn;
             internal TextMesh MinusText;
+            internal CoopMenuButton BarBtn;
+            internal TextMesh BarText;
             internal TextMesh ValueText;
             internal CoopMenuButton PlusBtn;
             internal TextMesh PlusText;
+        }
+
+        private sealed class CheckboxRowView
+        {
+            internal CoopMenuButton Button;
+            internal TextMesh MarkText;
+            internal TextMesh StateText;
+            internal Renderer FaceRenderer;
         }
 
         private sealed class ControlsRowView
@@ -87,24 +106,30 @@ namespace SailwindCoop.Runtime
         private readonly CoopMenuUI _window;
         private readonly Action _onBackToCoop;
         private readonly Action<GameObject> _registerScrollBg;
+        private readonly PanelSlideAnimator _animator = new PanelSlideAnimator();
 
         private StartMenu _menu;
         private GameObject _panel;
+        private Vector3 _panelRestPos;
+        private Material _dividerMat;
         private readonly GameObject[] _tabContainers = new GameObject[TabCount];
         private readonly CoopMenuButton[] _tabButtons = new CoopMenuButton[TabCount];
         private readonly TextMesh[] _tabTexts = new TextMesh[TabCount];
         private readonly Renderer[] _tabRenderers = new Renderer[TabCount];
         private Material _tabOnMat;
         private Material _tabOffMat;
+        private Material _checkOnMat;
+        private Material _checkOffMat;
+        private char _sliderBarChar = '|';
 
         private Transform _primaryRoot;
         private CoopMenuButton _primaryBtn;
         private TextMesh _primaryText;
         private bool _primaryNarrow;
         private TextMesh _hintText;
-        private Color _baseButtonColor = Color.black;
-        private Color _basePrimaryColor = Color.black;
-        private Color _baseHintColor = Color.black;
+        private Color _baseButtonColor = GameMenuVisuals.InkColor;
+        private Color _basePrimaryColor = GameMenuVisuals.InkColor;
+        private Color _baseHintColor = GameMenuVisuals.MutedInkColor;
 
         // General tab rows
         private CoopMenuButton _nameBtn;
@@ -115,13 +140,16 @@ namespace SailwindCoop.Runtime
         private TextMesh _walletText;
         private CoopMenuButton _reconnectBtn;
         private TextMesh _reconnectText;
+        private CheckboxRowView _reconnectCheck;
         private CoopMenuButton _warningsBtn;
         private TextMesh _warningsText;
+        private CheckboxRowView _warningsCheck;
 
         // Audio tab rows
         private AudioRowView[] _audioRows;
         private CoopMenuButton _soundOcclusionBtn;
         private TextMesh _soundOcclusionText;
+        private CheckboxRowView _soundOcclusionCheck;
 
         // Voice tab rows
         private CoopMenuButton _voiceDeviceBtn;
@@ -153,6 +181,8 @@ namespace SailwindCoop.Runtime
         private int _nameDraftProfileRevision;
         private int _typingEndedFrame = -1;
         private float _refreshAt;
+        private float _wheelAt;
+        private string _lastHoverHint = "";
         private bool _broken;
         private bool _layoutWarned;
         private int _failures;
@@ -206,10 +236,35 @@ namespace SailwindCoop.Runtime
         {
             _tabOnMat = null;
             _tabOffMat = null;
+            _checkOnMat = null;
+            _checkOffMat = null;
+            _sliderBarChar = '|';
+
             GPButtonControlToggle toggle = settingsUI.GetComponentInChildren<GPButtonControlToggle>(true);
-            if (toggle == null) return;
-            _tabOnMat = ToggleOnMat?.GetValue(toggle) as Material;
-            _tabOffMat = ToggleOffMat?.GetValue(toggle) as Material;
+            if (toggle != null)
+            {
+                _tabOnMat = ToggleOnMat?.GetValue(toggle) as Material;
+                _tabOffMat = ToggleOffMat?.GetValue(toggle) as Material;
+            }
+
+            GPButtonSettingsCheckbo checkbo = settingsUI.GetComponentInChildren<GPButtonSettingsCheckbo>(true);
+            if (checkbo != null)
+            {
+                _checkOffMat = CheckOffMat?.GetValue(checkbo) as Material;
+                Renderer r = checkbo.GetComponent<Renderer>();
+                if (r != null) _checkOnMat = r.sharedMaterial;
+            }
+            if (_checkOnMat == null) _checkOnMat = _tabOnMat;
+            if (_checkOffMat == null) _checkOffMat = _tabOffMat;
+
+            GPButtonSliderVolume slider = settingsUI.GetComponentInChildren<GPButtonSliderVolume>(true);
+            if (slider != null)
+            {
+                if (!string.IsNullOrEmpty(slider.bar))
+                    _sliderBarChar = slider.bar[0];
+                else if (slider.text != null && !string.IsNullOrEmpty(slider.text.text))
+                    _sliderBarChar = slider.text.text[0];
+            }
         }
 
         private void BuildPanel(Transform menuRoot, Transform kit, GameObject recoveryUI, GameObject rowSource)
@@ -240,23 +295,40 @@ namespace SailwindCoop.Runtime
 
             _hintText = pageT.Find("text").GetComponent<TextMesh>();
             GameMenuUI.StyleParchmentText(_hintText, title);
-            _baseHintColor = GameMenuUI.HintInkColor;
+            _baseHintColor = GameMenuVisuals.MutedInkColor;
             _hintText.color = _baseHintColor;
             _hintText.anchor = TextAnchor.UpperCenter;
             _hintText.alignment = TextAlignment.Center;
             _hintText.transform.localPosition = new Vector3(0f, HintY, LabelZ);
             _hintText.transform.localScale = Vector3.one * 0.0108f;
 
+            _dividerMat = GameMenuVisuals.CreateInkMaterial(GameMenuVisuals.DividerColor, "CoopSettingsDivider");
+            int uiLayer = _hintText.gameObject.layer;
+            Quaternion textRot = _hintText.transform.localRotation;
+            GameMenuVisuals.CreateDivider(pageT, "divider top", TopDividerY, 1.70f, LabelZ, _dividerMat, uiLayer, localRotation: textRot);
+            GameMenuVisuals.CreateDivider(pageT, "divider bottom", BottomDividerY, 1.70f, LabelZ, _dividerMat, uiLayer, localRotation: textRot);
+
             TextMesh templateTm = rowSource.GetComponentInChildren<TextMesh>(true);
-            _baseButtonColor = templateTm != null ? templateTm.color : Color.black;
+            _baseButtonColor = templateTm != null ? templateTm.color : GameMenuVisuals.InkColor;
             string[] tabTitles = { "General", "Audio", "Voice", "Controls" };
+            string[] tabHints =
+            {
+                "Player profile, avatar and connection preferences",
+                "Crew footsteps, emotes, music, voice volume & occlusion",
+                "Microphone mode, input device, gain, gate & test",
+                "Co-op and mod key bindings (scroll wheel changes pages)"
+            };
             float[] tabXs = { -0.645f, -0.215f, 0.215f, 0.645f };
             for (int t = 0; t < TabCount; t++)
             {
                 int tabIndex = t;
                 CreateButton<CoopMenuButton>(kit, pageT, rowSource, "tab button " + tabTitles[t],
                     tabXs[t], TabY, 0.41f, 0.20f, 0.0122f,
-                    btn => btn.Pressed = () => SelectTab(tabIndex),
+                    btn =>
+                    {
+                        btn.Pressed = () => SelectTab(tabIndex);
+                        btn.HoverHint = tabHints[tabIndex];
+                    },
                     out CoopMenuButton tabBtn, out TextMesh tabTm);
                 if (tabTm != null)
                 {
@@ -283,6 +355,7 @@ namespace SailwindCoop.Runtime
 
             _registerScrollBg?.Invoke(page);
             pageT.SetParent(menuRoot, false);
+            _panelRestPos = pageT.localPosition;
             page.SetActive(false);
             _panel = page;
         }
@@ -291,73 +364,150 @@ namespace SailwindCoop.Runtime
         {
             CreateSettingRow(kit, parent, rowSource, "name", "Player name",
                 GeneralTopY - GeneralStepY * 0, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
-                OnPlayerNamePressed, out _nameBtn, out _nameText);
+                OnPlayerNamePressed, out _nameBtn, out _nameText,
+                "Display name shown to other players (editable when offline)");
 
             CreateSettingRow(kit, parent, rowSource, "avatar", "Avatar",
                 GeneralTopY - GeneralStepY * 1, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
-                OnAvatarPressed, out _avatarBtn, out _avatarText);
+                OnAvatarPressed, out _avatarBtn, out _avatarText,
+                "Open Character Studio to customize your sailor appearance");
 
             CreateSettingRow(kit, parent, rowSource, "wallet", "Crew money",
                 GeneralTopY - GeneralStepY * 2, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
-                () => { }, out _walletBtn, out _walletText);
+                () => { }, out _walletBtn, out _walletText,
+                "Managed by server or team settings (change in Teams)");
 
-            CreateSettingRow(kit, parent, rowSource, "reconnect", "Auto-reconnect",
-                GeneralTopY - GeneralStepY * 3, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
-                OnReconnectPressed, out _reconnectBtn, out _reconnectText);
+            _reconnectCheck = CreateCheckboxRow(kit, parent, rowSource, "reconnect", "Auto-reconnect",
+                GeneralTopY - GeneralStepY * 3, 0.0132f, OnReconnectPressed,
+                "Automatically retry connection if the link drops");
+            _reconnectBtn = _reconnectCheck.Button;
+            _reconnectText = _reconnectCheck.MarkText;
 
-            CreateSettingRow(kit, parent, rowSource, "warnings", "Link warnings",
-                GeneralTopY - GeneralStepY * 4, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
-                OnWarningsPressed, out _warningsBtn, out _warningsText);
+            _warningsCheck = CreateCheckboxRow(kit, parent, rowSource, "warnings", "Link warnings",
+                GeneralTopY - GeneralStepY * 4, 0.0132f, OnWarningsPressed,
+                "Show connection quality warnings on the HUD");
+            _warningsBtn = _warningsCheck.Button;
+            _warningsText = _warningsCheck.MarkText;
         }
 
         private void BuildAudioTab(Transform kit, Transform parent, GameObject rowSource)
         {
             _audioRows = new[]
             {
-                CreateStepRow(kit, parent, rowSource, "crew_steps", "Crew steps & work", 0, Plugin.Cfg.CrewSoundsVolume, 0f, 1f),
-                CreateStepRow(kit, parent, rowSource, "emote_voice", "Emote shouts", 1, Plugin.Cfg.EmoteVoiceVolume, 0f, 1f),
-                CreateStepRow(kit, parent, rowSource, "crew_music", "Crew instruments", 2, Plugin.Cfg.CrewMusicVolume, 0f, 1f),
-                CreateStepRow(kit, parent, rowSource, "crew_voice", "Crew voice", 3, Plugin.Cfg.CrewVoiceVolume, 0f, 2f),
+                CreateStepRow(kit, parent, rowSource, "crew_steps", "Crew steps & work", 0, Plugin.Cfg.CrewSoundsVolume, 0f, 1f,
+                    "Footsteps, climbing and deck actions from other players"),
+                CreateStepRow(kit, parent, rowSource, "emote_voice", "Emote shouts", 1, Plugin.Cfg.EmoteVoiceVolume, 0f, 1f,
+                    "Volume of voice emotes and crew callouts"),
+                CreateStepRow(kit, parent, rowSource, "crew_music", "Crew instruments", 2, Plugin.Cfg.CrewMusicVolume, 0f, 1f,
+                    "Volume of musical instruments played by crewmates"),
+                CreateStepRow(kit, parent, rowSource, "crew_voice", "Crew voice", 3, Plugin.Cfg.CrewVoiceVolume, 0f, 2f,
+                    "Proximity and radio voice chat volume (up to 200%)"),
             };
 
-            CreateSettingRow(kit, parent, rowSource, "sound_occlusion", "Sound occlusion",
-                AudioTopY - AudioStepY * 4, 0.0126f, 0.41f, 0.86f, AudioBtnH, 0.0122f,
-                OnSoundOcclusionPressed, out _soundOcclusionBtn, out _soundOcclusionText);
-
+            _soundOcclusionCheck = CreateCheckboxRow(kit, parent, rowSource, "sound_occlusion", "Sound occlusion",
+                AudioTopY - AudioStepY * 4, 0.0126f, OnSoundOcclusionPressed,
+                "Muffles crew voices & sounds through ship hulls and cabin walls");
+            _soundOcclusionBtn = _soundOcclusionCheck.Button;
+            _soundOcclusionText = _soundOcclusionCheck.MarkText;
         }
 
         private AudioRowView CreateStepRow(Transform kit, Transform parent, GameObject rowSource, string id, string label,
-            int slot, ConfigEntry<float> entry, float min, float max)
+            int slot, ConfigEntry<float> entry, float min, float max, string hint = null)
         {
             float y = AudioTopY - AudioStepY * slot;
-            var row = new AudioRowView { Entry = entry, MinVolume = min, MaxVolume = max };
-            CreateLabel(parent, "label " + id, LabelX, y, 0.0126f, TextAnchor.MiddleLeft, TextAlignment.Left, label);
+            float clickStep = max > 1.5f ? 0.1f : 0.05f;
+            var row = new AudioRowView { Entry = entry, MinVolume = min, MaxVolume = max, ClickStep = clickStep };
+            string rowHint = (hint ?? label) + " (click bar or scroll wheel)";
+
+            CreateLabel(parent, "label " + id, LabelX, y, 0.0124f, TextAnchor.MiddleLeft, TextAlignment.Left, label);
+
             CreateButton<CoopMenuButton>(kit, parent, rowSource, "minus " + id,
-                0.10f, y, 0.22f, AudioBtnH, 0.0144f, btn => btn.Pressed = () => StepAudio(row, -1),
+                -0.02f, y, 0.12f, AudioBtnH, 0.0138f,
+                btn =>
+                {
+                    btn.Pressed = () => StepAudio(row, -1);
+                    btn.Scrolled = delta => StepAudio(row, delta > 0f ? +1 : -1);
+                    btn.HoverHint = rowHint;
+                },
                 out row.MinusBtn, out row.MinusText);
-            row.ValueText = CreateLabel(parent, "value " + id, 0.41f, y, 0.0130f,
-                TextAnchor.MiddleCenter, TextAlignment.Center, "");
+
+            CreateButton<CoopMenuButton>(kit, parent, rowSource, "slider " + id,
+                0.30f, y, 0.48f, AudioBtnH, 0.0108f,
+                btn =>
+                {
+                    btn.PressedHit = hit => SetAudioFromHit(row, btn.transform, hit);
+                    btn.Scrolled = delta => StepAudio(row, delta > 0f ? +1 : -1);
+                    btn.HoverHint = rowHint;
+                },
+                out row.BarBtn, out row.BarText);
+
             CreateButton<CoopMenuButton>(kit, parent, rowSource, "plus " + id,
-                0.72f, y, 0.22f, AudioBtnH, 0.0144f, btn => btn.Pressed = () => StepAudio(row, +1),
+                0.62f, y, 0.12f, AudioBtnH, 0.0138f,
+                btn =>
+                {
+                    btn.Pressed = () => StepAudio(row, +1);
+                    btn.Scrolled = delta => StepAudio(row, delta > 0f ? +1 : -1);
+                    btn.HoverHint = rowHint;
+                },
                 out row.PlusBtn, out row.PlusText);
+
+            row.ValueText = CreateLabel(parent, "value " + id, 0.84f, y, 0.0118f,
+                TextAnchor.MiddleRight, TextAlignment.Right, "");
             return row;
+        }
+
+        private CheckboxRowView CreateCheckboxRow(Transform kit, Transform parent, GameObject rowSource, string id, string label,
+            float y, float labelScale, Action pressed, string hint)
+        {
+            CreateLabel(parent, "label " + id, LabelX, y, labelScale,
+                TextAnchor.MiddleLeft, TextAlignment.Left, label);
+
+            CreateButton<CoopMenuButton>(kit, parent, rowSource, "check " + id,
+                CheckboxX, y, CheckboxSize, CheckboxSize, 0.0135f,
+                btn =>
+                {
+                    btn.Pressed = pressed;
+                    btn.HoverHint = hint;
+                },
+                out CoopMenuButton checkBtn, out TextMesh markTm);
+
+            TextMesh stateTm = CreateLabel(parent, "state " + id, CheckboxStatusX, y, 0.0118f,
+                TextAnchor.MiddleLeft, TextAlignment.Left, "");
+            stateTm.color = GameMenuVisuals.MutedInkColor;
+
+            return new CheckboxRowView
+            {
+                Button = checkBtn,
+                MarkText = markTm,
+                StateText = stateTm,
+                FaceRenderer = checkBtn != null ? checkBtn.GetComponent<Renderer>() : null,
+            };
         }
 
         private void BuildVoiceTab(Transform kit, Transform parent, GameObject rowSource)
         {
-            void Setting(string id, string label, int slot, Action pressed, out CoopMenuButton button, out TextMesh text) =>
+            void Setting(string id, string label, int slot, Action pressed, out CoopMenuButton button, out TextMesh text, string hint) =>
                 CreateSettingRow(kit, parent, rowSource, id, label, AudioTopY - AudioStepY * slot,
-                    0.0126f, 0.41f, 0.86f, AudioBtnH, 0.0122f, pressed, out button, out text);
+                    0.0124f, 0.41f, 0.86f, AudioBtnH, 0.0122f, pressed, out button, out text, hint);
 
-            Setting("voice_mode", "Mic mode", 0, OnVoiceModePressed, out _voiceModeBtn, out _voiceModeText);
-            Setting("voice_device", "Microphone", 1, OnVoiceDevicePressed, out _voiceDeviceBtn, out _voiceDeviceText);
+            Setting("voice_mode", "Mic mode", 0, OnVoiceModePressed, out _voiceModeBtn, out _voiceModeText,
+                "Switch between Push-to-Talk, Open mic, and Mic off");
+            Setting("voice_device", "Microphone", 1, OnVoiceDevicePressed, out _voiceDeviceBtn, out _voiceDeviceText,
+                "Cycle available recording devices (click or scroll wheel)");
+            if (_voiceDeviceBtn != null)
+                _voiceDeviceBtn.Scrolled = delta => StepVoiceDevice(delta > 0f ? 1 : -1);
+
             _voiceRows = new[]
             {
-                CreateStepRow(kit, parent, rowSource, "mic_gain", "Mic gain", 2, Plugin.Cfg.VoiceMicGain, 0.2f, 3f),
-                CreateStepRow(kit, parent, rowSource, "mic_gate", "Open-mic gate", 3, Plugin.Cfg.VoiceVadThreshold, 0.1f, 0.9f),
+                CreateStepRow(kit, parent, rowSource, "mic_gain", "Mic gain", 2, Plugin.Cfg.VoiceMicGain, 0.2f, 3f,
+                    "Input boost applied to your microphone"),
+                CreateStepRow(kit, parent, rowSource, "mic_gate", "Open-mic gate", 3, Plugin.Cfg.VoiceVadThreshold, 0.1f, 0.9f,
+                    "Minimum loudness before Open mic starts transmitting"),
             };
-            Setting("voice_noise", "Noise filter", 4, OnVoiceNoiseFilterPressed, out _voiceNoiseBtn, out _voiceNoiseText);
-            Setting("voice_waves", "Avatar waves", 5, OnVoiceWavesPressed, out _voiceWavesBtn, out _voiceWavesText);
+            Setting("voice_noise", "Noise filter", 4, OnVoiceNoiseFilterPressed, out _voiceNoiseBtn, out _voiceNoiseText,
+                "Reduces wind, waves and background noise on your microphone");
+            Setting("voice_waves", "Avatar waves", 5, OnVoiceWavesPressed, out _voiceWavesBtn, out _voiceWavesText,
+                "Show visual sound ripples around speaking crewmates");
         }
 
         private void BuildControlsTab(Transform kit, Transform parent, GameObject rowSource)
@@ -449,13 +599,17 @@ namespace SailwindCoop.Runtime
 
         private void CreateSettingRow(Transform kit, Transform parent, GameObject rowSource, string id, string label,
             float y, float labelScale, float btnX, float btnWidth, float btnHeight, float btnTextScale,
-            Action pressed, out CoopMenuButton button, out TextMesh buttonText)
+            Action pressed, out CoopMenuButton button, out TextMesh buttonText, string hint = null)
         {
             CreateLabel(parent, "label " + id, LabelX, y, labelScale,
                 TextAnchor.MiddleLeft, TextAlignment.Left, label);
             CreateButton<CoopMenuButton>(kit, parent, rowSource, "btn " + id,
                 btnX, y, btnWidth, btnHeight, btnTextScale,
-                btn => btn.Pressed = pressed,
+                btn =>
+                {
+                    btn.Pressed = pressed;
+                    btn.HoverHint = hint;
+                },
                 out button, out buttonText);
         }
 
@@ -536,8 +690,10 @@ namespace SailwindCoop.Runtime
             {
                 CoopKeybinds.CancelCapture(KeyCaptureSource.CoopWindow, playSound: false);
                 _typingName = false;
+                _lastHoverHint = "";
                 _open = true;
                 _panel.SetActive(true);
+                _animator.Start(_panel.transform, _panelRestPos + new Vector3(0f, -0.14f, 0f), _panelRestPos, 0.18f);
                 ApplyTabVisibility();
                 Refresh();
                 if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
@@ -553,8 +709,14 @@ namespace SailwindCoop.Runtime
             CoopKeybinds.CancelCapture(KeyCaptureSource.GameMenu, playSound: false);
             if (_open) _coop.Voice?.SetMicTest(false);
             _typingName = false;
+            _lastHoverHint = "";
             _open = false;
-            if (_panel != null) _panel.SetActive(false);
+            _animator.Clear();
+            if (_panel != null)
+            {
+                _panel.transform.localPosition = _panelRestPos;
+                _panel.SetActive(false);
+            }
             if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
         }
 
@@ -607,6 +769,7 @@ namespace SailwindCoop.Runtime
             if (_broken || !Open) return;
             try
             {
+                _animator.Tick();
                 bool inWorld = GameState.playing && !GameState.currentlyLoading;
                 if (!inWorld && !_coop.ModalOverlayOpen && !_coop.AvatarConsumedEscapeThisFrame &&
                     !CoopKeybinds.IsCaptureSuppressing && Input.GetKeyDown(KeyCode.Escape))
@@ -617,6 +780,8 @@ namespace SailwindCoop.Runtime
 
                 if (_typingName && !_coop.ModalOverlayOpen && !CoopKeybinds.IsCaptureSuppressing)
                     ReadNameTyping();
+                else if (!_coop.ModalOverlayOpen && !CoopKeybinds.IsCaptureSuppressing)
+                    UpdateHoverAndWheel();
 
                 if (Open && Time.unscaledTime >= _refreshAt)
                     Refresh();
@@ -625,6 +790,30 @@ namespace SailwindCoop.Runtime
             {
                 FailRuntime(e);
             }
+        }
+
+        private void UpdateHoverAndWheel()
+        {
+            GoPointerButton hovered = GameMenuVisuals.RaycastHoveredUiButton();
+            CoopMenuButton coopBtn = hovered as CoopMenuButton;
+            CoopKeybindButton keyBtn = hovered as CoopKeybindButton;
+            string hint = coopBtn != null ? (coopBtn.HoverHint ?? "") : keyBtn != null ? (keyBtn.HoverHint ?? "") : "";
+            if (!string.Equals(hint, _lastHoverHint, StringComparison.Ordinal))
+            {
+                _lastHoverHint = hint;
+                _refreshAt = 0f;
+            }
+
+            float wheel = Input.mouseScrollDelta.y;
+            if (wheel == 0f || Time.unscaledTime < _wheelAt) return;
+            _wheelAt = Time.unscaledTime + WheelInterval;
+            if (coopBtn != null && coopBtn.Scrolled != null)
+            {
+                coopBtn.Scrolled(wheel);
+                return;
+            }
+            if (_activeTab == TabControls)
+                StepControlsPage(wheel > 0f ? -1 : +1);
         }
 
         private void SelectTab(int tabIndex)
@@ -750,10 +939,12 @@ namespace SailwindCoop.Runtime
             Refresh();
         }
 
-        private void OnVoiceDevicePressed()
+        private void OnVoiceDevicePressed() => StepVoiceDevice(1);
+
+        private void StepVoiceDevice(int delta)
         {
             string[] devices = _coop.Voice?.GetInputDevices(forceRefresh: true);
-            Plugin.Cfg.VoiceInputDevice.Value = CoopSettingsLogic.NextInputDevice(devices, Plugin.Cfg.VoiceInputDevice.Value, 1);
+            Plugin.Cfg.VoiceInputDevice.Value = CoopSettingsLogic.NextInputDevice(devices, Plugin.Cfg.VoiceInputDevice.Value, delta);
             UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
             Refresh();
         }
@@ -763,6 +954,17 @@ namespace SailwindCoop.Runtime
             if (row?.Entry == null) return;
             row.Entry.Value = Mathf.Max(row.MinVolume, CoopSettingsLogic.StepVolume(row.Entry.Value, delta, row.MaxVolume));
             UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, delta < 0 ? 0.95f : 1.15f);
+            Refresh();
+        }
+
+        private void SetAudioFromHit(AudioRowView row, Transform barTransform, RaycastHit hit)
+        {
+            if (row?.Entry == null || barTransform == null) return;
+            float localX = barTransform.InverseTransformPoint(hit.point).x;
+            float next = GameMenuVisuals.EvaluateSliderHit(localX, row.MinVolume, row.MaxVolume, row.ClickStep);
+            row.Entry.Value = next;
+            float t = row.MaxVolume > row.MinVolume ? Mathf.Clamp01((next - row.MinVolume) / (row.MaxVolume - row.MinVolume)) : 0.5f;
+            UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 0.95f + 0.35f * t);
             Refresh();
         }
 
@@ -825,7 +1027,10 @@ namespace SailwindCoop.Runtime
 
         private void ReadNameTyping()
         {
-            if (Input.GetKeyDown(KeyCode.Escape))
+            string field = _nameDraft ?? "";
+            bool changed = GameMenuVisuals.ReadTextEdit(ref field, 32, allowPaste: true, allowChar: null,
+                out bool submitted, out bool cancelled);
+            if (cancelled)
             {
                 _typingName = false;
                 _typingEndedFrame = Time.frameCount;
@@ -833,32 +1038,15 @@ namespace SailwindCoop.Runtime
                 Refresh();
                 return;
             }
-            string before = _nameDraft ?? "";
-            string field = before;
-            bool control = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
-            if (control && Input.GetKeyDown(KeyCode.V))
-                field += (GUIUtility.systemCopyBuffer ?? "").Trim();
-            foreach (char c in Input.inputString)
+            if (submitted)
             {
-                if (c == '\b')
-                {
-                    if (field.Length > 0) field = field.Substring(0, field.Length - 1);
-                }
-                else if (c == '\n' || c == '\r')
-                {
-                    _nameDraft = field;
-                    CommitNameDraft();
-                    UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
-                    Refresh();
-                    return;
-                }
-                else if (!char.IsControl(c))
-                {
-                    field += c;
-                }
+                _nameDraft = field;
+                CommitNameDraft();
+                UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
+                Refresh();
+                return;
             }
-            if (field.Length > 32) field = field.Substring(0, 32);
-            if (field == before) return;
+            if (!changed) return;
             _nameDraft = field;
             _refreshAt = 0f;
             Refresh();
@@ -917,15 +1105,20 @@ namespace SailwindCoop.Runtime
             string walletLabel = dedicated ? DedicatedWalletLabel(_coop.Dedicated.LatestCrewRoster) : "Server managed";
             SetButton(_walletBtn, _walletText, walletLabel, _baseButtonColor, false);
 
-            SetButton(_reconnectBtn, _reconnectText, Plugin.Cfg.AutoReconnect.Value ? "ON" : "OFF", _baseButtonColor, true);
-            SetButton(_warningsBtn, _warningsText, Plugin.Cfg.ConnectionIndicator.Value ? "ON" : "OFF", _baseButtonColor, true);
+            RefreshCheckbox(_reconnectCheck, Plugin.Cfg.AutoReconnect.Value);
+            RefreshCheckbox(_warningsCheck, Plugin.Cfg.ConnectionIndicator.Value);
 
             if (_hintText != null)
             {
                 if (_typingName)
                 {
                     _hintText.color = ListenColor;
-                    _hintText.text = "Type your player name\nEnter: save   |   Esc: cancel";
+                    _hintText.text = "Type your player name (Ctrl+V paste, Ctrl+A clear)\nEnter: save   |   Esc: cancel";
+                }
+                else if (_lastHoverHint.Length > 0)
+                {
+                    _hintText.color = GameMenuVisuals.InkColor;
+                    _hintText.text = _lastHoverHint;
                 }
                 else
                 {
@@ -935,16 +1128,40 @@ namespace SailwindCoop.Runtime
             }
         }
 
+        private void RefreshCheckbox(CheckboxRowView view, bool value)
+        {
+            if (view == null) return;
+            SetButton(view.Button, view.MarkText, value ? "X" : "", _baseButtonColor, true);
+            if (view.FaceRenderer != null)
+            {
+                Material mat = value ? _checkOnMat : _checkOffMat;
+                if (mat != null) view.FaceRenderer.sharedMaterial = mat;
+            }
+            if (view.StateText != null)
+            {
+                view.StateText.text = value ? "Enabled" : "Disabled";
+                view.StateText.color = value ? GameMenuVisuals.GoodInkColor : GameMenuVisuals.MutedInkColor;
+            }
+        }
+
         private void RefreshAudio()
         {
             SetPrimaryLayout(narrow: false);
             RefreshStepRows(_audioRows);
-            SetButton(_soundOcclusionBtn, _soundOcclusionText, Plugin.Cfg.SoundOcclusion.Value ? "ON" : "OFF", _baseButtonColor, true);
+            RefreshCheckbox(_soundOcclusionCheck, Plugin.Cfg.SoundOcclusion.Value);
             SetButton(_primaryBtn, _primaryText, "Reset Audio Defaults", _basePrimaryColor, true);
             if (_hintText != null)
             {
-                _hintText.color = _baseHintColor;
-                _hintText.text = "Volume for crew sounds, voice chat & music\nReset also restores the Voice tab";
+                if (_lastHoverHint.Length > 0)
+                {
+                    _hintText.color = GameMenuVisuals.InkColor;
+                    _hintText.text = _lastHoverHint;
+                }
+                else
+                {
+                    _hintText.color = _baseHintColor;
+                    _hintText.text = "Click anywhere on a bar or scroll wheel to adjust\nReset also restores the Voice tab";
+                }
             }
         }
 
@@ -953,7 +1170,16 @@ namespace SailwindCoop.Runtime
             foreach (AudioRowView row in rows ?? Array.Empty<AudioRowView>())
             {
                 float value = Mathf.Clamp(row.Entry.Value, row.MinVolume, row.MaxVolume);
-                if (row.ValueText != null) row.ValueText.text = CoopSettingsLogic.FormatVolume(value, row.MaxVolume);
+                if (row.ValueText != null)
+                {
+                    row.ValueText.text = CoopSettingsLogic.FormatVolume(value, row.MaxVolume);
+                    row.ValueText.color = value <= 0.005f ? GameMenuVisuals.MutedInkColor : GameMenuVisuals.InkColor;
+                }
+                if (row.BarText != null)
+                {
+                    string bar = GameMenuVisuals.FormatSliderBar(value, row.MinVolume, row.MaxVolume, 16, _sliderBarChar, '.');
+                    SetButton(row.BarBtn, row.BarText, bar, GameMenuVisuals.InkColor, true);
+                }
                 SetButton(row.MinusBtn, row.MinusText, "-", _baseButtonColor, value > row.MinVolume + 0.005f);
                 SetButton(row.PlusBtn, row.PlusText, "+", _baseButtonColor, value < row.MaxVolume - 0.005f);
             }
@@ -982,12 +1208,30 @@ namespace SailwindCoop.Runtime
             SetButton(_primaryBtn, _primaryText, testing ? "Stop test" : "Test microphone", _basePrimaryColor, testing || (voice != null && voice.CodecReady));
             if (_hintText == null) return;
             string error = voice?.StatusError ?? "";
-            _hintText.color = error.Length > 0 ? WarnColor : testing ? ListenColor : _baseHintColor;
-            _hintText.text = error.Length > 0 ? "Voice: " + Clip(error, 44)
-                : testing ? "Speak: you should hear yourself\nLevel " + CoopSettingsLogic.FormatLevel(voice.LocalInputLevel)
-                : "Talk: " + CoopKeybinds.FormatKey(Plugin.Cfg.PushToTalkKey.Value) + "   |   Shout: " +
+            if (error.Length > 0)
+            {
+                _hintText.color = WarnColor;
+                _hintText.text = "Voice: " + Clip(error, 44);
+            }
+            else if (testing)
+            {
+                float lvl = voice.LocalInputLevel;
+                _hintText.color = lvl > 0.08f ? GameMenuVisuals.GoodInkColor : ListenColor;
+                _hintText.text = "Speak: you should hear yourself\n" + CoopSettingsLogic.FormatLevel(lvl) + "  " +
+                    Mathf.RoundToInt(Mathf.Clamp01(lvl) * 100f) + "%";
+                _refreshAt = Time.unscaledTime + 0.05f;
+            }
+            else if (_lastHoverHint.Length > 0)
+            {
+                _hintText.color = GameMenuVisuals.InkColor;
+                _hintText.text = _lastHoverHint;
+            }
+            else
+            {
+                _hintText.color = _baseHintColor;
+                _hintText.text = "Talk: " + CoopKeybinds.FormatKey(Plugin.Cfg.PushToTalkKey.Value) + "   |   Shout: " +
                     CoopKeybinds.FormatKey(Plugin.Cfg.VoiceShoutKey.Value) + "\nTest the microphone before you sail";
-            if (testing) _refreshAt = Time.unscaledTime + 0.05f;
+            }
         }
 
         private void RefreshControls()
@@ -1040,6 +1284,9 @@ namespace SailwindCoop.Runtime
 
                 if (row.LabelText != null)
                     row.LabelText.text = Clip(entries[entryIdx].Label, 24);
+                if (row.Button != null)
+                    row.Button.HoverHint = "Click to rebind " + entries[entryIdx].Label +
+                        (entries[entryIdx].AllowNone ? " (Backspace/Del clears)" : "");
 
                 TextMesh tm = row.ButtonText;
                 if (tm == null) continue;
@@ -1195,13 +1442,17 @@ namespace SailwindCoop.Runtime
             CoopKeybinds.CancelCapture(KeyCaptureSource.GameMenu, playSound: false);
             if (_open) _coop.Voice?.SetMicTest(false);
             _typingName = false;
+            _lastHoverHint = "";
             _open = false;
+            _animator.Clear();
             try
             {
                 if (_panel != null) UnityEngine.Object.Destroy(_panel);
+                if (_dividerMat != null) UnityEngine.Object.Destroy(_dividerMat);
             }
             catch { }
             _panel = null;
+            _dividerMat = null;
             for (int t = 0; t < TabCount; t++)
             {
                 _tabContainers[t] = null;
@@ -1211,6 +1462,8 @@ namespace SailwindCoop.Runtime
             }
             _tabOnMat = null;
             _tabOffMat = null;
+            _checkOnMat = null;
+            _checkOffMat = null;
             _primaryRoot = null;
             _primaryBtn = null;
             _primaryText = null;
@@ -1218,6 +1471,7 @@ namespace SailwindCoop.Runtime
             _hintText = null;
             _nameBtn = _avatarBtn = _walletBtn = _reconnectBtn = _warningsBtn = null;
             _nameText = _avatarText = _walletText = _reconnectText = _warningsText = null;
+            _reconnectCheck = _warningsCheck = _soundOcclusionCheck = null;
             _audioRows = null;
             _soundOcclusionBtn = null;
             _soundOcclusionText = null;

@@ -13,6 +13,10 @@ namespace SailwindCoop.Runtime
     internal sealed class CoopMenuButton : GoPointerButton
     {
         internal Action Pressed;
+        internal Action<RaycastHit> PressedHit;
+        internal Action<float> Scrolled;
+        internal string HoverHint;
+        internal bool DangerHover;
 
         // MouseButtonPointer calls this for the cursor of the game's menus.
         public override void OnActivate()
@@ -21,6 +25,25 @@ namespace SailwindCoop.Runtime
             if (coop != null && (coop.ModalOverlayOpen || coop.ReturningToMainMenu)) return;
             Action pressed = Pressed;
             if (pressed != null) PatchGuard.Run(pressed, e => Plugin.Logger.LogWarning("[GameMenu] " + e));
+        }
+
+        public override void OnActivateHit(RaycastHit activatingHit)
+        {
+            var coop = CoopBehaviour.Instance;
+            if (coop != null && (coop.ModalOverlayOpen || coop.ReturningToMainMenu)) return;
+            Action<RaycastHit> pressedHit = PressedHit;
+            if (pressedHit != null) PatchGuard.Run(() => pressedHit(activatingHit), e => Plugin.Logger.LogWarning("[GameMenu] " + e));
+        }
+
+        public override void ExtraLateUpdate()
+        {
+            // Keep danger buttons calm at rest and show Sailwind's native red outline only on hover.
+            bool wantRed = DangerHover && isLookedAt && !unclickable;
+            if (enableRedOutline != wantRed)
+            {
+                enableRedOutline = wantRed;
+                UpdateColor();
+            }
         }
     }
 
@@ -35,13 +58,34 @@ namespace SailwindCoop.Runtime
     internal sealed partial class GameMenuUI
     {
         private enum Place { Closed, Title, World }
+        private enum EntryStyle { Normal, Danger, Active }
 
         private struct Entry
         {
             internal string Label;
             internal Action Action;
             internal bool Enabled;
-            internal Entry(string label, Action action, bool enabled = true) { Label = label; Action = action; Enabled = enabled; }
+            internal string Hint;
+            internal EntryStyle Style;
+            internal Action<int> Cycle;
+            internal string ServerDetails;
+
+            internal Entry(string label, Action action, bool enabled = true)
+            {
+                Label = label;
+                Action = action;
+                Enabled = enabled;
+                Hint = null;
+                Style = EntryStyle.Normal;
+                Cycle = null;
+                ServerDetails = null;
+            }
+
+            internal Entry WithHint(string hint) { Hint = hint; return this; }
+            internal Entry Danger() { Style = EntryStyle.Danger; return this; }
+            internal Entry Active() { Style = EntryStyle.Active; return this; }
+            internal Entry WithCycle(Action<int> cycle) { Cycle = cycle; return this; }
+            internal Entry WithServerDetails(string details) { ServerDetails = details; return this; }
         }
 
         private sealed class Row
@@ -51,15 +95,22 @@ namespace SailwindCoop.Runtime
             internal TextMesh Text;
             internal Color Color;
             internal Action Action;
+            internal Action<int> Cycle;
+            internal Row PrevArrow;
+            internal Row NextArrow;
+            internal string ServerDetails;
         }
 
         private const int Rows = 5, PauseRows = 6;
         private const int BodyLines = 4, BodyWidth = 48, RowWidth = 37, FieldLength = 64, AddressFieldLength = 128;
         private const int MaxFailures = 3;
-        // The page is a copy of the game's recovery page; these places on it were tried in game 0.39.
-        private const float BodyY = 1.25f, FirstRowY = 0.82f, RowStep = 0.255f, PrimaryY = -0.48f, BackY = -0.82f, FrontZ = -0.10f;
-        private const float LabelZ = -0.06f, VersionX = -0.84f, VersionY = -0.88f, VersionScale = 0.0095f;
+        // The page is a copy of the game's recovery page; refined coordinates with breathing room for
+        // dividers, breadcrumbs, and a dedicated status/hover bar above the primary button.
+        private const float BodyY = 1.24f, FirstRowY = 0.80f, RowStep = 0.232f, PrimaryY = -0.52f, BackY = -0.82f, FrontZ = -0.10f;
+        private const float LabelZ = -0.06f, VersionX = -0.84f, VersionY = -0.965f, VersionScale = 0.0088f;
         private const float BodyScale = 0.013f;
+        private const float RowWidthFull = 1.70f, RowWidthCycled = 1.32f, CycleArrowX = 0.77f, CycleArrowWidth = 0.16f;
+        private const float BreadcrumbY = 1.39f, DividerTopY = 0.935f, DividerBottomY = -0.268f, StatusLineY = -0.335f;
         // Host setup always has five rows. Its compact, top-anchored caption must fit above row zero.
         private const int HostSetupBodyLines = 3;
         private const float HostSetupBodyY = 1.30f, HostSetupBodyScale = 0.0115f;
@@ -68,9 +119,9 @@ namespace SailwindCoop.Runtime
         private const int LegacyPromptBodyLines = 8, LegacyPromptBodyWidth = 54;
         private const float LegacyPromptBodyY = 1.30f, LegacyPromptBodyScale = 0.0112f;
 
-        internal static readonly Color InkColor = Color.black;
-        internal static readonly Color HintInkColor = Color.black;
-        internal static readonly Color VersionInkColor = new Color(0f, 0f, 0f, 0.72f);
+        internal static readonly Color InkColor = GameMenuVisuals.InkColor;
+        internal static readonly Color HintInkColor = GameMenuVisuals.MutedInkColor;
+        internal static readonly Color VersionInkColor = GameMenuVisuals.VersionInkColor;
 
         private struct ScrollMatEntry
         {
@@ -80,6 +131,8 @@ namespace SailwindCoop.Runtime
 
         private static readonly FieldInfo AnimsPlaying = AccessTools.Field(typeof(StartMenu), "animsPlaying");
         private static readonly MethodInfo MoveToPlayer = AccessTools.Method(typeof(StartMenu), "MoveMenuToPlayer");
+        private static FieldInfo NightLightField;
+        private static bool _nightLightPatched;
         private NativeSettingsPageToggle _showNativeSettings, _hideNativeSettings;
         private bool _nativeSettingsFailureReported;
 
@@ -87,18 +140,26 @@ namespace SailwindCoop.Runtime
         private readonly CoopMenuUI _window;
         private readonly Action _togglePause;
         private readonly Dictionary<Material, ScrollMatEntry> _scrollBgMats = new Dictionary<Material, ScrollMatEntry>();
+        private readonly PanelSlideAnimator _animator = new PanelSlideAnimator();
         private float _lastScrollNight = -1f;
         private GameCoopSettingsUI _settings;
 
         private StartMenu _menu;
         private GameObject _kit, _startUI, _settingsUI, _recoveryUI, _confirmQuitUI, _page, _pausePage, _pauseBack, _titleEntry;
-        private TextMesh _body, _pauseTitle, _pauseBody;
+        private GameObject _dividerTop, _dividerBottom, _pauseDivider;
+        private Material _dividerMat;
+        private Vector3 _pageRestPos, _pauseRestPos;
+        private TextMesh _body, _pauseTitle, _pauseBody, _breadcrumbText, _statusLine;
         private TextAnchor _bodyAnchor;
         private bool _hostSetupLayout;
         private bool _legacyPromptLayout;
+        private string _breadcrumb = "";
+        private Entry _footerTeleport;
+        private Action _typingPasteAction, _typingClearAction;
         private readonly Row[] _rows = new Row[Rows];
         private readonly Row[] _pauseRows = new Row[PauseRows];
         private Row _primary;
+        private CoopMenuButton _backButton;
 #if EMBEDDED_HOST
         private Row _hostPrimary;
         private Entry _hostPrimaryEntry;
@@ -107,6 +168,9 @@ namespace SailwindCoop.Runtime
         private Row _windowEntry;
         private Row _teleportFooter;
         private Transform _versionLabel;
+        private string _lastHoverHint = "";
+        private string _hoveredServerDetails = "";
+        private int _lastAvailableServerCount;
 
         private Place _place = Place.Closed;
         private bool _pauseOpen;
@@ -177,6 +241,24 @@ namespace SailwindCoop.Runtime
             hooks.Install(typeof(StartMenu), "StartNewGame", Type.EmptyTypes, notifyNativeLoad);
 #endif
             PatchHealth.Report("Game menu", hooks);
+
+            // Keep Sailwind's native UINightLight in daylight white while any 3D co-op page is open at night,
+            // matching vanilla StartMenu.settingsUI instead of dimming buttons and text under blue moonlight.
+            try
+            {
+                Type nightLightType = AccessTools.TypeByName("UINightLight");
+                MethodInfo nightUpdate = nightLightType != null ? AccessTools.Method(nightLightType, "Update", Type.EmptyTypes) : null;
+                NightLightField = nightLightType != null ? AccessTools.Field(nightLightType, "light") : null;
+                if (nightUpdate != null && NightLightField != null)
+                {
+                    harmony.Patch(nightUpdate, postfix: new HarmonyMethod(typeof(GameMenuUI), nameof(AfterUINightLightUpdate)));
+                    _nightLightPatched = true;
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[GameMenu] UINightLight.Update not hooked: " + e.Message);
+            }
 
             // The game's key bindings (GameInput, in Oculus.VR) do not look
             // at its menus: F presses the button under the cursor, C switches the camera. While an
@@ -272,6 +354,18 @@ namespace SailwindCoop.Runtime
                 if (coop != null && coop.GameMenu != null) coop.GameMenu.RefreshWorldMenu();
             }
             catch (Exception error) { Report(error); }
+        }
+
+        private static void AfterUINightLightUpdate(object __instance)
+        {
+            try
+            {
+                var coop = CoopBehaviour.Instance;
+                if (coop?.GameMenu?.WorldMenuOpen != true || __instance == null) return;
+                if (NightLightField?.GetValue(__instance) is Light uiLight && uiLight != null)
+                    uiLight.color = Color.white;
+            }
+            catch { }
         }
 
         private static void AfterGameToSettings(StartMenu __instance, bool __runOriginal)
@@ -481,6 +575,7 @@ namespace SailwindCoop.Runtime
                 }
                 if (_pauseOpen || _place != Place.Closed || (_settings != null && _settings.Open))
                     UpdateScrollLighting();
+                _animator.Tick();
                 if (_pauseOpen && Time.unscaledTime >= _pauseRefreshAt) RefreshPausePage();
                 if (_place == Place.Closed) return;
                 if (_settings != null && _settings.Open) return;
@@ -490,7 +585,7 @@ namespace SailwindCoop.Runtime
                 else if (_place == Place.Title && !_typing && !_crew.Editing && !_coop.ModalOverlayOpen && !_coop.AvatarConsumedEscapeThisFrame &&
                     !CoopKeybinds.IsCaptureSuppressing && Input.GetKeyDown(KeyCode.Escape)) Back();
                 else if ((_typing || _crew.Editing) && !_coop.ModalOverlayOpen && !CoopKeybinds.IsCaptureSuppressing) ReadTyping();
-                else if (!_coop.ModalOverlayOpen) ReadPageWheel();
+                else if (!_coop.ModalOverlayOpen) UpdateHoverAndWheel();
                 if (_place != Place.Closed && Time.unscaledTime >= _refreshAt) Refresh();
             }
             catch (Exception e) { Fail(e); }
@@ -513,6 +608,12 @@ namespace SailwindCoop.Runtime
 #endif
             _versionLabel = null;
             _pageTitle = null;
+            _breadcrumbText = null;
+            _statusLine = null;
+            _backButton = null;
+            _dividerTop = _dividerBottom = _pauseDivider = null;
+            _lastHoverHint = "";
+            _hoveredServerDetails = "";
             _prevRow = _nextRow = null;
             _pagerShown = false;
             _pauseTitle = null;
@@ -521,6 +622,9 @@ namespace SailwindCoop.Runtime
             _showNativeSettings = _hideNativeSettings = default;
             _recoveryUI = null;
             _confirmQuitUI = null;
+            _animator.Clear();
+            DestroySidePanel();
+            if (_dividerMat != null) { UnityEngine.Object.Destroy(_dividerMat); _dividerMat = null; }
             ReleaseScrollBgMats();
         }
 
@@ -612,22 +716,25 @@ namespace SailwindCoop.Runtime
             }
             if (!force && Mathf.Abs(night - _lastScrollNight) < 0.01f) return;
             _lastScrollNight = night;
+            // When UINightLight is patched to white (matching vanilla settingsUI), keep a gentle
+            // warm parchment tone so the scroll is never overexposed at night.
+            float effectiveNight = _nightLightPatched ? night * 0.25f : night;
             foreach (ScrollMatEntry entry in _scrollBgMats.Values)
             {
                 Material copy = entry.Copy;
                 if (copy == null || !copy.HasProperty("_Color")) continue;
                 Color c = entry.BaseColor;
                 Color dayColor = new Color(
-                    Mathf.Max(c.r * 1.28f, 0.82f),
-                    Mathf.Max(c.g * 1.28f, 0.70f),
-                    Mathf.Max(c.b * 1.26f, 0.59f),
+                    Mathf.Max(c.r * 1.18f, 0.80f),
+                    Mathf.Max(c.g * 1.18f, 0.69f),
+                    Mathf.Max(c.b * 1.16f, 0.58f),
                     c.a);
                 Color nightColor = new Color(
-                    Mathf.Max(c.r * 1.65f, 1.08f),
-                    Mathf.Max(c.g * 1.65f, 0.92f),
-                    Mathf.Max(c.b * 1.62f, 0.78f),
+                    Mathf.Max(c.r * 1.55f, 1.02f),
+                    Mathf.Max(c.g * 1.55f, 0.88f),
+                    Mathf.Max(c.b * 1.52f, 0.74f),
                     c.a);
-                copy.color = Color.Lerp(dayColor, nightColor, night);
+                copy.color = Color.Lerp(dayColor, nightColor, effectiveNight);
             }
         }
 
@@ -697,6 +804,7 @@ namespace SailwindCoop.Runtime
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[GameMenu] The game's menu page was not given back: " + e.Message); }
             _settings?.Destroy();
+            DestroySidePanel();
             foreach (GameObject made in new[] { _titleEntry, _pausePage, _page, _kit })
                 if (made != null) UnityEngine.Object.Destroy(made);
             _titleEntry = _pausePage = _page = _kit = null;
@@ -769,8 +877,10 @@ namespace SailwindCoop.Runtime
             SetLabel(_titleEntry, "Co-op");
             PlaceTitleEntry(_titleEntry.transform, settingsButton);
 
+            _dividerMat = GameMenuVisuals.CreateInkMaterial(GameMenuVisuals.DividerColor, "CoopMenuDivider");
             BuildPausePage(menu, recovery, quitButton);
             BuildPage(menu, recovery, quitButton);
+            BuildSidePanel(menu, recovery, quitButton);
             _settings?.Bind(menu, _kit, _settingsUI, recovery, quitButton);
             return true;
         }
@@ -789,8 +899,10 @@ namespace SailwindCoop.Runtime
             StyleParchmentText(_pauseBody, _pauseTitle);
             _pauseBody.anchor = TextAnchor.UpperCenter;
             _pauseBody.alignment = TextAlignment.Center;
-            _pauseBody.transform.localPosition = new Vector3(0f, 1.16f, -0.06f);
-            _pauseBody.transform.localScale = Vector3.one * 0.0135f;
+            _pauseBody.transform.localPosition = new Vector3(0f, 1.24f, -0.06f);
+            _pauseBody.transform.localScale = Vector3.one * 0.0128f;
+            _pauseDivider = GameMenuVisuals.CreateDivider(page, "pause divider", 0.955f, 1.56f, LabelZ, _dividerMat,
+                _pauseBody.gameObject.layer, localRotation: _pauseBody.transform.localRotation);
 
             page.Find("button recover").gameObject.SetActive(false);
 
@@ -804,13 +916,14 @@ namespace SailwindCoop.Runtime
                 Row row = Copy(rowSource, page, () => PressPauseRow(index));
                 row.Root.name = "pause row " + i;
                 row.Root.transform.localScale = Vector3.one;
-                SetWidth(row.Root.transform, 1.38f);
+                SetWidth(row.Root.transform, 1.44f);
                 row.Root.SetActive(false);
                 _pauseRows[i] = row;
             }
 
             RegisterScrollBackground(_pausePage);
             page.SetParent(menu.transform, false);
+            _pauseRestPos = page.localPosition;
             _pausePage.SetActive(false);
         }
 
@@ -822,6 +935,7 @@ namespace SailwindCoop.Runtime
             Swap(page.Find("button recover").gameObject, () => Press(_primary));
             GameObject backObj = page.Find("button back").gameObject;
             Swap(backObj, Back);
+            _backButton = backObj.GetComponentInChildren<CoopMenuButton>(true);
             TextMesh pageTitle = page.Find("bg (1)").GetComponentInChildren<TextMesh>(true);
             _pageTitle = pageTitle;
             if (pageTitle != null)
@@ -833,6 +947,40 @@ namespace SailwindCoop.Runtime
             body.localPosition = new Vector3(body.localPosition.x, BodyY, LabelZ);
             body.localScale = Vector3.one * BodyScale;
             _bodyAnchor = _body.anchor;
+
+            int uiLayer = _body.gameObject.layer;
+
+            GameObject crumbObj = UnityEngine.Object.Instantiate(_body.gameObject, page);
+            crumbObj.name = "breadcrumb label";
+            crumbObj.SetActive(true);
+            crumbObj.transform.localPosition = new Vector3(0f, BreadcrumbY, LabelZ);
+            crumbObj.transform.localScale = Vector3.one * 0.0086f;
+            _breadcrumbText = crumbObj.GetComponent<TextMesh>();
+            if (_breadcrumbText != null)
+            {
+                _breadcrumbText.anchor = TextAnchor.MiddleCenter;
+                _breadcrumbText.alignment = TextAlignment.Center;
+                _breadcrumbText.color = GameMenuVisuals.MutedInkColor;
+                _breadcrumbText.text = "";
+            }
+
+            GameObject statusObj = UnityEngine.Object.Instantiate(_body.gameObject, page);
+            statusObj.name = "status line";
+            statusObj.SetActive(true);
+            statusObj.transform.localPosition = new Vector3(0f, StatusLineY, LabelZ);
+            statusObj.transform.localScale = Vector3.one * 0.0102f;
+            _statusLine = statusObj.GetComponent<TextMesh>();
+            if (_statusLine != null)
+            {
+                _statusLine.anchor = TextAnchor.MiddleCenter;
+                _statusLine.alignment = TextAlignment.Center;
+                _statusLine.color = GameMenuVisuals.MutedInkColor;
+                _statusLine.text = "";
+            }
+
+            Quaternion bodyRot = _body.transform.localRotation;
+            _dividerTop = GameMenuVisuals.CreateDivider(page, "divider top", DividerTopY, 1.70f, LabelZ, _dividerMat, uiLayer, localRotation: bodyRot);
+            _dividerBottom = GameMenuVisuals.CreateDivider(page, "divider bottom", DividerBottomY, 1.70f, LabelZ, _dividerMat, uiLayer, localRotation: bodyRot);
 
             GameObject versionObj = UnityEngine.Object.Instantiate(_body.gameObject, page);
             versionObj.name = "version label";
@@ -851,13 +999,13 @@ namespace SailwindCoop.Runtime
             }
 
             _primary = RowOf(page.Find("button recover").gameObject);
-            Arrange(_primary.Root.transform, PrimaryY, 0.26f, 0.014f);
+            Arrange(_primary.Root.transform, PrimaryY, 0.24f, 0.0138f);
 #if EMBEDDED_HOST
             // Match Join's blue native button, rather than the ordinary parchment row.
             _singlePrimaryWidth = _primary.Button != null ? _primary.Button.transform.localScale.x : 1.7f;
             _hostPrimary = Copy(recovery.transform.Find("button recover").gameObject, page, () => Press(_hostPrimary));
             _hostPrimary.Root.name = "button host this game";
-            Arrange(_hostPrimary.Root.transform, PrimaryY, 0.26f, 0.012f);
+            Arrange(_hostPrimary.Root.transform, PrimaryY, 0.24f, 0.012f);
             _hostPrimary.Root.transform.localPosition = new Vector3(0.43f, PrimaryY, FrontZ);
             SetWidth(_hostPrimary.Root.transform, 0.80f);
             _hostPrimary.Root.SetActive(false);
@@ -867,17 +1015,19 @@ namespace SailwindCoop.Runtime
             _windowEntry = Copy(rowSource, page, _window.Show);
             _windowEntry.Root.name = "button coop window";
             _windowEntry.Root.transform.localScale = Vector3.one;
-            Arrange(_windowEntry.Root.transform, BackY, 0.22f, 0.0135f);
-            _windowEntry.Root.transform.localPosition = new Vector3(0.55f, BackY, FrontZ);
+            Arrange(_windowEntry.Root.transform, BackY, 0.20f, 0.0115f);
+            _windowEntry.Root.transform.localPosition = new Vector3(0.57f, BackY, FrontZ);
             SetWidth(_windowEntry.Root.transform, 0.56f);
             SetLabel(_windowEntry.Root, "More (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + ")");
+            if (_windowEntry.Button != null)
+                _windowEntry.Button.HoverHint = "Open the classic F8 window (diagnostics, admin & world tools)";
 
             _teleportFooter = Copy(rowSource, page, () => Press(_teleportFooter));
             _teleportFooter.Root.name = "button teleport footer";
             _teleportFooter.Root.transform.localScale = Vector3.one;
-            Arrange(_teleportFooter.Root.transform, BackY, 0.18f, 0.009f);
-            _teleportFooter.Root.transform.localPosition = new Vector3(-0.65f, BackY, FrontZ);
-            SetWidth(_teleportFooter.Root.transform, 0.50f);
+            Arrange(_teleportFooter.Root.transform, BackY, 0.20f, 0.0112f);
+            _teleportFooter.Root.transform.localPosition = new Vector3(-0.57f, BackY, FrontZ);
+            SetWidth(_teleportFooter.Root.transform, 0.56f);
             _teleportFooter.Root.SetActive(false);
 
             BuildPager(rowSource, page);
@@ -885,17 +1035,55 @@ namespace SailwindCoop.Runtime
             for (int i = 0; i < Rows; i++)
             {
                 int index = i;
+                float rowY = FirstRowY - RowStep * i;
                 Row row = Copy(rowSource, page, () => Press(_rows[index]));
                 row.Root.name = "row " + i;
                 row.Root.transform.localScale = Vector3.one;
-                Arrange(row.Root.transform, FirstRowY - RowStep * i, 0.24f, 0.0125f);
-                SetWidth(row.Root.transform, 1.7f);
+                Arrange(row.Root.transform, rowY, 0.215f, 0.0122f);
+                SetWidth(row.Root.transform, RowWidthFull);
+                if (row.Button != null)
+                    row.Button.Scrolled = delta => StepRowCycle(index, delta > 0f ? -1 : 1);
+
+                Row prev = Copy(rowSource, page, () => StepRowCycle(index, -1));
+                prev.Root.name = "row " + i + " prev";
+                prev.Root.transform.localScale = Vector3.one;
+                Arrange(prev.Root.transform, rowY, 0.205f, 0.013f);
+                prev.Root.transform.localPosition = new Vector3(-CycleArrowX, rowY, FrontZ);
+                SetWidth(prev.Root.transform, CycleArrowWidth);
+                SetLabel(prev.Root, "<");
+                prev.Root.SetActive(false);
+                row.PrevArrow = prev;
+
+                Row next = Copy(rowSource, page, () => StepRowCycle(index, 1));
+                next.Root.name = "row " + i + " next";
+                next.Root.transform.localScale = Vector3.one;
+                Arrange(next.Root.transform, rowY, 0.205f, 0.013f);
+                next.Root.transform.localPosition = new Vector3(CycleArrowX, rowY, FrontZ);
+                SetWidth(next.Root.transform, CycleArrowWidth);
+                SetLabel(next.Root, ">");
+                next.Root.SetActive(false);
+                row.NextArrow = next;
+
                 _rows[i] = row;
             }
 
             RegisterScrollBackground(_page);
             page.SetParent(menu.transform, false);
+            _pageRestPos = page.localPosition;
             _page.SetActive(false);
+        }
+
+        private void StepRowCycle(int index, int delta)
+        {
+            if (index < 0 || index >= Rows) return;
+            Action<int> cycle = _rows[index]?.Cycle;
+            if (cycle == null) return;
+#if EMBEDDED_HOST
+            if (_editingHost != null) EndHostField();
+#endif
+            PlayUiSound(UISounds.buttonClick);
+            cycle(delta);
+            _refreshAt = 0f;
         }
 
         internal static string FormatVersionLabel() => "v" + Plugin.Version;
@@ -1029,6 +1217,7 @@ namespace SailwindCoop.Runtime
             _coop.ClearMainMenuExitError();
             _pauseOpen = true;
             _pausePage.SetActive(true);
+            _animator.Start(_pausePage.transform, _pauseRestPos + new Vector3(0f, -0.14f, 0f), _pauseRestPos, 0.16f);
             UpdateScrollLighting();
             RefreshPausePage();
             if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
@@ -1037,7 +1226,12 @@ namespace SailwindCoop.Runtime
         private void ClosePausePage()
         {
             _pauseOpen = false;
-            if (_pausePage != null && _pausePage.activeSelf) _pausePage.SetActive(false);
+            if (_pausePage != null)
+            {
+                _animator.Remove(_pausePage.transform);
+                _pausePage.transform.localPosition = _pauseRestPos;
+                if (_pausePage.activeSelf) _pausePage.SetActive(false);
+            }
             if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
         }
 
@@ -1050,7 +1244,10 @@ namespace SailwindCoop.Runtime
                 RefreshMainMenuExitPrompt();
                 return;
             }
-            if (_pauseBack != null && !_pauseBack.activeSelf) _pauseBack.SetActive(true);
+            // Root pause page already has Resume at the top; hiding the duplicate bottom Back button
+            // gives all 4-6 pause rows full native height and spacing.
+            if (_pauseBack != null && _pauseBack.activeSelf) _pauseBack.SetActive(false);
+            if (_pauseDivider != null && !_pauseDivider.activeSelf) _pauseDivider.SetActive(true);
 
             bool canWorldPause = _coop.CanUseWorldPause;
 #if EMBEDDED_HOST
@@ -1063,19 +1260,26 @@ namespace SailwindCoop.Runtime
 
             if (_pauseBody != null)
             {
+                CrewRosterStateMsg roster = _coop.IsDedicatedPlaying ? _coop.Dedicated?.LatestCrewRoster : null;
+                int onlineCount = roster?.OnlinePlayers?.Length ?? 0;
+                OnlinePlayerEntryDto me = roster != null ? CrewMenu.Online(roster, roster.LocalPlayerId) : null;
+                string ping = me != null ? CrewMenu.Ping(me) : "";
+                string liveStats = onlineCount > 0
+                    ? " · " + onlineCount + " online" + (ping.Length > 0 ? " · " + ping : "")
+                    : "";
 #if EMBEDDED_HOST
-                if (owner) _pauseBody.text = hostState.SummaryText;
+                if (owner) _pauseBody.text = hostState.SummaryText + liveStats;
                 else
 #endif
                 if (_coop.IsBubbleHosting)
                 {
                     int bubblePort = _coop.BubbleHostPort > 0 ? _coop.BubbleHostPort : Plugin.Cfg.Port.Value;
-                    _pauseBody.text = "Hosting Bubble World (port " + bubblePort + ")" +
+                    _pauseBody.text = "Hosting Bubble World (port " + bubblePort + ")" + liveStats +
                                       (_coop.WorldGameplayPaused ? "\nWorld paused" : "");
                 }
                 else if (_coop.IsDedicatedPlaying)
                 {
-                    _pauseBody.text = "Sailing with " + HostName() +
+                    _pauseBody.text = "Sailing with " + HostName() + liveStats +
                                       (_coop.WorldGameplayPaused ? "\nWorld paused" : "");
                 }
                 else
@@ -1109,7 +1313,7 @@ namespace SailwindCoop.Runtime
             entries.Add(new Entry("Settings", OpenVanillaSettingsFromPauseMenu));
             if (SailwindCoop.Api.ReturnToTitleIntegration.Enabled)
                 entries.Add(new Entry("Return to Main Menu", OpenMainMenuExitPrompt));
-            entries.Add(new Entry("Quit Game", OpenQuitConfirmFromPauseMenu));
+            entries.Add(new Entry("Quit Game", OpenQuitConfirmFromPauseMenu).Danger());
             FillPauseRows(entries, confirmingExit: false);
         }
 
@@ -1117,18 +1321,17 @@ namespace SailwindCoop.Runtime
         {
             bool six = entries.Count == PauseRows;
             bool five = entries.Count >= 5;
-            float topY = confirmingExit ? 0.16f : five ? 0.80f : 0.74f;
-            float step = confirmingExit ? 0.33f : five ? 0.29f : 0.33f;
-            float height = six ? 0.205f : five ? 0.235f : 0.25f;
-            float textScale = six ? 0.014f : five ? 0.0150f : 0.0155f;
+            float topY = confirmingExit ? 0.16f : six ? 0.78f : five ? 0.74f : 0.68f;
+            float step = confirmingExit ? 0.33f : six ? 0.285f : five ? 0.315f : 0.34f;
+            float height = six ? 0.24f : five ? 0.25f : 0.26f;
+            float textScale = six ? 0.0144f : five ? 0.0150f : 0.0155f;
 
             for (int i = 0; i < PauseRows; i++)
             {
                 Row row = _pauseRows[i];
                 if (i < entries.Count)
                 {
-                    // Keep Resume and the world-pause toggle at their normal heights.
-                    float y = six && i >= 2 ? topY - step - 0.235f * (i - 1) : topY - step * i;
+                    float y = topY - step * i;
                     Arrange(row.Root.transform, y, height, textScale);
                     Fill(row, entries[i]);
                 }
@@ -1169,6 +1372,7 @@ namespace SailwindCoop.Runtime
         private void RefreshMainMenuExitPrompt()
         {
             if (_pauseTitle != null) _pauseTitle.text = "Main Menu";
+            if (_pauseDivider != null && _pauseDivider.activeSelf) _pauseDivider.SetActive(false);
             bool busy = _coop.ReturningToMainMenu;
             if (_pauseBack != null && _pauseBack.activeSelf == busy) _pauseBack.SetActive(!busy);
             var entries = new List<Entry>(2);
@@ -1292,12 +1496,16 @@ namespace SailwindCoop.Runtime
             if (_settings != null && _settings.Open) _settings.ClosePage();
             _place = place;
             _typing = false;
+            _lastHoverHint = "";
+            _hoveredServerDetails = "";
             CloseSubPages();
             ClearEndSessionConfirm();
             _window.ClearStatus();
             _page.SetActive(true);
             UpdateScrollLighting();
             Refresh();
+            Vector3 targetPos = TargetMainPageLocalPos();
+            _animator.Start(_page.transform, targetPos + new Vector3(0f, -0.18f, 0f), targetPos, 0.20f);
             if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
         }
 
@@ -1334,13 +1542,21 @@ namespace SailwindCoop.Runtime
         private void ClosePage()
         {
             _passcodeText = "";
+            _lastHoverHint = "";
+            _hoveredServerDetails = "";
             if ((_window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt) && !_coop.IsDedicatedActive)
                 _coop.DismissJoinFailure();
             if ((_window.ViewConfirmWorldJoin || _coop.HasPendingWorldJoin) && !_reopenTitle &&
                 !_coop.SavingBeforeJoin && !_coop.LeavingWorld && !_window.JoinConfirmationAccepted)
                 _coop.CancelWorldJoin();
             ResetPageState();
-            if (_page != null) _page.SetActive(false);
+            HideSidePanel(immediate: true);
+            if (_page != null)
+            {
+                _animator.Remove(_page.transform);
+                _page.transform.localPosition = _pageRestPos;
+                _page.SetActive(false);
+            }
             if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
         }
 
@@ -1348,14 +1564,24 @@ namespace SailwindCoop.Runtime
         {
             if (_place == Place.Closed) return;
 #if EMBEDDED_HOST
+            EndHostField();
+            _lanOptions = null;
             CloseRelayJoinPreview();
             _window.CloseHostSetup();
 #endif
             _typing = false;
+            _lastHoverHint = "";
+            _hoveredServerDetails = "";
             CloseSubPages();
             ClearEndSessionConfirm();
             _window.PageWantsLanSearch = false;
-            if (_page != null) _page.SetActive(false);
+            HideSidePanel(immediate: true);
+            if (_page != null)
+            {
+                _animator.Remove(_page.transform);
+                _page.transform.localPosition = _pageRestPos;
+                _page.SetActive(false);
+            }
             PlayUiSound(UISounds.buttonClick);
             UpdateScrollLighting();
             _settings?.OpenPage();
@@ -1365,8 +1591,14 @@ namespace SailwindCoop.Runtime
         private void ReturnFromSettingsToCoopPage()
         {
             if (_place == Place.Closed) return;
-            if (_page != null) _page.SetActive(true);
-            Refresh();
+            if (_page != null)
+            {
+                _page.SetActive(true);
+                Refresh();
+                Vector3 targetPos = TargetMainPageLocalPos();
+                _animator.Start(_page.transform, targetPos + new Vector3(0f, -0.14f, 0f), targetPos, 0.18f);
+                AnimateSidePanelOpen();
+            }
             if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
         }
 
@@ -1458,6 +1690,9 @@ namespace SailwindCoop.Runtime
             Action action = row?.Action;
             if (action == null) return;
             if (action != StartTyping && action != JoinTyped) _typing = false;
+#if EMBEDDED_HOST
+            if (_editingHost != null) EndHostField();
+#endif
             action();
             _refreshAt = 0f;
         }
@@ -1569,29 +1804,28 @@ namespace SailwindCoop.Runtime
 
         private void ReadPasscodeTyping()
         {
-            if (Input.GetKeyDown(KeyCode.Escape))
+            string text = _passcodeText ?? "";
+            bool changed = GameMenuVisuals.ReadTextEdit(ref text, FieldLength, allowPaste: true, allowChar: null,
+                out bool submitted, out bool cancelled);
+            if (cancelled)
             {
                 _typingEndedFrame = Time.frameCount;
                 CancelPasscodeTyped();
                 _refreshAt = 0f;
                 return;
             }
-            string before = _passcodeText;
-            bool control = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
-            if (control && Input.GetKeyDown(KeyCode.V)) _passcodeText += (GUIUtility.systemCopyBuffer ?? "").Replace("\r", "").Replace("\n", "").Trim();
-            foreach (char c in Input.inputString)
+            if (submitted)
             {
-                if (c == '\b') { if (_passcodeText.Length > 0) _passcodeText = _passcodeText.Substring(0, _passcodeText.Length - 1); }
-                else if (c == '\n' || c == '\r')
-                {
-                    SubmitPasscodeTyped();
-                    _refreshAt = 0f;
-                    return;
-                }
-                else if (!char.IsControl(c)) _passcodeText += c;
+                _passcodeText = text;
+                SubmitPasscodeTyped();
+                _refreshAt = 0f;
+                return;
             }
-            if (_passcodeText.Length > FieldLength) _passcodeText = _passcodeText.Substring(0, FieldLength);
-            if (_passcodeText != before) _refreshAt = 0f;
+            if (changed)
+            {
+                _passcodeText = text;
+                _refreshAt = 0f;
+            }
         }
 
         private void ReadTyping()
@@ -1600,25 +1834,18 @@ namespace SailwindCoop.Runtime
             if (_editingHost != null) { ReadHostField(); return; }
 #endif
             if (_crew.Editing) { ReadCrewTyping(); return; }
-            if (Input.GetKeyDown(KeyCode.Escape)) { _typing = false; _typingEndedFrame = Time.frameCount; _refreshAt = 0f; return; }
             string field = _typedText ?? "";
-            string before = field;
-            bool control = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
-            if (control && Input.GetKeyDown(KeyCode.V)) field += (GUIUtility.systemCopyBuffer ?? "").Replace("\r", "").Replace("\n", "").Trim();
-            foreach (char c in Input.inputString)
+            bool changed = GameMenuVisuals.ReadTextEdit(ref field, AddressFieldLength, allowPaste: true, allowChar: null,
+                out bool submitted, out bool cancelled);
+            if (cancelled) { _typing = false; _typingEndedFrame = Time.frameCount; _refreshAt = 0f; return; }
+            if (submitted)
             {
-                if (c == '\b') { if (field.Length > 0) field = field.Substring(0, field.Length - 1); }
-                else if (c == '\n' || c == '\r')
-                {
-                    _typedText = field;
-                    JoinTyped();
-                    _refreshAt = 0f;
-                    return;
-                }
-                else if (!char.IsControl(c)) field += c;
+                _typedText = field;
+                JoinTyped();
+                _refreshAt = 0f;
+                return;
             }
-            if (field.Length > AddressFieldLength) field = field.Substring(0, AddressFieldLength);
-            if (field == before) return;
+            if (!changed) return;
             _typedText = field;
             _window.UniversalJoinField = field;
             _refreshAt = 0f;
@@ -1734,32 +1961,43 @@ namespace SailwindCoop.Runtime
             }
             else if (_confirmEndSession)
             {
+                _heading = "Confirm";
+                _breadcrumb = "Co-op › Confirm";
                 if (mode == CoopMenuUI.Mode.Hosting)
                 {
                     body = "Stop this Bubble World Server?\nConnected players will be disconnected and world state will be saved.";
-                    rows.Add(new Entry("Yes, stop server", ConfirmEndSession));
+                    rows.Add(new Entry("Yes, stop server", ConfirmEndSession).Danger()
+                        .WithHint("Save world and disconnect all connected players"));
                 }
                 else
                 {
                     body = "Disconnect from " + HostName() + "?\nYour progress is saved.";
-                    rows.Add(new Entry("Yes, disconnect", ConfirmEndSession));
+                    rows.Add(new Entry("Yes, disconnect", ConfirmEndSession).Danger()
+                        .WithHint("Leave this session; your character progress stays on the server"));
                 }
                 primary = new Entry("Cancel", CancelEndSessionConfirm);
             }
             else if (mode == CoopMenuUI.Mode.Offline && _coop.NeedsServerKeyPrompt)
             {
+                _heading = "Security";
                 body = "The key of " + _coop.JoinDestination + " has changed.\n" + CoopMenuUI.ServerKeyChangedText;
-                rows.Add(new Entry("Trust new key", _coop.TrustServerKeyAndRetry));
+                rows.Add(new Entry("Trust new key", _coop.TrustServerKeyAndRetry).Danger());
                 primary = new Entry("Cancel", _coop.DismissJoinFailure);
             }
             else if (mode == CoopMenuUI.Mode.Offline && (_window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt))
             {
+                _heading = "Passcode";
+                _breadcrumb = "Co-op › Passcode";
                 string caret = (int)(Time.unscaledTime * 2f) % 2 == 0 ? "_" : " ";
                 string masked = new string('*', Math.Min(20, _passcodeText.Length));
                 body = (_window.ViewPasscodeWrong ? "Incorrect passcode for " : "Passcode required for ") +
                        _coop.JoinDestination + ".\nType the server passcode and press Enter.";
-                rows.Add(new Entry("Passcode: " + masked + caret, () => { }));
+                rows.Add(new Entry("Passcode: " + masked + caret, () => { }).Active()
+                    .WithHint("Type passcode, Paste from clipboard, or press Enter"));
                 rows.Add(new Entry("Cancel", CancelPasscodeTyped));
+                SetTypingTools(
+                    () => { if (GameMenuVisuals.PasteInto(ref _passcodeText, FieldLength)) Refresh(); },
+                    () => { _passcodeText = ""; Refresh(); });
                 primary = new Entry("Join", SubmitPasscodeTyped);
             }
             else if (mode == CoopMenuUI.Mode.Offline && _window.ViewJoinFailure.Length > 0)
@@ -1811,14 +2049,16 @@ namespace SailwindCoop.Runtime
                 else
                 {
                     body = "Connected to " + HostName() + CrewSummary() + (_window.ViewSharedWallet ? "\nShared crew wallet." : "");
-                    var actions = new List<Entry>(6);
+                    var actions = new List<Entry>(5);
                     AddCrewEntries(actions);
-                    actions.Add(TeleportEntry());
-                    actions.Add(new Entry("Invite via Steam", () => ShowSteamInvites(SteamInvitePicker.Open(_coop.Dedicated))));
+                    actions.Add(new Entry("Invite via Steam", () => ShowSteamInvites(SteamInvitePicker.Open(_coop.Dedicated)))
+                        .WithHint("Send a Steam invitation to join this server"));
                     actions.Add(SettingsEntry());
                     actions.Add(HelpEntry());
+                    _footerTeleport = TeleportEntry();
                     PaginateEntries(actions, rows, ref _joinedPageIndex, delta => { _joinedPageIndex += delta; Refresh(); });
-                    primary = new Entry("Disconnect", () => RequestEndSessionConfirm(embedded: false));
+                    primary = new Entry("Disconnect", () => RequestEndSessionConfirm(embedded: false)).Danger()
+                        .WithHint("Disconnect and return to solo / title");
                 }
             }
             else body = JoinList(rows, out primary, _place == Place.World);
@@ -1830,8 +2070,8 @@ namespace SailwindCoop.Runtime
 #if EMBEDDED_HOST
             if (_window.ViewHostThisGameConfirmation != null || _window.ViewHostThisGameBusy) message = "";
 #endif
-            if (message.Length > 0 && body.IndexOf(message, StringComparison.Ordinal) < 0) body += "\n" + message;
-            Show(body, rows, primary);
+            Show(body, rows, primary, message);
+            UpdateSidePanel(mode, body);
         }
 
         private SpawnOptionsMsg CurrentSpawnOptions()
@@ -1950,6 +2190,7 @@ namespace SailwindCoop.Runtime
                     ShowSteamInvites(picker.Activate(_coop.Dedicated));
             });
             _heading = "Invite";
+            _breadcrumb = picker.Confirming ? "Co-op › Invite › Confirm" : "Co-op › Invite";
             return picker.Message;
         }
 
@@ -2000,36 +2241,70 @@ namespace SailwindCoop.Runtime
 
             if (_typing)
             {
+                _heading = "Direct Join";
+                _breadcrumb = "Co-op › Join by address";
                 string caret = (int)(Time.unscaledTime * 2f) % 2 == 0 ? "_" : " ";
-                rows.Add(new Entry("Address: " + Tail(_typedText ?? "", RowWidth - 10) + caret, JoinTyped, canJoin));
+                rows.Add(new Entry("Address: " + Tail(_typedText ?? "", RowWidth - 10) + caret, JoinTyped, canJoin).Active()
+                    .WithHint("Press Enter or click Join; leave blank for 127.0.0.1"));
+                SetTypingTools(
+                    () =>
+                    {
+                        if (GameMenuVisuals.PasteInto(ref _typedText, AddressFieldLength))
+                        {
+                            _window.UniversalJoinField = _typedText;
+                            Refresh();
+                        }
+                    },
+                    () =>
+                    {
+                        _typedText = "";
+                        _window.UniversalJoinField = "";
+                        Refresh();
+                    });
                 return "Enter a server address (IP or domain, with optional port) or paste a Steam server invite. Leave blank for this PC.";
             }
 
             var keys = new List<string>();
             List<Entry> available = CollectAvailableServers(canJoin, keys, out int unverifiedSavedCount);
+            _lastAvailableServerCount = available.Count;
             if (_serversSubPageOpen)
             {
                 _heading = "Servers";
+                _breadcrumb = "Co-op › Servers";
                 _rowsFromTop = true;
                 List<Entry> shown = _serverRows.Arrange(keys, available, gone => new Entry(
-                    gone.Label.EndsWith(" (gone)", StringComparison.Ordinal) ? gone.Label : Clip(gone.Label, RowWidth - 7) + " (gone)", null, false));
+                    gone.Label.EndsWith(" (gone)", StringComparison.Ordinal) ? gone.Label : Clip(gone.Label, RowWidth - 7) + " (gone)", null, false)
+                    .WithHint("This server stopped responding"));
                 PaginateEntries(shown, rows, ref _serversPageIndex, delta => { _serversPageIndex += delta; Refresh(); });
-                primary = new Entry("Join by address", StartTypingFromServers, canJoin);
+                primary = new Entry("Join by address", StartTypingFromServers, canJoin)
+                    .WithHint("Enter an IP/domain or paste a Steam invite link");
                 return available.Count > 0 ? ServerListHeading(available.Count, unverifiedSavedCount)
                     : "Looking for servers and friends... Use 'Join by address' to connect to a remote server.";
             }
 
             // Fixed places: an entry that appears later must not move the others under the pointer.
             string last = _window.ViewSavedTarget.Replace(" (dedicated)", "");
-            rows.Add(last.Length > 0 ? new Entry("Join again: " + last, _window.JoinSaved, canJoin) : default(Entry));
-            rows.Add(new Entry("Servers (" + available.Count + ")", OpenServersSubPage));
-            if (world) rows.Add(TeleportEntry());
+            rows.Add(last.Length > 0
+                ? new Entry("Join again: " + last, _window.JoinSaved, canJoin)
+                    .WithHint("Reconnect to your last joined server: " + last)
+                : default(Entry));
+            rows.Add(new Entry("Servers (" + available.Count + ")", OpenServersSubPage)
+                .WithHint(available.Count > 0
+                    ? "Browse " + available.Count + " available LAN, Steam friend & saved servers"
+                    : "Search for LAN servers, Steam friends and saved servers"));
+            if (world) _footerTeleport = TeleportEntry();
 #if EMBEDDED_HOST
             else
             {
                 rows.Add(new Entry("Host a world", () => { CloseRelayJoinPreview(); _window.OpenHostSetup(); Refresh(); },
-                    canJoin && _window.CanOfferHostPreview));
-                rows.Add(new Entry("Receive Steam invite...", OpenRelayJoinPreview, canJoin && CanUseRelayJoinPreview()));
+                    canJoin && _window.CanOfferHostPreview)
+                    .WithHint(canJoin && _window.CanOfferHostPreview
+                        ? "Host a new or saved co-op world for LAN and Steam friends"
+                        : "Cannot host right now"));
+                rows.Add(new Entry("Receive Steam invite...", OpenRelayJoinPreview, canJoin && CanUseRelayJoinPreview())
+                    .WithHint(canJoin && CanUseRelayJoinPreview()
+                        ? "Wait for a Steam friend's invitation and review before joining"
+                        : "Requires a signed-in Steam session"));
             }
 #endif
             rows.Add(SettingsEntry());
@@ -2038,7 +2313,10 @@ namespace SailwindCoop.Runtime
             if (world && _window.ViewHostThisGameVisible)
             {
                 _hostPrimaryEntry = new Entry(CoopMenuUI.HostThisGameLabel, () => { _window.OpenHostThisGameConfirmation(); Refresh(); },
-                    _window.ViewCanHostThisGame);
+                    _window.ViewCanHostThisGame)
+                    .WithHint(_window.ViewCanHostThisGame
+                        ? "Save and open your current solo world to LAN and Steam friends"
+                        : (_window.ViewHostThisGameReason.Length > 0 ? _window.ViewHostThisGameReason : "Cannot host this world right now"));
                 if (!_window.ViewCanHostThisGame && _window.ViewHostThisGameReason.Length != 0)
                     body = _window.ViewHostThisGameReason;
             }
@@ -2067,8 +2345,19 @@ namespace SailwindCoop.Runtime
                 bool sameProtocol = Protocol.CanJoinAdvertised(host.ProtocolVersion, host.IsDedicated);
                 bool full = host.Players >= host.MaxPlayers;
                 keys.Add(LiveHostKey(host));
+                string endpoint = host.Address + ":" + host.Port;
+                string hint = !sameProtocol ? "Incompatible protocol (v" + host.ProtocolVersion + " vs v" + Protocol.Version + ")"
+                    : !host.Accepting ? "Server is locked (" + endpoint + ")"
+                    : full ? "Server is full (" + host.Players + "/" + host.MaxPlayers + ")"
+                    : endpoint + "  ·  " + host.Players + "/" + host.MaxPlayers + " players";
+                string details = (string.IsNullOrWhiteSpace(host.HostName) ? "Server" : host.HostName.Trim()) +
+                    "\n" + endpoint +
+                    "\nPlayers: " + host.Players + "/" + host.MaxPlayers +
+                    (!sameProtocol ? "\nVersion mismatch" : !host.Accepting ? "\nSession locked" : "\nReady to join");
                 list.Add(new Entry(FormatLanHostRow(host),
-                                   () => _window.JoinLan(host), canJoin && sameProtocol && host.Accepting && !full));
+                                   () => _window.JoinLan(host), canJoin && sameProtocol && host.Accepting && !full)
+                    .WithHint(hint)
+                    .WithServerDetails(details));
             }
 
             // 2. Active Steam friends on a Dedicated server
@@ -2089,9 +2378,19 @@ namespace SailwindCoop.Runtime
                         rowKey = key;
                     }
                     SteamFriendInfo chosen = friend;
+                    bool joinable = canJoin && CoopMenuUI.CanJoinSteamFriend(chosen);
+                    string fHint = !chosen.SameVersion ? "Incompatible mod version"
+                        : !string.IsNullOrEmpty(chosen.DedicatedHost) ? "Steam friend on " + chosen.DedicatedHost + ":" + chosen.DedicatedPort
+                        : "Steam friend session";
+                    string fDetails = (string.IsNullOrWhiteSpace(chosen.Name) ? "Steam Friend" : chosen.Name.Trim()) +
+                        "\nVia Steam" +
+                        (!string.IsNullOrEmpty(chosen.DedicatedHost) ? "\n" + chosen.DedicatedHost + ":" + chosen.DedicatedPort : "") +
+                        (chosen.SameVersion ? "\nCompatible version" : "\nVersion mismatch");
                     keys.Add(rowKey);
                     list.Add(new Entry(FormatSteamFriendRow(chosen),
-                                       () => _window.JoinFriend(chosen), canJoin && CoopMenuUI.CanJoinSteamFriend(chosen)));
+                                       () => _window.JoinFriend(chosen), joinable)
+                        .WithHint(fHint)
+                        .WithServerDetails(fDetails));
                 }
             }
 
@@ -2114,8 +2413,11 @@ namespace SailwindCoop.Runtime
                 if (name.Length > RowWidth - prefix.Length - suffix.Length)
                     name = name.Substring(0, RowWidth - prefix.Length - suffix.Length - 1) + ".";
                 SavedHostEntry selected = entry;
-                keys.Add(EndpointKey(entry.Address, entry.Port));
-                list.Add(new Entry(prefix + name + suffix, () => _window.JoinBookmark(selected), canJoin));
+                string savedEndpoint = EndpointKey(entry.Address, entry.Port);
+                keys.Add(savedEndpoint);
+                list.Add(new Entry(prefix + name + suffix, () => _window.JoinBookmark(selected), canJoin)
+                    .WithHint("Saved server: " + savedEndpoint + " (awaiting status reply)")
+                    .WithServerDetails(name + "\n" + savedEndpoint + "\nSaved bookmark\nClick to connect"));
                 unverifiedSavedCount++;
             }
 
@@ -2201,8 +2503,10 @@ namespace SailwindCoop.Runtime
                 : new Entry("Save checkpoint", () => _coop.SaveEmbeddedBubbleWorldCheckpoint()));
             actions.Add(SettingsEntry());
             actions.Add(HelpEntry());
+            _footerTeleport = TeleportEntry();
             PaginateEntries(actions, rows, ref _hostControlsPage, delta => { _hostControlsPage += delta; Refresh(); });
-            primary = new Entry("Stop server", () => RequestEndSessionConfirm(embedded: true));
+            primary = new Entry("Stop server", () => RequestEndSessionConfirm(embedded: true)).Danger()
+                .WithHint("Save world and stop hosting for all players");
             string addrLine = _window.ViewBubbleSteamRelay && _window.ViewBubbleSteamId != 0UL
                 ? ("Steam: steam:" + _window.ViewBubbleSteamId)
                 : (_window.ViewHostAddress.Length > 0 ? "Address: " + _window.ViewHostAddress : _window.ViewBubbleHostSummary);
@@ -2224,11 +2528,13 @@ namespace SailwindCoop.Runtime
             => new Entry("Network: " + (_window.SteamMode ? "Steam" : "LAN"), () => _window.UseSteam(!_window.SteamMode),
                          !_coop.IsDedicatedActive && !_coop.IsBubbleHosting);
 
-        private Entry SettingsEntry() => new Entry("Settings", OpenSettings);
+        private Entry SettingsEntry() => new Entry("Settings", OpenSettings)
+            .WithHint("Player name, avatar, crew audio, voice chat & keybinds");
 
-        private void Show(string body, List<Entry> rows, Entry primary)
+        private void Show(string body, List<Entry> rows, Entry primary, string message = "")
         {
             if (_pageTitle != null) _pageTitle.text = _heading;
+            if (_breadcrumbText != null) _breadcrumbText.text = _breadcrumb ?? "";
             // Explicitly restore the copied native layout when leaving Host setup, Help, or Legacy prompt.
             bool topAnchor = _hostSetupLayout || _helpLayout || _legacyPromptLayout;
             _body.anchor = topAnchor ? TextAnchor.UpperCenter : _bodyAnchor;
@@ -2239,15 +2545,40 @@ namespace SailwindCoop.Runtime
             int bodyWidth = _legacyPromptLayout ? LegacyPromptBodyWidth : BodyWidth;
             bodyTransform.localPosition = new Vector3(bodyTransform.localPosition.x, bodyY, LabelZ);
             bodyTransform.localScale = Vector3.one * bodyScale;
-            _body.text = Wrap(WithPageNumber(body), bodyWidth, bodyLines);
+            string wrappedBody = Wrap(WithPageNumber(body), bodyWidth, bodyLines);
+            _body.text = wrappedBody;
             _layoutChanged = false;
-            // Reuse the exact existing entry (including its enabled state); other pages
-            // keep their original footer and never acquire a new teleport action.
+
+            if (_dividerTop != null)
+            {
+                int wrappedLines = 1;
+                for (int c = 0; c < wrappedBody.Length; c++) if (wrappedBody[c] == '\n') wrappedLines++;
+                int maxLinesForTopDiv = _hostSetupLayout ? 3 : 2;
+                bool showTopDiv = !_helpLayout && !_legacyPromptLayout && wrappedLines <= maxLinesForTopDiv;
+                if (_dividerTop.activeSelf != showTopDiv) _dividerTop.SetActive(showTopDiv);
+            }
+            if (_dividerBottom != null)
+            {
+                bool showBotDiv = !_helpLayout;
+                if (_dividerBottom.activeSelf != showBotDiv) _dividerBottom.SetActive(showBotDiv);
+            }
+
+            if (_backButton != null)
+                _backButton.HoverHint = _breadcrumb.Length > 0 ? "Go back one level"
+                    : (_place == Place.World ? "Return to Pause menu" : "Return to Title screen");
+
+            // Support both dedicated _footerTeleport and any legacy TeleportToBoat entry in rows.
+            Entry teleport = _footerTeleport;
             int teleportIndex = rows.FindIndex(entry => entry.Action == (Action)TeleportToBoat);
-            Entry teleport = teleportIndex < 0 ? default(Entry) : rows[teleportIndex];
-            if (teleportIndex >= 0) rows.RemoveAt(teleportIndex);
+            if (teleportIndex >= 0)
+            {
+                if (teleport.Label == null) teleport = rows[teleportIndex];
+                rows.RemoveAt(teleportIndex);
+            }
+            if (teleport.Label != null)
+                teleport.Label = "To boat";
             Fill(_teleportFooter, teleport);
-            _versionLabel.localPosition = new Vector3(teleportIndex < 0 ? VersionX : -0.37f, VersionY, LabelZ);
+            _versionLabel.localPosition = new Vector3(VersionX, VersionY, LabelZ);
 
             // What is always offered stays at the bottom; an open list grows downwards instead.
             int first = _rowsFromTop ? 0 : Rows - Mathf.Min(rows.Count, Rows);
@@ -2262,7 +2593,7 @@ namespace SailwindCoop.Runtime
             {
                 // Both buttons share the same horizontal line and blue template.
                 // Restore the original single-button layout on every other page.
-                Arrange(_primary.Root.transform, PrimaryY, 0.26f, paired ? 0.012f : 0.014f);
+                Arrange(_primary.Root.transform, PrimaryY, 0.24f, paired ? 0.0118f : 0.0138f);
                 _primary.Root.transform.localPosition = new Vector3(paired ? -0.43f : 0f, PrimaryY, FrontZ);
                 SetWidth(_primary.Root.transform, paired ? 0.80f : _singlePrimaryWidth);
                 _layoutChanged = true;
@@ -2271,8 +2602,34 @@ namespace SailwindCoop.Runtime
 #endif
             Fill(_primary, primary);
             ShowPager();
+            UpdateStatusLine(message);
             // Colliders of a paused world do not follow by themselves.
             if (_layoutChanged && !Physics.autoSyncTransforms) Physics.SyncTransforms();
+        }
+
+        private void UpdateStatusLine(string message)
+        {
+            if (_statusLine == null) return;
+            if (!string.IsNullOrWhiteSpace(message))
+            {
+                _statusLine.color = GameMenuVisuals.ClassifyStatusColor(message);
+                _statusLine.text = Clip(message.Replace("\n", " "), 58);
+            }
+            else if (!string.IsNullOrWhiteSpace(_lastHoverHint))
+            {
+                _statusLine.color = GameMenuVisuals.InkColor;
+                _statusLine.text = Clip(_lastHoverHint, 58);
+            }
+            else if (_typingPasteAction != null)
+            {
+                _statusLine.color = GameMenuVisuals.MutedInkColor;
+                _statusLine.text = "Ctrl+V: paste   |   Ctrl+A: clear   |   Enter: submit";
+            }
+            else
+            {
+                _statusLine.color = GameMenuVisuals.MutedInkColor;
+                _statusLine.text = "";
+            }
         }
 
         private void Fill(Row row, Entry entry)
@@ -2280,12 +2637,61 @@ namespace SailwindCoop.Runtime
             bool shown = entry.Label != null;
             if (row.Root.activeSelf != shown) { row.Root.SetActive(shown); _layoutChanged = true; }
             row.Action = entry.Enabled ? entry.Action : null;
-            if (!shown) return;
-            row.Text.text = Clip(entry.Label, RowWidth);
-            Color color = row.Color;
-            if (!entry.Enabled) color.a *= 0.4f;
+            row.Cycle = entry.Enabled ? entry.Cycle : null;
+            row.ServerDetails = shown ? entry.ServerDetails : null;
+            bool cycled = shown && entry.Cycle != null;
+            if (row.PrevArrow != null && row.NextArrow != null)
+            {
+                if (row.PrevArrow.Root.activeSelf != cycled)
+                {
+                    row.PrevArrow.Root.SetActive(cycled);
+                    row.NextArrow.Root.SetActive(cycled);
+                    SetWidth(row.Root.transform, cycled ? RowWidthCycled : RowWidthFull);
+                    _layoutChanged = true;
+                }
+                if (cycled)
+                {
+                    SetCycleArrowState(row.PrevArrow, entry.Enabled, entry.Hint);
+                    SetCycleArrowState(row.NextArrow, entry.Enabled, entry.Hint);
+                }
+            }
+            if (!shown)
+            {
+                if (row.Button != null)
+                {
+                    row.Button.HoverHint = null;
+                    row.Button.DangerHover = false;
+                    row.Button.enableRedOutline = false;
+                }
+                return;
+            }
+            int maxChars = cycled ? RowWidth - 7 : RowWidth;
+            row.Text.text = Clip(entry.Label, maxChars);
+            Color color = entry.Style == EntryStyle.Danger ? GameMenuVisuals.WarnInkColor
+                : entry.Style == EntryStyle.Active ? GameMenuVisuals.AccentInkColor
+                : row.Color;
+            if (!entry.Enabled) color.a *= 0.42f;
             row.Text.color = color;
-            if (row.Button != null) row.Button.unclickable = !entry.Enabled;
+            if (row.Button != null)
+            {
+                row.Button.unclickable = !entry.Enabled;
+                row.Button.HoverHint = entry.Hint;
+                row.Button.DangerHover = entry.Enabled && entry.Style == EntryStyle.Danger;
+                if (!row.Button.DangerHover) row.Button.enableRedOutline = false;
+            }
+        }
+
+        private static void SetCycleArrowState(Row arrow, bool enabled, string hint)
+        {
+            if (arrow == null) return;
+            Color c = arrow.Color;
+            if (!enabled) c.a *= 0.42f;
+            if (arrow.Text != null) arrow.Text.color = c;
+            if (arrow.Button != null)
+            {
+                arrow.Button.unclickable = !enabled;
+                arrow.Button.HoverHint = hint;
+            }
         }
 
         private static string Clip(string text, int width)

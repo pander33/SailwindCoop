@@ -70,8 +70,10 @@ namespace SailwindCoop.Runtime
             KeepRosterFresh();
             CrewRosterStateMsg roster = _window.ViewCrewRoster;
             int news = CrewMenu.NewCount(roster);
-            rows.Add(new Entry("Players (" + (roster?.OnlinePlayers?.Length ?? 0) + ")", OpenPlayersPage, roster != null));
-            rows.Add(new Entry(news > 0 ? "Teams (" + news + " new)" : "Teams", OpenCrewSubPage, roster != null));
+            rows.Add(new Entry("Players (" + (roster?.OnlinePlayers?.Length ?? 0) + ")", OpenPlayersPage, roster != null)
+                .WithHint(roster != null ? "Online sailors, voice mute/volume, team invites & item handoff" : "Waiting for crew roster from server"));
+            rows.Add(new Entry(news > 0 ? "Teams (" + news + " new)" : "Teams", OpenCrewSubPage, roster != null)
+                .WithHint(roster != null ? "Manage your team, boats, treasury, requests & settings" : "Waiting for crew roster from server"));
         }
 
         // The server sends ping and the online list only when asked or when a team changes.
@@ -83,7 +85,10 @@ namespace SailwindCoop.Runtime
         }
 
         private Entry TeleportEntry() =>
-            new Entry("Teleport to boat", TeleportToBoat, _coop.Teleport.Available && !GameState.inBed);
+            new Entry("Teleport to boat", TeleportToBoat, _coop.Teleport.Available && !GameState.inBed)
+                .WithHint(GameState.inBed ? "Unavailable while in bed"
+                    : !_coop.Teleport.Available ? "No boat available to teleport to"
+                    : "Teleport directly aboard your boat");
 
         private string CrewSummary()
         {
@@ -123,13 +128,27 @@ namespace SailwindCoop.Runtime
             CrewMenu.View view = _crew.Build();
             if (view == null) return "Crew state is not available yet.";
             _heading = view.Heading;
+            _breadcrumb = "Co-op › " + view.Heading;
             var all = new List<Entry>(view.Choices.Count + 1);
             if (_crew.Editing)
             {
                 string caret = (int)(Time.unscaledTime * 2f) % 2 == 0 ? "_" : " ";
-                all.Add(new Entry("Name: " + Tail(_crew.Draft ?? "", RowWidth - 8) + caret, () => { }));
+                all.Add(new Entry("Name: " + Tail(_crew.Draft ?? "", RowWidth - 8) + caret, () => { }).Active()
+                    .WithHint("Type a name, Paste from clipboard, or press Enter"));
+                SetTypingTools(
+                    () =>
+                    {
+                        string draft = _crew.Draft ?? "";
+                        if (GameMenuVisuals.PasteInto(ref draft, _crew.DraftLimit)) { _crew.Draft = draft; Refresh(); }
+                    },
+                    () => { _crew.Draft = ""; Refresh(); });
             }
-            foreach (CrewMenu.Choice choice in view.Choices) all.Add(new Entry(choice.Label, choice.Run, choice.Enabled));
+            foreach (CrewMenu.Choice choice in view.Choices)
+            {
+                Entry item = new Entry(choice.Label, choice.Run, choice.Enabled);
+                if (IsDangerChoice(choice.Label)) item = item.Danger();
+                all.Add(item);
+            }
             int page = _crew.ListPage;
             PaginateEntries(all, rows, ref page, delta => { _crew.ListPage += delta; Refresh(); });
             _crew.ListPage = page;
@@ -138,33 +157,33 @@ namespace SailwindCoop.Runtime
             return view.Text;
         }
 
+        private static bool IsDangerChoice(string label)
+        {
+            if (string.IsNullOrEmpty(label)) return false;
+            return label.StartsWith("Yes, ", StringComparison.Ordinal) ||
+                   label == "Leave team" || label == "Remove from team" ||
+                   label.StartsWith("Sell for ", StringComparison.Ordinal);
+        }
+
         private void ReadCrewTyping()
         {
-            if (Input.GetKeyDown(KeyCode.Escape))
+            string field = _crew.Draft ?? "";
+            bool changed = GameMenuVisuals.ReadTextEdit(ref field, _crew.DraftLimit, allowPaste: true, allowChar: null,
+                out bool submitted, out bool cancelled);
+            if (cancelled)
             {
                 _crew.Back();
                 _typingEndedFrame = Time.frameCount;
                 _refreshAt = 0f;
                 return;
             }
-            string field = _crew.Draft ?? "", before = field;
-            bool control = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
-            if (control && Input.GetKeyDown(KeyCode.V))
-                field += (GUIUtility.systemCopyBuffer ?? "").Replace("\r", "").Replace("\n", "").Trim();
-            bool submit = false;
-            foreach (char c in Input.inputString)
-            {
-                if (c == '\n' || c == '\r') { submit = true; break; }
-                if (c == '\b') { if (field.Length > 0) field = field.Substring(0, field.Length - 1); }
-                else if (!char.IsControl(c)) field += c;
-            }
-            if (field.Length > _crew.DraftLimit) field = field.Substring(0, _crew.DraftLimit);
             _crew.Draft = field;
-            if (submit) _crew.Submit();
-            if (submit || field != before) _refreshAt = 0f;
+            if (submitted) _crew.Submit();
+            if (submitted || changed) _refreshAt = 0f;
         }
 
         // Paging: two buttons beside the main one, and the mouse wheel. All five rows are for content.
+        // While typing in a 3D field, the same two side slots act as clickable Paste and Clear helpers.
 
         private void BuildPager(GameObject rowSource, Transform page)
         {
@@ -176,23 +195,50 @@ namespace SailwindCoop.Runtime
 
         private Row PagerButton(GameObject rowSource, Transform page, string name, float x, int delta)
         {
-            Row row = Copy(rowSource, page, () => TurnPage(delta));
+            Row row = Copy(rowSource, page, () => PressAuxiliarySlot(delta));
             row.Root.name = name;
             row.Root.transform.localScale = Vector3.one;
-            Arrange(row.Root.transform, PrimaryY, 0.24f, PagerText);
+            Arrange(row.Root.transform, PrimaryY, 0.22f, PagerText);
             row.Root.transform.localPosition = new Vector3(x, PrimaryY, FrontZ);
             SetWidth(row.Root.transform, PagerWidth);
             row.Root.SetActive(false);
             return row;
         }
 
+        private void PressAuxiliarySlot(int delta)
+        {
+            if (delta < 0 && _typingPasteAction != null)
+            {
+                PlayUiSound(UISounds.buttonClick);
+                _typingPasteAction();
+                return;
+            }
+            if (delta > 0 && _typingClearAction != null)
+            {
+                PlayUiSound(UISounds.buttonClick);
+                _typingClearAction();
+                return;
+            }
+            TurnPage(delta);
+        }
+
+        private void SetTypingTools(Action paste, Action clear)
+        {
+            _typingPasteAction = paste;
+            _typingClearAction = clear;
+        }
+
         private void BeginPage()
         {
             _heading = "Co-op";
+            _breadcrumb = "";
             _rowsFromTop = false;
             _hostSetupLayout = false;
             _helpLayout = false;
             _legacyPromptLayout = false;
+            _footerTeleport = default(Entry);
+            _typingPasteAction = null;
+            _typingClearAction = null;
             SetPager(0, 1, null);
         }
 
@@ -205,14 +251,28 @@ namespace SailwindCoop.Runtime
 
         private void ShowPager()
         {
-            bool shown = _pageCount > 1 && _stepPage != null;
-            Fill(_prevRow, shown ? new Entry("< Prev", () => { }, _pageIndex > 0) : default(Entry));
-            Fill(_nextRow, shown ? new Entry("Next >", () => { }, _pageIndex + 1 < _pageCount) : default(Entry));
+            bool typingTools = _typingPasteAction != null || _typingClearAction != null;
+            bool paged = !typingTools && _pageCount > 1 && _stepPage != null;
+            bool shown = typingTools || paged;
+            if (typingTools)
+            {
+                Fill(_prevRow, _typingPasteAction != null
+                    ? new Entry("Paste", _typingPasteAction, true).WithHint("Paste text from clipboard (Ctrl+V)")
+                    : default(Entry));
+                Fill(_nextRow, _typingClearAction != null
+                    ? new Entry("Clear", _typingClearAction, true).WithHint("Clear this input field (Ctrl+A)")
+                    : default(Entry));
+            }
+            else
+            {
+                Fill(_prevRow, paged ? new Entry("< Prev", () => { }, _pageIndex > 0).WithHint("Previous page (or scroll wheel up)") : default(Entry));
+                Fill(_nextRow, paged ? new Entry("Next >", () => { }, _pageIndex + 1 < _pageCount).WithHint("Next page (or scroll wheel down)") : default(Entry));
+            }
             if (_pagerShown == shown) return;
             _pagerShown = shown;
             _layoutChanged = true;
             SetWidth(_primary.Root.transform, shown ? PagedPrimaryWidth : _primaryWidth);
-            Arrange(_primary.Root.transform, PrimaryY, 0.26f, shown ? PagedPrimaryText : 0.014f);
+            Arrange(_primary.Root.transform, PrimaryY, 0.24f, shown ? PagedPrimaryText : 0.0138f);
         }
 
         private void TurnPage(int delta)
@@ -222,12 +282,52 @@ namespace SailwindCoop.Runtime
             _stepPage(delta);
         }
 
-        private void ReadPageWheel()
+        private void UpdateHoverAndWheel()
         {
+            GoPointerButton hovered = GameMenuVisuals.RaycastHoveredUiButton();
+            CoopMenuButton coopBtn = hovered as CoopMenuButton;
+            string hint = coopBtn != null ? (coopBtn.HoverHint ?? "") : "";
+            string serverDetails = FindHoveredServerDetails(coopBtn);
+            bool hintChanged = !string.Equals(hint, _lastHoverHint, StringComparison.Ordinal);
+            bool serverChanged = !string.Equals(serverDetails, _hoveredServerDetails, StringComparison.Ordinal);
+            if (hintChanged || serverChanged)
+            {
+                _lastHoverHint = hint;
+                _hoveredServerDetails = serverDetails;
+                if (hintChanged)
+                {
+                    string message = _window.ViewMessage;
+#if EMBEDDED_HOST
+                    if (_window.ViewHostThisGameConfirmation != null || _window.ViewHostThisGameBusy) message = "";
+#endif
+                    UpdateStatusLine(message);
+                }
+                if (serverChanged)
+                    UpdateSidePanelHoverDetails();
+            }
+
             float wheel = Input.mouseScrollDelta.y;
-            if (wheel == 0f || _pageCount <= 1 || Time.unscaledTime < _wheelAt) return;
+            if (wheel == 0f || Time.unscaledTime < _wheelAt) return;
             _wheelAt = Time.unscaledTime + WheelInterval;
-            TurnPage(wheel > 0f ? -1 : 1);
+            if (coopBtn != null && coopBtn.Scrolled != null)
+            {
+                coopBtn.Scrolled(wheel);
+                return;
+            }
+            if (_pageCount > 1)
+                TurnPage(wheel > 0f ? -1 : 1);
+        }
+
+        private string FindHoveredServerDetails(CoopMenuButton button)
+        {
+            if (button == null) return "";
+            for (int i = 0; i < Rows; i++)
+            {
+                Row r = _rows[i];
+                if (r != null && r.Button == button && !string.IsNullOrEmpty(r.ServerDetails))
+                    return r.ServerDetails;
+            }
+            return "";
         }
 
         private string WithPageNumber(string body)

@@ -26,6 +26,7 @@ internal static partial class Program
         Test("Both audio menus report only a ready noise filter and use the worker mic defaults", VerifyVoiceMenuDefaults);
         Test("Main menu exit reloads a different initialized native menu", VerifyTitleReloadReadiness);
         Test("Native boot clears manual and transient flags without using a Continue distance sentinel", VerifyNativeBootTransients);
+        Test("3D Co-op menu visuals, native sliders/checkboxes, night light, cycle arrows and side panel", VerifyNative3DMenuPolishAndSidePanel);
     }
 
     private static void VerifyOptionalReturnToMenuRow()
@@ -828,5 +829,101 @@ internal static partial class Program
         int tick = update.FindIndex(i => i.Operand is MethodReference call && call.Name == "Tick" &&
             call.DeclaringType.Name == "GameMenuUI");
         Assert(f8 >= 0 && tick > f8, "window hotkey must not depend on the title Co-op menu binding");
+    }
+
+    private static void VerifyNative3DMenuPolishAndSidePanel()
+    {
+        using var assembly = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var module = assembly.MainModule;
+        var menu = module.Types.Single(t => t.Name == "GameMenuUI");
+        var settings = module.Types.Single(t => t.Name == "GameCoopSettingsUI");
+        var button = module.Types.Single(t => t.Name == "CoopMenuButton");
+        var visuals = module.Types.Single(t => t.Name == "GameMenuVisuals");
+
+        Assert(button.Methods.Any(m => m.Name == "OnActivateHit" && m.IsVirtual && !m.IsNewSlot) &&
+            button.Methods.Any(m => m.Name == "ExtraLateUpdate" && m.IsVirtual && !m.IsNewSlot),
+            "CoopMenuButton must override OnActivateHit (sliders) and ExtraLateUpdate (hover-only red outline)");
+        Assert(Calls(menu.Methods.Single(m => m.Name == "Apply"), "TypeByName") &&
+            menu.Methods.Any(m => m.Name == "AfterUINightLightUpdate"),
+            "GameMenuUI.Apply must hook native UINightLight.Update");
+        Assert(Calls(menu.Methods.Single(m => m.Name == "Build"), "BuildSidePanel") &&
+            Calls(menu.Methods.Single(m => m.Name == "Refresh"), "UpdateSidePanel") &&
+            Calls(menu.Methods.Single(m => m.Name == "Destroy"), "DestroySidePanel") &&
+            Calls(menu.Methods.Single(m => m.Name == "Forget"), "DestroySidePanel"),
+            "GameMenuUI must build, refresh and clean up the native 2-panel side wing");
+        bool callsStepCycle = menu.NestedTypes.SelectMany(t => t.Methods)
+            .Any(m => m.HasBody && Calls(m, "StepRowCycle"));
+        Assert(menu.Methods.Any(m => m.Name == "StepRowCycle") && callsStepCycle &&
+            Calls(menu.Methods.Single(m => m.Name == "Show"), "UpdateStatusLine"),
+            "GameMenuUI must wire cycle arrows and the dedicated status/hover line");
+
+        var settingsResolve = settings.Methods.Single(m => m.Name == "ResolveTabMaterials");
+        Assert(settingsResolve.Body.Instructions.Any(i => i.Operand is GenericInstanceMethod gm && gm.GenericArguments.Any(a => a.Name == "GPButtonSettingsCheckbo")) &&
+            settingsResolve.Body.Instructions.Any(i => i.Operand is GenericInstanceMethod gm && gm.GenericArguments.Any(a => a.Name == "GPButtonSliderVolume")),
+            "GameCoopSettingsUI must resolve native Sailwind checkbox and volume slider templates");
+        Assert(Calls(settings.Methods.Single(m => m.Name == "SetAudioFromHit"), "EvaluateSliderHit") &&
+            Calls(settings.Methods.Single(m => m.Name == "RefreshStepRows"), "FormatSliderBar") &&
+            Calls(settings.Methods.Single(m => m.Name == "RefreshGeneral"), "RefreshCheckbox") &&
+            Calls(settings.Methods.Single(m => m.Name == "RefreshAudio"), "RefreshCheckbox") &&
+            settings.Methods.Single(m => m.Name == "Destroy").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_dividerMat"),
+            "GameCoopSettingsUI must use native sliders, checkboxes and release divider materials");
+
+        // Exercise pure math & HostPreviewSetup reverse-cycling directly.
+        WithRuntimeAssembly(asm =>
+        {
+            const System.Reflection.BindingFlags stat = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+            const System.Reflection.BindingFlags inst = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            var visType = asm.GetType(visuals.FullName, true);
+            var evalSlider = visType.GetMethod("EvaluateSliderHit", stat);
+            var fmtBar = visType.GetMethod("FormatSliderBar", stat);
+            var classify = visType.GetMethod("ClassifyStatusColor", stat);
+
+            float left = (float)evalSlider.Invoke(null, new object[] { -0.5f, 0f, 1f, 0.05f });
+            float mid = (float)evalSlider.Invoke(null, new object[] { 0f, 0f, 1f, 0.05f });
+            float right = (float)evalSlider.Invoke(null, new object[] { 0.5f, 0f, 1f, 0.05f });
+            float nan = (float)evalSlider.Invoke(null, new object[] { float.NaN, 0.2f, 3f, 0.1f });
+            Assert(Math.Abs(left - 0f) < 0.001f && Math.Abs(mid - 0.5f) < 0.001f &&
+                Math.Abs(right - 1f) < 0.001f && Math.Abs(nan - 0.2f) < 0.001f,
+                "EvaluateSliderHit must clamp edges, center accurately, and guard NaN");
+
+            string bar0 = (string)fmtBar.Invoke(null, new object[] { 0f, 0f, 1f, 10, '|', '.' });
+            string bar50 = (string)fmtBar.Invoke(null, new object[] { 0.5f, 0f, 1f, 10, '|', '.' });
+            string bar100 = (string)fmtBar.Invoke(null, new object[] { 1f, 0f, 1f, 10, '|', '.' });
+            Assert(bar0 == ".........." && bar50 == "|||||....." && bar100 == "||||||||||",
+                "FormatSliderBar must match filled/empty segments");
+
+            object warnCol = visType.GetField("WarnInkColor", stat).GetValue(null);
+            object goodCol = visType.GetField("GoodInkColor", stat).GetValue(null);
+            object accentCol = visType.GetField("AccentInkColor", stat).GetValue(null);
+            Assert(Equals(classify.Invoke(null, new object[] { "Connection error" }), warnCol) &&
+                Equals(classify.Invoke(null, new object[] { "Server address copied" }), goodCol) &&
+                Equals(classify.Invoke(null, new object[] { "Connecting..." }), accentCol),
+                "ClassifyStatusColor must map error, success and info messages");
+
+            var setupType = asm.GetType("SailwindCoop.Runtime.HostPreviewSetup", false);
+            if (setupType != null)
+            {
+                var worldType = asm.GetType("SailwindCoop.WorldServer.EmbeddedOwnedWorldSummary", true);
+                var worlds = Array.CreateInstance(worldType, 1);
+                Guid id = Guid.NewGuid();
+                worlds.SetValue(Activator.CreateInstance(worldType, inst, null,
+                    new object[] { id, id.ToString("N"), "TestWorld", 1L, 1, 12f, true, false, true, "", "" }, null), 0);
+                object setup = Activator.CreateInstance(setupType, inst, null, new object[] { worlds, null, 1, 7777 }, null);
+
+                setupType.GetField("Passcode", inst).SetValue(setup, "abc");
+                setupType.GetMethod("PrevWorld", inst).Invoke(setup, null);
+                Assert((int)setupType.GetProperty("WorldIndex", inst).GetValue(setup) == 1 &&
+                    (string)setupType.GetField("Passcode", inst).GetValue(setup) == "",
+                    "PrevWorld wraps cleanly and clears passcode");
+                setupType.GetMethod("PrevAccess", inst).Invoke(setup, null);
+                Assert(setupType.GetProperty("Access", inst).GetValue(setup).Equals("Steam friends") &&
+                    !(bool)setupType.GetField("Advertise", inst).GetValue(setup),
+                    "PrevAccess steps backwards and clears LAN advertisement consent");
+                setupType.GetMethod("PrevLimit", inst).Invoke(setup, null);
+                Assert((int)setupType.GetField("Limit", inst).GetValue(setup) == 2, "PrevLimit steps 4 -> 2");
+                setupType.GetMethod("PrevLimit", inst).Invoke(setup, null);
+                Assert((int)setupType.GetField("Limit", inst).GetValue(setup) == 16, "PrevLimit wraps 2 -> 16");
+            }
+        });
     }
 }
