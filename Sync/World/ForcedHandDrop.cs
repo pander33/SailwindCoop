@@ -51,6 +51,8 @@ namespace SailwindCoop.Sync
     {
         private static readonly FieldInfo PointerThrowPowerField =
             typeof(GoPointer).GetField("currentThrowPower", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo ShipItemInRangeOfWallField =
+            typeof(ShipItem).GetField("inRangeOfWall", BindingFlags.Instance | BindingFlags.NonPublic);
 
         /// <summary>
         /// Bound by ItemSync to dispatch a ShipItem drop notification when a forced local drop executes
@@ -64,6 +66,12 @@ namespace SailwindCoop.Sync
             if (pointer.GetHeldItem() != held) return;
 
             try { PointerThrowPowerField?.SetValue(pointer, 0f); } catch { }
+            // Prevent wall-attachable items (lanterns, compasses, hooks) from snapping onto a nearby
+            // bulkhead or doomed boat wall inside ShipItem.OnDrop() during a forced drop.
+            if (held is ShipItem wallItem && wallItem.wallAttachment)
+            {
+                try { ShipItemInRangeOfWallField?.SetValue(wallItem, false); } catch { }
+            }
 
             ForcedDropMode mode = ForcedHandDropPolicy.ResolveDropMode(notifyNetwork, InteractionContext.Suppressed);
             if (mode == ForcedDropMode.SilentLocal)

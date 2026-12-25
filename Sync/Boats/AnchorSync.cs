@@ -207,12 +207,20 @@ namespace SailwindCoop.Sync
             _slave.Clear(); _haveFrame = false; _haveLast = false;
             ForgetGround();
             if (_collider != null) _collider.isTrigger = false;
-            if (!SessionGateway.SimulatesBoat(_boatId)) { SendRequest(false, true, throwVelocity); EnsureSlaved(false); }
-            else
+            if (SessionGateway.SimulatesBoat(_boatId))
             {
                 RestoreSlaved();
                 if (_body != null) _body.isKinematic = _anchor.IsSet() || HooksHangMoreCompat.IsAttached(_anchor);
                 SendState(reliable: true);
+            }
+            else if (SessionGateway.DrivesRemoteBoat(_boatId))
+            {
+                SendRequest(false, true, throwVelocity);
+                EnsureSlaved(false);
+            }
+            else
+            {
+                RestoreSlaved();
             }
             Plugin.Logger.LogInfo("[AnchorSync] drop boat=" + _boatId);
         }
