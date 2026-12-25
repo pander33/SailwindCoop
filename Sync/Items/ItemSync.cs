@@ -471,6 +471,7 @@ namespace SailwindCoop.Sync
         public void OnBubbleAuthorityChanged(bool isLeader)
         {
             ClearPendingCrateRequests();
+            ClearOrphanHandWatchdog();
             InvalidateLooseCache();
             ItemComponents.ClearSpyglassTargets();
             ClearRemoteBroomStates();
@@ -670,6 +671,7 @@ namespace SailwindCoop.Sync
             _clock = clock ?? throw new ArgumentNullException(nameof(clock));
             _registry = registry ?? throw new ArgumentNullException(nameof(registry));
             Instance = this;
+            ForcedHandDrop.OnSuppressedShipItemDrop = NotifyForcedLocalDrop;
         }
 
         /// <summary>The item in the local hand, or null.</summary>
@@ -3298,6 +3300,7 @@ namespace SailwindCoop.Sync
         public void Clear()
         {
             ClearPublicScrollPresentations();
+            ClearOrphanHandWatchdog();
             EconomyOverhaulCompat.ClearConditions();
             _wallPreview = null;
             HeldProbe.Reset();

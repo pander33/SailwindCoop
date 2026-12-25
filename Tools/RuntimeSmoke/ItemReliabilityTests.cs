@@ -12,6 +12,9 @@ internal static class ItemReliabilityTests
     internal static void Run(Action<string, Action> test)
     {
         PendingDropContactTests.Run(test);
+        LeaderPromotionPhysicsTests.Run(test);
+        RecoveryHandReleaseTests.Run(test);
+        OrphanHandWatchdogTests.Run(test);
         test("legacy candle receipt waits for the paper lantern projection before advancing its gate", () => {
             using var asm = AssemblyDefinition.ReadAssembly(PluginPath());
             var itemSync = asm.MainModule.GetType("SailwindCoop.Sync.ItemSync");
