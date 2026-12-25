@@ -378,6 +378,10 @@ internal static partial class Program
             player.SupportKind = SupportAnchorKind.Shore;
             player.SupportPos = spot;
             player.HasCompletedInitialSpawn = true;
+            // Each first login issues one guide through the WAL. Include it in the initial cut
+            // so that every subsequent operation must still correspond to exactly one drink.
+            Assert(host.Economy.GrantCoopGuideBelt(player.PlayerId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) != null,
+                "M9 UDP: seed the one-time guide grant");
             sailor.BottleId = host.Database.AllocateItemId();
             host.Database.Items[sailor.BottleId] = M9UdpShoreItem(sailor.BottleId, 55, spot, M9UdpSips);
         }

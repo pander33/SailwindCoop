@@ -494,6 +494,14 @@ internal static partial class Program
         if (args.Contains("--server-perf")) return RunServerPerf();
         if (args.Length == 1 && args[0] == "--m9-scoped-load") return RunM9ScopedLoad();
         if (args.Length == 1 && args[0] == "--m9-scoped-smoke") return RunM9ScopedLoad(quick: true);
+        if (args.Length == 1 && args[0] == "--m9-regressions")
+        {
+            Test("M9 grid lifecycle", TestM9Grid);
+            Test("M9 history compatibility", TestM9History);
+            Test("M9 split and merge", TestClusterer);
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length == 1 && args[0] == "--m9-profile") return RunM9Profile();
         if (args.Length == 1 && args[0] == "--m9-udp-load") return RunM9UdpLoad(quick: false);
         if (args.Length == 1 && args[0] == "--m9-udp-smoke") return RunM9UdpLoad(quick: true);
         if (args.Contains("--load-perf-acceptance")) return RunLoadPerf(acceptanceProfile: true);
@@ -845,6 +853,8 @@ internal static partial class Program
             Test("IdentityStore secp256k1 Schnorr auth, tamper rejection, reload, and banlist", () => TestIdentity(tempRoot));
             Test("WalJournal crash tail recovery and idempotent ReceiptCache", () => TestWalRecovery(tempRoot));
             Test("CheckpointWriter corrupt current generation falls back to previous.manifest + WAL replay", () => TestCheckpointFallback(tempRoot));
+            Test("M9 grid lifecycle", TestM9Grid);
+            Test("M9 history compatibility", TestM9History);
             Test("BubbleClusterer 900/1350 hysteresis, 10s split hold, hard edges, chain merge, rings, Parked", TestClusterer);
             Test("LeaderElection +50 sticky and HandoverCoordinator 1500 ms failover synthesis", TestLeaderAndFailover);
             Test("Economy 50-thread contention, disconnect PlayerHand rollback, and LiarDice hidden hands", () => TestEconomyAndDice(tempRoot));
