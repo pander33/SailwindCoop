@@ -1651,7 +1651,7 @@ namespace SailwindCoop.Sync
 
         private void WakeSupportedCandidate(ShipItem upper, Transform supportBoat, bool isSelf)
         {
-            if (upper == null) return;
+            if (upper == null || _destroyingItems.Contains(upper)) return;
             var irb = upper.itemRigidbodyC;
             if (irb == null) return;
             var body = irb.GetBody();
@@ -1669,7 +1669,7 @@ namespace SailwindCoop.Sync
                 irbInStove: irb.inStove,
                 inBox: irb.GetCurrentBox() != null,
                 inInventorySlot: irb.GetCurrentInventorySlot() != null,
-                hanging: IsHanging(upper),
+                hanging: IsHanging(upper) || HooksHangMoreCompat.IsAttached(upper) || HangingHammocksCompat.IsHung(upper),
                 componentInStove: ItemComponents.InStove(upper),
                 hasTrackedEntry: hasEntry,
                 deckAuthorityHeld: hasEntry && DeckAuthorityHeld(entry),

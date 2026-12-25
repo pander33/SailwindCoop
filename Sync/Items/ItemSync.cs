@@ -3245,6 +3245,8 @@ namespace SailwindCoop.Sync
             _aoiPlayerPos.Clear();
             _aoiOccupiedBoats.Clear();
             Array.Clear(_floatSupportHits, 0, _floatSupportHits.Length);
+            _recentSupportWakeObjectId = 0;
+            _recentSupportWakeFrame = -1;
             _restDriftTick = 0;
             _nextPendingSpawnCheck = 0f;
             _extraScratch = null;

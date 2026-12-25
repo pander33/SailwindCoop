@@ -1095,10 +1095,17 @@ internal static class ItemReliabilityTests
                    Calls(wakeCandidate, "EnsureDynamicColTimer") &&
                    Calls(wakeCandidate, "ReadItemRigidbodyKinematicGuards") &&
                    Calls(wakeCandidate, "CanUnlockKinematicBody") &&
+                   Calls(wakeCandidate, "IsAttached") &&
+                   Calls(wakeCandidate, "IsHung") &&
                    Calls(wakeCandidate, "SetKinematic") &&
                    Calls(wakeCandidate, "WakeUp") &&
                    Calls(wakeCandidate, "InvalidateLooseCache"),
-                "WakeSupportedCandidate must handle sleep deferral, dynamicColTimer lift, vanilla kinematic guards, kinematic unlock, WakeUp, and loose cache invalidation");
+                "WakeSupportedCandidate must handle sleep deferral, mod hang guards, dynamicColTimer lift, vanilla kinematic guards, kinematic unlock, WakeUp, and loose cache invalidation");
+
+            var clear = Method(items, "Clear");
+            Assert(clear.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_recentSupportWakeObjectId") &&
+                   clear.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_recentSupportWakeFrame"),
+                "ItemSync.Clear must reset same-frame support-wake deduplication state");
 
             Assert(Calls(Method(patches, "PreEnterInventorySlot"), "WakeSupportedItems") &&
                    Calls(Method(patches, "PreDestroy"), "WakeSupportedItems"),
