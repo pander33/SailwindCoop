@@ -83,17 +83,22 @@ public static class RecoveryHandReleaseTests
                 "ForcedHandDrop.OnSuppressedShipItemDrop must be static Action<GoPointer, ShipItem>");
 
             var cctor = dropType.Methods.Single(m => m.Name == ".cctor");
-            Require(cctor.Body.Instructions.Any(i => i.OpCode.Code == Code.Ldstr && (string)i.Operand == "currentThrowPower"),
-                "ForcedHandDrop must cache GoPointer.currentThrowPower FieldInfo");
+            Require(cctor.Body.Instructions.Any(i => i.OpCode.Code == Code.Ldstr && (string)i.Operand == "currentThrowPower") &&
+                    cctor.Body.Instructions.Any(i => i.OpCode.Code == Code.Ldstr && (string)i.Operand == "inRangeOfWall"),
+                "ForcedHandDrop must cache GoPointer.currentThrowPower and ShipItem.inRangeOfWall FieldInfos");
 
             var dropPtr = dropType.Methods.Single(m => m.Name == "DropPointerItem");
+            var dropPtrOps = dropPtr.Body.Instructions.ToList();
+            int wallResetIdx = dropPtrOps.FindIndex(i => i.Operand is FieldReference f && f.Name == "ShipItemInRangeOfWallField");
+            int firstReleaseIdx = dropPtrOps.FindIndex(i => i.Operand is MethodReference m && m.Name == "ReleasePointerLocal");
             Require(Calls(dropPtr, "ResolveDropMode") &&
                     Calls(dropPtr, "get_Suppressed") &&
                     Calls(dropPtr, "SetValue") &&
                     Calls(dropPtr, "Begin") &&
                     Calls(dropPtr, "ReleasePointerLocal") &&
-                    Calls(dropPtr, "NotifySuppressedDrop"),
-                "DropPointerItem must zero throw power, branch on ForcedHandDropPolicy.ResolveDropMode, and invoke suppressed fallback");
+                    Calls(dropPtr, "NotifySuppressedDrop") &&
+                    wallResetIdx >= 0 && firstReleaseIdx > wallResetIdx,
+                "DropPointerItem must zero throw power, clear ShipItem.inRangeOfWall before OnDrop/DropItem, branch on ForcedHandDropPolicy.ResolveDropMode, and invoke suppressed fallback");
 
             var releaseLocal = dropType.Methods.Single(m => m.Name == "ReleasePointerLocal");
             Require(Calls(releaseLocal, "OnDrop") && Calls(releaseLocal, "DropItem") && !Calls(releaseLocal, "Begin"),
@@ -117,8 +122,9 @@ public static class RecoveryHandReleaseTests
             var anchorCore = anchorSync.Methods.Single(m => m.Name == "NotifyDropCore");
             Require(Calls(anchorNotify, "get_Suppressed") && Calls(anchorNotify, "NotifyDropCore") &&
                     !Calls(anchorForce, "get_Suppressed") && Calls(anchorForce, "NotifyDropCore") &&
-                    !Calls(anchorCore, "get_Suppressed"),
-                "AnchorSync.ForceNotifyDrop must bypass InteractionContext.Suppressed via NotifyDropCore while NotifyDrop stays guarded");
+                    !Calls(anchorCore, "get_Suppressed") &&
+                    Calls(anchorCore, "SimulatesBoat") && Calls(anchorCore, "DrivesRemoteBoat"),
+                "AnchorSync.ForceNotifyDrop must bypass InteractionContext.Suppressed via NotifyDropCore, guard both SimulatesBoat and DrivesRemoteBoat, and keep NotifyDrop guarded");
 
             var mooringSync = dll.MainModule.GetType("SailwindCoop.Sync.MooringSync");
             var mooringNotify = mooringSync.Methods.Single(m => m.Name == "NotifyCarry");
@@ -140,8 +146,10 @@ public static class RecoveryHandReleaseTests
                     !Calls(dropVessel, "DropItem") &&
                     Calls(dropVessel, "DropAllLocalHeld") &&
                     Calls(dropVessel, "DropPointerItem") &&
-                    Calls(dropVessel, "ShouldDropVesselHeldItem"),
-                "DropHeldItemsForVessel must not wrap DropItem in InteractionContext.Begin(RemoteApply) and must delegate to ForcedHandDrop");
+                    Calls(dropVessel, "ShouldDropVesselHeldItem") &&
+                    dropVessel.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "currentActualBoat") &&
+                    dropVessel.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "currentWalkCol"),
+                "DropHeldItemsForVessel must not wrap DropItem in InteractionContext.Begin(RemoteApply), must check ShipItem boat membership, and must delegate to ForcedHandDrop");
 
             var nativeShore = cloneMgr.Methods.Single(m => m.Name == "ProjectNativeRescueShore");
             var shoreCalls = FindCalls(nativeShore, "DropHeldItemsForVessel");

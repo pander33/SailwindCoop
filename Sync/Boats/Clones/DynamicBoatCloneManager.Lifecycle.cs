@@ -387,6 +387,11 @@ namespace SailwindCoop.Sync
                     if (held == null) continue;
                     bool underBody = IsUnderTransform(held.transform, body);
                     bool underWalkCol = IsUnderTransform(held.transform, walkCol);
+                    if (!underBody && !underWalkCol && held is ShipItem heldShip)
+                    {
+                        underBody = IsUnderTransform(heldShip.currentActualBoat, body);
+                        underWalkCol = IsUnderTransform(heldShip.currentWalkCol, walkCol);
+                    }
                     bool underAnchor = anchorObjTr != null && IsUnderTransform(held.transform, anchorObjTr);
                     bool belongsToBoatMooring = false;
                     if (!underBody && !underWalkCol && !underAnchor && body != null)
