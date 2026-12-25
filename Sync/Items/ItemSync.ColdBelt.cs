@@ -13,6 +13,8 @@ namespace SailwindCoop.Sync
         // Suppress passive world publication only for this join's exact, still
         // authoritative belt rows. Local actions explicitly cancel their own row.
         private readonly Dictionary<int, ItemRecord> _pendingBeltProjections = new Dictionary<int, ItemRecord>();
+        private readonly HashSet<object> _activeBeltRepairRuns = new HashSet<object>();
+        internal bool HasPendingBeltRepair => _activeBeltRepairRuns.Count > 0;
 
         private bool IsBeltProjectionPending(int id)
             => _pendingBeltProjections.TryGetValue(id, out var row) && _serverBeltIds.Contains(id) &&
@@ -138,56 +140,65 @@ namespace SailwindCoop.Sync
         private IEnumerator RepairColdBootstrapBelt(DedicatedClientSession session,
             JoinBootstrapData bootstrap, List<BeltProjection> pending)
         {
-            ulong sessionId = session.SessionId;
-            for (int attempt = 0; attempt < 30 && pending.Count != 0; attempt++)
+            var runToken = new object();
+            _activeBeltRepairRuns.Add(runToken);
+            try
             {
-                if (!ReferenceEquals(CoopBehaviour.Instance?.Dedicated, session) ||
-                    session.State != DedicatedClientState.Playing ||
-                    session.SessionId != sessionId || !session.IsConnected ||
-                    !ReferenceEquals(session.Bootstrap.LastBootstrap, bootstrap))
-                    yield break;
-
-                bool waitForLoad = false;
-                var slots = GPButtonInventorySlot.inventorySlots;
-                if (slots != null && !GameState.currentlyLoading)
+                ulong sessionId = session.SessionId;
+                for (int attempt = 0; attempt < 30 && pending.Count != 0; attempt++)
                 {
-                    using (InteractionContext.Begin(InteractionSource.Baseline))
+                    if (!ReferenceEquals(CoopBehaviour.Instance?.Dedicated, session) ||
+                        session.State != DedicatedClientState.Playing ||
+                        session.SessionId != sessionId || !session.IsConnected ||
+                        !ReferenceEquals(session.Bootstrap.LastBootstrap, bootstrap))
+                        yield break;
+
+                    bool waitForLoad = false;
+                    var slots = GPButtonInventorySlot.inventorySlots;
+                    if (slots != null && !GameState.currentlyLoading)
                     {
-                        for (int i = pending.Count - 1; i >= 0; i--)
+                        using (InteractionContext.Begin(InteractionSource.Baseline))
                         {
-                            var row = pending[i];
-                            try
+                            for (int i = pending.Count - 1; i >= 0; i--)
                             {
-                                if (!TryRepairColdBeltRecord(row, session.ItemLedger, slots, ref waitForLoad)) continue;
-                                _pendingBeltProjections.Remove((int)row.Record.ItemId);
-                                pending.RemoveAt(i);
-                            }
-                            catch (Exception ex)
-                            {
-                                if (!row.Reported)
-                                    Plugin.Logger?.LogWarning("[ItemSync] Belt deferred id=" + row.Record.ItemId +
-                                        " prefab=" + row.Record.PrefabIndex + " slot=" + row.Record.SlotKey + ": " + ex);
-                                row.Reported = true;
+                                var row = pending[i];
+                                try
+                                {
+                                    if (!TryRepairColdBeltRecord(row, session.ItemLedger, slots, ref waitForLoad)) continue;
+                                    _pendingBeltProjections.Remove((int)row.Record.ItemId);
+                                    pending.RemoveAt(i);
+                                }
+                                catch (Exception ex)
+                                {
+                                    if (!row.Reported)
+                                        Plugin.Logger?.LogWarning("[ItemSync] Belt deferred id=" + row.Record.ItemId +
+                                            " prefab=" + row.Record.PrefabIndex + " slot=" + row.Record.SlotKey + ": " + ex);
+                                    row.Reported = true;
+                                }
                             }
                         }
                     }
+                    if (waitForLoad)
+                    {
+                        // Match SaveablePrefab.PutInInventory. Awake creates a proxy,
+                        // Start creates its body and ShipItem calls OnLoad after EOF.
+                        yield return new WaitForEndOfFrame();
+                        yield return new WaitForEndOfFrame();
+                    }
+                    else if (pending.Count != 0)
+                        yield return new WaitForSecondsRealtime(0.15f);
                 }
-                if (waitForLoad)
-                {
-                    // Match SaveablePrefab.PutInInventory. Awake creates a proxy,
-                    // Start creates its body and ShipItem calls OnLoad after EOF.
-                    yield return new WaitForEndOfFrame();
-                    yield return new WaitForEndOfFrame();
-                }
-                else if (pending.Count != 0)
-                    yield return new WaitForSecondsRealtime(0.15f);
+                // A timeout is not a withdrawal. Keep the narrow publication fence
+                // until the row changes, the user interacts, or the session ends.
+                // A staged copy stays hidden and cannot be picked up as a loose item.
+                foreach (var row in pending)
+                    Plugin.Logger?.LogWarning("[ItemSync] Belt slot unavailable id=" + row.Record.ItemId +
+                        " prefab=" + row.Record.PrefabIndex + " slot=" + row.Record.SlotKey);
             }
-            // A timeout is not a withdrawal. Keep the narrow publication fence
-            // until the row changes, the user interacts, or the session ends.
-            // A staged copy stays hidden and cannot be picked up as a loose item.
-            foreach (var row in pending)
-                Plugin.Logger?.LogWarning("[ItemSync] Belt slot unavailable id=" + row.Record.ItemId +
-                    " prefab=" + row.Record.PrefabIndex + " slot=" + row.Record.SlotKey);
+            finally
+            {
+                _activeBeltRepairRuns.Remove(runToken);
+            }
         }
 
         private bool TryRepairColdBeltRecord(BeltProjection row, ClientItemLedger ledger,

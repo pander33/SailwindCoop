@@ -406,7 +406,7 @@ namespace ProtocolSmoke
             DeckChartEditRetryTests.Run(failures);
             NativeShelfCheckoutWireTests.Run(failures);
             int wireVersion = Protocol.Version;
-            if (wireVersion != 144) failures.Add("the WorldServer protocol is 144");
+            if (wireVersion != 145) failures.Add("the WorldServer protocol is 145");
             DedicatedProtocol143Tests.Run(failures);
             BaselineWireGoldens.Run(failures);
             Dedicated143WireGoldens.Run(failures);

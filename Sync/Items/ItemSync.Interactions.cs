@@ -844,7 +844,7 @@ namespace SailwindCoop.Sync
             // the window open on the HOST's screen instead of the client's. The crate's real state changes
             // (unseal, insert/withdraw) are mediated by their own relays (PreUnseal, OnLocalCrate), so the
             // UI-opening alt must stay local.
-            if (item is ShipItemCrate || item is ShipItemFoldable || item is ShipItemChipLog || item is ShipItemFishingRod) return;
+            if (item is ShipItemCrate || item is ShipItemFoldable || item is ShipItemChipLog || item is ShipItemFishingRod || item is ShipItemScroll) return;
             // Managed use is a separate, receipted transaction, not a second click on the host.
             if (IsConsumableItem(item, PrefabIndexOf(item))) return;
             ForwardHeldAction(item, ItemAction.AltActivate, reliable: true);
@@ -1066,7 +1066,7 @@ namespace SailwindCoop.Sync
             // the wrong thing.
             if (item is ShipItemHammer || item is ShipItemChipLog || item is ShipItemFishingRod) return false;
             if (item is ShipItemBroom) return false;
-            if (item is ShipItemFoldable) return false;
+            if (item is ShipItemFoldable || item is ShipItemScroll) return false;
             if (action == ItemAction.AltActivate && !item.sold) return false;
             // Food/elixir/bottle personal effects are handled by their own state/consume paths; do not apply
             // PlayerNeeds to the host while replaying a client's held action.

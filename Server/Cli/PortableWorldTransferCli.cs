@@ -217,6 +217,7 @@ namespace SailwindCoop.Server
             for (int depth = 0; depth < 16; depth++)
             {
                 if (current == null || IsPinned(current, db) || current.HolderPlayerId != Guid.Empty ||
+                    SailwindCoop.Net.CoopGuideScrollPolicy.IsGuide(current.PrefabIndex, current.Amount) ||
                     PortableItemCatalog103.ItemType(current.PrefabIndex) == null ||
                     (owner == null && !PortableItemCatalog103.IsMissionGood(current.PrefabIndex)) ||
                     !string.IsNullOrEmpty(current.SceneKey) ||

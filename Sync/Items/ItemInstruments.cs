@@ -352,8 +352,24 @@ namespace SailwindCoop.Sync
             // Held manuals still consume the same authoritative page state. A
             // local overlay owns its own presentation, not the native page index.
             var pages = Read<Texture[]>(scroll, "pages");
+            if (pages == null || pages.Length == 0)
+            {
+                // OnLoad has not populated pages yet (common when a remote held
+                // scroll spawns in the same frame as its first state snapshot).
+                var pending = EndpointOf(scroll);
+                pending.PendingScrollPage = incomingPage;
+                pending.PendingScrollOpen = open;
+                return;
+            }
+            var existingEndpoint = scroll.GetComponent<InstrumentRotationEndpoint>();
+            if (existingEndpoint != null)
+            {
+                existingEndpoint.PendingScrollPage = null;
+                existingEndpoint.PendingScrollOpen = null;
+            }
+
             int currentPage = Read<int>(scroll, "currentPage");
-            int count = pages?.Length ?? 0;
+            int count = pages.Length;
             if (incomingPage >= 0 && incomingPage < count && incomingPage != currentPage)
             {
                 Set(scroll, "currentPage", incomingPage);
@@ -379,6 +395,18 @@ namespace SailwindCoop.Sync
 
             SetArrow(Read<GameObject>(scroll, "arrowUp"), open && validPage && currentPage > 0);
             SetArrow(Read<GameObject>(scroll, "arrowDown"), open && validPage && currentPage < count - 1);
+        }
+
+        internal static void CompleteScrollLoad(ShipItemScroll scroll)
+        {
+            if (scroll == null) return;
+            var endpoint = scroll.GetComponent<InstrumentRotationEndpoint>();
+            if (endpoint == null || !endpoint.PendingScrollOpen.HasValue) return;
+            int page = endpoint.PendingScrollPage ?? 0;
+            bool open = endpoint.PendingScrollOpen.Value;
+            endpoint.PendingScrollPage = null;
+            endpoint.PendingScrollOpen = null;
+            ApplyNativeScroll(scroll, page, open);
         }
 
         private static void SetArrow(GameObject arrow, bool active)
@@ -437,6 +465,8 @@ namespace SailwindCoop.Sync
         private bool _open;
 
         internal bool? PendingQuadrant;
+        internal int? PendingScrollPage;
+        internal bool? PendingScrollOpen;
 
         internal void Arm(ShipItem item, Transform moving, Quaternion target, string logicalFlag,
             string animationFlag, bool open)
@@ -478,6 +508,7 @@ namespace SailwindCoop.Sync
             foreach (var type in new[] { typeof(ShipItemClock), typeof(ShipItemQuadrant) })
                 hooks.Install(type, "OnAltActivate", Type.EmptyTypes, m => harmony.Patch(m, prefix: Callback(nameof(PreState)), postfix: Callback(nameof(PostState))));
             hooks.Install(typeof(ShipItemQuadrant), "OnLoad", Type.EmptyTypes, m => harmony.Patch(m, postfix: Callback(nameof(PostQuadrantLoad))));
+            hooks.Install(typeof(ShipItemScroll), "OnLoad", Type.EmptyTypes, m => harmony.Patch(m, postfix: Callback(nameof(PostScrollLoad))));
             hooks.Install(typeof(ShipItemSpyglass), "OnAltActivate", Type.EmptyTypes, m => harmony.Patch(m,
                 prefix: Callback(nameof(PreSpyglassAlt)), postfix: Callback(nameof(PostSpyglassAlt))));
             hooks.Install(typeof(ShipItemSpyglass), "OnScroll", new[] { typeof(float) }, m => harmony.Patch(m,
@@ -549,6 +580,12 @@ namespace SailwindCoop.Sync
             }
             catch (Exception error) { Report(error); }
         }
+        private static void PostScrollLoad(ShipItemScroll __instance)
+        {
+            try { ItemComponents.CompleteScrollLoad(__instance); }
+            catch (Exception error) { Report(error); }
+        }
+
         private static void PostCompassReset(ShipItemCompass __instance)
         {
             try { ItemComponents.ClearRemoteCompassState(__instance); }

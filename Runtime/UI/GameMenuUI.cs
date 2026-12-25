@@ -1236,6 +1236,7 @@ namespace SailwindCoop.Runtime
 
         private void Back()
         {
+            if (_helpOpen) { CloseHelpSubPage(); return; }
             if (_steamInvites != null) { ShowSteamInvites(_steamInvites.Back()); return; }
             if (_crew.Open)
             {
@@ -1589,6 +1590,15 @@ namespace SailwindCoop.Runtime
                 _serversSubPageOpen = false;
                 _serversPageIndex = 0;
             }
+            if (mode != CoopMenuUI.Mode.Joined && mode != CoopMenuUI.Mode.Hosting)
+            {
+                _helpOpen = false;
+                _helpPageIndex = 0;
+            }
+            if (mode != CoopMenuUI.Mode.Joined)
+            {
+                _joinedPageIndex = 0;
+            }
             _steamInvites = _window.ViewDedicatedPlaying && mode == CoopMenuUI.Mode.Joined
                 ? _steamInvites?.Sync(_coop.Dedicated) : null;
             bool canOpenCrewPage = _window.ViewDedicatedPlaying &&
@@ -1708,7 +1718,11 @@ namespace SailwindCoop.Runtime
             else if (mode == CoopMenuUI.Mode.Hosting) body = Hosting(rows, out primary);
             else if (mode == CoopMenuUI.Mode.Joined)
             {
-                if (_steamInvites != null)
+                if (_helpOpen)
+                {
+                    body = BuildHelpSubPage(rows, out primary);
+                }
+                else if (_steamInvites != null)
                 {
                     body = BuildSteamInvites(rows, out primary);
                 }
@@ -1719,10 +1733,13 @@ namespace SailwindCoop.Runtime
                 else
                 {
                     body = "Connected to " + HostName() + CrewSummary() + (_window.ViewSharedWallet ? "\nShared crew wallet." : "");
-                    AddCrewEntries(rows);
-                    rows.Add(TeleportEntry());
-                    rows.Add(new Entry("Invite via Steam", () => ShowSteamInvites(SteamInvitePicker.Open(_coop.Dedicated))));
-                    rows.Add(SettingsEntry());
+                    var actions = new List<Entry>(6);
+                    AddCrewEntries(actions);
+                    actions.Add(TeleportEntry());
+                    actions.Add(new Entry("Invite via Steam", () => ShowSteamInvites(SteamInvitePicker.Open(_coop.Dedicated))));
+                    actions.Add(SettingsEntry());
+                    actions.Add(HelpEntry());
+                    PaginateEntries(actions, rows, ref _joinedPageIndex, delta => { _joinedPageIndex += delta; Refresh(); });
                     primary = new Entry("Disconnect", () => RequestEndSessionConfirm(embedded: false));
                 }
             }
@@ -2020,6 +2037,8 @@ namespace SailwindCoop.Runtime
 
         private string Hosting(List<Entry> rows, out Entry primary)
         {
+            if (_helpOpen)
+                return BuildHelpSubPage(rows, out primary);
 #if EMBEDDED_HOST
             if (_window.PreviewHosting && !_crew.Open) return HostControls(rows, out primary);
 #endif
@@ -2039,6 +2058,7 @@ namespace SailwindCoop.Runtime
                 ? new Entry("Sync world to save", () => _coop.SyncEmbeddedBubbleWorldToSave())
                 : new Entry("Save checkpoint", () => _coop.SaveEmbeddedBubbleWorldCheckpoint()));
             actions.Add(SettingsEntry());
+            actions.Add(HelpEntry());
             PaginateEntries(actions, rows, ref _hostControlsPage, delta => { _hostControlsPage += delta; Refresh(); });
             primary = new Entry("Stop server", () => RequestEndSessionConfirm(embedded: true));
             string addrLine = _window.ViewBubbleSteamRelay && _window.ViewBubbleSteamId != 0UL
@@ -2067,13 +2087,16 @@ namespace SailwindCoop.Runtime
         private void Show(string body, List<Entry> rows, Entry primary)
         {
             if (_pageTitle != null) _pageTitle.text = _heading;
-            // Explicitly restore the copied native layout when leaving Host setup.
-            _body.anchor = _hostSetupLayout ? TextAnchor.UpperCenter : _bodyAnchor;
+            // Explicitly restore the copied native layout when leaving Host setup or Help.
+            bool topAnchor = _hostSetupLayout || _helpLayout;
+            _body.anchor = topAnchor ? TextAnchor.UpperCenter : _bodyAnchor;
             Transform bodyTransform = _body.transform;
-            bodyTransform.localPosition = new Vector3(bodyTransform.localPosition.x,
-                _hostSetupLayout ? HostSetupBodyY : BodyY, LabelZ);
-            bodyTransform.localScale = Vector3.one * (_hostSetupLayout ? HostSetupBodyScale : BodyScale);
-            _body.text = Wrap(WithPageNumber(body), BodyWidth, _hostSetupLayout ? HostSetupBodyLines : BodyLines);
+            float bodyY = _helpLayout ? HelpBodyY : _hostSetupLayout ? HostSetupBodyY : BodyY;
+            float bodyScale = _helpLayout ? HelpBodyScale : _hostSetupLayout ? HostSetupBodyScale : BodyScale;
+            int bodyLines = _helpLayout ? HelpBodyLines : _hostSetupLayout ? HostSetupBodyLines : BodyLines;
+            bodyTransform.localPosition = new Vector3(bodyTransform.localPosition.x, bodyY, LabelZ);
+            bodyTransform.localScale = Vector3.one * bodyScale;
+            _body.text = Wrap(WithPageNumber(body), BodyWidth, bodyLines);
             // What is always offered stays at the bottom; an open list grows downwards instead.
             int first = _rowsFromTop ? 0 : Rows - Mathf.Min(rows.Count, Rows);
             _layoutChanged = false;

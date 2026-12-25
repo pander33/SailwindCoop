@@ -518,7 +518,7 @@ internal static partial class Program
             byte[] Snapshot()
             {
                 var bootstrap = JoinBootstrapCodec.Decode(host.Database.BuildJoinBootstrapRaw(viewer.PlayerId, first.Tick));
-                Assert(bootstrap.Items.Count == 2 && bootstrap.Vessels.Count == 1 &&
+                Assert(bootstrap.Items.Count(i => !CoopGuideScrollPolicy.IsGuide(i.PrefabIndex, i.Amount)) == 2 && bootstrap.Vessels.Count == 1 &&
                     bootstrap.AllPurchasedHouses.Contains((ushort)201), "fixture exercises populated belt, deck, vessel and house state");
                 bootstrap.DomainRevision = first.DomainRevision; // compare domain content, not the monotonic counter
                 return JoinBootstrapCodec.Encode(bootstrap);

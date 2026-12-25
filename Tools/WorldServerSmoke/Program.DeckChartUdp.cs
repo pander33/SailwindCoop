@@ -47,7 +47,7 @@ internal static partial class Program
             var v = restart ? host.Database.Vessels[host.Database.Items[id].VesselId] :
                 host.Database.AddStarterVessel(101, new Vector3(20, 0, 25000));
             if(!restart)foreach(var c in new[]{a,b}) {
-                var player=host.Database.GetOrCreatePlayer(c.Identity.PlayerId,"Sailor","");
+                var player=host.Economy.EnsurePlayerCreated(c.Identity.PlayerId,"Sailor","",1000L);
                 player.HasCompletedInitialSpawn=true;player.SupportKind=SupportAnchorKind.Vessel;player.SupportVesselId=v.VesselId;player.SupportBoatIndex=v.BoatIndex;player.SupportPos=v.RealPos;
             }
             void Wait(Func<bool> done,string reason) {
@@ -129,7 +129,7 @@ internal static partial class Program
             Assert(Received(peer,Kind.State,2)==null,"nonleader and stale vessel proposals refused");
 			using var third = new TestUdpClient { PendingCompleteNativeConsumption=true, PendingDeckCharts=true,
 				PendingGameBuild="1.0.4", PendingCoreFeatures=features };
-			var distant=host.Database.GetOrCreatePlayer(third.Identity.PlayerId,"Third","");
+			var distant=host.Economy.EnsurePlayerCreated(third.Identity.PlayerId,"Third","",1000L);
 			distant.HasCompletedInitialSpawn=true;
 			distant.SupportKind=SupportAnchorKind.Shore;
 			distant.SupportPos=new Vector3(110000,0,80000);

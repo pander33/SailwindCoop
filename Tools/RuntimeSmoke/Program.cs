@@ -2521,6 +2521,7 @@ internal static partial class Program
             Test("DedicatedModCapabilities filters built-ins/excludes, maps features, and caps entries deterministically", VerifyDedicatedModCapabilities);
             Test("ModCapabilityMap clamps spoofed and unmapped feature flags", VerifyModCapabilityMapClamping);
             Test("HostBookmarks v2 serializes IsDedicated cleanly and preserves legacy v1 default", VerifyHostBookmarksDedicatedRoundTrip);
+            Test("Co-op Guide content, keybind formatting, F8/Thunderstore guards, and character store", VerifyCoopGuideContentAndStore);
             Test("EmbeddedHostController.HasValidWorldCheckpoint requires template.save and manifest", VerifyHasValidWorldCheckpoint);
             Test("ClientBootstrapSynthesizer neutral template is LoadGame-safe and VanillaSaveImporter round-trips NRBF SaveContainer", VerifyStarterBootstrapAndNrbfSaveImport);
             Test("Dedicated refits keep both shipyard moves and automatic unmooring scoped to one preview", VerifyPierPreview);

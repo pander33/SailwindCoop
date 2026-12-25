@@ -54,6 +54,9 @@ namespace SailwindCoop.Runtime
         {
             _crew.Close();
             _steamInvites = null;
+            _helpOpen = false;
+            _helpPageIndex = 0;
+            _joinedPageIndex = 0;
             _serversSubPageOpen = false;
             _serversPageIndex = 0;
             _hostControlsPage = 0;
@@ -188,6 +191,7 @@ namespace SailwindCoop.Runtime
             _heading = "Co-op";
             _rowsFromTop = false;
             _hostSetupLayout = false;
+            _helpLayout = false;
             SetPager(0, 1, null);
         }
 

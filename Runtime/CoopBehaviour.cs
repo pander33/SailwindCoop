@@ -108,6 +108,16 @@ namespace SailwindCoop.Runtime
         private CoopMenuUI _menuUI;
         private GameMenuUI _gameMenu;
         internal GameMenuUI GameMenu => _gameMenu;
+        private readonly CoopGuideNotice _guideNotice = new CoopGuideNotice();
+        internal void NotifyCoopGuideOpened()
+        {
+            var ded = Dedicated;
+            string guideWorld = ded != null && !string.IsNullOrEmpty(ded.WorldId) ? ded.WorldId : _loadedDedicatedWorldId;
+            System.Guid guidePlayer = ded != null && ded.PlayerId != System.Guid.Empty ? ded.PlayerId : _loadedDedicatedPlayerId;
+            _guideNotice.NotifyOpened(guideWorld, guidePlayer);
+        }
+        private static void OnCoopGuideSettingsChanged() => CoopGuideScrollRenderer.MarkDirty();
+        private static void OnCoopGuideSettingEvent(object sender, System.EventArgs args) => CoopGuideScrollRenderer.MarkDirty();
         /// <summary>Games found on the local network, for the join screen of the F8 menu.</summary>
         public readonly LanSearch LanSearch = new LanSearch(text => Plugin.Logger.LogInfo(text));
         private const int DefaultPort = 7777;
@@ -518,6 +528,10 @@ namespace SailwindCoop.Runtime
             System.Action<string> patchFault = text => Plugin.Logger.LogError("[Coop] role=initializing " + text);
             PatchHealth.Install("Input origin", () => InputScopePatches.Apply(_harmony), patchFault, required: true);
             PatchHealth.Install("Special item visuals", () => ItemInstrumentPatches.Apply(_harmony), patchFault);
+            PatchHealth.Install("Co-op Guide", () => CoopGuideScrollPatches.Apply(_harmony), patchFault);
+            CoopKeybinds.Changed += OnCoopGuideSettingsChanged;
+            if (Plugin.Cfg?.VoiceOpenMic != null)
+                Plugin.Cfg.VoiceOpenMic.SettingChanged += OnCoopGuideSettingEvent;
             PatchHealth.Install("Charts", () => ChartPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Dirt textures", () => DirtPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Shipyard refit", () => ShipyardRefitPatches.Apply(_harmony), patchFault);
@@ -910,6 +924,23 @@ namespace SailwindCoop.Runtime
 
             try
             {
+                CoopGuideScrollRenderer.FlushIfDirty();
+                var ded = Dedicated;
+                bool guideInSession = IsDedicatedPlaying && PlayingCoop;
+                bool guideReady = guideInSession && ded != null && ded.State == DedicatedClientState.Playing &&
+                    ded.IsConnected && !GameState.currentlyLoading &&
+                    GPButtonInventorySlot.inventorySlots != null;
+                string guideWorld = ded != null && !string.IsNullOrEmpty(ded.WorldId) ? ded.WorldId : _loadedDedicatedWorldId;
+                System.Guid guidePlayer = ded != null && ded.PlayerId != System.Guid.Empty ? ded.PlayerId : _loadedDedicatedPlayerId;
+                _guideNotice.Update(guideInSession, guideReady, guideWorld, guidePlayer, _notifications);
+            }
+            catch (System.Exception e)
+            {
+                Plugin.Logger.LogWarning("[CoopGuide] Notice update failed: " + e.Message);
+            }
+
+            try
+            {
                 bool emotesAllowed = EmoteWheelAllowed();
                 EmoteId picked = _emoteWheel.Update(Plugin.Cfg.EmoteKey.Value, emotesAllowed);
                 if (picked == EmoteId.DiceTable) Dice.Input.BeginPlacement();
@@ -918,7 +949,7 @@ namespace SailwindCoop.Runtime
                 else if (picked != EmoteId.None) Players.StartEmote(picked);
 
                 // Подсказка о колесе — один раз за всё время, в первой сессии, где колесо доступно.
-                if (emotesAllowed && Plugin.Cfg.EmoteKey.Value != KeyCode.None && !Plugin.Cfg.EmoteHintShown.Value && _notifications != null)
+                if (emotesAllowed && !_guideNotice.BlocksOtherHints && Plugin.Cfg.EmoteKey.Value != KeyCode.None && !Plugin.Cfg.EmoteHintShown.Value && _notifications != null)
                 {
                     _notifications.Add("Hold " + CoopKeybinds.FormatKey(Plugin.Cfg.EmoteKey.Value) + " to open the gesture wheel", 10f);
                     Plugin.Cfg.EmoteHintShown.Value = true;
@@ -934,7 +965,7 @@ namespace SailwindCoop.Runtime
                 bool handAllowed = EmoteWheelAllowed() && !_emoteWheel.IsOpen && Players.RemoteCount > 0 &&
                                    (!Wallet.Shared || (IsDedicatedPlaying && Dedicated?.LatestCrewRoster?.CrewMode == 0));
                 _moneyHand.Update(Plugin.Cfg.GiveKey.Value, handAllowed, Wallet, Players);
-                if (handAllowed && !Wallet.Shared && WalletSync.Ready && Plugin.Cfg.GiveKey.Value != KeyCode.None && !Plugin.Cfg.GiveHintShown.Value && _notifications != null)
+                if (handAllowed && !_guideNotice.BlocksOtherHints && !Wallet.Shared && WalletSync.Ready && Plugin.Cfg.GiveKey.Value != KeyCode.None && !Plugin.Cfg.GiveHintShown.Value && _notifications != null)
                 {
                     _notifications.Add("Look at a crewmate next to you and hold " + CoopKeybinds.FormatKey(Plugin.Cfg.GiveKey.Value) + " to hand them money", 10f);
                     Plugin.Cfg.GiveHintShown.Value = true;
@@ -1218,6 +1249,10 @@ namespace SailwindCoop.Runtime
 
         private void OnDestroy()
         {
+            CoopKeybinds.Changed -= OnCoopGuideSettingsChanged;
+            if (Plugin.Cfg?.VoiceOpenMic != null)
+                Plugin.Cfg.VoiceOpenMic.SettingChanged -= OnCoopGuideSettingEvent;
+            CoopGuideScrollRenderer.Dispose();
             AvatarCatalog.FlushPending();
             _avatarUI?.Dispose();
             TeardownSession("destroy");

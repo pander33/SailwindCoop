@@ -182,6 +182,7 @@ namespace SailwindCoop
         public readonly ConfigEntry<bool> DiceCloseUp;
         public readonly ConfigEntry<KeyCode> DiceViewKey;
         public readonly ConfigEntry<bool> GiveHintShown;
+        public readonly ConfigEntry<string> GuideOpenedCharacters;
         public readonly ConfigEntry<float> CrewSoundsVolume;
         public readonly ConfigEntry<float> EmoteVoiceVolume;
         public readonly ConfigEntry<float> CrewMusicVolume;
@@ -268,6 +269,7 @@ namespace SailwindCoop
             DiceViewKey = c.Bind("UI", "DiceViewKey", KeyCode.T, "Look at a dice table and press this key for the close view of it; press it again to step back. Change it if the key is bound to something else in the game.");
             GiveHintShown = c.Bind("UI", "GiveHintShown", false, "The one-time on-screen hint about handing money over has been shown. Set to false to see it again.");
             EmoteHintShown = c.Bind("UI", "EmoteHintShown", false, "The one-time on-screen hint about the emote wheel has been shown. Set to false to see it again in the next session.");
+            GuideOpenedCharacters = c.Bind("UI", "GuideOpenedCharacters", "", "Characters (worldId:playerId) that have already opened the Co-op Guide scroll once. Clear to see the belt notice again.");
             CrewSoundsVolume = c.Bind("Audio", "CrewSoundsVolume", 0.7f,
                 new ConfigDescription("Volume multiplier for other players' steps, splashes, and action sounds (0.0 to 1.0).",
                     new AcceptableValueRange<float>(0.0f, 1.0f)));

@@ -118,6 +118,8 @@ internal static partial class Program
             p.SupportKind = SupportAnchorKind.Shore;
             p.SupportPos = new Vector3(50f, 0f, 25000f);
             p.HasCompletedInitialSpawn = true;
+            // Already-issued returning accounts must return without any pre-bootstrap belt mutation.
+            host.Database.Sidecars[CoopGuideScrollPolicy.SidecarKey(client.Identity.PlayerId)] = BitConverter.GetBytes(1u);
             client.Connect(udp.BoundPort, cfg.WorldId, "Returning skipper");
         }
         Wait(() => clients.All(c => c.Peer.ConnectionState == ConnectionState.Connected));

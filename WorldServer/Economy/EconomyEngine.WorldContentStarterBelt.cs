@@ -88,6 +88,25 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        internal bool CanGrantWorldContentStarterBelt(Guid playerId, WorldContentCatalog catalog, Func<uint, bool> usesMod)
+        {
+            lock (_txLock)
+            {
+                if (catalog == null || usesMod == null || playerId == Guid.Empty ||
+                    !_db.Players.TryGetValue(playerId, out var player) || player == null ||
+                    !WorldContentStarterBeltLedger.HasRoom(_db) || FindEmptyStarterBeltSlot(player) < 0)
+                    return false;
+                foreach (var product in catalog.Prefabs.Values)
+                {
+                    if (!product.StarterBelt || product.Mod?.Registration == null || !usesMod(product.Mod.Registration.ModId))
+                        continue;
+                    string key = WorldContentStarterBeltLedger.Key(product.Mod.Registration.ModId, product.Key, playerId);
+                    if (!_db.Sidecars.ContainsKey(key)) return true;
+                }
+                return false;
+            }
+        }
+
         private static bool SameBytes(byte[] a, byte[] b)
         {
             for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;

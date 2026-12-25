@@ -759,6 +759,7 @@ namespace SailwindCoop.Sync
         {
             _serverBeltIds.Clear();
             _pendingBeltProjections.Clear();
+            _activeBeltRepairRuns.Clear();
             if (items == null || holder == Guid.Empty) return;
             for (int i = 0; i < items.Count; i++)
             {
@@ -3124,6 +3125,7 @@ namespace SailwindCoop.Sync
             _deferredDedicatedBeltConsumes.Clear();
             _serverBeltIds.Clear();
             _pendingBeltProjections.Clear();
+            _activeBeltRepairRuns.Clear();
             _pendingBootstrapMemberships.Clear();
             _nextBootstrapMembershipRetry = 0f;
             _bootstrapMembershipResync = default;

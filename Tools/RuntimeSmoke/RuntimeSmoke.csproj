@@ -10,6 +10,9 @@
     <EmbeddedResource Include="..\ProtocolSmoke\RoutingMatrix.csv" LogicalName="DedicatedDirectionMatrix.csv" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <Compile Include="..\..\Net\WorldContentSlotPolicy.cs" Link="Net\WorldContentSlotPolicy.cs" />
+    <Compile Include="..\..\Net\CoopGuideScrollPolicy.cs" Link="Net\CoopGuideScrollPolicy.cs" />
+    <Compile Include="..\..\Runtime\UI\CoopGuideContent.cs" Link="Runtime\UI\CoopGuideContent.cs" />
+    <Compile Include="..\..\Runtime\UI\CoopGuideCharacterStore.cs" Link="Runtime\UI\CoopGuideCharacterStore.cs" />
     <Compile Include="..\..\Net\BoatGenerationQueue.cs" Link="Net\BoatGenerationQueue.cs" />
     <Compile Include="..\..\Net\BoatGenerationBook.cs" Link="Net\BoatGenerationBook.cs" />
     <Compile Include="..\..\Net\Messages\AtomicIntentWire.cs" Link="Net\Messages\AtomicIntentWire.cs" />

@@ -1964,6 +1964,7 @@ namespace SailwindCoop.Runtime
             Sit?.Clear();
             PlayerSounds?.Clear();
             _emoteWheel?.Cancel();
+            _guideNotice?.Reset();
             _notifications?.Clear();
             Shipyard?.Clear();
             Missions?.Clear();

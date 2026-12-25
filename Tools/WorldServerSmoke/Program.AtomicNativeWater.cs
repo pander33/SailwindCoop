@@ -29,7 +29,7 @@ internal static partial class Program
             {
                 // No network pump or ACK between the guest's actions.
                 actor.Send(new ItemRequestMsg { Action = ItemAction.Inventory, InstanceId = (int)source,
-                    PrefabIndex = 40, InventorySlot = 0, RequestId = 21, KnownRevision = 1, Sold = true,
+                    PrefabIndex = 40, InventorySlot = 1, RequestId = 21, KnownRevision = 1, Sold = true,
                     Frame = CoordFrame.World, BoatIndex = ushort.MaxValue, Pos = vessel.RealPos, Rot = Quaternion.identity });
                 bool Inventory(INetMessage m) => m is RelayStampedEnvelopeMsg relay &&
                     relay.TrueSenderNetId == guest.AssignedNetId && relay.InnerMsgType == MsgType.ItemRequest;
@@ -41,7 +41,7 @@ internal static partial class Program
             // Simulator emits its calculated proposal and stale placement back-to-back.
             leader.Send(NativeWaterCommitWire.Pack(proposal));
             leader.Send(new ItemStateMsg { InstanceId = (int)source, PrefabIndex = 40, Revision = 2,
-                InventorySlot = 0, HolderNetId = actor.AssignedNetId, Amount = 1, Health = 5, Sold = true,
+                InventorySlot = 1, HolderNetId = actor.AssignedNetId, Amount = 1, Health = 5, Sold = true,
                 Requester = actor == guest ? actor.AssignedNetId : 0u, RequestId = actor == guest ? 21u : 0u,
                 Frame = CoordFrame.World, BoatIndex = ushort.MaxValue, Pos = vessel.RealPos, Rot = Quaternion.identity });
             bool Received(TestUdpClient c) => c.ReceivedAll.OfType<WorldAdminEnvelopeMsg>().Any(env =>
@@ -50,7 +50,7 @@ internal static partial class Program
             PumpUntilAll(() => Received(leader) && Received(guest) && bottle.Placement == ItemPlacementKind.PlayerBelt,
                 5000, host, leader, guest);
             Assert(bottle.Health == 0 && kettle.Health == 5 &&
-                host.Database.Players[actor.Identity.PlayerId].BeltItemIds[0] == source,
+                host.Database.Players[actor.Identity.PlayerId].BeltItemIds[1] == source,
                 "same-frame stow on canonical Dedicated UDP keeps the empty bottle and full kettle");
         }
     }
@@ -187,7 +187,7 @@ internal static partial class Program
                 Send(actor, proposed);
                 Assert(from.Health == sourceBefore && into.Health == targetBefore, "non-leader proposal refused");
             }
-            if (guestBelt && !acknowledgeFirst) Inventory(21, 0); // item request can reach the server before water proposal
+            if (guestBelt && !acknowledgeFirst) Inventory(21, 1); // item request can reach the server before water proposal
             var joining = delayedPlacement ? ScopedBegin(host, cfg, wire, 63, spot,
                 extraFeatures: HelloExtClientFeatures.NativeConsumptionV1) : default;
             wire.Sent.Clear();
@@ -245,7 +245,7 @@ internal static partial class Program
                 var ack = (WorldAdminEnvelopeMsg)receipts.Single(x => x.SessionId == leader.SessionId).Msg;
                 if (acknowledgeFirst) Send(leader, ack); // simulator projected before the later belt action
                 wire.Sent.Clear();
-                if (acknowledgeFirst) Inventory(21, 0);
+                if (acknowledgeFirst) Inventory(21, 1);
                 ItemStateMsg BeltSnapshot(uint revision, int slot, uint sequence, float water) => new ItemStateMsg
                 {
                     InstanceId = (int)fromId, PrefabIndex = from.PrefabIndex, Revision = revision,
@@ -253,20 +253,20 @@ internal static partial class Program
                     Requester = guestBelt ? actor.NetId : 0u, RequestId = guestBelt ? sequence : 0u,
                     Frame = CoordFrame.World, BoatIndex = ushort.MaxValue, Pos = spot, Rot = Quaternion.identity,
                 };
-                ItemStream(leader, BeltSnapshot(acknowledgeFirst ? 1u : 2u, 0, 21, sourceBefore));
+                ItemStream(leader, BeltSnapshot(acknowledgeFirst ? 1u : 2u, 1, 21, sourceBefore));
                 var relayed = wire.Sent.Where(x => x.Msg is ItemStateMsg row && row.InstanceId == (int)fromId).ToArray();
                 Assert(relayed.Length == 1 && relayed[0].SessionId == observer.SessionId &&
                     relayed[0].Channel == PeerExt.InteractiveChannel && relayed[0].Method == DeliveryMethod.ReliableOrdered &&
                     relayed[0].Msg is ItemStateMsg corrected && corrected.Health == sourceAfter && corrected.Revision == 2 &&
-                    corrected.InventorySlot == 0 && corrected.HolderNetId == actor.NetId,
+                    corrected.InventorySlot == 1 && corrected.HolderNetId == actor.NetId,
                     "ordinary corrected placement relays canonical water to the other peer, never as an owner-only private echo");
                 Assert(from.Placement == ItemPlacementKind.PlayerBelt &&
-                    host.Database.Players[actor.PlayerId].BeltItemIds[0] == fromId &&
+                    host.Database.Players[actor.PlayerId].BeltItemIds[1] == fromId &&
                     from.ItemRevision == 2 && from.Health == sourceAfter && into.Health == 5f,
                     "local or correlated guest stow updates the exact owner's belt without restoring pre-pour water");
                 var saved = host.Checkpoints.WriteCheckpoint(host.Database.CloneSnapshot(), host.Receipts.Snapshot());
                 Assert(saved != null && CheckpointWriter.TryLoadLatestValidReadOnly(world, out var reopened, out _, out _) &&
-                    reopened.Players[actor.PlayerId].BeltItemIds[0] == fromId &&
+                    reopened.Players[actor.PlayerId].BeltItemIds[1] == fromId &&
                     reopened.Items[fromId].Placement == ItemPlacementKind.PlayerBelt &&
                     reopened.Items[fromId].HolderPlayerId == actor.PlayerId && reopened.Items[fromId].Health == sourceAfter,
                     "verified checkpoint retains the stowed bottle and the committed quantity for rejoin");
@@ -278,7 +278,7 @@ internal static partial class Program
                 Inventory(22, -1);
                 ItemStream(leader, BeltSnapshot(3, -1, 22, sourceBefore));
                 Assert(from.Placement == ItemPlacementKind.PlayerHand && from.HolderPlayerId == actor.PlayerId &&
-                    host.Database.Players[actor.PlayerId].BeltItemIds[0] == 0 &&
+                    host.Database.Players[actor.PlayerId].BeltItemIds[1] == 0 &&
                     from.ItemRevision == 3 && from.Health == sourceAfter,
                     "same-session withdrawal keeps both legal new custody and the committed scalar");
 

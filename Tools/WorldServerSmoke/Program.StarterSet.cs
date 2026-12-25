@@ -89,7 +89,9 @@ internal static partial class Program
                         x.OwnerPlayerId == boat.OriginalOwnerPlayerId && x.AccessMode == ItemAccessMode.Personal &&
                         x.Health == 100 - x.LocalPos.x), "one complete personal set per boat");
             }
-            expected = host.Database.Items.Keys.OrderBy(x => x).ToArray();
+            expected = host.Database.Items.Values
+                .Where(x => !CoopGuideScrollPolicy.IsGuide(x.PrefabIndex, x.Amount))
+                .Select(x => x.ItemId).OrderBy(x => x).ToArray();
             Assert(expected.Length == 18, "exactly two sets");
             if (ordinaryDeckSpawn)
             {
@@ -131,16 +133,20 @@ internal static partial class Program
             foreach (var peer in new[] { ra, rb })
             {
                 var world = ReceivedWorld(peer);
-                Assert(world.Items.Select(x => x.ItemId).OrderBy(x => x).SequenceEqual(expected) &&
+                var nonGuide = world.Items.Where(x => !CoopGuideScrollPolicy.IsGuide(x.PrefabIndex, x.Amount))
+                    .Select(x => x.ItemId).OrderBy(x => x);
+                Assert(nonGuide.SequenceEqual(expected) &&
                     world.Vessels.All(v => !v.StarterSetPending), "both wire bootstraps contain the original items");
             }
             if (!ordinaryDeckSpawn) host.SimulateCrashDispose();
         }
         using (var replay = new WorldServerHost(dir, new NullTransport(), cfg))
-            Assert(replay.Database.Items.Keys.OrderBy(x => x).SequenceEqual(expected) &&
+            Assert(replay.Database.Items.Values.Where(x => !CoopGuideScrollPolicy.IsGuide(x.PrefabIndex, x.Amount))
+                .Select(x => x.ItemId).OrderBy(x => x).SequenceEqual(expected) &&
                 replay.Database.Vessels.Values.All(v => !v.StarterSetPending) &&
                 replay.Database.NextItemId > expected.Last(), "WAL replay restores grants and advances allocation");
         using var reload = new WorldServerHost(dir, new NullTransport(), cfg);
-        Assert(reload.Database.Items.Keys.OrderBy(x => x).SequenceEqual(expected), "checkpoint preserves starter ids");
+        Assert(reload.Database.Items.Values.Where(x => !CoopGuideScrollPolicy.IsGuide(x.PrefabIndex, x.Amount))
+            .Select(x => x.ItemId).OrderBy(x => x).SequenceEqual(expected), "checkpoint preserves starter ids");
     }
 }

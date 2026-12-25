@@ -64,7 +64,8 @@ namespace SailwindCoop.WorldServer
                 Guid playerId = session.PlayerId;
                 bool pendingImport = MayClaimPrivateImport(playerId, session.IdentityPubKeyHex) &&
                     Economy.CanCompletePendingVanillaOwnerImport(playerId);
-                if (!pendingImport && !Economy.HasRestorableStoredVessel(playerId)) return false;
+                if (!pendingImport && !Economy.HasRestorableStoredVessel(playerId) &&
+                    !NeedsWorldContentStarterBeltGrant(session) && !NeedsCoopGuideBeltGrant(session)) return false;
             }
 
             // Don't open a new cut ahead of queued work or publish a durable

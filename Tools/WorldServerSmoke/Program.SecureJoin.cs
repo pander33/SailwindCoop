@@ -342,7 +342,7 @@ internal static partial class Program
     {
         using var world = new SecureJoinWorld(root, "old-protocol");
         var (reason, detail) = PlainLogin(world, new HelloExtMsg { ProtocolVersion = 143, WorldId = "old-protocol", PlayerName = "Old" });
-        Assert(reason == RejectReason.ProtocolMismatch && detail.Contains("144") && detail.Contains("143"), "unclear version text: " + detail);
+        Assert(reason == RejectReason.ProtocolMismatch && detail.Contains(Protocol.Version.ToString()) && detail.Contains("143"), "unclear version text: " + detail);
     }
 
     private static bool ContainsBytes(byte[] data, byte[] part) => data.AsSpan().IndexOf(part) >= 0;

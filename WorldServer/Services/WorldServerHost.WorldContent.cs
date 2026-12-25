@@ -82,6 +82,41 @@ namespace SailwindCoop.WorldServer
             // A full belt is intentionally unchanged. The next authenticated
             // bootstrap retries before its closed snapshot, never by client mint.
         }
+
+        private bool NeedsWorldContentStarterBeltGrant(WorldClientSession session)
+        {
+            if (_worldContent == null || session == null || session.PlayerId == Guid.Empty ||
+                !Database.Players.TryGetValue(session.PlayerId, out var player)) return false;
+            if (!player.HasCompletedInitialSpawn && VanillaOwnerImport.HasPending(Database) &&
+                MayClaimPrivateImport(session.PlayerId, session.IdentityPubKeyHex)) return false;
+            return Economy.CanGrantWorldContentStarterBelt(session.PlayerId, _worldContent,
+                modId => UsesWorldContentCatalog(session, modId));
+        }
+
+        private bool NeedsCoopGuideBeltGrant(WorldClientSession session)
+        {
+            if (session == null || session.PlayerId == Guid.Empty ||
+                !Database.Players.TryGetValue(session.PlayerId, out var player)) return false;
+            if (!player.HasCompletedInitialSpawn && VanillaOwnerImport.HasPending(Database) &&
+                MayClaimPrivateImport(session.PlayerId, session.IdentityPubKeyHex)) return false;
+            return Economy.CanGrantCoopGuideBelt(session.PlayerId);
+        }
+
+        private void GrantCoopGuideBeltBeforeBootstrap(WorldClientSession session)
+        {
+            if (session == null || session.PlayerId == Guid.Empty ||
+                !Database.Players.TryGetValue(session.PlayerId, out var player)) return;
+            if (!player.HasCompletedInitialSpawn && VanillaOwnerImport.HasPending(Database) &&
+                MayClaimPrivateImport(session.PlayerId, session.IdentityPubKeyHex)) return;
+            string key = CoopGuideScrollPolicy.SidecarKey(session.PlayerId);
+            if (Database.Sidecars.ContainsKey(key)) return;
+            if (!WorldContentStarterBeltLedger.HasRoom(Database))
+            {
+                EmitLog("[CoopGuide] Belt grant deferred: world checkpoint sidecar capacity is exhausted.");
+                return;
+            }
+            Economy.GrantCoopGuideBelt(session.PlayerId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        }
         internal bool IsWorldContentPrefab(int prefab) =>
             _worldContent != null && _worldContent.Prefabs.ContainsKey(prefab);
 

@@ -855,7 +855,18 @@ namespace SailwindCoop.Sync
                 (excludedVesselIds.Contains(source.Player.SupportVesselId) ||
                  source.Player.SupportBoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex);
 
-            if (excludedVesselIds.Count == 0 && excludedBoatIndices.Count == 0 && !playerNeedsRemap)
+            bool hasGuideItem = false;
+            for (int i = 0; i < source.Items.Count; i++)
+            {
+                ItemRecord item = source.Items[i];
+                if (item != null && CoopGuideScrollPolicy.IsGuide(item.PrefabIndex, item.Amount))
+                {
+                    hasGuideItem = true;
+                    break;
+                }
+            }
+
+            if (excludedVesselIds.Count == 0 && excludedBoatIndices.Count == 0 && !playerNeedsRemap && !hasGuideItem)
                 return source;
 
             var itemById = new Dictionary<uint, ItemRecord>(source.Items.Count);
@@ -866,17 +877,29 @@ namespace SailwindCoop.Sync
                     itemById[item.ItemId] = item;
             }
 
+            var removedGuideIds = hasGuideItem ? new HashSet<uint>() : null;
             var keptItems = new List<ItemRecord>(source.Items.Count);
             for (int i = 0; i < source.Items.Count; i++)
             {
                 ItemRecord item = source.Items[i];
                 if (item == null) continue;
+                if (CoopGuideScrollPolicy.IsGuide(item.PrefabIndex, item.Amount))
+                {
+                    if (item.ItemId != 0) removedGuideIds.Add(item.ItemId);
+                    continue;
+                }
                 if (IsItemAnchoredToExcludedVessel(item, itemById, excludedVesselIds))
                     continue;
                 keptItems.Add(item);
             }
 
             PlayerRecord playerCopy = source.Player != null ? source.Player.Clone() : null;
+            if (playerCopy != null && removedGuideIds != null && removedGuideIds.Count > 0 && playerCopy.BeltItemIds != null)
+            {
+                for (int s = 0; s < playerCopy.BeltItemIds.Length; s++)
+                    if (removedGuideIds.Contains(playerCopy.BeltItemIds[s]))
+                        playerCopy.BeltItemIds[s] = 0;
+            }
             if (playerCopy != null && playerNeedsRemap)
             {
                 if (keptVessels.Count > 0)
@@ -1061,7 +1084,8 @@ namespace SailwindCoop.Sync
                 }
                 container.savedPrefabs.RemoveAll(sp =>
                     sp != null &&
-                    ((sp.instanceId > 0 && excludedContainerIds.Contains(sp.instanceId)) ||
+                    (CoopGuideScrollPolicy.IsGuide(sp.prefabIndex, sp.itemAmount) ||
+                     (sp.instanceId > 0 && excludedContainerIds.Contains(sp.instanceId)) ||
                      sp.itemParentObject >= DynamicBoatCloneManager.FirstClonedSceneIndex ||
                      (sp.crateId > 0 && excludedContainerIds.Contains(sp.crateId))));
             }

@@ -65,7 +65,8 @@ namespace SailwindCoop.Net
         // 141: crew mission edits carry the pre-edit journal for per-slot conflict checks.
         // 142: require clients with operator-gated debug tools and updated crew/vessel handling.
         // 144: signed key exchange before login (198..199) and encrypted datagrams.
-        public const int Version = 144; // Dedicated / EmbeddedHost.
+        // 145: built-in Co-op Guide scroll on player belt (prefab 91, reserved amount 100).
+        public const int Version = 145; // Dedicated / EmbeddedHost.
         internal const int DedicatedFieldsVersion = 143;
         /// <summary>Can this build join an advertised host? Only a WorldServer of the same version.</summary>
         internal static bool CanJoinAdvertised(int version, bool worldServer) => worldServer && version == Version;

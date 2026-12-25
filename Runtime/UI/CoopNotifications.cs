@@ -93,6 +93,14 @@ namespace SailwindCoop.Runtime
 			GUILayout.EndArea();
 		}
 
+		public void Remove(string text)
+		{
+			if (string.IsNullOrWhiteSpace(text)) return;
+			string trimmed = text.Trim();
+			for (int i = _entries.Count - 1; i >= 0; i--)
+				if (_entries[i].Text == trimmed) _entries.RemoveAt(i);
+		}
+
 		public void Clear() { _entries.Clear(); }
 	}
 }

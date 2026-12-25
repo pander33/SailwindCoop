@@ -114,7 +114,7 @@ internal static partial class Program
     private static uint V5Join(WorldServerHost host, ModApiSmokeTransport t, uint sid, ClientIdentity id,
         ModRegistrationRecord[] mods, ModCapabilityEntry[] caps, out string reject, Vector3? at = null)
     {
-        PlayerRecord p = host.Database.GetOrCreatePlayer(id.PlayerId, "Sailor" + sid, "");
+        PlayerRecord p = host.Economy.EnsurePlayerCreated(id.PlayerId, "Sailor" + sid, "", 1000L);
         if (at.HasValue || p.SupportKind != SupportAnchorKind.Shore)
         {
             p.SupportKind = SupportAnchorKind.Shore;

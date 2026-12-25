@@ -24,6 +24,7 @@
     <Compile Include="..\Net\Messages\*.cs" Link="Net\Messages\%(Filename)%(Extension)" />
     <Compile Include="..\Net\Secure\*.cs" Link="Net\Secure\%(Filename)%(Extension)" />
     <Compile Include="..\Net\Protocol.cs" Link="Net\Protocol.cs" />
+    <Compile Include="..\Net\CoopGuideScrollPolicy.cs" Link="Net\CoopGuideScrollPolicy.cs" />
     <Compile Include="..\Net\MessageDirection.cs" Link="Net\MessageDirection.cs" />
     <Compile Include="..\Net\BoatGenerationQueue.cs" Link="Net\BoatGenerationQueue.cs" />
     <Compile Include="..\Net\BoatGenerationBook.cs" Link="Net\BoatGenerationBook.cs" />

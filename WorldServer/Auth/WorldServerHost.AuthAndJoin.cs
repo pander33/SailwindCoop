@@ -1309,6 +1309,7 @@ namespace SailwindCoop.WorldServer
                 Economy.TryCompletePendingVanillaOwnerImport(session.PlayerId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             Economy.EnsureHostCrew(session.PlayerId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             GrantWorldContentStarterBeltBeforeBootstrap(session);
+            GrantCoopGuideBeltBeforeBootstrap(session);
             session.Stage = PeerJoinStage.LoadingBootstrap;
             session.LoadingStartedMs = nowMs;
             session.CatchUpQueue.Clear();

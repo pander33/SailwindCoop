@@ -132,7 +132,7 @@ internal static partial class Program
                 "a mutating return must not invalidate an active loading cut even without any spawn queued");
             Apply(a, SceneReady(a, keyA));
             var returned = BeginKey(c);
-            Assert(!MutationPending() && returned.OpId == keyA.OpId + 1 &&
+            Assert(!MutationPending() && returned.OpId == keyA.OpId + 2 &&
                 (!importOwner || host.Database.Players[c.Identity.PlayerId].Food == 74f),
                 "the pending mutation is committed once before advertising the returner's own cut");
             Apply(c, SceneReady(c, returned));
@@ -198,7 +198,7 @@ internal static partial class Program
             "scene-ready alone cannot release the active apply fence");
         Apply(a, fenceA);
         var keyB = BeginKey(b);
-        Assert(keyB.OpId == preSpawnB + 1 && host.Database.LastOperationId == keyB.OpId &&
+        Assert(keyB.OpId == preSpawnB + 2 && host.Database.LastOperationId == keyB.OpId &&
             host.Database.Players[b.Identity.PlayerId].HasCompletedInitialSpawn &&
             host.Database.Vessels.Values.Any(v => v.OwnerCrewId == host.Database.Players[b.Identity.PlayerId].CrewId &&
                 v.IsStarterVessel && v.StarterRegion == 0),
@@ -224,7 +224,7 @@ internal static partial class Program
         if (returning)
         {
             var keyC = BeginKey(c);
-            Assert(!stored.IsStored && keyC.OpId == keyB.OpId + 1 &&
+            Assert(!stored.IsStored && keyC.OpId == keyB.OpId + 2 &&
                 c.ReceivedSpawnOptions.Count == 0 && cSession.DeferredReturningBootstrapOrder == 0,
                 "the return restores only after the queued initial spawn joins and includes the mutation in its own cut");
             Apply(c, SceneReady(c, keyC));
@@ -232,7 +232,7 @@ internal static partial class Program
         else if (three)
         {
             var keyC = BeginKey(c);
-            Assert(keyC.OpId == keyB.OpId + 1 &&
+            Assert(keyC.OpId == keyB.OpId + 2 &&
                 host.Database.Vessels.Values.Any(v => v.OwnerCrewId == host.Database.Players[c.Identity.PlayerId].CrewId &&
                     v.IsStarterVessel && v.StarterRegion == 1),
                 "the third selection commits exactly once and preserves its selected region");

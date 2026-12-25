@@ -297,6 +297,7 @@ internal static partial class Program
         Test("Dedicated operator-pinned World Content catalog and transactions", () => TestWorldContentCatalog(tempRoot));
         Test("Dedicated World Content single item purchase and restart", () => TestWorldContentSingleItem(tempRoot));
         Test("Dedicated World Content starter belt issuance/replay/capacity", () => TestWorldContentStarterBelt(tempRoot));
+        Test("Dedicated built-in Co-op Guide belt grant, replay and full-belt retry", () => TestCoopGuideBeltGrant(tempRoot));
         Test("Dedicated vessel item fixture, authoritative scope and restart", () => TestVesselItemFixture(tempRoot));
         Test("Dedicated cargo quote, settlement and durable restart receipt", () => TestCargoCheckoutRoute(tempRoot));
         Test("Dedicated Gold Rock cart withdrawal reaches both nearby observers", () => TestCargoCarrierWithdrawalFanout(tempRoot));

@@ -194,6 +194,7 @@ internal static partial class Program
             "The old generation can still have an in-flight install before Recover.");
 
         var destination = pier + new Vector3(30, 0, 0);
+        ulong beforeRecover = host.Database.LastOperationId;
         host.Economy.CommitAdminVessel(vessel, "recover", "t6-recover", "fixture", "", destination, pier,
             DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         Assert(vessel.Generation > marker.Generation && vessel.LastPaidServiceGeneration == marker.Generation &&
@@ -206,7 +207,7 @@ internal static partial class Program
             !host.ReceivePaidBodyApplied(state, holder, successor, oldBodyToken, marker.PaidOp, body,
                 revisionAfterDamage, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered),
             "An unfinished paid route rebases to the current vessel generation and invalidates the old body proof.");
-        Assert(host.Database.LastOperationId == unpaid + 1 &&
+        Assert(host.Database.LastOperationId == beforeRecover + 1 &&
             host.Economy.ResolveActiveWallet(host.Database.Players[order.Player], out _)[0] == 4000 - order.Cost,
             "The generation rebase and rejected old body cannot debit or refund again.");
         host.WriteEmbeddedCheckpoint();

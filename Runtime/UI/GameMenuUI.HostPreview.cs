@@ -159,6 +159,7 @@ namespace SailwindCoop.Runtime
                 actions.Add(TeleportEntry());
                 actions.Add(new Entry("Invite, lock, save...", () => { _hostControlsOpen = true; PlayUiSound(UISounds.buttonClick); Refresh(); }));
                 actions.Add(SettingsEntry());
+                actions.Add(HelpEntry());
             }
             PaginateEntries(actions, rows, ref _hostControlsPage, delta => { _hostControlsPage += delta; Refresh(); });
             primary = Control("Save and stop...", HostPreviewCommand.ConfirmStop);

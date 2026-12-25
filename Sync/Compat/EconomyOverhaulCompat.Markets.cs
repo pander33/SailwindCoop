@@ -23,6 +23,7 @@ namespace SailwindCoop.Sync
             {
                 if (!AllowOutsideCargoPilot()) return false;
                 if (__2 || __1 == null) return true;
+                if (CoopGuideScrollPatches.IsGuide(__1)) return false;
                 if (FinancedCargoSync.Instance?.Blocks(__1) == true)
                 {
                     Notify(FinancedText);

@@ -75,6 +75,7 @@ namespace SailwindCoop.Server
                 foreach (var item in _db.Items.Values.OrderBy(i => i.ItemId))
                 {
                     if (item.Placement == ItemPlacementKind.Tombstone) continue;
+                    if (SailwindCoop.Net.CoopGuideScrollPolicy.IsGuide(item.PrefabIndex, item.Amount)) continue;
                     bool own = IsOurs(item);
                     bool held = item.HolderPlayerId == _owner.PlayerId;
                     bool neutral = item.AccessMode == ItemAccessMode.Public &&
@@ -111,6 +112,13 @@ namespace SailwindCoop.Server
                         throw new InvalidDataException("Personal wallet cannot fit in a vanilla slot.");
                     balances[c] = (int)sum;
                 }
+                var beltItemIds = (uint[])_owner.BeltItemIds.Clone();
+                for (int s = 0; s < beltItemIds.Length; s++)
+                {
+                    if (beltItemIds[s] != 0 && _db.Items.TryGetValue(beltItemIds[s], out var bi) && bi != null &&
+                        SailwindCoop.Net.CoopGuideScrollPolicy.IsGuide(bi.PrefabIndex, bi.Amount))
+                        beltItemIds[s] = 0;
+                }
                 return new
                 {
                     binding = PortableTransferReader.OwnerBinding(_db.WorldId, _owner.PlayerId),
@@ -120,7 +128,7 @@ namespace SailwindCoop.Server
                     _owner.TobaccoBlack, _owner.TobaccoBrown, _owner.LastVisitedPort,
                     _owner.SupportKind, _owner.SupportVesselId, _owner.SupportBoatIndex,
                     position = V(_owner.SupportPos), orientation = Q(_owner.SupportRot),
-                    _owner.BeltItemIds,
+                    BeltItemIds = beltItemIds,
                     houses = _db.OwnedHouses.Where(kv => kv.Value == _crew.CrewId &&
                         (!_db.OwnedHouseOriginalBuyers.TryGetValue(kv.Key, out Guid buyer) || buyer == _owner.PlayerId))
                         .Select(kv => kv.Key).OrderBy(h => h),

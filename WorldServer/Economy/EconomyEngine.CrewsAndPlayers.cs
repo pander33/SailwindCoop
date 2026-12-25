@@ -1249,6 +1249,9 @@ namespace SailwindCoop.WorldServer
                 case CrewMutationSubOp.WorldContentStarterBelt:
                     ReplayWorldContentStarterBelt(br);
                     break;
+                case CrewMutationSubOp.GrantCoopGuideBelt:
+                    ReplayGrantCoopGuideBelt(br);
+                    break;
                 case CrewMutationSubOp.GrantStarterItems:
                     ReplayStarterItems(br);
                     break;
