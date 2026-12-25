@@ -66,6 +66,11 @@ public static class RecoveryHandReleaseTests
                 Require((bool)notifyEvict.Invoke(null, new object[] { false }) &&
                         !(bool)notifyEvict.Invoke(null, new object[] { true }),
                     "Live gameplay evictions must notify network; bootstrap/teardown must stay silent");
+
+                var dropType = asm.GetType("SailwindCoop.Sync.ForcedHandDrop");
+                var inProgress = dropType?.GetProperty("InProgress", BindingFlags.Static | BindingFlags.NonPublic);
+                Require(inProgress != null && !(bool)inProgress.GetValue(null),
+                    "ForcedHandDrop.InProgress must exist and default to false at rest");
             }));
 
         test("forced hand drop coordinator: clears throw power, exposes ShipItem hook, and dispatches suppressed fallbacks", () =>
@@ -91,14 +96,31 @@ public static class RecoveryHandReleaseTests
             var dropPtrOps = dropPtr.Body.Instructions.ToList();
             int wallResetIdx = dropPtrOps.FindIndex(i => i.Operand is FieldReference f && f.Name == "ShipItemInRangeOfWallField");
             int firstReleaseIdx = dropPtrOps.FindIndex(i => i.Operand is MethodReference m && m.Name == "ReleasePointerLocal");
+            int depthStoreIdx = dropPtrOps.FindIndex(i => i.OpCode.Code == Code.Stsfld && i.Operand is FieldReference f && f.Name == "_inProgressDepth");
+            bool decrementsDepthInFinally = dropPtr.Body.ExceptionHandlers.Any(h =>
+                h.HandlerType == ExceptionHandlerType.Finally &&
+                dropPtrOps.Skip(dropPtrOps.IndexOf(h.HandlerStart))
+                    .Take(Math.Max(0, dropPtrOps.IndexOf(h.HandlerEnd) - dropPtrOps.IndexOf(h.HandlerStart)))
+                    .Any(i => i.OpCode.Code == Code.Stsfld && i.Operand is FieldReference f && f.Name == "_inProgressDepth"));
             Require(Calls(dropPtr, "ResolveDropMode") &&
                     Calls(dropPtr, "get_Suppressed") &&
                     Calls(dropPtr, "SetValue") &&
                     Calls(dropPtr, "Begin") &&
                     Calls(dropPtr, "ReleasePointerLocal") &&
                     Calls(dropPtr, "NotifySuppressedDrop") &&
-                    wallResetIdx >= 0 && firstReleaseIdx > wallResetIdx,
-                "DropPointerItem must zero throw power, clear ShipItem.inRangeOfWall before OnDrop/DropItem, branch on ForcedHandDropPolicy.ResolveDropMode, and invoke suppressed fallback");
+                    wallResetIdx >= 0 && firstReleaseIdx > wallResetIdx &&
+                    depthStoreIdx >= 0 && depthStoreIdx < firstReleaseIdx &&
+                    decrementsDepthInFinally,
+                "DropPointerItem must zero throw power, clear ShipItem.inRangeOfWall before OnDrop/DropItem, guard _inProgressDepth in try/finally, branch on ForcedHandDropPolicy.ResolveDropMode, and invoke suppressed fallback");
+
+            var itemPatches = dll.MainModule.GetType("SailwindCoop.Sync.ItemPatches");
+            var preDrop = itemPatches.Methods.Single(m => m.Name == "PreDrop");
+            var preDropOps = preDrop.Body.Instructions.ToList();
+            int inProgIdx = preDropOps.FindIndex(i => i.Operand is MethodReference mr &&
+                mr.DeclaringType.Name == "ForcedHandDrop" && mr.Name == "get_InProgress");
+            int surfIdx = preDropOps.FindIndex(i => i.Operand is MethodReference mr && mr.Name == "IsSurfacePlacement");
+            Require(inProgIdx >= 0 && surfIdx > inProgIdx,
+                "ItemPatches.PreDrop must gate IsSurfacePlacement with !ForcedHandDrop.InProgress");
 
             var releaseLocal = dropType.Methods.Single(m => m.Name == "ReleasePointerLocal");
             Require(Calls(releaseLocal, "OnDrop") && Calls(releaseLocal, "DropItem") && !Calls(releaseLocal, "Begin"),
@@ -106,8 +128,10 @@ public static class RecoveryHandReleaseTests
 
             var notifySuppressed = dropType.Methods.Single(m => m.Name == "NotifySuppressedDrop");
             Require(notifySuppressed.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "OnSuppressedShipItemDrop") &&
-                    Calls(notifySuppressed, "ForceNotifyDrop"),
-                "NotifySuppressedDrop must dispatch ShipItem hook, AnchorSync.ForceNotifyDrop, and MooringSync.ForceNotifyDrop");
+                    Calls(notifySuppressed, "ForceNotifyDrop") &&
+                    notifySuppressed.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                        mr.DeclaringType.Name == "WindTotemSync" && mr.Name == "ForceNotifyOrbDrop"),
+                "NotifySuppressedDrop must dispatch ShipItem hook, AnchorSync.ForceNotifyDrop, MooringSync.ForceNotifyDrop, and WindTotemSync.ForceNotifyOrbDrop");
             var forceDropTargets = notifySuppressed.Body.Instructions
                 .Where(i => i.Operand is MethodReference mr && mr.Name == "ForceNotifyDrop")
                 .Select(i => ((MethodReference)i.Operand).DeclaringType.Name)
@@ -115,6 +139,15 @@ public static class RecoveryHandReleaseTests
                 .ToList();
             Require(forceDropTargets.Contains("AnchorSync") && forceDropTargets.Contains("MooringSync"),
                 "NotifySuppressedDrop must target both AnchorSync.ForceNotifyDrop and MooringSync.ForceNotifyDrop");
+
+            var windTotemSync = dll.MainModule.GetType("SailwindCoop.Sync.WindTotemSync");
+            var orbNotify = windTotemSync.Methods.Single(m => m.Name == "NotifyOrb");
+            var orbForce = windTotemSync.Methods.Single(m => m.Name == "ForceNotifyOrbDrop");
+            var orbCore = windTotemSync.Methods.Single(m => m.Name == "NotifyOrbCore");
+            Require(Calls(orbNotify, "get_Suppressed") && Calls(orbNotify, "NotifyOrbCore") &&
+                    !Calls(orbForce, "get_Suppressed") && Calls(orbForce, "NotifyOrbCore") &&
+                    !Calls(orbCore, "get_Suppressed"),
+                "WindTotemSync.ForceNotifyOrbDrop must bypass InteractionContext.Suppressed via NotifyOrbCore while NotifyOrb stays guarded");
 
             var anchorSync = dll.MainModule.GetType("SailwindCoop.Sync.AnchorSync");
             var anchorNotify = anchorSync.Methods.Single(m => m.Name == "NotifyDrop");
@@ -142,14 +175,23 @@ public static class RecoveryHandReleaseTests
             var cloneMgr = dll.MainModule.GetType("SailwindCoop.Sync.DynamicBoatCloneManager");
 
             var dropVessel = cloneMgr.Methods.Single(m => m.Name == "DropHeldItemsForVessel");
+            bool resolvesWalkCol = dropVessel.Body.Instructions.Any(i =>
+                    i.Operand is GenericInstanceMethod gim &&
+                    gim.Name == "GetComponentInChildren" &&
+                    gim.GenericArguments.Any(a => a.Name == "BoatEmbarkCollider")) &&
+                dropVessel.Body.Instructions.Any(i =>
+                    i.Operand is FieldReference f &&
+                    f.DeclaringType.Name == "BoatEmbarkCollider" &&
+                    f.Name == "walkCollider");
             Require(!Calls(dropVessel, "Begin") &&
                     !Calls(dropVessel, "DropItem") &&
                     Calls(dropVessel, "DropAllLocalHeld") &&
                     Calls(dropVessel, "DropPointerItem") &&
                     Calls(dropVessel, "ShouldDropVesselHeldItem") &&
+                    resolvesWalkCol &&
                     dropVessel.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "currentActualBoat") &&
                     dropVessel.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "currentWalkCol"),
-                "DropHeldItemsForVessel must not wrap DropItem in InteractionContext.Begin(RemoteApply), must check ShipItem boat membership, and must delegate to ForcedHandDrop");
+                "DropHeldItemsForVessel must not wrap DropItem in InteractionContext.Begin(RemoteApply), must resolve BoatEmbarkCollider.walkCollider when null, must check ShipItem boat membership, and must delegate to ForcedHandDrop");
 
             var nativeShore = cloneMgr.Methods.Single(m => m.Name == "ProjectNativeRescueShore");
             var shoreCalls = FindCalls(nativeShore, "DropHeldItemsForVessel");
