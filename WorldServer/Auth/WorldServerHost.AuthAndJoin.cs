@@ -897,8 +897,7 @@ namespace SailwindCoop.WorldServer
         {
             // The adapter publishes native state which must survive a checkpoint.
             // Reserve its one sidecar at admission (old worlds can be exactly full).
-            bool managedHammock = Array.Exists(hello.Capabilities ?? Array.Empty<ModCapabilityEntry>(),
-                row => row != null && string.Equals(row.Guid,HammockSaveLedger.Guid,StringComparison.OrdinalIgnoreCase));
+            bool managedHammock = HammockSaveLedger.NeedsReservation(Database, hello.Capabilities);
             if (managedHammock && !HammockSaveLedger.HasRoom(Database))
             {
                 DisconnectJoinPeer(session.SessionId,RejectReason.SessionLocked,HammockSaveLedger.CapacityError);

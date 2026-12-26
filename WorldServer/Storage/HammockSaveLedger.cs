@@ -71,6 +71,10 @@ namespace SailwindCoop.WorldServer
 
         private static InvalidDataException Invalid() => new InvalidDataException("Invalid Hanging Hammocks save projection.");
 
+        internal static bool NeedsReservation(WorldDatabase db, ModCapabilityEntry[] capabilities) =>
+            !db.Sidecars.ContainsKey(Key) && Array.Exists(capabilities ?? Array.Empty<ModCapabilityEntry>(),
+                row => row != null && string.Equals(row.Guid, Guid, StringComparison.OrdinalIgnoreCase));
+
         internal static bool HasRoom(WorldDatabase db) => db.Sidecars.ContainsKey(Key) || CheckpointWriter.HasSidecarRoom(db,1);
 
         internal static bool TryReserve(WorldDatabase db)
