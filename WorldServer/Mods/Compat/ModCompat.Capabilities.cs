@@ -186,6 +186,18 @@ namespace SailwindCoop.WorldServer
             bool exactKemy = incomingById.TryGetValue(KemyNavigationWire.ModId, out var navigation) && KemyNavigationWire.Matches(navigation) &&
                 Array.Exists(capabilities ?? Array.Empty<ModCapabilityEntry>(), c => c != null &&
                     string.Equals(c.Guid, KemyNavigationWire.Guid, StringComparison.OrdinalIgnoreCase) && c.Version == KemyNavigationWire.Version);
+            foreach (string spec in cfg.RequiredModGuids ?? new List<string>())
+            {
+                if (string.IsNullOrWhiteSpace(spec)) continue;
+                ParseRequiredSpec(spec, out string guid, out string version);
+                if (NativeContentAdmission.ReadMapQualifier(version, out uint expected, out string expectedVersion) &&
+                    (!incomingByGuid.TryGetValue(guid, out var declared) || !NativeContentAdmission.MatchesMap(declared, guid, expected, expectedVersion)))
+                {
+                    reason = RejectReason.ModVersionMismatch;
+                    detail = "The imported world requires the verified native item catalog for " + guid + ". Install the matching mod and reload its native templates.";
+                    return false;
+                }
+            }
             var statuses = new ModWorldStatus[validatedList.Count];
             lock (_modApiLock)
             {
@@ -249,6 +261,12 @@ namespace SailwindCoop.WorldServer
                         detail = installed != null
                             ? DescribeSyncOwnerMismatch(p, p.ModGuid, installed.Version, playerSynchronizesItself: false)
                             : FormatRequiredModProblem("Missing required world mod", p);
+                        return false;
+                    }
+                    if (OpaqueNativePin(p))
+                    {
+                        reason = RejectReason.ModVersionMismatch;
+                        detail = FormatRequiredModProblem("Historical native catalog has no proven ID mapping; verify or migrate its saved IDs and explicitly release the old pin", p);
                         return false;
                     }
                     if (!ModRecordMatches(p, c, out string diffReason))
@@ -512,6 +530,13 @@ namespace SailwindCoop.WorldServer
                     if (string.IsNullOrEmpty(reqGuid) || IsNonRequirableClientExcludedGuid(reqGuid)) continue;
                     (explicitlyRequired ?? (explicitlyRequired = new HashSet<string>(StringComparer.OrdinalIgnoreCase))).Add(reqGuid);
 
+                    if (NativeContentAdmission.ReadMapQualifier(reqVersion, out uint expected, out string registeredVersion))
+                    {
+                        if (!Array.Exists(hello.ClientModApis ?? Array.Empty<ModRegistrationRecord>(),
+                            row => NativeContentAdmission.MatchesMap(row, reqGuid, expected, registeredVersion)))
+                            (mismatchSpecs ?? (mismatchSpecs = new List<string>())).Add(reqGuid + " (imported native item catalog)");
+                        continue;
+                    }
                     if (!clientMap.TryGetValue(reqGuid, out ModCapabilityEntry clientEntry))
                     {
                         // A mod may register under a GUID other than its plugin's.
@@ -877,6 +902,14 @@ namespace SailwindCoop.WorldServer
 
             list.Sort((a, b) => string.CompareOrdinal(a.Guid, b.Guid));
             return true;
+        }
+
+        internal static bool IsImportedNativeRequirement(string spec)
+        {
+            if (string.IsNullOrWhiteSpace(spec)) return false;
+            ParseRequiredSpec(spec, out string guid, out string version);
+            return string.Equals(guid, KemyNavigationWire.Guid, StringComparison.OrdinalIgnoreCase) ||
+                NativeContentAdmission.ReadMapQualifier(version, out _, out _);
         }
 
         private static void ParseRequiredSpec(string spec, out string guid, out string version)

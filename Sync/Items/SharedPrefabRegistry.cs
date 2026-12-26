@@ -174,6 +174,17 @@ namespace SailwindCoop.Sync
             return type.Assembly.GetName().Name + "/" + type.FullName;
         }
 
+        // A detached snapshot of declared identities: no Unity calls on the import writer.
+        internal static KeyValuePair<string,uint>[] ImportedLegacyMaps(IEnumerable<int> savedIds)
+        {
+            if (Bindings.Count == 0) return Array.Empty<KeyValuePair<string,uint>>();
+            var owners = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (int id in savedIds ?? Enumerable.Empty<int>())
+                if (Bindings.TryGetValue(id, out var binding) && !binding.WorldContent) owners.Add(binding.Owner);
+            return owners.Select(owner => new KeyValuePair<string,uint>(owner, Fingerprint(Bindings.Where(p =>
+                !p.Value.WorldContent && string.Equals(p.Value.Owner, owner, StringComparison.OrdinalIgnoreCase))))).ToArray();
+        }
+
         internal static bool LegacyCatalog(string owner, out uint fingerprint)
         {
             fingerprint = 0;

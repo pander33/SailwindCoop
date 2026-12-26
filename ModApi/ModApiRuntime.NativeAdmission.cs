@@ -26,6 +26,23 @@ namespace SailwindCoop.ModApi
             }
         }
 
+        internal static string[] ImportedLegacyRequirements(IEnumerable<int> savedIds, bool requireLive)
+        {
+            lock (Sync)
+            {
+                var specs = new List<string>();
+                foreach (var owner in SharedPrefabRegistry.ImportedLegacyMaps(savedIds))
+                {
+                    if (owner.Key == ModConsumable.ModGuid || owner.Key == KemyNavigationWire.Guid) continue;
+                    if (!HandlesByGuid.TryGetValue(owner.Key, out var handle) || FailedLegacyBindings.Contains(handle.ModId) ||
+                        (requireLive && (!SharedPrefabRegistry.LegacyCatalog(owner.Key, out uint current) || current != owner.Value)))
+                        throw new System.IO.InvalidDataException("Reload the exact native item catalog for " + owner.Key + " before hosting.");
+                    specs.Add(NativeContentAdmission.ImportedMapSpec(handle.ModGuid, owner.Value, handle.Spec.ModVersion));
+                }
+                return specs.ToArray();
+            }
+        }
+
         private static void ProveNativeContent(ModRegistrationRecord row)
         {
             row.Flags = (row.Flags & ~NativeContentAdmission.OwnedFlags) | NativeContentAdmission.CatalogAware;

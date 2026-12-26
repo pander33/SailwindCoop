@@ -19,7 +19,10 @@ namespace SailwindCoop.Sync
                 var go = owned[i];
                 if (go == null || directory.directory[id] != go || go.GetComponent<SaveablePrefab>()?.prefabIndex != id) return false;
                 var item = go.GetComponent<ShipItem>();
-                if (item == null || item.GetType().Assembly != assembly || item.GetType().FullName != NavigationTypes[i] ||
+                var behaviour = assembly.GetType(NavigationTypes[i], false);
+                // The vendor adds a separate MonoBehaviour to the bundled native ShipItem (or ShipItemLight).
+                if (item == null || item.GetType().Assembly != typeof(ShipItem).Assembly || behaviour == null ||
+                    go.GetComponent(behaviour) == null ||
                     (directory.shipItems != null && id < directory.shipItems.Length && directory.shipItems[id] != null &&
                      directory.shipItems[id] != item)) return false;
             }

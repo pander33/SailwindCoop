@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 
 namespace SailwindCoop.Net
 {
@@ -10,6 +11,42 @@ namespace SailwindCoop.Net
         internal static bool Legacy(ModRegistrationRecord row) => row != null && (row.Flags & ExactLegacyMap) != 0;
         internal static bool LiveFlares(ModRegistrationRecord row) => ModConsumable.IsCompatible(row) &&
             (row.Flags & LiveFlareStock) != 0;
+
+        // Stored only for registered maps referenced by an imported slot. Old servers
+        // interpret the qualified version as a mismatch, never as unchecked compatibility.
+        private const string MapQualifier = "native-map-v1:";
+        internal static string ImportedMapSpec(string guid, uint map, string version) =>
+            guid + "@" + MapQualifier + map.ToString("x8", CultureInfo.InvariantCulture) + ":" + (version ?? "");
+        internal static bool ReadMapQualifier(string value, out uint map, out string version)
+        {
+            map = 0; version = "";
+            if (value == null || !value.StartsWith(MapQualifier, StringComparison.Ordinal)) return false;
+            int start = MapQualifier.Length;
+            if (value.Length >= start + 9 && value[start + 8] == ':' &&
+                uint.TryParse(value.Substring(start, 8), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out map))
+                version = value.Substring(start + 9);
+            return true; // recognized malformed qualifier has map=0, which never authorizes a client
+        }
+        internal static bool MatchesMap(ModRegistrationRecord row, string guid, uint expected, string registeredVersion) =>
+            expected != 0 && Legacy(row) && (row.Flags & CatalogAware) != 0 &&
+            string.Equals(row.ModGuid?.Trim(), guid, StringComparison.OrdinalIgnoreCase) && row.ModId == ModIdHasher.ComputeModId(guid) &&
+            (row.ModVersion ?? "") == registeredVersion && row.PrefabFingerprint == expected;
+
+        internal static string ProjectedMapError(string[] specs, ModRegistrationRecord[] offered, NegotiatedModApiEntry[] grants)
+        {
+            foreach (string spec in specs ?? Array.Empty<string>())
+            {
+                int split = spec.IndexOf('@');
+                string guid = spec.Substring(0, split);
+                const uint exact = ExactLegacyMap | 0x100u;
+                if (!ReadMapQualifier(spec.Substring(split + 1), out uint expected, out string version) ||
+                    !Array.Exists(offered ?? Array.Empty<ModRegistrationRecord>(), row => MatchesMap(row, guid, expected, version)) ||
+                    !Array.Exists(grants ?? Array.Empty<NegotiatedModApiEntry>(), e => e != null && e.ModId == ModIdHasher.ComputeModId(guid) &&
+                        (e.NegotiatedFlags & (exact | 0x200u)) == exact))
+                    return "This world contains native items for " + guid + ". Verify its exact catalog and require it on the server before joining.";
+            }
+            return null;
+        }
 
         // Older servers can label even a world's *actual* imported items optional. At the final cut
         // reject only projections that really contain these IDs, before writing or loading any save.

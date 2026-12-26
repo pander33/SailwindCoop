@@ -875,11 +875,13 @@ namespace SailwindCoop.Runtime
             if (overrideConfig == null)
             {
                 // Preserve the imported (or explicitly configured) requirement verbatim, not a local version substitution.
-                var retainedNavigation = !resetExistingWorld && !standaloneFreshSeed ? cfg.RequiredModGuids?.FindAll(spec => spec != null &&
-                    string.Equals(spec.Split('@')[0].Trim(), KemyNavigationWire.Guid, StringComparison.OrdinalIgnoreCase)) : null;
+                var retainedNative = !resetExistingWorld && !standaloneFreshSeed ?
+                    cfg.RequiredModGuids?.FindAll(ServerModCompatCoordinator.IsImportedNativeRequirement) : null;
                 cfg.RequiredModGuids = BuildHostRequiredMods(
                     DedicatedModCapabilities.CollectLocalCapabilities(null), ModApi.ModApiRuntime.BuildHandshakeRecords());
-                if (retainedNavigation != null) cfg.RequiredModGuids.AddRange(retainedNavigation);
+                if (retainedNative != null)
+                    foreach (var spec in retainedNative)
+                        if (!cfg.RequiredModGuids.Exists(s => string.Equals(s, spec, StringComparison.OrdinalIgnoreCase))) cfg.RequiredModGuids.Add(spec);
             }
 
             return cfg;

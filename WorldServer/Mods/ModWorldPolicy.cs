@@ -120,6 +120,10 @@ namespace SailwindCoop.WorldServer
                 : $"{label} uses the built-in adapter in version {shown}; this world runs version {world.ModVersion}, which synchronizes itself. Install the matching version.";
         }
 
+        private static bool OpaqueNativePin(ModRegistrationRecord pin) => pin.PrefabFingerprint != 0 &&
+            (pin.Flags & (NativeContentAdmission.CatalogAware | NativeContentAdmission.ExactLegacyMap)) == 0 &&
+            !ModConsumable.IsCompatible(pin) && !KemyNavigationWire.Matches(pin) && !SwapLureWire.IsCompatible(pin) && !SealCrateWire.IsCompatible(pin);
+
         // The pins that still apply to this player. Caller holds _modApiLock.
         private List<ModRegistrationRecord> CurrentPins(Guid playerId, ServerConfig cfg, Dictionary<string, ModRegistrationRecord> incoming)
         {
@@ -131,9 +135,7 @@ namespace SailwindCoop.WorldServer
                 // The Embedded host rebuilds RequiredModGuids from installed mods. Losing a plugin is
                 // not an explicit migration of old numeric items: an opaque pre-map pin or an exact
                 // legacy map survives until the operator explicitly releases it.
-                bool numeric = NativeContentAdmission.Legacy(pin) || (pin.PrefabFingerprint != 0 &&
-                    (pin.Flags & NativeContentAdmission.CatalogAware) == 0 && pin.ModId != ModConsumable.ModId &&
-                    pin.ModId != KemyNavigationWire.ModId && !SwapLureWire.IsCompatible(pin) && !SealCrateWire.IsCompatible(pin));
+                bool numeric = NativeContentAdmission.Legacy(pin) || OpaqueNativePin(pin);
                 if ((pin.Flags & PinFollowsConfigFlag) != 0u && !named && !numeric) continue;
                 // The host's installed version decides an Embedded world, so an update there must not lock the host out.
                 if (named && IsWorldHost?.Invoke(playerId) == true && incoming.TryGetValue(pin.ModGuid, out var hosted) &&

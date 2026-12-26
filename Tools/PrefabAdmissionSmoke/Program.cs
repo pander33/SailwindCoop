@@ -8,10 +8,13 @@ using UnityEngine;
 // Native boundary only. The actual registry and fingerprint implementation are linked unchanged.
 namespace UnityEngine
 {
+    internal class MonoBehaviour { }
     internal sealed class GameObject
     {
         internal string name;
         internal ShipItem Item;
+        internal MonoBehaviour Vendor;
+        public MonoBehaviour GetComponent(Type t) => t != null && t.IsInstanceOfType(Vendor) ? Vendor : null;
         internal SaveablePrefab Save;
         public T GetComponent<T>() where T : class => Item as T ?? Save as T;
     }
@@ -25,9 +28,9 @@ namespace SailwindCoop.Net
 }
 namespace KemyNavTools
 {
-    internal sealed class InclinometerPhysics : ShipItem { }
-    internal sealed class CompassPhysics : ShipItem { }
-    internal sealed class BinnaclePhysics : ShipItem { }
+    internal sealed class InclinometerPhysics : UnityEngine.MonoBehaviour { }
+    internal sealed class CompassPhysics : UnityEngine.MonoBehaviour { }
+    internal sealed class BinnaclePhysics : UnityEngine.MonoBehaviour { }
 }
 internal sealed class LightItem : ShipItem { }
 internal sealed class SaveablePrefab { public int prefabIndex; }
@@ -71,6 +74,12 @@ internal static class Program
             return Map(mod,Item("Valid new key",812),Item("Same key",811))==0 &&
                 PrefabsDirectory.instance.directory[812]==null && PrefabsDirectory.instance.directory[811]==null;
         });
+        Check("an imported optional owner is derived only from actual declared slot intersections",()=>{
+            if(Map(mod,Item("Compass",840),Item("Clock",841))==0||Map("fixture.unused",Item("Anchor",842))==0)return false;
+            var rows=SharedPrefabRegistry.ImportedLegacyMaps(new[]{1,830,841,841});
+            return rows.Length==1&&rows[0].Key==mod&&SharedPrefabRegistry.LegacyCatalog(mod,out var fp)&&fp==rows[0].Value&&
+                SharedPrefabRegistry.ImportedLegacyMaps(new[]{1,830}).Length==0;
+        });
         Check("idempotent exact registration",()=>{var row=Item("Known",835); uint fp=Map(mod,row);return fp!=0&&Map(mod,row)==fp;});
         Check("cross-owner conflict rolls back valid first row",()=>{
             var orig=Item("Old",835); if (Map(mod,orig)==0) return false;
@@ -108,15 +117,17 @@ internal static class Program
         });
         Check("Kemy each vendor reference, native id, component, optional auxiliary and loaded assembly must match", () => {
             var d=PrefabsDirectory.instance;var rows=Enumerable.Range(830,3).Select(i=>Item("Tool",i)).ToArray();
-            rows[0].Item=new KemyNavTools.InclinometerPhysics();rows[1].Item=new KemyNavTools.CompassPhysics();rows[2].Item=new KemyNavTools.BinnaclePhysics();
+            rows[0].Vendor=new KemyNavTools.InclinometerPhysics();rows[1].Vendor=new KemyNavTools.CompassPhysics();rows[2].Vendor=new KemyNavTools.BinnaclePhysics();
+            rows[1].Item=new LightItem(); // component provided by the game in addition to the vendor MonoBehaviour
             for(int i=0;i<3;i++)d.directory[830+i]=rows[i];
             bool Ready()=>NativeContentBindings.Navigation(d,rows,typeof(Program).Assembly);
             if(!Ready()||NativeContentBindings.Navigation(d,rows,typeof(string).Assembly))return false;
             for(int i=0;i<3;i++){
                 int id=830+i;var go=rows[i];d.directory[id]=Item("Tool",id);if(Ready())return false;d.directory[id]=go;
                 go.Save.prefabIndex++;if(Ready())return false;go.Save.prefabIndex=id;
-                var type=go.Item;go.Item=new ShipItem();if(Ready())return false;go.Item=type;
-                d.shipItems[id]=new ShipItem();if(Ready())return false; d.shipItems[id]=type;
+                var type=go.Vendor;go.Vendor=new UnityEngine.MonoBehaviour();if(Ready())return false;go.Vendor=type;
+                var native=go.Item;go.Item=null;if(Ready())return false;go.Item=native;
+                d.shipItems[id]=new ShipItem();if(Ready())return false; d.shipItems[id]=native;
             }
             return Ready()&&!NativeContentBindings.Navigation(new PrefabsDirectory(),rows,typeof(Program).Assembly);
         });

@@ -80,6 +80,8 @@ internal static partial class Program
             var collision = mapped.Clone(); collision.PrefabFingerprint = old.PrefabFingerprint;
             Assert(!Join(collision), "require positive map-version proof even with colliding fingerprint");
             var oldPeer = old.Clone(); oldPeer.Flags = 0; Assert(!Join(oldPeer),"old names-only peer seeded a required catalog");
+            var authored = old.Clone(); authored.Flags=NativeContentAdmission.CatalogAware;
+            Assert(!Join(authored),"catalog-aware metadata alone certified a historical names-only mapping");
             cfg.RequiredModGuids.Clear();
             Assert(!c.EvaluateClientModApis(Guid.NewGuid(),Array.Empty<ModRegistrationRecord>(),cfg,null,true,out _,out _,out _),
                 "rebuilding the host list without the installed owner discarded a historical catalog");
@@ -90,6 +92,33 @@ internal static partial class Program
                 "explicit operator release and verified first mapping");
             c = new ServerModCompatCoordinator(db,cfg); c.IsWorldHost = _ => true;
             Assert(Join(mapped) && !Join(collision), "matching map reconnect and changed mapping fail closed after reload");
+        });
+        Test("Content admission: actual imported optional-map qualifier rejects a missing, swapped, or wrong-version first peer", () =>
+        {
+            const string guid="content.optional.instrument"; const uint fp=0x9a8b7c6du;
+            string spec=NativeContentAdmission.ImportedMapSpec(guid,fp,"3.1");
+            var tx=new ModApiSmokeTransport();
+            // The authored registration version differs from the normal plugin inventory requirement.
+            using var host=V5Host(tempRoot,"content-optional-map",tx,null,spec,guid+"@2.0.0");
+            var current=MakeModRec(guid,ModRequirementPolicy.ClientOptional,prefabFp:fp,version:"3.1");
+            current.Flags|=NativeContentAdmission.ExactLegacyMap;
+            var caps=new[]{V5Cap(guid,"2.0.0")};
+            string Reject(uint sid,ModRegistrationRecord row, ModCapabilityEntry[] inventory)
+            {
+                V5Join(host,tx,sid,IdentityCrypto.GenerateIdentity(),row==null?Array.Empty<ModRegistrationRecord>():new[]{row},inventory,out var why);
+                return why;
+            }
+            Assert(Reject(401,null,caps)!=null,"bare version not proof");
+            var wrong=current.Clone();wrong.PrefabFingerprint++;Assert(Reject(402,wrong,caps)!=null,"swapped map cannot set first world pin");
+            wrong=current.Clone();wrong.Flags&=~NativeContentAdmission.ExactLegacyMap;Assert(Reject(403,wrong,caps)!=null,"authored opaque fingerprint");
+            wrong=current.Clone();wrong.ModVersion="3.2";Assert(Reject(404,wrong,caps)!=null,"author registration version mismatch");
+            Assert(Reject(405,current,new[]{V5Cap(guid,"different")})!=null,"normal guid@version semantics unchanged");
+            Assert(Reject(406,current,caps)==null,"matching map/version + ordinary plugin requirement");
+            var grants=V5Ack(tx,406).EffectiveModApis;
+            Assert(NativeContentAdmission.ProjectedMapError(new[]{spec},new[]{current},grants)==null,"usable imported slot");
+            grants.Single(e=>e.ModId==current.ModId).NegotiatedFlags=0;
+            Assert(NativeContentAdmission.ProjectedMapError(new[]{spec},new[]{current},grants)!=null&&
+                NativeContentAdmission.ProjectedMapError(Array.Empty<string>(),new[]{current},grants)==null,"old server only blocked when an actual item needs the map");
         });
         Test("Content admission: actual handshake rejects missing, accepts Kemy owner and matching guest", () =>
         {

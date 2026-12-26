@@ -247,6 +247,7 @@ namespace SailwindCoop.ModApi
             var directory = PrefabsDirectory.instance;
             if (requireDirectory && (directory == null || directory.directory == null))
                 throw new InvalidDataException("The native item directory is unavailable. Reload the exact mods before hosting.");
+            ImportedLegacyRequirements(source.savedPrefabs.Where(row => row != null).Select(row => row.prefabIndex), requireLive: true);
             if (source.savedPrefabs.Any(row => row != null && KemyNavigationWire.IsPrefab(row.prefabIndex)) && !KemyNavigationCompat.Ready())
                 throw new InvalidDataException("This save contains Kemy's Navigation Tools. Install the matching Inclinometer.dll and navigation_suite_assets and reload the native item directory before hosting.");
             if (source.savedPrefabs.Any(row => row != null && ModConsumable.IsPrefab(row.prefabIndex)) &&

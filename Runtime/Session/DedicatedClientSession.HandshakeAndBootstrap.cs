@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using LiteNetLib;
 using SailwindCoop.Net;
@@ -530,8 +531,14 @@ namespace SailwindCoop.Runtime
                 flares |= ModConsumable.IsPrefab(item.PrefabIndex);
                 if (navigation && flares) break;
             }
-            if (!navigation && !flares) return null;
-            try { return NativeContentAdmission.ProjectionError(navigation, flares, SailwindCoop.ModApi.ModApiRuntime.BuildHandshakeRecords(), _acceptedNativeGrants); }
+            try
+            {
+                var maps = ModApi.ModApiRuntime.ImportedLegacyRequirements(snapshot.Items
+                    .Where(item => item != null && item.Placement != ItemPlacementKind.Tombstone).Select(item => item.PrefabIndex), requireLive: true);
+                string mapError = NativeContentAdmission.ProjectedMapError(maps, _offeredNativeModRows, _acceptedNativeGrants);
+                if (mapError != null || (!navigation && !flares)) return mapError;
+                return NativeContentAdmission.ProjectionError(navigation, flares, ModApi.ModApiRuntime.BuildHandshakeRecords(), _acceptedNativeGrants);
+            }
             catch (Exception) { return "The required native item catalog is unavailable. Rejoin with the matching mods."; }
         }
 
