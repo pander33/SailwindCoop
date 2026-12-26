@@ -501,7 +501,7 @@ namespace SailwindCoop.WorldServer
                 if (ship<0 && ReadPetAnchor(msg.Data,out _) && TryStablePetBaseline(sender.BubbleId,out var current) &&
                     ReadPetAnchor(current,out int occupied) && occupied>=0)
                     msg=new PetStateMsg {Data=(byte[])current.Clone()};
-                MarkLivePetView(sender.BubbleId, peers);
+                MarkLivePetView(sender.BubbleId,msg.Data,peers);
             }
             BroadcastInBubble(transport, peers, sender, ModFeatures.FurstMate, msg,
                 (persist || kind == 5) ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
@@ -688,7 +688,11 @@ namespace SailwindCoop.WorldServer
                 (features & ClimateStateMsg.LeaseFeature)!=ClimateStateMsg.LeaseFeature) return null;
             if (_climateEpoch!=_db.WorldEpoch || _climateSession!=0 && _climateSession!=sessionId) RenewClimateWriter();
             _climateSession=sessionId;
-            return new ClimateStateMsg { Day=_db.GameDay, LeaseOp=1, WriterLease=_climateLease };
+            // A grant's Tick advertises the current calendar's minimum acceptable accepted
+            // revision. It cannot be confused with the client's uptime in a publication.
+            long floor=_climateState?.Day==_db.GameDay ? _climateState.Tick :
+                (_climateRevision==long.MaxValue ? long.MaxValue : _climateRevision+1);
+            return new ClimateStateMsg {Day=_db.GameDay,Tick=floor,LeaseOp=1,WriterLease=_climateLease};
         }
 
         internal void OnClimateCalendarChanged(int previousDay)

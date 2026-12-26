@@ -23,7 +23,7 @@ namespace SailwindCoop.WorldServer
         private bool _petStoreBlocked, _tarpStoreBlocked;
         private sealed class LivePet
         {
-            internal uint Session;
+            internal uint Session, Epoch;
             internal float X, Z;
             internal byte[] Frame;
         }
@@ -93,7 +93,8 @@ namespace SailwindCoop.WorldServer
         private bool SamePetSimulator(uint bubble, LivePet live)
         {
             var leader = FindBubbleLeader(_scopePeers, bubble);
-            if (leader == null || leader.SessionId != live.Session) return false;
+            if (leader == null || leader.SessionId != live.Session || live.Frame==null && live.Epoch!=leader.BubbleEpoch) return false;
+            // An opaque mixed scene has no safe projection after a scope generation changes.
             // Members joining or leaving can bump the epoch. An anchorless EMPTY-animal
             // baseline can still be recovered from the same live simulator at this spot.
             double dx=(double)leader.RealPos.x-live.X, dz=(double)leader.RealPos.z-live.Z;
@@ -191,7 +192,8 @@ namespace SailwindCoop.WorldServer
                 _livePets[sender.BubbleId] = new LivePet { Session=sender.SessionId, X=sender.RealPos.x, Z=sender.RealPos.z, Frame=(byte[])data.Clone() };
             else
             {
-                _livePets.Remove(sender.BubbleId);
+                if(sender.BubbleId!=0) _livePets[sender.BubbleId]=new LivePet
+                    {Session=sender.SessionId,Epoch=sender.BubbleEpoch,X=sender.RealPos.x,Z=sender.RealPos.z,Frame=null};
                 ScopeWarning("pet-scope", "FurstMate snapshot has mixed or unrecognized pet/home anchors. Live relay only; earlier vessel snapshots remain intact.");
             }
         }
@@ -212,18 +214,21 @@ namespace SailwindCoop.WorldServer
             return length;
         }
 
-        private bool HasAmbiguousPets(uint bubble)
+        private bool HasUnprojectablePets(uint bubble)
         {
-            bool found=false;
+            // Called only when no canonical frame could be composed. A living durable row
+            // (including an oversized remap) or unresolved *current* live row warrants no clear.
+            if(_livePets.TryGetValue(bubble,out var live) && live.Frame==null && SamePetSimulator(bubble,live)) return true;
             foreach(var pair in _petScenes)
-                if (pair.Value>=0 && VesselVisible(pair.Key,bubble))
-                { if(found) return true; found=true; }
+                if(pair.Value>=0 && VesselVisible(pair.Key,bubble)) return true;
             return false;
         }
         private bool TryStablePetBaseline(uint bubble, out byte[] frame)
         {
             frame = null;
             if (bubble == 0) return false;
+            // Mixed live snapshots were already routed; do not overwrite them with a stale single-vessel baseline.
+            if(_livePets.TryGetValue(bubble,out var opaque) && opaque.Frame==null && SamePetSimulator(bubble,opaque)) return false;
             Guid found=Guid.Empty,empty=Guid.Empty;
             foreach (var p in _vesselPets)
             {

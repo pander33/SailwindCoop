@@ -135,9 +135,9 @@ namespace SailwindCoop.Sync
                 return;
             if (state.LeaseOp!=0)
             {
-                if (state.LeaseOp==1 && UsesLease && serverPush && Runtime.CoopBehaviour.Instance?.Dedicated?.IsEconomyAuthority == true && state.WriterLease!=0 &&
-                    (_writerLease!=state.WriterLease || _leaseDay!=state.Day))
-                { _writerLease=state.WriterLease; _leaseDay=state.Day; _dirty=true; }
+                if (UsesLease && serverPush && Runtime.CoopBehaviour.Instance?.Dedicated?.IsEconomyAuthority==true &&
+                    state.AcceptWriterGrant(ref _writerLease,ref _leaseDay,ref _pending))
+                    _dirty=true;
                 return;
             }
             if (!state.CanReceiveAfter(_lastTick,UsesLease,serverPush))

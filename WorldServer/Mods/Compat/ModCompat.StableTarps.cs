@@ -19,6 +19,9 @@ namespace SailwindCoop.WorldServer
         private sealed class ScopeView
         {
             internal uint Bubble; internal byte[] Pet;
+            // Keep the last actually delivered presentation separate from today's unprojectable set.
+            // A null projected singleton does not imply the guest currently has no visible animals.
+            internal bool MayShowPet;
             internal List<AnchoredTarp> Tarps = new List<AnchoredTarp>();
             internal List<int> Addresses = new List<int>();
             internal bool SameTarps(ScopeView other)
@@ -163,19 +166,23 @@ namespace SailwindCoop.WorldServer
 
         private ScopeView ScopeViewFor(ModCompatSenderContext p)
         {
-            if (!_views.TryGetValue(p.SessionId,out var v) || v.Bubble!=p.BubbleId)
-                _views[p.SessionId]=v=new ScopeView {Bubble=p.BubbleId};
+            if (!_views.TryGetValue(p.SessionId,out var v))
+                _views[p.SessionId]=v=new ScopeView();
+            v.Bubble=p.BubbleId;
             return v;
         }
-        private void MarkLivePetView(uint bubble,IReadOnlyList<ModCompatSenderContext> peers)
+        private void MarkLivePetView(uint bubble,byte[] delivered,IReadOnlyList<ModCompatSenderContext> peers)
         {
             if(peers==null || bubble==0) return;
-            if(!TryStablePetBaseline(bubble,out var frame)) frame=null;
+            if(!TryStablePetBaseline(bubble,out var frame) || !SamePetContents(frame,delivered)) frame=null;
             // Do not echo a simulator's own full world at the next cluster tick. Applying its
             // own vendor singleton can destroy and recreate an animal it is already simulating.
+            bool mayShow=!ReadPetAnchor(delivered,out int index) || index>=0;
             foreach(var p in peers)
                 if(p!=null && p.IsPlaying && p.BubbleId==bubble && (p.ModFeatures & ModFeatures.FurstMate)!=0)
-                    ScopeViewFor(p).Pet=frame;
+                {
+                    var view=ScopeViewFor(p); view.Pet=frame; view.MayShowPet=mayShow;
+                }
         }
 
         private List<AnchoredTarp> VisibleTarps(uint bubble)
@@ -231,18 +238,30 @@ namespace SailwindCoop.WorldServer
             {
                 if(p==null || !sessions.Contains(p.SessionId)) continue;
                 var next=byBubble[p.BubbleId];
-                _views.TryGetValue(p.SessionId,out var prev);
-                if (transport!=null)
+                var prev=ScopeViewFor(p);
+                if (transport==null) continue;
+                if ((p.ModFeatures & ModFeatures.FurstMate)!=0)
                 {
-                    if ((p.ModFeatures & ModFeatures.FurstMate)!=0 && !ReferenceEquals(next.Pet,prev?.Pet) &&
-                        (next.Pet!=null || prev?.Pet!=null && !HasAmbiguousPets(next.Bubble)))
+                    if (next.Pet!=null && !ReferenceEquals(next.Pet,prev.Pet))
+                    {
                         transport.SendToPeer(p.SessionId,PeerExt.ChannelFor(MsgType.PetState),DeliveryMethod.ReliableOrdered,
-                            new PetStateMsg {Data=(byte[])(next.Pet ?? EmptyPetView).Clone()});
-                    if ((p.ModFeatures & ModFeatures.TentandPlank)!=0 && !next.SameTarps(prev) &&
-                        (next.Tarps.Count!=0 || prev!=null && prev.Tarps.Count!=0) && ComposeTarps(next.Tarps,out var payload))
-                        transport.SendToPeer(p.SessionId,PeerExt.ChannelFor(MsgType.TarpState),DeliveryMethod.ReliableOrdered,new TarpStateMsg {Payload=payload});
+                            new PetStateMsg {Data=(byte[])next.Pet.Clone()});
+                        prev.Pet=next.Pet; prev.MayShowPet=!ReadPetAnchor(next.Pet,out int index) || index>=0;
+                    }
+                    else if (next.Pet==null && !HasUnprojectablePets(next.Bubble))
+                    {
+                        if(prev.MayShowPet) transport.SendToPeer(p.SessionId,PeerExt.ChannelFor(MsgType.PetState),DeliveryMethod.ReliableOrdered,
+                            new PetStateMsg {Data=(byte[])EmptyPetView.Clone()});
+                        prev.Pet=null; prev.MayShowPet=false;
+                    }
+                    // Ambiguous merge / opaque live state: the presentation has not changed.
                 }
-                _views[p.SessionId]=next;
+                if ((p.ModFeatures & ModFeatures.TentandPlank)!=0 && !next.SameTarps(prev) &&
+                    (next.Tarps.Count!=0 || prev.Tarps.Count!=0) && ComposeTarps(next.Tarps,out var payload))
+                {
+                    transport.SendToPeer(p.SessionId,PeerExt.ChannelFor(MsgType.TarpState),DeliveryMethod.ReliableOrdered,new TarpStateMsg {Payload=payload});
+                    prev.Tarps=next.Tarps; prev.Addresses=next.Addresses;
+                }
             }
             if (_views.Count!=sessions.Count)
                 foreach(uint id in new List<uint>(_views.Keys)) if(!sessions.Contains(id)) _views.Remove(id);

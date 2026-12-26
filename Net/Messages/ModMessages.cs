@@ -206,6 +206,17 @@ namespace SailwindCoop.Net
         // must not be fenced by the previous writer's tick after an ordinary handover.
         internal bool CanReceiveAfter(long observed,bool negotiated,bool serverPush) =>
             Tick>observed || !negotiated && serverPush;
+
+        internal bool AcceptWriterGrant(ref ulong lease,ref int leaseDay,ref ClimateStateMsg pending)
+        {
+            if (LeaseOp!=1 || WriterLease==0 || lease==WriterLease && leaseDay==Day) return false;
+            // A reliably ordered calendar grant is an explicit day transition even when
+            // both server clock packets arrive between successive Unity updates.
+            // The grant's Tick is the accepted server-revision floor, NOT a producer uptime.
+            // This also fences a pending day that was retired while the client was not the writer.
+            if (pending!=null && (pending.Day!=Day || pending.Tick<Tick)) pending=null;
+            lease=WriterLease; leaseDay=Day; return true;
+        }
         private const uint LeaseTag = 0x31574c43; // CLW1; sent only after bilateral bit-56 negotiation.
         internal byte LeaseOp; // 1=server grant, 2=client publication, 0=plain viewer/sidecar or legacy writer.
         internal ulong WriterLease;
@@ -280,7 +291,7 @@ namespace SailwindCoop.Net
         }
 
         private bool ValidLease() => WriterLease!=0 && (LeaseOp==2 ||
-            LeaseOp==1 && Tick==0 && Day>=0 && Cells.Length==0 && PressureSystems.Length==0);
+            LeaseOp==1 && Tick>=0 && Day>=0 && Cells.Length==0 && PressureSystems.Length==0);
 
         private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
     }

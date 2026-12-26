@@ -896,8 +896,10 @@ internal static partial class Program
             Test("Compat scope C05: empty pet record cannot mask a living pet", () => TestScopedProjectionCorrections(2));
             Test("Compat scope C05: send a clear to a departing pet observer", () => TestScopedProjectionCorrections(3));
             Test("Compat scope C05: reindex a tarp in a live observer view", () => TestScopedProjectionCorrections(4));
+            Test("Compat scope C05: clear a living pet after traversing an ambiguous merged bubble", TestAmbiguousPetJourney);
             Test("Compat scope C07: Climate authoritative calendar and revisions", TestClimateCalendarRevision);
             Test("Compat scope C07: delayed previous grant on the same socket", TestClimateWriterFence);
+            Test("Compat scope C07: calendar round trip before client tick retires the pending field", TestClimatePendingCalendarRoundTrip);
             Test("Compat scope C07: mixed p149 Climate negotiation and grants", () => TestClimateNegotiation(tempRoot));
             Test("Compat scope C07: Climate same-day restart and authority succession", TestClimateAuthorityRestart);
             Test("Dedicated Mod Compat Sprint 2A/2B: non-wiping sail baselines, Climate economy gate, Leopard ReadyMask, Radio 0u prune, multi-bubble Pet/Tarp/Clothesline/FishingBoats, ItemDetails Hammock/OvenDoor", () => TestSprint2CompatMultiBubbleAndBaselines(tempRoot));

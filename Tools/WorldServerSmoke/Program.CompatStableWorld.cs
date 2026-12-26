@@ -223,6 +223,96 @@ internal static partial class Program
         }
     }
 
+    private static void TestAmbiguousPetJourney()
+    {
+        foreach(bool mixedLive in new[]{false,true})
+        {
+            var db=new WorldDatabase(); var cfg=new ServerConfig();
+            var wire=new ModApiSmokeTransport(); var c=new ServerModCompatCoordinator(db,cfg);
+            var positions=new[]{Vector3.zero,new Vector3(10000,0,0),new Vector3(0,0,4)};
+            var peers=new[]{ClimateWriter(1),ClimateWriter(2),ClimateWriter(3)};
+            var boats=Enumerable.Range(0,2).Select(i=>new VesselRecord{VesselId=Guid.NewGuid(),OwnerCrewId=Guid.NewGuid(),BoatIndex=(ushort)(31+i)}).ToArray();
+            foreach(var p in peers) p.ModFeatures=ModFeatures.FurstMate;
+            foreach(var v in boats) { db.Vessels.Add(v.VesselId,v); db.VesselByBoatIndex[v.BoatIndex]=v.VesselId; }
+            var clusterer=new BubbleClusterer(); long t=0;
+            void Route()
+            {
+                var input=peers.Select((p,i)=>new ClusterPlayerInput{NetId=p.NetId,PlayerId=p.PlayerId,RealPos=positions[i],
+                    CrewId=i<2?boats[i].OwnerCrewId:Guid.Empty,AboardBoatIndex=i<2?boats[i].BoatIndex:(ushort)0,CannotLead=false}).ToArray();
+                var vessels=boats.Select((v,i)=>new ClusterVesselInput{VesselId=v.VesselId,BoatIndex=v.BoatIndex,
+                    OwnerCrewId=v.OwnerCrewId,RealPos=positions[i]}).ToArray();
+                var step=clusterer.Step(t+=30000,input,vessels);
+                for(int i=0;i<peers.Length;i++)
+                {
+                    var p=peers[i]; p.BubbleId=step.PlayerToBubbleId[p.NetId]; p.RealPos=positions[i];
+                    var b=step.Bubbles.Single(b=>b.BubbleId==p.BubbleId); p.IsBubbleLeader=b.LeaderNetId==p.NetId; p.BubbleEpoch=b.BubbleEpoch;
+                }
+                c.OnActiveBubblesChanged(step.Bubbles.Select(b=>b.BubbleId).ToArray(),
+                    step.Bubbles.ToDictionary(b=>b.BubbleId,b=>b.LeaderNetId),wire,peers,boatRoutes:step.BoatToBubbleId);
+            }
+            byte[][] PetFrames(uint scope)=>c.BuildBubbleScopedMessages(ModFeatures.FurstMate,scope).Select(x=>x.Message)
+                .OfType<PetStateMsg>().Select(m=>m.Data).ToArray();
+            void Publish(ModCompatSenderContext p,byte[] field)=>
+                Assert(c.HandleModMessage(new PetStateMsg {Data=field},p,wire,peers),"fixture live pet");
+            Route();
+            var observer=peers[2]; var a=peers.Single(p=>p.BubbleId==observer.BubbleId && p.IsBubbleLeader);
+            Publish(a,PetWorld(31,11)); Publish(peers[1],PetWorld(32,22));
+            Assert(wire.Sent.Any(p=>p.SessionId==observer.SessionId && p.Msg is PetStateMsg m && m.Data.SequenceEqual(PetWorld(31,11))) || a==observer,
+                "observer has seen living pet A");
+            positions[1]=new Vector3(5,0,0); wire.Sent.Clear(); Route();
+            Assert(peers.All(p=>p.BubbleId==observer.BubbleId) && PetFrames(observer.BubbleId).Length==0 &&
+                !wire.Sent.Any(p=>p.SessionId==observer.SessionId && p.Msg is PetStateMsg),
+                "ambiguity cannot arbitrarily replace the viewer's live pet");
+            if(mixedLive) Publish(peers.Single(p=>p.IsBubbleLeader),PetWorld(31,99,32));
+            wire.Sent.Clear(); positions[2]=new Vector3(20000,0,0); Route(); Route();
+            var clear=wire.Sent.Where(p=>p.SessionId==observer.SessionId).Select(p=>p.Msg).OfType<PetStateMsg>().SingleOrDefault();
+            static bool IsClear(byte[] data)
+            {
+                if(data==null) return false;
+                using var r=new BinaryReader(new MemoryStream(data));
+                if(r.ReadByte()!=1) return false; r.ReadInt64();
+                if(r.ReadString()!="" || r.ReadString()!="" || r.ReadString()!="0") return false;
+                r.ReadSingle(); r.ReadInt32();
+                if(r.ReadString()!="" || r.ReadString()!="0") return false;
+                r.ReadSingle(); r.ReadBoolean(); r.ReadBoolean(); return r.ReadInt32()==0;
+            }
+            Assert(observer.BubbleId!=peers[0].BubbleId && PetFrames(observer.BubbleId).Length==0 &&
+                IsClear(clear?.Data),
+                "pet A (or mixed live aggregate) must clear after leaving an ambiguous merged bubble");
+            positions[1]=new Vector3(10000,0,0); Route(); Route();
+            Assert(PetFrames(peers[0].BubbleId).SingleOrDefault()?.SequenceEqual(PetWorld(31,11))==true &&
+                PetFrames(peers[1].BubbleId).SingleOrDefault()?.SequenceEqual(PetWorld(32,22))==true,
+                "viewer clearing never deletes either crew's durable record");
+        }
+    }
+
+    private static void TestClimatePendingCalendarRoundTrip()
+    {
+        var db=new WorldDatabase{GameDay=21}; var c=new ServerModCompatCoordinator(db,new ServerConfig());
+        var writer=ClimateWriter(1); writer.ModFeatures=ClimateStateMsg.LeaseFeature;
+        c.SetPrimaryEconomyLeader(writer.NetId);
+        ulong lease=0; int day=-1; ClimateStateMsg pending=null;
+        bool AcceptGrant()=>c.ClimateWriterGrant(writer.NetId,writer.SessionId,writer.ModFeatures).AcceptWriterGrant(ref lease,ref day,ref pending);
+        Assert(AcceptGrant(),"initial elected writer grant");
+        var offer=Weather(21,1,77); offer.LeaseOp=2; offer.WriterLease=lease;
+        Assert(c.HandleModMessage(offer,writer,null,new[]{writer}),"accepted day21 field");
+        pending=WeatherField(c);
+        c.SetPrimaryEconomyLeader(2); c.SetPrimaryEconomyLeader(1);
+        Assert(AcceptGrant() && pending!=null,"same-day promotion retains accepted baseline");
+        db.GameDay=22; c.OnClimateCalendarChanged(21); Assert(AcceptGrant(),"first calendar transition grant");
+        db.GameDay=21; c.OnClimateCalendarChanged(22); Assert(AcceptGrant() && WeatherField(c)==null,"server retires old-day snapshot on rewind");
+        Assert(pending==null && day==21,"a 21→22→21 sequence between Unity ticks cannot apply the old day21 sample and silence the writer");
+        var fresh=Weather(day,2,88); fresh.LeaseOp=2; fresh.WriterLease=lease;
+        Assert(c.HandleModMessage(fresh,writer,null,new[]{writer}) && WeatherField(c).PressureSystems[0].x==88,
+            "fresh publication under the final grant is exportable");
+        pending=WeatherField(c);
+        c.SetPrimaryEconomyLeader(2);
+        // This time the retired intermediate day was never observed by the previous writer.
+        db.GameDay=22; c.OnClimateCalendarChanged(21); db.GameDay=21; c.OnClimateCalendarChanged(22);
+        c.SetPrimaryEconomyLeader(1);
+        Assert(AcceptGrant() && pending==null,"revision floor also retires a stale matching-day baseline upon promotion without an intermediate grant");
+    }
+
     private static ModCompatSenderContext ClimateWriter(uint id) => new ModCompatSenderContext { NetId=id, SessionId=id+100,
         PlayerId=Guid.NewGuid(), BubbleId=id, BubbleEpoch=1, IsPlaying=true, IsBubbleLeader=true, ModFeatures=ModFeatures.Climate };
     private static ClimateStateMsg Weather(int day,long tick,int marker) => new ClimateStateMsg { Day=day,Tick=tick,
