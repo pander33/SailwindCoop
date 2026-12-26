@@ -874,22 +874,51 @@ namespace SailwindCoop.Runtime
 
             if (overrideConfig == null)
             {
+                var registrations = ModApi.ModApiRuntime.BuildHandshakeRecords();
+                bool worldContent = File.Exists(Path.Combine(worldDir, WorldContentCatalog.FileName));
                 // Preserve the imported (or explicitly configured) requirement verbatim, not a local version substitution.
                 var retainedNative = !resetExistingWorld && !standaloneFreshSeed ?
                     cfg.RequiredModGuids?.FindAll(ServerModCompatCoordinator.IsImportedNativeRequirement) : null;
+                // Old config files did not distinguish an operator entry from automatically
+                // generated requirements. Keep recognizable existing content requirements
+                // rather than silently dropping an operator's policy on a no-catalog world.
+                var retainedContent = !resetExistingWorld && !worldContent ?
+                    cfg.RequiredModGuids?.FindAll(spec => IsConfiguredContentRequirement(spec, registrations)) : null;
                 cfg.RequiredModGuids = BuildHostRequiredMods(
-                    DedicatedModCapabilities.CollectLocalCapabilities(null), ModApi.ModApiRuntime.BuildHandshakeRecords());
+                    DedicatedModCapabilities.CollectLocalCapabilities(null), registrations, worldContent);
+                void Retain(string spec)
+                {
+                    if (!cfg.RequiredModGuids.Exists(s => string.Equals(s, spec, StringComparison.OrdinalIgnoreCase)))
+                        cfg.RequiredModGuids.Add(spec);
+                }
                 if (retainedNative != null)
-                    foreach (var spec in retainedNative)
-                        if (!cfg.RequiredModGuids.Exists(s => string.Equals(s, spec, StringComparison.OrdinalIgnoreCase))) cfg.RequiredModGuids.Add(spec);
+                    foreach (var spec in retainedNative) Retain(spec);
+                if (retainedContent != null)
+                    foreach (var spec in retainedContent)
+                    {
+                        Retain(spec);
+                        Plugin.Logger?.LogWarning("[Mods] This world has no World Content catalog but its existing configuration requires " +
+                            spec + ". The requirement was retained. Restore the catalog or explicitly remove that requirement from server.config.json.");
+                    }
             }
 
             return cfg;
         }
 
+        private static bool IsConfiguredContentRequirement(string spec, ModRegistrationRecord[] registrations)
+        {
+            if (string.IsNullOrWhiteSpace(spec)) return false;
+            ServerModCompatCoordinator.ParseRequiredSpec(spec, out string guid, out _);
+            // Herald's published companion is recognizable even if that DLL isn't installed.
+            // Other unavailable packages have no persisted classification in legacy configs.
+            return string.Equals(guid, "com.pander33.sailwind.heraldchat.content", StringComparison.OrdinalIgnoreCase) ||
+                Array.Exists(registrations, row => row != null && (row.Flags & ModConsumable.WorldContentRegistrationFlag) != 0 &&
+                    string.Equals(row.ModGuid, guid, StringComparison.OrdinalIgnoreCase));
+        }
+
         /// <summary>The host's installed mods decide what an Embedded world requires.</summary>
         internal static System.Collections.Generic.List<string> BuildHostRequiredMods(
-            ModCapabilityEntry[] caps, ModRegistrationRecord[] registrations)
+            ModCapabilityEntry[] caps, ModRegistrationRecord[] registrations, bool worldContent)
         {
             var required = new System.Collections.Generic.List<string>();
             var listed = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -901,7 +930,7 @@ namespace SailwindCoop.Runtime
                 required.Add(string.IsNullOrWhiteSpace(version) ? guid : guid + "@" + version.Trim());
             }
 
-            registrations = registrations ?? Array.Empty<ModRegistrationRecord>();
+            registrations = NativeContentAdmission.SelectRegistrationsForWorldContent(registrations, worldContent);
             foreach (ModCapabilityEntry cap in caps ?? Array.Empty<ModCapabilityEntry>())
                 if (cap != null && (ModSync.IsEmbeddedHostRequiredSimulationGuid(cap.Guid) || Array.Exists(registrations,
                     r => r != null && r.Requirement != ModRequirementPolicy.ClientOptional &&
