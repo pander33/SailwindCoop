@@ -45,6 +45,34 @@ function Fixture([string]$role, [int]$wire, [string]$rev, [string]$suffix, [bool
     return $p
 }
 try {
+    # Exercise the actual CI version resolver (only its local script block, no publishing).
+    $yaml = [IO.File]::ReadAllText((Join-Path $root '.github/workflows/server-release.yml'))
+    $resolver = [regex]::Match($yaml, '(?ms)^      - name: Resolve version\r?\n.*?^        run: \|\r?\n(.*?)^      - name:')
+    if (!$resolver.Success) { throw 'CI version resolver not found' }
+    $resolveVersion = [scriptblock]::Create([regex]::Replace($resolver.Groups[1].Value, '(?m)^ {10}', ''))
+    $versionRoot = Join-Path $dir 'version-fixture'
+    [void][IO.Directory]::CreateDirectory($versionRoot)
+    [IO.File]::WriteAllText((Join-Path $versionRoot 'Plugin.cs'), 'public const string Version = "0.20.0";')
+    $savedEnv = @{}
+    foreach ($n in 'INPUT_TAG','REF_TYPE','REF_NAME','GITHUB_OUTPUT') { $savedEnv[$n] = [Environment]::GetEnvironmentVariable($n) }
+    Push-Location $versionRoot
+    try {
+        $env:REF_TYPE = 'tag'; $env:REF_NAME = 'v0.21.0'; $env:INPUT_TAG = ''
+        $env:GITHUB_OUTPUT = Join-Path $versionRoot 'output'
+        $failed = $false
+        try { & $resolveVersion } catch { $failed = $_.Exception.Message -like '*Plugin.Version*' }
+        Check $failed 'CI refuses a tag whose base version differs from Plugin.Version'
+        $env:REF_NAME = 'v0.20.0-rc.2'
+        & $resolveVersion
+        Check ((Get-Content -Raw -LiteralPath $env:GITHUB_OUTPUT) -match 'version=0\.20\.0-rc\.2') 'CI preserves prerelease suffix with the same base'
+        [IO.File]::Delete($env:GITHUB_OUTPUT)
+        $env:REF_TYPE = 'branch'; $env:INPUT_TAG = ''; $env:REF_NAME = 'develop'
+        & $resolveVersion
+        Check ((Get-Content -Raw -LiteralPath $env:GITHUB_OUTPUT) -match 'tag=v0\.20\.0') 'untagged dry-run defaults to Plugin.Version'
+    } finally {
+        Pop-Location
+        foreach ($n in $savedEnv.Keys) { [Environment]::SetEnvironmentVariable($n, $savedEnv[$n]) }
+    }
     & dotnet build $guard -c Release --nologo -v:q
     if ($LASTEXITCODE -ne 0) { throw 'ReleaseIdentity build failed' }
     $tool = Join-Path $guard 'bin/Release/net10.0/ReleaseIdentity.dll'

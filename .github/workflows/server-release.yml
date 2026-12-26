@@ -50,17 +50,24 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($raw) -and $env:REF_TYPE -eq "tag") {
             $raw = $env:REF_NAME
           }
+          $pluginText = Get-Content -LiteralPath "Plugin.cs" -Raw
+          if ($pluginText -notmatch 'public const string Version = "(\d+\.\d+\.\d+)"') {
+            throw "Could not resolve version from Plugin.cs"
+          }
+          $pluginVersion = $Matches[1]
           if (-not [string]::IsNullOrWhiteSpace($raw)) {
             $clean = ($raw.Trim() -replace '^[vV]', '')
             if ($clean -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
               throw "Invalid SemVer release tag/version: $raw"
             }
           } else {
-            $pluginText = Get-Content -LiteralPath "Plugin.cs" -Raw
-            if ($pluginText -notmatch 'public const string Version = "(\d+\.\d+\.\d+)"') {
-              throw "Could not resolve version from Plugin.cs"
-            }
-            $clean = $Matches[1]
+            $clean = $pluginVersion
+          }
+          # Protocol/commit equality does not imply the tag represents the plugin's version.
+          # Keep the agreed prerelease suffix but never release under another semantic base.
+          $baseVersion = ($clean -split '-', 2)[0]
+          if ($baseVersion -cne $pluginVersion) {
+            throw "Release tag/version $clean does not match Plugin.Version $pluginVersion"
           }
           "version=$clean" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "tag=v$clean" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8

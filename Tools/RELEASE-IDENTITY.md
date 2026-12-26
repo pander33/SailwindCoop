@@ -12,6 +12,7 @@ Before distributing a pair, run from its exact release commit:
 pwsh Tools/check-release-identity.ps1 -Mode Pair -Archive <full-or-thunderstore.zip> -ServerArchive <server.zip-or.tar.gz>
 ```
 
+The CI tag's semantic base must equal Plugin.Version (e.g. v0.20.0-rc.2 is allowed for 0.20.0, v0.21.0 is not).
 Upload the Full client ZIP and its generated identity sidecar to the matching GitHub release (a
 draft is sufficient) before running/retrying the server publication job. A server-only dry run
 can validate server packages without a client; publication cannot. Keep old archives separate.
