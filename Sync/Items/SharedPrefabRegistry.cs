@@ -54,7 +54,8 @@ namespace SailwindCoop.Sync
         }
 
         internal static bool IsReady(PrefabsDirectory directory) =>
-            ReferenceEquals(directory, _readyDirectory) && ReferenceEquals(directory, PrefabsDirectory.instance) &&
+            !ReferenceEquals(directory, null) && ReferenceEquals(directory, _readyDirectory) &&
+            ReferenceEquals(directory, PrefabsDirectory.instance) &&
             directory != null && directory.directory != null && directory.shipItems != null;
 
         internal static PrefabsDirectory ActiveDirectory =>
@@ -331,13 +332,15 @@ namespace SailwindCoop.Sync
             }
         }
 
-        // Validate the entire batch against both native arrays before resizing or publishing any slot.
-        private static bool TryWriteSlots(PrefabsDirectory directory, Dictionary<int, Binding> rows)
+        // Validate the entire batch against both native arrays without mutating or resizing either array.
+        private static bool CanWriteSlots(PrefabsDirectory directory, Dictionary<int, Binding> rows,
+            out Dictionary<int, ShipItem> validated)
         {
+            validated = null;
             if (directory == null || directory.directory == null || rows == null || rows.Count == 0) return false;
             var native = directory.directory;
             var items = directory.shipItems;
-            var validated = new Dictionary<int, ShipItem>(rows.Count);
+            var resolved = new Dictionary<int, ShipItem>(rows.Count);
             foreach (var pair in rows)
             {
                 int id = pair.Key;
@@ -349,8 +352,18 @@ namespace SailwindCoop.Sync
                 if (saved == null || saved.prefabIndex != id || item == null || TypeKey(item) != row.ItemType ||
                     (id < native.Length && native[id] != null && native[id] != go) ||
                     (items != null && id < items.Length && items[id] != null && items[id] != item)) return false;
-                validated.Add(id, item);
+                resolved.Add(id, item);
             }
+            validated = resolved;
+            return true;
+        }
+
+        // Validate the entire batch against both native arrays before resizing or publishing any slot.
+        private static bool TryWriteSlots(PrefabsDirectory directory, Dictionary<int, Binding> rows)
+        {
+            if (!CanWriteSlots(directory, rows, out var validated)) return false;
+            var native = directory.directory;
+            var items = directory.shipItems;
             int required = checked(rows.Keys.Max() + 1);
             if (native.Length < required) Array.Resize(ref native, required);
             // PopulateShipItems owns initial allocation during Start.
@@ -369,6 +382,9 @@ namespace SailwindCoop.Sync
             bool worldContent = false, PrefabsDirectory directoryOverride = null)
         {
             if (string.IsNullOrWhiteSpace(modGuid) || prefabs == null) return 0;
+            // Materialize before inspecting registry state so a lazy IEnumerable cannot re-enter
+            // registration mid-validation and race against ownership or reservation checks.
+            GameObject[] materialized = prefabs as GameObject[] ?? prefabs.ToArray();
             var dir = ReferenceEquals(directoryOverride, null) ? ActiveDirectory : directoryOverride;
             if (!ReferenceEquals(dir, null) && dir == null) return 0;
             if (!worldContent && WorldContentOwners.Values.Any(owner =>
@@ -379,7 +395,7 @@ namespace SailwindCoop.Sync
             var keys = new Dictionary<string, int>(StringComparer.Ordinal);
             if (!worldContent)
                 foreach (var pair in rows) keys.Add(pair.Value.Key, pair.Key);
-            foreach (var go in prefabs)
+            foreach (var go in materialized)
             {
                 if (go == null || string.IsNullOrWhiteSpace(go.name)) return 0;
                 var item = go.GetComponent<ShipItem>();
@@ -400,15 +416,28 @@ namespace SailwindCoop.Sync
                 rows[id] = row;
             }
             if (batch.Count == 0) return 0;
-            bool pending = !worldContent && !IsReady(dir);
+            bool ready = IsReady(dir);
+            bool pending = !worldContent && !ready;
             if (!pending && !worldContent)
                 foreach (var pair in PendingLegacyRegistrations)
                     if (OwnedBy(pair.Value, modGuid) && !batch.ContainsKey(pair.Key))
                         batch.Add(pair.Key, pair.Value);
             uint fingerprint = Fingerprint(rows);
-            // A prefix can prepare the native array for PopulateShipItems, but even a repeat
-            // of an Awake batch must not claim import ownership until Start actually succeeds.
-            if (dir != null && !TryWriteSlots(dir, batch)) return 0;
+            // Only mutate the native arrays once PrefabsDirectory.Start has completed and marked
+            // the directory ready. During a Start prefix or early postfix, validate conflicts
+            // read-only and defer writes to OnPrefabsDirectoryReady so a failed or skipped Start
+            // never leaves orphaned prefabs in directory.directory or directory.shipItems.
+            if (dir != null)
+            {
+                if (ready)
+                {
+                    if (!TryWriteSlots(dir, batch)) return 0;
+                }
+                else if (!CanWriteSlots(dir, batch, out _))
+                {
+                    return 0;
+                }
+            }
             var target = pending ? PendingLegacyRegistrations : Bindings;
             foreach (var pair in batch)
             {

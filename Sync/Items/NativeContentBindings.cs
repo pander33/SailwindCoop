@@ -17,12 +17,15 @@ namespace SailwindCoop.Sync
             {
                 int id = KemyNavigationWire.FirstPrefab + i;
                 var go = owned[i];
-                if (go == null || directory.directory[id] != go || go.GetComponent<SaveablePrefab>()?.prefabIndex != id) return false;
+                if (go == null || directory.directory[id] != go) return false;
+                var saved = go.GetComponent<SaveablePrefab>();
+                if (saved == null || saved.prefabIndex != id) return false;
                 var item = go.GetComponent<ShipItem>();
                 var behaviour = assembly.GetType(NavigationTypes[i], false);
+                var component = behaviour != null ? go.GetComponent(behaviour) : null;
                 // The vendor adds a separate MonoBehaviour to the bundled native ShipItem (or ShipItemLight).
                 if (item == null || item.GetType().Assembly != typeof(ShipItem).Assembly || behaviour == null ||
-                    go.GetComponent(behaviour)?.GetType() != behaviour ||
+                    component == null || component.GetType() != behaviour ||
                     (directory.shipItems != null && id < directory.shipItems.Length && directory.shipItems[id] != null &&
                      directory.shipItems[id] != item)) return false;
             }

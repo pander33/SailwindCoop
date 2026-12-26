@@ -363,7 +363,8 @@ namespace SailwindCoop.ModApi
                         IsWorldContentBoundToDirectory(package, PrefabsDirectory.instance) && entries != null &&
                         Array.Exists(entries, e => e != null && e.ModId == h.ModId && e.SchemaVersion == h.SchemaVersion &&
                             e.Requirement == ModRequirementPolicy.WorldCritical &&
-                            (e.NegotiatedFlags & ModConsumable.WorldContentNegotiatedFlag) != 0);
+                            (e.NegotiatedFlags & (ModConsumable.WorldContentNegotiatedFlag | 0x200u)) ==
+                            ModConsumable.WorldContentNegotiatedFlag);
                 }
             }
         }

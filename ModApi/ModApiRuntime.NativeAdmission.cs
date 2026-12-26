@@ -12,7 +12,20 @@ namespace SailwindCoop.ModApi
         private static readonly HashSet<uint> FailedLegacyBindings = new HashSet<uint>();
         internal static bool TryRegisterLegacyPrefabs(ICoopModHandle mod, IEnumerable<GameObject> prefabs)
         {
-            if (mod == null || mod.ModId == ModConsumable.ModId) return false;
+            if (mod == null || mod.ModId == ModConsumable.ModId || prefabs == null) return false;
+            // Materialize outside lock (Sync) and before touching FailedLegacyBindings so a lazy
+            // IEnumerable cannot re-enter registration mid-validation or leave failed state on throw.
+            GameObject[] snapshot;
+            if (prefabs is GameObject[] array)
+            {
+                snapshot = (GameObject[])array.Clone();
+            }
+            else
+            {
+                var list = new List<GameObject>();
+                foreach (var go in prefabs) list.Add(go);
+                snapshot = list.ToArray();
+            }
             lock (Sync)
             {
                 // Refuse runtime mutation of a catalog already admitted for this connection.
@@ -21,7 +34,7 @@ namespace SailwindCoop.ModApi
                     ContentMods.ContainsKey(mod.ModId)) return false;
                 FailedLegacyBindings.Add(mod.ModId);
                 ClearPrefabFingerprintLocked(mod.ModId);
-                if (SharedPrefabRegistry.RegisterCustomModPrefabs(mod.ModGuid, prefabs) == 0)
+                if (SharedPrefabRegistry.RegisterCustomModPrefabs(mod.ModGuid, snapshot) == 0)
                 {
                     SharedPrefabRegistry.DiscardPendingLegacy(mod.ModGuid);
                     return false;
@@ -75,7 +88,8 @@ namespace SailwindCoop.ModApi
         }
 
         // Rebind surviving templates into an already-ready directory once a suppressed
-        // transition (e.g. T08 title restoration, cancel, or failure) finishes.
+        // transition (e.g. T08 title restoration, cancel, failure, or session teardown) finishes.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         internal static void RebindReadyDirectoryIfIdle()
         {
             lock (Sync)
@@ -87,6 +101,21 @@ namespace SailwindCoop.ModApi
                 RebindWorldContentPackagesLocked(directory);
                 RebindLegacyCatalogsLocked(directory);
             }
+        }
+
+        // Kept separate from OnSessionTeardown so offline smoke runners without BepInEx.dll
+        // never force Plugin.Logger (ManualLogSource) JIT resolution during teardown.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static void TryRebindReadyDirectoryAfterTeardown()
+        {
+            try { RebindReadyDirectoryIfIdle(); }
+            catch (Exception ex) { LogPostTeardownRebindFailure(ex.Message); }
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static void LogPostTeardownRebindFailure(string message)
+        {
+            Plugin.Logger?.LogWarning("[ModApi] Post-teardown prefab rebind failed: " + message);
         }
 
         private static void RebindLegacyCatalogsLocked(PrefabsDirectory directory)

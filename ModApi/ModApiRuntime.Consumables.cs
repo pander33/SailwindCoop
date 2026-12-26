@@ -92,10 +92,10 @@ namespace SailwindCoop.ModApi
                     (dir.directory == null || dir.shipItems == null)) return false;
                 if (SharedPrefabRegistry.RegisterCustomModPrefabs(guid, prefabs, worldContent: false, directoryOverride: dir) == 0)
                     return false;
-                // When PrefabsDirectory.Start has already completed, verify live bindings immediately;
-                // during Awake or a Start prefix, OnPrefabsDirectoryReady verifies once Start completes.
-                if (PrefabsDirectory.instance != null && ReferenceEquals(dir, PrefabsDirectory.instance) &&
-                    !NativeContentBindings.Flares(dir, prefabs))
+                // When PrefabsDirectory.Start has already completed and marked the directory ready,
+                // verify live bindings immediately; during Awake, Start prefix, or early Start postfix,
+                // OnPrefabsDirectoryReady writes and verifies once Start completes.
+                if (SharedPrefabRegistry.IsReady(dir) && !NativeContentBindings.Flares(dir, prefabs))
                 {
                     SharedPrefabRegistry.DiscardPendingLegacy(guid);
                     return false;

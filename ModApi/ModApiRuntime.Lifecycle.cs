@@ -27,7 +27,7 @@ namespace SailwindCoop.ModApi
                 _dedicatedSupply = effectiveModApis != null && Array.Exists(effectiveModApis, e =>
                     e != null && e.ModId == ModConsumable.ModId && e.SchemaVersion == ModConsumable.Schema &&
                     e.Requirement == ModRequirementPolicy.WorldCritical &&
-                    (e.NegotiatedFlags & (ModConsumable.NegotiatedFlag | NativeContentAdmission.LiveFlareStock)) ==
+                    (e.NegotiatedFlags & (ModConsumable.NegotiatedFlag | NativeContentAdmission.LiveFlareStock | 0x200u)) ==
                     (ModConsumable.NegotiatedFlag | NativeContentAdmission.LiveFlareStock));
             }
             ForEachBinding(bindings => bindings.EndSession()); // The world sends all of its values again.
@@ -498,6 +498,7 @@ namespace SailwindCoop.ModApi
             finally
             {
                 lock (Sync) _teardownInProgress = false;
+                TryRebindReadyDirectoryAfterTeardown();
             }
         }
 

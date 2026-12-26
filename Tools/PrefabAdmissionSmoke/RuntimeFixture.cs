@@ -80,6 +80,7 @@ namespace SailwindCoop.ModApi
         private const uint RetiredFixtureRegistration = 32;
         private static readonly object Sync = new();
         internal static bool IsInSession, _sessionActiveFlag;
+        internal static Action OnRebindHook;
         internal static readonly ModHandle Owner = new();
         private static readonly List<ModHandle> OrderedHandles = new() { Owner };
         private static readonly Dictionary<uint,ModHandle> HandlesById = new() { [Owner.ModId] = Owner };
@@ -106,6 +107,7 @@ namespace SailwindCoop.ModApi
             Runtime.CoopBehaviour.Instance.Destroyed = false;
             ContentMods.Clear();
             FailedLegacyBindings.Clear();
+            OnRebindHook = null;
         }
         internal static void FixturePackage(UnityEngine.GameObject template, bool registered = true)
         {
@@ -119,7 +121,7 @@ namespace SailwindCoop.ModApi
         internal static uint DepartureFingerprint() => BuildRegistrationRecords(false)[0].PrefabFingerprint;
         private static bool HasConsumableRegistration(string guid) => false;
         private static bool VerifiedConsumableStock() => false;
-        private static void RebindConsumableTemplatesLocked(PrefabsDirectory directory) { }
+        private static void RebindConsumableTemplatesLocked(PrefabsDirectory directory) => OnRebindHook?.Invoke();
         private static void RebindWorldContentPackagesLocked(PrefabsDirectory directory) { }
     }
 }

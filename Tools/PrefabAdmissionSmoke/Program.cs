@@ -175,6 +175,8 @@ internal static class Program
                 int id=830+i;var go=rows[i];d.directory[id]=Item("Tool",id);if(Ready())return false;d.directory[id]=go;
                 go.Save.prefabIndex++;if(Ready())return false;go.Save.prefabIndex=id;
                 var type=go.Vendor;go.Vendor=new UnityEngine.MonoBehaviour();if(Ready())return false;go.Vendor=type;
+                go.Save.Destroyed=true;if(Ready())return false;go.Save.Destroyed=false;
+                go.Vendor.Destroyed=true;if(Ready())return false;go.Vendor.Destroyed=false;
                 var native=go.Item;go.Item=null;if(Ready())return false;go.Item=native;
                 d.shipItems[id]=new ShipItem();if(Ready())return false; d.shipItems[id]=native;
             }
@@ -201,21 +203,35 @@ internal static class Program
                 started.directory[921]==b&&started.shipItems[921]==b.Item&&
                 SharedPrefabRegistry.LegacyCatalog(mod,out var live)&&live==fp;
         });
-        Check("PrefabsDirectory.Start prefix targets starting directory even before instance is assigned",()=>{
+        Check("PrefabsDirectory.Start prefix validates starting directory read-only and defers writes until ready",()=>{
             var oldDir=PrefabsDirectory.instance;
             var starting=new PrefabsDirectory { directory=new GameObject[24568], shipItems=null };
+            var origDir=starting.directory;
             var previous=SharedPrefabRegistry.BeginPrefabsDirectoryStart(starting);
             var stock=Enumerable.Range(24560,8).Select(i=>Item("Supply-"+i,i)).ToArray();
             for(int i=0;i<8;i++) stock[i].Item.amount=i<4?8:1;
             if(!NativeContentBindings.FlaresTemplates(stock))return false;
             if(SharedPrefabRegistry.ActiveDirectory!=starting)return false;
+            // Read-only validation still rejects an immediate conflict in the starting directory.
+            starting.directory[24560]=Item("Blocker",24560);
+            if(Map("com.pander33.sailwind.signalflares",stock)!=0||starting.directory[24567]!=null)return false;
+            starting.directory[24560]=null;
+            // Registering in prefix must not mutate starting.directory or allocate shipItems early.
             uint fp=Map("com.pander33.sailwind.signalflares",stock);
-            if(fp==0||starting.shipItems!=null||starting.directory[24560]!=stock[0]||starting.directory[24567]!=stock[7]||
+            if(fp==0||!ReferenceEquals(starting.directory,origDir)||starting.shipItems!=null||
+                starting.directory[24560]!=null||starting.directory[24567]!=null||
                 (oldDir.directory.Length>24560&&oldDir.directory[24560]!=null))return false;
-            // Simulate PrefabsDirectory.Start setting instance and running PopulateShipItems.
+            // Signal Flares 1.1.0 writes its own slots in prefix before calling RegisterConsumables;
+            // read-only validation must also accept exact already-populated slots.
+            for(int i=0;i<8;i++) starting.directory[24560+i]=stock[i];
+            if(Map("com.pander33.sailwind.signalflares",stock)!=fp)return false;
+            // Simulate PrefabsDirectory.Start setting instance, running PopulateShipItems, and completing.
             PrefabsDirectory.instance=starting;
             starting.shipItems=starting.directory.Select(g=>g?.Item).ToArray();
             SharedPrefabRegistry.EndPrefabsDirectoryStart(starting,previous);
+            SharedPrefabRegistry.MarkDirectoryReady(starting);
+            if(!SharedPrefabRegistry.TryBindLegacyCatalogToDirectory("com.pander33.sailwind.signalflares",starting,out uint bound)||bound!=fp)
+                return false;
             return SharedPrefabRegistry.ActiveDirectory==starting&&NativeContentBindings.Flares(starting,stock);
         });
         Check("deferred Awake registration colliding with a native slot rolls back atomically on Start",()=>{
@@ -296,11 +312,13 @@ internal static class Program
             var template=Item("Scroll",945);
             if(SharedPrefabRegistry.ActiveDirectory!=outer||!SharedPrefabRegistry.ReserveWorldContent(mod,new[]{945})||
                 SharedPrefabRegistry.RegisterCustomModPrefabs(mod,new[]{template},true)==0||
-                outer.directory[945]!=template||outer.shipItems!=null||inner.directory.Length>945)return false;
+                outer.directory.Length>945||outer.shipItems!=null||inner.directory.Length>945)return false;
             outer.shipItems=outer.directory.Select(g=>g?.Item).ToArray();
             PrefabsDirectory.instance=outer;
             Complete(outer,prior);
-            return SharedPrefabRegistry.IsReady(outer)&&outer.shipItems[945]==template.Item;
+            if(!SharedPrefabRegistry.IsReady(outer))return false;
+            if(SharedPrefabRegistry.RegisterCustomModPrefabs(mod,new[]{template},true,outer)==0)return false;
+            return outer.directory[945]==template&&outer.shipItems[945]==template.Item;
         });
         Check("skipped, exceptional, foreign and incomplete Start cannot publish proof",()=>{
             var d=PrefabsDirectory.instance;
@@ -388,9 +406,9 @@ internal static class Program
             var d=new PrefabsDirectory{shipItems=null};
             if(Map(mod,row)==0)return false;
             var previous=Begin(d);
-            if(Map(mod,row)==0||d.directory[860]!=row)return false;
+            if(Map(mod,row)==0||d.directory[860]!=null)return false;
             Complete(d,previous,false);
-            if(SharedPrefabRegistry.ImportedLegacyMaps(new[]{860}).Length!=0||Proof()!=0)return false;
+            if(SharedPrefabRegistry.ImportedLegacyMaps(new[]{860}).Length!=0||Proof()!=0||d.directory[860]!=null)return false;
             var next=PrefabsDirectory.instance=new PrefabsDirectory();
             Complete(next,Begin(next));
             return next.directory[860]==row&&Proof()!=0;
@@ -488,6 +506,121 @@ internal static class Program
                 !NativeContentBindings.WorldContentSlot(d,0,zero,"Zero",typeof(ShipItem),8,false) &&
                 !NativeContentBindings.WorldContentSlot(d,-1,neg,"Neg",typeof(ShipItem),8,true) &&
                 !NativeContentBindings.WorldContentSlot(d,-1,neg,"Neg",typeof(ShipItem),8,false);
+        });
+        Check("prefix registration conflict or failed second batch leaves zero orphaned slots in PrefabsDirectory",()=>{
+            var owner=ModApiRuntime.Owner;
+            var a=Item("PrefixOk",840); var b=Item("PrefixClash",841); var other=Item("Other",841);
+            var d=new PrefabsDirectory { shipItems=null };
+            var origDir=d.directory;
+            PrefabsDirectory.instance=null;
+            var prev=Begin(d);
+            if(!ModApiRuntime.TryRegisterLegacyPrefabs(owner,new[]{a,b})||
+                !ReferenceEquals(d.directory,origDir)||d.directory[840]!=null||d.directory[841]!=null)return false;
+            // Another mod/vanilla populates slot 841 before Start completes.
+            d.directory[841]=other;
+            d.shipItems=d.directory.Select(g=>g?.Item).ToArray();
+            PrefabsDirectory.instance=d;
+            Complete(d,prev,true);
+            if(Proof()!=0||d.directory[840]!=null||d.shipItems[840]!=null||d.directory[841]!=other||
+                SharedPrefabRegistry.HasLegacyBindings(mod)||
+                ModApiRuntime.ImportedLegacyRequirements(new[]{840,841},true).Length!=0)return false;
+            // Both a corrected retry for owner and another mod claiming slot 840 must succeed.
+            var replacement=Item("Fixed",840);
+            if(!ModApiRuntime.TryRegisterLegacyPrefabs(owner,new[]{replacement})||Proof()==0||
+                d.directory[840]!=replacement||d.shipItems[840]!=replacement.Item)return false;
+            // Also verify a failed second batch in the same Start prefix leaves no orphaned first-batch slot.
+            Clear();
+            var d2=new PrefabsDirectory { shipItems=null };
+            PrefabsDirectory.instance=null;
+            var prev2=Begin(d2);
+            if(!ModApiRuntime.TryRegisterLegacyPrefabs(owner,new[]{Item("First",850)})||d2.directory[850]!=null)return false;
+            if(ModApiRuntime.TryRegisterLegacyPrefabs(owner,new[]{Item("Bad",0)})||d2.directory[850]!=null||
+                SharedPrefabRegistry.HasLegacyBindings(mod))return false;
+            d2.shipItems=d2.directory.Select(g=>g?.Item).ToArray();
+            PrefabsDirectory.instance=d2;
+            Complete(d2,prev2,true);
+            return d2.directory[850]==null&&d2.shipItems[850]==null&&Map("fixture.other",Item("Reclaimed",850))!=0;
+        });
+        Check("re-entrant or throwing IEnumerable cannot hijack slot ownership or poison catalog state",()=>{
+            var owner=ModApiRuntime.Owner;
+            var a=Item("Shared",840); var b=Item("Second",841);
+            uint innerFp=0;
+            System.Collections.Generic.IEnumerable<GameObject> ReentrantLegacy()
+            {
+                yield return a;
+                innerFp=Map("fixture.other",a);
+                yield return b;
+            }
+            if(ModApiRuntime.TryRegisterLegacyPrefabs(owner,ReentrantLegacy())||innerFp==0)return false;
+            if(!SharedPrefabRegistry.LegacyCatalog("fixture.other",out uint liveOther)||liveOther!=innerFp||
+                PrefabsDirectory.instance.directory[840]!=a||PrefabsDirectory.instance.directory[841]!=null||
+                Proof()!=0)return false;
+            // Re-entrant ReserveWorldContent during direct RegisterCustomModPrefabs must not corrupt WorldContentOwners.
+            var wcTarget=Item("Reserved",842); var wcSibling=Item("Sibling",843);
+            bool reserved=false;
+            System.Collections.Generic.IEnumerable<GameObject> ReentrantWorldContent()
+            {
+                yield return wcTarget;
+                reserved=SharedPrefabRegistry.ReserveWorldContent("fixture.wc",new[]{842});
+                yield return wcSibling;
+            }
+            if(SharedPrefabRegistry.RegisterCustomModPrefabs("fixture.racer",ReentrantWorldContent())!=0||!reserved||
+                PrefabsDirectory.instance.directory[842]!=null||PrefabsDirectory.instance.directory[843]!=null||
+                SharedPrefabRegistry.HasLegacyBindings("fixture.racer"))return false;
+            // A throwing iterator must propagate without poisoning a valid existing catalog in FailedLegacyBindings.
+            var good=Item("Healthy",845);
+            if(!ModApiRuntime.TryRegisterLegacyPrefabs(owner,new[]{good}))return false;
+            uint healthyProof=Proof();
+            System.Collections.Generic.IEnumerable<GameObject> Throwing()
+            {
+                yield return Item("Ignored",846);
+                throw new InvalidOperationException("iterator boom");
+            }
+            bool threw=false;
+            try { ModApiRuntime.TryRegisterLegacyPrefabs(owner,Throwing()); }
+            catch (InvalidOperationException) { threw=true; }
+            return threw&&healthyProof!=0&&Proof()==healthyProof&&PrefabsDirectory.instance.directory[846]==null;
+        });
+        Check("session teardown RebindReadyDirectoryIfIdle restores templates skipped during active session Start",()=>{
+            var owner=ModApiRuntime.Owner;
+            var template=Item("SessionSurviving",885);
+            if(!ModApiRuntime.TryRegisterLegacyPrefabs(owner,new[]{template}))return false;
+            uint expected=Proof();
+            ModApiRuntime._sessionActiveFlag=true;
+            var reloaded=PrefabsDirectory.instance=new PrefabsDirectory();
+            Complete(reloaded,Begin(reloaded));
+            if(!SharedPrefabRegistry.IsReady(reloaded)||reloaded.directory[885]!=null||Proof()!=0)return false;
+            ModApiRuntime._sessionActiveFlag=false;
+            ModApiRuntime.RebindReadyDirectoryIfIdle();
+            return expected!=0&&reloaded.directory[885]==template&&reloaded.shipItems[885]==template.Item&&Proof()==expected;
+        });
+        Check("inactive grant flag (0x200) is skipped by ConfirmGrant and rejected by ProjectionError",()=>{
+            const int id=847;
+            var template=Item("LanternInactive",id);template.Item.amount=8;
+            var d=PrefabsDirectory.instance;d.directory[id]=template;d.shipItems[id]=template.Item;
+            ModApiRuntime.FixturePackage(template);
+            var row=ModApiRuntime.BuildHandshakeRecords().Single();
+            var inactiveWc=new NegotiatedModApiEntry {
+                ModId=row.ModId, SchemaVersion=row.SchemaVersion, Requirement=row.Requirement,
+                NegotiatedFlags=ModConsumable.WorldContentNegotiatedFlag | 0x200u
+            };
+            // ConfirmGrant skips inactive grants (0x200), so consumers must reject 0x200 independently.
+            if(!NativeContentAdmission.ConfirmGrant(Array.Empty<ModRegistrationRecord>(),Array.Empty<ModRegistrationRecord>(),
+                new[]{inactiveWc},out _))return false;
+            var inactiveFlares=new NegotiatedModApiEntry {
+                ModId=ModConsumable.ModId, SchemaVersion=ModConsumable.Schema, Requirement=2,
+                NegotiatedFlags=NativeContentAdmission.LiveFlareStock | ModConsumable.NegotiatedFlag | 0x100u | 0x200u
+            };
+            return NativeContentAdmission.ProjectionError(false,true,new[]{row},new[]{inactiveFlares})!=null;
+        });
+        Check("OnDirectoryStartPostfix catches rebind exceptions and invalidates the directory",()=>{
+            var template=Item("BoomAnchor",886);
+            if(!ModApiRuntime.TryRegisterLegacyPrefabs(ModApiRuntime.Owner,new[]{template}))return false;
+            var d=PrefabsDirectory.instance=new PrefabsDirectory();
+            ModApiRuntime.OnRebindHook=()=>throw new InvalidOperationException("simulated rebind fault");
+            Complete(d,Begin(d));
+            ModApiRuntime.OnRebindHook=null;
+            return !SharedPrefabRegistry.IsReady(d)&&Proof()==0;
         });
         Console.WriteLine($"Prefab admission: {passes} passed, {fails} failed"); return fails==0?0:1;
     }
