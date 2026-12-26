@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using LiteNetLib;
 using SailwindCoop.Net;
@@ -516,6 +517,32 @@ namespace SailwindCoop.Runtime
         private static bool HasRequiredDedicatedProfileFlags(uint granted) =>
             (granted & (uint)RequiredDedicatedProfileFlags) == (uint)RequiredDedicatedProfileFlags;
 
+        private ModRegistrationRecord[] _offeredNativeModRows;
+        private NegotiatedModApiEntry[] _acceptedNativeGrants;
+
+        private string CheckNativeProjection(JoinBootstrapData snapshot)
+        {
+            bool navigation = false, flares = false;
+            if (snapshot?.Items == null) return null;
+            foreach (var item in snapshot.Items)
+            {
+                if (item == null || item.Placement == ItemPlacementKind.Tombstone) continue;
+                navigation |= KemyNavigationWire.IsPrefab(item.PrefabIndex);
+                flares |= ModConsumable.IsPrefab(item.PrefabIndex);
+                if (navigation && flares) break;
+            }
+            try
+            {
+                var maps = ModApi.ModApiRuntime.ImportedLegacyRequirements(snapshot.Items
+                    .Where(item => item != null && item.Placement != ItemPlacementKind.Tombstone).Select(item => item.PrefabIndex), requireLive: true);
+                string mapError = NativeContentAdmission.ProjectedMapError(maps, _offeredNativeModRows, _acceptedNativeGrants);
+                if (mapError != null || (!navigation && !flares)) return mapError;
+                return NativeContentAdmission.ProjectionError(navigation, flares, ModApi.ModApiRuntime.BuildHandshakeRecords(), _acceptedNativeGrants);
+            }
+            catch (Exception) { return "The required native item catalog is unavailable. Rejoin with the matching mods."; }
+        }
+
+
         private void HandleHelloExtAck(HelloExtAckMsg ack)
         {
             if (ack.Mode == 0)
@@ -546,6 +573,7 @@ namespace SailwindCoop.Runtime
                     EndLink("world-content-unsupported", LastError);
                     return;
                 }
+                _acceptedNativeGrants = null;
                 WorldId = ack.WorldId;
                 _lastKnownTemplateSha = ack.TemplateSha256 ?? "";
                 // The server waits for TemplateRequest after the final ack. Verify the cache
@@ -752,6 +780,7 @@ namespace SailwindCoop.Runtime
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.CargoPriceGrid) != 0u &&
                     EconomyOverhaulCompat.TryCargoPilotIdentity(out cargoAssembly, out cargoSettings))
                     requestedMode |= HelloExtMsg.ModeFlagCargoPriceGrid;
+                _offeredNativeModRows = SailwindCoop.ModApi.ModApiRuntime.BuildHandshakeRecords();
                 Send(new HelloExtMsg
                 {
                     ProtocolVersion = Protocol.Version,
@@ -777,8 +806,8 @@ namespace SailwindCoop.Runtime
                     IdentityPubKey = _identity.PublicKey,
                     AuthSignature = sig,
                     Passcode = _passcode,
-                    Capabilities = GetLocalCapabilities(),
-                    ClientModApis = SailwindCoop.ModApi.ModApiRuntime.BuildHandshakeRecords(),
+                    Capabilities = NativeContentAdmission.OfferCatalog(GetLocalCapabilities(), _offeredNativeModRows, ack.EffectiveModFeatures),
+                    ClientModApis = _offeredNativeModRows,
                     GameBuild = Application.version ?? "",
                     SupportsInteractiveSpawn = true,
                     CargoProviderAssembly = cargoAssembly,
@@ -791,6 +820,12 @@ namespace SailwindCoop.Runtime
             {
                 LastError = "Dedicated server returned an invalid world epoch.";
                 EndLink("invalid-world-epoch", LastError);
+                return;
+            }
+            if (!NativeContentAdmission.ConfirmGrant(_offeredNativeModRows, SailwindCoop.ModApi.ModApiRuntime.BuildHandshakeRecords(),
+                ack.EffectiveModApis, out string catalogError))
+            {
+                EndLink("native-content-admission-mismatch", catalogError);
                 return;
             }
             if (!_offeredCompleteNativeConsumption || !ack.CompleteNativeConsumption || !ack.NativeConsumptionV1 ||
@@ -937,6 +972,7 @@ namespace SailwindCoop.Runtime
             ServerPublicEndpoint = ack.PublicEndpoint ?? "";
             _lastKnownTemplateSha = ack.TemplateSha256 ?? "";
 
+            _acceptedNativeGrants = ack.EffectiveModApis;
             Bootstrap.OnHelloExtAck(ack, Send);
             if (StopOnTransferError()) return;
             SailwindCoop.ModApi.ModApiRuntime.OnWorldContentHandshake(ack.EffectiveModApis, ack.ServerFlags);

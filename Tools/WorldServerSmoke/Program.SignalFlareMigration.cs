@@ -14,6 +14,7 @@ internal static partial class Program
         var flare = MakeModRec(ModConsumable.ModGuid, ModRequirementPolicy.WorldCritical, ModConsumable.Schema,
             ModConsumable.PrefabFingerprint, ModConsumable.ModVersion);
         flare.ConfigFingerprint = ModConsumable.ConfigFingerprint;
+        flare.Flags |= NativeContentAdmission.LiveFlareStock;
         var legacy = MakeModRec(ModConsumable.ModGuid, ModRequirementPolicy.ClientOptional);
         var oldCap = new ModCapabilityEntry { Guid = ModConsumable.ModGuid, Version = "1.0.0" };
         var newCap = new ModCapabilityEntry { Guid = ModConsumable.ModGuid, Version = ModConsumable.ModVersion };
@@ -21,7 +22,8 @@ internal static partial class Program
         var db = new WorldDatabase();
         var bare = new ServerModCompatCoordinator(db, cfg);
         bool Check(ServerModCompatCoordinator compat, bool commit, params ModRegistrationRecord[] mods)
-            => compat.EvaluateClientModApis(newcomer.PlayerId, mods, cfg, null, commit, out _, out _, out _);
+            => compat.EvaluateClientModApis(newcomer.PlayerId, mods, cfg, null, commit, out _, out _, out _,
+                NativeContentAdmission.OfferCatalog(null,mods,NativeContentAdmission.SdkOffer));
         Assert(!ServerConfig.FromJson("{}").AddSignalFlaresConsumablesToWorld && !cfg.ToJson().Contains("AddSignalFlaresConsumablesToWorld"),
             "Migration must default off and be omitted from default config");
         Assert(Check(bare, true, legacy), "Legacy optional mod on a vanilla baseline");

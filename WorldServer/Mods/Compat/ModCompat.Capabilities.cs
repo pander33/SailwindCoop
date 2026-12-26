@@ -172,10 +172,48 @@ namespace SailwindCoop.WorldServer
                 detail = "This world contains server-authoritative Better Fishing lures. Update Sailwind Co-op and install Better Fishing 1.7.2 to join.";
                 return false;
             }
+            // This policy is based on canonical saved items, not the joining player's optional inventory.
+            bool worldKemy = ConfigNames(cfg, KemyNavigationWire.Guid), worldFlares = cfg.AddSignalFlaresConsumablesToWorld ||
+                ExplicitlyRequiresBoxedFlares(cfg);
+            if (_db != null)
+                foreach (var item in _db.Items.Values)
+                {
+                    if (item == null || item.Placement == ItemPlacementKind.Tombstone) continue;
+                    worldKemy |= KemyNavigationWire.IsPrefab(item.PrefabIndex);
+                    worldFlares |= ModConsumable.IsPrefab(item.PrefabIndex);
+                    if (worldKemy && worldFlares) break;
+                }
+            bool currentSdk = NativeContentAdmission.Certified(capabilities);
+            bool exactKemy = incomingById.TryGetValue(KemyNavigationWire.ModId, out var navigation) && KemyNavigationWire.Matches(navigation) &&
+                Array.Exists(capabilities ?? Array.Empty<ModCapabilityEntry>(), c => c != null &&
+                    string.Equals(c.Guid, KemyNavigationWire.Guid, StringComparison.OrdinalIgnoreCase) && c.Version == KemyNavigationWire.Version);
+            foreach (string spec in cfg.RequiredModGuids ?? new List<string>())
+            {
+                if (string.IsNullOrWhiteSpace(spec)) continue;
+                ParseRequiredSpec(spec, out string guid, out string version);
+                if (NativeContentAdmission.ReadMapQualifier(version, out uint expected, out string expectedVersion) &&
+                    (!currentSdk || !incomingByGuid.TryGetValue(guid, out var declared) || !NativeContentAdmission.MatchesMap(declared, guid, expected, expectedVersion)))
+                {
+                    reason = RejectReason.ModVersionMismatch;
+                    detail = "The imported world requires the verified native item catalog for " + guid + ". Install the matching mod and reload its native templates.";
+                    return false;
+                }
+            }
             var statuses = new ModWorldStatus[validatedList.Count];
             lock (_modApiLock)
             {
-                // A missing registration matters only when the operator added flares to this world.
+                if (worldKemy && !exactKemy)
+                {
+                    reason = RejectReason.ModVersionMismatch;
+                    detail = "This world requires Kemy's Navigation Tools. Install the matching Inclinometer.dll and navigation_suite_assets and reload the three navigation item templates.";
+                    return false;
+                }
+                if (worldFlares && (!incomingById.TryGetValue(ModConsumable.ModId, out var stock) || !NativeContentAdmission.LiveFlares(stock)))
+                {
+                    reason = RejectReason.ModVersionMismatch;
+                    detail = "This world requires Signal Flares 1.1.0 and all eight bound supply templates. Update Sailwind Co-op and reload the matching mod.";
+                    return false;
+                }
                 if (!incomingByGuid.ContainsKey(ModConsumable.ModGuid) &&
                     !ValidateSignalFlaresRegistration(incomingByGuid, out detail))
                 {
@@ -226,6 +264,12 @@ namespace SailwindCoop.WorldServer
                             : FormatRequiredModProblem("Missing required world mod", p);
                         return false;
                     }
+                    if (OpaqueNativePin(p))
+                    {
+                        reason = RejectReason.ModVersionMismatch;
+                        detail = FormatRequiredModProblem("Historical native catalog has no proven ID mapping; verify or migrate its saved IDs and explicitly release the old pin", p);
+                        return false;
+                    }
                     if (!ModRecordMatches(p, c, out string diffReason))
                     {
                         reason = RejectReason.ModVersionMismatch;
@@ -246,7 +290,8 @@ namespace SailwindCoop.WorldServer
                         return false;
                     }
                     bool adapterRuns = SynchronizesItself(c) && IsAdapterRunByAnotherPlayer(playerId, c.ModGuid);
-                    statuses[i] = ModWorldPolicy.Resolve(pinnedByGuid.ContainsKey(c.ModGuid) || IsAssignedByServer(c, cfg),
+                    statuses[i] = ModWorldPolicy.Resolve(pinnedByGuid.ContainsKey(c.ModGuid) || IsAssignedByServer(c, cfg) ||
+                        (worldKemy && c.ModId == KemyNavigationWire.ModId) || (worldFlares && c.ModId == ModConsumable.ModId),
                         c.Requirement, !adapterRuns && (!running || ModRecordMatches(active, c, out _)));
                     // An optional mod may differ in features, but its shared bytes have only one schema.
                     // A dry-run never becomes a reference: only an admitted, active player or stored rows do.
@@ -265,6 +310,19 @@ namespace SailwindCoop.WorldServer
                     {
                         reason = RejectReason.ModVersionMismatch;
                         detail = DescribeSyncOwnerMismatch(c, c.ModGuid, c.ModVersion, playerSynchronizesItself: true);
+                        return false;
+                    }
+                    if (statuses[i] == ModWorldStatus.Required && c.ModId == KemyNavigationWire.ModId && !exactKemy)
+                    {
+                        reason = RejectReason.ModVersionMismatch;
+                        detail = "The required Kemy's Navigation Tools catalog is missing or incompatible.";
+                        return false;
+                    }
+                    if (statuses[i] == ModWorldStatus.Required && ((currentSdk && NativeContentAdmission.Legacy(c) && c.PrefabFingerprint == 0) ||
+                        (NeedsNativeWitness(c) && (!currentSdk || (c.Flags & NativeContentAdmission.CatalogAware) == 0))))
+                    {
+                        reason = RejectReason.ModVersionMismatch;
+                        detail = FormatRequiredModProblem("Cannot verify the exact native prefab catalog; update the client and bind its templates", c);
                         return false;
                     }
                     if (c.ModId == ModConsumable.ModId && statuses[i] != ModWorldStatus.Inactive &&
@@ -287,10 +345,13 @@ namespace SailwindCoop.WorldServer
                         pin.Flags &= ~PinFollowsConfigFlag;
                         if (ConfigNames(cfg, c.ModGuid)) pin.Flags |= PinFollowsConfigFlag;
                         pins.Add(pin);
+                        if (NeedsNativeWitness(pin)) _db.Sidecars[NativeWitnessKey(pin.ModId)] = NativeWitness(pin);
                         pinsChanged = true;
                     }
                     if (pinsChanged)
                     {
+                        foreach (var old in _pinnedModApis)
+                            if (old != null && !pins.Exists(p => p.ModId == old.ModId)) _db.Sidecars.Remove(NativeWitnessKey(old.ModId));
                         _pinnedModApis = pins.ToArray();
                         _hasPinnedModApis = true;
                         SavePinnedCapabilities();
@@ -316,7 +377,10 @@ namespace SailwindCoop.WorldServer
                     if (plugins != null && plugins.HasEndpoint(c.ModId, out ushort epSchema) && epSchema == c.SchemaVersion)
                         nFlags |= 1u;
                     // Older protocol-143 builds can pin an arbitrary mod but cannot settle its purchases.
-                    if (ModConsumable.IsCompatible(c)) nFlags |= ModConsumable.NegotiatedFlag;
+                    if (NativeContentAdmission.LiveFlares(c)) nFlags |= ModConsumable.NegotiatedFlag | NativeContentAdmission.LiveFlareStock;
+                    if (currentSdk && NativeContentAdmission.Legacy(c) && c.PrefabFingerprint != 0) nFlags |= NativeContentAdmission.ExactLegacyMap;
+                    if (c.ModId == KemyNavigationWire.ModId && exactKemy && statuses[i] == ModWorldStatus.Required)
+                        nFlags |= KemyNavigationWire.Flag;
                     if (CompatibleLureAdapter(c)) nFlags |= SwapLureWire.Flag;
                     if (SealCrateNativeReady && SealCrateWire.IsCompatible(c) && ExactBetterFishing(capabilities) && _db?.RequiresNativeConsumption==true &&
                         (_db.RequiredDurableFeatures&DurableWorldFeatures.AtomicIntentV1)==0) nFlags |= SealCrateWire.Flag;
@@ -373,9 +437,10 @@ namespace SailwindCoop.WorldServer
                 reason = $"Simulation config mismatch for {FormatModName(expected)}. Match the host/server config and rejoin.";
                 return false;
             }
-            if (expected.PrefabFingerprint != actual.PrefabFingerprint)
+            if (expected.PrefabFingerprint != actual.PrefabFingerprint || (expected.PrefabFingerprint != 0 &&
+                NativeContentAdmission.Legacy(expected) != NativeContentAdmission.Legacy(actual)))
             {
-                reason = $"Prefab catalog mismatch for {FormatModName(expected)}. Verify matching mod versions.";
+                reason = $"Prefab catalog mismatch for {FormatModName(expected)}. Verify matching mod versions; migrate an older native catalog explicitly before changing its mapping.";
                 return false;
             }
             reason = "";
@@ -481,6 +546,13 @@ namespace SailwindCoop.WorldServer
                     if (string.IsNullOrEmpty(reqGuid) || IsNonRequirableClientExcludedGuid(reqGuid)) continue;
                     (explicitlyRequired ?? (explicitlyRequired = new HashSet<string>(StringComparer.OrdinalIgnoreCase))).Add(reqGuid);
 
+                    if (NativeContentAdmission.ReadMapQualifier(reqVersion, out uint expected, out string registeredVersion))
+                    {
+                        if (!NativeContentAdmission.Certified(hello.Capabilities) || !Array.Exists(hello.ClientModApis ?? Array.Empty<ModRegistrationRecord>(),
+                            row => NativeContentAdmission.MatchesMap(row, reqGuid, expected, registeredVersion)))
+                            (mismatchSpecs ?? (mismatchSpecs = new List<string>())).Add(reqGuid + " (imported native item catalog)");
+                        continue;
+                    }
                     if (!clientMap.TryGetValue(reqGuid, out ModCapabilityEntry clientEntry))
                     {
                         // A mod may register under a GUID other than its plugin's.
@@ -840,6 +912,7 @@ namespace SailwindCoop.WorldServer
                 ModCapabilityEntry entry = raw[i];
                 if (entry == null || string.IsNullOrWhiteSpace(entry.Guid)) continue;
                 string guid = entry.Guid.Trim();
+                if (NativeContentAdmission.SdkIdentity(guid)) continue; // runtime contract, not an installed mod
                 if (guid.Length > 256)
                 {
                     error = "Reported mod GUID exceeds length limit.";
@@ -869,6 +942,14 @@ namespace SailwindCoop.WorldServer
 
             list.Sort((a, b) => string.CompareOrdinal(a.Guid, b.Guid));
             return true;
+        }
+
+        internal static bool IsImportedNativeRequirement(string spec)
+        {
+            if (string.IsNullOrWhiteSpace(spec)) return false;
+            ParseRequiredSpec(spec, out string guid, out string version);
+            return string.Equals(guid, KemyNavigationWire.Guid, StringComparison.OrdinalIgnoreCase) ||
+                NativeContentAdmission.ReadMapQualifier(version, out _, out _);
         }
 
         internal static void ParseRequiredSpec(string spec, out string guid, out string version)

@@ -253,6 +253,7 @@ namespace SailwindCoop.Sync
         public bool TemplateReady => _cachedTemplateBytes != null;
         public bool BootstrapReady { get; private set; }
         public JoinBootstrapData LastBootstrap { get; private set; }
+        internal Func<JoinBootstrapData, string> NativeProjectionError;
         private List<ItemRecord> _deferredSceneItems;
 
         internal List<ItemRecord> TakeDeferredSceneItems()
@@ -628,6 +629,8 @@ namespace SailwindCoop.Sync
                 LastError = "Invalid world bootstrap identity or baseline.";
                 return false;
             }
+            string projectionError = NativeProjectionError?.Invoke(decoded);
+            if (projectionError != null) { LastError = projectionError; decoded = null; return false; }
             _refreshReceived = true;
             LastError = "";
             return true;
@@ -716,6 +719,8 @@ namespace SailwindCoop.Sync
             {
                 legacyGuestSource = GetLegacyGuestPersonalSource(decoded.WorldId, decoded.WorldEpoch, bootstrapPlayerId);
             }
+            string projectionError = NativeProjectionError?.Invoke(decoded);
+            if (projectionError != null) { LastError = projectionError; SendBootstrapFailure(send); return false; }
             LastBootstrap = decoded;
             _deferredSceneItems = null;
 

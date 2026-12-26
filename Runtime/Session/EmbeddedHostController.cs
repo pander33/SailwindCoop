@@ -874,8 +874,14 @@ namespace SailwindCoop.Runtime
 
             if (overrideConfig == null)
             {
+                // Preserve the imported (or explicitly configured) requirement verbatim, not a local version substitution.
+                var retainedNative = !resetExistingWorld && !standaloneFreshSeed ?
+                    cfg.RequiredModGuids?.FindAll(ServerModCompatCoordinator.IsImportedNativeRequirement) : null;
                 cfg.RequiredModGuids = BuildHostRequiredMods(
                     DedicatedModCapabilities.CollectLocalCapabilities(null), ModApi.ModApiRuntime.BuildHandshakeRecords());
+                if (retainedNative != null)
+                    foreach (var spec in retainedNative)
+                        if (!cfg.RequiredModGuids.Exists(s => string.Equals(s, spec, StringComparison.OrdinalIgnoreCase))) cfg.RequiredModGuids.Add(spec);
             }
 
             return cfg;

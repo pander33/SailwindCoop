@@ -135,7 +135,7 @@ internal static partial class Program
             IdentityPubKey = id.PublicKey,
             AuthSignature = sig,
             CachedTemplateSha256 = host.Checkpoints.TemplateSha256,
-            Capabilities = capabilities ?? Array.Empty<ModCapabilityEntry>(),
+            Capabilities = NativeContentAdmission.OfferCatalog(capabilities,clientModApis,ack0.EffectiveModFeatures),
             ClientModApis = clientModApis ?? Array.Empty<ModRegistrationRecord>(),
         };
         configureSignedHello?.Invoke(signedHello, ack0);
@@ -182,7 +182,7 @@ internal static partial class Program
             SchemaVersion = schema,
             Requirement = policy,
             PrefabFingerprint = prefabFp,
-            Flags = 1u,
+            Flags = 1u | NativeContentAdmission.CatalogAware, // current client with an explicit author fingerprint
         };
     }
 
@@ -327,7 +327,8 @@ internal static partial class Program
                 "Migrated SMC2 should preserve existing compat capability entries");
             Assert(migCoord.GetPinnedModApisSnapshot().Length == 0,
                 "Migrated SMC2 should not falsely report pinned ModApis yet");
-            Assert(migCoord.EvaluateClientModApis(id1.PlayerId, new[] { wcMod }, cfgNoPinSym, null, commitSessionPins: true, out _, out _, out _),
+            Assert(migCoord.EvaluateClientModApis(id1.PlayerId, new[] { wcMod }, cfgNoPinSym, null, commitSessionPins: true, out _, out _, out _,
+                NativeContentAdmission.OfferCatalog(null,new[]{wcMod},NativeContentAdmission.SdkOffer)),
                 "Migrated SMC2 with unset _hasPinnedModApis must allow initial client WorldCritical pin into SMC3");
             Assert(migCoord.GetPinnedModApisSnapshot().Length == 1 && migCoord.GetPinnedCapabilitiesSnapshot().Length == 1,
                 "Post-migration pin commit must write SMC3 while preserving migrated compat capabilities");

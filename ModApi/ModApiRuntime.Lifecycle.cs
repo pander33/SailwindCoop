@@ -26,7 +26,9 @@ namespace SailwindCoop.ModApi
                 Endpoints.ResetForDedicatedHandshake(effectiveModApis, localNetId, localPlayerId);
                 _dedicatedSupply = effectiveModApis != null && Array.Exists(effectiveModApis, e =>
                     e != null && e.ModId == ModConsumable.ModId && e.SchemaVersion == ModConsumable.Schema &&
-                    e.Requirement == ModRequirementPolicy.WorldCritical && (e.NegotiatedFlags & ModConsumable.NegotiatedFlag) != 0);
+                    e.Requirement == ModRequirementPolicy.WorldCritical &&
+                    (e.NegotiatedFlags & (ModConsumable.NegotiatedFlag | NativeContentAdmission.LiveFlareStock)) ==
+                    (ModConsumable.NegotiatedFlag | NativeContentAdmission.LiveFlareStock));
             }
             ForEachBinding(bindings => bindings.EndSession()); // The world sends all of its values again.
         }

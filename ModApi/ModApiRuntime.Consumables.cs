@@ -48,35 +48,48 @@ namespace SailwindCoop.ModApi
         internal static bool RegisterConsumablePrefabs(string guid, GameObject[] prefabs)
         {
             if (guid != ModConsumable.ModGuid) return RegisterWorldContentTemplates(guid, prefabs);
-            if (!HasConsumableRegistration(guid) || prefabs == null || prefabs.Length != 8) return false;
-            var directory = PrefabsDirectory.instance;
-            for (int i = 0; i < prefabs.Length; i++)
-            {
-                var item = prefabs[i];
-                int index = ModConsumable.FirstBox + i;
-                if (item == null || item.GetComponent<ShipItem>() == null ||
-                    item.GetComponent<SaveablePrefab>()?.prefabIndex != index) return false;
-                var all = directory != null ? directory.directory : null;
-                if (all != null && index < all.Length && all[index] != null && all[index] != item) return false;
-            }
-            // The product contract fingerprints stable slots and schema at registration,
-            // not translated display names discovered later while loading the menu.
+            // Drop old proof first. A failed scene rebind must never authorize the previous catalog.
+            _consumableTemplates = null;
+            if (!HasConsumableRegistration(guid) || !LiveConsumableTemplates(prefabs) || !StockOwnedByVendor(prefabs)) return false;
             if (SharedPrefabRegistry.RegisterCustomModPrefabs(guid, prefabs) == 0) return false;
             _consumableTemplates = (GameObject[])prefabs.Clone();
             return true;
         }
+
+        private static bool StockOwnedByVendor(GameObject[] templates)
+        {
+            // Fixed schema2: the vendor owns eight concrete objects. Another ShipItem in the
+            // correct ID (or with the same translated label) is not evidence of matching stock.
+            try
+            {
+                if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(ModConsumable.ModGuid, out var plugin) ||
+                    plugin?.Instance == null || plugin.Metadata.Version.ToString() != ModConsumable.ModVersion) return false;
+                var assembly = plugin.Instance.GetType().Assembly;
+                var type = assembly.GetType("SailwindSignalFlares.FlareSupply");
+                var find = assembly.GetType("SailwindSignalFlares.FlareCatalog")?.GetMethod("Find",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+                if (type == null || find == null) return false;
+                for (int i = 0; i < templates.Length; ++i)
+                    if (templates[i].GetComponent<ShipItem>().GetType() != type ||
+                        (find.Invoke(null, new object[] { ModConsumable.FirstBox + i }) as GameObject) != templates[i]) return false;
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
+
+        // The vendor can replace its loaded catalog on scene changes. Re-check at handshake/import,
+        // not every frame or from a stale registration bit.
+        private static bool VerifiedConsumableStock() => LiveConsumableTemplates(_consumableTemplates) && StockOwnedByVendor(_consumableTemplates);
+
+        private static bool LiveConsumableTemplates(GameObject[] templates) =>
+            templates != null && NativeContentBindings.Flares(PrefabsDirectory.instance, templates);
 
         internal static bool IsConsumableSessionReady(string guid)
         {
             if (guid != ModConsumable.ModGuid) return IsWorldContentReady(guid);
             if (!HasConsumableRegistration(guid) || _consumableTemplates == null ||
                 !_sessionStartedEmitted || !IsInSession || !GameState.playing || GameState.currentlyLoading) return false;
-            var dir = PrefabsDirectory.instance;
-            if (dir == null || dir.directory == null || dir.directory.Length < ModConsumable.FirstUnit + 4)
-                return false;
-            for (int i = 0; i < _consumableTemplates.Length; i++)
-                if (_consumableTemplates[i] == null || dir.directory[ModConsumable.FirstBox + i] != _consumableTemplates[i])
-                    return false;
+            if (!LiveConsumableTemplates(_consumableTemplates)) return false;
             var coop = CoopBehaviour.Instance;
             if (coop == null || coop.Items == null || !coop.Items.BaselineReady || coop.ClientAwaitingWorldSync) return false;
             return _dedicatedSupply;

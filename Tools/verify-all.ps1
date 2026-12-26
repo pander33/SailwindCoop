@@ -103,6 +103,10 @@ try {
         dotnet run --project Tools/PreparedMissionProjectionSmoke/PreparedMissionProjectionSmoke.csproj -c Release --nologo
     }
 
+    Invoke-Step 'Native content admission (Unity boundary)' {
+        dotnet run --project Tools/PrefabAdmissionSmoke/PrefabAdmissionSmoke.csproj -c Release --nologo
+    }
+
     Invoke-Step 'WorldServerSmoke' {
         dotnet run --project Tools\WorldServerSmoke\WorldServerSmoke.csproj -c Release --nologo
     }

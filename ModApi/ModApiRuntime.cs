@@ -830,9 +830,9 @@ namespace SailwindCoop.ModApi
         {
             lock (Sync)
             {
-                if (OrderedHandles.Count == 0)
-                    return Array.Empty<ModRegistrationRecord>();
-                var arr = new ModRegistrationRecord[OrderedHandles.Count];
+                bool kemy = OrderedHandles.Count < HelloExtMsg.MaxClientModApis &&
+                    !HandlesById.ContainsKey(KemyNavigationWire.ModId) && KemyNavigationCompat.Ready();
+                var arr = new ModRegistrationRecord[OrderedHandles.Count + (kemy ? 1 : 0)];
                 for (int i = 0; i < OrderedHandles.Count; i++)
                 {
                     ModHandle h = OrderedHandles[i];
@@ -853,7 +853,9 @@ namespace SailwindCoop.ModApi
                             (h.Spec.SynchronizesItself ? ModScopeWire.SelfSyncedRegistration : 0u) |
                             (ContentMods.ContainsKey(h.ModId) ? ModConsumable.WorldContentRegistrationFlag : 0u),
                     };
+                    ProveNativeContent(arr[i]);
                 }
+                if (kemy) arr[arr.Length - 1] = KemyNavigationWire.ProvenRegistration();
                 return arr;
             }
         }

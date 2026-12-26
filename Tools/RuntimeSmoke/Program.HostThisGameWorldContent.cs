@@ -475,6 +475,8 @@ internal static partial class Program
                     }
                 }
                 CheckContent(st);
+                Assert(File.ReadAllText(Path.Combine(cut.Stage, "server.config.json")).Contains("com.larsonlogistics.sailwind.navsuite@1.0.0"),
+                    "the transferred 830 item must persist its owner as a requirement before launching the server");
                 Assert(File.ReadAllBytes(Path.Combine(cut.Stage, catalogLeaf)).SequenceEqual(catalog), "stage discarded exact catalog bytes");
                 using (var next = M5SoloPrepareActivation(f, cut)) Assert(f.Deliver(next) == "Delivered", "catalogued delivery");
                 using (var next = M5SoloPrepareActivation(f, cut)) Assert(M5SoloActivate(f, next) == "Activated", "catalogued activation");

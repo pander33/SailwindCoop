@@ -287,7 +287,7 @@ namespace SailwindCoop.Runtime
             _crestWater = crestWater;
             _clock = clock;
 
-            Bootstrap = new ClientBootstrapSynthesizer();
+            Bootstrap = new ClientBootstrapSynthesizer { NativeProjectionError = CheckNativeProjection };
             Bubbles = new BubbleClientController(_authority, _boats, () => JoinTicket);
             Handovers = new VesselHandoverClient(_authority, _boats, Bubbles);
             FarBoats = new FarBoatRenderer(_authority);

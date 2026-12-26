@@ -317,6 +317,44 @@ internal static partial class Program
                 "a request, a broadcast, a scoped or an empty packet is no receipt");
         }));
 
+        string navDir = System.IO.Path.Combine(ResolveGameRootDir(FindRepoRoot()), "BepInEx", "plugins", "Kemys_Navigation_Tools");
+        string navDll = System.IO.Path.Combine(navDir, "Inclinometer.dll");
+        if (System.IO.File.Exists(navDll) && System.IO.File.Exists(System.IO.Path.Combine(navDir, "navigation_suite_assets")))
+            Test("Content admission vendor: exact installed Kemy DLL proves separate MonoBehaviour and three native registrations", () =>
+            {
+                string Digest(string file) { using var f=System.IO.File.OpenRead(file); using var h=System.Security.Cryptography.SHA256.Create();
+                    return BitConverter.ToString(h.ComputeHash(f)).Replace("-",""); }
+                Assert(Digest(navDll)=="3E9077E5E86D136FE4EB50BBFEF005E93A16724CA2289C3B1FF3254C6D51D7F5" &&
+                    Digest(System.IO.Path.Combine(navDir,"navigation_suite_assets"))=="5BAEDBCE0E62A68B6295BEA8683D111F8765A62445E12E90462014FF286AFC31",
+                    "metadata regression expects the audited Kemy release");
+                using var vendor=AssemblyDefinition.ReadAssembly(navDll);
+                var patch=vendor.MainModule.GetType("KemyNavTools.PreloadDirectoryPatch");
+                var setup=patch.Methods.Single(m=>m.Name=="Postfix").Body.Instructions;
+                Assert(vendor.MainModule.Mvid==new Guid("8b2287aa-4e2c-46b5-b0a2-d04f20dd6765"),"audited runtime module");
+                string[] roles={"Inclinometer","Compass","Binnacle"};
+                for(int i=0;i<roles.Length;i++)
+                {
+                    var physics=vendor.MainModule.GetType("KemyNavTools."+roles[i]+"Physics");
+                    var configure=vendor.MainModule.GetType("KemyNavTools."+roles[i]+"Setup").Methods.Single(m=>m.Name=="Configure").Body.Instructions;
+                    Assert(physics.BaseType.FullName=="UnityEngine.MonoBehaviour" && patch.Properties.Any(p=>p.Name==roles[i]+"PrefabRef") &&
+                        configure.Any(x=>x.Operand is GenericInstanceMethod g&&g.Name=="AddComponent"&&g.GenericArguments[0].FullName==physics.FullName) &&
+                        setup.Any(x=>x.Operand is int slot&&slot==830+i), "slot "+(830+i)+" is a native item with a separate vendor component, not a vendor ShipItem subclass");
+                }
+            });
+        Test("Content admission runtime: actual Signal Flares bridge declaration cannot advertise unbound stock", () => WithRuntimeAssembly(asm =>
+        {
+            var bridge = asm.GetType("SailwindCoop.ModApi.CoopModApiBridgeEntry", true);
+            uint id = (uint)bridge.GetMethod("RegisterMod").Invoke(null, new object[] {
+                "com.pander33.sailwind.signalflares", "Signal Flares", "1.1.0", (ushort)2, (byte)2, 0x53460208u });
+            Assert(id != 0, "exact schema-2 declaration");
+            var runtime = asm.GetType("SailwindCoop.ModApi.ModApiRuntime", true);
+            var rows = (Array)runtime.GetMethod("BuildHandshakeRecords", V5Static).Invoke(null, null);
+            var row = rows.Cast<object>().Single(r => (uint)r.GetType().GetField("ModId").GetValue(r) == id);
+            Assert((uint)row.GetType().GetField("PrefabFingerprint").GetValue(row) == 0 &&
+                ((uint)row.GetType().GetField("Flags").GetValue(row) & 0x8000u) == 0,
+                "registration without RegisterConsumablePrefabs must not advertise stock on a real built plugin");
+        }));
+
         Test("Signal Flares release version is independent of wire schema", () =>
         {
             using (var asm = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))

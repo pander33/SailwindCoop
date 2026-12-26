@@ -126,7 +126,8 @@ These mods were audited against Sailwind Co-op's sources and need no adapter:
 - **SailInfo** (`1.2.1`) — local winch/rudder/boat HUD; works accurately on clients because `BoatSync` restores kinematic boat velocity after each physics step.
 - **ModVersionChecker** (`1.3.3`) — local title-screen version notice; no menu hierarchy collision.
 - **Furniture Fix** (`1.1.3`) — local pickup/insert crouch gating; does not interfere with remote `ItemSync` cargo loading.
-- **Kemy's Navigation Tools** (`1.2.2`) — standard `ShipItem`/`ShipItemLight` prefabs and visual needle scripts; syncs natively when installed on all machines.
+- **Kemy's Navigation Tools:** the supported 1.2.2 package reports BepInEx version 1.0.0. Worlds containing its tools (native IDs 830, 831 and 832) require the matching `Inclinometer.dll`, `navigation_suite_assets`, and all three native template bindings on each client. The ordinary empty-world join does not require the mod. This verifies item admission, not two-player needle animation.
+- **Signal Flares 1.1.0:** worlds using boxed supplies require all eight native prefabs (24560 through 24567) before admitting a client. A plugin version or a declaration alone is not enough. On a missing-template error, match the installed mod and assets, resolve conflicting slot assignments and restart before retrying.
 - **Better Lanterns and Lights** (`1.1.3`) — local flicker visuals and belt lantern toggling via standard `ShipItemLight.OnAltActivate()` / `SetLight()`.
 - **SailCollisionFix** (`1.1.3`) — shipyard placement collision relaxation; final `SaveSailData` applies cleanly via `ShipyardSync`.
 - **Performance Tweaks** (`1.1.0`) — local CPU/rendering optimizations; compatible with `DirtSync`, `ItemSync` and `ShopSync`.
