@@ -625,12 +625,6 @@ namespace SailwindCoop.WorldServer
                 }
                 if (Config.OwnerBoundFinancedCargo) Economy.CollateralLocked = ModCompat.IsLoanLocked;
                 else if (_cargoTradeCatalog?.Credit != null) Economy.CollateralLocked = Economy.IsCargoCreditCollateral;
-                if (!offlineMaintenanceMode && Config.AddSignalFlaresConsumablesToWorld && ModCompat.ApplySignalFlaresConsumablesMigration())
-                {
-                    if (WriteAndPruneCheckpoint(adminBaseline: true) == null)
-                        throw new InvalidOperationException("Could not save the Signal Flares consumables world requirement.");
-                    EmitLog("[Mods] Added Signal Flares consumables to the required world mods. Rollback requires the pre-migration backup.");
-                }
                 if (!offlineMaintenanceMode) PrepareWorldContentCatalog();
                 if (!offlineMaintenanceMode && (NativeShelfCheckoutWal.IsEnabled(Database) ||
                     (Database.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) != 0)) ConfigureNativeShelfPilot();
@@ -641,6 +635,12 @@ namespace SailwindCoop.WorldServer
                 };
                 if (!offlineMaintenanceMode && !deferModSharingScan)
                     ModSharing.GetSnapshot(0L);
+                if (!offlineMaintenanceMode && ModCompat.SyncRequiredSignalFlaresPin())
+                {
+                    if (WriteAndPruneCheckpoint(adminBaseline: true) == null)
+                        throw new InvalidOperationException("Could not save the Signal Flares consumables world requirement.");
+                    EmitLog("[Mods] Synchronized Signal Flares consumables pin with server mod requirements.");
+                }
 
                 RestoreAtomicMissionOpenFences();
                 RestoreStagedPaidVesselWireFences();

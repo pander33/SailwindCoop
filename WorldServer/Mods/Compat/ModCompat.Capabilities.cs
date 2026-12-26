@@ -173,8 +173,7 @@ namespace SailwindCoop.WorldServer
                 return false;
             }
             // This policy is based on canonical saved items, not the joining player's optional inventory.
-            bool worldKemy = ConfigNames(cfg, KemyNavigationWire.Guid), worldFlares = cfg.AddSignalFlaresConsumablesToWorld ||
-                ExplicitlyRequiresBoxedFlares(cfg);
+            bool worldKemy = ConfigNames(cfg, KemyNavigationWire.Guid), worldFlares = ServerRequiresBoxedFlares(cfg);
             if (_db != null)
                 foreach (var item in _db.Items.Values)
                 {
@@ -215,7 +214,7 @@ namespace SailwindCoop.WorldServer
                     return false;
                 }
                 if (!incomingByGuid.ContainsKey(ModConsumable.ModGuid) &&
-                    !ValidateSignalFlaresRegistration(cfg, incomingByGuid, capabilities, out detail))
+                    !ValidateSignalFlaresRegistration(worldFlares, incomingByGuid, capabilities, out detail))
                 {
                     reason = RejectReason.ModVersionMismatch;
                     return false;
@@ -268,12 +267,6 @@ namespace SailwindCoop.WorldServer
                     {
                         reason = RejectReason.ModVersionMismatch;
                         detail = FormatRequiredModProblem("Historical native catalog has no proven ID mapping; verify or migrate its saved IDs and explicitly release the old pin", p);
-                        return false;
-                    }
-                    if (ModConsumable.IsCompatible(p) && p.ModVersion != c.ModVersion)
-                    {
-                        reason = RejectReason.ModVersionMismatch;
-                        detail = FormatRequiredModProblem("This world pins the exact Signal Flares release; install it or explicitly migrate the stopped world", p);
                         return false;
                     }
                     if (!ModRecordMatches(p, c, out string diffReason))
@@ -332,7 +325,7 @@ namespace SailwindCoop.WorldServer
                         return false;
                     }
                     if (c.ModId == ModConsumable.ModId && statuses[i] != ModWorldStatus.Inactive &&
-                        !ValidateSignalFlaresRegistration(cfg, incomingByGuid, capabilities, out detail))
+                        !ValidateSignalFlaresRegistration(worldFlares, incomingByGuid, capabilities, out detail))
                     {
                         reason = RejectReason.ModVersionMismatch;
                         return false;
@@ -762,7 +755,9 @@ namespace SailwindCoop.WorldServer
                     detail = $"Missing pinned mod: {p.Guid} ({p.Version}).";
                     return false;
                 }
-                if (!string.Equals(p.Version ?? "", c.Version ?? "", StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(p.Version ?? "", c.Version ?? "", StringComparison.OrdinalIgnoreCase) &&
+                    !(string.Equals(p.Guid, ModConsumable.ModGuid, StringComparison.OrdinalIgnoreCase) &&
+                      ModConsumable.IsBoxedVersion(p.Version) && ModConsumable.IsBoxedVersion(c.Version)))
                 {
                     detail = $"Pinned mod version mismatch for {p.Guid}: server requires {p.Version}, client has {c.Version}.";
                     return false;

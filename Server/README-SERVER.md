@@ -393,29 +393,12 @@ Add any of these to `server.config.json` only if needed; non-default values are 
 | `ModApiMaxBytesPerMod` | int | `2097152` | Maximum `ModStateStore` byte budget per mod (`2 MiB`, clamped `65536..15728640`). |
 | `ModApiMaxTotalBytes` | int | `15728640` | Maximum total `ModStateStore` byte budget across all mods (`15 MiB`, clamped `65536..15728640`). |
 
-### Adding boxed Signal Flares to an existing world
+### Adding or updating boxed Signal Flares on an existing world
 
-A world already pinned to a mod set (even an empty one) rejects extra world-critical items by default.
-1. Stop the server. Back up the **complete world directory**, active config and plugins. Use matching
-   SailwindCoop client and server builds that recognize the intended release; protocol number alone
-   is not proof of support. Install the same Signal Flares version on each client and in any mod-sharing catalog.
-2. In the active `server.config.json`, set `"AddSignalFlaresConsumablesToWorld": true`. To upgrade an existing
-   boxed 1.1.0 world, also set `"SignalFlaresConsumablesTargetVersion": "1.1.1"`. If `RequiredModGuids`
-   explicitly names the old version, replace just that entry with `com.pander33.sailwind.signalflares@1.1.1`.
-   Embedded loads `server.config.json` from the existing world's directory on **Continue**; its automatic
-   mod list is not migration consent. To keep or explicitly add the older catalog, use 1.1.0 instead.
-   Do not delete pins or saved items.
-3. Restart; hot reload and incoming clients cannot migrate a world. On an intact SMC3 baseline the server
-   updates only the Signal Flares API and inventory pins and checkpoints before accepting players.
-   Both boxed releases use schema 2 and the same eight IDs. A leftover migration flag **without** an exact
-   target keeps an existing boxed version unchanged. When adding to an existing baseline with no boxed pin
-   (including a visual-only 1.0.0 inventory), the default target is 1.1.1. A world with no baseline pins the
-   first matching live catalog and the rest of its required mod set on join.
-4. Join with the matching catalog, save and verify the supplies. Repeating startup is safe. The startup
-   flag may be disabled and `SignalFlaresConsumablesTargetVersion` removed after migration; keep any desired exact
-   `RequiredModGuids` requirement. Removing these settings does not remove a saved boxed catalog pin.
-   If a historical catalog and inventory disagree, migration refuses to guess; restore a matching backup.
-   To roll back, restore the complete matching backup and binaries together.
+Signal Flares works through `RequiredModGuids` (and `ShareMods` when `AutoRequireSharedClientMods` is enabled) just like every other mod — no separate migration flag is required.
+1. Stop the server, back up the world directory if desired, and install the desired compatible Signal Flares release (`1.1.0` or `1.1.1`) in your mod-sharing catalog and on clients.
+2. Add `com.pander33.sailwind.signalflares` (or `com.pander33.sailwind.signalflares@1.1.1` to require an exact version) to `RequiredModGuids` in `server.config.json`.
+3. Restart the server. On an intact SMC3 baseline, the server automatically synchronizes the Signal Flares pin and checkpoints before accepting players. Both boxed releases (`1.1.0` and `1.1.1`) share schema 2 and the same eight item IDs, so compatible patch releases interoperate seamlessly unless an exact `@version` is pinned in `RequiredModGuids`. If a historical catalog and inventory disagree, startup still fails closed until a matching backup is restored.
 
 ## Logs, Console & Remote Admin Commands
 

@@ -70,7 +70,6 @@ namespace SailwindCoop.WorldServer
         private bool IsAssignedByServer(ModRegistrationRecord row, ServerConfig cfg)
         {
             if (ConfigNames(cfg, row.ModGuid) || IsWorldContentRegistration(row)) return true;
-            if (_config.AddSignalFlaresConsumablesToWorld && row.ModId == ModConsumable.ModId) return true;
             if (string.Equals(row.ModGuid, CargoPriceGridProvider.EconomyOverhaulGuid, StringComparison.OrdinalIgnoreCase) &&
                 RequiresEconomyOverhaulAdapter(cfg)) return true;
             if (row.Requirement == ModRequirementPolicy.ClientOptional) return false;

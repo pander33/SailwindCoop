@@ -75,7 +75,7 @@ internal static partial class Program
         Test("Signal Flares refuses contradictory historical catalog and inventory", TestSignalFlaresMixedBaseline);
         Test("Content admission: Signal Flares declaration alone cannot enable supplies", () =>
         {
-            var cfg = new ServerConfig { AddSignalFlaresConsumablesToWorld = true };
+            var cfg = new ServerConfig { RequiredModGuids = new System.Collections.Generic.List<string> { ModConsumable.ModGuid } };
             var c = new ServerModCompatCoordinator(new WorldDatabase(), cfg);
             Assert(!c.EvaluateClientModApis(Guid.NewGuid(), new[] { Stock(false) }, cfg, null, false, out _, out var why, out _) &&
                 why.Contains("Signal Flares"), "static fingerprint admitted without live template readiness: " + why);

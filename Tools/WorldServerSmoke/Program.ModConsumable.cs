@@ -10,7 +10,11 @@ internal static partial class Program
 {
     private static void TestModConsumableRoute(string tempRoot)
     {
-        var config = new ServerConfig { WorldId = "consumable-wire", Port = 0, UseRealStarterWorld = false, ShareMods = false, AddSignalFlaresConsumablesToWorld = true };
+        var config = new ServerConfig
+        {
+            WorldId = "consumable-wire", Port = 0, UseRealStarterWorld = false, ShareMods = false,
+            RequiredModGuids = new List<string> { ModConsumable.ModGuid },
+        };
         var mod = MakeModRec(ModConsumable.ModGuid, ModRequirementPolicy.WorldCritical, ModConsumable.Schema,
             ModConsumable.PrefabFingerprint, ModConsumable.ModVersion);
         mod.ConfigFingerprint = ModConsumable.ConfigFingerprint;
@@ -131,7 +135,8 @@ internal static partial class Program
         var admin = IdentityCrypto.GenerateIdentity();
         var config = new ServerConfig
         {
-            WorldId = "consumable-debug-admin", Port = 0, UseRealStarterWorld = false, ShareMods = false, AddSignalFlaresConsumablesToWorld = true,
+            WorldId = "consumable-debug-admin", Port = 0, UseRealStarterWorld = false, ShareMods = false,
+            RequiredModGuids = new List<string> { ModConsumable.ModGuid },
             AdminIds = new List<string> { admin.PlayerId.ToString("N") },
         };
         var transport = new ModApiSmokeTransport();
@@ -192,7 +197,8 @@ internal static partial class Program
         var guest = IdentityCrypto.GenerateIdentity();
         var guestConfig = new ServerConfig
         {
-            WorldId = "consumable-debug-guest", Port = 0, UseRealStarterWorld = false, ShareMods = false, AddSignalFlaresConsumablesToWorld = true,
+            WorldId = "consumable-debug-guest", Port = 0, UseRealStarterWorld = false, ShareMods = false,
+            RequiredModGuids = new List<string> { ModConsumable.ModGuid },
         };
         var guestTransport = new ModApiSmokeTransport();
         using (var host = new WorldServerHost(Path.Combine(tempRoot, "consumable-debug-guest"), guestTransport, guestConfig))
@@ -217,7 +223,8 @@ internal static partial class Program
         var position = EconomyEngine.MerchantAnchor(0);
         var config = new ServerConfig
         {
-            WorldId = "debug-spawn-non-leader", Port = 0, UseRealStarterWorld = false, ShareMods = false, AddSignalFlaresConsumablesToWorld = true,
+            WorldId = "debug-spawn-non-leader", Port = 0, UseRealStarterWorld = false, ShareMods = false,
+            RequiredModGuids = new List<string> { ModConsumable.ModGuid },
             AdminIds = new List<string>(),
         };
         var guestId = IdentityCrypto.GenerateIdentity();
