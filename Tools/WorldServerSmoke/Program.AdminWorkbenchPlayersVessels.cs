@@ -1,0 +1,86 @@
+using System;
+using System.IO;
+using System.Linq;
+using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
+using UnityEngine;
+
+internal static partial class Program
+{
+    private static void TestAdminWorkbenchPlayersVessels(string root)
+    {
+        string world = Path.Combine(root, "admin-workbench-roster");
+        var cfg = new ServerConfig { WorldId = "admin-roster", Port = 0, CrewMode = "solo_teams" };
+        using (var host = new WorldServerHost(world, new NullTransport(), cfg))
+        {
+            var owner = host.Database.GetOrCreatePlayer(Guid.NewGuid(), "Ada", "");
+            var guest = host.Database.GetOrCreatePlayer(Guid.NewGuid(), "Bea", "");
+            var vessel = host.Database.Vessels.Values.First();
+            vessel.OwnerCrewId = owner.CrewId;
+            vessel.OriginalOwnerPlayerId = owner.PlayerId;
+            vessel.HullDamage = 0.6f;
+            vessel.WaterLevel = 0.3f;
+
+            var page = host.AdminRosterPlayers(AdminRosterWire.ReadQuery(AdminRosterWire.EncodeQuery(0, 1, "Bea")));
+            Assert(page.Total == 1 && page.Rows.Length == 1 && page.Rows[0].Id == guest.PlayerId &&
+                !page.Rows[0].Online, "A4 stable player list filters records, offline marked separately");
+            Assert(AdminRosterWire.ReadPlayers(AdminRosterWire.WritePlayers(page)).Rows[0].Id == guest.PlayerId,
+                "A4 player page round trip preserves identity");
+            var boats = host.AdminRosterVessels(AdminRosterWire.ReadQuery(AdminRosterWire.EncodeQuery(0, 1, vessel.VesselId.ToString("N"))));
+            Assert(boats.Total == 1 && boats.Rows[0].Id == vessel.VesselId &&
+                boats.Rows[0].Generation == vessel.Generation && boats.Rows[0].OwnerId == owner.PlayerId,
+                "A4 vessel card exact identity, ownership and generation");
+            Assert(AdminRosterWire.ReadVessels(AdminRosterWire.WriteVessels(boats)).Rows[0].Id == vessel.VesselId,
+                "A4 vessel page round trip");
+            bool rejected = false;
+            try { AdminRosterWire.ReadQuery(AdminRosterWire.EncodeQuery(0, 10, "") .Concat(new byte[] { 1 }).ToArray()); }
+            catch (InvalidDataException) { rejected = true; }
+            Assert(rejected, "A4 trailing payload bytes rejected");
+
+            var target = AdminRosterWire.ReadTarget(AdminRosterWire.EncodeTarget(vessel.VesselId, vessel.Generation, reason: "testing"));
+            Guid op = Guid.NewGuid();
+            var preview = host.AdminRosterPrepare("vessels.repair", target, op);
+            Assert(preview.Preview.Blocked.Length == 0 && vessel.HullDamage == 0.6f,
+                "A4 repair preview is read only");
+            vessel.Generation++;
+            Assert(!host.AdminRosterApply(preview).Applied && vessel.HullDamage == 0.6f,
+                "A4 changed vessel generation invalidates preview");
+            target.Generation = vessel.Generation;
+            preview = host.AdminRosterPrepare("vessels.repair", target, op);
+            Assert(host.AdminRosterApply(preview).Applied && vessel.HullDamage == 0 && vessel.WaterLevel == 0.3f,
+                "A4 repair uses existing domain transaction and preserves water");
+            Assert(EconomyEngine.FindAdminReceipt(host.Database, op.ToString("N")) != null,
+                "A4 repair receipt durable through existing WAL");
+            var unknown = host.AdminRosterPrepare("vessels.purge", target, Guid.NewGuid());
+            Assert(unknown.Preview.Blocked.Length != 0, "A4 hard purge is never an online operation");
+        }
+        TestAdminWorkbenchNativeSpawn(root);
+    }
+    private static void TestAdminWorkbenchNativeSpawn(string root)
+    {
+        string world=Path.Combine(root,"admin-workbench-spawn");
+        var cfg=new ServerConfig{WorldId=Guid.NewGuid().ToString("N"), Port=0, CrewMode="solo_teams"};
+        using(var host=new WorldServerHost(world,new NullTransport(),cfg,prelockedCheckpoints:null,standardStandaloneWorlds:true))
+        {
+            var owner=host.Database.GetOrCreatePlayer(Guid.NewGuid(),"Spawn owner","");
+            // Spawn is exact native only, and the same operation returns a retained receipt.
+            int surveyed = host.Ports.GetAllPorts().First(p=>host.Ports.HasSurveyedAnchorage(p.PortIndex)).PortIndex;
+            var spawnRequest = new AdminNativeVesselSpawn
+            {
+                PrefabIndex=10, TemplateSceneIndex=10, GameBuild="1.0.7", AssemblyHash=SailwindBuildProfile.Assembly107,
+                CrewId=owner.CrewId, OwnerId=owner.PlayerId, PortIndex=surveyed
+            };
+            var spawnOp=Guid.NewGuid();
+            var spawnedPreview=host.AdminRosterPrepareSpawn(spawnRequest,spawnOp);
+            Assert(spawnedPreview.Preview.Blocked.Length==0,"A4 native spawn has surveyed berth and exact mapped proof");
+            var denied=AdminNativeVesselSpawnWire.Decode(AdminNativeVesselSpawnWire.Encode(spawnRequest));
+            denied.TemplateSceneIndex=20;
+            Assert(host.AdminRosterPrepareSpawn(denied,Guid.NewGuid()).Preview.Blocked.Length!=0,"A4 different template refused");
+            int before=host.Database.Vessels.Count;
+            var spawned=host.AdminRosterApplySpawn(spawnedPreview);
+            Assert(spawned.Applied && host.Database.Vessels.Count==before+1,"A4 spawn commits one clone");
+            Assert(host.AdminRosterApplySpawn(spawnedPreview).Applied && host.Database.Vessels.Count==before+1,"A4 spawn replay no duplicate");
+            Assert(EconomyEngine.FindAdminReceipt(host.Database,spawnOp.ToString("N"))!=null,"A4 spawn stored receipt");
+        }
+    }
+}

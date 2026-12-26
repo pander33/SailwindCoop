@@ -537,6 +537,7 @@ namespace SailwindCoop.WorldServer
             GrantCoopGuideBelt = 58,
             CompleteInitialSpawnWithLegacyCharacter = 59,
             AdminSpawnBatch = 60,
+            AdminNativeVesselSpawn = 61,
             AdminQuarantine = 62,
         }
 
