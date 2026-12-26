@@ -465,6 +465,7 @@ namespace SailwindCoop.WorldServer
                  Math.Max(1u, sp.Revision) < existing.ItemRevision ||
                  existing.Placement == ItemPlacementKind.PlayerBelt || Database.IsItemAnchoredToStoredVessel(existing)))
                 return false;
+            if (sp.Details?.Hammock != null && !HammockSaveLedger.HasRoom(Database)) { EmitLog(HammockSaveLedger.CapacityError); return false; }
             PreserveSwapLureScalars(existing, stateBubble, sp.Revision, ref sp.Amount, ref sp.Health);
             if (existing?.NativeConsumeRevision > 0 && sp.Revision <= existing.NativeConsumeRevision &&
                 !KeepSoupRecipeOnPose(existing, sp.PrefabIndex, sp.Details, ref sp.Amount, ref sp.Health) &&
@@ -860,6 +861,7 @@ namespace SailwindCoop.WorldServer
             uint iid = unchecked((uint)st.InstanceId);
             if (BlocksNativeLampPlacement(iid) || !CanPlaceInCrate(stateBubble, st.InstanceId, st.CrateId)) return false;
             Database.Items.TryGetValue(iid, out ItemRecord rec);
+            if (st.Details?.Hammock != null && !HammockSaveLedger.HasRoom(Database)) { EmitLog(HammockSaveLedger.CapacityError); return false; }
             bool orderedItemState = delivery == DeliveryMethod.ReliableOrdered && channel == PeerExt.InteractiveChannel;
             bool preserveWaterOnBelt = IsNativeWaterBeltAfterImage(rec, leaderSess, holderSess, stateBubble, st, orderedItemState, out var waterBelt);
             bool preserveWater = preserveWaterOnBelt ||

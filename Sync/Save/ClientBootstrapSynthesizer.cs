@@ -836,9 +836,14 @@ namespace SailwindCoop.Sync
 
         internal static SaveContainer SynthesizeSaveContainer(byte[] templateBytes, JoinBootstrapData bootstrap,
             List<ItemRecord> deferredSceneItems)
+            => SynthesizeSaveContainerCore(templateBytes, bootstrap, deferredSceneItems, true);
+
+        private static SaveContainer SynthesizeSaveContainerCore(byte[] templateBytes, JoinBootstrapData bootstrap,
+            List<ItemRecord> deferredSceneItems, bool coldJoin)
         {
             SaveContainer container = DeserializeOrCreateTemplate(templateBytes);
             if (bootstrap == null) return container;
+            if (coldJoin) StripOldHammockTemplateState(container);
 
             ResetPersonalState(container);
             if (container.modData == null)
@@ -1430,7 +1435,7 @@ namespace SailwindCoop.Sync
             ClimateStateMsg climate = null, WorldDatabase managedSave = null)
         {
             JoinBootstrapData filtered = bootstrap != null ? FilterBootstrapWithoutDynamicClones(bootstrap) : null;
-            SaveContainer container = SynthesizeSaveContainer(templateBytes, filtered);
+            SaveContainer container = SynthesizeSaveContainerCore(templateBytes, filtered, null, false);
             container.currencyRates = VanillaExportState.ExportCurrencyRates(authoritativeRates, importedCurrencyRates, container.currencyRates);
             // The vanilla market snapshot changes throughout a session while the
             // profile-side FX may still be the original import. Prefer current FX.
@@ -1625,9 +1630,18 @@ namespace SailwindCoop.Sync
             container.marketsSupply = supply;
         }
 
+        private static void StripOldHammockTemplateState(SaveContainer container)
+        {
+            string prefix=HangingHammocksCompat.NativeSavePrefix;
+            if (string.IsNullOrEmpty(prefix) || container.modData==null || container.savedPrefabs==null) return;
+            foreach(var row in container.savedPrefabs)
+                if(row!=null && row.instanceId>0 && row.prefabIndex>0)
+                    container.modData.Remove(prefix+row.instanceId.ToString(CultureInfo.InvariantCulture));
+        }
+
         private static void ApplyManagedHammockSave(SaveContainer container, WorldDatabase db)
         {
-            if (db == null || (!db.Sidecars.ContainsKey(HammockSaveLedger.Key) && !db.Sidecars.ContainsKey(HammockSaveLedger.IncompleteKey))) return;
+            if (db == null) return;
             var native = new Dictionary<uint,int>();
             if (container.savedPrefabs != null)
                 foreach (var row in container.savedPrefabs)

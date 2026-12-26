@@ -386,8 +386,9 @@ namespace SailwindCoop.WorldServer
             bool changed = false;
             if (!_compatItemDetails.TryGetValue(itemId, out PersistedCompatItemDetails entry))
             {
-                if ((!hasHammock || details.Hammock.Length == 0) && !hasOvenDoor)
-                    return;
+                // New hammock state is exclusively durable in the reserved projection.
+                // Do not allocate a second legacy sidecar for this adapter alone.
+                if (!hasOvenDoor) return;
                 if (_compatItemDetails.Count >= MaxEntriesPerMap) return;
                 entry = new PersistedCompatItemDetails();
                 _compatItemDetails[itemId] = entry;
@@ -395,9 +396,9 @@ namespace SailwindCoop.WorldServer
             }
             if (hasHammock)
             {
-                string nextHammock = details.Hammock.Length > ItemDetails.MaxHammockLength
-                    ? details.Hammock.Substring(0, ItemDetails.MaxHammockLength)
-                    : details.Hammock;
+                // The exact projection supersedes any historical legacy value.
+                // Retain legacy oven-door state but no duplicate hammock state.
+                string nextHammock = null;
                 if (!string.Equals(entry.Hammock, nextHammock, StringComparison.Ordinal))
                 {
                     entry.Hammock = nextHammock;

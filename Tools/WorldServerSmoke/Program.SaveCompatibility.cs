@@ -104,10 +104,10 @@ internal static partial class Program
             var db=WorldDatabase.CreateDefault("hammock-restart"); var cfg=new ServerConfig();
             db.Items[117]=new ItemRecord{ItemId=117,PrefabIndex=100,Placement=ItemPlacementKind.WorldShore};
             db.Items[118]=new ItemRecord{ItemId=118,PrefabIndex=100,Placement=ItemPlacementKind.WorldShore};
-            var publicData=HammockSaveLedger.SeedForSolo(db,"vendor.hung.",
+            HammockSaveLedger.SeedForSolo(db,"vendor.hung.",
                 new Dictionary<string,string>{{"vendor.hung.117","old"},{"vendor.hung.999","not an item"},{"vendor.hung.private","opaque"}},
                 new Dictionary<uint,int>{{117,100},{118,100}});
-            Assert(publicData.Count==1 && publicData["vendor.hung.117"]=="old","only the exact native instance enters first load");
+            Assert(HammockSaveLedger.Read(db).Count==1 && HammockSaveLedger.Read(db)[117].State=="old","only exact native instance enters authoritative baseline");
             var c=new ServerModCompatCoordinator(db,cfg);
             Assert(c.TryGetCompatItemDetails(117,out var seeded,out _) && seeded=="old","authoritative initial geometry before first Playing");
             c.RecordCompatItemDetails(117,new ItemDetails{Hammock=""});
@@ -126,8 +126,49 @@ internal static partial class Program
             HammockSaveLedger.ApplyNative(restarted,output,new Dictionary<uint,int>{{117,100},{118,100}},null);
             Assert(output["vendor.hung.117"]=="rehung" && output["vendor.hung.118"]=="opaque" && output["another.117"]=="opaque","rehang updates only observed native key");
             c.RecordCompatItemDetails(117,new ItemDetails{Hammock=""});
+            foreach(var placement in new[]{ItemPlacementKind.PlayerBelt,ItemPlacementKind.Container})
+            {
+                restarted.Items[117].Placement=placement;
+                Assert(!c.BuildBaselineMessages().Select(x=>x.Message).OfType<ItemStateMsg>().Any(x=>x.InstanceId==117),"no global stowed placement packet");
+                output["vendor.hung.117"]="old";
+                HammockSaveLedger.ApplyNative(restarted,output,new Dictionary<uint,int>{{117,100}},null);
+                Assert(!output.ContainsKey("vendor.hung.117") && output["another.117"]=="opaque","stowed tombstone applies locally");
+            }
+            output["vendor.hung.117"]="rehung";
             HammockSaveLedger.ApplyNative(restarted,output,new Dictionary<uint,int>{{117,99}},null);
             Assert(output["vendor.hung.117"]=="rehung","different prefab does not inherit tombstone");
+        });
+        Test("Save compatibility C09: full effective checkpoint sidecar capacity is never exceeded", () =>
+        {
+            var db=WorldDatabase.CreateDefault("hammock-full");
+            while(CheckpointWriter.HasSidecarRoom(db,1)) db.Sidecars["test:"+db.Sidecars.Count]=new byte[]{0};
+            int before=db.Sidecars.Count;
+            var rows=new Dictionary<uint,HammockSaveLedger.Row>{{117,new HammockSaveLedger.Row{Prefab=100,State=""}}};
+            Assert(!HammockSaveLedger.Write(db,rows),"full world refuses a new ledger");
+            Assert(db.Sidecars.Count==before && CheckpointWriter.HasSidecarRoom(db,0),"full world must not allocate an uncheckpointable ledger");
+            var second=WorldDatabase.CreateDefault("hammock-full-existing");
+            HammockSaveLedger.CaptureNativePrefix(second,"vendor.hung.");
+            HammockSaveLedger.Write(second,rows);
+            while(CheckpointWriter.HasSidecarRoom(second,1)) second.Sidecars["test:"+second.Sidecars.Count]=new byte[]{0};
+            before=second.Sidecars.Count;
+            rows[117].State="rehung"; Assert(HammockSaveLedger.Write(second,rows),"reserved slot remains writable");
+            Assert(second.Sidecars.Count==before && HammockSaveLedger.Read(second)[117].State=="rehung","existing reserved ledger updates at exact cap");
+            second.Items[119]=new ItemRecord{ItemId=119,PrefabIndex=100,Placement=ItemPlacementKind.WorldShore};
+            var coordinator=new ServerModCompatCoordinator(second,new ServerConfig());
+            coordinator.RecordCompatItemDetails(119,new ItemDetails{Hammock="new"});
+            Assert(second.Sidecars.Count==before && CheckpointWriter.HasSidecarRoom(second,0) &&
+                HammockSaveLedger.Read(second)[119].State=="new","real mutation does not allocate the old duplicate sidecar");
+            try { HammockSaveLedger.ApplyNative(db,new Dictionary<string,string>(),new Dictionary<uint,int>(),"vendor.hung.");
+                throw new Exception("native writeback at exact cap did not fail safely"); }
+            catch(InvalidDataException ex){Assert(ex.Message.Contains("sidecar"),"explicit capacity error");}
+            string large=new string((char)0x3042,512);
+            var oversized=Enumerable.Range(1,11100).ToDictionary(i=>(uint)i,i=>new HammockSaveLedger.Row{Prefab=100,State=large});
+            Assert(!HammockSaveLedger.Write(second,oversized) && second.Sidecars.Count==before &&
+                CheckpointWriter.HasSidecarRoom(second,0) && HammockSaveLedger.Read(second)[119].State=="new",
+                "overflow marks the existing record without adding a key or erasing prior rows");
+            try { HammockSaveLedger.ApplyNative(second,new Dictionary<string,string>(),new Dictionary<uint,int>(),null);
+                throw new Exception("incomplete projection did not refuse writeback"); }
+            catch(InvalidDataException ex){Assert(ex.Message.Contains("durable bound"),"explicit incomplete error");}
         });
         foreach (var size in new[]{ 0, 256, 257 })
         {

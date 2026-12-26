@@ -363,7 +363,40 @@ internal static partial class Program
                 ["disk-wins"] = "disk", ["live-wins"] = "disk",
             }, initialFx)));
 
+            // The old neutral template may contain original public geometry. Cold
+            // rejoin must never reload it; the server's current baseline owns it.
             const BindingFlags allCompat = BindingFlags.Static|BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
+            var hammockAdapter=plugin.GetType("SailwindCoop.Sync.HangingHammocksCompat",true);
+            var adapterReady=hammockAdapter.GetField("_adapterReady",allCompat);
+            var adapterPrefix=hammockAdapter.GetField("_keyPrefix",allCompat);
+            var beforeReady=adapterReady.GetValue(null); var beforePrefix=adapterPrefix.GetValue(null);
+            try
+            {
+                adapterReady.SetValue(null,true); adapterPrefix.SetValue(null,"vendor.hung.");
+                // A new imported hung geometry is seeded server-side, never in the immutable template.
+                var templateBuilder=pack.GetMethod("BuildNeutralTemplateBytes",allCompat);
+                // Simulate the former world-space item row in a cached old template; the authoritative bootstrap now puts it in belt slot 1.
+                prefab.GetField("inventorySlot").SetValue(item,-1);
+                byte[] staleTemplate;
+                try { staleTemplate=Bytes(source); } finally { prefab.GetField("inventorySlot").SetValue(item,1); }
+                var pristine=(byte[])templateBuilder.Invoke(null,new object[]{staleTemplate,source,false});
+                using(var pristineStream=new MemoryStream(pristine))
+                {
+                    var pristineSave=new BinaryFormatter().Deserialize(pristineStream);
+                    Assert(!((Dictionary<string,string>)modField.GetValue(pristineSave)).ContainsKey("vendor.hung.721"),"C09: new template does not embed historical managed geometry");
+                }
+                var raw=(byte[])db.GetMethod("BuildJoinBootstrapRaw").Invoke(loaded,new object[]{player,1L,false});
+                var decoded=plugin.GetType("SailwindCoop.WorldServer.JoinBootstrapCodec",true).GetMethod("Decode").Invoke(null,new object[]{raw});
+                // Old world row still carries its hung key, plus unrelated opaque data.
+                var synth=plugin.GetType("SailwindCoop.Sync.ClientBootstrapSynthesizer",true);
+                var cold=synth.GetMethods(allCompat).Single(x=>x.Name=="SynthesizeSaveContainer" && x.GetParameters().Length==2).Invoke(null,new object[]{staleTemplate,decoded});
+                var beltRow=((System.Collections.IList)prefabs.GetValue(cold)).Cast<object>().Single(x=>(int)prefab.GetField("instanceId").GetValue(x)==721);
+                Assert((int)prefab.GetField("inventorySlot").GetValue(beltRow)==1,"old world row reconstructed as current owner belt");
+                var coldData=(Dictionary<string,string>)modField.GetValue(cold);
+                Assert(!coldData.ContainsKey("vendor.hung.721") && coldData["other.721"]=="opaque",
+                    "C09: rejoining belt/container must not resurrect stale native template state");
+            }
+            finally { adapterReady.SetValue(null,beforeReady);adapterPrefix.SetValue(null,beforePrefix); }
             var ledger = plugin.GetType("SailwindCoop.WorldServer.HammockSaveLedger",true);
             ledger.GetMethod("CaptureNativePrefix",allCompat).Invoke(null,new object[]{loaded,"vendor.hung."});
             var coordinator = plugin.GetType("SailwindCoop.WorldServer.ServerModCompatCoordinator",true);

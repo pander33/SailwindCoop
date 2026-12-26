@@ -753,7 +753,10 @@ namespace SailwindCoop.WorldServer
             }
         });
 
-        private void SaveCompatItemDetails() => WriteSidecar(SidecarItemDetails, w =>
+        private void SaveCompatItemDetails()
+        {
+            if (!_db.Sidecars.ContainsKey(SidecarItemDetails) && !CheckpointWriter.HasSidecarRoom(_db,1)) return;
+            WriteSidecar(SidecarItemDetails, w =>
         {
             var live = new List<KeyValuePair<uint, PersistedCompatItemDetails>>(_compatItemDetails.Count);
             foreach (var kv in _compatItemDetails)
@@ -771,7 +774,8 @@ namespace SailwindCoop.WorldServer
                 w.Write(live[i].Value.Hammock ?? "");
                 w.Write(live[i].Value.OvenDoor);
             }
-        });
+            });
+        }
 
         private void LoadCompatItemDetails() => ReadSidecar(SidecarItemDetails, r =>
         {

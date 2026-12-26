@@ -882,8 +882,24 @@ namespace SailwindCoop.WorldServer
         private bool TryCompleteJoinCapabilities(WorldClientSession session, HelloExtMsg hello,
             ServerModCatalogSnapshot currentCatalog, bool commitPins)
         {
+            // The adapter publishes native state which must survive a checkpoint.
+            // Reserve its one sidecar at admission (old worlds can be exactly full).
+            bool managedHammock = Array.Exists(hello.Capabilities ?? Array.Empty<ModCapabilityEntry>(),
+                row => row != null && string.Equals(row.Guid,HammockSaveLedger.Guid,StringComparison.OrdinalIgnoreCase));
+            if (managedHammock && !HammockSaveLedger.HasRoom(Database))
+            {
+                DisconnectJoinPeer(session.SessionId,RejectReason.SessionLocked,HammockSaveLedger.CapacityError);
+                _sessionsById.Remove(session.SessionId);
+                return false;
+            }
             if (ModCompat == null || ModCompat.EvaluateCapabilities(hello, Config, out RejectReason modReject,
-                out string modDetail, out _, commitPins: commitPins)) return true;
+                out string modDetail, out _, commitPins: commitPins))
+            {
+                if (!managedHammock || !commitPins || HammockSaveLedger.TryReserve(Database)) return true;
+                DisconnectJoinPeer(session.SessionId,RejectReason.SessionLocked,HammockSaveLedger.CapacityError);
+                _sessionsById.Remove(session.SessionId);
+                return false;
+            }
 
             if (currentCatalog != null)
                 modDetail = currentCatalog.EnrichProblemText(modDetail);

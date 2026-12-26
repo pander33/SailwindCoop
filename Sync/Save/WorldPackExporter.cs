@@ -389,10 +389,10 @@ namespace SailwindCoop.Sync
             var nativePrefabIds = new Dictionary<uint,int>();
             if (source.savedPrefabs != null)
                 foreach (var row in source.savedPrefabs)
-                    if (row != null && row.instanceId > 0 && row.prefabIndex > 0 && !CoopProfile.IsPersonalBelt(row))
+                    if (row != null && row.instanceId > 0 && row.prefabIndex > 0 && row.crateId <= 0 && !CoopProfile.IsPersonalBelt(row))
                         nativePrefabIds[(uint)row.instanceId]=row.prefabIndex;
-            var publicHammocks = HammockSaveLedger.SeedForSolo(db,HangingHammocksCompat.NativeSavePrefix,source.modData,nativePrefabIds);
-            neutralTemplate = BuildNeutralTemplateBytes(rawSourceBytes, source, intendedPrivateRecipient != Guid.Empty,publicHammocks);
+            HammockSaveLedger.SeedForSolo(db,HangingHammocksCompat.NativeSavePrefix,source.modData,nativePrefabIds);
+            neutralTemplate = BuildNeutralTemplateBytes(rawSourceBytes, source, intendedPrivateRecipient != Guid.Empty);
             afterTemplate?.Invoke();
             db.IsNewWorld = false;
             db.StartRegion = (source.currentCurrency >= 0 && source.currentCurrency <= 2) ? source.currentCurrency : 0;
@@ -875,8 +875,7 @@ namespace SailwindCoop.Sync
             return SaveSlots.GetSlotSavePath(slot);
         }
 
-        private static byte[] BuildNeutralTemplateBytes(byte[] rawSourceBytes, SaveContainer source, bool approvedSoloStage,
-            Dictionary<string,string> publicHammocks)
+        private static byte[] BuildNeutralTemplateBytes(byte[] rawSourceBytes, SaveContainer source, bool approvedSoloStage)
         {
             byte[] templateBytes = rawSourceBytes;
             if ((templateBytes == null || templateBytes.Length == 0) && source != null)
@@ -907,7 +906,6 @@ namespace SailwindCoop.Sync
             // server-only checkpoint sidecar and are restored on vanilla export.
             clone.modData.Clear();
             ClimateSaveBaseline.CopyNativeForFirstLoad(source?.modData, clone.modData);
-            foreach(var kv in publicHammocks) clone.modData[kv.Key]=kv.Value;
             if (clone.savedObjects != null)
             {
                 for (int i = clone.savedObjects.Count - 1; i >= 0; i--)
