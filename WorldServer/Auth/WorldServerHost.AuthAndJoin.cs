@@ -596,10 +596,21 @@ namespace SailwindCoop.WorldServer
             }
 #endif
 
-            if ((hello.RequestedMode & HelloExtMsg.ModeFlagModCheck) != 0 && ModSharing != null)
+            bool modCheckRequested = (hello.RequestedMode & HelloExtMsg.ModeFlagModCheck) != 0;
+            bool hasProfileCap = Array.Exists(hello.Capabilities ?? Array.Empty<ModCapabilityEntry>(), c => c != null &&
+                Array.Exists(DedicatedManifestMeta.RuleProfileGuids, g => string.Equals(g, c.Guid?.Trim(), StringComparison.OrdinalIgnoreCase)));
+            if (ModSharing != null && (modCheckRequested || hasProfileCap))
             {
-                ServerModCatalogSnapshot catalog = ModSharing.GetSnapshot(logicNowMs);
-                if (catalog != null && catalog.Entries != null && catalog.Entries.Length > 0)
+                ServerModCatalogSnapshot catalog = ModSharing.GetSnapshot(logicNowMs) ?? ServerModCatalogSnapshot.Empty;
+                var ruleOffers = ModSharing.PrepareRuleOffers(hello, catalog, out var sourceSettings);
+                if (!modCheckRequested && ruleOffers != null)
+                {
+                    DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                        "This world requires the simulation settings check. Update Sailwind Co-op and reconnect.");
+                    _sessionsById.Remove(session.SessionId);
+                    return;
+                }
+                if (modCheckRequested && (catalog.Entries.Length > 0 || ruleOffers != null))
                 {
                     var staleModCheckIds = new List<uint>();
                     int activeModChecks = 0;
@@ -648,6 +659,7 @@ namespace SailwindCoop.WorldServer
                         compatProblem = catalog.EnrichProblemText(compatProblem);
 
                     long enteredMs = Math.Max(1L, logicNowMs);
+                    session.PendingRuleOffers = ruleOffers;
                     session.PendingAuthHello = hello;
                     session.PendingAuthPlayerId = playerId;
                     session.PendingAuthPubKeyHex = IdentityCrypto.ToHex(hello.IdentityPubKey);
@@ -679,7 +691,7 @@ namespace SailwindCoop.WorldServer
                         FilesOffered = ModSharing.IsShareEnabled,
 #endif
                         Mods = catalog.Entries,
-                        Settings = ModSharing.BuildManifestSettings(Config.WorldName, compatProblem),
+                        Settings = ModSharing.BuildManifestSettings(Config.WorldName, compatProblem, ruleOffers, sourceSettings, catalog),
                         Features = manifestFeatures,
                         HostModApis = manifestApis,
                     }
@@ -749,6 +761,7 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+            session.PendingRuleProof = session.PendingRuleOffers == null ? null : msg.ClientModApis;
             string pubHex = IdentityCrypto.ToHex(hello.IdentityPubKey);
             if (Identity.IsBanned(playerId, pubHex))
             {
@@ -1066,6 +1079,13 @@ namespace SailwindCoop.WorldServer
             if (_embeddedGuestAdmission != null && !ContinueEmbeddedAuthenticatedJoin(session, playerId,
                 IdentityCrypto.ToHex(hello.IdentityPubKey), (hello.RequestedMode & HelloExtMsg.ModeFlagModCheck) != 0, final: true))
                 return;
+            string profileProblem = ModSharing?.RuleProofProblem(session.PendingRuleOffers, session.PendingRuleProof);
+            if (profileProblem != null)
+            {
+                DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch, profileProblem);
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
             if (!TryCompleteJoinCapabilities(session, hello, currentCatalog, commitPins: true)) return;
 
             ModCapabilityEntry[] normalizedCaps = hello.Capabilities ?? Array.Empty<ModCapabilityEntry>();
@@ -1245,6 +1265,9 @@ namespace SailwindCoop.WorldServer
             if (session.SupportsBubbleModProducers) flags |= (uint)HelloExtServerFlags.BubbleModProducers;
             session.SupportsStampedNpcBoats = (hello.RequestedMode & HelloExtMsg.ModeFlagStampedNpcBoats) != 0;
             if (session.SupportsStampedNpcBoats) flags |= (uint)HelloExtServerFlags.StampedNpcBoats;
+            ModSharing?.CommitRuleProof(session.PendingRuleOffers, session.PendingRuleProof);
+            session.PendingRuleOffers = null;
+            session.PendingRuleProof = null;
             session.Stage = PeerJoinStage.Handshaked;
             session.SubscriptionId = _nextSubscriptionId++;
             session.AboardBoatIndex = pr.SupportKind == SupportAnchorKind.Vessel ? pr.SupportBoatIndex : (ushort)0;

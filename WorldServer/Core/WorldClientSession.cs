@@ -140,6 +140,7 @@ namespace SailwindCoop.WorldServer
         public bool SupportsDeckHandoverFence;
         internal bool SupportsAtomicStarterSet;
         public bool SupportsBubbleModProducers;
+        internal bool LastEncounterProducerAvailable;
         public bool SupportsPreparedMissionDelivery;
         internal bool SupportsCrewPreparedMissionDelivery;
         internal bool SupportsReleasedMissionDelivery;
@@ -230,6 +231,8 @@ namespace SailwindCoop.WorldServer
         public long CharStatesApplied;
 
         public readonly PeerEndpointInfo Routing = new PeerEndpointInfo();
+        internal ModSetting[] PendingRuleOffers;
+        internal ModRegistrationRecord[] PendingRuleProof;
         internal HelloExtMsg PendingAuthHello;
         internal Guid PendingAuthPlayerId;
         internal string PendingAuthPubKeyHex = "";

@@ -114,7 +114,7 @@ namespace SailwindCoop.Sync
         private static Region _clientStormRegion;
         private static OceanUpdaterCrest _clientCrest;
         private static bool _clientFogMuted;
-        private static readonly List<GameObject> _clientWreckage = new List<GameObject>();
+        private static readonly EncounterWreckageSet<GameObject> _wreckage = new EncounterWreckageSet<GameObject>();
 
         public static void Init()
         {
@@ -231,15 +231,12 @@ namespace SailwindCoop.Sync
             ClearWreckage();
         }
 
-        private static void ClearWreckage()
+        private static void ClearWreckage() => _wreckage.Clear(RetireWreckage);
+        private static void RetireWreckage(GameObject wreck)
         {
-            foreach (var wreck in _clientWreckage)
-            {
-                if (wreck == null) continue;
-                wreck.SetActive(false); // Destroy is deferred, but the replacement can arrive this frame.
-                UnityEngine.Object.Destroy(wreck);
-            }
-            _clientWreckage.Clear();
+            if (wreck == null) return;
+            wreck.SetActive(false); // Destroy is deferred, but the replacement can arrive this frame.
+            UnityEngine.Object.Destroy(wreck);
         }
 
         private static void RestoreClientOverrides()
@@ -295,38 +292,30 @@ namespace SailwindCoop.Sync
             if (!__3 || !Active || !Host || __1 == null) return true;
             try
             {
+                bool isHull = __1 == AssetHull();
+                if (!isHull && __1 != AssetSmallWreck()) return true; // not one of our two transient assets
                 Vector3 pos = __0;
                 pos.y = OceanHeight.GetHeight(_heightHelper, pos);
                 Quaternion rot = Quaternion.Euler(
                     UnityEngine.Random.Range(0, 360),
                     UnityEngine.Random.Range(0, 360),
                     UnityEngine.Random.Range(0, 360));
-                GameObject spawned = UnityEngine.Object.Instantiate(__1, pos, rot);
-                var shipItem = spawned.GetComponent<ShipItem>();
-                if (shipItem != null)
-                {
-                    shipItem.sold = true;
-                    shipItem.amount = __2;
-                    shipItem.health = __2;
-                    shipItem.unclickable = true;
-                }
-                if (Refs.shiftingWorld != null) spawned.transform.parent = Refs.shiftingWorld;
-
                 Vector3 real = CoordSpace.LocalToReal(pos);
-                bool isHull = ReferenceEquals(__1, AssetHull());
-                SessionGateway.SendMod(new EncounterStateMsg
+                var msg = new EncounterStateMsg
                 {
                     Kind = EncounterSyncKind.WreckageSpawn,
                     Flag = isHull,
                     X = real.x, Y = real.y, Z = real.z,
                     Rx = rot.x, Ry = rot.y, Rz = rot.z, Rw = rot.w,
-                }, ModFeatures.RandomEncounters, DeliveryMethod.ReliableOrdered);
+                };
+                if (PlaceWreckage(msg, __1, pos, rot, __2))
+                    SessionGateway.SendMod(msg, ModFeatures.RandomEncounters, DeliveryMethod.ReliableOrdered);
                 return false;
             }
             catch (Exception e)
             {
                 Plugin.Logger.LogWarning("[RandomEncountersCompat] PreFlotsamSpawnItem: " + e.Message);
-                return true;
+                return false; // never register a managed asset with the native save directory on failure
             }
         }
 
@@ -466,14 +455,19 @@ namespace SailwindCoop.Sync
 
         public static void OnRemote(EncounterStateMsg msg)
         {
-            bool serverPush = SyncEnabled && SessionGateway.IsServerPushInDedicated() &&
-                              SessionGateway.HasRemoteModFeature(ModFeatures.RandomEncounters);
-            if ((!ClientActive && !serverPush) || msg == null) return;
+            if (!SyncEnabled || msg == null) return;
+            bool serverPush = SessionGateway.IsServerPushInDedicated();
+            bool producer = SessionGateway.HasRemoteModFeature(ModFeatures.RandomEncounters);
             try
             {
-                // Only Dedicated sends complete replacement wreckage lists. Classic's resync
-                // includes effects and whales, but no wreckage, so preserve existing visuals there.
-                if (serverPush && msg.Kind == EncounterSyncKind.ClearAll) ClearWreckage();
+                // Authoritative scoped clear remains valid even when the new producer does not
+                // support RE. Non-clear snapshots require the negotiated producer as before.
+                if (serverPush && msg.Kind == EncounterSyncKind.ClearAll)
+                {
+                    ClearWreckage();
+                    if (!producer) { RestoreClientOverrides(); return; }
+                }
+                if (!ClientActive && !(serverPush && producer)) return;
                 if (serverPush && Host && msg.Kind != EncounterSyncKind.WreckageSpawn) return;
                 switch (msg.Kind)
                 {
@@ -701,20 +695,27 @@ namespace SailwindCoop.Sync
             if (prefab == null) return;
             Vector3 pos = CoordSpace.RealToLocal(new Vector3(msg.X, msg.Y, msg.Z));
             Quaternion rot = new Quaternion(msg.Rx, msg.Ry, msg.Rz, msg.Rw);
+            PlaceWreckage(msg, prefab, pos, rot, null);
+        }
+
+        private static bool PlaceWreckage(EncounterStateMsg msg, GameObject prefab, Vector3 pos, Quaternion rot, float? amount)
+        {
+            if (_wreckage.Contains(msg)) return false;
             var go = UnityEngine.Object.Instantiate(prefab, pos, rot);
-            var item = go.GetComponent<ShipItem>();
-            if (item != null)
+            bool retained = false;
+            try
             {
-                item.sold = true;
-                item.unclickable = true;
+                var item = go.GetComponent<ShipItem>();
+                if (item != null)
+                {
+                    item.sold = true;
+                    if (amount.HasValue) item.health = item.amount = amount.Value;
+                    item.unclickable = true;
+                }
+                if (Refs.shiftingWorld != null) go.transform.parent = Refs.shiftingWorld;
+                return retained = _wreckage.Add(msg, go, RetireWreckage);
             }
-            if (Refs.shiftingWorld != null) go.transform.parent = Refs.shiftingWorld;
-            _clientWreckage.Add(go);
-            if (_clientWreckage.Count > 32)
-            {
-                if (_clientWreckage[0] != null) UnityEngine.Object.Destroy(_clientWreckage[0]);
-                _clientWreckage.RemoveAt(0);
-            }
+            finally { if (!retained) RetireWreckage(go); }
         }
 
         private static void ApplyClientWhale(EncounterStateMsg msg)

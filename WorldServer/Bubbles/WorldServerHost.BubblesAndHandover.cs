@@ -717,6 +717,7 @@ namespace SailwindCoop.WorldServer
             }
 
             // Pass 1: Emit BubbleAssign for every changed bubble before any compat/sidecar/baseline messages.
+            var encounterProducerGained = new HashSet<uint>();
             for (int t = 0; t < step.Transitions.Count; t++)
             {
                 BubbleTransition tr = step.Transitions[t];
@@ -778,6 +779,11 @@ namespace SailwindCoop.WorldServer
                         PendingHandoverBoatIndices = !sess.SupportsDeckHandoverFence ? null :
                             isLeader ? Array.FindAll(tr.SimulatedBoatIndices, Handovers.HasActiveHandover) : Array.Empty<ushort>(),
                     };
+
+                    bool hasEncounterProducer = (assign.ProducerFeatures.GetValueOrDefault() & ModFeatures.RandomEncounters) != 0;
+                    if (hasEncounterProducer && !sess.LastEncounterProducerAvailable)
+                        encounterProducerGained.Add(netId);
+                    sess.LastEncounterProducerAvailable = hasEncounterProducer;
 
                     if (sess.Stage == PeerJoinStage.LoadingBootstrap)
                         EnqueueCatchUp(sess, PeerExt.InteractiveChannel, assign);
@@ -856,6 +862,12 @@ namespace SailwindCoop.WorldServer
                     {
                         ModCompat?.SendBubbleScopedSidecars(_transport, sess.SessionId, sess.ModFeatures, tr.BubbleId);
                         SendCargoAgeBaseline(sess);
+                    }
+                    else if (sess.Stage == PeerJoinStage.Playing && encounterProducerGained.Contains(netId))
+                    {
+                        // Same bubble: the previous assignment had no RE producer and the local
+                        // visuals were cleared. Re-seed only this stream, not cargo or other sidecars.
+                        ModCompat?.SendEncounterBaseline(_transport, sess.SessionId, tr.BubbleId);
                     }
 
                     if (ModApi != null && tr.SimulatedBoatIndices != null && tr.SimulatedBoatIndices.Length > 0)

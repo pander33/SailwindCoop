@@ -20,6 +20,44 @@ namespace SailwindCoop.Net
         public const int MaxSettings = 192;
     }
 
+    // These are playable assets loaded relative to the owning DLL, not packaging decorations.
+    internal static class ModPlayableAssets
+    {
+        internal const string OwnerSection = "PlayableOwnerV1";
+        internal const string UnreadableOwner = "unreadable";
+
+        // Kept in ordinary 107 settings so older peers continue to read the same packet.
+        // An unknown row never changes their ModApi registration or required-mod inventory.
+        internal static void ApplyOwnerWitnesses(ModEntry[] entries, ModSetting[] settings)
+        {
+            foreach (var entry in entries)
+            foreach (var plugin in entry.Plugins)
+            {
+                if (PathFor(plugin.Guid) == null) continue;
+                int count = 0;
+                string proof = null;
+                foreach (var row in settings)
+                {
+                    if (row.Guid != DedicatedManifestMeta.MetaGuid || row.Section != OwnerSection ||
+                        !string.Equals(row.Key, plugin.Guid, StringComparison.OrdinalIgnoreCase)) continue;
+                    count++;
+                    proof = row.Value;
+                }
+                plugin.PlayableOwnerWitness = count == 0 ? null :
+                    count == 1 && DedicatedManifestMeta.IsRuleDigest(proof) ? proof : UnreadableOwner;
+            }
+        }
+
+        internal static string PathFor(string guid)
+        {
+            if (string.Equals(guid, "com.larsonlogistics.sailwind.navsuite", StringComparison.OrdinalIgnoreCase)) return "navigation_suite_assets";
+            if (string.Equals(guid, "com.raddude.climate", StringComparison.OrdinalIgnoreCase)) return "Assets/meteorology_tools";
+            if (string.Equals(guid, DedicatedManifestMeta.EncounterGuid, StringComparison.OrdinalIgnoreCase)) return "Assets/wreckage_bundle";
+            if (string.Equals(guid, "com.raddude.betterfishing", StringComparison.OrdinalIgnoreCase)) return "Assets/tools_bundle";
+            return null;
+        }
+    }
+
     public static class DedicatedManifestMeta
     {
         public const string MetaGuid = "com.sailwind.coop";
@@ -29,6 +67,17 @@ namespace SailwindCoop.Net
         public const string EnforceSettingsKey = "EnforceSimulationConfigs";
         public const string CatalogOverridesPinKey = "CatalogOverridesPin";
         public const int MaxProblemParts = 8;
+        internal const string RuleProfileKey = "RuleProfileV1:";
+        internal const string FirstRuleProfile = "first";
+        internal const string InvalidRuleProfile = "unreadable";
+        internal const string EncounterGuid = "com.raddude.randomencounters", HooksGuid = "com.raddude.hookshangmore";
+        internal static readonly string[] RuleProfileGuids = { EncounterGuid, HooksGuid };
+        internal static bool IsRuleDigest(string value)
+        {
+            if (value == null || value.Length != 64) return false;
+            foreach (char c in value) if (!(c >= '0' && c <= '9') && !(c >= 'A' && c <= 'F')) return false;
+            return true;
+        }
     }
 
     /// <summary>The value of one config entry of another mod, as the host's config file holds it.
@@ -48,6 +97,8 @@ namespace SailwindCoop.Net
         public string Guid = "";
         public string Name = "";
         public string Version = "";
+        // Derived locally by Build or from optional manifest metadata, not a new wire field.
+        internal string PlayableOwnerWitness;
     }
 
     /// <summary>One file of a shared mod. <see cref="Path"/> is relative to the mod's folder and
@@ -67,7 +118,7 @@ namespace SailwindCoop.Net
     {
         public string Folder = "";
         /// <summary>False when the host listed the mod for comparison only (too large, too many
-        /// files, an unsafe file name): <see cref="Files"/> then holds its DLLs alone.</summary>
+        /// files, an unsafe file name): <see cref="Files"/> then holds its DLLs and required playable assets.</summary>
         public bool Complete;
         public ModPlugin[] Plugins = new ModPlugin[0];
         public ModListFile[] Files = new ModListFile[0];
@@ -158,7 +209,9 @@ namespace SailwindCoop.Net
                 ModListFile file = entry.Files[i];
                 if (file == null) return "empty file";
                 if (!IsSafeRelativePath(file.Path)) return "file path";
-                if (single && file.Path.IndexOf('/') >= 0) return "single-file mod in a subfolder";
+                if (single && file.Path.IndexOf('/') >= 0 && (entry.Complete || !Array.Exists(entry.Plugins, p =>
+                    string.Equals(ModPlayableAssets.PathFor(p?.Guid), file.Path, StringComparison.OrdinalIgnoreCase))))
+                    return "single-file mod in a subfolder";
                 if (file.Size < 0 || file.Size > ModLimits.MaxFileBytes) return "file size";
                 if (file.Hash == null || file.Hash.Length != ModLimits.HashBytes) return "file hash";
                 for (int j = 0; j < i; j++)

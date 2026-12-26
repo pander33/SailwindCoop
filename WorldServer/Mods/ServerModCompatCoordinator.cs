@@ -314,6 +314,7 @@ namespace SailwindCoop.WorldServer
 
         private sealed class EncounterBubbleState
         {
+            public readonly EncounterWreckageSet<byte> Wreckage = new EncounterWreckageSet<byte>();
             public EncounterStateMsg Fog;
             public EncounterStateMsg Bonanza;
             public EncounterStateMsg Storm;

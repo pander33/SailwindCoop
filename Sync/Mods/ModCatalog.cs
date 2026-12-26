@@ -67,6 +67,8 @@ namespace SailwindCoop.Sync
         internal const string VittlesGuid = "com.dixiecapt.sailwind.vittles";
         internal const string ClotheslineGuid = "com.dizzy.sailwind.clothesline";
         internal const string BetterFishingGuid = "com.raddude.betterfishing";
+        internal const string EncounterGuid = DedicatedManifestMeta.EncounterGuid;
+        internal const string HooksGuid = DedicatedManifestMeta.HooksGuid;
         internal const string RegionsSection = "Shared world";
         internal const string RegionsKey = "regions.json";
         internal const string EconomyOverhaulGuid = "DogEggz.EconomyOverhaul";
@@ -99,8 +101,7 @@ namespace SailwindCoop.Sync
         /// <summary>
         /// Builds the manifest entries for the loaded plugins. A folder holding any excluded plugin is
         /// left out whole. A mod that cannot be shared as files (too large, too many files, a file
-        /// name the receiver would refuse) is still listed, with its DLLs only, so a client can at
-        /// least compare versions.
+        /// name the receiver would refuse) is still listed with DLL and required playable asset witnesses.
         /// </summary>
         public static List<ModEntry> Build(string pluginsRoot, IEnumerable<LoadedPlugin> plugins,
                                            ICollection<string> excludedGuids, Action<string> log)
@@ -129,14 +130,21 @@ namespace SailwindCoop.Sync
                 {
                     bool isFolder = unit.Key.EndsWith("/");
                     ModEntry entry = isFolder
-                        ? BuildFolder(pluginsRoot, unit.Key.TrimEnd('/'), unit.Value.Exists(p => Same(p.Guid, ScrambledSeasGuid)), log)
-                        : BuildSingle(pluginsRoot, unit.Key);
+                        ? BuildFolder(pluginsRoot, unit.Key.TrimEnd('/'), unit.Value, log)
+                        : BuildSingle(pluginsRoot, unit.Key, unit.Value);
                     if (entry == null) continue;
                     unit.Value.Sort((a, b) => string.CompareOrdinal(a.Guid, b.Guid));
                     int count = Math.Min(unit.Value.Count, ModLimits.MaxPluginsPerMod);
                     entry.Plugins = new ModPlugin[count];
                     for (int i = 0; i < count; i++)
-                        entry.Plugins[i] = new ModPlugin { Guid = unit.Value[i].Guid, Name = unit.Value[i].Name, Version = unit.Value[i].Version };
+                    {
+                        var loaded = unit.Value[i];
+                        var plug = new ModPlugin { Guid = loaded.Guid, Name = loaded.Name, Version = loaded.Version };
+                        if (ModPlayableAssets.PathFor(loaded.Guid) != null)
+                            plug.PlayableOwnerWitness = TryUnit(pluginsRoot, loaded.Location, out _, out string dll) &&
+                                ModPathRules.IsSafeRelativePath(dll) ? OwnerWitnessOf(loaded.Guid, entry.Folder, dll) : ModPlayableAssets.UnreadableOwner;
+                        entry.Plugins[i] = plug;
+                    }
                     if (entry.Complete && FixedFolderProblem(entry, null) is string problem)
                     {
                         entry.Complete = false;
@@ -152,22 +160,34 @@ namespace SailwindCoop.Sync
             return result;
         }
 
-        private static ModEntry BuildSingle(string pluginsRoot, string fileName)
+        private static ModEntry BuildSingle(string pluginsRoot, string fileName, List<LoadedPlugin> plugins)
         {
             if (!ModPathRules.IsSafeName(fileName)) return null;
             var info = new FileInfo(Path.Combine(pluginsRoot, fileName));
             if (!info.Exists || info.Length > ModLimits.MaxFileBytes) return null;
-            return new ModEntry
+            var files = new List<ModListFile> { new ModListFile { Path = fileName, Size = (int)info.Length, Hash = HashFile(info.FullName) } };
+            var required = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var plugin in plugins)
             {
-                Folder = "",
-                Complete = true,
-                Files = new[] { new ModListFile { Path = fileName, Size = (int)info.Length, Hash = HashFile(info.FullName) } },
-            };
+                string bundle = ModPlayableAssets.PathFor(plugin.Guid);
+                if (bundle == null || !required.Add(bundle)) continue;
+                var asset = new FileInfo(ModPathRules.Resolve(pluginsRoot, bundle));
+                if (asset.Exists && asset.Length > 0 && asset.Length <= ModLimits.MaxFileBytes)
+                    files.Add(new ModListFile { Path = bundle, Size = (int)asset.Length, Hash = HashFile(asset.FullName) });
+            }
+            // Never distribute files into a shared plugins-root Assets folder. The extra rows are
+            // verification-only; the existing standalone single-file installation contract is unchanged.
+            return new ModEntry { Folder = "", Complete = required.Count == 0, Files = files.ToArray() };
         }
 
-        private static ModEntry BuildFolder(string pluginsRoot, string folder, bool scrambledSeas, Action<string> log)
+        private static ModEntry BuildFolder(string pluginsRoot, string folder, List<LoadedPlugin> plugins, Action<string> log)
         {
             if (!ModPathRules.IsSafeName(folder)) return null;
+            bool scrambledSeas = plugins.Exists(p => Same(p.Guid, ScrambledSeasGuid));
+            var requiredAssets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var plugin in plugins)
+                if (ModPlayableAssets.PathFor(plugin.Guid) is string bundle && TryUnit(pluginsRoot, plugin.Location, out _, out string dll))
+                    requiredAssets.Add(SiblingPath(dll, bundle));
             string root = Path.Combine(pluginsRoot, folder);
             string prefix = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) +
                             Path.DirectorySeparatorChar;
@@ -196,8 +216,8 @@ namespace SailwindCoop.Sync
             Array.Sort(order, orderSizes, StringComparer.Ordinal);
             for (int i = 0; i < order.Length && files.Count < ModLimits.MaxFilesPerMod; i++)
             {
-                // Comparison-only entries keep just the DLLs: that is all the diff reads.
-                if (reason != null && (!IsDll(order[i]) || !ModPathRules.IsSafeRelativePath(order[i]) ||
+                // Comparison-only manifests still need actual playable content witnesses.
+                if (reason != null && ((!IsDll(order[i]) && !requiredAssets.Contains(order[i])) || !ModPathRules.IsSafeRelativePath(order[i]) ||
                                        orderSizes[i] > ModLimits.MaxFileBytes)) continue;
                 files.Add(new ModListFile
                 {
@@ -207,6 +227,8 @@ namespace SailwindCoop.Sync
                 });
             }
             entry.Files = files.ToArray();
+            foreach (string required in requiredAssets)
+                if (!files.Exists(f => Same(f.Path, required) && f.Size > 0)) { entry.Complete = false; break; }
             return entry;
         }
 
@@ -241,8 +263,9 @@ namespace SailwindCoop.Sync
                 }
                 else
                 {
-                    diff.Detail = FixedFolderDifference(entry, pluginsRoot) ??
-                        (SameDlls(entry, pluginsRoot, anchor) ? "" : "same version, different build");
+                    var actualOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    diff.Detail = PlayableAssetDifference(entry, pluginsRoot, local, actualOwners) ?? FixedFolderDifference(entry, pluginsRoot) ??
+                        (SameDlls(entry, pluginsRoot, anchor, actualOwners) ? "" : "same version, different build");
                     if (diff.Detail.Length > 0) diff.Kind = ModDiffKind.Different;
                 }
                 result.Add(diff);
@@ -282,7 +305,7 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        private static bool SameDlls(ModEntry entry, string pluginsRoot, LoadedPlugin anchor)
+        private static bool SameDlls(ModEntry entry, string pluginsRoot, LoadedPlugin anchor, Dictionary<string, string> actualOwners)
         {
             if (anchor == null || !TryUnit(pluginsRoot, anchor.Location, out string folder, out string relative)) return true;
             string anchorName = Path.GetFileName(anchor.Location);
@@ -293,8 +316,8 @@ namespace SailwindCoop.Sync
                 {
                     // The same mod may be laid out differently here (another folder name, a lone DLL
                     // in the root, a renamed file), so the loaded plugin DLL is the fallback.
-                    string path = null;
-                    if (folder.Length > 0 && !string.IsNullOrEmpty(entry.Folder))
+                    actualOwners.TryGetValue(file.Path, out string path);
+                    if (path == null && folder.Length > 0 && !string.IsNullOrEmpty(entry.Folder))
                     {
                         path = ModPathRules.Resolve(Path.Combine(pluginsRoot, folder), file.Path);
                         if (!File.Exists(path)) path = null;
@@ -309,6 +332,90 @@ namespace SailwindCoop.Sync
                 catch { return false; }
             }
             return true;
+        }
+
+        // All four vendors load relative to the owning DLL, not necessarily the package root.
+        private static string SiblingPath(string dllPath, string name)
+        {
+            int slash = dllPath.LastIndexOf('/');
+            return slash < 0 ? name : dllPath.Substring(0, slash + 1) + name;
+        }
+
+        private static string OwnerWitnessOf(string guid, string folder, string dll)
+        {
+            // Path digest stays bounded even for a 200-character relative path. Include the
+            // GUID and host package identity, and resolve it only against actual manifest DLL rows.
+            string identity = (guid + "\0" + folder + "\0" + dll).ToUpperInvariant();
+            using (var sha = SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(identity))).Replace("-", "");
+        }
+
+        internal static ModSetting[] BuildPlayableOwnerSettings(IEnumerable<ModEntry> entries)
+        {
+            var witnesses = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in entries ?? Array.Empty<ModEntry>())
+            foreach (var plugin in entry.Plugins)
+            {
+                if (ModPlayableAssets.PathFor(plugin.Guid) == null) continue;
+                // Only four recognized GUIDs. Duplicate loaded declarations are not an owner proof.
+                witnesses[plugin.Guid] = witnesses.ContainsKey(plugin.Guid) ? ModPlayableAssets.UnreadableOwner :
+                    plugin.PlayableOwnerWitness ?? ModPlayableAssets.UnreadableOwner;
+            }
+            var result = new List<ModSetting>(witnesses.Count);
+            foreach (var w in witnesses)
+                result.Add(new ModSetting { Guid = DedicatedManifestMeta.MetaGuid, Section = ModPlayableAssets.OwnerSection,
+                    Key = w.Key, Value = w.Value });
+            return result.ToArray();
+        }
+
+        private static string PlayableAssetDifference(ModEntry entry, string pluginsRoot, Dictionary<string, LoadedPlugin> loaded, Dictionary<string, string> actualOwners)
+        {
+            foreach (var plugin in entry.Plugins)
+            {
+                string bundle = ModPlayableAssets.PathFor(plugin.Guid);
+                if (bundle == null) continue;
+                try
+                {
+                    if (!loaded.TryGetValue(plugin.Guid, out var own) ||
+                        !TryUnit(pluginsRoot, own.Location, out _, out string ownDll))
+                        return "cannot locate the loaded plugin for " + bundle;
+                    var dlls = Array.FindAll(entry.Files, f => f != null && IsDll(f.Path));
+                    ModListFile[] candidates;
+                    if (plugin.PlayableOwnerWitness != null)
+                    {
+                        // Modern 107 offers bind the actual host's loaded DLL, independent of the
+                        // guest DLL name or stale package copies. Invalid proof never falls back.
+                        candidates = DedicatedManifestMeta.IsRuleDigest(plugin.PlayableOwnerWitness)
+                            ? Array.FindAll(dlls, f => ModPathRules.IsSafeRelativePath(f.Path) &&
+                                OwnerWitnessOf(plugin.Guid, entry.Folder, f.Path) == plugin.PlayableOwnerWitness)
+                            : Array.Empty<ModListFile>();
+                    }
+                    else
+                    {
+                        // Legacy manifests lack an owner path. Only an unambiguous DLL+bundle
+                        // pair can be verified; do not guess by guest name in an ambiguous package.
+                        candidates = Array.FindAll(dlls, f => Array.Exists(entry.Files, b =>
+                            b != null && Same(b.Path, SiblingPath(f.Path, bundle))));
+                    }
+                    if (candidates.Length != 1) return "missing or ambiguous playable package owner on host: " + bundle;
+                    var dll = candidates[0];
+                    if (!File.Exists(own.Location) || new FileInfo(own.Location).Length != dll.Size ||
+                        !Equal(HashFile(own.Location), dll.Hash)) return "same version, different loaded build: " + plugin.Guid;
+                    if (actualOwners.TryGetValue(dll.Path, out string other) && !Same(other, own.Location))
+                        return "ambiguous loaded plugin build: " + plugin.Guid;
+                    actualOwners[dll.Path] = own.Location;
+                    string required = SiblingPath(dll.Path, bundle);
+                    var files = Array.FindAll(entry.Files, f => f != null && Same(f.Path, required));
+                    if (files.Length != 1 || files[0].Size <= 0 || files[0].Hash == null || files[0].Hash.Length != ModLimits.HashBytes)
+                        return "missing or ambiguous asset bundle on host: " + required;
+                    string path = ModPathRules.Resolve(Path.GetDirectoryName(own.Location), bundle);
+                    var info = new FileInfo(path);
+                    if (!info.Exists) return "missing asset bundle here: " + bundle;
+                    if (info.Length != files[0].Size || !Equal(HashFile(path), files[0].Hash)) return "different asset bundle: " + bundle;
+                }
+                catch (Exception) { return "cannot verify asset bundle: " + bundle; }
+            }
+            return null;
         }
 
         private static string FixedFolderDifference(ModEntry entry, string pluginsRoot)
@@ -497,8 +604,19 @@ namespace SailwindCoop.Sync
             new ModSettingRule("Player Home", "com.yourname.playerhome", "Radii", "FurnishRadius", "needs a reload"),
             new ModSettingRule("Player Home", "com.yourname.playerhome", "Claiming", "ExcludedTaverns", "needs a restart"),
             new ModSettingRule("Player Home", "com.yourname.playerhome", "Claiming", "PriceOverrides", "needs a restart"),
-            // Controls whether SeaLifeMod's autonomous whale spawner is disabled in favor of RandomEncounters.
-            new ModSettingRule("RandomEncounters", "com.raddude.randomencounters", "Encounter Types", "Control SeaLifeMod spawns", "needs a restart"),
+            // The producer may change on every bubble handoff. Its generation, durations and switches must agree.
+            new ModSettingRule("RandomEncounters", EncounterGuid, "Encounter Generation Settings", "Chance an encounter occurs", "restart and rejoin"),
+            new ModSettingRule("RandomEncounters", EncounterGuid, "Encounter Generation Settings", "Minimum encounter chance time", "restart and rejoin"),
+            new ModSettingRule("RandomEncounters", EncounterGuid, "Encounter Generation Settings", "Variation in encounter chance time", "restart and rejoin"),
+            new ModSettingRule("RandomEncounters", EncounterGuid, "Encounter Settings", "Fog encounter duration", "restart and rejoin"),
+            new ModSettingRule("RandomEncounters", EncounterGuid, "Encounter Settings", "Fishing bonanza duration", "restart and rejoin"),
+            new ModSettingRule("RandomEncounters", EncounterGuid, "Encounter Settings", "Intense storm duration", "restart and rejoin"),
+            new ModSettingRule("RandomEncounters", EncounterGuid, "Encounter Types", "Enable flotsam encounters", "restart and rejoin"),
+            new ModSettingRule("RandomEncounters", EncounterGuid, "Encounter Types", "Control SeaLifeMod spawns", "restart and rejoin"),
+            new ModSettingRule("RandomEncounters", EncounterGuid, "Encounter Types", "Enable dense fog encounters", "restart and rejoin"),
+            new ModSettingRule("RandomEncounters", EncounterGuid, "Encounter Types", "Enable fishing bonanza encounters", "restart and rejoin"),
+            new ModSettingRule("RandomEncounters", EncounterGuid, "Encounter Types", "Enable intense storm encounters", "restart and rejoin"),
+            new ModSettingRule("HooksHangMore", HooksGuid, "Settings", "Knife hangs down", "needs a restart"),
             // Vittles dish capacity, portion energy, preservation and vendor spawns alter shared items and shops.
             new ModSettingRule("Vittles", VittlesGuid, "Skillet and bowls", "Stir-fry holds", "takes effect at once"),
             new ModSettingRule("Vittles", VittlesGuid, "Skillet and bowls", "Energy a bite", "takes effect at once"),
@@ -548,7 +666,8 @@ namespace SailwindCoop.Sync
                 ModSettingRule rule = FindRule(theirs.Guid, theirs.Section, theirs.Key);
                 if (rule == null) continue; // a row a newer host knows: nothing to compare it with
                 ModSetting own = mine.Find(s => s != null && Same(s.Guid, theirs.Guid) && Same(s.Section, theirs.Section) && Same(s.Key, theirs.Key));
-                if (own == null || Same(own.Value, theirs.Value)) continue;
+                if (own == null || Same(own.Value, theirs.Value) ||
+                    (CanonicalRuleValue(rule, own.Value) is string left && left == CanonicalRuleValue(rule, theirs.Value))) continue;
                 result.Add(new ModSettingDiff { Rule = rule, Host = theirs.Value ?? "", Local = own.Value ?? "" });
             }
             return result;
@@ -602,6 +721,48 @@ namespace SailwindCoop.Sync
                 if (setting != null && Same(setting.Guid, guid) && Same(setting.Section, section) && Same(setting.Key, key))
                     return setting.Value;
             return null;
+        }
+
+        private static string CanonicalRuleValue(ModSettingRule rule, string value)
+        {
+            if (string.IsNullOrWhiteSpace(value) || value.Length > ModLimits.MaxTextChars) return null;
+            if (Same(rule.Guid, HooksGuid) || Same(rule.Guid, EncounterGuid) && Same(rule.Section, "Encounter Types"))
+                return bool.TryParse(value.Trim(), out bool enabled) ? (enabled ? "true" : "false") : null;
+            if (Same(rule.Guid, EncounterGuid))
+                return int.TryParse(value.Trim(), System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out int n) ? n.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
+            return null;
+        }
+
+        // Only allowlisted gameplay values enter this digest, in schema order. Equal serialized
+        // BepInEx values on different cultures compare identically (as in CompareSettings).
+        internal static string RuleDigest(string guid, IEnumerable<ModSetting> rows)
+        {
+            if (rows == null || !Array.Exists(DedicatedManifestMeta.RuleProfileGuids, g => Same(g, guid))) return null;
+            var input = new List<ModSetting>(rows);
+            using (var stream = new MemoryStream())
+            using (var writer = new BinaryWriter(stream, Encoding.UTF8, true))
+            using (var sha = SHA256.Create())
+            {
+                writer.Write("Sailwind co-op simulation rules v1");
+                foreach (var rule in SimulationSettings)
+                {
+                    if (!Same(guid, rule.Guid)) continue;
+                    ModSetting row = null;
+                    foreach (var candidate in input)
+                    {
+                        if (candidate == null || !Same(candidate.Guid, guid) || !Same(candidate.Section, rule.Section) ||
+                            !Same(candidate.Key, rule.Key)) continue;
+                        if (row != null) return null;
+                        row = candidate;
+                    }
+                    string value = CanonicalRuleValue(rule, row?.Value);
+                    if (value == null) return null;
+                    writer.Write(rule.Guid); writer.Write(rule.Section); writer.Write(rule.Key); writer.Write(value);
+                }
+                writer.Flush();
+                return BitConverter.ToString(sha.ComputeHash(stream.ToArray())).Replace("-", "");
+            }
         }
 
         internal static string ClimateSettingsProblem(IEnumerable<ModSetting> host, IEnumerable<ModSetting> local)
