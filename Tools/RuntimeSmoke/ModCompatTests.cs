@@ -190,10 +190,9 @@ internal static class ModCompatTests
 
             using (var plugin = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
             {
-                var synth = plugin.MainModule.GetType("SailwindCoop.Sync.ClientBootstrapSynthesizer") ??
-                    plugin.MainModule.Types.Single(t => t.Name == "ClientBootstrapSynthesizer");
-                assert(synth.Methods.Any(m => m.Name == "SynthesizeSaveContainer" && m.Body.Instructions.Any(i =>
-                        i.Operand is Mono.Cecil.MethodReference r && r.Name == "StampSave")),
+                var synth = Program.ColdJoinSynthesisBody(plugin);
+                assert(synth.Body.Instructions.Any(i => i.Operand is Mono.Cecil.MethodReference r &&
+                        r.DeclaringType.FullName == "SailwindCoop.Sync.ShipyardExpansionRig" && r.Name == "StampSave"),
                     "the assembled save does not carry the mod's version");
             }
         });
