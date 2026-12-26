@@ -248,9 +248,12 @@ namespace SailwindCoop.Runtime
         private HostThisGameFlow _hostThisGame;
         private string _hostThisGameToast;
         private bool _startingHostThisGameOwner;
+        private bool _hostThisGamePrefabsRestored;
         private HostThisGameSourcePose _startingHostThisGamePose;
         private void ReportHostThisGameStatus(string text)
         {
+            if (HostThisGameStage != HostThisGameStage.Starting)
+                _hostThisGamePrefabsRestored = false;
             Notice(text);
             Plugin.Logger?.LogInfo("[HostThisGame] " + text);
             _notifications?.Remove(_hostThisGameToast);
@@ -258,8 +261,15 @@ namespace SailwindCoop.Runtime
             // over the same scene. Terminal errors still surface even if the native UI is unavailable.
             _hostThisGameToast = HostThisGameStage == HostThisGameStage.Failed ? text : null;
             if (_hostThisGameToast != null) ShowToast(_hostThisGameToast, 8f);
+            if (HostThisGameStage == HostThisGameStage.Failed)
+                ModApiRuntime.RebindReadyDirectoryIfIdle();
         }
-        private void CancelHostThisGameOnShutdown() => _hostThisGame?.Shutdown();
+        private void CancelHostThisGameOnShutdown()
+        {
+            _hostThisGamePrefabsRestored = false;
+            _hostThisGame?.Shutdown();
+            ModApiRuntime.RebindReadyDirectoryIfIdle();
+        }
 
         // A transport that is still starting or a retained guest copy is not a solo world.
         private bool InHostThisGameMultiplayer => CurrentMainMenuExitMode != MainMenuExitMode.Solo ||
@@ -323,12 +333,17 @@ namespace SailwindCoop.Runtime
                 if (scope == null) return false;
                 var run = new SoloHostRun(this, scope, options);
                 if (!run.CanStart(out error)) return false;
+                _hostThisGamePrefabsRestored = false;
                 return (_hostThisGame ??= new HostThisGameFlow(ReportHostThisGameStatus)).Begin(run, out error);
             }
             catch (Exception ex) { error = ex.Message; return false; }
         }
 
         internal HostThisGameStage HostThisGameStage => _hostThisGame?.Stage ?? HostThisGameStage.Idle;
+        // The flow owns this interval. Cancellation, failure, shutdown and post-verification start all leave it.
+        internal bool RestoringHostThisGamePrefabs => HostThisGameStage == HostThisGameStage.ReturningToTitle ||
+            HostThisGameStage == HostThisGameStage.Importing ||
+            (HostThisGameStage == HostThisGameStage.Starting && !_hostThisGamePrefabsRestored);
         internal string HostThisGameStatus => _hostThisGame?.Status ?? "";
         private void TickHostThisGame() => _hostThisGame?.Tick();
         internal bool TryCancelHostThisGamePresentation()
@@ -352,7 +367,9 @@ namespace SailwindCoop.Runtime
             {
                 if (LastNotice == _hostThisGame.Status) ClearNotice();
                 _notifications?.Remove(_hostThisGameToast);
+                _hostThisGamePrefabsRestored = false;
                 _hostThisGame.Shutdown(); // an explicit new action owns the next status
+                ModApiRuntime.RebindReadyDirectoryIfIdle();
             }
             else _hostThisGame.Cancel("Another title action was selected. Hosting was cancelled.");
         }
@@ -517,6 +534,8 @@ namespace SailwindCoop.Runtime
                 ModApiRuntime.RequireHostThisGameCatalogCurrent(_scope.CatalogBytes);
                 ModApiRuntime.ReapplyHostThisGamePrefabApproval(_prefabApproval);
                 ModApiRuntime.RequireHostThisGameNativePrefabs(_personal, requireDirectory: false);
+                _coop._hostThisGamePrefabsRestored = true;
+                ModApiRuntime.RebindReadyDirectoryIfIdle();
                 if (!_coop.HostActions.TryListOwnedWorlds(out var worlds, out string error))
                     throw new InvalidOperationException(error);
                 var selected = worlds.SingleOrDefault(w => w.WorldGuid == world && w.CanContinue);

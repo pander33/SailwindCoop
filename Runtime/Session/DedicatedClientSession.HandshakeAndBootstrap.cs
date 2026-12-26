@@ -533,6 +533,10 @@ namespace SailwindCoop.Runtime
             }
             try
             {
+                if (_acceptedNativeGrants != null && Array.Exists(_acceptedNativeGrants, e => e != null &&
+                    (e.NegotiatedFlags & ModConsumable.WorldContentNegotiatedFlag) != 0) &&
+                    !NativeContentAdmission.ConfirmGrant(_offeredNativeModRows, ModApi.ModApiRuntime.BuildHandshakeRecords(),
+                        _acceptedNativeGrants, out string catalogError)) return catalogError;
                 var maps = ModApi.ModApiRuntime.ImportedLegacyRequirements(snapshot.Items
                     .Where(item => item != null && item.Placement != ItemPlacementKind.Tombstone).Select(item => item.PrefabIndex), requireLive: true);
                 string mapError = NativeContentAdmission.ProjectedMapError(maps, _offeredNativeModRows, _acceptedNativeGrants);

@@ -112,19 +112,28 @@ namespace SailwindCoop.Net
             foreach (var e in granted ?? Array.Empty<NegotiatedModApiEntry>())
             {
                 if (e == null || (e.NegotiatedFlags & 0x200u) != 0) continue; // inactive never projects this content
-                var expected = Array.Find(offered ?? Array.Empty<ModRegistrationRecord>(), r => r.ModId == e.ModId);
-                var now = Array.Find(current ?? Array.Empty<ModRegistrationRecord>(), r => r.ModId == e.ModId);
+                var expected = Array.Find(offered ?? Array.Empty<ModRegistrationRecord>(), r => r != null && r.ModId == e.ModId);
+                var now = Array.Find(current ?? Array.Empty<ModRegistrationRecord>(), r => r != null && r.ModId == e.ModId);
                 uint proof = 0;
                 if (e.ModId == ModConsumable.ModId && ((e.NegotiatedFlags & ModConsumable.NegotiatedFlag) != 0 ||
                     (expected?.SchemaVersion == ModConsumable.Schema && (e.NegotiatedFlags & 0x100u) != 0)))
                     proof = LiveFlareStock;
                 else if (e.ModId == KemyNavigationWire.ModId && (e.NegotiatedFlags & 0x100u) != 0)
                     proof = KemyNavigationWire.Flag;
+                else if ((e.NegotiatedFlags & ModConsumable.WorldContentNegotiatedFlag) != 0 ||
+                    (expected != null && (expected.Flags & ModConsumable.WorldContentRegistrationFlag) != 0))
+                    proof = ModConsumable.WorldContentRegistrationFlag;
                 else if (Legacy(expected) && (e.NegotiatedFlags & 0x100u) != 0)
                     proof = ExactLegacyMap;
                 if (proof != 0 && ((e.NegotiatedFlags & proof) == 0 ||
                     (proof == LiveFlareStock && (e.NegotiatedFlags & ModConsumable.NegotiatedFlag) == 0) || expected == null || now == null ||
                     expected.PrefabFingerprint == 0 || now.PrefabFingerprint != expected.PrefabFingerprint ||
+                    (proof == ModConsumable.WorldContentRegistrationFlag &&
+                        ((e.NegotiatedFlags & ModConsumable.WorldContentNegotiatedFlag) == 0 ||
+                         e.SchemaVersion != expected.SchemaVersion || now.SchemaVersion != expected.SchemaVersion ||
+                         now.ConfigFingerprint != expected.ConfigFingerprint || now.ModVersion != expected.ModVersion ||
+                         now.ModGuid != expected.ModGuid || now.Requirement != expected.Requirement ||
+                         e.Requirement != expected.Requirement)) ||
                     (expected.Flags & proof) == 0 || (now.Flags & proof) == 0))
                 {
                     error = "Cannot verify the native item catalog for " + (expected?.DisplayName ?? "this world") +

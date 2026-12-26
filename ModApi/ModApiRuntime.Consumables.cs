@@ -48,19 +48,77 @@ namespace SailwindCoop.ModApi
         internal static bool RegisterConsumablePrefabs(string guid, GameObject[] prefabs)
         {
             if (guid != ModConsumable.ModGuid) return RegisterWorldContentTemplates(guid, prefabs);
-            // Drop old proof first. A failed scene rebind must never authorize the previous catalog.
-            _consumableTemplates = null;
-            // Reject incomplete/early bridge calls before touching native Unity APIs.
-            if (prefabs == null || prefabs.Length != 8 || !HasConsumableRegistration(guid) ||
-                Array.Exists(prefabs, item => ReferenceEquals(item, null))) return false;
-            // Signal Flares registers from a PrefabsDirectory.Start prefix, before instance = this runs.
-            var directory = PrefabsDirectory.instance != null
-                ? PrefabsDirectory.instance
-                : UnityEngine.Object.FindObjectOfType<PrefabsDirectory>();
-            if (!NativeContentBindings.Flares(directory, prefabs) || !StockOwnedByVendor(prefabs)) return false;
-            if (SharedPrefabRegistry.RegisterCustomModPrefabs(guid, prefabs) == 0) return false;
-            _consumableTemplates = (GameObject[])prefabs.Clone();
-            return true;
+            lock (Sync)
+            {
+                bool inSession = IsInSession || _sessionActiveFlag;
+                if (inSession || RestoringHostPrefabs)
+                {
+                    if (prefabs == null || _consumableTemplates == null || prefabs.Length != _consumableTemplates.Length)
+                        return false;
+                    if (inSession)
+                    {
+                        if (!VerifiedConsumableStock()) return false;
+                    }
+                    else if (!HasConsumableRegistration(guid) || !NativeContentBindings.FlaresTemplates(prefabs))
+                        return false;
+                    var activeDir = inSession ? null : SharedPrefabRegistry.ActiveDirectory;
+                    for (int i = 0; i < prefabs.Length; i++)
+                    {
+                        var go = prefabs[i];
+                        if (ReferenceEquals(go, null) || go == null || go != _consumableTemplates[i])
+                            return false;
+                        if (activeDir != null)
+                        {
+                            int id = ModConsumable.FirstBox + i;
+                            var item = go.GetComponent<ShipItem>();
+                            if ((activeDir.directory != null && id < activeDir.directory.Length &&
+                                 activeDir.directory[id] != null && activeDir.directory[id] != go) ||
+                                (activeDir.shipItems != null && id < activeDir.shipItems.Length &&
+                                 activeDir.shipItems[id] != null && activeDir.shipItems[id] != item))
+                                return false;
+                        }
+                    }
+                    return true;
+                }
+                // Drop old proof first. A failed scene rebind must never authorize the previous catalog.
+                _consumableTemplates = null;
+                SharedPrefabRegistry.DiscardPendingLegacy(guid);
+                if (prefabs == null || prefabs.Length != 8 || !HasConsumableRegistration(guid) ||
+                    Array.Exists(prefabs, item => ReferenceEquals(item, null))) return false;
+                if (!NativeContentBindings.FlaresTemplates(prefabs) ||
+                    !StockOwnedByVendor(prefabs)) return false;
+                var dir = SharedPrefabRegistry.ActiveDirectory;
+                if (dir != null && ReferenceEquals(dir, PrefabsDirectory.instance) &&
+                    (dir.directory == null || dir.shipItems == null)) return false;
+                if (SharedPrefabRegistry.RegisterCustomModPrefabs(guid, prefabs, worldContent: false, directoryOverride: dir) == 0)
+                    return false;
+                // When PrefabsDirectory.Start has already completed, verify live bindings immediately;
+                // during Awake or a Start prefix, OnPrefabsDirectoryReady verifies once Start completes.
+                if (PrefabsDirectory.instance != null && ReferenceEquals(dir, PrefabsDirectory.instance) &&
+                    !NativeContentBindings.Flares(dir, prefabs))
+                {
+                    SharedPrefabRegistry.DiscardPendingLegacy(guid);
+                    return false;
+                }
+                _consumableTemplates = (GameObject[])prefabs.Clone();
+                return true;
+            }
+        }
+
+        private static void RebindConsumableTemplatesLocked(PrefabsDirectory directory)
+        {
+            if (_consumableTemplates == null) return;
+            if (!HasConsumableRegistration(ModConsumable.ModGuid) ||
+                !NativeContentBindings.FlaresTemplates(_consumableTemplates) ||
+                !StockOwnedByVendor(_consumableTemplates) ||
+                SharedPrefabRegistry.RegisterCustomModPrefabs(ModConsumable.ModGuid, _consumableTemplates,
+                    worldContent: false, directoryOverride: directory) == 0 ||
+                !NativeContentBindings.Flares(directory, _consumableTemplates))
+            {
+                SharedPrefabRegistry.DiscardPendingLegacy(ModConsumable.ModGuid);
+                _consumableTemplates = null;
+                Plugin.Logger?.LogWarning("[ModApi] Failed to bind Signal Flares templates into PrefabsDirectory (destroyed template or slot conflict); admission disabled.");
+            }
         }
 
         private static bool VendorReleaseMatches(string registered, Version metadata, Version assembly) =>
@@ -95,17 +153,21 @@ namespace SailwindCoop.ModApi
         private static bool VerifiedConsumableStock() => LiveConsumableTemplates(_consumableTemplates) && StockOwnedByVendor(_consumableTemplates);
 
         private static bool LiveConsumableTemplates(GameObject[] templates) =>
-            templates != null && NativeContentBindings.Flares(PrefabsDirectory.instance, templates);
+            templates != null && SharedPrefabRegistry.IsReady(PrefabsDirectory.instance) &&
+            NativeContentBindings.Flares(PrefabsDirectory.instance, templates);
 
         internal static bool IsConsumableSessionReady(string guid)
         {
-            if (guid != ModConsumable.ModGuid) return IsWorldContentReady(guid);
-            if (!HasConsumableRegistration(guid) || _consumableTemplates == null ||
-                !_sessionStartedEmitted || !IsInSession || !GameState.playing || GameState.currentlyLoading) return false;
-            if (!LiveConsumableTemplates(_consumableTemplates)) return false;
-            var coop = CoopBehaviour.Instance;
-            if (coop == null || coop.Items == null || !coop.Items.BaselineReady || coop.ClientAwaitingWorldSync) return false;
-            return _dedicatedSupply;
+            lock (Sync)
+            {
+                if (guid != ModConsumable.ModGuid) return IsWorldContentReady(guid);
+                if (!HasConsumableRegistration(guid) || _consumableTemplates == null ||
+                    !_sessionStartedEmitted || !IsInSession || !GameState.playing || GameState.currentlyLoading) return false;
+                if (!LiveConsumableTemplates(_consumableTemplates)) return false;
+                var coop = CoopBehaviour.Instance;
+                if (coop == null || coop.Items == null || !coop.Items.BaselineReady || coop.ClientAwaitingWorldSync) return false;
+                return _dedicatedSupply;
+            }
         }
 
         internal static bool TryBindConsumable(string guid, uint granted, GameObject item)

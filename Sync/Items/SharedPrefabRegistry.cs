@@ -16,21 +16,72 @@ namespace SailwindCoop.Sync
         {
             internal string Owner, Key, ItemType;
             internal bool WorldContent;
+            internal GameObject Template;
         }
         private static readonly Dictionary<int, Binding> Bindings = new Dictionary<int, Binding>();
-        private static readonly Dictionary<int, GameObject> CustomPrefabsByIndex =
-            new Dictionary<int, GameObject>();
+        // Tentative claims participate in collision checks, never in save import or departure approval.
+        private static readonly Dictionary<int, Binding> PendingLegacyRegistrations = new Dictionary<int, Binding>();
 
         // Reserve the entire package atomically, before scene templates exist.
         private static readonly Dictionary<int, string> WorldContentOwners = new Dictionary<int, string>();
+        [ThreadStatic] private static PrefabsDirectory _startingDirectory;
+        private static volatile PrefabsDirectory _readyDirectory;
+
+        internal static PrefabsDirectory BeginPrefabsDirectoryStart(PrefabsDirectory directory)
+        {
+            var previous = _startingDirectory;
+            _startingDirectory = directory;
+            InvalidateDirectory(directory);
+            return previous;
+        }
+
+        internal static void EndPrefabsDirectoryStart(PrefabsDirectory directory, PrefabsDirectory previous)
+        {
+            if (ReferenceEquals(_startingDirectory, directory)) _startingDirectory = previous;
+        }
+
+        internal static void InvalidateDirectory(PrefabsDirectory directory)
+        {
+            if (ReferenceEquals(_readyDirectory, directory)) _readyDirectory = null;
+        }
+
+        internal static bool MarkDirectoryReady(PrefabsDirectory directory)
+        {
+            if (directory == null || !ReferenceEquals(directory, PrefabsDirectory.instance) ||
+                directory.directory == null || directory.shipItems == null) return false;
+            _readyDirectory = directory;
+            return true;
+        }
+
+        internal static bool IsReady(PrefabsDirectory directory) =>
+            ReferenceEquals(directory, _readyDirectory) && ReferenceEquals(directory, PrefabsDirectory.instance) &&
+            directory != null && directory.directory != null && directory.shipItems != null;
+
+        internal static PrefabsDirectory ActiveDirectory =>
+            _startingDirectory != null ? _startingDirectory : PrefabsDirectory.instance != null ? PrefabsDirectory.instance : null;
+
+        private static bool OwnedBy(Binding row, string owner) =>
+            string.Equals(row.Owner, owner, StringComparison.OrdinalIgnoreCase);
+
+        internal static bool HasPendingLegacy(string owner) =>
+            PendingLegacyRegistrations.Values.Any(row => OwnedBy(row, owner));
+
+        internal static bool HasLegacyBindings(string owner) =>
+            HasPendingLegacy(owner) || Bindings.Values.Any(row => !row.WorldContent && OwnedBy(row, owner));
+
+        internal static void DiscardPendingLegacy(string owner)
+        {
+            foreach (int id in PendingLegacyRegistrations.Where(p => OwnedBy(p.Value, owner)).Select(p => p.Key).ToArray())
+                PendingLegacyRegistrations.Remove(id);
+        }
 
         internal static bool ReserveWorldContent(string guid, ICollection<int> indices)
         {
-            if (string.IsNullOrWhiteSpace(guid) || indices == null || indices.Count == 0) return false;
+            if (string.IsNullOrWhiteSpace(guid) || indices == null || indices.Count == 0 || HasLegacyBindings(guid)) return false;
             var seen = new HashSet<int>();
             foreach (int id in indices)
                 if (id <= 0 || id > ushort.MaxValue || !seen.Add(id) || WorldContentOwners.ContainsKey(id) ||
-                    CustomPrefabsByIndex.ContainsKey(id)) return false;
+                    Bindings.ContainsKey(id) || PendingLegacyRegistrations.ContainsKey(id)) return false;
             foreach (int id in indices) WorldContentOwners.Add(id, guid);
             return true;
         }
@@ -61,7 +112,7 @@ namespace SailwindCoop.Sync
         internal static HostThisGamePrefabApproval CaptureHostThisGamePrefabApproval(PrefabsDirectory directory,
             IEnumerable<int> requested, IDictionary<int, string> expectedWorldContent)
         {
-            if (directory == null || directory.directory == null || requested == null || expectedWorldContent == null)
+            if (!IsReady(directory) || requested == null || expectedWorldContent == null)
                 throw HostPrefabChanged();
             // A saved numeric item proves ownership only for its registered package. The package's
             // fingerprint includes all sibling IDs, even siblings absent from this particular save.
@@ -77,13 +128,14 @@ namespace SailwindCoop.Sync
             {
                 if (id <= 0) throw HostPrefabChanged();
                 expectedWorldContent.TryGetValue(id, out string expectedOwner);
-                if (!CustomPrefabsByIndex.TryGetValue(id, out var template))
+                if (!Bindings.TryGetValue(id, out var registered))
                 {
-                    if (expectedOwner != null || Bindings.ContainsKey(id)) throw HostPrefabChanged();
+                    if (expectedOwner != null) throw HostPrefabChanged();
                     // Vanilla or externally registered native rows are not ours to restore.
                     // The title's strict native validation will still require their real bindings.
                     continue;
                 }
+                var template = registered.Template;
                 WorldContentOwners.TryGetValue(id, out string owner);
                 if (template == null || owner != expectedOwner || id >= directory.directory.Length ||
                     directory.directory[id] != template) throw HostPrefabChanged();
@@ -124,14 +176,14 @@ namespace SailwindCoop.Sync
         {
             if (approval == null) throw HostPrefabChanged();
             if (approval.Bindings.Count == 0) return;
-            if (directory == null) throw HostPrefabChanged();
+            if (!IsReady(directory)) throw HostPrefabChanged();
             var bindings = approval.Bindings.ToDictionary(b => b.Id);
             bool RegistrationExact(int id)
             {
                 var b = bindings[id];
                 WorldContentOwners.TryGetValue(id, out string owner);
-                return owner == b.WorldContentOwner && CustomPrefabsByIndex.TryGetValue(id, out var current) &&
-                    current != null && current == b.Template;
+                return owner == b.WorldContentOwner && Bindings.TryGetValue(id, out var current) &&
+                    current.Template != null && current.Template == b.Template;
             }
             bool TemplateAlive(int id)
             {
@@ -199,6 +251,7 @@ namespace SailwindCoop.Sync
             fingerprint = 0;
             var entries = Bindings.Where(p => !p.Value.WorldContent &&
                 string.Equals(p.Value.Owner, owner, StringComparison.OrdinalIgnoreCase)).OrderBy(p => p.Key).ToArray();
+            if (HasPendingLegacy(owner)) return true;
             if (entries.Length == 0) return false;
             // Pure registrations don't touch Unity at all (including the JIT of native ECalls).
             // A provider with an actual native mapping that can't be inspected fails closed.
@@ -211,16 +264,16 @@ namespace SailwindCoop.Sync
         private static uint LiveLegacyFingerprint(KeyValuePair<int, Binding>[] entries)
         {
             var directory = PrefabsDirectory.instance;
-            if (directory == null || directory.directory == null) return 0;
+            if (!IsReady(directory)) return 0;
             foreach (var pair in entries)
             {
                 int id = pair.Key;
-                var go = CustomPrefabsByIndex[id];
+                var go = pair.Value.Template;
                 if (go == null || id >= directory.directory.Length || directory.directory[id] != go ||
-                    go.GetComponent<SaveablePrefab>()?.prefabIndex != id || go.name?.Trim() != pair.Value.Key)
-                    return 0; // marked as legacy, but unready: cannot pass required admission
+                    go.name?.Trim() != pair.Value.Key) return 0;
+                var saved = go.GetComponent<SaveablePrefab>();
                 var item = go.GetComponent<ShipItem>();
-                if (item == null || TypeKey(item) != pair.Value.ItemType ||
+                if (saved == null || saved.prefabIndex != id || item == null || TypeKey(item) != pair.Value.ItemType ||
                     (directory.shipItems != null && id < directory.shipItems.Length && directory.shipItems[id] != null &&
                      directory.shipItems[id] != item)) return 0;
             }
@@ -244,56 +297,125 @@ namespace SailwindCoop.Sync
             }
         }
 
-        internal static uint RegisterCustomModPrefabs(string modGuid, IEnumerable<GameObject> prefabs, bool worldContent = false)
+        internal static string[] RegisteredLegacyOwners() =>
+            Bindings.Values.Concat(PendingLegacyRegistrations.Values).Where(row => !row.WorldContent)
+                .Select(row => row.Owner).Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(owner => owner, StringComparer.OrdinalIgnoreCase).ToArray();
+
+        private static Dictionary<int, Binding> OwnerCatalog(string owner)
+        {
+            var rows = Bindings.Where(p => OwnedBy(p.Value, owner)).ToDictionary(p => p.Key, p => p.Value);
+            foreach (var pair in PendingLegacyRegistrations)
+                if (OwnedBy(pair.Value, owner)) rows[pair.Key] = pair.Value;
+            return rows;
+        }
+
+        internal static bool TryBindLegacyCatalogToDirectory(string owner, PrefabsDirectory directory, out uint fingerprint)
+        {
+            fingerprint = 0;
+            if (string.IsNullOrWhiteSpace(owner) || !IsReady(directory)) return false;
+            var rows = OwnerCatalog(owner);
+            if (rows.Count == 0 || rows.Values.Any(row => row.WorldContent)) return false;
+            try
+            {
+                uint candidate = Fingerprint(rows);
+                if (!TryWriteSlots(directory, rows)) return false;
+                foreach (var pair in rows) Bindings[pair.Key] = pair.Value;
+                fingerprint = candidate;
+                return true;
+            }
+            finally
+            {
+                // A failed first bind must release every tentative ID, including non-conflicting siblings.
+                DiscardPendingLegacy(owner);
+            }
+        }
+
+        // Validate the entire batch against both native arrays before resizing or publishing any slot.
+        private static bool TryWriteSlots(PrefabsDirectory directory, Dictionary<int, Binding> rows)
+        {
+            if (directory == null || directory.directory == null || rows == null || rows.Count == 0) return false;
+            var native = directory.directory;
+            var items = directory.shipItems;
+            var validated = new Dictionary<int, ShipItem>(rows.Count);
+            foreach (var pair in rows)
+            {
+                int id = pair.Key;
+                var row = pair.Value;
+                var go = row.Template;
+                if (id <= 0 || go == null || go.name?.Trim() != row.Key) return false;
+                var saved = go.GetComponent<SaveablePrefab>();
+                var item = go.GetComponent<ShipItem>();
+                if (saved == null || saved.prefabIndex != id || item == null || TypeKey(item) != row.ItemType ||
+                    (id < native.Length && native[id] != null && native[id] != go) ||
+                    (items != null && id < items.Length && items[id] != null && items[id] != item)) return false;
+                validated.Add(id, item);
+            }
+            int required = checked(rows.Keys.Max() + 1);
+            if (native.Length < required) Array.Resize(ref native, required);
+            // PopulateShipItems owns initial allocation during Start.
+            if (items != null && items.Length < native.Length) Array.Resize(ref items, native.Length);
+            foreach (var pair in rows)
+            {
+                native[pair.Key] = pair.Value.Template;
+                if (items != null) items[pair.Key] = validated[pair.Key];
+            }
+            directory.directory = native;
+            directory.shipItems = items;
+            return true;
+        }
+
+        internal static uint RegisterCustomModPrefabs(string modGuid, IEnumerable<GameObject> prefabs,
+            bool worldContent = false, PrefabsDirectory directoryOverride = null)
         {
             if (string.IsNullOrWhiteSpace(modGuid) || prefabs == null) return 0;
-            var batch = new Dictionary<int, GameObject>();
-            var additions = new Dictionary<int, Binding>();
-            var batchItems = new Dictionary<int, ShipItem>();
+            var dir = ReferenceEquals(directoryOverride, null) ? ActiveDirectory : directoryOverride;
+            if (!ReferenceEquals(dir, null) && dir == null) return 0;
+            if (!worldContent && WorldContentOwners.Values.Any(owner =>
+                string.Equals(owner, modGuid, StringComparison.OrdinalIgnoreCase))) return 0;
+
+            var rows = OwnerCatalog(modGuid);
+            var batch = new Dictionary<int, Binding>();
             var keys = new Dictionary<string, int>(StringComparer.Ordinal);
             if (!worldContent)
-                foreach (var p in Bindings)
-                    if (string.Equals(p.Value.Owner, modGuid, StringComparison.OrdinalIgnoreCase)) keys.Add(p.Value.Key, p.Key);
-            var dir = PrefabsDirectory.instance;
+                foreach (var pair in rows) keys.Add(pair.Value.Key, pair.Key);
             foreach (var go in prefabs)
             {
                 if (go == null || string.IsNullOrWhiteSpace(go.name)) return 0;
                 var item = go.GetComponent<ShipItem>();
-                int id = go.GetComponent<SaveablePrefab>()?.prefabIndex ?? -1;
-                if (id <= 0 || id > ushort.MaxValue || item == null || batch.ContainsKey(id)) return 0;
+                var saved = go.GetComponent<SaveablePrefab>();
+                if (saved == null || item == null) return 0;
+                int id = saved.prefabIndex;
+                if (id <= 0 || id > ushort.MaxValue || batch.ContainsKey(id)) return 0;
                 string key = go.name.Trim(), itemType = TypeKey(item);
                 if (!worldContent && keys.TryGetValue(key, out int claimed) && claimed != id) return 0;
                 if (!worldContent) keys[key] = id;
                 bool reserved = WorldContentOwners.TryGetValue(id, out string reservedFor);
                 if (reserved != worldContent || (reserved && !string.Equals(reservedFor, modGuid, StringComparison.OrdinalIgnoreCase))) return 0;
-                if (Bindings.TryGetValue(id, out var prev) && (!string.Equals(prev.Owner, modGuid, StringComparison.OrdinalIgnoreCase) ||
-                    prev.WorldContent != worldContent || prev.Key != key || prev.ItemType != itemType ||
-                    (CustomPrefabsByIndex[id] != null && CustomPrefabsByIndex[id] != go))) return 0;
-                if (dir != null && ((dir.directory != null && id < dir.directory.Length && dir.directory[id] != null && dir.directory[id] != go) ||
-                    (dir.shipItems != null && id < dir.shipItems.Length && dir.shipItems[id] != null && dir.shipItems[id] != item))) return 0;
-                batch.Add(id, go);
-                batchItems.Add(id, item);
-                additions.Add(id, new Binding { Owner = modGuid, Key = key, ItemType = itemType, WorldContent = worldContent });
+                if ((PendingLegacyRegistrations.TryGetValue(id, out var prev) || Bindings.TryGetValue(id, out prev)) &&
+                    (!OwnedBy(prev, modGuid) || prev.WorldContent != worldContent || prev.Key != key ||
+                     prev.ItemType != itemType || (prev.Template != null && prev.Template != go))) return 0;
+                var row = new Binding { Owner = modGuid, Key = key, ItemType = itemType, WorldContent = worldContent, Template = go };
+                batch.Add(id, row);
+                rows[id] = row;
             }
             if (batch.Count == 0) return 0;
-            int len = batch.Keys.Max() + 1;
-            // Allocate any replacement arrays before publishing either, and only fill validated slots in this batch.
-            if (dir != null)
+            bool pending = !worldContent && !IsReady(dir);
+            if (!pending && !worldContent)
+                foreach (var pair in PendingLegacyRegistrations)
+                    if (OwnedBy(pair.Value, modGuid) && !batch.ContainsKey(pair.Key))
+                        batch.Add(pair.Key, pair.Value);
+            uint fingerprint = Fingerprint(rows);
+            // A prefix can prepare the native array for PopulateShipItems, but even a repeat
+            // of an Awake batch must not claim import ownership until Start actually succeeds.
+            if (dir != null && !TryWriteSlots(dir, batch)) return 0;
+            var target = pending ? PendingLegacyRegistrations : Bindings;
+            foreach (var pair in batch)
             {
-                var native = dir.directory ?? Array.Empty<GameObject>();
-                var items = dir.shipItems;
-                if (native.Length < len) Array.Resize(ref native, len);
-                if (worldContent && (items == null || items.Length < len)) Array.Resize(ref items, len);
-                foreach (var pair in batch)
-                {
-                    native[pair.Key] = pair.Value;
-                    if (worldContent) items[pair.Key] = batchItems[pair.Key];
-                }
-                dir.directory = native;
-                if (worldContent) dir.shipItems = items;
+                target[pair.Key] = pair.Value;
+                if (!pending) PendingLegacyRegistrations.Remove(pair.Key);
             }
-            foreach (var pair in batch) { Bindings[pair.Key] = additions[pair.Key]; CustomPrefabsByIndex[pair.Key] = pair.Value; }
-            return Fingerprint(Bindings.Where(p => string.Equals(p.Value.Owner, modGuid, StringComparison.OrdinalIgnoreCase)));
+            return fingerprint;
         }
     }
 }

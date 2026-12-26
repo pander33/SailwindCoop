@@ -741,7 +741,10 @@ namespace SailwindCoop.ModApi
                         existing.Spec.ModVersion = ModIdHasher.SanitizeToken(spec.ModVersion, ModIdHasher.MaxModVersionChars);
                         existing.Spec.Requirement = spec.Requirement;
                         existing.Spec.ConfigFingerprint = spec.ConfigFingerprint;
-                        if (spec.PrefabFingerprint != 0u) existing.Spec.PrefabFingerprint = spec.PrefabFingerprint;
+                        if (spec.PrefabFingerprint != 0u && modId != ModConsumable.ModId &&
+                            !ContentMods.ContainsKey(modId) && !FailedLegacyBindings.Contains(modId) &&
+                            !SharedPrefabRegistry.HasLegacyBindings(guid))
+                            existing.Spec.PrefabFingerprint = spec.PrefabFingerprint;
                         existing.Spec.Flags = spec.Flags;
                         existing.Spec.SynchronizesItself = spec.SynchronizesItself;
                         ModSyncOwnership.Declare(guid, spec.SynchronizesItself);
@@ -814,50 +817,6 @@ namespace SailwindCoop.ModApi
             }
             try { body(); }
             catch (Exception e) { Plugin.Logger?.LogWarning("[ModApi] RunGuarded error: " + e.Message); }
-        }
-
-        internal static void UpdatePrefabFingerprint(uint modId, uint fingerprint)
-        {
-            if (fingerprint == 0u) return;
-            lock (Sync)
-            {
-                if (HandlesById.TryGetValue(modId, out ModHandle h))
-                    h.Spec.PrefabFingerprint = fingerprint;
-            }
-        }
-
-        public static ModRegistrationRecord[] BuildHandshakeRecords()
-        {
-            lock (Sync)
-            {
-                bool kemy = OrderedHandles.Count < HelloExtMsg.MaxClientModApis &&
-                    !HandlesById.ContainsKey(KemyNavigationWire.ModId) && KemyNavigationCompat.Ready();
-                var arr = new ModRegistrationRecord[OrderedHandles.Count + (kemy ? 1 : 0)];
-                for (int i = 0; i < OrderedHandles.Count; i++)
-                {
-                    ModHandle h = OrderedHandles[i];
-                    arr[i] = new ModRegistrationRecord
-                    {
-                        ModGuid = h.ModGuid,
-                        DisplayName = h.Spec.DisplayName,
-                        ModVersion = h.Spec.ModVersion,
-                        ModId = h.ModId,
-                        SchemaVersion = h.SchemaVersion,
-                        Requirement = h.Spec.Requirement,
-                        ConfigFingerprint = h.Spec.ConfigFingerprint,
-                        PrefabFingerprint = h.Spec.PrefabFingerprint,
-                        // Never let an unapproved content package look like an ordinary
-                        // WorldCritical registration to a new world's first-pin policy.
-                        Flags = (h.Spec.Flags & ~(RetiredFixtureRegistration | ModScopeWire.SelfSyncedRegistration)) |
-                            ModScopeWire.ScopeAwareRegistration | ModWorldOperationWire.RegistrationFlag |
-                            (h.Spec.SynchronizesItself ? ModScopeWire.SelfSyncedRegistration : 0u) |
-                            (ContentMods.ContainsKey(h.ModId) ? ModConsumable.WorldContentRegistrationFlag : 0u),
-                    };
-                    ProveNativeContent(arr[i]);
-                }
-                if (kemy) arr[arr.Length - 1] = KemyNavigationWire.ProvenRegistration();
-                return arr;
-            }
         }
 
         internal static bool TryResolveVesselId(ushort boatIndex, out Guid vesselId)

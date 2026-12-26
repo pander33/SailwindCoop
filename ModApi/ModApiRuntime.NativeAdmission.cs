@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using SailwindCoop.Net;
 using SailwindCoop.Sync;
+using SailwindCoop.Runtime;
 using UnityEngine;
 
 namespace SailwindCoop.ModApi
@@ -11,17 +12,22 @@ namespace SailwindCoop.ModApi
         private static readonly HashSet<uint> FailedLegacyBindings = new HashSet<uint>();
         internal static bool TryRegisterLegacyPrefabs(ICoopModHandle mod, IEnumerable<GameObject> prefabs)
         {
-            if (mod == null || !TryGetHandleById(mod.ModId, out var handle) || !ReferenceEquals(mod, handle) ||
-                mod.ModId == ModConsumable.ModId || ContentMods.ContainsKey(mod.ModId)) return false;
+            if (mod == null || mod.ModId == ModConsumable.ModId) return false;
             lock (Sync)
             {
                 // Refuse runtime mutation of a catalog already admitted for this connection.
-                if (IsInSession || _sessionActiveFlag) return false;
+                if (IsInSession || _sessionActiveFlag || RestoringHostPrefabs ||
+                    !HandlesById.TryGetValue(mod.ModId, out var handle) || !ReferenceEquals(mod, handle) ||
+                    ContentMods.ContainsKey(mod.ModId)) return false;
                 FailedLegacyBindings.Add(mod.ModId);
-                uint fp = SharedPrefabRegistry.RegisterCustomModPrefabs(mod.ModGuid, prefabs);
-                if (fp == 0) return false;
+                ClearPrefabFingerprintLocked(mod.ModId);
+                if (SharedPrefabRegistry.RegisterCustomModPrefabs(mod.ModGuid, prefabs) == 0)
+                {
+                    SharedPrefabRegistry.DiscardPendingLegacy(mod.ModGuid);
+                    return false;
+                }
                 FailedLegacyBindings.Remove(mod.ModId);
-                UpdatePrefabFingerprint(mod.ModId, fp);
+                if (SharedPrefabRegistry.LegacyCatalog(mod.ModGuid, out uint fp)) handle.Spec.PrefabFingerprint = fp;
                 return true;
             }
         }
@@ -43,7 +49,126 @@ namespace SailwindCoop.ModApi
             }
         }
 
-        private static void ProveNativeContent(ModRegistrationRecord row)
+        private static bool RestoringHostPrefabs
+        {
+            get
+            {
+#if EMBEDDED_HOST
+                var coop = CoopBehaviour.Instance;
+                return coop != null && coop.RestoringHostThisGamePrefabs;
+#else
+                return false;
+#endif
+            }
+        }
+
+        internal static void OnPrefabsDirectoryReady(PrefabsDirectory directory)
+        {
+            lock (Sync)
+            {
+                if (!SharedPrefabRegistry.MarkDirectoryReady(directory) || IsInSession || _sessionActiveFlag ||
+                    RestoringHostPrefabs) return;
+                RebindConsumableTemplatesLocked(directory);
+                RebindWorldContentPackagesLocked(directory);
+                RebindLegacyCatalogsLocked(directory);
+            }
+        }
+
+        // Rebind surviving templates into an already-ready directory once a suppressed
+        // transition (e.g. T08 title restoration, cancel, or failure) finishes.
+        internal static void RebindReadyDirectoryIfIdle()
+        {
+            lock (Sync)
+            {
+                var directory = PrefabsDirectory.instance;
+                if (!SharedPrefabRegistry.IsReady(directory) || IsInSession || _sessionActiveFlag ||
+                    RestoringHostPrefabs) return;
+                RebindConsumableTemplatesLocked(directory);
+                RebindWorldContentPackagesLocked(directory);
+                RebindLegacyCatalogsLocked(directory);
+            }
+        }
+
+        private static void RebindLegacyCatalogsLocked(PrefabsDirectory directory)
+        {
+            foreach (string owner in SharedPrefabRegistry.RegisteredLegacyOwners())
+            {
+                if (string.Equals(owner, ModConsumable.ModGuid, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!HandlesByGuid.TryGetValue(owner, out var handle) || FailedLegacyBindings.Contains(handle.ModId))
+                    continue;
+                bool pending = SharedPrefabRegistry.HasPendingLegacy(owner);
+                if (SharedPrefabRegistry.TryBindLegacyCatalogToDirectory(owner, directory, out uint fp))
+                {
+                    handle.Spec.PrefabFingerprint = fp;
+                }
+                else
+                {
+                    // Revisit previously committed catalogs on the next scene. A rejected
+                    // tentative batch instead requires an explicit corrected registration.
+                    if (pending) FailedLegacyBindings.Add(handle.ModId);
+                    ClearPrefabFingerprintLocked(handle.ModId);
+                    Plugin.Logger?.LogWarning("[ModApi] Failed to bind custom prefabs for '" + owner +
+                        "' into PrefabsDirectory (destroyed template or slot conflict); admission disabled.");
+                }
+            }
+        }
+
+        internal static void ClearPrefabFingerprintLocked(uint modId)
+        {
+            if (HandlesById.TryGetValue(modId, out ModHandle h))
+                h.Spec.PrefabFingerprint = 0u;
+        }
+
+        public static ModRegistrationRecord[] BuildHandshakeRecords() => BuildRegistrationRecords(requireDirectory: true);
+
+        private static ModRegistrationRecord[] BuildRegistrationRecords(bool requireDirectory)
+        {
+            lock (Sync)
+            {
+                bool kemy = OrderedHandles.Count < HelloExtMsg.MaxClientModApis &&
+                    !HandlesById.ContainsKey(KemyNavigationWire.ModId) && KemyNavigationCompat.Ready();
+                var arr = new ModRegistrationRecord[OrderedHandles.Count + (kemy ? 1 : 0)];
+                for (int i = 0; i < OrderedHandles.Count; i++)
+                {
+                    ModHandle h = OrderedHandles[i];
+                    arr[i] = new ModRegistrationRecord
+                    {
+                        ModGuid = h.ModGuid,
+                        DisplayName = h.Spec.DisplayName,
+                        ModVersion = h.Spec.ModVersion,
+                        ModId = h.ModId,
+                        SchemaVersion = h.SchemaVersion,
+                        Requirement = h.Spec.Requirement,
+                        ConfigFingerprint = h.Spec.ConfigFingerprint,
+                        PrefabFingerprint = h.Spec.PrefabFingerprint,
+                        // Never let an unapproved content package look like an ordinary
+                        // WorldCritical registration to a new world's first-pin policy.
+                        Flags = (h.Spec.Flags & ~(RetiredFixtureRegistration | ModScopeWire.SelfSyncedRegistration)) |
+                            ModScopeWire.ScopeAwareRegistration | ModWorldOperationWire.RegistrationFlag |
+                            (h.Spec.SynchronizesItself ? ModScopeWire.SelfSyncedRegistration : 0u) |
+                            (ContentMods.ContainsKey(h.ModId) ? ModConsumable.WorldContentRegistrationFlag : 0u),
+                    };
+                    ProveNativeContent(arr[i], requireDirectory);
+                }
+                if (kemy) arr[arr.Length - 1] = KemyNavigationWire.ProvenRegistration();
+                return arr;
+            }
+        }
+
+        private static bool IsWorldContentBoundToDirectory(ContentPackage package, PrefabsDirectory directory,
+            bool requireDirectory = true)
+        {
+            if (package == null || !package.TemplatesRegistered || package.Slots.Count == 0) return false;
+            foreach (var pair in package.Slots)
+            {
+                var slot = pair.Value;
+                if (!NativeContentBindings.WorldContentSlot(directory, pair.Key, slot.Template, slot.TemplateName,
+                    slot.ItemType, slot.IsBox ? slot.Capacity : 1, requireDirectory)) return false;
+            }
+            return true;
+        }
+
+        private static void ProveNativeContent(ModRegistrationRecord row, bool requireDirectory)
         {
             row.Flags &= ~NativeContentAdmission.OwnedFlags;
             // Pure hotkey/menu API rows have no catalog to attest; keep their original v149 flags unchanged.
@@ -54,7 +179,19 @@ namespace SailwindCoop.ModApi
                 row.PrefabFingerprint = exact ? ModConsumable.PrefabFingerprint : 0u;
                 if (exact) row.Flags |= NativeContentAdmission.LiveFlareStock;
             }
-            else if (!ContentMods.ContainsKey(row.ModId))
+            else if (ContentMods.TryGetValue(row.ModId, out var package))
+            {
+                row.PrefabFingerprint = package.TemplatesRegistered &&
+                    IsWorldContentBoundToDirectory(package, PrefabsDirectory.instance, requireDirectory)
+                    ? package.Fingerprint : 0u;
+                row.Flags |= NativeContentAdmission.CatalogAware;
+            }
+            else if ((row.Flags & ModConsumable.WorldContentRegistrationFlag) != 0)
+            {
+                // Preserve the announcement so host preflight can reject the missing declaration.
+                row.PrefabFingerprint = 0;
+            }
+            else
             {
                 bool registered = SharedPrefabRegistry.LegacyCatalog(row.ModGuid, out uint fp);
                 bool failed = FailedLegacyBindings.Contains(row.ModId);

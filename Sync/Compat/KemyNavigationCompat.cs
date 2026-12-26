@@ -32,7 +32,7 @@ namespace SailwindCoop.Sync
                 BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null) as AssetBundle;
             if (bundle == null) return false;
             var directory = PrefabsDirectory.instance;
-            if (directory == null || directory.directory == null || directory.directory.Length <= KemyNavigationWire.LastPrefab)
+            if (!SharedPrefabRegistry.IsReady(directory) || directory.directory.Length <= KemyNavigationWire.LastPrefab)
                 return false;
             var source = assembly.GetType("KemyNavTools.PreloadDirectoryPatch");
             if (source == null) return false;
