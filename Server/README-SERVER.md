@@ -12,7 +12,7 @@ Both the **Full** and **Thunderstore** client editions use the same wire protoco
 
 ## Teams and ownership
 
-Players start independently and can form crews in **Teams**. Leaders choose InviteOnly (default), Open or ByRequest. Joining drops the applicant's solo missions and associated cargo at admission.
+Players start independently and can form crews in **Teams**. Leaders choose Open (default), ByRequest or InviteOnly. Joining drops the applicant's solo missions and associated cargo at admission.
 
 Invitations can be accepted by solo players and expire after three minutes. A solo sailor who sends an invitation remains solo until another player accepts it. The founder keeps their mission journal and the associated cargo becomes shared.
 

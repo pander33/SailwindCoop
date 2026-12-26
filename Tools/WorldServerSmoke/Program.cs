@@ -7481,6 +7481,15 @@ internal static partial class Program
                 Assert(prA2.CrewId != crewAId, "An expired invitation cannot change a player's team");
 
                 cA1.Send(new CrewActionRequestMsg { Action = CrewActionKind.CreateOrRename, TextArg = "MerchantCrew", BoolArg = true });
+                PumpUntilAll(() => cA2.ReceivedCrewRosters.Any(r => r.Teams.Any(team => team.CrewId == crewAId && team.JoinPolicy == (byte)CrewJoinPolicy.Open)),
+                    5000, host, cA1, cA2, cB);
+                Assert(host.Database.Crews[crewAId].JoinPolicy == CrewJoinPolicy.Open, "Newly created teams must be open by default");
+                cA1.Send(new CrewActionRequestMsg { Action = CrewActionKind.SetJoinPolicy, TargetCrewId = crewAId, CurrencyRegion = (byte)CrewJoinPolicy.InviteOnly });
+                PumpUntilAll(() => host.Database.Crews[crewAId].JoinPolicy == CrewJoinPolicy.InviteOnly, 5000, host, cA1, cA2, cB);
+                cA1.Send(new CrewActionRequestMsg { Action = CrewActionKind.CreateOrRename, TextArg = "MerchantCrewRenamed", BoolArg = true });
+                PumpUntilAll(() => host.Database.Crews[crewAId].Name == "MerchantCrewRenamed", 5000, host, cA1, cA2, cB);
+                Assert(host.Database.Crews[crewAId].JoinPolicy == CrewJoinPolicy.InviteOnly, "Renaming an existing team must preserve its join policy");
+                cA1.Send(new CrewActionRequestMsg { Action = CrewActionKind.CreateOrRename, TextArg = "MerchantCrew", BoolArg = true });
                 cA1.Send(new CrewActionRequestMsg { Action = CrewActionKind.SetJoinPolicy, TargetCrewId = crewAId, CurrencyRegion = 2 });
                 PumpUntilAll(() => cA2.ReceivedCrewRosters.Any(r => r.Teams.Any(team => team.CrewId == crewAId && team.JoinPolicy == 2)),
                     5000, host, cA1, cA2, cB);

@@ -385,6 +385,54 @@ namespace SailwindCoop.RuntimeSmoke
                 assert(savedText.Contains(rawGarbageLine),
                     "unrecognized oversized line in outfits.txt must be preserved verbatim");
             });
+
+            test("AvatarSelectLayout scales proportionally for 1080p, 1440p, ultrawide and 4K and clamps small windows", () =>
+            {
+                var hd = AvatarSelectLayout.Compute(1280, 720);
+                assert(Math.Abs(hd.Scale - 1f) < 0.001f &&
+                       Math.Abs(hd.WindowWidth - 760f) < 0.5f &&
+                       Math.Abs(hd.WindowHeight - 520f) < 0.5f &&
+                       Math.Abs(hd.LeftColumnWidth - 266f) < 0.5f,
+                    "720p must preserve base 760x520 Character Studio metrics");
+
+                var fhd = AvatarSelectLayout.Compute(1920, 1080);
+                assert(Math.Abs(fhd.Scale - 1.5f) < 0.001f &&
+                       Math.Abs(fhd.WindowWidth - 1140f) < 0.5f &&
+                       Math.Abs(fhd.WindowHeight - 780f) < 0.5f &&
+                       Math.Abs(fhd.LeftColumnWidth - 399f) < 0.5f,
+                    "1080p must scale 1.5x to 1140x780");
+
+                var qhd = AvatarSelectLayout.Compute(2560, 1440);
+                assert(Math.Abs(qhd.Scale - 2f) < 0.001f &&
+                       Math.Abs(qhd.WindowWidth - 1520f) < 0.5f &&
+                       Math.Abs(qhd.WindowHeight - 1040f) < 0.5f &&
+                       Math.Abs(qhd.LeftColumnWidth - 532f) < 0.5f,
+                    "1440p must scale 2.0x to 1520x1040");
+
+                var uw = AvatarSelectLayout.Compute(3440, 1440);
+                assert(Math.Abs(uw.Scale - 2f) < 0.001f &&
+                       Math.Abs(uw.WindowWidth - 1520f) < 0.5f &&
+                       Math.Abs(uw.WindowHeight - 1040f) < 0.5f &&
+                       uw.WindowX > 900f && uw.WindowY > 150f,
+                    "3440x1440 ultrawide must stay height-bounded at 2.0x and centered");
+
+                var uhd = AvatarSelectLayout.Compute(3840, 2160);
+                assert(Math.Abs(uhd.Scale - 3f) < 0.001f &&
+                       Math.Abs(uhd.WindowWidth - 2280f) < 0.5f &&
+                       Math.Abs(uhd.WindowHeight - 1560f) < 0.5f &&
+                       Math.Abs(uhd.LeftColumnWidth - 798f) < 0.5f,
+                    "4K must scale 3.0x to 2280x1560");
+
+                var small = AvatarSelectLayout.Compute(640, 480);
+                assert(Math.Abs(small.Scale - 1f) < 0.001f &&
+                       small.WindowWidth <= 616f && small.WindowHeight <= 456f &&
+                       small.LeftColumnWidth < small.WindowWidth * 0.45f,
+                    "640x480 must stay at 1.0x and clamp cleanly inside screen margins");
+
+                assert(AvatarSelectLayout.ScaleInt(12, uhd.Scale) == 36 &&
+                       AvatarSelectLayout.ScaleInt(1, 0.1f) == 1,
+                    "ScaleInt must scale font/padding sizes cleanly with minimum 1");
+            });
         }
     }
 }

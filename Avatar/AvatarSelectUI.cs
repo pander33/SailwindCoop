@@ -22,10 +22,6 @@ namespace SailwindCoop.Avatar
             out uint tintId,
             out string sig);
 
-        private const float MaxWindowWidth = 760f;
-        private const float MaxWindowHeight = 520f;
-        private const float LeftColumnWidth = 266f;
-
         private const int TabCustomize = 0;
         private const int TabOutfits = 1;
         private const int TabWorldNpcs = 2;
@@ -81,6 +77,8 @@ namespace SailwindCoop.Avatar
         private Vector2 _lastDragMouse;
         private bool _isTypingText;
         private bool _layoutVisible;
+        private AvatarSelectLayout.Metrics _viewLayout = AvatarSelectLayout.Compute(1280, 720);
+        private float _viewScale = 1f;
 
         // Snapshot fields read exclusively between Layout and Repaint.
         private int _viewMainTab;
@@ -122,10 +120,27 @@ namespace SailwindCoop.Avatar
 
         // GUI Styles
         private bool _stylesReady;
+        private int _stylesScaleKey = -1;
+        private GUISkin _scaledSkin;
         private Texture2D _backdropTex;
         private Texture2D _windowTex;
         private Texture2D _borderTex;
         private Texture2D _lineTex;
+        private Texture2D _cardTex;
+        private Texture2D _darkTex;
+        private Texture2D _warmTex;
+        private Texture2D _warmHoverTex;
+        private Texture2D _accentTex;
+        private Texture2D _accentHoverTex;
+        private Texture2D _redTex;
+        private Texture2D _redHoverTex;
+        private Texture2D _ghostTex;
+        private Texture2D _fieldTex;
+        private Texture2D _fieldFocusTex;
+        private Texture2D _pillTex;
+        private Texture2D _transparentTex;
+        private Texture2D _sliderTrackTex;
+        private Texture2D _scrollTrackTex;
         private Texture2D _activeColorTex;
         private int _activeColorTexRgb = -1;
         private GUIStyle _titleStyle;
@@ -145,6 +160,8 @@ namespace SailwindCoop.Avatar
         private GUIStyle _fieldStyle;
         private GUIStyle _stepValueStyle;
         private GUIStyle _swatchStyle;
+        private GUIStyle _sliderTrackStyle;
+        private GUIStyle _sliderThumbStyle;
 
         public AvatarSelectUI(string currentSelection, PreviewResolver previewResolver, Action onBack = null)
         {
@@ -238,34 +255,52 @@ namespace SailwindCoop.Avatar
             if (Event.current.type == EventType.Layout)
             {
                 _layoutVisible = Visible;
-                if (_layoutVisible) Snapshot();
+                if (_layoutVisible)
+                {
+                    _viewLayout = AvatarSelectLayout.Compute(Screen.width, Screen.height);
+                    _viewScale = _viewLayout.Scale;
+                    Snapshot();
+                }
             }
             if (!_layoutVisible) return;
 
             EnsureStyles();
 
-            float w = Mathf.Min(MaxWindowWidth, Screen.width - 24f);
-            float h = Mathf.Min(MaxWindowHeight, Screen.height - 24f);
-            float x = (Screen.width - w) * 0.5f;
-            float y = (Screen.height - h) * 0.5f;
-            var rect = new Rect(x, y, w, h);
+            var rect = new Rect(_viewLayout.WindowX, _viewLayout.WindowY, _viewLayout.WindowWidth, _viewLayout.WindowHeight);
+            float border = Mathf.Max(1f, S(1f));
+            float padX = S(12f);
+            float padY = S(10f);
 
             if (Runtime.CoopBehaviour.Instance?.CoopMenuOpen != true && _backdropTex != null)
                 GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), _backdropTex, ScaleMode.StretchToFill);
-            GUI.DrawTexture(new Rect(rect.x - 1f, rect.y - 1f, rect.width + 2f, rect.height + 2f), _borderTex, ScaleMode.StretchToFill);
+            GUI.DrawTexture(new Rect(rect.x - border, rect.y - border, rect.width + border * 2f, rect.height + border * 2f), _borderTex, ScaleMode.StretchToFill);
             GUI.DrawTexture(rect, _windowTex, ScaleMode.StretchToFill);
 
-            GUILayout.BeginArea(new Rect(x + 12f, y + 10f, w - 24f, h - 20f));
-            DrawHeader();
-            GUILayout.Space(4f);
+            GUISkin prevSkin = GUI.skin;
+            if (_scaledSkin != null) GUI.skin = _scaledSkin;
+            try
+            {
+                GUILayout.BeginArea(new Rect(rect.x + padX, rect.y + padY, rect.width - padX * 2f, rect.height - padY * 2f));
+                try
+                {
+                    DrawHeader();
+                    GUILayout.Space(S(4f));
 
-            GUILayout.BeginHorizontal(GUILayout.ExpandHeight(true));
-            DrawLeftPreviewColumn();
-            GUILayout.Space(8f);
-            DrawRightEditorColumn();
-            GUILayout.EndHorizontal();
-
-            GUILayout.EndArea();
+                    GUILayout.BeginHorizontal(GUILayout.ExpandHeight(true));
+                    DrawLeftPreviewColumn();
+                    GUILayout.Space(S(8f));
+                    DrawRightEditorColumn();
+                    GUILayout.EndHorizontal();
+                }
+                finally
+                {
+                    GUILayout.EndArea();
+                }
+            }
+            finally
+            {
+                GUI.skin = prevSkin;
+            }
 
             string focused = GUI.GetNameOfFocusedControl();
             _isTypingText = !string.IsNullOrEmpty(focused) && focused.StartsWith("Avatar", StringComparison.Ordinal);
@@ -274,6 +309,11 @@ namespace SailwindCoop.Avatar
         public void Dispose()
         {
             _studio.Dispose();
+            if (_scaledSkin != null)
+            {
+                UnityEngine.Object.Destroy(_scaledSkin);
+                _scaledSkin = null;
+            }
             for (int i = 0; i < _ownedTextures.Count; i++)
             {
                 if (_ownedTextures[i] != null) UnityEngine.Object.Destroy(_ownedTextures[i]);
@@ -284,9 +324,28 @@ namespace SailwindCoop.Avatar
             _windowTex = null;
             _borderTex = null;
             _lineTex = null;
+            _cardTex = null;
+            _darkTex = null;
+            _warmTex = null;
+            _warmHoverTex = null;
+            _accentTex = null;
+            _accentHoverTex = null;
+            _redTex = null;
+            _redHoverTex = null;
+            _ghostTex = null;
+            _fieldTex = null;
+            _fieldFocusTex = null;
+            _pillTex = null;
+            _transparentTex = null;
+            _sliderTrackTex = null;
+            _scrollTrackTex = null;
             _activeColorTex = null;
             _stylesReady = false;
+            _stylesScaleKey = -1;
         }
+
+        private float S(float basePx) => AvatarSelectLayout.ScalePx(basePx, _viewScale);
+        private int Si(int basePx) => AvatarSelectLayout.ScaleInt(basePx, _viewScale);
 
         private void Snapshot()
         {
@@ -427,28 +486,28 @@ namespace SailwindCoop.Avatar
             GUILayout.BeginHorizontal();
             GUILayout.Label("Character Studio", _titleStyle);
             GUILayout.FlexibleSpace();
-            GUILayout.Label(_viewCurrentLabel, _pillStyle, GUILayout.Height(24f), GUILayout.MaxWidth(260f));
-            GUILayout.Space(6f);
-            if (GUILayout.Button("Back", _buttonStyle, GUILayout.Width(74f), GUILayout.Height(26f)))
+            GUILayout.Label(_viewCurrentLabel, _pillStyle, GUILayout.Height(S(24f)), GUILayout.MaxWidth(S(260f)));
+            GUILayout.Space(S(6f));
+            if (GUILayout.Button("Back", _buttonStyle, GUILayout.Width(S(74f)), GUILayout.Height(S(26f))))
             {
                 if (OnBack != null) OnBack();
                 else Close();
             }
             GUILayout.EndHorizontal();
 
-            Rect line = GUILayoutUtility.GetRect(1f, 1f, GUILayout.ExpandWidth(true));
+            Rect line = GUILayoutUtility.GetRect(1f, Mathf.Max(1f, S(1f)), GUILayout.ExpandWidth(true));
             if (Event.current.type == EventType.Repaint)
                 GUI.DrawTexture(line, _lineTex, ScaleMode.StretchToFill);
         }
 
         private void DrawLeftPreviewColumn()
         {
-            GUILayout.BeginVertical(GUILayout.Width(LeftColumnWidth), GUILayout.ExpandHeight(true));
+            GUILayout.BeginVertical(GUILayout.Width(_viewLayout.LeftColumnWidth), GUILayout.ExpandHeight(true));
             GUILayout.BeginVertical(_darkBoxStyle, GUILayout.ExpandHeight(true));
 
             if (_viewHasStudioTex)
             {
-                Rect vpRect = GUILayoutUtility.GetRect(10f, 10f, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true));
+                Rect vpRect = GUILayoutUtility.GetRect(S(10f), S(10f), GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true));
                 HandlePreviewMouse(vpRect);
                 if (Event.current.type == EventType.Repaint && vpRect.width > 16f && vpRect.height > 16f && _studio.Texture != null)
                 {
@@ -460,10 +519,10 @@ namespace SailwindCoop.Avatar
             {
                 GUILayout.FlexibleSpace();
                 GUILayout.Label("Preview Waiting for NPC Rig", _captionStyle);
-                GUILayout.Space(6f);
+                GUILayout.Space(S(6f));
                 GUILayout.Label("Sailwind loads the shared NPC template once you load a save or approach a populated port.", _mutedStyle);
-                GUILayout.Space(8f);
-                if (GUILayout.Button("Scan NPCs", _buttonStyle, GUILayout.Height(26f)))
+                GUILayout.Space(S(8f));
+                if (GUILayout.Button("Scan NPCs", _buttonStyle, GUILayout.Height(S(26f))))
                 {
                     AvatarCatalog.Scan();
                     SetStatus(NpcSkinLibrary.CanBuild ? "NPC template ready." : "No NPC template loaded yet.");
@@ -476,22 +535,22 @@ namespace SailwindCoop.Avatar
             // Framing & turntable controls
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("Full", _viewFraming == NpcPreviewStudio.FramingMode.FullBody ? _tabOnStyle : _tabStyle,
-                GUILayout.Height(24f), GUILayout.Width(52f)))
+                GUILayout.Height(S(24f)), GUILayout.Width(S(52f))))
                 _studio.Framing = NpcPreviewStudio.FramingMode.FullBody;
             if (GUILayout.Button("Head", _viewFraming == NpcPreviewStudio.FramingMode.HeadAndHat ? _tabOnStyle : _tabStyle,
-                GUILayout.Height(24f), GUILayout.Width(52f)))
+                GUILayout.Height(S(24f)), GUILayout.Width(S(52f))))
                 _studio.Framing = NpcPreviewStudio.FramingMode.HeadAndHat;
-            GUILayout.Space(4f);
-            if (GUILayout.Button("<", _smallButtonStyle, GUILayout.Height(24f), GUILayout.ExpandWidth(true)))
+            GUILayout.Space(S(4f));
+            if (GUILayout.Button("<", _smallButtonStyle, GUILayout.Height(S(24f)), GUILayout.ExpandWidth(true)))
                 _studio.YawDegrees += 30f;
-            if (GUILayout.Button("0\u00b0", _smallButtonStyle, GUILayout.Height(24f), GUILayout.Width(38f)))
+            if (GUILayout.Button("0\u00b0", _smallButtonStyle, GUILayout.Height(S(24f)), GUILayout.Width(S(38f))))
                 _studio.ResetYaw(0f);
-            if (GUILayout.Button(">", _smallButtonStyle, GUILayout.Height(24f), GUILayout.ExpandWidth(true)))
+            if (GUILayout.Button(">", _smallButtonStyle, GUILayout.Height(S(24f)), GUILayout.ExpandWidth(true)))
                 _studio.YawDegrees -= 30f;
             GUILayout.EndHorizontal();
 
             // Motion preview strip (Idle / Walk / Run / Sit / Wave / Dance)
-            GUILayout.Space(2f);
+            GUILayout.Space(S(2f));
             GUILayout.BeginHorizontal();
             DrawMotionButton("Idle", NpcPreviewStudio.PreviewMotion.Idle);
             DrawMotionButton("Walk", NpcPreviewStudio.PreviewMotion.Walk);
@@ -501,9 +560,9 @@ namespace SailwindCoop.Avatar
             DrawMotionButton("Dance", NpcPreviewStudio.PreviewMotion.Dance);
             GUILayout.EndHorizontal();
 
-            GUILayout.Space(4f);
+            GUILayout.Space(S(4f));
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Randomize", _primaryButtonStyle, GUILayout.Height(28f), GUILayout.ExpandWidth(true)))
+            if (GUILayout.Button("Randomize", _primaryButtonStyle, GUILayout.Height(S(28f)), GUILayout.ExpandWidth(true)))
             {
                 var rng = new System.Random(unchecked((int)(Environment.TickCount ^ (Time.frameCount * 2654435761L))));
                 NpcAppearance next = NpcAppearance.CreateRandom(rng, keepGender: false, currentGender: 1);
@@ -511,8 +570,8 @@ namespace SailwindCoop.Avatar
                 _mainTab = TabCustomize;
                 SetStatus("Randomized sailor.");
             }
-            GUILayout.Space(4f);
-            if (GUILayout.Button("Auto Sailor", _viewIsAuto ? _tabOnStyle : _buttonStyle, GUILayout.Height(28f), GUILayout.Width(104f)))
+            GUILayout.Space(S(4f));
+            if (GUILayout.Button("Auto Sailor", _viewIsAuto ? _tabOnStyle : _buttonStyle, GUILayout.Height(S(28f)), GUILayout.Width(S(104f))))
             {
                 AvatarCatalog.SetSelection(NpcAppearance.AutoKey, immediateBroadcast: true, Time.unscaledTime);
                 SetStatus("Auto Sailor selected.");
@@ -521,7 +580,7 @@ namespace SailwindCoop.Avatar
 
             if (_viewStatus.Length > 0)
             {
-                GUILayout.Space(2f);
+                GUILayout.Space(S(2f));
                 GUILayout.Label(_viewStatus, _mutedStyle);
             }
 
@@ -530,7 +589,7 @@ namespace SailwindCoop.Avatar
 
         private void DrawMotionButton(string label, NpcPreviewStudio.PreviewMotion mode)
         {
-            if (GUILayout.Button(label, _viewMotion == mode ? _tabOnStyle : _tabStyle, GUILayout.Height(22f), GUILayout.ExpandWidth(true)))
+            if (GUILayout.Button(label, _viewMotion == mode ? _tabOnStyle : _tabStyle, GUILayout.Height(S(22f)), GUILayout.ExpandWidth(true)))
                 _studio.Motion = mode;
         }
 
@@ -551,7 +610,7 @@ namespace SailwindCoop.Avatar
             {
                 float dx = e.mousePosition.x - _lastDragMouse.x;
                 _lastDragMouse = e.mousePosition;
-                _studio.YawDegrees -= dx * 0.6f;
+                _studio.YawDegrees -= (dx / Mathf.Max(0.5f, _viewScale)) * 0.6f;
                 e.Use();
             }
             else if (e.type == EventType.MouseUp && _draggingPreview)
@@ -573,14 +632,14 @@ namespace SailwindCoop.Avatar
             GUILayout.BeginVertical(GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true));
 
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Customize", _viewMainTab == TabCustomize ? _tabOnStyle : _tabStyle, GUILayout.Height(28f)))
+            if (GUILayout.Button("Customize", _viewMainTab == TabCustomize ? _tabOnStyle : _tabStyle, GUILayout.Height(S(28f))))
                 _mainTab = TabCustomize;
-            if (GUILayout.Button("Outfits (" + _viewOutfits.Length + ")", _viewMainTab == TabOutfits ? _tabOnStyle : _tabStyle, GUILayout.Height(28f)))
+            if (GUILayout.Button("Outfits (" + _viewOutfits.Length + ")", _viewMainTab == TabOutfits ? _tabOnStyle : _tabStyle, GUILayout.Height(S(28f))))
                 _mainTab = TabOutfits;
-            if (GUILayout.Button("World NPCs (" + _viewWorldNpcs.Length + ")", _viewMainTab == TabWorldNpcs ? _tabOnStyle : _tabStyle, GUILayout.Height(28f)))
+            if (GUILayout.Button("World NPCs (" + _viewWorldNpcs.Length + ")", _viewMainTab == TabWorldNpcs ? _tabOnStyle : _tabStyle, GUILayout.Height(S(28f))))
                 _mainTab = TabWorldNpcs;
             GUILayout.EndHorizontal();
-            GUILayout.Space(6f);
+            GUILayout.Space(S(6f));
 
             GUILayout.BeginVertical(_cardStyle, GUILayout.ExpandHeight(true));
             if (_viewMainTab == TabCustomize)
@@ -597,19 +656,19 @@ namespace SailwindCoop.Avatar
         private void DrawCustomizeTab()
         {
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Body & Head", _viewSubTab == SubBody ? _tabOnStyle : _tabStyle, GUILayout.Height(24f)))
+            if (GUILayout.Button("Body & Head", _viewSubTab == SubBody ? _tabOnStyle : _tabStyle, GUILayout.Height(S(24f))))
                 _subTab = SubBody;
-            if (GUILayout.Button("Clothes & Gear", _viewSubTab == SubGear ? _tabOnStyle : _tabStyle, GUILayout.Height(24f)))
+            if (GUILayout.Button("Clothes & Gear", _viewSubTab == SubGear ? _tabOnStyle : _tabStyle, GUILayout.Height(S(24f))))
                 _subTab = SubGear;
-            if (GUILayout.Button("Colors", _viewSubTab == SubColors ? _tabOnStyle : _tabStyle, GUILayout.Height(24f)))
+            if (GUILayout.Button("Colors", _viewSubTab == SubColors ? _tabOnStyle : _tabStyle, GUILayout.Height(S(24f))))
                 _subTab = SubColors;
             GUILayout.EndHorizontal();
-            GUILayout.Space(6f);
+            GUILayout.Space(S(6f));
 
             if (!_viewCanBuild)
             {
                 GUILayout.Label("Editing slots without an active NPC template; range updates automatically once loaded.", _mutedStyle);
-                GUILayout.Space(4f);
+                GUILayout.Space(S(4f));
             }
 
             _tabScrolls[TabCustomize] = GUILayout.BeginScrollView(_tabScrolls[TabCustomize], GUILayout.ExpandHeight(true));
@@ -628,15 +687,15 @@ namespace SailwindCoop.Avatar
         {
             GUILayout.Label("IDENTITY", _captionStyle);
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Gender", _textStyle, GUILayout.Width(96f));
+            GUILayout.Label("Gender", _textStyle, GUILayout.Width(S(96f)));
             bool isFemale = _viewDisplayApp.IsFemale;
-            if (GUILayout.Button("Male", !isFemale ? _tabOnStyle : _tabStyle, GUILayout.Height(24f), GUILayout.ExpandWidth(true)))
+            if (GUILayout.Button("Male", !isFemale ? _tabOnStyle : _tabStyle, GUILayout.Height(S(24f)), GUILayout.ExpandWidth(true)))
             {
                 NpcAppearance next = EnsureEditableDraft();
                 next[0] = 1;
                 ApplyDraft(next, immediate: true);
             }
-            if (GUILayout.Button("Female", isFemale ? _tabOnStyle : _tabStyle, GUILayout.Height(24f), GUILayout.ExpandWidth(true)))
+            if (GUILayout.Button("Female", isFemale ? _tabOnStyle : _tabStyle, GUILayout.Height(S(24f)), GUILayout.ExpandWidth(true)))
             {
                 NpcAppearance next = EnsureEditableDraft();
                 next[0] = 2;
@@ -647,7 +706,7 @@ namespace SailwindCoop.Avatar
             if (isFemale && !_viewHasFemaleRig)
                 GUILayout.Label("Note: Captured template uses male parts fallback.", _mutedStyle);
 
-            GUILayout.Space(6f);
+            GUILayout.Space(S(6f));
             GUILayout.Label("FACE & HAIR", _captionStyle);
             for (int i = 0; i < BodySlots.Length; i++)
                 DrawSlotRow(BodySlots[i]);
@@ -657,13 +716,13 @@ namespace SailwindCoop.Avatar
             if (_viewFaceHidesBeard)
                 GUILayout.Label("Face cover equipped: Beard hidden until Face cover is set to None.", _mutedStyle);
 
-            GUILayout.Space(6f);
+            GUILayout.Space(S(6f));
             GUILayout.Label("STUBBLE", _captionStyle);
             GUILayout.BeginHorizontal();
             for (byte s = 0; s < NpcAppearance.StubbleNames.Length; s++)
             {
                 if (GUILayout.Button(NpcAppearance.StubbleNames[s],
-                    _viewStubble == s ? _tabOnStyle : _tabStyle, GUILayout.Height(24f)))
+                    _viewStubble == s ? _tabOnStyle : _tabStyle, GUILayout.Height(S(24f))))
                 {
                     NpcAppearance next = EnsureEditableDraft();
                     next.Stubble = s;
@@ -683,11 +742,11 @@ namespace SailwindCoop.Avatar
             if (_viewHoodHidesHairHat)
                 GUILayout.Label("Hood hides Hat & Hair until removed.", _mutedStyle);
 
-            GUILayout.Space(6f);
+            GUILayout.Space(S(6f));
             GUILayout.Label("UPPER BODY & ARMS", _captionStyle);
             for (int i = 0; i < GearUpperSlots.Length; i++) DrawSlotRow(GearUpperSlots[i]);
 
-            GUILayout.Space(6f);
+            GUILayout.Space(S(6f));
             GUILayout.Label("LOWER BODY & BACK", _captionStyle);
             for (int i = 0; i < GearLowerSlots.Length; i++) DrawSlotRow(GearLowerSlots[i]);
         }
@@ -701,7 +760,7 @@ namespace SailwindCoop.Avatar
             int val = _viewSlotValues[slotIndex];
 
             GUILayout.BeginHorizontal();
-            GUILayout.Label(slot.Label, _textStyle, GUILayout.Width(96f));
+            GUILayout.Label(slot.Label, _textStyle, GUILayout.Width(S(96f)));
 
             if (count <= 0)
             {
@@ -713,7 +772,7 @@ namespace SailwindCoop.Avatar
                 return;
             }
 
-            if (GUILayout.Button("<", _smallButtonStyle, GUILayout.Width(24f), GUILayout.Height(22f)))
+            if (GUILayout.Button("<", _smallButtonStyle, GUILayout.Width(S(24f)), GUILayout.Height(S(22f))))
             {
                 NpcAppearance next = EnsureEditableDraft();
                 next[slotIndex] = NpcAppearance.NormalizeValue(slotIndex, count, val - 1);
@@ -721,9 +780,9 @@ namespace SailwindCoop.Avatar
             }
 
             string text = val == 0 ? (slot.MatchesTorso ? "Auto" : "None") : ("#" + val + "/" + count);
-            GUILayout.Label(text, _stepValueStyle, GUILayout.Width(58f), GUILayout.Height(22f));
+            GUILayout.Label(text, _stepValueStyle, GUILayout.Width(S(58f)), GUILayout.Height(S(22f)));
 
-            if (GUILayout.Button(">", _smallButtonStyle, GUILayout.Width(24f), GUILayout.Height(22f)))
+            if (GUILayout.Button(">", _smallButtonStyle, GUILayout.Width(S(24f)), GUILayout.Height(S(22f))))
             {
                 NpcAppearance next = EnsureEditableDraft();
                 next[slotIndex] = NpcAppearance.NormalizeValue(slotIndex, count, val + 1);
@@ -732,7 +791,7 @@ namespace SailwindCoop.Avatar
 
             if (max > min)
             {
-                float raw = GUILayout.HorizontalSlider(val, min, max, GUILayout.ExpandWidth(true));
+                float raw = GUILayout.HorizontalSlider(val, min, max, _sliderTrackStyle, _sliderThumbStyle, GUILayout.ExpandWidth(true));
                 int rounded = Mathf.Clamp(Mathf.RoundToInt(raw), min, max);
                 if (rounded != val)
                 {
@@ -747,7 +806,7 @@ namespace SailwindCoop.Avatar
             }
 
             GUILayout.EndHorizontal();
-            GUILayout.Space(2f);
+            GUILayout.Space(S(2f));
         }
 
         private void DrawColorsSubTab()
@@ -763,7 +822,7 @@ namespace SailwindCoop.Avatar
                     PaintTargetView t = _viewPaintTargets[idx];
                     string caption = t.HasCustom ? (t.Label + "*") : t.Label;
                     if (GUILayout.Button(caption, _viewPaintSlot == t.SlotIndex ? _tabOnStyle : _tabStyle,
-                        GUILayout.Height(22f), GUILayout.ExpandWidth(true)))
+                        GUILayout.Height(S(22f)), GUILayout.ExpandWidth(true)))
                     {
                         _paintSlot = t.SlotIndex;
                         _hexSyncTag = "";
@@ -772,7 +831,7 @@ namespace SailwindCoop.Avatar
                 GUILayout.EndHorizontal();
             }
 
-            GUILayout.Space(4f);
+            GUILayout.Space(S(4f));
             GUILayout.BeginHorizontal();
             GUILayout.Label(_viewPaintSlot == 0
                 ? "Target: Whole Outfit"
@@ -780,7 +839,7 @@ namespace SailwindCoop.Avatar
             GUILayout.FlexibleSpace();
             if (_viewPaintSlot != 0)
             {
-                if (GUILayout.Button("Reset Part", _smallButtonStyle, GUILayout.Width(90f), GUILayout.Height(22f)))
+                if (GUILayout.Button("Reset Part", _smallButtonStyle, GUILayout.Width(S(90f)), GUILayout.Height(S(22f))))
                 {
                     NpcAppearance next = EnsureEditableDraft();
                     next.ClearPartColors(_viewPaintSlot);
@@ -789,7 +848,7 @@ namespace SailwindCoop.Avatar
             }
             else
             {
-                if (GUILayout.Button("Reset All Colors", _smallButtonStyle, GUILayout.Width(116f), GUILayout.Height(22f)))
+                if (GUILayout.Button("Reset All Colors", _smallButtonStyle, GUILayout.Width(S(116f)), GUILayout.Height(S(22f))))
                 {
                     NpcAppearance next = EnsureEditableDraft();
                     next.ClearAllColors();
@@ -798,14 +857,14 @@ namespace SailwindCoop.Avatar
             }
             GUILayout.EndHorizontal();
 
-            GUILayout.Space(4f);
+            GUILayout.Space(S(4f));
             GUILayout.Label("CHANNEL", _captionStyle);
             GUILayout.BeginHorizontal();
             for (int i = 0; i < _viewColorChannels.Length; i++)
             {
                 int ch = _viewColorChannels[i];
                 if (GUILayout.Button(NpcAppearance.ColorSlots[ch].Label,
-                    _viewColorChannel == ch ? _tabOnStyle : _tabStyle, GUILayout.Height(22f)))
+                    _viewColorChannel == ch ? _tabOnStyle : _tabStyle, GUILayout.Height(S(22f))))
                 {
                     _colorChannel = ch;
                     _hexSyncTag = "";
@@ -813,7 +872,7 @@ namespace SailwindCoop.Avatar
             }
             GUILayout.EndHorizontal();
 
-            GUILayout.Space(6f);
+            GUILayout.Space(S(6f));
             GUILayout.Label("PALETTE", _captionStyle);
             const int perRow = 7;
             int rows = (_viewSwatches.Length + perRow - 1) / perRow;
@@ -825,7 +884,7 @@ namespace SailwindCoop.Avatar
                     int idx = r * perRow + c;
                     if (idx >= _viewSwatches.Length)
                     {
-                        GUILayout.Space(30f);
+                        GUILayout.Space(S(30f));
                         continue;
                     }
                     SwatchButtonView sw = _viewSwatches[idx];
@@ -833,20 +892,20 @@ namespace SailwindCoop.Avatar
                 }
                 GUILayout.FlexibleSpace();
                 GUILayout.EndHorizontal();
-                GUILayout.Space(2f);
+                GUILayout.Space(S(2f));
             }
 
-            GUILayout.Space(6f);
+            GUILayout.Space(S(6f));
             GUILayout.Label("CUSTOM RGB & HEX", _captionStyle);
             GUILayout.BeginHorizontal();
             Texture2D previewTex = GetActiveColorTexture(_viewActiveColor);
-            Rect swRect = GUILayoutUtility.GetRect(32f, 26f, GUILayout.Width(32f), GUILayout.Height(26f));
+            Rect swRect = GUILayoutUtility.GetRect(S(32f), S(26f), GUILayout.Width(S(32f)), GUILayout.Height(S(26f)));
             if (Event.current.type == EventType.Repaint && previewTex != null)
                 GUI.DrawTexture(swRect, previewTex, ScaleMode.StretchToFill);
 
             GUI.SetNextControlName("AvatarHexField");
-            _hexInput = GUILayout.TextField(_hexInput ?? "", 7, _fieldStyle, GUILayout.Width(82f), GUILayout.Height(26f));
-            if (GUILayout.Button("Apply Hex", _smallButtonStyle, GUILayout.Width(82f), GUILayout.Height(26f)))
+            _hexInput = GUILayout.TextField(_hexInput ?? "", 7, _fieldStyle, GUILayout.Width(S(82f)), GUILayout.Height(S(26f)));
+            if (GUILayout.Button("Apply Hex", _smallButtonStyle, GUILayout.Width(S(82f)), GUILayout.Height(S(26f))))
             {
                 if (Rgb24.TryParseHex(_hexInput, out Rgb24 parsed))
                 {
@@ -859,13 +918,13 @@ namespace SailwindCoop.Avatar
                 }
             }
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button("Clear Channel", _smallButtonStyle, GUILayout.Width(96f), GUILayout.Height(26f)))
+            if (GUILayout.Button("Clear Channel", _smallButtonStyle, GUILayout.Width(S(96f)), GUILayout.Height(S(26f))))
             {
                 ClearEditedChannel();
             }
             GUILayout.EndHorizontal();
 
-            GUILayout.Space(4f);
+            GUILayout.Space(S(4f));
             int curR = _viewActiveColor.R;
             int curG = _viewActiveColor.G;
             int curB = _viewActiveColor.B;
@@ -881,9 +940,9 @@ namespace SailwindCoop.Avatar
         private int DrawRgbSliderRow(string axis, int value)
         {
             GUILayout.BeginHorizontal();
-            GUILayout.Label(axis, _textStyle, GUILayout.Width(18f));
-            float raw = GUILayout.HorizontalSlider(value, 0f, 255f, GUILayout.ExpandWidth(true));
-            GUILayout.Label(value.ToString(CultureInfo.InvariantCulture), _stepValueStyle, GUILayout.Width(34f));
+            GUILayout.Label(axis, _textStyle, GUILayout.Width(S(18f)), GUILayout.Height(S(22f)));
+            float raw = GUILayout.HorizontalSlider(value, 0f, 255f, _sliderTrackStyle, _sliderThumbStyle, GUILayout.ExpandWidth(true));
+            GUILayout.Label(value.ToString(CultureInfo.InvariantCulture), _stepValueStyle, GUILayout.Width(S(34f)), GUILayout.Height(S(22f)));
             GUILayout.EndHorizontal();
             return Mathf.Clamp(Mathf.RoundToInt(raw), 0, 255);
         }
@@ -891,20 +950,23 @@ namespace SailwindCoop.Avatar
         private void DrawColorSwatch(SwatchButtonView sw, int oneBasedPaletteIndex)
         {
             Texture2D tex = GetPaletteSwatchTexture(sw.Color);
-            Rect r = GUILayoutUtility.GetRect(26f, 22f, GUILayout.Width(26f), GUILayout.Height(22f));
+            float swW = S(26f);
+            float swH = S(22f);
+            float b = Mathf.Max(1f, S(1f));
+            Rect r = GUILayoutUtility.GetRect(swW, swH, GUILayout.Width(swW), GUILayout.Height(swH));
             if (Event.current.type == EventType.Repaint)
             {
                 if (sw.Selected)
-                    GUI.DrawTexture(new Rect(r.x - 1f, r.y - 1f, r.width + 2f, r.height + 2f), _borderTex, ScaleMode.StretchToFill);
+                    GUI.DrawTexture(new Rect(r.x - b, r.y - b, r.width + b * 2f, r.height + b * 2f), _borderTex, ScaleMode.StretchToFill);
                 if (tex != null)
-                    GUI.DrawTexture(new Rect(r.x + 1f, r.y + 1f, r.width - 2f, r.height - 2f), tex, ScaleMode.StretchToFill);
+                    GUI.DrawTexture(new Rect(r.x + b, r.y + b, r.width - b * 2f, r.height - b * 2f), tex, ScaleMode.StretchToFill);
             }
             if (GUI.Button(r, sw.Selected ? "\u2713" : "", _swatchStyle))
             {
                 SetEditedColor(sw.Color, oneBasedPaletteIndex, immediate: true);
                 _hexSyncTag = "";
             }
-            GUILayout.Space(2f);
+            GUILayout.Space(S(2f));
         }
 
         private void DrawOutfitsTab()
@@ -912,22 +974,22 @@ namespace SailwindCoop.Avatar
             if (_viewOutfitsLoadFailed)
             {
                 GUILayout.Label("Warning: outfits.txt could not be parsed cleanly. Fix the file or click Reload before saving.", _warnStyle);
-                GUILayout.Space(4f);
-                if (GUILayout.Button("Reload outfits.txt", _primaryButtonStyle, GUILayout.Height(26f), GUILayout.Width(160f)))
+                GUILayout.Space(S(4f));
+                if (GUILayout.Button("Reload outfits.txt", _primaryButtonStyle, GUILayout.Height(S(26f)), GUILayout.Width(S(160f))))
                 {
                     AvatarCatalog.ReloadOutfits();
                     SetStatus(AvatarCatalog.Outfits.LoadFailed ? "outfits.txt still has parse errors." : "outfits.txt reloaded.");
                 }
-                GUILayout.Space(6f);
+                GUILayout.Space(S(6f));
             }
             else
             {
                 GUILayout.Label("SAVE CURRENT APPEARANCE", _captionStyle);
                 GUILayout.BeginHorizontal();
                 GUI.SetNextControlName("AvatarOutfitName");
-                _outfitNameInput = GUILayout.TextField(_outfitNameInput ?? "", 48, _fieldStyle, GUILayout.ExpandWidth(true), GUILayout.Height(26f));
-                GUILayout.Space(6f);
-                if (GUILayout.Button("Save New", _primaryButtonStyle, GUILayout.Width(96f), GUILayout.Height(26f)))
+                _outfitNameInput = GUILayout.TextField(_outfitNameInput ?? "", 48, _fieldStyle, GUILayout.ExpandWidth(true), GUILayout.Height(S(26f)));
+                GUILayout.Space(S(6f));
+                if (GUILayout.Button("Save New", _primaryButtonStyle, GUILayout.Width(S(96f)), GUILayout.Height(S(26f))))
                 {
                     string key = BuildSaveableCurrentKey();
                     string rawName = string.IsNullOrWhiteSpace(_outfitNameInput) ? AvatarCatalog.Outfits.NextName() : _outfitNameInput;
@@ -943,7 +1005,7 @@ namespace SailwindCoop.Avatar
                     }
                 }
                 GUILayout.EndHorizontal();
-                GUILayout.Space(8f);
+                GUILayout.Space(S(8f));
             }
 
             GUILayout.Label("SAVED OUTFITS", _captionStyle);
@@ -960,20 +1022,20 @@ namespace SailwindCoop.Avatar
                     bool active = string.Equals(entry.Key, _viewCurrentSelection, StringComparison.OrdinalIgnoreCase);
                     GUILayout.BeginHorizontal();
                     GUILayout.Label((active ? "\u2713 " : "") + entry.Name, _textStyle, GUILayout.ExpandWidth(true));
-                    if (GUILayout.Button("Wear", active ? _tabOnStyle : _buttonStyle, GUILayout.Width(64f), GUILayout.Height(24f)))
+                    if (GUILayout.Button("Wear", active ? _tabOnStyle : _buttonStyle, GUILayout.Width(S(64f)), GUILayout.Height(S(24f))))
                     {
                         AvatarCatalog.SetSelection(entry.Key, immediateBroadcast: true, Time.unscaledTime);
                         SetStatus("Wearing: " + entry.Name);
                     }
                     if (!_viewOutfitsLoadFailed)
                     {
-                        if (GUILayout.Button("Update", _smallButtonStyle, GUILayout.Width(64f), GUILayout.Height(24f)))
+                        if (GUILayout.Button("Update", _smallButtonStyle, GUILayout.Width(S(64f)), GUILayout.Height(S(24f))))
                         {
                             string key = BuildSaveableCurrentKey();
                             if (AvatarCatalog.Outfits.Upsert(entry.Name, key, out string cleanName) && AvatarCatalog.SaveOutfits())
                                 SetStatus("Updated: " + cleanName);
                         }
-                        if (GUILayout.Button("X", _dangerButtonStyle, GUILayout.Width(28f), GUILayout.Height(24f)))
+                        if (GUILayout.Button("X", _dangerButtonStyle, GUILayout.Width(S(28f)), GUILayout.Height(S(24f))))
                         {
                             AvatarCatalog.Outfits.DeleteAt(i);
                             AvatarCatalog.SaveOutfits();
@@ -981,7 +1043,7 @@ namespace SailwindCoop.Avatar
                         }
                     }
                     GUILayout.EndHorizontal();
-                    GUILayout.Space(2f);
+                    GUILayout.Space(S(2f));
                 }
             }
             GUILayout.EndScrollView();
@@ -991,13 +1053,13 @@ namespace SailwindCoop.Avatar
         {
             GUILayout.BeginHorizontal();
             GUILayout.Label("NPC appearances captured from loaded ports and nearby islands.", _mutedStyle);
-            if (GUILayout.Button("Refresh", _smallButtonStyle, GUILayout.Width(74f), GUILayout.Height(24f)))
+            if (GUILayout.Button("Refresh", _smallButtonStyle, GUILayout.Width(S(74f)), GUILayout.Height(S(24f))))
             {
                 AvatarCatalog.Scan();
                 SetStatus("Catalog refreshed.");
             }
             GUILayout.EndHorizontal();
-            GUILayout.Space(4f);
+            GUILayout.Space(S(4f));
 
             _tabScrolls[TabWorldNpcs] = GUILayout.BeginScrollView(_tabScrolls[TabWorldNpcs], GUILayout.ExpandHeight(true));
 
@@ -1014,11 +1076,11 @@ namespace SailwindCoop.Avatar
                     bool selected = string.Equals(e.Key, _viewCurrentSelection, StringComparison.OrdinalIgnoreCase);
                     GUILayout.BeginHorizontal();
                     GUILayout.Label((selected ? "\u2713 " : "") + e.DisplayName, _textStyle, GUILayout.ExpandWidth(true));
-                    if (GUILayout.Button("Use NPC", selected ? _tabOnStyle : _smallButtonStyle, GUILayout.Width(72f), GUILayout.Height(24f)))
+                    if (GUILayout.Button("Use NPC", selected ? _tabOnStyle : _smallButtonStyle, GUILayout.Width(S(72f)), GUILayout.Height(S(24f))))
                     {
                         AvatarCatalog.SetSelection(e.Key, immediateBroadcast: true, Time.unscaledTime);
                     }
-                    if (GUILayout.Button("Customize", _smallButtonStyle, GUILayout.Width(84f), GUILayout.Height(24f)))
+                    if (GUILayout.Button("Customize", _smallButtonStyle, GUILayout.Width(S(84f)), GUILayout.Height(S(24f))))
                     {
                         if (NpcSkinLibrary.TryExtractAppearance(e.Key, out NpcAppearance extracted))
                         {
@@ -1032,7 +1094,7 @@ namespace SailwindCoop.Avatar
                         }
                     }
                     GUILayout.EndHorizontal();
-                    GUILayout.Space(2f);
+                    GUILayout.Space(S(2f));
                 }
             }
 
@@ -1221,56 +1283,81 @@ namespace SailwindCoop.Avatar
             return _activeColorTex;
         }
 
+        private void EnsureTextures()
+        {
+            if (_windowTex != null) return;
+            _backdropTex = MakeSolidTex(new Color(0f, 0f, 0f, 0.45f));
+            _windowTex = MakeSolidTex(new Color(0.045f, 0.040f, 0.034f, 0.98f));
+            _borderTex = MakeSolidTex(new Color(0.55f, 0.43f, 0.27f, 0.95f));
+            _lineTex = MakeSolidTex(new Color(0.55f, 0.43f, 0.27f, 0.55f));
+            _cardTex = MakeSolidTex(new Color(0.095f, 0.084f, 0.070f, 0.96f));
+            _darkTex = MakeSolidTex(new Color(0.065f, 0.075f, 0.095f, 0.98f));
+            _warmTex = MakeSolidTex(new Color(0.24f, 0.19f, 0.14f, 0.98f));
+            _warmHoverTex = MakeSolidTex(new Color(0.33f, 0.26f, 0.18f, 0.98f));
+            _accentTex = MakeSolidTex(new Color(0.62f, 0.45f, 0.20f, 0.98f));
+            _accentHoverTex = MakeSolidTex(new Color(0.74f, 0.55f, 0.26f, 0.98f));
+            _redTex = MakeSolidTex(new Color(0.42f, 0.15f, 0.12f, 0.98f));
+            _redHoverTex = MakeSolidTex(new Color(0.55f, 0.20f, 0.15f, 0.98f));
+            _ghostTex = MakeSolidTex(new Color(0.14f, 0.12f, 0.10f, 0.96f));
+            _fieldTex = MakeSolidTex(new Color(0.02f, 0.02f, 0.018f, 0.95f));
+            _fieldFocusTex = MakeSolidTex(new Color(0.07f, 0.06f, 0.045f, 0.98f));
+            _pillTex = MakeSolidTex(new Color(0.18f, 0.15f, 0.11f, 0.98f));
+            _transparentTex = MakeSolidTex(new Color(0f, 0f, 0f, 0f));
+            _scrollTrackTex = MakeSolidTex(new Color(0.055f, 0.048f, 0.040f, 0.95f));
+            _sliderTrackTex = MakeSliderTrackTex(
+                new Color(0.16f, 0.14f, 0.11f, 0.98f),
+                new Color(0.36f, 0.28f, 0.19f, 0.95f));
+        }
+
         private void EnsureStyles()
         {
-            if (_stylesReady && _windowTex != null) return;
+            int scaleKey = Mathf.RoundToInt(_viewScale * 100f);
+            if (_stylesReady && _windowTex != null && _scaledSkin != null && _stylesScaleKey == scaleKey) return;
+
+            EnsureTextures();
             _stylesReady = true;
+            _stylesScaleKey = scaleKey;
 
             var cream = new Color(0.96f, 0.90f, 0.78f);
             var sand = new Color(0.74f, 0.70f, 0.62f);
             var gold = new Color(0.86f, 0.68f, 0.38f);
             var none = new RectOffset(0, 0, 0, 0);
-
-            _backdropTex = MakeSolidTex(new Color(0f, 0f, 0f, 0.45f));
-            _windowTex = MakeSolidTex(new Color(0.045f, 0.040f, 0.034f, 0.98f));
-            _borderTex = MakeSolidTex(new Color(0.55f, 0.43f, 0.27f, 0.95f));
-            _lineTex = MakeSolidTex(new Color(0.55f, 0.43f, 0.27f, 0.55f));
-            Texture2D card = MakeSolidTex(new Color(0.095f, 0.084f, 0.070f, 0.96f));
-            Texture2D dark = MakeSolidTex(new Color(0.065f, 0.075f, 0.095f, 0.98f));
-            Texture2D warm = MakeSolidTex(new Color(0.24f, 0.19f, 0.14f, 0.98f));
-            Texture2D warmHover = MakeSolidTex(new Color(0.33f, 0.26f, 0.18f, 0.98f));
-            Texture2D accent = MakeSolidTex(new Color(0.62f, 0.45f, 0.20f, 0.98f));
-            Texture2D accentHover = MakeSolidTex(new Color(0.74f, 0.55f, 0.26f, 0.98f));
-            Texture2D red = MakeSolidTex(new Color(0.42f, 0.15f, 0.12f, 0.98f));
-            Texture2D redHover = MakeSolidTex(new Color(0.55f, 0.20f, 0.15f, 0.98f));
-            Texture2D ghost = MakeSolidTex(new Color(0.14f, 0.12f, 0.10f, 0.96f));
-            Texture2D field = MakeSolidTex(new Color(0.02f, 0.02f, 0.018f, 0.95f));
-            Texture2D fieldFocus = MakeSolidTex(new Color(0.07f, 0.06f, 0.045f, 0.98f));
-            Texture2D pill = MakeSolidTex(new Color(0.18f, 0.15f, 0.11f, 0.98f));
-            Texture2D transparent = MakeSolidTex(new Color(0f, 0f, 0f, 0f));
+            int m2 = Si(2);
+            int m3 = Si(3);
+            int m4 = Si(4);
+            int p3 = Si(3);
+            int p6 = Si(6);
 
             _titleStyle = new GUIStyle(GUI.skin.label)
             {
-                fontSize = 18,
+                fontSize = Si(18),
                 fontStyle = FontStyle.Bold,
+                margin = new RectOffset(m2, m2, m2, m2),
+                padding = none,
                 normal = { textColor = cream },
             };
             _captionStyle = new GUIStyle(GUI.skin.label)
             {
-                fontSize = 11,
+                fontSize = Si(11),
                 fontStyle = FontStyle.Bold,
+                margin = new RectOffset(m2, m2, m2, m2),
+                padding = none,
                 normal = { textColor = gold },
             };
             _textStyle = new GUIStyle(GUI.skin.label)
             {
-                fontSize = 12,
+                fontSize = Si(12),
                 wordWrap = true,
+                margin = new RectOffset(m2, m2, m2, m2),
+                padding = none,
                 normal = { textColor = cream },
             };
             _mutedStyle = new GUIStyle(GUI.skin.label)
             {
-                fontSize = 11,
+                fontSize = Si(11),
                 wordWrap = true,
+                margin = new RectOffset(m2, m2, m2, m2),
+                padding = none,
                 normal = { textColor = sand },
             };
             _warnStyle = new GUIStyle(_mutedStyle)
@@ -1279,66 +1366,82 @@ namespace SailwindCoop.Avatar
             };
             _cardStyle = new GUIStyle(GUI.skin.box)
             {
-                normal = { background = card },
+                normal = { background = _cardTex },
                 border = none,
-                padding = new RectOffset(10, 10, 8, 8),
+                margin = none,
+                padding = new RectOffset(Si(10), Si(10), Si(8), Si(8)),
             };
             _darkBoxStyle = new GUIStyle(GUI.skin.box)
             {
-                normal = { background = dark },
+                normal = { background = _darkTex },
                 border = none,
-                padding = new RectOffset(6, 6, 6, 6),
-                margin = new RectOffset(0, 0, 0, 6),
+                padding = new RectOffset(p6, p6, p6, p6),
+                margin = new RectOffset(0, 0, 0, p6),
             };
             _pillStyle = new GUIStyle(GUI.skin.label)
             {
-                fontSize = 11,
+                fontSize = Si(11),
                 fontStyle = FontStyle.Bold,
                 alignment = TextAnchor.MiddleCenter,
                 clipping = TextClipping.Clip,
-                padding = new RectOffset(8, 8, 2, 2),
-                normal = { background = pill, textColor = cream },
+                margin = new RectOffset(m2, m2, m2, m2),
+                padding = new RectOffset(Si(8), Si(8), m2, m2),
+                normal = { background = _pillTex, textColor = cream },
             };
             _buttonStyle = new GUIStyle(GUI.skin.button)
             {
-                fontSize = 12,
+                fontSize = Si(12),
                 fontStyle = FontStyle.Bold,
                 border = none,
-                normal = { background = warm, textColor = cream },
-                hover = { background = warmHover, textColor = Color.white },
-                active = { background = warmHover, textColor = Color.white },
+                margin = new RectOffset(m2, m2, m2, m2),
+                padding = new RectOffset(p6, p6, m2, m2),
+                normal = { background = _warmTex, textColor = cream },
+                hover = { background = _warmHoverTex, textColor = Color.white },
+                active = { background = _warmHoverTex, textColor = Color.white },
             };
             _primaryButtonStyle = new GUIStyle(_buttonStyle)
             {
-                normal = { background = accent, textColor = Color.white },
-                hover = { background = accentHover, textColor = Color.white },
-                active = { background = accentHover, textColor = Color.white },
+                normal = { background = _accentTex, textColor = Color.white },
+                hover = { background = _accentHoverTex, textColor = Color.white },
+                active = { background = _accentHoverTex, textColor = Color.white },
             };
             _dangerButtonStyle = new GUIStyle(_buttonStyle)
             {
-                fontSize = 11,
-                normal = { background = red, textColor = new Color(1f, 0.88f, 0.82f) },
-                hover = { background = redHover, textColor = Color.white },
-                active = { background = redHover, textColor = Color.white },
+                fontSize = Si(11),
+                normal = { background = _redTex, textColor = new Color(1f, 0.88f, 0.82f) },
+                hover = { background = _redHoverTex, textColor = Color.white },
+                active = { background = _redHoverTex, textColor = Color.white },
             };
-            _smallButtonStyle = new GUIStyle(_buttonStyle) { fontSize = 11 };
+            _smallButtonStyle = new GUIStyle(_buttonStyle)
+            {
+                fontSize = Si(11),
+                padding = new RectOffset(Si(4), Si(4), m2, m2),
+            };
             _tabStyle = new GUIStyle(_buttonStyle)
             {
-                fontSize = 11,
-                normal = { background = ghost, textColor = sand },
-                hover = { background = warm, textColor = cream },
-                active = { background = warm, textColor = cream },
+                fontSize = Si(11),
+                wordWrap = false,
+                padding = new RectOffset(p3, p3, m2, m2),
+                normal = { background = _ghostTex, textColor = sand },
+                hover = { background = _warmTex, textColor = cream },
+                active = { background = _warmTex, textColor = cream },
             };
-            _tabOnStyle = new GUIStyle(_primaryButtonStyle) { fontSize = 11 };
+            _tabOnStyle = new GUIStyle(_primaryButtonStyle)
+            {
+                fontSize = Si(11),
+                wordWrap = false,
+                padding = new RectOffset(p3, p3, m2, m2),
+            };
             _fieldStyle = new GUIStyle(GUI.skin.textField)
             {
-                fontSize = 12,
+                fontSize = Si(12),
                 border = none,
                 alignment = TextAnchor.MiddleLeft,
-                padding = new RectOffset(6, 6, 3, 3),
-                normal = { background = field, textColor = Color.white },
-                hover = { background = field, textColor = Color.white },
-                focused = { background = fieldFocus, textColor = Color.white },
+                margin = new RectOffset(m2, m2, m2, m2),
+                padding = new RectOffset(p6, p6, p3, p3),
+                normal = { background = _fieldTex, textColor = Color.white },
+                hover = { background = _fieldTex, textColor = Color.white },
+                focused = { background = _fieldFocusTex, textColor = Color.white },
             };
             _stepValueStyle = new GUIStyle(_mutedStyle)
             {
@@ -1348,10 +1451,127 @@ namespace SailwindCoop.Avatar
             _swatchStyle = new GUIStyle(GUI.skin.label)
             {
                 alignment = TextAnchor.MiddleCenter,
-                fontSize = 11,
+                fontSize = Si(11),
                 fontStyle = FontStyle.Bold,
-                normal = { background = transparent, textColor = Color.white },
+                margin = none,
+                padding = none,
+                normal = { background = _transparentTex, textColor = Color.white },
             };
+
+            float sliderH = S(16f);
+            _sliderTrackStyle = new GUIStyle
+            {
+                normal = { background = _sliderTrackTex },
+                fixedHeight = sliderH,
+                stretchWidth = true,
+                stretchHeight = false,
+                margin = new RectOffset(m4, m4, m3, m3),
+                padding = none,
+                border = none,
+            };
+            _sliderThumbStyle = new GUIStyle
+            {
+                normal = { background = _accentTex },
+                hover = { background = _accentHoverTex },
+                active = { background = _accentHoverTex },
+                fixedWidth = S(10f),
+                fixedHeight = sliderH,
+                stretchWidth = false,
+                stretchHeight = false,
+                margin = none,
+                padding = none,
+                border = none,
+            };
+
+            UpdateScaledSkin(none, m4);
+        }
+
+        private void UpdateScaledSkin(RectOffset none, int scrollMargin)
+        {
+            if (_scaledSkin == null)
+            {
+                _scaledSkin = UnityEngine.Object.Instantiate(GUI.skin);
+                _scaledSkin.hideFlags = HideFlags.HideAndDontSave;
+            }
+
+            float sbSize = S(14f);
+            int sbPad = Si(2);
+            float thumbSize = Mathf.Max(4f, sbSize - sbPad * 2);
+
+            ConfigureScrollbarTrack(_scaledSkin.verticalScrollbar, sbSize, vertical: true, sbPad, scrollMargin, none);
+            ConfigureScrollbarThumb(_scaledSkin.verticalScrollbarThumb, thumbSize, vertical: true, none);
+            CollapseScrollbarButton(_scaledSkin.verticalScrollbarUpButton, none);
+            CollapseScrollbarButton(_scaledSkin.verticalScrollbarDownButton, none);
+
+            ConfigureScrollbarTrack(_scaledSkin.horizontalScrollbar, sbSize, vertical: false, sbPad, scrollMargin, none);
+            ConfigureScrollbarThumb(_scaledSkin.horizontalScrollbarThumb, thumbSize, vertical: false, none);
+            CollapseScrollbarButton(_scaledSkin.horizontalScrollbarLeftButton, none);
+            CollapseScrollbarButton(_scaledSkin.horizontalScrollbarRightButton, none);
+        }
+
+        private void ConfigureScrollbarTrack(GUIStyle style, float size, bool vertical, int pad, int margin, RectOffset none)
+        {
+            if (style == null) return;
+            style.fixedWidth = vertical ? size : 0f;
+            style.fixedHeight = vertical ? 0f : size;
+            style.border = none;
+            style.overflow = none;
+            style.padding = new RectOffset(pad, pad, pad, pad);
+            style.margin = vertical ? new RectOffset(margin, 0, 0, 0) : new RectOffset(0, 0, margin, 0);
+            style.normal.background = _scrollTrackTex;
+            style.hover.background = _scrollTrackTex;
+            style.active.background = _scrollTrackTex;
+        }
+
+        private void ConfigureScrollbarThumb(GUIStyle style, float size, bool vertical, RectOffset none)
+        {
+            if (style == null) return;
+            int minThumbHalf = Si(12);
+            style.fixedWidth = vertical ? size : 0f;
+            style.fixedHeight = vertical ? 0f : size;
+            style.border = none;
+            style.overflow = none;
+            // SliderHandler.ThumbSize() reads padding along the scroll axis when fixed size is 0.
+            style.padding = vertical
+                ? new RectOffset(0, 0, minThumbHalf, minThumbHalf)
+                : new RectOffset(minThumbHalf, minThumbHalf, 0, 0);
+            style.margin = none;
+            style.normal.background = _warmTex;
+            style.hover.background = _warmHoverTex;
+            style.active.background = _accentTex;
+        }
+
+        private static void CollapseScrollbarButton(GUIStyle style, RectOffset none)
+        {
+            if (style == null) return;
+            style.fixedWidth = 0f;
+            style.fixedHeight = 0f;
+            style.border = none;
+            style.overflow = none;
+            style.padding = none;
+            style.margin = none;
+            style.normal.background = null;
+            style.hover.background = null;
+            style.active.background = null;
+        }
+
+        private Texture2D MakeSliderTrackTex(Color fill, Color border)
+        {
+            const int h = 16;
+            var t = new Texture2D(1, h, TextureFormat.ARGB32, false);
+            t.hideFlags = HideFlags.HideAndDontSave;
+            t.wrapMode = TextureWrapMode.Clamp;
+            t.filterMode = FilterMode.Point;
+            var clear = new Color(0f, 0f, 0f, 0f);
+            for (int y = 0; y < h; y++)
+            {
+                if (y == 5 || y == 10) t.SetPixel(0, y, border);
+                else if (y > 5 && y < 10) t.SetPixel(0, y, fill);
+                else t.SetPixel(0, y, clear);
+            }
+            t.Apply();
+            _ownedTextures.Add(t);
+            return t;
         }
 
         private Texture2D MakeSolidTex(Color c)

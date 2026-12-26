@@ -1855,6 +1855,7 @@ namespace SailwindCoop.WorldServer
             else
             {
                 crew.IsExplicitTeam = true;
+                crew.JoinPolicy = CrewJoinPolicy.Open;
             }
         }
 
@@ -2220,6 +2221,7 @@ namespace SailwindCoop.WorldServer
         {
             if (crew.IsExplicitTeam) return;
             crew.IsExplicitTeam = true;
+            crew.JoinPolicy = CrewJoinPolicy.Open;
             if (founder == Guid.Empty) return;
             ClearApplications(founder);
             // The founder keeps the journal and its mission cargo becomes shared.

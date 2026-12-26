@@ -63,6 +63,7 @@ internal static partial class Program
             }
             var mark = HostCrewRecord.Read(db);
             Assert(mark != null && mark.CrewId == team.CrewId && mark.OwnerPlayerId == p.PlayerId && team.IsExplicitTeam &&
+                team.JoinPolicy == CrewJoinPolicy.Open &&
                 !team.UseSharedTreasury && team.LeaderPlayerId == p.PlayerId && db.Vessels.Values.All(v => !v.PrivateControls), "crew defaults");
         }
     }
