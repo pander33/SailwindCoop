@@ -1,0 +1,45 @@
+using System;
+
+namespace SailwindCoop.Net
+{
+    internal enum AdminWorkbenchPhase : byte { Discover, Query, Prepare, Apply, Status }
+    internal enum AdminWorkbenchCode : byte
+    {
+        Ok, Prepared, Applied, Pending, Denied, Unsupported, Conflict, Invalid, Expired, Unknown, Failed, Partial
+    }
+    internal enum AdminWorkbenchRole : byte { None, Observer, Tester, Operator, Owner }
+
+    internal sealed class AdminWorkbenchRequest
+    {
+        public Guid RequestId, OperationId, RunId, PreviewId;
+        public AdminWorkbenchPhase Phase;
+        public string ActionId = "";
+        public byte[] Payload = Array.Empty<byte>();
+    }
+
+    internal sealed class AdminWorkbenchReply
+    {
+        public Guid RequestId, OperationId, RunId, PreviewId;
+        public string ActionId = "";
+        public AdminWorkbenchCode Code;
+        public string Message = "";
+        public byte[] Payload = Array.Empty<byte>();
+        public AdminWorkbenchRole Role;
+        public bool IsLab;
+        public string[] Actions = Array.Empty<string>();
+
+        public AdminWorkbenchReply() { }
+        public AdminWorkbenchReply(AdminWorkbenchCode code, string message = "", byte[] payload = null)
+        {
+            Code = code;
+            Message = message ?? "";
+            Payload = payload ?? Array.Empty<byte>();
+        }
+    }
+
+    internal static partial class AdminWorkbenchWire
+    {
+        internal const ushort RequestSubtype = 0x6a90, ReplySubtype = 0x6a91;
+        internal const int MaxPayloadBytes = 16 * 1024, MaxActions = 128, MaxMessageBytes = 1024, MaxActionIdBytes = 64;
+    }
+}
