@@ -134,7 +134,7 @@ internal static partial class Program
                 _nextPose = now + M9Ticks(50);
                 Send(new PlayerStateMsg
                 {
-                    NetId = _netId, Tick = ++_pose, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
+                    NetId = _netId, Tick = ++_pose, PoseSequence = (uint)_pose, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
                     Pos = WorldServerHost.GoldRockHandInCenter, Rot = Quaternion.identity,
                     HeadRot = Quaternion.identity, HasLocalAnim = true,
                 }, DeliveryMethod.Unreliable);

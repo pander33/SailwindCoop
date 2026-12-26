@@ -68,6 +68,13 @@ namespace SailwindCoop.Sync
             _targetPending = boatIndex > 0 && boatIndex < BoatLocator.NoBoat;
         }
 
+        internal void StopPendingCrewJoin()
+        {
+            if (!JoiningCrewVessel) return;
+            _crewJoinVessel = Guid.Empty; // server already cancelled, do not echo it into a later join
+            Clear();
+        }
+
         public void Clear()
         {
             Guid cancelled = _crewJoinVessel;

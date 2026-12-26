@@ -1597,6 +1597,7 @@ namespace SailwindCoop.WorldServer
                     p.SupportVesselId = Guid.Empty;
                     p.SupportBoatIndex = 0;
                     p.SupportPos = shoreFallback;
+                    p.SupportRot = Quaternion.identity;
                 }
             }
 
@@ -1754,6 +1755,7 @@ namespace SailwindCoop.WorldServer
                         p.SupportVesselId = Guid.Empty;
                         p.SupportBoatIndex = 0;
                         p.SupportPos = vr.RealPos;
+                        p.SupportRot = Quaternion.identity;
                     }
                 }
             }

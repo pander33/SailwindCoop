@@ -131,7 +131,8 @@ internal static class HandoffProductionTests
                     i.Operand is FieldReference f && f.Name == "HeldSample" && i.OpCode.Code == Mono.Cecil.Cil.Code.Stfld), "relay replaced the newest source pose");
                 assert(Calls(items.Methods.Single(m => m.Name == "TryApplyItemState"), "SameHeldAttachment"), "client history bypasses lifecycle identity");
                 var players = plugin.MainModule.Types.Single(t => t.Name == "PlayerSync");
-                assert(Calls(players.Methods.Single(m => m.Name == "OnPlayerState"), "get_Restarted"),
+                assert(Calls(players.Methods.Single(m => m.Name == "OnPlayerState"), "TryBufferRemotePose") &&
+                    Calls(players.Methods.Single(m => m.Name == "TryBufferRemotePose"), "get_Restarted"),
                     "avatar did not discard stale segments when its source history restarted");
                 var support = plugin.MainModule.Types.Single(t => t.Name == "SupportPoseBuffer");
                 assert(Calls(support.Methods.Single(m => m.Name == "Push"), "get_Restarted"),

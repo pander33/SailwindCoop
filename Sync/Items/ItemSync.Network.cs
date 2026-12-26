@@ -492,7 +492,7 @@ namespace SailwindCoop.Sync
 
             // Access ownership and physical possession are independent. Never move or consume
             // another player's currently held copy (including the local leader's pointer).
-            if ((e.HolderNetId != 0 && e.HolderNetId != actor) || LocalHand(e.Item) ||
+            if (e.ParkedRemoteHand || (e.HolderNetId != 0 && e.HolderNetId != actor) || LocalHand(e.Item) ||
                 (physicalConsume && (!(e.Item is ShipItemFood || e.Item is ShipItemFishingHook) || e.HolderNetId != actor)) ||
                 (e.InventorySlot >= 0 && msg.Action != ItemAction.Inventory) ||
                 (msg.Action == ItemAction.Inventory && (msg.InventorySlot < -1 || msg.InventorySlot >= 5 ||
@@ -1057,6 +1057,12 @@ namespace SailwindCoop.Sync
             if (e == null || e.Item == null) return WaitForItemState(msg, "item identity");
             if (e.PrefabIndex != msg.PrefabIndex) return WaitForItemState(msg, "prefab mismatch");
 
+            // ForgetPose allows same-revision replays on return. A late state from the
+            // previous bubble must not make the departed holder's hand visible again.
+            if (e.ParkedRemoteHand && msg.HolderNetId != 0 && msg.HolderNetId != SessionGateway.LocalNetId() &&
+                Runtime.CoopBehaviour.Instance?.Dedicated?.Bubbles?.HasMember(msg.HolderNetId) != true)
+                return ItemApplyStatus.Applied;
+
             if (acceptLeaderHandSnapshot && (e.Revision > msg.Revision || LocalHand(e.Item) || InPersonalInventory(e.Item)))
                 return ItemApplyStatus.Applied;
             if (PlacementPending(e))
@@ -1221,6 +1227,7 @@ namespace SailwindCoop.Sync
             e.AppliedLocalRequest = e.LastLocalRequest;
             _pendingBootstrapMemberships.Remove(msg.InstanceId);
             ObserveNativeWaterItemState(e, msg, appliedScalars: !ownReport && !maskedConsumption);
+            e.ParkedRemoteHand = false;
             e.Gate.Commit(accepted);
             if (acceptLeaderHandSnapshot && !locallyHeld)
                 StartLeaderHandPlayback(e, msg);
@@ -1399,6 +1406,7 @@ namespace SailwindCoop.Sync
             _crateRequestScratch.Clear();
 
             int released = 0;
+            int parked = 0;
             foreach (var e in _items)
             {
                 if (e == null) continue;
@@ -1407,7 +1415,9 @@ namespace SailwindCoop.Sync
 
                 CancelPendingDynamic(e.Item);
                 SetHolder(e, 0);
-                if (SessionGateway.IsDedicatedActive && e.InventorySlot >= 0)
+                var departureAction = DedicatedItemPolicy.ClassifyRemoteActorDeparture(
+                    SessionGateway.IsDedicatedActive, e.InventorySlot);
+                if (departureAction == RemoteActorDepartureAction.ParkBelt)
                 {
                     // A player's disconnect/departure releases their hand, not their durable belt.
                     // Park a non-interactive replica until the holder withdraws with a new net ID.
@@ -1417,6 +1427,31 @@ namespace SailwindCoop.Sync
                     e.WasActive = false;
                     e.SemanticActive = false;
                     EnterRemoteInventoryHidden(e.Item, "parked belt #" + e.Index);
+                    continue;
+                }
+                if (departureAction == RemoteActorDepartureAction.ParkHand)
+                {
+                    // Bubble departure is a visibility boundary, not an authoritative drop or disconnect:
+                    // the holder may still carry the item in another bubble. Hide the local copy and keep it
+                    // non-interactive and non-streaming without bumping revision until the server confirms a
+                    // free release (e.g. real disconnect) or replays a public hand snapshot on return.
+                    e.InventorySlot = -1;
+                    e.ParkedRemoteHand = true;
+                    e.Gate.ForgetPose();
+                    ClearClientHeldPose(e);
+                    ResetItemPose(e);
+                    e.RemotePose = null;
+                    e.AppliedRemoteState = null;
+                    _localHeld.Remove(e.Item);
+                    _solidCargo.Remove(e.Item);
+                    if (!LocalHand(e.Item)) e.Item.held = null;
+                    if (e.Item is ShipItemOar oar) RecordRemoteOarAmount(oar, -1f);
+                    e.WasActive = false;
+                    e.SemanticActive = false;
+                    e.HostMoving = false;
+                    EnterRemoteInventoryHidden(e.Item, "departed remote hand #" + e.Index);
+                    WindicatorsCompat.SyncVisual(e.Item, remoteHeld: false, inInventory: true, attached: false);
+                    parked++;
                     continue;
                 }
                 e.InventorySlot = -1;
@@ -1435,10 +1470,11 @@ namespace SailwindCoop.Sync
                 released++;
             }
 
-            if (released > 0)
+            if (released > 0 || parked > 0)
             {
-                Remember("released actor " + actorNetId + " items=" + released);
-                Plugin.Logger.LogInfo("[ItemSync] Released " + released + " item(s) held by player " + actorNetId);
+                Remember("cleared actor " + actorNetId + " released=" + released + " parked=" + parked);
+                Plugin.Logger.LogInfo("[ItemSync] Cleared actor " + actorNetId +
+                    " items (released=" + released + ", parked=" + parked + ")");
             }
         }
 

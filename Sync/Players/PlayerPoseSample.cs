@@ -11,6 +11,8 @@ namespace SailwindCoop.Sync
     internal struct PlayerPoseSample
     {
         public long Tick;
+        public uint PoseSequence;
+        public uint PoseEpoch;
         public CoordFrame Frame;
         public ushort BoatIndex;
         public Vector3 Pos;
@@ -32,6 +34,8 @@ namespace SailwindCoop.Sync
         internal static PlayerPoseSample From(PlayerStateMsg m) => new PlayerPoseSample
         {
             Tick = m.Tick,
+            PoseSequence = m.PoseSequence,
+            PoseEpoch = m.PoseEpoch,
             Frame = m.Frame,
             BoatIndex = m.BoatIndex,
             Pos = m.Pos,

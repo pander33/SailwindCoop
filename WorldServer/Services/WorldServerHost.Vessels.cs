@@ -182,7 +182,11 @@ namespace SailwindCoop.WorldServer
             pr.SupportBoatIndex = 0;
             pr.SupportSceneKey = shore.SceneKey;
             pr.SupportPos = shore.RealPos;
+            pr.SupportRot = Quaternion.identity;
             pr.LastVisitedPort = shore.PortIndex;
+            // Only the legacy player recovery below sends a lifecycle reply. Native rescue
+            // has a separate, stamped operation and the durable adapter has its own receipt.
+            session.AdvancePlayerPoseEpoch();
             ApplyPlayerShoreRecovery(session, shore, logicNowMs);
         }
 
@@ -192,6 +196,7 @@ namespace SailwindCoop.WorldServer
             session.Routing.RealPos = shore.RealPos;
             session.HasMirrorPose = false;
             session.PendingTeleportVesselId = Guid.Empty;
+            session.PendingTeleportGeneration = 0;
             session.PendingTeleportGuardUntilMs = logicNowMs + 2500L;
             session.PendingTeleportTargetPos = shore.RealPos;
             session.PendingTeleportTargetBoatIndex = 0;
@@ -243,6 +248,7 @@ namespace SailwindCoop.WorldServer
                 {
                     Kind = VesselLifecycleStateMsg.KindRecoveredVesselTeleport,
                     RequestId = req.ClientRequestId,
+                    PoseEpoch = session.PlayerPoseEpoch,
                     Succeeded = true,
                     BoatIndex = 0,
                     RealPos = shore.RealPos,
@@ -326,6 +332,7 @@ namespace SailwindCoop.WorldServer
                 {
                     Kind = VesselLifecycleStateMsg.KindRecoveredVesselTeleport,
                     RequestId = req.ClientRequestId,
+                    PoseEpoch = session.PlayerPoseEpoch,
                     Succeeded = false,
                     ErrorReason = "Recovered player; left boat with \"" + SanitizeForLog(blockingOther.PlayerName, 40) + "\" aboard.",
                     BoatIndex = req.BoatIndex,
@@ -380,6 +387,7 @@ namespace SailwindCoop.WorldServer
                 _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
                 {
                     Kind = VesselLifecycleStateMsg.KindRecoveredVesselTeleport,
+                    PoseEpoch = s.SessionId == session.SessionId ? session.PlayerPoseEpoch : 0u,
                     RequestId = s.SessionId == session.SessionId ? req.ClientRequestId : 0u,
                     Succeeded = true,
                     BoatIndex = vr.BoatIndex,

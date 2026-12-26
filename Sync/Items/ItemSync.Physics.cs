@@ -1416,7 +1416,9 @@ namespace SailwindCoop.Sync
                 }
 
                 bool wasHidden = _hiddenVisuals.ContainsKey(item);
-                bool wasPuppetOrRemote = wasHidden || entry.HolderNetId != 0 ||
+                bool wasParked = entry.ParkedRemoteHand;
+                entry.ParkedRemoteHand = false;
+                bool wasPuppetOrRemote = wasHidden || wasParked || entry.HolderNetId != 0 ||
                     (irb != null && !irb.enabled) || item.gameObject.layer == 2 || item.held != null;
                 if (!wasPuppetOrRemote) return;
 
@@ -1427,7 +1429,7 @@ namespace SailwindCoop.Sync
                 if (item is ShipItemBroom) PrepareForRemotePose(item, false);
                 SetRootCollider(item, true);
                 ClearStaleHangFlags(item);
-                if (entry.HolderNetId != 0)
+                if (entry.HolderNetId != 0 || wasParked)
                     EnsureDynamicColTimer(irb, SupportWakePolicy.WakeDynamicTimerMin);
                 SetPuppet(item, false, releaseToVanilla: true);
                 WindicatorsCompat.SyncVisual(item, remoteHeld: false, inInventory: false, attached: false);

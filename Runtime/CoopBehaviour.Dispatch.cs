@@ -412,6 +412,13 @@ namespace SailwindCoop.Runtime
         private void HandleVesselLifecycleState(VesselLifecycleStateMsg msg)
         {
             if (msg == null) return;
+            if ((msg.Kind == VesselLifecycleStateMsg.KindRecoveredVesselTeleport ||
+                msg.Kind == VesselLifecycleStateMsg.KindVesselJoinCancelled) && msg.PoseEpoch != 0 && Dedicated != null)
+            {
+                Dedicated.PlayerPoseEpoch = msg.PoseEpoch;
+                Teleport?.StopPendingCrewJoin();
+            }
+            if (msg.Kind == VesselLifecycleStateMsg.KindVesselJoinCancelled) return;
             if (msg.Kind == VesselLifecycleStateMsg.KindRecoveredVesselTeleport && msg.RequestId >= 0x80000000u)
                 _debugPanel?.CompleteAdminTeleport(msg);
             if (!msg.Succeeded)

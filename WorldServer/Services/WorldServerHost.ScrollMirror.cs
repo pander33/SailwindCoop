@@ -79,7 +79,7 @@ namespace SailwindCoop.WorldServer
                     Handovers.HasActiveHandover(vessel.BoatIndex)) return false;
                 // The observer can stand still on a sailing boat. Always compute the
                 // latest real position from its accepted hull-local pose and current vessel.
-                pos=vessel.RealPos+vessel.Rot*s.MirrorPose;
+                if(!TryResolveVesselHullLocalToWorldPos(vessel,s.MirrorPose,out pos)) return false;
             }
             return IsReasonablePos(pos);
         }
@@ -104,10 +104,11 @@ namespace SailwindCoop.WorldServer
                 if (!IsFreeGroundScroll(row) || !_openGroundScrolls.TryGetValue(row.ItemId,out ground) ||
                     !ground.Matches(row) || ground.OpenerStamp!=source.Peer.MirrorSessionStamp) return false;
                 if (row.Placement==ItemPlacementKind.WorldShore) pos=row.LocalPos;
-                else if (Database.Vessels.TryGetValue(row.VesselId,out var v) && !v.IsStored && !Handovers.HasActiveHandover(v.BoatIndex))
+                else if (row.Placement==ItemPlacementKind.VesselDeck &&
+                    Database.Vessels.TryGetValue(row.VesselId,out var v) && !v.IsStored && !Handovers.HasActiveHandover(v.BoatIndex))
                 {
-                    WorldPortCatalog.ConvertBodyLocalToHullLocal(v.PrefabIndex,row.LocalPos,row.LocalRot,out var hull,out _);
-                    pos=v.RealPos+v.Rot*hull;
+                    // Free VesselDeck items already store body-local coordinates; do not apply a hull shift.
+                    if (!TryResolveVesselBodyLocalToWorldPos(v,row.LocalPos,out pos)) return false;
                 }
                 else return false;
                 if (!IsReasonablePos(pos) || !MirrorNear(source.Peer,pos,now)) return false;
@@ -131,8 +132,9 @@ namespace SailwindCoop.WorldServer
                 if (sample.VesselId==Guid.Empty && st.Frame==CoordFrame.World) pos=st.Pos;
                 else if (sample.VesselId!=Guid.Empty && st.Frame==CoordFrame.Boat &&
                     Database.Vessels.TryGetValue(sample.VesselId,out var v) && v.Generation==sample.VesselGeneration && !v.IsStored &&
-                    bubble.SimulatedBoatIndices.Contains(v.BoatIndex) && !Handovers.HasActiveHandover(v.BoatIndex))
-                    pos=v.RealPos+v.Rot*st.Pos; // accepted hand packet is already hull-local
+                    bubble.SimulatedBoatIndices.Contains(v.BoatIndex) && !Handovers.HasActiveHandover(v.BoatIndex) &&
+                    TryResolveVesselHullLocalToWorldPos(v,st.Pos,out pos)) // accepted hand packet is hull-local
+                { }
                 else return false;
                 // Client hand motion is trusted; a stale position on the far side of the map is not a visible page.
                 return IsReasonablePos(pos) && (pos-holderPos).sqrMagnitude <= 4f*4f;

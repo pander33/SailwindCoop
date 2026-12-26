@@ -351,4 +351,385 @@ internal static partial class Program
             wire.Sent.Count(p => p.SessionId == viewerSid && p.Msg is SpawnObjectMsg s && PublicHandSnapshot.IsSnapshot(s)) == count,
             "scoped grant retransmission doesn't repeat the hand baseline");
     }
+
+    private static void TestPublicHandSplitMergeAndRoleSwap(string tempRoot)
+    {
+        var config = new ServerConfig { WorldId = "public-hand-split-role-swap", Port = 0, ShareMods = false, UseRealStarterWorld = true };
+        var wire = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(tempRoot, config.WorldId), wire, config);
+        Vector3 shoreA = host.Database.DefaultSpawnPos;
+        Vector3 shoreC = shoreA + new Vector3(15000f, 0f, 0f);
+        var idA = IdentityCrypto.GenerateIdentity();
+        var idB = IdentityCrypto.GenerateIdentity();
+        var idC = IdentityCrypto.GenerateIdentity();
+
+        uint JoinAt(uint sid, ClientIdentity id, Vector3 pos)
+        {
+            var profile = host.Database.GetOrCreatePlayer(id.PlayerId, "Swap " + sid, "npc:auto|hand");
+            profile.SupportKind = SupportAnchorKind.Shore;
+            profile.SupportPos = pos;
+            profile.HasCompletedInitialSpawn = true;
+            uint net = AuthenticateModClient(host, wire, sid, id, profile.Name, null, out bool rejected);
+            Assert(!rejected && host.Sessions.TryGetByNetId(net, out var s) && s.Stage == PeerJoinStage.Playing,
+                "participant admitted");
+            return net;
+        }
+
+        const uint sidA = 90, sidB = 91, sidC = 92;
+        uint netA = JoinAt(sidA, idA, shoreA);
+        uint netB = JoinAt(sidB, idB, shoreA + new Vector3(2f, 0f, 0f));
+        uint netC = JoinAt(sidC, idC, shoreC);
+
+        long now = host.ClockMs + 500L;
+        host.StepClustering(now, forceRun: true);
+        var bubbleAB = host.Clusterer.CurrentBubbles.Values.Single(b => b.MemberNetIds.Contains(netA));
+        var bubbleC = host.Clusterer.CurrentBubbles.Values.Single(b => b.MemberNetIds.Contains(netC));
+        Assert(bubbleAB.MemberNetIds.Contains(netB) && !bubbleAB.MemberNetIds.Contains(netC) &&
+            bubbleC.LeaderNetId == netC && bubbleC.MemberNetIds.Count == 1,
+            "initial layout: A and B share bubble A while C leads bubble C");
+        uint leaderAB = bubbleAB.LeaderNetId == netA ? sidA : sidB;
+
+        uint scrollId = host.Database.AllocateItemId();
+        var scrollRow = host.Database.Items[scrollId] = new ItemRecord
+        {
+            ItemId = scrollId, PrefabIndex = 88, ItemRevision = 1, Health = 100f, Amount = 1f,
+            Placement = ItemPlacementKind.WorldShore,
+            LocalPos = shoreA, LastConfirmedPos = shoreA,
+            LocalRot = Quaternion.identity, LastConfirmedRot = Quaternion.identity,
+            AccessMode = ItemAccessMode.Personal, OwnerPlayerId = idB.PlayerId,
+        };
+
+        void SendState(uint sid, ItemStateMsg state, DeliveryMethod method = DeliveryMethod.ReliableOrdered)
+        {
+            var body = new NetDataWriter();
+            state.Serialize(body);
+            host.OnPacketReceived(sid, PeerExt.InteractiveChannel, method, MsgType.ItemState,
+                new ArraySegment<byte>(body.CopyData()));
+        }
+
+        const uint heldRev = 4;
+        Vector3 handAtA = shoreA + new Vector3(2f, 1.4f, 0f);
+        Vector3 handAtC = shoreC + new Vector3(2f, 1.4f, 0f);
+        var openDetails = new ItemDetails { HasScroll = true, ScrollOpen = true };
+        SendState(leaderAB, new ItemStateMsg
+        {
+            InstanceId = (int)scrollId, PrefabIndex = 88, Revision = heldRev, Tick = 1010, PoseTick = 1010,
+            HolderNetId = netB, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
+            Pos = handAtA, Rot = Quaternion.identity, Health = 100f, Sold = true, Amount = 1f,
+            Details = openDetails,
+        });
+        Assert(scrollRow.Placement == ItemPlacementKind.PlayerHand && scrollRow.HolderPlayerId == idB.PlayerId &&
+            scrollRow.ItemRevision == heldRev, "B holds open scroll in bubble A");
+
+        // B departs bubble A (sailing out of range to midShore) with the open scroll, staying online.
+        Vector3 midShore = shoreA + new Vector3(7500f, 0f, 0f);
+        Vector3 handAtMid = midShore + new Vector3(0f, 1.4f, 0f);
+        uint bSeq = 0;
+        SendModWireMsg(host, sidB, new PlayerStateMsg
+        {
+            NetId = netB, PoseSequence = ++bSeq, Tick = 1020,
+            Frame = CoordFrame.World, Pos = midShore, Rot = Quaternion.identity,
+        });
+        SendState(leaderAB, new ItemStateMsg
+        {
+            InstanceId = (int)scrollId, PrefabIndex = 88, Revision = heldRev, Tick = 1021, PoseTick = 1021,
+            HolderNetId = netB, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
+            Pos = handAtMid, Rot = Quaternion.identity, Health = 100f, Sold = true, Amount = 1f,
+            Details = openDetails,
+        });
+
+        wire.Sent.Clear();
+        now += 1000L;
+        host.StepClustering(now, forceRun: true);
+        now += BubbleClusterer.SplitHoldMs + 10L;
+        host.StepClustering(now, forceRun: true);
+
+        var bubbleOnlyA = host.Clusterer.CurrentBubbles.Values.Single(b => b.MemberNetIds.Contains(netA));
+        var bubbleSoloB = host.Clusterer.CurrentBubbles.Values.Single(b => b.MemberNetIds.Contains(netB));
+        Assert(bubbleOnlyA.LeaderNetId == netA && bubbleOnlyA.MemberNetIds.Count == 1 &&
+            bubbleSoloB.LeaderNetId == netB && bubbleSoloB.MemberNetIds.Count == 1 &&
+            bubbleOnlyA.BubbleId != bubbleSoloB.BubbleId,
+            "B departed bubble A into its own bubble while A remains sole leader of bubble A");
+
+        // Old leader A sends a speculative free-release ItemState (higher revision) after B departed.
+        wire.Sent.Clear();
+        SendState(sidA, new ItemStateMsg
+        {
+            InstanceId = (int)scrollId, PrefabIndex = 88, Revision = heldRev + 1u, Tick = 1030, PoseTick = 1030,
+            HolderNetId = 0u, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
+            Pos = handAtA, Rot = Quaternion.identity, Health = 100f, Sold = true, Amount = 1f,
+        });
+        Assert(scrollRow.Placement == ItemPlacementKind.PlayerHand && scrollRow.HolderPlayerId == idB.PlayerId &&
+            scrollRow.ItemRevision == heldRev,
+            "old leader A's post-departure free release is rejected and cannot drop B's custody or bump revision");
+
+        // B arrives at C's bubble holding the open scroll.
+        SendModWireMsg(host, sidB, new PlayerStateMsg
+        {
+            NetId = netB, PoseSequence = ++bSeq, Tick = 1035,
+            Frame = CoordFrame.World, Pos = shoreC + new Vector3(2f, 0f, 0f), Rot = Quaternion.identity,
+        });
+        SendState(sidB, new ItemStateMsg
+        {
+            InstanceId = (int)scrollId, PrefabIndex = 88, Revision = heldRev, Tick = 1036, PoseTick = 1036,
+            HolderNetId = netB, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
+            Pos = handAtC, Rot = Quaternion.identity, Health = 100f, Sold = true, Amount = 1f,
+            Details = openDetails,
+        });
+
+        wire.Sent.Clear();
+        now += 1000L;
+        host.StepClustering(now, forceRun: true);
+        var bubbleBC = host.Clusterer.CurrentBubbles.Values.Single(b => b.MemberNetIds.Contains(netB));
+        Assert(bubbleBC.MemberNetIds.Contains(netC) && bubbleBC.MemberNetIds.Contains(netB) &&
+            !bubbleBC.MemberNetIds.Contains(netA),
+            "B merged with observer C while A remains separate");
+
+        var pushedToC = wire.Sent
+            .Where(p => p.SessionId == sidC && p.Msg is SpawnObjectMsg s && PublicHandSnapshot.IsSnapshot(s) && s.InstanceId == scrollId)
+            .Select(p => (SpawnObjectMsg)p.Msg)
+            .ToArray();
+        Assert(pushedToC.Length == 1 && pushedToC[0].HolderNetId == netB && pushedToC[0].Revision == heldRev &&
+            pushedToC[0].Details != null && pushedToC[0].Details.HasScroll && pushedToC[0].Details.ScrollOpen,
+            "observer C receives B's open scroll hand projection with exact holder and revision");
+
+        // Old leader A tries another stale release even after B merged with C.
+        wire.Sent.Clear();
+        SendState(sidA, new ItemStateMsg
+        {
+            InstanceId = (int)scrollId, PrefabIndex = 88, Revision = heldRev + 1u, Tick = 1038, PoseTick = 1038,
+            HolderNetId = 0u, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
+            Pos = handAtA, Rot = Quaternion.identity, Health = 100f, Sold = true, Amount = 1f,
+        });
+        Assert(scrollRow.Placement == ItemPlacementKind.PlayerHand && scrollRow.HolderPlayerId == idB.PlayerId &&
+            scrollRow.ItemRevision == heldRev &&
+            !wire.Sent.Any(p => p.SessionId == sidC && p.Msg is ItemStateMsg st && st.InstanceId == scrollId),
+            "old leader A's stale release cannot affect B+C");
+
+        // Role swap: B departs C's bubble (via midShore) and returns to A's bubble.
+        uint leaderBC = bubbleBC.LeaderNetId == netC ? sidC : sidB;
+        SendModWireMsg(host, sidB, new PlayerStateMsg
+        {
+            NetId = netB, PoseSequence = ++bSeq, Tick = 1040,
+            Frame = CoordFrame.World, Pos = midShore, Rot = Quaternion.identity,
+        });
+        SendState(leaderBC, new ItemStateMsg
+        {
+            InstanceId = (int)scrollId, PrefabIndex = 88, Revision = heldRev, Tick = 1041, PoseTick = 1041,
+            HolderNetId = netB, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
+            Pos = handAtMid, Rot = Quaternion.identity, Health = 100f, Sold = true, Amount = 1f,
+            Details = openDetails,
+        });
+
+        now += 1000L;
+        host.StepClustering(now, forceRun: true);
+        now += BubbleClusterer.SplitHoldMs + 10L;
+        host.StepClustering(now, forceRun: true);
+
+        var bubbleOnlyC = host.Clusterer.CurrentBubbles.Values.Single(b => b.MemberNetIds.Contains(netC));
+        var bubbleSoloB2 = host.Clusterer.CurrentBubbles.Values.Single(b => b.MemberNetIds.Contains(netB));
+        Assert(bubbleOnlyC.LeaderNetId == netC && bubbleOnlyC.MemberNetIds.Count == 1 &&
+            bubbleSoloB2.LeaderNetId == netB && bubbleSoloB2.MemberNetIds.Count == 1,
+            "role swap split: C is now sole leader of old bubble while B departed");
+
+        // Old leader C sends a stale free release after B departed C's bubble.
+        wire.Sent.Clear();
+        SendState(sidC, new ItemStateMsg
+        {
+            InstanceId = (int)scrollId, PrefabIndex = 88, Revision = heldRev + 2u, Tick = 1050, PoseTick = 1050,
+            HolderNetId = 0u, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
+            Pos = handAtC, Rot = Quaternion.identity, Health = 100f, Sold = true, Amount = 1f,
+        });
+        Assert(scrollRow.Placement == ItemPlacementKind.PlayerHand && scrollRow.HolderPlayerId == idB.PlayerId &&
+            scrollRow.ItemRevision == heldRev,
+            "old leader C's post-departure free release is also rejected after role swap");
+
+        // B returns to A's bubble; A receives the intact open scroll PublicHandSnapshot.
+        SendModWireMsg(host, sidB, new PlayerStateMsg
+        {
+            NetId = netB, PoseSequence = ++bSeq, Tick = 1055,
+            Frame = CoordFrame.World, Pos = shoreA + new Vector3(2f, 0f, 0f), Rot = Quaternion.identity,
+        });
+        SendState(sidB, new ItemStateMsg
+        {
+            InstanceId = (int)scrollId, PrefabIndex = 88, Revision = heldRev, Tick = 1056, PoseTick = 1056,
+            HolderNetId = netB, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
+            Pos = handAtA, Rot = Quaternion.identity, Health = 100f, Sold = true, Amount = 1f,
+            Details = openDetails,
+        });
+
+        wire.Sent.Clear();
+        now += 1000L;
+        host.StepClustering(now, forceRun: true);
+
+        var bubbleReturnAB = host.Clusterer.CurrentBubbles.Values.Single(b => b.MemberNetIds.Contains(netB));
+        Assert(bubbleReturnAB.MemberNetIds.Contains(netA) && bubbleReturnAB.MemberNetIds.Contains(netB) &&
+            !bubbleReturnAB.MemberNetIds.Contains(netC),
+            "B returned to A's bubble while C remains separate");
+
+        var pushedToA = wire.Sent
+            .Where(p => p.SessionId == sidA && p.Msg is SpawnObjectMsg s && PublicHandSnapshot.IsSnapshot(s) && s.InstanceId == scrollId)
+            .Select(p => (SpawnObjectMsg)p.Msg)
+            .ToArray();
+        Assert(pushedToA.Length == 1 && pushedToA[0].HolderNetId == netB && pushedToA[0].Revision == heldRev &&
+            pushedToA[0].Details != null && pushedToA[0].Details.HasScroll && pushedToA[0].Details.ScrollOpen,
+            "returning B's open scroll hand projection reaches A with intact custody, revision and scroll state");
+
+        // Old leader C sends one more stale release after B rejoined A.
+        wire.Sent.Clear();
+        SendState(sidC, new ItemStateMsg
+        {
+            InstanceId = (int)scrollId, PrefabIndex = 88, Revision = heldRev + 3u, Tick = 1060, PoseTick = 1060,
+            HolderNetId = 0u, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
+            Pos = handAtC, Rot = Quaternion.identity, Health = 100f, Sold = true, Amount = 1f,
+        });
+        Assert(scrollRow.Placement == ItemPlacementKind.PlayerHand && scrollRow.HolderPlayerId == idB.PlayerId &&
+            scrollRow.ItemRevision == heldRev &&
+            !wire.Sent.Any(p => p.SessionId == sidA && p.Msg is ItemStateMsg st && st.InstanceId == scrollId),
+            "old leader C's stale release cannot affect returned B+A");
+    }
+
+    private static void TestPublicHandDisconnectReleaseAndBelt(string tempRoot)
+    {
+        var config = new ServerConfig { WorldId = "public-hand-disconnect-release", Port = 0, ShareMods = false, UseRealStarterWorld = true };
+        var wire = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(tempRoot, config.WorldId), wire, config);
+        Vector3 shore = host.Database.DefaultSpawnPos;
+        Vector3 confirmedShore = shore + new Vector3(5f, 0.2f, -3f);
+        Vector3 carriedHand = shore + new Vector3(12f, 1.5f, 6f);
+        var idA = IdentityCrypto.GenerateIdentity();
+        var idB = IdentityCrypto.GenerateIdentity();
+
+        uint JoinAt(uint sid, ClientIdentity id, Vector3 pos)
+        {
+            var profile = host.Database.GetOrCreatePlayer(id.PlayerId, "Disc " + sid, "npc:auto|hand");
+            profile.SupportKind = SupportAnchorKind.Shore;
+            profile.SupportPos = pos;
+            profile.HasCompletedInitialSpawn = true;
+            uint net = AuthenticateModClient(host, wire, sid, id, profile.Name, null, out bool rejected);
+            Assert(!rejected && host.Sessions.TryGetByNetId(net, out var s) && s.Stage == PeerJoinStage.Playing,
+                "disconnect test peer admitted");
+            return net;
+        }
+
+        const uint sidA = 95, sidB = 96;
+        uint netA = JoinAt(sidA, idA, shore);
+        uint netB = JoinAt(sidB, idB, shore + new Vector3(1f, 0f, 0f));
+        var bubble = host.Clusterer.CurrentBubbles.Values.Single(b => b.MemberNetIds.Contains(netA));
+        Assert(bubble.MemberNetIds.Contains(netB), "A and B share a bubble");
+        uint leaderSid = bubble.LeaderNetId == netA ? sidA : sidB;
+
+        uint handItemId = host.Database.AllocateItemId();
+        uint beltItemId = host.Database.AllocateItemId();
+        var handRow = host.Database.Items[handItemId] = new ItemRecord
+        {
+            ItemId = handItemId, PrefabIndex = 71, ItemRevision = 1, Health = 90f, Amount = 0.8f,
+            Placement = ItemPlacementKind.WorldShore,
+            LocalPos = confirmedShore, LastConfirmedPos = confirmedShore,
+            LocalRot = Quaternion.identity, LastConfirmedRot = Quaternion.identity,
+            AccessMode = ItemAccessMode.Personal, OwnerPlayerId = idB.PlayerId,
+        };
+        var beltRow = host.Database.Items[beltItemId] = new ItemRecord
+        {
+            ItemId = beltItemId, PrefabIndex = 70, ItemRevision = 2, Health = 100f, Amount = 1f,
+            Placement = ItemPlacementKind.WorldShore,
+            LocalPos = confirmedShore, LastConfirmedPos = confirmedShore,
+            LocalRot = Quaternion.identity, LastConfirmedRot = Quaternion.identity,
+            AccessMode = ItemAccessMode.Personal, OwnerPlayerId = idB.PlayerId,
+        };
+        Assert(WorldServerHost.TrySetBeltPlacement(host.Database, beltRow, idB.PlayerId, 1, allowLooseLeader: true),
+            "B stows belt item in slot 1");
+
+        void SendState(uint sid, ItemStateMsg state)
+        {
+            var body = new NetDataWriter();
+            state.Serialize(body);
+            host.OnPacketReceived(sid, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, MsgType.ItemState,
+                new ArraySegment<byte>(body.CopyData()));
+        }
+
+        const uint revBeforeDisconnect = 3;
+        SendState(leaderSid, new ItemStateMsg
+        {
+            InstanceId = (int)handItemId, PrefabIndex = 71, Revision = revBeforeDisconnect, Tick = 2000, PoseTick = 2000,
+            HolderNetId = netB, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
+            Pos = carriedHand, Rot = Quaternion.identity, Health = 90f, Sold = true, Amount = 0.8f,
+        });
+        Assert(handRow.Placement == ItemPlacementKind.PlayerHand && handRow.HolderPlayerId == idB.PlayerId &&
+            handRow.LastConfirmedPos == confirmedShore, "B holds hand item while LastConfirmedSupport stays at shore");
+
+        // Real disconnect of B (works whether B was leader or member).
+        wire.Sent.Clear();
+        host.OnPeerDisconnected(sidB, "crash-disconnect");
+
+        Assert(handRow.Placement == ItemPlacementKind.WorldShore && handRow.HolderPlayerId == Guid.Empty &&
+            handRow.LocalPos == confirmedShore && handRow.ItemRevision == revBeforeDisconnect + 1u,
+            "real disconnect restores held item to LastConfirmedSupport and bumps revision");
+        Assert(beltRow.Placement == ItemPlacementKind.PlayerBelt && beltRow.HolderPlayerId == idB.PlayerId &&
+            beltRow.SlotKey == 1 && host.Database.Players[idB.PlayerId].BeltItemIds[1] == beltItemId,
+            "real disconnect preserves belt slot and ownership");
+
+        int assignIdx = wire.Sent.FindIndex(p => p.SessionId == sidA && p.Msg is BubbleAssignMsg a &&
+            !a.MemberNetIds.Contains(netB) && p.Channel == PeerExt.InteractiveChannel &&
+            p.Method == DeliveryMethod.ReliableOrdered);
+        int restoreIdx = wire.Sent.FindIndex(p => p.SessionId == sidA &&
+            p.Msg is SpawnObjectMsg s && s.IsSnapshot && s.IsBaselineItem && s.InstanceId == handItemId &&
+            p.Channel == PeerExt.InteractiveChannel && p.Method == DeliveryMethod.ReliableOrdered);
+        Assert(assignIdx >= 0 && restoreIdx > assignIdx,
+            "authoritative disconnect restore follows BubbleAssign on the same ordered Interactive channel");
+        var restored = (SpawnObjectMsg)wire.Sent[restoreIdx].Msg;
+        Assert(restored.HolderNetId == 0u && restored.Revision == revBeforeDisconnect + 1u &&
+            restored.Frame == CoordFrame.World && restored.BoatIndex == 0 && restored.Pos == confirmedShore &&
+            !PublicHandSnapshot.IsSnapshot(restored),
+            "disconnect restore carries free LastConfirmedSupport pose and bumped revision, distinct from public hand projection");
+        Assert(wire.Sent.Any(p => p.SessionId == sidA && p.Msg is ItemOwnershipMsg o &&
+            o.ItemId == handItemId && o.Owner == idB.PlayerId),
+            "disconnect restore pairs ownership alongside the restored item");
+        Assert(!wire.Sent.Any(p => p.SessionId == sidA && p.Msg is SpawnObjectMsg s && s.InstanceId == beltItemId),
+            "belt item is never released or broadcast to neighbors on disconnect");
+
+        // B reconnects with a new NetId: belt remains intact, released hand item stays free until re-picked.
+        const uint sidB2 = 97;
+        wire.Sent.Clear();
+        uint netB2 = JoinAt(sidB2, idB, shore + new Vector3(1f, 0f, 0f));
+        Assert(netB2 != netB && handRow.Placement == ItemPlacementKind.WorldShore &&
+            beltRow.Placement == ItemPlacementKind.PlayerBelt &&
+            host.Database.Players[idB.PlayerId].BeltItemIds[1] == beltItemId,
+            "reconnected B gets a fresh NetId with belt preserved and previously held item still free");
+
+        // Now test failover disconnect when the disconnecting holder B WAS the bubble leader.
+        host.OnPeerDisconnected(sidA, "hand leader seat to B");
+        const uint sidA2 = 98;
+        uint netA2 = JoinAt(sidA2, idA, shore);
+        var bubbleBLeads = host.Clusterer.CurrentBubbles.Values.Single(b => b.MemberNetIds.Contains(netB2));
+        Assert(bubbleBLeads.LeaderNetId == netB2 && bubbleBLeads.MemberNetIds.Contains(netA2),
+            "B leads the bubble with A2 as member");
+        uint revBeforeLeaderDisconnect = handRow.ItemRevision + 1u;
+        SendState(sidB2, new ItemStateMsg
+        {
+            InstanceId = (int)handItemId, PrefabIndex = 71, Revision = revBeforeLeaderDisconnect, Tick = 2100, PoseTick = 2100,
+            HolderNetId = netB2, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
+            Pos = carriedHand, Rot = Quaternion.identity, Health = 90f, Sold = true, Amount = 0.8f,
+        });
+        Assert(handRow.Placement == ItemPlacementKind.PlayerHand && handRow.HolderPlayerId == idB.PlayerId,
+            "leader B holds item before crashing");
+
+        wire.Sent.Clear();
+        host.OnPeerDisconnected(sidB2, "leader-crash");
+        int promoteIdx = wire.Sent.FindIndex(p => p.SessionId == sidA2 && p.Msg is BubbleAssignMsg a &&
+            a.LeaderNetId == netA2 && !a.MemberNetIds.Contains(netB2) &&
+            p.Channel == PeerExt.InteractiveChannel && p.Method == DeliveryMethod.ReliableOrdered);
+        int leaderRestoreIdx = wire.Sent.FindIndex(p => p.SessionId == sidA2 &&
+            p.Msg is SpawnObjectMsg s && s.IsSnapshot && s.IsBaselineItem && s.InstanceId == handItemId &&
+            p.Channel == PeerExt.InteractiveChannel && p.Method == DeliveryMethod.ReliableOrdered);
+        Assert(promoteIdx >= 0 && leaderRestoreIdx > promoteIdx,
+            "leader disconnect promotes surviving member A2 first and then delivers the authoritative hand restore");
+        var promotedRestore = (SpawnObjectMsg)wire.Sent[leaderRestoreIdx].Msg;
+        Assert(promotedRestore.HolderNetId == 0u && promotedRestore.Revision == revBeforeLeaderDisconnect + 1u &&
+            promotedRestore.Pos == confirmedShore &&
+            handRow.Placement == ItemPlacementKind.WorldShore && handRow.HolderPlayerId == Guid.Empty &&
+            beltRow.Placement == ItemPlacementKind.PlayerBelt &&
+            host.Database.Players[idB.PlayerId].BeltItemIds[1] == beltItemId,
+            "failover disconnect restores leader B's hand to LastConfirmedSupport with bumped revision and preserves belt");
+    }
 }

@@ -45,7 +45,8 @@ namespace SailwindCoop.WorldServer
 
         private void ObserveNativeLampActorPose(WorldClientSession session, VesselRecord vessel, Vector3 hullLocal, long sampleTick)
         {
-            if (!NativeLampSocketRuntime || sampleTick < 0 || sampleTick <= session.NativeLampPoseTick) return;
+            // Dispatch already ordered this pose by sequence. Clock corrections can lower Tick.
+            if (!NativeLampSocketRuntime || sampleTick < 0) return;
             session.NativeLampPoseTick = sampleTick;
             session.NativeLampPoseBubble = session.Routing.BubbleId;
             session.NativeLampPoseEpoch = session.Routing.BubbleEpoch;

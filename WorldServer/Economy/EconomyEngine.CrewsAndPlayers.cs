@@ -269,8 +269,7 @@ namespace SailwindCoop.WorldServer
                         hostPlayer.SupportPos == Vector3.zero)
                         return false;
                     spawnPos = hostPlayer.SupportPos;
-                    // SupportRot is not updated by player position packets in all frames.
-                    // Start upright in the chosen native frame; no unverified direction or position offset.
+                    // Start upright in the chosen native frame rather than copying the host's live facing.
                     spawnRot = Quaternion.identity;
                     if (hostPlayer.SupportKind == SupportAnchorKind.Vessel)
                     {

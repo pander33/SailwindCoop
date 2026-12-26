@@ -27,6 +27,8 @@ namespace SailwindCoop.Sync
             public PoseSegment RenderedPose;
             public int PoseAppliedFrame = -1;
             public readonly PlayerPlaybackClock Playback = new PlayerPlaybackClock();
+            public double LastClockOffset;
+            public double LastCaptureAge;
             public int PlaybackFrame = -1;
             public double PlaybackTick;
             public Quaternion HeadWorldRot = Quaternion.identity;
@@ -44,7 +46,6 @@ namespace SailwindCoop.Sync
             public CoordFrame LastPoseFrame;
             public ushort LastPoseBoatIndex;
             public bool HasPoseFrame;
-            public long LastPoseTick;
             public bool WaitingForFirstPose;
             public bool HasAnimSnapshot;
             public float VisualOffsetY;
@@ -128,6 +129,9 @@ namespace SailwindCoop.Sync
         }
         private readonly NetClock _clock;
         private readonly Dictionary<uint, RemoteAvatar> _remotes = new Dictionary<uint, RemoteAvatar>();
+        // NetIds survive a bubble departure and avatar rebuild. Keep their high-water marks
+        // until session teardown so a delayed packet cannot recreate an older avatar.
+        private readonly Dictionary<uint, uint> _lastPoseSequences = new Dictionary<uint, uint>();
         // netId -> NPC appearance wire key the remote player chose (default = npc:auto).
         private readonly Dictionary<uint, string> _remoteAvatarFile = new Dictionary<uint, string>();
         // netId -> next retry time (realtime) for players whose NPC skin could not be built yet
@@ -175,7 +179,7 @@ namespace SailwindCoop.Sync
         private float _lastLocalBoatSeenAt;
         private float _boatSurfaceValidUntil;
         private bool _dumped;
-        private float _sendTimer;
+        private PlayerPoseSender _poseSender;
         private Vector3 _lastRealPos;
         private double _lastCaptureTimeMs;
         private bool _haveLast;
@@ -188,9 +192,6 @@ namespace SailwindCoop.Sync
         private PlayerPoseSample _lastSentPose;
         private byte _lastSentEmote;
         private long _lastSentEmoteTick;
-        private bool _haveSentPose;
-        private float _poseActiveUntil;
-        private float _lastPoseSentAt = -999f;
 
         private static readonly RaycastHit[] _surfaceHits = new RaycastHit[128];
         private static readonly HarmonyLib.AccessTools.FieldRef<PlayerCrouching, bool> RefCrouching = InitCrouchingRef();

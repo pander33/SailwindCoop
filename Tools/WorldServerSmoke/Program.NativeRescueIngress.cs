@@ -225,6 +225,8 @@ internal static partial class Program
                 "no fresh canonical pose means no durable ticket");
             session.NativeRescue.NextPrepareMs = 0;
             Pose(host, actorSid, 1u, 0, incident);
+            Assert(session.HasPlayerPoseSequence && session.LastPlayerPoseSequence == 1u,
+                "The decoded pose takes its sequence from the accepted rescue envelope");
             Pose(host, actorSid, 2u, 0, incident);
             Assert(player.LastVisitedPort == 0, "observed native shore vicinity gives a server-owned port witness");
 

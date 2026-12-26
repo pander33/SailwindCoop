@@ -15,6 +15,7 @@ internal static class ItemReliabilityTests
         LeaderPromotionPhysicsTests.Run(test);
         RecoveryHandReleaseTests.Run(test);
         OrphanHandWatchdogTests.Run(test);
+        VerifyDepartedRemoteHandParking(test);
         test("legacy candle receipt waits for the paper lantern projection before advancing its gate", () => {
             using var asm = AssemblyDefinition.ReadAssembly(PluginPath());
             var itemSync = asm.MainModule.GetType("SailwindCoop.Sync.ItemSync");
@@ -1340,6 +1341,81 @@ internal static class ItemReliabilityTests
         {
             harmony.UnpatchSelf();
         }
+    }
+
+    private static void VerifyDepartedRemoteHandParking(Action<string, Action> test)
+    {
+        test("departed remote hand policy parks hands and belts in Dedicated without enabling local physics", () =>
+        {
+            Assert(DedicatedItemPolicy.ClassifyRemoteActorDeparture(dedicatedActive: true, inventorySlot: -1) ==
+                RemoteActorDepartureAction.ParkHand, "dedicated hand departure must park instead of releasing to world");
+            Assert(DedicatedItemPolicy.ClassifyRemoteActorDeparture(dedicatedActive: true, inventorySlot: 0) ==
+                RemoteActorDepartureAction.ParkBelt, "dedicated belt slot 0 must stay parked");
+            Assert(DedicatedItemPolicy.ClassifyRemoteActorDeparture(dedicatedActive: true, inventorySlot: 4) ==
+                RemoteActorDepartureAction.ParkBelt, "dedicated belt slot 4 must stay parked");
+            Assert(DedicatedItemPolicy.ClassifyRemoteActorDeparture(dedicatedActive: false, inventorySlot: -1) ==
+                RemoteActorDepartureAction.ReleaseToWorld, "non-dedicated fallback keeps world release");
+        });
+
+        test("ItemStateGate.ForgetPose allows stationary same-revision hand return without rewinding older revisions", () =>
+        {
+            var gate = new ItemStateGate();
+            Assert(gate.Receive(4, 1010, 0, 0, 99, out bool rev0, out bool pose0) && rev0 && pose0,
+                "initial hand pose accepted");
+            Assert(!gate.Receive(4, 1010, 0, 0, 99, out _, out _),
+                "duplicate pose rejected while active");
+            gate.ForgetPose();
+            Assert(gate.HasState && gate.Version == 4, "ForgetPose must preserve committed revision");
+            Assert(!gate.Receive(3, 9999, 0, 0, 99, out _, out _),
+                "ForgetPose must still reject strictly older revisions");
+            Assert(gate.Receive(4, 1010, 0, 0, 99, out bool rev1, out bool pose1) && !rev1 && pose1,
+                "stationary same-revision PublicHandSnapshot re-accepted after departure");
+            Assert(gate.Receive(5, 1000, 0, 0, 99, out bool rev2, out bool pose2) && rev2 && pose2,
+                "newer authoritative release revision accepted");
+        });
+
+        test("ClearRemoteActor parks Dedicated remote hands and gates leader streaming/promotion/requests", () =>
+        {
+            using var plugin = AssemblyDefinition.ReadAssembly(PluginPath());
+            var items = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.ItemSync");
+            static bool UsesField(MethodDefinition m, string fieldName) =>
+                m.Body.Instructions.Any(ins => ins.Operand is FieldReference f && f.Name == fieldName);
+
+            var clearRemote = Method(items, "ClearRemoteActor");
+            Assert(Calls(clearRemote, "ClassifyRemoteActorDeparture") &&
+                Calls(clearRemote, "EnterRemoteInventoryHidden") &&
+                Calls(clearRemote, "ForgetPose") &&
+                Calls(clearRemote, "SyncVisual") &&
+                UsesField(clearRemote, "ParkedRemoteHand"),
+                "ClearRemoteActor must park Dedicated remote hands cleanly without local pickup/physics or revision bump");
+
+            foreach (string gated in new[]
+            {
+                "Tick",
+                "SendExtraState",
+                "SendManifest",
+                "CanPublishPassiveSpawn",
+                "PreserveStoredItemOnPromotion",
+                "ApplyAcceptedItemRequest",
+                "TryApplyItemState",
+                "ReconcileDedicatedBootstrapItemsInPlace",
+                "ReconcileColdWakeupDeckItems",
+                "TryApplyNearbyShoreSnapshot",
+            })
+            {
+                Assert(UsesField(Method(items, gated), "ParkedRemoteHand"),
+                    "ItemSync." + gated + " must respect ParkedRemoteHand");
+            }
+
+            Assert(Calls(Method(items, "TryApplyItemState"), "HasMember"),
+                "late hand state cannot unpark an item while its holder is outside this bubble");
+            var finishVisual = Method(items, "FinishBootstrapMembershipVisual");
+            Assert(finishVisual.Parameters.Any(p => p.Name == "forceRestore") &&
+                Calls(finishVisual, "RestoreInteractableLayer") &&
+                Calls(finishVisual, "EnsureDynamicColTimer") &&
+                Calls(finishVisual, "SyncVisual"),
+                "FinishBootstrapMembershipVisual must support forceRestore for parked hands and restore interactable layer, Windicators visual and dynamicColTimer");
+        });
     }
 
     private static bool TryReadIntConst(Mono.Cecil.Cil.Instruction ins, out int value)

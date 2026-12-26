@@ -159,7 +159,7 @@ internal static partial class Program
             }
             var state = LoadWirePayload(new PlayerStateMsg
             {
-                NetId = a.NetId, Tick = ++pose, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
+                NetId = a.NetId, Tick = ++pose, PoseSequence = (uint)pose, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
                 Pos = spot, Rot = Quaternion.identity, HeadRot = Quaternion.identity, HasLocalAnim = true,
             });
             host.OnPacketReceived(aSid, PeerExt.InteractiveChannel, DeliveryMethod.Unreliable,

@@ -8,7 +8,9 @@ namespace SailwindCoop.Sync
         private const double ReserveMs = 25;
         private const double FrameJitterMs = 22;
         private const double FrameJitterGain = 0.25;
-        private const double MaxAutomaticDelayMs = 900;
+        private const long MaxAutomaticDelayMs = 900;
+        private const long DefaultReserveMs = 75;
+        internal const long MaxSampleAgeMs = MaxAutomaticDelayMs - DefaultReserveMs;
         private const double StreamBreakMs = 1000;
         private const double ReleaseMsPerMs = 0.025;
         private const double MaxIdleResumeGapMs = 450.0;
@@ -18,7 +20,7 @@ namespace SailwindCoop.Sync
         private bool _hasSample, _started, _wasIdle, _wasResting;
         private readonly double _initialReserveMs;
 
-        internal PlayerPlaybackClock(double initialReserveMs = 75) => _initialReserveMs = initialReserveMs;
+        internal PlayerPlaybackClock(double initialReserveMs = DefaultReserveMs) => _initialReserveMs = initialReserveMs;
 
         internal void Observe(long tick, long serverNow, long localNow)
             => Observe(tick, (double)serverNow, (double)localNow, isStationaryTail: false);

@@ -238,6 +238,8 @@ internal static partial class Program
         Test("Leaderless shore release from a canonical belt crosses self election in order", () => TestLeaderlessShoreRelease(tempRoot, true, true));
         Test("Scoped public hand baseline is sent after the matching live grant", () => TestScopedPublicHandAfterGrant(tempRoot));
         Test("A split leader and the demoted merge observer receive a stationary companion hand after assignment", () => TestSplitPublicHands(tempRoot));
+        Test("Public hand survives bubble departure, stale leader release and role swap", () => TestPublicHandSplitMergeAndRoleSwap(tempRoot));
+        Test("Public hand real disconnect publishes authoritative release while preserving belt", () => TestPublicHandDisconnectReleaseAndBelt(tempRoot));
         Test("Item structural ancestry follows the exact container root and rejects broken edges", TestStructuralItemAncestry);
         Test("Native socket plans use exact custody, occupancy and versioned checkpoint facts", TestNativeLampSocketPlans);
         Test("Native wall plans keep exact hull/body placement, custody and lifecycle without writing", TestNativeWallPlacementPlan);
@@ -2121,8 +2123,14 @@ internal static partial class Program
             });
         }
 
+        private uint _poseSequence, _poseEpoch;
         public void Send(INetMessage msg, DeliveryMethod method = DeliveryMethod.ReliableOrdered)
         {
+            if (msg is PlayerStateMsg pose)
+            {
+                pose.PoseSequence = ++_poseSequence;
+                pose.PoseEpoch = _poseEpoch;
+            }
             PeerExt.Send(Peer, msg, method);
         }
 
@@ -2211,7 +2219,7 @@ internal static partial class Program
                 else if (msg is JoinBootstrapBeginMsg) { BootstrapBegins++; }
                 else if (msg is JoinBootstrapEndMsg jb) { BootstrapEnds++; BaselineTick = jb.BaselineTick; }
                 else if (msg is CatchUpBarrierMsg cb) { CatchUpBarriers++; SubscriptionId = cb.SubscriptionId; if (cb.Seq > MaxBarrierSeq) MaxBarrierSeq = cb.Seq; }
-                else if (msg is SpawnGrantMsg sg) { SpawnGrants++; BubbleId = sg.BubbleId; BubbleEpoch = sg.BubbleEpoch; LeaderNetId = sg.LeaderNetId; }
+                else if (msg is SpawnGrantMsg sg) { _poseEpoch = sg.PoseEpoch; SpawnGrants++; BubbleId = sg.BubbleId; BubbleEpoch = sg.BubbleEpoch; LeaderNetId = sg.LeaderNetId; }
                 else if (msg is BubbleAssignMsg ba) { BubbleId = ba.BubbleId; BubbleEpoch = ba.BubbleEpoch; LeaderNetId = ba.LeaderNetId; }
                 else if (msg is RelayStampedEnvelopeMsg env) StampedEnvelopes.Add(env);
                 else if (msg is VoiceDataMsg vm) ReceivedVoices.Add(vm);
@@ -2224,7 +2232,11 @@ internal static partial class Program
                 else if (msg is CrewMissionStateMsg cm) ReceivedCrewMissions.Add(cm);
                 else if (msg is BubblePrewarmMsg bp) ReceivedPrewarms.Add(bp);
                 else if (msg is WorldClockStateMsg wc) ReceivedWorldClocks.Add(wc);
-                else if (msg is VesselLifecycleStateMsg vl) ReceivedLifecycles.Add(vl);
+                else if (msg is VesselLifecycleStateMsg vl)
+                {
+                    if (vl.PoseEpoch != 0) _poseEpoch = vl.PoseEpoch;
+                    ReceivedLifecycles.Add(vl);
+                }
                 else if (msg is SleepStateMsg ss) ReceivedSleepStates.Add(ss);
                 else if (msg is WorldAdminEnvelopeMsg adminEnv && adminEnv.SubType == (ushort)WorldAdminSubType.CommandResult)
                     ReceivedAdminReplies.Add(Encoding.UTF8.GetString(adminEnv.Payload ?? Array.Empty<byte>()));

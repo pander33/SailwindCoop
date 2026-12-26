@@ -51,16 +51,16 @@ namespace SailwindCoop.WorldServer
                 (!_host.Database.TryGetVesselByBoatIndex(pState.BoatIndex, out var support) || support.IsStored))
                 return;
             pState.NetId = session.NetId;
-            bool joining = session.PendingTeleportVesselId != Guid.Empty;
-            ushort destination = session.PendingTeleportTargetBoatIndex;
-            bool accepted = _host.UpdatePlayerPoseFromStateExternal(session, pState);
-            if (session.NativeRescue != null && !accepted) return;
-            // Do not show origin or staging frames to the destination bubble.
-            if (joining && (session.PendingTeleportVesselId != Guid.Empty ||
-                pState.Frame != CoordFrame.Boat || pState.BoatIndex != destination ||
-                session.AboardBoatIndex != destination))
-                return;
-            _host.BroadcastWithinBubbleInternal(session, PeerExt.InteractiveChannel, method, pState);
+            switch (_host.UpdatePlayerPoseFromStateExternal(session, pState))
+            {
+                case WorldServerHost.PoseResult.Accepted:
+                    _host.BroadcastWithinBubbleInternal(session, PeerExt.InteractiveChannel, method, pState);
+                    break;
+                case WorldServerHost.PoseResult.Stale: session.StalePlayerPoses++; break;
+                case WorldServerHost.PoseResult.WrongEpoch: session.WrongEpochPlayerPoses++; break;
+                case WorldServerHost.PoseResult.RoutingOnly: session.InterimPlayerPoses++; break;
+                default: session.RejectedPlayerPoses++; break;
+            }
         }
 
         private void HandleBeltState(WorldClientSession session, BeltStateMsg beltState, DeliveryMethod method)

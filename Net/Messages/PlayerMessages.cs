@@ -6,6 +6,10 @@ namespace SailwindCoop.Net
     public sealed class PlayerStateMsg : INetMessage
     {
         public uint NetId;
+        // Per connection, independent of clock corrections and bubble membership.
+        public uint PoseSequence;
+        // Issued by WorldServer on a vessel join or shore recovery.
+        public uint PoseEpoch;
         public long Tick;
         public CoordFrame Frame;
         public ushort BoatIndex;  // valid when Frame == Boat, else NoBoat/ushort.MaxValue
@@ -61,6 +65,8 @@ namespace SailwindCoop.Net
         public void Serialize(NetDataWriter w)
         {
             w.Put(NetId);
+            w.Put(PoseSequence);
+            w.Put(PoseEpoch);
             w.Put(Tick);
             w.Put((byte)Frame);
             w.Put(BoatIndex);
@@ -85,6 +91,8 @@ namespace SailwindCoop.Net
         public void Deserialize(NetDataReader r)
         {
             NetId = r.GetUInt();
+            PoseSequence = r.GetUInt();
+            PoseEpoch = r.GetUInt();
             Tick = r.GetLong();
             Frame = (CoordFrame)r.GetByte();
             BoatIndex = r.GetUShort();

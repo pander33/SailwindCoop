@@ -252,5 +252,42 @@ namespace SailwindCoop.WorldServer
             hullLocalRot = NormalizeOrIdentity(invHullRot * safeRot);
             return true;
         }
+
+        /// <summary>
+        /// Converts a vessel hull-local pose (e.g. PlayerStateMsg / PlayerRecord.SupportPos/Rot with Frame=Boat)
+        /// into origin-stable world coordinates using the vessel's SaveableObject body world pose.
+        /// Returns true when prefabIndex is a known vanilla hull; otherwise uses an identity hull-in-body
+        /// approximation (never assumes dhow geometry) and returns false.
+        /// </summary>
+        public static bool ConvertHullLocalToWorldPose(
+            int prefabIndex,
+            Vector3 vesselBodyRealPos,
+            Quaternion vesselBodyRot,
+            Vector3 hullLocalPos,
+            Quaternion hullLocalRot,
+            out Vector3 worldPos,
+            out Quaternion worldRot)
+        {
+            bool knownHull = ConvertHullLocalToBodyLocal(
+                prefabIndex, hullLocalPos, hullLocalRot,
+                out Vector3 bodyLocalPos, out Quaternion bodyLocalRot);
+            Quaternion safeBodyRot = NormalizeOrIdentity(vesselBodyRot);
+            worldPos = vesselBodyRealPos + (safeBodyRot * bodyLocalPos);
+            worldRot = NormalizeOrIdentity(safeBodyRot * bodyLocalRot);
+            return knownHull;
+        }
+
+        /// <summary>
+        /// Converts a vessel body-local position (e.g. free VesselDeck ItemRecord.LocalPos)
+        /// into origin-stable world coordinates without applying any hull-to-body offset.
+        /// </summary>
+        public static Vector3 ConvertBodyLocalToWorldPos(
+            Vector3 vesselBodyRealPos,
+            Quaternion vesselBodyRot,
+            Vector3 bodyLocalPos)
+        {
+            Quaternion safeBodyRot = NormalizeOrIdentity(vesselBodyRot);
+            return vesselBodyRealPos + (safeBodyRot * bodyLocalPos);
+        }
     }
 }

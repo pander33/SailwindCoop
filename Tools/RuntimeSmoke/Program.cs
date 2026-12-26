@@ -592,7 +592,7 @@ internal static partial class Program
                 Test("Player pose uses the shared clock, admitted WorldServer and current bubble", VerifyM2VesselPlayerDependencies);
                 PlayerPlaybackTests.Run(Test, Assert);
                 Console.WriteLine("M2 player pose: " + _passed + " passed, " + _failed + " failed");
-                return _failed == 0 ? 0 : 1;
+                return _failed == 0 && _passed > 0 ? 0 : 1;
             }
             if (args.Contains("--m2-npc-boats-only"))
             {
@@ -5009,7 +5009,9 @@ internal static partial class Program
 
                     byte[] expRaw = (byte[])buildBootstrapRaw.Invoke(exportedDb, new object[] { ownerPid, 1L, false });
                     object expDto = decodeBootstrap.Invoke(null, new object[] { expRaw });
-                    // Place owner on rotated vessel (90 deg Y) at local offset (2, 1, 0) -> world rotated offset (0, 1, -2)
+                    // Place owner on rotated dhow #10 (90 deg Y at (43000,1,-10)) at hull-local offset (2, 1, 0)
+                    // => bodyLocal = (0,1.55,0) + rotY270*(2,1,0) = (0, 2.55, 2)
+                    // => world = (43000,1,-10) + rotY90*(0, 2.55, 2) = (43002, 3.55, -10).
                     var dtoVessels = (System.Collections.IList)expDto.GetType().GetField("Vessels").GetValue(expDto);
                     object dtoBoat = dtoVessels[0];
                     object dtoPlayer = expDto.GetType().GetField("Player").GetValue(expDto);
@@ -5033,12 +5035,12 @@ internal static partial class Program
                             float px = (float)sVec3Type.GetField("x").GetValue(p);
                             float py = (float)sVec3Type.GetField("y").GetValue(p);
                             float pz = (float)sVec3Type.GetField("z").GetValue(p);
-                            rotatedPlayerOk = Math.Abs(px - 43000f) < 0.05f && Math.Abs(py - 2f) < 0.05f && Math.Abs(pz - (-12f)) < 0.05f;
+                            rotatedPlayerOk = Math.Abs(px - 43002f) < 0.05f && Math.Abs(py - 3.55f) < 0.05f && Math.Abs(pz - (-10f)) < 0.05f;
                         }
                         if (idx == 20 && !extra)
                             unownedClearedOk = true;
                     }
-                    Assert(rotatedPlayerOk, "Boat-local player SupportPos was not rotated by VesselRecord.Rot");
+                    Assert(rotatedPlayerOk, "Hull-local player SupportPos was not converted via dhow #10 hull-in-body and VesselRecord.Rot");
                     Assert(unownedClearedOk, "Unowned template boat (sceneIndex=20) should have extraSetting=false");
                     Assert(((Array)scType.GetField("savedMissions").GetValue(synthRich)).Length == 5,
                         "EnsureLoadSafeFields must normalize legacy >5 savedMissions array down to 5");
@@ -5119,9 +5121,9 @@ internal static partial class Program
                         object p = spdType.GetField("position").GetValue(belt);
                         return (float)p.GetType().GetField(axis).GetValue(p);
                     }
-                    Assert(Math.Abs(BeltAxis(coldBelt, "x") - 43000f) < 0.05f &&
-                           Math.Abs(BeltAxis(coldBelt, "y") - 2f) < 0.05f &&
-                           Math.Abs(BeltAxis(coldBelt, "z") + 12f) < 0.05f &&
+                    Assert(Math.Abs(BeltAxis(coldBelt, "x") - 43002f) < 0.05f &&
+                           Math.Abs(BeltAxis(coldBelt, "y") - 3.55f) < 0.05f &&
+                           Math.Abs(BeltAxis(coldBelt, "z") + 10f) < 0.05f &&
                            (int)spdType.GetField("inventorySlot").GetValue(coldBelt) == 2 &&
                            (int)spdType.GetField("itemParentObject").GetValue(coldBelt) == 0 &&
                            (int)spdType.GetField("crateId").GetValue(coldBelt) == 0 &&

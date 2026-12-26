@@ -10,7 +10,7 @@ namespace SailwindCoop.Sync
         // PruneUnsharedItems protects. Do not filter interaction acknowledgements,
         // new purchases or a previously unknown first spawn.
         private bool CanPublishPassiveSpawn(ItemEntry entry)
-            => entry.Item != null && (CanPublishRestoredWallPose(entry.Item, entry.InstanceId) ||
+            => entry.Item != null && !entry.ParkedRemoteHand && (CanPublishRestoredWallPose(entry.Item, entry.InstanceId) ||
                 !ItemDedicatedBridge.IsAuthoritativeLiveItem(entry.InstanceId));
 
         // A final local Embedded cut may account for a bound static replica whose

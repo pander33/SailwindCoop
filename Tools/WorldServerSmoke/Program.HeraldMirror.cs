@@ -33,12 +33,12 @@ internal static partial class Program
                 configureSignedHello:(signed,challenge)=>signed.WorldContentScrollPresentation=challenge.OffersWorldContentScrollPresentation);
             Assert(!denied && host.Sessions.TryGetByNetId(net,out _),"mirror client admission");
             host.Sessions.TryGetByNetId(net,out var s);
-            SendModWireMsg(host,sid,new PlayerStateMsg{NetId=net,Frame=CoordFrame.World,Pos=pos,Rot=Quaternion.identity,Tick=1});
+            SendModWireMsg(host,sid,new PlayerStateMsg{NetId=net,Frame=CoordFrame.World,Pos=pos,Rot=Quaternion.identity,Tick=1,PoseSequence=1});
             return s;
         }
         var a=Player(156,shore);var b=Player(157,shore+new Vector3(1,0,0));var far=Player(158,shore+new Vector3(30,0,0));var old=Player(159,shore,false);
         host.StepClustering(host.ClockMs+6000,true);
-        foreach(var p in new[]{a,b,far,old}) SendModWireMsg(host,p.SessionId,new PlayerStateMsg{NetId=p.NetId,Frame=CoordFrame.World,Pos=p.Routing.RealPos,Rot=Quaternion.identity,Tick=2});
+        foreach(var p in new[]{a,b,far,old}) SendModWireMsg(host,p.SessionId,new PlayerStateMsg{NetId=p.NetId,Frame=CoordFrame.World,Pos=p.Routing.RealPos,Rot=Quaternion.identity,Tick=2,PoseSequence=2});
         var item=host.Database.Items.Values.First(x=>x.PrefabIndex==24640&&x.HolderPlayerId==a.PlayerId);
         item.Placement=ItemPlacementKind.PlayerHand;
         item.SlotKey=0;
@@ -96,7 +96,7 @@ internal static partial class Program
         Assert(host.Database.LastOperationId==before,"private page mirror must never write an operation or saved state");
         Send(a,Snapshot(2));Assert(Replies(b,6).Length==0,"duplicate or stale view sequence cannot replay");
         // A physically moved observer is withdrawn; an out-of-order old local pose cannot revive private reception.
-        void Move(WorldClientSession s,Vector3 pos,long tick)=>SendModWireMsg(host,s.SessionId,new PlayerStateMsg{NetId=s.NetId,Frame=CoordFrame.World,Pos=pos,Rot=Quaternion.identity,Tick=tick});
+        void Move(WorldClientSession s,Vector3 pos,long tick)=>SendModWireMsg(host,s.SessionId,new PlayerStateMsg{NetId=s.NetId,Frame=CoordFrame.World,Pos=pos,Rot=Quaternion.identity,Tick=tick,PoseSequence=(uint)tick});
         Move(b,shore+new Vector3(30,0,0),20);
         Send(a,Snapshot(3));Assert(Replies(b,6).Length==0&&Replies(b,11).Length==1,"movement invalidates watcher before private delivery");
         Move(b,shore,19);
@@ -183,7 +183,7 @@ internal static partial class Program
         var observerBoat=new VesselRecord{VesselId=Guid.NewGuid(),BoatIndex=1555,PrefabIndex=90,AssignedBubbleId=bubble.BubbleId,
             SimState=VesselSimState.Simulated,RealPos=shore+new Vector3(1,0,0),Rot=Quaternion.identity,Generation=1};
         host.Database.Vessels[observerBoat.VesselId]=observerBoat;host.Database.VesselByBoatIndex[observerBoat.BoatIndex]=observerBoat.VesselId;bubble.SimulatedBoatIndices.Add(observerBoat.BoatIndex);
-        SendModWireMsg(host,b.SessionId,new PlayerStateMsg{NetId=b.NetId,Frame=CoordFrame.Boat,BoatIndex=observerBoat.BoatIndex,Pos=Vector3.zero,Rot=Quaternion.identity,Tick=28});
+        SendModWireMsg(host,b.SessionId,new PlayerStateMsg{NetId=b.NetId,Frame=CoordFrame.Boat,BoatIndex=observerBoat.BoatIndex,Pos=Vector3.zero,Rot=Quaternion.identity,Tick=28,PoseSequence=28});
         Ground(true,3);
         Send(a,Frame(2,ca,a,ground.ItemId,ground.PrefabIndex,ground.ItemRevision,seq:10));var movingGrant=Replies(a,3).Single();
         ulong movingToken=BitConverter.ToUInt64(movingGrant,44);uint movingLife=BitConverter.ToUInt32(movingGrant,40);
@@ -194,30 +194,30 @@ internal static partial class Program
         observerBoat.RealPos=shore+new Vector3(1,0,0);observerBoat.Generation++;
         Send(b,Frame(4,cb,b,ground.ItemId,ground.PrefabIndex,ground.ItemRevision,seq:11));Assert(Replies(b,5).Length==0,"stale observer vessel generation cannot authorize view");
         Ground(false,4);
-        // HULL world pose vs persisted BODY local. #90 has both a rotated hull and offset.
+        // The vessel record stores the world pose of the body. #90 has both a rotated hull and offset.
         bubble=host.Clusterer.CurrentBubbles[a.Routing.BubbleId];host.Sessions.TryGetByNetId(bubble.LeaderNetId,out leader);
         var deck=new VesselRecord{VesselId=Guid.NewGuid(),BoatIndex=1554,PrefabIndex=90,AssignedBubbleId=bubble.BubbleId,
             SimState=VesselSimState.Simulated,RealPos=shore+new Vector3(3,0,-8),Rot=new Quaternion(0,.7071068f,0,.7071068f)};
         host.Database.Vessels[deck.VesselId]=deck;host.Database.VesselByBoatIndex[deck.BoatIndex]=deck.VesselId;bubble.SimulatedBoatIndices.Add(deck.BoatIndex);
         var hull=new Vector3(4,0,2);Assert(WorldPortCatalog.ConvertHullLocalToBodyLocal(deck.PrefabIndex,hull,Quaternion.identity,out var body,out var bodyRot),"known hull mapping");
-        var actual=deck.RealPos+deck.Rot*hull;var incorrect=deck.RealPos+deck.Rot*body;var dirWrong=(incorrect-actual).normalized;
+        var actual=deck.RealPos+deck.Rot*body;var incorrect=deck.RealPos+deck.Rot*hull;var dirWrong=(incorrect-actual).normalized;
         ground.VesselId=deck.VesselId;ground.Placement=ItemPlacementKind.VesselDeck;ground.LocalPos=body;ground.LocalRot=bodyRot;ground.ItemRevision++;
         Move(a,actual,30);Move(b,actual-dirWrong*11.9f,30);
         tx.Sent.Clear();Ground(true,5);
         Assert(tx.Sent.Any(p=>p.SessionId==a.SessionId&&p.Msg is ItemRequestMsg ir&&ir.Action==ItemAction.ScrollPresentation&&ir.Details.ScrollOpen),"fixture authoritative offset deck opened");
         Send(a,Frame(2,ca,a,ground.ItemId,ground.PrefabIndex,ground.ItemRevision,seq:10));Assert(Replies(a,3).Length==1,"exact rotated deck page reader");
-        Send(b,Frame(4,cb,b,ground.ItemId,ground.PrefabIndex,ground.ItemRevision,seq:11));Assert(Replies(b,5).Length==1,"near 11.9m measured from actual hull-space page, not saved body-local");
+        Send(b,Frame(4,cb,b,ground.ItemId,ground.PrefabIndex,ground.ItemRevision,seq:11));Assert(Replies(b,5).Length==1,"near 11.9m measured from the saved body-local page");
         Move(b,actual+dirWrong*12.1f,31);
         Send(b,Frame(4,cb,b,ground.ItemId,ground.PrefabIndex,ground.ItemRevision,seq:12));Assert(Replies(b,5).Length==0,"far 12.1m must never see page because of offset body-local error");
         Ground(false,6);
-        // Held page packet already uses hull-local coordinates. No second conversion.
+        // Held page is hull-local and must map to the same world point as the saved page.
         item.VesselId=deck.VesselId;item.Placement=ItemPlacementKind.PlayerHand;item.HolderPlayerId=a.PlayerId;
         SendModWireMsg(host,leader.SessionId,new ItemStateMsg{InstanceId=(int)item.ItemId,PrefabIndex=item.PrefabIndex,
             Revision=item.ItemRevision+1,Tick=250,HolderNetId=a.NetId,Frame=CoordFrame.Boat,BoatIndex=deck.BoatIndex,Pos=hull,
             Rot=Quaternion.identity,Sold=true,Amount=1,Health=1,Details=new ItemDetails{HasScroll=true,ScrollOpen=true}});
         Assert(a.PublicHands!=null&&a.PublicHands.Any(x=>x.State.InstanceId==item.ItemId&&x.State.Frame==CoordFrame.Boat),"accepted rotated native hand sample");
         Move(a,actual-dirWrong*3.9f,31);
-        Send(a,Frame(2,ca,a,item.ItemId,item.PrefabIndex,item.ItemRevision,seq:13));Assert(Replies(a,3).Length==1,"hand within 3.9m of actual hull pose, not incorrectly converted body pose");
+        Send(a,Frame(2,ca,a,item.ItemId,item.PrefabIndex,item.ItemRevision,seq:13));Assert(Replies(a,3).Length==1,"hand within 3.9m of the converted deck position");
         Move(a,actual+dirWrong*4.1f,32);
         Send(a,Frame(2,ca,a,item.ItemId,item.PrefabIndex,item.ItemRevision,seq:14));Assert(Replies(a,3).Length==0,"hand farther than 4m cannot source private page");
         Move(a,actual,33);Move(b,actual+new Vector3(1,0,0),33);

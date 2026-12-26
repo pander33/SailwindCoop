@@ -425,6 +425,7 @@ namespace SailwindCoop.Runtime
                     {
                         if (spawnGrant.SupportKind == (byte)SupportAnchorKind.Vessel && spawnGrant.BoatIndex > 0)
                         {
+                            PlayerPoseEpoch = spawnGrant.PoseEpoch;
                             CoopBehaviour coop = CoopBehaviour.Instance;
                             if (GameState.playing && !GameState.currentlyLoading && coop != null && coop.Teleport != null)
                                 coop.Teleport.RequestTargetBoat(spawnGrant.BoatIndex, spawnGrant.PosePos, spawnGrant.VesselId);
@@ -437,6 +438,7 @@ namespace SailwindCoop.Runtime
                         !_joinAttempt.TryRequestScene())
                         break;
                     PendingSpawnGrant = spawnGrant;
+                    PlayerPoseEpoch = spawnGrant.PoseEpoch;
                     Telemetry.MarkSceneLoadStarted(JoinTicket);
                     if (InPlaceReconnectMode)
                     {

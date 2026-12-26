@@ -18,7 +18,7 @@ Every `250 ms` (4 Hz), the `.NET` server recalculates active simulation bubbles 
    - **Spatial proximity:**
      - If $u$ and $v$ are **in different bubbles**, they merge at the following distance:
        $$d(u, v) \le R_{\text{merge}} = \operatorname{clamp}\big(900 + v_{\text{closing}} \cdot 4.0,\; 900,\; 1100\big)\text{ m}$$
-       where $v_{\text{closing}} \ge 0$ is their current closing speed (m/s).
+       where $v_{\text{closing}} \ge 0$ is their current closing speed (m/s). Vessel nodes supply live closing speed; player nodes stay at `RealVel = Vector3.zero` on `develop` (the experimental player-velocity forecast was moved out of `develop` to archive branch `archive/experimental-player-velocity-forecast`, commit `7b98f0ba`, because a sharp U-turn near `920 m` triggered an extra merge/split cycle).
      - If $u$ and $v$ are **in the same bubble**, the edge persists while $d(u, v) \le R_{\text{split}} = 1350\text{ m}$ **or** until they have spent `T_split_hold = 10 s` continuously beyond `1350 m` with no hard dependencies.
 3. **Independent visibility rings (separate from union-find):**
    - `2400 m` (exit at `2800 m`) → `BubblePrewarm` (prepare the hull on the prospective leader and align `CrestWaterSync` phases on the prospective follower).

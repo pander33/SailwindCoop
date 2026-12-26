@@ -98,6 +98,7 @@ namespace SailwindCoop.Sync
         }
         internal void Cancel(uint requester, uint request, uint localPlayer)
         { if (_pending != 0 && requester == localPlayer && request == _pending) _pending = 0; }
+        internal void ForgetPose() { _poseTick = long.MinValue; }
         internal void Clear() { _pending = _revision = 0; _haveState = false; _poseTick = long.MinValue; }
         internal void Begin(uint request) { if (request != 0) { _pending = request; _pendingSince = Clock(); } }
         private void Expire()

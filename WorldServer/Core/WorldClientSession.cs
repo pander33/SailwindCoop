@@ -163,6 +163,20 @@ namespace SailwindCoop.WorldServer
         internal List<WorldServerHost.WaterCustodyIntent> WaterBeltIntents, WaterMoveIntents;
         internal List<PublicHandSample> PublicHands;
         public Vector3 PendingTeleportTargetPos;
+        internal uint PendingTeleportGeneration;
+        internal uint PlayerPoseEpoch;
+        internal bool HasPlayerPoseSequence;
+        internal uint LastPlayerPoseSequence;
+        internal uint StalePlayerPoses, WrongEpochPlayerPoses, RejectedPlayerPoses, InterimPlayerPoses;
+
+        internal uint AdvancePlayerPoseEpoch()
+        {
+            // Zero on a recovery broadcast means that this recipient did not teleport.
+            PlayerPoseEpoch = PlayerPoseEpoch == uint.MaxValue ? 1u : PlayerPoseEpoch + 1u;
+            HasMirrorPose = false;
+            NativeLampPoseVessel = Guid.Empty;
+            return PlayerPoseEpoch;
+        }
         public Guid PendingTeleportVesselId;
         public Vector3 PendingTeleportSourcePos;
         public ushort PendingTeleportTargetBoatIndex;

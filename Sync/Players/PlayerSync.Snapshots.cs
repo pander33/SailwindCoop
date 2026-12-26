@@ -13,9 +13,10 @@ namespace SailwindCoop.Sync
         {
             var ded = CoopBehaviour.Instance?.Dedicated;
             if (!CanSendLocalPose(ded)) return;
-            if (GameState.currentlyLoading || CoopBehaviour.Instance?.Teleport?.JoiningCrewVessel == true)
+            if (GameState.currentlyLoading || CoopBehaviour.Instance?.Teleport?.JoiningCrewVessel == true ||
+                (ded.SupportsNativeRescueV2 && (!GameState.playing || ded.HoldsNativeRescueWallet)))
             {
-                _haveLast = false;
+                _poseSender.Suspend();
                 return;
             }
             if (!CoordSpace.Ready) return;
@@ -24,9 +25,17 @@ namespace SailwindCoop.Sync
             if (_localPlayer == null) return;
 
             float interval = 1f / Mathf.Max(1, SnapshotHz);
-            _sendTimer += unscaledDt;
-            if (_sendTimer < interval) return;
-            _sendTimer %= interval;
+            if (!_poseSender.CaptureDue(ded.SessionId, ded.PlayerPoseEpoch, unscaledDt, interval, out bool resetMotion))
+                return;
+            if (resetMotion)
+            {
+                _haveLast = _haveYaw = false;
+                // A teleport invalidates the grace period for the previously latched deck.
+                _lastLocalBoat = null;
+                _lastLocalBoatIndex = BoatLocator.NoBoat;
+                _lastLocalBoatEpoch = -1;
+                _boatSurfaceValidUntil = 0f;
+            }
 
             double captureTimeMs = _clock.LocalTimeMs;
             long tick = (long)System.Math.Round(captureTimeMs + _clock.OffsetMs);
@@ -136,7 +145,7 @@ namespace SailwindCoop.Sync
 
             var msg = _outboundPose;
             msg.NetId = SessionGateway.LocalNetId();
-            msg.Tick = tick;
+            msg.PoseEpoch = ded.PlayerPoseEpoch;
             msg.Frame = frame;
             msg.BoatIndex = boatIndex;
             msg.Pos = pos;
@@ -159,17 +168,17 @@ namespace SailwindCoop.Sync
 
             float unscaledNow = Time.unscaledTime;
             var currentSample = PlayerPoseSample.From(msg);
-            bool activeDelta = !_haveSentPose || PlayerPoseSample.IsActiveDelta(
+            bool activeDelta = !_poseSender.HasSent || PlayerPoseSample.IsActiveDelta(
                 in _lastSentPose, _lastSentEmote, _lastSentEmoteTick,
                 in currentSample, msg.Emote, msg.EmoteTick);
-            if (!PlayerStreamPolicy.ShouldSendLocal(_haveSentPose, activeDelta, unscaledNow, _lastPoseSentAt, ref _poseActiveUntil))
+            if (!_poseSender.TrySend(activeDelta, unscaledNow, tick, out msg.PoseSequence, out msg.Tick))
                 return;
 
+            currentSample.Tick = msg.Tick;
+            currentSample.PoseSequence = msg.PoseSequence;
             _lastSentPose = currentSample;
             _lastSentEmote = msg.Emote;
             _lastSentEmoteTick = msg.EmoteTick;
-            _haveSentPose = true;
-            _lastPoseSentAt = unscaledNow;
 
             ded.Send(msg, LiteNetLib.DeliveryMethod.Unreliable);
         }

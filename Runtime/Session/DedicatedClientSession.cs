@@ -222,6 +222,7 @@ namespace SailwindCoop.Runtime
         }
         internal bool IsLocalEmbeddedOwner { get; set; }
         public SpawnGrantMsg PendingSpawnGrant { get; private set; }
+        internal uint PlayerPoseEpoch { get; set; }
         public SpawnOptionsMsg PendingSpawnOptions { get; private set; }
         public LegacyGuestReadResult PendingLegacyProfile { get; private set; }
         public LegacyProfileDecision PendingLegacyDecision { get; private set; }
@@ -788,6 +789,7 @@ namespace SailwindCoop.Runtime
                 WorldEpoch = 0UL;
                 _lastKnownTemplateSha = "";
                 SessionId = 0UL;
+                PlayerPoseEpoch = 0;
                 AssignedNetId = 0u;
                 ServerTick = 0L;
                 PendingSpawnGrant = null;
@@ -840,6 +842,7 @@ namespace SailwindCoop.Runtime
             WorldId = "";
             WorldEpoch = 0UL;
             SessionId = 0UL;
+            PlayerPoseEpoch = 0;
             AssignedNetId = 0u;
             ResetScopedItemStreams();
             ServerTick = 0L;

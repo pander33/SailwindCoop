@@ -309,7 +309,9 @@ namespace SailwindCoop.WorldServer
 
         private void AbortVesselJoin(WorldClientSession session)
         {
+            Guid cancelled = session.PendingTeleportVesselId;
             session.PendingTeleportVesselId = Guid.Empty;
+            session.PendingTeleportGeneration = 0;
             session.PendingTeleportGuardUntilMs = 0L;
             session.PendingTeleportTargetBoatIndex = 0;
             session.HasMirrorPose = false; // wait for a fresh monotonic observation at the restored position
@@ -317,16 +319,34 @@ namespace SailwindCoop.WorldServer
             session.Routing.RealPos = session.PendingTeleportSourcePos;
             if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord source) &&
                 source.SupportKind == SupportAnchorKind.Vessel &&
-                Database.Vessels.TryGetValue(source.SupportVesselId, out VesselRecord vessel) && !vessel.IsStored)
+                TryFindPlayerSupportVessel(source, out VesselRecord vessel) &&
+                TryResolveAboardPlayerWorldPose(null, source, vessel, out Vector3 restoredPos, out _, out _))
             {
                 session.AboardBoatIndex = vessel.BoatIndex;
-                session.Routing.RealPos = vessel.RealPos + vessel.Rot * source.SupportPos;
+                session.Routing.RealPos = restoredPos;
             }
             Clusterer.ResetPlayerBubbleAffinity(session.NetId);
+            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                new VesselLifecycleStateMsg
+                {
+                    Kind = VesselLifecycleStateMsg.KindVesselJoinCancelled,
+                    VesselId = cancelled, PoseEpoch = session.AdvancePlayerPoseEpoch(),
+                });
         }
 
-        private bool UpdatePlayerPoseFromState(WorldClientSession session, PlayerStateMsg state)
+        internal enum PoseResult { Rejected, Stale, WrongEpoch, RoutingOnly, Accepted }
+
+        private PoseResult UpdatePlayerPoseFromState(WorldClientSession session, PlayerStateMsg state)
         {
+            // The grant is reliable but poses can cross it in either direction.
+            // Native rescue already checked its own sequence before dispatch.
+            if (state.PoseEpoch != session.PlayerPoseEpoch) return PoseResult.WrongEpoch;
+            if (session.NativeRescue == null && session.HasPlayerPoseSequence &&
+                unchecked((int)(state.PoseSequence - session.LastPlayerPoseSequence)) <= 0)
+                return PoseResult.Stale;
+            if (state.Frame != CoordFrame.World && state.Frame != CoordFrame.Boat)
+                return PoseResult.Rejected;
+
             bool allowBoatAttach = false;
             VesselRecord vr = null;
             if (state.Frame == CoordFrame.Boat && Database.TryGetVesselByBoatIndex(state.BoatIndex, out vr))
@@ -338,35 +358,39 @@ namespace SailwindCoop.WorldServer
 
             Vector3 realPos;
             if (allowBoatAttach && vr != null)
-                realPos = vr.RealPos + (vr.Rot * state.Pos);
+            {
+                if (!TryResolveVesselHullLocalToWorldPos(vr, state.Pos, out realPos))
+                    return PoseResult.Rejected;
+            }
             else if (state.Frame == CoordFrame.Boat)
-                return false;
+                return PoseResult.Rejected;
             else
                 realPos = state.Pos;
 
             if (!IsReasonablePos(realPos))
-                return false;
+                return PoseResult.Rejected;
             if (session.PendingTeleportVesselId != Guid.Empty)
             {
                 if (CurrentLogicMs() > session.PendingTeleportGuardUntilMs)
                 {
                     AbortVesselJoin(session);
-                    return false;
+                    return PoseResult.Rejected;
                 }
                 // During a crew join neither stale source frames nor world-space staging
                 // positions are valid support. Only the exact target commits the WAL.
                 if (!allowBoatAttach || vr == null || vr.BoatIndex != session.PendingTeleportTargetBoatIndex ||
                     vr.VesselId != session.PendingTeleportVesselId)
-                    return false;
-                if (vr.IsStored || !Database.Players.TryGetValue(session.PlayerId, out var actor) ||
+                    return PoseResult.Rejected;
+                if (vr.IsStored || vr.Generation != session.PendingTeleportGeneration || !Database.Players.TryGetValue(session.PlayerId, out var actor) ||
                     (!Config.IsSingleCrewMode && (vr.OwnerCrewId != actor.CrewId || !vr.AllowsControls(actor.PlayerId))) ||
                     !Economy.SetPlayerVesselSupport(session.PlayerId, vr, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
                 {
                     AbortVesselJoin(session);
                     SendGameplayNoticeExternal(session.NetId, 0u, GameplayNoticeKind.ActionUnavailable, "Vessel join cancelled: vessel no longer available.");
-                    return false;
+                    return PoseResult.Rejected;
                 }
                 session.PendingTeleportVesselId = Guid.Empty;
+                session.PendingTeleportGeneration = 0;
                 session.PendingTeleportGuardUntilMs = 0L;
                 session.PendingTeleportTargetBoatIndex = 0;
                 // This earlier branch proved the exact server-approved crew transfer.
@@ -376,38 +400,23 @@ namespace SailwindCoop.WorldServer
                     session.Routing.RealPos = realPos;
                 }
             }
-            bool teleportGuardActive = false;
             if (session.PendingTeleportGuardUntilMs > 0L)
             {
-                long nowMs = CurrentLogicMs();
-                if (nowMs > session.PendingTeleportGuardUntilMs)
+                if (CurrentLogicMs() <= session.PendingTeleportGuardUntilMs)
                 {
-                    session.PendingTeleportGuardUntilMs = 0L;
-                    session.PendingTeleportTargetBoatIndex = 0;
+                    if (state.Frame != CoordFrame.World ||
+                        (realPos - session.PendingTeleportTargetPos).sqrMagnitude > 400f * 400f)
+                        return PoseResult.Rejected;
+                    // During shore recovery the server-supplied anchor wins over staging frames.
+                    session.Routing.RealPos = realPos;
+                    session.HasPlayerPoseSequence = true;
+                    session.LastPlayerPoseSequence = state.PoseSequence;
+                    return PoseResult.RoutingOnly;
                 }
-                else if (state.Frame == CoordFrame.Boat)
-                {
-                    if (!allowBoatAttach || vr == null || vr.BoatIndex != session.PendingTeleportTargetBoatIndex)
-                        return false;
-                    // Confirmed arrival aboard destination boat: release teleport guard.
-                    session.PendingTeleportGuardUntilMs = 0L;
-                    session.PendingTeleportTargetBoatIndex = 0;
-                }
-                else
-                {
-                    if ((realPos - session.PendingTeleportTargetPos).sqrMagnitude > 400f * 400f)
-                        return false;
-                    // While BoatTeleport waits near target vessel before embark, update routing
-                    // position without clearing the guard or overwriting pr.SupportVesselId.
-                    teleportGuardActive = true;
-                }
+                session.PendingTeleportGuardUntilMs = 0L;
+                session.PendingTeleportTargetBoatIndex = 0;
             }
-            if (teleportGuardActive)
-            {
-                session.Routing.RealPos = realPos;
-                return false;
-            }
-            if (session.NativeRescue != null && !TryObserveNativeRescuePose(session, state, realPos, CurrentLogicMs())) return false;
+            if (session.NativeRescue != null && !TryObserveNativeRescuePose(session, state, realPos, CurrentLogicMs())) return PoseResult.Rejected;
             if (allowBoatAttach && vr != null)
             {
                 session.AboardBoatIndex = state.BoatIndex;
@@ -418,6 +427,7 @@ namespace SailwindCoop.WorldServer
                     pr.SupportVesselId = vr.VesselId;
                     pr.SupportBoatIndex = vr.BoatIndex;
                     pr.SupportPos = state.Pos;
+                    pr.SupportRot = NormalizePlayerSupportRot(state.Rot);
                 }
             }
             else
@@ -430,19 +440,19 @@ namespace SailwindCoop.WorldServer
                     pr.SupportVesselId = Guid.Empty;
                     pr.SupportBoatIndex = 0;
                     pr.SupportPos = realPos;
+                    pr.SupportRot = NormalizePlayerSupportRot(state.Rot);
                 }
             }
             session.Routing.RealPos = realPos;
-            if (state.Tick > session.MirrorPoseTick)
-            {
-                session.HasMirrorPose = true; session.MirrorPoseTick = state.Tick;
-                session.MirrorPoseAt = CurrentLogicMs(); session.MirrorPoseBubble = session.Routing.BubbleId;
-                session.MirrorPoseEpoch = session.Routing.BubbleEpoch;
-                session.MirrorPoseVessel = allowBoatAttach && vr != null ? vr.VesselId : Guid.Empty;
-                session.MirrorPoseGeneration = allowBoatAttach && vr != null ? vr.Generation : 0;
-                session.MirrorPose = allowBoatAttach && vr != null ? state.Pos : realPos;
-            }
-            return true;
+            session.HasPlayerPoseSequence = true;
+            session.LastPlayerPoseSequence = state.PoseSequence;
+            session.HasMirrorPose = true; session.MirrorPoseTick = state.Tick;
+            session.MirrorPoseAt = CurrentLogicMs(); session.MirrorPoseBubble = session.Routing.BubbleId;
+            session.MirrorPoseEpoch = session.Routing.BubbleEpoch;
+            session.MirrorPoseVessel = allowBoatAttach && vr != null ? vr.VesselId : Guid.Empty;
+            session.MirrorPoseGeneration = allowBoatAttach && vr != null ? vr.Generation : 0;
+            session.MirrorPose = allowBoatAttach && vr != null ? state.Pos : realPos;
+            return PoseResult.Accepted;
         }
 
         public ClusterStepResult StepClustering(long nowMs, bool forceRun = false)
@@ -473,7 +483,11 @@ namespace SailwindCoop.WorldServer
             {
                 if (s.Stage != PeerJoinStage.Playing && s.Stage != PeerJoinStage.WaitingCatchUpAck) continue;
                 Guid crewId = Database.Players.TryGetValue(s.PlayerId, out PlayerRecord pr) ? pr.CrewId : Guid.Empty;
-                if (s.PendingTeleportVesselId != Guid.Empty && nowMs > s.PendingTeleportGuardUntilMs)
+                if (s.PendingTeleportVesselId != Guid.Empty &&
+                    (nowMs > s.PendingTeleportGuardUntilMs ||
+                     !Database.Vessels.TryGetValue(s.PendingTeleportVesselId, out var destination) ||
+                     destination.IsStored || destination.BoatIndex != s.PendingTeleportTargetBoatIndex ||
+                     destination.Generation != s.PendingTeleportGeneration))
                     AbortVesselJoin(s);
                 s.LeaderLink.ReadTransport(nowMs, s.PingMs, out float p95, out s.JitterMs, out s.LossRate);
                 bool expectsCheckpoint = s.Stage == PeerJoinStage.Playing &&

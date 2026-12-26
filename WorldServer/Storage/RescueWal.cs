@@ -36,7 +36,9 @@ namespace SailwindCoop.WorldServer
                 Epoch = world.WorldEpoch,
                 Outcome = outcome,
                 Shore = shore,
-                ShoreRotation = actor.SupportRot,
+                ShoreRotation = actor.SupportKind == SupportAnchorKind.Shore
+                    ? WorldPortCatalog.NormalizeOrIdentity(actor.SupportRot)
+                    : Quaternion.identity,
             };
             if (vessel == null) return facts;
             facts.VesselId = vessel.VesselId;

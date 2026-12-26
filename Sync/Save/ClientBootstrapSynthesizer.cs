@@ -1922,30 +1922,20 @@ namespace SailwindCoop.Sync
             Quaternion spawnRot = player != null ? SanitizeRotation(player.SupportRot) : Quaternion.identity;
             if (player != null && player.SupportKind == SupportAnchorKind.Vessel)
             {
-                bool matchedVessel = false;
-                for (int i = 0; i < bootstrap.Vessels.Count; i++)
+                if (TryFindBootstrapVessel(bootstrap.Vessels, player, out VesselRecord matchedVr))
                 {
-                    VesselRecord vr = bootstrap.Vessels[i];
-                    if (vr.VesselId == player.SupportVesselId || (player.SupportBoatIndex > 0 && vr.BoatIndex == player.SupportBoatIndex))
-                    {
-                        Vector3 hullLocal = HasValidDeckOffset(player.SupportPos)
-                            ? player.SupportPos
-                            : new Vector3(0f, 2f, 0f);
-                        ResolveVesselSpawnPose(vr, hullLocal, player.SupportRot, out spawnPos, out spawnRot);
-                        matchedVessel = true;
-                        break;
-                    }
+                    Vector3 hullLocal = HasValidDeckOffset(player.SupportPos)
+                        ? player.SupportPos
+                        : new Vector3(0f, 2f, 0f);
+                    ResolveVesselSpawnPose(matchedVr, hullLocal, player.SupportRot, out spawnPos, out spawnRot);
                 }
-                if (!matchedVessel)
+                else if (bootstrap.Vessels.Count > 0)
                 {
-                    if (bootstrap.Vessels.Count > 0)
-                    {
-                        ResolveVesselSpawnPose(bootstrap.Vessels[0], new Vector3(0f, 2f, 0f), Quaternion.identity, out spawnPos, out spawnRot);
-                    }
-                    else
-                    {
-                        spawnPos = Vector3.zero;
-                    }
+                    ResolveVesselSpawnPose(bootstrap.Vessels[0], new Vector3(0f, 2f, 0f), Quaternion.identity, out spawnPos, out spawnRot);
+                }
+                else
+                {
+                    spawnPos = Vector3.zero;
                 }
             }
 
@@ -1992,26 +1982,15 @@ namespace SailwindCoop.Sync
 
             if (player.SupportKind == SupportAnchorKind.Vessel)
             {
-                bool matchedVessel = false;
-                if (bootstrap.Vessels != null)
+                if (TryFindBootstrapVessel(bootstrap.Vessels, player, out VesselRecord matchedVr))
                 {
-                    for (int i = 0; i < bootstrap.Vessels.Count; i++)
-                    {
-                        VesselRecord vr = bootstrap.Vessels[i];
-                        if (vr != null && (vr.VesselId == player.SupportVesselId ||
-                            (player.SupportBoatIndex > 0 && vr.BoatIndex == player.SupportBoatIndex)))
-                        {
-                            Vector3 hullLocal = HasValidDeckOffset(player.SupportPos)
-                                ? player.SupportPos
-                                : new Vector3(0f, 2f, 0f);
-                            ResolveVesselSpawnPose(vr, hullLocal, player.SupportRot, out worldPos, out worldRot);
-                            targetBoatIndex = vr.BoatIndex;
-                            matchedVessel = true;
-                            break;
-                        }
-                    }
+                    Vector3 hullLocal = HasValidDeckOffset(player.SupportPos)
+                        ? player.SupportPos
+                        : new Vector3(0f, 2f, 0f);
+                    ResolveVesselSpawnPose(matchedVr, hullLocal, player.SupportRot, out worldPos, out worldRot);
+                    targetBoatIndex = matchedVr.BoatIndex;
                 }
-                if (!matchedVessel)
+                else
                 {
                     ResolveFallbackPierPose(player.SupportSceneKey, out worldPos, out worldRot);
                     targetBoatIndex = 0;
@@ -2047,13 +2026,41 @@ namespace SailwindCoop.Sync
             return pos != Vector3.zero && pos.sqrMagnitude < 10000f;
         }
 
-        private static Quaternion SanitizeRotation(Quaternion q)
+        private static bool TryFindBootstrapVessel(List<VesselRecord> vessels, PlayerRecord player, out VesselRecord matched)
         {
-            float normSq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
-            if (normSq < 1e-4f || float.IsNaN(normSq) || float.IsInfinity(normSq))
-                return Quaternion.identity;
-            return q;
+            matched = null;
+            if (vessels == null || player == null) return false;
+            if (player.SupportVesselId != Guid.Empty)
+            {
+                for (int i = 0; i < vessels.Count; i++)
+                {
+                    VesselRecord vr = vessels[i];
+                    if (vr != null && vr.VesselId == player.SupportVesselId &&
+                        (player.SupportBoatIndex == 0 || vr.BoatIndex == player.SupportBoatIndex))
+                    {
+                        matched = vr;
+                        return true;
+                    }
+                }
+                return false;
+            }
+            if (player.SupportBoatIndex > 0)
+            {
+                for (int i = 0; i < vessels.Count; i++)
+                {
+                    VesselRecord vr = vessels[i];
+                    if (vr != null && vr.BoatIndex == player.SupportBoatIndex)
+                    {
+                        matched = vr;
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
+
+        private static Quaternion SanitizeRotation(Quaternion q)
+            => WorldPortCatalog.NormalizeOrIdentity(q);
 
         private static void ResolveVesselSpawnPose(
             VesselRecord vr,
@@ -2064,14 +2071,17 @@ namespace SailwindCoop.Sync
         {
             Vector3 hullOffset = Vector3.zero;
             Quaternion hullInBody = Quaternion.identity;
-            if (!TryResolveLiveHullInBody(vr.BoatIndex, vr.PrefabIndex, out hullOffset, out hullInBody))
-                BoatSync.TryGetCachedHullInBody(vr.BoatIndex, out hullOffset, out hullInBody);
+            if (!TryResolveLiveHullInBody(vr.BoatIndex, vr.PrefabIndex, out hullOffset, out hullInBody) &&
+                !BoatSync.TryGetCachedHullInBody(vr.BoatIndex, out hullOffset, out hullInBody))
+            {
+                WorldPortCatalog.TryGetVesselHullInBody(vr.PrefabIndex, out hullOffset, out hullInBody);
+            }
 
             TryConvertHullLocalToBodyLocal(hullOffset, hullInBody, hullLocalPos, out Vector3 bodyLocalPos);
             Quaternion safeBodyRot = SanitizeRotation(vr.Rot);
-            Quaternion bodyLocalRot = SanitizeRotation(hullInBody) * SanitizeRotation(hullLocalRot);
+            Quaternion bodyLocalRot = WorldPortCatalog.NormalizeOrIdentity(SanitizeRotation(hullInBody) * SanitizeRotation(hullLocalRot));
             worldPos = vr.RealPos + (safeBodyRot * bodyLocalPos);
-            worldRot = safeBodyRot * bodyLocalRot;
+            worldRot = WorldPortCatalog.NormalizeOrIdentity(safeBodyRot * bodyLocalRot);
         }
 
         private static bool TryResolveLiveHullInBody(ushort boatIndex, int sceneIndex, out Vector3 hullOffset, out Quaternion hullRot)

@@ -507,7 +507,7 @@ namespace SailwindCoop.Runtime
                             null,
                             forceDisembarkAll: true,
                             placeLocalPos: CoordSpace.RealToLocal(grant.PosePos),
-                            placeRot: grant.PoseRot,
+                            placeRot: WorldPortCatalog.NormalizeOrIdentity(grant.PoseRot),
                             notifyNetwork: false);
                     }
                 }

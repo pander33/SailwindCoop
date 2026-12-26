@@ -459,6 +459,7 @@ internal static partial class Program
         Array.Sort(headlessJoinMs);
 
         byte[][] playerPayloads = new byte[players][];
+        var poseSequences = new uint[players];
         for (int i = 0; i < players; i++)
         {
             playerPayloads[i] = LoadWirePayload(new PlayerStateMsg
@@ -530,6 +531,7 @@ internal static partial class Program
             {
                 int i = k % players;
                 byte[] payload = playerPayloads[i];
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(4), ++poseSequences[i]);
                 host.OnPacketReceived(sids[i], PeerExt.InteractiveChannel, DeliveryMethod.Unreliable,
                     MsgType.PlayerState, new ArraySegment<byte>(payload, 0, payload.Length));
             }
@@ -644,6 +646,7 @@ internal static partial class Program
             for (int i = 0; i < players; i++)
             {
                 byte[] payload = playerPayloads[i];
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(4), ++poseSequences[i]);
                 host.OnPacketReceived(sids[i], PeerExt.InteractiveChannel, DeliveryMethod.Unreliable,
                     MsgType.PlayerState, new ArraySegment<byte>(payload, 0, payload.Length));
             }
@@ -1127,7 +1130,11 @@ internal static partial class Program
                 long targetMs = t * 50L;
                 int voiceFramesThisTick = (t % 2 == 0) ? 2 : 3;
                 for (int i = 0; i < players; i++)
+                {
+                    // This buffer includes the message type before NetId.
+                    System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(playerFrames[i].AsSpan(5), (uint)t + 1);
                     clients[i].SendRaw(playerFrames[i], PeerExt.InteractiveChannel, DeliveryMethod.Unreliable);
+                }
                 for (int g = 0; g < bubbleCount; g++)
                     clients[leaderClientByGroup[g]].SendRaw(boatFrames[g], PeerExt.InteractiveChannel, DeliveryMethod.Unreliable);
                 for (int j = 0; j < sampleItems; j++)

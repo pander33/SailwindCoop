@@ -1009,7 +1009,7 @@ namespace SailwindCoop.WorldServer
         internal void SendHandoverSnapshotExternal(WorldClientSession target, VesselHandoverSnapshotMsg fwd, long logicNowMs)
             => SendHandoverSnapshot(target, fwd, logicNowMs);
 
-        internal bool UpdatePlayerPoseFromStateExternal(WorldClientSession session, PlayerStateMsg pState)
+        internal PoseResult UpdatePlayerPoseFromStateExternal(WorldClientSession session, PlayerStateMsg pState)
             => UpdatePlayerPoseFromState(session, pState);
 
         internal VesselRecord ClaimPurchasedBoatIfTrackedExternal(Guid playerId, ushort boatIndex, long nowWallMs)

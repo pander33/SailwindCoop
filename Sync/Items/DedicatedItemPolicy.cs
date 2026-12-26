@@ -4,8 +4,24 @@ namespace SailwindCoop.Sync
 {
     internal enum BeltRepairAction { Wait, Superseded, Insert, FinishNative, BindPointer, Complete }
 
+    internal enum RemoteActorDepartureAction : byte
+    {
+        ParkBelt = 0,
+        ParkHand = 1,
+        ReleaseToWorld = 2,
+    }
+
     internal static class DedicatedItemPolicy
     {
+        // Leaving a bubble in Dedicated/Embedded mode is a visibility change, not proof of a
+        // drop or disconnect: the holder may still carry the item in another bubble. Only park
+        // the local replica until the server confirms a free release or replays the hand.
+        internal static RemoteActorDepartureAction ClassifyRemoteActorDeparture(bool dedicatedActive, int inventorySlot)
+        {
+            if (!dedicatedActive) return RemoteActorDepartureAction.ReleaseToWorld;
+            return inventorySlot >= 0 ? RemoteActorDepartureAction.ParkBelt : RemoteActorDepartureAction.ParkHand;
+        }
+
         // A manifest can describe an existing item but cannot create its server row.
         // Only replay a blocked first publication for the same object on the same deck.
         internal static bool MayResumeDeckSpawn(ClientItemLedger ledger, int id, object original, object current,

@@ -24,55 +24,25 @@ namespace SailwindCoop.Sync
         {
             if (msg == null || !CanAcceptRemotePose(msg.NetId, fromPeer)) return;
 
-            var sample = PlayerPoseSample.From(msg);
             if (!_remotes.TryGetValue(msg.NetId, out var a))
             {
+                if (_lastPoseSequences.TryGetValue(msg.NetId, out uint previous) &&
+                    !PlayerPoseStream.Newer(msg.PoseSequence, previous)) return;
                 a = CreateAvatar(msg.NetId);
                 a.WaitingForFirstPose = true;
                 if (a.Go != null) a.Go.SetActive(false);
                 _remotes[msg.NetId] = a;
             }
-            if (a.HasPoseFrame && sample.Tick <= a.LastPoseTick)
-            {
-                if (sample.Tick < a.LastPoseTick) InsertReorderedPose(a, in sample);
-                return;
-            }
+            double localNow = _clock.LocalTimeMs;
+            if (!TryBufferRemotePose(a, msg, localNow, localNow + _clock.OffsetMs)) return;
+            _lastPoseSequences[msg.NetId] = msg.PoseSequence;
             if (SessionGateway.IsBubbleLeader())
                 BoatAuthority.Instance?.Record(msg, fromPeer);
-            double localNow = _clock.LocalTimeMs;
-            double serverNow = localNow + _clock.OffsetMs;
-            bool stationaryKeepalive = a.HasLastRecvSample &&
-                PlayerPoseSample.IsStationaryKeepalive(in a.LastRecvSample, (byte)a.Emote, a.EmoteTick, in sample, msg.Emote, msg.EmoteTick);
-            if (stationaryKeepalive)
-            {
-                a.Playback.ObserveIdle(sample.Tick, serverNow, localNow);
-            }
-            else
-            {
-                bool stationaryTail = a.HasLastRecvSample &&
-                    sample.Tick - a.LastRecvSample.Tick <= PlayerStreamPolicy.StationaryKeepaliveMinGapMs &&
-                    PlayerPoseSample.IsStationaryPose(in a.LastRecvSample, (byte)a.Emote, a.EmoteTick, in sample, msg.Emote, msg.EmoteTick);
-                a.Playback.Observe(sample.Tick, serverNow, localNow, stationaryTail);
-            }
-            if (!a.History.Push(sample)) return;
-            a.LastRecvSample = sample;
-            a.HasLastRecvSample = true;
-            if (a.History.Restarted) a.Poses.Clear();
-            if (a.Poses.Count == 0 || !a.Poses[a.Poses.Count - 1].Matches(in sample))
-            {
-                a.Poses.Add(new PoseSegment(in sample));
-                if (a.Poses.Count > 32) a.Poses.RemoveAt(0);
-            }
-            a.LastPoseTick = sample.Tick;
-            a.LastPoseFrame = sample.Frame;
-            a.LastPoseBoatIndex = sample.BoatIndex;
-            a.HasPoseFrame = true;
-
-            a.Poses[a.Poses.Count - 1].Push(in sample);
             a.StateAt = Time.unscaledTime;
 
             if (a.WaitingForFirstPose && CoordSpace.Ready && GameState.playing && !GameState.currentlyLoading)
             {
+                var sample = a.LastRecvSample;
                 bool hasSeed = false;
                 Vector3 seedReal = Vector3.zero;
                 if (sample.Frame == CoordFrame.World)
@@ -113,8 +83,81 @@ namespace SailwindCoop.Sync
             a.EmoteTick = msg.EmoteTick;
         }
 
+        private static bool TryBufferRemotePose(RemoteAvatar a, PlayerStateMsg msg, double localNow, double serverNow)
+        {
+            var sample = PlayerPoseSample.From(msg);
+            if (a.HasLastRecvSample && !PlayerPoseStream.Newer(sample.PoseSequence, a.LastRecvSample.PoseSequence))
+            {
+                if (PlayerPoseStream.Newer(a.LastRecvSample.PoseSequence, sample.PoseSequence))
+                    InsertReorderedPose(a, in sample);
+                return false;
+            }
+
+            double offset = serverNow - localNow;
+            double age = serverNow - msg.Tick;
+            // A capture cannot be in our future. Limit the other end to the adaptive delay
+            // budget as well, so an unsynchronised sender cannot force perpetual extrapolation.
+            long now = (long)System.Math.Round(serverNow);
+            sample.Tick = System.Math.Max(now - PlayerPlaybackClock.MaxSampleAgeMs, System.Math.Min(sample.Tick, now));
+            if (a.HasLastRecvSample && (sample.PoseEpoch != a.LastRecvSample.PoseEpoch ||
+                System.Math.Abs(offset - a.LastClockOffset) > 150 || sample.Tick < a.LastRecvSample.Tick - 150 ||
+                (a.LastCaptureAge > PlayerPlaybackClock.MaxSampleAgeMs && a.LastCaptureAge - age > 1000)))
+            {
+                // Discard the old time base as one unit, including the carried-item frame cache.
+                a.Playback.Reset();
+                a.History.Clear();
+                a.Poses.Clear();
+                a.RenderedPose = null;
+                a.PlaybackFrame = a.PoseAppliedFrame = -1;
+                a.HasLastRecvSample = a.HasAnimSnapshot = false;
+                a.PendingEmoteVoiceTick = null;
+            }
+            if (a.HasLastRecvSample)
+                sample.Tick = System.Math.Max(sample.Tick, a.LastRecvSample.Tick + 1);
+            if (!a.History.Push(sample)) return false;
+            bool stationaryKeepalive = a.HasLastRecvSample &&
+                PlayerPoseSample.IsStationaryKeepalive(in a.LastRecvSample, (byte)a.Emote, a.EmoteTick, in sample, msg.Emote, msg.EmoteTick);
+            if (stationaryKeepalive)
+            {
+                a.Playback.ObserveIdle(sample.Tick, serverNow, localNow);
+            }
+            else
+            {
+                bool stationaryTail = a.HasLastRecvSample &&
+                    sample.Tick - a.LastRecvSample.Tick <= PlayerStreamPolicy.StationaryKeepaliveMinGapMs &&
+                    PlayerPoseSample.IsStationaryPose(in a.LastRecvSample, (byte)a.Emote, a.EmoteTick, in sample, msg.Emote, msg.EmoteTick);
+                a.Playback.Observe(sample.Tick, serverNow, localNow, stationaryTail);
+            }
+            a.LastClockOffset = offset;
+            a.LastCaptureAge = age;
+            a.LastRecvSample = sample;
+            a.HasLastRecvSample = true;
+            if (a.History.Restarted) a.Poses.Clear();
+            if (a.Poses.Count == 0 || !a.Poses[a.Poses.Count - 1].Matches(in sample))
+            {
+                a.Poses.Add(new PoseSegment(in sample));
+                if (a.Poses.Count > 32) a.Poses.RemoveAt(0);
+            }
+            a.LastPoseFrame = sample.Frame;
+            a.LastPoseBoatIndex = sample.BoatIndex;
+            a.HasPoseFrame = true;
+            a.Poses[a.Poses.Count - 1].Push(in sample);
+            return true;
+        }
+
         private static void InsertReorderedPose(RemoteAvatar avatar, in PlayerPoseSample sample)
         {
+            // Fill only an unplayed hole confirmed by BOTH clocks and sequence numbers.
+            // A stale duplicate must never overwrite a buffered sample with a different Tick.
+            if (sample.PoseEpoch != avatar.LastRecvSample.PoseEpoch || sample.Tick <= avatar.History.PlayedTick) return;
+            int after = avatar.History.Count - 1;
+            while (after > 0 && avatar.History[after - 1].Tick > sample.Tick) after--;
+            if (after <= 0) return;
+            var left = avatar.History[after - 1];
+            var right = avatar.History[after];
+            if (sample.Tick <= left.Tick || sample.Tick >= right.Tick ||
+                !PlayerPoseStream.Newer(sample.PoseSequence, left.PoseSequence) ||
+                !PlayerPoseStream.Newer(right.PoseSequence, sample.PoseSequence)) return;
             if (!avatar.History.Push(sample)) return;
             for (int i = avatar.Poses.Count - 1; i >= 0; i--)
             {
@@ -477,6 +520,7 @@ namespace SailwindCoop.Sync
             }
             _gone.Clear();
             _remotes.Clear();
+            _lastPoseSequences.Clear();
             ObserverRotaryHands.ClearAll();
             _remoteAvatarFile.Clear();
             _npcRetryAt.Clear();
@@ -502,15 +546,12 @@ namespace SailwindCoop.Sync
             _renderCamAt = 0f;
             _audioListener = null;
             _audioListenerAt = 0f;
-            _sendTimer = 0f;
+            _poseSender = default;
             _haveLast = false;
             _haveYaw = false;
             _lastSentPose = default;
             _lastSentEmote = 0;
             _lastSentEmoteTick = 0L;
-            _haveSentPose = false;
-            _poseActiveUntil = 0f;
-            _lastPoseSentAt = -999f;
             _handProbe.Clear();
             _emote = EmoteId.None;
         }

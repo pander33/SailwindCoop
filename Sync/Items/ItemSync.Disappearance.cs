@@ -237,7 +237,12 @@ namespace SailwindCoop.Sync
                     !_pendingClientItems.Contains(existing.Item) && !IsOperationCreated(existing.Item) &&
                     !existing.PendingDrop && existing.HolderNetId == 0 && existing.InventorySlot < 0 &&
                     !LocalHand(existing.Item) && !InPersonalInventory(existing.Item))
-                    RecordHostSharedId(id);
+                {
+                    if (existing.ParkedRemoteHand)
+                        QueueRestoredItem(msg);
+                    else
+                        RecordHostSharedId(id);
+                }
                 return true;
             }
             // A saved identity with a different prefab means a conflicting generation;

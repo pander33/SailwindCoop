@@ -19,6 +19,7 @@ internal static class PlayerPlaybackTests
 
     internal static void Run(Action<string, Action> test, Action<bool, string> assert)
     {
+        PlayerPoseStreamTests.Run(test, assert);
         test("instrument drop final cannot cross a subsequent root revision with a retained acknowledgement", () =>
         {
             var epoch = new InstrumentRequestEpoch();

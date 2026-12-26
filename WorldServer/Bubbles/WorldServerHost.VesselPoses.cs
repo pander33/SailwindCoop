@@ -104,21 +104,19 @@ namespace SailwindCoop.WorldServer
 
         private void UpdateAboardRoutingForVessel(VesselRecord vessel)
         {
+            if (vessel == null || vessel.IsStored)
+                return;
             foreach (var session in _sessionsById.Values)
             {
                 if (session.Stage != PeerJoinStage.Playing ||
                     session.AboardBoatIndex != vessel.BoatIndex ||
+                    session.PendingTeleportVesselId != Guid.Empty ||
                     session.PendingTeleportGuardUntilMs > 0L)
                     continue;
-                Vector3 position = vessel.RealPos;
-                if (session.PlayerId != Guid.Empty &&
-                    Database.Players.TryGetValue(session.PlayerId, out var player) &&
-                    player != null && player.SupportKind == SupportAnchorKind.Vessel &&
-                    player.SupportBoatIndex == vessel.BoatIndex && IsFinite(player.SupportPos))
-                {
-                    Vector3 candidate = vessel.RealPos + vessel.Rot * player.SupportPos;
-                    if (IsReasonablePos(candidate)) position = candidate;
-                }
+                if (session.PlayerId == Guid.Empty ||
+                    !Database.Players.TryGetValue(session.PlayerId, out var player) ||
+                    !TryResolveAboardPlayerWorldPose(session, player, vessel, out Vector3 position, out _, out _))
+                    continue;
                 if (IsReasonablePos(position)) session.Routing.RealPos = position;
             }
         }

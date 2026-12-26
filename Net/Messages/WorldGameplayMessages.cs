@@ -290,6 +290,10 @@ namespace SailwindCoop.Net
         public const byte KindRecoveredVesselTeleport = 2;
         public const byte KindHouseOwnershipSync = 3;
         public const byte KindStarterSetGranted = 4;
+        public const byte KindVesselJoinCancelled = 5;
+
+        // Only set for the transitioning player, including partial recovery (boat left behind).
+        public uint PoseEpoch;
 
         public const int MaxHouses = 64;
         public const int MaxErrorChars = 128;
@@ -312,7 +316,7 @@ namespace SailwindCoop.Net
 
         public void Serialize(NetDataWriter w)
         {
-            if (Kind > KindStarterSetGranted)
+            if (Kind > KindVesselJoinCancelled)
                 throw new InvalidDataException("Invalid VesselLifecycleState kind");
 
             ushort[] houses = HouseSceneIndices ?? Array.Empty<ushort>();
@@ -325,6 +329,7 @@ namespace SailwindCoop.Net
 
             w.Put(Kind);
             w.Put(RequestId);
+            if (Kind == KindRecoveredVesselTeleport || Kind == KindVesselJoinCancelled) w.Put(PoseEpoch);
             w.Put(Succeeded);
             BubbleWire.PutBoundedString(w, ErrorReason, MaxErrorChars);
             w.Put(BoatIndex);
@@ -353,10 +358,11 @@ namespace SailwindCoop.Net
                 throw new InvalidDataException("Truncated VesselLifecycleStateMsg header");
 
             byte kind = r.GetByte();
-            if (kind > KindStarterSetGranted)
+            if (kind > KindVesselJoinCancelled)
                 throw new InvalidDataException("Invalid VesselLifecycleState kind");
 
             uint reqId = r.GetUInt();
+            PoseEpoch = kind == KindRecoveredVesselTeleport || kind == KindVesselJoinCancelled ? r.GetUInt() : 0u;
             bool succeeded = r.GetBool();
             string error = BubbleWire.ReadBoundedString(r, MaxErrorChars);
 

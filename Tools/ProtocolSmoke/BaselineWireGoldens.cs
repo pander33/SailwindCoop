@@ -90,7 +90,7 @@ namespace ProtocolSmoke
                 "AA==" },
             { "dedicated-bootstrap", "zcgAAAAAAAAAQB8AAAAAAABAAAAAAQAAAFAAAABNAAAA" },
             { "dedicated-grant", "0RUAAAADAAAABwAAAAEzIhEAVUR3ZoiZqrvM3e7/6AMRAAAAAACAPwAAAEAAAEDAAAAAAAAAAAAAAAAAAACAPwMACwAAAAwA" +
-                "AAANAAAA" },
+                "AAANAAAAAAAAAA==" },
             { "dedicated-barrier", "0hUAAAACDQAAAA==" },
             { "dedicated-ack", "0xUAAAANAAAA" },
             { "dedicated-recover", "8AHoAwUAwwIAAA==" },
@@ -117,7 +117,7 @@ namespace ProtocolSmoke
             CheckFlagSlots<HelloExtClientFeatures>(failures);
             CheckUniqueIds<WorldAdminSubType>(failures);
             int version = Protocol.Version;
-            if (version != 147) failures.Add("WorldServer baseline transport contract changed");
+            if (version != 148) failures.Add("WorldServer baseline transport contract changed");
         }
 
         private static void CheckFlagSlots<T>(List<string> failures) where T : Enum

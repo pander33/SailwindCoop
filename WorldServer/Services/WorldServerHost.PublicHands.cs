@@ -154,5 +154,35 @@ namespace SailwindCoop.WorldServer
                         SendItemMessageToPeer(viewer, spawn, ownership);
             }
         }
+
+        // Real disconnect returns held hands to LastConfirmedSupport with a bumped revision.
+        // Push the authoritative free placement after StepClustering so surviving peers unpark
+        // the departed holder's local visual copy instead of relying on speculative client drops.
+        private void PublishReleasedHandsAfterDisconnect(List<ItemRecord> releasedHands)
+        {
+            if (releasedHands == null || releasedHands.Count == 0) return;
+            for (int i = 0; i < releasedHands.Count; i++)
+            {
+                ItemRecord item = releasedHands[i];
+                if (item == null ||
+                    item.Placement == ItemPlacementKind.Tombstone ||
+                    item.Placement == ItemPlacementKind.PlayerHand ||
+                    item.Placement == ItemPlacementKind.PlayerBelt)
+                    continue;
+
+                VesselRecord vessel = null;
+                if (item.Placement == ItemPlacementKind.VesselDeck &&
+                    item.VesselId != Guid.Empty &&
+                    Database.Vessels.TryGetValue(item.VesselId, out VesselRecord vr) &&
+                    vr != null && !vr.IsStored)
+                {
+                    vessel = vr;
+                }
+
+                SpawnObjectMsg spawn = BuildDirectItemSpawnMsg(item, vessel);
+                spawn.Tick = Database.ServerTick;
+                PublishScopedPluginItemSpawn(item, vessel, spawn);
+            }
+        }
     }
 }

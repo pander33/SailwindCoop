@@ -1595,7 +1595,7 @@ namespace SailwindCoop.Sync
             int n = 0;
             foreach (var e in _items)
             {
-                if (e.Item == null || e.InventorySlot >= 0 || InPersonalInventory(e.Item) || !ShouldReplicate(e.Item)) continue;
+                if (e.Item == null || e.ParkedRemoteHand || e.InventorySlot >= 0 || InPersonalInventory(e.Item) || !ShouldReplicate(e.Item)) continue;
                 if (!CanPublishPassiveSpawn(e)) continue;
                 BroadcastSpawn(e, peer, snapshot: true);
                 n++;

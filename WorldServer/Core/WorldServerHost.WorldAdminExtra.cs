@@ -1010,6 +1010,7 @@ namespace SailwindCoop.WorldServer
                     host._transport.SendToPeer(liveSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
                     {
                         Kind = VesselLifecycleStateMsg.KindRecoveredVesselTeleport,
+                        PoseEpoch = liveSess.PlayerPoseEpoch,
                         Succeeded = true,
                         BoatIndex = 0,
                         RealPos = shorePos,

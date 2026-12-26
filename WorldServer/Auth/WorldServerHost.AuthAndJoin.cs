@@ -150,6 +150,7 @@ namespace SailwindCoop.WorldServer
                 _prewarmStateByNetId.Remove(session.NetId);
             }
 
+            List<ItemRecord> releasedHands = null;
             if (session.PlayerId != Guid.Empty &&
                 _onlineSessionByPlayerId.TryGetValue(session.PlayerId, out uint activeSess) &&
                 activeSess == sessionId)
@@ -166,7 +167,7 @@ namespace SailwindCoop.WorldServer
                 }
 
                 // Release held items back to LastConfirmedSupport (prevent duplication or lost cargo on Alt+F4).
-                Database.ReleaseDisconnectedPlayerHands(session.PlayerId);
+                releasedHands = Database.ReleaseDisconnectedPlayerHands(session.PlayerId);
                 List<uint> affectedTables = Dice.HandlePlayerDisconnected(session.PlayerId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out List<Guid> refundedPlayers);
                 for (int i = 0; i < refundedPlayers.Count; i++)
                 {
@@ -215,11 +216,17 @@ namespace SailwindCoop.WorldServer
                     oldNetId, logicNowMs, Database, boatIdx => FindReplacementBubble(boatIdx, oldNetId));
                 DispatchHandoverSnapshots(failovers);
             }
+            if (releasedHands != null && releasedHands.Count > 0 && !_draining)
+                PublishReleasedHandsAfterDisconnect(releasedHands);
             if (session.PlayerId != Guid.Empty && !_draining)
                 BroadcastCrewRosterToAllPlaying();
 
             if (oldNetId != 0u)
             {
+                if ((session.StalePlayerPoses | session.WrongEpochPlayerPoses | session.InterimPlayerPoses | session.RejectedPlayerPoses) != 0)
+                    EmitLog($"[PlayerPose] NetId={oldNetId} seq={session.LastPlayerPoseSequence} epoch={session.PlayerPoseEpoch} " +
+                        $"stale={session.StalePlayerPoses} oldEpoch={session.WrongEpochPlayerPoses} " +
+                        $"interim={session.InterimPlayerPoses} rejected={session.RejectedPlayerPoses}");
                 EmitLog("Player \"" + SanitizeForLog(oldName) + "\" left the world (NetId=" + oldNetId +
                     ", reason=" + SanitizeForLog(string.IsNullOrWhiteSpace(reason) ? "disconnect" : reason, 48) +
                     ", Online=" + PlayingCount + "/" + Config.MaxClients + ")");
@@ -2034,24 +2041,11 @@ namespace SailwindCoop.WorldServer
 
         private Vector3 ResolveInitialSessionWorldPos(PlayerRecord pr, bool supportsInteractiveSpawn = false)
         {
-            if (pr != null && pr.SupportKind == SupportAnchorKind.Vessel)
+            if (pr != null && pr.SupportKind == SupportAnchorKind.Vessel &&
+                TryFindPlayerSupportVessel(pr, out VesselRecord supportVessel) &&
+                TryResolveAboardPlayerWorldPose(null, pr, supportVessel, out Vector3 aboardWorldPos, out _, out _))
             {
-                if (pr.SupportVesselId != Guid.Empty &&
-                    Database.Vessels.TryGetValue(pr.SupportVesselId, out VesselRecord vById) &&
-                    vById != null &&
-                    !vById.IsStored &&
-                    IsReasonablePos(vById.RealPos))
-                {
-                    return vById.RealPos;
-                }
-                if (pr.SupportBoatIndex > 0 &&
-                    Database.TryGetVesselByBoatIndex(pr.SupportBoatIndex, out VesselRecord vByIdx) &&
-                    vByIdx != null &&
-                    !vByIdx.IsStored &&
-                    IsReasonablePos(vByIdx.RealPos))
-                {
-                    return vByIdx.RealPos;
-                }
+                return aboardWorldPos;
             }
             if (pr != null && pr.SupportKind != SupportAnchorKind.Vessel && pr.SupportPos != Vector3.zero && IsReasonablePos(pr.SupportPos))
                 return pr.SupportPos;
@@ -2171,21 +2165,29 @@ namespace SailwindCoop.WorldServer
                 leaderNetId = b.LeaderNetId;
 
             Vector3 spawnPos = pr.SupportPos;
-            Quaternion spawnRot = pr.SupportRot;
+            Quaternion spawnRot = NormalizePlayerSupportRot(pr.SupportRot);
             ushort boatIdx = 0;
             uint gen = 1;
             if (pr.SupportKind == SupportAnchorKind.Vessel &&
-                Database.Vessels.TryGetValue(pr.SupportVesselId, out VesselRecord vessel) &&
-                vessel != null && !vessel.IsStored)
+                TryFindPlayerSupportVessel(pr, out VesselRecord vessel))
             {
                 boatIdx = vessel.BoatIndex;
                 gen = vessel.Generation;
-                spawnPos = vessel.RealPos;
-                spawnRot = vessel.Rot;
+                if (TryResolveAboardPlayerWorldPose(null, pr, vessel, out Vector3 worldPos, out Quaternion worldRot, out _))
+                {
+                    spawnPos = worldPos;
+                    spawnRot = worldRot;
+                }
+                else
+                {
+                    spawnPos = vessel.RealPos;
+                    spawnRot = NormalizePlayerSupportRot(vessel.Rot);
+                }
             }
 
             _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new SpawnGrantMsg
             {
+                PoseEpoch = session.PlayerPoseEpoch,
                 BubbleId = session.Routing.BubbleId,
                 BubbleEpoch = session.Routing.BubbleEpoch,
                 LeaderNetId = leaderNetId,

@@ -660,15 +660,12 @@ namespace SailwindCoop.WorldServer
                     }
                     else if (pr.SupportKind == SupportAnchorKind.Vessel)
                     {
-                        VesselRecord ov = null;
-                        if (pr.SupportVesselId != Guid.Empty)
-                            _host.Database.Vessels.TryGetValue(pr.SupportVesselId, out ov);
-                        if (ov == null && pr.SupportBoatIndex != 0 && pr.SupportBoatIndex != ushort.MaxValue)
-                            _host.Database.TryGetVesselByBoatIndex(pr.SupportBoatIndex, out ov);
-                        if (ov != null && !ov.IsStored)
+                        if (_host.TryFindPlayerSupportVessel(pr, out VesselRecord ov))
                         {
                             aboardBoat = ov.BoatIndex;
-                            pos = ov.RealPos + (ov.Rot * pr.SupportPos);
+                            pos = _host.TryResolveAboardPlayerWorldPose(null, pr, ov, out Vector3 worldPos, out _, out _)
+                                ? worldPos
+                                : ov.RealPos;
                         }
                         else
                         {
@@ -1051,15 +1048,10 @@ namespace SailwindCoop.WorldServer
 
                 if (pr.SupportKind == SupportAnchorKind.Vessel)
                 {
-                    VesselRecord ov = null;
-                    if (pr.SupportVesselId != Guid.Empty)
-                        _host.Database.Vessels.TryGetValue(pr.SupportVesselId, out ov);
-                    if (ov == null && pr.SupportBoatIndex != 0 && pr.SupportBoatIndex != ushort.MaxValue)
-                        _host.Database.TryGetVesselByBoatIndex(pr.SupportBoatIndex, out ov);
-                    if (ov != null && !ov.IsStored)
+                    if (_host.TryFindPlayerSupportVessel(pr, out VesselRecord ov))
                     {
                         aboardVesselId = ov.VesselId;
-                        if (!TryTransformVesselLocal(ov, pr.SupportPos, out realPos))
+                        if (!_host.TryResolveAboardPlayerWorldPose(null, pr, ov, out realPos, out _, out _))
                             return false;
                         return true;
                     }

@@ -164,6 +164,7 @@ internal static partial class Program
     private static void ScopedSend(WorldServerHost host, uint sid, INetMessage msg, byte? channel = null,
         ScopedPoseStamp[] stamps = null)
     {
+        StampFixturePose(msg);
         var writer = new NetDataWriter();
         msg.Serialize(writer);
         if (stamps != null) ScopedPoseStamp.Append(writer, stamps);

@@ -99,9 +99,11 @@ namespace SailwindCoop.WorldServer
                 {
                     if (channel != PeerExt.InteractiveChannel || state.AppliedOperation != request.AppliedOperation)
                         return true;
-                    if (request.Sample is PlayerStateMsg)
+                    if (request.Sample is PlayerStateMsg pose)
                     {
                         if (delivery != DeliveryMethod.Unreliable || !IsNewRescueSample(request.Sequence, state.PoseSequence)) return true;
+                        // The envelope owns this stream. Relays must order the same samples as the host.
+                        pose.PoseSequence = request.Sequence;
                         state.PendingPoseSequence = request.Sequence;
                     }
                     else

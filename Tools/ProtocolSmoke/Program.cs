@@ -530,7 +530,7 @@ namespace ProtocolSmoke
             DeckChartEditRetryTests.Run(failures);
             NativeShelfCheckoutWireTests.Run(failures);
             int wireVersion = Protocol.Version;
-            if (wireVersion != 147) failures.Add("the WorldServer protocol is 147");
+            if (wireVersion != 148) failures.Add("the WorldServer protocol is 148");
             TestLegacyCharacterWire(failures);
             DedicatedProtocol143Tests.Run(failures);
             BaselineWireGoldens.Run(failures);
@@ -2297,7 +2297,7 @@ namespace ProtocolSmoke
             // PlayerStateMsg: pooled scratch reuses same instance and clears optional Hand/Lie/Sit/Emote fields when unset
             var ps1 = new PlayerStateMsg
             {
-                NetId = 7, Tick = 8100, Frame = CoordFrame.Boat, BoatIndex = 3,
+                NetId = 7, PoseSequence = uint.MaxValue, PoseEpoch = 5, Tick = 8100, Frame = CoordFrame.Boat, BoatIndex = 3,
                 Pos = new UnityEngine.Vector3(1f, 2f, 3f),
                 Rot = new UnityEngine.Quaternion(0f, 0.38268f, 0f, 0.92388f),
                 HeadRot = new UnityEngine.Quaternion(0.1f, 0.2f, 0.3f, 0.927f),
@@ -2319,9 +2319,11 @@ namespace ProtocolSmoke
                 Vel = UnityEngine.Vector3.zero, Hands = 0, SitFlags = 0, Emote = 0, EmoteTick = 0, Alcohol = 0,
             };
             var pp1 = RoundTripPooled(ps1) as PlayerStateMsg;
+            if (pp1 == null || pp1.PoseSequence != uint.MaxValue || pp1.PoseEpoch != 5)
+                failures.Add("PlayerStateMsg lost sequence or epoch");
             var pp2 = RoundTripPooled(ps2) as PlayerStateMsg;
             if (!ReferenceEquals(pp1, pp2) || !Protocol.IsPooledScratch(pp2) || Protocol.IsPooledScratch(ps2) ||
-                pp2.NetId != 8 || pp2.Frame != CoordFrame.World || pp2.Crouch || pp2.HasLocalAnim ||
+                pp2.NetId != 8 || pp2.PoseSequence != 0 || pp2.PoseEpoch != 0 || pp2.Frame != CoordFrame.World || pp2.Crouch || pp2.HasLocalAnim ||
                 pp2.Hands != 0 || pp2.SitFlags != 0 || pp2.Emote != 0 || pp2.EmoteTick != 0 || pp2.Alcohol != 0 ||
                 pp2.HandR != UnityEngine.Vector3.zero || pp2.HandL != UnityEngine.Vector3.zero ||
                 pp2.LieHead != UnityEngine.Vector3.zero || pp2.LieDir != UnityEngine.Vector3.zero)
@@ -2651,6 +2653,14 @@ namespace ProtocolSmoke
                 SpawnRot = new UnityEngine.Quaternion(0f, 0.70710677f, 0f, 0.70710677f),
                 ClientRequestId = 88u,
             }, failures, ref populated, ref truncated);
+
+            foreach (byte kind in new[] { VesselLifecycleStateMsg.KindRecoveredVesselTeleport, VesselLifecycleStateMsg.KindVesselJoinCancelled })
+                CheckPopulatedMessage(new VesselLifecycleStateMsg
+                {
+                    Kind = kind, RequestId = 91, PoseEpoch = 0xfe1234abu,
+                    Succeeded = kind == VesselLifecycleStateMsg.KindRecoveredVesselTeleport,
+                    VesselId = Guid.NewGuid(), Rot = UnityEngine.Quaternion.identity,
+                }, failures, ref populated, ref truncated);
 
             CheckPopulatedMessage(new VesselLifecycleStateMsg
             {

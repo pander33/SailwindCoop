@@ -52,6 +52,11 @@ namespace SailwindCoop.Sync
         private bool PreserveStoredItemOnPromotion(ItemEntry entry)
         {
             var item = entry.Item;
+            if (entry.ParkedRemoteHand)
+            {
+                FreezePendingStoredReplica(item);
+                return true;
+            }
             if (_pendingBootstrapMemberships.TryGet(entry.InstanceId, out var pending) &&
                 ReferenceEquals(pending.Item, item))
             {

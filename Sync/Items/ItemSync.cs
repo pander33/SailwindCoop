@@ -141,6 +141,7 @@ namespace SailwindCoop.Sync
             public bool HostMoving;  // host: recently moving or dropped (watched by PlayerKnockdown)
             public float HostMovingUntil; // host: keeps knockdown watch alive across ThrowItemAfterDelay / release
             public int InventorySlot = -1;
+            public bool ParkedRemoteHand;
             public bool DropWithoutProxyVelocity;
             private bool _pendingDrop;
             public bool PendingDrop
@@ -357,7 +358,11 @@ namespace SailwindCoop.Sync
                 InvalidateLooseCache();
                 if (e.Item is ShipItemScroll) ForgetPublicScrollPresentation(e.InstanceId, preserveCurrentFreeReply: holderNetId == 0);
             }
-            if (holderNetId != 0) e.ReleasedCargoRevision = 0;
+            if (holderNetId != 0)
+            {
+                e.ParkedRemoteHand = false;
+                e.ReleasedCargoRevision = 0;
+            }
             e.AssignHolder(holderNetId);
             if (e.Item is ShipItemOar oar && (holderChanged || holderNetId == 0 || holderNetId == SessionGateway.LocalNetId()))
                 RecordRemoteOarAmount(oar, -1f);
@@ -968,11 +973,17 @@ namespace SailwindCoop.Sync
                     {
                         if (live.PrefabIndex != dm.PrefabIndex || PlacementPending(live)) continue;
                         if (handoverRestore || rev > live.Revision) live.Revision = rev;
+                        bool wasParked = live.ParkedRemoteHand;
                         if (!LocalHand(live.Item) && live.Item.held == null && !InPersonalInventory(live.Item) && CrateIdOf(live) == 0)
                         {
+                            if (wasParked)
+                            {
+                                live.ParkedRemoteHand = false;
+                                live.HasHostSentPose = false;
+                            }
                             Vector3 expectedWorldPos = boat.TransformPoint(hullPos);
                             Quaternion expectedWorldRot = boat.rotation * hullRot;
-                            bool alreadyInPlace = live.Item.currentActualBoat == boat &&
+                            bool alreadyInPlace = !wasParked && live.Item.currentActualBoat == boat &&
                                 (live.Item.transform.position - expectedWorldPos).sqrMagnitude <= 0.0004f &&
                                 Quaternion.Angle(live.Item.transform.rotation, expectedWorldRot) <= 1.0f;
                             if (alreadyInPlace)
@@ -992,8 +1003,9 @@ namespace SailwindCoop.Sync
                                     dm.Health,
                                     sold: true,
                                     dm.Nailed,
-                                    held: false);
+                                    held: wasParked);
                             }
+                            if (wasParked) FinishBootstrapMembershipVisual(live.Item, 0, -1, forceRestore: true);
                         }
                     }
                     else if (spawn)
@@ -1363,6 +1375,9 @@ namespace SailwindCoop.Sync
                             live.Gate.Clear();
                             if (!LocalHand(live.Item) && live.Item.held == null && !InPersonalInventory(live.Item))
                             {
+                                bool wasParked = live.ParkedRemoteHand;
+                                live.ParkedRemoteHand = false;
+                                if (wasParked) live.HasHostSentPose = false;
                                 // Do not let interpolation, a leader promotion or a late
                                 // manifest publish the previous session's attachment.
                                 ResetItemPose(live);
@@ -1399,7 +1414,7 @@ namespace SailwindCoop.Sync
                                         rec.Health,
                                         sold: true,
                                         rec.Nailed,
-                                        held: rec.ParentItemId != 0u && rec.Placement == SailwindCoop.WorldServer.ItemPlacementKind.Container);
+                                        held: (rec.ParentItemId != 0u && rec.Placement == SailwindCoop.WorldServer.ItemPlacementKind.Container) || wasParked);
                                     if (houseSo != null && metaParentObj > 0 && !ItemComponents.InStove(live.Item))
                                     {
                                         live.Item.transform.parent = houseSo.transform;
@@ -1409,7 +1424,7 @@ namespace SailwindCoop.Sync
                                     }
                                 }
                                 ItemComponents.RestoreSavedValues(live.Item, rec);
-                                ReconcileBootstrapMembership(live.Item, id, desiredCrate, cargoPort, rec.DaysInStorage, attachmentReady, cartAnchor);
+                                ReconcileBootstrapMembership(live.Item, id, desiredCrate, cargoPort, rec.DaysInStorage, attachmentReady, cartAnchor, forceRestore: wasParked);
                                 updatedCount++;
                             }
                         }
@@ -1522,7 +1537,7 @@ namespace SailwindCoop.Sync
         }
 
         private void ReconcileBootstrapMembership(ShipItem item, int id, int crate, int carrier, int age,
-            bool attachmentReady, SailwindCoop.WorldServer.ItemRecord cartAnchor)
+            bool attachmentReady, SailwindCoop.WorldServer.ItemRecord cartAnchor, bool forceRestore = false)
         {
             bool hasCrate = crate > 0 || CrateIdOf(item) != 0;
             bool hasCargo = carrier >= 0 || CargoPortOf(item) >= 0;
@@ -1544,7 +1559,7 @@ namespace SailwindCoop.Sync
             }
             if (!hasCrate && !hasCargo)
             {
-                FinishBootstrapMembershipVisual(item, crate, carrier);
+                FinishBootstrapMembershipVisual(item, crate, carrier, forceRestore);
                 _pendingBootstrapMemberships.Remove(id);
                 return;
             }
@@ -1564,20 +1579,25 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private void FinishBootstrapMembershipVisual(ShipItem item, int crate, int carrier)
+        private void FinishBootstrapMembershipVisual(ShipItem item, int crate, int carrier, bool forceRestore = false)
         {
             _byItem.TryGetValue(item, out var entry);
             if (entry != null && ApplyNativeContainerReplica(entry, crate, carrier, membershipChanged: true))
                 return;
-            if (!_hiddenVisuals.ContainsKey(item)) return;
+            if (!forceRestore && !_hiddenVisuals.ContainsKey(item)) return;
             RestoreHiddenVisualsOnly(item, restoreScale: false);
             if (crate > 0 || carrier >= 0 || ItemComponents.InStove(item)) return;
             if (entry != null) entry.NativeContainerReplica = false;
             SetRemoteInventoryVisual(item, hidden: false);
+            RestoreInteractableLayer(item);
+            WindicatorsCompat.SyncVisual(item, remoteHeld: false, inInventory: false, attached: false);
             // If membership resolved to loose instead of stored, restore the right
             // physics for the current role, not the role when retry began.
             if (SessionGateway.IsBubbleLeader())
+            {
+                EnsureDynamicColTimer(SafeItemRigidbody(item), SupportWakePolicy.WakeDynamicTimerMin);
                 SetPuppet(item, false, releaseToVanilla: true);
+            }
             else
                 SetPuppet(item, true);
         }
@@ -1919,7 +1939,7 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < _items.Count; i++)
             {
                 var e = _items[i];
-                if (e.Item == null || IsBeltProjectionPending(e.InstanceId) ||
+                if (e.Item == null || e.ParkedRemoteHand || IsBeltProjectionPending(e.InstanceId) ||
                     DeckAuthorityHeld(e) ||
                     _pendingLegacyLampHooks.ContainsKey(e.Item)) continue;
                 ResolveComponents(e);
@@ -3204,7 +3224,7 @@ namespace SailwindCoop.Sync
             for (int i = from; i < end; i++)
             {
                 var e = _items[i];
-                if (e.Item == null || IsBeltProjectionPending(e.InstanceId) || DeckAuthorityHeld(e) ||
+                if (e.Item == null || e.ParkedRemoteHand || IsBeltProjectionPending(e.InstanceId) || DeckAuthorityHeld(e) ||
                     _pendingLegacyLampHooks.ContainsKey(e.Item)) continue;
                 bool dedicatedBelt = SessionGateway.IsDedicatedActive && e.InventorySlot >= 0;
                 // Keep belt poses out of the ordinary stream. A tracked burning lamp has

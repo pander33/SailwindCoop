@@ -808,6 +808,7 @@ namespace SailwindCoop.Net
     public sealed class SpawnGrantMsg : INetMessage
     {
         public const int MaxBarriers = 8;
+        public uint PoseEpoch;
 
         public uint BubbleId;
         public uint BubbleEpoch;
@@ -838,6 +839,7 @@ namespace SailwindCoop.Net
                 throw new InvalidDataException("CatchUpBarrierSeq exceeds limit");
             w.Put((ushort)seqs.Length);
             for (int i = 0; i < seqs.Length; i++) w.Put(seqs[i]);
+            w.Put(PoseEpoch);
         }
 
         public void Deserialize(NetDataReader r)
@@ -854,6 +856,7 @@ namespace SailwindCoop.Net
             int count = BubbleWire.ReadCheckedCount(r, MaxBarriers, sizeof(uint));
             CatchUpBarrierSeq = count == 0 ? Array.Empty<uint>() : new uint[count];
             for (int i = 0; i < count; i++) CatchUpBarrierSeq[i] = r.GetUInt();
+            PoseEpoch = r.GetUInt();
         }
     }
 

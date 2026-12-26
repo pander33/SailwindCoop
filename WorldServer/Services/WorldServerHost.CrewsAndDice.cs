@@ -606,6 +606,8 @@ namespace SailwindCoop.WorldServer
                     // Keep the durable anchor untouched until an actual deck frame arrives.
                     session.PendingTeleportSourcePos = session.Routing.RealPos;
                     session.PendingTeleportVesselId = vr.VesselId;
+                    session.PendingTeleportGeneration = vr.Generation;
+                    session.AdvancePlayerPoseEpoch();
                     session.AboardBoatIndex = 0;
                     session.Routing.RealPos = vr.RealPos;
                     session.HasMirrorPose = false;
@@ -621,6 +623,7 @@ namespace SailwindCoop.WorldServer
 
                     _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new SpawnGrantMsg
                     {
+                        PoseEpoch = session.PlayerPoseEpoch,
                         BubbleId = session.Routing.BubbleId,
                         BubbleEpoch = session.Routing.BubbleEpoch,
                         LeaderNetId = leaderNetId,

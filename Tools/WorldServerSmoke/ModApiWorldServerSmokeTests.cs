@@ -72,8 +72,18 @@ internal static partial class Program
         }
     }
 
+    // These high-level fixture helpers emulate successive captures. Tests of ordering
+    // and wraparound inject the exact packet via OnPacketReceived instead.
+    private static int _fixturePoseSequence;
+    private static void StampFixturePose(INetMessage msg)
+    {
+        if (msg is PlayerStateMsg pose && pose.PoseSequence == 0)
+            pose.PoseSequence = unchecked((uint)System.Threading.Interlocked.Increment(ref _fixturePoseSequence));
+    }
+
     private static void SendModWireMsg(WorldServerHost host, uint sid, INetMessage msg)
     {
+        StampFixturePose(msg);
         var w = new NetDataWriter();
         msg.Serialize(w);
         byte[] b = w.CopyData();

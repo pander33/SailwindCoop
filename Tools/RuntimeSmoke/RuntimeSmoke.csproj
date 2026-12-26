@@ -124,6 +124,7 @@
     <Compile Include="..\..\Sync\Items\ItemStreamPolicy.cs" Link="ItemStreamPolicy.cs" />
     <Compile Include="..\..\Sync\Boats\ControlStreamPolicy.cs" Link="ControlStreamPolicy.cs" />
     <Compile Include="..\..\Sync\Players\PlayerStreamPolicy.cs" Link="PlayerStreamPolicy.cs" />
+    <Compile Include="..\..\Sync\Players\PlayerPoseStream.cs" Link="PlayerPoseStream.cs" />
     <Compile Include="..\..\Sync\Boats\WinchCrank.cs" Link="WinchCrank.cs" />
     <Compile Include="..\..\Net\Transport\LinkHealthMonitor.cs" Link="Net\Transport\LinkHealthMonitor.cs" />
     <Compile Include="..\..\Net\Transport\DedicatedLinkProbeWindow.cs" Link="Net\Transport\DedicatedLinkProbeWindow.cs" />

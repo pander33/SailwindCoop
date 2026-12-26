@@ -38,7 +38,7 @@ namespace SailwindCoop.Sync
             }
 
             position = p.SupportPos;
-            rotation = p.SupportRot;
+            rotation = WorldPortCatalog.NormalizeOrIdentity(p.SupportRot);
             if (p.SupportKind != SupportAnchorKind.Vessel) return;
             var vessel = transfer.Bootstrap.Vessels.Single(v => v.VesselId == p.SupportVesselId);
             int scene = vessel.PrefabIndex;
@@ -52,9 +52,10 @@ namespace SailwindCoop.Sync
             Require(colliders.Length == 1 && colliders[0] != null && colliders[0].transform.parent != null,
                 "Cannot verify the owner's deck frame.");
             var hull = colliders[0].transform.parent;
-            var relative = Quaternion.Inverse(body.rotation) * hull.rotation;
-            position = vessel.RealPos + vessel.Rot * body.InverseTransformPoint(hull.TransformPoint(p.SupportPos));
-            rotation = vessel.Rot * relative * p.SupportRot;
+            var relative = WorldPortCatalog.NormalizeOrIdentity(Quaternion.Inverse(body.rotation) * hull.rotation);
+            var bodyRot = WorldPortCatalog.NormalizeOrIdentity(vessel.Rot);
+            position = vessel.RealPos + bodyRot * body.InverseTransformPoint(hull.TransformPoint(p.SupportPos));
+            rotation = WorldPortCatalog.NormalizeOrIdentity(bodyRot * relative * WorldPortCatalog.NormalizeOrIdentity(p.SupportRot));
         }
 
         // Pure DTO projection, exercised against the game's real serialization classes
