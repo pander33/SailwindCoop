@@ -972,6 +972,30 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        // Policy callbacks may commit their own transactions under the reentrant lock.
+        // Keep the original account, but allow a changed balance if it still covers the price.
+        private bool CanCommitPurchase(Guid playerId, PlayerRecord buyer, Guid crewId, CrewRecord crew,
+            int[] wallet, CrewRecord sharedCrew, int price, out string error)
+        {
+            if (!_db.Players.TryGetValue(playerId, out var current) || current != buyer ||
+                buyer.CrewId != crewId || !_db.Crews.TryGetValue(crewId, out var currentCrew) ||
+                currentCrew != crew || ResolveActiveWallet(current, out var shared) != wallet || shared != sharedCrew)
+            {
+                error = "Buyer or payment account changed during purchase.";
+                return false;
+            }
+            if (wallet[3] < price)
+            {
+                error = "Not enough Gold Lions (" + price + " required).";
+                return false;
+            }
+            error = "";
+            return true;
+        }
+
+        private bool HouseIsOwned(ushort index) =>
+            _db.OwnedHouses.TryGetValue(index, out Guid owner) && owner != Guid.Empty && _db.Crews.ContainsKey(owner);
+
         public bool PurchaseExclusiveHouse(Guid playerId, ushort houseSceneIdx, int goldPrice, long nowUtcMs, out string error)
         {
             error = "";
@@ -989,9 +1013,13 @@ namespace SailwindCoop.WorldServer
                     error = "Unknown player.";
                     return false;
                 }
-                if (_db.OwnedHouses.TryGetValue(houseSceneIdx, out Guid existingOwnerCrew) &&
-                    existingOwnerCrew != Guid.Empty &&
-                    _db.Crews.ContainsKey(existingOwnerCrew))
+                Guid crewId = buyer.CrewId;
+                if (!_db.Crews.TryGetValue(crewId, out var crew) || crew == null)
+                {
+                    error = "Crew not found.";
+                    return false;
+                }
+                if (HouseIsOwned(houseSceneIdx))
                 {
                     error = "This house is already owned by another crew.";
                     return false;
@@ -1021,7 +1049,13 @@ namespace SailwindCoop.WorldServer
                         return false;
                     }
                 }
-                Guid crewId = buyer.CrewId;
+                if (!CanCommitPurchase(playerId, buyer, crewId, crew, wallet, sharedCrew, goldPrice, out error))
+                    return false;
+                if (HouseIsOwned(houseSceneIdx))
+                {
+                    error = "This house is already owned by another crew.";
+                    return false;
+                }
                 bool usedSharedTreasury = sharedCrew != null;
                 Guid walletCrewId = sharedCrew != null ? sharedCrew.CrewId : Guid.Empty;
                 opId = CommitCrewMutation(playerId, CrewMutationSubOp.PurchaseHouse, nowUtcMs, bw =>
@@ -1107,6 +1141,7 @@ namespace SailwindCoop.WorldServer
                     error = "Boat index already allocated.";
                     return false;
                 }
+                Guid crewId = buyer.CrewId;
                 portId = spawnPlan.PortIndex >= 0
                     ? spawnPlan.PortIndex
                     : ResolveNearestPortIdOrNone(spawnPlan.RealPos, 650f);
@@ -1127,6 +1162,13 @@ namespace SailwindCoop.WorldServer
                         error = string.IsNullOrWhiteSpace(verdict.Reason) ? "Operation denied by server plugin." : verdict.Reason;
                         return false;
                     }
+                }
+                if (!CanCommitPurchase(playerId, buyer, crewId, crew, wallet, sharedCrew, goldPrice, out error))
+                    return false;
+                if (_db.VesselByBoatIndex.ContainsKey(cloneBoatIdx))
+                {
+                    error = "Boat index already allocated.";
+                    return false;
                 }
                 Guid vid = Guid.NewGuid();
                 bool usedSharedTreasury = sharedCrew != null;
@@ -1175,118 +1217,19 @@ namespace SailwindCoop.WorldServer
             int portId;
             lock (_txLock)
             {
-                if (!_db.Players.TryGetValue(actorPlayerId, out PlayerRecord actor) || actor == null)
-                {
-                    error = "Unknown player.";
-                    return false;
-                }
-                if (!_db.Crews.TryGetValue(actor.CrewId, out CrewRecord crew) || crew == null)
-                {
-                    error = "Crew not found.";
-                    return false;
-                }
-                VesselRecord vr = null;
-                if (targetVesselId != Guid.Empty)
-                    _db.Vessels.TryGetValue(targetVesselId, out vr);
-                else if (targetBoatIndex > 0)
-                    _db.TryGetVesselByBoatIndex(targetBoatIndex, out vr);
-                if (vr == null)
-                {
-                    error = "Vessel not found.";
-                    return false;
-                }
-                if (RentalWal.IsLeased(_db, vr.VesselId))
-                {
-                    error = "A rented vessel must be returned to its home berth.";
-                    return false;
-                }
-                if (BlocksNativeSocketVessel(vr.VesselId))
-                {
-                    error = "Detach committed native fittings before selling this vessel.";
-                    return false;
-                }
-                if (vr.IsStored)
-                {
-                    error = "Stored vessel cannot be sold until restored.";
-                    return false;
-                }
-                if (!IsSingleCrewMode)
-                {
-                    if (vr.OwnerCrewId != crew.CrewId || !vr.AllowsControls(actorPlayerId))
-                    {
-                        error = "Your crew does not own this vessel.";
-                        return false;
-                    }
-                    bool isTeam = crew.IsExplicitTeam || crew.MemberPlayerIds.Count > 1;
-                    if (isTeam && crew.LeaderPlayerId != actorPlayerId)
-                    {
-                        error = "Only the crew leader can sell a vessel.";
-                        return false;
-                    }
-                }
-
-                int liveCrewVesselCount = 0;
-                Guid fallbackVesselId = Guid.Empty;
-                for (int i = 0; i < crew.OwnedVesselIds.Count; i++)
-                {
-                    Guid vid = crew.OwnedVesselIds[i];
-                    if (_db.Vessels.TryGetValue(vid, out VesselRecord lv) && lv != null && !lv.IsStored)
-                    {
-                        liveCrewVesselCount++;
-                        if (vid != vr.VesselId && fallbackVesselId == Guid.Empty)
-                            fallbackVesselId = vid;
-                    }
-                }
-                if (liveCrewVesselCount < 2 || fallbackVesselId == Guid.Empty)
-                {
-                    error = "Cannot sell your last vessel.";
-                    return false;
-                }
-
-                if (!WorldPortCatalog.FindNearestPort(vr.RealPos, out PortCatalogEntry nearestPort, out float distMeters) ||
-                    distMeters > WorldPortCatalog.SellProximityMeters)
-                {
-                    error = "Move vessel within " + (int)WorldPortCatalog.SellProximityMeters + "m of a port to sell it.";
-                    return false;
-                }
-
-                if (vr.LinearVel.sqrMagnitude >= 2.5f * 2.5f)
-                {
-                    error = "Stop the vessel (< 2.5 m/s) before selling.";
-                    return false;
-                }
-
-                if (hasOnlineAboard != null && hasOnlineAboard(vr.BoatIndex))
-                {
-                    error = "Disembark all online players from the vessel first.";
-                    return false;
-                }
-
-                foreach (var p in _db.Players.Values)
-                {
-                    if (p != null && p.IsOnline && p.SupportKind == SupportAnchorKind.Vessel && p.SupportVesselId == vr.VesselId)
-                    {
-                        error = "Disembark all online players from the vessel first.";
-                        return false;
-                    }
-                }
-
-                if (vr.ActiveYardVisitId != Guid.Empty)
-                {
-                    error = "Finish or cancel the active shipyard visit before selling this vessel.";
-                    return false;
-                }
-
-                if (hasMissionCargoAboard != null && hasMissionCargoAboard(vr.VesselId))
-                {
-                    error = "Unload mission cargo from the vessel before selling.";
-                    return false;
-                }
+                if (!TryResolveVesselSale(actorPlayerId, targetVesselId, targetBoatIndex, hasOnlineAboard,
+                    hasMissionCargoAboard, out var actor, out var crew, out var vr, out var fallbackVesselId,
+                    out var nearestPort, out error)) return false;
 
                 portId = nearestPort.PortIndex;
                 int calcRefund = (VesselCatalog ?? VesselCatalogService.Default).GetSellRefundGold(vr.PrefabIndex, vr.PurchasePriceGold);
+                int[] wallet = ResolveActiveWallet(actor, out CrewRecord sharedCrew);
                 if (PluginHooks != null)
                 {
+                    Guid crewId = actor.CrewId;
+                    Guid vesselId = vr.VesselId;
+                    ushort boatIndex = vr.BoatIndex;
+                    uint generation = vr.Generation;
                     ModHookVerdict verdict = PluginHooks.EvaluateBeforeEconomyOp(new EconomyOpHookContext
                     {
                         OpKind = WalOpKind.BoatPurchase,
@@ -1302,15 +1245,23 @@ namespace SailwindCoop.WorldServer
                         error = string.IsNullOrWhiteSpace(verdict.Reason) ? "Operation denied by server plugin." : verdict.Reason;
                         return false;
                     }
-                }
-                if (BlocksNativeSocketVessel(vr.VesselId))
-                {
-                    error = "Native fittings changed during vessel sale.";
-                    return false;
+                    // A hook can sell this vessel or its fallback under the same lock.
+                    // Resolve the original vessel again, even for an index-only request.
+                    if (!TryResolveVesselSale(actorPlayerId, vesselId, boatIndex, hasOnlineAboard,
+                        hasMissionCargoAboard, out var currentActor, out var currentCrew, out var currentVessel,
+                        out fallbackVesselId, out nearestPort, out error)) return false;
+                    if (currentActor != actor || actor.CrewId != crewId || currentCrew != crew ||
+                        currentVessel != vr || vr.BoatIndex != boatIndex || vr.Generation != generation ||
+                        nearestPort.PortIndex != portId ||
+                        (VesselCatalog ?? VesselCatalogService.Default).GetSellRefundGold(vr.PrefabIndex, vr.PurchasePriceGold) != calcRefund ||
+                        ResolveActiveWallet(actor, out var currentShared) != wallet || currentShared != sharedCrew)
+                    {
+                        error = "Vessel or refund account changed during sale.";
+                        return false;
+                    }
                 }
                 refundGold = calcRefund;
                 soldSnapshot = vr.Clone();
-                ResolveActiveWallet(actor, out CrewRecord sharedCrew);
                 bool usedSharedTreasury = sharedCrew != null;
                 Guid walletCrewId = sharedCrew != null ? sharedCrew.CrewId : Guid.Empty;
                 Vector3 soldShorePos = new Vector3(nearestPort.X, 1.5f, nearestPort.Z);
@@ -1328,6 +1279,124 @@ namespace SailwindCoop.WorldServer
                 }, () => ApplySellVessel(actorPlayerId, crew.CrewId, vr.VesselId, calcRefund, fallbackVesselId, usedSharedTreasury, walletCrewId, soldShorePos));
             }
             NotifyCommittedCrewEconomyOp(sellOpId, WalOpKind.BoatPurchase, actorPlayerId, portId, refundGold, 3, soldSnapshot.BoatIndex, nowUtcMs);
+            return true;
+        }
+
+        private bool TryResolveVesselSale(Guid actorPlayerId, Guid targetVesselId, ushort targetBoatIndex,
+            Func<ushort, bool> hasOnlineAboard, Func<Guid, bool> hasMissionCargoAboard,
+            out PlayerRecord actor, out CrewRecord crew, out VesselRecord vr, out Guid fallbackVesselId,
+            out PortCatalogEntry nearestPort, out string error)
+        {
+            crew = null;
+            vr = null;
+            fallbackVesselId = Guid.Empty;
+            nearestPort = default;
+            error = "";
+            if (!_db.Players.TryGetValue(actorPlayerId, out actor) || actor == null)
+            {
+                error = "Unknown player.";
+                return false;
+            }
+            if (!_db.Crews.TryGetValue(actor.CrewId, out crew) || crew == null)
+            {
+                error = "Crew not found.";
+                return false;
+            }
+            if (targetVesselId != Guid.Empty)
+                _db.Vessels.TryGetValue(targetVesselId, out vr);
+            else if (targetBoatIndex > 0)
+                _db.TryGetVesselByBoatIndex(targetBoatIndex, out vr);
+            if (vr == null)
+            {
+                error = "Vessel not found.";
+                return false;
+            }
+            if (RentalWal.IsLeased(_db, vr.VesselId))
+            {
+                error = "A rented vessel must be returned to its home berth.";
+                return false;
+            }
+            if (BlocksNativeSocketVessel(vr.VesselId))
+            {
+                error = "Detach committed native fittings before selling this vessel.";
+                return false;
+            }
+            if (vr.IsStored)
+            {
+                error = "Stored vessel cannot be sold until restored.";
+                return false;
+            }
+            if (!IsSingleCrewMode)
+            {
+                if (vr.OwnerCrewId != crew.CrewId || !vr.AllowsControls(actorPlayerId))
+                {
+                    error = "Your crew does not own this vessel.";
+                    return false;
+                }
+                bool isTeam = crew.IsExplicitTeam || crew.MemberPlayerIds.Count > 1;
+                if (isTeam && crew.LeaderPlayerId != actorPlayerId)
+                {
+                    error = "Only the crew leader can sell a vessel.";
+                    return false;
+                }
+            }
+
+            int liveCrewVesselCount = 0;
+            for (int i = 0; i < crew.OwnedVesselIds.Count; i++)
+            {
+                Guid vid = crew.OwnedVesselIds[i];
+                if (_db.Vessels.TryGetValue(vid, out VesselRecord lv) && lv != null && !lv.IsStored)
+                {
+                    liveCrewVesselCount++;
+                    if (vid != vr.VesselId && fallbackVesselId == Guid.Empty)
+                        fallbackVesselId = vid;
+                }
+            }
+            if (liveCrewVesselCount < 2 || fallbackVesselId == Guid.Empty)
+            {
+                error = "Cannot sell your last vessel.";
+                return false;
+            }
+
+            if (!WorldPortCatalog.FindNearestPort(vr.RealPos, out nearestPort, out float distMeters) ||
+                distMeters > WorldPortCatalog.SellProximityMeters)
+            {
+                error = "Move vessel within " + (int)WorldPortCatalog.SellProximityMeters + "m of a port to sell it.";
+                return false;
+            }
+
+            if (vr.LinearVel.sqrMagnitude >= 2.5f * 2.5f)
+            {
+                error = "Stop the vessel (< 2.5 m/s) before selling.";
+                return false;
+            }
+
+            if (hasOnlineAboard != null && hasOnlineAboard(vr.BoatIndex))
+            {
+                error = "Disembark all online players from the vessel first.";
+                return false;
+            }
+
+            foreach (var p in _db.Players.Values)
+            {
+                if (p != null && p.IsOnline && p.SupportKind == SupportAnchorKind.Vessel && p.SupportVesselId == vr.VesselId)
+                {
+                    error = "Disembark all online players from the vessel first.";
+                    return false;
+                }
+            }
+
+            if (vr.ActiveYardVisitId != Guid.Empty)
+            {
+                error = "Finish or cancel the active shipyard visit before selling this vessel.";
+                return false;
+            }
+
+            if (hasMissionCargoAboard != null && hasMissionCargoAboard(vr.VesselId))
+            {
+                error = "Unload mission cargo from the vessel before selling.";
+                return false;
+            }
             return true;
         }
 

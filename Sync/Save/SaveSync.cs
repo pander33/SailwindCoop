@@ -146,13 +146,19 @@ namespace SailwindCoop.Sync
         private static FileStream OpenWorldReadFile(string nativePath, FileMode mode, int backupIndex)
         {
             if (backupIndex != 0) return File.Open(nativePath, mode);
-            CoopBehaviour coop = CoopBehaviour.Instance;
-            if (coop != null)
+            lock (LocalInstanceSlot.Gate)
             {
-                string ded = coop.GetDedicatedStagedLoadPath();
-                if (ded != null) return File.Open(ded, mode);
+                CoopBehaviour coop = CoopBehaviour.Instance;
+                if (coop != null)
+                {
+                    if (SaveSlots.currentSlot == CoopSettingsLogic.DedicatedCoopSaveSlot &&
+                        !LocalInstanceSlot.IsActiveOwnerLease(coop.Dedicated?.Bootstrap.ProfileLease))
+                        throw new IOException(LocalInstanceSlot.ProfileUnavailable);
+                    string ded = coop.GetDedicatedStagedLoadPath();
+                    if (ded != null) return File.Open(ded, mode);
+                }
+                return OpenVanillaSlotRead(InstanceSlotPath(nativePath, SaveSlots.currentSlot), mode);
             }
-            return OpenVanillaSlotRead(InstanceSlotPath(nativePath, SaveSlots.currentSlot), mode);
         }
 
         private static string InstanceSlotPath(string raw, int slot)
@@ -304,11 +310,17 @@ namespace SailwindCoop.Sync
                 ClientBootstrapSynthesizer.StripDynamicClonesFromSaveContainer(liveContainer, excludedIds, forceRemapPlayer: aboardClone);
             }
 
-            var formatter = new BinaryFormatter();
-            string primary = ResolveSlotSavePath(slot);
-            AtomicSaveFile.WriteWorld(primary, index => ResolveSlotBackupPath(slot, index),
-                stream => formatter.Serialize(stream, data),
-                () => AtomicSaveFile.PruneVanillaCargoCheckpoints(primary));
+            lock (LocalInstanceSlot.Gate)
+            {
+                if (slot == CoopSettingsLogic.DedicatedCoopSaveSlot &&
+                    !LocalInstanceSlot.IsActiveOwnerLease(coopSave?.Dedicated?.Bootstrap.ProfileLease))
+                    throw new IOException(LocalInstanceSlot.ProfileUnavailable);
+                var formatter = new BinaryFormatter();
+                string primary = ResolveSlotSavePath(slot);
+                AtomicSaveFile.WriteWorld(primary, index => ResolveSlotBackupPath(slot, index),
+                    stream => formatter.Serialize(stream, data),
+                    () => AtomicSaveFile.PruneVanillaCargoCheckpoints(primary));
+            }
             if (menuSave != null) menuSave.Written = true;
         }
 

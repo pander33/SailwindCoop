@@ -122,7 +122,13 @@ internal static partial class Program
                 ? new FileStream(active, FileMode.Open, FileAccess.Read, FileShare.Read) : null)
             using (var different = AtomicSaveFile.PreparedSlot.Stage(slot, true, _ => next, preserveBackup: true))
             {
+                string expected = BitConverter.ToString(sha.ComputeHash(next)).Replace("-", "").ToLowerInvariant();
+                string publishing = null;
+                bool published = false;
+                different.Publishing = digest => publishing = digest;
+                different.Published = () => published = publishing == expected;
                 different.Publish();
+                Assert(published, "publication reports the projected digest before completion");
                 File.SetLastWriteTimeUtc(slot, stamp);
                 Assert(AtomicSaveFile.ResolveVanillaSlotReadPath(slot) == slot && !File.Exists(future) &&
                     File.ReadAllBytes(slot).SequenceEqual(next) && File.ReadAllBytes(slot + ".bak").SequenceEqual(basis),

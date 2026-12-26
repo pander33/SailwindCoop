@@ -3270,6 +3270,8 @@ internal static partial class Program
             });
             Test("BoatDamageSync drives kinematic client bilge water visuals while ControlsSync keeps all HingeJoint nodes",
                 VerifyBilgeWaterVisualSyncWiring);
+            Test("Direct join requires the same live profile lease through cleanup and publication",
+                () => VerifyDirectJoinLease(Path.Combine(dir, "join-lease")));
             Test("LocalInstanceSlot reads before startup do not claim a profile or override -coop-slot", () =>
                 Child("coop-init-early-read", Path.Combine(dir, "slot-early-read")));
             Test("LocalInstanceSlot reclaims a crashed client without stealing a live slot", () =>
@@ -5352,6 +5354,86 @@ internal static partial class Program
         try { check(); }
         finally { logger.SetValue(null, previous); }
     }
+
+    private static void VerifyDirectJoinLease(string root) => WithRuntimeAssembly(assembly =>
+    {
+        const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        var slots = assembly.GetType("SailwindCoop.Runtime.LocalInstanceSlot", true);
+        var session = assembly.GetType("SailwindCoop.Runtime.DedicatedClientSession", true);
+        var synth = assembly.GetType("SailwindCoop.Sync.ClientBootstrapSynthesizer", true);
+        var avatars = assembly.GetType("SailwindCoop.Avatar.AvatarCatalog", true);
+        const BindingFlags privateStatic = BindingFlags.Static | BindingFlags.NonPublic;
+        string selection = Path.Combine(root, "selected_avatar.txt");
+        void CheckSelection(string method) => avatars.GetMethod(method, privateStatic).Invoke(null, null);
+        var client = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(session);
+        var bootstrap = Activator.CreateInstance(synth);
+        session.GetField("<Bootstrap>k__BackingField", hidden).SetValue(client, bootstrap);
+        var active = slots.GetField("_processLease", BindingFlags.Static | BindingFlags.NonPublic);
+        string locks = Path.Combine(root, "locks"), target = Path.Combine(root, "slot6.save");
+        string staged = target + ".ded-test.join", orphan = target + ".ded-other.join";
+        string key = Path.Combine(root, "coop_identity.key");
+        Directory.CreateDirectory(root);
+        foreach (string file in new[] { target, staged, orphan, key }) File.WriteAllText(file, file);
+        void Stage()
+        {
+            synth.GetProperty("StagedLoadPath", hidden).SetValue(bootstrap, staged);
+            synth.GetProperty("StagedSlotTargetPath", hidden).SetValue(bootstrap, target);
+        }
+        bool Commit() => (bool)synth.GetMethod("CommitStagedLoadFile", hidden).Invoke(bootstrap, null);
+        void Initialize(string path) => slots.GetMethod("InitializeFromCommandLine").Invoke(null,
+            new object[] { Array.Empty<string>(), path, root, root, null });
+        void Denied()
+        {
+            bool refused = false;
+            try { session.GetMethod("EnsureIdentityLoaded", hidden).Invoke(client, null); }
+            catch (TargetInvocationException e) when (e.InnerException is InvalidOperationException invalid &&
+                invalid.Message.Contains("profile unavailable")) { refused = true; }
+            Assert(refused, "join must stop before resolving any identity path");
+        }
+        var held = new List<IDisposable>();
+        try
+        {
+            Initialize(key); // an ordinary file cannot be a lock directory
+            Denied();
+            for (int i = 0; i < 64; ++i)
+                held.Add((IDisposable)slots.GetMethod("AcquireInDirectory").Invoke(null, new object[] { locks }));
+            Initialize(locks);
+            Denied();
+            avatars.GetField("_modDir", privateStatic).SetValue(null, root);
+            File.WriteAllText(selection, "legacy-foreign-avatar");
+            CheckSelection("LoadSelection");
+            CheckSelection("SaveSelection");
+            Assert(File.ReadAllText(selection) == "legacy-foreign-avatar", "unleased client changed slot zero avatar");
+            held[0].Dispose();
+            object[] cycle = { locks, 1, 16, active.GetValue(null), 0, null };
+            Assert((bool)slots.GetMethod("TryCycleSlotInDirectory").Invoke(null, cycle) && (int)cycle[4] == 0,
+                "cycling must recover the only free slot, even when it matches the display fallback");
+            active.SetValue(null, cycle[3]);
+            CheckSelection("LoadSelection");
+            Assert(File.ReadAllText(selection) == "npc:auto", "owner can migrate legacy avatar");
+            var original = (IDisposable)active.GetValue(null);
+            synth.GetMethod("BindProfile", hidden).Invoke(bootstrap, new object[] { original });
+            Stage();
+            original.Dispose();
+            Initialize(locks); // same slot number, different OS lock
+            File.WriteAllText(selection, "new-owner-avatar");
+            CheckSelection("SaveSelection");
+            Assert(File.ReadAllText(selection) == "new-owner-avatar", "delayed save crossed avatar leases");
+            Assert(!Commit(), "a later lease cannot publish an earlier join");
+            Stage();
+            synth.GetMethod("ClearStagedLoadFile", hidden).Invoke(bootstrap, null);
+            foreach (string file in new[] { target, staged, orphan, key })
+                Assert(File.ReadAllText(file) == file, "stale join touched " + file);
+            synth.GetMethod("BindProfile", hidden).Invoke(bootstrap, new[] { active.GetValue(null) });
+            Stage();
+            Assert(Commit() && File.ReadAllText(target) == staged, "new join can publish under its own lease");
+        }
+        finally
+        {
+            (active.GetValue(null) as IDisposable)?.Dispose();
+            foreach (var lease in held) lease.Dispose();
+        }
+    });
 
     internal static void WithRuntimeAssembly(Action<Assembly> check)
     {

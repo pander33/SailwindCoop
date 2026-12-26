@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using BepInEx;
+using SailwindCoop.Runtime;
 
 namespace SailwindCoop.Avatar
 {
@@ -29,6 +30,7 @@ namespace SailwindCoop.Avatar
 
         private static List<Entry> _entries = new List<Entry>();
         private static string _modDir = "";
+        private static LocalInstanceSlot.Lease _selectionLease;
         private static string _outfitsPath = "";
         private static bool _pendingSave;
         private static bool _pendingBroadcast;
@@ -186,15 +188,14 @@ namespace SailwindCoop.Avatar
             InvokeSelectionChanged();
         }
 
-        private static string ResolveSelectionPath()
+        private static string ResolveSelectionPath(int slot)
         {
-            int slot = SailwindCoop.Runtime.LocalInstanceSlot.CurrentSlot;
             if (slot <= 0)
                 return string.IsNullOrEmpty(_modDir) ? "" : Path.Combine(_modDir, SelectionFile);
             string cfgDir = !string.IsNullOrWhiteSpace(Paths.ConfigPath) ? Paths.ConfigPath : _modDir;
             if (string.IsNullOrEmpty(cfgDir)) return "";
             return Path.Combine(cfgDir, "SailwindCoop",
-                SailwindCoop.Runtime.LocalInstanceSlot.FormatSlotFileName(SelectionFile, slot));
+                LocalInstanceSlot.FormatSlotFileName(SelectionFile, slot));
         }
 
         private static void InvokeSelectionChanged()
@@ -205,9 +206,19 @@ namespace SailwindCoop.Avatar
 
         private static void LoadSelection()
         {
+            lock (LocalInstanceSlot.Gate)
+            {
+                _selectionLease = LocalInstanceSlot.ReadActiveOwnerLease();
+                CurrentSelection = NpcAppearance.AutoKey;
+                if (_selectionLease != null) ReadSelection(_selectionLease.Slot);
+            }
+        }
+
+        private static void ReadSelection(int slot)
+        {
             try
             {
-                string path = ResolveSelectionPath();
+                string path = ResolveSelectionPath(slot);
                 if (string.IsNullOrEmpty(path) || !File.Exists(path)) { CurrentSelection = NpcAppearance.AutoKey; return; }
                 string raw = File.ReadAllText(path).Trim();
                 CurrentSelection = NpcAppearance.NormalizeNpcSelection(raw);
@@ -232,9 +243,19 @@ namespace SailwindCoop.Avatar
 
         private static void SaveSelection()
         {
+            lock (LocalInstanceSlot.Gate)
+            {
+                // A delayed editor flush belongs to the lease that loaded the selection.
+                if (LocalInstanceSlot.IsActiveOwnerLease(_selectionLease))
+                    WriteSelection(_selectionLease.Slot);
+            }
+        }
+
+        private static void WriteSelection(int slot)
+        {
             try
             {
-                string path = ResolveSelectionPath();
+                string path = ResolveSelectionPath(slot);
                 if (string.IsNullOrEmpty(path)) return;
                 string dir = Path.GetDirectoryName(path);
                 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);

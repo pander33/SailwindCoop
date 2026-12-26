@@ -4,14 +4,14 @@ This guide is for the 0.20.0 Dedicated development build. It explains what chang
 
 A Dedicated server, or the game of the player who hosts, runs the world and keeps your character
 progress. Use Sailwind **1.0.7** and matching SailwindCoop client and server
-builds (protocol **145**). Previous Open World profiles are not migrated. Keep their files
+builds (protocol **151**). Update the server, host and all guests together. Previous Open World profiles are not migrated. Keep their files
 separately and start in a new directory, or restore a compatible Dedicated backup.
 
 ## Start Here
 
 1. Get the matching build from the server operator, plus the address and passcode if the server is
    not listed on the **Co-op** page.
-   The client and server need matching SailwindCoop **0.20.0** builds (protocol **145**), Sailwind **1.0.7**
+   The client and server need matching SailwindCoop **0.20.0** builds (protocol **151**), Sailwind **1.0.7**
    and a matching world profile.
 2. Install SailwindCoop as described in the README or use the server's download link, then start
    Sailwind.
@@ -83,6 +83,14 @@ updatable mods from the server. The title of the status overlay shows the editio
 ## Hosting From The Game
 
 Hosting is new and still being tested. Keep backups of worlds you care about.
+
+**To keep progress in your current solo slot**, load that save and choose **Co-op → Host this game**.
+Confirm to save and reload the game and open it to LAN players and Steam friends.
+**Save and stop** writes the shared progress back to the original slot and keeps the previous
+save as a backup.
+
+**To keep the solo save separate**, use **From Solo...** in the steps below. Continue the
+co-op copy from **Host a world**.
 
 1. On the title screen choose **Co-op -> Host a world**, or use the same button in the **F8** window.
 2. **World**: choose **New world** or one of your saved worlds. **From Solo...** makes a co-op world

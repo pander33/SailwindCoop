@@ -4,14 +4,18 @@ All notable user-facing changes are documented in this file.
 
 ## [Unreleased]
 
-Target version **0.20.0**. Host a world from the game or join a Dedicated server. Use Sailwind **1.0.7** and matching client and server builds (protocol **144**). New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.
+Target version **0.20.0**. Host a world from the game or join a Dedicated server. Use Sailwind **1.0.7** and matching client and server builds (protocol **151**). Update the server, host and all guests together. New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.
 
+- **Host this game** saves and reloads the current solo game for co-op. **Save and stop** writes progress back to the original slot and keeps the previous save as a backup. **From Solo...** creates a separate copy.
+- After a server crash, a purchase, Co-op Guide or starter item can reclaim a belt slot freed since the last checkpoint. The previous item returns to its last confirmed location.
+- House and ship purchases recheck the buyer's account and funds after server plugins run. Selling a ship from a plugin during the same sale no longer pays twice.
+- Joining requires an exclusive local profile. A window without a profile leaves the first profile's avatar, name and join settings alone. Use the profile arrows to select a newly available slot. A previous session cannot overwrite the new owner's co-op save or avatar.
 - Sailwind 1.0.7 support: recognizes the updated prefab metadata, hooks `BoatMass.FixedUpdate` (falling back to `Update` on earlier builds), and enables the verified native freight and Solo copy checks on 1.0.7 without changing the protocol.
 
 - Host from the game (new, still being tested): **Co-op → Host a world** starts or continues a co-op world inside your game, for yourself, for players on LAN or VPN, or for Steam friends. A co-op world can also be made from a copy of a solo save. The world runs while your game is open; finish with **Save and stop**.
 - The **Co-op** page now shows public servers, so a new player can join one without typing an address. The list is read from `servers.txt` in the mod's GitHub repository; turn it off with `Network.PublicServers`.
 - The **Co-op** page in the game menu is reworked. **Players** lists everybody online with ping, mute and voice volume. In **Teams** you choose a boat or a player first, then what to do. **Teleport to boat** and **Join again** are on the first page, new invitations and requests are counted on the **Teams** button, long lists turn with the mouse wheel, and selling, giving away, removing or leaving always asks first. **Settings** has a **Voice** tab with the microphone choice and test. Not checked in the game yet.
-- Joining and playing on a Dedicated server is now encrypted, including the passcode, player name, admin commands and voice. The client remembers each server's key and asks before joining if the key has changed. Update the server and all clients together: protocol 143 and 144 cannot connect to each other. Server owners: keep a private copy of the new `server_identity.key` file, which is not part of world backups.
+- Joining and playing on a Dedicated server is now encrypted, including the passcode, player name, admin commands and voice. The client remembers each server's key and asks before joining if the key has changed. Server owners: keep a private copy of the new `server_identity.key` file, which is not part of world backups.
 - Dedicated server: after five wrong passcodes or admin tokens from one address, further attempts from it are refused for up to ten minutes.
 - Dedicated server: one address can hold at most four unfinished logins, so a single person can no longer keep everyone else out.
 - Dedicated server in Docker: the server no longer runs as root. Existing worlds keep working; their files change owner on the first start.

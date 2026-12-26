@@ -45,20 +45,25 @@ namespace SailwindCoop.Runtime
 
             public void Dispose()
             {
-                if (_disposed) return;
-                _disposed = true;
-                try { _stream?.Dispose(); }
-                catch { }
-                _stream = null;
+                lock (Gate)
+                {
+                    if (_disposed) return;
+                    _disposed = true;
+                    try { _stream?.Dispose(); }
+                    catch { }
+                    _stream = null;
 #if EMBEDDED_OWNER_UNITY_QA
-                var listeners = PrivateQaLeaseRetired;
-                PrivateQaLeaseRetired = null;
-                listeners?.Invoke();
+                    var listeners = PrivateQaLeaseRetired;
+                    PrivateQaLeaseRetired = null;
+                    listeners?.Invoke();
 #endif
+                }
             }
         }
 
-        private static readonly object Gate = new object();
+        // Keep selection, reset and release serialized with profile file operations.
+        internal static readonly object Gate = new object();
+        internal const string ProfileUnavailable = "Client profile unavailable. Select a free profile before joining.";
         private static Lease _processLease;
         private static OwnerKeyInitialization _ownerKeyInitialization;
 
@@ -229,7 +234,7 @@ namespace SailwindCoop.Runtime
         {
             lock (Gate)
             {
-                if (_processLease != null)
+                if (_processLease?.HasLock == true)
                     return _processLease.Slot;
 
                 StartupOptions opts = ParseCommandLineArgs(args);
@@ -269,7 +274,8 @@ namespace SailwindCoop.Runtime
                 if (!hasLock)
                 {
                     log?.Invoke("[LocalInstanceSlot] WARNING: Could not acquire instance lock file in '" +
-                                resolvedLockDir + "'; running unlocked on slot #1.");
+                                resolvedLockDir + "'. " + ProfileUnavailable);
+                    return slot;
                 }
 
                 if (opts.RequestedSlot.HasValue && !slotMatchesRequest)
@@ -425,7 +431,7 @@ namespace SailwindCoop.Runtime
             for (int offset = 1; offset <= count; offset++)
             {
                 int candidate = ((startSlot + step * offset) % count + count) % count;
-                if (candidate == startSlot)
+                if (candidate == startSlot && currentLease?.HasLock == true)
                     continue;
                 if (TrySwitchSlotInDirectory(directory, candidate, ref currentLease, out _))
                 {

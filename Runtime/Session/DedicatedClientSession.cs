@@ -407,6 +407,11 @@ namespace SailwindCoop.Runtime
         public void PollAndTick(float dt)
         {
             if (_disposed) return;
+            if (IsActive && !LocalInstanceSlot.IsActiveOwnerLease(Bootstrap.ProfileLease))
+            {
+                EndLink("profile-unavailable", LocalInstanceSlot.ProfileUnavailable);
+                return;
+            }
             long ticket = JoinTicket;
             PollNativeConsumption();
             if (ticket != JoinTicket) return;
@@ -901,17 +906,24 @@ namespace SailwindCoop.Runtime
 
         public bool TryGetCurrentSlotPlayerId(out Guid playerId)
         {
-            if (_identity != null && _identity.PlayerId != Guid.Empty
-#if EMBEDDED_OWNER_UNITY_QA
-                && !HasPreparedPrivateQaGuestIdentity
-#endif
-                )
+            lock (LocalInstanceSlot.Gate)
             {
-                playerId = _identity.PlayerId;
-                return true;
+                playerId = Guid.Empty;
+                var lease = LocalInstanceSlot.ReadActiveOwnerLease();
+                if (lease == null || (_identity != null && Bootstrap.ProfileLease != null && Bootstrap.ProfileLease != lease))
+                    return false;
+                if (_identity != null && _identity.PlayerId != Guid.Empty
+#if EMBEDDED_OWNER_UNITY_QA
+                    && !HasPreparedPrivateQaGuestIdentity
+#endif
+                    )
+                {
+                    playerId = _identity.PlayerId;
+                    return true;
+                }
+                string path = ResolveIdentityKeyPath(out _);
+                return IdentityCrypto.TryReadKeyFilePlayerId(path, out playerId);
             }
-            string path = ResolveIdentityKeyPath(out _);
-            return IdentityCrypto.TryReadKeyFilePlayerId(path, out playerId);
         }
 
         private static string ResolveIdentityKeyPath(out string fileName)
@@ -929,19 +941,26 @@ namespace SailwindCoop.Runtime
             // to the normal path if its on-disk primary changed meanwhile.
             RetirePreparedPrivateQaGuestIdentity();
 #endif
-            if (_identity != null) return;
-            string path = ResolveIdentityKeyPath(out string fileName);
+            lock (LocalInstanceSlot.Gate)
+            {
+                var lease = LocalInstanceSlot.ReadActiveOwnerLease();
+                if (lease == null || (_identity != null && Bootstrap.ProfileLease != null && Bootstrap.ProfileLease != lease))
+                    throw new InvalidOperationException(LocalInstanceSlot.ProfileUnavailable);
+                Bootstrap.BindProfile(lease);
+                if (_identity != null) return;
+                string path = ResolveIdentityKeyPath(out string fileName);
 #if EMBEDDED_OWNER_UNITY_QA
-            _identity = LoadPrivateQaIdentityWithOrigin(Paths.ConfigPath, path, out var origin);
+                _identity = LoadPrivateQaIdentityWithOrigin(Paths.ConfigPath, path, out var origin);
 #else
-            _identity = IdentityCrypto.LoadOrCreateKeyFile(path);
+                _identity = IdentityCrypto.LoadOrCreateKeyFile(path);
 #endif
-            PlayerId = _identity.PlayerId;
+                PlayerId = _identity.PlayerId;
 #if EMBEDDED_OWNER_UNITY_QA
-            ObservePrivateQaGuestCache(Paths.ConfigPath, origin);
+                ObservePrivateQaGuestCache(Paths.ConfigPath, origin);
 #endif
-            if (LocalInstanceSlot.CurrentSlot > 0)
-                Plugin.Logger.LogInfo("[DedicatedClient] Multi-instance slot " + LocalInstanceSlot.CurrentSlot + ": using identity " + fileName);
+                if (LocalInstanceSlot.CurrentSlot > 0)
+                    Plugin.Logger.LogInfo("[DedicatedClient] Multi-instance slot " + LocalInstanceSlot.CurrentSlot + ": using identity " + fileName);
+            }
         }
 
         void INetEventListener.OnPeerConnected(NetPeer peer)

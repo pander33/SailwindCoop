@@ -196,7 +196,7 @@ namespace SailwindCoop.Runtime
 
         private static void SaveSuccessfulJoin(JoinTarget target, string resolvedName = "")
         {
-            if (LocalInstanceSlot.CurrentSlot > 0) return;
+            if (LocalInstanceSlot.ReadActiveOwnerLease()?.Slot != 0) return;
             try
             {
                 Plugin.Cfg.LastJoinWasSteam.Value = target.Transport == JoinTransport.Steam;
@@ -234,6 +234,11 @@ namespace SailwindCoop.Runtime
             if (LocalInstanceSlot.ActiveResetRequiresRecovery)
             {
                 Notice("This client profile needs reset recovery. See BepInEx/LogOutput.log.");
+                return true;
+            }
+            if (LocalInstanceSlot.ReadActiveOwnerLease() == null)
+            {
+                Notice(LocalInstanceSlot.ProfileUnavailable);
                 return true;
             }
             if (!BetterFishingCompat.TryPrepareCoop(out string betterFishingError))
@@ -333,17 +338,17 @@ namespace SailwindCoop.Runtime
         internal void PersistCurrentSlotPlayerName(string sanitizedName)
         {
             string clean = CoopSettingsLogic.SanitizePlayerName(sanitizedName);
-            int slot = LocalInstanceSlot.CurrentSlot;
-            if (slot <= 0)
+            LocalInstanceSlot.WithActiveLease(slot =>
             {
-                _slot0NameEdited = true;
-                if (Plugin.Cfg?.PlayerName != null)
-                    Plugin.Cfg.PlayerName.Value = clean;
-            }
-            else
-            {
-                LocalInstanceSlot.WriteSlotPlayerName(CoopConfigSubDir, slot, clean);
-            }
+                if (slot == 0)
+                {
+                    _slot0NameEdited = true;
+                    if (Plugin.Cfg?.PlayerName != null)
+                        Plugin.Cfg.PlayerName.Value = clean;
+                }
+                else LocalInstanceSlot.WriteSlotPlayerName(CoopConfigSubDir, slot, clean);
+                return true;
+            });
         }
 
         internal void GetClientProfileSnapshot(out int slot, out bool hasSavedStart, out string shortId)
@@ -931,7 +936,11 @@ namespace SailwindCoop.Runtime
             _discardDedicatedWorldOnLoadEnd = false;
             if (!_bubbleStayInOwnWorld && !Dedicated.SkipDiskStageForLocalHost)
             {
-                Dedicated.Bootstrap.CommitStagedLoadFile();
+                if (!Dedicated.Bootstrap.CommitStagedLoadFile())
+                {
+                    HandleDedicatedDisconnected("Could not save the co-op world. Check the client profile and disk access.");
+                    return;
+                }
                 _inHostWorldCopy = true;
                 _loadedDedicatedWorldCopy = !IsInOwnHostedBubbleWorld;
             }

@@ -858,13 +858,15 @@ namespace ProtocolSmoke
             var freightSpawn = new SpawnObjectMsg
             {
                 Kind = (byte)NetObjKind.Item, InstanceId = 71, PrefabIndex = 12,
-                MissionIndex = 1, AuthorRequester = 12, Revision = 4,
+                MissionIndex = 1, AuthorRequester = 12, Revision = 4, NativeConsumeRevision = 17,
             };
             var legacyFreight = Protocol.Write(freightSpawn);
             var legacyDecoded = Protocol.ReadBody(MsgType.SpawnObject,
                 new NetDataReader(legacyFreight.Data, 1, legacyFreight.Length)) as SpawnObjectMsg;
             if (legacyDecoded == null || legacyDecoded.FreightId != Guid.Empty)
                 failures.Add("Legacy SpawnObject corrupts the optional freight identity.");
+            if (legacyDecoded?.NativeConsumeRevision != 0)
+                failures.Add("SpawnObject leaked client-only consumption metadata.");
             freightSpawn.FreightId = new Guid("32d9d930-c996-4f8e-b47d-78839979e130");
             var managedFreight = Protocol.Write(freightSpawn);
             var managedDecoded = Protocol.ReadBody(MsgType.SpawnObject,
@@ -1560,6 +1562,7 @@ namespace ProtocolSmoke
                     {
                         new ModStateDeltaEntry
                         {
+                            SourceSchema = 7,
                             ModId = ModIdHasher.ComputeModId("com.example.alpha"),
                             Scope = ModStateScope.Item,
                             DeltaFlags = ModStateDeltaFlags.Persistent | ModStateDeltaFlags.FromServerPlugin,
@@ -2900,6 +2903,8 @@ namespace ProtocolSmoke
                 var writer = Protocol.Write(msg);
                 var reader = new NetDataReader(writer.Data, 1, writer.Length);
                 var clone = Protocol.ReadBody(msg.Type, reader);
+                if (clone is ModStateDeltaMsg delta && delta.Entries.Any(e => e.SourceSchema != 0))
+                    throw new Exception("Sender-only mod schema reached the wire.");
                 foreach (var field in msg.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance))
                     if (!Equal(field.GetValue(msg), field.GetValue(clone))) throw new Exception("round-trip mismatch: " + field.Name);
                 if (reader.AvailableBytes != 0) throw new Exception("unconsumed payload");

@@ -119,7 +119,8 @@ internal static partial class Program
         Test("HostThisGame T08: catalog and exact digest survive fenced stage, delivery, activation, recovery and ordinary successor", () =>
             WithVanillaSaveTypes((plugin, save) =>
             {
-                var f = new M5SoloFixture(plugin, save, Path.Combine(root, "tcs"));
+                using var scratch = new T08CatalogStorageScratch();
+                var f = new M5SoloFixture(plugin, save, scratch.Root);
                 var cut = T08CatalogStage(f, (byte[])T08CatalogStorageJson.Clone(), mutateCaller: true);
                 var hash = M5HashBytes(T08CatalogStorageJson);
                 string stageFile = Path.Combine(cut.Stage, fileName), targetFile = Path.Combine(cut.Destination, fileName);

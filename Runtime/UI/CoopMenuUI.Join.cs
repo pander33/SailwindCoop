@@ -13,7 +13,7 @@ namespace SailwindCoop.Runtime
             if (!Plugin.Cfg.TransportChosen.Value)
             {
                 _steamModeWanted = SteamLink.EnsureReady();
-                if (LocalInstanceSlot.CurrentSlot <= 0)
+                if (LocalInstanceSlot.ReadActiveOwnerLease()?.Slot == 0)
                 {
                     Plugin.Cfg.UseSteam.Value = _steamModeWanted;
                     Plugin.Cfg.TransportChosen.Value = true;
@@ -179,7 +179,7 @@ namespace SailwindCoop.Runtime
         private void SetSteamMode(bool steam)
         {
             _steamModeWanted = steam;
-            if (LocalInstanceSlot.CurrentSlot <= 0)
+            if (LocalInstanceSlot.ReadActiveOwnerLease()?.Slot == 0)
             {
                 Plugin.Cfg.UseSteam.Value = steam;
                 Plugin.Cfg.TransportChosen.Value = true;
@@ -240,7 +240,7 @@ namespace SailwindCoop.Runtime
             bool ownPort = int.TryParse(_port, out int fieldPort) && fieldPort == target.Port;
             _joinIp = ownPort ? target.Address : JoinPreferences.FormatEndpoint(target.Address, target.Port);
             _universalJoinInput = _joinIp;
-            if (LocalInstanceSlot.CurrentSlot <= 0)
+            if (LocalInstanceSlot.ReadActiveOwnerLease()?.Slot == 0)
             {
                 Plugin.Cfg.JoinIp.Value = _joinIp;
                 if (ownPort) Plugin.Cfg.Port.Value = target.Port;
@@ -262,7 +262,7 @@ namespace SailwindCoop.Runtime
             bool ownPort = int.TryParse(_port, out int fieldPort) && fieldPort == target.Port;
             _joinIp = ownPort ? target.Address : JoinPreferences.FormatEndpoint(target.Address, target.Port);
             _universalJoinInput = _joinIp;
-            if (LocalInstanceSlot.CurrentSlot <= 0)
+            if (LocalInstanceSlot.ReadActiveOwnerLease()?.Slot == 0)
             {
                 Plugin.Cfg.JoinIp.Value = _joinIp;
                 if (ownPort) Plugin.Cfg.Port.Value = target.Port;
@@ -374,7 +374,7 @@ namespace SailwindCoop.Runtime
             }
 
             ApplyPlayerName(_playerName);
-            if (LocalInstanceSlot.CurrentSlot <= 0)
+            if (LocalInstanceSlot.ReadActiveOwnerLease()?.Slot == 0)
             {
                 Plugin.Cfg.JoinIp.Value = ip;
                 Plugin.Cfg.Port.Value = port;

@@ -228,12 +228,12 @@ internal static partial class Program
             dropped.Placement = ItemPlacementKind.WorldShore;
             dropped.HolderPlayerId = Guid.Empty;
             host.Database.Players[b.PlayerId].BeltItemIds[2] = 0;
+            Assert(host.WriteEmbeddedCheckpoint() != null, "only the Guide slot was free at the checkpoint");
             uint another = host.Database.Players[b.PlayerId].BeltItemIds[4];
             var otherDropped = host.Database.Items[another];
             otherDropped.Placement = ItemPlacementKind.WorldShore;
             otherDropped.HolderPlayerId = Guid.Empty;
             host.Database.Players[b.PlayerId].BeltItemIds[4] = 0;
-            Assert(host.WriteEmbeddedCheckpoint() != null, "drop custody saved");
             AuthenticateModClient(host, transport, 83, a, "A", new[] { registration }, out bool rejected, extraMode: HelloExtMsg.ModeFlagWorldContent);
             Assert(!rejected && host.Database.Players[a.PlayerId].BeltItemIds[1] == 0 &&
                 host.Database.Items.Values.Count(it => it.PrefabIndex == prefab) == 3,
@@ -244,6 +244,16 @@ internal static partial class Program
                 CoopGuideScrollPolicy.IsGuide(host.Database.Items[host.Database.Players[b.PlayerId].BeltItemIds[2]].PrefabIndex,
                     host.Database.Items[host.Database.Players[b.PlayerId].BeltItemIds[2]].Amount) &&
                 host.Database.Sidecars.ContainsKey(markerB), "full belt retry grants Guide in first free slot and its own content in next");
+            host.SimulateCrashDispose();
+        }
+        using (var host = new WorldServerHost(folder, new ModApiSmokeTransport(), config))
+        {
+            uint id = host.Database.Players[b.PlayerId].BeltItemIds[4];
+            Assert(host.Database.Items[id].PrefabIndex == prefab &&
+                BitConverter.ToUInt32(host.Database.Sidecars[markerB], 0) == id &&
+                host.Database.Items.Values.Count(it => it.OwnerPlayerId == b.PlayerId && it.PrefabIndex == 80 &&
+                    it.Placement == ItemPlacementKind.WorldShore && it.HolderPlayerId == Guid.Empty) == 2,
+                "replay restores starter entitlement and both displaced items");
         }
         var marker = new System.Collections.Generic.Dictionary<string, string>
         { { WorldContentStarterBeltLedger.SoloMarkerPrefix + guid + "." + key, "24640" } };

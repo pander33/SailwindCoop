@@ -78,7 +78,7 @@ namespace SailwindCoop.WorldServer
                 item.AccessMode != ItemAccessMode.Personal || item.Placement != ItemPlacementKind.PlayerBelt ||
                 item.ParentItemId != 0 || item.VesselId != Guid.Empty || item.MissionIndex != -1 ||
                 !item.IsSold || item.Health != 1f || item.LifecycleRevision != 1 || item.ItemRevision != 1 ||
-                !IsFreeStarterBeltSlot(player, item.SlotKey) ||
+                !CanUseStarterBeltSlot(player, item.SlotKey, replay: true) ||
                 reader.BaseStream.Position != reader.BaseStream.Length)
                 throw new InvalidDataException("Invalid Co-op Guide belt grant.");
             ApplyWorldContentStarterBelt(marker, player, item);

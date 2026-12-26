@@ -9,7 +9,7 @@ An Open World co-op mod for Sailwind by **pander33**. Sail one ship together or 
 separate ships across different archipelagos in a persistent Dedicated world.
 
 - **Development version:** 0.20.0
-- **Requirements:** Sailwind 1.0.7, BepInEx 5.x, and matching client and Dedicated server builds (protocol 144).
+- **Requirements:** Sailwind 1.0.7, BepInEx 5.x, and matching client and Dedicated server builds (protocol 151).
 - **Hosting:** Choose **Co-op → Host a world** in the game, or run `SailwindCoop.Server` on Windows, Linux, or Docker.
 - **Project site:** <https://sailwind-mp.online/>
 - **Worlds:** Start in an empty directory or restore a compatible Dedicated backup. Older Open World
@@ -17,20 +17,24 @@ separate ships across different archipelagos in a persistent Dedicated world.
 
 Expect occasional bugs. Development focuses on the vanilla Open World and the Co-op core.
 
+Update the server, host and all guests together.
+
 ## Start here
 
-1. Ask your server operator for its **0.20.0 Dedicated client build**, and for the address and passcode if the server is not listed in the game. Use Sailwind **1.0.7**, BepInEx **5.x**, and matching client and server builds (protocol **144**, including the matching world profile).
+1. Ask your server operator for its **0.20.0 Dedicated client build**, and for the address and passcode if the server is not listed in the game. Use Sailwind **1.0.7**, BepInEx **5.x**, and matching client and server builds (protocol **151**, including the matching world profile).
 2. Follow [Installation](#installation). Start Sailwind, choose **Co-op** and select a public or discovered server or a bookmark, or choose **Join by address**.
 3. Choose a starting location if asked. Leave with **Co-op → Disconnect**. Return with the same client identity to keep your character progress.
 
 **Host from the game (new, still being tested):** start or continue your own co-op world with **Co-op → Host a world** and let friends join over LAN, VPN or Steam. The world runs only while the owner's game is open. See [Hosting From The Game](MULTIPLAYER_GUIDE.md#hosting-from-the-game). A Steam invitation to a Dedicated server is a shortcut to its regular server address.
+
+**Choose where progress goes.** **From Solo...** under **Host a world** creates a separate co-op copy. To keep playing in your original save, load it and choose **Host this game** from the Co-op menu. The game saves and reloads. **Save and stop** writes progress back to that slot and keeps the previous save as a backup.
 
 **Older Classic releases are separate.** A Classic 0.14.x client or a Classic world is not compatible with this Dedicated build. Keep those saves separate. Do not assume that the latest public package on a distribution site is the build your server runs.
 
 ## Features
 
 ### Sailing, World & Multi-Ship
-- **One shared world & safe co-op slot:** the world is loaded into a dedicated hidden co-op slot
+- **One shared world & safe co-op slot:** guests load the world into a dedicated hidden co-op slot
   (`slot6.save`, leaving single-player slots 1-6 untouched); boats, items, weather, waves and time
   of day stay synchronized across all players.
 - **Sail together:** sails, winches, rudder, anchor, mooring, hatches, bilge pumps and repairs work
@@ -184,7 +188,7 @@ in the file. The ones most often changed:
 ## Troubleshooting
 
 - **Friends can't connect:** the server and every client need matching SailwindCoop builds
-  (protocol **144**) and Sailwind **1.0.7**. Allow `SailwindCoop.Server` through the server
+  (protocol **151**) and Sailwind **1.0.7**. Allow `SailwindCoop.Server` through the server
   firewall; over the internet, forward UDP 7777 and set `PublicEndpoint` in `server.config.json`.
 - **The mod does not start:** check that BepInEx is installed (a `BepInEx/LogOutput.log` appears
   after a start) and that `SailwindCoop.dll` is in `BepInEx/plugins/SailwindCoop/`. If a notice

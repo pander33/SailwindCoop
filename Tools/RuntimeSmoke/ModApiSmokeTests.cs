@@ -737,7 +737,18 @@ public static class BridgeSmokeProgram
             for (int i = 0; i < dirs.Length; i++)
             {
                 string cand = Path.Combine(dirs[i], name);
-                if (File.Exists(cand)) return Assembly.LoadFrom(cand);
+                if (!File.Exists(cand)) continue;
+                // The installed loader can carry a Windows download marker. Only load
+                // bytes for the exact BepInEx.dll shipped in the pinned 5.4.23.5 ZIP.
+                if (name == ""BepInEx.dll"")
+                {
+                    byte[] bytes = File.ReadAllBytes(cand);
+                    using (var sha = System.Security.Cryptography.SHA256.Create())
+                        if (BitConverter.ToString(sha.ComputeHash(bytes)).Replace(""-"", """") ==
+                            ""8255B28902886085C578B9E427D3073C97002DB85176D2090CDEDA90EF14CE70"")
+                            return Assembly.Load(bytes);
+                }
+                return Assembly.LoadFrom(cand);
             }
             return null;
         };

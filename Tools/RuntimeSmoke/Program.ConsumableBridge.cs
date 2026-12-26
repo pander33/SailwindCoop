@@ -341,6 +341,7 @@ internal static partial class Program
                         setup.Any(x=>x.Operand is int slot&&slot==830+i), "slot "+(830+i)+" is a native item with a separate vendor component, not a vendor ShipItem subclass");
                 }
             });
+        else Console.WriteLine("SKIP installed Kemy navigation check: DLL or asset bundle not found");
         Test("Content admission runtime: actual Signal Flares bridge declaration cannot advertise unbound stock", () => WithRuntimeAssembly(asm =>
         {
             var bridge = asm.GetType("SailwindCoop.ModApi.CoopModApiBridgeEntry", true);

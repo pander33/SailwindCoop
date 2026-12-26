@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using SailwindCoop.Net;
+using SailwindCoop.Server.Contracts;
 using SailwindCoop.WorldServer;
 using UnityEngine;
 
@@ -81,7 +82,8 @@ internal static partial class Program
         host.Economy.ResolveActiveWallet(host.Database.Players[player], out _)[0];
 
     // Plays until the server dies, then opens the same world again.
-    private static void CrashDurabilityWorld(string root, string name, Action<DurabilityWorld> play, Action<WorldServerHost> check)
+    private static void CrashDurabilityWorld(string root, string name, Action<DurabilityWorld> play,
+        Action<WorldServerHost> check, bool reopen = false)
     {
         var cfg = new ServerConfig
         {
@@ -109,8 +111,156 @@ internal static partial class Program
             play(world);
             host.SimulateCrashDispose();
         }
-        using var reload = new WorldServerHost(dir, new NullTransport(), cfg);
-        check(reload);
+        using (var reload = new WorldServerHost(dir, new NullTransport(), cfg))
+            check(reload);
+        if (reopen)
+        {
+            using var next = new WorldServerHost(dir, new NullTransport(), cfg);
+            check(next);
+        }
+    }
+
+    private static void TestBeltReplacement(string root)
+    {
+        Guid buyer = Guid.Empty;
+        void Check(WorldServerHost host)
+        {
+            var db = host.Database;
+            var items = JoinBootstrapCodec.Decode(db.BuildJoinBootstrapRaw(buyer, 0)).Items;
+            bool Occupies(ItemRecord i) => i.Placement == ItemPlacementKind.PlayerBelt &&
+                i.HolderPlayerId == buyer && i.SlotKey == 2;
+            Assert(db.Players[buyer].BeltItemIds[2] == 4302 && db.Items.Values.Single(Occupies).ItemId == 4302 &&
+                items.Single(Occupies).ItemId == 4302, "one consistent belt occupant in storage and bootstrap");
+            var old = db.Items[4301];
+            Assert(old.HolderPlayerId == Guid.Empty &&
+                (old.Placement == ItemPlacementKind.VesselDeck || old.Placement == ItemPlacementKind.WorldShore) &&
+                items.Single(i => i.ItemId == 4301).Placement == old.Placement, "previous item survives off the belt");
+        }
+        CrashDurabilityWorld(root, "belt-replace", w =>
+        {
+            buyer = w.FollowerId;
+            w.Spawn(4301, w.Follower, beltSlot: 2);
+            w.Pay(w.Follower, 1, -1);
+            w.Checkpoint();
+            void Move(uint revision, uint holder, ItemPlacementKind placement)
+            {
+                w.Leader.Send(new ItemStateMsg
+                {
+                    InstanceId = 4301, PrefabIndex = 55, Revision = revision, HolderNetId = holder,
+                    Requester = w.Follower.AssignedNetId, RequestId = 4303 + revision,
+                    Frame = CoordFrame.Boat, BoatIndex = w.Boat, Pos = new Vector3(1, 2, 0),
+                    Rot = Quaternion.identity, InventorySlot = -1, Sold = true, Health = 81, Amount = 1, Tick = 100
+                });
+                w.Wait(() => w.Host.Database.Items[4301].Placement == placement);
+            }
+            Move(2, w.Follower.AssignedNetId, ItemPlacementKind.PlayerHand);
+            Move(3, 0, ItemPlacementKind.VesselDeck);
+            w.Spawn(4302, w.Follower, beltSlot: 2);
+            w.Pay(w.Follower, 2, -1);
+            Check(w.Host);
+        }, Check, reopen: true);
+    }
+
+    private static void CheckWalletSwitch(WorldServerHost host, Guid actor, Func<bool> tryTrade)
+    {
+        var player = host.Database.Players[actor];
+        var crew = host.Database.Crews[player.CrewId];
+        bool wasTeam = crew.IsExplicitTeam, wasShared = crew.UseSharedTreasury;
+        int personal = player.Currencies[3], treasury = crew.Treasury[3];
+        ulong before = host.Database.LastOperationId;
+        bool switched = false;
+        try
+        {
+            // Both accounts can cover the price. Only the identity of the account changes.
+            crew.Treasury[3] = personal;
+            using var hook = host.Events.Subscribe<EconomyOpValidatingEvent>(ev =>
+            {
+                if (ev.OpKind != (ushort)WalOpKind.BoatPurchase) return;
+                crew.IsExplicitTeam = crew.UseSharedTreasury = true;
+                switched = host.Economy.ResolveActiveWallet(player, out _) == crew.Treasury;
+            });
+            Assert(!tryTrade() && switched && host.Database.LastOperationId == before &&
+                player.Currencies[3] == personal && crew.Treasury[3] == personal,
+                "changing from a personal wallet to the treasury must cancel the trade before WAL");
+        }
+        finally
+        {
+            crew.Treasury[3] = treasury;
+            crew.IsExplicitTeam = wasTeam;
+            crew.UseSharedTreasury = wasShared;
+        }
+    }
+
+    private static void TestNestedSale(string root)
+    {
+        Guid seller = Guid.Empty;
+        int expected = 0;
+        CrashDurabilityWorld(root, "nested-sale", w =>
+        {
+            var h = w.Host;
+            seller = w.FollowerId;
+            var money = h.Economy.ResolveActiveWallet(h.Database.Players[seller], out _);
+            money[3] = 2500;
+            var port = WorldPortCatalog.Ports.First();
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            Assert(h.Economy.PurchaseCloneVessel(seller, 10, 1030, 2500, new Vector3(port.X, 0, port.Z),
+                Quaternion.identity, now, out var vessel, out var error), "fixture purchase: " + error);
+            w.Checkpoint();
+            ulong before = h.Database.LastOperationId;
+            bool inside = false, nested = false;
+            bool Sell(out int refund) => h.Economy.SellCrewVessel(seller, vessel.VesselId, 1030,
+                null, null, now + 1, out _, out refund, out _);
+            CheckWalletSwitch(h, seller, () => Sell(out _));
+            using var hook = h.Events.Subscribe<EconomyOpValidatingEvent>(ev =>
+            {
+                if (inside || ev.OpKind != (ushort)WalOpKind.BoatPurchase) return;
+                inside = true;
+                nested = Sell(out expected);
+            });
+            bool outer = Sell(out int extra);
+            Assert(nested && expected > 0 && !outer && extra == 0 && money[3] == expected &&
+                h.Database.LastOperationId == before + 1,
+                $"one sale only, nested={nested} outer={outer} refund={expected} actual={money[3]}");
+        }, h => Assert(!h.Database.VesselByBoatIndex.ContainsKey(1030) &&
+            h.Economy.ResolveActiveWallet(h.Database.Players[seller], out _)[3] == expected,
+            "only one refund after replay"));
+    }
+
+    private static void TestPurchaseAfterPolicy(string root)
+    {
+        foreach (bool house in new[] { true, false })
+        foreach (bool sufficient in new[] { false, true })
+        {
+            Guid buyer = Guid.Empty;
+            void Check(WorldServerHost h)
+            {
+                var db = h.Database;
+                bool owned = house ? db.OwnedHouses.ContainsKey(203) : db.VesselByBoatIndex.ContainsKey(1030);
+                Assert(owned == sufficient && h.Economy.ResolveActiveWallet(db.Players[buyer], out _)[3] ==
+                    (sufficient ? 0 : 99), "only successful purchases debit the price and transfer property");
+            }
+            CrashDurabilityWorld(root, "buy-policy-" + house + sufficient, w =>
+            {
+                var h = w.Host;
+                buyer = w.FollowerId;
+                h.Economy.ResolveActiveWallet(h.Database.Players[buyer], out _)[3] = sufficient ? 101 : 100;
+                w.Checkpoint();
+                ulong before = h.Database.LastOperationId;
+                long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                bool Buy() => house ? h.Economy.PurchaseExclusiveHouse(buyer, 203, 100, now, out _) :
+                    h.Economy.PurchaseCloneVessel(buyer, 10, 1030, 100, new Vector3(130, 0, 180),
+                        Quaternion.identity, now, out _, out _);
+                CheckWalletSwitch(h, buyer, Buy);
+                using var hook = h.Events.Subscribe<EconomyOpValidatingEvent>(ev =>
+                {
+                    if (ev.OpKind == (ushort)WalOpKind.BoatPurchase) h.EconomyService.AdjustWallet(buyer, 3, -1);
+                });
+                bool ok = Buy();
+                Assert(ok == sufficient && h.Database.LastOperationId == before + (sufficient ? 2UL : 1UL),
+                    "the policy debit always commits, the purchase only with sufficient remaining funds");
+                Check(h);
+            }, Check);
+        }
     }
 
     private static void TestPurchasesSurviveCrash(string root)

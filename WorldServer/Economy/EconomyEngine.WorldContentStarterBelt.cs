@@ -222,7 +222,7 @@ namespace SailwindCoop.WorldServer
                     guide.Placement != ItemPlacementKind.PlayerBelt || guide.HolderPlayerId != player.PlayerId ||
                     guide.SlotKey != i || !CoopGuideScrollPolicy.IsGuide(guide.PrefabIndex, guide.Amount)) continue;
                 for (int next = i + 1; next < player.BeltItemIds.Length; next++)
-                    if (IsFreeStarterBeltSlot(player, next)) return next;
+                    if (CanUseStarterBeltSlot(player, next)) return next;
                 break;
             }
             return FindEmptyStarterBeltSlot(player);
@@ -232,17 +232,24 @@ namespace SailwindCoop.WorldServer
         {
             if (player.BeltItemIds == null || player.BeltItemIds.Length != 5) return -1;
             for (int i = 0; i < 5; i++)
-                if (IsFreeStarterBeltSlot(player, i)) return i;
+                if (CanUseStarterBeltSlot(player, i)) return i;
             return -1;
         }
 
-        private bool IsFreeStarterBeltSlot(PlayerRecord player, int slot)
+        private bool CanUseStarterBeltSlot(PlayerRecord player, int slot, bool replay = false)
         {
-            if (slot < 0 || slot >= 5 || player.BeltItemIds == null ||
-                player.BeltItemIds.Length != 5 || player.BeltItemIds[slot] != 0) return false;
+            if (slot < 0 || slot >= 5 || player?.BeltItemIds == null ||
+                player.BeltItemIds.Length != 5) return false;
+            // A drop between checkpoint and grant is not journalled. Only replay
+            // may displace the checkpoint's matching, unambiguous occupant.
+            uint occupant = player.BeltItemIds[slot];
+            if (occupant != 0 && (!replay || !_db.Items.TryGetValue(occupant, out var old) ||
+                old == null || old.ItemId != occupant || old.Placement != ItemPlacementKind.PlayerBelt ||
+                old.HolderPlayerId != player.PlayerId || old.SlotKey != slot)) return false;
             foreach (var existing in _db.Items.Values)
                 if (existing != null && existing.Placement == ItemPlacementKind.PlayerBelt &&
-                    existing.HolderPlayerId == player.PlayerId && existing.SlotKey == slot) return false;
+                    existing.HolderPlayerId == player.PlayerId && existing.SlotKey == slot &&
+                    (occupant == 0 || existing.ItemId != occupant)) return false;
             return true;
         }
 
@@ -265,7 +272,7 @@ namespace SailwindCoop.WorldServer
                 item.AccessMode != ItemAccessMode.Personal || item.Placement != ItemPlacementKind.PlayerBelt ||
                 item.ParentItemId != 0 || item.VesselId != Guid.Empty || item.MissionIndex != -1 ||
                 !item.IsSold || item.Amount != 1f || item.Health != 1f || item.LifecycleRevision != 1 || item.ItemRevision != 1 ||
-                !IsFreeStarterBeltSlot(player, item.SlotKey) ||
+                !CanUseStarterBeltSlot(player, item.SlotKey, replay: true) ||
                 reader.BaseStream.Position != reader.BaseStream.Length)
                 throw new InvalidDataException("Invalid World Content starter belt grant.");
             ApplyWorldContentStarterBelt(marker, player, item);
@@ -275,7 +282,7 @@ namespace SailwindCoop.WorldServer
         {
             _db.Items.Add(item.ItemId, item);
             if (_db.NextItemId <= item.ItemId) _db.NextItemId = item.ItemId + 1;
-            player.BeltItemIds[item.SlotKey] = item.ItemId;
+            RestoreBeltSlot(item, player);
             // Keep the entitlement distinct from placement and ownership:
             // trading or losing this object must not issue another one.
             _db.Sidecars.Add(marker, BitConverter.GetBytes(item.ItemId));

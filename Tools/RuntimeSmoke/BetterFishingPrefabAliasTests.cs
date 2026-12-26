@@ -27,6 +27,7 @@ internal static partial class Program
         if (!string.IsNullOrEmpty(package))
             Test("installed Better Fishing DLL, tools bundle, slot registrations and MakeShopItem IL match the pin",
                 () => VerifyBetterFishingPinnedPackage(package));
+        else Console.WriteLine("SKIP installed Better Fishing package check: DLL not found");
     }
 
     private static class FakeLurePrefix

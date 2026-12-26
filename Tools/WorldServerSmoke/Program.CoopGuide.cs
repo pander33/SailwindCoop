@@ -116,7 +116,7 @@ internal static partial class Program
             dropped.Placement = ItemPlacementKind.WorldShore;
             dropped.HolderPlayerId = Guid.Empty;
             host.Database.Players[b.PlayerId].BeltItemIds[2] = 0;
-            Assert(host.WriteEmbeddedCheckpoint() != null, "checkpoint after belt changes");
+            // No checkpoint between freeing the slot and journaling its new occupant.
 
             AuthenticateModClient(host, transport, 94, existing, "Existing", Array.Empty<ModRegistrationRecord>(), out bool rejected);
             Assert(!rejected && host.Database.Players[existing.PlayerId].BeltItemIds[0] == 0,
@@ -128,6 +128,16 @@ internal static partial class Program
                 CoopGuideScrollPolicy.IsGuide(host.Database.Items[bGrant].PrefabIndex, host.Database.Items[bGrant].Amount) &&
                 host.Database.Sidecars.ContainsKey(markerB),
                 "full-belt player receives guide after freeing a slot and rejoining");
+            host.SimulateCrashDispose();
+        }
+        using (var host = new WorldServerHost(folder, new ModApiSmokeTransport(), config))
+        {
+            uint id = host.Database.Players[b.PlayerId].BeltItemIds[2];
+            Assert(id != bFullSlot2 && host.Database.Items[bFullSlot2].HolderPlayerId == Guid.Empty &&
+                host.Database.Items[bFullSlot2].Placement == ItemPlacementKind.WorldShore &&
+                BitConverter.ToUInt32(host.Database.Sidecars[markerB], 0) == id &&
+                host.Economy.GrantCoopGuideBelt(b.PlayerId, 100) == null,
+                "replay restores the displaced item and the one-time Guide entitlement");
             Assert(host.WriteEmbeddedCheckpoint() != null, "checkpoint before portable export");
         }
 

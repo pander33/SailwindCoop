@@ -220,6 +220,9 @@ internal static partial class Program
         Test("Bubble leader changes only after a lasting link difference or a lost leader", TestSteadyBubbleLeader);
         Test("Items sent by a leader who was just replaced are created exactly once", () => TestFormerLeaderItems(tempRoot));
         Test("A bought or sold item survives a crash before the next checkpoint", () => TestItemsSurviveCrash(tempRoot));
+        Test("Purchase recovery: belt replacement preserves both items", () => TestBeltReplacement(tempRoot));
+        Test("Purchase recovery: house and vessel recheck plugin spending", () => TestPurchaseAfterPolicy(tempRoot));
+        Test("Vessel sale rechecks ownership after nested policy sale", () => TestNestedSale(tempRoot));
         Test("Dedicated vessel motion is ordered across Far, checkpoint and handover", () => TestVesselPoseOrder(tempRoot));
         Test("Dedicated prewarm chooses one wave source across active neighbors", () => TestSingleWavePrewarmSource(tempRoot));
         Test("Dedicated atomic Crest clock reaches only current opted-in followers", () => TestAtomicFollowerCrestRouting(tempRoot));

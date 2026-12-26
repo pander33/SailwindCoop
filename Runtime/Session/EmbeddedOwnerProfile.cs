@@ -10,6 +10,7 @@ namespace SailwindCoop.Runtime
     internal sealed class EmbeddedOwnerProfile
     {
         private readonly LocalInstanceSlot.Lease _lease;
+        internal LocalInstanceSlot.Lease Lease => _lease;
         private readonly string _configDirectory;
         private readonly EmbeddedLocalOwnerPin _pin;
         internal readonly string KeyPath;
@@ -268,6 +269,7 @@ namespace SailwindCoop.Runtime
                 existing = IdentityCrypto.ReadExistingKeyFile(profile.KeyPath);
                 if (!profile.Matches(existing) || _identity != null || State != DedicatedClientState.Idle ||
                     !profile.VerifySelection(selection, Paths.ConfigPath)) return false;
+                Bootstrap.BindProfile(profile.Lease);
                 _identity = existing;
                 PlayerId = existing.PlayerId;
                 existing = null;

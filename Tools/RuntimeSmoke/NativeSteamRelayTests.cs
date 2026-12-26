@@ -768,6 +768,7 @@ internal static class NativeSteamRelayTests
         internal Node LastNode;
         internal DisconnectReason? LastDisconnect;
         private readonly string _temp = Path.Combine(Path.GetTempPath(), "m6n-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+        private readonly IDisposable _profile;
         private readonly Type _type;
         private readonly object _host;
         private readonly EmbeddedRelayIntegrationTests.SeededWorld _world;
@@ -812,6 +813,11 @@ internal static class NativeSteamRelayTests
             _mixed = mixed;
             _host = Activator.CreateInstance(_type);
             Prepare();
+            var slots = asm.GetType("SailwindCoop.Runtime.LocalInstanceSlot", true);
+            slots.GetMethod("InitializeFromCommandLine", All).Invoke(null,
+                new object[] { Array.Empty<string>(), Path.Combine(_temp, "locks"), _temp, _temp, null });
+            _profile = (IDisposable)slots.GetMethod("ReadActiveOwnerLease", All).Invoke(null, null);
+            Check(_profile != null, "isolated relay test profile");
         }
 
         // Open, bind and stage the world. Again after Stop, like the next Host of the same process.
@@ -1002,6 +1008,7 @@ internal static class NativeSteamRelayTests
             finally
             {
                 _open.SetValue(null, _realOpen);
+                _profile.Dispose();
                 Server.Stop();
                 Directory.Delete(_temp, true);
             }

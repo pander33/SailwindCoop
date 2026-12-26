@@ -8,7 +8,7 @@ Both the **Full** and **Thunderstore** client editions use the same wire protoco
 
 - **.NET 10.0 Runtime** (unless using a `-SelfContained` server archive or Docker)
 - **UDP port `7777`** forwarded/allowed in your firewall (configurable via `Port` or `--port`)
-- Sailwind **1.0.7** and matching SailwindCoop Dedicated server and client builds (protocol **144**). The current world profile is mandatory; the protocol number alone is not sufficient.
+- Sailwind **1.0.7** and matching SailwindCoop Dedicated server and client builds (protocol **151**). Update the server and all clients together. The current world profile is mandatory; the protocol number alone is not sufficient.
 
 ## Teams and ownership
 

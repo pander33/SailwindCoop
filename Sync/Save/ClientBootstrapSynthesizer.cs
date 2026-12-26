@@ -271,47 +271,64 @@ namespace SailwindCoop.Sync
         public byte[] LastSynthesizedSaveBytes { get; private set; }
         internal string StagedLoadPath { get; private set; }
         internal string StagedSlotTargetPath { get; private set; }
+        internal LocalInstanceSlot.Lease ProfileLease { get; private set; }
+
+        internal void BindProfile(LocalInstanceSlot.Lease lease)
+        {
+            if (!LocalInstanceSlot.IsActiveOwnerLease(lease))
+                throw new InvalidOperationException(LocalInstanceSlot.ProfileUnavailable);
+            if (ProfileLease != lease)
+            {
+                // A stale path belongs to the old lease, even if its slot number was reused.
+                StagedLoadPath = StagedSlotTargetPath = null;
+                ProfileLease = lease;
+            }
+        }
 
         internal void ClearStagedLoadFile()
         {
-            string staged = StagedLoadPath;
-            string target = StagedSlotTargetPath;
-            StagedLoadPath = null;
-            StagedSlotTargetPath = null;
-            if (!string.IsNullOrEmpty(staged))
+            lock (LocalInstanceSlot.Gate)
             {
-                try { if (File.Exists(staged)) File.Delete(staged); } catch { }
-            }
-
-            string baseTarget = target;
-            if (string.IsNullOrEmpty(baseTarget))
-            {
-                try
+                string staged = StagedLoadPath;
+                string target = StagedSlotTargetPath;
+                StagedLoadPath = null;
+                StagedSlotTargetPath = null;
+                if (!LocalInstanceSlot.IsActiveOwnerLease(ProfileLease)) return;
+                if (!string.IsNullOrEmpty(staged))
                 {
-                    if (SafeHasUnityPersistentDataPath())
-                        baseTarget = TryGetDefaultSlotTargetPath();
+                    try { if (File.Exists(staged)) File.Delete(staged); } catch { }
                 }
-                catch
+
+                string baseTarget = target;
+                if (string.IsNullOrEmpty(baseTarget))
                 {
-                    baseTarget = null;
+                    try
+                    {
+                        if (SafeHasUnityPersistentDataPath())
+                            baseTarget = TryGetDefaultSlotTargetPath();
+                    }
+                    catch
+                    {
+                        baseTarget = null;
+                    }
                 }
+
+                string dir = !string.IsNullOrEmpty(staged) ? Path.GetDirectoryName(staged)
+                    : (!string.IsNullOrEmpty(baseTarget) ? Path.GetDirectoryName(baseTarget) : null);
+
+                string slotSaveFileName = !string.IsNullOrEmpty(baseTarget) ? Path.GetFileName(baseTarget) : null;
+                if (string.IsNullOrEmpty(slotSaveFileName) && !string.IsNullOrEmpty(staged))
+                {
+                    string stagedName = Path.GetFileName(staged);
+                    int dedIdx = !string.IsNullOrEmpty(stagedName)
+                        ? stagedName.IndexOf(".ded-", StringComparison.OrdinalIgnoreCase)
+                        : -1;
+                    if (dedIdx > 0)
+                        slotSaveFileName = stagedName.Substring(0, dedIdx);
+                }
+
+                CleanupOrphanStagedJoinFiles(dir, slotSaveFileName, staged);
             }
-
-            string dir = !string.IsNullOrEmpty(staged) ? Path.GetDirectoryName(staged)
-                : (!string.IsNullOrEmpty(baseTarget) ? Path.GetDirectoryName(baseTarget) : null);
-
-            string slotSaveFileName = !string.IsNullOrEmpty(baseTarget) ? Path.GetFileName(baseTarget) : null;
-            if (string.IsNullOrEmpty(slotSaveFileName) && !string.IsNullOrEmpty(staged))
-            {
-                string stagedName = Path.GetFileName(staged);
-                int dedIdx = !string.IsNullOrEmpty(stagedName)
-                    ? stagedName.IndexOf(".ded-", StringComparison.OrdinalIgnoreCase)
-                    : -1;
-                if (dedIdx > 0)
-                    slotSaveFileName = stagedName.Substring(0, dedIdx);
-            }
-
-            CleanupOrphanStagedJoinFiles(dir, slotSaveFileName, staged);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -342,27 +359,31 @@ namespace SailwindCoop.Sync
             catch { }
         }
 
-        internal void CommitStagedLoadFile()
+        internal bool CommitStagedLoadFile()
         {
-            string staged = StagedLoadPath;
-            string target = StagedSlotTargetPath;
-            StagedLoadPath = null;
-            StagedSlotTargetPath = null;
-            if (string.IsNullOrEmpty(staged)) return;
-            try
+            lock (LocalInstanceSlot.Gate)
             {
-                if (!string.IsNullOrEmpty(target) && File.Exists(staged))
+                string staged = StagedLoadPath;
+                string target = StagedSlotTargetPath;
+                StagedLoadPath = null;
+                StagedSlotTargetPath = null;
+                if (!LocalInstanceSlot.IsActiveOwnerLease(ProfileLease)) return false;
+                if (string.IsNullOrEmpty(staged)) return true;
+                try
                 {
+                    if (string.IsNullOrEmpty(target) || !File.Exists(staged)) return false;
                     AtomicSaveFile.CommitVanillaSlot(staged, target);
                 }
-            }
-            catch (Exception e)
-            {
-                Plugin.Logger?.LogWarning("[Bootstrap] Failed committing dedicated world slot: " + e.Message);
-            }
-            finally
-            {
-                try { if (File.Exists(staged)) File.Delete(staged); } catch { }
+                catch (Exception e)
+                {
+                    Plugin.Logger?.LogWarning("[Bootstrap] Failed committing dedicated world slot: " + e.Message);
+                    return false;
+                }
+                finally
+                {
+                    try { if (File.Exists(staged)) File.Delete(staged); } catch { }
+                }
+                return true;
             }
         }
 
@@ -767,22 +788,27 @@ namespace SailwindCoop.Sync
                 {
                     try
                     {
-                        int slot = CoopSettingsLogic.DedicatedCoopSaveSlot;
-                        string rawSlotPath = SaveSlots.GetSlotSavePath(slot);
-                        string instanceSlotPath = LocalInstanceSlot.FormatSlotFileName(rawSlotPath, LocalInstanceSlot.CurrentSlot);
-                        ClearStagedLoadFile();
-                        if (SafeIsStagedLoadReady())
+                        lock (LocalInstanceSlot.Gate)
                         {
-                            string stagedPath = instanceSlotPath + ".ded-" + Guid.NewGuid().ToString("N") + ".join";
-                            AtomicSaveFile.Write(stagedPath, s => s.Write(synthesized, 0, synthesized.Length));
-                            StagedLoadPath = stagedPath;
-                            StagedSlotTargetPath = instanceSlotPath;
-                        }
-                        else
-                        {
-                            // Without the staged read hook the game loads the target directly.
-                            // Leave no pending commit: rotating again would back up the new slot.
-                            AtomicSaveFile.WriteVanillaSlot(instanceSlotPath, s => s.Write(synthesized, 0, synthesized.Length));
+                            if (!LocalInstanceSlot.IsActiveOwnerLease(ProfileLease))
+                                throw new IOException(LocalInstanceSlot.ProfileUnavailable);
+                            int slot = CoopSettingsLogic.DedicatedCoopSaveSlot;
+                            string rawSlotPath = SaveSlots.GetSlotSavePath(slot);
+                            string instanceSlotPath = LocalInstanceSlot.FormatSlotFileName(rawSlotPath, ProfileLease.Slot);
+                            ClearStagedLoadFile();
+                            if (SafeIsStagedLoadReady())
+                            {
+                                string stagedPath = instanceSlotPath + ".ded-" + Guid.NewGuid().ToString("N") + ".join";
+                                AtomicSaveFile.Write(stagedPath, s => s.Write(synthesized, 0, synthesized.Length));
+                                StagedLoadPath = stagedPath;
+                                StagedSlotTargetPath = instanceSlotPath;
+                            }
+                            else
+                            {
+                                // Without the staged read hook the game loads the target directly.
+                                // Leave no pending commit: rotating again would back up the new slot.
+                                AtomicSaveFile.WriteVanillaSlot(instanceSlotPath, s => s.Write(synthesized, 0, synthesized.Length));
+                            }
                         }
                         ItemSync.Instance?.SetSaveBaseline(synthesizedContainer.savedPrefabs);
                         ItemSync.Instance?.SeedBootstrapItemRevisions(decoded.Items);

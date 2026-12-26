@@ -343,18 +343,20 @@ namespace SailwindCoop.WorldServer
                 for (int i = 0; i < belt.Length; ++i)
                     if (affected.Contains(belt[i])) belt[i] = 0;
             }
-            foreach (var entry in slots)
+            foreach (var entry in slots) RestoreBeltSlot(entry, _db.Players[entry.HolderPlayerId]);
+        }
+
+        private void RestoreBeltSlot(ItemRecord entry, PlayerRecord holder)
+        {
+            var belt = holder.BeltItemIds;
+            if (_db.Items.TryGetValue(belt[entry.SlotKey], out var old) &&
+                old.ItemId != entry.ItemId && old.Placement == ItemPlacementKind.PlayerBelt &&
+                old.HolderPlayerId == entry.HolderPlayerId && old.SlotKey == entry.SlotKey)
             {
-                var belt = _db.Players[entry.HolderPlayerId].BeltItemIds;
-                if (_db.Items.TryGetValue(belt[entry.SlotKey], out var old) &&
-                    old.Placement == ItemPlacementKind.PlayerBelt && old.HolderPlayerId == entry.HolderPlayerId &&
-                    old.SlotKey == entry.SlotKey)
-                {
-                    _db.RestoreHandPlacement(old);
-                    if (old.ItemRevision != uint.MaxValue) ++old.ItemRevision;
-                }
-                belt[entry.SlotKey] = entry.ItemId;
+                _db.RestoreHandPlacement(old);
+                if (old.ItemRevision != uint.MaxValue) ++old.ItemRevision;
             }
+            belt[entry.SlotKey] = entry.ItemId;
         }
 
         private void ApplyModWorldFacts(Guid actor,long now,ModWorldFacts f,Action<long,List<ModStateDeltaEntry>> applyState,List<ModStateDeltaEntry> deltas,bool replay=false)

@@ -1759,7 +1759,7 @@ namespace SailwindCoop.WorldServer
                     if (player.BeltItemIds[i] == item.ItemId) player.BeltItemIds[i] = 0u;
             if (item.Placement == ItemPlacementKind.PlayerBelt && _db.Players.TryGetValue(item.HolderPlayerId, out var holder) &&
                 item.SlotKey < holder.BeltItemIds.Length)
-                holder.BeltItemIds[item.SlotKey] = item.ItemId;
+                RestoreBeltSlot(item, holder);
         }
 
         internal void CommitFormerLeaderDespawn(ItemRecord item, long nowUtcMs)
