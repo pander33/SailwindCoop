@@ -130,7 +130,7 @@ namespace SailwindCoop.ModApi
             foreach (Action run in scratch)
                 add(new QueuedCallback
                 {
-                    TargetMod = owner, Site = "WorldOperationResult", IsTransactionCompletion = true, Invoke = run,
+                    TargetMod = owner, Site = "WorldOperationResult", IsTerminalCompletion = true, Invoke = run,
                 });
             scratch.Clear();
         }

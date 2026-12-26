@@ -146,7 +146,7 @@ namespace SailwindCoop.WorldServer
         private ModCapabilityEntry[] _pinnedCaps = Array.Empty<ModCapabilityEntry>();
         private bool _hasPinnedModApis;
         private ModRegistrationRecord[] _pinnedModApis = Array.Empty<ModRegistrationRecord>();
-        private readonly object _modApiLock = new object();
+        private readonly object _modApiLock;
 
         // Persisted compat states
         private readonly Dictionary<string, float[]> _boatColors = new Dictionary<string, float[]>(StringComparer.Ordinal);
@@ -470,8 +470,11 @@ namespace SailwindCoop.WorldServer
         public ServerModCompatCoordinator(WorldDatabase database, ServerConfig config)
             : this(database, config, null) { }
 
-        internal ServerModCompatCoordinator(WorldDatabase database, ServerConfig config, Func<long> paintingClockSeconds)
+        internal ServerModCompatCoordinator(WorldDatabase database, ServerConfig config, Func<long> paintingClockSeconds, object modApiLock = null)
         {
+            // Hosted SDK admissions use the state-store transaction monitor. The schema check and
+            // publication of the active cohort must be indivisible with respect to server writes.
+            _modApiLock = modApiLock ?? new object();
             _paintingClockSeconds = paintingClockSeconds ?? MonotonicPaintingClockSeconds;
             BindDatabase(database, config);
         }

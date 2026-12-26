@@ -387,12 +387,22 @@ namespace SailwindCoop.ModApi
             }
         }
 
+        private static void CollectTerminalCallbacks(IEnumerable<QueuedCallback> callbacks, List<QueuedCallback> completions)
+        {
+            if (callbacks == null) return;
+            foreach (QueuedCallback callback in callbacks)
+            {
+                if (callback.IsTerminalCompletion) completions.Add(callback);
+                else if (callback.IfSessionCloses != null) completions.Add(callback.IfSessionCloses);
+            }
+        }
+
         internal static void OnSessionTeardown(string reason)
         {
             ModHandle[] snapshot;
             bool wasStarted;
             var abortedStreams = new List<MemoryStream>();
-            var transactionCompletions = new List<QueuedCallback>();
+            var terminalCompletions = new List<QueuedCallback>();
 
             lock (Sync)
             {
@@ -405,21 +415,18 @@ namespace SailwindCoop.ModApi
 
                 EntityBridge.Clear();
                 Endpoints.Clear();
-                foreach (QueuedCallback callback in QueuedCallbacks)
-                    if (callback.IsTransactionCompletion) transactionCompletions.Add(callback);
+                // The in-progress callback is already claimed, but everything after it in that frame
+                // still belongs to this session and must complete or cancel before SessionEnded.
+                CollectTerminalCallbacks(ActiveCallbackBatch, terminalCompletions);
+                ActiveCallbackBatch = null;
+                CollectTerminalCallbacks(QueuedCallbacks, terminalCompletions);
                 foreach (var tx in PendingTransactions.TakeDue(0f, drain: true))
-                    transactionCompletions.Add(MakeMissingReceiptCompletion(tx, "Session closed without a transaction receipt; outcome unknown."));
+                    terminalCompletions.Add(MakeMissingReceiptCompletion(tx, "Session closed without a transaction receipt; outcome unknown."));
                 if (PendingRpcs.Count > 0)
                 {
                     foreach (PendingRpcEntry rpc in PendingRpcs.Values)
                     {
-                        PendingRpcEntry captured = rpc;
-                        transactionCompletions.Add(new QueuedCallback
-                        {
-                            TargetMod = captured.Mod,
-                            Site = "RpcSessionClosed#" + captured.MessageId,
-                            Invoke = () => captured.Callback?.Invoke(null),
-                        });
+                        terminalCompletions.Add(MakeRpcCompletion(rpc.Mod, rpc.Callback, "RpcSessionClosed#", rpc.MessageId));
                     }
                     PendingRpcs.Clear();
                 }
@@ -452,7 +459,7 @@ namespace SailwindCoop.ModApi
                 for (int i = 0; i < snapshot.Length; i++)
                 {
                     ModHandle h = snapshot[i];
-                    CollectWorldOperations(h, ending: true, transactionCompletions.Add, worldOperationCallbacks);
+                    CollectWorldOperations(h, ending: true, terminalCompletions.Add, worldOperationCallbacks);
                     h.StateCache.Clear();
                     h.SoloSavedReceipts.Clear();
                     h.SoloSavedReceiptOrder.Clear();
@@ -475,7 +482,7 @@ namespace SailwindCoop.ModApi
                 CoopModApiBridgeEntry.ClearBridgeLeases();
                 CoopModApiBridgeEntry.ClearBridgeInterpolators();
 
-                foreach (QueuedCallback callback in transactionCompletions)
+                foreach (QueuedCallback callback in terminalCompletions)
                     callback.TargetMod.Faults.ExecuteGuarded(callback.Site, NowMs(), callback.Invoke);
 
                 if (wasStarted)
@@ -500,7 +507,7 @@ namespace SailwindCoop.ModApi
             PumpOutboundStreams();
             ForEachScope(scope => scope.Tick(dt));
             ModHandle[] snapshot;
-            QueuedCallback[] callbacks;
+            Queue<QueuedCallback> callbacks = null;
             PendingVesselAcquiredSnapshot(out PendingVesselDispatch[] flushAcquired);
             float nowRt = SafeRealtime();
 
@@ -512,56 +519,51 @@ namespace SailwindCoop.ModApi
                 foreach (var tx in PendingTransactions.TakeDue(nowRt))
                     QueuedCallbacks.Enqueue(MakeMissingReceiptCompletion(tx, "No transaction receipt before the deadline; outcome unknown."));
 
-                if (PendingRpcs.Count > 0)
-                {
-                    List<uint> expiredRpcs = null;
-                    foreach (KeyValuePair<uint, PendingRpcEntry> kv in PendingRpcs)
-                    {
-                        if (nowRt >= kv.Value.DeadlineRealtime)
-                            (expiredRpcs ?? (expiredRpcs = new List<uint>())).Add(kv.Key);
-                    }
-                    if (expiredRpcs != null)
-                    {
-                        for (int i = 0; i < expiredRpcs.Count; i++)
-                        {
-                            uint id = expiredRpcs[i];
-                            PendingRpcEntry rpc = PendingRpcs[id];
-                            PendingRpcs.Remove(id);
-                            QueuedCallbacks.Enqueue(new QueuedCallback
-                            {
-                                TargetMod = rpc.Mod,
-                                Site = "RpcTimeout#" + rpc.MessageId,
-                                Invoke = () => rpc.Callback?.Invoke(null),
-                            });
-                        }
-                    }
-                }
+                ExpireRpcsLocked(nowRt);
 
                 snapshot = OrderedHandles.ToArray();
                 var worldOperationCallbacks = new List<Action>();
                 foreach (ModHandle handle in snapshot)
                     CollectWorldOperations(handle, ending: false, QueuedCallbacks.Enqueue, worldOperationCallbacks);
-                if (deferDedicatedBootstrapCallbacks)
+                if (!deferDedicatedBootstrapCallbacks && ActiveCallbackBatch == null)
                 {
-                    callbacks = Array.Empty<QueuedCallback>();
-                }
-                else
-                {
-                    callbacks = QueuedCallbacks.Count > 0 ? QueuedCallbacks.ToArray() : Array.Empty<QueuedCallback>();
-                    QueuedCallbacks.Clear();
+                    if (QueuedCallbacks.Count > 0)
+                    {
+                        callbacks = ActiveCallbackBatch = new Queue<QueuedCallback>(QueuedCallbacks);
+                        QueuedCallbacks.Clear();
+                    }
                     DataCallbackBudget.Reset();
                 }
 
                 PruneStreamsLocked(nowRt);
             }
 
-            for (int i = 0; i < callbacks.Length; i++)
+            if (callbacks != null)
             {
-                QueuedCallback q = callbacks[i];
-                if (q.TargetMod != null)
-                    q.TargetMod.Faults.ExecuteGuarded(q.Site, NowMs(), q.Invoke);
-                else
-                    q.Invoke?.Invoke();
+                try
+                {
+                    while (true)
+                    {
+                        QueuedCallback q;
+                        lock (Sync)
+                        {
+                            // A callback may close the session. Teardown owns the rest of the batch.
+                            // Do not continue the old dispatch, or its later per-frame events.
+                            if (!ReferenceEquals(ActiveCallbackBatch, callbacks)) return;
+                            if (callbacks.Count == 0) break;
+                            q = callbacks.Dequeue();
+                        }
+                        if (q.TargetMod != null)
+                            q.TargetMod.Faults.ExecuteGuarded(q.Site, NowMs(), q.Invoke);
+                        else
+                            q.Invoke?.Invoke();
+                    }
+                }
+                finally
+                {
+                    lock (Sync)
+                        if (ReferenceEquals(ActiveCallbackBatch, callbacks)) ActiveCallbackBatch = null;
+                }
             }
 
             TickStateBindings();
@@ -581,6 +583,22 @@ namespace SailwindCoop.ModApi
                 ModHandle h = snapshot[i];
                 h.BubbleService.TickRenewals();
                 h.EmitNetworkTick(dt);
+            }
+        }
+
+        private static void ExpireRpcsLocked(float now)
+        {
+            if (PendingRpcs.Count == 0) return;
+            List<uint> expired = null;
+            foreach (var kv in PendingRpcs)
+                if (now >= kv.Value.DeadlineRealtime)
+                    (expired ??= new List<uint>()).Add(kv.Key);
+            if (expired == null) return;
+            foreach (uint id in expired)
+            {
+                PendingRpcEntry rpc = PendingRpcs[id];
+                PendingRpcs.Remove(id);
+                QueuedCallbacks.Enqueue(MakeRpcCompletion(rpc.Mod, rpc.Callback, "RpcTimeout#", rpc.MessageId));
             }
         }
 

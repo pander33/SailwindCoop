@@ -117,7 +117,7 @@ namespace SailwindCoop.ModApi
             {
                 TargetMod = pending.Mod,
                 Site = pending.IsStatusQuery ? "TransactionStatus" : "TransactionReceipt",
-                IsTransactionCompletion = true,
+                IsTerminalCompletion = true,
                 Invoke = () => pending.Callback(result),
             };
 

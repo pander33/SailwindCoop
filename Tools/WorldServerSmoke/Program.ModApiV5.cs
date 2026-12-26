@@ -17,6 +17,12 @@ internal static partial class Program
         Test("Optional mod requests go only to a compatible current leader and replies stay on the original connection", TestOptionalModLeaderDelivery);
         Test("Mod API v5: only world operation requests have the fixed ordered interactive ingress", TestModWorldOperationIngressLane);
         Test("Mod API v5: mixed legacy routing reserves operation IDs only for negotiated peers", TestLegacyOperationMessages);
+        Test("Mod compatibility SDK: optional schema fence protects running peers", () => TestSdkSchemaFence(tempRoot, false));
+        Test("Mod compatibility SDK: optional schema fence protects reloaded state", () => TestSdkSchemaFence(tempRoot, true));
+        Test("Mod compatibility SDK: first admitted schema wins, not preflight or inactive peers", TestSdkFirstActiveSchema);
+        Test("Mod compatibility SDK: server writers cannot seize an active empty namespace", () => TestSdkServerWriters(tempRoot));
+        Test("Mod compatibility SDK: mixed historical WAL and SMA1 quarantine survives reload", TestSdkMixedSchemaStore);
+        Test("Mod compatibility SDK: current optional registrations under strict pins", TestSdkCurrentOptionalPins);
         Test("Mod API v5: durable world operations", () => TestModApiV5WorldOperation(tempRoot));
         if (StoppedWorldPackProof.SupportsActivationVolume(tempRoot))
         {

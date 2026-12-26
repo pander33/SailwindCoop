@@ -45,6 +45,8 @@ namespace SailwindCoop.WorldServer
 
         /// <summary>True when the server shares this plugin and requires every shared mod.</summary>
         internal Func<string, bool> SharedCatalogRequires;
+        // The live store includes checkpoint rows and the replayed WAL tail; a snapshot of the sidecar alone is insufficient.
+        internal Func<uint, ushort, bool> MatchesStateSchema;
         /// <summary>True for the player who hosts this Embedded world.</summary>
         internal Func<Guid, bool> IsWorldHost;
 
@@ -86,6 +88,12 @@ namespace SailwindCoop.WorldServer
             }
             running = null;
             return false;
+        }
+
+        internal bool MatchesActiveSchema(uint modId, ushort schema)
+        {
+            lock (_modApiLock)
+                return !IsRunByAnotherPlayer(Guid.Empty, modId, out var running) || running.SchemaVersion == schema;
         }
 
         internal static bool SynchronizesItself(ModRegistrationRecord row) =>
@@ -172,6 +180,11 @@ namespace SailwindCoop.WorldServer
                 c => string.Equals(c?.Guid?.Trim(), row.ModGuid, StringComparison.OrdinalIgnoreCase));
             string version = !string.IsNullOrWhiteSpace(cap?.Version) ? cap.Version.Trim() : row.ModVersion;
             string spec = string.IsNullOrEmpty(version) ? row.ModGuid : row.ModGuid + "@" + version;
+            lock (_modApiLock)
+                if ((IsRunByAnotherPlayer(Guid.Empty, row.ModId, out var running) && running.SchemaVersion != row.SchemaVersion) ||
+                    (MatchesStateSchema != null && !MatchesStateSchema(row.ModId, row.SchemaVersion)))
+                    return "Mod " + spec + " is inactive: schema v" + row.SchemaVersion +
+                        " is incompatible with active players or existing world state. Use the matching schema; requiring this version does not migrate state.";
             return "Mod " + spec + " is inactive in this world. To enable it for everyone, add \"" + spec + "\" to RequiredModGuids.";
         }
 

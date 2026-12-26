@@ -885,6 +885,8 @@ namespace SailwindCoop.Net
         public uint Revision;
         public byte[] Value = Array.Empty<byte>();
 
+        // Sender-only metadata: select recipients before serializing, including for a deleted row.
+        internal ushort SourceSchema;
         internal ModStateDeltaEntry Clone() => (ModStateDeltaEntry)MemberwiseClone();
 
         public int EstimateWireBytes()

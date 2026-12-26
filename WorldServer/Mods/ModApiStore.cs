@@ -95,6 +95,7 @@ namespace SailwindCoop.WorldServer
             return new ModStateDeltaEntry
             {
                 ModId = Key.ModId,
+                SourceSchema = SchemaVersion,
                 Scope = Key.Scope,
                 DeltaFlags = df,
                 Visibility = Visibility,
@@ -162,6 +163,9 @@ namespace SailwindCoop.WorldServer
         private readonly Dictionary<ModStateKey, StoredModEntry> _entries = new Dictionary<ModStateKey, StoredModEntry>();
         private readonly Dictionary<ModEntityQuotaKey, int> _entityKeyCounts = new Dictionary<ModEntityQuotaKey, int>();
         private readonly Dictionary<uint, long> _bytesByModId = new Dictionary<uint, long>();
+        // The row schema is already in SMA1/WAL. A byte total per (mod, schema), alongside the
+        // total per mod, makes both "matches all live rows" and mixed historical namespaces O(1).
+        private readonly Dictionary<ulong, long> _bytesByModSchema = new Dictionary<ulong, long>();
         private readonly Dictionary<uint, uint> _highWaterRevisionByMod = new Dictionary<uint, uint>();
         private readonly Dictionary<Guid, double> _parkedGameHoursByVessel = new Dictionary<Guid, double>();
         private long _totalBytes;
@@ -294,12 +298,44 @@ namespace SailwindCoop.WorldServer
         public bool TryGetScene(string sceneKey, uint modId, ushort keyId, out byte[] value, out uint revision)
             => TryGetRaw(new ModStateKey { ModId = modId, Scope = ModStateScope.Scene, KeyId = keyId, EntitySceneKey = ModIdHasher.SanitizeSceneKey(sceneKey) }, out value, out revision);
 
+        internal bool MatchesSchema(uint modId, ushort schema)
+        {
+            lock (SyncRoot)
+            {
+                _walTx?.EnsureCommittedCutLocked();
+                return MatchesSchemaLocked(modId, schema);
+            }
+        }
+
+        private static ulong SchemaKey(uint modId, ushort schema) => ((ulong)modId << 16) | schema;
+
+        private bool MatchesSchemaLocked(uint modId, ushort schema) =>
+            schema != 0 && (!_bytesByModId.TryGetValue(modId, out long total) ||
+                _bytesByModSchema.TryGetValue(SchemaKey(modId, schema), out long same) && same == total);
+
+        // In the hosted world both predicates use SyncRoot, including the admission that publishes a cohort.
+        // Persisted rows alone cannot protect an active namespace before its first write.
+        internal Func<uint, ushort, bool> MatchesActiveSchema;
+        private bool MatchesWritableSchemaLocked(uint modId, ushort schema) =>
+            MatchesSchemaLocked(modId, schema) && (MatchesActiveSchema?.Invoke(modId, schema) ?? true);
+
+        private bool RejectSchemaLocked(ModStateWriteMsg msg, ushort schema, out OperationReceiptMsg failure)
+        {
+            failure = MatchesWritableSchemaLocked(msg.ModId, schema) ? null :
+                MakeReceipt(msg.ClientRequestGuid, OperationReceiptStatus.Rejected, "Stored mod state or active peers use another schema.");
+            return failure != null;
+        }
+
+        // The legacy, untyped server state API writes schema 1 unless its plugin declares an endpoint.
+        private ushort ServerSchema(uint modId) => _plugins != null && _plugins.HasEndpoint(modId, out ushort schema) ? schema : (ushort)1;
+
         private bool TryGetRaw(ModStateKey key, out byte[] value, out uint revision)
         {
             lock (SyncRoot)
             {
                 _walTx?.EnsureCommittedCutLocked();
-                if (_entries.TryGetValue(key, out StoredModEntry existing) && !existing.Deleted)
+                if (MatchesWritableSchemaLocked(key.ModId, ServerSchema(key.ModId)) &&
+                    _entries.TryGetValue(key, out StoredModEntry existing) && !existing.Deleted)
                 {
                     value = (byte[])(existing.Value ?? Array.Empty<byte>()).Clone();
                     revision = existing.Revision;
@@ -372,6 +408,12 @@ namespace SailwindCoop.WorldServer
                 _walTx?.EnsureCommittedCutLocked();
                 _wal?.EnsureNonMutatingReadIsClosed();
 
+                ushort schema = ServerSchema(modId);
+                if (!MatchesWritableSchemaLocked(modId, schema))
+                {
+                    error = "Stored mod state or active peers use another schema.";
+                    return false;
+                }
                 var stagedRevisions = new Dictionary<ModStateKey, uint>();
                 var stagedKeys = new Dictionary<ModStateKey, StagedKeyQuotaState>(ops.Count);
                 var stagedEntityDeltas = new Dictionary<ModEntityQuotaKey, int>(ops.Count);
@@ -429,7 +471,7 @@ namespace SailwindCoop.WorldServer
                     prepared.Add(new PreparedOp
                     {
                         Key = key,
-                        SchemaVersion = 1,
+                        SchemaVersion = schema,
                         Visibility = op.Visibility,
                         WritePolicy = op.WritePolicy,
                         Persistent = op.Persistent,
@@ -549,6 +591,8 @@ namespace SailwindCoop.WorldServer
             {
                 _walTx?.EnsureCommittedCutLocked();
                 _wal?.EnsureNonMutatingReadIsClosed();
+                ushort schema = ServerSchema(modId);
+                if (!MatchesWritableSchemaLocked(modId, schema)) return false;
                 ModStateKey key = CanonicalizeKey(modId, scope, keyId, entityGuid, entityUInt, sceneKey, out string canonError);
                 if (!string.IsNullOrEmpty(canonError))
                     return false;
@@ -573,7 +617,7 @@ namespace SailwindCoop.WorldServer
                         new PreparedOp
                         {
                             Key = key,
-                            SchemaVersion = 1,
+                            SchemaVersion = schema,
                             Visibility = visibility,
                             WritePolicy = writePolicy,
                             Persistent = persistent,
@@ -591,7 +635,7 @@ namespace SailwindCoop.WorldServer
                 {
                     newRevision = ApplySingleMutationLocked(
                         key,
-                        schemaVersion: 1,
+                        schemaVersion: schema,
                         visibility,
                         writePolicy,
                         persistent,
@@ -707,6 +751,7 @@ namespace SailwindCoop.WorldServer
                 {
                     _walTx?.EnsureCommittedCutLocked();
                     _wal?.EnsureNonMutatingReadIsClosed();
+                    if (RejectSchemaLocked(msg, modSchema, out receipt)) return false;
                     if (TryGetCachedExternalReceiptLocked(playerId, msg.ClientRequestGuid, nowUtcMs,
                         out OperationReceiptMsg found, out ushort foundOpKind) &&
                         foundOpKind == (ushort)WalOpKind.ModStateTransaction)
@@ -744,6 +789,7 @@ namespace SailwindCoop.WorldServer
                 {
                     _walTx?.EnsureCommittedCutLocked();
                     _wal?.EnsureNonMutatingReadIsClosed();
+                    if (RejectSchemaLocked(msg, modSchema, out receipt)) return false;
                     byte[] preHookHash = durableWal && msg.ClientRequestGuid != Guid.Empty
                         ? ComputeCanonicalRequestHashLocked(msg.ModId, msg.Ops)
                         : null;
@@ -802,6 +848,7 @@ namespace SailwindCoop.WorldServer
             {
                 _walTx?.EnsureCommittedCutLocked();
                 _wal?.EnsureNonMutatingReadIsClosed();
+                if (RejectSchemaLocked(msg, modSchema, out receipt)) return false;
                 byte[] requestHash = durableWal && msg.ClientRequestGuid != Guid.Empty
                     ? ComputeCanonicalRequestHashLocked(msg.ModId, msg.Ops)
                     : null;
@@ -901,7 +948,8 @@ namespace SailwindCoop.WorldServer
             bool senderIsBubbleLeader, uint senderBubbleEpoch, ModStateWriteMsg msg, ushort modSchema,
             bool durableWal, HashSet<ModStateWriteOp> creatingRows, out List<PreparedOp> prepared, out OperationReceiptMsg receipt)
         {
-            receipt = null;
+            prepared = null;
+            if (RejectSchemaLocked(msg, modSchema, out receipt)) return false;
             // Stage validation across all operations atomically before mutating state or high-water revisions
             var stagedRevisions = new Dictionary<ModStateKey, uint>();
             var stagedMeta = new Dictionary<ModStateKey, KeyValuePair<ModVisibility, ModWritePolicy>>();
@@ -1087,7 +1135,6 @@ namespace SailwindCoop.WorldServer
             double elapsedGameHours = 0.0,
             double elapsedRealSeconds = 0.0)
         {
-            var matchedMods = BuildModIdSet(viewerMods);
             var list = new List<ModStateDeltaEntry>();
             if (systemPeerEntries != null)
             {
@@ -1098,6 +1145,7 @@ namespace SailwindCoop.WorldServer
             lock (SyncRoot)
             {
                 _walTx?.EnsureCommittedCutLocked();
+                var matchedMods = CompatibleModIdsLocked(viewerMods);
                 var bubbleVesselIds = new HashSet<Guid>();
                 if (viewerBubble != null)
                 {
@@ -1151,12 +1199,12 @@ namespace SailwindCoop.WorldServer
             if (targetBoatIndices == null || targetBoatIndices.Count == 0)
                 return new List<ModStateBaselineMsg>();
 
-            var matchedMods = BuildModIdSet(viewerMods);
             var list = new List<ModStateDeltaEntry>();
 
             lock (SyncRoot)
             {
                 _walTx?.EnsureCommittedCutLocked();
+                var matchedMods = CompatibleModIdsLocked(viewerMods);
                 var vesselIds = new HashSet<Guid>();
                 for (int i = 0; i < targetBoatIndices.Count; i++)
                 {
@@ -1467,6 +1515,7 @@ namespace SailwindCoop.WorldServer
                         _entries.Clear();
                         _entityKeyCounts.Clear();
                         _bytesByModId.Clear();
+                        _bytesByModSchema.Clear();
                         _highWaterRevisionByMod.Clear();
                         _parkedGameHoursByVessel.Clear();
                         _totalBytes = 0L;
@@ -1526,6 +1575,7 @@ namespace SailwindCoop.WorldServer
                     _entries.Clear();
                     _entityKeyCounts.Clear();
                     _bytesByModId.Clear();
+                    _bytesByModSchema.Clear();
                     _highWaterRevisionByMod.Clear();
                     _parkedGameHoursByVessel.Clear();
                     _totalBytes = 0L;
@@ -2263,6 +2313,8 @@ namespace SailwindCoop.WorldServer
         {
             int cost = entry.ByteCost;
             _totalBytes += cost;
+            ulong schema = SchemaKey(entry.Key.ModId, entry.SchemaVersion);
+            _bytesByModSchema[schema] = (_bytesByModSchema.TryGetValue(schema, out long bytes) ? bytes : 0L) + cost;
             _bytesByModId[entry.Key.ModId] = (_bytesByModId.TryGetValue(entry.Key.ModId, out long prev) ? prev : 0L) + cost;
             var ek = new ModEntityQuotaKey
             {
@@ -2279,6 +2331,9 @@ namespace SailwindCoop.WorldServer
         {
             int cost = entry.ByteCost;
             _totalBytes = Math.Max(0L, _totalBytes - cost);
+            ulong schema = SchemaKey(entry.Key.ModId, entry.SchemaVersion);
+            long left = _bytesByModSchema[schema] - cost;
+            if (left == 0) _bytesByModSchema.Remove(schema); else _bytesByModSchema[schema] = left;
             if (_bytesByModId.TryGetValue(entry.Key.ModId, out long prev))
             {
                 long next = prev - cost;
@@ -2300,7 +2355,7 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private static bool HasNegotiatedMod(ModRegistrationRecord[] list, uint modId, out ushort schemaVersion)
+        internal static bool HasNegotiatedMod(ModRegistrationRecord[] list, uint modId, out ushort schemaVersion)
         {
             if (list != null)
             {
@@ -2317,14 +2372,14 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
-        private static HashSet<uint> BuildModIdSet(ModRegistrationRecord[] mods)
+        private HashSet<uint> CompatibleModIdsLocked(ModRegistrationRecord[] mods)
         {
             var set = new HashSet<uint>();
             if (mods != null)
             {
                 for (int i = 0; i < mods.Length; i++)
                 {
-                    if (mods[i] != null && mods[i].ModId != 0u)
+                    if (mods[i] != null && mods[i].ModId != 0u && MatchesSchemaLocked(mods[i].ModId, mods[i].SchemaVersion))
                         set.Add(mods[i].ModId);
                 }
             }

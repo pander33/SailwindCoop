@@ -248,6 +248,19 @@ namespace SailwindCoop.WorldServer
                     bool adapterRuns = SynchronizesItself(c) && IsAdapterRunByAnotherPlayer(playerId, c.ModGuid);
                     statuses[i] = ModWorldPolicy.Resolve(pinnedByGuid.ContainsKey(c.ModGuid) || IsAssignedByServer(c, cfg),
                         c.Requirement, !adapterRuns && (!running || ModRecordMatches(active, c, out _)));
+                    // An optional mod may differ in features, but its shared bytes have only one schema.
+                    // A dry-run never becomes a reference: only an admitted, active player or stored rows do.
+                    if ((running && active.SchemaVersion != c.SchemaVersion) ||
+                        (MatchesStateSchema != null && !MatchesStateSchema(c.ModId, c.SchemaVersion)))
+                    {
+                        if (statuses[i] == ModWorldStatus.Required)
+                        {
+                            reason = RejectReason.ModVersionMismatch;
+                            detail = FormatRequiredModProblem("Schema mismatch with existing world state or active mod", c);
+                            return false;
+                        }
+                        statuses[i] = ModWorldStatus.Inactive;
+                    }
                     if (adapterRuns && statuses[i] == ModWorldStatus.Required)
                     {
                         reason = RejectReason.ModVersionMismatch;
@@ -582,6 +595,29 @@ namespace SailwindCoop.WorldServer
 
             // This classification is owned by the server, not by an arbitrary ClientOptional
             // registration. Limit external mods to known releases with no shared simulation.
+            const string herald = "com.pander33.sailwind.heraldchat";
+            const string fireworks = "com.pander33.sailwind.newyearfireworks";
+            bool currentHerald = string.Equals(entry.Guid, herald, StringComparison.OrdinalIgnoreCase) &&
+                (entry.Version == "0.1.3" || entry.Version == "0.1.4");
+            if (currentHerald || (string.Equals(entry.Guid, fireworks, StringComparison.OrdinalIgnoreCase) && entry.Version == "1.0.1"))
+            {
+                bool foundBase = false;
+                foreach (var registration in registrations ?? Array.Empty<ModRegistrationRecord>())
+                {
+                    bool isBase = string.Equals(entry.Guid, registration?.ModGuid?.Trim(), StringComparison.OrdinalIgnoreCase);
+                    if (!isBase && !(currentHerald && string.Equals(ScopedPageMirrorWire.ModGuid,
+                            registration?.ModGuid?.Trim(), StringComparison.OrdinalIgnoreCase)))
+                        continue; // Required World Content has its own GUID and admission check.
+                    if (registration.Requirement != ModRequirementPolicy.ClientOptional || registration.SchemaVersion != 1 ||
+                        registration.ModVersion != entry.Version || registration.ConfigFingerprint != 0 || registration.PrefabFingerprint != 0 ||
+                        registration.ModId != ModIdHasher.ComputeModId(registration.ModGuid) ||
+                        registration.Flags != (ModScopeWire.ScopeAwareRegistration | ModWorldOperationWire.RegistrationFlag))
+                        return false;
+                    foundBase |= isBase;
+                }
+                return foundBase;
+            }
+
             bool knownOptional =
                 string.Equals(entry.Guid, ModCapabilityMap.HelmVrGuid, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(entry.Guid, "com.DogEggz.sailwind.freecameraandcollision", StringComparison.OrdinalIgnoreCase) ||

@@ -83,7 +83,8 @@ namespace SailwindCoop.WorldServer
                         !target.SupportsMissionPortPolicy) continue;
                     if (e.ModId != ModStateStore.SystemPeerDirectoryModId &&
                         e.ModId != SystemServerEndpointsModId &&
-                        !HasModId(target.ModApis, e.ModId))
+                        (!ModStateStore.HasNegotiatedMod(target.ModApis, e.ModId, out ushort targetSchema) ||
+                         targetSchema != e.SourceSchema || !ModApi.MatchesSchema(e.ModId, targetSchema)))
                         continue;
 
                     if (e.Visibility == ModVisibility.OwnerOnly)
