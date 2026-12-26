@@ -333,21 +333,34 @@ namespace SailwindCoop.WorldServer
                     }
                 }
 
+                // Plan the same pin set on dry-run and commit. The admission cut can create
+                // one SMC3 (inventory and API pins share it), HAM2, and one NMC1 per new map.
+                // Budget them together before any is written, not as independent one-slot tests.
+                int firstNewPin = pins.Count;
+                int newSlots = HammockSaveLedger.NeedsReservation(_db, capabilities) ? 1 : 0;
+                for (int i = 0; i < validatedList.Count && pins.Count < HelloExtMsg.MaxClientModApis; i++)
+                {
+                    ModRegistrationRecord c = validatedList[i];
+                    if (statuses[i] != ModWorldStatus.Required || pinnedByGuid.ContainsKey(c.ModGuid) || IsWorldContentRegistration(c)) continue;
+                    ModRegistrationRecord pin = c.Clone();
+                    pin.Flags &= ~PinFollowsConfigFlag;
+                    if (ConfigNames(cfg, c.ModGuid)) pin.Flags |= PinFollowsConfigFlag;
+                    pins.Add(pin);
+                    if (NeedsNativeWitness(pin) && !_db.Sidecars.ContainsKey(NativeWitnessKey(pin.ModId))) newSlots++;
+                }
+                bool pinsChanged = !_hasPinnedModApis || pins.Count != firstNewPin || firstNewPin != _pinnedModApis.Length;
+                if ((pinsChanged || (cfg.PinFirstClientMods && !_hasPinnedCaps)) && !_db.Sidecars.ContainsKey(SidecarPinnedCaps)) newSlots++;
+                if (newSlots > 0 && !CheckpointWriter.HasSidecarRoom(_db, newSlots))
+                {
+                    reason = RejectReason.SessionLocked;
+                    detail = "Not enough checkpoint sidecar capacity for the joining client's mod requirements.";
+                    return false;
+                }
+
                 if (commitSessionPins)
                 {
-                    bool pinsChanged = !_hasPinnedModApis || pins.Count != _pinnedModApis.Length;
-                    for (int i = 0; i < validatedList.Count && pins.Count < HelloExtMsg.MaxClientModApis; i++)
-                    {
-                        ModRegistrationRecord c = validatedList[i];
-                        // World Content keeps its own catalog reference.
-                        if (statuses[i] != ModWorldStatus.Required || pinnedByGuid.ContainsKey(c.ModGuid) || IsWorldContentRegistration(c)) continue;
-                        ModRegistrationRecord pin = c.Clone();
-                        pin.Flags &= ~PinFollowsConfigFlag;
-                        if (ConfigNames(cfg, c.ModGuid)) pin.Flags |= PinFollowsConfigFlag;
-                        pins.Add(pin);
-                        if (NeedsNativeWitness(pin)) _db.Sidecars[NativeWitnessKey(pin.ModId)] = NativeWitness(pin);
-                        pinsChanged = true;
-                    }
+                    for (int i = firstNewPin; i < pins.Count; i++)
+                        if (NeedsNativeWitness(pins[i])) _db.Sidecars[NativeWitnessKey(pins[i].ModId)] = NativeWitness(pins[i]);
                     if (pinsChanged)
                     {
                         foreach (var old in _pinnedModApis)
@@ -627,6 +640,13 @@ namespace SailwindCoop.WorldServer
             {
                 if (!_hasPinnedCaps)
                 {
+                    if (!_db.Sidecars.ContainsKey(SidecarPinnedCaps) && !CheckpointWriter.HasSidecarRoom(_db,1))
+                    {
+                        reason = RejectReason.SessionLocked;
+                        detail = "Not enough checkpoint sidecar capacity for the joining client's mod inventory.";
+                        pinnedMods = GetPinnedCapabilities();
+                        return false;
+                    }
                     if (commitPins)
                     {
                         // Filter only newly created inventory pins, not historical SMC3 records.

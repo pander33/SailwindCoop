@@ -17,6 +17,58 @@ internal static partial class Program
             if (ready) row.Flags |= NativeContentAdmission.LiveFlareStock;
             return row;
         }
+        Test("Content admission: aggregate checkpoint room before committing mixed mod requirements", () =>
+        {
+            foreach (bool seedPins in new[] { true, false })
+            {
+                string name = "content-mixed-cap-" + seedPins;
+                var tx = new ModApiSmokeTransport();
+                var cfg = new ServerConfig { WorldId=name, WorldName=name, Port=0, UseRealStarterWorld=false,
+                    ShareMods=false, PinFirstClientMods=true };
+                var maps = Enumerable.Range(1, seedPins ? 1 : 2).Select(i =>
+                    MakeModRec("content.fixture.map" + i, ModRequirementPolicy.WorldCritical, prefabFp:(uint)(200 + i))).ToArray();
+                var caps = maps.Select(m => V5Cap(m.ModGuid)).Concat(new[]{ V5Cap(HammockSaveLedger.Guid) }).ToArray();
+                cfg.RequiredModGuids.AddRange(maps.Select(m => m.ModGuid));
+                using var host = V5Host(tempRoot, tx, null, cfg);
+                try
+                {
+                    if (seedPins)
+                        Assert(host.ModCompat.EvaluateClientModApis(Guid.Empty, Array.Empty<ModRegistrationRecord>(),
+                            new ServerConfig(), null, true, out _, out _, out _), "seed existing SMC3");
+                    var id = IdentityCrypto.GenerateIdentity();
+                    host.Economy.EnsurePlayerCreated(id.PlayerId, "budget", "", 1000L).SupportKind = SupportAnchorKind.Shore;
+                    int needed = maps.Length + 1 + (seedPins ? 0 : 1);
+                    int fill=0;
+                    while (CheckpointWriter.HasSidecarRoom(host.Database, needed))
+                        host.Database.Sidecars.Add("budget-fixture-" + fill++, Array.Empty<byte>());
+                    Assert(CheckpointWriter.HasSidecarRoom(host.Database, needed-1), "one slot short on a valid checkpoint");
+                    var before = host.Database.Sidecars.ToDictionary(kv => kv.Key, kv => kv.Value.ToArray());
+                    var saved = host.Checkpoints.WriteCheckpoint(host.Database.CloneSnapshot(), Array.Empty<OperationReceiptRecord>());
+                    bool Join(uint sid) => AuthenticateModClient(host, tx, sid, id, "budget", maps, out _, caps,
+                        finishScopedBootstrap: () => { }) != 0;
+                    Assert(!Join(601), "combined HAM2, mapped pin witnesses and SMC3 must reject insufficient checkpoint room");
+                    Assert(!host.ModCompat.TryGetPinnedCapabilities(out _) && host.ModCompat.GetPinnedModApisSnapshot().Length == 0 &&
+                        before.Count == host.Database.Sidecars.Count &&
+                        before.All(kv => host.Database.Sidecars.TryGetValue(kv.Key, out var bytes) && bytes.SequenceEqual(kv.Value)) &&
+                        CheckpointWriter.HasSidecarRoom(host.Database,0), "rejection left no partial pins, witness or ledger");
+                    Assert(host.Checkpoints.TryLoadLatestValid(out var oldCut, out _, out var current) &&
+                        current.Generation == saved.Generation && !oldCut.Sidecars.ContainsKey(HammockSaveLedger.Key),
+                        "refusal leaves the last published checkpoint untouched");
+                    Assert(host.Database.Sidecars.Remove("budget-fixture-" + --fill), "free one test slot");
+                    Assert(Join(602) && host.ModCompat.GetPinnedModApisSnapshot().Length == maps.Length &&
+                        host.Database.Sidecars.ContainsKey(HammockSaveLedger.Key) &&
+                        !CheckpointWriter.HasSidecarRoom(host.Database,1) && CheckpointWriter.HasSidecarRoom(host.Database,0),
+                        "exact budget admits one new witness per map and the shared ledger/pin keys once");
+                    Assert(Join(603) && CheckpointWriter.HasSidecarRoom(host.Database,0),
+                        "reconnect reuses existing witnesses, SMC3 and HAM2 at capacity");
+                    var accepted = host.Checkpoints.WriteCheckpoint(host.Database.CloneSnapshot(), Array.Empty<OperationReceiptRecord>());
+                    Assert(host.Checkpoints.TryLoadLatestValid(out var newCut, out _, out current) && current.Generation == accepted.Generation &&
+                        new ServerModCompatCoordinator(newCut,cfg).GetPinnedModApisSnapshot().Length == maps.Length &&
+                        newCut.Sidecars.ContainsKey(HammockSaveLedger.Key), "accepted exact-fit checkpoint reopens with its pins and ledger");
+                }
+                finally { host.SimulateCrashDispose(); }
+            }
+        });
         Test("Content admission: Signal Flares declaration alone cannot enable supplies", () =>
         {
             var cfg = new ServerConfig { AddSignalFlaresConsumablesToWorld = true };
