@@ -593,7 +593,8 @@ namespace SailwindCoop.Runtime
                 if (Plugin.Cfg != null && Plugin.Cfg.CrestExtendedPrewarm.Value &&
                     (ack.ServerFlags & (uint)HelloExtServerFlags.CrestVisualPrewarm) != 0u)
                     requestedMode |= HelloExtMsg.ModeFlagCrestVisual;
-                if ((ack.ServerFlags & (uint)HelloExtServerFlags.WorldContent) != 0u)
+                bool worldContent = (ack.ServerFlags & (uint)HelloExtServerFlags.WorldContent) != 0u;
+                if (worldContent)
                     requestedMode |= HelloExtMsg.ModeFlagWorldContent;
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.StampedNpcBoats) != 0u)
                     requestedMode |= HelloExtMsg.ModeFlagStampedNpcBoats;
@@ -775,7 +776,8 @@ namespace SailwindCoop.Runtime
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.CargoPriceGrid) != 0u &&
                     EconomyOverhaulCompat.TryCargoPilotIdentity(out cargoAssembly, out cargoSettings))
                     requestedMode |= HelloExtMsg.ModeFlagCargoPriceGrid;
-                _offeredNativeModRows = SailwindCoop.ModApi.ModApiRuntime.BuildHandshakeRecords();
+                _offeredNativeModRows = NativeContentAdmission.SelectRegistrationsForWorldContent(
+                    SailwindCoop.ModApi.ModApiRuntime.BuildHandshakeRecords(), worldContent);
                 Send(new HelloExtMsg
                 {
                     ProtocolVersion = Protocol.Version,

@@ -9,6 +9,7 @@ internal static partial class Program
 {
     private static void RunContentAdmissionTests(string tempRoot)
     {
+        RunNoCatalogContentAdmissionTests(tempRoot);
         ModRegistrationRecord Stock(bool ready)
         {
             var row = MakeModRec(ModConsumable.ModGuid, ModRequirementPolicy.WorldCritical, ModConsumable.Schema,

@@ -15,6 +15,7 @@ internal static partial class Program
         Test("Mod API v5 F8: recent outcomes and queue counts are private to the admitted session", VerifyModApiV5DiagnosticPrivacy);
         Test("Mod API v5 F8: item ownership is sampled by the regular scope tick, never by opening the UI", VerifyModApiV5DiagnosticItemSample);
         Test("Mod API v5: the Embedded host's own mods become the world's requirements", VerifyModApiV5HostRequirements);
+        Test("World Content admission: no catalog omits only marked packages from 105 and synthesized host requirements", VerifyNoCatalogContentOffer);
         Test("Mod API v5: a built-in adapter yields to a self-synchronizing or inactive mod", VerifyModApiV5AdapterYield);
         Test("Mod API v5: one player is responsible for world, place, vessel and item state", VerifyModApiV5Scopes);
         Test("Mod API v5: a state binding saves, catches up and gives way to the server", VerifyModApiV5Binding);
@@ -106,7 +107,7 @@ internal static partial class Program
             V5Array(capType, Cap("com.smoke.symmetric", "1.2.0"), Cap("com.smoke.optional", "1.0.0"), Cap("com.smoke.critical", "2.0.0"),
                 Cap("com.raddude.climate", "3.0.0"), Cap("com.skeptic043.sailwind.voyagerecorder", "1.0.0"), Cap("com.smoke.unregistered", "1.0.0")),
             V5Array(regType, Reg("com.smoke.symmetric", 1), Reg("com.smoke.optional", 0), Reg("com.smoke.critical", 2),
-                Reg("com.raddude.climate", 2), Reg("com.skeptic043.sailwind.voyagerecorder", 2), Reg("com.smoke.other-guid", 2)),
+                Reg("com.raddude.climate", 2), Reg("com.skeptic043.sailwind.voyagerecorder", 2), Reg("com.smoke.other-guid", 2)), true,
         })).Cast<string>().ToArray();
 
         Assert(result.Contains("com.smoke.symmetric@1.2.0") && result.Contains("com.smoke.critical@2.0.0"),
@@ -116,6 +117,53 @@ internal static partial class Program
         Assert(!result.Any(r => r.Contains("optional") || r.Contains("voyagerecorder") || r.Contains("unregistered")),
             "Optional, purely local and unregistered mods are not required: " + string.Join(", ", result));
     });
+
+    private static void VerifyNoCatalogContentOffer()
+    {
+        WithRuntimeAssembly(asm =>
+        {
+            Type row = asm.GetType("SailwindCoop.Net.ModRegistrationRecord", true);
+            Type cap = asm.GetType("SailwindCoop.Net.ModCapabilityEntry", true);
+            Type admission = asm.GetType("SailwindCoop.Net.NativeContentAdmission", true);
+            MethodInfo select = admission.GetMethod("SelectRegistrationsForWorldContent", V5Static);
+            var host = asm.GetType("SailwindCoop.Runtime.EmbeddedHostController", true);
+            MethodInfo requirements = host.GetMethod("BuildHostRequiredMods", V5Static, null,
+                new[] { cap.MakeArrayType(), row.MakeArrayType(), typeof(bool) }, null);
+            const string baseGuid = "com.pander33.sailwind.heraldchat";
+            const string mirror = baseGuid + ".page-view";
+            const string package = baseGuid + ".content";
+            const string flares = "com.pander33.sailwind.signalflares";
+            object Reg(string guid, byte policy, uint flags) =>
+                V5New(row, "ModGuid", guid, "ModVersion", "1.0.0", "Requirement", policy, "Flags", flags);
+            Array installed = V5Array(row, Reg(baseGuid,0,0), Reg(mirror,0,0), Reg(package,2,0x10080u),
+                Reg(flares,2,0x18000u), Reg("fixture.exact.map",2,0x14000u));
+            Array caps = V5Array(cap, V5New(cap,"Guid",baseGuid,"Version","0.1.4"), V5New(cap,"Guid",flares,"Version","1.1.0"));
+            string GuidOf(object r) => (string)row.GetField("ModGuid").GetValue(r);
+            Assert(select != null && requirements != null, "client offer and host requirement policy must both accept server catalog availability");
+            foreach (bool hasCatalog in new[]{ false, true })
+            {
+                var offered = (Array)select.Invoke(null, new object[]{ installed, hasCatalog });
+                var expected = installed.Cast<object>().Where(r=>hasCatalog || GuidOf(r) != package);
+                Assert(offered.Cast<object>().SequenceEqual(expected), "only marked World Content omitted for absent catalog; legacy proof ignored");
+                var names = ((IEnumerable)requirements.Invoke(null,new object[]{ caps,installed,hasCatalog })).Cast<string>().ToArray();
+                Assert(names.Contains(package+"@1.0.0") == hasCatalog && names.Contains(flares+"@1.1.0") &&
+                    names.Contains("fixture.exact.map@1.0.0") && !names.Any(s=>s.StartsWith(baseGuid) && s!=package+"@1.0.0"),
+                    "host synthesized requirements must follow the catalog, keep other required mods and leave optional base/mirror optional");
+            }
+            Assert(installed.Length == 5 && (uint)row.GetField("Flags").GetValue(installed.GetValue(2)) == 0x10080u,
+                "selection does not mutate registrations used to stage a content catalog");
+        });
+        using var module = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var client = module.MainModule.GetType("SailwindCoop.Runtime.DedicatedClientSession");
+        var mode0 = client.Methods.Single(m=>m.Name=="HandleHelloExtAck");
+        var hostType = module.MainModule.GetType("SailwindCoop.Runtime.EmbeddedHostController");
+        bool Calls(Mono.Cecil.MethodDefinition m,string name) =>
+            m.Body.Instructions.Any(i=>i.Operand is Mono.Cecil.MethodReference r && r.Name==name);
+        Assert(Calls(mode0,"SelectRegistrationsForWorldContent") && Calls(mode0,"OfferCatalog") &&
+            Calls(hostType.Methods.Single(m=>m.Name=="BuildHostRequiredMods"),"SelectRegistrationsForWorldContent") &&
+            Calls(hostType.Methods.Single(m=>m.Name=="PrepareServerConfig"),"Exists"),
+            "actual 105 path uses selection; host uses on-disk catalog presence");
+    }
 
     private static void VerifyModApiV5AdapterYield() => WithRuntimeAssembly(asm =>
     {

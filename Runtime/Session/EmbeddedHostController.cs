@@ -878,7 +878,8 @@ namespace SailwindCoop.Runtime
                 var retainedNative = !resetExistingWorld && !standaloneFreshSeed ?
                     cfg.RequiredModGuids?.FindAll(ServerModCompatCoordinator.IsImportedNativeRequirement) : null;
                 cfg.RequiredModGuids = BuildHostRequiredMods(
-                    DedicatedModCapabilities.CollectLocalCapabilities(null), ModApi.ModApiRuntime.BuildHandshakeRecords());
+                    DedicatedModCapabilities.CollectLocalCapabilities(null), ModApi.ModApiRuntime.BuildHandshakeRecords(),
+                    File.Exists(Path.Combine(worldDir, WorldContentCatalog.FileName)));
                 if (retainedNative != null)
                     foreach (var spec in retainedNative)
                         if (!cfg.RequiredModGuids.Exists(s => string.Equals(s, spec, StringComparison.OrdinalIgnoreCase))) cfg.RequiredModGuids.Add(spec);
@@ -889,7 +890,7 @@ namespace SailwindCoop.Runtime
 
         /// <summary>The host's installed mods decide what an Embedded world requires.</summary>
         internal static System.Collections.Generic.List<string> BuildHostRequiredMods(
-            ModCapabilityEntry[] caps, ModRegistrationRecord[] registrations)
+            ModCapabilityEntry[] caps, ModRegistrationRecord[] registrations, bool worldContent)
         {
             var required = new System.Collections.Generic.List<string>();
             var listed = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -901,7 +902,7 @@ namespace SailwindCoop.Runtime
                 required.Add(string.IsNullOrWhiteSpace(version) ? guid : guid + "@" + version.Trim());
             }
 
-            registrations = registrations ?? Array.Empty<ModRegistrationRecord>();
+            registrations = NativeContentAdmission.SelectRegistrationsForWorldContent(registrations, worldContent);
             foreach (ModCapabilityEntry cap in caps ?? Array.Empty<ModCapabilityEntry>())
                 if (cap != null && (ModSync.IsEmbeddedHostRequiredSimulationGuid(cap.Guid) || Array.Exists(registrations,
                     r => r != null && r.Requirement != ModRequirementPolicy.ClientOptional &&

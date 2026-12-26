@@ -41,6 +41,16 @@ namespace SailwindCoop.Net
             return rows;
         }
 
+        // A locally configured content package is dormant on a world that has no
+        // operator-owned catalog. Never rewrite its requirement or clear its marker:
+        // the complete declarations are still needed when importing/hosting a slot.
+        internal static ModRegistrationRecord[] SelectRegistrationsForWorldContent(ModRegistrationRecord[] registrations, bool worldContent)
+        {
+            registrations = registrations ?? Array.Empty<ModRegistrationRecord>();
+            return worldContent ? registrations : Array.FindAll(registrations, row =>
+                row == null || (row.Flags & ModConsumable.WorldContentRegistrationFlag) == 0);
+        }
+
         internal static bool Legacy(ModRegistrationRecord row) => row != null && (row.Flags & ExactLegacyMap) != 0;
         internal static bool LiveFlares(ModRegistrationRecord row) => ModConsumable.IsCompatible(row) &&
             (row.Flags & LiveFlareStock) != 0;
