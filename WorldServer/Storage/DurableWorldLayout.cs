@@ -30,6 +30,7 @@ namespace SailwindCoop.WorldServer
         DiceMatchesV1 = 65536,
         SwapLureV1 = 131072,
         SealCrateV1 = 262144,
+        AdminWorkbenchV1 = 524288,
     }
 
     /// <summary>
@@ -75,11 +76,12 @@ namespace SailwindCoop.WorldServer
             new FeatureStamp(DurableWorldFeatures.DiceMatchesV1, "DICE-MATCHES-1\n"),
             new FeatureStamp(DurableWorldFeatures.SwapLureV1, "SWAP-LURE-1\n"),
             new FeatureStamp(DurableWorldFeatures.SealCrateV1, "BF-SEAL-1\n"),
+            new FeatureStamp(DurableWorldFeatures.AdminWorkbenchV1, "ADMIN-WORKBENCH-1\n"),
         };
 
         // Features that may first be elected on an already playable world, in any order. The disk downgrade
         // fence may lead an older checkpoint by any of them, but never trail a checkpoint.
-        internal const DurableWorldFeatures Promotable = DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.DiceMatchesV1 | DurableWorldFeatures.SwapLureV1 | DurableWorldFeatures.SealCrateV1;
+        internal const DurableWorldFeatures Promotable = DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.DiceMatchesV1 | DurableWorldFeatures.SwapLureV1 | DurableWorldFeatures.SealCrateV1 | DurableWorldFeatures.AdminWorkbenchV1;
 
         internal static bool MarkerCovers(DurableWorldFeatures marker, DurableWorldFeatures checkpoint) =>
             (marker & checkpoint) == checkpoint && (marker & ~checkpoint & ~Promotable) == 0;

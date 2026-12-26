@@ -604,6 +604,9 @@ namespace SailwindCoop.WorldServer
         internal int EmbeddedCapacity => EmbeddedSessionLimit > 0 ? Math.Min(MaxClients, EmbeddedSessionLimit) : MaxClients;
         public string AdminToken = "";
         public List<string> AdminIds = new List<string>();
+        // Explicit identity-only, lower-privilege workbench grants; changes take effect at startup.
+        public List<string> AdminWorkbenchObserverIds = new List<string>();
+        public List<string> AdminWorkbenchTesterIds = new List<string>();
         public List<string> WhitelistIds = new List<string>();
         public List<string> BlacklistIds = new List<string>();
         public bool RequireVerifiedSteamIdentity;
@@ -772,6 +775,8 @@ namespace SailwindCoop.WorldServer
                 { "ItemOwnershipPolicy", ItemOwnershipPolicy.ToString() },
                 { "AllowSteamFriendJoin", AllowSteamFriendJoin },
                 { "AdminIds", AdminIds ?? new List<string>() },
+                { "AdminWorkbenchObserverIds", AdminWorkbenchObserverIds ?? new List<string>() },
+                { "AdminWorkbenchTesterIds", AdminWorkbenchTesterIds ?? new List<string>() },
                 { "WhitelistIds", WhitelistIds ?? new List<string>() },
                 { "BlacklistIds", BlacklistIds ?? new List<string>() },
                 { "WorldId", WorldId ?? "" },
@@ -949,6 +954,8 @@ namespace SailwindCoop.WorldServer
             cfg.Passcode = SimpleJson.GetString(map, "Passcode", cfg.Passcode);
             cfg.AdminToken = SimpleJson.GetString(map, "AdminToken", cfg.AdminToken);
             cfg.AdminIds = SimpleJson.GetStringList(map, "AdminIds");
+            cfg.AdminWorkbenchObserverIds = SimpleJson.GetStringList(map, "AdminWorkbenchObserverIds");
+            cfg.AdminWorkbenchTesterIds = SimpleJson.GetStringList(map, "AdminWorkbenchTesterIds");
             cfg.WhitelistIds = SimpleJson.GetStringList(map, "WhitelistIds");
             cfg.BlacklistIds = SimpleJson.GetStringList(map, "BlacklistIds");
             cfg.RequireVerifiedSteamIdentity = SimpleJson.GetBool(map, "RequireVerifiedSteamIdentity", cfg.RequireVerifiedSteamIdentity);

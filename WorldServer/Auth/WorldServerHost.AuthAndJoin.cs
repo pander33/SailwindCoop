@@ -287,6 +287,7 @@ namespace SailwindCoop.WorldServer
             _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new HelloExtAckMsg
             {
                 Mode = 0,
+                AdminWorkbenchV1 = true,
                 NativeRescueV2 = NativeRescueAdapterActive,
                 AtomicNativeShipyardV1 = Config.AtomicNativeShipyard,
                 NativeShipyardLeaseContinuity = Config.AtomicNativeShipyard && RequiresScopedAuthorityV1,
@@ -1281,6 +1282,7 @@ namespace SailwindCoop.WorldServer
             session.Routing.SupportsScopedItemStreams = (hello.CoreFeatures & HelloExtClientFeatures.ScopedItemStreamsV1) != 0;
             session.SupportsWorldContentScrollPresentation = session.OfferedWorldContentScrollPresentation &&
                 (flags & (uint)HelloExtServerFlags.WorldContent) != 0 && hello.RequestsWorldContentScrollPresentation;
+            session.SupportsAdminWorkbenchV1 = hello.AdminWorkbenchV1;
             session.SupportsBubbleModProducers = (hello.CoreFeatures & HelloExtClientFeatures.BubbleModProducers) != 0;
             if (session.SupportsBubbleModProducers) flags |= (uint)HelloExtServerFlags.BubbleModProducers;
             session.SupportsStampedNpcBoats = (hello.RequestedMode & HelloExtMsg.ModeFlagStampedNpcBoats) != 0;
@@ -1313,6 +1315,7 @@ namespace SailwindCoop.WorldServer
             _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new HelloExtAckMsg
             {
                 Mode = 1,
+                AdminWorkbenchV1 = session.SupportsAdminWorkbenchV1,
                 NativeRescueV2 = session.NativeRescue != null,
                 AtomicNativeShipyardV1 = Config.AtomicNativeShipyard,
                 NativeShipyardLeaseContinuity = Config.AtomicNativeShipyard && RequiresScopedAuthorityV1,

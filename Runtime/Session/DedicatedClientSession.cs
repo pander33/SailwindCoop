@@ -712,6 +712,7 @@ namespace SailwindCoop.Runtime
             EnteredAdminToken = "";
             LastAdminCommandResult = "";
             AdminReplies.Clear();
+            ResetAdminWorkbench();
             bool resetHouseScene = !SkipDiskStageForLocalHost && !InPlaceReconnectMode;
             try
             {
@@ -1091,6 +1092,14 @@ namespace SailwindCoop.Runtime
                     !IsModWorldOperationReceiptLane(channelNumber, deliveryMethod)) return;
                 if (msg is OperationReceiptMsg opReceipt && opReceipt.ClientRequestGuid != Guid.Empty)
                     Telemetry.CompleteOperation(opReceipt.ClientRequestGuid, opReceipt.Status);
+                if (msg is WorldAdminEnvelopeMsg workbench && AdminWorkbenchWire.IsSubtype(workbench.SubType))
+                {
+                    if (workbench.SubType == AdminWorkbenchWire.ReplySubtype && reader.EndOfData &&
+                        channelNumber == PeerExt.InteractiveChannel && deliveryMethod == DeliveryMethod.ReliableOrdered &&
+                        SupportsAdminWorkbenchV1 && HasPublishedWorldSession)
+                        AdminWorkbench.Receive(workbench);
+                    return; // Separate typed lane, not the legacy F8 reply history or replay buffers.
+                }
                 if (msg is WorldAdminEnvelopeMsg chartMsg && chartMsg.SubType == DeckChartWire.Subtype)
                 {
                     if (DeckCharts && channelNumber == PeerExt.MarketChannel && deliveryMethod == DeliveryMethod.ReliableOrdered)

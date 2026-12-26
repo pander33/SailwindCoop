@@ -616,6 +616,7 @@ namespace SailwindCoop.Runtime
                 var coreFeatures = cargoAge ? HelloExtClientFeatures.CargoStorageAge : HelloExtClientFeatures.None;
                 _offeredScopedItemStreams = ack.ScopedItemStreamsV1;
                 _offeredWorldContentScrollPresentation = ack.OffersWorldContentScrollPresentation;
+                _offeredAdminWorkbenchV1 = ack.AdminWorkbenchV1;
                 if (ack.AtomicStarterSetV1) coreFeatures |= HelloExtClientFeatures.AtomicStarterSetV1;
                 if (_offeredScopedItemStreams) coreFeatures |= HelloExtClientFeatures.ScopedItemStreamsV1;
                 string caulkCatalog = ack.DedicatedCaulkV1 && BoatDamagePatches.DedicatedCaulkReady ? NativeSailwindBuild.CaulkCatalogIdentity : "";
@@ -794,6 +795,7 @@ namespace SailwindCoop.Runtime
                     NativeWaterReceiptV3 = RequiresAtomicNativeWater,
                     StampedBoatState = SupportsStampedBoatState = ack.StampedBoatState,
                     WorldContentScrollPresentation = _offeredWorldContentScrollPresentation,
+                    AdminWorkbenchV1 = _offeredAdminWorkbenchV1,
                     NativeDomains = ack.NativeDomainContracts ?
                         ((_offeredCompleteNativeConsumption ? NativeDomainContract.Meals : 0) |
                         (RequiresAtomicNativeWater ? NativeDomainContract.Water : 0) |
@@ -891,6 +893,7 @@ namespace SailwindCoop.Runtime
             SupportsHandTransfers = _offeredHandTransfers && SupportsExactMoneyOffers && ack.HandTransfersV1;
             SupportsScopedItemStreams = _offeredScopedItemStreams && ack.ScopedItemStreamsV1;
             SupportsWorldContentScrollPresentation = _offeredWorldContentScrollPresentation && ack.WorldContentScrollPresentation;
+            SupportsAdminWorkbenchV1 = _offeredAdminWorkbenchV1 && ack.AdminWorkbenchV1;
             SupportsAtomicStarterSet = ack.AtomicStarterSetV1;
             if (ack.NativeConsumptionV1 != _offeredNativeConsumption)
             {
@@ -1085,6 +1088,7 @@ namespace SailwindCoop.Runtime
 
         private void HandleWorldAdminReply(WorldAdminEnvelopeMsg adminReply)
         {
+            if (AdminWorkbenchWire.IsSubtype(adminReply.SubType)) return; // only direct authenticated typed lane
             if (adminReply.SubType == (ushort)WorldAdminSubType.NativeOnsenPurchaseResultV1)
             {
                 ReceiveNativeOnsenReply(adminReply);

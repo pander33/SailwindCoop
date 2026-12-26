@@ -82,6 +82,7 @@ namespace SailwindCoop.WorldServer
 
         private void HandleAdminEnvelope(WorldClientSession session, WorldAdminEnvelopeMsg msg)
         {
+            if (AdminWorkbenchWire.IsSubtype(msg.SubType)) return; // typed route owns these numbers
             if (msg.SubType == (ushort)WorldAdminSubType.VanillaExchange)
             {
                 HandleVanillaExchange(session, msg);

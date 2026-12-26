@@ -21,6 +21,9 @@ namespace SailwindCoop.WorldServer
     public sealed class WorldClientSession
     {
         public uint SessionId;
+        internal bool SupportsAdminWorkbenchV1;
+        internal long AdminWorkbenchBudgetAtMs;
+        internal int AdminWorkbenchBudgetCount;
         internal uint LastScrollPresentationRequest; // per authenticated connection; not a durable item revision
         public uint NetId;
         public Guid PlayerId;

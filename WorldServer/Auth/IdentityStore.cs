@@ -621,6 +621,8 @@ namespace SailwindCoop.WorldServer
         private readonly HashSet<string> _whitelist;
         private readonly HashSet<string> _blacklist;
         private readonly HashSet<string> _admins;
+        private readonly HashSet<string> _workbenchObservers, _workbenchTesters;
+        internal ulong WorkbenchAclRevision { get; private set; } = 1;
         private readonly string _passcode;
         private readonly string _adminToken;
         private readonly bool _requireVerifiedSteamIdentity;
@@ -634,6 +636,8 @@ namespace SailwindCoop.WorldServer
             _whitelist = BuildNormalizedSet(config?.WhitelistIds);
             _blacklist = BuildNormalizedSet(config?.BlacklistIds);
             _admins = BuildNormalizedSet(config?.AdminIds);
+            _workbenchObservers = BuildNormalizedSet(config?.AdminWorkbenchObserverIds);
+            _workbenchTesters = BuildNormalizedSet(config?.AdminWorkbenchTesterIds);
             _passcode = config?.EffectivePasscode ?? "";
             _adminToken = config?.AdminToken ?? "";
             _requireVerifiedSteamIdentity = config?.RequireVerifiedSteamIdentity == true;
@@ -751,15 +755,16 @@ namespace SailwindCoop.WorldServer
 
         public void GrantAdmin(string playerOrPubKey)
         {
-            if (TryNormalizePersistentIdentifier(playerOrPubKey, out string normalized))
-                _admins.Add(normalized);
-            else if (!string.IsNullOrWhiteSpace(playerOrPubKey))
-                _admins.Add(playerOrPubKey.Trim());
+            bool changed = TryNormalizePersistentIdentifier(playerOrPubKey, out string normalized)
+                ? _admins.Add(normalized) : !string.IsNullOrWhiteSpace(playerOrPubKey) && _admins.Add(playerOrPubKey.Trim());
+            if (changed) WorkbenchAclRevision++;
         }
 
         public bool RevokeAdmin(string playerOrPubKey)
         {
-            return RemoveFromSet(_admins, playerOrPubKey);
+            bool changed = RemoveFromSet(_admins, playerOrPubKey);
+            if (changed) WorkbenchAclRevision++;
+            return changed;
         }
 
         public void AddWhitelist(string playerOrPubKey)
@@ -790,6 +795,16 @@ namespace SailwindCoop.WorldServer
         }
 
         internal bool HasAdmins => _admins.Count > 0;
+
+        internal AdminWorkbenchRole WorkbenchRole(Guid playerId, string pubKeyHex)
+        {
+            if (playerId == Guid.Empty || pubKeyHex?.Length != 64 || IsBanned(playerId, pubKeyHex))
+                return AdminWorkbenchRole.None;
+            if (MatchesSet(_admins, playerId, pubKeyHex)) return AdminWorkbenchRole.Operator;
+            if (MatchesSet(_workbenchTesters, playerId, pubKeyHex)) return AdminWorkbenchRole.Tester;
+            if (MatchesSet(_workbenchObservers, playerId, pubKeyHex)) return AdminWorkbenchRole.Observer;
+            return AdminWorkbenchRole.None;
+        }
 
         public bool IsAdmin(Guid playerId, string pubKeyHex = "", string suppliedToken = "")
         {
@@ -854,15 +869,16 @@ namespace SailwindCoop.WorldServer
 
         public void Ban(string playerOrSteamId)
         {
-            if (TryNormalizePersistentIdentifier(playerOrSteamId, out string normalized))
-                _blacklist.Add(normalized);
-            else if (!string.IsNullOrWhiteSpace(playerOrSteamId))
-                _blacklist.Add(playerOrSteamId.Trim());
+            bool changed = TryNormalizePersistentIdentifier(playerOrSteamId, out string normalized)
+                ? _blacklist.Add(normalized) : !string.IsNullOrWhiteSpace(playerOrSteamId) && _blacklist.Add(playerOrSteamId.Trim());
+            if (changed) WorkbenchAclRevision++;
         }
 
         public bool Unban(string playerOrPubKey)
         {
-            return RemoveFromSet(_blacklist, playerOrPubKey);
+            bool changed = RemoveFromSet(_blacklist, playerOrPubKey);
+            if (changed) WorkbenchAclRevision++;
+            return changed;
         }
 
         public bool IsBanned(Guid playerId, string pubKeyHex = "")

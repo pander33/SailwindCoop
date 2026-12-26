@@ -173,6 +173,13 @@ namespace SailwindCoop.WorldServer
             dispatcher.RegisterDecoded(MsgType.WorldAdminEnvelope, (in PacketDispatchContext ctx) =>
             {
                 var message = (WorldAdminEnvelopeMsg)ctx.Message;
+                if (AdminWorkbenchWire.IsSubtype(message.SubType))
+                {
+                    if (message.SubType == AdminWorkbenchWire.RequestSubtype && ctx.Method == DeliveryMethod.ReliableOrdered &&
+                        ctx.Channel == PeerExt.InteractiveChannel)
+                        _host.HandleAdminWorkbenchRequest(ctx.Session, message);
+                    return; // Never route either workbench direction to legacy token-based commands.
+                }
                 if (AtomicBoundMissionTransport.IsOurSubtype(message.SubType))
                 {
                     if (ctx.Method == DeliveryMethod.ReliableOrdered && ctx.Channel == PeerExt.MarketChannel)
