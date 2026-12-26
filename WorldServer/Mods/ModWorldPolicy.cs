@@ -128,10 +128,19 @@ namespace SailwindCoop.WorldServer
             {
                 if (pin == null || string.IsNullOrEmpty(pin.ModGuid)) continue;
                 bool named = ConfigNames(cfg, pin.ModGuid);
-                if ((pin.Flags & PinFollowsConfigFlag) != 0u && !named) continue;
+                // The Embedded host rebuilds RequiredModGuids from installed mods. Losing a plugin is
+                // not an explicit migration of old numeric items: an opaque pre-map pin or an exact
+                // legacy map survives until the operator explicitly releases it.
+                bool numeric = NativeContentAdmission.Legacy(pin) || (pin.PrefabFingerprint != 0 &&
+                    (pin.Flags & NativeContentAdmission.CatalogAware) == 0 && pin.ModId != ModConsumable.ModId &&
+                    pin.ModId != KemyNavigationWire.ModId && !SwapLureWire.IsCompatible(pin) && !SealCrateWire.IsCompatible(pin));
+                if ((pin.Flags & PinFollowsConfigFlag) != 0u && !named && !numeric) continue;
                 // The host's installed version decides an Embedded world, so an update there must not lock the host out.
                 if (named && IsWorldHost?.Invoke(playerId) == true && incoming.TryGetValue(pin.ModGuid, out var hosted) &&
-                    !ModRecordMatches(pin, hosted, out _) && !IsRunByAnotherPlayer(playerId, pin.ModId, out _)) continue;
+                    !ModRecordMatches(pin, hosted, out _) && pin.PrefabFingerprint == hosted.PrefabFingerprint &&
+                    NativeContentAdmission.Legacy(pin) == NativeContentAdmission.Legacy(hosted) &&
+                    !NativeContentAdmission.Legacy(pin) && (pin.PrefabFingerprint == 0 || (pin.Flags & NativeContentAdmission.CatalogAware) != 0) &&
+                    !IsRunByAnotherPlayer(playerId, pin.ModId, out _)) continue;
                 pins.Add(pin);
             }
             return pins;

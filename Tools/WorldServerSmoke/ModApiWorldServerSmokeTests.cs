@@ -182,7 +182,7 @@ internal static partial class Program
             SchemaVersion = schema,
             Requirement = policy,
             PrefabFingerprint = prefabFp,
-            Flags = 1u,
+            Flags = 1u | NativeContentAdmission.CatalogAware, // current client with an explicit author fingerprint
         };
     }
 

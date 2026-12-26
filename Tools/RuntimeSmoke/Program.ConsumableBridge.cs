@@ -317,6 +317,20 @@ internal static partial class Program
                 "a request, a broadcast, a scoped or an empty packet is no receipt");
         }));
 
+        Test("Content admission runtime: actual Signal Flares bridge declaration cannot advertise unbound stock", () => WithRuntimeAssembly(asm =>
+        {
+            var bridge = asm.GetType("SailwindCoop.ModApi.CoopModApiBridgeEntry", true);
+            uint id = (uint)bridge.GetMethod("RegisterMod").Invoke(null, new object[] {
+                "com.pander33.sailwind.signalflares", "Signal Flares", "1.1.0", (ushort)2, (byte)2, 0x53460208u });
+            Assert(id != 0, "exact schema-2 declaration");
+            var runtime = asm.GetType("SailwindCoop.ModApi.ModApiRuntime", true);
+            var rows = (Array)runtime.GetMethod("BuildHandshakeRecords", V5Static).Invoke(null, null);
+            var row = rows.Cast<object>().Single(r => (uint)r.GetType().GetField("ModId").GetValue(r) == id);
+            Assert((uint)row.GetType().GetField("PrefabFingerprint").GetValue(row) == 0 &&
+                ((uint)row.GetType().GetField("Flags").GetValue(row) & 0x8000u) == 0,
+                "registration without RegisterConsumablePrefabs must not advertise stock on a real built plugin");
+        }));
+
         Test("Signal Flares release version is independent of wire schema", () =>
         {
             using (var asm = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))

@@ -621,8 +621,7 @@ namespace SailwindCoop.ModApi
         {
             if (prefabs == null || !CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
                 return false;
-            handle.Entities.RegisterCustomPrefabs(handle, prefabs);
-            return true;
+            return ModApiRuntime.TryRegisterLegacyPrefabs(handle, prefabs);
         }
 
         public static bool IsBubbleLeader(string modGuid)

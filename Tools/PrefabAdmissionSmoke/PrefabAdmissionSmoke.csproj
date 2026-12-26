@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Sync/Items/SharedPrefabRegistry.cs" Link="SharedPrefabRegistry.cs" />
+    <Compile Include="../../Sync/Items/NativeContentBindings.cs" Link="NativeContentBindings.cs" />
+    <Compile Include="../../Net/Primitives/Crc32.cs" Link="Crc32.cs" />
+  </ItemGroup>
+</Project>

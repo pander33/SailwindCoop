@@ -247,6 +247,11 @@ namespace SailwindCoop.ModApi
             var directory = PrefabsDirectory.instance;
             if (requireDirectory && (directory == null || directory.directory == null))
                 throw new InvalidDataException("The native item directory is unavailable. Reload the exact mods before hosting.");
+            if (source.savedPrefabs.Any(row => row != null && KemyNavigationWire.IsPrefab(row.prefabIndex)) && !KemyNavigationCompat.Ready())
+                throw new InvalidDataException("This save contains Kemy's Navigation Tools. Install the matching Inclinometer.dll and navigation_suite_assets and reload the native item directory before hosting.");
+            if (source.savedPrefabs.Any(row => row != null && ModConsumable.IsPrefab(row.prefabIndex)) &&
+                (!HasConsumableRegistration(ModConsumable.ModGuid) || !LiveConsumableTemplates(_consumableTemplates)))
+                throw new InvalidDataException("This save contains Signal Flares supplies. Reload the eight matching Signal Flares item templates before hosting.");
             HostThisGameContentCatalog.RequireNativePrefabBindings(source.savedPrefabs.Select(row =>
                 row == null ? (int?)null : row.prefabIndex), id => ResolveHostThisGameNativePrefab(directory, id));
         }
@@ -277,8 +282,14 @@ namespace SailwindCoop.ModApi
                 // Include every approved content slot, not just existing save items: a
                 // fresh starter grant (e.g. Herald Scroll) needs its projection too.
                 var expected = ContentSlots.ToDictionary(p => p.Key, p => p.Value.Owner.Handle.ModGuid);
-                return SharedPrefabRegistry.CaptureHostThisGamePrefabApproval(PrefabsDirectory.instance,
-                    source.savedPrefabs.Select(row => row.prefabIndex), expected);
+                IEnumerable<int> requested = source.savedPrefabs.Select(row => row.prefabIndex);
+                if (HasConsumableRegistration(ModConsumable.ModGuid))
+                {
+                    if (!LiveConsumableTemplates(_consumableTemplates))
+                        throw new InvalidDataException("Reload all eight Signal Flares supply templates before hosting this game.");
+                    requested = requested.Concat(Enumerable.Range(ModConsumable.FirstBox, 8));
+                }
+                return SharedPrefabRegistry.CaptureHostThisGamePrefabApproval(PrefabsDirectory.instance, requested, expected);
             }
         }
 

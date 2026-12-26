@@ -83,12 +83,23 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        private static bool ExplicitlyRequiresBoxedFlares(ServerConfig cfg)
+        {
+            foreach (var spec in cfg.RequiredModGuids ?? new List<string>())
+            {
+                if (string.IsNullOrWhiteSpace(spec)) continue;
+                ParseRequiredSpec(spec, out string guid, out string version);
+                if (string.Equals(guid, ModConsumable.ModGuid, StringComparison.OrdinalIgnoreCase) && version != LegacySignalFlaresVersion) return true;
+            }
+            return false;
+        }
+
         private bool ValidateSignalFlaresRegistration(Dictionary<string, ModRegistrationRecord> incoming, out string detail)
         {
             detail = "";
             if (incoming.TryGetValue(ModConsumable.ModGuid, out var row))
             {
-                if (ModConsumable.IsCompatible(row)) return true;
+                if (NativeContentAdmission.LiveFlares(row)) return true;
                 // Prior visual-only clients may still join worlds without the boxed-item pin.
                 if (!_config.AddSignalFlaresConsumablesToWorld && row.SchemaVersion == 1 &&
                     row.Requirement == ModRequirementPolicy.ClientOptional &&

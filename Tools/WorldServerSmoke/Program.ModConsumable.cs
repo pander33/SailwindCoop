@@ -14,6 +14,7 @@ internal static partial class Program
         var mod = MakeModRec(ModConsumable.ModGuid, ModRequirementPolicy.WorldCritical, ModConsumable.Schema,
             ModConsumable.PrefabFingerprint, ModConsumable.ModVersion);
         mod.ConfigFingerprint = ModConsumable.ConfigFingerprint;
+        mod.Flags |= NativeContentAdmission.LiveFlareStock;
         var a = IdentityCrypto.GenerateIdentity();
         var b = IdentityCrypto.GenerateIdentity();
         var transport = new ModApiSmokeTransport();
@@ -100,6 +101,7 @@ internal static partial class Program
         var mod = MakeModRec(ModConsumable.ModGuid, ModRequirementPolicy.WorldCritical, ModConsumable.Schema,
             ModConsumable.PrefabFingerprint, ModConsumable.ModVersion);
         mod.ConfigFingerprint = ModConsumable.ConfigFingerprint;
+        mod.Flags |= NativeContentAdmission.LiveFlareStock;
         var position = EconomyEngine.MerchantAnchor(0);
 
         ModConsumable.Reply Submit(WorldServerHost host, ModApiSmokeTransport transport, uint session, ModConsumable.Request request)
@@ -211,6 +213,7 @@ internal static partial class Program
         var mod = MakeModRec(ModConsumable.ModGuid, ModRequirementPolicy.WorldCritical, ModConsumable.Schema,
             ModConsumable.PrefabFingerprint, ModConsumable.ModVersion);
         mod.ConfigFingerprint = ModConsumable.ConfigFingerprint;
+        mod.Flags |= NativeContentAdmission.LiveFlareStock;
         var position = EconomyEngine.MerchantAnchor(0);
         var config = new ServerConfig
         {

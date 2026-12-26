@@ -14,6 +14,7 @@ internal static partial class Program
         var flare = MakeModRec(ModConsumable.ModGuid, ModRequirementPolicy.WorldCritical, ModConsumable.Schema,
             ModConsumable.PrefabFingerprint, ModConsumable.ModVersion);
         flare.ConfigFingerprint = ModConsumable.ConfigFingerprint;
+        flare.Flags |= NativeContentAdmission.LiveFlareStock;
         var legacy = MakeModRec(ModConsumable.ModGuid, ModRequirementPolicy.ClientOptional);
         var oldCap = new ModCapabilityEntry { Guid = ModConsumable.ModGuid, Version = "1.0.0" };
         var newCap = new ModCapabilityEntry { Guid = ModConsumable.ModGuid, Version = ModConsumable.ModVersion };

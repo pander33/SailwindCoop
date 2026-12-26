@@ -329,8 +329,8 @@ namespace SailwindCoop.ModApi
         public void RegisterCustomPrefabs(ICoopModHandle mod, IEnumerable<GameObject> prefabs)
         {
             if (mod == null) throw new ArgumentNullException(nameof(mod));
-            uint fingerprint = SharedPrefabRegistry.RegisterCustomModPrefabs(mod.ModGuid, prefabs);
-            ModApiRuntime.UpdatePrefabFingerprint(mod.ModId, fingerprint);
+            if (!ModApiRuntime.TryRegisterLegacyPrefabs(mod, prefabs))
+                throw new InvalidOperationException("The native prefab catalog is invalid, conflicts with another binding, or is already in use.");
         }
     }
 }

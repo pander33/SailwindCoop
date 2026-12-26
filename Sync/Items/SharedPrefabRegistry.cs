@@ -10,8 +10,13 @@ namespace SailwindCoop.Sync
 {
     internal static class SharedPrefabRegistry
     {
-        private static readonly Dictionary<string, List<string>> CustomPrefabNamesByMod =
-            new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        // Persist identities rather than reading a changed/destroyed template to infer its old mapping.
+        private sealed class Binding
+        {
+            internal string Owner, Key, ItemType;
+            internal bool WorldContent;
+        }
+        private static readonly Dictionary<int, Binding> Bindings = new Dictionary<int, Binding>();
         private static readonly Dictionary<int, GameObject> CustomPrefabsByIndex =
             new Dictionary<int, GameObject>();
 
@@ -20,8 +25,11 @@ namespace SailwindCoop.Sync
 
         internal static bool ReserveWorldContent(string guid, ICollection<int> indices)
         {
+            if (string.IsNullOrWhiteSpace(guid) || indices == null || indices.Count == 0) return false;
+            var seen = new HashSet<int>();
             foreach (int id in indices)
-                if (WorldContentOwners.ContainsKey(id) || CustomPrefabsByIndex.ContainsKey(id)) return false;
+                if (id <= 0 || id > ushort.MaxValue || !seen.Add(id) || WorldContentOwners.ContainsKey(id) ||
+                    CustomPrefabsByIndex.ContainsKey(id)) return false;
             foreach (int id in indices) WorldContentOwners.Add(id, guid);
             return true;
         }
@@ -37,8 +45,9 @@ namespace SailwindCoop.Sync
             internal readonly SaveablePrefab Saved;
             internal readonly ShipItem Item;
             internal readonly string WorldContentOwner;
-            internal HostThisGamePrefabBinding(int id, GameObject template, SaveablePrefab saved, ShipItem item, string owner)
-            { Id = id; Template = template; Saved = saved; Item = item; WorldContentOwner = owner; }
+            internal readonly bool RestoreItemCache;
+            internal HostThisGamePrefabBinding(int id, GameObject template, SaveablePrefab saved, ShipItem item, string owner, bool restoreItemCache)
+            { Id = id; Template = template; Saved = saved; Item = item; WorldContentOwner = owner; RestoreItemCache = restoreItemCache; }
         }
 
         internal sealed class HostThisGamePrefabApproval
@@ -73,7 +82,7 @@ namespace SailwindCoop.Sync
                 if (saved == null || saved.prefabIndex != id || item == null) throw HostPrefabChanged();
                 var cached = directory.shipItems != null && id < directory.shipItems.Length ? directory.shipItems[id] : null;
                 if ((owner != null || cached != null) && cached != item) throw HostPrefabChanged();
-                bindings.Add(new HostThisGamePrefabBinding(id, template, saved, item, owner));
+                bindings.Add(new HostThisGamePrefabBinding(id, template, saved, item, owner, owner != null || cached != null));
             }
             return new HostThisGamePrefabApproval(bindings);
         }
@@ -131,7 +140,7 @@ namespace SailwindCoop.Sync
                 return current == null ? (bool?)null : current == bindings[id].Item;
             }
             var plan = PlanHostThisGameRebind(bindings.Keys.ToArray(), RegistrationExact, TemplateAlive,
-                DirectoryMatches, ItemMatches, id => bindings[id].WorldContentOwner != null);
+                DirectoryMatches, ItemMatches, id => bindings[id].RestoreItemCache);
             int[] directoryWrites = plan[0], itemWrites = plan[1];
             // Prepare both new arrays before publishing either. Existing references in
             // unrelated native/mod slots are preserved, including legacy auxiliary lookup.
@@ -158,80 +167,103 @@ namespace SailwindCoop.Sync
         private static InvalidDataException HostPrefabChanged() => new InvalidDataException(
             "An approved native item template is missing, destroyed or conflicts with the title's prefab directory. Hosting stopped without replacing another prefab.");
 
-        private static void ApplyCustomPrefabsToDirectory(PrefabsDirectory dir)
+        private static string TypeKey(ShipItem item)
         {
-            if (dir == null || CustomPrefabsByIndex.Count == 0) return;
-            GameObject[] currentDir = dir.directory;
-            int neededLen = currentDir != null ? currentDir.Length : 0;
-            foreach (int idx in CustomPrefabsByIndex.Keys)
+            var type = item.GetType();
+            return type.Assembly.GetName().Name + "/" + type.FullName;
+        }
+
+        internal static bool LegacyCatalog(string owner, out uint fingerprint)
+        {
+            fingerprint = 0;
+            var entries = Bindings.Where(p => !p.Value.WorldContent &&
+                string.Equals(p.Value.Owner, owner, StringComparison.OrdinalIgnoreCase)).OrderBy(p => p.Key).ToArray();
+            if (entries.Length == 0) return false;
+            var directory = PrefabsDirectory.instance;
+            if (directory == null || directory.directory == null) return true;
+            foreach (var pair in entries)
             {
-                if (idx + 1 > neededLen) neededLen = idx + 1;
+                int id = pair.Key;
+                var go = CustomPrefabsByIndex[id];
+                if (go == null || id >= directory.directory.Length || directory.directory[id] != go ||
+                    go.GetComponent<SaveablePrefab>()?.prefabIndex != id || go.name?.Trim() != pair.Value.Key)
+                    return true; // marked as legacy, but unready: cannot pass required admission
+                var item = go.GetComponent<ShipItem>();
+                if (item == null || TypeKey(item) != pair.Value.ItemType ||
+                    (directory.shipItems != null && id < directory.shipItems.Length && directory.shipItems[id] != null &&
+                     directory.shipItems[id] != item)) return true;
             }
-            if (currentDir == null || neededLen > currentDir.Length)
+            fingerprint = Fingerprint(entries);
+            return true;
+        }
+
+        // Domain-separated, deterministic over ID -> stable prefab key + compatible runtime component.
+        private static uint Fingerprint(IEnumerable<KeyValuePair<int, Binding>> entries)
+        {
+            using (var stream = new MemoryStream())
+            using (var writer = new BinaryWriter(stream, Encoding.UTF8))
             {
-                var resized = new GameObject[neededLen];
-                if (currentDir != null)
-                    Array.Copy(currentDir, resized, currentDir.Length);
-                currentDir = resized;
-                dir.directory = currentDir;
-            }
-            if (WorldContentOwners.Count > 0 && dir.shipItems != null && dir.shipItems.Length < neededLen)
-                Array.Resize(ref dir.shipItems, neededLen);
-            foreach (KeyValuePair<int, GameObject> kv in CustomPrefabsByIndex)
-            {
-                if (kv.Value != null && currentDir[kv.Key] == null)
-                    currentDir[kv.Key] = kv.Value;
-                if (WorldContentOwners.ContainsKey(kv.Key) && dir.shipItems != null && dir.shipItems[kv.Key] == null &&
-                    kv.Value != null && currentDir[kv.Key] == kv.Value)
-                    dir.shipItems[kv.Key] = kv.Value.GetComponent<ShipItem>();
+                writer.Write("SC.LegacyPrefabMap.1");
+                foreach (var row in entries.OrderBy(p => p.Key))
+                {
+                    writer.Write(row.Key); writer.Write(row.Value.Key); writer.Write(row.Value.ItemType);
+                }
+                writer.Flush();
+                uint crc = Crc32.Compute(stream.ToArray());
+                return crc == 0 ? 1u : crc;
             }
         }
 
         internal static uint RegisterCustomModPrefabs(string modGuid, IEnumerable<GameObject> prefabs, bool worldContent = false)
         {
-            if (string.IsNullOrWhiteSpace(modGuid) || prefabs == null)
-                return 0u;
-
-            var slots = new Dictionary<int, GameObject>();
-            var names = new SortedSet<string>(StringComparer.Ordinal);
-            if (CustomPrefabNamesByMod.TryGetValue(modGuid, out List<string> prev))
+            if (string.IsNullOrWhiteSpace(modGuid) || prefabs == null) return 0;
+            var batch = new Dictionary<int, GameObject>();
+            var additions = new Dictionary<int, Binding>();
+            var batchItems = new Dictionary<int, ShipItem>();
+            var keys = new Dictionary<string, int>(StringComparer.Ordinal);
+            if (!worldContent)
+                foreach (var p in Bindings)
+                    if (string.Equals(p.Value.Owner, modGuid, StringComparison.OrdinalIgnoreCase)) keys.Add(p.Value.Key, p.Key);
+            var dir = PrefabsDirectory.instance;
+            foreach (var go in prefabs)
             {
-                for (int i = 0; i < prev.Count; i++)
-                    names.Add(prev[i]);
+                if (go == null || string.IsNullOrWhiteSpace(go.name)) return 0;
+                var item = go.GetComponent<ShipItem>();
+                int id = go.GetComponent<SaveablePrefab>()?.prefabIndex ?? -1;
+                if (id <= 0 || id > ushort.MaxValue || item == null || batch.ContainsKey(id)) return 0;
+                string key = go.name.Trim(), itemType = TypeKey(item);
+                if (!worldContent && keys.TryGetValue(key, out int claimed) && claimed != id) return 0;
+                if (!worldContent) keys[key] = id;
+                bool reserved = WorldContentOwners.TryGetValue(id, out string reservedFor);
+                if (reserved != worldContent || (reserved && !string.Equals(reservedFor, modGuid, StringComparison.OrdinalIgnoreCase))) return 0;
+                if (Bindings.TryGetValue(id, out var prev) && (!string.Equals(prev.Owner, modGuid, StringComparison.OrdinalIgnoreCase) ||
+                    prev.WorldContent != worldContent || prev.Key != key || prev.ItemType != itemType ||
+                    (CustomPrefabsByIndex[id] != null && CustomPrefabsByIndex[id] != go))) return 0;
+                if (dir != null && ((dir.directory != null && id < dir.directory.Length && dir.directory[id] != null && dir.directory[id] != go) ||
+                    (dir.shipItems != null && id < dir.shipItems.Length && dir.shipItems[id] != null && dir.shipItems[id] != item))) return 0;
+                batch.Add(id, go);
+                batchItems.Add(id, item);
+                additions.Add(id, new Binding { Owner = modGuid, Key = key, ItemType = itemType, WorldContent = worldContent });
             }
-
-            foreach (GameObject go in prefabs)
-            {
-                if (go == null) continue;
-                string name = string.IsNullOrEmpty(go.name) ? "" : go.name.Trim();
-                if (name.Length > 0) names.Add(name);
-
-                SaveablePrefab sav = go.GetComponent<SaveablePrefab>();
-                if (sav == null || sav.prefabIndex <= 0) continue;
-                bool reserved = WorldContentOwners.TryGetValue(sav.prefabIndex, out string owner);
-                if (reserved != worldContent || (reserved && owner != modGuid)) return 0u;
-                slots[sav.prefabIndex] = go;
-            }
-            foreach (var slot in slots) CustomPrefabsByIndex[slot.Key] = slot.Value;
-
-            PrefabsDirectory dir = PrefabsDirectory.instance;
+            if (batch.Count == 0) return 0;
+            int len = batch.Keys.Max() + 1;
+            // Allocate any replacement arrays before publishing either, and only fill validated slots in this batch.
             if (dir != null)
-                ApplyCustomPrefabsToDirectory(dir);
-
-            var sortedList = new List<string>(names);
-            CustomPrefabNamesByMod[modGuid] = sortedList;
-            if (sortedList.Count == 0) return 0u;
-
-            using (var ms = new MemoryStream(sortedList.Count * 32))
-            using (var bw = new BinaryWriter(ms, Encoding.UTF8))
             {
-                bw.Write(sortedList.Count);
-                for (int i = 0; i < sortedList.Count; i++)
-                    bw.Write(sortedList[i]);
-                bw.Flush();
-                uint crc = Crc32.Compute(ms.ToArray());
-                return crc == 0u ? 1u : crc;
+                var native = dir.directory ?? Array.Empty<GameObject>();
+                var items = dir.shipItems;
+                if (native.Length < len) Array.Resize(ref native, len);
+                if (worldContent && (items == null || items.Length < len)) Array.Resize(ref items, len);
+                foreach (var pair in batch)
+                {
+                    native[pair.Key] = pair.Value;
+                    if (worldContent) items[pair.Key] = batchItems[pair.Key];
+                }
+                dir.directory = native;
+                if (worldContent) dir.shipItems = items;
             }
+            foreach (var pair in batch) { Bindings[pair.Key] = additions[pair.Key]; CustomPrefabsByIndex[pair.Key] = pair.Value; }
+            return Fingerprint(Bindings.Where(p => string.Equals(p.Value.Owner, modGuid, StringComparison.OrdinalIgnoreCase)));
         }
     }
 }

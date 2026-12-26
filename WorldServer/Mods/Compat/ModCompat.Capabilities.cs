@@ -172,10 +172,35 @@ namespace SailwindCoop.WorldServer
                 detail = "This world contains server-authoritative Better Fishing lures. Update Sailwind Co-op and install Better Fishing 1.7.2 to join.";
                 return false;
             }
+            // This policy is based on canonical saved items, not the joining player's optional inventory.
+            bool worldKemy = ConfigNames(cfg, KemyNavigationWire.Guid), worldFlares = cfg.AddSignalFlaresConsumablesToWorld ||
+                ExplicitlyRequiresBoxedFlares(cfg);
+            if (_db != null)
+                foreach (var item in _db.Items.Values)
+                {
+                    if (item == null || item.Placement == ItemPlacementKind.Tombstone) continue;
+                    worldKemy |= KemyNavigationWire.IsPrefab(item.PrefabIndex);
+                    worldFlares |= ModConsumable.IsPrefab(item.PrefabIndex);
+                    if (worldKemy && worldFlares) break;
+                }
+            bool exactKemy = incomingById.TryGetValue(KemyNavigationWire.ModId, out var navigation) && KemyNavigationWire.Matches(navigation) &&
+                Array.Exists(capabilities ?? Array.Empty<ModCapabilityEntry>(), c => c != null &&
+                    string.Equals(c.Guid, KemyNavigationWire.Guid, StringComparison.OrdinalIgnoreCase) && c.Version == KemyNavigationWire.Version);
             var statuses = new ModWorldStatus[validatedList.Count];
             lock (_modApiLock)
             {
-                // A missing registration matters only when the operator added flares to this world.
+                if (worldKemy && !exactKemy)
+                {
+                    reason = RejectReason.ModVersionMismatch;
+                    detail = "This world requires Kemy's Navigation Tools. Install the matching Inclinometer.dll and navigation_suite_assets and reload the three navigation item templates.";
+                    return false;
+                }
+                if (worldFlares && (!incomingById.TryGetValue(ModConsumable.ModId, out var stock) || !NativeContentAdmission.LiveFlares(stock)))
+                {
+                    reason = RejectReason.ModVersionMismatch;
+                    detail = "This world requires Signal Flares 1.1.0 and all eight bound supply templates. Update Sailwind Co-op and reload the matching mod.";
+                    return false;
+                }
                 if (!incomingByGuid.ContainsKey(ModConsumable.ModGuid) &&
                     !ValidateSignalFlaresRegistration(incomingByGuid, out detail))
                 {
@@ -246,12 +271,28 @@ namespace SailwindCoop.WorldServer
                         return false;
                     }
                     bool adapterRuns = SynchronizesItself(c) && IsAdapterRunByAnotherPlayer(playerId, c.ModGuid);
-                    statuses[i] = ModWorldPolicy.Resolve(pinnedByGuid.ContainsKey(c.ModGuid) || IsAssignedByServer(c, cfg),
+                    statuses[i] = ModWorldPolicy.Resolve(pinnedByGuid.ContainsKey(c.ModGuid) || IsAssignedByServer(c, cfg) ||
+                        (worldKemy && c.ModId == KemyNavigationWire.ModId) || (worldFlares && c.ModId == ModConsumable.ModId),
                         c.Requirement, !adapterRuns && (!running || ModRecordMatches(active, c, out _)));
                     if (adapterRuns && statuses[i] == ModWorldStatus.Required)
                     {
                         reason = RejectReason.ModVersionMismatch;
                         detail = DescribeSyncOwnerMismatch(c, c.ModGuid, c.ModVersion, playerSynchronizesItself: true);
+                        return false;
+                    }
+                    if (statuses[i] == ModWorldStatus.Required && c.ModId == KemyNavigationWire.ModId && !exactKemy)
+                    {
+                        reason = RejectReason.ModVersionMismatch;
+                        detail = "The required Kemy's Navigation Tools catalog is missing or incompatible.";
+                        return false;
+                    }
+                    if (statuses[i] == ModWorldStatus.Required && ((NativeContentAdmission.Legacy(c) && c.PrefabFingerprint == 0) ||
+                        (c.PrefabFingerprint != 0 && (c.Flags & NativeContentAdmission.CatalogAware) == 0 &&
+                         !IsWorldContentRegistration(c) && c.ModId != KemyNavigationWire.ModId && c.ModId != ModConsumable.ModId &&
+                         !SwapLureWire.IsCompatible(c) && !SealCrateWire.IsCompatible(c))))
+                    {
+                        reason = RejectReason.ModVersionMismatch;
+                        detail = FormatRequiredModProblem("Cannot verify the exact native prefab catalog; update the client and bind its templates", c);
                         return false;
                     }
                     if (c.ModId == ModConsumable.ModId && statuses[i] != ModWorldStatus.Inactive &&
@@ -303,7 +344,10 @@ namespace SailwindCoop.WorldServer
                     if (plugins != null && plugins.HasEndpoint(c.ModId, out ushort epSchema) && epSchema == c.SchemaVersion)
                         nFlags |= 1u;
                     // Older protocol-143 builds can pin an arbitrary mod but cannot settle its purchases.
-                    if (ModConsumable.IsCompatible(c)) nFlags |= ModConsumable.NegotiatedFlag;
+                    if (NativeContentAdmission.LiveFlares(c)) nFlags |= ModConsumable.NegotiatedFlag | NativeContentAdmission.LiveFlareStock;
+                    if (NativeContentAdmission.Legacy(c) && c.PrefabFingerprint != 0) nFlags |= NativeContentAdmission.ExactLegacyMap;
+                    if (c.ModId == KemyNavigationWire.ModId && exactKemy && statuses[i] == ModWorldStatus.Required)
+                        nFlags |= KemyNavigationWire.Flag;
                     if (CompatibleLureAdapter(c)) nFlags |= SwapLureWire.Flag;
                     if (SealCrateNativeReady && SealCrateWire.IsCompatible(c) && ExactBetterFishing(capabilities) && _db?.RequiresNativeConsumption==true &&
                         (_db.RequiredDurableFeatures&DurableWorldFeatures.AtomicIntentV1)==0) nFlags |= SealCrateWire.Flag;
@@ -360,9 +404,9 @@ namespace SailwindCoop.WorldServer
                 reason = $"Simulation config mismatch for {FormatModName(expected)}. Match the host/server config and rejoin.";
                 return false;
             }
-            if (expected.PrefabFingerprint != actual.PrefabFingerprint)
+            if (expected.PrefabFingerprint != actual.PrefabFingerprint || NativeContentAdmission.Legacy(expected) != NativeContentAdmission.Legacy(actual))
             {
-                reason = $"Prefab catalog mismatch for {FormatModName(expected)}. Verify matching mod versions.";
+                reason = $"Prefab catalog mismatch for {FormatModName(expected)}. Verify matching mod versions; migrate an older native catalog explicitly before changing its mapping.";
                 return false;
             }
             reason = "";
