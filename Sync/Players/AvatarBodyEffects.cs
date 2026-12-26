@@ -34,6 +34,13 @@ namespace SailwindCoop.Sync
         private static Texture2D _sharedBubbleTex;
         private static Material _sharedBubbleMat;
         private static readonly List<AvatarBodyEffects> ActiveEyeOverrides = new List<AvatarBodyEffects>();
+        internal readonly AvatarHeldPresentation HeldPresentation = new AvatarHeldPresentation();
+
+        internal void PresentHeld(Transform root, AvatarArmIk ik, AvatarPoseMath.BoneEuler swing)
+        {
+            RegisterPresentationOverride();
+            HeldPresentation.Present(root, ik, swing);
+        }
 
         private ParticleSystem _pipeExhale;
         private float _exhaleUntil;
@@ -530,6 +537,7 @@ namespace SailwindCoop.Sync
 
         private void RestoreEyePoseInternal(bool removeFromList)
         {
+            HeldPresentation.Restore();
             Transform spyglassModel = _presentedSpyglassModel;
             _presentedSpyglassModel = null;
             if (spyglassModel != null && spyglassModel.parent == _spyglassParent &&
@@ -564,6 +572,7 @@ namespace SailwindCoop.Sync
         public void Clear()
         {
             RestoreEyePoseInternal(removeFromList: true);
+            HeldPresentation.Clear();
             _spyglass = null;
             _spyglassVisual = null;
             _inhaling = false;
@@ -670,7 +679,16 @@ namespace SailwindCoop.Sync
                 if (count > 0)
                 {
                     _bowlSmokeAccum -= count;
-                    _cachedPipeSmoke.Emit(Mathf.Min(count, 3));
+                    var smoke = _cachedPipeSmoke;
+                    Vector3 origin = HeldPresentation.PipePoint(smoke.transform.position);
+                    var main = smoke.main;
+                    Transform space = main.simulationSpace == ParticleSystemSimulationSpace.World ? null :
+                        main.simulationSpace == ParticleSystemSimulationSpace.Custom ? main.customSimulationSpace : smoke.transform;
+                    var emit = new ParticleSystem.EmitParams
+                    {
+                        position = space != null ? space.InverseTransformPoint(origin) : origin
+                    };
+                    smoke.Emit(emit, Mathf.Min(count, 3));
                 }
             }
             else
@@ -707,7 +725,7 @@ namespace SailwindCoop.Sync
 
             Vector3 worldPos;
             if (_cachedPipeSmoke != null)
-                worldPos = _cachedPipeSmoke.transform.position;
+                worldPos = HeldPresentation.PipePoint(_cachedPipeSmoke.transform.position);
             else if (rightHand != null)
                 worldPos = rightHand.position;
             else if (head != null)

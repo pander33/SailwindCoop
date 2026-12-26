@@ -355,7 +355,7 @@ namespace SailwindCoop.Sync
         /// <summary>A coin in the right hand while the player holds out money.</summary>
         private static void ShowCoin(RemoteAvatar a, AvatarArmIk ik, bool show)
         {
-            if (!show || ik == null || ik.RightHand == null)
+            if (!show || ik == null || (!ik.RightUsable && !ik.LeftUsable))
             {
                 if (a.Coin != null && a.Coin.activeSelf) a.Coin.SetActive(false);
                 return;
@@ -376,12 +376,16 @@ namespace SailwindCoop.Sync
             // The hand bone is the wrist. The coin lies further out, on the palm: along the forearm,
             // by a part of its length, so the offset fits a model of any size. Bone axes and scale
             // differ between models, hence world space.
-            Vector3 wrist = ik.RightHand.position;
+            bool right = !ik.LeftGesture;
+            Transform hand = right ? ik.RightHand : ik.LeftHand;
+            Transform lower = right ? ik.RightForearm : ik.LeftForearm;
+            if (hand == null) { a.Coin.SetActive(false); return; }
+            Vector3 wrist = hand.position;
             Vector3 along = root.forward;
             float forearm = 0.26f;
-            if (ik.RightForearm != null)
+            if (lower != null)
             {
-                Vector3 bone = wrist - ik.RightForearm.position;
+                Vector3 bone = wrist - lower.position;
                 if (bone.sqrMagnitude > 1e-6f)
                 {
                     forearm = bone.magnitude;

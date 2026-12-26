@@ -8,6 +8,7 @@ namespace SailwindCoop.Sync
         // Векторы — от плеча, в долях полной длины руки: x — наружу от тела, y — вверх,
         // z — вперёд. Так жест не зависит от роста и пропорций модели.
         public bool Right, Left;
+        public float Toast;
         public Vector3 RightArm, LeftArm;
         public bool HasRightWrist, HasLeftWrist;
         public AvatarPoseMath.BoneEuler RightWrist, LeftWrist;
@@ -77,6 +78,7 @@ namespace SailwindCoop.Sync
             pose = new EmotePose
             {
                 Right = raw.Right,
+                Toast = raw.Toast,
                 Left = raw.Left,
                 RightArm = new Vector3(raw.RightArm.X, raw.RightArm.Y, raw.RightArm.Z),
                 LeftArm = new Vector3(raw.LeftArm.X, raw.LeftArm.Y, raw.LeftArm.Z),

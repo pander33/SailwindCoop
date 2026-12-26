@@ -464,6 +464,7 @@ namespace SailwindCoop.Sync
             AvatarArmIk ik = a.Rig != null ? a.Rig.Ik : null;
             if (ik != null)
             {
+                a.Rig.Toast = 0f;
                 bool right = !suppressHandsForLie && (a.Hands & PlayerStateMsg.HandRight) != 0;
                 bool left = !suppressHandsForLie && (a.Hands & PlayerStateMsg.HandLeft) != 0;
                 Vector3 rightTarget = a.HandR, leftTarget = a.HandL;
@@ -482,11 +483,12 @@ namespace SailwindCoop.Sync
                         nowTick,
                         LookPitch(a),
                         a.Drunk,
-                        rightHandBusy: localHeldItem != null,
+                        rightHandBusy: right || chartNav || (localHeldItem != null && !left),
                         localThighLen,
                         localShinLen,
                         out emotePose))
                 {
+                    if (!chartNav) a.Rig.Toast = emotePose.Toast;
                     if (emotePose.Right)
                     {
                         right = rightEmote = true;
@@ -494,7 +496,7 @@ namespace SailwindCoop.Sync
                         rightHasWrist = emotePose.HasRightWrist;
                         rightWrist = emotePose.RightWrist;
                     }
-                    if (emotePose.Left)
+                    if (emotePose.Left && !left && !chartNav)
                     {
                         left = leftEmote = true;
                         leftTarget = emotePose.LeftArm;
@@ -522,7 +524,7 @@ namespace SailwindCoop.Sync
                 ik.SetTarget(true, right, rightTarget, rightEmote, smooth: rightEmote, rightHasWrist, rightWrist);
                 ik.SetTarget(false, left, leftTarget, leftEmote, smooth: leftEmote, leftHasWrist, leftWrist);
                 if (justActivated) ik.SnapToTargets();
-                showOfferCoin = rightEmote && _emote == EmoteId.Offer;
+                showOfferCoin = emoteTookHand && _emote == EmoteId.Offer;
             }
 
             if (a.Rig != null)

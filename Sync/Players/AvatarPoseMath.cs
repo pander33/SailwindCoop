@@ -728,20 +728,21 @@ namespace SailwindCoop.Sync
         private static void ApplySitLayer(float sit, float ledge, float hipHeight, ref FullBodyPose p)
         {
             float drop = SitGeometry.ComputeSitDrop(hipHeight);
-            // On a raised ledge/bench, thighs hang slightly freer; on flat deck pelvis rests slightly lower
-            float deckExtra = Lerp(0.03f, 0f, ledge);
-            p.RootOffset.Y = Lerp(p.RootOffset.Y, -(drop + deckExtra), sit);
+            // On deck allow for the thickness of the seated thighs. Ledge seats
+            // keep their original anchor and the lower legs hang below the edge.
+            float deckLift = Lerp(0.11f, 0f, ledge);
+            p.RootOffset.Y = Lerp(p.RootOffset.Y, deckLift - drop, sit);
             p.RootOffset.Z = Lerp(p.RootOffset.Z, Lerp(-0.06f, -0.02f, ledge), sit);
 
             // Ledge (ledge=1): thighs forward -84°, knees +86° hanging down, ankles relaxed +6°.
             // Flat deck (ledge=0): comfortable bent-knee sailor sit with soles planted in front on deck, zero rib clipping.
-            BoneEuler thighL = new BoneEuler(Lerp(-95f, -84f, ledge), Lerp(-13f, -7f, ledge), Lerp(-4f, -2f, ledge));
-            BoneEuler thighR = new BoneEuler(Lerp(-102f, -84f, ledge), Lerp(15f, 7f, ledge), Lerp(4f, 2f, ledge));
-            BoneEuler shinL = new BoneEuler(Lerp(78f, 86f, ledge), 0f, 0f);
-            BoneEuler shinR = new BoneEuler(Lerp(90f, 86f, ledge), 0f, 0f);
+            BoneEuler thighL = new BoneEuler(Lerp(-108f, -84f, ledge), Lerp(-13f, -7f, ledge), Lerp(-4f, -2f, ledge));
+            BoneEuler thighR = new BoneEuler(Lerp(-110f, -84f, ledge), Lerp(15f, 7f, ledge), Lerp(4f, 2f, ledge));
+            BoneEuler shinL = new BoneEuler(Lerp(65f, 86f, ledge), 0f, 0f);
+            BoneEuler shinR = new BoneEuler(Lerp(72f, 86f, ledge), 0f, 0f);
             // Deck sit: -(thigh + shin) + slight forward sole rest keeps feet planted on deck
-            BoneEuler footL = new BoneEuler(Lerp(17f, 8f, ledge), 0f, 0f);
-            BoneEuler footR = new BoneEuler(Lerp(12f, 8f, ledge), 0f, 0f);
+            BoneEuler footL = new BoneEuler(Lerp(43f, 8f, ledge), 0f, 0f);
+            BoneEuler footR = new BoneEuler(Lerp(38f, 8f, ledge), 0f, 0f);
 
             p.ThighL = BoneEuler.Lerp(in p.ThighL, in thighL, sit);
             p.ThighR = BoneEuler.Lerp(in p.ThighR, in thighR, sit);

@@ -1082,6 +1082,7 @@ namespace SailwindCoop.Sync
             AvatarArmIk ik = a.Rig != null ? a.Rig.Ik : null;
             if (ik != null)
             {
+                a.Rig.Toast = 0f;
                 bool right = !suppressHandsForLie && (a.Hands & PlayerStateMsg.HandRight) != 0;
                 bool left = !suppressHandsForLie && (a.Hands & PlayerStateMsg.HandLeft) != 0;
                 Vector3 rightTarget = a.HandR, leftTarget = a.HandL;
@@ -1109,6 +1110,7 @@ namespace SailwindCoop.Sync
                         shinLen,
                         out pose))
                 {
+                    if (!chartNav) a.Rig.Toast = pose.Toast;
                     if (pose.Right)
                     {
                         right = rightEmote = true;
@@ -1247,7 +1249,7 @@ namespace SailwindCoop.Sync
                 ik.SetTarget(false, left, leftTarget, leftRelative, leftSmooth, leftHasWrist, leftWrist, lockstep: rotaryLeft);
                 if (a.Rig != null)
                     a.Rig.RotaryAnchor = (rotaryRight || rotaryLeft) ? rotaryAnchor : default;
-                showOfferCoin = rightEmote && a.Emote == EmoteId.Offer;
+                showOfferCoin = emoteTookHand && a.Emote == EmoteId.Offer;
             }
 
             if (a.Rig != null)

@@ -194,6 +194,12 @@ namespace SailwindCoop.RuntimeSmoke
                 // Sit drop matches SitGeometry.ComputeSitDrop
                 inp.TargetCrouch = 0f;
                 inp.TargetSit = 1f;
+                state.Snap(in inp);
+                var deck = AvatarPoseMath.Evaluate(ref state, in inp, 1f / 60f, 1f / 60f);
+                assert(deck.RootOffset.Y > -0.75f && deck.RootOffset.Y < -0.65f &&
+                       deck.ThighL.Pitch + deck.ShinL.Pitch < -35f &&
+                       deck.ThighR.Pitch + deck.ShinR.Pitch < -35f,
+                    "deck seat needs thigh clearance and shins extending forward");
                 inp.TargetSitLedge = 1f;
                 state.Snap(in inp);
                 var sitLedge = AvatarPoseMath.Evaluate(ref state, in inp, 1f / 60f, 1f / 60f);
@@ -585,6 +591,12 @@ namespace SailwindCoop.RuntimeSmoke
                 foreach (var id in allAnimated)
                 {
                     float dur = AvatarEmoteMath.Duration(id);
+                    assert(AvatarEmoteMath.Evaluate(id, 0.58f, 580L, 0f, 0f, true, 0.42f, 0.42f, out var busy) &&
+                           !busy.Right && !busy.HasRightWrist, "gesture stole occupied right hand: " + id);
+                    if (id == EmoteId.Wave || id == EmoteId.Offer)
+                        assert(busy.Left, "one-handed gesture must switch to free hand");
+                    if (id == EmoteId.Cheers)
+                        assert(busy.Toast > 0.95f, "toast must carry the held cup through the clink");
                     assert(dur > 0f, "zero duration for " + id);
                     float sampleSpan = Math.Min(dur * 0.95f, 3.0f);
                     for (int step = 0; step < 30; step++)

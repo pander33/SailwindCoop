@@ -523,6 +523,7 @@ namespace SailwindCoop.Sync
             public bool Lying;
             public bool EmoteActive;
             public bool ShowOfferCoin;
+            public float Toast;
             public RemoteRotaryAnchor RotaryAnchor;
             internal RemoteAvatar OwnerAvatar;
             public void CancelHeldItemShift()
@@ -541,12 +542,13 @@ namespace SailwindCoop.Sync
             private void LateUpdate()
             {
                 // Item networking can change custody after Update sampled the animation.
+                ShipItem held = NetId != 0u ? ItemSync.Instance?.HeldItemOf(NetId) : ItemSync.Instance?.LocalHeldItem;
                 if (OwnerAvatar != null)
                 {
                     if (NetId != 0u)
-                        ObserveRemoteHeldProp(OwnerAvatar, ItemSync.Instance?.HeldItemOf(NetId));
+                        ObserveRemoteHeldProp(OwnerAvatar, held);
                     else
-                        ObserveLocalHeldProp(Loco?.ActionOverlays, OwnerAvatar, ItemSync.Instance?.LocalHeldItem);
+                        ObserveLocalHeldProp(Loco?.ActionOverlays, OwnerAvatar, held);
                 }
                 if (Offset != null) Offset.AdvanceBlend();
                 bool inLiePose = Lying || (Offset != null && Offset.LieBlend > 0.25f);
@@ -615,6 +617,9 @@ namespace SailwindCoop.Sync
                     eyeOverride = BodyEffects.LateTickHeldItems(NetId, root, HeadTransform, HeadWorldRot, Ik, inLiePose,
                         EmoteActive, Loco != null && Loco.ActiveOverlay.Kind == AvatarActionOverlays.KindRodReel);
 
+                bool present = Ik != null && BodyEffects != null && !inLiePose && !eyeOverride &&
+                               (NetId == 0u || held == null || held.held == null) &&
+                               BodyEffects.HeldPresentation.Prepare(held, root, Ik, Toast);
                 if (Ik != null && Loco != null && !inLiePose && !EmoteActive && !eyeOverride)
                 {
                     AvatarActionOverlays.OverlayPose ov = Loco.ActiveOverlay;
@@ -622,14 +627,15 @@ namespace SailwindCoop.Sync
                     {
                         bool bothHandsBusy = Ik.RightActive && Ik.LeftActive;
                         bool allowHeldMove = ov.OverridesHeldItem && !Ik.LeftActive &&
-                                             AvatarBodyEffects.CanShiftRemoteHeldItem(NetId, ov.Kind);
+                            (present ? BodyEffects.HeldPresentation.Tool &&
+                                       AvatarActionOverlays.MatchesHeldAction(ov.Kind, NativePropContact.RoleOf(held))
+                                     : AvatarBodyEffects.CanShiftRemoteHeldItem(NetId, ov.Kind));
                         if (allowHeldMove) _lastOverrideOverlayKind = ov.Kind;
-                        // Native carry snapshots already include the mouth reach and bottle tilt.
-                        // Follow the replicated grip rather than rotating a wrist through a stationary
-                        // model, or rewriting the actual item/collider on a local player's camera.
+                        // Food/pipe presentation has already placed the wrist. Retain the native
+                        // grip for bottles and unknown models without usable visual geometry.
                         if (ov.RightHand && AvatarActionOverlays.UsesNativeConsumableGrip(ov.Kind))
                         {
-                            if (Ik.RightActive && !Ik.LeftActive &&
+                            if (!present && Ik.RightActive && !Ik.LeftActive &&
                                 Ik.TryGetTargetWorld(true, out Vector3 sampled) &&
                                 _nativeContact.TryGrip(NetId, ov.Kind, sampled, out Vector3 grip))
                                 Ik.SetTarget(true, true, root.InverseTransformPoint(grip), relative: false, smooth: false);
@@ -652,26 +658,23 @@ namespace SailwindCoop.Sync
                         if (RotaryAnchor.AnchorLeft) Ik.UpdateLockstepTarget(false, rotLeftLocal);
                     }
                     Ik.Solve();
+                    AvatarPoseMath.BoneEuler itemRot = default;
                     if (BodyEffects != null && !eyeOverride && _lastOverrideOverlayKind != 0 &&
                         Ik.TryGetRightOverlayWorldShift(out Vector3 itemShift, out float returnWeight))
                     {
-                        AvatarPoseMath.BoneEuler itemRot;
                         if (Loco != null && Loco.ActiveOverlay.Active)
-                        {
                             _lastOverlayItemRot = Loco.ActiveOverlay.HeldItemRotDelta;
-                            itemRot = AvatarPoseMath.BoneEuler.Scale(in _lastOverlayItemRot, returnWeight);
-                        }
-                        else
-                        {
-                            itemRot = AvatarPoseMath.BoneEuler.Scale(in _lastOverlayItemRot, returnWeight);
-                        }
-                        BodyEffects.ApplyOverlayHeldItemShift(NetId, itemShift, _lastOverrideOverlayKind, root, itemRot);
+                        itemRot = AvatarPoseMath.BoneEuler.Scale(in _lastOverlayItemRot, returnWeight);
+                        if (!present) BodyEffects.ApplyOverlayHeldItemShift(NetId, itemShift, _lastOverrideOverlayKind, root, itemRot);
                     }
                     else
                     {
                         _lastOverrideOverlayKind = 0;
                         _lastOverlayItemRot = default;
                     }
+                    if (present) BodyEffects.PresentHeld(root, Ik, itemRot);
+                    else if (!inLiePose && held == null && OwnerAvatar != null && OwnerAvatar.UnsoldHeldPrefab > 0)
+                        AvatarHeldPresentation.PlacePreview(OwnerAvatar.UnsoldHeldGo, OwnerAvatar.UnsoldHeldPrefab, Ik);
                     if (OwnerAvatar != null)
                         ShowCoin(OwnerAvatar, Ik, ShowOfferCoin);
                 }

@@ -911,6 +911,7 @@ namespace SailwindCoop.Sync
         public bool RestoreBind;
 
         public Transform RightHand => _right.Hand;
+        internal Transform LeftHand => _left.Hand;
         public Transform RightForearm => _right.Lower;
         internal Transform RightUpper => _right.Upper;
         internal Transform LeftUpper => _left.Upper;
@@ -921,6 +922,26 @@ namespace SailwindCoop.Sync
         public float LeftWeight => _left.Weight;
         public bool RightActive => _right.Active;
         public bool LeftActive => _left.Active;
+        internal bool LeftGesture => _left.Active && _left.TargetRelative;
+
+        // Synty hand bones start at the wrist. The mirrored bind axes point
+        // down the fingers (+X on the right, -X on the left).
+        internal Vector3 Palm(bool right)
+        {
+            Transform hand = (right ? _right : _left).Hand;
+            Vector3 offset = new Vector3(0.083f, 0.015f, -0.016f);
+            return hand.position + hand.rotation * (right ? offset : -offset);
+        }
+
+        internal bool TryMouth(out Vector3 mouth, out Quaternion face)
+        {
+            mouth = default;
+            face = Quaternion.identity;
+            if (_head == null) return false;
+            face = _head.rotation * _headModelToBone;
+            mouth = _head.position + face * new Vector3(0f, 0.015f, 0.135f);
+            return true;
+        }
 
         public bool TryGetTargetWorld(bool right, out Vector3 world)
         {
@@ -1385,8 +1406,8 @@ namespace SailwindCoop.Sync
             if (_head == null) return wrist;
             Vector3 d = _model.InverseTransformDirection(wrist - _head.position);
             float side = Mathf.InverseLerp(0.33f, 0.16f, Mathf.Abs(d.x));
-            float height = Mathf.InverseLerp(-0.36f, -0.16f, d.y) * Mathf.InverseLerp(0.42f, 0.25f, d.y);
-            float clearance = Mathf.Lerp(0.29f, 0.20f, Mathf.InverseLerp(0.10f, 0.26f, Mathf.Abs(d.x)));
+            float height = Mathf.InverseLerp(-0.54f, -0.31f, d.y) * Mathf.InverseLerp(0.42f, 0.25f, d.y);
+            float clearance = Mathf.Lerp(0.228f, 0.205f, Mathf.InverseLerp(0.10f, 0.26f, Mathf.Abs(d.x)));
             return wrist + _model.forward * (Mathf.Max(0f, clearance - d.z) * side * height);
         }
 

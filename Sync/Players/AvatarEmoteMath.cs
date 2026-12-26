@@ -70,6 +70,7 @@ namespace SailwindCoop.Sync
             // Vectors relative to each shoulder in fractions of full arm length:
             // X = outward from body (+ outward, - across chest), Y = up, Z = forward.
             public bool Right, Left;
+            public float Toast;
             public AvatarPoseMath.Vec3 RightArm, LeftArm;
             public bool HasRightWrist, HasLeftWrist;
             public AvatarPoseMath.BoneEuler RightWrist, LeftWrist;
@@ -429,6 +430,7 @@ namespace SailwindCoop.Sync
                     float raise = Envelope(t, duration, 0.30f, 0.35f);
                     float d = (t - 0.58f) / 0.13f;
                     float clink = (float)Math.Exp(-(d * d));
+                    pose.Toast = raise * (0.75f + 0.25f * clink);
                     var cheersArm = new AvatarPoseMath.Vec3(0.10f - 0.05f * clink, 0.28f + 0.16f * clink, 0.56f + 0.24f * clink);
                     pose.Right = true;
                     pose.RightArm = AvatarPoseMath.Vec3.Lerp(in restRight, in cheersArm, raise);
@@ -543,8 +545,8 @@ namespace SailwindCoop.Sync
                     float kickAccent = Math.Max(0f, (float)Math.Sin(barRad - 0.4f));
 
                     // Classic sailor hornpipe: folded arms across mid-chest with lively bounce, opening slightly on bar accent
-                    var jigRight = new AvatarPoseMath.Vec3(-0.26f + 0.06f * kickAccent, -0.18f + 0.06f * hop, 0.34f);
-                    var jigLeft = new AvatarPoseMath.Vec3(-0.24f + 0.06f * kickAccent, -0.26f + 0.06f * hop, 0.29f);
+                    var jigRight = new AvatarPoseMath.Vec3(-0.26f + 0.06f * kickAccent, -0.18f + 0.06f * hop, 0.42f);
+                    var jigLeft = new AvatarPoseMath.Vec3(-0.24f + 0.06f * kickAccent, -0.29f + 0.06f * hop, 0.38f);
                     pose.Right = pose.Left = true;
                     pose.RightArm = AvatarPoseMath.Vec3.Lerp(in restRight, in jigRight, loopEnv);
                     pose.LeftArm = AvatarPoseMath.Vec3.Lerp(in restLeft, in jigLeft, loopEnv);
@@ -797,8 +799,8 @@ namespace SailwindCoop.Sync
                 {
                     float breathe = (float)Math.Sin(t * 1.5f);
                     // Staggered Y/Z at mid-chest height so forearms stack cleanly in front of bulky coats
-                    var rFold = new AvatarPoseMath.Vec3(-0.28f, -0.18f + 0.008f * breathe, 0.34f);
-                    var lFold = new AvatarPoseMath.Vec3(-0.26f, -0.26f + 0.008f * breathe, 0.29f);
+                    var rFold = new AvatarPoseMath.Vec3(-0.28f, -0.18f + 0.008f * breathe, 0.39f);
+                    var lFold = new AvatarPoseMath.Vec3(-0.26f, -0.26f + 0.008f * breathe, 0.35f);
                     pose.Right = pose.Left = true;
                     pose.RightArm = AvatarPoseMath.Vec3.Lerp(in restRight, in rFold, loopEnv);
                     pose.LeftArm = AvatarPoseMath.Vec3.Lerp(in restLeft, in lFold, loopEnv);
@@ -818,7 +820,8 @@ namespace SailwindCoop.Sync
                 {
                     float breathe = (float)Math.Sin(t * 1.5f);
                     // Placed cleanly on outer waist just above the belt ellipse so knuckles rest at hip level
-                    var hipGrip = new AvatarPoseMath.Vec3(-0.02f, -0.48f + 0.008f * breathe, 0.06f);
+                    // This is the wrist. The fingers extend another ~16 cm towards the belt.
+                    var hipGrip = new AvatarPoseMath.Vec3(0.145f, -0.62f + 0.008f * breathe, 0.10f);
                     pose.Right = pose.Left = true;
                     pose.RightArm = AvatarPoseMath.Vec3.Lerp(in restRight, in hipGrip, loopEnv);
                     pose.LeftArm = AvatarPoseMath.Vec3.Lerp(in restLeft, in hipGrip, loopEnv);
@@ -875,9 +878,18 @@ namespace SailwindCoop.Sync
 
             if (!ok) return false;
 
-            // Keep held mugs/lanterns in the right hand for dances designed to work with a held prop.
-            if (rightHandBusy && (FlagsOf(id) & EmoteFlags.YieldRightToHeldItem) != 0)
+            // Grip ownership takes precedence over choreography. Mirror a one-handed
+            // gesture onto the free side, except when the gesture itself needs a prop.
+            if (rightHandBusy && pose.Right)
             {
+                if (!pose.Left && id != EmoteId.Cheers)
+                {
+                    pose.Left = true;
+                    pose.LeftArm = pose.RightArm;
+                    pose.HasLeftWrist = pose.HasRightWrist;
+                    pose.LeftWrist = new AvatarPoseMath.BoneEuler(
+                        pose.RightWrist.Pitch, -pose.RightWrist.Yaw, -pose.RightWrist.Roll);
+                }
                 pose.Right = false;
                 pose.HasRightWrist = false;
                 pose.RightWrist = default;
