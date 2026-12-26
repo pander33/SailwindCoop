@@ -40,6 +40,7 @@ namespace SailwindCoop.Runtime
         private AdminPage _adminPage;
         private int _adminPageIndex, _adminViewEpoch;
         private string _adminNotice;
+        private Dictionary<TextMesh, bool> _adminRichTextBefore;
         private Action<string> _adminTypingSubmit;
         private string _adminTypedText = "";
         private int _adminTypingLimit;
@@ -63,7 +64,8 @@ namespace SailwindCoop.Runtime
 
         private DedicatedClientSession AdminWorldSession(bool requireMenu = true)
         {
-            if (!GameState.playing || GameState.currentlyLoading || _coop.ReturningToMainMenu ||
+            if (!GameState.playing || GameState.currentlyLoading || GameState.recovering || _coop.ReturningToMainMenu ||
+                _coop.LeavingWorld || _coop.SavingBeforeJoin || _coop.ClientAwaitingWorldSync ||
                 _coop.HostThisGameTransitionVisible || _coop.ModalOverlayOpen) return null;
             if (requireMenu && (_place != Place.World || _page == null || !_page.activeInHierarchy || !GameState.inCursorMenu))
                 return null;
@@ -147,8 +149,34 @@ namespace SailwindCoop.Runtime
             }
         }
 
+        private void SetAdminPlainTextMode(bool plain)
+        {
+            if (plain)
+            {
+                if (_adminRichTextBefore != null) return;
+                _adminRichTextBefore = new Dictionary<TextMesh, bool>();
+                void Remember(TextMesh text)
+                {
+                    if (text == null || _adminRichTextBefore.ContainsKey(text)) return;
+                    _adminRichTextBefore.Add(text, text.richText);
+                    text.richText = false;
+                }
+                Remember(_body);
+                Remember(_pageTitle);
+                foreach (Row row in _rows) Remember(row?.Text);
+                Remember(_primary?.Text);
+            }
+            else if (_adminRichTextBefore != null)
+            {
+                foreach (var remembered in _adminRichTextBefore)
+                    if (remembered.Key != null) remembered.Key.richText = remembered.Value;
+                _adminRichTextBefore = null;
+            }
+        }
+
         private void CloseAdminTools()
         {
+            SetAdminPlainTextMode(false);
             if (_adminScope == null && _adminPage == null) return;
             _adminScope = null;
             _adminPageIndex = 0;
@@ -258,9 +286,10 @@ namespace SailwindCoop.Runtime
             int epoch = _adminViewEpoch;
             Entry Guard(Entry entry)
             {
-                if (entry.Action == null) return entry;
+                string label = entry.Label == null ? null : AdminAuditText.Plain(entry.Label).Replace('\n', ' ');
+                if (entry.Action == null) return new Entry(label, null, entry.Enabled);
                 Action action = entry.Action;
-                return new Entry(entry.Label, () =>
+                return new Entry(label, () =>
                 {
                     if (AcceptAdminInput(scope, epoch)) action();
                 }, entry.Enabled && _adminTypingSubmit == null);
@@ -278,8 +307,21 @@ namespace SailwindCoop.Runtime
         {
             AdminMenuScope scope = _adminScope;
             if (!CheckAdminScope()) return;
-            ClosePage();
-            Invoke("SettingsToGame");
+            try
+            {
+                ClosePage();
+                Invoke("SettingsToGame");
+                // The shipped StartMenu method clears the cursor synchronously. An intercepted
+                // or failing method may not: never enter the camera mode over a stuck menu.
+                if (GameState.inCursorMenu)
+                    throw new InvalidOperationException("The native Escape menu did not close.");
+            }
+            catch (Exception e)
+            {
+                Report(e);
+                if (GameState.inCursorMenu) RestorePauseAfterSettingsFault();
+                return;
+            }
             // The caller should capture the chosen ID before closing. A page reset or changed
             // session invalidates cached previews, not the already selected local camera mode.
             if (MatchesAdminScope(scope, requireMenu: false)) afterClose?.Invoke();
@@ -300,7 +342,7 @@ namespace SailwindCoop.Runtime
             var result = new System.Text.StringBuilder(Math.Min(value.Length, limit));
             foreach (char c in value)
             {
-                if (!char.IsControl(c) && c != '<' && c != '>') result.Append(c);
+                if (!char.IsControl(c)) result.Append(c);
                 if (result.Length >= limit) break;
             }
             return result.ToString();
@@ -338,7 +380,7 @@ namespace SailwindCoop.Runtime
                     _refreshAt = 0f;
                     return;
                 }
-                else if (!char.IsControl(c) && c != '<' && c != '>' && _adminTypedText.Length < _adminTypingLimit)
+                else if (!char.IsControl(c) && _adminTypedText.Length < _adminTypingLimit)
                     _adminTypedText += c;
             }
             if (_adminTypedText != before) _refreshAt = 0f;

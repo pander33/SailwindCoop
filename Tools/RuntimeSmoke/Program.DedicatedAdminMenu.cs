@@ -38,6 +38,8 @@ internal static partial class Program
         Assert(string.Concat(auditPages).Replace("\n", "") == redacted.Replace("\n", "") &&
             !redacted.Contains("<") && !redacted.Contains("\r"),
             "audit summaries must preserve every safe character across pages and sanitize markup/control characters");
+        Assert(AdminAuditText.Plain("Count < 5\r\nCheck > 3") == "Count < 5\nCheck > 3",
+            "plain native admin details preserve meaningful angle brackets without control characters");
 
         var history = new DedicatedAdminReplyHistory();
         Assert(history.Snapshot().Length == 0, "new session must not show earlier replies");
@@ -90,6 +92,13 @@ internal static partial class Program
             Assert(Calls(Find("GameMenuUI", "Show"), "GameMenuUI", "GuardAdminEntries") &&
                 Calls(Find("GameMenuUI", "Refresh"), "GameMenuUI", "RefreshAdminCapabilities"),
                 "all native workbench buttons must check authorization again at the moment of activation");
+            Assert(Calls(Find("GameMenuUI", "Show"), "GameMenuUI", "SetAdminPlainTextMode") &&
+                Calls(Find("GameMenuUI", "CloseAdminTools"), "GameMenuUI", "SetAdminPlainTextMode"),
+                "native rich text flags must be restored after displaying plain remote admin details");
+            Assert(Calls(Find("GameMenuUI", "CloseAdminMenuToGame"), "GameMenuUI", "RestorePauseAfterSettingsFault") &&
+                Calls(Find("GameMenuUI", "CloseAdminMenuToGame"), "GameMenuUI", "MatchesAdminScope"),
+                "native transition failure must restore the pause menu and not start a camera mode without the original scope");
+
             Assert(Calls(Find("GameMenuUI", "RequestAdminAudit"), "AdminWorkbenchClient", "Send") &&
                 Calls(Find("GameMenuUI", "BuildAdminAudit"), "AdminWorkbenchClient", "TryTake") &&
                 Calls(Find("GameMenuUI", "BuildAdminAudit"), "GameMenuUI", "SetPager"),

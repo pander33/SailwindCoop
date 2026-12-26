@@ -553,7 +553,7 @@ namespace SailwindCoop.Runtime
                 if (_place == Place.Closed) return;
                 if (_settings != null && _settings.Open) return;
 
-                if (_adminTypingSubmit != null && !_coop.ModalOverlayOpen && !CoopKeybinds.IsCaptureSuppressing)
+                if (_adminTypingSubmit != null && !_coop.ModalOverlayOpen && !CoopKeybinds.SuppressGameplayInput)
                     ReadAdminTyping();
                 else if ((_window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt) && !_coop.ModalOverlayOpen && !CoopKeybinds.IsCaptureSuppressing)
                     ReadPasscodeTyping();
@@ -2311,6 +2311,10 @@ namespace SailwindCoop.Runtime
 
         private void Show(string body, List<Entry> rows, Entry primary)
         {
+            // Render server/player supplied details as plain text in the native admin page;
+            // keep the underlying reason, query and IDs unchanged for typed requests.
+            SetAdminPlainTextMode(_adminScope != null);
+            if (_adminScope != null) body = AdminAuditText.Plain(body);
             GuardAdminEntries(rows, ref primary);
             if (_pageTitle != null) _pageTitle.text = _heading;
             // Explicitly restore the copied native layout when leaving Host setup, Help, or Legacy prompt.

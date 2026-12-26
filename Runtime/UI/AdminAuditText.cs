@@ -10,14 +10,16 @@ namespace SailwindCoop.Runtime
     {
         internal const int Width = 48, LinesPerPage = 6;
 
-        internal static string Clean(string text)
+        internal static string Clean(string text) => Plain(text).Replace("<", "").Replace(">", "");
+
+        internal static string Plain(string text)
         {
             var clean = new StringBuilder();
             foreach (char c in text ?? "")
             {
                 if (c == '\n') clean.Append(c);
                 else if (c == '\t') clean.Append(' ');
-                else if (!char.IsControl(c) && c != '<' && c != '>') clean.Append(c);
+                else if (!char.IsControl(c)) clean.Append(c);
             }
             return clean.ToString();
         }
@@ -30,8 +32,10 @@ namespace SailwindCoop.Runtime
                 int start = 0;
                 while (start + Width < line.Length)
                 {
-                    lines.Add(line.Substring(start, Width));
-                    start += Width;
+                    int count = Width;
+                    if (char.IsHighSurrogate(line[start + count - 1]) && char.IsLowSurrogate(line[start + count])) count--;
+                    lines.Add(line.Substring(start, count));
+                    start += count;
                 }
                 lines.Add(line.Substring(start));
             }
