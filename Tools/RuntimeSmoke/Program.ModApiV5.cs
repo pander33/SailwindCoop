@@ -158,7 +158,7 @@ internal static partial class Program
         adapter.SetValue(null, true);
 
         Assert(MayRun(colors) && StatusOf(colors) == "Optional" && (bool)adapter.GetValue(null), "An unregistered mod keeps its adapter");
-        Register(colors, self: false, flags: 0x701u);
+        Register(colors, self: false, flags: 0x5C701u); // try to forge native-map, stock and Kemy proofs on a plain hotkey row
         Assert(MayRun(colors) && (bool)adapter.GetValue(null) && Advertised(colors) != 0UL,
             "A mod registered only for hotkeys or menus keeps its adapter");
         uint worldOperations = (uint)asm.GetType("SailwindCoop.Net.ModWorldOperationWire", true)

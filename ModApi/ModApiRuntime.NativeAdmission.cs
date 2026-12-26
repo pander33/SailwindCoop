@@ -45,7 +45,9 @@ namespace SailwindCoop.ModApi
 
         private static void ProveNativeContent(ModRegistrationRecord row)
         {
-            row.Flags = (row.Flags & ~NativeContentAdmission.OwnedFlags) | NativeContentAdmission.CatalogAware;
+            row.Flags &= ~NativeContentAdmission.OwnedFlags;
+            // Pure hotkey/menu API rows have no catalog to attest; keep their original v149 flags unchanged.
+            if (row.PrefabFingerprint != 0) row.Flags |= NativeContentAdmission.CatalogAware;
             if (row.ModId == ModConsumable.ModId && row.SchemaVersion == ModConsumable.Schema)
             {
                 bool exact = HasConsumableRegistration(row.ModGuid) && LiveConsumableTemplates(_consumableTemplates);
@@ -58,7 +60,7 @@ namespace SailwindCoop.ModApi
                 bool failed = FailedLegacyBindings.Contains(row.ModId);
                 if (registered || failed)
                 {
-                    row.Flags |= NativeContentAdmission.ExactLegacyMap;
+                    row.Flags |= NativeContentAdmission.ExactLegacyMap | NativeContentAdmission.CatalogAware;
                     row.PrefabFingerprint = failed ? 0u : fp;
                 }
             }
