@@ -113,6 +113,53 @@ internal static class ModSharingTests
             Assert(Kind(ModCatalog.Compare(mods, client, local), "SeaLife") == ModDiffKind.Different, "rebuilt DLL with the same version");
         }));
 
+        test("Compat rules: demoted leader receives producer loss cleanup", () => {
+            var dll = System.Reflection.Assembly.LoadFrom(ItemReliabilityTests.PluginPath());
+            var game = ItemReliabilityTests.GameDirPath();
+            ResolveEventHandler resolver = (_, args) =>
+            {
+                string name = new System.Reflection.AssemblyName(args.Name).Name + ".dll";
+                foreach (string dir in new[] { Path.Combine(game, "Sailwind_Data", "Managed"), Path.Combine(game, "BepInEx", "core") })
+                {
+                    string path = Path.Combine(dir, name);
+                    if (File.Exists(path)) return System.Reflection.Assembly.LoadFrom(path);
+                }
+                return null;
+            };
+            AppDomain.CurrentDomain.AssemblyResolve += resolver;
+            try
+            {
+                var contextType = dll.GetType("SailwindCoop.Sync.CoopSessionContext", true);
+                var controllerType = dll.GetType("SailwindCoop.Sync.BubbleClientController", true);
+                var assignType = dll.GetType("SailwindCoop.Net.BubbleAssignMsg", true);
+                var featureType = dll.GetType("SailwindCoop.Net.ModFeatures", true);
+                var callback = controllerType.GetField("OnFollowerProducersLost", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                var controller = Activator.CreateInstance(controllerType, Activator.CreateInstance(contextType), null);
+                int resets = 0;
+                Action increment = () => resets++;
+                var arg = System.Linq.Expressions.Expression.Parameter(featureType, "features");
+                var lambda = System.Linq.Expressions.Expression.Lambda(callback.FieldType,
+                    System.Linq.Expressions.Expression.Invoke(System.Linq.Expressions.Expression.Constant(increment)), arg).Compile();
+                callback.SetValue(controller, lambda);
+                void Assign(uint epoch, uint leader, string features)
+                {
+                    object p = Activator.CreateInstance(assignType);
+                    assignType.GetField("BubbleId").SetValue(p, 1u);
+                    assignType.GetField("BubbleEpoch").SetValue(p, epoch);
+                    assignType.GetField("LeaderNetId").SetValue(p, leader);
+                    assignType.GetField("ProducerFeatures").SetValue(p, Enum.Parse(featureType, features));
+                    Assert((bool)controllerType.GetMethod("OnBubbleAssign").Invoke(controller, new object[] { p, 2u, true }),
+                        "valid assignment");
+                }
+                Assign(1, 2, "RandomEncounters");
+                Assign(2, 3, "None");
+                Assert(resets == 1, "former leader still owns native wrecks; its producer loss needs cleanup");
+                Assign(3, 4, "RandomEncounters");
+                Assign(4, 3, "None");
+                Assert(resets == 2, "same-role follower loss cleans too");
+            }
+            finally { AppDomain.CurrentDomain.AssemblyResolve -= resolver; }
+        });
         test("Compat rules: built edition verifies actual playable bundle bytes", () => WithDirs((host, client, staging) => {
             var dll = System.Reflection.Assembly.LoadFrom(ItemReliabilityTests.PluginPath());
             var type = dll.GetType("SailwindCoop.Sync.LoadedPlugin", true);
@@ -135,6 +182,8 @@ internal static class ModSharingTests
                     var arr = Array.CreateInstance(type, 1); arr.SetValue(item, 0); return arr;
                 }
                 var hp = Load(host, "Package"); var cp = Load(client, "Renamed");
+                File.WriteAllText(Path.Combine(host, "Package", "Dependency.dll"), "same dependency");
+                File.WriteAllText(Path.Combine(client, "Renamed", "Dependency.dll"), "same dependency");
                 var listing = cat.GetMethod("Build").Invoke(null, new object[] { host, hp, null, null });
                 string KindFromDll()
                 {
@@ -146,6 +195,18 @@ internal static class ModSharingTests
                 string decoy = Path.Combine(root, spec.Item2); Directory.CreateDirectory(Path.GetDirectoryName(decoy)); File.WriteAllText(decoy, "main");
                 File.WriteAllText(Path.Combine(root, "Nested", spec.Item2), "diff");
                 Assert(KindFromDll() == "Different", "matching decoy in package root cannot hide modified DLL-relative " + spec.Item1);
+                File.WriteAllText(Path.Combine(root, "Nested", spec.Item2), "main");
+                string actual = Path.Combine(root, "Active", "Mod.dll");
+                Directory.CreateDirectory(Path.GetDirectoryName(actual)); File.WriteAllText(actual, "bad");
+                string actualAsset = Path.Combine(Path.GetDirectoryName(actual), spec.Item2);
+                Directory.CreateDirectory(Path.GetDirectoryName(actualAsset)); File.WriteAllText(actualAsset, "main");
+                type.GetField("Location").SetValue(cp.GetValue(0), actual);
+                Assert(KindFromDll() == "Different", "a stale matching DLL at the nominal package path cannot hide an actually loaded different build");
+                File.WriteAllText(actual, "dll");
+                File.WriteAllText(Path.Combine(root, "Nested", "Mod.dll"), "old");
+                Assert(KindFromDll() == "Same", "matching loaded owner may reside at another location despite a stale nominal DLL");
+                File.WriteAllText(Path.Combine(root, "Dependency.dll"), "bad");
+                Assert(KindFromDll() == "Different", "the dependency binaries remain part of the mod comparison");
             }
         }));
         foreach (var spec in new[]

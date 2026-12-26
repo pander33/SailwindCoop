@@ -62,6 +62,9 @@ internal static partial class Program
         var dir = Directory.CreateDirectory(Path.Combine(folder, "client_configs")).FullName;
         File.WriteAllText(Path.Combine(dir, hh + ".cfg"), "[Settings]\nKnife hangs down = False\n");
         offers = standalone.PrepareRuleOffers(hello, ServerModCatalogSnapshot.Empty, out actual);
+        Assert(offers == null && actual.Any(s => s.Guid == hh && s.Key == "Knife hangs down"), "optional standalone .cfg is advisory unless explicitly enforced");
+        cfg.RequiredModGuids = new List<string> { hh };
+        offers = standalone.PrepareRuleOffers(hello, ServerModCatalogSnapshot.Empty, out actual);
         Assert(offers.Length == 1 && offers[0].Key.EndsWith(hh) && offers[0].Value ==
             SailwindCoop.Sync.ModCatalog.RuleDigest(hh, rows), "standalone picks only the explicitly configured mod and actual value");
         File.WriteAllText(Path.Combine(dir, hh + ".cfg"), "[UI]\nColor = Blue\n");

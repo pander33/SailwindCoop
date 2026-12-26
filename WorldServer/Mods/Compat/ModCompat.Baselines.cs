@@ -252,24 +252,7 @@ namespace SailwindCoop.WorldServer
 
             if ((peerFeatures & ModFeatures.RandomEncounters) != 0)
             {
-                AddBaseline(list, new EncounterStateMsg { Kind = EncounterSyncKind.ClearAll });
-                if (bubbleId != 0u)
-                {
-                    if (_encountersByBubble.TryGetValue(bubbleId, out EncounterBubbleState enc))
-                    {
-                        for (int i = 0; i < enc.Wreckage.Count; ++i)
-                            AddBaseline(list, CloneEncounter(enc.Wreckage.SpawnAt(i)));
-                        if (enc.Fog != null) AddBaseline(list, CloneEncounter(enc.Fog));
-                        if (enc.Bonanza != null) AddBaseline(list, CloneEncounter(enc.Bonanza));
-                        if (enc.Storm != null) AddBaseline(list, CloneEncounter(enc.Storm));
-                    }
-                    for (int i = 0; i < _encounterSpawns.Count; i++)
-                    {
-                        var s = _encounterSpawns[i];
-                        if (s.BubbleId == bubbleId)
-                            AddBaseline(list, CloneEncounter(s.Msg));
-                    }
-                }
+                AppendEncounterBaseline(list, bubbleId);
             }
 
             if ((peerFeatures & ModFeatures.SeaLife) != 0 && _seaLife.Count > 0)
@@ -403,6 +386,33 @@ namespace SailwindCoop.WorldServer
         /// <summary>
         /// Sends only bubble-scoped sidecars on bubble transitions without re-sending global state.
         /// </summary>
+        private void AppendEncounterBaseline(List<ModCompatBaselineItem> list, uint bubbleId)
+        {
+            AddBaseline(list, new EncounterStateMsg { Kind = EncounterSyncKind.ClearAll });
+            if (bubbleId == 0u) return;
+            if (_encountersByBubble.TryGetValue(bubbleId, out EncounterBubbleState enc))
+            {
+                for (int i = 0; i < enc.Wreckage.Count; ++i)
+                    AddBaseline(list, CloneEncounter(enc.Wreckage.SpawnAt(i)));
+                if (enc.Fog != null) AddBaseline(list, CloneEncounter(enc.Fog));
+                if (enc.Bonanza != null) AddBaseline(list, CloneEncounter(enc.Bonanza));
+                if (enc.Storm != null) AddBaseline(list, CloneEncounter(enc.Storm));
+            }
+            // Only retained whale slot state, not the entrance audio edge, is replayed.
+            for (int i = 0; i < _encounterSpawns.Count; i++)
+            {
+                var spawn = _encounterSpawns[i];
+                if (spawn.BubbleId == bubbleId) AddBaseline(list, CloneEncounter(spawn.Msg));
+            }
+        }
+
+        internal int SendEncounterBaseline(IWorldServerTransport transport, uint sessionId, uint bubbleId)
+        {
+            var list = new List<ModCompatBaselineItem>();
+            AppendEncounterBaseline(list, bubbleId);
+            return SendItems(transport, sessionId, list);
+        }
+
         public int SendBubbleScopedSidecars(
             IWorldServerTransport transport,
             uint sessionId,

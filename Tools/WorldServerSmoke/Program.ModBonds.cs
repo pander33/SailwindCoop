@@ -141,20 +141,41 @@ internal static partial class Program
             .Select(p => p.Msg).OfType<BubbleAssignMsg>().Last();
 
         const HelloExtClientFeatures route = HelloExtClientFeatures.BubbleModProducers;
-        uint a = Join(11, ModFeatures.SeaLife, HelloExtClientFeatures.None);
+        uint a = Join(11, ModFeatures.SeaLife | ModFeatures.RandomEncounters, HelloExtClientFeatures.None);
         uint b = Join(12, ModFeatures.None, route);
         uint c = Join(13, BubbleAssignMsg.ProducerMask, route | HelloExtClientFeatures.DeckHandoverFence);
+        uint d = Join(14, ModFeatures.RandomEncounters, route);
+        var originalBubble = Latest(13).BubbleId;
+        Assert(host.ModCompat.HandleModMessage(new EncounterStateMsg { Kind = EncounterSyncKind.WreckageSpawn, X = 123 },
+            new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, BubbleId = originalBubble, NetId = a,
+                SessionId = 11, ModFeatures = ModFeatures.RandomEncounters }, null, null), "leader publishes a retained wreck");
+        var source = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, BubbleId = originalBubble,
+            NetId = a, SessionId = 11, ModFeatures = ModFeatures.RandomEncounters };
+        Assert(host.ModCompat.HandleModMessage(new EncounterStateMsg { Kind = EncounterSyncKind.WhaleSpawn, Index = 4, X = 5 }, source, null, null), "retained whale slot");
+        Assert(host.ModCompat.HandleModMessage(new EncounterStateMsg { Kind = EncounterSyncKind.WhaleSpawn, Index = 255, Flag = true }, source, null, null), "transient whale audio edge");
         Assert(Latest(11).ProducerFeatures == null && Latest(12).ProducerFeatures == ModFeatures.None &&
-            Latest(13).LeaderNetId == a && Latest(13).ProducerFeatures == ModFeatures.SeaLife &&
+            Latest(13).LeaderNetId == a && Latest(13).ProducerFeatures == (ModFeatures.SeaLife | ModFeatures.RandomEncounters) &&
             Latest(13).PendingHandoverBoatIndices != null, "project only the leader/follower intersection");
         host.OnPeerDisconnected(11, "handoff");
         host.Tick(host.ClockMs + 500);
         Assert(Latest(13).LeaderNetId == b && Latest(13).ProducerFeatures == ModFeatures.None,
             "follower retains gameplay but stops suppressing mods when the new leader has none");
+        int cut = transport.Sent.Count;
         host.OnPeerDisconnected(12, "promotion");
         host.Tick(host.ClockMs + 500);
         Assert(Latest(13).LeaderNetId == c && Latest(13).ProducerFeatures == BubbleAssignMsg.ProducerMask,
             "now the adapter-equipped leader can send each stream");
+        Assert(Latest(14).BubbleId == originalBubble && Latest(14).LeaderNetId == c, "same bubble, previously incapable producer replaced");
+        var after = transport.Sent.Skip(cut).Where(p => p.SessionId == 14).Select(p => p.Msg).ToList();
+        var replay = after.OfType<EncounterStateMsg>().ToArray();
+        int assignAt = after.FindIndex(m => m is BubbleAssignMsg assign && assign.LeaderNetId == c);
+        Assert(assignAt >= 0 && after.FindIndex(m => m is EncounterStateMsg) > assignAt &&
+            replay.Count(e => e.Kind == EncounterSyncKind.ClearAll) == 1 &&
+            replay.Count(e => e.Kind == EncounterSyncKind.WreckageSpawn && e.X == 123) == 1,
+            "follower regaining producer receives retained wreckage once after assign");
+        Assert(replay.Count(e => e.Kind == EncounterSyncKind.WhaleSpawn && e.Index == 4) == 1 &&
+            !replay.Any(e => e.Kind == EncounterSyncKind.WhaleSpawn && e.Index == 255),
+            "replay updates one existing slot without repeating entrance sound or spawning another whale");
     }
 
     private static HookAttachmentMsg Tool(int hook, int item, bool attached = true) => new HookAttachmentMsg

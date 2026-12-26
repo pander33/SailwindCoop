@@ -8,7 +8,7 @@ namespace SailwindCoop.WorldServer
 {
     internal sealed partial class ServerModSharing
     {
-        // Per running world. Explicit .cfg / Embedded host settings take precedence; only a required
+        // Per running world. Explicit .cfg / Embedded host settings are proof sources; only a required
         // or enforced standalone mod with no source uses first successful admission. Never pin a
         // random vanilla default. Persistence across a restart is opt-in through client_configs.
         private readonly Dictionary<string, string> _approvedRuleProfiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -33,8 +33,10 @@ namespace SailwindCoop.WorldServer
                 bool file = !string.IsNullOrEmpty(dir) && File.Exists(Path.Combine(dir, guid + ".cfg"));
                 if (source == null) source = ReadSimulationSettings();
                 bool rows = source.Exists(r => string.Equals(r?.Guid, guid, StringComparison.OrdinalIgnoreCase));
-                if (!required && !_config.EnforceSimulationConfigs && !file && !rows &&
-                    !(listed && (embedded || _config.AutoRequireSharedClientMods))) continue;
+                // Standalone config files alone are advisory (existing EnforceSimulationConfigs contract).
+                // Embedded's actual host rules, not a random guest-only optional mod, define shared simulation.
+                if (!required && !_config.EnforceSimulationConfigs &&
+                    !(embedded && (listed || rows)) && !(listed && _config.AutoRequireSharedClientMods)) continue;
 
                 bool explicitSource = file || rows || (embedded && (listed || required));
                 _approvedRuleProfiles.TryGetValue(guid, out string approved);

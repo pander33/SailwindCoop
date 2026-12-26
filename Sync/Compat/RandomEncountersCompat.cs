@@ -455,13 +455,19 @@ namespace SailwindCoop.Sync
 
         public static void OnRemote(EncounterStateMsg msg)
         {
-            bool serverPush = SyncEnabled && SessionGateway.IsServerPushInDedicated() &&
-                              SessionGateway.HasRemoteModFeature(ModFeatures.RandomEncounters);
-            if ((!ClientActive && !serverPush) || msg == null) return;
+            if (!SyncEnabled || msg == null) return;
+            bool serverPush = SessionGateway.IsServerPushInDedicated();
+            bool producer = SessionGateway.HasRemoteModFeature(ModFeatures.RandomEncounters);
             try
             {
-                // The WorldServer's scoped baseline is a replacement, including on the previous producer.
-                if (serverPush && msg.Kind == EncounterSyncKind.ClearAll) ClearWreckage();
+                // Authoritative scoped clear remains valid even when the new producer does not
+                // support RE. Non-clear snapshots require the negotiated producer as before.
+                if (serverPush && msg.Kind == EncounterSyncKind.ClearAll)
+                {
+                    ClearWreckage();
+                    if (!producer) { RestoreClientOverrides(); return; }
+                }
+                if (!ClientActive && !(serverPush && producer)) return;
                 if (serverPush && Host && msg.Kind != EncounterSyncKind.WreckageSpawn) return;
                 switch (msg.Kind)
                 {

@@ -426,8 +426,10 @@ namespace SailwindCoop.Sync
                 OnLeaderChanged?.Invoke(isLeader);
             if (leaderTargetChanged)
                 OnLeaderNetIdChanged?.Invoke(msg.LeaderNetId);
-            // A follower can lose its stream without ever changing its own role.
-            if (!isLeader && !roleChanged && lostProducers != ModFeatures.None)
+            // Other adapters already reset on role changes. RE intentionally keeps wrecks during
+            // a compatible handoff, so its native producer visuals also need this loss callback.
+            if (roleChanged) lostProducers &= ModFeatures.RandomEncounters;
+            if (!isLeader && lostProducers != ModFeatures.None)
                 OnFollowerProducersLost?.Invoke(lostProducers);
 
             Plugin.Logger?.LogInfo("[Bubble] Assign BubbleId=" + msg.BubbleId +

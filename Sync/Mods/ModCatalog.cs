@@ -256,8 +256,9 @@ namespace SailwindCoop.Sync
                 }
                 else
                 {
-                    diff.Detail = PlayableAssetDifference(entry, pluginsRoot, local) ?? FixedFolderDifference(entry, pluginsRoot) ??
-                        (SameDlls(entry, pluginsRoot, anchor) ? "" : "same version, different build");
+                    var actualOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    diff.Detail = PlayableAssetDifference(entry, pluginsRoot, local, actualOwners) ?? FixedFolderDifference(entry, pluginsRoot) ??
+                        (SameDlls(entry, pluginsRoot, anchor, actualOwners) ? "" : "same version, different build");
                     if (diff.Detail.Length > 0) diff.Kind = ModDiffKind.Different;
                 }
                 result.Add(diff);
@@ -297,7 +298,7 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        private static bool SameDlls(ModEntry entry, string pluginsRoot, LoadedPlugin anchor)
+        private static bool SameDlls(ModEntry entry, string pluginsRoot, LoadedPlugin anchor, Dictionary<string, string> actualOwners)
         {
             if (anchor == null || !TryUnit(pluginsRoot, anchor.Location, out string folder, out string relative)) return true;
             string anchorName = Path.GetFileName(anchor.Location);
@@ -308,8 +309,8 @@ namespace SailwindCoop.Sync
                 {
                     // The same mod may be laid out differently here (another folder name, a lone DLL
                     // in the root, a renamed file), so the loaded plugin DLL is the fallback.
-                    string path = null;
-                    if (folder.Length > 0 && !string.IsNullOrEmpty(entry.Folder))
+                    actualOwners.TryGetValue(file.Path, out string path);
+                    if (path == null && folder.Length > 0 && !string.IsNullOrEmpty(entry.Folder))
                     {
                         path = ModPathRules.Resolve(Path.Combine(pluginsRoot, folder), file.Path);
                         if (!File.Exists(path)) path = null;
@@ -333,7 +334,7 @@ namespace SailwindCoop.Sync
             return slash < 0 ? name : dllPath.Substring(0, slash + 1) + name;
         }
 
-        private static string PlayableAssetDifference(ModEntry entry, string pluginsRoot, Dictionary<string, LoadedPlugin> loaded)
+        private static string PlayableAssetDifference(ModEntry entry, string pluginsRoot, Dictionary<string, LoadedPlugin> loaded, Dictionary<string, string> actualOwners)
         {
             foreach (var plugin in entry.Plugins)
             {
@@ -351,6 +352,11 @@ namespace SailwindCoop.Sync
                     var dll = named.Length == 1 ? named[0] :
                         (named.Length == 0 && dlls.Length == 1 && entry.Plugins.Length == 1 ? dlls[0] : null);
                     if (dll == null) return "missing playable package on host: " + bundle;
+                    if (!File.Exists(own.Location) || new FileInfo(own.Location).Length != dll.Size ||
+                        !Equal(HashFile(own.Location), dll.Hash)) return "same version, different loaded build: " + plugin.Guid;
+                    if (actualOwners.TryGetValue(dll.Path, out string other) && !Same(other, own.Location))
+                        return "ambiguous loaded plugin build: " + plugin.Guid;
+                    actualOwners[dll.Path] = own.Location;
                     string required = SiblingPath(dll.Path, bundle);
                     var files = Array.FindAll(entry.Files, f => f != null && Same(f.Path, required));
                     if (files.Length != 1 || files[0].Size <= 0 || files[0].Hash == null || files[0].Hash.Length != ModLimits.HashBytes)

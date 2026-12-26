@@ -140,6 +140,7 @@ namespace SailwindCoop.WorldServer
         public bool SupportsDeckHandoverFence;
         internal bool SupportsAtomicStarterSet;
         public bool SupportsBubbleModProducers;
+        internal bool LastEncounterProducerAvailable;
         public bool SupportsPreparedMissionDelivery;
         internal bool SupportsCrewPreparedMissionDelivery;
         internal bool SupportsReleasedMissionDelivery;
