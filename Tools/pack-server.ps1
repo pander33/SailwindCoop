@@ -24,7 +24,9 @@ param(
     [switch]$NoZip,
     [ValidateSet('Zip', 'TarGz')]
     [string]$Format = 'Zip',
-    [string]$Version
+    [string]$Version,
+    # Used by combined pack transactions to carry forward the checksums of sibling server archives.
+    [string]$PreviousChecksumDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -127,6 +129,7 @@ if ($isPortable -and $useSelfContained) {
 
 $runtimeLabel = if ($isPortable) { 'portable' } else { $Runtime.Trim() }
 $outDir = if ($OutputDirectory) { [System.IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path (Join-Path $repo 'dist') 'server' }
+$checksumBase = if ($PreviousChecksumDirectory) { [IO.Path]::GetFullPath($PreviousChecksumDirectory) } else { $outDir }
 $stageRoot = Join-Path $outDir 'stage'
 $stageDir = Join-Path $stageRoot ('server-' + $runtimeLabel)
 
@@ -248,8 +251,9 @@ else {
     $archiveName = "SailwindCoop-Server-$resolvedVersion-$suffix$ext"
     $archivePath = Join-Path $outDir $archiveName
     $identity = Join-Path $PSScriptRoot 'check-release-identity.ps1'
-    New-CheckedReleaseArchive $archivePath {
-        param($candidate)
+    New-CheckedReleaseSet $outDir @($archiveName, "$archiveName.identity.json", "$archiveName.sha256", "SHA256SUMS") {
+        param($candidateDirectory)
+        $candidate = Join-Path $candidateDirectory $archiveName
         if ($Format -eq 'TarGz' -and $runtimeLabel.StartsWith('linux-', [StringComparison]::OrdinalIgnoreCase) -and
             [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Windows)) {
             Write-WindowsLinuxTarGz $stageDir $candidate
@@ -260,31 +264,34 @@ else {
             if ($LASTEXITCODE -ne 0) { Fail "tar failed with exit code $LASTEXITCODE" }
         }
         else { [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $candidate) }
-    } {
-        param($candidate)
         & $identity -Mode Record -Role server -Archive $candidate
-    }
-    $shaLower = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
-    $checksumLine = "$shaLower  $archiveName`n"
-    [System.IO.File]::WriteAllText("$archivePath.sha256", $checksumLine, [System.Text.UTF8Encoding]::new($false))
+        $shaLower = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant()
+        $checksumLine = "$shaLower  $archiveName`n"
+        [IO.File]::WriteAllText("$candidate.sha256", $checksumLine, [Text.UTF8Encoding]::new($false))
 
-    $sumsPath = Join-Path $outDir 'SHA256SUMS'
-    $sumsLines = New-Object 'System.Collections.Generic.SortedDictionary[string,string]' ([System.StringComparer]::Ordinal)
-    if (Test-Path -LiteralPath $sumsPath) {
-        foreach ($line in [System.IO.File]::ReadAllLines($sumsPath)) {
-            if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
-                $entryFile = $Matches[2].Trim()
-                if ($entryFile.StartsWith("SailwindCoop-Server-$resolvedVersion-", [System.StringComparison]::OrdinalIgnoreCase) -and
-                    (Test-Path -LiteralPath (Join-Path $outDir $entryFile))) {
-                    $sumsLines[$entryFile] = $Matches[1].ToLowerInvariant()
+        $sumsPath = Join-Path $checksumBase 'SHA256SUMS'
+        $sumsLines = New-Object 'System.Collections.Generic.SortedDictionary[string,string]' ([StringComparer]::Ordinal)
+        if (Test-Path -LiteralPath $sumsPath) {
+            foreach ($line in [IO.File]::ReadAllLines($sumsPath)) {
+                if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
+                    $entryFile = $Matches[2].Trim()
+                    if ($entryFile.StartsWith("SailwindCoop-Server-$resolvedVersion-", [StringComparison]::OrdinalIgnoreCase) -and
+                        [IO.Path]::GetFileName($entryFile) -ceq $entryFile -and
+                        (Test-Path -LiteralPath (Join-Path $checksumBase $entryFile) -PathType Leaf)) {
+                        $sumsLines[$entryFile] = $Matches[1].ToLowerInvariant()
+                    }
                 }
             }
         }
+        $sumsLines[$archiveName] = $shaLower
+        $sumsText = ($sumsLines.GetEnumerator() | ForEach-Object { "$($_.Value)  $($_.Key)" }) -join "`n"
+        if ($sumsText.Length -gt 0) { $sumsText += "`n" }
+        [IO.File]::WriteAllText((Join-Path $candidateDirectory 'SHA256SUMS'), $sumsText, [Text.UTF8Encoding]::new($false))
+    } {
+        param($candidateDirectory)
+        & $identity -Mode Verify -Role server -Archive (Join-Path $candidateDirectory $archiveName)
     }
-    $sumsLines[$archiveName] = $shaLower
-    $sumsText = ($sumsLines.GetEnumerator() | ForEach-Object { "$($_.Value)  $($_.Key)" }) -join "`n"
-    if ($sumsText.Length -gt 0) { $sumsText += "`n" }
-    [System.IO.File]::WriteAllText($sumsPath, $sumsText, [System.Text.UTF8Encoding]::new($false))
+    $shaLower = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
 
     $sizeMb = [math]::Round((Get-Item -LiteralPath $archivePath).Length / 1MB, 1)
     Write-Host ("   " + $archivePath + "  " + $sizeMb + " MB  sha256:" + $shaLower.Substring(0, 12))

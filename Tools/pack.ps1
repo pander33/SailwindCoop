@@ -51,6 +51,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $repo = Split-Path -Parent $PSScriptRoot
 $dist = if ($OutputDirectory) { [System.IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $repo 'dist' }
 if ($PublishedArchive) { $PublishedArchive = [System.IO.Path]::GetFullPath($PublishedArchive) }
+$releaseOutputDirectory = $dist
 
 # manifest.json in the repository describes the Thunderstore edition; the full archive gets this text.
 $fullDescription = 'Open World co-op mod for Sailwind over Steam, LAN, VPN or Dedicated Server. Multi-ship bubble worlds, teams & cargo ownership, 3D voice chat, custom avatars, mod sharing, shared wallet, crew sleep and deck dice.'
@@ -64,7 +65,7 @@ $bepInExVersion = '5.4.23.5'
 $bepInExSha256 = '82F9878551030F54657792C0740D9D51A09500EEAE1FBA21106B0C441E6732C4'
 
 function IncludeLoader([string]$target) {
-    $cache = Join-Path $dist 'cache'
+    $cache = Join-Path $releaseOutputDirectory 'cache'
     New-Item -ItemType Directory -Force $cache | Out-Null
     $loaderZip = Join-Path $cache "BepInEx_win_x64_$bepInExVersion.zip"
     if (-not (Test-Path $loaderZip)) {
@@ -267,6 +268,7 @@ function PackServer {
     $serverParams = @{
         Runtime         = $ServerRuntime
         OutputDirectory = $dist
+        PreviousChecksumDirectory = $releaseOutputDirectory
         Format          = $ServerFormat
         Version         = $version
     }
@@ -281,15 +283,33 @@ if ($Edition -eq 'Server') {
 }
 else {
     $editions = if ($Edition -eq 'All') { 'Thunderstore', 'Full' } else { , $Edition }
-    foreach ($name in $editions) { Pack $name }
-    if ($IncludeServer) {
-        PackServer
-        $suffix = if ($ServerSelfContained) { "$ServerRuntime-selfcontained" } else { $ServerRuntime }
+    if (!$IncludeServer) {
+        foreach ($name in $editions) { Pack $name }
+    } else {
+        $runtimeLabel = $ServerRuntime.Trim()
+        if ($runtimeLabel -ieq 'portable') { $runtimeLabel = 'portable' }
+        $suffix = if ($ServerSelfContained) { "$runtimeLabel-selfcontained" } else { $runtimeLabel }
         $ext = if ($ServerFormat -eq 'TarGz') { '.tar.gz' } else { '.zip' }
-        $server = Join-Path $dist "SailwindCoop-Server-$version-$suffix$ext"
-        foreach ($name in $editions) {
-            $clientName = if ($name -eq 'Full') { "SailwindCoop-$version.zip" } else { "SailwindCoop-$version-thunderstore.zip" }
-            & (Join-Path $PSScriptRoot 'check-release-identity.ps1') -Mode Pair -Archive (Join-Path $dist $clientName) -ServerArchive $server
+        $serverName = "SailwindCoop-Server-$version-$suffix$ext"
+        $clientNames = @($editions | ForEach-Object {
+            if ($_ -eq 'Full') { "SailwindCoop-$version.zip" } else { "SailwindCoop-$version-thunderstore.zip" }
+        })
+        $files = @($clientNames | ForEach-Object { $_; "$_.identity.json" }) +
+            @($serverName, "$serverName.identity.json", "$serverName.sha256", 'SHA256SUMS')
+        # All archives are first built on the destination volume at exact filenames. Only a
+        # successful Pair check across EVERY client edition and the server allows promotion.
+        New-CheckedReleaseSet $releaseOutputDirectory $files {
+            param($setDir)
+            $dist = $setDir
+            foreach ($name in $editions) { Pack $name }
+            PackServer
+        } {
+            param($setDir)
+            $server = Join-Path $setDir $serverName
+            foreach ($clientName in $clientNames) {
+                & (Join-Path $PSScriptRoot 'check-release-identity.ps1') -Mode Pair -Archive (Join-Path $setDir $clientName) -ServerArchive $server
+            }
         }
+        Write-Host "Verified and promoted matched release set in $releaseOutputDirectory"
     }
 }

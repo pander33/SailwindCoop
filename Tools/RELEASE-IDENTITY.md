@@ -4,7 +4,7 @@ A plugin version in a filename does not establish wire compatibility. Normal pac
 a clean source checkout into ignored `dist` or an external output directory. Both client editions
 and standalone server archives now have an adjacent `.identity.json` containing the protocol and
 full commit **read from the archived assembly**, plus the assembly and whole-archive SHA-256.
-CI and `pack.ps1 -IncludeServer` reread the actual files, not loose build output or manifest names.
+CI and `pack.ps1 -IncludeServer` reread the actual files, not loose build output or manifest names. The combined pack builds and verifies the entire set before replacing any existing archive or proof. Packaging retains same-volume backups until the file promotions (including checksum files) all succeed; an ordinary promotion failure rolls back the prior files. Do not run overlapping pack commands. A hard process/OS crash or failed rollback can leave a `.release-candidate-*` recovery directory; inspect and verify before distributing.
 
 Before distributing a pair, run from its exact release commit:
 

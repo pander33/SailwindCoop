@@ -85,6 +85,29 @@ try {
     Guard $false 'same version, different protocol' @('record','server',$old,'149',$sha)
     Guard $false 'same protocol, different commit' @('record','server',$wrong,'149',$sha)
     Guard $false 'wrong assembly role' @('record','server',$client,'149',$sha)
+    # Pin a genuinely wrong-protocol server at its own identity, then present it to the matched
+    # pair check. The previous good release destination must not be modified.
+    Guard $true 'pin historical server at its own protocol' @('record','server',$old,'143',$sha)
+    $validBefore = Join-Path $dir 'valid-release'
+    [void][IO.Directory]::CreateDirectory($validBefore)
+    $pairNames = @('client.zip','client.zip.identity.json','historical.zip','historical.zip.identity.json')
+    foreach ($n in $pairNames) { [IO.File]::WriteAllText((Join-Path $validBefore $n), "previous $n") }
+    . (Join-Path $PSScriptRoot 'New-CheckedReleaseArchive.ps1')
+    $pairRefused = $false
+    try {
+        New-CheckedReleaseSet $validBefore $pairNames {
+            param($setDir)
+            foreach ($source in @($client, "$client.identity.json", $old, "$old.identity.json")) {
+                Copy-Item -LiteralPath $source -Destination $setDir
+            }
+        } {
+            param($setDir)
+            & dotnet $tool pair (Join-Path $setDir 'client.zip') (Join-Path $setDir 'historical.zip') 149 $sha 2>&1 | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw 'pair identity rejected' }
+        }
+    } catch { $pairRefused = $_.Exception.Message -ceq 'pair identity rejected' }
+    $unchanged = @($pairNames | Where-Object { [IO.File]::ReadAllText((Join-Path $validBefore $_)) -cne "previous $_" }).Count -eq 0
+    Check ($pairRefused -and $unchanged) 'real protocol mismatch leaves prior release pair untouched'
     $identity = Get-Content -Raw -LiteralPath "$client.identity.json" | ConvertFrom-Json
     Guard $true 'historical repack preserves original DLL without claiming HEAD' @('preserve',$client,$identity.AssemblySha256)
     Guard $false 'historical repack rejects different DLL bytes' @('preserve',$client,('f' * 64))
@@ -106,8 +129,72 @@ try {
     } catch { if ($_.Exception.Message -cne 'refused fixture') { throw } }
     Check (([IO.File]::ReadAllText($final) -ceq 'previous release') -and
         ([IO.File]::ReadAllText("$final.identity.json") -ceq 'existing proof')) 'failed candidate preserves previous archive and proof'
+    # A directory at the proof pathname models a destination where proof promotion cannot succeed.
+    [IO.File]::Delete("$final.identity.json")
+    [void][IO.Directory]::CreateDirectory("$final.identity.json")
+    [IO.File]::WriteAllText((Join-Path "$final.identity.json" 'marker'), 'untouched')
+    $refused = $false
+    try {
+        New-CheckedReleaseArchive $final { param($p) [IO.File]::WriteAllText($p,'new archive') } {
+            param($p) [IO.File]::WriteAllText("$p.identity.json", 'new proof')
+        }
+    } catch { $refused = $true }
+    Check ($refused -and [IO.File]::ReadAllText($final) -ceq 'previous release' -and
+        [IO.File]::ReadAllText((Join-Path "$final.identity.json" 'marker')) -ceq 'untouched') 'blocked sidecar preserves existing archive and directory'
+    [IO.File]::Delete((Join-Path "$final.identity.json" 'marker'))
+    [IO.Directory]::Delete("$final.identity.json")
+    [IO.File]::WriteAllText("$final.identity.json",'existing proof')
     New-CheckedReleaseArchive $final { param($p) [IO.File]::WriteAllText($p,'historical') } { } $true
     Check (([IO.File]::ReadAllText($final) -ceq 'historical') -and ![IO.File]::Exists("$final.identity.json")) 'historical repack drops stale current-source pin'
+    $pairDir = Join-Path $dir 'release-pair'
+    [void][IO.Directory]::CreateDirectory($pairDir)
+    $names = @('client.zip','client.zip.identity.json','server.tar.gz','server.tar.gz.identity.json','server.tar.gz.sha256','SHA256SUMS')
+    foreach ($n in $names) { [IO.File]::WriteAllText((Join-Path $pairDir $n), "old $n") }
+    function BuildPair($candidate) {
+        # Exercise nested per-archive staging just like pack.ps1 -IncludeServer.
+        $clientArchive = Join-Path $candidate 'client.zip'
+        New-CheckedReleaseArchive $clientArchive { param($p) [IO.File]::WriteAllText($p,'new client.zip') } {
+            param($p) [IO.File]::WriteAllText("$p.identity.json", 'new client.zip.identity.json')
+        }
+        foreach ($n in $names | Where-Object { !$_.StartsWith('client.zip') }) {
+            [IO.File]::WriteAllText((Join-Path $candidate $n), "new $n")
+        }
+    }
+    function PairIsOld {
+        foreach ($n in $names) { if ([IO.File]::ReadAllText((Join-Path $pairDir $n)) -cne "old $n") { return $false } }
+        return $true
+    }
+    $rejected = $false
+    try {
+        New-CheckedReleaseSet $pairDir $names { param($p) BuildPair $p } { throw 'pair mismatch' }
+    } catch { $rejected = $_.Exception.Message -ceq 'pair mismatch' }
+    Check ($rejected -and (PairIsOld)) 'pair mismatch refuses all staged candidates before promotion'
+    # Windows provides deterministic rollback coverage: hold the SECOND destination open without
+    # sharing deletion, so the first replacement succeeds and the second must fail. On Unix
+    # rename has no such locking semantics; use a destination directory and preflight instead.
+    $isWindowsHost = [Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([Runtime.InteropServices.OSPlatform]::Windows)
+    if ($isWindowsHost) {
+        $blocked = [IO.File]::Open((Join-Path $pairDir $names[1]), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        $rejected = $false
+        try {
+            New-CheckedReleaseSet $pairDir $names { param($p) BuildPair $p } { }
+        } catch { $rejected = $true }
+        finally { $blocked.Dispose() }
+        Check ($rejected -and (PairIsOld)) 'failed second promotion restores all previous pair bytes'
+    } else {
+        $blockedName = Join-Path $pairDir $names[1]
+        [IO.File]::Delete($blockedName)
+        [void][IO.Directory]::CreateDirectory($blockedName)
+        $rejected = $false
+        try { New-CheckedReleaseSet $pairDir $names { param($p) BuildPair $p } { }} catch { $rejected = $true }
+        Check ($rejected -and [IO.Directory]::Exists($blockedName) -and
+            [IO.File]::ReadAllText((Join-Path $pairDir $names[0])) -ceq "old $($names[0])") 'invalid second destination preserves first'
+        [IO.Directory]::Delete($blockedName)
+        [IO.File]::WriteAllText($blockedName,"old $($names[1])")
+    }
+    New-CheckedReleaseSet $pairDir $names { param($p) BuildPair $p } { }
+    foreach ($n in $names) { if ([IO.File]::ReadAllText((Join-Path $pairDir $n)) -cne "new $n") { throw "missing promotion: $n" } }
+    Check $true 'verified matched set promotes all packages and checksums together'
     Write-Host "Release identity smoke: $passed passed, 0 failed"
 } finally {
     # Delete only the unique directory created by this invocation, never an externally derived path.
