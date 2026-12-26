@@ -207,14 +207,18 @@ namespace SailwindCoop.Net
         internal bool CanReceiveAfter(long observed,bool negotiated,bool serverPush) =>
             Tick>observed || !negotiated && serverPush;
 
-        internal bool AcceptWriterGrant(ref ulong lease,ref int leaseDay,ref ClimateStateMsg pending)
+        internal bool AcceptWriterGrant(ref ulong lease,ref int leaseDay,ref ClimateStateMsg pending,ref long observedRevision)
         {
-            if (LeaseOp!=1 || WriterLease==0 || lease==WriterLease && leaseDay==Day) return false;
+            if (LeaseOp!=1 || WriterLease==0 || Tick<0 || lease==WriterLease && leaseDay==Day) return false;
             // A reliably ordered calendar grant is an explicit day transition even when
             // both server clock packets arrive between successive Unity updates.
             // The grant's Tick is the accepted server-revision floor, NOT a producer uptime.
             // This also fences a pending day that was retired while the client was not the writer.
             if (pending!=null && (pending.Day!=Day || pending.Tick<Tick)) pending=null;
+            // Accepted Climate fields and grants use independent ordered channels. Fence
+            // an old-calendar field that arrives AFTER this grant, not only one already pending.
+            // Tick is inclusive, so the first valid accepted field is still admitted.
+            observedRevision=Math.Max(observedRevision,Tick-1);
             lease=WriterLease; leaseDay=Day; return true;
         }
         private const uint LeaseTag = 0x31574c43; // CLW1; sent only after bilateral bit-56 negotiation.

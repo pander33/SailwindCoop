@@ -291,8 +291,8 @@ internal static partial class Program
         var db=new WorldDatabase{GameDay=21}; var c=new ServerModCompatCoordinator(db,new ServerConfig());
         var writer=ClimateWriter(1); writer.ModFeatures=ClimateStateMsg.LeaseFeature;
         c.SetPrimaryEconomyLeader(writer.NetId);
-        ulong lease=0; int day=-1; ClimateStateMsg pending=null;
-        bool AcceptGrant()=>c.ClimateWriterGrant(writer.NetId,writer.SessionId,writer.ModFeatures).AcceptWriterGrant(ref lease,ref day,ref pending);
+        ulong lease=0; int day=-1; ClimateStateMsg pending=null; long observed=long.MinValue;
+        bool AcceptGrant()=>c.ClimateWriterGrant(writer.NetId,writer.SessionId,writer.ModFeatures).AcceptWriterGrant(ref lease,ref day,ref pending,ref observed);
         Assert(AcceptGrant(),"initial elected writer grant");
         var offer=Weather(21,1,77); offer.LeaseOp=2; offer.WriterLease=lease;
         Assert(c.HandleModMessage(offer,writer,null,new[]{writer}),"accepted day21 field");
@@ -311,6 +311,33 @@ internal static partial class Program
         db.GameDay=22; c.OnClimateCalendarChanged(21); db.GameDay=21; c.OnClimateCalendarChanged(22);
         c.SetPrimaryEconomyLeader(1);
         Assert(AcceptGrant() && pending==null,"revision floor also retires a stale matching-day baseline upon promotion without an intermediate grant");
+    }
+
+    private static void TestClimateLateFieldAfterCalendarGrant()
+    {
+        var db=new WorldDatabase{GameDay=21}; var c=new ServerModCompatCoordinator(db,new ServerConfig());
+        var old=ClimateWriter(1); var writer=ClimateWriter(2); writer.ModFeatures=ClimateStateMsg.LeaseFeature;
+        c.SetPrimaryEconomyLeader(old.NetId);
+        Assert(c.HandleModMessage(Weather(21,40,44),old,null,new[]{old,writer}),"fixture previous field sent on interactive lane");
+        // The field was sent to writer, but remains in the network while grants use the market lane.
+        var delayed=WeatherField(c);
+        ulong lease=0; int day=-1; ClimateStateMsg pending=null; long observed=long.MinValue;
+        ClimateStateMsg Grant() => c.ClimateWriterGrant(writer.NetId,writer.SessionId,writer.ModFeatures);
+        void ReceiveGrant(ClimateStateMsg g)=>
+            Assert(g.AcceptWriterGrant(ref lease,ref day,ref pending,ref observed),"new grant must be accepted");
+        c.SetPrimaryEconomyLeader(writer.NetId);
+        ReceiveGrant(Grant());
+        db.GameDay=22; c.OnClimateCalendarChanged(21); ReceiveGrant(Grant());
+        db.GameDay=21; c.OnClimateCalendarChanged(22); var final=Grant(); ReceiveGrant(final);
+        Assert(pending==null && delayed.Tick==final.Tick-1 && !delayed.CanReceiveAfter(observed,true,true),
+            "delayed old matching-day sample arriving AFTER the market calendar grants must not enter the Unity pending state");
+        Assert(delayed.CanReceiveAfter(observed,false,true),"legacy pre-grant server's authenticated pushes remain supported");
+        var fresh=Weather(day,1,55); fresh.LeaseOp=2; fresh.WriterLease=lease;
+        Assert(c.HandleModMessage(fresh,writer,null,new[]{old,writer}),"final lease accepts new publication");
+        var accepted=WeatherField(c);
+        Assert(accepted.Tick==final.Tick && accepted.CanReceiveAfter(observed,true,true),"the inclusive floor admits the first fresh accepted revision");
+        observed=accepted.Tick;
+        Assert(!accepted.CanReceiveAfter(observed,true,true),"duplicate accepted revision is still a replay");
     }
 
     private static ModCompatSenderContext ClimateWriter(uint id) => new ModCompatSenderContext { NetId=id, SessionId=id+100,

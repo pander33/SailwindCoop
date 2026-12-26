@@ -901,6 +901,7 @@ internal static partial class Program
             Test("Compat scope C07: Climate authoritative calendar and revisions", TestClimateCalendarRevision);
             Test("Compat scope C07: delayed previous grant on the same socket", TestClimateWriterFence);
             Test("Compat scope C07: calendar round trip before client tick retires the pending field", TestClimatePendingCalendarRoundTrip);
+            Test("Compat scope C07: grant fences a delayed accepted field on another channel", TestClimateLateFieldAfterCalendarGrant);
             Test("Compat scope C07: mixed p149 Climate negotiation and grants", () => TestClimateNegotiation(tempRoot));
             Test("Compat scope C07: Climate same-day restart and authority succession", TestClimateAuthorityRestart);
             Test("Dedicated Mod Compat Sprint 2A/2B: non-wiping sail baselines, Climate economy gate, Leopard ReadyMask, Radio 0u prune, multi-bubble Pet/Tarp/Clothesline/FishingBoats, ItemDetails Hammock/OvenDoor", () => TestSprint2CompatMultiBubbleAndBaselines(tempRoot));
