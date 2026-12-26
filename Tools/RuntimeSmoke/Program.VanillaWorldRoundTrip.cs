@@ -400,6 +400,83 @@ internal static partial class Program
             {
                 adapterReady.SetValue(null,true); adapterPrefix.SetValue(null,"vendor.hung.");
                 // A new imported hung geometry is seeded server-side, never in the immutable template.
+                // A real pre-HAM1 checkpoint stored only SMC1 item details. Exercise the
+                // final native save writer, not a second hand-written projection.
+                object oldDb=db.GetMethod("CreateDefault").Invoke(null,new object[]{"legacy-hammock"});
+                var itemType=plugin.GetType("SailwindCoop.WorldServer.ItemRecord",true);
+                var oldItems=(System.Collections.IDictionary)db.GetField("Items").GetValue(oldDb);
+                var oldData=new Dictionary<string,string>{{"vendor.hung.117","stale-original"},
+                    {"vendor.hung.118","other-prefab-original"},{"vendor.hung.119","absent-original"},{"other.117","opaque"}};
+                var oldSource=MakeSave(oldData,initialFx);
+                var oldPrefabs=(System.Collections.IList)Activator.CreateInstance(prefabs.FieldType);
+                foreach(int id in new[]{117,118,119})
+                {
+                    var current=Activator.CreateInstance(itemType);
+                    itemType.GetField("ItemId").SetValue(current,(uint)id);
+                    itemType.GetField("PrefabIndex").SetValue(current,100);
+                    oldItems[(uint)id]=current;
+                    var native=FormatterServices.GetUninitializedObject(prefab);
+                    prefab.GetField("instanceId").SetValue(native,id);
+                    prefab.GetField("prefabIndex").SetValue(native,id==118 ? 99 : 100);
+                    prefab.GetField("inventorySlot").SetValue(native,-1);
+                    oldPrefabs.Add(native);
+                }
+                prefabs.SetValue(oldSource,oldPrefabs);
+                var sidecars=(Dictionary<string,byte[]>)db.GetField("Sidecars").GetValue(oldDb);
+                using(var oldStream=new MemoryStream())
+                using(var oldWriter=new BinaryWriter(oldStream))
+                {
+                    oldWriter.Write(0x534D4331u); oldWriter.Write(2);
+                    foreach(uint id in new uint[]{117,118})
+                    { oldWriter.Write(id); oldWriter.Write("accepted-legacy-geometry"); oldWriter.Write((byte)0); }
+                    sidecars["compat:itemdetails"]=oldStream.ToArray();
+                }
+                byte[] originalWorld=Bytes(oldSource);
+                string actualPath=Path.Combine(tempRoot,"pm03-legacy-native.save");
+                pack.GetMethod("ExportDatabaseToSave").Invoke(null,new object[]{oldDb,actualPath,originalWorld,Guid.Empty,false,null});
+                var written=(Dictionary<string,string>)modField.GetValue(ReadSave(actualPath));
+                Assert(written["vendor.hung.117"]=="accepted-legacy-geometry" &&
+                    written["vendor.hung.118"]=="other-prefab-original" && written["vendor.hung.119"]=="absent-original" &&
+                    written["other.117"]=="opaque","PM03: real native export must adopt exact old geometry only, not a reused template ID or unknown key");
+                // A different independently preserved native slot vetoes the same ID
+                // even if the historical template and generated output now agree.
+                prefab.GetField("prefabIndex").SetValue(oldPrefabs[0],101);
+                File.WriteAllBytes(actualPath,Bytes(oldSource));
+                pack.GetMethod("ExportDatabaseToSave").Invoke(null,new object[]{oldDb,actualPath,originalWorld,Guid.NewGuid(),false,null});
+                var conflict=(Dictionary<string,string>)modField.GetValue(ReadSave(actualPath));
+                Assert(conflict["vendor.hung.117"]=="stale-original","PM03: conflicting disk identity vetoes the legacy update");
+
+                var oldCoordinator=plugin.GetType("SailwindCoop.WorldServer.ServerModCompatCoordinator",true);
+                var oldConfig=Activator.CreateInstance(plugin.GetType("SailwindCoop.WorldServer.ServerConfig",true));
+                var oldCompat=Activator.CreateInstance(oldCoordinator,oldDb,oldConfig);
+                foreach(uint id in new uint[]{117,118})
+                {
+                    var doomed=oldItems[id];
+                    var placement=doomed.GetType().GetField("Placement");
+                    placement.SetValue(doomed,Enum.Parse(placement.FieldType,"Tombstone"));
+                    oldCoordinator.GetMethod("RemoveCompatItemDetails",allCompat).Invoke(oldCompat,new object[]{id});
+                }
+                oldDb=db.GetMethod("CloneSnapshot").Invoke(oldDb,null);
+                File.WriteAllBytes(actualPath,Bytes(oldSource));
+                pack.GetMethod("ExportDatabaseToSave").Invoke(null,new object[]{oldDb,actualPath,originalWorld,Guid.NewGuid(),false,null});
+                var conflictingDespawn=(Dictionary<string,string>)modField.GetValue(ReadSave(actualPath));
+                Assert(conflictingDespawn.TryGetValue("vendor.hung.118",out string otherPrefab) && otherPrefab=="other-prefab-original" &&
+                    conflictingDespawn.TryGetValue("vendor.hung.117",out string otherDisk) && otherDisk=="stale-original",
+                    "PM03: canonical despawn must not erase a conflicting original template or disk prefab");
+                // Remove the disk contradiction for the matching native identity only.
+                prefab.GetField("prefabIndex").SetValue(oldPrefabs[0],100);
+                File.WriteAllBytes(actualPath,Bytes(oldSource));
+                pack.GetMethod("ExportDatabaseToSave").Invoke(null,new object[]{oldDb,actualPath,originalWorld,Guid.NewGuid(),false,null});
+                var matchingDespawn=(Dictionary<string,string>)modField.GetValue(ReadSave(actualPath));
+                Assert(!matchingDespawn.ContainsKey("vendor.hung.117") && matchingDespawn["vendor.hung.118"]=="other-prefab-original",
+                    "PM03: exact observed despawn must still publish the explicit erasure");
+                // Once the last old row disappears, HAM2 still needs the source identity.
+                ((Dictionary<string,byte[]>)db.GetField("Sidecars").GetValue(oldDb)).Remove("compat:itemdetails");
+                File.WriteAllBytes(actualPath,Bytes(oldSource));
+                pack.GetMethod("ExportDatabaseToSave").Invoke(null,new object[]{oldDb,actualPath,originalWorld,Guid.NewGuid(),false,null});
+                var ham2Only=(Dictionary<string,string>)modField.GetValue(ReadSave(actualPath));
+                Assert(!ham2Only.ContainsKey("vendor.hung.117") && ham2Only["vendor.hung.118"]=="other-prefab-original",
+                    "PM03: HAM2 without SMC1 must retain the source identity veto");
                 var templateBuilder=pack.GetMethod("BuildNeutralTemplateBytes",allCompat);
                 // Simulate the former world-space item row in a cached old template; the authoritative bootstrap now puts it in belt slot 1.
                 prefab.GetField("inventorySlot").SetValue(item,-1);

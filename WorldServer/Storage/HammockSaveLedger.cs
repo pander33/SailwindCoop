@@ -156,34 +156,69 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("Imported Hanging Hammocks projection exceeds its supported size.");
         }
 
+        // A legacy positive describes an attached world-space geometry, not an
+        // item tucked away in inventory or a crate. Shared by rejoin and export.
+        internal static bool LegacyHammockPlacement(ItemPlacementKind placement) =>
+            placement == ItemPlacementKind.WorldShore || placement == ItemPlacementKind.VesselDeck || placement == ItemPlacementKind.Fixture;
+
         internal static void ApplyNative(WorldDatabase db, Dictionary<string,string> data,
-            Dictionary<uint,int> nativeItems, string loadedPrefix)
+            Dictionary<uint,int> nativeItems, string loadedPrefix, Dictionary<uint,int> sourceItems = null)
         {
             var snapshot=ReadSnapshot(db);
             if(snapshot.Incomplete)
                 throw new InvalidDataException("Hanging Hammocks projection exceeded its durable bound. Native save was not replaced.");
             if(!db.Sidecars.ContainsKey(Key) && !string.IsNullOrEmpty(loadedPrefix) && !HasRoom(db))
                 throw new InvalidDataException(CapacityError);
-            if(snapshot.Rows.Count==0) return;
-            string prefix=loadedPrefix;
-            if(!string.IsNullOrEmpty(snapshot.Prefix))
+            // Legacy evidence is positive only. A retired adapter with no verified
+            // namespace cannot claim any of the owner's opaque native keys.
+            bool legacy = db.Sidecars.ContainsKey(ServerModCompatCoordinator.SidecarItemDetails) &&
+                (!string.IsNullOrEmpty(loadedPrefix) || !string.IsNullOrEmpty(snapshot.Prefix));
+            string prefix = null;
+            if (legacy)
             {
-                if(!string.IsNullOrEmpty(prefix) && prefix!=snapshot.Prefix)
-                    throw new InvalidDataException("Hanging Hammocks save namespace changed; use the matching mod before saving.");
-                prefix=snapshot.Prefix;
+                foreach (var pair in ServerModCompatCoordinator.ReadStoredItemDetails(db))
+                {
+                    uint id = pair.Key;
+                    if (pair.Value.Hammock == null || snapshot.Rows.ContainsKey(id) ||
+                        !nativeItems.TryGetValue(id, out int prefab) || prefab != pair.Value.LegacyHammockPrefab ||
+                        (sourceItems != null && sourceItems.TryGetValue(id, out int original) && original != prefab))
+                        continue;
+                    // Rejoin publishes legacy positive geometry only for a world-space item.
+                    // An omitted or stowed item is not proof of a historical unhang.
+                    var placement = db.Items[id].Placement;
+                    if (!LegacyHammockPlacement(placement))
+                        continue;
+                    prefix ??= ResolveNativePrefix(snapshot.Prefix, loadedPrefix);
+                    data[prefix + id.ToString(CultureInfo.InvariantCulture)] = pair.Value.Hammock;
+                }
             }
-            if(string.IsNullOrEmpty(prefix) || prefix.Length>256)
-                throw new InvalidDataException("Cannot safely publish Hanging Hammocks save data without its original mod namespace. Re-enable the matching mod and retry.");
+            if (snapshot.Rows.Count == 0) return;
+            prefix ??= ResolveNativePrefix(snapshot.Prefix, loadedPrefix);
             foreach(var pair in snapshot.Rows)
             {
                 string key=prefix+pair.Key.ToString(CultureInfo.InvariantCulture);
                 bool present=nativeItems.TryGetValue(pair.Key,out int prefab);
                 if(present && prefab!=pair.Value.Prefab) continue;
+                // A current matching native row is authoritative. When it was
+                // omitted or despawned, do not erase a retained key belonging to
+                // another (or ambiguous) source prefab, even after HAM2 migration.
+                if (!present && sourceItems != null && sourceItems.TryGetValue(pair.Key, out int originalPrefab) &&
+                    originalPrefab != pair.Value.Prefab) continue;
                 bool stowed=db.Items.TryGetValue(pair.Key,out var item) && item!=null &&
                     (item.Placement==ItemPlacementKind.PlayerBelt || item.Placement==ItemPlacementKind.Container);
                 if(!present || stowed || pair.Value.State.Length==0) data.Remove(key);
                 else data[key]=pair.Value.State;
             }
+        }
+
+        private static string ResolveNativePrefix(string saved, string loaded)
+        {
+            if (!string.IsNullOrEmpty(saved) && !string.IsNullOrEmpty(loaded) && saved != loaded)
+                throw new InvalidDataException("Hanging Hammocks save namespace changed; use the matching mod before saving.");
+            string prefix = string.IsNullOrEmpty(saved) ? loaded : saved;
+            if (string.IsNullOrEmpty(prefix) || prefix.Length > 256)
+                throw new InvalidDataException("Cannot safely publish Hanging Hammocks save data without its original mod namespace. Re-enable the matching mod and retry.");
+            return prefix;
         }
     }
 }
