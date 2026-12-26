@@ -69,7 +69,8 @@ namespace SailwindCoop.Net
         // 146: one-time 0.14.x guest character import in SpawnOptions and SpawnSelect.
         // 147: scoped join refresh on a loaded scene (ScopedAuthorityOp.JoinRefresh = 212).
         // 148: ordered player poses, per-player transition epoch on spawn and recovery.
-        public const int Version = 148; // Dedicated / EmbeddedHost.
+        // 149: PlayerState carries optional unsold shop item preview (prefab + player-frame pose).
+        public const int Version = 149; // Dedicated / EmbeddedHost.
         internal const int DedicatedFieldsVersion = 143;
         /// <summary>Can this build join an advertised host? Only a WorldServer of the same version.</summary>
         internal static bool CanJoinAdvertised(int version, bool worldServer) => worldServer && version == Version;

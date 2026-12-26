@@ -111,6 +111,9 @@ namespace SailwindCoop.Sync
                 a.PlaybackFrame = a.PoseAppliedFrame = -1;
                 a.HasLastRecvSample = a.HasAnimSnapshot = false;
                 a.PendingEmoteVoiceTick = null;
+                a.UnsoldHeldPrefab = 0;
+                a.UnsoldHeldPos = Vector3.zero;
+                a.UnsoldHeldRot = Quaternion.identity;
             }
             if (a.HasLastRecvSample)
                 sample.Tick = System.Math.Max(sample.Tick, a.LastRecvSample.Tick + 1);
@@ -364,6 +367,22 @@ namespace SailwindCoop.Sync
                 ? Vector3.Lerp(from.HandR, to.HandR, fraction) : from.HandR;
             avatar.HandL = (from.Hands & to.Hands & PlayerStateMsg.HandLeft) != 0
                 ? Vector3.Lerp(from.HandL, to.HandL, fraction) : from.HandL;
+            avatar.UnsoldHeldPrefab = from.UnsoldHeldPrefab;
+            if (from.UnsoldHeldPrefab > 0)
+            {
+                bool samePrefab = to.UnsoldHeldPrefab == from.UnsoldHeldPrefab;
+                avatar.UnsoldHeldPos = samePrefab
+                    ? Vector3.Lerp(from.UnsoldHeldPos, to.UnsoldHeldPos, fraction)
+                    : from.UnsoldHeldPos;
+                avatar.UnsoldHeldRot = samePrefab
+                    ? Quaternion.Slerp(from.UnsoldHeldRot, to.UnsoldHeldRot, fraction)
+                    : from.UnsoldHeldRot;
+            }
+            else
+            {
+                avatar.UnsoldHeldPos = Vector3.zero;
+                avatar.UnsoldHeldRot = Quaternion.identity;
+            }
             if ((from.Hands & PlayerStateMsg.Lying) != 0)
             {
                 bool bothLying = (to.Hands & PlayerStateMsg.Lying) != 0;
@@ -439,6 +458,9 @@ namespace SailwindCoop.Sync
                 Object.Destroy(a.Go);
                 a.Go = null;
             }
+            a.UnsoldHeldGo = null;
+            a.UnsoldHeldBuiltPrefab = 0;
+            a.UnsoldHeldIsBig = false;
         }
 
         private readonly HashSet<uint> _gone = new HashSet<uint>();
@@ -1005,6 +1027,7 @@ namespace SailwindCoop.Sync
 
             ShipItem heldRemote = ItemSync.Instance?.HeldItemOf(a.NetId);
             ObserveRemoteHeldProp(a, heldRemote);
+            UpdateUnsoldHeldVisual(a, heldRemote != null);
             if (a.NpcLoco != null)
             {
                 bool pureSitNpc = !lying && a.Sitting && a.LeanMode == SitGeometry.LeanMode.None;
@@ -1024,7 +1047,8 @@ namespace SailwindCoop.Sync
                 a.NpcLoco.DeckPitchDeg = deckPitch;
                 a.NpcLoco.ChillFactor = lying ? 0f : a.BodyEffects.LastChillFactor;
                 a.NpcLoco.StormBrace = lying ? 0f : a.BodyEffects.LastStormBraceFactor;
-                a.NpcLoco.TargetCarryHeavy = (!lying && !a.Sitting && heldRemote != null && heldRemote.big) ? 1f : 0f;
+                a.NpcLoco.TargetCarryHeavy = (!lying && !a.Sitting &&
+                    ((heldRemote != null && heldRemote.big) || (heldRemote == null && a.UnsoldHeldPrefab > 0 && a.UnsoldHeldIsBig))) ? 1f : 0f;
                 a.NpcLoco.ActionOverlays = a.ActionOverlays;
                 a.NpcLoco.TargetCrouch = (lying || a.Sitting) ? 0f : a.AnimTargetCrouch;
                 a.NpcLoco.TargetSit = pureSitNpc ? 1f : 0f;
@@ -1080,7 +1104,7 @@ namespace SailwindCoop.Sync
                         serverTickMs,
                         LookPitch(a),
                         a.Drunk,
-                        rightHandBusy: heldRemote != null,
+                        rightHandBusy: right || chartNav || (!left && (heldRemote != null || a.UnsoldHeldPrefab > 0)),
                         thighLen,
                         shinLen,
                         out pose))
@@ -1092,7 +1116,7 @@ namespace SailwindCoop.Sync
                         rightHasWrist = pose.HasRightWrist;
                         rightWrist = pose.RightWrist;
                     }
-                    if (pose.Left)
+                    if (pose.Left && !left && !chartNav)
                     {
                         left = leftEmote = true;
                         leftTarget = pose.LeftArm;
@@ -1262,6 +1286,60 @@ namespace SailwindCoop.Sync
                 };
             }
 
+        }
+
+        private static void UpdateUnsoldHeldVisual(RemoteAvatar a, bool hasSyncedHeld)
+        {
+            if (a == null || a.Go == null) return;
+            int prefab = a.UnsoldHeldPrefab;
+            if (prefab <= 0)
+            {
+                if (a.UnsoldHeldGo != null)
+                {
+                    a.UnsoldHeldGo.SetActive(false);
+                    Object.Destroy(a.UnsoldHeldGo);
+                    a.UnsoldHeldGo = null;
+                }
+                a.UnsoldHeldBuiltPrefab = 0;
+                a.UnsoldHeldIsBig = false;
+                return;
+            }
+
+            if (hasSyncedHeld || !a.Go.activeSelf || a.WaitingForFirstPose)
+            {
+                if (a.UnsoldHeldGo != null && a.UnsoldHeldGo.activeSelf)
+                    a.UnsoldHeldGo.SetActive(false);
+                return;
+            }
+
+            if (a.UnsoldHeldBuiltPrefab != prefab)
+            {
+                if (a.UnsoldHeldGo != null)
+                {
+                    a.UnsoldHeldGo.SetActive(false);
+                    Object.Destroy(a.UnsoldHeldGo);
+                    a.UnsoldHeldGo = null;
+                }
+                if (PrefabsDirectory.instance == null || PrefabsDirectory.instance.directory == null)
+                    return;
+                a.UnsoldHeldGo = PrefabVisualCopy.BuildHeldPreview(prefab, a.Go.layer, out a.UnsoldHeldBaseScale, out a.UnsoldHeldIsBig);
+                a.UnsoldHeldBuiltPrefab = prefab;
+                if (a.UnsoldHeldGo != null)
+                    a.UnsoldHeldGo.transform.SetParent(a.Go.transform, false);
+            }
+
+            if (a.UnsoldHeldGo == null) return;
+            if (!a.UnsoldHeldGo.activeSelf) a.UnsoldHeldGo.SetActive(true);
+            Transform root = a.Go.transform;
+            Transform t = a.UnsoldHeldGo.transform;
+            t.position = root.position + root.rotation * a.UnsoldHeldPos;
+            t.rotation = root.rotation * a.UnsoldHeldRot;
+            Vector3 s = root.lossyScale;
+            Vector3 bs = a.UnsoldHeldBaseScale;
+            t.localScale = new Vector3(
+                bs.x / Mathf.Max(0.01f, s.x),
+                bs.y / Mathf.Max(0.01f, s.y),
+                bs.z / Mathf.Max(0.01f, s.z));
         }
 
         /// <summary>Наклон взгляда удалённого игрока относительно его корпуса, градусы (вверх — плюс).</summary>

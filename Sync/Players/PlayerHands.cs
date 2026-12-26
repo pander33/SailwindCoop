@@ -13,6 +13,8 @@ namespace SailwindCoop.Sync
         public bool HasRight, HasLeft;
         public bool IsMooringHaul;
         public Vector3 RightWorld, LeftWorld;
+        public PickupableItem RightHeldItem { get; private set; }
+        public PickupableItem LeftHeldItem { get; private set; }
         public static bool ActiveMooringHaul { get; private set; }
 
         private Transform _reachAnchor;
@@ -66,6 +68,7 @@ namespace SailwindCoop.Sync
             _unwrappedWheelDeg = 0f;
             HasRight = HasLeft = false;
             IsMooringHaul = false;
+            RightHeldItem = LeftHeldItem = null;
             ActiveMooringHaul = false;
             _reachAnchor = null;
             _cargoGrip.Clear();
@@ -77,11 +80,13 @@ namespace SailwindCoop.Sync
         {
             HasRight = HasLeft = false;
             IsMooringHaul = false;
+            RightHeldItem = LeftHeldItem = null;
             try { SampleHands(bodyPos, bodyRot); }
             catch (System.Exception e)
             {
                 HasRight = HasLeft = false;
                 IsMooringHaul = false;
+                RightHeldItem = LeftHeldItem = null;
                 Plugin.Logger.LogWarning("[PlayerHands] failed to sample player hands: " + e.Message);
             }
             ActiveMooringHaul = IsMooringHaul;
@@ -112,6 +117,8 @@ namespace SailwindCoop.Sync
                 button = HeldButton(_gp);
             }
 
+            RightHeldItem = rightItem;
+            LeftHeldItem = leftItem;
             PickupableItem item = rightItem ?? leftItem;
             bool heldByLeftOnly = rightItem == null && leftItem != null;
             if (button != null && ((rightItem != null && button == rightItem) || (leftItem != null && button == leftItem)))
@@ -1370,6 +1377,19 @@ namespace SailwindCoop.Sync
             }
         }
 
+        // Relative gestures target the wrist, while the Synty palm and fingers extend
+        // well past it. Keep the approach in front of the posed head, including
+        // during interpolation from the resting hand. World grips stay locked.
+        private Vector3 ClearFace(Vector3 wrist)
+        {
+            if (_head == null) return wrist;
+            Vector3 d = _model.InverseTransformDirection(wrist - _head.position);
+            float side = Mathf.InverseLerp(0.33f, 0.16f, Mathf.Abs(d.x));
+            float height = Mathf.InverseLerp(-0.36f, -0.16f, d.y) * Mathf.InverseLerp(0.42f, 0.25f, d.y);
+            float clearance = Mathf.Lerp(0.29f, 0.20f, Mathf.InverseLerp(0.10f, 0.26f, Mathf.Abs(d.x)));
+            return wrist + _model.forward * (Mathf.Max(0f, clearance - d.z) * side * height);
+        }
+
         private void SolveArmKinematics(Arm arm)
         {
             if (!arm.Usable) return;
@@ -1446,6 +1466,7 @@ namespace SailwindCoop.Sync
                     + _root.forward * (arm.Smoothed.z * reach)
                 : _root.TransformPoint(arm.Smoothed);
 
+            if (arm.SmoothedRelative) target = ClearFace(target);
             Vector3 toTarget = target - a;
             float minDist = Mathf.Min(reach * 0.95f, Mathf.Max(reach * 0.16f, Mathf.Abs(upperLen - lowerLen) + 0.02f));
             float dist = Mathf.Clamp(toTarget.magnitude, minDist, reach * 0.997f);

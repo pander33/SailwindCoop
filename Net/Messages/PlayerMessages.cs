@@ -60,6 +60,12 @@ namespace SailwindCoop.Net
         public byte Emote;
         public long EmoteTick;
 
+        // Unbought shop item held in hand (Protocol 149): visual-only preview for other players
+        // until purchased (when ItemSync takes over). Written only when UnsoldHeldPrefab > 0.
+        public int UnsoldHeldPrefab;
+        public Vector3 UnsoldHeldPos;
+        public Quaternion UnsoldHeldRot = Quaternion.identity;
+
         public MsgType Type => MsgType.PlayerState;
 
         public void Serialize(NetDataWriter w)
@@ -86,6 +92,14 @@ namespace SailwindCoop.Net
             w.Put(Emote);
             if (Emote != 0) w.Put(EmoteTick);
             w.Put(Alcohol);
+            bool hasUnsoldHeld = UnsoldHeldPrefab > 0;
+            w.Put(hasUnsoldHeld);
+            if (hasUnsoldHeld)
+            {
+                w.Put(UnsoldHeldPrefab);
+                w.PutVector3(UnsoldHeldPos);
+                w.PutQuaternion(UnsoldHeldRot);
+            }
         }
 
         public void Deserialize(NetDataReader r)
@@ -114,6 +128,30 @@ namespace SailwindCoop.Net
             Emote = r.GetByte();
             EmoteTick = Emote != 0 ? r.GetLong() : 0L;
             Alcohol = r.GetByte();
+            if (r.GetBool())
+            {
+                int prefab = r.GetInt();
+                Vector3 pos = r.GetVector3();
+                Quaternion rot = r.GetQuaternion();
+                if (prefab > 0)
+                {
+                    UnsoldHeldPrefab = prefab;
+                    UnsoldHeldPos = pos;
+                    UnsoldHeldRot = rot;
+                }
+                else
+                {
+                    UnsoldHeldPrefab = 0;
+                    UnsoldHeldPos = Vector3.zero;
+                    UnsoldHeldRot = Quaternion.identity;
+                }
+            }
+            else
+            {
+                UnsoldHeldPrefab = 0;
+                UnsoldHeldPos = Vector3.zero;
+                UnsoldHeldRot = Quaternion.identity;
+            }
         }
     }
 

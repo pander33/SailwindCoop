@@ -63,6 +63,13 @@ namespace SailwindCoop.Sync
             public float StateAt;                 // Time.unscaledTime of the last PlayerState
             public Vector3 LieHead, LieDir;       // last bed pose, in the frame of the player pose (boat or real)
             public Vector3 HandR, HandL;          // grip points in the avatar root's frame
+            public int UnsoldHeldPrefab;          // > 0 while remote player holds an unbought shop item
+            public Vector3 UnsoldHeldPos;         // item position in the avatar root's frame
+            public Quaternion UnsoldHeldRot = Quaternion.identity;
+            public int UnsoldHeldBuiltPrefab;
+            public GameObject UnsoldHeldGo;
+            public Vector3 UnsoldHeldBaseScale = Vector3.one;
+            public bool UnsoldHeldIsBig;
             public GameObject Coin;               // shown in the hand while the player offers money
             public EmoteId Emote;
             public long EmoteTick;                // host-clock start of the current emote

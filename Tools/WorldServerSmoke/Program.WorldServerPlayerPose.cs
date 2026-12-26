@@ -21,6 +21,8 @@ internal static partial class Program
                 () => PlayerPoseRouting(root, scoped, "rescue"));
             Test($"Player poses fence repeated crew joins and generation changes (scoped={scoped})",
                 () => PlayerPoseRouting(root, scoped, "join"));
+            Test($"Player poses relay valid unsold held preview and reject invalid payload (scoped={scoped})",
+                () => PlayerPoseRouting(root, scoped, "unsold-held"));
         }
     }
 
@@ -202,6 +204,45 @@ internal static partial class Program
             Assert(Pose(7, 160, Vector3.zero, vessel.BoatIndex, last) == 1 &&
                 session.PendingTeleportVesselId == Guid.Empty && profile.SupportVesselId == vessel.VesselId,
                 "current grant commits the correct vessel");
+            return;
+        }
+        if (scenario == "unsold-held")
+        {
+            int SendCustom(uint seq, long tick, int prefab, Vector3 uPos, Quaternion uRot)
+            {
+                modern.Sent.Clear();
+                compatible.Sent.Clear();
+                var pose = new PlayerStateMsg
+                {
+                    PoseSequence = seq, Tick = tick, NetId = session.NetId,
+                    Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
+                    Pos = shore, Rot = Quaternion.identity, HeadRot = Quaternion.identity,
+                    UnsoldHeldPrefab = prefab, UnsoldHeldPos = uPos, UnsoldHeldRot = uRot,
+                };
+                byte[] frame = Protocol.Write(pose).CopyData();
+                host.OnPacketReceived(actor, PeerExt.InteractiveChannel, DeliveryMethod.Unreliable,
+                    pose.Type, new ArraySegment<byte>(frame, 1, frame.Length - 1));
+                var relays = (scoped
+                    ? modern.Sent.Select(p => (p.SessionId, p.Msg))
+                    : compatible.Sent.Select(p => (p.SessionId, p.Msg)))
+                    .Where(p => p.Msg is PlayerStateMsg).ToArray();
+                if (relays.Length == 1)
+                    Assert(relays[0].SessionId == near && Protocol.Write(relays[0].Msg).CopyData().SequenceEqual(frame),
+                        "unsold held preview must relay intact to the nearby observer");
+                return relays.Length;
+            }
+
+            Quaternion q90 = new Quaternion(0f, 0.7071068f, 0f, 0.7071068f);
+            Assert(SendCustom(1, 100, 160, new Vector3(0.2f, 0.4f, 0.6f), q90) == 1,
+                "valid unsold held preview relays within bubble");
+            Assert(SendCustom(2, 120, 160, new Vector3(0.2f, 0.4f, 0.6f), new Quaternion(0f, 0f, 0f, 0f)) == 0,
+                "zero-length unsold held quaternion is rejected");
+            Assert(SendCustom(3, 140, 160, new Vector3(10f, 0f, 0f), q90) == 0,
+                "out-of-reach unsold held offset (>5m) is rejected");
+            Assert(SendCustom(4, 160, 160, new Vector3(float.NaN, 0f, 0f), q90) == 0,
+                "non-finite unsold held offset is rejected");
+            Assert(SendCustom(5, 180, 0, Vector3.zero, Quaternion.identity) == 1,
+                "clearing unsold held preview relays normally");
             return;
         }
         SendAndObserve(near, 200);

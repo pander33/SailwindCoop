@@ -143,6 +143,25 @@ namespace SailwindCoop.Sync
                     _emote = EmoteId.None;
             }
 
+            int unsoldHeldPrefab = 0;
+            Vector3 unsoldHeldPos = Vector3.zero;
+            Quaternion unsoldHeldRot = Quaternion.identity;
+            ShipItem heldShip = (_handProbe.RightHeldItem is ShipItem rShip && !rShip.sold) ? rShip
+                : (_handProbe.LeftHeldItem is ShipItem lShip && !lShip.sold) ? lShip : null;
+            if (heldShip != null)
+            {
+                var saveable = heldShip.GetComponent<SaveablePrefab>();
+                if (saveable != null && saveable.prefabIndex > 0 &&
+                    ToHandLocal(heldShip.transform.position, pl.position, bodyWorldRot, out Vector3 uPos))
+                {
+                    unsoldHeldPrefab = saveable.prefabIndex;
+                    unsoldHeldPos = uPos;
+                    Quaternion relRot = Quaternion.Inverse(bodyWorldRot) * heldShip.transform.rotation;
+                    float rotLenSq = relRot.x * relRot.x + relRot.y * relRot.y + relRot.z * relRot.z + relRot.w * relRot.w;
+                    unsoldHeldRot = rotLenSq > 1e-6f ? Quaternion.Normalize(relRot) : Quaternion.identity;
+                }
+            }
+
             var msg = _outboundPose;
             msg.NetId = SessionGateway.LocalNetId();
             msg.PoseEpoch = ded.PlayerPoseEpoch;
@@ -165,6 +184,9 @@ namespace SailwindCoop.Sync
             msg.Emote = (byte)_emote;
             msg.EmoteTick = _emote != EmoteId.None ? _emoteTick : 0L;
             msg.Alcohol = GameState.playing ? (byte)Mathf.Clamp(Mathf.RoundToInt(PlayerNeeds.alcohol), 0, 100) : (byte)0;
+            msg.UnsoldHeldPrefab = unsoldHeldPrefab;
+            msg.UnsoldHeldPos = unsoldHeldPos;
+            msg.UnsoldHeldRot = unsoldHeldRot;
 
             float unscaledNow = Time.unscaledTime;
             var currentSample = PlayerPoseSample.From(msg);

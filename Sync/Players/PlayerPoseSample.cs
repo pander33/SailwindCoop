@@ -30,6 +30,9 @@ namespace SailwindCoop.Sync
         public byte Hands;
         public byte SitFlags;
         public byte Alcohol;
+        public int UnsoldHeldPrefab;
+        public Vector3 UnsoldHeldPos;
+        public Quaternion UnsoldHeldRot;
 
         internal static PlayerPoseSample From(PlayerStateMsg m) => new PlayerPoseSample
         {
@@ -53,7 +56,19 @@ namespace SailwindCoop.Sync
             Hands = m.Hands,
             SitFlags = m.SitFlags,
             Alcohol = m.Alcohol,
+            UnsoldHeldPrefab = m.UnsoldHeldPrefab > 0 ? m.UnsoldHeldPrefab : 0,
+            UnsoldHeldPos = m.UnsoldHeldPrefab > 0 ? m.UnsoldHeldPos : Vector3.zero,
+            UnsoldHeldRot = m.UnsoldHeldPrefab > 0 ? NormalizeOrIdentity(m.UnsoldHeldRot) : Quaternion.identity,
         };
+
+        private static Quaternion NormalizeOrIdentity(Quaternion q)
+        {
+            float lenSq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+            if (float.IsNaN(lenSq) || float.IsInfinity(lenSq) || lenSq < 1e-6f)
+                return Quaternion.identity;
+            float inv = 1f / (float)Math.Sqrt(lenSq);
+            return new Quaternion(q.x * inv, q.y * inv, q.z * inv, q.w * inv);
+        }
 
         internal static bool IsActiveDelta(
             in PlayerPoseSample prev,
@@ -67,7 +82,8 @@ namespace SailwindCoop.Sync
             if (curEmote != 0 && !AvatarEmoteMath.IsLoopingRaw(curEmote)) return true;
             if (prev.Frame != cur.Frame || (cur.Frame == CoordFrame.Boat && prev.BoatIndex != cur.BoatIndex)) return true;
             if (prev.Crouch != cur.Crouch || prev.HasLocalAnim != cur.HasLocalAnim ||
-                prev.Hands != cur.Hands || prev.SitFlags != cur.SitFlags || prev.Alcohol != cur.Alcohol) return true;
+                prev.Hands != cur.Hands || prev.SitFlags != cur.SitFlags || prev.Alcohol != cur.Alcohol ||
+                prev.UnsoldHeldPrefab != cur.UnsoldHeldPrefab) return true;
 
             float handDeltaSq = 0f;
             if ((cur.Hands & PlayerStateMsg.HandRight) != 0)
@@ -78,6 +94,11 @@ namespace SailwindCoop.Sync
             {
                 handDeltaSq = Math.Max(handDeltaSq, (cur.LieHead - prev.LieHead).sqrMagnitude);
                 handDeltaSq = Math.Max(handDeltaSq, (cur.LieDir - prev.LieDir).sqrMagnitude);
+            }
+            if (cur.UnsoldHeldPrefab > 0)
+            {
+                handDeltaSq = Math.Max(handDeltaSq, (cur.UnsoldHeldPos - prev.UnsoldHeldPos).sqrMagnitude);
+                if (Quaternion.Angle(prev.UnsoldHeldRot, cur.UnsoldHeldRot) > 0.5f) return true;
             }
 
             return PlayerStreamPolicy.IsActiveScalar(
@@ -108,7 +129,8 @@ namespace SailwindCoop.Sync
             if (prevEmote != curEmote || prevEmoteTick != curEmoteTick) return false;
             if (curEmote != 0 && !AvatarEmoteMath.IsLoopingRaw(curEmote)) return false;
             if (prev.Frame != cur.Frame || (cur.Frame == CoordFrame.Boat && prev.BoatIndex != cur.BoatIndex)) return false;
-            if (prev.Crouch != cur.Crouch || prev.Hands != cur.Hands || prev.SitFlags != cur.SitFlags) return false;
+            if (prev.Crouch != cur.Crouch || prev.Hands != cur.Hands || prev.SitFlags != cur.SitFlags ||
+                prev.UnsoldHeldPrefab != cur.UnsoldHeldPrefab) return false;
             if ((cur.Hands & PlayerStateMsg.HandRight) != 0 &&
                 DeltaSq(in prev.HandR, in cur.HandR) > PlayerStreamPolicy.IdleHandPosSqEpsilon) return false;
             if ((cur.Hands & PlayerStateMsg.HandLeft) != 0 &&
@@ -116,6 +138,9 @@ namespace SailwindCoop.Sync
             if ((cur.Hands & PlayerStateMsg.Lying) != 0 &&
                 (DeltaSq(in prev.LieHead, in cur.LieHead) > PlayerStreamPolicy.IdleHandPosSqEpsilon ||
                  DeltaSq(in prev.LieDir, in cur.LieDir) > PlayerStreamPolicy.IdleHandPosSqEpsilon)) return false;
+            if (cur.UnsoldHeldPrefab > 0 &&
+                (DeltaSq(in prev.UnsoldHeldPos, in cur.UnsoldHeldPos) > PlayerStreamPolicy.IdleHandPosSqEpsilon ||
+                 Quaternion.Angle(prev.UnsoldHeldRot, cur.UnsoldHeldRot) > 0.5f)) return false;
             return PlayerStreamPolicy.IsStationaryKeepaliveScalar(
                 gapMs: 100L,
                 posDeltaSq: DeltaSq(in prev.Pos, in cur.Pos),

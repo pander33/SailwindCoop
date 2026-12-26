@@ -332,23 +332,17 @@ namespace SailwindCoop.Sync
         }
 
         private static AccessTools.FieldRef<ShipItemLight, Light> _lampLight;
-        private static AccessTools.FieldRef<ShipItemLight, Renderer> _lampPaper;
-        private static AccessTools.FieldRef<ShipItemLight, Material> _lampPaperOff;
         private static AccessTools.FieldRef<ShipItemLight, ParticleSystem> _lampParticles;
         private static bool _lampFieldsTried;
 
-        /// <summary>The lamp's private light and paper fields, looked up once; null when the game
-        /// renamed them (the copy then has no light or stays with the prefab's paper).</summary>
+        /// <summary>The lamp's private light and particles fields, looked up once; null when the game
+        /// renamed them (the copy then has no light or flame).</summary>
         private static void ResolveLampFields()
         {
             if (_lampFieldsTried) return;
             _lampFieldsTried = true;
             try { _lampLight = AccessTools.FieldRefAccess<ShipItemLight, Light>("light"); }
             catch (Exception e) { Plugin.Logger.LogWarning("[PlayerBelt] ShipItemLight.light: " + e.Message); }
-            try { _lampPaper = AccessTools.FieldRefAccess<ShipItemLight, Renderer>("paperRenderer"); }
-            catch (Exception e) { Plugin.Logger.LogWarning("[PlayerBelt] ShipItemLight.paperRenderer: " + e.Message); }
-            try { _lampPaperOff = AccessTools.FieldRefAccess<ShipItemLight, Material>("paperOffMat"); }
-            catch (Exception e) { Plugin.Logger.LogWarning("[PlayerBelt] ShipItemLight.paperOffMat: " + e.Message); }
             try { _lampParticles = AccessTools.FieldRefAccess<ShipItemLight, ParticleSystem>("particles"); }
             catch (Exception e) { Plugin.Logger.LogWarning("[PlayerBelt] ShipItemLight.particles: " + e.Message); }
         }
@@ -369,13 +363,8 @@ namespace SailwindCoop.Sync
             if (lamp != null)
             {
                 ResolveLampFields();
-                try
-                {
-                    paper = _lampPaper != null ? _lampPaper(lamp) : null;
-                    copy.PaperOff = _lampPaperOff != null ? _lampPaperOff(lamp) : null;
-                    copy.PaperOn = paper != null ? paper.sharedMaterial : null;
-                }
-                catch (Exception e) { Plugin.Logger.LogWarning("[PlayerBelt] lamp fields: " + e.Message); }
+                PrefabVisualCopy.TryReadLampPaper(lamp, out paper, out copy.PaperOff);
+                copy.PaperOn = paper != null ? paper.sharedMaterial : null;
             }
 
             Transform[] retracting = null;
@@ -399,7 +388,7 @@ namespace SailwindCoop.Sync
             bool compact = retracting != null && retracting.Length > 0 && travel > 0f;
             bool hasScopeBounds = false;
             Bounds scopeBounds = default;
-            foreach (var renderer in VisibleRenderers(prefab))
+            foreach (var renderer in PrefabVisualCopy.VisibleRenderers(prefab))
             {
                 var filter = renderer.GetComponent<MeshFilter>();
                 if (filter == null || filter.sharedMesh == null) continue;
@@ -407,7 +396,7 @@ namespace SailwindCoop.Sync
                 if (compact && renderer.transform == origin) continue;
                 var part = new GameObject(renderer.name);
                 part.layer = layer;
-                PlaceLike(part.transform, copy.Go.transform, origin, renderer.transform);
+                PrefabVisualCopy.PlaceLike(part.transform, copy.Go.transform, origin, renderer.transform);
                 if (compact)
                 {
                     // Same local positions as vanilla at zoom=0, calculated on the mesh-only
@@ -440,7 +429,7 @@ namespace SailwindCoop.Sync
             {
                 var glow = new GameObject("light");
                 glow.layer = layer;
-                PlaceLike(glow.transform, copy.Go.transform, origin, source.transform);
+                PrefabVisualCopy.PlaceLike(glow.transform, copy.Go.transform, origin, source.transform);
                 var light = glow.AddComponent<Light>();
                 light.type = source.type;
                 light.color = source.color;
@@ -477,7 +466,7 @@ namespace SailwindCoop.Sync
                 stage.layer = layer;
                 stage.transform.SetParent(copy.Go.transform, false);
                 var visual = UnityEngine.Object.Instantiate(source.gameObject, stage.transform, false);
-                PlaceLike(visual.transform, stage.transform, origin, source.transform);
+                PrefabVisualCopy.PlaceLike(visual.transform, stage.transform, origin, source.transform);
                 foreach (var t in visual.GetComponentsInChildren<Transform>(true)) t.gameObject.layer = layer;
                 SuppressDuplicateFlamePresentation(visual);
                 foreach (var ps in visual.GetComponentsInChildren<ParticleSystem>(true))
@@ -593,35 +582,6 @@ namespace SailwindCoop.Sync
                 if (initialized) bounds.Encapsulate(point);
                 else { bounds = new Bounds(point, Vector3.zero); initialized = true; }
             }
-        }
-
-        /// <summary>Renderers a player sees on the item: enabled, in active objects, and of the
-        /// first level of detail only, so a lower level is not drawn over it.</summary>
-        private static List<MeshRenderer> VisibleRenderers(GameObject prefab)
-        {
-            var result = new List<MeshRenderer>();
-            HashSet<Renderer> lowerDetail = null;
-            foreach (var group in prefab.GetComponentsInChildren<LODGroup>(false))
-            {
-                var levels = group.GetLODs();
-                for (int i = 1; i < levels.Length; i++)
-                    foreach (var r in levels[i].renderers)
-                        if (r != null) (lowerDetail ?? (lowerDetail = new HashSet<Renderer>())).Add(r);
-            }
-            foreach (var r in prefab.GetComponentsInChildren<MeshRenderer>(false))
-                if (r.enabled && (lowerDetail == null || !lowerDetail.Contains(r))) result.Add(r);
-            return result;
-        }
-
-        /// <summary>Puts <paramref name="part"/> under <paramref name="parent"/> where
-        /// <paramref name="source"/> sits relative to the prefab root <paramref name="origin"/>.</summary>
-        private static void PlaceLike(Transform part, Transform parent, Transform origin, Transform source)
-        {
-            part.SetParent(parent, false);
-            part.localPosition = origin.InverseTransformPoint(source.position);
-            part.localRotation = Quaternion.Inverse(origin.rotation) * source.rotation;
-            Vector3 o = origin.lossyScale, s = source.lossyScale;
-            part.localScale = new Vector3(s.x / Mathf.Max(1e-4f, o.x), s.y / Mathf.Max(1e-4f, o.y), s.z / Mathf.Max(1e-4f, o.z));
         }
 
         // The game's NPC rig (Synty) names the pelvis "Hips". Without a skeleton (temporary

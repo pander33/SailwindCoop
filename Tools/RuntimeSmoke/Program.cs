@@ -5920,8 +5920,11 @@ internal static partial class Program
                 stationaryPose.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "HandR") &&
                 stationaryPose.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "HandL") &&
                 stationaryPose.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "LieHead") &&
-                stationaryPose.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "LieDir"),
-                "PlayerPoseSample.IsStationaryKeepalive must inspect HandR/HandL/LieHead/LieDir via IsStationaryPose/DeltaSq");
+                stationaryPose.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "LieDir") &&
+                stationaryPose.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "UnsoldHeldPrefab") &&
+                stationaryPose.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "UnsoldHeldPos") &&
+                stationaryPose.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "UnsoldHeldRot"),
+                "PlayerPoseSample.IsStationaryKeepalive must inspect HandR/HandL/LieHead/LieDir/UnsoldHeld* via IsStationaryPose/DeltaSq");
 
             var bilge = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.BilgePumpSync");
             var bilgeRx = bilge.Methods.Single(m => m.Name == "Receive");

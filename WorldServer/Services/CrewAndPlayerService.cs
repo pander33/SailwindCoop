@@ -47,6 +47,18 @@ namespace SailwindCoop.WorldServer
                 !WorldServerHost.IsFiniteInternal(pState.Rot) ||
                 !WorldServerHost.IsFiniteInternal(pState.Vel))
                 return;
+            if (pState.UnsoldHeldPrefab < 0)
+                pState.UnsoldHeldPrefab = 0;
+            if (pState.UnsoldHeldPrefab > 0)
+            {
+                var uq = pState.UnsoldHeldRot;
+                float uqLenSq = uq.x * uq.x + uq.y * uq.y + uq.z * uq.z + uq.w * uq.w;
+                if (!WorldServerHost.IsFiniteInternal(pState.UnsoldHeldPos) ||
+                    pState.UnsoldHeldPos.sqrMagnitude > 25f ||
+                    !WorldServerHost.IsFiniteInternal(uq) ||
+                    uqLenSq < 1e-6f)
+                    return;
+            }
             if (pState.Frame == CoordFrame.Boat &&
                 (!_host.Database.TryGetVesselByBoatIndex(pState.BoatIndex, out var support) || support.IsStored))
                 return;
