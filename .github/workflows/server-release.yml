@@ -117,6 +117,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
+          prerelease: ${{ contains(steps.ver.outputs.version, '-') }}
           files: |
             dist/server/SailwindCoop-Server-*
             dist/server/SHA256SUMS
