@@ -235,7 +235,6 @@ namespace SailwindCoop.Runtime
         }
 
         private long _automaticEmbeddedSpawnTicket;
-        private string _automaticEmbeddedSpawnWarning = "";
 
         // The sole typed host option is an explicit capability from the chosen,
         // authenticated server. Never infer Embedded from a LAN address, Steam
@@ -279,7 +278,6 @@ namespace SailwindCoop.Runtime
             // callback is received. On a new join the server decides whether
             // the prior WAL commit completed, exactly as with ordinary T21.
             _automaticEmbeddedSpawnTicket = JoinTicket;
-            _automaticEmbeddedSpawnWarning = "";
             try
             {
                 if (PendingSpawnOptions.AllowOldCharacters)
@@ -292,12 +290,18 @@ namespace SailwindCoop.Runtime
                     }
                     if (profile.Status == LegacyGuestProfileStatus.Readable)
                     {
+                        if (profile.UnknownBeltItems?.Length > 0)
+                        {
+                            failure = "Your earlier character was not imported. The world did not advertise every belt item: " +
+                                LegacyGuestCharacter.FormatUnknownItems(profile) +
+                                ". " + (string.IsNullOrEmpty(option.Subtitle) ? "Match the installed items and world catalog, then reconnect." : option.Subtitle);
+                            return false;
+                        }
                         if (!ChooseBringLegacyCharacter())
                         {
                             failure = "Your earlier co-op character could not be prepared for this hosted game.";
                             return false;
                         }
-                        _automaticEmbeddedSpawnWarning = LegacyGuestCharacter.FormatUnknownItemsWarning(profile);
                     }
                     else if (profile.Status != LegacyGuestProfileStatus.Missing)
                     {
@@ -315,17 +319,6 @@ namespace SailwindCoop.Runtime
             {
                 failure = "Your earlier co-op character could not be prepared for this hosted game.";
                 return false;
-            }
-            // The profile choice is already dispatched. A presentation fault
-            // must not turn it into a failed/duplicated first spawn.
-            if (!string.IsNullOrEmpty(_automaticEmbeddedSpawnWarning))
-            {
-                try
-                {
-                    Plugin.Logger?.LogInfo("[Dedicated] " + _automaticEmbeddedSpawnWarning);
-                    CoopBehaviour.Instance?.ShowToast(_automaticEmbeddedSpawnWarning, 12f);
-                }
-                catch (Exception) { }
             }
             return true;
         }

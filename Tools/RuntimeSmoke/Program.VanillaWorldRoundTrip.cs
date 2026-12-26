@@ -146,6 +146,10 @@ internal static partial class Program
                 ["SailwindCoop.DiceJournal"] = "stale-dice",
                 ["SEboatSails.1000"] = "stale-clone",
             };
+            const string cells = "com.raddude.climate.PressureCells", systems = "com.raddude.climate.PressureSystems";
+            data[cells] = "1|2|3|4|5|6|7|8|9\n";
+            data[systems] = "1|2|3\n";
+            data[cells + ".private"] = "must never be shared";
             var source = MakeSave(data, initialFx);
             save.GetField("playerCurrency").SetValue(source, new[] { 777, 5, 0, 0 });
             string[] vitalFields = { "food", "water", "sleep", "vitamins", "protein", "alcohol" };
@@ -296,6 +300,10 @@ internal static partial class Program
             pack.GetMethod("ExportSaveContainerToWorldDirectory").Invoke(null, new[] { source, bytes, worldDir, "Roundtrip", (object)player });
             string template = Path.Combine(worldDir, "template.save");
             object neutral = ReadSave(template);
+            var initialPressure = (Dictionary<string, string>)modField.GetValue(neutral);
+            Assert(initialPressure.TryGetValue(cells, out string firstCell) && firstCell == data[cells] &&
+                initialPressure[systems] == data[systems] && !initialPressure.ContainsKey(cells + ".private"),
+                "C08: native Climate must see exact pressure fields before first Playing, never namespace lookalikes");
             Assert(!((Dictionary<string, string>)modField.GetValue(neutral)).ContainsKey(privateKey),
                 "Guest template exposes unknown imported mod data");
             Assert(vitalFields.Select(f => (float)save.GetField(f).GetValue(neutral))
@@ -356,10 +364,11 @@ internal static partial class Program
 
             Type overlay = plugin.GetType("SailwindCoop.Sync.LiveSceneExportOverlay", true);
             object live = Activator.CreateInstance(overlay);
-            overlay.GetField("ModData").SetValue(live, new Dictionary<string, string> { ["live-wins"] = "live" });
+            overlay.GetField("ModData").SetValue(live, new Dictionary<string, string> { ["live-wins"] = "live", [cells] = "stale-live-native", [systems] = "stale-live-native" });
             pack.GetMethod("ExportDatabaseToSave").Invoke(null, new[] { loaded, vanilla, File.ReadAllBytes(template), (object)player, false, live });
             object exported = ReadSave(vanilla);
             var output = (Dictionary<string, string>)modField.GetValue(exported);
+            Assert(output[cells].Trim() == data[cells].Trim() && output[systems].Trim() == data[systems].Trim(), "C08: native pressure survives writeback");
             Assert(output[privateKey] == data[privateKey] && output["disk-wins"] == "disk" &&
                 output["live-wins"] == "live" && output["null-value"] == null &&
                 !output.ContainsKey("SailwindCoop.LiveHostSession") && !output.ContainsKey("SEboatSails.1000") &&

@@ -433,7 +433,7 @@ namespace SailwindCoop.WorldServer
             }
             catch (Exception ex) when (ex is InvalidDataException || ex is EncoderFallbackException)
             {
-                error = "Imported mod data cannot be saved within checkpoint limits.";
+                error = "Imported mod data cannot be saved: " + ex.Message;
                 db = null;
                 return false;
             }

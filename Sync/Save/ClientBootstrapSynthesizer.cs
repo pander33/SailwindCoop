@@ -1426,7 +1426,8 @@ namespace SailwindCoop.Sync
             bool importedCurrencyRates,
             IReadOnlyList<MissionEntry> crewJournal,
             EconomyStateMsg market,
-            bool hostedOwner = false)
+            bool hostedOwner = false,
+            ClimateStateMsg climate = null)
         {
             JoinBootstrapData filtered = bootstrap != null ? FilterBootstrapWithoutDynamicClones(bootstrap) : null;
             SaveContainer container = SynthesizeSaveContainer(templateBytes, filtered);
@@ -1463,6 +1464,7 @@ namespace SailwindCoop.Sync
                     throw new InvalidDataException("Your current save could not be read. It was not overwritten.");
             }
             LiveSceneSaveMerger.ApplyOverlay(container, liveOverlay, diskFallback);
+            ClimateSaveBaseline.WriteNative(container.modData, climate);
             ApplyVanillaMarketExport(container, market);
             // The server crew journal represents this player. A current in-game
             // capture takes precedence; an old empty checkpoint does not erase

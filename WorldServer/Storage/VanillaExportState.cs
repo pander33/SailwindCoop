@@ -34,7 +34,9 @@ namespace SailwindCoop.WorldServer
                     WriteString(writer, key);
                     WriteString(writer, source[key]);
                 }
-                db.Sidecars[ModDataKey] = stream.ToArray();
+                byte[] privateData = stream.ToArray();
+                ClimateSaveBaseline.Seed(db, source);
+                db.Sidecars[ModDataKey] = privateData;
             }
         }
 
