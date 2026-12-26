@@ -21,8 +21,12 @@ namespace SailwindCoop.Runtime
         private float _spawnTimeout;
         private uint[] _spawnResult;
 
+        partial void RegisterAdminQuarantinePages(List<AdminPage> pages);
         partial void RegisterAdminEntityPages(List<AdminPage> pages)
-            =>pages.Add(new AdminPage("Spawn catalog",AdminSpawnWire.List,BuildAdminSpawn,ResetAdminSpawn,BeginAdminSpawn,BackAdminSpawn));
+        {
+            pages.Add(new AdminPage("Spawn catalog",AdminSpawnWire.List,BuildAdminSpawn,ResetAdminSpawn,BeginAdminSpawn,BackAdminSpawn));
+            RegisterAdminQuarantinePages(pages);
+        }
 
         private void BeginAdminSpawn()
         {
@@ -118,7 +122,9 @@ namespace SailwindCoop.Runtime
             {
                 rows.Add(AdminEntry("Check receipt again",AdminSpawnWire.Spawn,CheckAdminSpawnReceipt,!busy));
                 rows.Add(AdminEntry("Back to catalog",AdminSpawnWire.List,()=>{BackAdminSpawn();QueryAdminSpawn();}));
-                return "Created IDs: "+string.Join(", ",_spawnResult.Select(id=>id.ToString()).ToArray())+"\n"+_spawnStatus;
+                primary=AdminEntry("Copy exact IDs",AdminSpawnWire.Spawn,()=>GUIUtility.systemCopyBuffer=string.Join(", ",_spawnResult.Select(id=>id.ToString()).ToArray()));
+                return "Committed "+_spawnResult.Length+" item(s). IDs: "+_spawnResult[0]+
+                    (_spawnResult.Length>1?" … "+_spawnResult[_spawnResult.Length-1]:"")+"\n"+_spawnStatus;
             }
             if(_spawnPreview!=null)
             {

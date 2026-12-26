@@ -68,7 +68,7 @@ namespace SailwindCoop.WorldServer
             receipt=Read(db).FirstOrDefault(r=>Array.IndexOf(r.Ids,itemId)>=0);return receipt!=null;
         }
         internal static bool HasRoom(WorldDatabase db,List<Receipt> history)
-            => history.Count<MaxBatches && (db.Sidecars.ContainsKey(Key)||CheckpointWriter.HasSidecarRoom(db,1));
+            => history.Count<MaxBatches && CheckpointWriter.HasSidecarRoom(db,(db.Sidecars.ContainsKey(Key)?0:1)+(db.Sidecars.ContainsKey(DurableWorldLayout.FeatureSidecar)?0:1));
         internal static List<Receipt> Read(WorldDatabase db)
         {
             var result=new List<Receipt>();
@@ -129,10 +129,11 @@ namespace SailwindCoop.WorldServer
             out AdminSpawnLedger.Receipt receipt,out bool isNew,out string error)
         {
             receipt=null;isNew=false;error="";
-            if(actor==Guid.Empty||run==Guid.Empty||op==Guid.Empty||plan==null||!ValidAdminSpawnPlan(plan))
+            if(actor==Guid.Empty||run==Guid.Empty||op==Guid.Empty||now<=0||plan==null||!ValidAdminSpawnPlan(plan))
             {error="Invalid spawn plan.";return false;}
             lock(_txLock)
             {
+                if(_wal?.CanWriteDurableFeature(DurableWorldFeatures.AdminWorkbenchV1)!=true){error="Durable admin storage is not fenced.";return false;}
                 var history=AdminSpawnLedger.Read(_db); byte[] fingerprint=plan.Fingerprint();
                 var previous=history.FirstOrDefault(r=>r.OperationId==op);
                 if(previous!=null)
@@ -144,7 +145,7 @@ namespace SailwindCoop.WorldServer
                 if(!AdminSpawnLedger.HasRoom(_db,history)){error="Spawn receipt history is full; create a fresh test world.";return false;}
                 if(!_db.Players.TryGetValue(actor,out var player)||player==null||
                     plan.Access==ItemAccessMode.Personal&&plan.OwnerPlayer!=actor||
-                    plan.Access==ItemAccessMode.Crew&&(player.CrewId==Guid.Empty||player.CrewId!=plan.OwnerCrew||!_db.Crews.TryGetValue(plan.OwnerCrew,out var crew)||!crew.MemberPlayerIds.Contains(actor))||
+                    plan.Access==ItemAccessMode.Crew&&(player.CrewId==Guid.Empty||player.CrewId!=plan.OwnerCrew||!_db.Crews.TryGetValue(plan.OwnerCrew,out var crew)||crew==null||!crew.MemberPlayerIds.Contains(actor))||
                     plan.Vessel!=Guid.Empty&&(!_db.Vessels.TryGetValue(plan.Vessel,out var vessel)||vessel==null||
                         vessel.Generation!=plan.Generation||vessel.IsStored||vessel.ActiveYardVisitId!=Guid.Empty))
                 {error="Spawn owner or target has changed.";return false;}
@@ -186,11 +187,17 @@ namespace SailwindCoop.WorldServer
             =>plan.Qualified&&!string.IsNullOrEmpty(plan.Key)&&!string.IsNullOrEmpty(plan.Proof)&&plan.Prefab>=0&&plan.Prefab<=65535&&
               IsFiniteVec3(new Vector3(plan.Amount,plan.Health,0))&&plan.Health>=0&&plan.Amount>=0&&
               plan.Positions.Length>0&&plan.Positions.Length<=AdminSpawnWire.MaxBatch&&plan.Positions.All(ValidSpawnPosition)&&
+              Separated(plan.Positions)&&
               (plan.Placement==ItemPlacementKind.WorldShore&&plan.Vessel==Guid.Empty&&plan.Generation==0||
                plan.Placement==ItemPlacementKind.VesselDeck&&plan.Vessel!=Guid.Empty&&plan.Generation!=0)&&
               (plan.Access==ItemAccessMode.Personal&&plan.OwnerPlayer!=Guid.Empty&&plan.OwnerCrew==Guid.Empty||
                plan.Access==ItemAccessMode.Crew&&plan.OwnerPlayer==Guid.Empty&&plan.OwnerCrew!=Guid.Empty||
                plan.Access==ItemAccessMode.Public&&plan.OwnerPlayer==Guid.Empty&&plan.OwnerCrew==Guid.Empty);
+        private static bool Separated(Vector3[] positions)
+        {
+            for(int i=0;i<positions.Length;i++)for(int j=0;j<i;j++)if((positions[i]-positions[j]).sqrMagnitude<.64f)return false;
+            return true;
+        }
         internal static bool ValidSpawnPosition(Vector3 pos)=>IsFiniteVec3(pos)&&
             Math.Abs(pos.x)<=2000000f&&Math.Abs(pos.z)<=2000000f&&Math.Abs(pos.y)<=10000f;
         private void InstallAdminSpawn(AdminSpawnLedger.Receipt receipt,ItemRecord[] items,byte[] blob)
@@ -201,6 +208,7 @@ namespace SailwindCoop.WorldServer
         }
         private void ApplyAdminSpawnBatch(BinaryReader r)
         {
+            if(!_db.IsDurableCommandWorld||(_db.RequiredDurableFeatures&DurableWorldFeatures.AtomicIntentV1)!=0)throw AdminSpawnLedger.Bad();
             var receipt=AdminSpawnLedger.ReadReceipt(r); var items=new ItemRecord[receipt.Ids.Length];
             for(int i=0;i<items.Length;i++)items[i]=WorldDatabase.ReadItem(r,7);
             var history=AdminSpawnLedger.Read(_db);
@@ -221,7 +229,9 @@ namespace SailwindCoop.WorldServer
                     item.AccessMode==ItemAccessMode.Personal&&item.OwnerPlayerId!=receipt.Actor)
                     throw AdminSpawnLedger.Bad();
             }
-            InstallAdminSpawn(receipt,items,AdminSpawnLedger.Append(history,receipt));
+            byte[] updated=AdminSpawnLedger.Append(history,receipt);
+            _db.Sidecars[DurableWorldLayout.FeatureSidecar]=DurableWorldLayout.Encode(_db.RequiredDurableFeatures|DurableWorldFeatures.AdminWorkbenchV1);
+            InstallAdminSpawn(receipt,items,updated);
         }
     }
 }

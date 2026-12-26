@@ -35,14 +35,20 @@ namespace SailwindCoop.WorldServer
             bool charts=vanillaSource&&DeckChartsEnabled;
             bool meals=vanillaSource&&Database.RequiresNativeConsumption&&actor.SupportsNativeConsumption&&
                 _sessionsByNetId.Values.All(p=>p.SupportsNativeConsumption);
+            var flarePin=ModCompat.GetPinnedModApisSnapshot().FirstOrDefault(ModConsumable.IsCompatible);
+            bool LiveFlares(WorldClientSession p)=>flarePin!=null&&Array.Exists(p.ModApis??Array.Empty<ModRegistrationRecord>(),
+                row=>NativeContentAdmission.LiveFlares(row)&&row.ModVersion==flarePin.ModVersion);
+            bool flaresLive=LiveFlares(actor)&&_sessionsByNetId.Values.All(LiveFlares);
+            bool flaresInstalled=Array.Exists(actor.ModApis??Array.Empty<ModRegistrationRecord>(),r=>r?.ModId==ModConsumable.ModId);
+            bool kemyInstalled=Array.Exists(actor.ModApis??Array.Empty<ModRegistrationRecord>(),KemyNavigationWire.Matches);
             var rows=AdminSpawnCatalog.Build(ItemCatalog,Database,_worldContent,caulk,charts,
-                id=>UsesWorldContentCatalog(actor,id)&&_sessionsByNetId.Values.All(p=>UsesWorldContentCatalog(p,id)),meals);
+                id=>UsesWorldContentCatalog(actor,id)&&_sessionsByNetId.Values.All(p=>UsesWorldContentCatalog(p,id)),meals,flarePin,flaresLive,flaresInstalled,kemyInstalled);
             // Server plugins may declare another projection source. Never authorize creation of
             // an ID whose ownership collides with that source, even if its display label matches.
             var installed=CapturePluginAtomicRegistry();
             foreach(var e in rows)
             {
-                if(!e.CanSpawn||e.Provider!="vanilla")continue;
+                if(!e.CanSpawn)continue;
                 if(installed.Compiled?.DeclaresNativePrefab(e.NativeId)==true||
                     installed.Submitted.Any(pack=>pack==null||pack.Items.Any(item=>item==null||item.NativePrefab==e.NativeId)))
                     e.BlockedReason="A plugin claims the native prefab slot.";
@@ -73,10 +79,12 @@ namespace SailwindCoop.WorldServer
                 return RejectSpawn(AdminWorkbenchCode.Invalid,"Invalid spawn request.");
             lock(WalTx.SyncRoot)
             {
+                if(!Database.IsDurableCommandWorld||(Database.RequiredDurableFeatures&DurableWorldFeatures.AtomicIntentV1)!=0)
+                    return RejectSpawn(AdminWorkbenchCode.Unsupported,"This LAB world cannot fence durable admin operations.");
                 if(AdminSpawnLedger.TryGet(Database,request.OperationId,out _))
                     return RejectSpawn(AdminWorkbenchCode.Conflict,"Operation already used; check status.");
                 if(!AdminSpawnLedger.HasRoom(Database,AdminSpawnLedger.Read(Database)))
-                    return RejectSpawn(AdminWorkbenchCode.Denied,"Spawn history is full. Create a fresh LAB world.");
+                    return RejectSpawn(AdminWorkbenchCode.Conflict,"Spawn history is full. Create a fresh LAB world.");
                 var entry=CurrentAdminSpawnCatalog(actor).SingleOrDefault(e=>e.Key==input.Key);
                 if(entry==null||!entry.CanSpawn)
                     return RejectSpawn(AdminWorkbenchCode.Unsupported,entry?.BlockedReason??"Unknown qualified catalog key.");
@@ -129,6 +137,8 @@ namespace SailwindCoop.WorldServer
                     vessel?.VesselId??Guid.Empty,vessel?.Generation??0,owner,crew,mode,prepared.Plan.Positions);
                 if(!live.Fingerprint().SequenceEqual(prepared.Plan.Fingerprint())||!AdminSpawnSpaceClear(live))
                     return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Spawn target, ownership or occupancy changed. Preview again.");
+                if(!Wal.CanWriteDurableFeature(DurableWorldFeatures.AdminWorkbenchV1))
+                    Checkpoints.FenceOptionalFeature(Database,DurableWorldFeatures.AdminWorkbenchV1);
                 if(!Economy.CommitAdminSpawnBatch(actor.PlayerId,request.RunId,request.OperationId,live,
                     DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),out var receipt,out bool created,out string error))
                     return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,error);
@@ -169,7 +179,7 @@ namespace SailwindCoop.WorldServer
             out Vector3 anchor,out string reason)
         {
             player=null;vessel=null;anchor=default;reason="A current accepted playing pose is required.";
-            if(actor==null||actor.Stage!=PeerJoinStage.Playing||!actor.HasMirrorPose||
+            if(IsPaused||actor==null||actor.Stage!=PeerJoinStage.Playing||!actor.HasMirrorPose||
                 CurrentLogicMs()-actor.MirrorPoseAt>2500||
                 actor.MirrorPoseBubble!=actor.Routing.BubbleId||actor.MirrorPoseEpoch!=actor.Routing.BubbleEpoch||
                 !Database.Players.TryGetValue(actor.PlayerId,out player)||player==null||

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using SailwindCoop.Net;
 
 namespace SailwindCoop.WorldServer
@@ -11,7 +12,7 @@ namespace SailwindCoop.WorldServer
         // slots (Runtime/NativeGameplayAssets.v1.txt); the transfer-only 1.0.3
         // table and the economic labels are not used to authorize creation.
         internal static AdminSpawnCatalogEntry[] Build(ItemCatalogService labels, WorldDatabase db,
-            WorldContentCatalog content, bool nativeCaulk, bool nativeCharts, Func<uint,bool> admitted = null, bool nativeMeals = false)
+            WorldContentCatalog content, bool nativeCaulk, bool nativeCharts, Func<uint,bool> admitted = null, bool nativeMeals = false, ModRegistrationRecord flarePin = null, bool flaresLive = false, bool flaresInstalled = false, bool kemyInstalled = false)
         {
             var rows = new List<AdminSpawnCatalogEntry>();
             bool vanillaSource = string.IsNullOrEmpty(labels.OverrideDigestHex);
@@ -64,19 +65,55 @@ namespace SailwindCoop.WorldServer
                         product.Kind==WorldContentCatalog.ProductKind.SingleItem && product.Capacity!=1 ? "Single item state is not qualified." : "";
                     rows.Add(new AdminSpawnCatalogEntry {
                         Key=registration.ModGuid+":"+product.Key+":"+kind,
-                        Label=product.Key+(productUnit ? " (unit)" : ""), Category=product.Category,
+                        Label=product.Key+(productUnit ? " (unit)" : ""), Category=ShortText(product.Category,64),
                         Provider=registration.ModGuid, Version=registration.ModVersion,
                         Proof=IdentityCrypto.ToHex(content.Digest), Kind=AdminSpawnKind.Item, NativeId=id,
                         BlockedReason=reason, Health=1f, Amount=productUnit ? 1f : product.Capacity,
                     });
                 }
             }
+            if(flarePin!=null||flaresInstalled)
+            {
+                bool exact=ModConsumable.IsCompatible(flarePin)&&flaresLive;
+                for(int id=ModConsumable.FirstBox;id<ModConsumable.FirstUnit+4;id++)
+                {
+                    bool box=id<ModConsumable.FirstUnit;
+                    int variant=id-(box?ModConsumable.FirstBox:ModConsumable.FirstUnit);
+                    rows.Add(new AdminSpawnCatalogEntry{
+                        Key=ModConsumable.ModGuid+":"+(box?"box-":"unit-")+variant,
+                        Label="Signal Flares "+(box?"box ":"unit ")+(variant+1),Category="consumable",
+                        Provider=ModConsumable.ModGuid,Version=flarePin?.ModVersion??"",
+                        Proof="flare-stock-schema-2:5ff05ff7", NativeId=id, Kind=AdminSpawnKind.Item,
+                        Health=1f,Amount=box?ModConsumable.Capacity:1f,
+                        BlockedReason=exact?"":"Pinned Signal Flares and matching live templates required on every peer."
+                    });
+                }
+            }
+            if(kemyInstalled)
+                for(int id=KemyNavigationWire.FirstPrefab;id<=KemyNavigationWire.LastPrefab;id++)
+                    rows.Add(new AdminSpawnCatalogEntry{
+                        Key=KemyNavigationWire.Guid+":native-"+id,Label="Kemy navigation tool "+id,Category="navigation",
+                        Provider=KemyNavigationWire.Guid,Version=KemyNavigationWire.Version,Proof=KemyNavigationWire.BundleSha256,
+                        NativeId=id,Kind=AdminSpawnKind.Unsupported,
+                        BlockedReason="Exact native map is not an initial-state factory; adapter not yet qualified."
+                    });
             rows.Add(new AdminSpawnCatalogEntry { Key="unsupported:scene", Label="Scenery, NPCs and static port objects",
                 Category="scene", Provider="native scene", Version="", Proof="", NativeId=-1, Kind=AdminSpawnKind.Unsupported,
                 BlockedReason="No canonical persistent creation lifecycle; inspection only." });
             return rows.OrderBy(r=>r.Key,StringComparer.Ordinal).ToArray();
         }
         private static string ShortText(string value,int max)
-            => string.IsNullOrEmpty(value) ? "" : value.Length <= max ? value : value.Substring(0,max);
+        {
+            if(string.IsNullOrEmpty(value))return "";
+            var result=new StringBuilder();int bytes=0;
+            foreach(char c in value)
+            {
+                if(char.IsControl(c)||char.IsSurrogate(c)||c=='<'||c=='>')continue;
+                int next=c<=127?1:c<=2047?2:3;
+                if(bytes+next>max)break;
+                result.Append(c);bytes+=next;
+            }
+            return result.ToString();
+        }
     }
 }
