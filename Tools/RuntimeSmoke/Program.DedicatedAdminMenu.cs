@@ -30,6 +30,15 @@ internal static partial class Program
         Assert(!scope.Matches(link, 4L, 10UL, run, 2, false, actions),
             "grant action-list changes revoke pending page actions; snapshot must not alias mutable input");
 
+        var redacted = AdminAuditText.Clean(new string('a', 50) + "\r\n" + new string('b', 300) + "\t<action>");
+        string[] auditPages = AdminAuditText.Pages(redacted);
+        Assert(auditPages.Length >= 2 && auditPages.All(p => p.Split('\n').Length <= AdminAuditText.LinesPerPage) &&
+            auditPages.SelectMany(p => p.Split('\n')).All(line => line.Length <= AdminAuditText.Width),
+            "long redacted operation summaries must be paged without overflowing the native body");
+        Assert(string.Concat(auditPages).Replace("\n", "") == redacted.Replace("\n", "") &&
+            !redacted.Contains("<") && !redacted.Contains("\r"),
+            "audit summaries must preserve every safe character across pages and sanitize markup/control characters");
+
         var history = new DedicatedAdminReplyHistory();
         Assert(history.Snapshot().Length == 0, "new session must not show earlier replies");
         for (int i = 1; i <= 5; i++) history.Record("Reply " + i);
@@ -81,6 +90,11 @@ internal static partial class Program
             Assert(Calls(Find("GameMenuUI", "Show"), "GameMenuUI", "GuardAdminEntries") &&
                 Calls(Find("GameMenuUI", "Refresh"), "GameMenuUI", "RefreshAdminCapabilities"),
                 "all native workbench buttons must check authorization again at the moment of activation");
+            Assert(Calls(Find("GameMenuUI", "RequestAdminAudit"), "AdminWorkbenchClient", "Send") &&
+                Calls(Find("GameMenuUI", "BuildAdminAudit"), "AdminWorkbenchClient", "TryTake") &&
+                Calls(Find("GameMenuUI", "BuildAdminAudit"), "GameMenuUI", "SetPager"),
+                "activity log must use the authenticated query/receipt path with native pagination");
+
             var spawn = Find("GameMenuUI", "BuildSpawnSelection");
             Assert(Calls(Find("GameMenuUI", "Refresh"), "GameMenuUI", "BuildSpawnSelection") &&
                 Calls(spawn, "GameMenuUI", "PaginateEntries"), "3D spawn must use accessible menu paging");

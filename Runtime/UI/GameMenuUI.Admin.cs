@@ -39,6 +39,7 @@ namespace SailwindCoop.Runtime
         private AdminMenuScope _adminScope;
         private AdminPage _adminPage;
         private int _adminPageIndex, _adminViewEpoch;
+        private string _adminNotice;
         private Action<string> _adminTypingSubmit;
         private string _adminTypedText = "";
         private int _adminTypingLimit;
@@ -54,6 +55,7 @@ namespace SailwindCoop.Runtime
                 RegisterAdminEntityPages(pages);
                 RegisterAdminPlayerVesselPages(pages);
                 RegisterAdminEnvironmentPages(pages);
+                pages.Add(new AdminPage("Activity log", AdminAuditAction, BuildAdminAudit, ResetAdminAudit, RequestAdminAudit));
                 _adminPages = pages;
                 return pages;
             }
@@ -79,7 +81,8 @@ namespace SailwindCoop.Runtime
         private bool CanOpenAdminTools()
         {
             var workbench = AdminWorldSession()?.AdminWorkbench;
-            if (workbench == null || !workbench.CanOpen) return false;
+            var grant = workbench?.Grant;
+            if (grant == null || grant.RunId == Guid.Empty || grant.Role == AdminWorkbenchRole.None || !workbench.CanOpen) return false;
             foreach (AdminPage page in AdminPages)
                 if (workbench.HasAction(page.RequiredActionId)) return true;
             return false;
@@ -93,7 +96,7 @@ namespace SailwindCoop.Runtime
         private void OpenAdminTools()
         {
             // The grant may have expired between painting a button and activating it.
-            if (!CanOpenAdminTools()) return;
+            if (CoopKeybinds.SuppressGameplayInput || !CanOpenAdminTools()) return;
             var session = AdminWorldSession();
             var grant = session?.AdminWorkbench.Grant;
             if (grant == null) return;
@@ -149,6 +152,7 @@ namespace SailwindCoop.Runtime
             if (_adminScope == null && _adminPage == null) return;
             _adminScope = null;
             _adminPageIndex = 0;
+            _adminNotice = null;
             CloseAdminLeaf();
         }
 
@@ -159,7 +163,8 @@ namespace SailwindCoop.Runtime
             if (_adminTypingSubmit != null) EndAdminTyping();
             else if (_adminPage != null)
             {
-                if (_adminPage.Back?.Invoke() != true) CloseAdminLeaf();
+                try { if (_adminPage.Back?.Invoke() != true) CloseAdminLeaf(); }
+                catch (Exception e) { Report(e); CloseAdminLeaf(); }
             }
             else CloseAdminTools();
             PlayUiSound(UISounds.buttonBack);
@@ -171,9 +176,16 @@ namespace SailwindCoop.Runtime
         {
             if (!CheckAdminScope() || !_coop.Dedicated.AdminWorkbench.HasAction(page.RequiredActionId)) return;
             CloseAdminLeaf();
+            _adminNotice = null;
             _adminPage = page;
             _adminViewEpoch++;
-            page.OnOpen?.Invoke();
+            try { page.OnOpen?.Invoke(); }
+            catch (Exception e)
+            {
+                Report(e);
+                CloseAdminLeaf();
+                _adminNotice = "Could not open that tool.";
+            }
             PlayUiSound(UISounds.buttonClick);
             Refresh();
         }
@@ -190,21 +202,38 @@ namespace SailwindCoop.Runtime
             string scope = (grant.IsLab ? "LAB" : "LIVE") + " | " + grant.Role;
             if (_adminPage == null)
             {
+                _window.PageWantsLanSearch = false;
                 var actions = new List<Entry>();
                 foreach (AdminPage page in AdminPages)
                     if (workbench.HasAction(page.RequiredActionId))
                         actions.Add(new Entry(page.Label, () => OpenAdminLeaf(page)));
                 PaginateEntries(actions, rows, ref _adminPageIndex, delta => { _adminPageIndex += delta; Refresh(); });
-                return scope + "\nChoose a tool. Back returns to Co-op.";
+                return scope + "\n" + (string.IsNullOrEmpty(_adminNotice) ? "Choose a tool. Back returns to Co-op." : _adminNotice);
             }
 
+            _window.PageWantsLanSearch = false;
             _heading = _adminPage.Label;
-            string body = _adminPage.Build(rows, out primary) ?? "";
-            // Compact detail caption is already used by the native character prompt; its
-            // eight lines are safe only with at most two rows below it.
-            _legacyPromptLayout = rows.Count <= 2 && _pageCount == 1;
-            if (_legacyPromptLayout) _rowsFromTop = false;
-            return scope + "\n" + body;
+            try
+            {
+                string body = _adminPage.Build(rows, out primary) ?? "";
+                // Compact detail caption is already used by the native character prompt; its
+                // eight lines are safe only with at most two bottom-aligned rows below it.
+                _legacyPromptLayout = rows.Count <= 2;
+                if (_legacyPromptLayout) _rowsFromTop = false;
+                return scope + (_adminTypingSubmit != null ? " | Enter / Esc" : "") + "\n" + body;
+            }
+            catch (Exception e)
+            {
+                // A faulty optional presenter must never disable the stock Escape menu.
+                Report(e);
+                CloseAdminLeaf();
+                rows.Clear();
+                primary = default;
+                BeginPage();
+                _heading = "Admin tools";
+                _adminNotice = "This tool could not be displayed.";
+                return scope + "\n" + _adminNotice;
+            }
         }
 
         private Entry AdminEntry(string label, string actionId, Action action, bool enabled = true)
@@ -219,7 +248,7 @@ namespace SailwindCoop.Runtime
         private bool AcceptAdminInput(AdminMenuScope scope, int epoch)
         {
             return ReferenceEquals(_adminScope, scope) && _adminViewEpoch == epoch &&
-                _adminTypingSubmit == null && CheckAdminScope();
+                _adminTypingSubmit == null && !CoopKeybinds.SuppressGameplayInput && CheckAdminScope();
         }
 
         private void GuardAdminEntries(List<Entry> rows, ref Entry primary)
