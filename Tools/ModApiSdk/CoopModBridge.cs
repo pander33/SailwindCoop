@@ -132,6 +132,8 @@ namespace SailwindCoop.ModBridge
         private delegate bool IsPeerCompatibleDel(string modGuid, uint peerNetId);
         private delegate uint GetLocalNetIdDel(string modGuid);
         private delegate bool TryGetNetworkTimeMsDel(out long tickMs);
+        private delegate bool ReadRunClock(out Guid run, out long tickMs);
+        private static ReadRunClock _readRunClock;
         private delegate bool TryGetSharedGameHoursDel(out double hours);
         private delegate bool IsWorldAuthorityDel(string modGuid);
         private delegate bool TryGetPlayerRealPosDel(string modGuid, uint netId, out Vector3 realPos, out bool isAvatarPlaced);
@@ -1293,6 +1295,16 @@ namespace SailwindCoop.ModBridge
             return true;
         }
 
+        /// <summary>Sampled uptime for persisted effects. Compare ticks only for identical runs.
+        /// Older bridges, provisional joins and Solo return false, Guid.Empty and zero.</summary>
+        public static bool TryGetNetworkRunTimeMs(out Guid run, out long tickMs)
+        {
+            run = Guid.Empty; tickMs = 0L;
+            if (!EnsureBound() || _readRunClock == null || !_readRunClock(out var id, out var tick) ||
+                id == Guid.Empty || tick < 0) return false;
+            run = id; tickMs = tick; return true;
+        }
+
         public uint GetLocalNetId()
         {
             return EnsureBound() && _getLocalNetId != null ? _getLocalNetId(ModGuid) : 0u;
@@ -2061,6 +2073,7 @@ namespace SailwindCoop.ModBridge
                     _submitWorldOperation = TryBindOptional<Func<string, Guid, DescribeWorldOperation, Action<byte, uint[], string>, bool>>(entryType, "SubmitWorldOperation");
                     _retryWorldOperation = TryBindOptional<Func<string, Guid, DescribeWorldOperation, Action<byte, uint[], string>, bool>>(entryType, "RetryWorldOperation");
                     _queryWorldOperation = TryBindOptional<Func<string, Guid, Action<byte, uint[], string>, bool>>(entryType, "QueryWorldOperation");
+                    _readRunClock = TryBindOptional<ReadRunClock>(entryType, "TryGetNetworkRunTimeMs");
                     _tryGetNetworkTimeMs = TryBindOptional<TryGetNetworkTimeMsDel>(entryType, "TryGetNetworkTimeMs");
                     _tryGetSharedGameHours = TryBindOptional<TryGetSharedGameHoursDel>(entryType, "TryGetSharedGameHours");
                     _vesselItemIntentScope = TryBindOptional<VesselItemIntentScopeDel>(entryType, "TryGetVesselItemIntentScope");

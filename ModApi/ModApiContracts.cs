@@ -783,6 +783,11 @@ namespace SailwindCoop.ModApi
         public static bool TryGetNetworkTimeMs(out long tickMs)
             => ModApiRuntime.TryGetNetworkTimeMs(out tickMs);
 
+        /// <summary>Game-thread only. Sampled server uptime paired with its unique run, available after
+        /// a scoped world is published. Both outputs are empty/zero when unavailable.</summary>
+        public static bool TryGetNetworkRunTimeMs(out Guid run, out long tickMs)
+            => ModApiRuntime.TryGetNetworkRunTimeMs(out run, out tickMs);
+
         public static ModSessionCapabilities GetSessionCapabilities(string modGuid)
             => ModApiRuntime.GetSessionCapabilities(modGuid);
 

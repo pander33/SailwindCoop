@@ -7,6 +7,9 @@ namespace SailwindCoop.Runtime
         internal bool HasPublishedWorldSession => State == DedicatedClientState.Playing &&
             !_projectingScopedJoin && _joinCommitted && (!SupportsScopedAuthorityV1 || _scopedLiveReceived);
 
+        internal System.Guid CurrentServerRun => SupportsScopedAuthorityV1 && MatchesScopedSession(_scopedJoin)
+            ? _scopedJoin.Run : System.Guid.Empty;
+
         internal bool IsReplayingWorld => IsApplyingJoinCatchUp(_serverPeer);
 
         // A callback can synchronously tear down the link or start another join.

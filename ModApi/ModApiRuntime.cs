@@ -909,6 +909,24 @@ namespace SailwindCoop.ModApi
             return true;
         }
 
+        internal static bool TryGetNetworkRunTimeMs(out Guid run, out long tickMs)
+        {
+            var coop = CoopBehaviour.Instance;
+            if (coop != null)
+                return TryReadPublishedNetworkRunTime(coop.Dedicated, coop.SessionClock, out run, out tickMs);
+            run = Guid.Empty; tickMs = 0L;
+            return false;
+        }
+
+        private static bool TryReadPublishedNetworkRunTime(DedicatedClientSession client, NetClock clock, out Guid run, out long tickMs)
+        {
+            run = Guid.Empty; tickMs = 0L;
+            if (!TryReadPublishedNetworkTime(client, clock, out long sample) || sample < 0 ||
+                client.CurrentServerRun == Guid.Empty) return false;
+            run = client.CurrentServerRun; tickMs = sample;
+            return true;
+        }
+
         internal static double CurrentInterpClockMs()
         {
             CoopBehaviour coop = CoopBehaviour.Instance;
