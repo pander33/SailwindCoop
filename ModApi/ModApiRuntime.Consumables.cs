@@ -77,6 +77,10 @@ namespace SailwindCoop.ModApi
             catch (Exception) { return false; }
         }
 
+        // The vendor can replace its loaded catalog on scene changes. Re-check at handshake/import,
+        // not every frame or from a stale registration bit.
+        private static bool VerifiedConsumableStock() => LiveConsumableTemplates(_consumableTemplates) && StockOwnedByVendor(_consumableTemplates);
+
         private static bool LiveConsumableTemplates(GameObject[] templates) =>
             templates != null && NativeContentBindings.Flares(PrefabsDirectory.instance, templates);
 

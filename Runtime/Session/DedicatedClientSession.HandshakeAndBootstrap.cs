@@ -778,6 +778,7 @@ namespace SailwindCoop.Runtime
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.CargoPriceGrid) != 0u &&
                     EconomyOverhaulCompat.TryCargoPilotIdentity(out cargoAssembly, out cargoSettings))
                     requestedMode |= HelloExtMsg.ModeFlagCargoPriceGrid;
+                _offeredNativeModRows = SailwindCoop.ModApi.ModApiRuntime.BuildHandshakeRecords();
                 Send(new HelloExtMsg
                 {
                     ProtocolVersion = Protocol.Version,
@@ -803,8 +804,8 @@ namespace SailwindCoop.Runtime
                     IdentityPubKey = _identity.PublicKey,
                     AuthSignature = sig,
                     Passcode = _passcode,
-                    Capabilities = GetLocalCapabilities(),
-                    ClientModApis = _offeredNativeModRows = SailwindCoop.ModApi.ModApiRuntime.BuildHandshakeRecords(),
+                    Capabilities = NativeContentAdmission.OfferCatalog(GetLocalCapabilities(), _offeredNativeModRows, ack.EffectiveModFeatures),
+                    ClientModApis = _offeredNativeModRows,
                     GameBuild = Application.version ?? "",
                     SupportsInteractiveSpawn = true,
                     CargoProviderAssembly = cargoAssembly,

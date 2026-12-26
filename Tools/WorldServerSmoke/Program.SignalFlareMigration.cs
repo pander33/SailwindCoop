@@ -22,7 +22,8 @@ internal static partial class Program
         var db = new WorldDatabase();
         var bare = new ServerModCompatCoordinator(db, cfg);
         bool Check(ServerModCompatCoordinator compat, bool commit, params ModRegistrationRecord[] mods)
-            => compat.EvaluateClientModApis(newcomer.PlayerId, mods, cfg, null, commit, out _, out _, out _);
+            => compat.EvaluateClientModApis(newcomer.PlayerId, mods, cfg, null, commit, out _, out _, out _,
+                NativeContentAdmission.OfferCatalog(null,mods,NativeContentAdmission.SdkOffer));
         Assert(!ServerConfig.FromJson("{}").AddSignalFlaresConsumablesToWorld && !cfg.ToJson().Contains("AddSignalFlaresConsumablesToWorld"),
             "Migration must default off and be omitted from default config");
         Assert(Check(bare, true, legacy), "Legacy optional mod on a vanilla baseline");

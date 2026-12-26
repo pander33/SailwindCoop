@@ -8,6 +8,39 @@ namespace SailwindCoop.Net
     {
         internal const uint ExactLegacyMap = 0x4000u, LiveFlareStock = 0x8000u, CatalogAware = 0x10000u;
         internal const uint OwnedFlags = ExactLegacyMap | LiveFlareStock | CatalogAware | KemyNavigationWire.Flag;
+        // Mode-0 offer only; never part of a live gameplay adapter or a persistent inventory pin.
+        // Old servers never offer this bit, so even PinFirstClientMods never sees a synthetic plugin.
+        internal const ulong SdkOffer = 1UL << 57;
+        private const string SdkGuid = "com.sailwind.coop", SdkVersion = "native-catalog-v1";
+        internal static bool SdkIdentity(string guid) => string.Equals(guid?.Trim(), SdkGuid, StringComparison.OrdinalIgnoreCase);
+        internal static bool Certified(ModCapabilityEntry[] caps) => caps != null && Array.Exists(caps, c => c != null &&
+            ((SdkIdentity(c.Guid) && c.Version == SdkVersion && c.FeatureFlags == SdkOffer) ||
+             (caps.Length == HelloExtMsg.MaxCapabilities && !string.IsNullOrWhiteSpace(c.Guid) && !SdkIdentity(c.Guid) &&
+              (c.FeatureFlags & SdkOffer) != 0)));
+        internal static ModCapabilityEntry[] OfferCatalog(ModCapabilityEntry[] inventory, ModRegistrationRecord[] mods, ulong offer)
+        {
+            // The real co-op plugin is excluded from the mod inventory. Never let a collected row
+            // claim this reserved identity, and never evict a real plugin to cram in our own proof.
+            var rows = Array.FindAll(inventory ?? Array.Empty<ModCapabilityEntry>(), c => c != null && !SdkIdentity(c.Guid));
+            if ((offer & SdkOffer) == 0 ||
+                !Array.Exists(mods ?? Array.Empty<ModRegistrationRecord>(), r => r != null && (r.Flags & CatalogAware) != 0)) return rows;
+            int n=rows.Length;
+            if (n == HelloExtMsg.MaxCapabilities)
+            {
+                // All 128 inventory slots already occupied: use the same SDK-only bit on one
+                // real entry. Per-GUID clamping strips it before any gameplay/inventory comparison.
+                int i=Array.FindIndex(rows,c=>!string.IsNullOrWhiteSpace(c.Guid) &&
+                    !c.Guid.StartsWith("com.sailwind.coop.",StringComparison.OrdinalIgnoreCase));
+                if (i<0) i=0;
+                var entry=rows[i];
+                rows[i]=new ModCapabilityEntry { Guid=entry.Guid,Version=entry.Version,FeatureFlags=entry.FeatureFlags|SdkOffer };
+                return rows;
+            }
+            Array.Resize(ref rows,n+1);
+            rows[n]=new ModCapabilityEntry { Guid=SdkGuid, Version=SdkVersion, FeatureFlags=SdkOffer };
+            return rows;
+        }
+
         internal static bool Legacy(ModRegistrationRecord row) => row != null && (row.Flags & ExactLegacyMap) != 0;
         internal static bool LiveFlares(ModRegistrationRecord row) => ModConsumable.IsCompatible(row) &&
             (row.Flags & LiveFlareStock) != 0;

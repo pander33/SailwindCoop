@@ -73,9 +73,28 @@ internal static partial class Program
                 w.Write((byte)old.Requirement); w.Write(old.ConfigFingerprint); w.Write(old.PrefabFingerprint); w.Write(old.Flags);
             }
             string key = ServerModCompatCoordinator.SidecarPinnedCaps; var original = stream.ToArray(); db.Sidecars[key] = original;
+            // The public v149 ModRegistrationSpec.Flags accepted arbitrary uint metadata. These literal
+            // SMC3 blobs predate this SDK; a matching names-only digest is not a map, regardless of high bits.
+            const ulong sdk = 1UL << 57;
+            var certified = new[] { new ModCapabilityEntry { Guid="com.sailwind.coop", Version="native-catalog-v1", FeatureFlags=sdk } };
+            foreach (uint metadata in new[]{0x10000u,0x14000u})
+            {
+                var history = (byte[])original.Clone();
+                Buffer.BlockCopy(BitConverter.GetBytes(metadata|0x80000000u),0,history,history.Length-4,4);
+                var historical = new WorldDatabase(); historical.Sidecars[key] = history;
+                var loaded = new ServerModCompatCoordinator(historical,cfg); loaded.IsWorldHost = _ => true;
+                var namesOnly = old.Clone(); namesOnly.Flags=metadata;
+                foreach(var who in new[]{Array.Empty<ModCapabilityEntry>(),certified})
+                    Assert(!loaded.EvaluateClientModApis(Guid.NewGuid(),new[]{namesOnly},cfg,null,true,out _,out _,out _,who)
+                        && historical.Sidecars.Count==1 && historical.Sidecars[key].SequenceEqual(history),
+                        "historical arbitrary bits accepted even though native IDs swapped, flags="+metadata);
+                var clean=new WorldDatabase(); var first=new ServerModCompatCoordinator(clean,cfg);
+                Assert(!first.EvaluateClientModApis(Guid.NewGuid(),new[]{namesOnly},cfg,null,true,out _,out _,out _)
+                    && clean.Sidecars.Count==0, "a v149 peer seeded a fresh world via plugin metadata alone");
+            }
             var c = new ServerModCompatCoordinator(db,cfg); c.IsWorldHost = _ => true;
             var mapped = old.Clone(); mapped.PrefabFingerprint=0x1234; mapped.Flags=NativeContentAdmission.ExactLegacyMap | NativeContentAdmission.CatalogAware;
-            bool Join(ModRegistrationRecord row) => c.EvaluateClientModApis(Guid.NewGuid(),new[]{row},cfg,null,true,out _,out _,out _);
+            bool Join(ModRegistrationRecord row) => c.EvaluateClientModApis(Guid.NewGuid(),new[]{row},cfg,null,true,out _,out _,out _,certified);
             Assert(!Join(mapped), "owner silently repinned a names-only world to an unverified numeric map");
             var collision = mapped.Clone(); collision.PrefabFingerprint = old.PrefabFingerprint;
             Assert(!Join(collision), "require positive map-version proof even with colliding fingerprint");
@@ -92,6 +111,38 @@ internal static partial class Program
                 "explicit operator release and verified first mapping");
             c = new ServerModCompatCoordinator(db,cfg); c.IsWorldHost = _ => true;
             Assert(Join(mapped) && !Join(collision), "matching map reconnect and changed mapping fail closed after reload");
+            string witness = db.Sidecars.Keys.Single(k=>k!=key);
+            byte[] pristine = (byte[])db.Sidecars[witness].Clone();
+            db.Sidecars[witness][0] ^= 0x7f;
+            Assert(!Join(mapped), "corrupted separate provenance admitted a map");
+            db.Sidecars[witness] = pristine;
+            c = new ServerModCompatCoordinator(db,cfg); // release while stopped, not while the joined player is using it
+            Assert(c.ReleasePinnedMod(guid)==ServerModCompatCoordinator.ModReleaseResult.Released && !db.Sidecars.ContainsKey(witness),
+                "release removed historical provenance");
+        });
+        Test("Content admission: proof is negotiated, not an inventory pin, including a full inventory", () =>
+        {
+            var required=MakeModRec("content.smoke.verified",ModRequirementPolicy.WorldCritical,prefabFp:77);
+            uint originalFlags=required.Flags;
+            var ordinary=new[]{V5Cap("content.optional.nothing")};
+            var oldServer=NativeContentAdmission.OfferCatalog(ordinary,new[]{required},0);
+            Assert(oldServer.Length==1 && !NativeContentAdmission.Certified(oldServer) && required.Flags==originalFlags,
+                "old server never sees an extra plugin or a proof");
+            var cfg=new ServerConfig { PinFirstClientMods=true };
+            var empty=new ServerModCompatCoordinator(new WorldDatabase(),cfg);
+            var modern=NativeContentAdmission.OfferCatalog(ordinary,new[]{required},NativeContentAdmission.SdkOffer);
+            Assert(NativeContentAdmission.Certified(modern) && empty.EvaluateCapabilities(new HelloExtMsg{Capabilities=modern},cfg,out _,out _,out var pinned)
+                && pinned.Length==1 && pinned[0].Guid==ordinary[0].Guid && pinned[0].FeatureFlags==0,"technical SDK not pinned");
+            var full=Enumerable.Range(0,HelloExtMsg.MaxCapabilities).Select(i=>V5Cap("content.inventory."+i)).ToArray();
+            modern=NativeContentAdmission.OfferCatalog(full,new[]{required},NativeContentAdmission.SdkOffer);
+            var c=new ServerModCompatCoordinator(new WorldDatabase(),cfg);
+            Assert(NativeContentAdmission.Certified(modern) && modern.Length==full.Length && full.All(x=>x.FeatureFlags==0) &&
+                c.EvaluateCapabilities(new HelloExtMsg{Capabilities=modern},cfg,out _,out _,out pinned) && pinned.Length==full.Length &&
+                pinned.All(x=>x.FeatureFlags==0) && c.EvaluateCapabilities(new HelloExtMsg{Capabilities=full},cfg,out _,out _,out _),
+                "full real inventory, feature flags and a peer without proof are unaffected");
+            var noMap=required.Clone(); noMap.PrefabFingerprint=0;noMap.Flags=0x14000u;cfg.RequiredModGuids.Add(noMap.ModGuid);
+            Assert(c.EvaluateClientModApis(Guid.NewGuid(),new[]{noMap},cfg,null,false,out _,out _,out _),
+                "old zero-prefab author metadata does not make an unrelated mod mandatory");
         });
         Test("Content admission: actual imported optional-map qualifier rejects a missing, swapped, or wrong-version first peer", () =>
         {

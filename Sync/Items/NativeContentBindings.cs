@@ -22,7 +22,7 @@ namespace SailwindCoop.Sync
                 var behaviour = assembly.GetType(NavigationTypes[i], false);
                 // The vendor adds a separate MonoBehaviour to the bundled native ShipItem (or ShipItemLight).
                 if (item == null || item.GetType().Assembly != typeof(ShipItem).Assembly || behaviour == null ||
-                    go.GetComponent(behaviour) == null ||
+                    go.GetComponent(behaviour)?.GetType() != behaviour ||
                     (directory.shipItems != null && id < directory.shipItems.Length && directory.shipItems[id] != null &&
                      directory.shipItems[id] != item)) return false;
             }

@@ -50,7 +50,7 @@ namespace SailwindCoop.ModApi
             if (row.PrefabFingerprint != 0) row.Flags |= NativeContentAdmission.CatalogAware;
             if (row.ModId == ModConsumable.ModId && row.SchemaVersion == ModConsumable.Schema)
             {
-                bool exact = HasConsumableRegistration(row.ModGuid) && LiveConsumableTemplates(_consumableTemplates);
+                bool exact = HasConsumableRegistration(row.ModGuid) && VerifiedConsumableStock();
                 row.PrefabFingerprint = exact ? ModConsumable.PrefabFingerprint : 0u;
                 if (exact) row.Flags |= NativeContentAdmission.LiveFlareStock;
             }
