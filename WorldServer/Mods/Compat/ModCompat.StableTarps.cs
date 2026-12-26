@@ -15,6 +15,7 @@ namespace SailwindCoop.WorldServer
             internal Guid Vessel; // Empty iff this is a real-world shore record
             internal TarpSnapshotShape.Row Row;
             internal string Json;
+            internal readonly string Revision=Guid.NewGuid().ToString("N");
         }
         private sealed class ScopeView
         {
@@ -31,6 +32,10 @@ namespace SailwindCoop.WorldServer
                 return true;
             }
         }
+        private const string StableTarpTombstones = "compat:tarp-untied-v1";
+        // An older full-snapshot publisher cannot prove it newly attached an
+        // anchor after untie. Preserve this fence across a checkpoint/restart.
+        private readonly SortedDictionary<string,AnchoredTarp> _tarpTombstones = new SortedDictionary<string,AnchoredTarp>(StringComparer.Ordinal);
         private readonly SortedDictionary<string,AnchoredTarp> _tarpRecords = new SortedDictionary<string,AnchoredTarp>(StringComparer.Ordinal);
         private readonly Dictionary<uint,ScopeView> _views = new Dictionary<uint,ScopeView>();
 
@@ -74,11 +79,11 @@ namespace SailwindCoop.WorldServer
 
         private static string StableTarpKey(Guid vessel,TarpSnapshotShape.Row row) => vessel.ToString("N")+":"+row.Geometry;
 
-        private bool ResolveStoredAnchor(Guid vessel, TarpSnapshotShape.Row row, string exact, out string found)
+        private bool ResolveStoredAnchor(SortedDictionary<string,AnchoredTarp> store, Guid vessel, TarpSnapshotShape.Row row, string exact, out string found)
         {
             found=null;
-            if(_tarpRecords.ContainsKey(exact)) { found=exact; return true; }
-            foreach(var kv in _tarpRecords)
+            if(store.ContainsKey(exact)) { found=exact; return true; }
+            foreach(var kv in store)
             {
                 var old=kv.Value;
                 if(old.Vessel!=vessel || Math.Abs(old.Row.X-row.X)>0.05f || Math.Abs(old.Row.Z-row.Z)>0.05f ||
@@ -93,54 +98,144 @@ namespace SailwindCoop.WorldServer
         private bool ApplyStableTarps(TarpStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport,
             IReadOnlyList<ModCompatSenderContext> peers)
         {
-            if (_tarpStoreBlocked || sender.BubbleId==0 || !StableSidecarRoom(StableTarps)) return false;
+
             if (!TarpSnapshotShape.TryRead(msg.Payload,out var input))
             {
                 ScopeWarning("tarp-shape","Unknown Tent and Plank snapshot shape; refusing to replace anchored tarps.");
                 return false;
             }
+            bool Reject()
+            {
+                if(transport!=null)
+                {
+                    ComposeTarps(VisibleTarps(sender.BubbleId),out string previous);
+                    string reply=TarpSnapshotShape.Receipt(previous,input.Request,2);
+                    if(reply!=null) transport.SendToPeer(sender.SessionId,PeerExt.ChannelFor(msg.Type),DeliveryMethod.ReliableOrdered,new TarpStateMsg{Payload=reply});
+                }
+                return false;
+            }
+            if (_tarpStoreBlocked || sender.BubbleId==0) return Reject();
+
             var puts=new Dictionary<string,AnchoredTarp>(StringComparer.Ordinal);
             var drops=new HashSet<string>(StringComparer.Ordinal);
             var matched=new HashSet<string>(StringComparer.Ordinal);
-            foreach(var row in input.Rows)
+            var tombstonePuts=new Dictionary<string,AnchoredTarp>(StringComparer.Ordinal);
+
+            bool reconciled=false;
+
+            // Old p149 peers have no local before/after witness. Their current rows
+            // may update an existing anchor or introduce an unseen anchor, but must
+            // not resurrect one which another player explicitly untied.
+            var writes=new List<TarpSnapshotShape.Mutation>();
+            if(input.ExplicitMutations) writes.AddRange(input.Mutations);
+            else
             {
-                if(!TryTarpAnchor(row,sender.BubbleId,out var vessel,out string key)) continue; // vendor records can contain other islands and ships
-                if(!ResolveStoredAnchor(vessel,row,key,out string oldKey)) return false;
-                if(oldKey!=null && oldKey!=key) drops.Add(oldKey);
-                if(puts.ContainsKey(key) || oldKey!=null && !matched.Add(oldKey)) { ScopeWarning("tarp-ambiguous","Overlapping identical tarp anchors cannot be distinguished; original state was retained."); return false; }
-                puts[key]=new AnchoredTarp{ Vessel=vessel, Row=row, Json=TarpSnapshotShape.Compact(SimpleJson.SerializeObject(row.Fields,false)) };
+                foreach(var row in input.Rows) writes.Add(new TarpSnapshotShape.Mutation {After=row});
+                foreach(var row in input.Removed) writes.Add(new TarpSnapshotShape.Mutation {Before=row});
             }
-            foreach(var removed in input.Removed)
-                if(TryTarpAnchor(removed,sender.BubbleId,out var owner,out string key))
+
+            var applied=new List<int>();
+            for(int writeIndex=0;writeIndex<writes.Count;writeIndex++)
+            {
+                var mutation=writes[writeIndex];
+                var row=mutation.After ?? mutation.Before;
+                if(!TryTarpAnchor(row,sender.BubbleId,out var vessel,out string key))
+                { if(!mutation.Seed) reconciled=true; continue; } // out-of-scope vendor scene records aren't ours to change
+                if(!ResolveStoredAnchor(_tarpRecords,vessel,row,key,out string oldKey) ||
+                    !ResolveStoredAnchor(_tarpTombstones,vessel,row,key,out string tombstoneKey)) return Reject();
+                if(oldKey!=null && !matched.Add(oldKey))
+                { ScopeWarning("tarp-ambiguous","Overlapping identical tarp anchors cannot be distinguished; original state was retained."); return Reject(); }
+
+                // A legacy full writer cannot distinguish a re-attached identical
+                // anchor from the earlier incarnation either. Leave that anchor
+                // fenced for old clients until they upgrade; other anchors work.
+                if(!input.ExplicitMutations && tombstoneKey!=null)
+                { reconciled=true; continue; }
+
+                if(mutation.Seed)
                 {
-                    if(!ResolveStoredAnchor(owner,removed,key,out string prior)) return false;
-                    if(prior!=null && !matched.Contains(prior)) drops.Add(prior);
+                    // Initial native scene adoption is not a new attach action.
+                    // It may introduce only a proven, previously unknown anchor
+                    // and can NEVER overwrite a known row or revive a tombstone.
+                    if(tombstoneKey!=null || oldKey!=null && !TarpSnapshotShape.SameState(_tarpRecords[oldKey].Row,row))
+                    { reconciled=true; continue; }
+                    if(oldKey!=null) { applied.Add(writeIndex); continue; }
                 }
-            // Old senders have no explicit untie witness. Their partial global scene cannot prove
-            // that a tarp disappeared from the other boat when two groups briefly share one bubble.
+
+                bool adoptUnknown=input.ExplicitMutations && mutation.Before!=null && mutation.Revision==null &&
+                    oldKey==null && tombstoneKey==null;
+                if(mutation.After==null)
+                {
+                    if(adoptUnknown)
+                    {
+                        tombstonePuts[key]=new AnchoredTarp{Vessel=vessel,Row=row,
+                            Json=TarpSnapshotShape.Compact(SimpleJson.SerializeObject(row.Fields,false))};
+                        applied.Add(writeIndex); continue;
+                    }
+                    if(oldKey==null) { reconciled=true; continue; }
+                    var previous=_tarpRecords[oldKey];
+                    // An explicit deletion must identify the locally observed row;
+                    // a stale re-attachment or update is not a deletion of today's row.
+                    if(input.ExplicitMutations && mutation.Revision!=previous.Revision || !TarpSnapshotShape.SameState(previous.Row,mutation.Before))
+                    { reconciled=true; continue; }
+                    drops.Add(oldKey);
+                    if(tombstoneKey==null) tombstonePuts[oldKey]=previous;
+                    applied.Add(writeIndex); continue;
+                }
+
+                if(input.ExplicitMutations)
+                {
+                    bool freshAttach=mutation.Before==null;
+                    if(freshAttach ? oldKey!=null :
+                        !adoptUnknown && (oldKey==null || mutation.Revision!=_tarpRecords[oldKey].Revision || !TarpSnapshotShape.SameState(_tarpRecords[oldKey].Row,mutation.Before)))
+                    { reconciled=true; continue; }
+                    // A witnessed fresh attach may reuse the physical anchor.
+                    // Keep the tombstone even while live to fence old full writers.
+                }
+
+                if(puts.ContainsKey(key))
+                { ScopeWarning("tarp-ambiguous","Overlapping identical tarp anchors cannot be distinguished; original state was retained."); return Reject(); }
+                if(oldKey!=null && oldKey!=key) drops.Add(oldKey);
+                string json=TarpSnapshotShape.Compact(SimpleJson.SerializeObject(row.Fields,false));
+                // No-op legacy replay preserves the exact revision the clients saw.
+                puts[key]=oldKey==key && _tarpRecords.TryGetValue(key,out var existing) &&
+                    existing.Json==json && existing.Row.Four==row.Four ? existing :
+                    new AnchoredTarp{ Vessel=vessel, Row=row, Json=json };
+                applied.Add(writeIndex);
+            }
+            if(reconciled) ScopeWarning("tarp-stale","A stale or out-of-scope Tent and Plank change was ignored; the publisher receives the current canonical tarps.");
             if(!input.ExplicitRemovals && _tarpRecords.Count!=0)
-                ScopeWarning("tarp-legacy-writer","Legacy Tent and Plank sender: additions and updates are supported; unconfirmed removals do not erase stored tarps. Update the co-op client to sync unties.");
+                ScopeWarning("tarp-legacy-writer","Legacy Tent and Plank sender: additions and updates are supported; unconfirmed removals do not erase stored tarps. Update the co-op client to sync unties and reattachments.");
+
             bool changed=false; long bytes=0; int total=0;
+            void Count(AnchoredTarp v) { bytes+=Encoding.UTF8.GetByteCount(v.Json)+24; total++; }
             foreach(var kv in _tarpRecords)
             {
                 if(drops.Contains(kv.Key)) { changed=true; continue; }
-                if(puts.ContainsKey(kv.Key)) continue;
-                bytes+=Encoding.UTF8.GetByteCount(kv.Value.Json)+24; total++;
+                if(!puts.ContainsKey(kv.Key)) Count(kv.Value);
             }
             foreach(var kv in puts)
             {
-                total++; bytes+=Encoding.UTF8.GetByteCount(kv.Value.Json)+24;
+                Count(kv.Value);
                 if(!_tarpRecords.TryGetValue(kv.Key,out var old) || old.Json!=kv.Value.Json || old.Row.Four!=kv.Value.Row.Four) changed=true;
             }
-            if(bytes>MaxStableBytes || total>MaxEntriesPerMap)
-            { ScopeWarning("tarp-full","Scoped tarp storage is full; previous snapshots were preserved."); return false; }
+            foreach(var kv in _tarpTombstones)
+                if(!tombstonePuts.ContainsKey(kv.Key)) Count(kv.Value);
+            foreach(var row in tombstonePuts.Values) Count(row);
+            bool tombstonesChanged=tombstonePuts.Count!=0;
+            int sidecars=(changed && !_db.Sidecars.ContainsKey(StableTarps)?1:0)+(tombstonesChanged && !_db.Sidecars.ContainsKey(StableTarpTombstones)?1:0);
+            if(bytes>MaxStableBytes || total>MaxEntriesPerMap || !CheckpointWriter.HasSidecarRoom(_db,sidecars))
+            {
+                ScopeWarning("tarp-full","Scoped tarp storage is full; previous snapshots and untie fences were preserved.");
+                return Reject();
+            }
             var rows=new List<AnchoredTarp>();
             foreach(var kv in _tarpRecords)
                 if(!drops.Contains(kv.Key) && !puts.ContainsKey(kv.Key) && TarpRoute(kv.Value)==sender.BubbleId)
                     rows.Add(kv.Value);
             foreach(var kv in puts) rows.Add(kv.Value);
             // Validate the entire prospective projection BEFORE changing any durable state.
-            if(!ComposeTarps(rows,out string current)) return false;
+            if(!ComposeTarps(rows,out string current)) return Reject();
             if (changed)
             {
                 foreach(string k in drops) _tarpRecords.Remove(k);
@@ -148,6 +243,11 @@ namespace SailwindCoop.WorldServer
                     if(!_tarpRecords.TryGetValue(kv.Key,out var old) || old.Json!=kv.Value.Json || old.Row.Four!=kv.Value.Row.Four)
                         _tarpRecords[kv.Key]=kv.Value;
                 SaveStableTarps();
+            }
+            if(tombstonesChanged)
+            {
+                foreach(var kv in tombstonePuts) _tarpTombstones[kv.Key]=kv.Value;
+                SaveTarpStore(StableTarpTombstones,_tarpTombstones);
             }
             // Recompose one canonical full set. Replaying several per-ship packets would make
             // the vendor's replace-all receiver erase the preceding ship on a merge.
@@ -159,8 +259,9 @@ namespace SailwindCoop.WorldServer
                 }
             var canonical = new TarpStateMsg {Payload=current};
             BroadcastInBubble(transport,peers,sender,ModFeatures.TentandPlank,canonical);
-            if(transport!=null && (!input.ExplicitRemovals || input.Rows.Count!=puts.Count || puts.Count!=rows.Count))
-                transport.SendToPeer(sender.SessionId,PeerExt.ChannelFor(canonical.Type),DeliveryMethod.ReliableOrdered,canonical);
+                        if(transport!=null && (input.Request!=null || reconciled || input.ExplicitMutations || !input.ExplicitRemovals || input.Rows.Count!=puts.Count || puts.Count!=rows.Count))
+                transport.SendToPeer(sender.SessionId,PeerExt.ChannelFor(canonical.Type),DeliveryMethod.ReliableOrdered,
+                    new TarpStateMsg{Payload=TarpSnapshotShape.Receipt(current,input.Request,reconciled?1:0,input.ExplicitMutations?applied:null)});
             return true;
         }
 
@@ -204,7 +305,14 @@ namespace SailwindCoop.WorldServer
                 }
                 rows.Add(row);
             }
-            result=TarpSnapshotShape.Write(rows);
+            // Write splits four-corner rows before other shapes; revisions follow
+            // exactly that projected ordering. Rebinding only a scene index does
+            // not change the durable incarnation. Reload generates fresh tokens,
+            // invalidating every pre-restart writer witness.
+            var revisions=new List<string>(source.Count);
+            foreach(var v in source) if(v.Row.Four) revisions.Add(v.Revision);
+            foreach(var v in source) if(!v.Row.Four) revisions.Add(v.Revision);
+            result=TarpSnapshotShape.Write(rows,revisions:revisions);
             if(TarpStateMsg.Fits(result)) return true;
             ScopeWarning("tarp-wire-cap","The combined visible tarp set exceeds one vendor packet; no partial replacing baseline was sent.");
             result=null; return false;
@@ -267,17 +375,19 @@ namespace SailwindCoop.WorldServer
                 foreach(uint id in new List<uint>(_views.Keys)) if(!sessions.Contains(id)) _views.Remove(id);
         }
 
-        private void SaveStableTarps()=>WriteSidecar(StableTarps,w=>
+        private void SaveStableTarps()=>SaveTarpStore(StableTarps,_tarpRecords);
+
+        private void SaveTarpStore(string key,SortedDictionary<string,AnchoredTarp> store)=>WriteSidecar(key,w=>
         {
-            w.Write(_tarpRecords.Count);
-            foreach(var row in _tarpRecords.Values)
+            w.Write(store.Count);
+            foreach(var row in store.Values)
             { w.Write(row.Vessel.ToByteArray()); w.Write(row.Row.Four); w.Write(row.Json); }
         });
-        private void LoadTarps()
+        private bool LoadTarpStore(string key,SortedDictionary<string,AnchoredTarp> target)
         {
-            if(!_db.Sidecars.ContainsKey(StableTarps)) return;
-            _tarpStoreBlocked=true;
-            ReadSidecar(StableTarps,r=>
+            if(!_db.Sidecars.ContainsKey(key)) return true;
+            bool readable=false;
+            ReadSidecar(key,r=>
             {
                 if(r.BaseStream.Length>MaxStableBytes+16) return;
                 int count=ReadBoundedCount(r,MaxEntriesPerMap); var rows=new Dictionary<string,AnchoredTarp>(StringComparer.Ordinal);
@@ -289,9 +399,16 @@ namespace SailwindCoop.WorldServer
                     rows.Add(StableTarpKey(id,row),new AnchoredTarp{Vessel=id,Row=row,Json=json});
                 }
                 if(r.BaseStream.Position!=r.BaseStream.Length) return;
-                foreach(var kv in rows) _tarpRecords.Add(kv.Key,kv.Value);
-                _tarpStoreBlocked=false;
+                foreach(var kv in rows) target.Add(kv.Key,kv.Value);
+                readable=true;
             });
+            return readable;
+        }
+        private void LoadTarps()
+        {
+            bool liveReadable=LoadTarpStore(StableTarps,_tarpRecords);
+            bool untiedReadable=LoadTarpStore(StableTarpTombstones,_tarpTombstones);
+            _tarpStoreBlocked=!liveReadable || !untiedReadable;
             ReportStableScopeWarnings();
         }
     }

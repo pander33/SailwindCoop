@@ -62,7 +62,7 @@ namespace SailwindCoop.WorldServer
         {
             _scopeBoats = null; _scopePeers = null;
             _petScenes.Clear(); _vesselPets.Clear(); _livePets.Clear(); _petWriters.Clear(); _scopeWarnings.Clear();
-            _tarpRecords.Clear(); _views.Clear();
+            _tarpRecords.Clear(); _tarpTombstones.Clear(); _views.Clear();
             _petStoreBlocked = _tarpStoreBlocked = false;
         }
 

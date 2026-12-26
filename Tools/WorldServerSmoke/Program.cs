@@ -890,6 +890,16 @@ internal static partial class Program
             Test("ModApi M4 (.NET 10): ServerPluginLoader ALC isolation, traversal guard, endpoint/state/economy hooks, circuit breaker, and unload", () => TestDynamicNet10ServerPluginLoader(tempRoot));
             Test("ModApi v2 + WorldMapPlugin: ISailwindServerWorldView, OnAfterEconomyOpCommitted, viewer.lease idle gate, and Economy Overhaul export", () => TestServerPluginApiV2AndWorldMapPlugin(tempRoot));
             Test("Dedicated Mod Platform Sprint 1: fail-closed manifests, WAL TryWriteState/PruneMod, SMA1 log, reserved packet guard, unsupported mod block, optional inventory, standalone SimulationSettings", () => TestSprint1ModPlatformHardening(tempRoot));
+            Test("PM04 retained pet correction reaches its producer", () => TestStableViewsPostMerge(true));
+            Test("PM05 legacy concurrent snapshot cannot resurrect a detached tarp", () => TestStableViewsPostMerge(false));
+            Test("PM05 preloaded native X first colour adopts scoped row", () => TestPreloadedNativeTarps(false));
+            Test("PM05 preloaded native X survives attaching Y", () => TestPreloadedNativeTarps(true));
+            Test("PM05 unrelated ABA row cannot gain a fresh revision through another row receipt", TestTarpQueueUnrelatedAba);
+            Test("PM05 rapid same-client edits wait for exact coordinator receipt", () => TestTarpMutationQueue("rapid"));
+            Test("PM05 initial seed quota refusal preserves native local scene", () => TestTarpMutationQueue("blocked"));
+            Test("PM05 legacy no-ACK fallback never freezes next local edit", () => TestTarpMutationQueue("legacy"));
+            Test("PM05 witnessed row mutations survive stale neighbours, checkpoint and reattach", () => TestStableTarpMutationWitness(tempRoot,false));
+            Test("PM05 tombstone capacity rejects removal without damaging live checkpoint", () => TestStableTarpMutationWitness(tempRoot,true));
             Test("Compat scope C05: pet stable ownership after reverse join", () => TestStableCompatRestart(true));
             Test("Compat scope C05: tarp vessel and shore ownership after reverse join", () => TestStableCompatRestart(false));
             Test("Compat scope C05: quarantine ambiguous old blobs", TestLegacyCompatQuarantine);

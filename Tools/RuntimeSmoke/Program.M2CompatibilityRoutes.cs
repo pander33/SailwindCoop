@@ -14,12 +14,18 @@ internal static partial class Program
         MethodDefinition Find(TypeDefinition type, string name) => type.Methods.Single(m => m.Name == name);
         bool Calls(MethodDefinition m, string owner, string name) => m.Body.Instructions.Any(i => i.Operand is MethodReference r &&
             r.DeclaringType.Name == owner && r.Name == name);
-        var flush = Find(tarpIl, "FlushBroadcast");
-        Assert(Calls(flush, "TentandPlankCompat", "CanPublishTarpSnapshot") &&
-            Calls(flush, "TentandPlankCompat", "BuildPayload") &&
-            Calls(flush, "TarpStateMsg", "Fits") && Calls(flush, "SessionGateway", "SendMod") &&
-            !Calls(flush, "TentandPlankCompat", "get_Net"),
-            "tarps keep the existing payload and feature route without a Classic socket");
+        var pump = Find(tarpIl, "PumpTarps");
+        var queueIl = module.MainModule.Types.Single(t => t.Name == "TarpMutationQueue");
+        var next = Find(queueIl, "Next");
+        Assert(Calls(pump, "TentandPlankCompat", "CanPublishTarpSnapshot") &&
+            Calls(pump, "TentandPlankCompat", "BuildPayload") &&
+            Calls(pump, "TarpMutationQueue", "Next") && Calls(pump, "TentandPlankCompat", "ApplyPayload") &&
+            Calls(pump, "TarpMutationQueue", "ConfirmApplied") &&
+            Calls(next, "TarpSnapshotShape", "MarkSeed") &&
+            Calls(next, "TarpSnapshotShape", "MarkMutations") &&
+            Calls(next, "TarpStateMsg", "Fits") && Calls(pump, "SessionGateway", "SendMod") &&
+            !Calls(pump, "TentandPlankCompat", "get_Net") && !Calls(next, "TentandPlankCompat", "get_Net"),
+            "tarps retain their payload, wire bound and feature route through the witnessed mutation queue without a Classic socket");
         var names = Find(economyIl, "Apply").Body.Instructions.Select(i => i.Operand as string).ToList();
         int execute = names.FindIndex(name => name == "Execute");
         Assert(execute > 0 && names[execute - 1] == "BulkTrade" && names.Skip(execute).Where(name => name != null).Skip(1).Take(2)

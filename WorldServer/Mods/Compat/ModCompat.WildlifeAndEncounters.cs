@@ -495,7 +495,12 @@ namespace SailwindCoop.WorldServer
                 RememberPetWorld(sender, msg.Data);
                 if (ship<0 && ReadPetAnchor(msg.Data,out _) && TryStablePetBaseline(sender.BubbleId,out var current) &&
                     ReadPetAnchor(current,out int occupied) && occupied>=0)
+                {
                     msg=new PetStateMsg {Data=(byte[])current.Clone()};
+                    // The view tracker records what the author sees too. BroadcastInBubble
+                    // excludes that author, so a canonical replacement must reach it directly.
+                    transport?.SendToPeer(sender.SessionId,PeerExt.ChannelFor(msg.Type),DeliveryMethod.ReliableOrdered,msg);
+                }
                 MarkLivePetView(sender.BubbleId,msg.Data,peers);
             }
             BroadcastInBubble(transport, peers, sender, ModFeatures.FurstMate, msg,

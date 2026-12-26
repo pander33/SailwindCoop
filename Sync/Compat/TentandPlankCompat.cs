@@ -62,8 +62,8 @@ namespace SailwindCoop.Sync
 
         private static bool _applying;
         private static ShipItem _lastAuthoredPack;
-        private static string _pendingRemote;
-        private static bool _broadcastQueued;
+        private static WorldServer.TarpMutationQueue _tarpQueue = new WorldServer.TarpMutationQueue();
+        private static bool _reportedTarpFailure;
 
         public static void Init()
         {
@@ -193,8 +193,10 @@ namespace SailwindCoop.Sync
                             prefix: new HarmonyMethod(typeof(TentandPlankCompat), nameof(PreTarpRepair)),
                             postfix: new HarmonyMethod(typeof(TentandPlankCompat), nameof(PostTarpRepair)));
                     if (_colourStep!=null && _recColour!=null) harmony.Patch(_colourStep,
+                        prefix:new HarmonyMethod(typeof(TentandPlankCompat),nameof(PreTarpMutation)),
                         postfix:new HarmonyMethod(typeof(TentandPlankCompat),nameof(PostColour)));
                     if (_knotStart?.ReturnType==typeof(bool) && _recNailed!=null) harmony.Patch(_knotStart,
+                        prefix:new HarmonyMethod(typeof(TentandPlankCompat),nameof(PreTarpMutation)),
                         postfix:new HarmonyMethod(typeof(TentandPlankCompat),nameof(PostKnotStart)));
                     if (_knotHeld!=null && _recNailed!=null && _hammerTarp!=null && _liveNailed?.FieldType==typeof(bool)) harmony.Patch(_knotHeld,
                         prefix:new HarmonyMethod(typeof(TentandPlankCompat),nameof(PreKnotHeld)),
@@ -215,9 +217,8 @@ namespace SailwindCoop.Sync
         {
             _applying = false;
             _lastAuthoredPack = null;
-            _beforeUntie = null;
-            _pendingRemote = null;
-            _broadcastQueued = false;
+            _tarpQueue = new WorldServer.TarpMutationQueue();
+            _reportedTarpFailure = false;
         }
 
         public static void Tick()
@@ -235,13 +236,8 @@ namespace SailwindCoop.Sync
                     }
                 }
                 if (!TarpSyncEnabled) return;
-                if (_pendingRemote != null && WorldReady())
-                {
-                    string payload = _pendingRemote;
-                    _pendingRemote = null;
-                    ApplyPayload(payload);
-                }
-                if (_broadcastQueued) FlushBroadcast();
+                PumpTarps();
+                _tarpQueue.EndIdleFrame();
             }
             catch { }
         }
@@ -352,6 +348,7 @@ namespace SailwindCoop.Sync
             try
             {
                 __state = _tarpLastTarp.GetValue(null);
+                PreTarpMutation();
                 if (_applying || !Active || !Client || __0 == null) return;
                 // Make always destroys the pack (even when it then warns "Pole too tall").
                 ItemSync.Instance?.NotifyConsume(__0);
@@ -381,7 +378,7 @@ namespace SailwindCoop.Sync
         private static void PreTarpRepair(ShipItem __1, out RepairState __state)
         {
             __state = default;
-            try { __state = new RepairState { Before = _tarpLastRepaired.GetValue(null), Pack = __1 }; }
+            try { PreTarpMutation(); __state = new RepairState { Before = _tarpLastRepaired.GetValue(null), Pack = __1 }; }
             catch { __state = default; }
         }
 
@@ -399,7 +396,6 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogWarning("[TentandPlankCompat] PostTarpRepair: " + e.Message); }
         }
 
-        private static string _beforeUntie;
         private static void PostColour() { if(!_applying && Active) BroadcastTarps(); }
         private static void PostKnotStart(bool __result)
         {
@@ -411,21 +407,23 @@ namespace SailwindCoop.Sync
             __state=null;
             if(_applying || !Active) return;
             var target=_hammerTarp.GetValue(null) as Component;
-            if(target!=null && !(bool)_liveNailed.GetValue(target)) __state=target;
+            if(target!=null && !(bool)_liveNailed.GetValue(target)) { PreTarpMutation(); __state=target; }
         }
         private static void PostKnotHeld(object __state)
         {
             if(__state is Component tarp && tarp!=null && (bool)_liveNailed.GetValue(tarp)) BroadcastTarps();
         }
 
-        private static void PreTarpUntie()
+        private static void PreTarpUntie() => PreTarpMutation();
+
+        private static void PreTarpMutation()
         {
             try
             {
-                if (!_applying && _beforeUntie == null && CanPublishTarpSnapshot())
-                    _beforeUntie = BuildPayload();
+                if (!_applying && _tarpQueue.NeedsBefore && CanPublishTarpSnapshot() && WorldReady())
+                    _tarpQueue.CaptureBefore(BuildPayload());
             }
-            catch (Exception e) { Plugin.Logger.LogWarning("[TentandPlankCompat] Unable to identify untied tarp: " + e.Message); }
+            catch (Exception e) { Plugin.Logger.LogWarning("[TentandPlankCompat] Unable to identify tarp change: " + e.Message); }
         }
 
         private static void PostTarpUntie(object __0)
@@ -471,7 +469,14 @@ namespace SailwindCoop.Sync
         private static void BroadcastTarps()
         {
             // Coalesced: UntieFrom unties every knot on a picked-up item in one frame; send one snapshot from Tick.
-            _broadcastQueued = true;
+            // Capture the after side of the action now, not a later frame after
+            // an asynchronous vendor rebuild or unrelated wear change.
+            try { _tarpQueue.CaptureAfter(BuildPayload()); }
+            catch(Exception e)
+            {
+                _tarpQueue.CaptureAfter(null);
+                Plugin.Logger.LogWarning("[TentandPlankCompat] Unable to capture completed tarp change: " + e.Message);
+            }
         }
 
         private static bool CanPublishTarpSnapshot() =>
@@ -479,21 +484,27 @@ namespace SailwindCoop.Sync
             CoopBehaviour.Instance?.Dedicated is DedicatedClientSession client && client.IsConnected &&
             client.HasPublishedWorldSession && SessionGateway.HasAnyModPeer(ModFeatures.TentandPlank);
 
-        private static void FlushBroadcast()
+        private static void PumpTarps()
         {
-            _broadcastQueued = false;
-            string before = _beforeUntie;
-            _beforeUntie = null;
-            if (!CanPublishTarpSnapshot()) return;
-            string payload = BuildPayload();
-            if (payload == null) return;
-            payload = WorldServer.TarpSnapshotShape.MarkRemovals(before, payload);
-            if (!TarpStateMsg.Fits(payload))
+            if(!WorldReady()) return;
+            if(CanPublishTarpSnapshot())
             {
-                Plugin.Logger.LogWarning("[TentandPlankCompat] Tarp snapshot is too large to send (" + payload.Length + " chars); skipped.");
-                return;
+                string outbound=_tarpQueue.Next(Time.unscaledTime,BuildPayload);
+                if(outbound!=null)
+                    SessionGateway.SendMod(new TarpStateMsg {Payload=outbound},ModFeatures.TentandPlank,DeliveryMethod.ReliableOrdered);
             }
-            SessionGateway.SendMod(new TarpStateMsg { Payload = payload }, ModFeatures.TentandPlank, DeliveryMethod.ReliableOrdered);
+            if(_tarpQueue.Blocked && !_reportedTarpFailure)
+            {
+                _reportedTarpFailure=true;
+                Plugin.Logger.LogWarning("[TentandPlankCompat] "+_tarpQueue.Failure);
+            }
+            string canonical=_tarpQueue.TakeCanonical();
+            if(canonical!=null)
+            {
+                bool applied=false;
+                try { applied=ApplyPayload(canonical); }
+                finally { _tarpQueue.ConfirmApplied(canonical,applied); }
+            }
         }
 
         public static void OnRemote(TarpStateMsg msg, NetPeer fromPeer)
@@ -501,15 +512,8 @@ namespace SailwindCoop.Sync
             if (!Active || !TarpSyncEnabled || msg == null || string.IsNullOrEmpty(msg.Payload)) return;
             try
             {
-                if (WorldReady())
-                {
-                    _pendingRemote = null;
-                    ApplyPayload(msg.Payload);
-                }
-                else
-                {
-                    _pendingRemote = msg.Payload;   // latest wins; applied from Tick once the mod's world is ready
-                }
+                _tarpQueue.Receive(msg.Payload);
+                PumpTarps();
             }
             catch (Exception e)
             {
@@ -517,27 +521,27 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static void ApplyPayload(string payload)
+        private static bool ApplyPayload(string payload)
         {
             object incoming;
             try { incoming = _codecRead.Invoke(null, new object[] { payload }); }
             catch (Exception e)
             {
                 Plugin.Logger.LogWarning("[TentandPlankCompat] Tarp snapshot rejected: " + (e.InnerException ?? e).Message);
-                return;
+                return false;
             }
-            if (incoming == null) return;
+            if (incoming == null) return false;
             var inFour = _stateTarps.GetValue(incoming) as IList;
             var inOther = _stateOtherTarps.GetValue(incoming) as IList;
 
             var current = _tarpRecords.Invoke(null, null) as IList;
-            if (Equivalent(Concat(inFour, inOther), current)) return;
+            if (Equivalent(Concat(inFour, inOther), current)) return true;
 
             _applying = true;
             try
             {
                 var world = _worldState.GetValue(null);
-                if (world == null) return;
+                if (world == null) return false;
                 _stateTarps.SetValue(world, inFour ?? Activator.CreateInstance(_stateTarps.FieldType));
                 _stateOtherTarps.SetValue(world, inOther ?? Activator.CreateInstance(_stateOtherTarps.FieldType));
                 // Destroy live tarps WITHOUT Tarps.Clear(): Clear() also cancels this player's own
@@ -547,6 +551,7 @@ namespace SailwindCoop.Sync
                 _tarpLoaded.Invoke(null, null);
             }
             finally { _applying = false; }
+            return true;
         }
 
         private static void DestroyLiveTarps()

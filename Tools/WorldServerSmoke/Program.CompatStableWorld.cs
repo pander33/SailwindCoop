@@ -223,6 +223,298 @@ internal static partial class Program
         }
     }
 
+    private static void TestStableViewsPostMerge(bool pet)
+    {
+        var db=new WorldDatabase(); var cfg=new ServerConfig();
+        var wire=new ModApiSmokeTransport(); var c=new ServerModCompatCoordinator(db,cfg);
+        var ship=new VesselRecord {VesselId=Guid.NewGuid(),BoatIndex=31};
+        db.Vessels.Add(ship.VesselId,ship); db.VesselByBoatIndex[ship.BoatIndex]=ship.VesselId;
+        var a=ClimateWriter(1); var b=ClimateWriter(2);
+        foreach(var p in new[]{a,b}) {
+            p.ModFeatures=pet?ModFeatures.FurstMate:ModFeatures.TentandPlank;
+            p.BubbleId=1; p.BubbleEpoch=7;
+        }
+        b.IsBubbleLeader=false;
+        var peers=new[]{a,b};
+        void Route()=>c.OnActiveBubblesChanged(new[]{1u},
+            new Dictionary<uint,uint>{{1,peers.Single(p=>p.IsBubbleLeader).NetId}},wire,peers,
+            boatRoutes:new Dictionary<ushort,uint>{{ship.BoatIndex,1}});
+        Route();
+        if(pet)
+        {
+            byte[] dog=PetWorld(31,33);
+            Assert(c.HandleModMessage(new PetStateMsg {Data=dog},a,wire,peers),"initial pet");
+            a.IsBubbleLeader=false; b.IsBubbleLeader=true; a.BubbleEpoch=b.BubbleEpoch=8;
+            Route(); wire.Sent.Clear();
+            Assert(c.HandleModMessage(new PetStateMsg {Data=PetWorld(-1,33)},b,wire,peers),"new leader empty state");
+            Assert(peers.All(p=>wire.Sent.Any(s=>s.SessionId==p.SessionId &&
+                s.Msg is PetStateMsg m && m.Data.SequenceEqual(dog))),
+                "preserved canonical pet must reach both the observer and empty publisher");
+            wire.Sent.Clear(); Route();
+            Assert(!wire.Sent.Any(s=>s.Msg is PetStateMsg),"canonical correction must not be echoed every cluster step");
+            return;
+        }
+
+        string x=TarpShape(31,1,"X-red"), y=TarpShape(31,8,"Y-blue"), green=TarpShape(31,8,"Y-green");
+        string initial=TarpWorld(x,y), detached=TarpWorld(y), stale=TarpWorld(x,green);
+        void Publish(ModCompatSenderContext p,string before,string after)=>
+            Assert(c.HandleModMessage(new TarpStateMsg {Payload=TarpSnapshotShape.MarkRemovals(before,after)},p,wire,peers),"tarp mutation");
+        string[] Colours()
+        {
+            var frame=c.BuildBubbleScopedMessages(a.ModFeatures,1).Select(m=>m.Message).OfType<TarpStateMsg>().Single();
+            Assert(TarpSnapshotShape.TryRead(frame.Payload,out var rows),"canonical tarps parse");
+            return rows.Rows.Select(r=>(string)r.Fields["colour"]).ToArray();
+        }
+        Publish(a,null,initial); Publish(a,initial,detached);
+        wire.Sent.Clear(); Publish(b,null,stale);
+        Assert(Colours().SequenceEqual(new[]{"Y-green"}),"stale legacy publisher must not resurrect deliberately detached X");
+        Assert(wire.Sent.Any(s=>s.SessionId==b.SessionId && s.Msg is TarpStateMsg m && !m.Payload.Contains("X-red")),
+            "legacy writer receives actual canonical scope, not its stale local set");
+        c=new ServerModCompatCoordinator(db,cfg); Route();
+        Assert(Colours().SequenceEqual(new[]{"Y-green"}),"restart must retain deletion and concurrent Y edit");
+        Publish(b,null,stale);
+        Assert(Colours().SequenceEqual(new[]{"Y-green"}),"legacy resurrection remains fenced across coordinator restart");
+    }
+
+    private static void TestPreloadedNativeTarps(bool attach)
+    {
+        var db=WorldDatabase.CreateDefault("preloaded-native"); var cfg=new ServerConfig{WorldId="preloaded-native"};
+        var wire=new ModApiSmokeTransport(); var c=new ServerModCompatCoordinator(db,cfg);
+        var ship=new VesselRecord {VesselId=Guid.NewGuid(),BoatIndex=31};
+        db.Vessels.Add(ship.VesselId,ship); db.VesselByBoatIndex[31]=ship.VesselId;
+        var a=ClimateWriter(1); a.ModFeatures=ModFeatures.TentandPlank; a.BubbleId=1;
+        c.OnActiveBubblesChanged(new[]{1u},new Dictionary<uint,uint>{{1,1}},wire,new[]{a},
+            boatRoutes:new Dictionary<ushort,uint>{{31,1}});
+        string x=TarpShape(31,1,"X-red"), green=TarpShape(31,1,"X-green"), y=TarpShape(31,8,"Y-blue");
+        string initial=TarpWorld(x), changed=attach?TarpWorld(x,y):TarpWorld(green);
+        Assert(c.HandleModMessage(new TarpStateMsg {Payload=TarpSnapshotShape.MarkMutations(initial,changed)},a,wire,new[]{a}),"first local action");
+        var canonical=wire.Sent.Where(s=>s.SessionId==a.SessionId).Select(s=>s.Msg).OfType<TarpStateMsg>().LastOrDefault();
+        Assert(canonical!=null && TarpSnapshotShape.TryRead(canonical.Payload,out var rows) &&
+            rows.Rows.Select(r=>(string)r.Fields["colour"]).SequenceEqual(attach?new[]{"X-red","Y-blue"}:new[]{"X-green"}),
+            "first native action must preserve existing unseeded X instead of replacing its live vendor scene with an empty/partial canonical set");
+    }
+
+    private static void TestTarpMutationQueue(string scenario)
+    {
+        string red=TarpWorld(TarpShape(31,1,"red")), green=TarpWorld(TarpShape(31,1,"green")),
+            blue=TarpWorld(TarpShape(31,1,"blue"));
+        var q=new TarpMutationQueue();
+        q.CaptureBefore(red); q.CaptureAfter(green);
+        string seed=q.Next(0,()=>green);
+        Assert(seed!=null && TarpSnapshotShape.TryRead(seed,out var initial) && initial.Rows.Count==1 &&
+            (string)initial.Rows[0].Fields["colour"]=="red" && initial.Mutations.Single().Seed && !initial.ExplicitRemovals,
+            "initial query adopts pre-action native state; older server sees full snapshot and must reply");
+        Assert(q.Next(1,()=>green)==null && q.TakeCanonical()==null,"hold actual local edit until initial reply");
+        if(scenario=="legacy")
+        {
+            // An old server may reply with no ACK/revision, or not reply at all.
+            Assert(q.Next(8.1f,()=>green)!=null && !q.Blocked && q.TakeCanonical()==null,"unknown legacy timeout must resume full snapshots");
+            q.CaptureBefore(green); q.CaptureAfter(blue);
+            Assert(q.Next(8.2f,()=>blue)!=null && !q.Blocked,"old no-ACK server must not freeze later local edits");
+            var old=new TarpMutationQueue(); old.CaptureBefore(red); old.CaptureAfter(green);
+            old.Next(0,()=>green); old.Receive(red);
+            Assert(old.Next(0.1f,()=>green)!=null && old.TakeCanonical()==null,"old ordinary reply must not clobber edit sent after seed");
+            return;
+        }
+
+        var db=WorldDatabase.CreateDefault("tarp-queue"); var cfg=new ServerConfig{WorldId="tarp-queue"};
+        var wire=new ModApiSmokeTransport(); var c=new ServerModCompatCoordinator(db,cfg);
+        var ship=new VesselRecord {VesselId=Guid.NewGuid(),BoatIndex=31};
+        db.Vessels.Add(ship.VesselId,ship); db.VesselByBoatIndex[31]=ship.VesselId;
+        var a=ClimateWriter(1); var b=ClimateWriter(2);
+        foreach(var p in new[]{a,b}) {p.ModFeatures=ModFeatures.TentandPlank;p.BubbleId=1;}
+        b.IsBubbleLeader=false; var peers=new[]{a,b};
+        c.OnActiveBubblesChanged(new[]{1u},new Dictionary<uint,uint>{{1,1}},wire,peers,
+            boatRoutes:new Dictionary<ushort,uint>{{31,1}});
+        string Dispatch(string payload,bool accepted=true)
+        {
+            wire.Sent.Clear();
+            Assert(c.HandleModMessage(new TarpStateMsg{Payload=payload},a,wire,peers)==accepted,"real coordinator accepts or rejects as expected");
+            var reply=wire.Sent.Where(s=>s.SessionId==a.SessionId).Select(s=>s.Msg).OfType<TarpStateMsg>().Single().Payload;
+            Assert(TarpSnapshotShape.TryRead(payload,out var sent) && TarpSnapshotShape.TryRead(reply,out var result) &&
+                sent.Request!=null && sent.Request==result.Request,"direct request receipt must correspond to exact writer operation");
+            return reply;
+        }
+        if(scenario=="blocked")
+        {
+            for(int i=0;CheckpointWriter.HasSidecarRoom(db,1);i++) db.Sidecars["test:fill-"+i]=new byte[]{1};
+            q.Receive(Dispatch(seed,accepted:false));
+            Assert(q.Blocked && q.TakeCanonical()==null && q.Next(100,()=>green)==null &&
+                !db.Sidecars.ContainsKey("compat:tarp-anchors-v1"),"capacity refusal blocks without replacing preloaded native X or discarding pending changes");
+            return;
+        }
+        q.Receive(Dispatch(seed));
+        string first=q.Next(1.1f,()=>green);
+        Assert(TarpSnapshotShape.TryRead(first,out var edit) && edit.Mutations.Single().Revision!=null,
+            "first queued local action rebases to the acknowledged adopted revision");
+        string firstAck=Dispatch(first);
+        string unrelated=wire.Sent.Where(s=>s.SessionId==b.SessionId).Select(s=>s.Msg).OfType<TarpStateMsg>().Single().Payload;
+        q.CaptureBefore(green); q.CaptureAfter(blue);
+        q.Receive(unrelated);
+        Assert(q.Next(1.2f,()=>blue)==null && q.TakeCanonical()==null,"unrelated broadcast must not clobber second local edit or falsely acknowledge first");
+        q.Receive(firstAck);
+        string second=q.Next(1.3f,()=>blue);
+        Assert(second!=null && TarpSnapshotShape.TryRead(second,out var edit2) &&
+            edit2.Mutations.Single().Revision!=edit.Mutations.Single().Revision && q.TakeCanonical()==null,
+            "second local edit must use first edit's newly acknowledged revision");
+        q.Receive(Dispatch(second));
+        string final=q.TakeCanonical();
+        Assert(TarpSnapshotShape.TryRead(final,out var rows) && (string)rows.Rows.Single().Fields["colour"]=="blue",
+            "final real canonical retains both rapid edits, not the first echo");
+        q.ConfirmApplied(final,false);
+        q.CaptureBefore(blue); q.CaptureAfter(red);
+        Assert(q.Blocked && q.Next(2,()=>red)==null,"failed vendor application must not grant fresh row revisions or send edits");
+    }
+
+    private static void TestTarpQueueUnrelatedAba()
+    {
+        var db=WorldDatabase.CreateDefault("tarp-queue-aba"); var cfg=new ServerConfig{WorldId="tarp-queue-aba"};
+        var wire=new ModApiSmokeTransport(); var c=new ServerModCompatCoordinator(db,cfg);
+        var ship=new VesselRecord {VesselId=Guid.NewGuid(),BoatIndex=31};
+        db.Vessels.Add(ship.VesselId,ship); db.VesselByBoatIndex[31]=ship.VesselId;
+        var a=ClimateWriter(1); var b=ClimateWriter(2);
+        foreach(var p in new[]{a,b}) {p.ModFeatures=ModFeatures.TentandPlank;p.BubbleId=1;}
+        b.IsBubbleLeader=false; var peers=new[]{a,b};
+        c.OnActiveBubblesChanged(new[]{1u},new Dictionary<uint,uint>{{1,1}},wire,peers,
+            boatRoutes:new Dictionary<ushort,uint>{{31,1}});
+        string Dispatch(ModCompatSenderContext p,string payload)
+        {
+            wire.Sent.Clear();
+            Assert(c.HandleModMessage(new TarpStateMsg{Payload=payload},p,wire,peers),"coordinator processes local mutation");
+            return wire.Sent.Where(s=>s.SessionId==p.SessionId).Select(s=>s.Msg).OfType<TarpStateMsg>().Single().Payload;
+        }
+        string x=TarpShape(31,8,"red"), y=TarpShape(31,1,"blue"), g=TarpShape(31,1,"green");
+        string initial=TarpWorld(y,x), yEdited=TarpWorld(g,x), stale=TarpWorld(g,TarpShape(31,8,"orange"));
+        var q=new TarpMutationQueue();
+        q.Receive(Dispatch(a,q.Next(0,()=>initial)));
+        string observed=q.TakeCanonical();
+        q.ConfirmApplied(observed,true);
+        Assert(TarpSnapshotShape.TryRead(observed,out var initialView),"A has actually observed both generations");
+        string xOld=initialView.Revisions[1];
+
+        string withoutX=TarpWorld(y);
+        string bRemoved=Dispatch(b,TarpSnapshotShape.MarkMutations(initial,withoutX,observed));
+        string bReattached=Dispatch(b,TarpSnapshotShape.MarkMutations(withoutX,initial,bRemoved));
+        Assert(TarpSnapshotShape.TryRead(bReattached,out var reattached) && reattached.Revisions[1]!=xOld,"B replaced X with identical contents and a new generation");
+
+        q.CaptureBefore(initial); q.CaptureAfter(yEdited);
+        string yAck=Dispatch(a,q.Next(1,()=>yEdited)); // A still has not applied B's X view
+        q.CaptureBefore(yEdited); q.CaptureAfter(stale);
+        q.Receive(yAck);
+        string xWrite=q.Next(2,()=>stale);
+        Assert(TarpSnapshotShape.TryRead(xWrite,out var staleEdit) && staleEdit.Mutations.Single().Revision==xOld,
+            "ACK for Y must not grant A an unseen generation of unrelated X");
+        q.Receive(Dispatch(a,xWrite));
+        Assert(TarpSnapshotShape.TryRead(q.TakeCanonical(),out var final) &&
+            final.Rows.Select(r=>(string)r.Fields["colour"]).SequenceEqual(new[]{"green","red"}),
+            "A's stale X edit is refused; final canonical is green,red");
+    }
+
+    [System.Runtime.Serialization.DataContract]
+    private sealed class LegacyVendorTarpWorld
+    {
+        [System.Runtime.Serialization.DataMember(Name="tarps")] public LegacyVendorTarpRow[] Tarps { get; set; }
+        [System.Runtime.Serialization.DataMember(Name="otherTarps")] public LegacyVendorTarpRow[] OtherTarps { get; set; }
+        [System.Runtime.Serialization.DataMember(Name="version")] public int Version { get; set; }
+    }
+    [System.Runtime.Serialization.DataContract]
+    private sealed class LegacyVendorTarpRow
+    {
+        [System.Runtime.Serialization.DataMember(Name="ship")] public int Ship { get; set; }
+        [System.Runtime.Serialization.DataMember(Name="colour")] public string Colour { get; set; }
+        [System.Runtime.Serialization.DataMember(Name="corners")] public float[] Corners { get; set; }
+    }
+
+    private static void TestStableTarpMutationWitness(string root,bool exhausted)
+    {
+        var db=WorldDatabase.CreateDefault("tarp-witness"); var cfg=new ServerConfig{WorldId="tarp-witness"};
+        var wire=new ModApiSmokeTransport(); var c=new ServerModCompatCoordinator(db,cfg);
+        var ship=new VesselRecord {VesselId=Guid.NewGuid(),BoatIndex=31};
+        db.Vessels.Add(ship.VesselId,ship); db.VesselByBoatIndex[ship.BoatIndex]=ship.VesselId;
+        var a=ClimateWriter(1); var b=ClimateWriter(2);
+        foreach(var p in new[]{a,b}) { p.ModFeatures=ModFeatures.TentandPlank; p.BubbleId=1; p.BubbleEpoch=7; }
+        b.IsBubbleLeader=false; var peers=new[]{a,b};
+        void Route()=>c.OnActiveBubblesChanged(new[]{1u},new Dictionary<uint,uint>{{1,1}},wire,peers,
+            boatRoutes:new Dictionary<ushort,uint>{{ship.BoatIndex,1}});
+        Route();
+        string x=TarpShape(31,1,"X-red"), y=TarpShape(31,8,"Y-blue"), green=TarpShape(31,8,"Y-green");
+        string initial=TarpWorld(x,y), detached=TarpWorld(y), stale=TarpWorld(x,green);
+        bool Publish(ModCompatSenderContext p,string before,string after,bool legacy=false,string observed=null)
+        {
+            string payload=legacy?TarpSnapshotShape.MarkRemovals(before,after):TarpSnapshotShape.MarkMutations(before,after,observed);
+            Assert(payload!=null && TarpSnapshotShape.TryRead(payload,out _),"witness codec");
+            if(!legacy)
+            {
+                // Older vendor contract ignores the optional extension, but must
+                // still read the entire ordinary tarp set (not just the delta).
+                using var buffer=new MemoryStream(Encoding.UTF8.GetBytes(payload));
+                var old=(LegacyVendorTarpWorld)new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(LegacyVendorTarpWorld)).ReadObject(buffer);
+                Assert(old.Version==1 && old.Tarps.Length==System.Text.Json.JsonDocument.Parse(after).RootElement.GetProperty("tarps").GetArrayLength(),
+                    "old-style DataContract reader still sees the complete snapshot");
+            }
+            return c.HandleModMessage(new TarpStateMsg{Payload=payload},p,wire,peers);
+        }
+        string Canonical()=>c.BuildBubbleScopedMessages(a.ModFeatures,1).Select(m=>m.Message).OfType<TarpStateMsg>().Single().Payload;
+        string[] Colours()
+        {
+            Assert(TarpSnapshotShape.TryRead(Canonical(),out var rows),"canonical tarps parse");
+            return rows.Rows.Select(r=>(string)r.Fields["colour"]).ToArray();
+        }
+        Assert(Publish(a,TarpWorld(),initial),"seed");
+        string initialRevision=Canonical();
+        if(exhausted)
+        {
+            // Reserve sidecar capacity up to the exact admission boundary.
+            for(int i=0;CheckpointWriter.HasSidecarRoom(db,1);i++) db.Sidecars["test:fill-"+i]=new byte[]{1};
+            byte[] live=(byte[])db.Sidecars["compat:tarp-anchors-v1"].Clone();
+            wire.Sent.Clear();
+            Assert(!Publish(a,initial,detached,observed:initialRevision),"no space for a durable untie fence must reject the entire removal");
+            Assert(!db.Sidecars.ContainsKey("compat:tarp-untied-v1") &&
+                db.Sidecars["compat:tarp-anchors-v1"].SequenceEqual(live) && Colours().SequenceEqual(new[]{"X-red","Y-blue"}),
+                "capacity failure must never mutate live scoped tarps");
+            Assert(wire.Sent.Any(s=>s.SessionId==a.SessionId && s.Msg is TarpStateMsg m && m.Payload.Contains("X-red")),
+                "failed author receives the preserved canonical state");
+            return;
+        }
+        Assert(Publish(a,initial,detached,observed:initialRevision),"explicit untie");
+        Assert(Publish(b,initial,stale,observed:initialRevision),"concurrent different-row colour");
+        Assert(Colours().SequenceEqual(new[]{"Y-green"}),"new witness ignores stale unrelated X while accepting Y");
+        string redY=TarpWorld(x,TarpShape(31,8,"stale-y"));
+        Assert(Publish(b,initial,redY,observed:initialRevision) && Colours().SequenceEqual(new[]{"Y-green"}),"old same-row witness cannot overwrite a concurrent Y change");
+        Assert(Publish(b,initial,TarpWorld(TarpShape(31,1,"stale-x"),y),observed:initialRevision) &&
+            Colours().SequenceEqual(new[]{"Y-green"}),"update to an absent, untied row cannot become an add");
+
+        string greenOnly=TarpWorld(green), reattached=TarpWorld(x,green);
+        Assert(Publish(a,greenOnly,reattached,observed:Canonical()),"explicit reattach has a new generation");
+        Assert(Publish(b,initial,TarpWorld(TarpShape(31,1,"stale-ABA-x"),y),observed:initialRevision) &&
+            Colours().SequenceEqual(new[]{"X-red","Y-green"}),"identical ABA row cannot reuse the original revision");
+        Assert(Publish(b,null,TarpWorld(TarpShape(31,1,"stale-legacy-x"),green),legacy:true) &&
+            Colours().SequenceEqual(new[]{"X-red","Y-green"}),"legacy full writer cannot mutate a reattached anchor because it has no incarnation proof");
+        Assert(Publish(a,reattached,greenOnly,observed:Canonical()),"current generation can untie again");
+        Assert(Colours().SequenceEqual(new[]{"Y-green"}),"tombstone remains after repeat untie");
+
+        string preRestartRevision=Canonical();
+        string cpDir=Path.Combine(root,"pm05-tarp-witness");
+        using(var cp=new CheckpointWriter(cpDir))
+        {
+            cp.AcquireWorldLock(); cp.EnsureTemplate();
+            cp.WriteCheckpoint(db.CloneSnapshot(),Array.Empty<OperationReceiptRecord>());
+        }
+        using(var cp=new CheckpointWriter(cpDir))
+            Assert(cp.TryLoadLatestValid(out db,out _,out _),"real on-disk checkpoint reload");
+        ship=db.Vessels[ship.VesselId];
+        c=new ServerModCompatCoordinator(db,cfg); Route();
+        Assert(Publish(b,greenOnly,TarpWorld(TarpShape(31,8,"pre-restart")),observed:preRestartRevision) &&
+            Colours().SequenceEqual(new[]{"Y-green"}),"pre-restart witness never becomes current again");
+        db.VesselByBoatIndex.Remove(ship.BoatIndex); ship.BoatIndex=71; db.VesselByBoatIndex[71]=ship.VesselId;
+        c=new ServerModCompatCoordinator(db,cfg); Route();
+        x=TarpShape(71,1,"X-red"); green=TarpShape(71,8,"Y-green");
+        Assert(Publish(b,null,TarpWorld(x,green),legacy:true) && Colours().SequenceEqual(new[]{"Y-green"}),
+            "legacy p149 stale X remains fenced after real checkpoint reload and vessel scene reindex");
+        Assert(Publish(b,TarpWorld(green),TarpWorld(x,green)) && Colours().SequenceEqual(new[]{"X-red","Y-green"}),
+            "a newly witnessed attach can reuse the same physical anchor across the tombstone");
+    }
+
     private static void TestAmbiguousPetJourney()
     {
         foreach(bool mixedLive in new[]{false,true})
