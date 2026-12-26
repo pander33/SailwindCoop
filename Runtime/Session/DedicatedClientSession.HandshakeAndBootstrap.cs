@@ -566,13 +566,8 @@ namespace SailwindCoop.Runtime
                     EndLink("better-fishing-not-ready", betterFishingError);
                     return;
                 }
-                if (SailwindCoop.ModApi.ModApiRuntime.RequiresWorldContent &&
-                    (ack.ServerFlags & (uint)HelloExtServerFlags.WorldContent) == 0)
-                {
-                    LastError = "This server has no world content catalog. Disable the content mod or join a compatible world.";
-                    EndLink("world-content-unsupported", LastError);
-                    return;
-                }
+                // Adopt the server's World Content catalog setting: if the server has no catalog,
+                // OnWorldContentHandshake leaves local content packages unnegotiated instead of blocking join.
                 _acceptedNativeGrants = null;
                 WorldId = ack.WorldId;
                 _lastKnownTemplateSha = ack.TemplateSha256 ?? "";
