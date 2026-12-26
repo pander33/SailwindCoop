@@ -92,8 +92,7 @@ namespace SailwindCoop
                     "; Steam, LAN discovery and update checks are off; Dedicated numeric loopback only.");
             Instance = this;
             Cfg = new CoopConfig(Config);
-            // Off unless the user opted in: a normal session writes nothing to LogOutput.log.
-            // BepInEx still records that this plugin loaded, so its presence stays visible.
+            // Enabled by default on develop while testing; revert to false before release.
             Logger = new Runtime.CoopLog(base.Logger, Cfg.EnableLogging.Value);
 #if EMBEDDED_OWNER_UNITY_QA
             if (Runtime.EmbeddedUnityManifestQa.TryRequestObserver(out string observerPin))
@@ -255,7 +254,7 @@ namespace SailwindCoop
             LastJoinWasSteam = c.Bind("Join", "LastWasSteam", false, "Transport of the last successfully joined host.");
             LastJoinWasDedicated = c.Bind("Join", "LastWasDedicated", false, "Whether the last successfully joined target was a dedicated or bubble server.");
             LastJoinPlayerName = c.Bind("Join", "LastPlayerName", "", "Steam display name of the last successfully joined Steam host, shown on the Join again button.");
-            EnableLogging = c.Bind("Debug", "EnableLogging", false, "Write this mod's diagnostics to BepInEx/LogOutput.log. Off by default: a normal session stays silent and costs no disk I/O. Hard errors are still written even when this is off, but only a handful of lines - just enough to show that something broke. Toggle in-game from the co-op menu (F8 -> Logging); turn it on BEFORE reproducing a problem, otherwise the log will contain nothing useful about the mod.");
+            EnableLogging = c.Bind("Debug", "EnableLogging", true, "Write this mod's diagnostics to BepInEx/LogOutput.log. Enabled by default during testing on develop. Hard errors are still written even when this is off, but only a handful of lines - just enough to show that something broke. Toggle in-game from the co-op menu (F8 -> Logging).");
             EnableDebugPanel = c.Bind("Debug", "EnableDebugPanel", false, "Opt in to the developer panel in your own world or as a dedicated server operator.");
             RenderOnlyHorizon = c.Bind("Visuals", "RenderOnlyHorizon", false, "Experimental Dedicated horizon silhouettes without gameplay hulls or physics. Requires restarting Sailwind after changing.");
             CrestExtendedPrewarm = c.Bind("Visuals", "CrestExtendedPrewarm", false, "Experimental Dedicated multiset wave prewarm. Enabled only among compatible participating crews. Reconnect after changing.");
