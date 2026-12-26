@@ -19,6 +19,9 @@ namespace SailwindCoop.Server
 
             // An offline subcommand owns its entire grammar. Invalid or mixed
             // arguments must never fall through into a live server startup.
+            if (args.Length != 0 && string.Equals(args[0], "--admin-lab", StringComparison.OrdinalIgnoreCase))
+                return AdminLabCli.Run(args, ServerModVersion);
+
             if (args.Length != 0 && string.Equals(args[0], "--world-pack", StringComparison.OrdinalIgnoreCase))
                 return StoppedWorldPackCli.Run(args, Console.Out, Console.Error);
 

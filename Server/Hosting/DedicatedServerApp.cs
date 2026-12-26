@@ -33,7 +33,16 @@ namespace SailwindCoop.Server
             configDir = worldOnly ? opt.WorldArg : explicitConfig ? Path.GetDirectoryName(opt.ConfigArg) : opt.BaseDir;
             if (string.IsNullOrWhiteSpace(configDir)) configDir = opt.BaseDir;
             configPath = explicitConfig ? opt.ConfigArg : Path.Combine(configDir, "server.config.json");
-            return PlayableWorldStartup.PrepareDedicated(configPath, configDir, opt.WorldArg, worldOnly, opt.ImportSaveArg);
+            var startup = PlayableWorldStartup.PrepareDedicated(configPath, configDir, opt.WorldArg, worldOnly, opt.ImportSaveArg);
+            if (opt.LabProvision != null)
+            {
+                if (!opt.LabProvision.Matches(startup.WorldDirectory, startup.Config.WorldId, opt.LabProvision.Owner) ||
+                    !opt.LabProvision.MatchesConfig(startup.Config))
+                    throw new InvalidDataException("LAB destination or private configuration changed.");
+            }
+            else if (AdminLabProvision.HasMarker(startup.WorldDirectory))
+                throw new InvalidDataException("A previous disposable LAB cannot be reopened as an ordinary server. Create a fresh LAB.");
+            return startup;
         }
 
         public static int Run(ServerCliOptions opt, string serverModVersion)
@@ -84,7 +93,9 @@ namespace SailwindCoop.Server
                     bool transportStarted;
                     try
                     {
-                        transportStarted = transport.Start(cfg.BindAddress, opt.SmokeBoot ? 0 : cfg.Port, cfg.MaxClients);
+                        transportStarted = opt.LabProvision != null
+                            ? transport.StartAdminLabLoopback(cfg.Port, cfg.MaxClients)
+                            : transport.Start(cfg.BindAddress, opt.SmokeBoot ? 0 : cfg.Port, cfg.MaxClients);
                     }
                     catch (Exception ex)
                     {
@@ -117,6 +128,8 @@ namespace SailwindCoop.Server
                         {
                             if (createdNewConfig)
                                 logger.Info("Created default server.config.json at \"" + configPath + "\"");
+                            if (opt.LabProvision != null && !host.EnableAdminLab(opt.LabProvision))
+                                throw new InvalidDataException("LAB proof could not be bound to this private world and loopback transport.");
                             host.LogSink = logger.Info;
                             if (host.Checkpoints.StoppedProfileBackup != null)
                                 logger.Info("[Save] Verified stopped-world PRO6 rollback image: " + host.Checkpoints.StoppedProfileBackup +
@@ -130,7 +143,7 @@ namespace SailwindCoop.Server
                             try
                             {
                                 ulong lanSessionId = LanBeacon.StableSessionId(host.Database.WorldId);
-                                transport.LanHostProvider = () =>
+                                if (opt.LabProvision == null) transport.LanHostProvider = () =>
                                 {
                                     int maxPlayers = Math.Max(1, cfg.MaxClients);
                                     int players = host.PlayingCount;

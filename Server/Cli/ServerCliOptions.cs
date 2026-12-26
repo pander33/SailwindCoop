@@ -33,6 +33,7 @@ namespace SailwindCoop.Server
         public bool SmokeBoot;
         public bool NoPause;
         public bool ShowHelp;
+        internal AdminLabProvision LabProvision;
 
         public static string ResolveModVersion()
         {
@@ -273,6 +274,7 @@ namespace SailwindCoop.Server
             Console.WriteLine("         (--reset-player <playerId|pubKeyHex>) (--status-file <file>) (--smoke-boot) (--no-pause)");
             Console.WriteLine("         --world <stopped-world-dir> --export-transfer <new-file.json> (--world-only | --owner-copy <verified UUID>)");
             Console.WriteLine("         --restore-backup <archive.zip> --world <new-directory>");
+            Console.WriteLine("         --admin-lab <existing-private-parent> --owner <uuid> --port <udp-port> [--guest <uuid>]...");
             Console.WriteLine("         --world-pack --help  (offline local stopped-world transfer, separate from a portable export)");
             Console.WriteLine("Offline authors: --check-port-override <file> [--json] [--require-no-retained-berths]");
             Console.WriteLine("Quick start: Edit WorldName/WorldDirectory/StartRegion in server.config.json and run start-server.bat or ./start-server.sh.");

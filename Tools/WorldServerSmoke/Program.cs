@@ -312,6 +312,7 @@ internal static partial class Program
         string oldWorkbenchReader = Environment.GetEnvironmentVariable("SAILWIND_ADMIN_BASELINE_DLL");
         if (!string.IsNullOrEmpty(oldWorkbenchReader)) Test("Admin workbench old reader refusal", () => TestAdminWorkbenchOldReader(tempRoot, oldWorkbenchReader));
         Test("Admin observation read-only live map and exact identity", () => TestAdminObservationReadOnly(tempRoot));
+        RunAdminEnvironmentTests(tempRoot);
         Test("Dedicated disconnected player needs stay frozen", () => TestDisconnectedPlayerNeedsFrozen(tempRoot));
         Test("Dedicated clean disconnect applies the last needs on real UDP", () => TestCharacterDepartureSnapshot(tempRoot));
         Test("Dedicated operator-pinned World Content catalog and transactions", () => TestWorldContentCatalog(tempRoot));

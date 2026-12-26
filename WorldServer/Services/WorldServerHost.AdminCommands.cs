@@ -249,13 +249,7 @@ namespace SailwindCoop.WorldServer
                 if (targetDay >= int.MaxValue) return "The selected calendar day is outside the supported range.";
                 int day = (int)targetDay;
                 if (!CanEditCalendarDay(day)) return NativeMarketRewindError;
-                int previousDay = Database.GameDay;
-                Database.GameDay = day;
-                RefreshClimateCalendar(previousDay);
-                Database.TimeOfDay = (float)(total - day * 24.0);
-                AdvanceMissionTimers(previousDay);
-                AdvanceCargoStorageAge(previousDay);
-                BroadcastWorldClockState(CurrentLogicMs());
+                ApplyAdminCalendarChange(day, (float)(total - day * 24.0), publishDayChange: false);
                 EmitLog("[Admin] Debug time " + (hours >= 0.0 ? "+" : "") + hours.ToString("0.##", CultureInfo.InvariantCulture) + " h.");
                 return "Time advanced by " + hours.ToString("0.##", CultureInfo.InvariantCulture) + " h.";
             }
@@ -272,16 +266,7 @@ namespace SailwindCoop.WorldServer
                     return "No bubble leader for the storm request.";
                 if (!IsFinite(adminSess.Routing.RealPos))
                     return "Invalid position for the storm request.";
-                byte[] payload = new byte[12];
-                Buffer.BlockCopy(BitConverter.GetBytes(adminSess.Routing.RealPos.x), 0, payload, 0, 4);
-                Buffer.BlockCopy(BitConverter.GetBytes(adminSess.Routing.RealPos.y), 0, payload, 4, 4);
-                Buffer.BlockCopy(BitConverter.GetBytes(adminSess.Routing.RealPos.z), 0, payload, 8, 4);
-                _transport.SendToPeer(leaderSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
-                    new WorldAdminEnvelopeMsg
-                    {
-                        SubType = (ushort)WorldAdminSubType.DebugForceStorm,
-                        Payload = payload,
-                    });
+                SendAdminStormRequest(leaderSess.SessionId, adminSess.Routing.RealPos);
                 return "Storm requested at the admin's position.";
             }
             if (action == "tp" || action == "tp-confirm")
