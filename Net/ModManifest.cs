@@ -23,6 +23,31 @@ namespace SailwindCoop.Net
     // These are playable assets loaded relative to the owning DLL, not packaging decorations.
     internal static class ModPlayableAssets
     {
+        internal const string OwnerSection = "PlayableOwnerV1";
+        internal const string UnreadableOwner = "unreadable";
+
+        // Kept in ordinary 107 settings so older peers continue to read the same packet.
+        // An unknown row never changes their ModApi registration or required-mod inventory.
+        internal static void ApplyOwnerWitnesses(ModEntry[] entries, ModSetting[] settings)
+        {
+            foreach (var entry in entries)
+            foreach (var plugin in entry.Plugins)
+            {
+                if (PathFor(plugin.Guid) == null) continue;
+                int count = 0;
+                string proof = null;
+                foreach (var row in settings)
+                {
+                    if (row.Guid != DedicatedManifestMeta.MetaGuid || row.Section != OwnerSection ||
+                        !string.Equals(row.Key, plugin.Guid, StringComparison.OrdinalIgnoreCase)) continue;
+                    count++;
+                    proof = row.Value;
+                }
+                plugin.PlayableOwnerWitness = count == 0 ? null :
+                    count == 1 && DedicatedManifestMeta.IsRuleDigest(proof) ? proof : UnreadableOwner;
+            }
+        }
+
         internal static string PathFor(string guid)
         {
             if (string.Equals(guid, "com.larsonlogistics.sailwind.navsuite", StringComparison.OrdinalIgnoreCase)) return "navigation_suite_assets";
@@ -72,6 +97,8 @@ namespace SailwindCoop.Net
         public string Guid = "";
         public string Name = "";
         public string Version = "";
+        // Derived locally by Build or from optional manifest metadata, not a new wire field.
+        internal string PlayableOwnerWitness;
     }
 
     /// <summary>One file of a shared mod. <see cref="Path"/> is relative to the mod's folder and

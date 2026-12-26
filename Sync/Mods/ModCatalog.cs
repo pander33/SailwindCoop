@@ -137,7 +137,14 @@ namespace SailwindCoop.Sync
                     int count = Math.Min(unit.Value.Count, ModLimits.MaxPluginsPerMod);
                     entry.Plugins = new ModPlugin[count];
                     for (int i = 0; i < count; i++)
-                        entry.Plugins[i] = new ModPlugin { Guid = unit.Value[i].Guid, Name = unit.Value[i].Name, Version = unit.Value[i].Version };
+                    {
+                        var loaded = unit.Value[i];
+                        var plug = new ModPlugin { Guid = loaded.Guid, Name = loaded.Name, Version = loaded.Version };
+                        if (ModPlayableAssets.PathFor(loaded.Guid) != null)
+                            plug.PlayableOwnerWitness = TryUnit(pluginsRoot, loaded.Location, out _, out string dll) &&
+                                ModPathRules.IsSafeRelativePath(dll) ? OwnerWitnessOf(loaded.Guid, entry.Folder, dll) : ModPlayableAssets.UnreadableOwner;
+                        entry.Plugins[i] = plug;
+                    }
                     if (entry.Complete && FixedFolderProblem(entry, null) is string problem)
                     {
                         entry.Complete = false;
@@ -334,6 +341,33 @@ namespace SailwindCoop.Sync
             return slash < 0 ? name : dllPath.Substring(0, slash + 1) + name;
         }
 
+        private static string OwnerWitnessOf(string guid, string folder, string dll)
+        {
+            // Path digest stays bounded even for a 200-character relative path. Include the
+            // GUID and host package identity, and resolve it only against actual manifest DLL rows.
+            string identity = (guid + "\0" + folder + "\0" + dll).ToUpperInvariant();
+            using (var sha = SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(identity))).Replace("-", "");
+        }
+
+        internal static ModSetting[] BuildPlayableOwnerSettings(IEnumerable<ModEntry> entries)
+        {
+            var witnesses = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in entries ?? Array.Empty<ModEntry>())
+            foreach (var plugin in entry.Plugins)
+            {
+                if (ModPlayableAssets.PathFor(plugin.Guid) == null) continue;
+                // Only four recognized GUIDs. Duplicate loaded declarations are not an owner proof.
+                witnesses[plugin.Guid] = witnesses.ContainsKey(plugin.Guid) ? ModPlayableAssets.UnreadableOwner :
+                    plugin.PlayableOwnerWitness ?? ModPlayableAssets.UnreadableOwner;
+            }
+            var result = new List<ModSetting>(witnesses.Count);
+            foreach (var w in witnesses)
+                result.Add(new ModSetting { Guid = DedicatedManifestMeta.MetaGuid, Section = ModPlayableAssets.OwnerSection,
+                    Key = w.Key, Value = w.Value });
+            return result.ToArray();
+        }
+
         private static string PlayableAssetDifference(ModEntry entry, string pluginsRoot, Dictionary<string, LoadedPlugin> loaded, Dictionary<string, string> actualOwners)
         {
             foreach (var plugin in entry.Plugins)
@@ -345,13 +379,26 @@ namespace SailwindCoop.Sync
                     if (!loaded.TryGetValue(plugin.Guid, out var own) ||
                         !TryUnit(pluginsRoot, own.Location, out _, out string ownDll))
                         return "cannot locate the loaded plugin for " + bundle;
-                    // The manifest has no per-plugin location field. Never choose an unrelated witness
-                    // by bundle basename from a different nested package. An ambiguous owner is not Same.
                     var dlls = Array.FindAll(entry.Files, f => f != null && IsDll(f.Path));
-                    var named = Array.FindAll(dlls, f => Same(Path.GetFileName(f.Path), Path.GetFileName(ownDll)));
-                    var dll = named.Length == 1 ? named[0] :
-                        (named.Length == 0 && dlls.Length == 1 && entry.Plugins.Length == 1 ? dlls[0] : null);
-                    if (dll == null) return "missing playable package on host: " + bundle;
+                    ModListFile[] candidates;
+                    if (plugin.PlayableOwnerWitness != null)
+                    {
+                        // Modern 107 offers bind the actual host's loaded DLL, independent of the
+                        // guest DLL name or stale package copies. Invalid proof never falls back.
+                        candidates = DedicatedManifestMeta.IsRuleDigest(plugin.PlayableOwnerWitness)
+                            ? Array.FindAll(dlls, f => ModPathRules.IsSafeRelativePath(f.Path) &&
+                                OwnerWitnessOf(plugin.Guid, entry.Folder, f.Path) == plugin.PlayableOwnerWitness)
+                            : Array.Empty<ModListFile>();
+                    }
+                    else
+                    {
+                        // Legacy manifests lack an owner path. Only an unambiguous DLL+bundle
+                        // pair can be verified; do not guess by guest name in an ambiguous package.
+                        candidates = Array.FindAll(dlls, f => Array.Exists(entry.Files, b =>
+                            b != null && Same(b.Path, SiblingPath(f.Path, bundle))));
+                    }
+                    if (candidates.Length != 1) return "missing or ambiguous playable package owner on host: " + bundle;
+                    var dll = candidates[0];
                     if (!File.Exists(own.Location) || new FileInfo(own.Location).Length != dll.Size ||
                         !Equal(HashFile(own.Location), dll.Hash)) return "same version, different loaded build: " + plugin.Guid;
                     if (actualOwners.TryGetValue(dll.Path, out string other) && !Same(other, own.Location))

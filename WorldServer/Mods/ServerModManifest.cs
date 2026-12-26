@@ -154,7 +154,8 @@ namespace SailwindCoop.WorldServer
 #endif
         }
 
-        public ModSetting[] BuildManifestSettings(string serverWorldName, string blockingProblem, ModSetting[] ruleOffers = null, List<ModSetting> sourceSettings = null)
+        public ModSetting[] BuildManifestSettings(string serverWorldName, string blockingProblem, ModSetting[] ruleOffers = null, List<ModSetting> sourceSettings = null,
+            ServerModCatalogSnapshot catalog = null)
         {
             var list = new List<ModSetting>(4);
             string cleanName = (serverWorldName ?? "").Trim();
@@ -215,6 +216,7 @@ namespace SailwindCoop.WorldServer
             }
 
             if (ruleOffers != null) list.AddRange(ruleOffers); // reserve bounded v1 offer rows before generic config
+            if (catalog != null) list.AddRange(ModCatalog.BuildPlayableOwnerSettings(catalog.Entries));
             var shared = sourceSettings ?? ReadSimulationSettings();
             for (int i = 0; i < shared.Count && list.Count < ModLimits.MaxSettings; ++i) list.Add(shared[i]);
             return list.Count == 0 ? Array.Empty<ModSetting>() : list.ToArray();

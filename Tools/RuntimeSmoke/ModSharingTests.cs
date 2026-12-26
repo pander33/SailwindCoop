@@ -160,6 +160,148 @@ internal static class ModSharingTests
             }
             finally { AppDomain.CurrentDomain.AssemblyResolve -= resolver; }
         });
+        test("Compat rules: playable owner metadata round-trips with legacy peers", () => WithDirs((host, client, staging) => {
+            var dll = System.Reflection.Assembly.LoadFrom(ItemReliabilityTests.PluginPath());
+            var type = dll.GetType("SailwindCoop.Sync.LoadedPlugin", true);
+            var cat = dll.GetType("SailwindCoop.Sync.ModCatalog", true);
+            var manifestType = dll.GetType("SailwindCoop.Net.ModManifestMsg", true);
+            var settingType = dll.GetType("SailwindCoop.Net.ModSetting", true);
+            const string guid = "com.raddude.climate", bundle = "Assets/meteorology_tools";
+            string newDll = Path.Combine(host, "Package", "new", "New.dll");
+            string oldDll = Path.Combine(host, "Package", "old", "Old.dll");
+            foreach (string file in new[] { newDll, oldDll })
+            {
+                string asset = Path.Combine(Path.GetDirectoryName(file), bundle);
+                Directory.CreateDirectory(Path.GetDirectoryName(asset));
+                File.WriteAllText(file, Path.GetFileName(file));
+                File.WriteAllText(asset, Path.GetFileName(file) + " asset");
+            }
+            File.WriteAllText(Path.Combine(host, "Package", "new", "Dependency.dll"), "same dependency");
+            CopyDir(Path.Combine(host, "Package"), Path.Combine(client, "Package"));
+            Array Loaded(string path)
+            {
+                object p = Activator.CreateInstance(type);
+                type.GetField("Guid").SetValue(p, guid);
+                type.GetField("Version").SetValue(p, "1");
+                type.GetField("Location").SetValue(p, path);
+                var a = Array.CreateInstance(type, 1); a.SetValue(p, 0); return a;
+            }
+            object manifest = Activator.CreateInstance(manifestType);
+            object list = cat.GetMethod("Build").Invoke(null, new object[] { host, Loaded(newDll), null, null });
+            var modsField = manifestType.GetField("Mods");
+            var listAsArray = Array.CreateInstance(modsField.FieldType.GetElementType(), 1);
+            listAsArray.SetValue(((System.Collections.IList)list)[0], 0);
+            modsField.SetValue(manifest, listAsArray);
+            var settingsField = manifestType.GetField("Settings");
+            object settings = cat.GetMethod("BuildPlayableOwnerSettings", System.Reflection.BindingFlags.NonPublic |
+                System.Reflection.BindingFlags.Static).Invoke(null, new object[] { list });
+            Assert(((Array)settings).Length == 1, "one bounded witness for the actually loaded plugin");
+            settingsField.SetValue(manifest, settings);
+            byte[] Bytes(Type messageType, object msg)
+            {
+                var writer = new LiteNetLib.Utils.NetDataWriter();
+                messageType.GetMethod("Serialize").Invoke(msg, new object[] { writer });
+                return writer.CopyData();
+            }
+            object Decode(Type messageType, byte[] bytes)
+            {
+                var result = Activator.CreateInstance(messageType);
+                messageType.GetMethod("Deserialize").Invoke(result, new object[] { new LiteNetLib.Utils.NetDataReader(bytes) });
+                return result;
+            }
+            string Kind(object msg, string actualDll)
+            {
+                var diffs = (System.Collections.IList)cat.GetMethod("Compare").Invoke(null,
+                    new object[] { modsField.GetValue(msg), client, Loaded(actualDll.Replace(host, client)) });
+                return diffs[0].GetType().GetField("Kind").GetValue(diffs[0]).ToString();
+            }
+            byte[] modernBytes = Bytes(manifestType, manifest);
+            object modern = Decode(manifestType, modernBytes);
+            Assert(Kind(modern, oldDll) == "Different" && Kind(modern, newDll) == "Same",
+                "actual host owner bound after real 107 deserialization, matching owner+dependency remains valid");
+            string baseline = Environment.GetEnvironmentVariable("SAILWIND_OWNER_BASELINE_DLL");
+            if (!string.IsNullOrEmpty(baseline))
+            {
+                // Optional evidence run against the actual earlier p149 binary, not a mock decoder.
+                var old = System.Reflection.Assembly.LoadFile(Path.GetFullPath(baseline));
+                var oldManifest = old.GetType(manifestType.FullName, true);
+                var oldCatalog = old.GetType(cat.FullName, true);
+                object previous = Decode(oldManifest, modernBytes);
+                var oldSettings = (Array)oldManifest.GetField("Settings").GetValue(previous);
+                Assert(oldSettings.Length == 1, "older decoder accepts the same 107 wire and preserves the unknown metadata");
+                var local = Array.CreateInstance(oldSettings.GetType().GetElementType(), 1);
+                var row = oldSettings.GetValue(0);
+                object different = Activator.CreateInstance(row.GetType());
+                foreach (string field in new[] { "Guid", "Section", "Key" })
+                    row.GetType().GetField(field).SetValue(different, row.GetType().GetField(field).GetValue(row));
+                row.GetType().GetField("Value").SetValue(different, "unknown");
+                local.SetValue(different, 0);
+                var diffs = (System.Collections.IList)oldCatalog.GetMethod("CompareSettings").Invoke(null, new object[] { oldSettings, local });
+                Assert(diffs.Count == 0, "actual older comparator disregards the unknown row rather than demanding a config");
+                oldManifest.GetField("Settings").SetValue(previous, Array.CreateInstance(row.GetType(), 0));
+                var legacy = Decode(manifestType, Bytes(oldManifest, previous));
+                Assert(Kind(legacy, oldDll) == "Different" && Kind(legacy, newDll) == "Different",
+                    "new client refuses ambiguous package from actual older sender");
+            }
+            settingsField.SetValue(manifest, Array.CreateInstance(settingType, 0));
+            object noProof = Decode(manifestType, Bytes(manifestType, manifest));
+            Assert(Kind(noProof, newDll) == "Different", "legacy ambiguity cannot be guessed from the guest DLL name");
+            var claimed = (Array)settings; var witness = claimed.GetValue(0);
+            witness.GetType().GetField("Value").SetValue(witness, new string('A', 64));
+            settingsField.SetValue(manifest, claimed);
+            Assert(Kind(Decode(manifestType, Bytes(manifestType, manifest)), newDll) == "Different",
+                "invalid owner proof must not silently fall back");
+            var duplicate = Array.CreateInstance(settingType, 2);
+            duplicate.SetValue(witness, 0); duplicate.SetValue(witness, 1);
+            settingsField.SetValue(manifest, duplicate);
+            Assert(Kind(Decode(manifestType, Bytes(manifestType, manifest)), newDll) == "Different",
+                "duplicate proof cannot select a fallback owner");
+
+            // A legacy offer with exactly one possible DLL+bundle owner can still be compared.
+            string soleDll = Path.Combine(host, "Unambiguous", "sub", "Owner.dll");
+            string soleAsset = Path.Combine(Path.GetDirectoryName(soleDll), bundle);
+            Directory.CreateDirectory(Path.GetDirectoryName(soleAsset));
+            File.WriteAllText(soleDll, "dll"); File.WriteAllText(soleAsset, "bundle");
+            File.WriteAllText(Path.Combine(host, "Unambiguous", "SeparateDependency.dll"), "same dependency");
+            CopyDir(Path.Combine(host, "Unambiguous"), Path.Combine(client, "Unambiguous"));
+            object unique = cat.GetMethod("Build").Invoke(null, new object[] { host, Loaded(soleDll), null, null });
+            listAsArray.SetValue(((System.Collections.IList)unique)[0], 0);
+            settingsField.SetValue(manifest, Array.CreateInstance(settingType, 0));
+            Assert(Kind(Decode(manifestType, Bytes(manifestType, manifest)), soleDll) == "Same",
+                "unambiguous old inventory with unrelated dependency remains compatible");
+        }));
+        test("Compat rules: actual host owner cannot be confused with a stale package", () => WithDirs((host, client, staging) => {
+            foreach (var spec in new[] {
+                Tuple.Create("com.larsonlogistics.sailwind.navsuite", "navigation_suite_assets"),
+                Tuple.Create("com.raddude.climate", "Assets/meteorology_tools"),
+                Tuple.Create("com.raddude.randomencounters", "Assets/wreckage_bundle"),
+                Tuple.Create("com.raddude.betterfishing", "Assets/tools_bundle") })
+            {
+                string pkg = spec.Item1;
+                string oldDll = Path.Combine(host, pkg, "old", "Old.dll");
+                string newDll = Path.Combine(host, pkg, "new", "New.dll");
+                string oldBundle = Path.Combine(Path.GetDirectoryName(oldDll), spec.Item2);
+                string newBundle = Path.Combine(Path.GetDirectoryName(newDll), spec.Item2);
+                Directory.CreateDirectory(Path.GetDirectoryName(oldBundle));
+                Directory.CreateDirectory(Path.GetDirectoryName(newBundle));
+                File.WriteAllText(oldDll, "old"); File.WriteAllText(newDll, "new");
+                File.WriteAllText(oldBundle, "old bundle"); File.WriteAllText(newBundle, "new bundle");
+                File.WriteAllText(Path.Combine(host, pkg, "new", "Dependency.dll"), "same dependency");
+                CopyDir(Path.Combine(host, pkg), Path.Combine(client, pkg));
+                var hp = new LoadedPlugin { Guid = spec.Item1, Version = "1", Location = newDll };
+                var cp = new LoadedPlugin { Guid = hp.Guid, Version = "1", Location = oldDll.Replace(host, client) };
+                var mods = ModCatalog.Build(host, new[] { hp }, null, null);
+                Assert(ModCatalog.Compare(mods, client, new[] { cp }).Single().Kind == ModDiffKind.Different,
+                    "same inventory files and versions cannot hide different actually loaded plugin+bundle: " + spec.Item1);
+                cp.Location = newDll.Replace(host, client);
+                Assert(ModCatalog.Compare(mods, client, new[] { cp }).Single().Kind == ModDiffKind.Same, "valid matching loaded owner with stale copies and same-directory dependency");
+                File.Delete(newBundle);
+                mods = ModCatalog.Build(host, new[] { hp }, null, null);
+                cp.Location = oldDll.Replace(host, client);
+                Assert(ModCatalog.Compare(mods, client, new[] { cp }).Single().Kind == ModDiffKind.Different,
+                    "an existing stale bundle cannot replace a missing actual host asset");
+            }
+        }));
         test("Compat rules: built edition verifies actual playable bundle bytes", () => WithDirs((host, client, staging) => {
             var dll = System.Reflection.Assembly.LoadFrom(ItemReliabilityTests.PluginPath());
             var type = dll.GetType("SailwindCoop.Sync.LoadedPlugin", true);

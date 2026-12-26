@@ -8,6 +8,48 @@ using SailwindCoop.WorldServer;
 
 internal static partial class Program
 {
+    private static void TestPlayableOwnerManifest(string tempRoot)
+    {
+        const string guid = "com.raddude.climate";
+        string plugins = Directory.CreateDirectory(Path.Combine(tempRoot, "owner-package")).FullName;
+        string file = Path.Combine(plugins, "Package", "Climate.dll");
+        string asset = Path.Combine(Path.GetDirectoryName(file), "Assets", "meteorology_tools");
+        Directory.CreateDirectory(Path.GetDirectoryName(asset));
+        File.WriteAllText(file, "actual owner"); File.WriteAllText(asset, "actual bundle");
+        var loaded = new SailwindCoop.Sync.LoadedPlugin { Guid = guid, Version = "1.5.1", Location = file };
+        var cfg = new ServerConfig { WorldId = "playable-owner-manifest", Port = 0, UseRealStarterWorld = false,
+            PinFirstClientMods = false, AutoRequireSharedClientMods = false, EnforceSimulationConfigs = false };
+        var wire = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(tempRoot, cfg.WorldId), wire, cfg, null, deferModSharingScan: true);
+        host.ModSharing.ConfigureExplicitHostPlugins(plugins, () => new List<SailwindCoop.Sync.LoadedPlugin> { loaded },
+            null, () => false, () => new List<ModSetting>());
+        const uint sid = 1;
+        var id = IdentityCrypto.GenerateIdentity();
+        host.OnPeerConnected(sid, "localhost");
+        var hello = new HelloExtMsg { ProtocolVersion = Protocol.Version, WorldId = cfg.WorldId, RequestedMode = 0,
+            IdentityPubKey = id.PublicKey, PlayerName = "Legacy peer" };
+        SendModWireMsg(host, sid, hello);
+        var challenge = (HelloExtAckMsg)wire.Sent.Single(p => p.SessionId == sid && p.Msg is HelloExtAckMsg).Msg;
+        hello.RequestedMode = (byte)(1 | HelloExtMsg.ModeFlagModCheck);
+        hello.AuthSignature = IdentityCrypto.Sign(id.PrivateKey, IdentityCrypto.BuildHelloSignaturePayload(
+            Protocol.Version, cfg.WorldId, id.PublicKey, challenge.ChallengeOrAck));
+        SendModWireMsg(host, sid, hello);
+        var offer = (ModManifestMsg)wire.Sent.Single(p => p.SessionId == sid && p.Msg is ModManifestMsg).Msg;
+        var writer = new NetDataWriter();
+        offer.Serialize(writer);
+        var received = (ModManifestMsg)Protocol.ReadBody(MsgType.ModManifest, new NetDataReader(writer.CopyData()));
+        var owner = received.Mods.Single().Plugins.Single();
+        Assert(received.Settings.Any(s => s.Section == ModPlayableAssets.OwnerSection && s.Key == guid) &&
+            DedicatedManifestMeta.IsRuleDigest(owner.PlayableOwnerWitness), "actual server 107 carries usable witness");
+        Assert(SailwindCoop.Sync.ModCatalog.Compare(received.Mods, plugins, new[] { loaded }).Single().Kind ==
+            SailwindCoop.Sync.ModDiffKind.Same, "actual host package remains identical");
+        // An older 108 has no knowledge of the informational owner metadata. No new required
+        // inventory/proof was requested, therefore the original Proceed must complete admission.
+        SendModWireMsg(host, sid, new ModSyncResultMsg { Decision = ModSyncDecision.Proceed });
+        Assert(wire.Sent.Any(p => p.SessionId == sid && p.Msg is HelloExtAckMsg a && a.Mode != 0 && a.AssignedNetId != 0),
+            "legacy 108 remains accepted with the informational witness");
+    }
+
     private static void TestExplicitSimulationProfiles(string tempRoot)
     {
         const string re = DedicatedManifestMeta.EncounterGuid, hh = DedicatedManifestMeta.HooksGuid;

@@ -691,7 +691,7 @@ namespace SailwindCoop.WorldServer
                         FilesOffered = ModSharing.IsShareEnabled,
 #endif
                         Mods = catalog.Entries,
-                        Settings = ModSharing.BuildManifestSettings(Config.WorldName, compatProblem, ruleOffers, sourceSettings),
+                        Settings = ModSharing.BuildManifestSettings(Config.WorldName, compatProblem, ruleOffers, sourceSettings, catalog),
                         Features = manifestFeatures,
                         HostModApis = manifestApis,
                     }

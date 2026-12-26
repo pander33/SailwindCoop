@@ -483,6 +483,7 @@ namespace SailwindCoop.Net
             HostModApis = modApiCount == 0 ? Array.Empty<ModRegistrationRecord>() : new ModRegistrationRecord[modApiCount];
             for (int i = 0; i < modApiCount; i++)
                 HostModApis[i] = ModRegistrationRecord.Read(r);
+            ModPlayableAssets.ApplyOwnerWitnesses(Mods, Settings);
         }
 
         private static string Clip(string text)

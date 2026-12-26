@@ -18,6 +18,7 @@ internal static partial class Program
         Test("HHM: delayed replica, vessel rebuild, detach and Classic host acceptance", TestHookClientReplay);
         Test("ModAPI: the server endpoint follows session transitions", TestModServerPeer);
         Test("Encounters: scoped replacement, repeated crossing and fresh restart", TestTransientEncounters);
+        Test("Compat rules: actual owner witness is informational in 107/108", () => TestPlayableOwnerManifest(tempRoot));
         Test("Compat rules: Embedded and configured standalone profile values", () => TestExplicitSimulationProfiles(tempRoot));
         Test("Compat rules: profile admission, optional inventory and legacy handshake", () => TestSimulationRuleAdmission(tempRoot));
         Test("Compat rules: native and replica wreckage teardown", () =>
