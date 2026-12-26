@@ -1474,7 +1474,7 @@ namespace SailwindCoop.Sync
                     throw new InvalidDataException("Your current save could not be read. It was not overwritten.");
             }
             LiveSceneSaveMerger.ApplyOverlay(container, liveOverlay, diskFallback);
-            ClimateSaveBaseline.WriteNative(container.modData, climate);
+            ClimateSaveBaseline.WriteNativeForExport(container.modData, climate, managedSave, importedModData);
             ApplyManagedHammockSave(container, managedSave);
             ApplyVanillaMarketExport(container, market);
             // The server crew journal represents this player. A current in-game

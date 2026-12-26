@@ -323,6 +323,32 @@ internal static partial class Program
                 Assert((bool)checkpoint.GetMethod("TryLoadLatestValid").Invoke(reader, load), "Embedded checkpoint failed to reopen");
                 loaded = load[0];
             }
+            // A real native round-trip from the stored imported slot after a day
+            // change without Climate installed, including a checkpoint reopen.
+            object dormant = db.GetMethod("CloneSnapshot").Invoke(loaded, null);
+            int formerDay=(int)db.GetField("GameDay").GetValue(dormant);
+            var compatType=plugin.GetType("SailwindCoop.WorldServer.ServerModCompatCoordinator",true);
+            var cfgType=plugin.GetType("SailwindCoop.WorldServer.ServerConfig",true);
+            object dormantCompat=Activator.CreateInstance(compatType,dormant,Activator.CreateInstance(cfgType));
+            db.GetField("GameDay").SetValue(dormant,formerDay+1);
+            compatType.GetMethod("OnClimateCalendarChanged",BindingFlags.Instance|BindingFlags.NonPublic)
+                .Invoke(dormantCompat,new object[]{formerDay});
+            using(var reader=(IDisposable)Activator.CreateInstance(checkpoint,worldDir))
+            {
+                checkpoint.GetMethod("AcquireWorldLock").Invoke(reader,null);
+                var write=checkpoint.GetMethod("WriteCheckpoint");
+                var receipts=Array.CreateInstance(plugin.GetType("SailwindCoop.WorldServer.OperationReceiptRecord",true),0);
+                write.Invoke(reader,new object[]{dormant,receipts});
+                var load=new object[3];
+                Assert((bool)checkpoint.GetMethod("TryLoadLatestValid").Invoke(reader,load),"PM02 checkpoint must reopen");
+                dormant=load[0];
+            }
+            string dormantPath=Path.Combine(tempRoot,"pm02-dormant.save");
+            pack.GetMethod("ExportDatabaseToSave").Invoke(null,new[]{dormant,dormantPath,File.ReadAllBytes(template),(object)player,false,null});
+            var dormantData=(Dictionary<string,string>)modField.GetValue(ReadSave(dormantPath));
+            Assert(dormantData[cells]==data[cells] && dormantData[systems]==data[systems] &&
+                dormantData[privateKey]==data[privateKey] && dormantData[cells+".private"]==data[cells+".private"],
+                "PM02: inactive Climate fields and opaque values survive the exact native round-trip");
             FieldInfo currency = db.GetField("CurrencyRates");
             object fx = currency.GetValue(loaded);
             FieldInfo rates = fx.GetType().GetField("Rates");
