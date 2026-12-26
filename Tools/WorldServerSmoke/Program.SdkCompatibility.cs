@@ -68,6 +68,38 @@ internal static partial class Program
         Assert(Enter(Guid.NewGuid(), 1, true) == ModWorldStatus.Optional, "Without rows or active owners, the next cohort can adopt a schema");
     }
 
+    private sealed class SdkSchemaEndpoint : IServerModEndpoint
+    {
+        public void OnModPacket(PeerSessionSnapshot sender, ushort messageId, byte[] payload, bool reliable) { }
+    }
+
+    private static void TestSdkServerWriters(string root)
+    {
+        foreach (ushort endpointSchema in new ushort[] { 0, 1, 2 })
+        {
+            using var w = new V5World(root, "sdk-active-empty-" + endpointSchema);
+            if (endpointSchema != 0)
+                w.Host.PluginHost.RegisterEndpoint(null, V5Guid, endpointSchema, new SdkSchemaEndpoint());
+            w.Join(10, IdentityCrypto.GenerateIdentity(), Vector3.zero, MakeModRec(V5Guid, ModRequirementPolicy.ClientOptional, schema: 2));
+            Assert(V5Negotiated(w.T, 10, V5Guid) == ModWorldStatus.Optional && w.Host.ModApi.EnumerateKeys(w.ModId).Count == 0,
+                "The established schema 2 client starts active without any rows");
+            bool wrote = w.Host.ModApi.TryWriteState(w.ModId, ModStateScope.Global, 1, Guid.Empty, 0, "",
+                new byte[] { 99 }, ModVisibility.Public, ModWritePolicy.AnyAuthenticatedPeer, true, false, out _);
+            bool submitted = w.Host.ModApi.TrySubmitServerTransaction(w.ModId, new[] {
+                new ServerStateWriteOp { Scope = ModStateScope.Global, KeyId = 2, Value = new byte[] { 12 } },
+                new ServerStateWriteOp { Scope = ModStateScope.Global, KeyId = 3, Value = new byte[] { 13 } } }, out _, out _);
+            var receipt = w.Write(10, ModStateScope.Global, 42, policy: ModWritePolicy.AnyAuthenticatedPeer);
+            bool compatible = endpointSchema == 2;
+            Assert(wrote == compatible && submitted == compatible && receipt == OperationReceiptStatus.Applied,
+                "The server writer must share the active schema: endpoint=" + endpointSchema + "; single=" + wrote + "; batch=" + submitted + "; client=" + receipt);
+            Assert(w.Host.ModApi.EnumerateKeys(w.ModId).Count == (compatible ? 3 : 1), "Only compatible state was committed");
+            w.Leave(10);
+            Assert(w.Host.ModApi.TryWriteState(w.ModId, ModStateScope.Global, 1, Guid.Empty, 0, "",
+                new byte[] { 99 }, ModVisibility.Public, ModWritePolicy.AnyAuthenticatedPeer, true, false, out _) == compatible,
+                "After disconnect, stored schema 2 still constrains server writes");
+        }
+    }
+
     private static void TestSdkMixedSchemaStore()
     {
         // Old servers legitimately wrote multiple schema tags under the same mod id.

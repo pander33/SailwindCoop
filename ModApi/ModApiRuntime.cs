@@ -665,6 +665,8 @@ namespace SailwindCoop.ModApi
         private static readonly Dictionary<ulong, InboundStreamBuffer> InboundStreams = new Dictionary<ulong, InboundStreamBuffer>();
         private static readonly Dictionary<uint, OutboundStreamRecord> OutboundStreams = new Dictionary<uint, OutboundStreamRecord>();
         private static readonly Queue<QueuedCallback> QueuedCallbacks = new Queue<QueuedCallback>();
+        // Under Sync, teardown may take ownership of the remaining frame batch while a callback is executing.
+        private static Queue<QueuedCallback> ActiveCallbackBatch;
 
         private static double _pendingJoinElapsedHours;
         private static double _pendingJoinElapsedRealSec;

@@ -90,6 +90,12 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
+        internal bool MatchesActiveSchema(uint modId, ushort schema)
+        {
+            lock (_modApiLock)
+                return !IsRunByAnotherPlayer(Guid.Empty, modId, out var running) || running.SchemaVersion == schema;
+        }
+
         internal static bool SynchronizesItself(ModRegistrationRecord row) =>
             row != null && (row.Flags & ModScopeWire.SelfSyncedRegistration) != 0u;
 

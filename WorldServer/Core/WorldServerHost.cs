@@ -601,7 +601,7 @@ namespace SailwindCoop.WorldServer
                     }
                 }
 
-                ModCompat = new ServerModCompatCoordinator(Database, Config)
+                ModCompat = new ServerModCompatCoordinator(Database, Config, paintingClockSeconds: null, modApiLock: WalTx.SyncRoot)
                 {
                     OptionalRouteLog = EmitLog,
                     HasModWorldRecipe = Economy.HasModWorldRecipe,
@@ -612,6 +612,7 @@ namespace SailwindCoop.WorldServer
                     SharedCatalogRequires = SharedCatalogRequires,
                     IsWorldHost = id => id != Guid.Empty && id == EmbeddedOwnerPlayerId,
                 };
+                ModApi.MatchesActiveSchema = ModCompat.MatchesActiveSchema;
                 if (!offlineMaintenanceMode && Config.AtomicNativeShipyard &&
                     (!ModCompat.SupportsVanillaWarehouseStockFence || Config.AuthoritativeCargoTrade || Config.OwnerBoundFinancedCargo))
                     throw new InvalidDataException("AtomicNativeShipyard requires a vanilla world without alternate economy rules.");

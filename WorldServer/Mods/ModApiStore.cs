@@ -313,10 +313,16 @@ namespace SailwindCoop.WorldServer
             schema != 0 && (!_bytesByModId.TryGetValue(modId, out long total) ||
                 _bytesByModSchema.TryGetValue(SchemaKey(modId, schema), out long same) && same == total);
 
+        // In the hosted world both predicates use SyncRoot, including the admission that publishes a cohort.
+        // Persisted rows alone cannot protect an active namespace before its first write.
+        internal Func<uint, ushort, bool> MatchesActiveSchema;
+        private bool MatchesWritableSchemaLocked(uint modId, ushort schema) =>
+            MatchesSchemaLocked(modId, schema) && (MatchesActiveSchema?.Invoke(modId, schema) ?? true);
+
         private bool RejectSchemaLocked(ModStateWriteMsg msg, ushort schema, out OperationReceiptMsg failure)
         {
-            failure = MatchesSchemaLocked(msg.ModId, schema) ? null :
-                MakeReceipt(msg.ClientRequestGuid, OperationReceiptStatus.Rejected, "Stored mod state uses another schema.");
+            failure = MatchesWritableSchemaLocked(msg.ModId, schema) ? null :
+                MakeReceipt(msg.ClientRequestGuid, OperationReceiptStatus.Rejected, "Stored mod state or active peers use another schema.");
             return failure != null;
         }
 
@@ -328,7 +334,7 @@ namespace SailwindCoop.WorldServer
             lock (SyncRoot)
             {
                 _walTx?.EnsureCommittedCutLocked();
-                if (MatchesSchemaLocked(key.ModId, ServerSchema(key.ModId)) &&
+                if (MatchesWritableSchemaLocked(key.ModId, ServerSchema(key.ModId)) &&
                     _entries.TryGetValue(key, out StoredModEntry existing) && !existing.Deleted)
                 {
                     value = (byte[])(existing.Value ?? Array.Empty<byte>()).Clone();
@@ -403,9 +409,9 @@ namespace SailwindCoop.WorldServer
                 _wal?.EnsureNonMutatingReadIsClosed();
 
                 ushort schema = ServerSchema(modId);
-                if (!MatchesSchemaLocked(modId, schema))
+                if (!MatchesWritableSchemaLocked(modId, schema))
                 {
-                    error = "Stored mod state uses another schema.";
+                    error = "Stored mod state or active peers use another schema.";
                     return false;
                 }
                 var stagedRevisions = new Dictionary<ModStateKey, uint>();
@@ -586,7 +592,7 @@ namespace SailwindCoop.WorldServer
                 _walTx?.EnsureCommittedCutLocked();
                 _wal?.EnsureNonMutatingReadIsClosed();
                 ushort schema = ServerSchema(modId);
-                if (!MatchesSchemaLocked(modId, schema)) return false;
+                if (!MatchesWritableSchemaLocked(modId, schema)) return false;
                 ModStateKey key = CanonicalizeKey(modId, scope, keyId, entityGuid, entityUInt, sceneKey, out string canonError);
                 if (!string.IsNullOrEmpty(canonError))
                     return false;

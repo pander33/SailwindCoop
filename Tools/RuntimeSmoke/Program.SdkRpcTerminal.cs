@@ -7,6 +7,35 @@ internal static partial class Program
 {
     private static Func<T, U, byte[]> SdkSoloHandler<T, U>(Action observed) => (_, __) => { observed(); return new byte[] { 1 }; };
 
+    private static void VerifySdkRpcTickClose() => WithRuntimeAssembly(asm =>
+    {
+        Type runtime = asm.GetType("SailwindCoop.ModApi.ModApiRuntime", true);
+        object handle = V5Register(asm, "com.smoke.rpc.tick-close");
+        var router = handle.GetType().GetProperty("Net").GetValue(handle);
+        Type reader = asm.GetType("SailwindCoop.ModApi.ModPayloadReader", true);
+        Type context = asm.GetType("SailwindCoop.ModApi.ModPacketContext", true);
+        var close = runtime.GetMethod("OnSessionTeardown", V5Static);
+        const ushort method = 17;
+        int handlers = 0;
+        var seen = new List<string>();
+        var solo = typeof(Program).GetMethod(nameof(SdkSoloHandler), V5Static).MakeGenericMethod(context, reader)
+            .Invoke(null, new object[] { (Action)(() => handlers++) });
+        V5Call(router, "RegisterRpcHandler", method, solo);
+        // Enqueue an offline terminal RPC that closes the world from its callback,
+        // followed by a Solo RPC whose request handler must not run in the old world.
+        V5Call(router, "SendRpcToServer", method, null, WorldOpsAction(reader, value =>
+        {
+            seen.Add("first");
+            close.Invoke(null, new object[] { "closed inside Tick" });
+        }), 5000L);
+        V5Call(router, "SendRpcToBubbleLeader", method, null, WorldOpsAction(reader, value =>
+            seen.Add(value == null ? "second:closed" : "second:ran")), 5000L);
+        runtime.GetMethod("Tick", V5Static).Invoke(null, new object[] { 0.016f });
+        close.Invoke(null, new object[] { "idempotent close" });
+        Assert(handlers == 0 && string.Join(",", seen) == "first,second:closed",
+            "The undispatched RPC must be canceled once, not run after the session closed: " + handlers + "; " + string.Join(",", seen));
+    });
+
     private static void VerifySdkRpcTerminal() => WithRuntimeAssembly(asm =>
     {
         Type runtime = asm.GetType("SailwindCoop.ModApi.ModApiRuntime", true);
