@@ -50,6 +50,10 @@ internal static class ModCompatTests
             assert(!TarpSnapshotMath.SameSet(a, new List<TarpRecordView> { Tarp(-1, 10f, 0f), Tarp(40, 25f, 5f) }), "repaired tarp matched");
             assert(!TarpSnapshotMath.SameSet(new List<TarpRecordView> { Tarp(-1, 10f, 0f), Tarp(-1, 10f, 0f) },
                 new List<TarpRecordView> { Tarp(-1, 10f, 0f), Tarp(40, 20f, 5f) }), "one record matched twice");
+            var changed=Tarp(-1,10f,0f); changed.Colour="#FF2244";
+            assert(!TarpSnapshotMath.SameRecord(Tarp(-1,10f,0f),changed),"changed tarp colour must trigger native apply");
+            changed=Tarp(-1,10f,0f); changed.Nailed=true;
+            assert(!TarpSnapshotMath.SameRecord(Tarp(-1,10f,0f),changed),"changed knot lock must trigger native apply");
             var nan = Tarp(-1, 10f, 0f); nan.Corners[0] = float.NaN;
             assert(!TarpSnapshotMath.SameRecord(nan, nan), "NaN corner matched");
             assert(TarpSnapshotMath.SameSet(new List<TarpRecordView>(), null), "two empty tarp sets differ");

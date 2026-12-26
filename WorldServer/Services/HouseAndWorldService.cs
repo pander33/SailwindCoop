@@ -116,6 +116,7 @@ namespace SailwindCoop.WorldServer
             {
                 int previousDay = _host.Database.GameDay;
                 _host.Database.GameDay = gameDay.Value;
+                _host.RefreshClimateCalendar(previousDay);
                 _host.AdvanceMissionTimers(previousDay);
                 _host.AdvanceCargoStorageAge(previousDay);
             }

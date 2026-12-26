@@ -151,7 +151,7 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
-            if ((peerFeatures & ModFeatures.Climate) != 0 && _climateState != null)
+            if ((peerFeatures & ModFeatures.Climate) != 0 && _climateState != null && _climateState.Day == _db.GameDay)
                 AddBaseline(list, CloneClimate(_climateState));
 
             if ((peerFeatures & ModFeatures.EconomicEvents) != 0 && _economicEventsRevision > 0)
@@ -276,7 +276,7 @@ namespace SailwindCoop.WorldServer
             }
 
             if ((peerFeatures & ModFeatures.TentandPlank) != 0 &&
-                TryGetBubbleOrFallback(_tarpPayloadByBubble, bubbleId, out string tarpPayload) &&
+                TryStableTarpBaseline(bubbleId, out string tarpPayload) &&
                 !string.IsNullOrEmpty(tarpPayload))
             {
                 AddBaseline(list, new TarpStateMsg { Payload = tarpPayload });
@@ -290,7 +290,7 @@ namespace SailwindCoop.WorldServer
             }
 
             if ((peerFeatures & ModFeatures.FurstMate) != 0 &&
-                TryGetBubbleOrFallback(_petWorldByBubble, bubbleId, out byte[] petWorldData) &&
+                TryStablePetBaseline(bubbleId, out byte[] petWorldData) &&
                 petWorldData != null && petWorldData.Length > 0)
             {
                 AddBaseline(list, new PetStateMsg { Data = (byte[])petWorldData.Clone() });

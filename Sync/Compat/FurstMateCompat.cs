@@ -127,6 +127,7 @@ namespace SailwindCoop.Sync
         private const int NoGen = int.MinValue;
         private static int _dogGen = NoGen, _catGen = NoGen, _birdGen = NoGen;
         private static string _dogSave, _catSave;
+        private static int _birdVessel = -1;
         private static PetPose _dogPose, _catPose;
         private static readonly PetPlayback _dogMotion = new PetPlayback();
         private static readonly PetPlayback _catMotion = new PetPlayback();
@@ -470,6 +471,7 @@ namespace SailwindCoop.Sync
             _replaying = false;
             _dedicatedDogWorldSent = false;
             _dogGen = _catGen = _birdGen = NoGen;
+            _birdVessel=-1;
             _dogSave = _catSave = null;
             _dogPose = _catPose = null;
             _dogMotion.Clear();
@@ -493,6 +495,7 @@ namespace SailwindCoop.Sync
             _nextPendingWorldRetry = 0f;
             _replaying = false;
             _dogGen = _catGen = _birdGen = NoGen;
+            _birdVessel=-1;
             _dogSave = _catSave = null;
             _dogPose = _catPose = null;
             _dogMotion.Clear(); _catMotion.Clear(); _birdMotion.Clear();

@@ -292,6 +292,7 @@ namespace SailwindCoop.Net
         EoMarketContinuation124 = 1UL << 45,
         EconomyCreditPayoff124 = 1UL << 51, // per-peer, standalone repayment at the original lender
         EconomyNativeCredit124 = 1UL << 46, // opt-in pinned native market and canonical regional credit
+        ClimateWriterLease = 1UL << 56, // optional per-connection Climate writer/calendar fence, never a world requirement
         KemyFurnitureInteractions = 1UL << 55, // optional Kemy 1.8.0 sink + portable bilge pump
     }
 
@@ -359,6 +360,7 @@ namespace SailwindCoop.Net
                 return ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets | ModFeatures.EconomyTradeSales |
                     ModFeatures.DedicatedFinancedCargo124 | ModFeatures.EconomyCargoCondition124 |
                     ModFeatures.EconomyOfficeActions124 | ModFeatures.EconomyOfficeReceipts124 | ModFeatures.EconomyNativeQuotes124 | ModFeatures.AtomicCargoCredit124 | ModFeatures.EoTraderVisual124 | ModFeatures.EoTraderFleet124 | ModFeatures.EoMarketContinuation124 | ModFeatures.EconomyNativeCredit124 | ModFeatures.EconomyCreditPayoff124;
+            if (baseFlags == ModFeatures.Climate) return baseFlags | ModFeatures.ClimateWriterLease;
             if (baseFlags == ModFeatures.BetterStoves)
                 return ModFeatures.BetterStoves | ModFeatures.VittlesSoup;
             return baseFlags;

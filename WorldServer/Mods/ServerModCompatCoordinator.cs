@@ -230,8 +230,6 @@ namespace SailwindCoop.WorldServer
         private bool _hasSailDamageBaseline;
         private readonly HashSet<string> _playerHomes = new HashSet<string>(StringComparer.Ordinal);
         private bool _hasPlayerHomeBaseline;
-        private readonly Dictionary<uint, string> _tarpPayloadByBubble = new Dictionary<uint, string>();
-        private uint _latestTarpBubbleId;
         private readonly Dictionary<int, AlarmClockStateMsg> _alarmClocks = new Dictionary<int, AlarmClockStateMsg>();
         private readonly Dictionary<uint, ClotheslineStateMsg> _clotheslineByBubble = new Dictionary<uint, ClotheslineStateMsg>();
         private uint _latestClotheslineBubbleId;
@@ -247,8 +245,6 @@ namespace SailwindCoop.WorldServer
         private readonly List<EncounterStoredEntry> _encounterSpawns = new List<EncounterStoredEntry>();
         private readonly Dictionary<uint, FishingBoatStateMsg> _fishingBoatsByBubble = new Dictionary<uint, FishingBoatStateMsg>();
         private readonly Dictionary<uint, PersistedCompatItemDetails> _compatItemDetails = new Dictionary<uint, PersistedCompatItemDetails>();
-        private readonly Dictionary<uint, byte[]> _petWorldByBubble = new Dictionary<uint, byte[]>();
-        private uint _latestPetBubbleId;
         private byte[] _petDogPurchaseWorldData;
         private readonly Dictionary<uint, RadioStateMsg> _radioByBubble = new Dictionary<uint, RadioStateMsg>();
         private uint _latestRadioBubbleId;
@@ -360,6 +356,7 @@ namespace SailwindCoop.WorldServer
             if (_primaryEconomyNetId == netId) return;
             RetireEoTraders(transport, observers);
             _primaryEconomyNetId = netId;
+            RenewClimateWriter();
             RenewEoFleetWriter();
             InvalidateQuotes(_marketRevision);
             _compatEconomyRevision++;
@@ -565,6 +562,7 @@ namespace SailwindCoop.WorldServer
             {
                 return false;
             }
+            if (msg is ClimateStateMsg && (delivery!=DeliveryMethod.ReliableOrdered || channel!=PeerExt.ChannelFor(MsgType.ClimateState))) return false;
             if (msg == null || msg is KeepsakeStateMsg keepsake && keepsake.Kind == KeepsakeKind.MjolnirStorm &&
                 (delivery != DeliveryMethod.ReliableOrdered || channel != PeerExt.ChannelFor(type))) return false;
 
@@ -735,11 +733,6 @@ namespace SailwindCoop.WorldServer
                 {
                     _leopardByBubble[newBubbleId] = CloneLeopardState(l);
                 }
-                if (_petWorldByBubble.TryGetValue(oldBubbleId, out byte[] pet) &&
-                    !_petWorldByBubble.ContainsKey(newBubbleId))
-                {
-                    _petWorldByBubble[newBubbleId] = (byte[])pet.Clone();
-                }
                 if (_radioByBubble.TryGetValue(oldBubbleId, out RadioStateMsg radio) &&
                     !_radioByBubble.ContainsKey(newBubbleId))
                 {
@@ -756,14 +749,14 @@ namespace SailwindCoop.WorldServer
             IReadOnlyDictionary<uint, uint> leaderByBubbleId,
             IWorldServerTransport transport,
             IReadOnlyList<ModCompatSenderContext> activePeers,
-            IReadOnlyDictionary<uint, uint> prevBubbleByNetId = null)
+            IReadOnlyDictionary<uint, uint> prevBubbleByNetId = null,
+            IReadOnlyDictionary<ushort, uint> boatRoutes = null)
         {
+            RefreshStableRoutes(activePeers, boatRoutes, transport);
             SweepPendingPaintings(transport);
             PruneMjolnirRoutes(activeBubbleIds, activePeers);
             PruneBubbleScopedMap(_clotheslineByBubble, _latestClotheslineBubbleId, activeBubbleIds);
-            PruneBubbleScopedMap(_tarpPayloadByBubble, _latestTarpBubbleId, activeBubbleIds);
             PruneBubbleScopedMap(_leopardByBubble, _latestLeopardBubbleId, activeBubbleIds);
-            PruneBubbleScopedMap(_petWorldByBubble, _latestPetBubbleId, activeBubbleIds);
             PruneBubbleScopedMap(_radioByBubble, _latestRadioBubbleId, activeBubbleIds);
             if (activeBubbleIds != null)
             {
@@ -871,8 +864,10 @@ namespace SailwindCoop.WorldServer
         {
             if (netId == 0u) return;
             _fleetQueries.Remove(netId);
+            _legacyClimateTicks.Remove(netId);
             if (netId == _primaryEconomyNetId)
             {
+                RenewClimateWriter();
                 RetireEoTraders(transport, activePeers);
                 RenewEoFleetWriter();
             }
@@ -1283,19 +1278,19 @@ namespace SailwindCoop.WorldServer
             _leopardByBubble.Clear();
             _latestLeopardBubbleId = 0u;
             _climateState = null;
+            _climateRevision = 0;
+            RenewClimateWriter();
+            _legacyClimateTicks.Clear();
             _economicEventsRevision = 0u;
             _economicEvents.Clear();
             _compatEconomyRevision++;
             _encountersByBubble.Clear();
             _encounterSpawns.Clear();
             _fishingBoatsByBubble.Clear();
-            _tarpPayloadByBubble.Clear();
-            _latestTarpBubbleId = 0u;
+            ResetStableScopes();
             _compatItemDetails.Clear();
             _hasSailPaintBaseline = false;
             _hasSailDamageBaseline = false;
-            _petWorldByBubble.Clear();
-            _latestPetBubbleId = 0u;
             _petDogPurchaseWorldData = null;
             _radioByBubble.Clear();
             _latestRadioBubbleId = 0u;

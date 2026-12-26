@@ -250,6 +250,7 @@ namespace SailwindCoop.WorldServer
                 if (!CanEditCalendarDay(day)) return NativeMarketRewindError;
                 int previousDay = Database.GameDay;
                 Database.GameDay = day;
+                RefreshClimateCalendar(previousDay);
                 Database.TimeOfDay = (float)(total - day * 24.0);
                 AdvanceMissionTimers(previousDay);
                 AdvanceCargoStorageAge(previousDay);

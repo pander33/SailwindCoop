@@ -461,7 +461,6 @@ namespace SailwindCoop.Runtime
                 Items?.OnBubbleAuthorityChanged(isLeader);
                 if (!Dedicated.SupportsScopedItemStreams) WindTotem?.OnBubbleAuthorityChanged(isLeader);
                 ThrowingHooksCompat.OnAuthorityChanged();
-                ClimateCompat.OnAuthorityChanged();
                 Storms?.ResetClientResync();
                 BetterStovesCompat.OnAuthorityChanged();
                 VittlesCompat.OnAuthorityChanged();
@@ -500,6 +499,7 @@ namespace SailwindCoop.Runtime
             Dedicated.OnCrewRosterUpdated += _ => Voice?.OnRosterChanged();
             Dedicated.OnEconomyAuthorityChanged += isAuthority =>
             {
+                ClimateCompat.OnAuthorityChanged();
                 if (!isAuthority) EconomyOverhaulCompat.RevokeTraderFleetGrant();
                 Markets?.OnEconomyAuthorityChanged(isAuthority);
                 FinancedCargo?.OnEconomyAuthorityChanged(isAuthority);

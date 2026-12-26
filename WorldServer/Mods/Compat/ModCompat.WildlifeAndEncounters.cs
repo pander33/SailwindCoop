@@ -330,9 +330,9 @@ namespace SailwindCoop.WorldServer
 
         private bool HandleClimate(ClimateStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
         {
-            if (!IsEconomyAuthoritySender(sender) || (sender.ModFeatures & ModFeatures.Climate) == 0)
+            if (_primaryEconomyNetId == 0 || !IsEconomyAuthoritySender(sender) || (sender.ModFeatures & ModFeatures.Climate) == 0)
                 return false;
-            if (msg.Day < 0 || msg.Cells == null || msg.PressureSystems == null ||
+            if (!(_db.Sidecars.ContainsKey(ClimateRevisionSidecar) || StableSidecarRoom(SidecarClimate)) || msg.Day != _db.GameDay || msg.Day < 0 || msg.Tick < 0 || msg.Cells == null || msg.PressureSystems == null ||
                 msg.Cells.Length > byte.MaxValue || msg.PressureSystems.Length > byte.MaxValue)
                 return false;
 
@@ -347,12 +347,29 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < msg.PressureSystems.Length; i++)
                 if (!IsFinite(msg.PressureSystems[i])) return false;
 
-            if (_climateState != null && msg.Tick < _climateState.Tick && msg.Day <= _climateState.Day)
-                return false;
-
+            // Uptime orders observations only within this connection/authority tenure.
+            // A re-elected simulator or restarted process is free to start its clock at zero.
+            if (_climateRevision == long.MaxValue) return false;
+            if ((sender.ModFeatures & ClimateStateMsg.LeaseFeature)==ClimateStateMsg.LeaseFeature)
+            {
+                if (msg.LeaseOp!=2 || _climateSession!=sender.SessionId || _climateEpoch!=_db.WorldEpoch ||
+                    msg.WriterLease!=_climateLease || msg.WriterLease==0 || msg.Tick<=_climateWriterTick) return false;
+                _climateWriterTick=msg.Tick;
+            }
+            else
+            {
+                // Older p149 clients do not echo a grant. They keep working, but cannot distinguish
+                // an unseen old-tenure packet from a fresh one on the same socket and numbered day.
+                if (msg.LeaseOp!=0 || msg.WriterLease!=0) return false;
+                if (_legacyClimateTicks.TryGetValue(sender.NetId,out var last) && last.Session==sender.SessionId &&
+                    last.World==_db.WorldEpoch && msg.Tick<=last.Tick) return false;
+                _legacyClimateTicks[sender.NetId]=new ClimateWatermark { Session=sender.SessionId, World=_db.WorldEpoch, Tick=msg.Tick };
+            }
             _climateState = CloneClimate(msg);
+            _climateState.Tick = ++_climateRevision;
             SaveClimate();
-            Broadcast(transport, peers, sender.NetId, ModFeatures.Climate, msg);
+            _db.Sidecars.Remove(ClimateRevisionSidecar); // swap the retired marker back for the live field
+            Broadcast(transport, peers, sender.NetId, ModFeatures.Climate, _climateState);
             return true;
         }
 
@@ -465,18 +482,22 @@ namespace SailwindCoop.WorldServer
             }
             if (kind == 7)
             {
+                if (!PurchaseWorldFrame(msg.Data) || _petStoreBlocked || !StableSidecarRoom(StablePets)) return false;
                 _petDogPurchaseWorldData = (byte[])msg.Data.Clone();
-                SavePet();
+                SaveStablePets();
                 Broadcast(transport, peers, sender.NetId, ModFeatures.FurstMate, msg);
                 return true;
             }
             bool persist = kind == 1;
             if (kind == 1)
             {
-                _petWorldByBubble.Remove(0u);
-                _petWorldByBubble[sender.BubbleId] = (byte[])msg.Data.Clone();
-                _latestPetBubbleId = sender.BubbleId;
-                SavePet();
+                if (ReadPetAnchor(msg.Data,out int ship) && ship >= 0 && _db.TryGetVesselByBoatIndex((ushort)ship,out var vessel) &&
+                    !VesselVisible(vessel.VesselId,sender.BubbleId)) return false;
+                RememberPetWorld(sender, msg.Data);
+                if (ship<0 && ReadPetAnchor(msg.Data,out _) && TryStablePetBaseline(sender.BubbleId,out var current) &&
+                    ReadPetAnchor(current,out int occupied) && occupied>=0)
+                    msg=new PetStateMsg {Data=(byte[])current.Clone()};
+                MarkLivePetView(sender.BubbleId,msg.Data,peers);
             }
             BroadcastInBubble(transport, peers, sender, ModFeatures.FurstMate, msg,
                 (persist || kind == 5) ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
@@ -645,14 +666,59 @@ namespace SailwindCoop.WorldServer
             w.Write(writer.Data, 0, writer.Length);
         });
 
-        private void LoadClimate() => ReadSidecar(SidecarClimate, r =>
+        private const string ClimateRevisionSidecar = "compat:climate-revision-v1";
+        private long _climateRevision, _climateWriterTick = -1;
+        private ulong _climateEpoch, _climateLease;
+        private uint _climateSession;
+        private struct ClimateWatermark { internal uint Session; internal ulong World; internal long Tick; }
+        private readonly Dictionary<uint,ClimateWatermark> _legacyClimateTicks = new Dictionary<uint,ClimateWatermark>();
+
+        private void RenewClimateWriter()
         {
-            int len = ReadBoundedCount(r, 128 * 1024);
-            byte[] bytes = r.ReadBytes(len);
-            var msg = new ClimateStateMsg();
-            msg.Deserialize(new NetDataReader(bytes));
-            _climateState = msg;
-        });
+            _climateSession=0; _climateWriterTick=-1; _climateEpoch=_db?.WorldEpoch ?? 0;
+            if (++_climateLease==0) _climateLease++;
+        }
+        internal ClimateStateMsg ClimateWriterGrant(uint netId,uint sessionId,ModFeatures features)
+        {
+            if (_primaryEconomyNetId!=netId || netId==0 || sessionId==0 ||
+                (features & ClimateStateMsg.LeaseFeature)!=ClimateStateMsg.LeaseFeature) return null;
+            if (_climateEpoch!=_db.WorldEpoch || _climateSession!=0 && _climateSession!=sessionId) RenewClimateWriter();
+            _climateSession=sessionId;
+            // A grant's Tick advertises the current calendar's minimum acceptable accepted
+            // revision. It cannot be confused with the client's uptime in a publication.
+            long floor=_climateState?.Day==_db.GameDay ? _climateState.Tick :
+                (_climateRevision==long.MaxValue ? long.MaxValue : _climateRevision+1);
+            return new ClimateStateMsg {Day=_db.GameDay,Tick=floor,LeaseOp=1,WriterLease=_climateLease};
+        }
+
+        internal void OnClimateCalendarChanged(int previousDay)
+        {
+            if (previousDay == _db.GameDay) return;
+            RenewClimateWriter();
+            if (_climateState == null) return;
+            // Do not resurrect the same numbered day after an admin rewind (even after a restart).
+            // Preserve the revision independently; legacy clients also must not see the retired field.
+            WriteSidecar(ClimateRevisionSidecar, w => w.Write(_climateRevision));
+            _db.Sidecars.Remove(SidecarClimate);
+            _climateState = null;
+        }
+
+        private void LoadClimate()
+        {
+            ReadSidecar(ClimateRevisionSidecar, r => _climateRevision = Math.Max(0, r.ReadInt64()));
+            ReadSidecar(SidecarClimate, r =>
+            {
+                int len = ReadBoundedCount(r,128 * 1024);
+                if (len != r.BaseStream.Length-r.BaseStream.Position) return;
+                var msg = new ClimateStateMsg();
+                var input = new NetDataReader(r.ReadBytes(len));
+                msg.Deserialize(input);
+                if (!input.EndOfData || msg.Tick < 0 || msg.LeaseOp != 0) return;
+                _climateRevision = Math.Max(_climateRevision,msg.Tick);
+                _climateState = msg;
+                if (msg.Day != _db.GameDay) OnClimateCalendarChanged(msg.Day);
+            });
+        }
 
 
         private void SaveFishingBoats()
@@ -666,54 +732,6 @@ namespace SailwindCoop.WorldServer
             _fishingBoatsByBubble.Clear();
             _db?.Sidecars.Remove(SidecarFishingBoats);
         }
-
-        private const int PetSidecarV2Marker = -2;
-
-        private void SavePet() => WriteSidecar(SidecarPet, w =>
-        {
-            w.Write(PetSidecarV2Marker);
-            w.Write(_petWorldByBubble.Count);
-            foreach (var kv in _petWorldByBubble)
-            {
-                w.Write(kv.Key);
-                byte[] bData = kv.Value ?? Array.Empty<byte>();
-                w.Write(bData.Length);
-                if (bData.Length > 0) w.Write(bData);
-            }
-            byte[] dogWorld = _petDogPurchaseWorldData ?? Array.Empty<byte>();
-            w.Write(dogWorld.Length);
-            if (dogWorld.Length > 0) w.Write(dogWorld);
-        });
-
-        private void LoadPet() => ReadSidecar(SidecarPet, r =>
-        {
-            int firstInt = r.ReadInt32();
-            if (firstInt == PetSidecarV2Marker)
-            {
-                int count = ReadBoundedCount(r, 256);
-                for (int i = 0; i < count; i++)
-                {
-                    uint bId = r.ReadUInt32();
-                    int len = ReadBoundedCount(r, PetMessage.MaxBytes);
-                    if (len > 0)
-                    {
-                        byte[] payload = r.ReadBytes(len);
-                        _petWorldByBubble[bId] = payload;
-                        if (bId != 0u) _latestPetBubbleId = bId;
-                    }
-                }
-            }
-            else if (firstInt > 0 && firstInt <= PetMessage.MaxBytes)
-            {
-                _petWorldByBubble[0u] = r.ReadBytes(firstInt);
-            }
-            if (r.BaseStream.Position + 4 <= r.BaseStream.Length)
-            {
-                int dogLen = ReadBoundedCount(r, PetMessage.MaxBytes);
-                _petDogPurchaseWorldData = dogLen > 0 ? r.ReadBytes(dogLen) : null;
-            }
-        });
-
 
     }
 }

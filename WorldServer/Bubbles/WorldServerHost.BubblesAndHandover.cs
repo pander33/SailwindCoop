@@ -844,7 +844,7 @@ namespace SailwindCoop.WorldServer
                     leaderByBubbleId,
                     _transport,
                     BuildActiveModCompatPeers(),
-                    prevBubblesByNetId);
+                    prevBubblesByNetId, step.BoatToBubbleId);
             }
 
             // Pass 2: Emit bubble-scoped compat baselines, avatars, and dice baselines AFTER BubbleAssign and OnActiveBubblesChanged.

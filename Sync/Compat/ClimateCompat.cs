@@ -28,7 +28,10 @@ namespace SailwindCoop.Sync
         private bool _dirty = true;
         private bool _warned;
         private int _daySent = int.MinValue;
-        private long _lastTick = long.MinValue;
+        private long _lastTick = long.MinValue, _lastPublish = -1;
+        private int _observedDay = int.MinValue, _leaseDay = int.MinValue;
+        private ulong _writerLease;
+        private bool UsesLease => (Runtime.CoopBehaviour.Instance?.Dedicated?.EffectiveModFeatures & ClimateStateMsg.LeaseFeature)==ClimateStateMsg.LeaseFeature;
         private ClimateStateMsg _pending;
 
         internal ClimateCompat(NetClock clock) { _clock = clock ?? throw new ArgumentNullException(nameof(clock)); }
@@ -105,6 +108,9 @@ namespace SailwindCoop.Sync
             _dirty = true;
             _daySent = int.MinValue;
             _lastTick = long.MinValue;
+            _lastPublish = -1;
+            _writerLease = 0; _leaseDay = int.MinValue;
+            _observedDay = int.MinValue;
             _pending = null;
             _warned = false;
         }
@@ -114,7 +120,9 @@ namespace SailwindCoop.Sync
             if (_instance == null) return;
             _instance._dirty = true;
             _instance._daySent = int.MinValue;
-            _instance._lastTick = long.MinValue;
+            // Accepted server revisions are continuous across authority transfers.
+            // A same-tenure economy writer rebase can briefly signal false/true without a new grant.
+            // Actual demotion prevents publishing; a new tenure has a fresh server-side fence.
         }
 
         internal void Receive(ClimateStateMsg state)
@@ -125,7 +133,14 @@ namespace SailwindCoop.Sync
             if (_instance != this || !Ready || state == null || !canReceive ||
                 !SessionGateway.HasRemoteModFeature(ModFeatures.Climate))
                 return;
-            if (!serverPush && state.Tick <= _lastTick)
+            if (state.LeaseOp!=0)
+            {
+                if (UsesLease && serverPush && Runtime.CoopBehaviour.Instance?.Dedicated?.IsEconomyAuthority==true &&
+                    state.AcceptWriterGrant(ref _writerLease,ref _leaseDay,ref _pending))
+                    _dirty=true;
+                return;
+            }
+            if (!state.CanReceiveAfter(_lastTick,UsesLease,serverPush))
                 return;
             _lastTick = state.Tick;
             _pending = state;
@@ -136,11 +151,17 @@ namespace SailwindCoop.Sync
             if (_instance != this || !Ready || !SessionGateway.IsConnected() || !GameState.playing || GameState.currentlyLoading) return;
             try
             {
-                if (_pending != null)
+                var env = Runtime.CoopBehaviour.Instance?.Env;
+                if (env == null || !env.HasDedicatedWorldClock) return;
+                int day = env.DedicatedAuthoritativeDay;
+                if (_observedDay != day && _observedDay != int.MinValue && _pending != null && _pending.Day != day)
+                    _pending = null;
+                _observedDay = day;
+                if (GameState.day != day) return;
+                if (_pending != null && _pending.Day == day)
                 {
-                    // The environment stream owns GameState.day. Wait for it before rebuilding the
-                    // grid so Climate's seasonal model uses the same day as the received pressure.
-                    if (_pending.Day > GameState.day) return;
+                    // Rebuild only on the matching authoritative calendar day. Waiting for a
+                    // packet from another day never stops the elected writer publishing today.
                     if (Apply(_pending))
                     {
                         _daySent = _pending.Day;
@@ -151,6 +172,7 @@ namespace SailwindCoop.Sync
                 }
                 if (IsClimateAuthoritative && (_dirty || _daySent != GameState.day))
                 {
+                    if (UsesLease && (_writerLease==0 || _leaseDay!=day)) return;
                     var snapshot = Capture();
                     if (snapshot == null) return;
                     SessionGateway.SendMod(snapshot, ModFeatures.Climate, DeliveryMethod.ReliableOrdered);
@@ -175,7 +197,9 @@ namespace SailwindCoop.Sync
             var state = new ClimateStateMsg
             {
                 Day = GameState.day,
-                Tick = _clock.ServerTick,
+                LeaseOp = UsesLease ? (byte)2 : (byte)0,
+                WriterLease = UsesLease ? _writerLease : 0,
+                Tick = _lastPublish = Math.Max(_clock.LocalTick, _lastPublish + 1),
                 Cells = new ClimateCellState[cells.Count],
                 PressureSystems = new Vector3[systems.Count],
             };
