@@ -16,6 +16,7 @@ internal static partial class Program
         Test("Mod API v5 F8: item ownership is sampled by the regular scope tick, never by opening the UI", VerifyModApiV5DiagnosticItemSample);
         Test("Mod API v5: the Embedded host's own mods become the world's requirements", VerifyModApiV5HostRequirements);
         Test("World Content admission: no catalog omits only marked packages from 105 and synthesized host requirements", VerifyNoCatalogContentOffer);
+        Test("World Content admission: persisted no-catalog Embedded operator requirements must not be waived", VerifyNoCatalogStoredRequirements);
         Test("Mod API v5: a built-in adapter yields to a self-synchronizing or inactive mod", VerifyModApiV5AdapterYield);
         Test("Mod API v5: one player is responsible for world, place, vessel and item state", VerifyModApiV5Scopes);
         Test("Mod API v5: a state binding saves, catches up and gives way to the server", VerifyModApiV5Binding);
@@ -164,6 +165,78 @@ internal static partial class Program
             Calls(hostType.Methods.Single(m=>m.Name=="PrepareServerConfig"),"Exists"),
             "actual 105 path uses selection; host uses on-disk catalog presence");
     }
+
+    private static void VerifyNoCatalogStoredRequirements() => WithRuntimeAssembly(asm =>
+    {
+        const string known = "com.pander33.sailwind.heraldchat.content@1.0.0";
+        const string installed = "fixture.explicit.package";
+        const string explicitSpec = installed+"@0.9.9";
+        const string dormant = "fixture.fresh.package";
+        var configType = asm.GetType("SailwindCoop.WorldServer.ServerConfig", true);
+        var host = asm.GetType("SailwindCoop.Runtime.EmbeddedHostController", true);
+        var specType = asm.GetType("SailwindCoop.ModApi.ModRegistrationSpec", true);
+        var runtime = asm.GetType("SailwindCoop.ModApi.ModApiRuntime", true);
+        var content = (IDictionary)runtime.GetField("ContentMods", V5Static).GetValue(null);
+        void RegisterPackage(string guid,bool mark = true)
+        {
+            object spec = Activator.CreateInstance(specType);
+            specType.GetProperty("ModGuid").SetValue(spec,guid);
+            specType.GetProperty("ModVersion").SetValue(spec,"1.0.0");
+            var policy = specType.GetProperty("Requirement");
+            policy.SetValue(spec,Enum.Parse(policy.PropertyType,"WorldCritical"));
+            specType.GetProperty("ConfigFingerprint").SetValue(spec,1u);
+            object handle = runtime.GetMethod("RegisterMod",V5Static).Invoke(null,new[]{spec});
+            if (!mark) return;
+            uint id=(uint)handle.GetType().GetProperty("ModId").GetValue(handle);
+            var packageType=runtime.GetNestedType("ContentPackage",BindingFlags.NonPublic);
+            var package=Activator.CreateInstance(packageType,true);
+            packageType.GetField("Handle",V5Instance).SetValue(package,handle);
+            content.Add(id,package); // A declaration, not a loaded Unity template.
+        }
+        RegisterPackage(installed);
+        RegisterPackage(dormant);
+        RegisterPackage("fixture.ordinary",false);
+        var field=configType.GetField("RequiredModGuids",V5Instance);
+        var prepare=host.GetMethod("PrepareServerConfig",V5Static);
+        var save=configType.GetMethod("Save",new[]{typeof(string)});
+        List<string> Names(object cfg) => ((IEnumerable)field.GetValue(cfg)).Cast<string>().ToList();
+        string root=Path.Combine(Path.GetTempPath(),"coop-no-catalog-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            object Prepare(string directory, object overridden=null,bool freshSeed=false) =>
+                prepare.Invoke(null,new object[]{directory,7777,"fixture",overridden,null,freshSeed,false});
+            object Fresh() => Activator.CreateInstance(configType);
+            void Write(string directory,object cfg)
+            {
+                Directory.CreateDirectory(directory);
+                save.Invoke(cfg,new object[]{Path.Combine(directory,"server.config.json")});
+            }
+            string fresh=Path.Combine(root,"fresh");
+            var newConfig=Prepare(fresh);
+            Assert(!Names(newConfig).Any(s=>s.StartsWith(installed)||s.StartsWith(dormant)),
+                "no-catalog preparation cannot create a new content requirement");
+            string existing=Path.Combine(root,"existing");
+            var previous=Fresh();
+            field.SetValue(previous,new List<string>{known,explicitSpec,"fixture.ordinary@0.9.9"});
+            Write(existing,previous);
+            object prepared=null;
+            var warnings=new List<string>();
+            WithPluginLog(asm,warnings,()=>prepared=Prepare(existing));
+            Assert(warnings.Any(s=>s.Contains(known)&&s.Contains("server.config.json")) &&
+                warnings.Any(s=>s.Contains(explicitSpec)&&s.Contains("retained")), "explain retained no-catalog requirements and explicit operator resolution");
+            Assert(Names(prepared).Contains(known) && Names(prepared).Contains(explicitSpec) &&
+                Names(prepared).Contains("fixture.ordinary@1.0.0") && !Names(prepared).Contains("fixture.ordinary@0.9.9") && !Names(prepared).Contains(installed+"@1.0.0") && !Names(prepared).Any(s=>s.StartsWith(dormant)),
+                "loaded explicit or historically ambiguous content requirement cannot be silently waived or reversioned");
+            Write(existing,prepared);
+            Assert(Names(Prepare(existing)).Contains(explicitSpec) && Names(Prepare(existing)).Contains(known),
+                "saving and rereading server.config.json retains exact operator requirements");
+            Assert(Names(Prepare(existing,freshSeed:true)).Contains(explicitSpec), "operator requirement also survives a first start from an existing config");
+            Assert(Names(Prepare(existing,previous)).SequenceEqual(Names(previous)),
+                "explicit override config is untouched");
+        }
+        finally { Directory.Delete(root,true); }
+    });
 
     private static void VerifyModApiV5AdapterYield() => WithRuntimeAssembly(asm =>
     {
