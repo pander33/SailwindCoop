@@ -204,6 +204,7 @@ namespace SailwindCoop.Runtime
             }
             else
             {
+                AddAdminToolsEntry(actions);
                 AddCrewEntries(actions);
                 actions.Add(new Entry("Invite, lock, save...", () => { _hostControlsOpen = true; PlayUiSound(UISounds.buttonClick); Refresh(); }));
                 actions.Add(SettingsEntry());

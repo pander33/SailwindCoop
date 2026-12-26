@@ -6,6 +6,30 @@ internal static partial class Program
 {
     private static void TestDedicatedAdminMenuParity()
     {
+        object link = new object();
+        var run = System.Guid.NewGuid();
+        var actions = new[] { "catalog.list", "observe.status" };
+        Assert(AdminMenuScope.Capture(null, 4L, 10UL, run, 2, false, actions) == null &&
+            AdminMenuScope.Capture(link, 4L, 0UL, run, 2, false, actions) == null &&
+            AdminMenuScope.Capture(link, 4L, 10UL, System.Guid.Empty, 2, false, actions) == null &&
+            AdminMenuScope.Capture(link, 4L, 10UL, run, 0, false, actions) == null &&
+            AdminMenuScope.Capture(link, 4L, 10UL, run, 2, false, System.Array.Empty<string>()) == null,
+            "no usable authenticated grant may open an admin scope");
+        var scope = AdminMenuScope.Capture(link, 4L, 10UL, run, 2, false, actions);
+        Assert(scope != null && scope.Matches(link, 4L, 10UL, run, 2, false, new[] { "observe.status", "catalog.list" }),
+            "normal refreshed capability grants preserve page state regardless of ordering");
+        Assert(!scope.Matches(new object(), 4L, 10UL, run, 2, false, actions) &&
+            !scope.Matches(link, 5L, 10UL, run, 2, false, actions) &&
+            !scope.Matches(link, 4L, 11UL, run, 2, false, actions) &&
+            !scope.Matches(link, 4L, 10UL, System.Guid.NewGuid(), 2, false, actions) &&
+            !scope.Matches(link, 4L, 10UL, run, 1, false, actions) &&
+            !scope.Matches(link, 4L, 10UL, run, 2, true, actions) &&
+            !scope.Matches(link, 4L, 10UL, run, 2, false, null),
+            "link, ticket, session, server run, role, lab or expired grant changes invalidate a visit");
+        actions[0] = "catalog.other";
+        Assert(!scope.Matches(link, 4L, 10UL, run, 2, false, actions),
+            "grant action-list changes revoke pending page actions; snapshot must not alias mutable input");
+
         var history = new DedicatedAdminReplyHistory();
         Assert(history.Snapshot().Length == 0, "new session must not show earlier replies");
         for (int i = 1; i <= 5; i++) history.Record("Reply " + i);
@@ -42,6 +66,21 @@ internal static partial class Program
                 Calls(Find("DedicatedClientSession", "StopCore"), "DedicatedAdminReplyHistory", "Clear"),
                 "reply history must follow the actual receive path and session lifecycle");
 
+            // Admin workbench is a native subpage, not an unconditional debug switch.
+            // Detect the real assembly wiring (including both host entry paths).
+            var adminEntry = Find("GameMenuUI", "AddAdminToolsEntry");
+            Assert(Calls(Find("GameMenuUI", "Refresh"), "GameMenuUI", "AddAdminToolsEntry") &&
+                Calls(Find("GameMenuUI", "Hosting"), "GameMenuUI", "AddAdminToolsEntry") &&
+                Calls(Find("GameMenuUI", "HostControls"), "GameMenuUI", "AddAdminToolsEntry"),
+                "Joined and both host menus must offer the authorized workbench");
+            Assert(Calls(adminEntry, "GameMenuUI", "CanOpenAdminTools") &&
+                Calls(Find("GameMenuUI", "Tick"), "GameMenuUI", "CheckAdminScope") &&
+                Calls(Find("GameMenuUI", "CloseSubPages"), "GameMenuUI", "CloseAdminTools") &&
+                Calls(Find("GameMenuUI", "TakeMenuKey"), "GameMenuUI", "BackAdminTools"),
+                "workbench entry, revocation, closing and native escape must be wired");
+            Assert(Calls(Find("GameMenuUI", "Show"), "GameMenuUI", "GuardAdminEntries") &&
+                Calls(Find("GameMenuUI", "Refresh"), "GameMenuUI", "RefreshAdminCapabilities"),
+                "all native workbench buttons must check authorization again at the moment of activation");
             var spawn = Find("GameMenuUI", "BuildSpawnSelection");
             Assert(Calls(Find("GameMenuUI", "Refresh"), "GameMenuUI", "BuildSpawnSelection") &&
                 Calls(spawn, "GameMenuUI", "PaginateEntries"), "3D spawn must use accessible menu paging");

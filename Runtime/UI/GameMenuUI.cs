@@ -280,7 +280,7 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        internal bool Typing => _place != Place.Closed && (_typing || _crew.Editing || _window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt || (_settings != null && _settings.TypingName));
+        internal bool Typing => _place != Place.Closed && (_typing || _adminTypingSubmit != null || (_adminScope != null && _typingEndedFrame == Time.frameCount) || _crew.Editing || _window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt || (_settings != null && _settings.TypingName));
 
         // The game reads Escape here and, with none of its own pages open, would open its menu again
         // over the page. Escape closes the page and the menu together, as on the game's other pages.
@@ -416,6 +416,7 @@ namespace SailwindCoop.Runtime
             if (_place != Place.World || _page == null || !_page.activeSelf) return false;
             // This Escape only ended the typing (read earlier in the frame, in Update).
             if (_typingEndedFrame == Time.frameCount) return true;
+            if (BackAdminTools()) return true;
             ClosePage();
             Invoke("SettingsToGame");
             return true;
@@ -524,6 +525,7 @@ namespace SailwindCoop.Runtime
                     if (_place == Place.Title) _reopenTitle = false;
                 }
                 bool inWorld = GameState.playing && !GameState.currentlyLoading;
+                CheckAdminScope();
                 if (_pauseOpen && (!inWorld || !GameState.inCursorMenu ||
                     (_worldOpenedViaMenuPause && !GameMenuPause.HasOpenWorldMenu(_menu))))
                     ClosePausePage();
@@ -551,7 +553,9 @@ namespace SailwindCoop.Runtime
                 if (_place == Place.Closed) return;
                 if (_settings != null && _settings.Open) return;
 
-                if ((_window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt) && !_coop.ModalOverlayOpen && !CoopKeybinds.IsCaptureSuppressing)
+                if (_adminTypingSubmit != null && !_coop.ModalOverlayOpen && !CoopKeybinds.IsCaptureSuppressing)
+                    ReadAdminTyping();
+                else if ((_window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt) && !_coop.ModalOverlayOpen && !CoopKeybinds.IsCaptureSuppressing)
                     ReadPasscodeTyping();
                 else if (_place == Place.Title && !_typing && !_crew.Editing && !_coop.ModalOverlayOpen && !_coop.AvatarConsumedEscapeThisFrame &&
                     !CoopKeybinds.IsCaptureSuppressing && Input.GetKeyDown(KeyCode.Escape)) Back();
@@ -1367,6 +1371,7 @@ namespace SailwindCoop.Runtime
             if (_place == Place.Title && _coop.HostThisGameStage == HostThisGameStage.Failed)
                 _coop.DismissHostThisGameFailurePresentation();
 #endif
+            if (BackAdminTools()) return;
             if (_helpOpen) { CloseHelpSubPage(); return; }
             if (_steamInvites != null) { ShowSteamInvites(_steamInvites.Back()); return; }
             if (_crew.Open)
@@ -1694,6 +1699,8 @@ namespace SailwindCoop.Runtime
         {
             _refreshAt = Time.unscaledTime + 0.2f;
             _window.RefreshView();
+            RefreshAdminCapabilities();
+            CheckAdminScope();
 #if EMBEDDED_HOST
             RefreshRelayJoinPreview();
             if (_editingHost != null && !ReferenceEquals(_editingHost, _window.PreviewSetup)) EndHostField();
@@ -1716,6 +1723,7 @@ namespace SailwindCoop.Runtime
             _hostPrimaryEntry = default;
 #endif
             string body;
+            bool renderedAdmin = false;
             CoopMenuUI.Mode mode = _window.ViewMode;
             if (_confirmEndSession && (!HasCurrentEndSessionTarget() || (mode != CoopMenuUI.Mode.Hosting && mode != CoopMenuUI.Mode.Joined)))
                 ClearEndSessionConfirm();
@@ -1862,6 +1870,11 @@ namespace SailwindCoop.Runtime
                                         !_coop.LeavingWorld && !_coop.SavingBeforeJoin && !_coop.FastReconnectFallbackPending && !GameState.currentlyLoading);
                 }
             }
+            else if (_adminScope != null && (mode == CoopMenuUI.Mode.Hosting || mode == CoopMenuUI.Mode.Joined))
+            {
+                body = BuildAdminTools(rows, out primary);
+                renderedAdmin = true;
+            }
             else if (mode == CoopMenuUI.Mode.Hosting) body = Hosting(rows, out primary);
             else if (mode == CoopMenuUI.Mode.Joined)
             {
@@ -1880,7 +1893,8 @@ namespace SailwindCoop.Runtime
                 else
                 {
                     body = "Connected to " + HostName() + CrewSummary() + (_window.ViewSharedWallet ? "\nShared crew wallet." : "");
-                    var actions = new List<Entry>(5);
+                    var actions = new List<Entry>(6);
+                    AddAdminToolsEntry(actions);
                     AddCrewEntries(actions);
                     actions.Add(new Entry("Invite via Steam", () => ShowSteamInvites(SteamInvitePicker.Open(_coop.Dedicated))));
                     actions.Add(SettingsEntry());
@@ -1892,7 +1906,8 @@ namespace SailwindCoop.Runtime
             }
             else body = JoinList(rows, out primary, _place == Place.World);
 
-            string message = _window.ViewMessage;
+            if (!renderedAdmin) CloseAdminTools();
+            string message = renderedAdmin ? "" : _window.ViewMessage;
 #if EMBEDDED_HOST
             if (_window.ViewHostThisGameConfirmation != null || _window.ViewHostThisGameBusy) message = "";
 #endif
@@ -2258,6 +2273,7 @@ namespace SailwindCoop.Runtime
             if (_crew.Open)
                 return BuildCrewSubPage(rows, out primary);
             var actions = new List<Entry>();
+            AddAdminToolsEntry(actions);
             AddCrewEntries(actions);
             bool canCopy = (_window.ViewBubbleSteamRelay && _window.ViewBubbleSteamId != 0UL) || _window.ViewHostAddress.Length > 0;
             actions.Add(new Entry(_window.ViewBubbleSteamRelay ? "Copy Steam address" : "Copy address", _window.CopyHostAddress, canCopy));
@@ -2295,6 +2311,7 @@ namespace SailwindCoop.Runtime
 
         private void Show(string body, List<Entry> rows, Entry primary)
         {
+            GuardAdminEntries(rows, ref primary);
             if (_pageTitle != null) _pageTitle.text = _heading;
             // Explicitly restore the copied native layout when leaving Host setup, Help, or Legacy prompt.
             bool topAnchor = _hostSetupLayout || _helpLayout || _legacyPromptLayout;

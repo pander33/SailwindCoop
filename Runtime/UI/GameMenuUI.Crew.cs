@@ -52,6 +52,7 @@ namespace SailwindCoop.Runtime
 
         private void CloseSubPages()
         {
+            CloseAdminTools();
             _crew.Close();
             _steamInvites = null;
             _helpOpen = false;
