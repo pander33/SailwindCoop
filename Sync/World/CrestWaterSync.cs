@@ -627,6 +627,8 @@ namespace SailwindCoop.Sync
 
         private float _phaseSendStamp = float.NegativeInfinity;
         private Runtime.CoopLog.Repeat _phaseReport;
+        // Borrowed by synchronous main-thread readers only. Network messages own their arrays.
+        private readonly ShapeGerstnerBatched[] _waveSets = new ShapeGerstnerBatched[3];
 
         /// <summary>Наборы волн в фиксированном порядке — он же порядок в сообщении.</summary>
         private ShapeGerstnerBatched[] PhaseSets(OceanUpdaterCrest updater)
@@ -634,7 +636,10 @@ namespace SailwindCoop.Sync
             var wind = GetWindWaves(updater);
             var inertia = GetInertiaWaves(updater);
             if (inertia == null || inertia.Length < 2) return null;
-            return new[] { wind, inertia[0], inertia[1] };
+            _waveSets[0] = wind;
+            _waveSets[1] = inertia[0];
+            _waveSets[2] = inertia[1];
+            return _waveSets;
         }
 
         internal CrestPrewarmVisualMsg CaptureVisualPrewarm(IAuthorityContext authority, uint leader, long tick)
@@ -684,10 +689,7 @@ namespace SailwindCoop.Sync
             if (updater == null) return null;
             try
             {
-                var wind = GetWindWaves(updater);
-                var inertia = GetInertiaWaves(updater);
-                if (inertia == null || inertia.Length < 2) return null;
-                return new[] { wind, inertia[0], inertia[1] };
+                return PhaseSets(updater);
             }
             catch { return null; }
         }
@@ -751,7 +753,7 @@ namespace SailwindCoop.Sync
                 var fom = FloatingOriginManager.instance;
                 if (fom != null)
                 {
-                    float step = fom.shiftDistance > 1f ? fom.shiftDistance : 1000f;
+                    float step = fom.shiftDistance > 1f ? fom.shiftDistance : 512f;
                     if (OriginCatchUp.TryGetHostOriginSteps(out int hostStepsX, out int hostStepsZ))
                     {
                         deltaX = hostStepsX * step - fom.outCurrentOffset.x;
@@ -885,6 +887,7 @@ namespace SailwindCoop.Sync
         /// <summary>Полный сброс на отключении: провайдер снят, состояние забыто.</summary>
         public void Clear()
         {
+            Array.Clear(_waveSets, 0, _waveSets.Length);
             Remove(forceRestore: true);
             if (_provider != null)
             {

@@ -3471,8 +3471,8 @@ internal static partial class Program
                    Math.Abs(prewarm.Cycle.WindWeight - 0.75f) < 0.01f &&
                    Math.Abs(prewarm.Cycle.DistanceToLand - 420f) < 0.01f,
                 "Expected BubblePrewarmMsg.Cycle to attach Bubble 2 leader Crest wave cycle");
-            Assert(prewarm.LeaderOriginStepsX == -3 && prewarm.LeaderOriginStepsZ == 2,
-                "Expected LeaderOriginStepsX=-3, LeaderOriginStepsZ=2, got " + prewarm.LeaderOriginStepsX + "," + prewarm.LeaderOriginStepsZ);
+            Assert(prewarm.LeaderOriginStepsX == -5 && prewarm.LeaderOriginStepsZ == 4,
+                "Expected LeaderOriginStepsX=-5, LeaderOriginStepsZ=4 (512m FloatingOriginManager step), got " + prewarm.LeaderOriginStepsX + "," + prewarm.LeaderOriginStepsZ);
         }
     }
 

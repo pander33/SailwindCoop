@@ -94,9 +94,12 @@
     <Compile Include="..\..\Sync\Boats\AnchorShipyardBranch.cs" Link="AnchorShipyardBranch.cs" />
     <Compile Include="..\..\Sync\Bubbles\IAuthorityContext.cs" Link="IAuthorityContext.cs" />
     <Compile Include="..\..\Sync\Bubbles\CoopSessionContext.cs" Link="CoopSessionContext.cs" />
+    <Compile Include="..\..\Sync\Bubbles\VesselAuthorityMode.cs" Link="VesselAuthorityMode.cs" />
+    <Compile Include="..\..\Sync\Bubbles\VesselLifecycleCoordinator.cs" Link="VesselLifecycleCoordinator.cs" />
     <Compile Include="..\..\Sync\Bubbles\CrestPhaseMath.cs" Link="CrestPhaseMath.cs" />
     <Compile Include="..\..\Sync\Bubbles\CrestPhaseProjectionFence.cs" Link="CrestPhaseProjectionFence.cs" />
     <Compile Include="..\..\Sync\Bubbles\HorizonVisualPolicy.cs" Link="HorizonVisualPolicy.cs" />
+    <Compile Include="..\..\Sync\World\OceanSurfaceMath.cs" Link="OceanSurfaceMath.cs" />
     <Compile Include="..\..\Sync\World\SharedSleepTiming.cs" Link="SharedSleepTiming.cs" />
     <Compile Include="..\..\Sync\Core\WorldPauseClock.cs" Link="WorldPauseClock.cs" />
     <Compile Include="..\..\Sync\Boats\BoatPauseSnapshot.cs" Link="BoatPauseSnapshot.cs" />

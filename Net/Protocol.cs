@@ -70,7 +70,11 @@ namespace SailwindCoop.Net
         // 147: scoped join refresh on a loaded scene (ScopedAuthorityOp.JoinRefresh = 212).
         // 148: ordered player poses, per-player transition epoch on spawn and recovery.
         // 149: PlayerState carries optional unsold shop item preview (prefab + player-frame pose).
-        public const int Version = 149; // Dedicated / EmbeddedHost.
+        // 150: BubbleAssign member FencedBoatIndices + DeckFenceWire (213..214), AnchorSnapshotDto v2 pose,
+        //      and leader SimWaveYmm on BoatState/FarBoatState for distant LOD-5 visual parity.
+        // 151: CrewRosterState.PassOutRecoverToPort toggle, RecoverVesselRequest ModePlayerAndVesselAboard,
+        //      and VesselLifecycleState recovery flags + destination port index.
+        public const int Version = 151; // Dedicated / EmbeddedHost.
         internal const int DedicatedFieldsVersion = 143;
         /// <summary>Can this build join an advertised host? Only a WorldServer of the same version.</summary>
         internal static bool CanJoinAdvertised(int version, bool worldServer) => worldServer && version == Version;

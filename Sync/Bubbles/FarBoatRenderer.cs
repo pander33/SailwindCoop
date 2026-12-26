@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using SailwindCoop.Net;
 using UnityEngine;
 
@@ -25,26 +26,28 @@ namespace SailwindCoop.Sync
             public Transform Hull;
             public Rigidbody Rb;
             public bool TookPhysics;
-            public bool PrevKinematic;
-            public RigidbodyInterpolation PrevInterp;
-            public Behaviour PhysSwitcher;
-            public bool PrevSwitcherEnabled;
             public bool Snapped;
+            public bool FrozenExtrapolation;
+            public float SimWaveY;
+            public float LogicalY;
+            public float VisualYOffset;
             public byte[] SailCompact;
             public RopeController[] Ropes;
             public Transform RopesHull;
         }
 
-        private static System.Type _physSwitcherType;
         private readonly IAuthorityContext _authority;
+        private readonly VesselLifecycleCoordinator _lifecycle;
         private readonly HorizonVisualProxy _visual;
         private readonly Dictionary<ushort, FarEntry> _entries = new Dictionary<ushort, FarEntry>();
         private readonly Dictionary<ushort, float> _nextCloneInstantiateRetry = new Dictionary<ushort, float>();
         private readonly List<ushort> _stale = new List<ushort>();
+        private bool _releasingForScopedNear;
 
-        public FarBoatRenderer(IAuthorityContext authority)
+        public FarBoatRenderer(IAuthorityContext authority, VesselLifecycleCoordinator lifecycle = null)
         {
             _authority = authority;
+            _lifecycle = lifecycle;
             if (Plugin.Cfg != null && Plugin.Cfg.RenderOnlyHorizon.Value) _visual = new HorizonVisualProxy(authority);
         }
 
@@ -56,10 +59,35 @@ namespace SailwindCoop.Sync
 
         public bool DrivesBody(Transform body)
         {
-            if (body == null || _entries.Count == 0) return false;
+            if (_entries.Count == 0 || ReferenceEquals(body, null)) return false;
+            return DrivesLiveBody(body);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private bool DrivesLiveBody(Transform body)
+        {
+            if (body == null) return false;
             foreach (var entry in _entries.Values)
             {
                 if (entry.TargetTransform == body || (entry.Rb != null && entry.Rb.transform == body))
+                    return true;
+            }
+            return false;
+        }
+
+        public bool DrivesHull(Transform hull)
+        {
+            if (_visual != null || _entries.Count == 0 || ReferenceEquals(hull, null)) return false;
+            return DrivesLiveHull(hull);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private bool DrivesLiveHull(Transform hull)
+        {
+            if (hull == null) return false;
+            foreach (var entry in _entries.Values)
+            {
+                if (entry.Hull == hull || (entry.TargetTransform != null && hull.IsChildOf(entry.TargetTransform)))
                     return true;
             }
             return false;
@@ -87,6 +115,9 @@ namespace SailwindCoop.Sync
                 return;
             if (entry.Generation != msg.Generation)
             {
+                // A far stream can advance before the local generation book sees a refit.
+                if (entry.Generation != 0 && !HorizonVisualPolicy.IsNewer(msg.Generation, msg.Tick, entry.Generation, entry.LastTick))
+                    return;
                 entry.Ropes = null;
                 entry.SailCompact = null;
                 entry.Generation = msg.Generation;
@@ -95,11 +126,14 @@ namespace SailwindCoop.Sync
             entry.RealPos = msg.RealPos;
             entry.Rot = msg.Rot;
             entry.RealVel = msg.RealVel;
+            entry.SimWaveY = BoatStateMsg.DecodeSimWaveY(msg.SimWaveYmm);
             entry.RecvUnscaledTime = Time.unscaledTime;
+            entry.FrozenExtrapolation = false;
             if (msg.SailUnrollCompact != null && msg.SailUnrollCompact.Length > 0)
             {
                 entry.SailCompact = msg.SailUnrollCompact;
             }
+            _lifecycle?.NotifyFarStreamActive(msg.BoatIndex);
         }
 
         public void Tick(float dt)
@@ -126,7 +160,13 @@ namespace SailwindCoop.Sync
                     continue;
                 }
 
-                Transform boat = BoatLocator.FindByIndex(entry.BoatIndex);
+                Transform boat = BoatLocator.FindByIndex(entry.BoatIndex, out bool unowned);
+                if (unowned)
+                {
+                    // A late datagram must not take over a hull returned to the shop.
+                    _stale.Add(kv.Key);
+                    continue;
+                }
                 if (boat == null &&
                     entry.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex &&
                     GameState.playing &&
@@ -150,41 +190,39 @@ namespace SailwindCoop.Sync
                 if (boat == null) continue;
 
                 Rigidbody rb = FindBody(boat);
-                if (entry.TookPhysics && entry.Rb != rb)
-                    RestorePhysics(entry);
+                Transform target = rb != null ? rb.transform : boat;
+                if ((entry.TookPhysics && entry.Rb != rb) || (entry.Snapped && entry.TargetTransform != target))
+                    ReleaseToIdle(entry);
                 if (!entry.TookPhysics && rb != null)
                 {
                     entry.Rb = rb;
-                    entry.PrevKinematic = rb.isKinematic;
-                    entry.PrevInterp = rb.interpolation;
-                    entry.PhysSwitcher = FindSwitcher(rb, boat);
-                    if (entry.PhysSwitcher != null)
-                    {
-                        entry.PrevSwitcherEnabled = entry.PhysSwitcher.enabled;
-                        entry.PhysSwitcher.enabled = false;
-                    }
-                    rb.isKinematic = true;
-                    rb.interpolation = RigidbodyInterpolation.None;
+                    VesselBodyHoldTable.Instance.AcquireOrTransfer(rb, boat, entry.BoatIndex, BodyHoldOwner.HorizonRemote);
                     entry.TookPhysics = true;
                 }
+                else if (entry.TookPhysics && rb != null)
+                {
+                    VesselBodyHoldTable.Instance.AcquireOrTransfer(rb, boat, entry.BoatIndex, BodyHoldOwner.HorizonRemote);
+                }
 
-                float age = Mathf.Clamp(now - entry.RecvUnscaledTime, 0f, 1.5f);
-                Vector3 localPos = CoordSpace.RealToLocal(entry.RealPos + entry.RealVel * age);
-                Transform target = rb != null ? rb.transform : boat;
+                float age = entry.FrozenExtrapolation ? 0f : Mathf.Clamp(now - entry.RecvUnscaledTime, 0f, 1.5f);
+                Vector3 localPos = CoordSpace.RealToLocal(entry.RealPos + (entry.FrozenExtrapolation ? Vector3.zero : entry.RealVel * age));
                 entry.TargetTransform = target;
                 entry.Hull = boat;
                 bool firstPlace = !entry.Snapped;
-                if (firstPlace)
+                if (firstPlace || dt > 0f)
                 {
-                    target.SetPositionAndRotation(localPos, entry.Rot);
+                    // Interpolate the unshifted pose. The rendered Y never feeds the next sample.
+                    Vector3 previous = target.position;
+                    previous.y = entry.LogicalY;
+                    float blend = firstPlace ? 1f : 1f - Mathf.Exp(-6f * dt);
+                    Vector3 logical = firstPlace ? localPos : Vector3.Lerp(previous, localPos, blend);
+                    entry.LogicalY = logical.y;
+                    float offset = OceanSurfaceEvaluator.ComputeVisualYOffset(logical, entry.SimWaveY, isLocalBoat: false);
+                    entry.VisualYOffset = firstPlace ? offset :
+                        Mathf.Lerp(entry.VisualYOffset, offset, 1f - Mathf.Exp(-8f * dt));
+                    logical.y += entry.VisualYOffset;
+                    target.SetPositionAndRotation(logical, firstPlace ? entry.Rot : Quaternion.Slerp(target.rotation, entry.Rot, blend));
                     entry.Snapped = true;
-                }
-                else if (dt > 0f)
-                {
-                    float blend = 1f - Mathf.Exp(-6f * dt);
-                    target.SetPositionAndRotation(
-                        Vector3.Lerp(target.position, localPos, blend),
-                        Quaternion.Slerp(target.rotation, entry.Rot, blend));
                 }
                 ApplyCompactSails(entry, boat, dt, firstPlace);
                 BoatSync.SnapDetachedAnchorIfStretched(boat, target);
@@ -195,23 +233,25 @@ namespace SailwindCoop.Sync
             _stale.Clear();
         }
 
-        private static bool HoldStaleGhost(FarEntry entry)
+        private bool HoldStaleGhost(FarEntry entry)
         {
             if (!entry.TookPhysics || entry.Rb == null) return false;
-            if (entry.PhysSwitcher != null && entry.PhysSwitcher.enabled)
-                entry.PhysSwitcher.enabled = false;
-            if (!entry.Rb.isKinematic) entry.Rb.isKinematic = true;
+            RestoreLogicalY(entry);
+            VesselBodyHoldTable.Instance.TransferIfOwnedBy(entry.Rb, BodyHoldOwner.HorizonRemote, entry.BoatIndex, BodyHoldOwner.HorizonIdle);
+            entry.FrozenExtrapolation = true;
             entry.Snapped = false;
+            _lifecycle?.NotifyFarStreamIdle(entry.BoatIndex);
             return true;
         }
 
         internal void ReleasePhysicsForScopedNear(ushort boatIndex)
         {
-            // The horizon replica restores its saved native physics flags on
-            // removal. Do it before a near owner captures those flags. The
-            // optional visual-only proxy never held physics; leave it to its
-            // existing visual handoff.
-            if (_visual == null) Remove(boatIndex);
+            // Keep the underlying Rigidbody pinned in HorizonIdle rather than dropping back
+            // to vanilla dynamic physics before the near owner claims it.
+            if (_visual != null) return;
+            _releasingForScopedNear = true;
+            try { Remove(boatIndex); }
+            finally { _releasingForScopedNear = false; }
         }
 
         public void Remove(ushort boatIndex)
@@ -220,8 +260,11 @@ namespace SailwindCoop.Sync
             _nextCloneInstantiateRetry.Remove(boatIndex);
             if (_entries.TryGetValue(boatIndex, out FarEntry existing))
             {
-                RestorePhysics(existing);
+                bool handedToNear = _releasingForScopedNear || (_authority != null &&
+                    (_authority.SimulatesBoat(boatIndex) || _authority.DrivesRemoteBoat(boatIndex)));
+                RestorePhysics(existing, keepKinematicHold: handedToNear);
                 _entries.Remove(boatIndex);
+                if (!handedToNear) _lifecycle?.NotifyFarStreamIdle(boatIndex);
             }
         }
 
@@ -229,15 +272,30 @@ namespace SailwindCoop.Sync
         {
             if (_visual != null) { _visual.Clear(); return; }
             foreach (var entry in _entries.Values)
-                RestorePhysics(entry);
+                RestorePhysics(entry, keepKinematicHold: false);
             _entries.Clear();
             _nextCloneInstantiateRetry.Clear();
             _stale.Clear();
         }
 
-        private static void RestorePhysics(FarEntry entry)
+        private static void ReleaseToIdle(FarEntry entry) => RestorePhysics(entry, keepKinematicHold: true);
+
+        private static void RestoreLogicalY(FarEntry entry)
         {
-            if (entry == null || !entry.TookPhysics) return;
+            if (entry.VisualYOffset == 0f) return;
+            if (entry.TargetTransform != null)
+            {
+                var pos = entry.TargetTransform.position;
+                pos.y = entry.LogicalY;
+                entry.TargetTransform.position = pos;
+            }
+            entry.VisualYOffset = 0f;
+        }
+
+        private static void RestorePhysics(FarEntry entry, bool keepKinematicHold = false)
+        {
+            if (entry == null) return;
+            RestoreLogicalY(entry);
             entry.TookPhysics = false;
             entry.Snapped = false;
             entry.Ropes = null;
@@ -245,13 +303,17 @@ namespace SailwindCoop.Sync
             if (entry.Rb != null)
             {
                 BoatSync.SnapDetachedAnchorIfStretched(entry.Hull, entry.TargetTransform);
-                entry.Rb.isKinematic = entry.PrevKinematic;
-                entry.Rb.interpolation = entry.PrevInterp;
+                if (keepKinematicHold)
+                {
+                    VesselBodyHoldTable.Instance.TransferIfOwnedBy(entry.Rb, BodyHoldOwner.HorizonRemote, entry.BoatIndex, BodyHoldOwner.HorizonIdle);
+                }
+                else if (VesselBodyHoldTable.Instance.IsHeldBy(entry.Rb, BodyHoldOwner.HorizonRemote) ||
+                         VesselBodyHoldTable.Instance.IsHeldBy(entry.Rb, BodyHoldOwner.HorizonIdle))
+                {
+                    VesselBodyHoldTable.Instance.ReleaseToNative(entry.Rb);
+                }
             }
-            if (entry.PhysSwitcher != null)
-                entry.PhysSwitcher.enabled = entry.PrevSwitcherEnabled;
             entry.Rb = null;
-            entry.PhysSwitcher = null;
             entry.TargetTransform = null;
             entry.Hull = null;
         }
@@ -299,16 +361,6 @@ namespace SailwindCoop.Sync
                 if (rb != null) return rb;
             }
             return null;
-        }
-
-        private static Behaviour FindSwitcher(Rigidbody rb, Transform boat)
-        {
-            if (_physSwitcherType == null)
-                _physSwitcherType = System.Type.GetType("BoatPhysicsSwitcher, Assembly-CSharp");
-            if (_physSwitcherType == null) return null;
-            Component found = rb != null ? rb.GetComponent(_physSwitcherType) : null;
-            if (found == null && boat != null) found = boat.GetComponentInChildren(_physSwitcherType, true);
-            return found as Behaviour;
         }
     }
 }

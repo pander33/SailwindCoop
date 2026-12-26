@@ -141,6 +141,7 @@ namespace SailwindCoop.WorldServer
                     if (_host.SessionsByNetIdInternal.TryGetValue(cBubble.MemberNetIds[i], out WorldClientSession mSess))
                         _host.TransportInternal.SendToPeer(mSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, hCommit);
                 }
+                _host.BroadcastDeckFenceState(cBubble, vessel.BoatIndex, vessel.Generation, fenced: false);
                 _host.FlushCommittedBeltWithdrawals(cBubble, pending, vessel);
             }
         }

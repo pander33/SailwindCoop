@@ -1664,6 +1664,7 @@ internal static partial class Program
             SupportHistoryTests.Run(Test, Assert);
             ModCompatTests.Run(Test, Assert);
             HandoffProductionTests.Run(Test, Assert, GameAssemblyPath());
+            VesselLifecycleAndOceanTests.Run(Test, Assert);
             Test("pump visual smooths packet bursts and plays exactly the received rotation", () => {
                 var motion = new PumpVisualMotion();
                 double oldRemaining = 0, oldChange = 0, newChange = 0, total = 0;

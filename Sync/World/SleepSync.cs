@@ -329,6 +329,7 @@ namespace SailwindCoop.Sync
 			// What is left of the game's coroutines must not run later: it would take the fee and
 			// give control back over whatever the player is doing then.
 			RecoveryPatches.Cancel();
+			VesselRelocationRunner.Cancel();
 			GameState.recovering = false;
 			if (global::Sleep.instance != null && global::Sleep.instance.recoveryText != null)
 				global::Sleep.instance.recoveryText.text = "";
@@ -432,7 +433,7 @@ namespace SailwindCoop.Sync
 				flags |= SleepPresenceMsg.Timeskip;
 			if (Sun.sun != null && Sun.sun.localTime >= 7f && Sun.sun.localTime < 10f)
 				flags |= SleepPresenceMsg.MorningWindow;
-			if (SessionGateway.IsDedicatedActive && !ClientAsleep && !GameState.recovering && IsLocalAfk)
+			if (SessionGateway.IsDedicatedActive && !ClientAsleep && !GameState.recovering && !RecoveryPatches.PassingOutInPlace && IsLocalAfk)
 				flags |= SleepPresenceMsg.Afk;
 			return flags;
 		}
@@ -497,6 +498,24 @@ namespace SailwindCoop.Sync
 			PlayerNeeds.water = before.Water;
 			PlayerNeeds.protein = before.Protein;
 			PlayerNeeds.vitamins = before.Vitamins;
+		}
+
+		internal void CancelForPassOut()
+		{
+			var behaviour = CoopBehaviour.Instance;
+			if (_fade != null && behaviour != null)
+			{
+				try { behaviour.StopCoroutine(_fade); } catch { }
+			}
+			_fade = null;
+			if (_personal)
+			{
+				_personal = false;
+				_recovery = false;
+				GameState.sleepingInTavern = false;
+				global::Sleep.timeskipSleep = false;
+				_presenceAt = PresencePeriod;
+			}
 		}
 
 		internal void EndSoloSleepForRejoin()

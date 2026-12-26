@@ -523,6 +523,97 @@ namespace ProtocolSmoke
                 failures.Add("Exact offer status must bind the active generation, recipient and timeout");
         }
 
+        private static void TestDeckFenceAndAnchorWire(List<string> failures)
+        {
+            void Assert(bool cond, string msg) { if (!cond) failures.Add("Protocol " + Protocol.Version + ": " + msg); }
+
+            // 1. BubbleAssignMsg FencedBoatIndices validated against Simulated U Slaved
+            var memberAssign = new BubbleAssignMsg
+            {
+                BubbleId = 1, BubbleEpoch = 8, LeaderNetId = 2, Reason = BubbleAssignReason.Merge,
+                MemberNetIds = new uint[] { 2, 3 },
+                SimulatedBoatIndices = Array.Empty<ushort>(),
+                SlavedBoatIndices = new ushort[] { 10, 1000 },
+                PendingHandoverBoatIndices = Array.Empty<ushort>(),
+                ProducerFeatures = ModFeatures.RandomEncounters,
+                FencedBoatIndices = new ushort[] { 1000 },
+            };
+            byte[] rawAssign = Protocol.Write(memberAssign).CopyData();
+            var decAssign = Protocol.ReadBody(MsgType.BubbleAssign, new NetDataReader(rawAssign, 1, rawAssign.Length)) as BubbleAssignMsg;
+            Assert(decAssign != null && decAssign.FencedBoatIndices != null &&
+                decAssign.FencedBoatIndices.Length == 1 && decAssign.FencedBoatIndices[0] == 1000 &&
+                decAssign.PendingHandoverBoatIndices != null && decAssign.PendingHandoverBoatIndices.Length == 0,
+                "member FencedBoatIndices must round-trip while leader PendingHandoverBoatIndices stays empty");
+
+            // Invalid FencedBoatIndices (not in Simulated U Slaved) must fail serialization
+            bool threw = false;
+            try
+            {
+                Protocol.Write(new BubbleAssignMsg
+                {
+                    BubbleId = 1, BubbleEpoch = 8, LeaderNetId = 2,
+                    SlavedBoatIndices = new ushort[] { 10 },
+                    FencedBoatIndices = new ushort[] { 999 },
+                });
+            }
+            catch { threw = true; }
+            Assert(threw, "FencedBoatIndices outside Simulated U Slaved must be rejected");
+
+            // 2. DeckFenceWire FenceState & ItemRequestRejected round-trip + truncation rejection
+            var fenceEnv = DeckFenceWire.EncodeFenceState(new DeckFenceStateFrame(1, 8, 1000, 2, false));
+            byte[] fenceBytes = Protocol.Write(fenceEnv).CopyData();
+            var fenceDec = Protocol.ReadBody(MsgType.BubbleControlEnvelope, new NetDataReader(fenceBytes, 1, fenceBytes.Length)) as BubbleControlEnvelopeMsg;
+            Assert(DeckFenceWire.TryReadFenceState(fenceDec, out var f) &&
+                f.BubbleId == 1 && f.BubbleEpoch == 8 && f.BoatIndex == 1000 && f.Generation == 2 && !f.Fenced,
+                "DeckFenceState must round-trip cleanly");
+
+            var rejEnv = DeckFenceWire.EncodeItemRequestRejected(new ItemRequestRejectedFrame(
+                42, 1191441931, ItemAction.Drop, 1000, 1, 8, ItemRejectReason.HandoverFence));
+            byte[] rejBytes = Protocol.Write(rejEnv).CopyData();
+            var rejDec = Protocol.ReadBody(MsgType.BubbleControlEnvelope, new NetDataReader(rejBytes, 1, rejBytes.Length)) as BubbleControlEnvelopeMsg;
+            Assert(DeckFenceWire.TryReadItemRequestRejected(rejDec, out var rj) &&
+                rj.RequestId == 42 && rj.InstanceId == 1191441931 && rj.Action == ItemAction.Drop &&
+                rj.BoatIndex == 1000 && rj.Reason == ItemRejectReason.HandoverFence,
+                "ItemRequestRejected must round-trip cleanly");
+
+            // 3. AnchorSnapshotDto v2 with pose round-trip
+            var snap = new VesselHandoverSnapshotMsg
+            {
+                HandoverId = 9, NewEpoch = 8, BoatIndex = 1000, Generation = 2, Tick = 5000L,
+                RealPos = new UnityEngine.Vector3(10f, 0f, 20f), Rot = UnityEngine.Quaternion.identity,
+                Anchor = new AnchorSnapshotDto
+                {
+                    Set = false, Held = false, CurrentLength = 0.25f, HasPose = true,
+                    Frame = CoordFrame.World,
+                    Pos = new UnityEngine.Vector3(12f, -3.5f, 24f),
+                    Rot = UnityEngine.Quaternion.identity,
+                },
+            };
+            byte[] snapBytes = Protocol.Write(snap).CopyData();
+            var snapDec = Protocol.ReadBody(MsgType.VesselHandoverSnapshot, new NetDataReader(snapBytes, 1, snapBytes.Length)) as VesselHandoverSnapshotMsg;
+            Assert(snapDec != null && snapDec.Anchor.HasPose && snapDec.Anchor.Frame == CoordFrame.World &&
+                Math.Abs(snapDec.Anchor.Pos.y - (-3.5f)) < 1e-4f,
+                "AnchorSnapshotDto v2 live pose must round-trip");
+
+            // 4. BoatStateMsg & FarBoatStateMsg SimWaveYmm encoding/decoding
+            Assert(BoatStateMsg.EncodeSimWaveY(float.NaN) == 0 &&
+                BoatStateMsg.EncodeSimWaveY(float.PositiveInfinity) == 0 &&
+                BoatStateMsg.EncodeSimWaveY(50f) == 32000 &&
+                BoatStateMsg.EncodeSimWaveY(-50f) == -32000 &&
+                Math.Abs(BoatStateMsg.DecodeSimWaveY(BoatStateMsg.EncodeSimWaveY(-1.425f)) - (-1.425f)) < 0.002f,
+                "SimWaveY fixed-point codec must clamp extremes and preserve millimeter precision");
+
+            var bs = new BoatStateMsg { NetId = 3, BoatIndex = 1000, Tick = 100, SimWaveYmm = BoatStateMsg.EncodeSimWaveY(1.234f) };
+            byte[] bsBytes = Protocol.Write(bs).CopyData();
+            var bsDec = Protocol.ReadBody(MsgType.BoatState, new NetDataReader(bsBytes, 1, bsBytes.Length)) as BoatStateMsg;
+            Assert(bsDec != null && bsDec.SimWaveYmm == 1234, "BoatStateMsg SimWaveYmm must round-trip");
+
+            var fbs = new FarBoatStateMsg { BoatIndex = 10, Generation = 1, Tick = 200, SimWaveYmm = BoatStateMsg.EncodeSimWaveY(-2.345f) };
+            byte[] fbsBytes = Protocol.Write(fbs).CopyData();
+            var fbsDec = Protocol.ReadBody(MsgType.FarBoatState, new NetDataReader(fbsBytes, 1, fbsBytes.Length)) as FarBoatStateMsg;
+            Assert(fbsDec != null && fbsDec.SimWaveYmm == -2345, "FarBoatStateMsg SimWaveYmm must round-trip");
+        }
+
         private static int Main(string[] args)
         {
             var failures = new List<string>();
@@ -530,7 +621,8 @@ namespace ProtocolSmoke
             DeckChartEditRetryTests.Run(failures);
             NativeShelfCheckoutWireTests.Run(failures);
             int wireVersion = Protocol.Version;
-            if (wireVersion != 149) failures.Add("the WorldServer protocol is 149");
+            if (wireVersion != 151) failures.Add("the WorldServer protocol is 151");
+            TestDeckFenceAndAnchorWire(failures);
             TestLegacyCharacterWire(failures);
             DedicatedProtocol143Tests.Run(failures);
             BaselineWireGoldens.Run(failures);

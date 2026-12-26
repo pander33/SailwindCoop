@@ -204,6 +204,34 @@ namespace SailwindCoop.WorldServer
                 Clusterer.ResetPlayerBubbleAffinity(session.NetId);
         }
 
+        private void ApplyPlayerAboardVesselTeleport(PlayerRecord pr, WorldClientSession session, VesselRecord vr, RecoveryShorePlacement shore, Vector3 vesselRealPos, long logicNowMs)
+        {
+            if (pr != null)
+            {
+                if (pr.SupportKind != SupportAnchorKind.Vessel || pr.SupportVesselId != vr.VesselId)
+                {
+                    pr.SupportPos = new Vector3(0f, 1.8f, 0f);
+                    pr.SupportRot = Quaternion.identity;
+                }
+                pr.SupportKind = SupportAnchorKind.Vessel;
+                pr.SupportVesselId = vr.VesselId;
+                pr.SupportBoatIndex = vr.BoatIndex;
+                pr.SupportSceneKey = shore.SceneKey;
+                pr.LastVisitedPort = shore.PortIndex;
+            }
+            session.AdvancePlayerPoseEpoch();
+            session.AboardBoatIndex = vr.BoatIndex;
+            session.Routing.RealPos = vesselRealPos;
+            session.HasMirrorPose = false;
+            session.PendingTeleportVesselId = Guid.Empty;
+            session.PendingTeleportGeneration = 0;
+            session.PendingTeleportGuardUntilMs = logicNowMs + 4000L;
+            session.PendingTeleportTargetPos = vesselRealPos;
+            session.PendingTeleportTargetBoatIndex = vr.BoatIndex;
+            if (session.NetId != 0u)
+                Clusterer.ResetPlayerBubbleAffinity(session.NetId);
+        }
+
         internal const string LegacyRescueUnavailable = "Legacy recovery is disabled in this experimental durable rescue world.";
         private bool RequiresDurableRescue => (Database.RequiredDurableFeatures & DurableWorldFeatures.RescueV1) != 0;
 
@@ -239,7 +267,10 @@ namespace SailwindCoop.WorldServer
             }
 
             var shore = new RecoveryShorePlacement(port);
-            if (req.Mode != RecoverVesselRequestMsg.ModePlayerAndVessel || req.BoatIndex == 0)
+            short destPortIndex = (port.PortIndex >= 0 && port.PortIndex <= short.MaxValue) ? (short)port.PortIndex : (short)-1;
+            bool stayAboardRequested = req.Mode == RecoverVesselRequestMsg.ModePlayerAndVesselAboard;
+            bool moveVesselRequested = req.Mode == RecoverVesselRequestMsg.ModePlayerAndVessel || stayAboardRequested;
+            if (!moveVesselRequested || req.BoatIndex == 0)
             {
                 ApplyPlayerShoreRecovery(pr, session, shore, logicNowMs);
                 StepClustering(logicNowMs, forceRun: true);
@@ -249,6 +280,8 @@ namespace SailwindCoop.WorldServer
                     Kind = VesselLifecycleStateMsg.KindRecoveredVesselTeleport,
                     RequestId = req.ClientRequestId,
                     PoseEpoch = session.PlayerPoseEpoch,
+                    RecoveryFlags = VesselLifecycleStateMsg.RecoveryFlagNone,
+                    DestinationPortIndex = destPortIndex,
                     Succeeded = true,
                     BoatIndex = 0,
                     RealPos = shore.RealPos,
@@ -333,6 +366,9 @@ namespace SailwindCoop.WorldServer
                     Kind = VesselLifecycleStateMsg.KindRecoveredVesselTeleport,
                     RequestId = req.ClientRequestId,
                     PoseEpoch = session.PlayerPoseEpoch,
+                    RecoveryFlags = VesselLifecycleStateMsg.RecoveryFlagNone,
+                    DestinationPortIndex = destPortIndex,
+                    RealPos = shore.RealPos,
                     Succeeded = false,
                     ErrorReason = "Recovered player; left boat with \"" + SanitizeForLog(blockingOther.PlayerName, 40) + "\" aboard.",
                     BoatIndex = req.BoatIndex,
@@ -357,7 +393,28 @@ namespace SailwindCoop.WorldServer
             VesselRecoveryPlan plan = VesselRecoveryPlanner.PlanMovement(Database, shore, vr, placement);
             // Protocol 143's ClientRequestId only correlates the current UI request. It is not
             // a durable operation key. Do not write a new required WAL format on this legacy path.
-            ApplyPlayerShoreRecovery(pr, session, plan.Shore, logicNowMs);
+            HashSet<uint> riders = null;
+            if (stayAboardRequested)
+            {
+                ApplyPlayerAboardVesselTeleport(pr, session, vr, plan.Shore, plan.Placement.RealPos, logicNowMs);
+                riders = new HashSet<uint> { session.SessionId };
+                if (adminOverride)
+                {
+                    foreach (var other in _sessionsById.Values)
+                    {
+                        if (other == null || other.SessionId == session.SessionId) continue;
+                        if (other.Stage != PeerJoinStage.Playing && other.Stage != PeerJoinStage.WaitingCatchUpAck) continue;
+                        if (other.AboardBoatIndex != vr.BoatIndex) continue;
+                        Database.Players.TryGetValue(other.PlayerId, out PlayerRecord otherPr);
+                        ApplyPlayerAboardVesselTeleport(otherPr, other, vr, plan.Shore, plan.Placement.RealPos, logicNowMs);
+                        riders.Add(other.SessionId);
+                    }
+                }
+            }
+            else
+            {
+                ApplyPlayerShoreRecovery(pr, session, plan.Shore, logicNowMs);
+            }
             InvalidateRefitLeasesForBoat(plan.BoatIndex);
             ResetVesselPoseHead(plan.BoatIndex);
 
@@ -374,21 +431,29 @@ namespace SailwindCoop.WorldServer
             foreach (ActiveBubble bubble in Clusterer.CurrentBubbles.Values)
                 bubble?.SimulatedBoatIndices.Remove(vr.BoatIndex);
 
-            vr.WaterLevel = 0f;
+            if (!adminOverride || vr.WaterLevel >= 0.99f)
+                vr.WaterLevel = 0f;
             vr.Generation = plan.NextGeneration;
             vr.SuppressPoseUpdatesUntilLogicMs = logicNowMs + 3000L;
 
             VesselSpawnService.ApplySpawnPlacement(vr, plan.Placement);
 
+            byte baseFlags = plan.Placement.UsedPierBerth
+                ? VesselLifecycleStateMsg.RecoveryFlagUsedPierBerth
+                : VesselLifecycleStateMsg.RecoveryFlagNone;
             VesselManifestDto manifest = BuildVesselManifest(vr);
             foreach (var s in _sessionsById.Values)
             {
                 if (s.Stage != PeerJoinStage.Playing && s.Stage != PeerJoinStage.WaitingCatchUpAck) continue;
+                bool isRider = riders != null && riders.Contains(s.SessionId);
+                byte peerFlags = (byte)(baseFlags | (isRider ? VesselLifecycleStateMsg.RecoveryFlagStayAboard : 0));
                 _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
                 {
                     Kind = VesselLifecycleStateMsg.KindRecoveredVesselTeleport,
-                    PoseEpoch = s.SessionId == session.SessionId ? session.PlayerPoseEpoch : 0u,
+                    PoseEpoch = (s.SessionId == session.SessionId || isRider) ? s.PlayerPoseEpoch : 0u,
                     RequestId = s.SessionId == session.SessionId ? req.ClientRequestId : 0u,
+                    RecoveryFlags = peerFlags,
+                    DestinationPortIndex = destPortIndex,
                     Succeeded = true,
                     BoatIndex = vr.BoatIndex,
                     VesselId = vr.VesselId,
@@ -401,7 +466,7 @@ namespace SailwindCoop.WorldServer
             StepClustering(logicNowMs, forceRun: true);
             BroadcastCrewRosterToAllPlaying();
             EmitLog("[World] Recovered player \"" + SanitizeForLog(session.PlayerName) + "\" and vessel #" + vr.BoatIndex +
-                " to " + port.Name + ".");
+                " to " + port.Name + (stayAboardRequested ? " (aboard)." : "."));
         }
 
         private void BroadcastHouseOwnershipSyncToAll(uint requestId, uint requesterSessionId, ushort focusSceneIdx = 0)

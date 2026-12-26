@@ -290,7 +290,7 @@ namespace SailwindCoop.Runtime
             Bootstrap = new ClientBootstrapSynthesizer { NativeProjectionError = CheckNativeProjection };
             Bubbles = new BubbleClientController(_authority, _boats, () => JoinTicket);
             Handovers = new VesselHandoverClient(_authority, _boats, Bubbles);
-            FarBoats = new FarBoatRenderer(_authority);
+            FarBoats = new FarBoatRenderer(_authority, Bubbles.Lifecycle);
             WaveSlewer = new CrestPhaseSlewer(clock);
             Modules = new DedicatedModuleRegistry(msg => Plugin.Logger?.LogWarning(msg));
             ItemLedger = new ClientItemLedger();

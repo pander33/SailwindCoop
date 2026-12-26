@@ -78,7 +78,8 @@ namespace SailwindCoop.Sync
         {
             if (boat == BoatLocator.NoBoat || !HasLiveBoatAssignment(runtime)) return false;
             if (runtime.Authority.SimulatesBoat(boat) ||
-                (runtime.Authority.DrivesRemoteBoat(boat) && runtime.Boats?.Drives(hull) == true)) return true;
+                (runtime.Authority.DrivesRemoteBoat(boat) && runtime.Boats?.Drives(hull) == true) ||
+                (!ReferenceEquals(hull, null) && runtime.Dedicated?.FarBoats?.DrivesHull(hull) == true)) return true;
             var teleport = runtime.Teleport;
             return teleport?.JoiningCrewVessel == true &&
                 runtime.Dedicated.Bubbles.TryGetKnownVesselState(boat, out var target) && target != null &&
@@ -168,6 +169,26 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private static bool CanStageCargoWake(CoopBehaviour runtime, Rigidbody body)
+        {
+            if (body == null || !HasLiveBoatAssignment(runtime) || !runtime.Authority.IsBubbleLeader ||
+                !runtime.Dedicated.SupportsScopedAuthorityV1) return false;
+            // Only wake BoatLocalItems beyond 1000m when this exact body is positively pinned in Staging.
+            if (!VesselBodyHoldTable.Instance.IsPinnedForStaging(body)) return false;
+            var rig = body.transform;
+            var boats = BoatLocator.FindAllBoats();
+            for (int i = 0; i < boats.Count; i++)
+            {
+                Transform hull = boats[i];
+                if (hull == null || (hull != rig && !hull.IsChildOf(rig)) || BoatSync.FindBody(hull) != body) continue;
+                ushort boat = BoatLocator.IndexOf(hull);
+                if (boat != BoatLocator.NoBoat && runtime.Authority.IsScopedLeasePending(boat) &&
+                    VesselBodyHoldTable.Instance.IsPinnedForStaging(body, boat))
+                    return true;
+            }
+            return false;
+        }
+
         private static void PostDistanceCheck(BoatHorizon __instance, Rigidbody ___rigidbody)
         {
             try
@@ -177,7 +198,12 @@ namespace SailwindCoop.Sync
                     GameState.currentlyLoading) return;
                 // The native UpdateKinematic reads this flag and can make its cached body dynamic.
                 // A teleport or a visible replica may wake SetActive, never this physics flag.
-                if (CanAuthorBodyPhysics(runtime, ___rigidbody)) __instance.closeToPlayer = true;
+                // Staging cargo wake is permitted only while VesselBodyHoldTable positively pins the body.
+                if (CanAuthorBodyPhysics(runtime, ___rigidbody) || CanStageCargoWake(runtime, ___rigidbody))
+                {
+                    __instance.closeToPlayer = true;
+                    NpcBoatPatches.ClearCooldown(__instance);
+                }
             }
             catch (Exception e)
             {

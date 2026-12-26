@@ -564,6 +564,7 @@ namespace SailwindCoop.WorldServer
                 { "spawnPolicy", config.NormalizedSpawnPolicy },
                 { "allowCrewVesselTeleport", config.AllowCrewVesselTeleport },
                 { "lockVesselsToCrew", config.LockVesselsToCrew },
+                { "passOutRecoverToPort", config.PassOutRecoverToPort },
                 { "sharedWallet", config.IsSingleCrewMode },
                 { "allowSteamFriendJoin", config.AllowSteamFriendJoin },
                 { "hasPasscode", !string.IsNullOrEmpty(config.Passcode) },

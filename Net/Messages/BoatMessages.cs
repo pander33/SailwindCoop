@@ -17,6 +17,18 @@ namespace SailwindCoop.Net
         public Vector3 RealPos;   // CoordSpace.LocalToReal(boat.position)
         public Quaternion Rot;    // boat world rotation
         public Vector3 RealVel;   // real-space velocity for extrapolation (may be zero)
+        public short SimWaveYmm; // leader's mean Crest vertical wave displacement at force points (mm)
+
+        public static short EncodeSimWaveY(float meters)
+        {
+            if (float.IsNaN(meters) || float.IsInfinity(meters)) return 0;
+            float mm = meters * 1000f;
+            if (mm > 32000f) return 32000;
+            if (mm < -32000f) return -32000;
+            return (short)System.Math.Round(mm);
+        }
+
+        public static float DecodeSimWaveY(short mm) => mm * 0.001f;
 
         public MsgType Type => MsgType.BoatState;
 
@@ -28,6 +40,7 @@ namespace SailwindCoop.Net
             w.PutVector3(RealPos);
             w.PutQuaternion(Rot);
             w.PutVector3(RealVel);
+            w.Put(SimWaveYmm);
         }
 
         public void Deserialize(NetDataReader r)
@@ -38,6 +51,7 @@ namespace SailwindCoop.Net
             RealPos = r.GetVector3();
             Rot = r.GetQuaternion();
             RealVel = r.GetVector3();
+            SimWaveYmm = r.GetShort();
         }
     }
 

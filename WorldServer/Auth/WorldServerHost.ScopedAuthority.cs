@@ -152,6 +152,7 @@ namespace SailwindCoop.WorldServer
                             Succeeded = true
                         });
             StepClustering(logicNowMs, forceRun: true);
+            SyncCurrentDeckFenceStatesToSession(session);
             // The first verified join can replace a provisional route while
             // clustering, before any Playing data can enter this dispatch.
             // That is not a revocation of a previously usable unbound lane.

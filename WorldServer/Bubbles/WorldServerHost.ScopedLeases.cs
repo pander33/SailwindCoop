@@ -9,6 +9,9 @@ namespace SailwindCoop.WorldServer
     public sealed partial class WorldServerHost
     {
         private readonly Dictionary<ushort, ScopedLease> _scopedLeases = new Dictionary<ushort, ScopedLease>();
+        // A grant admits the new producer. Member item requests have to wait for its
+        // first stamped sample, otherwise they can reach a still-staged Unity body.
+        private readonly Dictionary<ushort, ScopedLease> _deckAwaitingPose = new Dictionary<ushort, ScopedLease>();
         private const long ScopedLeaseBackoffMs = 30_000;
 
         private bool ScopedLeaseStillOwns(VesselRecord vessel, ActiveBubble bubble)
@@ -43,6 +46,10 @@ namespace SailwindCoop.WorldServer
                 !ScopedLeaseStillOwns(v, bubble);
         }
 
+        // Controls can resume on grant. Deck requests additionally need the first stamped pose.
+        private bool DeckFenceActive(ushort boat) =>
+            _deckAwaitingPose.ContainsKey(boat) || ScopedDeckAssignmentPending(boat);
+
         private bool ScopedMayRouteBoatMessage(WorldClientSession s, MsgType type, INetMessage msg)
         {
             if (msg is BoatStateMsg pose)
@@ -63,9 +70,33 @@ namespace SailwindCoop.WorldServer
                     : !ScopedDeckAssignmentPending(layout.LayoutBoat);
             }
             if (msg is ItemRequestMsg item)
-                return !IsDeckAuthorityPending(item.Frame == CoordFrame.Boat ? item.BoatIndex : (ushort)0,
-                    (uint)System.Math.Max(0, item.InstanceId), (uint)System.Math.Max(0, item.CrateId));
+                return !DeckRequestFrozen(item);
             return true;
+        }
+
+        private bool DeckRequestFrozen(ItemRequestMsg item)
+        {
+            ushort boat = item.Frame == CoordFrame.Boat ? item.BoatIndex : (ushort)0;
+            uint id = (uint)Math.Max(0, item.InstanceId), parent = (uint)Math.Max(0, item.CrateId);
+            return IsDeckAuthorityPending(boat, id, parent) || (_deckAwaitingPose.Count != 0 &&
+                (_deckAwaitingPose.ContainsKey(boat) || DeckItemAwaitingPose(id) || DeckItemAwaitingPose(parent)));
+        }
+
+        private bool DeckItemAwaitingPose(uint id)
+        {
+            // Same custody boundary as HasPendingDeckAnchor, including nested crates.
+            for (int depth = 0; id != 0 && depth < 8; depth++)
+            {
+                if (!Database.Items.TryGetValue(id, out var item) || item == null ||
+                    item.Placement == ItemPlacementKind.PlayerHand || item.Placement == ItemPlacementKind.PlayerBelt)
+                    return false;
+                if (item.ParentItemId == 0)
+                    return (item.Placement == ItemPlacementKind.VesselDeck || item.Placement == ItemPlacementKind.Container ||
+                        item.Placement == ItemPlacementKind.Fixture) &&
+                        Database.Vessels.TryGetValue(item.VesselId, out var vessel) && _deckAwaitingPose.ContainsKey(vessel.BoatIndex);
+                id = item.ParentItemId;
+            }
+            return false;
         }
 
         private bool MatchesScopedPoseOrigin(WorldClientSession s, ushort boat, ScopedPoseStamp stamp) =>
@@ -86,6 +117,20 @@ namespace SailwindCoop.WorldServer
                     : decoded is BubbleCheckpointMsg cp && VerifyScopedCheckpoint(s, cp, stamps);
             if (!valid) return false;
             payload = body; // Server relays and old decoders only see the canonical body.
+            // Open before replaying the belt sequence, which re-enters normal request routing.
+            if (_deckAwaitingPose.Count != 0)
+                foreach (var stamp in stamps)
+                {
+                    if (!_deckAwaitingPose.TryGetValue(stamp.Boat, out var waiting) ||
+                        !_scopedLeases.TryGetValue(stamp.Boat, out var current) ||
+                        !stamp.Matches(current) || current.Transfer != waiting.Transfer ||
+                        !current.Holder.Equals(waiting.Holder) || current.Vessel != waiting.Vessel ||
+                        current.Bubble != waiting.Bubble || current.Epoch != waiting.Epoch ||
+                        !Clusterer.CurrentBubbles.TryGetValue(current.Bubble, out var bubble)) continue;
+                    // A paid paint/repair can advance generation on this same authenticated transfer.
+                    _deckAwaitingPose.Remove(stamp.Boat);
+                    BroadcastDeckFenceState(bubble, stamp.Boat, current.Generation, fenced: false);
+                }
             if (_scopedBeltAwaitingPose.Count != 0)
                 foreach (var stamp in stamps) FlushScopedBeltAfterPose(stamp);
             if (_pendingPaidShipyardPose.Count != 0)
@@ -118,6 +163,7 @@ namespace SailwindCoop.WorldServer
             if (_scopedLeases.TryGetValue(boat, out var lost) && _paidMaterializations.TryGetValue(lost.Vessel, out var paid))
                 paid.LostAuthoritativeRoute(lost);
             _scopedLeases.Remove(boat);
+            _deckAwaitingPose.Remove(boat);
             _scopedBeltAwaitingPose.Remove(boat);
             _pendingPaidShipyardPose.Remove(boat);
         }
@@ -278,8 +324,46 @@ namespace SailwindCoop.WorldServer
             RecordFormerLeaderQueueBarrier(s, ready);
             _pendingPaidShipyardPose.Remove(ready.Boat);
             ResetVesselPoseHead(ready.Boat); // Stamped near/far/checkpoint now belong to a new producer scope.
+            _deckAwaitingPose[ready.Boat] = ready;
             SendScopedLeaseGrant(s, ready);
             AwaitScopedBeltPose(ready, pending, bubble, vessel);
+        }
+
+        internal void BroadcastDeckFenceState(ActiveBubble bubble, ushort boat, uint generation, bool fenced)
+        {
+            if (bubble == null || boat == 0 || boat == ushort.MaxValue) return;
+            var msg = DeckFenceWire.EncodeFenceState(new DeckFenceStateFrame(
+                bubble.BubbleId, bubble.BubbleEpoch, boat, generation, fenced));
+            for (int i = 0; i < bubble.MemberNetIds.Count; i++)
+            {
+                if (!_sessionsByNetId.TryGetValue(bubble.MemberNetIds[i], out var member) ||
+                    !member.SupportsDeckHandoverFence)
+                    continue;
+                if (member.Stage == PeerJoinStage.LoadingBootstrap)
+                    EnqueueCatchUp(member, PeerExt.InteractiveChannel, msg);
+                else if (member.Stage == PeerJoinStage.Playing || member.Stage == PeerJoinStage.WaitingCatchUpAck)
+                    _transport.SendToPeer(member.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, msg);
+            }
+        }
+
+        internal void SyncCurrentDeckFenceStatesToSession(WorldClientSession session)
+        {
+            if (session == null || session.Stage != PeerJoinStage.Playing || !session.SupportsDeckHandoverFence)
+                return;
+            if (!Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out var bubble) ||
+                bubble.BubbleEpoch != session.Routing.BubbleEpoch ||
+                bubble.SimulatedBoatIndices == null || bubble.SimulatedBoatIndices.Count == 0)
+                return;
+            for (int i = 0; i < bubble.SimulatedBoatIndices.Count; i++)
+            {
+                ushort boat = bubble.SimulatedBoatIndices[i];
+                if (boat == 0 || boat == ushort.MaxValue)
+                    continue;
+                uint gen = Database.TryGetVesselByBoatIndex(boat, out var vessel) && vessel != null ? vessel.Generation : 0u;
+                var msg = DeckFenceWire.EncodeFenceState(new DeckFenceStateFrame(
+                    bubble.BubbleId, bubble.BubbleEpoch, boat, gen, fenced: DeckFenceActive(boat)));
+                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, msg);
+            }
         }
 
         private void SendScopedLeaseGrant(WorldClientSession s, ScopedLease grant) =>

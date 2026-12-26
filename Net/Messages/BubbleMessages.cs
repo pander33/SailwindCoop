@@ -936,6 +936,10 @@ namespace SailwindCoop.Net
         public ModFeatures? ProducerFeatures;
         private const byte ProducerTag = 0xD7;
 
+        // Independent member-visible handover deck fence (validated against Simulated U Slaved).
+        public ushort[] FencedBoatIndices;
+        private const byte MemberFenceTag = 0xD8;
+
         public static ModFeatures FilterRemoteFeatures(ModFeatures effective, bool negotiated, ModFeatures? producers)
         {
             // While waiting for the first assignment there is no remote producer yet.
@@ -978,6 +982,13 @@ namespace SailwindCoop.Net
                 w.Put(ProducerTag);
                 w.Put((ulong)ProducerFeatures.Value);
             }
+            if (FencedBoatIndices != null)
+            {
+                ValidateMemberFences(sim, slaved, FencedBoatIndices);
+                w.Put(MemberFenceTag);
+                w.Put((ushort)FencedBoatIndices.Length);
+                foreach (ushort boat in FencedBoatIndices) w.Put(boat);
+            }
         }
 
         private static void ValidateDeckFences(ushort[] simulated, ushort[] pending)
@@ -987,6 +998,15 @@ namespace SailwindCoop.Net
             foreach (ushort boat in pending)
                 if (Array.IndexOf(simulated, boat) < 0 || !seen.Add(boat))
                     throw new InvalidDataException("Invalid deck handover vessel.");
+        }
+
+        private static void ValidateMemberFences(ushort[] simulated, ushort[] slaved, ushort[] fenced)
+        {
+            if (fenced.Length > MaxBoats) throw new InvalidDataException("Member deck fence count exceeds limit.");
+            var seen = new System.Collections.Generic.HashSet<ushort>();
+            foreach (ushort boat in fenced)
+                if ((Array.IndexOf(simulated, boat) < 0 && Array.IndexOf(slaved, boat) < 0) || !seen.Add(boat))
+                    throw new InvalidDataException("Invalid member deck fence vessel.");
         }
 
         public void Deserialize(NetDataReader r)
@@ -1009,6 +1029,7 @@ namespace SailwindCoop.Net
             for (int i = 0; i < slavedCount; i++) SlavedBoatIndices[i] = r.GetUShort();
             PendingHandoverBoatIndices = null;
             ProducerFeatures = null;
+            FencedBoatIndices = null;
             if (r.AvailableBytes == 0) return;
             byte tag = r.GetByte();
             if (tag == DeckFenceTag)
@@ -1020,11 +1041,24 @@ namespace SailwindCoop.Net
                 if (r.AvailableBytes == 0) return;
                 tag = r.GetByte();
             }
-            if (tag != ProducerTag || r.AvailableBytes != sizeof(ulong))
+            if (tag == ProducerTag)
+            {
+                if (r.AvailableBytes < sizeof(ulong))
+                    throw new InvalidDataException("Invalid BubbleAssign extension.");
+                ModFeatures producers = (ModFeatures)r.GetULong();
+                if ((producers & ~ProducerMask) != 0) throw new InvalidDataException("Invalid bubble mod producers.");
+                ProducerFeatures = producers;
+                if (r.AvailableBytes == 0) return;
+                tag = r.GetByte();
+            }
+            if (tag != MemberFenceTag)
                 throw new InvalidDataException("Invalid BubbleAssign extension.");
-            ModFeatures producers = (ModFeatures)r.GetULong();
-            if ((producers & ~ProducerMask) != 0) throw new InvalidDataException("Invalid bubble mod producers.");
-            ProducerFeatures = producers;
+            int fencedCount = BubbleWire.ReadCheckedCount(r, MaxBoats, sizeof(ushort));
+            FencedBoatIndices = new ushort[fencedCount];
+            for (int i = 0; i < fencedCount; i++) FencedBoatIndices[i] = r.GetUShort();
+            ValidateMemberFences(SimulatedBoatIndices, SlavedBoatIndices, FencedBoatIndices);
+            if (r.AvailableBytes != 0)
+                throw new InvalidDataException("Trailing bytes in BubbleAssign extension.");
         }
     }
 
@@ -1039,6 +1073,7 @@ namespace SailwindCoop.Net
         public Quaternion Rot = Quaternion.identity;
         public Vector3 RealVel;
         public byte[] SailUnrollCompact = Array.Empty<byte>();
+        public short SimWaveYmm;
 
         public MsgType Type => MsgType.FarBoatState;
 
@@ -1051,6 +1086,7 @@ namespace SailwindCoop.Net
             w.PutQuaternion(Rot);
             w.PutVector3(RealVel);
             BubbleWire.PutBytesInt(w, SailUnrollCompact, MaxSailBytes);
+            w.Put(SimWaveYmm);
         }
 
         public void Deserialize(NetDataReader r)
@@ -1062,6 +1098,7 @@ namespace SailwindCoop.Net
             Rot = r.GetQuaternion();
             RealVel = r.GetVector3();
             SailUnrollCompact = BubbleWire.ReadBytesInt(r, MaxSailBytes);
+            SimWaveYmm = r.GetShort();
         }
     }
 
@@ -1388,22 +1425,44 @@ namespace SailwindCoop.Net
         public bool Set;
         public bool Held;
         public float CurrentLength;
+        public bool HasPose;
+        public CoordFrame Frame;
+        public Vector3 Pos;
+        public Quaternion Rot = Quaternion.identity;
 
         internal void Write(NetDataWriter w)
         {
             w.Put(Set);
             w.Put(Held);
             w.Put(CurrentLength);
+            w.Put(HasPose);
+            if (HasPose)
+            {
+                w.Put((byte)Frame);
+                w.PutVector3(Pos);
+                w.PutQuaternion(Rot);
+            }
         }
 
         internal static AnchorSnapshotDto Read(NetDataReader r)
         {
-            return new AnchorSnapshotDto
+            var dto = new AnchorSnapshotDto
             {
                 Set = r.GetBool(),
                 Held = r.GetBool(),
                 CurrentLength = r.GetFloat(),
+                HasPose = r.GetBool(),
             };
+            if (dto.HasPose)
+            {
+                byte frameRaw = r.GetByte();
+                if (frameRaw > (byte)CoordFrame.Boat)
+                    throw new InvalidDataException("Invalid AnchorSnapshotDto CoordFrame.");
+                dto.Frame = (CoordFrame)frameRaw;
+                dto.Pos = r.GetVector3();
+                dto.Rot = r.GetQuaternion();
+            }
+            return dto;
         }
     }
 
@@ -2786,6 +2845,7 @@ namespace SailwindCoop.Net
         public byte CrewMode;
         public bool AllowCrewVesselTeleport;
         public bool LockVesselsToCrew;
+        public bool PassOutRecoverToPort;
         public bool ViewerIsAdmin;
         public Guid LocalPlayerId;
         public Guid CrewId;
@@ -2866,6 +2926,7 @@ namespace SailwindCoop.Net
             }
             w.Put((ushort)applications.Length);
             foreach (var applicant in applications) (applicant ?? new CrewMemberDto()).Write(w);
+            if (PassOutRecoverToPort) w.Put((byte)1);
         }
 
         public void Deserialize(NetDataReader r)
@@ -2927,6 +2988,14 @@ namespace SailwindCoop.Net
             }
             Applications = new CrewMemberDto[BubbleWire.ReadCheckedCount(r, 16, 28)];
             for (int i = 0; i < Applications.Length; i++) Applications[i] = CrewMemberDto.Read(r);
+            PassOutRecoverToPort = false;
+            if (r.AvailableBytes > 0)
+            {
+                byte flags = r.GetByte();
+                if (flags > 1 || r.AvailableBytes != 0)
+                    throw new InvalidDataException("Invalid CrewRosterState trailing pass-out flag");
+                PassOutRecoverToPort = flags != 0;
+            }
         }
 
         private static void WriteCurrencyArray(NetDataWriter w, int[] values)

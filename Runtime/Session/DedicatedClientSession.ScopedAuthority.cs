@@ -142,6 +142,20 @@ namespace SailwindCoop.Runtime
                 // During bootstrap, buffer canonical deliveries with their
                 // exact interactive cut and replay only after scene apply.
             }
+            if (msg is BubbleControlEnvelopeMsg deckFenceEnv && DeckFenceWire.IsEnvelope(deckFenceEnv.SubType))
+            {
+                if (IsServerPeer(peer) && channel == PeerExt.InteractiveChannel && method == DeliveryMethod.ReliableOrdered)
+                {
+                    // Keep the frame behind its BubbleAssign even when a different lane
+                    // is still missing an initial or refresh barrier.
+                    if (SupportsScopedAuthorityV1 && !_joinCommitted && _joinAttempt.Pending)
+                        BufferScopedJoinPacket(type, msg, peer, channel, packetBytes);
+                    else
+                        ApplyDeckFenceEnvelope(deckFenceEnv);
+                }
+                return true;
+            }
+
             if (msg is BubbleControlEnvelopeMsg env && ScopedAuthorityWire.IsScoped(env.SubType))
             {
                 if (SupportsScopedAuthorityV1 && IsServerPeer(peer) && method == DeliveryMethod.ReliableOrdered)
@@ -201,6 +215,20 @@ namespace SailwindCoop.Runtime
             if (method != DeliveryMethod.ReliableOrdered || channel >= PeerExt.FileTransferChannel) return true;
             BufferScopedJoinPacket(type, msg, peer, channel, packetBytes);
             return true;
+        }
+
+        private void ApplyDeckFenceEnvelope(BubbleControlEnvelopeMsg env)
+        {
+            if (DeckFenceWire.TryReadFenceState(env, out var frame))
+            {
+                if (!_authority.HasBubbleAssignment || frame.BubbleId != _authority.ActiveBubbleId ||
+                    frame.BubbleEpoch != _authority.ActiveBubbleEpoch) return;
+                _authority.SetServerBoatFenced(frame.BoatIndex, frame.Fenced);
+                CoopBehaviour.Instance?.Items?.OnServerDeckFenceChanged(
+                    frame.BoatIndex, frame.BubbleId, frame.BubbleEpoch, frame.Fenced);
+            }
+            else if (DeckFenceWire.TryReadItemRequestRejected(env, out var reject))
+                CoopBehaviour.Instance?.Items?.OnServerItemRequestRejected(in reject);
         }
 
         private void BufferScopedJoinPacket(MsgType type, INetMessage msg, NetPeer peer, byte channel, int packetBytes)
@@ -334,6 +362,11 @@ namespace SailwindCoop.Runtime
                 if (deferredPostGrant != null && IsPostGrantScopedPacket(entry))
                 {
                     deferredPostGrant.Add(entry);
+                    continue;
+                }
+                if (entry.Message is BubbleControlEnvelopeMsg deck && DeckFenceWire.IsEnvelope(deck.SubType))
+                {
+                    ApplyDeckFenceEnvelope(deck);
                     continue;
                 }
                 if (entry.Message is BubbleControlEnvelopeMsg lamp && NativeLampSocketWire.IsEnvelope(lamp))

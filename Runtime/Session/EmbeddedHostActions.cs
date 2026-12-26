@@ -84,6 +84,15 @@ namespace SailwindCoop.Runtime
                 host.TrySetCanonicalWorldPaused(client, paused, out effectivePaused);
         }
 
+        internal bool TrySetPassOutRecoverToPort(bool? recoverToPort, out bool effective)
+        {
+            effective = false;
+            var host = _coop.EmbeddedHost;
+            var client = _coop.Dedicated;
+            return host != null && client != null &&
+                host.TrySetCanonicalPassOutRecoverToPort(client, recoverToPort, out effective);
+        }
+
         internal bool TryWriteCheckpoint(out long generation, out string error)
         {
             generation = 0L;

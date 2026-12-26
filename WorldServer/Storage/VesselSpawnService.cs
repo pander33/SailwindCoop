@@ -127,6 +127,8 @@ namespace SailwindCoop.WorldServer
         private static readonly WorldDatabase.StarterPierBerth[] SirenSongBerths;
         private static readonly PortBerthGroup[] SurveyedPortBerths;
         private static readonly HarbourAnchorageSpec[] SurveyedAnchorages;
+        private static readonly PortBerthGroup[] AllSurveyedPortBerths;
+        private static readonly HarbourAnchorageSpec[] AllSurveyedAnchorages;
 
         /// <summary>Total number of Sailwind ports loaded from embedded port-berths.json.</summary>
         public static int TotalCatalogPorts { get; }
@@ -140,6 +142,8 @@ namespace SailwindCoop.WorldServer
 
             var activeGroups = new List<PortBerthGroup>();
             var activeAnchorages = new List<HarbourAnchorageSpec>();
+            var allGroups = new List<PortBerthGroup>();
+            var allAnchorages = new List<HarbourAnchorageSpec>();
             var allBerthsByPort = new Dictionary<int, WorldDatabase.StarterPierBerth[]>();
 
             for (int i = 0; i < portList.Count; i++)
@@ -152,20 +156,31 @@ namespace SailwindCoop.WorldServer
                 WorldDatabase.StarterPierBerth[] berths = ParseBerths(pObj);
                 allBerthsByPort[portIndex] = berths;
 
+                if (berths.Length > 0)
+                    allGroups.Add(new PortBerthGroup(portIndex, region, berths));
+
+                HarbourAnchorageSpec? parsedAnchorage = null;
+                if (pObj.TryGetValue("anchorage", out object anchRaw) && anchRaw is Dictionary<string, object> aObj)
+                {
+                    var spec = ParseAnchorage(portIndex, region, aObj);
+                    parsedAnchorage = spec;
+                    allAnchorages.Add(spec);
+                }
+
                 if (!activeForSpawn) continue;
 
                 if (berths.Length > 0)
                     activeGroups.Add(new PortBerthGroup(portIndex, region, berths));
 
-                if (pObj.TryGetValue("anchorage", out object anchRaw) && anchRaw is Dictionary<string, object> aObj)
-                {
-                    activeAnchorages.Add(ParseAnchorage(portIndex, region, aObj));
-                }
+                if (parsedAnchorage.HasValue)
+                    activeAnchorages.Add(parsedAnchorage.Value);
             }
 
             TotalCatalogPorts = allBerthsByPort.Count;
             SurveyedPortBerths = activeGroups.ToArray();
             SurveyedAnchorages = activeAnchorages.ToArray();
+            AllSurveyedPortBerths = allGroups.ToArray();
+            AllSurveyedAnchorages = allAnchorages.ToArray();
 
             NeverdinBerths = allBerthsByPort.TryGetValue(2, out var nb) ? nb : Array.Empty<WorldDatabase.StarterPierBerth>();
             CrabBeachBerths = allBerthsByPort.TryGetValue(11, out var cb) ? cb : Array.Empty<WorldDatabase.StarterPierBerth>();
@@ -299,6 +314,16 @@ namespace SailwindCoop.WorldServer
             return NeverdinBerths;
         }
 
+        public static WorldDatabase.StarterPierBerth[] GetAllPortPierBerths(int portIndex)
+        {
+            for (int i = 0; i < AllSurveyedPortBerths.Length; i++)
+            {
+                if (AllSurveyedPortBerths[i].PortIndex == portIndex)
+                    return AllSurveyedPortBerths[i].Berths;
+            }
+            return Array.Empty<WorldDatabase.StarterPierBerth>();
+        }
+
         public static WorldDatabase.StarterPierBerth[] GetPortPierBerths(int portIndex)
         {
             for (int i = 0; i < SurveyedPortBerths.Length; i++)
@@ -337,9 +362,9 @@ namespace SailwindCoop.WorldServer
             bool found = false;
             const float maxOffset = PierBerthOccupancyRadius / 2f;
             float maxOffsetSq = maxOffset * maxOffset;
-            for (int g = 0; g < SurveyedPortBerths.Length; g++)
+            for (int g = 0; g < AllSurveyedPortBerths.Length; g++)
             {
-                WorldDatabase.StarterPierBerth[] berths = SurveyedPortBerths[g].Berths;
+                WorldDatabase.StarterPierBerth[] berths = AllSurveyedPortBerths[g].Berths;
                 for (int i = 0; i < berths.Length; i++)
                 {
                     float dx = realPos.x - berths[i].BoatPos.x;
@@ -604,6 +629,15 @@ namespace SailwindCoop.WorldServer
                     return true;
                 }
             }
+            for (int i = 0; i < AllSurveyedAnchorages.Length; i++)
+            {
+                if (AllSurveyedAnchorages[i].PortIndex == portIndex)
+                {
+                    pose = ScanAnchorageGrid(db, AllSurveyedAnchorages[i], clearanceMeters, avoidPos, excludeVesselId, vesselCatalog);
+                    defaultRot = AllSurveyedAnchorages[i].DefaultRot;
+                    return true;
+                }
+            }
             pose = Vector3.zero;
             defaultRot = Quaternion.identity;
             return false;
@@ -753,7 +787,54 @@ namespace SailwindCoop.WorldServer
                     portIndex: port.PortIndex);
             }
 
-            Vector3 fallbackPos = FindClearBerthNear(db, new Vector3(port.X, fallbackY, port.Z), clearance, excludeVesselId: excludeVesselId, vesselCatalog: vesselCatalog);
+            // Ports without an anchorage grid in port-berths.json still have surveyed water berths;
+            // prefer a free berth (moored at dock) or clear water around it rather than raw land portPos.
+            WorldDatabase.StarterPierBerth[] portBerths = null;
+            if (portCatalog != null)
+            {
+                IReadOnlyList<PierBerthSpec> catalogBerths = portCatalog.GetBerthsForPort(port.PortIndex);
+                if (catalogBerths != null && catalogBerths.Count > 0)
+                {
+                    portBerths = new WorldDatabase.StarterPierBerth[catalogBerths.Count];
+                    for (int i = 0; i < catalogBerths.Count; i++)
+                        portBerths[i] = catalogBerths[i].ToBerth();
+                }
+            }
+            if (portBerths == null || portBerths.Length == 0)
+                portBerths = GetAllPortPierBerths(port.PortIndex);
+
+            if (portBerths.Length > 0)
+            {
+                float occSq = PierBerthOccupancyRadius * PierBerthOccupancyRadius;
+                for (int i = 0; i < portBerths.Length; i++)
+                {
+                    if (!IsPoseOccupied(db, portBerths[i].BoatPos, occSq, excludeVesselId))
+                    {
+                        return new VesselSpawnPlan(
+                            portBerths[i].BoatPos,
+                            portBerths[i].BoatRot,
+                            anchorSet: false,
+                            anchorLength: 0f,
+                            needsInitialDockMooring: true,
+                            usedPierBerth: true,
+                            portIndex: port.PortIndex,
+                            pierBerth: portBerths[i]);
+                    }
+                }
+                Vector3 waterAnchor = new Vector3(portBerths[0].BoatPos.x, portBerths[0].BoatPos.y, portBerths[0].BoatPos.z);
+                Vector3 clearNearBerth = FindClearBerthNear(db, waterAnchor, clearance, excludeVesselId: excludeVesselId, vesselCatalog: vesselCatalog);
+                return new VesselSpawnPlan(
+                    clearNearBerth,
+                    safeRot == Quaternion.identity ? portBerths[0].BoatRot : safeRot,
+                    anchorSet: true,
+                    anchorLength: DefaultAnchorageAnchorLength,
+                    needsInitialDockMooring: false,
+                    usedPierBerth: false,
+                    portIndex: port.PortIndex);
+            }
+
+            float safeFallbackY = !float.IsNaN(fallbackY) && !float.IsInfinity(fallbackY) ? fallbackY : 0f;
+            Vector3 fallbackPos = FindClearBerthNear(db, new Vector3(port.X, safeFallbackY, port.Z), clearance, excludeVesselId: excludeVesselId, vesselCatalog: vesselCatalog);
             return new VesselSpawnPlan(
                 fallbackPos,
                 safeRot,
@@ -948,12 +1029,12 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        private static bool IsPoseOccupied(WorldDatabase db, Vector3 candidate, float clearanceSq)
+        private static bool IsPoseOccupied(WorldDatabase db, Vector3 candidate, float clearanceSq, Guid excludeVesselId = default)
         {
             if (db == null) return false;
             foreach (var v in db.Vessels.Values)
             {
-                if (v == null || v.IsStored) continue;
+                if (v == null || v.IsStored || (excludeVesselId != Guid.Empty && v.VesselId == excludeVesselId)) continue;
                 if (HorizontalDistSq(v.RealPos, candidate) < clearanceSq)
                     return true;
             }

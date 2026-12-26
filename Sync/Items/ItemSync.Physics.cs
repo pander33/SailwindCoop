@@ -601,6 +601,15 @@ namespace SailwindCoop.Sync
                         finally { PuppetColliders.Clear(); }
                     }
                     if (!body.detectCollisions) body.detectCollisions = true;
+                    // Vanilla ItemRigidbody.FixedUpdate keeps a sleeping MeshCollider kinematic when
+                    // dynamicColTimer <= 0. Only bump the timer for items that were genuinely puppeted
+                    // by us (puppetApplied == true) and are free, sold, non-attached deck items.
+                    if (puppetApplied && canEnableColliders && item.sold && item.held == null && !item.nailed &&
+                        !IsHanging(item) && !HooksHangMoreCompat.IsAttached(item) && !HangingHammocksCompat.IsHung(item) &&
+                        !HoldsSleepingCargo(item) && body.GetComponent<MeshCollider>() != null)
+                    {
+                        EnsureDynamicColTimer(irb, SupportWakePolicy.WakeDynamicTimerMin);
+                    }
                 }
             }
             catch { }

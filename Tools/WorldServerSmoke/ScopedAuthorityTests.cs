@@ -18,6 +18,8 @@ internal static partial class Program
             TestScopedBarrierAndRoster);
         Test("Scoped required world refuses legacy clients; default world stays legacy",
             () => TestScopedNegotiation(tempRoot));
+        Test("Paid vessel grant opens the deck once after its first authenticated pose",
+            () => TestPaidDeckUnfence(tempRoot));
         Test("Scoped admission and vessel lease are separate authenticated grants; previous scope samples stay stale",
             () => TestScopedJoinAndLease(tempRoot));
         Test("Scoped trapdoor click reaches the simulator; quick target and quiet snapshot reach only its crew",
@@ -174,7 +176,7 @@ internal static partial class Program
 
     private static void ScopedHello(WorldServerHost host, ServerConfig cfg, CapturingTransport wire,
         uint sid, ClientIdentity identity, HelloExtClientFeatures features, bool requiresScope, string gameVersion = null, bool interactiveSpawn = false,
-        ModRegistrationRecord[] modApis = null, ModCapabilityEntry[] capabilities = null)
+        ModRegistrationRecord[] modApis = null, ModCapabilityEntry[] capabilities = null, bool paidFixture = false)
     {
         host.OnPeerConnected(sid, "127.0.0.1:" + (8000 + sid));
         ScopedSend(host, sid, new HelloExtMsg
@@ -192,6 +194,8 @@ internal static partial class Program
             CoreFeatures = features, ClientModApis = modApis ?? Array.Empty<ModRegistrationRecord>(),
             Capabilities = capabilities ?? Array.Empty<ModCapabilityEntry>(),
             NativeWaterReceiptV3 = challenge.HasCurrentNativeWaterContract,
+            NativeDomains = paidFixture ? NativeDomainContract.All : default,
+            CompleteNativeConsumption = paidFixture, DeckCharts = paidFixture,
             SupportsInteractiveSpawn = interactiveSpawn,
             GameBuild = challenge.NativeRescueV2 ? NativeRecoveryCatalog.CompatibleGameVersion : gameVersion ?? "",
             NativeRescueGameAssembly = challenge.NativeRescueV2 ? NativeRecoveryCatalog.GameAssemblyDigest : "",
@@ -274,6 +278,11 @@ internal static partial class Program
         {
             var p = host.Database.GetOrCreatePlayer(old.PlayerId, "Vanilla compatibility", "npc:auto|old");
             p.HasCompletedInitialSpawn = true;
+            var ship = host.Database.AddStarterVessel(101, new Vector3(10, 0, 10));
+            p.SupportKind = SupportAnchorKind.Vessel;
+            p.SupportVesselId = ship.VesselId;
+            p.SupportBoatIndex = ship.BoatIndex;
+            p.SupportPos = ship.RealPos;
             ScopedHello(host, legacy, wire, 41, old, ScopedTestFeatures, requiresScope: false);
             ScopedSend(host, 41, new TemplateRequestMsg
             { TemplateSha256 = host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
@@ -284,7 +293,75 @@ internal static partial class Program
             Assert(!wire.Sent.Any(p => p.Msg is BubbleControlEnvelopeMsg e && ScopedAuthorityWire.IsScoped(e.SubType)) &&
                 host.Sessions.TryGetBySessionId(41, out var s) && s.Stage == PeerJoinStage.Playing,
                 "new client on default server keeps legacy transport and admission");
+            var leader = host.Sessions.ById[41];
+            int admissionUnfences = DeckUnfences(wire, 41, ship, leader.Routing.BubbleId, leader.Routing.BubbleEpoch);
+            Assert(admissionUnfences == 1, "legacy admission snapshots the already open deck");
+            var freeze = host.Handovers.BeginHandover(ship.BoatIndex, ship.VesselId, leader.Routing.BubbleId,
+                leader.Routing.BubbleEpoch, 0, leader.NetId, 10);
+            host.Handovers.PollTimeouts(20, 5, host.Database);
+            var commit = new VesselHandoverCommitMsg { BoatIndex = ship.BoatIndex, NewEpoch = freeze.NewEpoch,
+                HandoverId = freeze.HandoverId };
+            ScopedSend(host, 41, commit);
+            ScopedSend(host, 41, commit);
+            Assert(DeckUnfences(wire, 41, ship, leader.Routing.BubbleId, freeze.NewEpoch) == admissionUnfences + 1,
+                "legacy commit opens the deck exactly once");
         }
+    }
+
+    private static int DeckUnfences(CapturingTransport wire, uint session, VesselRecord ship, uint bubble, uint epoch) =>
+        wire.Sent.Count(p => p.SessionId == session && p.Channel == PeerExt.InteractiveChannel &&
+            p.Msg is BubbleControlEnvelopeMsg env && DeckFenceWire.TryReadFenceState(env, out var f) &&
+            !f.Fenced && f.BoatIndex == ship.BoatIndex && f.Generation == ship.Generation &&
+            f.BubbleId == bubble && f.BubbleEpoch == epoch);
+
+    private static void TestPaidDeckUnfence(string root)
+    {
+        var cfg = PaidWireFixtureConfig();
+        string path = Path.Combine(root, "paid-deck-fence");
+        Guid vessel = PreparePaidWireFixture(path, cfg, realStarter: false);
+        var wire = new CapturingTransport { AllowsPaidVesselFixture = true };
+        using var host = new WorldServerHost(path, wire, cfg, prelockedCheckpoints: null,
+            qualifyStagedPaidVesselLayoutForTests: true, qualifyPaidVesselWireForTests: true);
+        const uint sid = 142;
+        var id = IdentityCrypto.GenerateIdentity();
+        var ship = host.Database.Vessels[vessel];
+        var player = host.Database.GetOrCreatePlayer(id.PlayerId, "Scoped test skipper", "npc:auto|scoped");
+        player.HasCompletedInitialSpawn = true;
+        player.SupportPos = ship.RealPos;
+        player.SupportKind = SupportAnchorKind.Vessel;
+        player.SupportVesselId = vessel;
+        player.SupportBoatIndex = ship.BoatIndex;
+        ScopedHello(host, cfg, wire, sid, id, ScopedTestFeatures | HelloExtClientFeatures.AtomicNativeWaterV1 |
+            HelloExtClientFeatures.HandTransfersV1 | HelloExtClientFeatures.NativeConsumptionV1 |
+            HelloExtClientFeatures.AtomicStarterSetV1 | HelloExtClientFeatures.ScopedItemStreamsV1 |
+            HelloExtClientFeatures.ExactMoneyOffers, true, "1.0.5", interactiveSpawn: true, paidFixture: true);
+        ScopedSend(host, sid, new TemplateRequestMsg { TemplateSha256 = host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
+        Assert(ScopedAuthorityWire.TryKey(ScopedSent(wire, sid, ScopedAuthorityOp.JoinBegin).SingleOrDefault(), out var key),
+            "paid join: " + string.Join(", ", wire.Sent.Select(p => p.Msg is RejectMsg r ? r.Detail : p.Msg.Type.ToString())));
+        ScopedSceneReady(host, key);
+        ScopedSend(host, sid, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, ScopedFence(wire, key)));
+        long now = host.ClockMs;
+        for (int i = 1; i <= 6; i++) host.Tick(now + i * 50L);
+        var envelope = wire.Sent.Select(p => p.Msg).OfType<BubbleControlEnvelopeMsg>()
+            .Single(e => e.SubType == PaidVesselProofWire.OfferSubtype);
+        Assert(PaidVesselProofWire.TryOffer(envelope, out var offer), "paid offer");
+        var lease = offer.Cut.Lease;
+        var snap = wire.Sent.Select(p => p.Msg).OfType<VesselHandoverSnapshotMsg>().Single(lease.MatchesSnapshot);
+        var sample = new VesselCheckpointDto { VesselId = vessel, BoatIndex = lease.Boat, Generation = lease.Generation,
+            RealPos = snap.RealPos, Rot = snap.Rot, LinearVel = snap.LinearVel, AngularVel = snap.AngularVel,
+            Damage = snap.Damage, Moorings = snap.Moorings };
+        ScopedSend(host, sid, PaidVesselProofWire.PackBodyApplied(offer.Cut, 5000, offer.Canonical));
+        var proof = PaidVesselProofWire.PackCheckpoint(offer.Cut, 5001, sample);
+        ScopedSend(host, sid, proof);
+        Assert(ScopedSent(wire, sid, ScopedAuthorityOp.LeaseGranted).Length == 1 &&
+            DeckUnfences(wire, sid, ship, lease.Bubble, lease.Epoch) == 0, "paid grant waits for activation");
+        void Pose() => ScopedSend(host, sid, new BoatStateMsg { BoatIndex = lease.Boat, Tick = 5002,
+            RealPos = snap.RealPos, Rot = snap.Rot }, stamps: new[] { new ScopedPoseStamp(lease) });
+        Pose();
+        Assert(DeckUnfences(wire, sid, ship, lease.Bubble, lease.Epoch) == 1, "paid pose opens deck");
+        ScopedSend(host, sid, proof);
+        Pose();
+        Assert(DeckUnfences(wire, sid, ship, lease.Bubble, lease.Epoch) == 1, "paid repeat cannot re-arm deck");
     }
 
     private static void TestScopedJoinAndLease(string root)
@@ -310,6 +387,13 @@ internal static partial class Program
         ScopedSend(host, 50, applied);
         Assert(s.Stage == PeerJoinStage.Playing && ScopedSent(wire, 50, ScopedAuthorityOp.LiveGranted).Length == 1 &&
             !host.CanPublishScopedVessel(s, ship.BoatIndex), "live connection is not a vessel lease");
+        var admission = wire.Sent.Where(p => p.SessionId == 50 && p.Channel == PeerExt.InteractiveChannel)
+            .Select(p => p.Msg).OfType<BubbleControlEnvelopeMsg>().ToList();
+        int grantIndex = admission.FindIndex(e => e.SubType == (ushort)ScopedAuthorityOp.LiveGranted);
+        Assert(grantIndex >= 0 && admission.Skip(grantIndex + 1).Any(e =>
+            DeckFenceWire.TryReadFenceState(e, out var state) && state.BoatIndex == ship.BoatIndex &&
+            state.BubbleId == s.Routing.BubbleId && state.BubbleEpoch == s.Routing.BubbleEpoch && state.Fenced),
+            "admission sends the current closed deck after LiveGranted on the interactive lane");
         ScopedSend(host, 50, applied);
         Assert(ScopedSent(wire, 50, ScopedAuthorityOp.LiveGranted).Length == 2, "repeat exact receipt is idempotent");
         host.Tick(100);
@@ -908,6 +992,28 @@ internal static partial class Program
         Assert(fresh.Transfer != first.HandoverId && ship.RealPos.x == 10, "late Final/Ready cannot commit");
         if (loseFinal)
         {
+            Assert(b.ReceivedAll.OfType<BubbleAssignMsg>().Any(m =>
+                m.FencedBoatIndices != null && m.FencedBoatIndices.Contains(ship.BoatIndex)),
+                "member must receive FencedBoatIndices during scoped handover freeze");
+            void FrozenItem(ItemAction action, uint request) => b.Send(new ItemRequestMsg
+            {
+                InstanceId = 5555, PrefabIndex = 43, Sold = true,
+                RequestId = request, KnownRevision = 1, Tick = host.Database.ServerTick,
+                IsInteraction = action == ItemAction.Drop, Frame = CoordFrame.Boat, BoatIndex = ship.BoatIndex,
+                InventorySlot = -1, Rot = Quaternion.identity, Action = action,
+            });
+            FrozenItem(ItemAction.Pose, 776);
+            FrozenItem(ItemAction.AltHeld, 776);
+            FrozenItem(ItemAction.Drop, 777);
+            Wait(() => b.ReceivedAll.OfType<BubbleControlEnvelopeMsg>().Any(e =>
+                DeckFenceWire.TryReadItemRequestRejected(e, out var reject) && reject.BoatIndex == ship.BoatIndex &&
+                reject.InstanceId == 5555 && reject.RequestId == 777 && reject.Action == ItemAction.Drop &&
+                reject.BubbleId == fresh.Bubble && reject.BubbleEpoch == fresh.Epoch && reject.Reason == ItemRejectReason.HandoverFence),
+                "frozen non-belt item drop must emit correlated ItemRequestRejected");
+            Assert(!b.ReceivedAll.OfType<BubbleControlEnvelopeMsg>().Any(e =>
+                DeckFenceWire.TryReadItemRequestRejected(e, out var reject) && reject.RequestId == 776),
+                "continuous frames cannot cancel the last discrete interaction");
+
             var follower = host.SessionsByNetIdInternal[b.AssignedNetId];
             Assert(follower.AboardBoatIndex == ship.BoatIndex, "follower is aboard the fenced hull");
             var player = host.Database.Players[b.Identity.PlayerId];
@@ -934,11 +1040,22 @@ internal static partial class Program
             Wait(() => follower.BeltWithdrawal?.Drop != null, "exact belt sequence queued, not routed through the freeze");
             Assert(BeltRelays().Length == 0 && beltItem.Placement == ItemPlacementKind.PlayerBelt,
                 "capturing a belt request never opens or changes custody");
+            int FenceStates(bool fenced) => b.ReceivedAll.OfType<BubbleControlEnvelopeMsg>().Count(e =>
+                DeckFenceWire.TryReadFenceState(e, out var frame) && frame.BoatIndex == ship.BoatIndex &&
+                frame.BubbleId == fresh.Bubble && frame.BubbleEpoch == fresh.Epoch &&
+                frame.Generation == fresh.Generation && frame.Fenced == fenced);
+            int Unfences() => FenceStates(false);
             Grant(a, fresh);
             Assert(ship.RealPos.x == 24 && host.CanPublishScopedVessel(source, ship.BoatIndex), "exact new Final committed");
+            // Exercise the admission snapshot on the existing route. Adding a third
+            // peer would itself change the epoch and restart the handover.
+            int closed = FenceStates(true);
+            uint nextBarrier = follower.NextBarrierSeq;
+            host.SyncCurrentDeckFenceStatesToSession(follower);
+            Wait(() => FenceStates(true) > closed, "admitted member stays fenced until the first stamped pose");
             Pose(a, original, 32);
             PumpAllClients(host, clients, 6);
-            Assert(BeltRelays().Length == 0 && follower.BeltWithdrawal?.Drop != null,
+            Assert(Unfences() == 0 && BeltRelays().Length == 0 && follower.BeltWithdrawal?.Drop != null,
                 "server grant and a stale pose cannot replay before Unity activated the same new scope");
             Refit(103, ship.Generation + 1);
             Refit(104, ship.Generation);
@@ -947,6 +1064,7 @@ internal static partial class Program
             Wait(() => SteeringCount() != 0, "current wheel request");
             Assert(!RefitReceived(103) && RefitReceived(104), "only a current-generation refit reaches the granted holder");
             Pose(a, fresh, 25);
+            Wait(() => Unfences() == 1, "member unfenced after the first validated pose");
             Wait(() => ship.RealPos.x == 25 && BeltRelays().Length == 3, "fresh checkpoint and exact belt replay");
             var actions = new[] { ItemAction.Inventory, ItemAction.Pickup, ItemAction.Drop };
             var relays = BeltRelays();
@@ -964,8 +1082,12 @@ internal static partial class Program
             Steer(4, ship.Generation);
             Wait(() => SteeringCount() >= 2, "subsequent wheel request");
             PumpAllClients(host, clients, 5);
-            Assert(SteeringCount() == 2 && ship.RealPos.x == 25 && BeltRelays().Length == 3,
+            Assert(Unfences() == 1 && SteeringCount() == 2 && ship.RealPos.x == 25 && BeltRelays().Length == 3,
                 "only active controls, only current pose, no duplicate belt replay");
+            host.SyncCurrentDeckFenceStatesToSession(follower);
+            Wait(() => Unfences() == 2, "admitted member receives an already open deck without another pose");
+            Assert(follower.NextBarrierSeq == nextBarrier && follower.CatchUpQueue.Count == 0,
+                "deck snapshots must not allocate or queue new catch-up barriers");
         }
         else
         {

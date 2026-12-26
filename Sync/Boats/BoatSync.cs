@@ -81,6 +81,62 @@ namespace SailwindCoop.Sync
             public bool HaveRecvPose;
             /// <summary>False while we are only buffering: physics is still vanilla and we apply nothing.</summary>
             public bool Engaged;
+            public readonly WaveTimeline Waves = new WaveTimeline();
+            public float LogicalY;
+            public float VisualYOffset;
+        }
+
+        // Same capacity, ordering and duplicate-tick policy as NetTransform. An
+        // underrun holds the last measured wave instead of predicting a new one.
+        private sealed class WaveTimeline
+        {
+            private const int Capacity = 32;
+            private struct SamplePoint
+            {
+                public long Tick;
+                public float Y;
+            }
+            private readonly SamplePoint[] _samples = new SamplePoint[Capacity];
+            private int _first, _count;
+
+            public void Clear() => _first = _count = 0;
+
+            public void Push(long tick, float y)
+            {
+                if (_count != 0 && tick < _samples[_first].Tick) return;
+                int i = _count - 1;
+                while (i >= 0 && _samples[(_first + i) % Capacity].Tick > tick) i--;
+                if (i >= 0 && _samples[(_first + i) % Capacity].Tick == tick)
+                {
+                    _samples[(_first + i) % Capacity] = new SamplePoint { Tick = tick, Y = y };
+                    return;
+                }
+                if (_count == Capacity)
+                {
+                    _first = (_first + 1) % Capacity;
+                    _count--;
+                    i--;
+                }
+                for (int j = _count; j > i + 1; j--)
+                    _samples[(_first + j) % Capacity] = _samples[(_first + j - 1) % Capacity];
+                _samples[(_first + i + 1) % Capacity] = new SamplePoint { Tick = tick, Y = y };
+                _count++;
+            }
+
+            public float Sample(double tick)
+            {
+                if (_count == 0) return 0f;
+                var next = _samples[(_first + _count - 1) % Capacity];
+                if (tick >= next.Tick) return next.Y;
+                for (int i = _count - 2; i >= 0; i--)
+                {
+                    var prev = _samples[(_first + i) % Capacity];
+                    if (tick >= prev.Tick)
+                        return Mathf.Lerp(prev.Y, next.Y, (float)((tick - prev.Tick) / ((double)next.Tick - prev.Tick)));
+                    next = prev;
+                }
+                return next.Y;
+            }
         }
 
         /// <summary>Snapshots to buffer before engaging slave mode. One sample can be arbitrarily stale
@@ -182,7 +238,8 @@ namespace SailwindCoop.Sync
                                 !IsHandoverAwaitingSnapshot(hb.Index) && !ShipyardSync.Suspended(hb.Index);
                 if (!hb.PauseSnapshot.ShouldSend(eligible, bubbleId, bubbleEpoch)) continue;
 
-                Vector3 pauseReal = CoordSpace.LocalToReal(hb.Boat.position);
+                if (hb.Rb == null) hb.Rb = FindBody(hb.Boat);
+                Vector3 pauseReal = LogicalRealPosition(hb.Boat, hb.Rb);
                 Quaternion pauseRot = hb.Boat.rotation;
                 _outboundMsg.NetId = hb.NetId;
                 _outboundMsg.BoatIndex = hb.Index;
@@ -190,6 +247,7 @@ namespace SailwindCoop.Sync
                 _outboundMsg.RealPos = pauseReal;
                 _outboundMsg.Rot = pauseRot;
                 _outboundMsg.RealVel = Vector3.zero;
+                _outboundMsg.SimWaveYmm = BoatStateMsg.EncodeSimWaveY(OceanSurfaceEvaluator.GetLastSimWaveY(hb.Index));
                 EmitBoatState(_outboundMsg, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 hb.PauseSnapshot.MarkSent(bubbleId, bubbleEpoch);
                 _hasPublishedPauseSnapshots = sent = true;
@@ -254,7 +312,8 @@ namespace SailwindCoop.Sync
                     continue;
                 }
 
-                Vector3 real = CoordSpace.LocalToReal(hb.Boat.position);
+                if (hb.Rb == null) hb.Rb = FindBody(hb.Boat);
+                Vector3 real = LogicalRealPosition(hb.Boat, hb.Rb);
                 Quaternion rot = hb.Boat.rotation;
                 Vector3 diffVel = Vector3.zero;
                 bool teleport = false;
@@ -274,7 +333,6 @@ namespace SailwindCoop.Sync
                 hb.LastRealTimeMs = nowMs;
                 hb.HaveLast = true;
 
-                if (hb.Rb == null) hb.Rb = FindBody(hb.Boat);
                 Vector3 vel = paused ? Vector3.zero : diffVel;
                 if (!paused && !teleport && hb.Rb != null && !hb.Rb.isKinematic)
                 {
@@ -310,6 +368,7 @@ namespace SailwindCoop.Sync
                 _outboundMsg.RealPos = real;
                 _outboundMsg.Rot = rot;
                 _outboundMsg.RealVel = vel;
+                _outboundMsg.SimWaveYmm = BoatStateMsg.EncodeSimWaveY(OceanSurfaceEvaluator.GetLastSimWaveY(hb.Index));
                 EmitBoatState(_outboundMsg, LiteNetLib.DeliveryMethod.Unreliable);
             }
         }
@@ -366,12 +425,19 @@ namespace SailwindCoop.Sync
                     cb.Playback.Observe(msg.Tick, serverNow, localNow);
             }
             cb.Net.Push(msg.Tick, msg.RealPos, msg.Rot, msg.RealVel);
+            cb.Waves.Push(msg.Tick, BoatStateMsg.DecodeSimWaveY(msg.SimWaveYmm));
         }
 
         public void ApplyRemote()
         {
             if (!SessionConnected) return;
             if (!CoordSpace.Ready) return;
+            if (_clientBoats.Count == 0) return;
+            Transform localBoat = ResolveLocalBoatProvider != null ? ResolveLocalBoatProvider() : LocalBoatProvider?.Invoke();
+            // The player can board while playback is paused or a takeover is pinned.
+            if (localBoat != null)
+                foreach (var cb in _clientBoats.Values)
+                    if (cb.VisualYOffset != 0f && IsLocalBody(cb, localBoat)) RestoreLogicalY(cb);
             var hostPause = Runtime.CoopBehaviour.Instance?.HostPause;
             if (hostPause?.Frozen == true &&
                 (!hostPause.HasState || (hostPause.Reasons & ~WorldPauseReason.Settling) != WorldPauseReason.None))
@@ -410,7 +476,7 @@ namespace SailwindCoop.Sync
                     continue;   // EngageSlave already applied this frame's pose
                 }
 
-                Place(cb);
+                Place(cb, localBoat);
             }
         }
 
@@ -448,7 +514,7 @@ namespace SailwindCoop.Sync
         /// hull lands on that pose, using the hull's current offset inside the body — the hull, its
         /// colliders and the body stay one rigid object, on the host's place.
         /// </summary>
-        private void Place(ClientBoat cb)
+        private void Place(ClientBoat cb, Transform localBoat)
         {
             if (!cb.Net.SampleAt(cb.RenderTick, out Vector3 hullPos, out Quaternion hullRot, out Vector3 vel))
                 return;
@@ -478,7 +544,16 @@ namespace SailwindCoop.Sync
             Vector3 hullOffset = Quaternion.Inverse(body.rotation) * (cb.Boat.position - body.position);
             Quaternion hullInBody = Quaternion.Inverse(body.rotation) * cb.Boat.rotation;
             Quaternion bodyRot = hullRot * Quaternion.Inverse(hullInBody);
-            body.SetPositionAndRotation(hullPos - bodyRot * hullOffset, bodyRot);
+            Vector3 bodyPos = hullPos - bodyRot * hullOffset;
+            bool isLocalBoat = IsLocalBody(cb, localBoat);
+            cb.LogicalY = bodyPos.y;
+            float targetOffset = OceanSurfaceEvaluator.ComputeVisualYOffset(bodyPos, cb.Waves.Sample(cb.RenderTick), isLocalBoat);
+            float dtVis = Time.deltaTime;
+            cb.VisualYOffset = !isLocalBoat && dtVis > 0f
+                ? Mathf.Lerp(cb.VisualYOffset, targetOffset, 1f - Mathf.Exp(-10f * dtVis))
+                : targetOffset;
+            bodyPos.y += cb.VisualYOffset;
+            body.SetPositionAndRotation(bodyPos, bodyRot);
             cb.RemotePose.Placed(cb.RenderTick);
 
             // RealVel is per second of the host's clock (real time); a body's velocity is per second of
@@ -742,7 +817,7 @@ namespace SailwindCoop.Sync
             TryClaimBody(cb);
             cb.Engaged = true;
 
-            Place(cb);
+            Place(cb, playerBoat);
 
             if (carry)
             {
@@ -831,15 +906,21 @@ namespace SailwindCoop.Sync
         /// <see cref="Place"/>, so a second hull under the same body takes over when the first is released.</summary>
         private bool TryClaimBody(ClientBoat cb)
         {
-            if (cb.OwnsBody) return true;
+            if (cb.OwnsBody)
+            {
+                if (cb.Rb != null)
+                {
+                    BodyHoldOwner desired = HoldsScopedNearBoat(cb.Index) ? BodyHoldOwner.Staging : BodyHoldOwner.Slaved;
+                    VesselBodyHoldTable.Instance.AcquireOrTransfer(cb.Rb, cb.Boat, cb.Index, desired);
+                }
+                return true;
+            }
             if (cb.Rb == null || BodyDrivenByOther(cb)) return false;
             cb.OwnsBody = true;
             cb.PrevKinematic = cb.Rb.isKinematic;
             cb.PrevInterp = cb.Rb.interpolation;
-            cb.Rb.isKinematic = true;
-            cb.Rb.interpolation = RigidbodyInterpolation.None;
-            TrySetPhysicsPaused(cb, true);
-            TrySetSwitcherEnabled(cb, slave: true);
+            BodyHoldOwner owner = HoldsScopedNearBoat(cb.Index) ? BodyHoldOwner.Staging : BodyHoldOwner.Slaved;
+            VesselBodyHoldTable.Instance.AcquireOrTransfer(cb.Rb, cb.Boat, cb.Index, owner);
             return true;
         }
 
@@ -871,9 +952,43 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private static bool IsLocalBody(ClientBoat cb, Transform localBoat) =>
+            localBoat != null && (localBoat == cb.Boat || (cb.Rb != null && localBoat.IsChildOf(cb.Rb.transform)));
+
+        // Multiple hull indices can share a body. Only its actual driver knows
+        // the logical height, including during a change of authority.
+        private Vector3 LogicalRealPosition(Transform target, Rigidbody rb)
+        {
+            Vector3 position = target.position;
+            if (_clientBoats.Count > 0 && rb != null)
+            {
+                foreach (var owner in _clientBoats.Values)
+                {
+                    if (!owner.OwnsBody || owner.VisualYOffset == 0f || owner.Rb != rb) continue;
+                    position.y = owner.LogicalY + (position.y - rb.transform.position.y);
+                    break;
+                }
+            }
+            return CoordSpace.LocalToReal(position);
+        }
+
+        private static void RestoreLogicalY(ClientBoat cb)
+        {
+            if (cb.VisualYOffset == 0f) return;
+            if (cb.OwnsBody && cb.Rb != null)
+            {
+                Transform body = cb.Rb.transform;
+                Vector3 pos = body.position;
+                pos.y = cb.LogicalY;
+                body.position = pos;
+            }
+            cb.VisualYOffset = 0f;
+        }
+
         private void RestoreClientBoat(ClientBoat cb)
         {
             if (cb == null) return;
+            RestoreLogicalY(cb);
 
             // Nothing was taken over if we never engaged — restoring would clobber vanilla state.
             if (cb.Engaged)
@@ -881,23 +996,12 @@ namespace SailwindCoop.Sync
                 if (cb.Rb != null && cb.OwnsBody)
                 {
                     SnapDetachedAnchorIfStretched(cb.Boat, cb.Rb.transform);
-                    cb.Rb.isKinematic = cb.PrevKinematic;
-                    cb.Rb.interpolation = cb.PrevInterp;
-                    // The hull was never moved inside the body, so body and hull are still one. A body
-                    // that was dynamic when taken sails on from the host's last motion; one that was
-                    // kinematic then (BoatHorizon's call at that moment) starts from rest once
-                    // BoatHorizon frees it, as in vanilla.
-                    if (!cb.Rb.isKinematic)
-                    {
-                        cb.Rb.velocity = cb.Velocity;
-                        cb.Rb.angularVelocity = cb.AngularVelocity;
-                    }
-                    TrySetSwitcherEnabled(cb, slave: false);
-                    TrySetPhysicsPaused(cb, false, restore: true);
+                    VesselBodyHoldTable.Instance.ReleaseToNative(cb.Rb, applyVelocity: true, cb.Velocity, cb.AngularVelocity);
                 }
                 cb.Engaged = false;
             }
 
+            cb.Waves.Clear();
             cb.Net.Clear();
             cb.RemotePose = default;
             cb.Rb = null;
@@ -1037,6 +1141,40 @@ namespace SailwindCoop.Sync
             }
         }
 
+        /// <summary>
+        /// Transfers a boat leaving this bubble into <see cref="BodyHoldOwner.HorizonIdle"/> so
+        /// <see cref="_clientBoats"/> and <see cref="DrivesBody"/> do not leak stale entries,
+        /// while the underlying Rigidbody stays safely kinematic until FarBoatRenderer takes over
+        /// or local promotion restores native simulation.
+        /// </summary>
+        public void ReleaseOutOfBubbleToHorizonIdle(ushort boatIndex)
+        {
+            Transform hull = null;
+            Rigidbody rb = null;
+            if (_clientBoats.TryGetValue(boatIndex, out var cb))
+            {
+                RestoreLogicalY(cb);
+                hull = cb.Boat;
+                rb = cb.Rb ?? (hull != null ? FindBody(hull) : null);
+                if (rb != null && (cb.OwnsBody || !BodyDrivenByOther(cb)))
+                    VesselBodyHoldTable.Instance.AcquireOrTransfer(rb, hull, boatIndex, BodyHoldOwner.HorizonIdle);
+                cb.Engaged = false;
+                cb.Net.Clear();
+                cb.Waves.Clear();
+                cb.RemotePose = default;
+                cb.Rb = null;
+                cb.OwnsBody = false;
+                cb.PhysSwitcher = null;
+                cb.Boat = null;
+                _clientBoats.Remove(boatIndex);
+                return;
+            }
+            hull = GetBoatByIndex(boatIndex);
+            rb = hull != null ? FindBody(hull) : null;
+            if (rb != null)
+                VesselBodyHoldTable.Instance.AcquireOrTransfer(rb, hull, boatIndex, BodyHoldOwner.HorizonIdle);
+        }
+
         public bool TryGetSimulatedPose(ushort boatIndex, out Vector3 realPos, out Quaternion rot, out Vector3 linVel, out Vector3 angVel)
         {
             Transform boat = GetBoatByIndex(boatIndex);
@@ -1048,9 +1186,9 @@ namespace SailwindCoop.Sync
                 angVel = Vector3.zero;
                 return false;
             }
-            realPos = CoordSpace.LocalToReal(boat.position);
-            rot = boat.rotation;
             Rigidbody rb = FindBody(boat);
+            realPos = LogicalRealPosition(boat, rb);
+            rot = boat.rotation;
             linVel = rb != null ? rb.velocity : Vector3.zero;
             angVel = rb != null ? rb.angularVelocity : Vector3.zero;
             return true;
@@ -1070,9 +1208,10 @@ namespace SailwindCoop.Sync
             Rigidbody rb = FindBody(boat);
             Transform body = ResolveSaveableBody(boat, rb);
             TryCacheHullInBody(boatIndex, boat, body);
-            realPos = CoordSpace.LocalToReal(body.position);
+            realPos = LogicalRealPosition(body, rb);
             rot = body.rotation;
-            if (rb != null && rb.isKinematic && _clientBoats.TryGetValue(boatIndex, out ClientBoat engagedCb) && engagedCb.Engaged)
+            if (rb != null && rb.isKinematic && _clientBoats.TryGetValue(boatIndex, out ClientBoat engagedCb) &&
+                engagedCb.Engaged && engagedCb.Rb == rb)
             {
                 linVel = engagedCb.Velocity;
                 angVel = engagedCb.AngularVelocity;
@@ -1090,6 +1229,7 @@ namespace SailwindCoop.Sync
             var dedicated = Runtime.CoopBehaviour.Instance?.Dedicated;
             bool scoped = dedicated?.SupportsScopedAuthorityV1 == true;
             if (scoped) dedicated.FarBoats.ReleasePhysicsForScopedNear(boatIndex);
+            if (_clientBoats.TryGetValue(boatIndex, out var previous)) RestoreLogicalY(previous);
 
             if (!TryGetSimulatedBodyPose(boatIndex, out realPos, out rot, out linVel, out angVel))
                 return false;
@@ -1125,6 +1265,7 @@ namespace SailwindCoop.Sync
                 _clientBoats[boatIndex] = cb;
             }
             if (cb.Rb == null) cb.Rb = FindBody(boat);
+            cb.Waves.Clear();
             cb.RemotePose = default;
             cb.HaveLastRot = false;
             cb.Velocity = linVel;
@@ -1138,12 +1279,13 @@ namespace SailwindCoop.Sync
                 long seedTick = _clock.ServerTick;
                 double localNow = _clock.LocalTimeMs;
                 double serverNow = localNow + _clock.OffsetMs;
-                Vector3 hullRealPos = CoordSpace.LocalToReal(boat.position);
+                Vector3 hullRealPos = LogicalRealPosition(boat, cb.Rb);
                 Quaternion hullRot = boat.rotation;
                 Vector3 hullRealVel = linVel * Mathf.Max(0f, Time.timeScale);
                 cb.Net.Clear();
                 cb.Playback.Reset();
                 cb.Net.Push(seedTick, hullRealPos, hullRot, hullRealVel);
+                cb.Waves.Push(seedTick, 0f);
                 cb.Playback.Observe(seedTick, serverNow, localNow);
                 cb.LastRecvPos = hullRealPos;
                 cb.LastRecvRot = hullRot;
@@ -1192,6 +1334,8 @@ namespace SailwindCoop.Sync
             cb.LastRecvRot = hull.rotation;
             cb.LastRecvTick = snap.Tick;
             cb.Net.Push(snap.Tick, cb.LastRecvPos, cb.LastRecvRot, Vector3.zero);
+            cb.Waves.Clear();
+            cb.Waves.Push(snap.Tick, 0f);
             cb.RenderTick = snap.Tick;
             cb.HaveRecvPose = true;
             if (carry)
@@ -1247,6 +1391,9 @@ namespace SailwindCoop.Sync
         {
             Transform boat = GetBoatByIndex(boatIndex);
             if (boat == null) return false;
+            var dedicated = Runtime.CoopBehaviour.Instance?.Dedicated;
+            if (dedicated?.SupportsScopedAuthorityV1 == true) dedicated.FarBoats.ReleasePhysicsForScopedNear(boatIndex);
+            if (_clientBoats.TryGetValue(boatIndex, out var previous)) RestoreLogicalY(previous);
 
             Transform playerBoat = ResolveLocalBoatProvider != null
                 ? ResolveLocalBoatProvider()
@@ -1283,6 +1430,7 @@ namespace SailwindCoop.Sync
 
             if (rb != null && !bodyDrivenByOther)
             {
+                VesselBodyHoldTable.Instance.ReleaseForPromotion(rb);
                 Transform body = rb.transform;
                 TryCacheHullInBody(boatIndex, boat, body);
                 body.SetPositionAndRotation(targetLocalPos, rot);
@@ -1313,6 +1461,13 @@ namespace SailwindCoop.Sync
                     rb.velocity = linVel;
                     rb.angularVelocity = angVel;
                 }
+                ResetSafetyMonitor(body);
+                var horizon = boat.GetComponentInChildren<BoatHorizon>(true) ?? rb.GetComponentInChildren<BoatHorizon>(true);
+                if (horizon != null)
+                {
+                    horizon.closeToPlayer = true;
+                    NpcBoatPatches.ClearCooldown(horizon);
+                }
             }
             else if (rb == null)
             {
@@ -1326,6 +1481,80 @@ namespace SailwindCoop.Sync
             }
             Physics.SyncTransforms();
             return true;
+        }
+
+        internal static void ResetSafetyMonitor(Transform body)
+        {
+            if (body == null) return;
+            try
+            {
+                var monitor = body.GetComponent<RigidbodySafetyMonitor>();
+                if (monitor != null) monitor.ResetSafeState();
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// Remote / slaved client: snap an interpolated boat immediately after an authoritative
+        /// recovery or debug teleport so it does not streak across the ocean from its old pose.
+        /// </summary>
+        internal void SnapSlavedVesselImmediate(ushort boatIndex, Vector3 realPos, Quaternion rot)
+        {
+            if (!CoordSpace.Ready) return;
+            Transform hull = GetBoatByIndex(boatIndex);
+            Transform body = hull != null ? (ResolveSaveableBody(hull) ?? hull) : null;
+            Vector3 localPos = CoordSpace.RealToLocal(realPos);
+            if (_clientBoats.TryGetValue(boatIndex, out ClientBoat cb) && cb != null)
+            {
+                long seedTick = _clock.ServerTick;
+                cb.Net.Clear();
+                cb.Playback.Reset();
+                cb.Waves.Clear();
+                cb.VisualYOffset = 0f;
+                cb.LogicalY = localPos.y;
+                cb.Velocity = Vector3.zero;
+                cb.AngularVelocity = Vector3.zero;
+                cb.LastRecvPos = realPos;
+                cb.LastRecvRot = rot;
+                cb.LastRecvTick = seedTick;
+                cb.RenderTick = seedTick;
+                cb.HaveRecvPose = true;
+                cb.Net.Push(seedTick, realPos, rot, Vector3.zero);
+                cb.Waves.Push(seedTick, 0f);
+                if (cb.Rb != null)
+                {
+                    cb.Rb.position = localPos;
+                    cb.Rb.rotation = rot;
+                    cb.Rb.transform.SetPositionAndRotation(localPos, rot);
+                    cb.LastBodyRot = rot;
+                    cb.HaveLastRot = true;
+                    ResetSafetyMonitor(cb.Rb.transform);
+                }
+                else if (body != null)
+                {
+                    body.SetPositionAndRotation(localPos, rot);
+                    ResetSafetyMonitor(body);
+                }
+            }
+            else if (body != null)
+            {
+                Rigidbody rb = body.GetComponent<Rigidbody>();
+                if (rb != null)
+                {
+                    rb.position = localPos;
+                    rb.rotation = rot;
+                    if (!rb.isKinematic)
+                    {
+                        rb.velocity = Vector3.zero;
+                        rb.angularVelocity = Vector3.zero;
+                    }
+                }
+                body.SetPositionAndRotation(localPos, rot);
+                ResetSafetyMonitor(body);
+            }
+            if (hull != null && body != null)
+                SnapDetachedAnchorIfStretched(hull, body);
+            Physics.SyncTransforms();
         }
 
         internal Transform TryGetBoatBodyTransform(ushort boatIndex)
@@ -1354,6 +1583,8 @@ namespace SailwindCoop.Sync
             foreach (var cb in _clientBoats.Values)
                 RestoreClientBoat(cb);
             _clientBoats.Clear();
+            VesselBodyHoldTable.Instance.Clear();
+            OceanSurfaceEvaluator.Clear();
             _hostBoats.Clear();
             _hullInBodyByBoat.Clear();
             _warnedUnknown.Clear();

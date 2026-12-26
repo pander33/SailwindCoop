@@ -475,7 +475,7 @@ namespace SailwindCoop.Runtime
                 _status = "teleport: cannot resolve the occupied vessel";
                 return;
             }
-            if (GameState.recovering || coop.Teleport?.JoiningCrewVessel == true)
+            if (GameState.recovering || Sync.RecoveryPatches.PassingOutInPlace || Sync.VesselRelocationRunner.IsRelocating || coop.Teleport?.JoiningCrewVessel == true)
             {
                 _status = "teleport: wait for the current transfer";
                 return;
@@ -504,22 +504,39 @@ namespace SailwindCoop.Runtime
             float deadline = _pendingTeleportDeadline;
             ClearPendingAdminTeleport();
             if (!result.Succeeded || pendingBoat != result.BoatIndex ||
-                Time.realtimeSinceStartup > deadline || GameState.recovering ||
                 !GameState.playing || GameState.currentlyLoading)
             {
                 _status = "teleport: denied or expired";
                 return;
             }
-            if (recovery != null)
-                Sync.RecoveryPatches.DebugPrepareTeleport(recovery);
-            else if (footPort != null)
-                MovePlayerTo(footPort.transform, turn: false);
-            else
+            var coop = CoopBehaviour.Instance;
+            if (result.BoatIndex > 0)
             {
-                _status = "teleport: port no longer loaded";
+                // Server already relocated the vessel: HandleVesselLifecycleState runs VesselRelocationRunner
+                // with StayAboard=true so client hull & cargo stay in sync regardless of local deadline.
+                _status = "teleporting with vessel #" + result.BoatIndex + "...";
                 return;
             }
-            _status = "teleport confirmed";
+            if (Time.realtimeSinceStartup > deadline || GameState.recovering ||
+                Sync.RecoveryPatches.PassingOutInPlace ||
+                Sync.VesselRelocationRunner.IsRelocating)
+            {
+                _status = "teleport: denied or expired";
+                return;
+            }
+            if (recovery != null || footPort != null)
+            {
+                Sync.VesselRelocationRunner.StartPlayerOnlyRelocation(
+                    coop,
+                    recovery,
+                    footPort,
+                    result.RealPos,
+                    destinationPortIndex: result.DestinationPortIndex,
+                    onDone: (ok, msg) => _status = ok ? "teleport confirmed (on foot)" : ("teleport: " + msg));
+                _status = "teleporting on foot...";
+                return;
+            }
+            _status = "teleport: port no longer loaded";
         }
 
         internal void ClearPendingAdminTeleport()
@@ -601,81 +618,38 @@ namespace SailwindCoop.Runtime
         {
             if (HostGateFail()) return;
             var coop = CoopBehaviour.Instance;
+            if (_boatTeleport || Sync.VesselRelocationRunner.IsRelocating || GameState.recovering || Sync.RecoveryPatches.PassingOutInPlace)
+            {
+                _status = "teleport: a recovery or a teleport is still going on";
+                return;
+            }
+            if (_recoveryPorts == null || _recoveryPorts.Count == 0)
+            {
+                _refreshPortsPending = false;
+                RefreshRecoveryPorts();
+            }
+            var emb = Embarker();
+            Vector3 player = Camera.main != null ? Camera.main.transform.position
+                                : (emb != null && emb.playerObserver != null ? emb.playerObserver.position : Vector3.zero);
+            RecoveryPort nearestRecovery = null;
+            float bestRecovery = float.MaxValue;
+            if (_recoveryPorts != null)
+            {
+                for (int i = 0; i < _recoveryPorts.Count; i++)
+                {
+                    var rp = _recoveryPorts[i];
+                    if (rp == null) continue;
+                    float d = Vector3.Distance(rp.transform.position, player);
+                    if (d < bestRecovery) { bestRecovery = d; nearestRecovery = rp; }
+                }
+            }
+            if (nearestRecovery == null) { _status = "port not found (far ports not loaded)"; return; }
             if (coop != null && coop.IsDedicatedPlaying)
             {
-                if (_boatTeleport || GameState.recovering)
-                {
-                    _status = "teleport: a recovery or a teleport is still going on";
-                    return;
-                }
-                if (_recoveryPorts == null || _recoveryPorts.Count == 0)
-                {
-                    _refreshPortsPending = false;
-                    RefreshRecoveryPorts();
-                }
-                var dedEmb = Embarker();
-
-                Vector3 dedPlayer = Camera.main != null ? Camera.main.transform.position
-                                    : (dedEmb != null && dedEmb.playerObserver != null ? dedEmb.playerObserver.position : Vector3.zero);
-                RecoveryPort nearestRecovery = null;
-                float bestRecovery = float.MaxValue;
-                if (_recoveryPorts != null)
-                {
-                    for (int i = 0; i < _recoveryPorts.Count; i++)
-                    {
-                        var rp = _recoveryPorts[i];
-                        if (rp == null) continue;
-                        float d = Vector3.Distance(rp.transform.position, dedPlayer);
-                        if (d < bestRecovery) { bestRecovery = d; nearestRecovery = rp; }
-                    }
-                }
-                if (nearestRecovery == null) { _status = "port not found (far ports not loaded)"; return; }
                 RequestAdminTeleport(coop, nearestRecovery, null);
                 return;
             }
-            try
-            {
-                var emb = Embarker();
-                // debugOutCurrentBoat is the hull; the rigidbody and the saved position belong to its
-                // parent, and moving the hull alone leaves them behind.
-                // Embarked hull first: debugOutCurrentBoat goes stale when another boat sails past.
-                Transform hull = Sync.LocalEmbark.Hull();
-                if (hull == null) hull = emb != null ? emb.debugOutCurrentBoat : null;
-                if (hull != null && Sync.SessionGateway.IsConnected() &&
-                    CoopBehaviour.Instance?.Authority?.HasBubbleAssignment == true)
-                {
-                    ushort hullIdx = Sync.BoatLocator.IndexOf(hull);
-                    if (hullIdx != Sync.BoatLocator.NoBoat && !Sync.SessionGateway.SimulatesBoat(hullIdx))
-                    {
-                        _status = "boat is not simulated by this bubble";
-                        return;
-                    }
-                }
-                Transform boat = BoatRoot(hull);
-                Vector3 player = Camera.main != null ? Camera.main.transform.position
-                                : (emb != null && emb.playerObserver != null ? emb.playerObserver.position : Vector3.zero);
-
-                var markets = UnityEngine.Object.FindObjectsOfType<IslandMarket>();
-                IslandMarket nearest = null;
-                float best = float.MaxValue;
-                foreach (var m in markets)
-                {
-                    if (m == null) continue;
-                    float d = Vector3.Distance(m.transform.position, player);
-                    if (d < best) { best = d; nearest = m; }
-                }
-                if (nearest == null) { _status = "port not found (far ports not loaded)"; return; }
-                if (boat == null) { _status = "no boat to teleport"; return; }
-
-                // Move the whole boat so the player (its child) ends up next to the port. Far islands
-                // aren't streamed in under the floating origin, so this only reaches a loaded port.
-                Vector3 target = nearest.transform.position + Vector3.up * 2f;
-                ReleaseBoat(boat);
-                boat.position += (target - player);
-                _status = "boat -> port " + SafePortName(nearest) + " (" + best.ToString("0") + " m)";
-                Plugin.Logger.LogInfo("[DebugPanel] boat teleported to port " + SafePortName(nearest));
-            }
-            catch (Exception e) { _status = "teleport: " + e.Message; Plugin.Logger.LogWarning("[DebugPanel] teleport: " + e); }
+            TeleportToIsland(nearestRecovery);
         }
 
         /// <summary>The object that carries the boat's rigidbody: the hull's parent when
@@ -828,7 +802,7 @@ namespace SailwindCoop.Runtime
         {
             try
             {
-                if (IsEmbarked())
+                if (IsEmbarked() || Sync.LocalEmbark.Hull() != null)
                 {
                     _status = SafePortName(port) + ": no boat place in the game, go ashore first";
                     return;
@@ -839,7 +813,7 @@ namespace SailwindCoop.Runtime
                     _status = "dedicated session still connecting";
                     return;
                 }
-                if (_boatTeleport || GameState.recovering)
+                if (_boatTeleport || Sync.VesselRelocationRunner.IsRelocating || GameState.recovering || Sync.RecoveryPatches.PassingOutInPlace)
                 {
                     _status = "teleport: a recovery or a teleport is still going on";
                     return;
@@ -849,7 +823,16 @@ namespace SailwindCoop.Runtime
                     RequestAdminTeleport(coop, null, port);
                     return;
                 }
-                MovePlayerTo(port.transform, turn: false);
+                if (coop != null)
+                {
+                    Sync.VesselRelocationRunner.StartPlayerOnlyRelocation(
+                        coop, null, port, null,
+                        onDone: (ok, msg) => _status = ok ? ("teleport -> " + SafePortName(port) + " (on foot)") : ("teleport: " + msg));
+                }
+                else
+                {
+                    MovePlayerTo(port.transform, turn: false);
+                }
                 _status = "teleport -> " + SafePortName(port) + " (on foot)";
                 Plugin.Logger.LogInfo("[DebugPanel] teleport -> " + SafePortName(port) + " (port without a recovery point, on foot)");
             }
@@ -889,6 +872,8 @@ namespace SailwindCoop.Runtime
                 bool hostAuthority = !connected || Sync.SessionGateway.IsBubbleLeader();
                 bool dedicatedAdmin = coop != null && coop.IsDedicatedPlaying && coop.CanUseDebugTools;
                 bool embarked = IsEmbarked();
+                Transform occupiedHull = Sync.LocalEmbark.Hull();
+                if (occupiedHull != null) embarked = true;
 
                 if (!hostAuthority && !dedicatedAdmin && embarked)
                 {
@@ -896,43 +881,68 @@ namespace SailwindCoop.Runtime
                     return;
                 }
 
-                // lastOwnedBoat is the boat root already, currentBoat is the hull under it.
-                Transform boat = hostAuthority && !dedicatedAdmin
-                    ? BoatRoot(GameState.lastOwnedBoat != null ? GameState.lastOwnedBoat : GameState.currentBoat)
-                    : null;
+                if (_boatTeleport || Sync.VesselRelocationRunner.IsRelocating || GameState.recovering || Sync.RecoveryPatches.PassingOutInPlace)
+                {
+                    _status = "teleport: a recovery or a teleport is still going on";
+                    return;
+                }
                 if (dedicatedAdmin)
                 {
-                    if (_boatTeleport || GameState.recovering)
-                    {
-                        _status = "teleport: a recovery or a teleport is still going on";
-                        return;
-                    }
                     RequestAdminTeleport(coop, rp, null);
                     return;
                 }
+
+                // Teleport the vessel ONLY when the player is currently aboard it; otherwise teleport player alone.
+                Transform boat = hostAuthority && embarked
+                    ? BoatRoot(occupiedHull != null ? occupiedHull : GameState.currentBoat)
+                    : null;
                 if (boat != null && connected && coop?.Authority?.HasBubbleAssignment == true)
                 {
                     ushort boatIdx = ResolveBoatIndexUnderRoot(boat);
                     if (boatIdx != Sync.BoatLocator.NoBoat && !Sync.SessionGateway.SimulatesBoat(boatIdx))
                     {
-                        if (embarked)
-                        {
-                            _status = "boat is simulated by another bubble";
-                            return;
-                        }
-                        boat = null;
+                        _status = "boat is simulated by another bubble";
+                        return;
                     }
                 }
                 if (boat != null && coop != null)
                 {
-                    if (_boatTeleport || GameState.recovering)
+                    ushort boatIdx = ResolveBoatIndexUnderRoot(boat);
+                    if (boatIdx != Sync.BoatLocator.NoBoat && Sync.CoordSpace.Ready)
                     {
-                        _status = "teleport: a recovery or a teleport is still going on";
-                        return;
+                        Vector3 localBoatPos = rp.GetBoatPos() + Vector3.up * HorizonLift(rp.boatPos);
+                        Vector3 realBoatPos = Sync.CoordSpace.LocalToReal(localBoatPos);
+                        Quaternion boatRot = rp.boatPos != null ? rp.boatPos.rotation : boat.rotation;
+                        short portIdx = rp.parentPort != null ? (short)rp.parentPort.portIndex : (short)-1;
+                        Sync.VesselRelocationRunner.StartVesselRelocation(
+                            coop,
+                            boatIdx,
+                            realBoatPos,
+                            boatRot,
+                            stayAboard: true,
+                            usedPierBerth: true,
+                            destinationPortIndex: portIdx,
+                            anchorSet: false,
+                            anchorLength: 0f,
+                            clearDamage: false,
+                            explicitRecoveryPort: rp,
+                            onDone: (ok, msg) => _status = ok ? ("teleport -> " + RecoveryPortName(rp) + " (on boat)") : ("teleport: " + msg));
                     }
-                    coop.StartCoroutine(TeleportBoatLikeRecovery(coop, rp, boat, embarked));
+                    else
+                    {
+                        coop.StartCoroutine(TeleportBoatLikeRecovery(coop, rp, boat, embarked));
+                    }
                 }
-                else if (!embarked) MovePlayerToPort(rp);
+                else if (coop != null)
+                {
+                    Sync.VesselRelocationRunner.StartPlayerOnlyRelocation(
+                        coop, rp, null, null,
+                        onDone: (ok, msg) => _status = ok ? ("teleport -> " + RecoveryPortName(rp) + " (on foot)") : ("teleport: " + msg));
+                }
+                else
+                {
+                    MovePlayerToPort(rp);
+                }
 
                 _status = "teleport -> " + RecoveryPortName(rp) + (embarked ? " (on boat)" : " (on foot)");
                 Plugin.Logger.LogInfo("[DebugPanel] teleport -> " + RecoveryPortName(rp) +
@@ -1042,6 +1052,7 @@ namespace SailwindCoop.Runtime
                 while (coop.Pause != null && coop.Pause.Settling) yield return null;
                 yield return new WaitForFixedUpdate();
                 yield return new WaitForFixedUpdate();
+                Sync.BoatSync.ResetSafetyMonitor(boat);
                 Plugin.Logger.LogInfo("[DebugPanel] boat teleport done: " + RecoveryPortName(rp));
             }
             finally

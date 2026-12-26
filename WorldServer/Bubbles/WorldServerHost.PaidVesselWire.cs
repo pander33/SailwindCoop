@@ -93,6 +93,9 @@ namespace SailwindCoop.WorldServer
                     {
                         holder.NoteWireCheckpoint(tick);
                         grant = cut.Lease;
+                        // Only the first accepted checkpoint arms the fence. Re-sending a grant
+                        // after activation must not close the deck again.
+                        _deckAwaitingPose[grant.Boat] = grant;
                         log = "[PaidVesselFixture] Motion+Details accepted, sending LeaseGranted boat=" + grant.Boat +
                             " transfer=" + grant.Transfer + " tick=" + tick;
                     }

@@ -8,7 +8,7 @@
 | Typed client API | 1 |
 | Source bridge runtime ABI | 1 |
 | Minimum ABI accepted by the source bridge | 1 |
-| Dedicated wire protocol | 149 |
+| Dedicated wire protocol | 151 |
 | Dedicated server plugin API | 1 |
 | Dedicated server Contracts release | 0.20.0 |
 

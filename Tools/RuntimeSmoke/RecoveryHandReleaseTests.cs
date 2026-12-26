@@ -274,6 +274,59 @@ public static class RecoveryHandReleaseTests
                     dDrop.Count == 1 && LastBoolArg(dispatch, dDrop[0]) == true,
                 "CoopBehaviour.HandleVesselLifecycleState must pass notifyNetwork: true for all live vessel removal/recovery hand drops");
         });
+
+        test("pass-out policy: default wakes on non-sunk boat with survival floor and reduced fee; port toggle and menu/worldBorder go to port", () =>
+            Program.WithRuntimeAssembly(asm =>
+            {
+                var policy = asm.GetType("SailwindCoop.Sync.PassOutPolicy");
+                Require(policy != null, "SailwindCoop.Sync.PassOutPolicy missing");
+
+                var decide = policy.GetMethod("Decide", BindingFlags.Static | BindingFlags.NonPublic);
+                var fee = policy.GetMethod("ComputeOnBoatPassOutFeePercent", BindingFlags.Static | BindingFlags.NonPublic);
+                var floor = policy.GetMethod("ApplyWakeSurvivalFloor", BindingFlags.Static | BindingFlags.NonPublic);
+                Require(decide != null && fee != null && floor != null, "PassOutPolicy methods missing");
+                Type reasonType = decide.GetParameters()[0].ParameterType;
+
+                byte Decide(string reasonName, bool toPort, bool aboard, bool sunk) =>
+                    Convert.ToByte(decide.Invoke(null, new object[] { Enum.Parse(reasonType, reasonName), toPort, aboard, sunk }));
+
+                // Default mode (passOutRecoverToPort = false): needs pass-out on non-sunk boat wakes in place (1).
+                Require(Decide("water", false, true, false) == 1 &&
+                        Decide("food", false, true, false) == 1 &&
+                        Decide("vitamins", false, true, false) == 1 &&
+                        Decide("protein", false, true, false) == 1,
+                    "Default mode must wake in place on non-sunk boat for all needs pass-out reasons");
+
+                // Default mode off-boat or on sunk boat falls back to port recovery (0).
+                Require(Decide("water", false, false, false) == 0 &&
+                        Decide("water", false, true, true) == 0,
+                    "Default mode must recover to port when off-boat or boat is sunk");
+
+                // Explicit menu Recover Boat and WorldBorder ALWAYS recover to port (0).
+                Require(Decide("requested", false, true, false) == 0 &&
+                        Decide("worldBorder", false, true, false) == 0,
+                    "Menu recovery and worldBorder must always recover to port");
+
+                // Vanilla port mode (passOutRecoverToPort = true) always recovers to port (0).
+                Require(Decide("water", true, true, false) == 0 &&
+                        Decide("food", true, true, false) == 0,
+                    "PassOutRecoverToPort=true must recover to port like vanilla");
+
+                // Reduced fee is half of vanilla (minimum 2%).
+                Require((int)fee.Invoke(null, new object[] { 5 }) == 2 &&
+                        (int)fee.Invoke(null, new object[] { 10 }) == 5 &&
+                        (int)fee.Invoke(null, new object[] { 15 }) == 7 &&
+                        (int)fee.Invoke(null, new object[] { 20 }) == 10 &&
+                        (int)fee.Invoke(null, new object[] { 0 }) == 2,
+                    "On-boat pass-out fee must be half of vanilla (2/5/7/10%, min 2%)");
+
+                // Survival floor lifts depleted values without lowering healthy ones.
+                object[] needs = { 0f, 80f, 0f, 5f, 90f, 10f, 50f };
+                floor.Invoke(null, needs);
+                Require((float)needs[0] == 25f && (float)needs[1] == 80f && (float)needs[2] == 35f &&
+                        (float)needs[3] == 25f && (float)needs[4] == 90f && (float)needs[5] == 25f && (float)needs[6] == 50f,
+                    "ApplyWakeSurvivalFloor must lift depleted needs to survival floor while preserving higher values");
+            }));
     }
 
     private static bool Calls(MethodDefinition method, string targetName)

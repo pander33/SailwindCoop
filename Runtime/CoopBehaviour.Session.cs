@@ -2133,8 +2133,9 @@ namespace SailwindCoop.Runtime
                 RestoreDedicatedSlotState();
             ResetClientSession();
             SailwindCoop.ModApi.ModApiRuntime.OnSessionTeardown(reason);
-            bool wasRecovering = GameState.recovering;
+            bool wasRecovering = GameState.recovering || RecoveryPatches.PassingOutInPlace || VesselRelocationRunner.IsRelocating;
             RecoveryPatches.Cancel();
+            VesselRelocationRunner.Cancel();
             if (wasRecovering)
                 RecoveryPatches.CleanupAbortedRecoveryState(!destroying && !_leavingWorld);
             Teleport?.Clear();

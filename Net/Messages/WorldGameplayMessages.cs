@@ -191,6 +191,7 @@ namespace SailwindCoop.Net
     {
         public const byte ModePlayerOnly = 0;
         public const byte ModePlayerAndVessel = 1;
+        public const byte ModePlayerAndVesselAboard = 2;
 
         public byte Mode;
         public ushort BoatIndex;
@@ -201,7 +202,7 @@ namespace SailwindCoop.Net
 
         public void Serialize(NetDataWriter w)
         {
-            if (Mode > ModePlayerAndVessel)
+            if (Mode > ModePlayerAndVesselAboard)
                 throw new InvalidDataException("Invalid RecoverVesselRequest mode");
             w.Put(Mode);
             w.Put(BoatIndex);
@@ -214,7 +215,7 @@ namespace SailwindCoop.Net
             if (r.AvailableBytes < 1 + 2 + 2 + 4)
                 throw new InvalidDataException("Truncated RecoverVesselRequestMsg");
             byte mode = r.GetByte();
-            if (mode > ModePlayerAndVessel)
+            if (mode > ModePlayerAndVesselAboard)
                 throw new InvalidDataException("Invalid RecoverVesselRequest mode");
             Mode = mode;
             BoatIndex = r.GetUShort();
@@ -295,6 +296,15 @@ namespace SailwindCoop.Net
         // Only set for the transitioning player, including partial recovery (boat left behind).
         public uint PoseEpoch;
 
+        public const byte RecoveryFlagNone = 0;
+        public const byte RecoveryFlagStayAboard = 1 << 0;
+        public const byte RecoveryFlagUsedPierBerth = 1 << 1;
+
+        public byte RecoveryFlags;
+        public short DestinationPortIndex = -1;
+        public bool StayAboard => (RecoveryFlags & RecoveryFlagStayAboard) != 0;
+        public bool UsedPierBerth => (RecoveryFlags & RecoveryFlagUsedPierBerth) != 0;
+
         public const int MaxHouses = 64;
         public const int MaxErrorChars = 128;
 
@@ -330,6 +340,11 @@ namespace SailwindCoop.Net
             w.Put(Kind);
             w.Put(RequestId);
             if (Kind == KindRecoveredVesselTeleport || Kind == KindVesselJoinCancelled) w.Put(PoseEpoch);
+            if (Kind == KindRecoveredVesselTeleport)
+            {
+                w.Put(RecoveryFlags);
+                w.Put(DestinationPortIndex);
+            }
             w.Put(Succeeded);
             BubbleWire.PutBoundedString(w, ErrorReason, MaxErrorChars);
             w.Put(BoatIndex);
@@ -362,7 +377,22 @@ namespace SailwindCoop.Net
                 throw new InvalidDataException("Invalid VesselLifecycleState kind");
 
             uint reqId = r.GetUInt();
-            PoseEpoch = kind == KindRecoveredVesselTeleport || kind == KindVesselJoinCancelled ? r.GetUInt() : 0u;
+            uint poseEpoch = 0u;
+            if (kind == KindRecoveredVesselTeleport || kind == KindVesselJoinCancelled)
+            {
+                if (r.AvailableBytes < 4 + 1 + 2)
+                    throw new InvalidDataException("Truncated VesselLifecycleStateMsg pose epoch");
+                poseEpoch = r.GetUInt();
+            }
+            byte recoveryFlags = 0;
+            short destinationPortIndex = -1;
+            if (kind == KindRecoveredVesselTeleport)
+            {
+                if (r.AvailableBytes < 1 + 2 + 1 + 2)
+                    throw new InvalidDataException("Truncated VesselLifecycleStateMsg recovery metadata");
+                recoveryFlags = r.GetByte();
+                destinationPortIndex = r.GetShort();
+            }
             bool succeeded = r.GetBool();
             string error = BubbleWire.ReadBoundedString(r, MaxErrorChars);
 
@@ -395,6 +425,9 @@ namespace SailwindCoop.Net
 
             Kind = kind;
             RequestId = reqId;
+            PoseEpoch = poseEpoch;
+            RecoveryFlags = recoveryFlags;
+            DestinationPortIndex = destinationPortIndex;
             Succeeded = succeeded;
             ErrorReason = error;
             BoatIndex = boatIndex;

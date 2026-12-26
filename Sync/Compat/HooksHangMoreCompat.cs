@@ -130,6 +130,14 @@ namespace SailwindCoop.Sync
                     if (trigger != null && allowTrigger != null &&
                         Harmony.GetPatchInfo(trigger)?.Prefixes.Any(p => p.PatchMethod == allowTrigger) != true)
                         harmony.Patch(trigger, prefix: new HarmonyMethod(allowTrigger));
+                    // Guard HHM's save-load anchor coroutine too (SaveablePrefabPatches.LoadAnchorAttached).
+                    var savePatchesType = _attachableType?.Assembly?.GetType("HooksHangMore.SaveablePrefabPatches")
+                        ?? _attachableType?.Assembly?.GetTypes().FirstOrDefault(t => t.Name == "SaveablePrefabPatches");
+                    var loadAnchor = savePatchesType != null ? AccessTools.Method(savePatchesType, "LoadAnchorAttached") : null;
+                    var allowLoadAnchor = AccessTools.DeclaredMethod(typeof(HooksHangMoreCompat), nameof(AllowLoadAnchorAttached));
+                    if (loadAnchor != null && allowLoadAnchor != null &&
+                        Harmony.GetPatchInfo(loadAnchor)?.Prefixes.Any(p => p.PatchMethod == allowLoadAnchor) != true)
+                        harmony.Patch(loadAnchor, prefix: new HarmonyMethod(allowLoadAnchor));
                 }
                 catch (Exception e)
                 {
@@ -197,11 +205,51 @@ namespace SailwindCoop.Sync
             _applying = false;
         }
 
+        internal static readonly IVesselLifecycleObserver LifecycleObserver = new HhmLifecycleObserver();
+
+        private sealed class HhmLifecycleObserver : IVesselLifecycleObserver
+        {
+            public void OnVesselTransition(in VesselTransition tr)
+            {
+                if (!SyncEnabled) return;
+                if (tr.To == VesselAuthorityMode.ActiveSimulated || tr.To == VesselAuthorityMode.Slaved)
+                    _nextPendingPoll = 0f;
+            }
+        }
+
+        internal static void StripInheritedAttachables(GameObject obj)
+        {
+            if (obj == null || _attachableType == null) return;
+            try
+            {
+                var comps = obj.GetComponents(_attachableType);
+                if (comps == null) return;
+                for (int i = comps.Length - 1; i >= 0; i--)
+                    if (comps[i] != null) UnityEngine.Object.DestroyImmediate(comps[i]);
+            }
+            catch { }
+        }
+
+        private static bool AllowLoadAnchorAttached()
+        {
+            try
+            {
+                if (!SyncEnabled || (!Active && !SessionGateway.IsGuestWorld())) return true;
+                return false;
+            }
+            catch (Exception e)
+            {
+                Report(e);
+                return true;
+            }
+        }
+
         private static bool AllowLoadTrigger(Component __instance)
         {
             try
             {
                 if (!SyncEnabled || (!Active && !SessionGateway.IsGuestWorld()) || __instance == null) return true;
+                if (__instance.GetComponent<Anchor>() != null) return false;
                 var tool = __instance.GetComponent<ShipItem>();
                 return tool == null || ItemSync.Instance == null || !ItemSync.Instance.TrySharedIdentity(tool, out _, out _);
             }

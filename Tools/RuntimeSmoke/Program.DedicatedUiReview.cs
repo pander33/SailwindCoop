@@ -350,7 +350,8 @@ internal static partial class Program
                 Calls(Find("PlayerSync", "SendLocalPose"), "BoatTeleport", "get_JoiningCrewVessel") &&
                 Calls(Find("DebugPanel", "RequestAdminTeleport"), "LocalEmbark", "Hull") &&
                 !Calls(Find("DebugPanel", "RequestAdminTeleport"), "RecoveryPatches", "DebugPrepareTeleport") &&
-                Calls(Find("DebugPanel", "CompleteAdminTeleport"), "RecoveryPatches", "DebugPrepareTeleport"),
+                !Calls(Find("DebugPanel", "RequestAdminTeleport"), "VesselRelocationRunner", "StartPlayerOnlyRelocation") &&
+                Calls(Find("DebugPanel", "CompleteAdminTeleport"), "VesselRelocationRunner", "StartPlayerOnlyRelocation"),
                 "recovery requires a playing WorldServer client and confirmed-only join/teleport wiring");
             Assert(Calls(Find("CoopMenuUI", "JoinFriend"), "CoopMenuUI", "TryResolveSteamFriend") &&
                 Calls(Find("CoopMenuUI", "TryResolveSteamFriend"), "SteamJoinLink", "TryResolveFriend"),
@@ -362,7 +363,7 @@ internal static partial class Program
             Assert(Calls(Find("CoopReport", "Build"), "CoopReport", "ActiveProtocolVersion") &&
                 Calls(Find("WaterDump", "Write"), "CoopReport", "ActiveProtocolVersion") &&
                 Find("CoopReport", "ActiveProtocolVersion").Body.Instructions.Any(i =>
-                    i.OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4 && (int)i.Operand == 149),
+                    i.OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4 && (int)i.Operand == 151),
                 "both reports must use the active mode rather than always reporting Dedicated");
         }
     }

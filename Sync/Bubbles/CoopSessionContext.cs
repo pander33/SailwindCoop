@@ -33,6 +33,7 @@ namespace SailwindCoop.Sync
     {
         private readonly HashSet<ushort> _simulatedBoats = new HashSet<ushort>();
         private readonly HashSet<ushort> _slavedBoats = new HashSet<ushort>();
+        private readonly HashSet<ushort> _serverFencedBoats = new HashSet<ushort>();
         private readonly Dictionary<ushort, LocalScopedVesselLease> _activeScopedLeases = new Dictionary<ushort, LocalScopedVesselLease>();
         private bool _requiresScopedLeases;
         private readonly Dictionary<ushort, uint> _simulatedSinceEpoch = new Dictionary<ushort, uint>();
@@ -95,6 +96,30 @@ namespace SailwindCoop.Sync
 
         internal bool IsScopedLeasePending(ushort boat) => _requiresScopedLeases &&
             _simulatedBoats.Contains(boat) && !TryGetActiveScopedLease(boat, out _);
+
+        internal void SetServerFencedBoats(ushort[] fencedBoats)
+        {
+            _serverFencedBoats.Clear();
+            if (fencedBoats == null) return;
+            for (int i = 0; i < fencedBoats.Length; i++)
+            {
+                if (fencedBoats[i] != 0 && fencedBoats[i] != ushort.MaxValue)
+                    _serverFencedBoats.Add(fencedBoats[i]);
+            }
+        }
+
+        internal void SetServerBoatFenced(ushort boat, bool fenced)
+        {
+            if (boat == 0 || boat == ushort.MaxValue) return;
+            if (fenced) _serverFencedBoats.Add(boat);
+            else _serverFencedBoats.Remove(boat);
+        }
+
+        internal bool IsServerBoatFenced(ushort boat)
+        {
+            if (boat == 0 || boat == ushort.MaxValue) return false;
+            return _serverFencedBoats.Contains(boat) || IsScopedLeasePending(boat);
+        }
 
         internal bool TryMatchPaidShipyardLease(LocalScopedVesselLease witness, uint successor, out bool installed)
         {
@@ -200,6 +225,7 @@ namespace SailwindCoop.Sync
             _simulatedBoats.Clear();
             _simulatedSinceEpoch.Clear();
             _slavedBoats.Clear();
+            _serverFencedBoats.Clear();
             _activeScopedLeases.Clear();
             _requiresScopedLeases = false;
         }

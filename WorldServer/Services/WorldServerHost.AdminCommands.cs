@@ -290,6 +290,7 @@ namespace SailwindCoop.WorldServer
                     adminSess == null || adminSess.Stage != PeerJoinStage.Playing)
                     return "Usage: debug tp <portIndex> <boatIndex> (in-game admin only).";
                 if (parts.Length < 2 || !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int portIndex) ||
+                    portIndex < 0 || portIndex > short.MaxValue ||
                     !(Ports != null ? Ports.TryGetPort(portIndex, out _) : WorldPortCatalog.TryGetPort(portIndex, out _)) ||
                     (parts.Length >= 3 && (!int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int boatArg) || boatArg < 0 || boatArg > ushort.MaxValue)))
                     return "Usage: debug tp <portIndex> <boatIndex>";
@@ -305,7 +306,7 @@ namespace SailwindCoop.WorldServer
                     return "Invalid teleport request id.";
                 HandleRecoverVesselRequest(adminSess, new RecoverVesselRequestMsg
                 {
-                    Mode = boatIndex > 0 ? RecoverVesselRequestMsg.ModePlayerAndVessel : RecoverVesselRequestMsg.ModePlayerOnly,
+                    Mode = boatIndex > 0 ? RecoverVesselRequestMsg.ModePlayerAndVesselAboard : RecoverVesselRequestMsg.ModePlayerOnly,
                     BoatIndex = (ushort)Math.Max(0, boatIndex),
                     DestinationPortIndex = (ushort)portIndex,
                     ClientRequestId = requestId,
@@ -322,6 +323,62 @@ namespace SailwindCoop.WorldServer
         {
             lock (WalTx.SyncRoot)
                 return ExecuteCommittedAdminCommand(commandLine, callerSessionId, out postReplyAction);
+        }
+
+        public bool PassOutRecoverToPort => Config.PassOutRecoverToPort;
+
+        internal bool TrySetEmbeddedPassOutRecoverToPort(bool? recoverToPort, out bool effective)
+        {
+            effective = Config.PassOutRecoverToPort;
+            if (!CanPumpEmbeddedWorld || PreparingStop || RequiresStorageRecovery || Wal.HasOpenFrame)
+                return false;
+            bool next;
+            lock (WalTx.SyncRoot)
+            {
+                if (!CanPumpEmbeddedWorld || PreparingStop || RequiresStorageRecovery || Wal.HasOpenFrame)
+                {
+                    effective = Config.PassOutRecoverToPort;
+                    return false;
+                }
+                next = recoverToPort ?? !Config.PassOutRecoverToPort;
+                ApplyPassOutModeChangeLocked(next, out _);
+                effective = Config.PassOutRecoverToPort;
+            }
+            return CanPumpEmbeddedWorld && !PreparingStop && !RequiresStorageRecovery && effective == next;
+        }
+
+        private void ApplyPassOutModeChangeLocked(bool nextRecoverToPort, out string note)
+        {
+            note = "";
+            if (Config.PassOutRecoverToPort == nextRecoverToPort)
+                return;
+            Config.PassOutRecoverToPort = nextRecoverToPort;
+            string cfgPath = Config.ResolveSavePath(_worldDir);
+            if (Config.AccessChangesSessionOnly)
+            {
+                note = " (this session only)";
+            }
+            else if (!_hasAccessConfig && string.IsNullOrWhiteSpace(Config.ConfigFilePath) &&
+                !File.Exists(cfgPath) && !File.Exists(cfgPath + ".bak"))
+            {
+                // In-memory / ephemeral hosts must not materialize server.config.json on disk.
+                note = " (session only: no persistent configuration)";
+            }
+            else if (!string.IsNullOrWhiteSpace(cfgPath))
+            {
+                try
+                {
+                    var map = ServerConfig.ReadFields(cfgPath, out var disk, out bool recovered, Config.CanonicalDedicatedGameplay);
+                    RequireMatchingLiveAccessConfig(cfgPath, disk, map);
+                    _hasAccessConfig = true;
+                    map[nameof(ServerConfig.PassOutRecoverToPort)] = nextRecoverToPort;
+                    ServerConfig.WriteFields(cfgPath, map, recovered, Config.CanonicalDedicatedGameplay);
+                }
+                catch (Exception ex) { note = " (live only; config save failed: " + ex.Message + ")"; }
+            }
+            BroadcastCrewRosterToAllPlaying();
+            EmitLog("[Config] PassOutRecoverToPort=" + Config.PassOutRecoverToPort +
+                (Config.PassOutRecoverToPort ? " (recover to port like vanilla)" : " (wake on boat)") + note);
         }
 
         internal bool TrySetEmbeddedWorldPaused(bool? paused, out bool effectivePaused)
@@ -398,7 +455,7 @@ namespace SailwindCoop.WorldServer
                 case "help":
                 case "?":
                 {
-                    string baseHelp = "Commands: status, players (list), crew [list|create|join|leave|leader|treasury|assign-boat|rename-boat], save, pause [on|off], kick <netId|name>, reset-player <netId|name|playerId|pubKeyHex>, ban <netId|playerId>, unban <playerId>, bans, op <netId|playerId>, deop <id>, ops, whitelist [list|add|remove] [id], modapi [status|explain <guid>|prune <guid>], plugins" +
+                    string baseHelp = "Commands: status, players (list), crew [list|create|join|leave|leader|treasury|assign-boat|rename-boat], save, pause [on|off], passout [boat|port], kick <netId|name>, reset-player <netId|name|playerId|pubKeyHex>, ban <netId|playerId>, unban <playerId>, bans, op <netId|playerId>, deop <id>, ops, whitelist [list|add|remove] [id], modapi [status|explain <guid>|prune <guid>], plugins" +
 #if !THUNDERSTORE
                            ", reload-mods" +
 #endif
@@ -595,6 +652,24 @@ namespace SailwindCoop.WorldServer
                     if (!WorldPauseCommand.TryGetIntent(arg, out bool? paused)) return WorldPauseCommand.Usage;
                     postReplyAction = ApplyWorldPausedChangeLocked(paused ?? !_paused);
                     return "Paused=" + _paused;
+                }
+
+                case "passout":
+                {
+                    string modeArg = (arg ?? "").Trim().ToLowerInvariant();
+                    if (modeArg.Length == 0)
+                        return "PassOutRecoverToPort=" + Config.PassOutRecoverToPort +
+                            (Config.PassOutRecoverToPort ? " (port / vanilla)" : " (boat / wake in place)");
+                    bool nextMode;
+                    if (modeArg == "boat" || modeArg == "onboat" || modeArg == "off" || modeArg == "false")
+                        nextMode = false;
+                    else if (modeArg == "port" || modeArg == "dock" || modeArg == "vanilla" || modeArg == "on" || modeArg == "true")
+                        nextMode = true;
+                    else
+                        return "Usage: passout [boat|port]";
+                    ApplyPassOutModeChangeLocked(nextMode, out string note);
+                    return "PassOutRecoverToPort=" + Config.PassOutRecoverToPort +
+                        (Config.PassOutRecoverToPort ? " (port / vanilla)" : " (boat / wake in place)") + note;
                 }
 
                 case "kick":

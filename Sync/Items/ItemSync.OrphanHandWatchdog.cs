@@ -246,16 +246,16 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            // A promoted bubble leader can retain HolderNetId == myNetId on an entry even when
-            // _localHeld no longer lists it; check those entries too so the leader tick loop
-            // (which skips e.HolderNetId != 0 when !LocalHand) can never stall on an orphaned hand.
-            if (isLeader && _heldEntries.Count > 0)
+            // A promoted bubble leader or a demoted member whose Drop was lost can retain
+            // HolderNetId == myNetId on an entry even when _localHeld no longer lists it.
+            if (_heldEntries.Count > 0)
             {
                 for (int i = 0; i < _heldEntries.Count; i++)
                 {
                     var e = _heldEntries[i];
                     if (e != null && e.HolderNetId == myNetId && e.InventorySlot < 0 &&
-                        e.Item != null && !_localHeld.ContainsKey(e.Item))
+                        e.Item != null && !_localHeld.ContainsKey(e.Item) &&
+                        !_deferredRejectedDrops.ContainsKey(e.InstanceId))
                     {
                         _orphanCandidates.Add(e.Item);
                     }
@@ -301,6 +301,9 @@ namespace SailwindCoop.Sync
                 bool inPersonalInventory = !isPointerHeld && !hasHeldPointer && InPersonalInventory(item);
                 bool isPendingTransition =
                     !hasEntry ||
+                    e.Gate.Pending || e.PendingDropHandover ||
+                    _deferredRejectedDrops.ContainsKey(e.InstanceId) ||
+                    (_pendingPickupReassert.TryGetValue(item, out var pickupBoat) && DeckAuthorityHeld(pickupBoat)) ||
                     IsBeltProjectionPending(e.InstanceId) ||
                     _pendingBeltWithdrawals.Contains(item) ||
                     ReferenceEquals(_pendingHeldItem, item) ||

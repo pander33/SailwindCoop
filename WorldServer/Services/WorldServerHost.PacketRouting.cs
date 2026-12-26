@@ -255,12 +255,31 @@ namespace SailwindCoop.WorldServer
                         var action = directItem; // already decoded with strict payload boundary
                         if (!Database.Players.ContainsKey(session.PlayerId)) return;
                         SupersedeLeaderlessShoreRelease(session, action);
-                        bool frozen = IsDeckAuthorityPending(action.Frame == CoordFrame.Boat ? action.BoatIndex : (ushort)0,
-                            (uint)Math.Max(0, action.InstanceId), (uint)Math.Max(0, action.CrateId));
+                        bool frozen = DeckRequestFrozen(action);
                         if (frozen || session.BeltWithdrawal != null)
                             ObserveFrozenBeltRequest(session, dualBubble, action, payload, channel, method,
                                 frozen);
-                        if (frozen) return;
+                        if (frozen)
+                        {
+                            // Preserve exclusive belt-withdrawal buffering; for ordinary requests hit by a
+                            // handover fence, emit a correlated NACK instead of silently stranding client gates.
+                            if (session.BeltWithdrawal == null && action.IsInteraction && action.RequestId != 0u &&
+                                action.Action != ItemAction.Pose && action.Action != ItemAction.AltHeld &&
+                                session.SupportsDeckHandoverFence)
+                            {
+                                ushort fencedBoat = action.Frame == CoordFrame.Boat ? action.BoatIndex : (ushort)0;
+                                var nack = DeckFenceWire.EncodeItemRequestRejected(new ItemRequestRejectedFrame(
+                                    action.RequestId,
+                                    action.InstanceId,
+                                    action.Action,
+                                    fencedBoat,
+                                    dualBubble.BubbleId,
+                                    dualBubble.BubbleEpoch,
+                                    ItemRejectReason.HandoverFence));
+                                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, nack);
+                            }
+                            return;
+                        }
                         if (IsLegacyNativeLampRequest(action) || IsManagedCarrierItem(action.InstanceId) ||
                             (action.Action == ItemAction.Cargo && BlocksLegacyManagedCarrier(null, action.CargoPort))) return;
                         if (action.InstanceId > 0 && Database.Items.TryGetValue((uint)action.InstanceId, out var item))

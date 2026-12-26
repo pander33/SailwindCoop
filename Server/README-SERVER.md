@@ -18,6 +18,8 @@ Invitations can be accepted by solo players and expire after three minutes. A so
 
 Set `"LockVesselsToCrew": true` to restrict the controls and mooring lines of assigned boats to their crew. A personal owner can further restrict their boat via **Private controls** in Teams and reopen it via **Share controls**.
 
+Set `"PassOutRecoverToPort": false` (default) to wake players who pass out from thirst, hunger, scurvy, or malnutrition right on their boat (with a survival needs floor and a reduced personal fee, half of vanilla recovery). Set `"PassOutRecoverToPort": true` for vanilla-style port recovery on pass-out (with the boat when alone aboard, or player-only on the pier when other players are aboard). Operators can also toggle this live with `passout boat` or `passout port`.
+
 On startup, a boat assigned to a deleted crew returns to the current crew of its recorded personal owner, when that player still belongs to a valid crew. Assignments to existing crews and unassigned boats keep their current status.
 
 Set `ItemOwnershipPolicy` in `server.config.json` before startup.
@@ -347,6 +349,7 @@ On **first launch**, `SailwindCoop.Server` automatically generates a clean, mini
 | `BackupKeepCount` | int | `24` | Maximum archives retained per world, minimum 1. Includes manual backups. |
 | `AllowCrewVesselTeleport` | bool | `true` | Allows crew members to teleport to their crew's vessel. |
 | `LockVesselsToCrew` | bool | `false` | Restricts controls and mooring lines of assigned boats to their owning crew (owners can also toggle **Private controls** / **Share controls** in Teams). |
+| `PassOutRecoverToPort` | bool | `false` | When `false` (default), passing out from needs on a non-sunk boat wakes the player in place on deck (survival needs floor, half recovery fee). Set `true` for vanilla-style port recovery on pass-out. |
 | `ItemOwnershipPolicy` | string | `"CoopProtected"` | Sale/ownership rule for personal cargo: `"CoopProtected"` (default; others may carry/unload, only owner can sell), `"StrictPersonal"` (compat alias), or `"Open"`. |
 | `AllowSteamFriendJoin` | bool | `true` | Allows connected players to advertise the server's `PublicEndpoint:Port` to Steam friends for 1-click joining. |
 | `AdminIds` | string[] | `[]` | Operator `PlayerId` GUIDs (with or without hyphens) or 64-char hex public keys. Updated automatically by `op` / `deop`. |
@@ -421,6 +424,7 @@ When running interactively in a terminal (`!Console.IsInputRedirected`), type an
 - `save` — immediately writes a checkpoint generation.
 - `backup` — writes a fresh checkpoint and queues a verified ZIP (local standalone console only).
 - `pause [on|off]` — toggles or sets global world pause and broadcasts `PauseState` to connected players.
+- `passout [boat|port]` — inspects or switches needs pass-out mode live (`boat` = wake on deck, `port` = vanilla port recovery) and broadcasts the setting to connected players.
 - `kick <netId|playerName>` — disconnects the matching online player.
 - `reset-player <netId|playerName|playerId|pubKeyHex>` (alias `resetplayer`) — evicts any matching online session, deletes the player's server profile, personal belt/child items, solo crew/contracts, and parked solo cloned vessels (`>= 1000`), unclaims active/starter boats, prunes orphaned `ModApi` player/vessel/item state, and allows the same keypair to respawn with a fresh region/starter choice.
 - `ban <netId|playerId|pubKeyHex>` — adds an online player's `PlayerId` (when given a `NetId`) or explicit identifier to `BlacklistIds`, saves `server.config.json`, and disconnects matching online sessions.

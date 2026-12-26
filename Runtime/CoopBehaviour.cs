@@ -439,6 +439,9 @@ namespace SailwindCoop.Runtime
                 OnGameMessage = DispatchDedicatedMessage,
                 ServerKeyGate = CheckServerKey,
             };
+            Dedicated.Bubbles.Lifecycle.Register(Anchor);
+            Dedicated.Bubbles.Lifecycle.Register(Items);
+            Dedicated.Bubbles.Lifecycle.Register(HooksHangMoreCompat.LifecycleObserver);
             Dedicated.Bubbles.OnMemberDeparted = netId =>
             {
                 Players?.RemoveRemote(netId);
@@ -555,6 +558,7 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("Shop", () => ShopPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Markets", () => MarketPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Forage", () => ForagePatches.Apply(_harmony), patchFault);
+            PatchHealth.Install("Crest distant buoyancy", () => CrestDistantBuoyancyPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Save", () => SavePatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Guest world load", () => SavePatches.ApplyStagedLoad(_harmony), patchFault);
             PatchHealth.Install("Save recovery", () => SavePatches.ApplyRecovery(_harmony), patchFault);

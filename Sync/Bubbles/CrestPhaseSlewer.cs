@@ -126,7 +126,7 @@ namespace SailwindCoop.Sync
                 return;
             }
 
-            float shiftDist = fom.shiftDistance > 1f ? fom.shiftDistance : 1000f;
+            float shiftDist = fom.shiftDistance > 1f ? fom.shiftDistance : 512f;
             float leaderOriginX = _leaderOriginStepsX * shiftDist;
             float leaderOriginZ = _leaderOriginStepsZ * shiftDist;
             float deltaX = leaderOriginX - fom.outCurrentOffset.x;

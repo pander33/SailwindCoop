@@ -26,12 +26,21 @@ namespace SailwindCoop.Sync
         private static uint _pendingDedicatedRequestId;
         private static ushort _incidentBoat;
         private static Guid _incidentVessel;
+        private static bool _wasAboardAtStart;
+        private static bool _boatWasSunkAtStart;
+        private static bool _passingOutInPlace;
+        private static bool _passOutChangedControl;
+        private static bool _fadeOwnedByRecovery;
+        private static Coroutine _passOutCoroutine;
         private static bool _dedicatedBoatResolved;
+        private static bool _dedicatedRecoverySucceeded;
         private static bool _sentDedicatedRequest;
         private static float _dedicatedWaitDeadline;
         private static int _dedicatedStepsPastReset;
         private static string _nativeRescuePatchOwner;
         private static bool _patchedNativeRescueEntry, _patchedNativeRescueSteps, _patchedNativeRescueBoat;
+
+        internal static bool PassingOutInPlace => _passingOutInPlace;
 
         // A foreign Harmony entry may bypass the receipt boundary. Do not claim compatibility
         // just because a method with the same name exists on the installed build.
@@ -164,15 +173,57 @@ namespace SailwindCoop.Sync
             _share = -1f;
             _pendingDedicatedRequestId = 0u;
             _dedicatedBoatResolved = false;
+            _dedicatedRecoverySucceeded = false;
             _sentDedicatedRequest = false;
             _dedicatedWaitDeadline = 0f;
             _dedicatedStepsPastReset = 0;
+            _wasAboardAtStart = false;
+            _boatWasSunkAtStart = false;
+            if (_passOutCoroutine != null)
+            {
+                var coop = CoopBehaviour.Instance;
+                if (coop != null)
+                {
+                    try { coop.StopCoroutine(_passOutCoroutine); } catch { }
+                }
+                _passOutCoroutine = null;
+            }
+            bool hadPassOut = _passingOutInPlace;
+            bool restorePassOutControl = _passOutChangedControl;
+            bool clearFade = _fadeOwnedByRecovery;
+            _passingOutInPlace = false;
+            _passOutChangedControl = false;
+            _fadeOwnedByRecovery = false;
+            if (hadPassOut || clearFade)
+            {
+                try
+                {
+                    var sleepInst = global::Sleep.instance;
+                    if (sleepInst != null && sleepInst.recoveryText != null)
+                        sleepInst.recoveryText.text = "";
+                }
+                catch { }
+                if (clearFade)
+                    ResetScreenFadeImmediate();
+                if (restorePassOutControl && GameState.playing && !GameState.currentlyLoading && GameState.inBed == null)
+                {
+                    var coop = CoopBehaviour.Instance;
+                    bool menuHolds = coop != null && (coop.WorldGameplayPaused || coop.CoopMenuOpen ||
+                        (coop.GameMenu != null && coop.GameMenu.WorldMenuOpen) || GameState.inCursorMenu);
+                    if (!menuHolds)
+                    {
+                        MouseLook.ToggleMouseLook(true);
+                        Refs.SetPlayerControl(true);
+                    }
+                }
+            }
             try { _boatRecovered?.SetValue(null, true); } catch { }
         }
 
         internal static void CleanupAbortedRecoveryState(bool restoreWorldState)
         {
             GameState.recovering = false;
+            _fadeOwnedByRecovery = false;
             var sleepInst = global::Sleep.instance;
             if (sleepInst != null && sleepInst.recoveryText != null)
                 sleepInst.recoveryText.text = "";
@@ -182,6 +233,8 @@ namespace SailwindCoop.Sync
                 if (coop != null)
                 {
                     if (coop.Sleep != null) coop.Sleep.EndSoloSleepForRejoin();
+                    if (!GameState.sleeping && coop.Sleep?.ClientAsleep != true)
+                        ResetScreenFadeImmediate();
                     if (GameState.inBed == null)
                     {
                         bool menuHolds = (coop.GameMenu != null && coop.GameMenu.WorldMenuOpen) ||
@@ -207,7 +260,7 @@ namespace SailwindCoop.Sync
                 // moves the avatar, resets needs and charges a fee before/after that step.
                 _incidentBoat = 0;
                 _incidentVessel = Guid.Empty;
-                PatchGuard.Run(CaptureIncidentVessel, Report);
+                PatchGuard.Run(() => CaptureIncidentVessel(__0), Report);
                 ushort boat = ResolveCandidateRecoveryBoatIndex(native);
                 try
                 {
@@ -224,42 +277,426 @@ namespace SailwindCoop.Sync
                     PatchGuard.Run(ReleaseNativeRescueControls, Report);
                 return false;
             }
+            if (Client && SafeTryStartInPlaceBoatPassOut(__0))
+                return false;
             _share = -1f;
             // A recovery still under way would share the game's one boat flag with the new one.
             _generation++;
             _pendingDedicatedRequestId = 0u;
             _dedicatedBoatResolved = false;
+            _dedicatedRecoverySucceeded = false;
             _sentDedicatedRequest = false;
             _dedicatedWaitDeadline = 0f;
             _dedicatedStepsPastReset = 0;
             _incidentBoat = 0;
             _incidentVessel = Guid.Empty;
+            _wasAboardAtStart = false;
+            _boatWasSunkAtStart = false;
             PatchGuard.Run(() => { if (Client) _share = Recovery.GetRecoveryPercentageCost() * 0.01f; }, Report);
             // Capture before vanilla recovery or our own disembark clears the occupied hull.
             if (SessionGateway.IsDedicatedActive)
-                PatchGuard.Run(CaptureIncidentVessel, Report);
+                PatchGuard.Run(() => CaptureIncidentVessel(__0), Report);
             if (ForcedHandDropPolicy.ShouldDropOnPreRecover(SessionGateway.IsConnected(), hasNativeSession: false,
                 nativeRescueStarted: false))
                 PatchGuard.Run(DropHeldForRecovery, Report);
             return true;
         }
 
+        private static bool SafeTryStartInPlaceBoatPassOut(RecoveryReason reason)
+        {
+            try { return TryStartInPlaceBoatPassOut(reason); }
+            catch (Exception ex) { Report(ex); return false; }
+        }
 
-        internal static void NotifyDedicatedRecoveryResolved(uint requestId)
+        private static bool TryStartInPlaceBoatPassOut(RecoveryReason reason)
+        {
+            if (_passingOutInPlace)
+            {
+                if (PassOutPolicy.IsNeedsPassOut(reason))
+                    return true;
+                // Explicit menu Recover Boat or WorldBorder supersedes an in-progress deck pass-out.
+                StopInPlacePassOutCoroutine();
+                return false;
+            }
+            var coop = CoopBehaviour.Instance;
+            if (coop == null || !GameState.playing || GameState.currentlyLoading) return false;
+            bool passOutToPort = coop.Dedicated?.LatestCrewRoster?.PassOutRecoverToPort ?? false;
+            Transform aboardHull = LocalEmbark.Hull();
+            bool sunk = aboardHull != null && IsVesselSunk(aboardHull);
+            if (PassOutPolicy.Decide(reason, passOutToPort, aboardHull != null, sunk) != PassOutOutcome.WakeInPlaceOnBoat)
+                return false;
+
+            int myGen = _generation;
+            _passOutCoroutine = coop.StartCoroutine(PassOutOnBoatRoutine(reason, myGen));
+            return true;
+        }
+
+        private static void StopInPlacePassOutCoroutine()
+        {
+            if (_passOutCoroutine != null)
+            {
+                var coop = CoopBehaviour.Instance;
+                if (coop != null)
+                {
+                    try { coop.StopCoroutine(_passOutCoroutine); } catch { }
+                }
+                _passOutCoroutine = null;
+            }
+            _passingOutInPlace = false;
+            _passOutChangedControl = false;
+        }
+
+        private static IEnumerator PassOutOnBoatRoutine(RecoveryReason reason, int myGen)
+        {
+            _passingOutInPlace = true;
+            // Do NOT set GameState.recovering: BoatHorizon would freeze the hull kinematic for everyone aboard.
+            bool changedControl = false;
+            bool fadedBackIn = false;
+            int feePct = 2;
+            try
+            {
+                try { feePct = PassOutPolicy.ComputeOnBoatPassOutFeePercent(Recovery.GetRecoveryPercentageCost()); }
+                catch { feePct = 2; }
+
+                PatchGuard.Run(ReleasePassOutControlsOnly, Report);
+                if (GameState.inBed != null)
+                {
+                    try { global::Sleep.instance?.LeaveBed(); } catch { }
+                }
+                CoopBehaviour.Instance?.Sleep?.CancelForPassOut();
+                try { PlayerNeedsUI.instance?.CloseNeedsUI(); } catch { }
+                MouseLook.ToggleMouseLook(false);
+                Refs.SetPlayerControl(false);
+                changedControl = true;
+                _passOutChangedControl = true;
+                _fadeOwnedByRecovery = true;
+
+                // Fade to black over 1.5s while the boat keeps sailing cleanly underneath.
+                yield return FadeScreenRealtime(1f, 1.5f);
+                if (myGen != _generation || !GameState.playing || GameState.currentlyLoading) yield break;
+
+                var sleepInst = global::Sleep.instance;
+                if (sleepInst != null && sleepInst.recoveryText != null)
+                    sleepInst.recoveryText.text = FormatPassOutBanner(reason, onBoat: true);
+
+                yield return new WaitForSecondsRealtime(2.5f);
+                if (myGen != _generation || !GameState.playing || GameState.currentlyLoading) yield break;
+
+                PassOutPolicy.ApplyWakeSurvivalFloor(
+                    ref PlayerNeeds.water,
+                    ref PlayerNeeds.food,
+                    ref PlayerNeeds.foodDebt,
+                    ref PlayerNeeds.vitamins,
+                    ref PlayerNeeds.protein,
+                    ref PlayerNeeds.sleep,
+                    ref PlayerNeeds.sleepDebt);
+
+                bool chargedFee = false;
+                PatchGuard.Run(() => chargedFee = ChargePersonalRecoveryFee(feePct * 0.01f), Report);
+
+                if (sleepInst != null && sleepInst.recoveryText != null)
+                    sleepInst.recoveryText.text = "";
+
+                var coop = CoopBehaviour.Instance;
+                if (coop != null)
+                {
+                    coop.Dedicated?.FlushCharacterState(force: true);
+                    string toast = chargedFee
+                        ? "You woke up on deck (-" + feePct + "% fee). Eat or drink soon."
+                        : "You woke up on deck. Eat or drink soon.";
+                    coop.ShowToast(toast, 5f);
+                }
+
+                yield return FadeScreenRealtime(0f, 1.5f);
+                fadedBackIn = true;
+            }
+            finally
+            {
+                _passingOutInPlace = false;
+                _passOutChangedControl = false;
+                _passOutCoroutine = null;
+                if (!fadedBackIn && _fadeOwnedByRecovery && !GameState.recovering &&
+                    !GameState.sleeping && CoopBehaviour.Instance?.Sleep?.ClientAsleep != true)
+                    ResetScreenFadeImmediate();
+                _fadeOwnedByRecovery = false;
+                try
+                {
+                    var sleepInst = global::Sleep.instance;
+                    if (sleepInst != null && sleepInst.recoveryText != null)
+                        sleepInst.recoveryText.text = "";
+                }
+                catch { }
+                if (changedControl && GameState.playing && !GameState.currentlyLoading && GameState.inBed == null)
+                {
+                    var coop = CoopBehaviour.Instance;
+                    bool menuHolds = coop != null && (coop.WorldGameplayPaused || coop.CoopMenuOpen ||
+                        (coop.GameMenu != null && coop.GameMenu.WorldMenuOpen) || GameState.inCursorMenu);
+                    if (!menuHolds)
+                    {
+                        MouseLook.ToggleMouseLook(true);
+                        Refs.SetPlayerControl(true);
+                    }
+                }
+            }
+        }
+
+        private static void ResetScreenFadeImmediate()
+        {
+            try
+            {
+                OVRScreenFade fade = Camera.main != null ? Camera.main.GetComponent<OVRScreenFade>() : null;
+                if (fade != null) fade.SetFadeLevel(0f);
+                Blackout.currentAlpha = 0f;
+            }
+            catch { }
+        }
+
+        private static IEnumerator FadeScreenRealtime(float targetAlpha, float durationSec)
+        {
+            OVRScreenFade fade = null;
+            try { fade = Camera.main != null ? Camera.main.GetComponent<OVRScreenFade>() : null; } catch { }
+            if (fade == null || durationSec <= 0f)
+            {
+                if (fade != null) fade.SetFadeLevel(targetAlpha);
+                Blackout.currentAlpha = targetAlpha;
+                yield break;
+            }
+            float start = fade.currentAlpha;
+            for (float t = 0f; t < durationSec && fade != null; t += Time.unscaledDeltaTime)
+            {
+                float alpha = Mathf.Lerp(start, targetAlpha, t / durationSec);
+                fade.SetFadeLevel(alpha);
+                Blackout.currentAlpha = alpha;
+                yield return null;
+            }
+            if (fade != null)
+            {
+                fade.SetFadeLevel(targetAlpha);
+                Blackout.currentAlpha = targetAlpha;
+            }
+        }
+
+        private static string FormatPassOutBanner(RecoveryReason reason, bool onBoat)
+        {
+            string suffix = onBoat ? "\n\nrecovering on board..." : "\n\nrecovering...";
+            switch (reason)
+            {
+                case RecoveryReason.water: return "You passed out from thirst." + suffix;
+                case RecoveryReason.food: return "You passed out from hunger." + suffix;
+                case RecoveryReason.vitamins: return "You passed out from scurvy." + suffix;
+                case RecoveryReason.protein: return "You passed out from malnutrition." + suffix;
+                default: return "\n\n\nrecovering...";
+            }
+        }
+
+        private static void ReleasePassOutControlsOnly()
+        {
+            Transform hull = LocalEmbark.Hull();
+            if (hull != null)
+            {
+                ushort idx = BoatLocator.IndexOf(hull);
+                if (idx != 0 && idx != BoatLocator.NoBoat) ShipyardSync.ReleaseControls(idx);
+            }
+            using (InteractionContext.Begin(InteractionSource.LocalInput))
+            {
+                foreach (var pointer in UnityEngine.Object.FindObjectsOfType<GoPointer>())
+                {
+                    if (pointer == null) continue;
+                    foreach (string name in new[] { "clickedButton", "stickyClickedButton" })
+                    {
+                        var button = ItemComponents.Read<GoPointerButton>(pointer, name);
+                        if (button == null) continue;
+                        try { button.OnUnactivate(); button.OnUnactivate(pointer); button.Unclick(); button.UnStickyClick(); } catch { }
+                        ItemComponents.Set(pointer, name, null);
+                    }
+                }
+            }
+        }
+
+        private static bool ChargePersonalRecoveryFee(float share)
+        {
+            if (share <= 0f || PlayerGold.currency == null) return false;
+            float savedShare = _share;
+            _share = -1f; // Prevent PreLogFee from double-moving fees we already route to personal wallet.
+            bool chargedAny = false;
+            try
+            {
+                var wallet = WalletSync.Instance;
+                var logs = DayLogs.instance;
+                bool sharedDedicated = Client && wallet != null && wallet.Shared;
+                for (int i = 0; i < PlayerGold.currency.Length; i++)
+                {
+                    int fee;
+                    if (sharedDedicated)
+                    {
+                        fee = wallet.MoveFeeToOwn(i, 0, share);
+                    }
+                    else
+                    {
+                        int balance = Math.Max(0, PlayerGold.currency[i]);
+                        fee = Mathf.RoundToInt(balance * share);
+                        PlayerGold.currency[i] -= fee;
+                    }
+                    if (fee > 0)
+                    {
+                        chargedAny = true;
+                        if (logs != null && logs.dayLogs != null && i < logs.dayLogs.Length && logs.dayLogs[i] != null)
+                            logs.dayLogs[i].LogRecovery(-fee);
+                    }
+                }
+                if (chargedAny)
+                    UISoundPlayer.instance?.PlayGoldSound();
+            }
+            finally
+            {
+                _share = savedShare;
+            }
+            return chargedAny;
+        }
+
+        private static bool IsVesselSunk(Transform hullOrBody)
+        {
+            if (hullOrBody == null) return false;
+            try
+            {
+                Transform body = BoatSync.ResolveSaveableBody(hullOrBody) ?? hullOrBody;
+                BoatDamage dmg = body.GetComponent<BoatDamage>() ?? hullOrBody.GetComponentInChildren<BoatDamage>(true);
+                return dmg != null && dmg.sunk;
+            }
+            catch { return false; }
+        }
+
+
+        internal static void NotifyDedicatedRecoveryResolved(uint requestId, bool succeeded = true)
         {
             if (requestId != 0u && requestId == _pendingDedicatedRequestId)
             {
                 _pendingDedicatedRequestId = 0u;
                 _dedicatedBoatResolved = true;
+                _dedicatedRecoverySucceeded = succeeded;
                 try { _boatRecovered?.SetValue(null, true); } catch { }
             }
         }
 
-        private static bool PreRecoverSteps(ref IEnumerator __result)
+        private static bool PreRecoverSteps(RecoveryReason __0, ref IEnumerator __result)
         {
-            if (NativeRecoverySession == null) return true;
-            __result = Nothing();
-            return false;
+            if (NativeRecoverySession != null)
+            {
+                __result = Nothing();
+                return false;
+            }
+            if (Client)
+            {
+                // Run dedicated/embedded port recovery directly so vanilla DoRecoverPlayer never
+                // moves observerMirror 15km away before the boat relocates (which triggered
+                // BoatLocalItems.CacheItemsOnOutOfRange) or silently skips cloned boats when
+                // GameState.lastOwnedBoat is null.
+                __result = RunDedicatedRecoveryRoutine(__0, _generation);
+                return false;
+            }
+            return true;
+        }
+
+        private static IEnumerator RunDedicatedRecoveryRoutine(RecoveryReason reason, int mine)
+        {
+            bool fadedBackIn = false;
+            try
+            {
+                GameState.recovering = true;
+                try { _boatRecovered?.SetValue(null, false); } catch { }
+                PatchGuard.Run(ReleasePassOutControlsOnly, Report);
+                if (GameState.inBed != null)
+                {
+                    try { global::Sleep.instance?.LeaveBed(); } catch { }
+                }
+                CoopBehaviour.Instance?.Sleep?.CancelForPassOut();
+                try { PlayerNeedsUI.instance?.CloseNeedsUI(); } catch { }
+                MouseLook.ToggleMouseLook(false);
+                Refs.SetPlayerControl(false);
+                _fadeOwnedByRecovery = true;
+
+                // Fade directly in unscaled realtime instead of Sleep.FallAsleep() so SleepSync
+                // never hijacks recovery sleep or stalls behind Time.timeScale == 0 / night warp.
+                yield return FadeScreenRealtime(1f, 1.5f);
+                if (mine != _generation || !GameState.playing || GameState.currentlyLoading) yield break;
+
+                var sleepInst = global::Sleep.instance;
+                if (sleepInst != null && sleepInst.recoveryText != null)
+                    sleepInst.recoveryText.text = FormatPassOutBanner(reason, onBoat: false);
+
+                yield return new WaitForSecondsRealtime(0.2f);
+                if (mine != _generation || !GameState.playing || GameState.currentlyLoading) yield break;
+
+                RecoveryPort port = ResolveRecoveryPort();
+                PatchGuard.Run(() => SendDedicatedRecoveryRequest(port), Report);
+
+                // Wait for the server reply AND VesselRelocationRunner (origin shift + scene load + settle).
+                while (mine == _generation && !_dedicatedBoatResolved && Time.realtimeSinceStartup < _dedicatedWaitDeadline)
+                    yield return null;
+                if (mine != _generation || !GameState.playing || GameState.currentlyLoading) yield break;
+
+                float sceneUntil = Time.realtimeSinceStartup + 10f;
+                while (GameState.loadingScenes > 0 && Time.realtimeSinceStartup < sceneUntil && mine == _generation)
+                    yield return new WaitForEndOfFrame();
+                if (mine != _generation || !GameState.playing || GameState.currentlyLoading) yield break;
+
+                if (_dedicatedBoatResolved && _dedicatedRecoverySucceeded)
+                {
+                    PlayerNeeds.water = 100f;
+                    PlayerNeeds.food = 100f;
+                    PlayerNeeds.foodDebt = 100f;
+                    PlayerNeeds.sleepDebt = 100f;
+                    PlayerNeeds.sleep = 100f;
+                    PlayerNeeds.vitamins = 100f;
+                    PlayerNeeds.protein = 100f;
+
+                    float feeShare = _share >= 0f ? _share : 0.05f;
+                    PatchGuard.Run(() => ChargePersonalRecoveryFee(feeShare), Report);
+                }
+
+                if (sleepInst != null && sleepInst.recoveryText != null)
+                    sleepInst.recoveryText.text = "";
+
+                try { _boatRecovered?.SetValue(null, true); } catch { }
+                var coop = CoopBehaviour.Instance;
+                if (coop != null)
+                {
+                    coop.Dedicated?.FlushCharacterState(force: true);
+                }
+
+                yield return FadeScreenRealtime(0f, 1.5f);
+                fadedBackIn = true;
+            }
+            finally
+            {
+                if (mine == _generation)
+                {
+                    try { _boatRecovered?.SetValue(null, true); } catch { }
+                    GameState.recovering = false;
+                    if (!fadedBackIn && _fadeOwnedByRecovery &&
+                        !GameState.sleeping && CoopBehaviour.Instance?.Sleep?.ClientAsleep != true)
+                        ResetScreenFadeImmediate();
+                    _fadeOwnedByRecovery = false;
+                    try
+                    {
+                        var sleepInst = global::Sleep.instance;
+                        if (sleepInst != null && sleepInst.recoveryText != null)
+                            sleepInst.recoveryText.text = "";
+                    }
+                    catch { }
+                    if (GameState.playing && !GameState.currentlyLoading && GameState.inBed == null)
+                    {
+                        var coop = CoopBehaviour.Instance;
+                        bool menuHolds = coop != null && (coop.WorldGameplayPaused || coop.CoopMenuOpen ||
+                            (coop.GameMenu != null && coop.GameMenu.WorldMenuOpen) || GameState.inCursorMenu);
+                        if (!menuHolds)
+                        {
+                            MouseLook.ToggleMouseLook(true);
+                            Refs.SetPlayerControl(true);
+                        }
+                    }
+                }
+            }
         }
 
         private static void PostRecoverSteps(ref IEnumerator __result)
@@ -367,6 +804,7 @@ namespace SailwindCoop.Sync
             _generation++;
             _pendingDedicatedRequestId = 0u;
             _dedicatedBoatResolved = false;
+            _dedicatedRecoverySucceeded = false;
             _sentDedicatedRequest = false;
             _dedicatedWaitDeadline = 0f;
             _dedicatedStepsPastReset = 0;
@@ -407,39 +845,97 @@ namespace SailwindCoop.Sync
             if (_nextDedicatedRequestId == 0u || _nextDedicatedRequestId >= 0x80000000u) _nextDedicatedRequestId = 1u;
             _pendingDedicatedRequestId = reqId;
             _dedicatedBoatResolved = false;
-            _dedicatedWaitDeadline = Time.realtimeSinceStartup + 4f;
+            _dedicatedRecoverySucceeded = false;
+            _dedicatedWaitDeadline = Time.realtimeSinceStartup + 35f;
+
+            Transform curAboard = LocalEmbark.Hull();
+            bool stillAboard = _wasAboardAtStart && !_boatWasSunkAtStart &&
+                curAboard != null && BoatLocator.IndexOf(curAboard) == boatIndex &&
+                !IsVesselSunk(curAboard);
+            byte mode = boatIndex == 0
+                ? RecoverVesselRequestMsg.ModePlayerOnly
+                : (stillAboard
+                    ? RecoverVesselRequestMsg.ModePlayerAndVesselAboard
+                    : RecoverVesselRequestMsg.ModePlayerAndVessel);
 
             ded.Send(new RecoverVesselRequestMsg
             {
-                Mode = boatIndex > 0 ? RecoverVesselRequestMsg.ModePlayerAndVessel : RecoverVesselRequestMsg.ModePlayerOnly,
+                Mode = mode,
                 BoatIndex = boatIndex,
                 DestinationPortIndex = destPortIndex,
                 ClientRequestId = reqId,
             }, DeliveryMethod.ReliableOrdered);
         }
 
-        private static void CaptureIncidentVessel()
+        private static void CaptureIncidentVessel(RecoveryReason reason)
         {
             var ded = CoopBehaviour.Instance?.Dedicated;
             if (ded == null || !ded.IsActive) return;
             Transform aboard = LocalEmbark.Hull();
-            Transform candidate = aboard != null ? aboard : GameState.lastOwnedBoat;
-            if (candidate == null) return;
-            // Last-owned can be a root rather than the embark hull. Never substitute
-            // another registered boat, and don't drag a distant ship to a stranded sailor.
-            if (aboard == null && (Refs.ovrController == null ||
-                (candidate.position - Refs.ovrController.transform.position).sqrMagnitude > 250f * 250f))
+            if (aboard != null)
+            {
+                _wasAboardAtStart = true;
+                _boatWasSunkAtStart = IsVesselSunk(aboard);
+                TryBindIncidentVessel(ded, aboard);
                 return;
+            }
+
+            // Needs pass-out off-boat (on land or swimming) recovers only the player, never dragging a boat.
+            if (PassOutPolicy.IsNeedsPassOut(reason))
+                return;
+
+            // Explicit menu Recover Boat or WorldBorder: try lastOwnedBoat first, then closest owned crew boat
+            // (cloned boats #1000+ often do not populate vanilla GameState.lastOwnedBoat).
+            if (GameState.lastOwnedBoat != null && TryBindIncidentVessel(ded, GameState.lastOwnedBoat))
+            {
+                _boatWasSunkAtStart = IsVesselSunk(GameState.lastOwnedBoat);
+                return;
+            }
+
+            var roster = ded.LatestCrewRoster;
+            if (roster?.BoatOwners == null) return;
+            Vector3 playerPos = Refs.observerMirror != null ? Refs.observerMirror.transform.position
+                : (Refs.ovrController != null ? Refs.ovrController.transform.position : Vector3.zero);
+            float bestDistSq = float.MaxValue;
+            BoatCrewOwnerDto bestOwner = null;
+            Transform bestHull = null;
+            for (int i = 0; i < roster.BoatOwners.Length; i++)
+            {
+                BoatCrewOwnerDto b = roster.BoatOwners[i];
+                if (b == null || b.BoatIndex == 0 || b.VesselId == Guid.Empty) continue;
+                if (!ded.CanInteractWithBoat(b.BoatIndex)) continue;
+                if (roster.CrewMode != 1 && (b.OwnerCrewId == Guid.Empty || b.OwnerCrewId != roster.CrewId)) continue;
+                Transform hull = BoatLocator.FindByIndex(b.BoatIndex);
+                float distSq = hull != null ? (hull.position - playerPos).sqrMagnitude : float.MaxValue * 0.5f;
+                if (distSq < bestDistSq)
+                {
+                    bestDistSq = distSq;
+                    bestOwner = b;
+                    bestHull = hull;
+                }
+            }
+            if (bestOwner != null)
+            {
+                _incidentBoat = bestOwner.BoatIndex;
+                _incidentVessel = bestOwner.VesselId;
+                _boatWasSunkAtStart = bestHull != null && IsVesselSunk(bestHull);
+            }
+        }
+
+        private static bool TryBindIncidentVessel(DedicatedClientSession ded, Transform candidate)
+        {
+            if (candidate == null) return false;
             ushort index = BoatLocator.IndexOf(candidate);
             if (index == BoatLocator.NoBoat)
             {
                 SaveableObject root = candidate.GetComponentInParent<SaveableObject>();
-                if (root == null || root.sceneIndex <= 0 || root.sceneIndex >= BoatLocator.NoBoat) return;
+                if (root == null || root.sceneIndex <= 0 || root.sceneIndex >= BoatLocator.NoBoat) return false;
                 index = (ushort)root.sceneIndex;
             }
-            if (!ded.TryGetBoatOwner(index, out BoatCrewOwnerDto owner) || owner.VesselId == Guid.Empty) return;
+            if (!ded.TryGetBoatOwner(index, out BoatCrewOwnerDto owner) || owner.VesselId == Guid.Empty) return false;
             _incidentBoat = owner.BoatIndex;
             _incidentVessel = owner.VesselId;
+            return true;
         }
 
         private static ushort ResolveCandidateRecoveryBoatIndex(DedicatedClientSession ded)

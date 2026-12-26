@@ -86,6 +86,14 @@ namespace SailwindCoop.Runtime
             return _startCandidates.TrySetWorldPaused(ticket, paused, out effectivePaused);
         }
 
+        internal bool TrySetCanonicalPassOutRecoverToPort(DedicatedClientSession client, bool? recoverToPort, out bool effective)
+        {
+            effective = false;
+            if (!HasVerifiedPublishedCanonicalOwner(client, out var ticket))
+                return false;
+            return _startCandidates.TrySetPassOutRecoverToPort(ticket, recoverToPort, out effective);
+        }
+
         internal bool TryWriteCanonicalCheckpoint(DedicatedClientSession client, out long generation, out string error)
         {
             generation = 0L;

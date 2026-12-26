@@ -902,6 +902,7 @@ namespace SailwindCoop.Sync
                 var coop = Runtime.CoopBehaviour.Instance;
                 var boats = coop?.Boats;
                 if ((boats != null && boats.DrivesBody(body)) ||
+                    VesselBodyHoldTable.Instance.IsHeld(body) ||
                     (coop?.Dedicated != null && coop.Dedicated.FarBoats.DrivesBody(parent)) ||
                     NpcBoatSync.Instance?.IsSlaved(parent) == true ||
                     BetterNpcBoatsCompat.IsSlaved(parent))
@@ -926,9 +927,10 @@ namespace SailwindCoop.Sync
                 var sync = NpcBoatSync.Instance;
                 if ((sync != null && sync.IsSlaved(body)) || BetterNpcBoatsCompat.IsSlaved(body)) return false;
                 if (coop.Dedicated != null && coop.Dedicated.FarBoats.DrivesBody(body)) return false;
-                // Лодка игроков у клиента: её тело ведёт BoatSync, кинематика — его.
+                // Лодка игроков у клиента или в HorizonIdle/Staging/Far: её тело держит мод, кинематика — его.
                 var boats = coop.Boats;
                 var rb = CachedBody(body);
+                if (rb != null && VesselBodyHoldTable.Instance.IsHeld(rb)) return false;
                 return boats == null || rb == null || !boats.DrivesBody(rb);
             }
             catch (Exception e)

@@ -69,5 +69,107 @@ internal static partial class Program
             "recovery must preserve dock links and links to other vessels");
         Assert(host.Database.LastOperationId == operation,
             "protocol 143 recovery must not introduce a durable writer without a safe operation identity");
+
+        // 1. ModePlayerAndVesselAboard keeps the player aboard the moved vessel and sets StayAboard flag,
+        //    and admin debug teleport carries any other rider aboard that vessel together with it.
+        ClientIdentity riderId = IdentityCrypto.GenerateIdentity();
+        const uint riderSid = 19;
+        AuthenticateModClient(host, wire, riderSid, riderId, "Rider", Array.Empty<ModRegistrationRecord>(), out bool riderRej);
+        Assert(!riderRej, "rider admitted");
+        Assert(host.SessionsByIdInternal.TryGetValue(sid, out var primarySess), "primary session exists");
+        Assert(host.SessionsByIdInternal.TryGetValue(riderSid, out var riderSess), "rider session exists");
+        primarySess.AboardBoatIndex = target.BoatIndex;
+        riderSess.AboardBoatIndex = target.BoatIndex;
+
+        // Non-starter port #1 (Al'Nilem, activeForSpawn=false in port-berths.json) must use surveyed water pose,
+        // NOT raw land (port.X, fallbackY, port.Z).
+        Assert(WorldPortCatalog.TryGetPort(1, out PortCatalogEntry alNilem), "Al'Nilem port exists");
+        VesselSpawnPlan alNilemPlan = VesselRecoveryPlanner.PlanAnchorage(host.Database, alNilem, target, host.Ports, host.VesselCatalog);
+        Assert(alNilemPlan.RealPos.y < -0.1f, "Al'Nilem recovery must place boat in surveyed water (y < -0.1), got y=" + alNilemPlan.RealPos.y);
+
+        // Regular (non-admin) recovery while another player is aboard must leave the boat with the rider
+        // and send shore RealPos + non-zero PoseEpoch to the recovering player.
+        wire.Sent.Clear();
+        SendModWireMsg(host, sid, new RecoverVesselRequestMsg
+        {
+            Mode = RecoverVesselRequestMsg.ModePlayerAndVesselAboard,
+            BoatIndex = target.BoatIndex,
+            DestinationPortIndex = (ushort)alNilem.PortIndex,
+            ClientRequestId = 3,
+        });
+        var occupiedReply = wire.Sent
+            .Where(p => p.SessionId == sid && p.Msg is VesselLifecycleStateMsg lc && lc.RequestId == 3)
+            .Select(p => (VesselLifecycleStateMsg)p.Msg)
+            .FirstOrDefault();
+        Assert(occupiedReply != null && !occupiedReply.Succeeded && occupiedReply.PoseEpoch != 0u &&
+               occupiedReply.DestinationPortIndex == alNilem.PortIndex &&
+               occupiedReply.RealPos == new Vector3(alNilem.X, 1.5f, alNilem.Z) &&
+               target.RealPos == placement.RealPos,
+            "occupied recovery must leave boat untouched and recover player ashore with shore RealPos");
+
+        // Admin debug teleport (via debug tp-confirm) while aboard moves boat + admin + co-rider together.
+        primarySess.AboardBoatIndex = target.BoatIndex;
+        riderSess.AboardBoatIndex = target.BoatIndex;
+        wire.Sent.Clear();
+        host.ExecuteAdminCommand("passout port");
+        Assert(host.PassOutRecoverToPort, "passout port command must enable PassOutRecoverToPort");
+        Assert(wire.Sent.Any(p => p.Msg is CrewRosterStateMsg roster && roster.PassOutRecoverToPort),
+            "passout port must broadcast updated PassOutRecoverToPort=true in CrewRosterStateMsg");
+        wire.Sent.Clear();
+        host.ExecuteAdminCommand("passout boat");
+        Assert(!host.PassOutRecoverToPort, "passout boat command must restore default PassOutRecoverToPort=false");
+        Assert(wire.Sent.Any(p => p.Msg is CrewRosterStateMsg roster && !roster.PassOutRecoverToPort),
+            "passout boat must broadcast updated PassOutRecoverToPort=false in CrewRosterStateMsg");
+
+        // ServerConfig JSON round-trip & DedicatedGameplayPolicy preservation.
+        var passOutCfg = new ServerConfig { PassOutRecoverToPort = true };
+        var parsedPassOut = ServerConfig.FromJson(passOutCfg.ToJson());
+        Assert(parsedPassOut.PassOutRecoverToPort, "PassOutRecoverToPort=true must survive ServerConfig JSON round-trip");
+        DedicatedGameplayPolicy.Apply(parsedPassOut);
+        Assert(parsedPassOut.PassOutRecoverToPort, "DedicatedGameplayPolicy must not retire PassOutRecoverToPort");
+
+        // Solo ModePlayerAndVesselAboard keeps player aboard with StayAboard flag.
+        riderSess.AboardBoatIndex = 0;
+        var riderPr = host.Database.Players[riderId.PlayerId];
+        riderPr.SupportKind = SupportAnchorKind.Shore;
+        riderPr.SupportVesselId = Guid.Empty;
+        wire.Sent.Clear();
+        SendModWireMsg(host, sid, new RecoverVesselRequestMsg
+        {
+            Mode = RecoverVesselRequestMsg.ModePlayerAndVesselAboard,
+            BoatIndex = target.BoatIndex,
+            DestinationPortIndex = (ushort)alNilem.PortIndex,
+            ClientRequestId = 4,
+        });
+        var aboardReply = wire.Sent
+            .Where(p => p.SessionId == sid && p.Msg is VesselLifecycleStateMsg lc && lc.RequestId == 4)
+            .Select(p => (VesselLifecycleStateMsg)p.Msg)
+            .FirstOrDefault();
+        Assert(aboardReply != null && aboardReply.Succeeded && aboardReply.StayAboard &&
+               aboardReply.DestinationPortIndex == alNilem.PortIndex &&
+               primarySess.AboardBoatIndex == target.BoatIndex &&
+               player.SupportKind == SupportAnchorKind.Vessel &&
+               player.SupportVesselId == target.VesselId,
+            "ModePlayerAndVesselAboard must keep solo player aboard with StayAboard=true");
+
+        // Post-PoseEpoch boat-local PlayerStateMsg on the relocated vessel must be accepted
+        // immediately (clearing PendingTeleportGuardUntilMs) instead of being rejected for 4 s.
+        Assert(primarySess.PendingTeleportGuardUntilMs > 0L && primarySess.PendingTeleportTargetBoatIndex == target.BoatIndex,
+            "ModePlayerAndVesselAboard must arm boat-targeted teleport guard");
+        SendModWireMsg(host, sid, new PlayerStateMsg
+        {
+            NetId = primarySess.NetId,
+            Tick = 100,
+            PoseSequence = 1,
+            PoseEpoch = aboardReply.PoseEpoch,
+            Frame = CoordFrame.Boat,
+            BoatIndex = target.BoatIndex,
+            Pos = new Vector3(0.4f, 1.6f, -0.3f),
+            Rot = Quaternion.identity,
+        });
+        Assert(primarySess.PendingTeleportGuardUntilMs == 0L && primarySess.PendingTeleportTargetBoatIndex == 0,
+            "valid post-PoseEpoch CoordFrame.Boat pose must clear PendingTeleportGuardUntilMs immediately");
+        Assert((player.SupportPos - new Vector3(0.4f, 1.6f, -0.3f)).sqrMagnitude < 0.01f,
+            "accepted post-teleport boat-local pose must update PlayerRecord.SupportPos");
     }
 }

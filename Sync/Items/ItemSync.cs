@@ -11,7 +11,7 @@ namespace SailwindCoop.Sync
     /// Replicates item lifetime, ownership and pose. Peers use network IDs to track the same item
     /// through pickups, drops and transfers between containers.
     /// </summary>
-    public sealed partial class ItemSync
+    public sealed partial class ItemSync : IVesselLifecycleObserver
     {
         public static ItemSync Instance { get; private set; }
         internal bool IsClientSession => SessionGateway.IsBubbleMember() && SessionGateway.IsGameplayConnected();
@@ -163,6 +163,10 @@ namespace SailwindCoop.Sync
             public bool PendingDropHandover;
             public Vector3 PendingDropHandoverWorld;
             public uint Revision, LastLocalRequest, AckRequester, AckRequest;
+            public ItemRequestMsg PendingInteraction;
+            public uint RequestBubble, RequestEpoch, RequestGeneration;
+            public float UnownedPoseResyncAt;
+            public ushort UnownedPoseBoat;
             public uint NativeConsumeRevision;
             public uint ReleasedCargoRevision;
             public float ReleasedCargoUntil;
@@ -488,6 +492,7 @@ namespace SailwindCoop.Sync
             }
             if (isLeader)
             {
+                _pendingPickupReassert.Clear();
                 _pendingStates.Clear();
                 _pendingSpawns.Clear();
                 _spawnWait.Clear();
@@ -540,6 +545,12 @@ namespace SailwindCoop.Sync
                 // Only local pointer/belt tracking survives demotion. Remote
                 // hand mappings and source poses belong to the old authority.
                 DedicatedItemPolicy.RetainOwnHandTracking(_localHeld, SessionGateway.LocalNetId(), _poseScratch);
+                var localHeldNow = HeldItem() as ShipItem;
+                if (localHeldNow != null && !InPersonalInventory(localHeldNow))
+                {
+                    _localHeld[localHeldNow] = SessionGateway.LocalNetId();
+                    _pendingPickupReassert[localHeldNow] = BoatLocator.IndexOf(LocalPlayerBoat() ?? localHeldNow.currentActualBoat);
+                }
                 for (int i = 0; i < _items.Count; i++)
                 {
                     var e = _items[i];
@@ -856,8 +867,15 @@ namespace SailwindCoop.Sync
                 return;
             }
 
+            int prefabIndex = boatIndex;
+            var bubbles = Runtime.CoopBehaviour.Instance?.Dedicated?.Bubbles;
+            if (bubbles != null && bubbles.TryGetKnownVesselState(boatIndex, out var vesselState) &&
+                vesselState != null && vesselState.PrefabIndex > 0)
+            {
+                prefabIndex = vesselState.PrefabIndex;
+            }
             SailwindCoop.WorldServer.WorldPortCatalog.ConvertBodyLocalToHullLocal(
-                boatIndex, bodyLocalPos, safeBodyLocalRot, out hullLocalPos, out hullLocalRot);
+                prefabIndex, bodyLocalPos, safeBodyLocalRot, out hullLocalPos, out hullLocalRot);
         }
 
         private bool ColdDeckProjectionSuperseded(ItemManifestDto row, int id, uint revision, bool handoverRestore)
@@ -1086,6 +1104,7 @@ namespace SailwindCoop.Sync
         {
             if (!SessionGateway.IsDedicatedActive) return;
             ReleaseClientHandsAndControlsForRejoin();
+            ClearDeckRecovery();
 
             PreserveHostIdsForOfflineRejoin();
             ClearItemProjectionLosses();
@@ -1872,6 +1891,7 @@ namespace SailwindCoop.Sync
                 }
             }
             if (isMember) RetryPendingItemStates();
+            if (_deferredRejectedDrops.Count != 0) FlushDeferredRejectedDrops();
             if ((isMember || isLeader) && _pendingBootstrapMemberships.Count != 0) RetryPendingBootstrapMemberships();
             FlushBootstrapMembershipReconcile();
             if (isMember && _cargoAfterAuthor.Count != 0) SendCargoAfterAuthor();
@@ -2364,8 +2384,21 @@ namespace SailwindCoop.Sync
                             e.PendingDrop = false;
                         }
                     }
-                    if (wasSettled || wasFloating) looseStateChanged = true;
-                    continue;   // I hold it → the game drives it locally
+                    // Safety net: if a member dropped an item and the request gate already expired
+                    // without a leader reply (e.g., silent loss across handover), never freeze forever.
+                    if (!e.PendingDrop && !e.Gate.Pending && e.Item.held == null && !InPersonalInventory(e.Item) &&
+                        !_deferredRejectedDrops.ContainsKey(e.InstanceId) && SessionGateway.IsBubbleMember())
+                    {
+                        SetHolder(e, 0);
+                        e.Gate.ForgetPose();
+                        if (wasSettled || wasFloating) looseStateChanged = true;
+                        // Fall through so any buffered remote state can immediately apply.
+                    }
+                    else
+                    {
+                        if (wasSettled || wasFloating) looseStateChanged = true;
+                        continue;   // I hold it → the game drives it locally
+                    }
                 }
                 if (!e.Net.HasData) continue;
                 // Distant ocean-floating items (>180 m from camera) throttle Crest sampling to 1/32nd frame,
@@ -3319,6 +3352,7 @@ namespace SailwindCoop.Sync
 
         public void Clear()
         {
+            ClearDeckRecovery();
             ClearPublicScrollPresentations();
             ClearOrphanHandWatchdog();
             EconomyOverhaulCompat.ClearConditions();

@@ -94,7 +94,7 @@ namespace SailwindCoop.Runtime
         }
     }
 
-    internal enum HostPreviewCommand { Lock, Pause, Save, ConfirmStop, Cancel, Stop, OpenInternet, CloseInternet, CopyInternet }
+    internal enum HostPreviewCommand { Lock, Pause, PassOutMode, Save, ConfirmStop, Cancel, Stop, OpenInternet, CloseInternet, CopyInternet }
 
     public sealed partial class CoopMenuUI
     {
@@ -329,7 +329,8 @@ namespace SailwindCoop.Runtime
             }
             var gateway = _coop.HostActions;
             var live = gateway.ReadStatus();
-            if (live.Stage != EmbeddedHostStage.Running || live.Locked != displayed.Locked || live.Paused != displayed.Paused)
+            if (live.Stage != EmbeddedHostStage.Running || live.Locked != displayed.Locked ||
+                live.Paused != displayed.Paused || live.PassOutRecoverToPort != displayed.PassOutRecoverToPort)
             {
                 _previewStop = null;
                 _status = "Host state changed. Try again.";
@@ -358,6 +359,11 @@ namespace SailwindCoop.Runtime
                 case HostPreviewCommand.Pause:
                     _status = gateway.TrySetWorldPaused(!live.Paused, out bool paused)
                         ? paused ? "World paused" : "World resumed" : "Cannot change pause right now.";
+                    break;
+                case HostPreviewCommand.PassOutMode:
+                    _status = gateway.TrySetPassOutRecoverToPort(!live.PassOutRecoverToPort, out bool recoverToPort)
+                        ? (recoverToPort ? "Pass out: wake at port (vanilla)" : "Pass out: wake on boat")
+                        : "Cannot change pass-out mode right now.";
                     break;
                 case HostPreviewCommand.Save:
                     _status = gateway.TryWriteCheckpoint(out long generation, out string error)
@@ -486,6 +492,7 @@ namespace SailwindCoop.Runtime
             }
             Button(state.Locked ? "Unlock session" : "Lock session", HostPreviewCommand.Lock);
             Button(state.Paused ? "Resume world" : "Pause world", HostPreviewCommand.Pause);
+            Button(state.PassOutRecoverToPort ? "Pass out: At port (vanilla)" : "Pass out: On boat", HostPreviewCommand.PassOutMode);
             if (ViewCanOpenPreviewRelayInvites && GUILayout.Button("Invite via Steam", _smallButton))
                 OpenPreviewRelayInvites(_previewScope);
             if (PreviewInternetOffered)

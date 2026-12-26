@@ -252,6 +252,10 @@ namespace SailwindCoop.Sync
             if (anchor == null || joint == null || obj.activeInHierarchy)
                 throw new InvalidOperationException("The staged clone must carry an inactive native anchor with its joint.");
 
+            // Strip any HooksHangMore AttachableItem inherited from the template before activation so
+            // HHM's AwakePatch adds exactly one clean instance instead of creating duplicate components.
+            HooksHangMoreCompat.StripInheritedAttachables(obj);
+
             obj.transform.SetParent(support, false);
             // Stock anchor joints use autoConfigureConnectedAnchor. Preserve the native
             // rebind order of both clone paths: resolve the connection on the new body,

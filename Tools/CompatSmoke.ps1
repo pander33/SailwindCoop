@@ -124,7 +124,7 @@ namespace SailwindCoop.Net {
  public class FinancedCargoMsg { public const int Limit=1024; public bool Enabled; public int[] InstanceIds=new int[0]; public ulong Revision,WorldEpoch; public CargoLoanTerms[] Owned=new CargoLoanTerms[0], Closed=new CargoLoanTerms[0]; }
  public class OfficeStateMsg { public const int MaxBytes=65536; public byte[] Data; }
  public class ShopTakenMsg { public const int RespawnMs=120000; public int PrefabIndex,RemainingMs=RespawnMs; public Vector3 Pos; }
- public class BoatStateMsg { public ushort BoatIndex; public uint NetId; public long Tick; public Vector3 RealPos,RealVel; public Quaternion Rot; }
+ public class BoatStateMsg { public ushort BoatIndex; public uint NetId; public long Tick; public Vector3 RealPos,RealVel; public Quaternion Rot; public short SimWaveYmm; public static float DecodeSimWaveY(short mm)=>mm*0.001f; }
 }
 namespace SailwindCoop.Sync {
  // This fixture covers market/finance and ordinary office snapshot mirroring.
@@ -182,9 +182,9 @@ namespace SailwindCoop.Sync {
  private LinkStub _net; private readonly LinkStub.ClockStub _clock;private HashSet<ushort> _warnedUnknown=new HashSet<ushort>();
  private Dictionary<ushort,ClientBoat> _clientBoats=new Dictionary<ushort,ClientBoat>();
  public BoatSync(LinkStub net, LinkStub.ClockStub clock){_net=net;_clock=clock;} private bool ShouldSlaveBoat(ushort id)=>_net.Role==LinkRole.Follower; private bool InWorld()=>true;public int Tracked=>_clientBoats.Count;
- public class PoseSpy { public void Observe(long a,double b,double c){} public void ObserveIdle(long a,double b,double c){} public void Push(long a,Vector3 b,Quaternion c,Vector3 d){} }
+ public class PoseSpy { public void Observe(long a,double b,double c){} public void ObserveIdle(long a,double b,double c){} public void Push(long a,Vector3 b,Quaternion c,Vector3 d){} public void Push(long a,float b){} }
  public struct RemotePoseStub { public void Receive(long tick){} }
- public class ClientBoat { public Transform Boat;public PoseSpy Playback=new PoseSpy(),Net=new PoseSpy();public RemotePoseStub RemotePose;public Vector3 LastRecvPos;public Quaternion LastRecvRot;public long LastRecvTick;public bool HaveRecvPose; }
+ public class ClientBoat { public Transform Boat;public PoseSpy Playback=new PoseSpy(),Net=new PoseSpy(),Waves=new PoseSpy();public RemotePoseStub RemotePose;public Vector3 LastRecvPos;public Quaternion LastRecvRot;public long LastRecvTick;public bool HaveRecvPose; }
  private ClientBoat EnsureClientBoat(ushort id,uint netId,Transform boat){ClientBoat c;if(!_clientBoats.TryGetValue(id,out c))_clientBoats[id]=c=new ClientBoat{Boat=boat};return c;}
  private void RestoreClientBoat(ClientBoat c){}
  }

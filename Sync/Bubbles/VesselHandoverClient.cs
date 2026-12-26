@@ -116,7 +116,8 @@ namespace SailwindCoop.Sync
                     out float rudderInput,
                     out bool wheelLocked,
                     out AnchorSnapshotDto anchor,
-                    out BoatDamageDto damage);
+                    out BoatDamageDto damage,
+                    includeAnchorPose: true);
                 if (needsPaidFinal && (!MatchesOutgoingPaidShipyardFinal(paid, freeze, boatIndex, boat) ||
                     !ShipyardOrderWire.TryProjectOutgoingPaidFinal(generation, paid.Generation, paid.Repair, damage, out generation)))
                     continue; // never send a predecessor or a different body
@@ -350,12 +351,14 @@ namespace SailwindCoop.Sync
                 _pendingTakeovers.RemoveAt(i);
                 return;
             }
-            Transform boat = _boats != null ? _boats.GetBoatByIndex(boatIndex) : BoatLocator.FindByIndex(boatIndex);
+            Transform boat = item.ScopedOffer.HasValue ? BoatLocator.FindByIndex(boatIndex) :
+                _boats != null ? _boats.GetBoatByIndex(boatIndex) : BoatLocator.FindByIndex(boatIndex);
             var items = ItemSync.Instance;
             bool strict = UsesDeckFence || item.Paid != null;
             bool grace = item.WaitElapsed < MaxItemsWaitSec;
             bool hullReady = closed && !ShipyardSync.Suspended(boatIndex) && order == GenerationOrder.Current &&
                 boat != null && (!strict || BoatSync.FindBody(boat) != null) &&
+                (!item.ScopedOffer.HasValue || EnsureStagingHold(boatIndex, boat)) &&
                 (!(strict || grace) || !BoatSync.WaitingForCargo(boat));
             if (hullReady && strict && item.ReconciledBoat != boat && items != null &&
                 _bubbles != null && _bubbles.TryGetKnownVesselState(boatIndex, out VesselManifestDto manifest) &&
@@ -431,6 +434,24 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private bool EnsureStagingHold(ushort index, Transform hull)
+        {
+            if (_boats == null || !_authority.IsScopedLeasePending(index)) return false;
+            var body = BoatSync.FindBody(hull);
+            if (body == null) return false;
+            var holds = VesselBodyHoldTable.Instance;
+            if (holds.IsPinnedForStaging(body, index) && _boats.GetBoatByIndex(index) == hull &&
+                _boats.DrivesBody(body)) return true;
+
+            // Assignment can precede the hull or its Rigidbody. Rebind the actual
+            // BoatSync owner before asking BoatLocalItems to unpack at distance.
+            if (_boats.GetBoatByIndex(index) != hull || !_boats.DrivesBody(body))
+                _boats.DisengageSlave(index);
+            return _boats.FreezeForHandover(index, out _, out _, out _, out _) &&
+                _boats.GetBoatByIndex(index) == hull && BoatSync.FindBody(hull) == body &&
+                holds.IsPinnedForStaging(body, index);
+        }
+
         public void OnCommit(VesselHandoverCommitMsg commit)
         {
             if (commit == null || !_authority.CanApplyVesselHandover(commit.BoatIndex, commit.NewEpoch)) return;
@@ -483,7 +504,9 @@ namespace SailwindCoop.Sync
                 manifest.VesselId == offer.Vessel && manifest.Generation == offer.Generation &&
                 item.StagedScopedBody != null && BoatSync.FindBody(boat) == item.StagedScopedBody &&
                 (item.Paid == null || PaidBodyStillCurrent(item, boat, item.StagedScopedBody)) &&
-                !ShipyardSync.Suspended(offer.Boat) && !BoatSync.WaitingForCargo(boat))
+                !ShipyardSync.Suspended(offer.Boat) && boat == BoatLocator.FindByIndex(offer.Boat) &&
+                VesselBodyHoldTable.Instance.IsPinnedForStaging(item.StagedScopedBody, offer.Boat) &&
+                !BoatSync.WaitingForCargo(boat))
             {
                 var snap = item.Snapshot;
                 if (_boats.TryPromoteScopedHandover(offer.Boat, boat, item.StagedScopedBody, snap))
@@ -494,6 +517,7 @@ namespace SailwindCoop.Sync
                     RetireOutgoingPaidShipyardFinal(activated);
                     ApplyTakeoverMoorings(snap, boat);
                     FinishDeckTakeover(pendingIndex, snap);
+                    _bubbles?.Lifecycle.NotifyLeaseActivated(offer.Boat, offer.Bubble, offer.Epoch, _authority.LocalNetId);
                     Plugin.Logger?.LogInfo("[Handover] Activated scoped controls for boat #" + offer.Boat +
                         " Transfer=" + offer.Transfer + " Epoch=" + offer.Epoch + " Generation=" + offer.Generation);
                     SailwindCoop.ModApi.ModApiRuntime.OnDedicatedScopedVesselActivated(_authority, activated);
@@ -518,7 +542,7 @@ namespace SailwindCoop.Sync
             }
             else if (_boats != null && !_boats.PromoteToDynamicLeader(snap.BoatIndex, snap.RealPos, snap.Rot, snap.LinearVel, snap.AngularVel))
                 return false;
-            BubbleClientController.ApplyBoatSubsystems(boat, snap.RopeLengths, snap.RudderInput, snap.WheelLocked, snap.Anchor, snap.Damage);
+            BubbleClientController.ApplyBoatSubsystems(boat, snap.RopeLengths, snap.RudderInput, snap.WheelLocked, snap.Anchor, snap.Damage, staged: staged);
             try
             {
                 if (ItemSync.Instance?.ApplyHandoverDeckItems(boat, snap.LiveItems) == false && UsesDeckFence)
@@ -529,7 +553,8 @@ namespace SailwindCoop.Sync
                 Plugin.Logger?.LogWarning("[Handover] Cannot apply deck poses on boat #" + snap.BoatIndex + ": " + e.Message);
                 return false;
             }
-            AnchorSync.Instance?.InvalidateHull(snap.BoatIndex);
+            if (!staged)
+                AnchorSync.Instance?.InvalidateHull(snap.BoatIndex);
             BoatDamageSync.Instance?.InvalidateHull(snap.BoatIndex);
             ControlsSync.Instance?.InvalidateHull(snap.BoatIndex);
             if (!staged)

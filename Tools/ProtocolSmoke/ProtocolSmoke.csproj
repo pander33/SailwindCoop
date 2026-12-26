@@ -45,6 +45,7 @@
     <Compile Include="..\..\Net\Messages\NativeDomainContract.cs" Link="Net\Messages\NativeDomainContract.cs" />
     <Compile Include="..\..\Net\Messages\BubbleMessages.cs" Link="Net\Messages\BubbleMessages.cs" />
     <Compile Include="..\..\Net\Messages\ScopedAuthorityWire.cs" Link="Net\Messages\ScopedAuthorityWire.cs" />
+    <Compile Include="..\..\Net\Messages\DeckFenceWire.cs" Link="Net\Messages\DeckFenceWire.cs" />
     <Compile Include="..\..\Net\Messages\NativeLampSocketWire.cs" Link="Net\Messages\NativeLampSocketWire.cs" />
     <Compile Include="..\..\Net\Messages\NativeLampSocketChange.cs" Link="Net\Messages\NativeLampSocketChange.cs" />
     <Compile Include="..\..\WorldServer\Services\NativeLampSocketCatalog.cs" Link="NativeLampSocketCatalog.cs" />

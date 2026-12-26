@@ -24,6 +24,7 @@ namespace SailwindCoop.Sync
             public float ReceiveTime;
             public Vector3 RealPos, Velocity;
             public Quaternion Rotation;
+            public float SimWaveY;
             public Visual Slot;
             public float DistanceSq;
             public Vector3[] Lamps;
@@ -108,6 +109,7 @@ namespace SailwindCoop.Sync
             entry.RealPos = msg.RealPos;
             entry.Velocity = Vector3.ClampMagnitude(msg.RealVel, 25f);
             entry.Rotation = msg.Rot.normalized;
+            entry.SimWaveY = BoatStateMsg.DecodeSimWaveY(msg.SimWaveYmm);
         }
 
 
@@ -172,6 +174,7 @@ namespace SailwindCoop.Sync
             float age = Mathf.Max(0f, now - entry.ReceiveTime);
             Transform t = visual.Object.transform;
             Vector3 local = CoordSpace.RealToLocal(entry.RealPos + entry.Velocity * HorizonVisualPolicy.Prediction(age));
+            local.y += OceanSurfaceEvaluator.ComputeVisualYOffset(local, entry.SimWaveY, isLocalBoat: false);
             if (first || (t.position - local).sqrMagnitude > 10000f)
                 t.SetPositionAndRotation(local, entry.Rotation);
             else if (dt > 0f)

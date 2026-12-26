@@ -562,6 +562,9 @@ namespace SailwindCoop.WorldServer
         public string SpawnPolicy = SpawnPolicyPlayerChoice;
         public bool AllowCrewVesselTeleport = true;
         public bool LockVesselsToCrew;
+        /// <summary>When false (default), passing out from needs on a boat wakes the player in place on that boat.
+        /// When true, passing out recovers to the last visited port like vanilla (with the boat if alone aboard, or alone if others are aboard).</summary>
+        public bool PassOutRecoverToPort;
         public ItemOwnershipPolicy ItemOwnershipPolicy;
         public bool PauseWhenEmpty;
         public const string WorldTime = "WorldTime", CrewOnlineTime = "CrewOnlineTime", NoDeadline = "NoDeadline";
@@ -767,6 +770,7 @@ namespace SailwindCoop.WorldServer
                 { "SpawnPolicy", NormalizedSpawnPolicy },
                 { "AllowCrewVesselTeleport", AllowCrewVesselTeleport },
                 { "LockVesselsToCrew", LockVesselsToCrew },
+                { "PassOutRecoverToPort", PassOutRecoverToPort },
                 { "ItemOwnershipPolicy", ItemOwnershipPolicy.ToString() },
                 { "AllowSteamFriendJoin", AllowSteamFriendJoin },
                 { "AdminIds", AdminIds ?? new List<string>() },
@@ -931,6 +935,7 @@ namespace SailwindCoop.WorldServer
                 Enum.IsDefined(typeof(ItemOwnershipPolicy), parsedPolicy))
                 cfg.ItemOwnershipPolicy = parsedPolicy;
             cfg.LockVesselsToCrew = SimpleJson.GetBool(map, "LockVesselsToCrew", cfg.LockVesselsToCrew);
+            cfg.PassOutRecoverToPort = SimpleJson.GetBool(map, "PassOutRecoverToPort", cfg.PassOutRecoverToPort);
             if (map.TryGetValue("MissionTimerMode", out object timer))
                 cfg.MissionTimerMode = ParseMissionTimerMode(timer as string);
             cfg.PauseWhenEmpty = SimpleJson.GetBool(map, "PauseWhenEmpty", cfg.PauseWhenEmpty);

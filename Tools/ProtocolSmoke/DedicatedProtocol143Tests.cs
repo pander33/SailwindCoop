@@ -18,8 +18,8 @@ namespace ProtocolSmoke
             INetMessage Decode(byte[] packet)
                 => Protocol.ReadBody((MsgType)packet[0], new NetDataReader(packet, 1, packet.Length));
 
-            Assert(Protocol.CanJoinAdvertised(149, worldServer: true) && !Protocol.CanJoinAdvertised(148, worldServer: true) &&
-                !Protocol.CanJoinAdvertised(149, worldServer: false) && !Protocol.CanJoinAdvertised(148, worldServer: false),
+            Assert(Protocol.CanJoinAdvertised(151, worldServer: true) && !Protocol.CanJoinAdvertised(150, worldServer: true) &&
+                !Protocol.CanJoinAdvertised(151, worldServer: false) && !Protocol.CanJoinAdvertised(150, worldServer: false),
                 "only a WorldServer of this version can be joined");
             var probe = new HelloExtMsg
             {
@@ -63,6 +63,7 @@ namespace ProtocolSmoke
 
             var roster = Decode(Protocol.Write(new CrewRosterStateMsg
             {
+                PassOutRecoverToPort = true,
                 OnlinePlayers = new[]
                 {
                     new OnlinePlayerEntryDto { PlayerId = Guid.NewGuid(), PingMs = 57 },
@@ -70,8 +71,37 @@ namespace ProtocolSmoke
                 },
             }).CopyData()) as CrewRosterStateMsg;
             Assert(roster?.OnlinePlayers?.Length == 2 && roster.OnlinePlayers[0].PingMs == 57 &&
-                roster.OnlinePlayers[1].PingMs == OnlinePlayerEntryDto.UnknownPing,
-                "both measured and unknown roster ping must round-trip");
+                roster.OnlinePlayers[1].PingMs == OnlinePlayerEntryDto.UnknownPing &&
+                roster.PassOutRecoverToPort,
+                "both measured and unknown roster ping and PassOutRecoverToPort must round-trip");
+
+            var recoverAboard = Decode(Protocol.Write(new RecoverVesselRequestMsg
+            {
+                Mode = RecoverVesselRequestMsg.ModePlayerAndVesselAboard,
+                BoatIndex = 1000,
+                DestinationPortIndex = 12,
+                ClientRequestId = 0x80000001u,
+            }).CopyData()) as RecoverVesselRequestMsg;
+            Assert(recoverAboard != null &&
+                recoverAboard.Mode == RecoverVesselRequestMsg.ModePlayerAndVesselAboard &&
+                recoverAboard.BoatIndex == 1000 && recoverAboard.DestinationPortIndex == 12 &&
+                recoverAboard.ClientRequestId == 0x80000001u,
+                "RecoverVesselRequestMsg ModePlayerAndVesselAboard must round-trip");
+
+            var recovered = Decode(Protocol.Write(new VesselLifecycleStateMsg
+            {
+                Kind = VesselLifecycleStateMsg.KindRecoveredVesselTeleport,
+                RequestId = 0x80000001u,
+                PoseEpoch = 7u,
+                RecoveryFlags = VesselLifecycleStateMsg.RecoveryFlagStayAboard | VesselLifecycleStateMsg.RecoveryFlagUsedPierBerth,
+                DestinationPortIndex = 14,
+                Succeeded = true,
+                BoatIndex = 1000,
+                VesselId = Guid.NewGuid(),
+            }).CopyData()) as VesselLifecycleStateMsg;
+            Assert(recovered != null && recovered.StayAboard && recovered.UsedPierBerth &&
+                recovered.DestinationPortIndex == 14 && recovered.PoseEpoch == 7u,
+                "VesselLifecycleStateMsg recovery flags and destination port must round-trip");
         }
     }
 }

@@ -24,15 +24,16 @@ namespace SailwindCoop.Runtime
         internal bool Paused { get; }
         internal bool Locked { get; }
         internal bool LoopbackOnly { get; }
+        internal bool PassOutRecoverToPort { get; }
 
         internal EmbeddedHostStatus(Core core, Owner owner, int udpPort, int playing, int connected,
             long generation, bool paused, bool loopbackOnly)
-            : this(core, owner, udpPort, playing, connected, generation, paused, locked: false, loopbackOnly)
+            : this(core, owner, udpPort, playing, connected, generation, paused, locked: false, loopbackOnly, passOutRecoverToPort: false)
         {
         }
 
         internal EmbeddedHostStatus(Core core, Owner owner, int udpPort, int playing, int connected,
-            long generation, bool paused, bool locked, bool loopbackOnly)
+            long generation, bool paused, bool locked, bool loopbackOnly, bool passOutRecoverToPort = false)
         {
             bool bound = udpPort > 0 && udpPort <= ushort.MaxValue;
             Stage = core switch
@@ -54,6 +55,7 @@ namespace SailwindCoop.Runtime
             Paused = !unavailable && paused;
             Locked = !unavailable && locked;
             LoopbackOnly = loopbackOnly;
+            PassOutRecoverToPort = !unavailable && passOutRecoverToPort;
         }
 
         internal string StageLabel => Stage switch
@@ -104,7 +106,8 @@ namespace SailwindCoop.Runtime
             if (core == Core.Closed || core == Core.RecoveryRequired)
                 return new EmbeddedHostStatus(core, Owner.NotPublished, 0, 0, 0, 0L, false, false, loopback);
             return new EmbeddedHostStatus(core, owner, port, host?.PlayingCount ?? 0, host?.ConnectedPeerCount ?? 0,
-                host?.Checkpoints?.CurrentGeneration ?? 0L, host?.IsPaused == true, host?.IsSessionLocked == true, loopback);
+                host?.Checkpoints?.CurrentGeneration ?? 0L, host?.IsPaused == true, host?.IsSessionLocked == true, loopback,
+                host?.PassOutRecoverToPort == true);
         }
     }
 

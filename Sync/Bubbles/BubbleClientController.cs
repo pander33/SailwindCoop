@@ -42,6 +42,8 @@ namespace SailwindCoop.Sync
         private uint _lastLeaderNetId;
         private uint _lastBubbleId;
 
+        public VesselLifecycleCoordinator Lifecycle { get; } = new VesselLifecycleCoordinator();
+
         public Action<uint> OnMemberDeparted;
         public Action<bool> OnLeaderChanged;
         public Action<uint> OnLeaderNetIdChanged;
@@ -194,6 +196,26 @@ namespace SailwindCoop.Sync
             }
         }
 
+        internal void RequestImmediateCheckpoint()
+        {
+            _checkpointTimer = CheckpointIntervalSec;
+        }
+
+        /// <summary>
+        /// Updates cached vessel metadata after an authoritative teleport/recovery of an already-loaded
+        /// vessel without scheduling a cold-wakeup deck-item reconciliation (which would wipe live deck
+        /// items not yet captured in the server's last 1.5s checkpoint) or triggering a rig rebuild.
+        /// </summary>
+        internal void UpdateRelocatedVesselInPlace(VesselManifestDto manifest)
+        {
+            if (manifest == null || manifest.VesselId == Guid.Empty) return;
+            _vesselIdsByBoat[manifest.BoatIndex] = manifest.VesselId;
+            _knownVesselStates[manifest.BoatIndex] = manifest;
+            _pendingColdWakeupDeadlines.Remove(manifest.BoatIndex);
+            _freshColdWakeupBoats.Remove(manifest.BoatIndex);
+            DynamicBoatCloneManager.AdvanceAppliedGeneration(manifest.BoatIndex, Math.Max(1u, manifest.Generation));
+        }
+
         public void RegisterPurchasedVessel(VesselManifestDto manifest, bool instantiateNow)
         {
             if (manifest == null || manifest.VesselId == Guid.Empty) return;
@@ -242,6 +264,8 @@ namespace SailwindCoop.Sync
             _freshColdWakeupBoats.Remove(boatIndex);
             _grantedStarterVessels.Remove(boatIndex);
             _starterClaimCooldownUntil.Remove(boatIndex);
+            VesselBodyHoldTable.Instance.ReleaseRemovedVessel(boatIndex);
+            Lifecycle.NotifyVesselRemoved(boatIndex);
         }
 
         internal bool TryGetKnownVesselState(ushort boatIndex, out VesselManifestDto state)
@@ -311,7 +335,9 @@ namespace SailwindCoop.Sync
             RememberWorldVesselSlots(msg.SimulatedBoatIndices);
             RememberWorldVesselSlots(msg.SlavedBoatIndices);
             RememberWorldVesselSlots(msg.PendingHandoverBoatIndices);
+            RememberWorldVesselSlots(msg.FencedBoatIndices);
             _authority.ConfigureScopedLeases(ScopedAuthorityEnabled, msg.PendingHandoverBoatIndices);
+            _authority.SetServerFencedBoats(msg.FencedBoatIndices);
 
             ModFeatures lostProducers = ProducerFeatures.GetValueOrDefault() & ~msg.ProducerFeatures.GetValueOrDefault();
             ProducerFeatures = msg.ProducerFeatures;
@@ -374,7 +400,8 @@ namespace SailwindCoop.Sync
                 if (!nextSimulated.Contains(prevSlave) && !nextSlaved.Contains(prevSlave))
                 {
                     _pendingHandoverReleaseAt.Remove(prevSlave);
-                    if (!ScopedAuthorityEnabled) _boats?.DisengageSlave(prevSlave);
+                    if (ScopedAuthorityEnabled) _boats?.ReleaseOutOfBubbleToHorizonIdle(prevSlave);
+                    else _boats?.DisengageSlave(prevSlave);
                 }
             }
             if (prevSimulated != null)
@@ -386,7 +413,7 @@ namespace SailwindCoop.Sync
                     {
                         _pendingHandoverReleaseAt.Remove(prevSim);
                         _pendingColdWakeupDeadlines.Remove(prevSim);
-                        if (ScopedAuthorityEnabled) _boats?.FreezeForHandover(prevSim, out _, out _, out _, out _);
+                        if (ScopedAuthorityEnabled) _boats?.ReleaseOutOfBubbleToHorizonIdle(prevSim);
                         else _boats?.DisengageSlave(prevSim);
                     }
                 }
@@ -426,6 +453,11 @@ namespace SailwindCoop.Sync
                 OnLeaderChanged?.Invoke(isLeader);
             if (leaderTargetChanged)
                 OnLeaderNetIdChanged?.Invoke(msg.LeaderNetId);
+            // Per-vessel transition dispatch runs after BoatSync has pinned/released bodies.
+            var assignedUnion = new List<ushort>(_simulatedBoats.Count + _slavedBoats.Count);
+            for (int i = 0; i < _simulatedBoats.Count; i++) assignedUnion.Add(_simulatedBoats[i]);
+            foreach (ushort s in _slavedBoats) assignedUnion.Add(s);
+            Lifecycle.ApplyAssignment(msg.BubbleId, msg.BubbleEpoch, msg.LeaderNetId, leaderTargetChanged, _authority, assignedUnion);
             // Other adapters already reset on role changes. RE intentionally keeps wrecks during
             // a compatible handoff, so its native producer visuals also need this loss callback.
             if (roleChanged) lostProducers &= ModFeatures.RandomEncounters;
@@ -794,6 +826,7 @@ namespace SailwindCoop.Sync
                 Rot = rot,
                 RealVel = linVel,
                 SailUnrollCompact = sailCompact,
+                SimWaveYmm = BoatStateMsg.EncodeSimWaveY(OceanSurfaceEvaluator.GetLastSimWaveY(boatIndex)),
             };
         }
 
@@ -908,7 +941,8 @@ namespace SailwindCoop.Sync
             out float rudderInput,
             out bool wheelLocked,
             out AnchorSnapshotDto anchor,
-            out BoatDamageDto damage)
+            out BoatDamageDto damage,
+            bool includeAnchorPose = false)
         {
             RopeController[] ropes = boat.GetComponentsInChildren<RopeController>(true);
             ropeLengths = ropes != null && ropes.Length > 0 ? new float[ropes.Length] : Array.Empty<float>();
@@ -938,12 +972,23 @@ namespace SailwindCoop.Sync
             Anchor anc = anchorRope != null && anchorRope.joint != null
                 ? anchorRope.joint.GetComponent<Anchor>()
                 : boat.GetComponentInChildren<Anchor>(true);
+            bool anchorSet = anc != null && anc.IsSet();
+            float anchorLen = anchorRope != null ? anchorRope.currentLength : 0f;
             anchor = new AnchorSnapshotDto
             {
-                Set = anc != null && anc.IsSet(),
-                Held = false,
-                CurrentLength = anchorRope != null ? anchorRope.currentLength : 0f,
+                Set = anchorSet,
+                Held = includeAnchorPose && anc != null && anc.held != null,
+                CurrentLength = anchorLen,
             };
+            if (includeAnchorPose && anc != null && CoordSpace.Ready)
+            {
+                float maxLen = anchorRope != null && anchorRope.maxLength > 0.1f ? anchorRope.maxLength : 50f;
+                bool world = anchorSet || anchorLen * maxLen > 0.5f;
+                anchor.HasPose = true;
+                anchor.Frame = world ? CoordFrame.World : CoordFrame.Boat;
+                anchor.Pos = world ? CoordSpace.LocalToReal(anc.transform.position) : boat.InverseTransformPoint(anc.transform.position);
+                anchor.Rot = world ? anc.transform.rotation : Quaternion.Inverse(boat.rotation) * anc.transform.rotation;
+            }
 
             BoatDamage dmg = boat.GetComponentInParent<BoatDamage>();
             if (dmg == null) dmg = boat.GetComponentInChildren<BoatDamage>(true);
@@ -1146,7 +1191,8 @@ namespace SailwindCoop.Sync
             float rudderInput,
             bool wheelLocked,
             AnchorSnapshotDto anchor,
-            BoatDamageDto damage)
+            BoatDamageDto damage,
+            bool staged = false)
         {
             if (boat == null) return;
             if (ropeLengths != null && ropeLengths.Length > 0)
@@ -1178,7 +1224,9 @@ namespace SailwindCoop.Sync
                 Anchor anc = anchorRope != null && anchorRope.joint != null
                     ? anchorRope.joint.GetComponent<Anchor>()
                     : boat.GetComponentInChildren<Anchor>(true);
-                AnchorSync.ApplyAuthoritativeAnchorState(boat, anc, anchorRope, anchor.Set, anchor.CurrentLength);
+                AnchorSync.ApplyAuthoritativeAnchorState(
+                    boat, anc, anchorRope, anchor.Set, anchor.CurrentLength,
+                    seatIfStowed: true, snapshot: anchor, staged: staged);
             }
 
             BoatDamage dmg = boat.GetComponentInParent<BoatDamage>();
@@ -1266,6 +1314,7 @@ namespace SailwindCoop.Sync
             _lastLeaderNetId = 0u;
             _lastBubbleId = 0u;
             CurrentEnvelopeSenderNetId = 0u;
+            Lifecycle.Clear();
         }
     }
 }

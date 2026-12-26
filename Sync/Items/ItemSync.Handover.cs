@@ -393,9 +393,204 @@ namespace SailwindCoop.Sync
             }
         }
 
-        internal bool DeckAuthorityHeld(ushort boatIndex) =>
-            boatIndex != BoatLocator.NoBoat && SessionGateway.IsDedicatedActive &&
-            SessionGateway.IsBubbleLeader() && BoatSync.IsHandoverAwaitingSnapshot(boatIndex);
+        private readonly Dictionary<ShipItem, ushort> _pendingPickupReassert = new Dictionary<ShipItem, ushort>();
+        private readonly Dictionary<int, DeferredRejectedDrop> _deferredRejectedDrops = new Dictionary<int, DeferredRejectedDrop>();
+        private readonly List<int> _dropRetryIds = new List<int>();
+
+        private sealed class DeferredRejectedDrop
+        {
+            internal ItemRequestMsg Request;
+            internal ushort BoatIndex;
+            internal float Deadline, RetryAt;
+            internal int Attempts;
+            internal bool InFlight;
+        }
+
+        private void ClearDeckRecovery()
+        {
+            _pendingPickupReassert.Clear();
+            _deferredRejectedDrops.Clear();
+            _dropRetryIds.Clear();
+            foreach (var e in _items)
+                if (e != null)
+                {
+                    e.PendingInteraction = null;
+                    e.UnownedPoseResyncAt = 0f;
+                }
+        }
+
+        public void OnVesselTransition(in VesselTransition tr)
+        {
+            if (tr.To == VesselAuthorityMode.Unmanaged)
+            {
+                foreach (var pair in new List<KeyValuePair<ShipItem, ushort>>(_pendingPickupReassert))
+                    if (pair.Value == tr.BoatIndex) _pendingPickupReassert.Remove(pair.Key);
+                foreach (var pair in new List<KeyValuePair<int, DeferredRejectedDrop>>(_deferredRejectedDrops))
+                    if (pair.Value.BoatIndex == tr.BoatIndex) _deferredRejectedDrops.Remove(pair.Key);
+                foreach (var e in _items)
+                {
+                    if (e == null) continue;
+                    if (e.UnownedPoseBoat == tr.BoatIndex) e.UnownedPoseResyncAt = 0f;
+                    if (e.PendingInteraction?.Frame == CoordFrame.Boat && e.PendingInteraction.BoatIndex == tr.BoatIndex)
+                        e.PendingInteraction = null;
+                }
+                return;
+            }
+            if (tr.From == VesselAuthorityMode.ActiveSimulated && tr.To == VesselAuthorityMode.Slaved)
+            {
+                Transform boat = BoatLocator.FindByIndex(tr.BoatIndex);
+                if (boat == null) return;
+                uint myNetId = SessionGateway.LocalNetId();
+                var heldNow = HeldItem() as ShipItem;
+                if (heldNow != null && !InPersonalInventory(heldNow) &&
+                    (heldNow.currentActualBoat == boat || LocalPlayerBoat() == boat))
+                {
+                    _localHeld[heldNow] = myNetId;
+                    _pendingPickupReassert[heldNow] = tr.BoatIndex;
+                }
+                for (int i = 0; i < _items.Count; i++)
+                {
+                    ItemEntry e = _items[i];
+                    if (e == null || e.Item == null || e.Item.currentActualBoat != boat) continue;
+                    if (LocalHand(e.Item) || InPersonalInventory(e.Item) || e.InventorySlot >= 0) continue;
+                    if (e.Item.nailed || ItemComponents.InStove(e.Item) || CrateIdOf(e) != 0) continue;
+                    uint pendingReq = e.Gate.PendingRequest;
+                    if (pendingReq != 0) e.Gate.Cancel(myNetId, pendingReq, myNetId);
+                    e.Gate.ForgetPose();
+                    e.PendingDrop = false;
+                    e.PendingDropHandover = false;
+                    if (e.HolderNetId == myNetId) SetHolder(e, 0);
+                    SetPuppet(e, true);
+                }
+            }
+        }
+
+        internal bool DeckAuthorityHeld(ushort boatIndex)
+        {
+            if (boatIndex == BoatLocator.NoBoat || !SessionGateway.IsDedicatedActive) return false;
+            var authority = Runtime.CoopBehaviour.Instance?.Authority;
+            // The producer releases cargo during activation. Its first pose subsequently
+            // opens the member request fence, which must not hold that release hostage.
+            return SessionGateway.IsBubbleLeader()
+                ? BoatSync.IsHandoverAwaitingSnapshot(boatIndex) || authority?.IsScopedLeasePending(boatIndex) == true
+                : authority?.IsServerBoatFenced(boatIndex) == true;
+        }
+
+        internal void OnServerDeckFenceChanged(ushort boatIndex, uint bubbleId, uint bubbleEpoch, bool fenced)
+        {
+            var auth = Runtime.CoopBehaviour.Instance?.Authority;
+            if (!fenced && auth != null && auth.ActiveBubbleId == bubbleId && auth.ActiveBubbleEpoch == bubbleEpoch)
+                FlushDeferredRejectedDrops(boatIndex);
+        }
+
+        internal void OnServerItemRequestRejected(in ItemRequestRejectedFrame frame)
+        {
+            var auth = Runtime.CoopBehaviour.Instance?.Authority;
+            uint myNetId = SessionGateway.LocalNetId();
+            if (!IsClientSession || myNetId == 0 || frame.Reason != ItemRejectReason.HandoverFence ||
+                frame.RequestId == 0 || frame.InstanceId <= 0 || auth == null ||
+                auth.ActiveBubbleId != frame.BubbleId || auth.ActiveBubbleEpoch != frame.BubbleEpoch ||
+                !_byInstanceId.TryGetValue(frame.InstanceId, out var e) || !IsCurrentItemEntry(e) || e.Item == null ||
+                e.RequestBubble != frame.BubbleId || e.RequestEpoch != frame.BubbleEpoch ||
+                e.LastLocalRequest != frame.RequestId || e.Gate.PendingRequest != frame.RequestId)
+                return;
+            var request = e.PendingInteraction;
+            if (request == null || !request.IsInteraction || request.RequestId != frame.RequestId ||
+                request.InstanceId != frame.InstanceId || request.PrefabIndex != e.PrefabIndex ||
+                request.Action != frame.Action || frame.Action == ItemAction.Pose || frame.Action == ItemAction.AltHeld ||
+                (request.Frame == CoordFrame.Boat ? request.BoatIndex : 0) != frame.BoatIndex ||
+                (request.Frame == CoordFrame.Boat && e.RequestGeneration != BoatGenerationBook.Session.Get(request.BoatIndex)))
+                return;
+            e.Gate.Cancel(myNetId, frame.RequestId, myNetId);
+
+            if (frame.Action == ItemAction.Pickup)
+            {
+                _pendingPickupReassert.Remove(e.Item);
+                if (LocalHand(e.Item))
+                {
+                    using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                    {
+                        try { e.Item.held?.DropItem(); } catch { }
+                    }
+                }
+                _localHeld.Remove(e.Item);
+                if (e.HolderNetId == myNetId) SetHolder(e, 0);
+                e.Gate.ForgetPose();
+                return;
+            }
+
+            if (frame.Action == ItemAction.Drop)
+            {
+                e.PendingDrop = false;
+                if (e.Item.held == null && !InPersonalInventory(e.Item) && e.HolderNetId == myNetId)
+                {
+                    float now = Time.unscaledTime;
+                    if (!_deferredRejectedDrops.TryGetValue(e.InstanceId, out var drop))
+                        _deferredRejectedDrops[e.InstanceId] = drop = new DeferredRejectedDrop
+                        { Request = request, BoatIndex = frame.BoatIndex, Deadline = now + 10f };
+                    drop.InFlight = false;
+                    drop.RetryAt = now + 0.25f * drop.Attempts;
+                }
+            }
+        }
+
+        private void ForgetAcknowledgedInteraction(ItemEntry e, ItemStateMsg state, uint localPlayer)
+        {
+            if (state.Requester != localPlayer || state.RequestId == 0 ||
+                e.PendingInteraction?.RequestId != state.RequestId) return;
+            e.PendingInteraction = null;
+            _deferredRejectedDrops.Remove(e.InstanceId);
+        }
+
+        private void FlushDeferredRejectedDrops(ushort changedBoat = 0)
+        {
+            if (_deferredRejectedDrops.Count == 0 || !SessionGateway.IsGameplayConnected()) return;
+            var auth = Runtime.CoopBehaviour.Instance.Authority;
+            uint myNetId = SessionGateway.LocalNetId();
+            float now = Time.unscaledTime;
+            _dropRetryIds.Clear();
+            foreach (var pair in _deferredRejectedDrops)
+                if (changedBoat == 0 || pair.Value.BoatIndex == changedBoat) _dropRetryIds.Add(pair.Key);
+            for (int i = 0; i < _dropRetryIds.Count; i++)
+            {
+                int id = _dropRetryIds[i];
+                if (!_deferredRejectedDrops.TryGetValue(id, out var drop)) continue;
+                var request = drop.Request;
+                if (!_byInstanceId.TryGetValue(id, out var e) || !IsCurrentItemEntry(e) || e.Item == null ||
+                    !ReferenceEquals(e.PendingInteraction, request) || e.LastLocalRequest != request.RequestId ||
+                    e.Item.held != null || InPersonalInventory(e.Item) || e.HolderNetId != myNetId ||
+                    e.InventorySlot >= 0 || IsBeltProjectionPending(id) || _pendingBeltWithdrawals.Contains(e.Item))
+                {
+                    _deferredRejectedDrops.Remove(id);
+                    continue;
+                }
+                if (drop.InFlight && e.Gate.PendingRequest == request.RequestId) continue;
+                if (drop.InFlight || now >= drop.Deadline || drop.Attempts >= 3 || auth.IsBubbleLeader ||
+                    !_hostIds.Contains(id) || (drop.BoatIndex != 0 && (!auth.DrivesRemoteBoat(drop.BoatIndex) ||
+                    e.RequestGeneration != BoatGenerationBook.Session.Get(drop.BoatIndex))))
+                {
+                    _deferredRejectedDrops.Remove(id);
+                    SetHolder(e, 0);
+                    e.Gate.ForgetPose();
+                    if (!auth.IsBubbleLeader) _bootstrapMembershipResync.Queue();
+                    continue;
+                }
+                if (now < drop.RetryAt || auth.LeaderNetId == 0 || DeckAuthorityHeld(drop.BoatIndex) ||
+                    DeckAuthorityHeld(e)) continue;
+                // Preserve the original placement, velocity, attachment and item revision.
+                // A new request ID distinguishes this attempt from delayed rejections.
+                if (++_nextRequest == 0) ++_nextRequest;
+                request.RequestId = e.LastLocalRequest = _nextRequest;
+                request.Tick = _clock.ServerTick;
+                e.RequestBubble = auth.ActiveBubbleId;
+                e.RequestEpoch = auth.ActiveBubbleEpoch;
+                e.Gate.Begin(request.RequestId);
+                drop.Attempts++;
+                drop.InFlight = true;
+                SessionGateway.Send(request, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            }
+            _dropRetryIds.Clear();
+        }
 
         private bool DeckAuthorityHeld(ItemEntry entry) => entry?.Item != null &&
             (DeckAuthorityHeld(entry.Item) || entry.RemotePose?.Frame == CoordFrame.Boat && DeckAuthorityHeld(entry.RemotePose.BoatIndex));
@@ -405,7 +600,8 @@ namespace SailwindCoop.Sync
             if (item == null) return false;
             if (_pendingDedicatedBootstrapSpawns.Count != 0 && _byItem.TryGetValue(item, out var entry) &&
                 PlacementPending(entry)) return true;
-            if (!HandoverManifestHeld()) return false;
+            if (!SessionGateway.IsDedicatedActive) return false;
+            if (LocalHand(item) && DeckAuthorityHeld(BoatLocator.IndexOf(LocalPlayerBoat()))) return true;
             var hull = ItemSupportBoat(item);
             if (hull != null && DeckAuthorityHeld(BoatLocator.IndexOf(hull))) return true;
             // While a moved log's old ledger placement is still in flight, respect both cuts.

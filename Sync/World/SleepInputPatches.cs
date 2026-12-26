@@ -46,11 +46,13 @@ namespace SailwindCoop.Sync
             => new HarmonyMethod(typeof(SleepPatches).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic));
 
         private static bool Active => SleepSync.Instance?.Connected == true && !SleepSync.Instance.Applying;
-        private static void PreNeeds(PlayerNeeds __instance, out SleepSync.NeedsSnapshot __state)
+        private static bool PreNeeds(PlayerNeeds __instance, out SleepSync.NeedsSnapshot __state)
         {
             __state = default(SleepSync.NeedsSnapshot);
             try
             {
+                if (RecoveryPatches.PassingOutInPlace)
+                    return false;
                 if (Active && CoopBehaviour.Instance?.WorldGameplayPaused != true &&
                     SleepSync.Instance.AdjustsNeeds && !__instance.godMode && GameState.playing &&
                     !GameState.recovering && GameState.currentShipyard == null &&
@@ -63,6 +65,7 @@ namespace SailwindCoop.Sync
                     };
             }
             catch (Exception error) { Warn(nameof(PreNeeds), error); }
+            return true;
         }
 
         private static void PostNeeds(SleepSync.NeedsSnapshot __state)

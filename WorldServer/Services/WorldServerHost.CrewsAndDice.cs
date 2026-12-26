@@ -1573,6 +1573,7 @@ namespace SailwindCoop.WorldServer
                 CrewMode = (byte)(Config.IsSingleCrewMode ? 1 : 0),
                 AllowCrewVesselTeleport = Config.AllowCrewVesselTeleport,
                 LockVesselsToCrew = Config.LockVesselsToCrew,
+                PassOutRecoverToPort = Config.PassOutRecoverToPort,
                 ViewerIsAdmin = viewerIsAdmin,
                 LocalPlayerId = viewerPlayerId,
                 CrewId = crew.CrewId,

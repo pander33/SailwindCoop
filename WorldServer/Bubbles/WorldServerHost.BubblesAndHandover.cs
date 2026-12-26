@@ -237,6 +237,8 @@ namespace SailwindCoop.WorldServer
                 !IsFinite(snap.AngularVel) ||
                 !IsFinite(snap.RudderInput) ||
                 !IsFinite(snap.Anchor.CurrentLength) ||
+                (snap.Anchor.HasPose && (!IsFinite(snap.Anchor.Pos) || !IsFinite(snap.Anchor.Rot) ||
+                    (snap.Anchor.Frame != CoordFrame.World && snap.Anchor.Frame != CoordFrame.Boat))) ||
                 !IsFinite(snap.Damage.HullDamage) ||
                 !IsFinite(snap.Damage.WaterLevel) ||
                 !IsFinite(snap.Damage.Oakum) ||
@@ -404,17 +406,34 @@ namespace SailwindCoop.WorldServer
             {
                 if (CurrentLogicMs() <= session.PendingTeleportGuardUntilMs)
                 {
-                    if (state.Frame != CoordFrame.World ||
-                        (realPos - session.PendingTeleportTargetPos).sqrMagnitude > 400f * 400f)
-                        return PoseResult.Rejected;
-                    // During shore recovery the server-supplied anchor wins over staging frames.
-                    session.Routing.RealPos = realPos;
-                    session.HasPlayerPoseSequence = true;
-                    session.LastPlayerPoseSequence = state.PoseSequence;
-                    return PoseResult.RoutingOnly;
+                    if (session.PendingTeleportTargetBoatIndex != 0)
+                    {
+                        if (!allowBoatAttach || vr == null ||
+                            vr.BoatIndex != session.PendingTeleportTargetBoatIndex ||
+                            (realPos - session.PendingTeleportTargetPos).sqrMagnitude > 400f * 400f)
+                            return PoseResult.Rejected;
+                        // Client acknowledged the new PlayerPoseEpoch and is reporting valid boat-local
+                        // poses on the relocated vessel: clear the guard immediately.
+                        session.PendingTeleportGuardUntilMs = 0L;
+                        session.PendingTeleportTargetBoatIndex = 0;
+                    }
+                    else
+                    {
+                        if (state.Frame != CoordFrame.World ||
+                            (realPos - session.PendingTeleportTargetPos).sqrMagnitude > 400f * 400f)
+                            return PoseResult.Rejected;
+                        // During shore recovery the server-supplied anchor wins over staging frames.
+                        session.Routing.RealPos = realPos;
+                        session.HasPlayerPoseSequence = true;
+                        session.LastPlayerPoseSequence = state.PoseSequence;
+                        return PoseResult.RoutingOnly;
+                    }
                 }
-                session.PendingTeleportGuardUntilMs = 0L;
-                session.PendingTeleportTargetBoatIndex = 0;
+                else
+                {
+                    session.PendingTeleportGuardUntilMs = 0L;
+                    session.PendingTeleportTargetBoatIndex = 0;
+                }
             }
             if (session.NativeRescue != null && !TryObserveNativeRescuePose(session, state, realPos, CurrentLogicMs())) return PoseResult.Rejected;
             if (allowBoatAttach && vr != null)
@@ -766,6 +785,9 @@ namespace SailwindCoop.WorldServer
                     }
 
                     bool isLeader = tr.LeaderNetId == netId;
+                    ushort[] fencedBoats = tr.SimulatedBoatIndices != null && tr.SimulatedBoatIndices.Length > 0
+                        ? Array.FindAll(tr.SimulatedBoatIndices, DeckFenceActive)
+                        : Array.Empty<ushort>();
                     var assign = new BubbleAssignMsg
                     {
                         BubbleId = tr.BubbleId,
@@ -778,6 +800,7 @@ namespace SailwindCoop.WorldServer
                         ProducerFeatures = sess.SupportsBubbleModProducers ? producers & sess.ModFeatures : (ModFeatures?)null,
                         PendingHandoverBoatIndices = !sess.SupportsDeckHandoverFence ? null :
                             isLeader ? Array.FindAll(tr.SimulatedBoatIndices, Handovers.HasActiveHandover) : Array.Empty<ushort>(),
+                        FencedBoatIndices = sess.SupportsDeckHandoverFence ? fencedBoats : null,
                     };
 
                     bool hasEncounterProducer = (assign.ProducerFeatures.GetValueOrDefault() & ModFeatures.RandomEncounters) != 0;
@@ -1115,9 +1138,10 @@ namespace SailwindCoop.WorldServer
                         currentSrcWave.HasCycle &&
                         IsFinite(currentSrcWave.Cycle.CurrentTime) &&
                         currentSrcWave.Cycle.CurrentTime > 0f;
-                    int currentWavePhaseCount = (currentWaveLeaderNetId != 0u && currentSrcWave != null)
-                        ? currentSrcWave.Phases.Length
-                        : 0;
+                    var phaseFrame = PrewarmPhaseFrame(currentWaveSrcBubbleId, currentWaveEpoch,
+                        currentWaveLeaderNetId, logicNowMs, out int currentWavePhaseCount);
+                    if (phaseFrame == null && currentWaveLeaderNetId != 0u && currentSrcWave != null)
+                        currentWavePhaseCount = currentSrcWave.Phases.Length;
 
                     bool reemitActiveWave = currentWaveSrcBubbleId != 0u &&
                         currentWaveLeaderNetId != 0u &&
@@ -1158,6 +1182,7 @@ namespace SailwindCoop.WorldServer
                         int originStepsX = 0;
                         int originStepsZ = 0;
                         BubbleWaveState srcWaveState = null;
+                        float[] phasesDto = Array.Empty<float>();
 
                         // Every nearby group can preload boats, but only the
                         // selected source can change this receiver's wave target.
@@ -1166,21 +1191,40 @@ namespace SailwindCoop.WorldServer
                             Clusterer.CurrentBubbles.TryGetValue(srcBubbleId, out ActiveBubble srcBubble))
                         {
                             targetLeaderNetId = srcBubble.LeaderNetId;
-                            if (_sessionsByNetId.TryGetValue(srcBubble.LeaderNetId, out WorldClientSession leaderSess) &&
-                                Database.Players.TryGetValue(leaderSess.PlayerId, out PlayerRecord leaderPr))
+                            srcWaveState = currentSrcWave;
+                            if (phaseFrame != null)
                             {
-                                Vector3 leaderPos = (leaderPr.SupportKind == SupportAnchorKind.Vessel &&
-                                    Database.Vessels.TryGetValue(leaderPr.SupportVesselId, out VesselRecord lv))
-                                    ? lv.RealPos
-                                    : leaderPr.SupportPos;
-                                if (IsFinite(leaderPos))
+                                // Crest folds every origin shift into its phases. Both must come
+                                // from the same capture, even during a shift between legacy sends.
+                                originStepsX = (int)Math.Round(phaseFrame.OriginX / 512.0);
+                                originStepsZ = (int)Math.Round(phaseFrame.OriginZ / 512.0);
+                                phasesDto = new float[currentWavePhaseCount];
+                                int offset = 0;
+                                foreach (var set in phaseFrame.Sets)
                                 {
-                                    // FloatingOriginManager.outCurrentOffset в‰€ -realPos
-                                    originStepsX = -(int)Math.Round(leaderPos.x / 1000.0);
-                                    originStepsZ = -(int)Math.Round(leaderPos.z / 1000.0);
+                                    Array.Copy(set.Phases, 0, phasesDto, offset, set.Phases.Length);
+                                    offset += set.Phases.Length;
                                 }
                             }
-                            _bubbleWaveStateByBubbleId.TryGetValue(srcBubbleId, out srcWaveState);
+                            else
+                            {
+                                // Legacy WavePhases carries no origin. Estimate it only on this path.
+                                if (srcWaveState != null && srcWaveState.Phases.Length > 0)
+                                    phasesDto = (float[])srcWaveState.Phases.Clone();
+                                if (_sessionsByNetId.TryGetValue(srcBubble.LeaderNetId, out WorldClientSession leaderSess) &&
+                                    Database.Players.TryGetValue(leaderSess.PlayerId, out PlayerRecord leaderPr))
+                                {
+                                    Vector3 leaderPos = (leaderPr.SupportKind == SupportAnchorKind.Vessel &&
+                                        Database.Vessels.TryGetValue(leaderPr.SupportVesselId, out VesselRecord lv))
+                                        ? lv.RealPos
+                                        : leaderPr.SupportPos;
+                                    if (IsFinite(leaderPos))
+                                    {
+                                        originStepsX = -(int)Math.Round(leaderPos.x / 512.0);
+                                        originStepsZ = -(int)Math.Round(leaderPos.z / 512.0);
+                                    }
+                                }
+                            }
                         }
 
                         bool hasValidWaveCycle = srcWaveState != null &&
@@ -1202,9 +1246,6 @@ namespace SailwindCoop.WorldServer
                                 ServerTick = logicNowMs,
                                 CurrentTime = -1f,
                             };
-                        float[] phasesDto = targetLeaderNetId != 0u && srcWaveState != null && srcWaveState.Phases.Length > 0
-                            ? (float[])srcWaveState.Phases.Clone()
-                            : Array.Empty<float>();
 
                         SendPrewarmManifestChunks(
                             sess,
@@ -1223,7 +1264,7 @@ namespace SailwindCoop.WorldServer
                             state.WaveSourceEpoch = currentWaveEpoch;
                             state.WaveTargetLeaderNetId = targetLeaderNetId;
                             state.WaveHasCycle = hasValidWaveCycle;
-                            state.WavePhaseCount = srcWaveState != null ? srcWaveState.Phases.Length : 0;
+                            state.WavePhaseCount = phasesDto.Length;
                         }
                         if (ModApi != null && newBoats != null && newBoats.Count > 0)
                         {
@@ -1239,6 +1280,24 @@ namespace SailwindCoop.WorldServer
                     state.WasLeader = isLeader;
                 }
             }
+        }
+
+        private CrestPrewarmVisualMsg PrewarmPhaseFrame(uint bubble, uint epoch, uint leader,
+            long nowMs, out int phaseCount)
+        {
+            phaseCount = 0;
+            if (leader == 0u || !_crestVisualSamples.TryGetValue(bubble, out var sample) ||
+                sample?.Frame == null || !FreshCrestSample(sample, nowMs)) return null;
+            var frame = sample.Frame;
+            if (frame.SourceBubble != bubble || frame.SourceEpoch != epoch || frame.SourceLeader != leader ||
+                !IsFinite(frame.OriginX) || !IsFinite(frame.OriginZ)) return null;
+            // The visual decoder validated all three sets. A partial set must
+            // never be truncated into a plausible legacy layout.
+            int total = 0;
+            foreach (var set in frame.Sets) total += set.Phases.Length;
+            if (total > BubblePrewarmMsg.MaxPhases) return null;
+            phaseCount = total;
+            return frame;
         }
 
         private BubbleWaveState GetOrCreateLeaderWaveState(ActiveBubble source)

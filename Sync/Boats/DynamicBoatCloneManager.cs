@@ -392,7 +392,7 @@ namespace SailwindCoop.Sync
                     Anchor anc = anchorCtrl != null && anchorCtrl.joint != null
                         ? anchorCtrl.joint.GetComponent<Anchor>()
                         : (clonedSaveable.anchor != null ? clonedSaveable.anchor.GetComponent<Anchor>() : clonedSaveable.GetComponentInChildren<Anchor>(true));
-                    AnchorSync.ApplyAuthoritativeAnchorState(clonedSaveable.transform, anc, anchorCtrl, anchorSet, manifest.Anchor.CurrentLength);
+                    AnchorSync.ApplyAuthoritativeAnchorState(clonedSaveable.transform, anc, anchorCtrl, anchorSet, manifest.Anchor.CurrentLength, snapshot: manifest.Anchor);
                 }
             }
 
@@ -665,6 +665,7 @@ namespace SailwindCoop.Sync
                 }
             }
             saveable.transform.SetPositionAndRotation(localPos, rot);
+            BoatSync.ResetSafetyMonitor(saveable.transform);
 
             if (resetAnchorTransform && saveable.anchor != null)
             {
@@ -695,6 +696,13 @@ namespace SailwindCoop.Sync
             if (cloneSceneIndex > 0 && cloneSceneIndex <= ushort.MaxValue)
                 BoatGenerationBook.Session.Set((ushort)cloneSceneIndex, Math.Max(1u, generation));
         }
+
+        /// <summary>
+        /// Advances the locally recorded vessel generation after a pose-only relocation (recovery or
+        /// debug teleport) without rebuilding masts, sails, or custom parts.
+        /// </summary>
+        internal static void AdvanceAppliedGeneration(int boatIndex, uint generation)
+            => MarkBootstrapApplied(boatIndex, generation);
 
         public static void ApplyManifestToVanillaVesselIfLoaded(VesselManifestDto manifest)
         {
@@ -740,7 +748,7 @@ namespace SailwindCoop.Sync
                             Anchor anc = anchorCtrl != null && anchorCtrl.joint != null
                                 ? anchorCtrl.joint.GetComponent<Anchor>()
                                 : (so.anchor != null ? so.anchor.GetComponent<Anchor>() : so.GetComponentInChildren<Anchor>(true));
-                            AnchorSync.ApplyAuthoritativeAnchorState(so.transform, anc, anchorCtrl, anchorSet, manifest.Anchor.CurrentLength);
+                            AnchorSync.ApplyAuthoritativeAnchorState(so.transform, anc, anchorCtrl, anchorSet, manifest.Anchor.CurrentLength, snapshot: manifest.Anchor);
                         }
                         if (wasHidden) BoatLocator.ForceRescan();
                         BubbleClientController.ApplyManifestReefState(BoatLocator.FindByIndex(manifest.BoatIndex), manifest);

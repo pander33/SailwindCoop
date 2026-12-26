@@ -9,7 +9,11 @@ namespace SailwindCoop.Sync
     public sealed partial class ItemSync
     {
         private readonly ShoreDropWitness _ownShoreDrops = new ShoreDropWitness();
-        internal void ObserveShoreDropRoute(uint bubble, uint epoch, uint leader) => _ownShoreDrops.Assigned(bubble, epoch, leader);
+        internal void ObserveShoreDropRoute(uint bubble, uint epoch, uint leader)
+        {
+            _ownShoreDrops.Assigned(bubble, epoch, leader);
+            if (_deferredRejectedDrops.Count != 0) FlushDeferredRejectedDrops();
+        }
 
         public void NotifyPickup(GoPointer pointer, PickupableItem pickup)
         {
@@ -220,6 +224,7 @@ namespace SailwindCoop.Sync
 
             _localHeld.Remove(item);
             ForgetOrphanHandItem(item);
+            _pendingPickupReassert.Remove(item);
             e.InventorySlot = -1;
             if (item is ShipItemOar dropOar) RecordRemoteOarAmount(dropOar, -1f);
 
@@ -935,8 +940,22 @@ namespace SailwindCoop.Sync
             // The holder's pose stream is played from a buffer (ApplyClientHeldOnHost); a pose from
             // anyone else, and every other action, is put down at once as before.
             bool oarWaterChanged = false;
-            if (msg.Action == ItemAction.Pose && e.HolderNetId == actor)
+            if (msg.Action == ItemAction.Pose)
             {
+                if (e.HolderNetId != actor)
+                {
+                    // Reject unowned Pose instead of falling through into ApplyWirePose(..., held: false)
+                    // which would spawn the item floating in mid-air at the stale hand position.
+                    float now = Time.unscaledTime;
+                    if (now >= e.UnownedPoseResyncAt)
+                    {
+                        e.UnownedPoseResyncAt = now + 1f;
+                        e.UnownedPoseBoat = msg.BoatIndex;
+                        var resyncState = BuildState(e, _clock.ServerTick);
+                        SessionGateway.Send(resyncState, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    }
+                    return;
+                }
                 var previous = e.HeldSample;
                 BufferClientHeldPose(e, msg);
                 if (e.Item is ShipItemOar oar && ReferenceEquals(e.HeldSample, msg) && ValidOarWaterAmount(msg.Amount))
@@ -1102,6 +1121,7 @@ namespace SailwindCoop.Sync
                     PushRemoteItemPose(e, msg);
                 _pendingBootstrapMemberships.Remove(msg.InstanceId);
                 e.Gate.Commit(accepted);
+                ForgetAcknowledgedInteraction(e, msg, myNetId);
                 CompleteCargoWithdrawal(e, msg, myNetId);
                 return ItemApplyStatus.Applied;
             }
@@ -1229,6 +1249,7 @@ namespace SailwindCoop.Sync
             ObserveNativeWaterItemState(e, msg, appliedScalars: !ownReport && !maskedConsumption);
             e.ParkedRemoteHand = false;
             e.Gate.Commit(accepted);
+            ForgetAcknowledgedInteraction(e, msg, myNetId);
             if (acceptLeaderHandSnapshot && !locallyHeld)
                 StartLeaderHandPlayback(e, msg);
             CompleteCargoWithdrawal(e, msg, myNetId);
@@ -1542,6 +1563,18 @@ namespace SailwindCoop.Sync
             else
                 RestoreLocalInventoryVisual(item, inInventory: true);
             if (!_hostIds.Contains(e.InstanceId)) return;
+            if (_pendingPickupReassert.TryGetValue(item, out ushort pickupBoat))
+            {
+                if (!LocalHand(item) || InPersonalInventory(item))
+                    _pendingPickupReassert.Remove(item);
+                else
+                {
+                    if (DeckAuthorityHeld(pickupBoat) || DeckAuthorityHeld(e)) return;
+                    _pendingPickupReassert.Remove(item);
+                    SendRequest(e, ItemAction.Pickup, reliable: true);
+                    return;
+                }
+            }
             // The pose is boat-local on deck: an item held still (or parked on the belt) sends nothing.
             var msg = BuildRequest(e, ItemAction.Pose, _clock.ServerTick);
             bool oarAmountChanged = e.Item is ShipItemOar && (e.SentPose == null || !e.SentPose.Amount.Equals(msg.Amount));
@@ -1606,7 +1639,7 @@ namespace SailwindCoop.Sync
                 e.CargoWithdrawal.Observe(prediction, previousPending, e.LastLocalRequest,
                     SessionGateway.LocalNetId(), bubble, epoch);
             }
-            return new ItemRequestMsg
+            var request = new ItemRequestMsg
             {
                 Action = action,
                 IsInteraction = action != ItemAction.Pose && action != ItemAction.AltHeld,
@@ -1633,6 +1666,18 @@ namespace SailwindCoop.Sync
                 InventorySlot = personalSlot,
                 Attached = IsProxyAttached(e.Item),
             };
+            if (request.IsInteraction)
+            {
+                _deferredRejectedDrops.Remove(e.InstanceId);
+                _pendingPickupReassert.Remove(e.Item);
+                var authority = Runtime.CoopBehaviour.Instance?.Authority;
+                // Keep the actual request. Drop finalizes its throw/placement fields after BuildRequest.
+                e.PendingInteraction = request;
+                e.RequestBubble = authority?.ActiveBubbleId ?? 0;
+                e.RequestEpoch = authority?.ActiveBubbleEpoch ?? 0;
+                e.RequestGeneration = frame == CoordFrame.Boat ? BoatGenerationBook.Session.Get(boatIndex) : 0;
+            }
+            return request;
         }
 
         private static void ResolveComponents(ItemEntry e)
