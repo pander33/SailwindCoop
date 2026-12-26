@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
 using SailwindCoop.Net;
 using UnityEngine;
@@ -179,22 +180,31 @@ namespace SailwindCoop.Sync
             var entries = Bindings.Where(p => !p.Value.WorldContent &&
                 string.Equals(p.Value.Owner, owner, StringComparison.OrdinalIgnoreCase)).OrderBy(p => p.Key).ToArray();
             if (entries.Length == 0) return false;
+            // Pure registrations don't touch Unity at all (including the JIT of native ECalls).
+            // A provider with an actual native mapping that can't be inspected fails closed.
+            try { fingerprint = LiveLegacyFingerprint(entries); }
+            catch (Exception) { fingerprint = 0; }
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static uint LiveLegacyFingerprint(KeyValuePair<int, Binding>[] entries)
+        {
             var directory = PrefabsDirectory.instance;
-            if (directory == null || directory.directory == null) return true;
+            if (directory == null || directory.directory == null) return 0;
             foreach (var pair in entries)
             {
                 int id = pair.Key;
                 var go = CustomPrefabsByIndex[id];
                 if (go == null || id >= directory.directory.Length || directory.directory[id] != go ||
                     go.GetComponent<SaveablePrefab>()?.prefabIndex != id || go.name?.Trim() != pair.Value.Key)
-                    return true; // marked as legacy, but unready: cannot pass required admission
+                    return 0; // marked as legacy, but unready: cannot pass required admission
                 var item = go.GetComponent<ShipItem>();
                 if (item == null || TypeKey(item) != pair.Value.ItemType ||
                     (directory.shipItems != null && id < directory.shipItems.Length && directory.shipItems[id] != null &&
-                     directory.shipItems[id] != item)) return true;
+                     directory.shipItems[id] != item)) return 0;
             }
-            fingerprint = Fingerprint(entries);
-            return true;
+            return Fingerprint(entries);
         }
 
         // Domain-separated, deterministic over ID -> stable prefab key + compatible runtime component.
