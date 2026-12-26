@@ -51,6 +51,30 @@ internal static partial class Program
                 "A4 repair uses existing domain transaction and preserves water");
             Assert(EconomyEngine.FindAdminReceipt(host.Database, op.ToString("N")) != null,
                 "A4 repair receipt durable through existing WAL");
+            // Preview includes offline support references; stale support cannot be evacuated.
+            guest.SupportKind=SupportAnchorKind.Vessel;
+            guest.SupportVesselId=vessel.VesselId;guest.SupportBoatIndex=vessel.BoatIndex;
+            var hidden=host.AdminRosterPrepare("vessels.quarantine",
+                AdminRosterWire.ReadTarget(AdminRosterWire.EncodeTarget(vessel.VesselId,vessel.Generation,confirmLast:true)),Guid.NewGuid());
+            Assert(hidden.Preview.Impact.Contains("Offline anchors: 1"),"A4 quarantine reports offline anchors in preview");
+            var evacuate=host.AdminRosterPrepare("players.evacuate",
+                AdminRosterWire.ReadTarget(AdminRosterWire.EncodeTarget(guest.PlayerId,port:0)),Guid.NewGuid());
+            Assert(evacuate.Preview.Blocked.Length==0,"A4 offline player evacuation preview");
+            guest.SupportBoatIndex++;
+            Assert(!host.AdminRosterApply(evacuate).Applied && guest.SupportKind==SupportAnchorKind.Vessel,
+                "A4 changed support invalidates evacuation before mutation");
+            // Authorization still belongs to A0; A4 separately blocks owner and operator targets.
+            host.EmbeddedOwnerPlayerId=owner.PlayerId;
+            var protectedPlayer=AdminRosterWire.ReadTarget(AdminRosterWire.EncodeTarget(owner.PlayerId));
+            Assert(host.AdminRosterPrepare("players.ban",protectedPlayer,Guid.NewGuid()).Preview.Blocked.Length!=0,
+                "A4 refuses moderation of Embedded owner");
+            var inactivePlayer=AdminRosterWire.ReadTarget(AdminRosterWire.EncodeTarget(guest.PlayerId));
+            var ban=host.AdminRosterPrepare("players.ban",inactivePlayer,Guid.NewGuid());
+            Assert(ban.Preview.Blocked.Length==0 && !host.Identity.IsBanned(guest.PlayerId),"A4 ban preview is read only");
+            Assert(host.AdminRosterApply(ban).Applied && host.Identity.IsBanned(guest.PlayerId),"A4 exact GUID ban uses identity transaction");
+            Assert(!host.AdminRosterApply(ban).Applied,"A4 stale moderation intent does not mutate again");
+            var unban=host.AdminRosterPrepare("players.unban",inactivePlayer,Guid.NewGuid());
+            Assert(host.AdminRosterApply(unban).Applied && !host.Identity.IsBanned(guest.PlayerId),"A4 exact GUID unban");
             var unknown = host.AdminRosterPrepare("vessels.purge", target, Guid.NewGuid());
             Assert(unknown.Preview.Blocked.Length != 0, "A4 hard purge is never an online operation");
         }
@@ -60,7 +84,9 @@ internal static partial class Program
     {
         string world=Path.Combine(root,"admin-workbench-spawn");
         var cfg=new ServerConfig{WorldId=Guid.NewGuid().ToString("N"), Port=0, CrewMode="solo_teams"};
-        using(var host=new WorldServerHost(world,new NullTransport(),cfg,prelockedCheckpoints:null,standardStandaloneWorlds:true))
+        int expectedCount; Guid spawnOp=Guid.NewGuid();
+        var host=new WorldServerHost(world,new NullTransport(),cfg,prelockedCheckpoints:null,standardStandaloneWorlds:true);
+        try
         {
             var owner=host.Database.GetOrCreatePlayer(Guid.NewGuid(),"Spawn owner","");
             // Spawn is exact native only, and the same operation returns a retained receipt.
@@ -70,7 +96,7 @@ internal static partial class Program
                 PrefabIndex=10, TemplateSceneIndex=10, GameBuild="1.0.7", AssemblyHash=SailwindBuildProfile.Assembly107,
                 CrewId=owner.CrewId, OwnerId=owner.PlayerId, PortIndex=surveyed
             };
-            var spawnOp=Guid.NewGuid();
+
             var spawnedPreview=host.AdminRosterPrepareSpawn(spawnRequest,spawnOp);
             Assert(spawnedPreview.Preview.Blocked.Length==0,"A4 native spawn has surveyed berth and exact mapped proof");
             var denied=AdminNativeVesselSpawnWire.Decode(AdminNativeVesselSpawnWire.Encode(spawnRequest));
@@ -81,6 +107,15 @@ internal static partial class Program
             Assert(spawned.Applied && host.Database.Vessels.Count==before+1,"A4 spawn commits one clone");
             Assert(host.AdminRosterApplySpawn(spawnedPreview).Applied && host.Database.Vessels.Count==before+1,"A4 spawn replay no duplicate");
             Assert(EconomyEngine.FindAdminReceipt(host.Database,spawnOp.ToString("N"))!=null,"A4 spawn stored receipt");
+            Assert((host.Database.RequiredDurableFeatures & DurableWorldFeatures.AdminWorkbenchV1)!=0,"A4 marker prevents downgrade before WAL mutation");
+            expectedCount=host.Database.Vessels.Count;
+        }
+        finally { host.SimulateCrashDispose(); }
+        using(var reopened=new WorldServerHost(world,new NullTransport(),cfg,prelockedCheckpoints:null,standardStandaloneWorlds:true))
+        {
+            Assert(reopened.ReplayedWalRecords>=1 && reopened.Database.Vessels.Count==expectedCount &&
+                EconomyEngine.FindAdminReceipt(reopened.Database,spawnOp.ToString("N"))!=null,
+                "A4 WAL crash replay restores exactly one spawned vessel and receipt");
         }
     }
 }

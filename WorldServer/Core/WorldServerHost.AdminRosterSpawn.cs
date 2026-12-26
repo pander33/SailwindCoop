@@ -50,6 +50,7 @@ namespace SailwindCoop.WorldServer
                 float x=v.RealPos.x-pos.x,z=v.RealPos.z-pos.z;
                 if(x*x+z*z<clearance*clearance){error="anchorage occupied";return false;}
             }
+            if(!RosterReceiptRoom()){error="checkpoint receipt capacity exhausted";return false;}
             if(Database.AllocateClonedBoatIndex()<WorldDatabase.FirstClonedBoatIndex)
             {error="clone capacity exhausted";return false;}
             plan=new VesselSpawnPlan(pos,rot,true,VesselSpawnService.DefaultAnchorageAnchorLength,false,false,d.PortIndex);
@@ -89,6 +90,11 @@ namespace SailwindCoop.WorldServer
             string receipt; VesselRecord vessel;
             lock(Economy.TxSyncRoot)
             {
+                // Ensure owner/crew graph and the exact pre-spawn state survive a crash before
+                // the new WAL record is replayed. A failed baseline never creates a vessel.
+                if(WriteAndPruneCheckpoint(adminBaseline:true)==null)return Fail("checkpoint failed");
+                if(!TryRosterSpawnPlan(p.Request,out var beforeCommit,out error) || !SameRosterPlan(beforeCommit,p.Plan))
+                    return Fail("spawn dependencies changed");
                 Checkpoints.FenceOptionalFeature(Database,DurableWorldFeatures.AdminWorkbenchV1);
                 if(!Wal.CanWriteDurableFeature(DurableWorldFeatures.AdminWorkbenchV1))return Fail("durable admin feature unavailable");
                 receipt=Economy.CommitAdminNativeVesselSpawn(p.Operation,p.Fingerprint,p.Request.PrefabIndex,

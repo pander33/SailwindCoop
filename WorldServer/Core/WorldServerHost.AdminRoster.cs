@@ -56,7 +56,7 @@ namespace SailwindCoop.WorldServer
 
         private bool RosterProtectedPlayer(Guid id)
         {
-            if (Identity.IsAdmin(id) || HostCrewRecord.Read(Database)?.OwnerPlayerId == id) return true;
+            if (Identity.IsAdmin(id) || EmbeddedOwnerPlayerId == id || HostCrewRecord.Read(Database)?.OwnerPlayerId == id) return true;
             if (Database.Sidecars.TryGetValue(EmbeddedWorldOrigin.SidecarKey, out byte[] marker) &&
                 EmbeddedWorldOrigin.TryDecode(marker, out EmbeddedWorldOrigin origin) &&
                 origin.OwnerPlayerId == id) return true;
@@ -128,6 +128,9 @@ namespace SailwindCoop.WorldServer
 
         private static AdminRosterPage<T> RosterDetail<T>(T row) where T:class =>
             new AdminRosterPage<T>{ Total=row==null?0:1, Offset=0, Rows=row==null?Array.Empty<T>():new[]{row} };
+
+        private bool RosterReceiptRoom() => Database.Sidecars.ContainsKey("world_admin_receipts") ||
+            (Database.Sidecars.Count<WorldDatabase.MaxInlineSidecarEntries && CheckpointWriter.HasSidecarRoom(Database,1));
 
         private static readonly HashSet<string> RosterVesselActions = new HashSet<string>(StringComparer.Ordinal)
         {
@@ -214,6 +217,7 @@ namespace SailwindCoop.WorldServer
             }
             else return RosterBlock(p,"unsupported online operation");
 
+            if(!RosterReceiptRoom())return RosterBlock(p,"checkpoint receipt capacity exhausted");
             Row reply=RunVesselAdmin(RosterLegacyRequest(p,"preview"));
             p.Fingerprint=Field(reply,"fingerprint");
             p.Preview.Blocked=RosterBlockers(reply);
@@ -275,7 +279,16 @@ namespace SailwindCoop.WorldServer
                 }
             }
             else return Fail("unsupported online operation");
-            Row result=RunVesselAdmin(RosterLegacyRequest(p,"apply"));
+            if(!RosterReceiptRoom())return Fail("checkpoint receipt capacity exhausted");
+            Row current=RunVesselAdmin(RosterLegacyRequest(p,"preview"));
+            if (RosterBlockers(current).Length!=0 || p.Fingerprint!=Field(current,"fingerprint"))
+                return Fail("target or dependencies changed");
+            // The preexisting admin RPC writes a baseline before its WAL op. Require an actual
+            // published checkpoint; do not continue a transaction referring to unsaved records.
+            if (WriteAndPruneCheckpoint(adminBaseline:true)==null) return Fail("checkpoint failed");
+            if (RequiresStorageRecovery || IsDraining) return Fail("world unavailable");
+            if(!RosterReceiptRoom())return Fail("checkpoint receipt capacity exhausted");
+            Row result=DispatchBuiltInAdminRpc(Database,this,Config,RosterLegacyRequest(p,"apply"),skipAdminBaseline:true);
             return result.ContainsKey("applied") ? new AdminRosterResult{Applied=true,Message="Committed."} :
                 Fail(Field(result,"error"));
         }
@@ -294,6 +307,16 @@ namespace SailwindCoop.WorldServer
         partial void RegisterAdminPlayersVessels(AdminWorkbenchRegistry registry)
         {
             RegisterNativeRosterSpawn(registry);
+            registry.AddRead("vessels.ports",(_,r)=>RosterRead(()=>
+            {
+                var q=AdminRosterWire.ReadQuery(r.Payload);
+                var ports=Ports.GetAllPorts().Where(p=>RosterMatches(q.Query,p.Name,p.PortIndex.ToString())).OrderBy(p=>p.PortIndex).ToArray();
+                return AdminRosterWire.WritePorts(new AdminRosterPage<AdminRosterPort>
+                {
+                    Total=ports.Length,Offset=q.Offset,Rows=ports.Skip(q.Offset).Take(q.Limit).Select(p=>
+                        new AdminRosterPort{Id=p.PortIndex,Name=RosterText(p.Name),Surveyed=Ports.HasSurveyedAnchorage(p.PortIndex)}).ToArray()
+                });
+            }));
             registry.AddRead("players.list",(_,r)=>RosterRead(()=>AdminRosterWire.WritePlayers(AdminRosterPlayers(AdminRosterWire.ReadQuery(r.Payload)))));
             registry.AddRead("vessels.list",(_,r)=>RosterRead(()=>AdminRosterWire.WriteVessels(AdminRosterVessels(AdminRosterWire.ReadQuery(r.Payload)))));
             registry.AddRead("players.detail",(_,r)=>RosterRead(()=>

@@ -11,6 +11,10 @@ namespace SailwindCoop.Runtime
         private bool _rosterBoats;
         private int _rosterOffset, _rosterMenuIndex, _rosterPort = -1;
         private string _rosterSearch = "", _rosterNotice = "", _rosterReason = "";
+        private AdminRosterPage<AdminRosterPort> _rosterPorts;
+        private bool _rosterChoosingPort;
+        private int _rosterPortOffset;
+        private string _rosterPortName="";
         private AdminRosterPage<AdminPlayerCard> _rosterPlayers;
         private AdminRosterPage<AdminVesselCard> _rosterVessels;
         private AdminPlayerCard _rosterPlayer;
@@ -33,7 +37,7 @@ namespace SailwindCoop.Runtime
             _rosterSearch=_rosterNotice=_rosterReason=_rosterAction="";
             _rosterPlayers=null; _rosterVessels=null; _rosterPlayer=null; _rosterVessel=null;
             _rosterPendingId=_rosterOperation=_rosterPreviewId=_rosterTransferCrew=_rosterTransferOwner=Guid.Empty;
-            _rosterPreview=null; _rosterConfirmLast=false; _rosterPort=-1; _rosterSpawnHullIndex=0;
+            _rosterPreview=null; _rosterConfirmLast=false; _rosterPort=-1; _rosterSpawnHullIndex=0; _rosterChoosingPort=false; _rosterPorts=null; _rosterPortOffset=0; _rosterPortName="";
         }
         private void BeginAdminPlayersVessels()=>RosterQuery();
         private string RosterListAction => _rosterBoats?"vessels.list":"players.list";
@@ -67,6 +71,7 @@ namespace SailwindCoop.Runtime
                     {
                         if(response.ActionId=="players.list") _rosterPlayers=AdminRosterWire.ReadPlayers(response.Payload);
                         else if(response.ActionId=="vessels.list") _rosterVessels=AdminRosterWire.ReadVessels(response.Payload);
+                        else if(response.ActionId=="vessels.ports") _rosterPorts=AdminRosterWire.ReadPorts(response.Payload);
                         else if(response.ActionId=="players.detail") _rosterPlayer=AdminRosterWire.ReadPlayers(response.Payload).Rows.FirstOrDefault();
                         else if(response.ActionId=="vessels.detail") _rosterVessel=AdminRosterWire.ReadVessels(response.Payload).Rows.FirstOrDefault();
                     }
@@ -128,8 +133,15 @@ namespace SailwindCoop.Runtime
             {PrefabIndex=prefab,TemplateSceneIndex=source.sceneIndex,GameBuild=profile.GameVersion,AssemblyHash=profile.AssemblySha256,
              CrewId=p.CrewId,OwnerId=p.Id,PortIndex=_rosterPort}));
         }
+        private void RosterOpenPorts(int offset)
+        {
+            _rosterChoosingPort=true; _rosterPortOffset=Math.Max(0,offset); _rosterMenuIndex=0;
+            RosterSend("vessels.ports",AdminWorkbenchPhase.Query,AdminRosterWire.EncodeQuery(_rosterPortOffset,6));
+        }
         private bool BackAdminPlayersVessels()
         {
+            if(_rosterChoosingPort)
+            { _rosterChoosingPort=false; _rosterPendingId=Guid.Empty; _rosterMenuIndex=0; return true; }
             if(_rosterPendingId!=Guid.Empty && _rosterPendingPhase==AdminWorkbenchPhase.Apply)
             { _rosterNotice="Waiting for the operation outcome."; return true; }
             if(_rosterPreview!=null)
@@ -162,15 +174,30 @@ namespace SailwindCoop.Runtime
                 return _rosterNotice+"\nRefresh after verifying.";
             }
             var actions=new List<Entry>();
+            if(_rosterChoosingPort)
+            {
+                if(_rosterPorts!=null)
+                {
+                    foreach(var port in _rosterPorts.Rows)
+                        actions.Add(AdminEntry(port.Name+(port.Surveyed?"":" (shore only)"),"vessels.ports",()=>
+                        { _rosterPort=port.Id; _rosterPortName=port.Name; _rosterChoosingPort=false; _rosterMenuIndex=0; Refresh(); }));
+                    if(_rosterPortOffset>0)actions.Add(new Entry("Previous ports",()=>RosterOpenPorts(_rosterPortOffset-6)));
+                    if(_rosterPortOffset+6<_rosterPorts.Total)actions.Add(new Entry("More ports",()=>RosterOpenPorts(_rosterPortOffset+6)));
+                }
+                actions.Add(new Entry("Refresh ports",()=>RosterOpenPorts(_rosterPortOffset)));
+                PaginateEntries(actions,rows,ref _rosterMenuIndex,delta=>{_rosterMenuIndex+=delta;Refresh();});
+                return "Select a port. Shore-only ports do not support vessel recovery/spawn.";
+            }
             if(_rosterPlayer!=null || _rosterVessel!=null)
             {
                 void Add(string title,string action) => actions.Add(AdminEntry(title,action,()=>RosterPrepare(action)));
-                actions.Add(new Entry("Port ID: "+(_rosterPort<0?"not set":_rosterPort.ToString()),()=>BeginAdminTyping(_rosterPort<0?"":_rosterPort.ToString(),v=>
-                { if(int.TryParse(v,out int port)&&port>=0)_rosterPort=port;else _rosterPort=-1;Refresh(); },8)));
+                actions.Add(AdminEntry("Port: "+(_rosterPort<0?"not set":_rosterPortName),"vessels.ports",()=>RosterOpenPorts(0)));
                 actions.Add(new Entry("Reason (optional)",()=>BeginAdminTyping(_rosterReason,v=>{_rosterReason=v;Refresh();},64)));
                 if(_rosterPlayer!=null)
                 {
                     var p=_rosterPlayer;
+                    actions.Add(new Entry("Copy player ID",()=>GUIUtility.systemCopyBuffer=p.Id.ToString("N")));
+                    actions.Add(new Entry("Copy crew ID",()=>GUIUtility.systemCopyBuffer=p.CrewId.ToString("N")));
                     Add("Evacuate to selected port","players.evacuate");
                     if(!p.IsProtected)
                     {
@@ -190,6 +217,9 @@ namespace SailwindCoop.Runtime
                         (p.BubbleLeader?" (leader)":"")+"\nID "+p.Id.ToString("N");
                 }
                 var v=_rosterVessel;
+                actions.Add(new Entry("Copy vessel ID",()=>GUIUtility.systemCopyBuffer=v.Id.ToString("N")));
+                actions.Add(new Entry("Copy owner ID",()=>GUIUtility.systemCopyBuffer=v.OwnerId.ToString("N")));
+                actions.Add(new Entry("Copy crew ID",()=>GUIUtility.systemCopyBuffer=v.CrewId.ToString("N")));
                 if(v.StorageKind==0)
                 { Add("Repair hull","vessels.repair");Add("Drain water","vessels.drain");Add("Level hull","vessels.level");Add("Recover at selected port","vessels.recover"); }
                 else Add("Restore at selected port","vessels.restore");

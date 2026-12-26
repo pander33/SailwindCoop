@@ -51,6 +51,13 @@ namespace SailwindCoop.Net
         public float HullDamage, WaterLevel;
     }
 
+    internal sealed class AdminRosterPort
+    {
+        public int Id;
+        public string Name;
+        public bool Surveyed;
+    }
+
     internal sealed class AdminRosterPreview
     {
         public string Impact = "", Confirmation = "";
@@ -209,6 +216,11 @@ namespace SailwindCoop.Net
             Label=GetText(r,96), Hull=GetText(r,96), CrewName=GetText(r,96), SimState=GetText(r,32),
             HasPose=Flag(r), HasConditions=Flag(r), ActiveYardVisit=Flag(r), RealPos=Vec(r), HullDamage=r.ReadSingle(), WaterLevel=r.ReadSingle()
         });
+
+        public static byte[] WritePorts(AdminRosterPage<AdminRosterPort> page) => WritePage(page,(w,c)=>
+        { w.Write(c.Id); PutText(w,c.Name,96); w.Write(c.Surveyed); });
+        public static AdminRosterPage<AdminRosterPort> ReadPorts(byte[] b) => ReadPage(b,r=>new AdminRosterPort
+        { Id=r.ReadInt32(), Name=GetText(r,96), Surveyed=Flag(r) });
 
         public static byte[] WritePreview(AdminRosterPreview p) => Write(w =>
         {
