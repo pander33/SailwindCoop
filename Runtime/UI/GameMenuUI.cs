@@ -66,6 +66,7 @@ namespace SailwindCoop.Runtime
         private const float VersionFooterRightX = TeleportFooterX - TeleportFooterWidth * 0.5f - VersionFooterGap;
         private const float VersionFooterScale = 0.0085f;
         private const float BodyScale = 0.013f;
+        private const float PauseBodyY = 1.40f, PauseBodyScale = 0.013f;
         // Host setup always has five rows. Its compact, top-anchored caption must fit above row zero.
         private const int HostSetupBodyLines = 3;
         private const float HostSetupBodyY = 1.30f, HostSetupBodyScale = 0.0115f;
@@ -856,8 +857,8 @@ namespace SailwindCoop.Runtime
             StyleParchmentText(_pauseBody, _pauseTitle);
             _pauseBody.anchor = TextAnchor.UpperCenter;
             _pauseBody.alignment = TextAlignment.Center;
-            _pauseBody.transform.localPosition = new Vector3(0f, 1.16f, -0.06f);
-            _pauseBody.transform.localScale = Vector3.one * 0.0135f;
+            _pauseBody.transform.localPosition = new Vector3(0f, PauseBodyY, LabelZ);
+            _pauseBody.transform.localScale = Vector3.one * PauseBodyScale;
 
             page.Find("button recover").gameObject.SetActive(false);
 
