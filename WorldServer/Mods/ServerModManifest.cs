@@ -154,7 +154,7 @@ namespace SailwindCoop.WorldServer
 #endif
         }
 
-        public ModSetting[] BuildManifestSettings(string serverWorldName, string blockingProblem)
+        public ModSetting[] BuildManifestSettings(string serverWorldName, string blockingProblem, ModSetting[] ruleOffers = null, List<ModSetting> sourceSettings = null)
         {
             var list = new List<ModSetting>(4);
             string cleanName = (serverWorldName ?? "").Trim();
@@ -214,23 +214,27 @@ namespace SailwindCoop.WorldServer
                 });
             }
 
+            if (ruleOffers != null) list.AddRange(ruleOffers); // reserve bounded v1 offer rows before generic config
+            var shared = sourceSettings ?? ReadSimulationSettings();
+            for (int i = 0; i < shared.Count && list.Count < ModLimits.MaxSettings; ++i) list.Add(shared[i]);
+            return list.Count == 0 ? Array.Empty<ModSetting>() : list.ToArray();
+        }
+
+        private List<ModSetting> ReadSimulationSettings()
+        {
+            var list = new List<ModSetting>();
             if (_explicitSettingsProvider != null)
             {
                 try
                 {
                     var settings = _explicitSettingsProvider();
                     if (settings != null)
-                        for (int i = 0; i < settings.Count && list.Count < ModLimits.MaxSettings; i++)
-                            list.Add(settings[i]);
+                        for (int i = 0; i < settings.Count && list.Count < ModLimits.MaxSettings; ++i) list.Add(settings[i]);
                 }
                 catch (Exception ex) { _log?.Invoke("[Mods] Could not read embedded host simulation settings: " + ex.Message); }
             }
-            else
-            {
-                AppendStandaloneSimulationSettings(list);
-            }
-
-            return list.Count == 0 ? Array.Empty<ModSetting>() : list.ToArray();
+            else AppendStandaloneSimulationSettings(list);
+            return list;
         }
 
         private void AppendStandaloneSimulationSettings(List<ModSetting> dest)

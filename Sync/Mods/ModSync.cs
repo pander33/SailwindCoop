@@ -64,6 +64,7 @@ namespace SailwindCoop.Sync
         /// <summary>Client: a decision is waiting in the co-op menu.</summary>
         public Action NeedsAttention;
 
+        private ModRegistrationRecord[] _ruleProof;
         private ModSetting[] _remoteSettings = new ModSetting[0];
         /// <summary>Dedicated: SHA-256 combined pin of the server's active catalog overrides (empty if none).</summary>
         public string RemoteCatalogOverridesPin { get; private set; } = "";
@@ -135,6 +136,7 @@ namespace SailwindCoop.Sync
 #endif
             ClearDedicatedContext();
             _dedicatedLocalMods.Clear();
+            _ruleProof = null;
             _remoteSettings = new ModSetting[0];
             _clientSimulationProblem = null;
             RemoteCatalogOverridesPin = "";
@@ -244,6 +246,7 @@ namespace SailwindCoop.Sync
             _simulationChecked = false;
             _clientSimulationProblem = serverProblem.Length > 0 ? serverProblem : null;
             _remoteSettings = msg.Settings ?? new ModSetting[0];
+            _ruleProof = null;
 
             try
             {
@@ -281,7 +284,16 @@ namespace SailwindCoop.Sync
                 InvalidateDownloadPlanCache();
 #endif
                 _localOnly = ModCatalog.LocalOnly(mods, local, excludedSet);
-                _settingDiffs = ModCatalog.CompareSettings(_remoteSettings, ReadSettings("Client"));
+                var localSettings = ReadSettings("Client");
+                _settingDiffs = ModCatalog.CompareSettings(_remoteSettings, localSettings);
+                _ruleProof = ModSyncResultMsg.BuildRuleProof(_remoteSettings, guid => ModCatalog.RuleDigest(guid, localSettings), out string profileProblem);
+                if (_clientSimulationProblem == null && profileProblem != null)
+                {
+                    _clientSimulationProblem = profileProblem;
+                    foreach (var diff in _settingDiffs)
+                        if (diff.Rule.Guid == ModCatalog.EncounterGuid || diff.Rule.Guid == ModCatalog.HooksGuid)
+                            _clientSimulationProblem += "\n" + ModCatalog.DescribeSetting(diff);
+                }
                 RemoteCatalogOverridesPin = ModCatalog.SettingValue(
                     _remoteSettings,
                     DedicatedManifestMeta.MetaGuid,
@@ -425,7 +437,7 @@ namespace SailwindCoop.Sync
                     Different = (byte)Math.Min(different, 255),
                     // This reply goes out before HelloExtAck publishes the effective features.
                     Features = DedicatedAdmissionFeatures(LocalFeatures),
-                    ClientModApis = ModApiRuntime.BuildHandshakeRecords(),
+                    ClientModApis = _ruleProof ?? ModApiRuntime.BuildHandshakeRecords(),
                 };
                 _dedicatedSendResult?.Invoke(resultMsg);
                 return true;

@@ -393,20 +393,16 @@ namespace SailwindCoop.WorldServer
                     break;
                 }
                 case EncounterSyncKind.WreckageSpawn:
+                    if (!GetOrCreateEncounterState(sender.BubbleId).Wreckage.Add(CloneEncounter(msg), 0, null)) return true;
+                    break;
                 case EncounterSyncKind.WhaleSpawn:
                     // The whale entrance sound is an edge, not part of a late join snapshot.
-                    if (msg.Kind == EncounterSyncKind.WhaleSpawn && msg.Flag && msg.Index == 255) break;
-                    // Whale slots are reused. Asset wreckage has no native ItemId: an exact replay of
-                    // the same real-space spawn and rotation represents the same visual, not new loot.
+                    if (msg.Flag && msg.Index == 255) break;
+                    // Retain independently reused whale slots; they cannot evict wreckage in any bubble.
                     for (int i = 0; i < _encounterSpawns.Count; i++)
                     {
                         var entry = _encounterSpawns[i];
-                        if (entry.BubbleId != sender.BubbleId || entry.Msg.Kind != msg.Kind) continue;
-                        if (msg.Kind == EncounterSyncKind.WreckageSpawn)
-                        {
-                            if (entry.Msg.SameWreckage(msg)) return true;
-                        }
-                        else if (entry.Msg.Index == msg.Index)
+                        if (entry.BubbleId == sender.BubbleId && entry.Msg.Index == msg.Index)
                         {
                             _encounterSpawns.RemoveAt(i);
                             break;

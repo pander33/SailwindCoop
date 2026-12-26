@@ -257,6 +257,8 @@ namespace SailwindCoop.WorldServer
                 {
                     if (_encountersByBubble.TryGetValue(bubbleId, out EncounterBubbleState enc))
                     {
+                        for (int i = 0; i < enc.Wreckage.Count; ++i)
+                            AddBaseline(list, CloneEncounter(enc.Wreckage.SpawnAt(i)));
                         if (enc.Fog != null) AddBaseline(list, CloneEncounter(enc.Fog));
                         if (enc.Bonanza != null) AddBaseline(list, CloneEncounter(enc.Bonanza));
                         if (enc.Storm != null) AddBaseline(list, CloneEncounter(enc.Storm));

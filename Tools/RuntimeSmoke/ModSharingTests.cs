@@ -113,6 +113,110 @@ internal static class ModSharingTests
             Assert(Kind(ModCatalog.Compare(mods, client, local), "SeaLife") == ModDiffKind.Different, "rebuilt DLL with the same version");
         }));
 
+        test("Compat rules: built edition verifies actual playable bundle bytes", () => WithDirs((host, client, staging) => {
+            var dll = System.Reflection.Assembly.LoadFrom(ItemReliabilityTests.PluginPath());
+            var type = dll.GetType("SailwindCoop.Sync.LoadedPlugin", true);
+            var cat = dll.GetType("SailwindCoop.Sync.ModCatalog", true);
+            foreach (var spec in new[] {
+                Tuple.Create("com.larsonlogistics.sailwind.navsuite", "navigation_suite_assets"),
+                Tuple.Create("com.raddude.climate", "Assets/meteorology_tools"),
+                Tuple.Create("com.raddude.randomencounters", "Assets/wreckage_bundle"),
+                Tuple.Create("com.raddude.betterfishing", "Assets/tools_bundle") })
+            {
+                Array Load(string dir, string package)
+                {
+                    string location = Path.Combine(dir, package, "Nested", "Mod.dll");
+                    string bundle = Path.Combine(Path.GetDirectoryName(location), spec.Item2);
+                    Directory.CreateDirectory(Path.GetDirectoryName(bundle)); File.WriteAllText(location, "dll");
+                    File.WriteAllText(bundle, "main");
+                    var item = Activator.CreateInstance(type);
+                    type.GetField("Guid").SetValue(item, spec.Item1); type.GetField("Version").SetValue(item, "1");
+                    type.GetField("Location").SetValue(item, location);
+                    var arr = Array.CreateInstance(type, 1); arr.SetValue(item, 0); return arr;
+                }
+                var hp = Load(host, "Package"); var cp = Load(client, "Renamed");
+                var listing = cat.GetMethod("Build").Invoke(null, new object[] { host, hp, null, null });
+                string KindFromDll()
+                {
+                    var diffs = (System.Collections.IList)cat.GetMethod("Compare").Invoke(null, new object[] { listing, client, cp });
+                    return diffs[0].GetType().GetField("Kind").GetValue(diffs[0]).ToString();
+                }
+                Assert(KindFromDll() == "Same", "nested matching package from built edition");
+                string root = Path.Combine(client, "Renamed");
+                string decoy = Path.Combine(root, spec.Item2); Directory.CreateDirectory(Path.GetDirectoryName(decoy)); File.WriteAllText(decoy, "main");
+                File.WriteAllText(Path.Combine(root, "Nested", spec.Item2), "diff");
+                Assert(KindFromDll() == "Different", "matching decoy in package root cannot hide modified DLL-relative " + spec.Item1);
+            }
+        }));
+        foreach (var spec in new[]
+        {
+            Tuple.Create("com.larsonlogistics.sailwind.navsuite", "navigation_suite_assets"),
+            Tuple.Create("com.raddude.climate", "Assets/meteorology_tools"),
+            Tuple.Create("com.raddude.randomencounters", "Assets/wreckage_bundle"),
+            Tuple.Create("com.raddude.betterfishing", "Assets/tools_bundle"),
+        })
+        test("Compat rules: required playable bundle " + spec.Item1, () => WithDirs((host, client, staging) => {
+            var hp = new LoadedPlugin { Guid = spec.Item1, Version = "1.0", Location = Path.Combine(host, "Package", "Mod.dll") };
+            var cp = new LoadedPlugin { Guid = spec.Item1, Version = "1.0", Location = Path.Combine(client, "Renamed", "Mod.dll") };
+            string hb = Path.Combine(Path.GetDirectoryName(hp.Location), spec.Item2);
+            string cb = Path.Combine(Path.GetDirectoryName(cp.Location), spec.Item2);
+            Directory.CreateDirectory(Path.GetDirectoryName(hb));
+            File.WriteAllText(hp.Location, "dll");
+            File.WriteAllText(hb, "asset-a");
+            File.WriteAllText(Path.Combine(host, "Package", "cosmetic.txt"), "optional");
+            CopyDir(Path.Combine(host, "Package"), Path.Combine(client, "Renamed"));
+            var mods = ModCatalog.Build(host, new[] { hp }, null, null);
+            bool Identical() => ModCatalog.AreModListsIdentical(true, null,
+                ModCatalog.Compare(mods, client, new[] { cp }), null);
+            File.WriteAllText(Path.Combine(client, "Renamed", "cosmetic.txt"), "local-only");
+            Assert(Identical(), "matching playable content in renamed package; decorations do not gate");
+            if (spec.Item1 == ModCatalog.BetterFishingGuid)
+                Assert(!BetterFishingLureContract.IsQualifiedToolsBundle(cb), "matching peers do not qualify a non-stock gameplay adapter");
+            File.WriteAllText(cb, "different-length");
+            Assert(!Identical(), "length mismatch");
+            File.WriteAllText(cb, "asset-b");
+            Assert(!Identical(), "same size but different playable bundle must not be identical: " + spec.Item2);
+            File.Delete(cb);
+            Assert(!Identical(), "missing client bundle");
+            File.WriteAllText(cb, "asset-a");
+            // A harmless file the transfer cannot offer must not hide the required playable witness.
+            File.WriteAllText(Path.Combine(host, "Package", " optional-decoration"), "x");
+            mods = ModCatalog.Build(host, new[] { hp }, null, null);
+            Assert(!mods.Single().Complete && Identical(), "comparison-only entry retains the playable bundle");
+            File.Delete(hb);
+            mods = ModCatalog.Build(host, new[] { hp }, null, null);
+            Assert(!Identical(), "missing host bundle");
+            File.Delete(cb);
+            Assert(!Identical(), "missing on both does not make a playable package");
+            // A loose DLL may still load its assets in plugins/. Never share that common folder.
+            hp.Location = Path.Combine(host, "Loose.dll");
+            File.WriteAllText(hp.Location, "dll");
+            string loose = Path.Combine(host, spec.Item2);
+            Directory.CreateDirectory(Path.GetDirectoryName(loose)); File.WriteAllText(loose, "asset-a");
+            File.WriteAllText(cb, "asset-a"); mods = ModCatalog.Build(host, new[] { hp }, null, null);
+            Assert(!mods.Single().Complete && ModPathRules.Validate(mods.Single()) == null && Identical(), "loose package compares but cannot be distributed");
+        }));
+
+        foreach (var spec in new[] {
+            Tuple.Create("com.raddude.randomencounters", "Encounter Generation Settings", "Chance an encounter occurs"),
+            Tuple.Create("com.raddude.randomencounters", "Encounter Generation Settings", "Minimum encounter chance time"),
+            Tuple.Create("com.raddude.randomencounters", "Encounter Generation Settings", "Variation in encounter chance time"),
+            Tuple.Create("com.raddude.randomencounters", "Encounter Settings", "Fog encounter duration"),
+            Tuple.Create("com.raddude.randomencounters", "Encounter Settings", "Fishing bonanza duration"),
+            Tuple.Create("com.raddude.randomencounters", "Encounter Settings", "Intense storm duration"),
+            Tuple.Create("com.raddude.randomencounters", "Encounter Types", "Enable flotsam encounters"),
+            Tuple.Create("com.raddude.randomencounters", "Encounter Types", "Control SeaLifeMod spawns"),
+            Tuple.Create("com.raddude.randomencounters", "Encounter Types", "Enable dense fog encounters"),
+            Tuple.Create("com.raddude.randomencounters", "Encounter Types", "Enable fishing bonanza encounters"),
+            Tuple.Create("com.raddude.randomencounters", "Encounter Types", "Enable intense storm encounters"),
+            Tuple.Create("com.raddude.hookshangmore", "Settings", "Knife hangs down"),
+        })
+        test("Compat rules: shared config " + spec.Item3, () => {
+            ModSetting Row(string value) => new ModSetting { Guid = spec.Item1, Section = spec.Item2, Key = spec.Item3, Value = value };
+            Assert(ModCatalog.CompareSettings(new[] { Row("1") }, new[] { Row("2") }).Count == 1, "opposite settings missed");
+            Assert(ModCatalog.CompareSettings(new[] { Row("true") }, new[] { Row("True") }).Count == 0, "equal settings");
+        });
+
         test("Shattered Seas checks the fixed bundle path and content even with matching DLLs", () => WithDirs((host, client, staging) => {
             const string folder = "Shattered Seas Small", asset = "shroud small";
             string hostFolder = Directory.CreateDirectory(Path.Combine(host, folder)).FullName;

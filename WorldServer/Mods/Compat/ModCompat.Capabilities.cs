@@ -835,7 +835,7 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        private static void ParseRequiredSpec(string spec, out string guid, out string version)
+        internal static void ParseRequiredSpec(string spec, out string guid, out string version)
         {
             string trimmed = spec.Trim();
             int split = trimmed.IndexOf('@');

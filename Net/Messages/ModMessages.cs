@@ -510,6 +510,33 @@ namespace SailwindCoop.Net
         public ModFeatures Features;
         public ModRegistrationRecord[] ClientModApis = Array.Empty<ModRegistrationRecord>();
 
+        // Ordinarily 108 repeats 105's API inventory for information. Only when 107 expressly asks
+        // for v1 rule proofs, this array instead carries at most two reserved records. They are never
+        // registrations or pins: the authenticated hello remains the sole source of real mod APIs.
+        internal const string RuleProofPrefix = "com.sailwind.coop.ruleproof.v1.";
+        internal static ModRegistrationRecord[] BuildRuleProof(ModSetting[] offer, Func<string, string> digest, out string problem)
+        {
+            problem = null;
+            var result = new System.Collections.Generic.List<ModRegistrationRecord>(2);
+            foreach (string guid in DedicatedManifestMeta.RuleProfileGuids)
+            {
+                var wanted = Array.Find(offer ?? Array.Empty<ModSetting>(), r => r != null &&
+                    r.Guid == DedicatedManifestMeta.MetaGuid && r.Section == DedicatedManifestMeta.Section &&
+                    r.Key == DedicatedManifestMeta.RuleProfileKey + guid);
+                if (wanted == null) continue;
+                string own = digest(guid);
+                string name = guid == DedicatedManifestMeta.EncounterGuid ? "RandomEncounters" : "HooksHangMore";
+                if (wanted.Value == DedicatedManifestMeta.InvalidRuleProfile)
+                    problem = "The host could not read its complete " + name + " settings. Check the host config and restart.";
+                else if (!DedicatedManifestMeta.IsRuleDigest(own))
+                    problem = "Could not read all local " + name + " settings. Check the installed mod version and restart.";
+                else if (wanted.Value != DedicatedManifestMeta.FirstRuleProfile && wanted.Value != own)
+                    problem = name + " settings must match the server profile. Match the config and restart.";
+                result.Add(new ModRegistrationRecord { ModGuid = RuleProofPrefix + guid, ModVersion = "1", DisplayName = own ?? "" });
+            }
+            return result.Count == 0 ? null : result.ToArray();
+        }
+
         public MsgType Type => MsgType.ModSyncResult;
 
         public void Serialize(NetDataWriter w)
@@ -898,6 +925,41 @@ namespace SailwindCoop.Net
     }
 
     /// <summary>RandomEncounters host -> client synchronized encounter effects, wreckage and whales.</summary>
+    // Identical FIFO/identity for the server baseline and the producer's and follower's visuals.
+    // These are transient non-saveable bundle meshes, never ShipItem/ItemSync cargo records.
+    internal sealed class EncounterWreckageSet<T>
+    {
+        internal const int Limit = 32;
+        private struct Entry { internal EncounterStateMsg Spawn; internal T Visual; }
+        private readonly System.Collections.Generic.List<Entry> _entries = new System.Collections.Generic.List<Entry>();
+        internal int Count => _entries.Count;
+        internal EncounterStateMsg SpawnAt(int i) => _entries[i].Spawn;
+        internal bool Contains(EncounterStateMsg spawn)
+        {
+            for (int i = 0; i < _entries.Count; ++i)
+                if (_entries[i].Spawn.SameWreckage(spawn)) return true;
+            return false;
+        }
+        internal bool Add(EncounterStateMsg spawn, T value, Action<T> retire)
+        {
+            if (Contains(spawn)) return false;
+            if (_entries.Count >= Limit)
+            {
+                T oldest = _entries[0].Visual;
+                _entries.RemoveAt(0);
+                retire?.Invoke(oldest);
+            }
+            _entries.Add(new Entry { Spawn = spawn, Visual = value });
+            return true;
+        }
+        internal void Clear(Action<T> retire)
+        {
+            if (retire != null)
+                for (int i = 0; i < _entries.Count; ++i) retire(_entries[i].Visual);
+            _entries.Clear();
+        }
+    }
+
     public sealed class EncounterStateMsg : INetMessage
     {
         public EncounterSyncKind Kind;

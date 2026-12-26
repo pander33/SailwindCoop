@@ -560,7 +560,9 @@ namespace SailwindCoop.Runtime
                 byte[] sig = IdentityCrypto.Sign(_identity.PrivateKey, hash);
 
                 byte requestedMode = 1;
-                if (!InPlaceReconnectMode && !SkipDiskStageForLocalHost)
+                if ((!InPlaceReconnectMode && !SkipDiskStageForLocalHost) ||
+                    BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey(DedicatedManifestMeta.EncounterGuid) ||
+                    BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey(DedicatedManifestMeta.HooksGuid))
                     requestedMode = (byte)(1 | HelloExtMsg.ModeFlagModCheck);
                 if (Plugin.Cfg != null && Plugin.Cfg.RenderOnlyHorizon.Value &&
                     (ack.ServerFlags & (uint)HelloExtServerFlags.HorizonVisual) != 0u)

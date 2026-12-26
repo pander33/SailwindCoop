@@ -230,6 +230,8 @@ namespace SailwindCoop.WorldServer
         public long CharStatesApplied;
 
         public readonly PeerEndpointInfo Routing = new PeerEndpointInfo();
+        internal ModSetting[] PendingRuleOffers;
+        internal ModRegistrationRecord[] PendingRuleProof;
         internal HelloExtMsg PendingAuthHello;
         internal Guid PendingAuthPlayerId;
         internal string PendingAuthPubKeyHex = "";

@@ -18,6 +18,49 @@ internal static partial class Program
         Test("HHM: delayed replica, vessel rebuild, detach and Classic host acceptance", TestHookClientReplay);
         Test("ModAPI: the server endpoint follows session transitions", TestModServerPeer);
         Test("Encounters: scoped replacement, repeated crossing and fresh restart", TestTransientEncounters);
+        Test("Compat rules: Embedded and configured standalone profile values", () => TestExplicitSimulationProfiles(tempRoot));
+        Test("Compat rules: profile admission, optional inventory and legacy handshake", () => TestSimulationRuleAdmission(tempRoot));
+        Test("Compat rules: native and replica wreckage teardown", () =>
+        {
+            var set = new EncounterWreckageSet<string>();
+            var retired = new System.Collections.Generic.List<string>();
+            for (int i = 0; i < 33; ++i)
+            {
+                var spawn = new EncounterStateMsg { Kind = EncounterSyncKind.WreckageSpawn, X = i };
+                Assert(set.Add(spawn, i == 0 ? "native" : i.ToString(), retired.Add), "track native and remote identically");
+                Assert(!set.Add(spawn, "second-copy", retired.Add), "server echo cannot create a duplicate");
+            }
+            Assert(retired.SequenceEqual(new[] { "native" }), "local producer visual retired at the same cap");
+            set.Clear(retired.Add);
+            Assert(set.Count == 0 && retired.Count == 33, "scoped replacement retires every tracked owner/replica exactly once");
+        });
+        Test("Compat rules: wreckage retention stays bounded and identical across handoff and bubble crossings", () =>
+        {
+            const ModFeatures feature = ModFeatures.RandomEncounters;
+            var compat = new ServerModCompatCoordinator(new WorldDatabase(), new ServerConfig());
+            var sender = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, BubbleId = 10,
+                NetId = 2, SessionId = 17, ModFeatures = feature };
+            void Add(uint bubble, int x, EncounterSyncKind kind = EncounterSyncKind.WreckageSpawn)
+            {
+                sender.BubbleId = bubble;
+                Assert(compat.HandleModMessage(new EncounterStateMsg { Kind = kind, X = x, Index = (byte)(x % 64) },
+                    sender, null, null), "leader publishes");
+            }
+            int[] Wrecks(uint bubble) => compat.BuildBubbleScopedMessages(feature, bubble).Select(b => b.Message)
+                .OfType<EncounterStateMsg>().Where(e => e.Kind == EncounterSyncKind.WreckageSpawn).Select(e => (int)e.X).ToArray();
+            for (int i = 1; i <= 33; ++i) Add(10, i);
+            Add(10, 22);  // same pose = same transient visual, not a new cargo item
+            Assert(Wrecks(10).SequenceEqual(Enumerable.Range(2, 32)), "late join: expected latest 32, got " + Wrecks(10).Length);
+            // Other bubbles and recycled whale slots must not evict bubble 10's visuals.
+            for (uint b = 11; b < 20; ++b)
+                for (int i = 1; i <= 40; ++i) { Add(b, i); Add(b, i, EncounterSyncKind.WhaleSpawn); }
+            sender.NetId = 3; sender.SessionId = 18;
+            Add(10, 34);
+            Assert(Wrecks(10).SequenceEqual(Enumerable.Range(3, 32)) && Wrecks(11).SequenceEqual(Enumerable.Range(9, 32)),
+                "handover and a return visit observe each bubble's independent latest 32");
+            compat.OnActiveBubblesChanged(new uint[] { 10 });
+            Assert(Wrecks(11).Length == 0 && Wrecks(10).SequenceEqual(Enumerable.Range(3, 32)), "retired bubble removes its own visuals");
+        });
     }
 
     private static void TestProducerFrames()
