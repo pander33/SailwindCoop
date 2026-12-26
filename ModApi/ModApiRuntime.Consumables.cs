@@ -50,7 +50,12 @@ namespace SailwindCoop.ModApi
             if (guid != ModConsumable.ModGuid) return RegisterWorldContentTemplates(guid, prefabs);
             // Drop old proof first. A failed scene rebind must never authorize the previous catalog.
             _consumableTemplates = null;
-            if (!HasConsumableRegistration(guid) || !LiveConsumableTemplates(prefabs) || !StockOwnedByVendor(prefabs)) return false;
+            // Signal Flares 1.1.0 registers from a PrefabsDirectory.Start prefix, before instance = this runs.
+            var directory = PrefabsDirectory.instance != null
+                ? PrefabsDirectory.instance
+                : UnityEngine.Object.FindObjectOfType<PrefabsDirectory>();
+            if (!HasConsumableRegistration(guid) || prefabs == null ||
+                !NativeContentBindings.Flares(directory, prefabs) || !StockOwnedByVendor(prefabs)) return false;
             if (SharedPrefabRegistry.RegisterCustomModPrefabs(guid, prefabs) == 0) return false;
             _consumableTemplates = (GameObject[])prefabs.Clone();
             return true;
