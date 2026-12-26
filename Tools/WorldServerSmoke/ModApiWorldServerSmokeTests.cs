@@ -2226,9 +2226,13 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
             "Persisted ItemDetails (Hammock + OvenDoor) must survive reload and preserve CrateId/Extras");
     }
 
-    private sealed class Sprint3BProbePlugin : SailwindCoop.Server.Contracts.ServerPluginBase
+    private sealed class Sprint3BProbePlugin : SailwindCoop.Server.Contracts.ServerPluginBase, SailwindCoop.Server.Contracts.IServerModEndpointV4
     {
         public SailwindCoop.Server.Contracts.IPluginContext Ctx { get; private set; }
+        public const string ClientGuid = "com.smoke.sprint3b.client";
+        public void RegisterClientSchema() => Ctx.ModNet.RegisterEndpoint(ClientGuid, 2, this);
+        public void OnModPacket(SailwindCoop.Server.Contracts.PeerSnapshot sender, ushort messageId, byte[] payload, bool reliable) { }
+
         public readonly List<SailwindCoop.Server.Contracts.ItemSpawnedEvent> Spawned = new List<SailwindCoop.Server.Contracts.ItemSpawnedEvent>();
         public readonly List<SailwindCoop.Server.Contracts.ItemDespawnedEvent> Despawned = new List<SailwindCoop.Server.Contracts.ItemDespawnedEvent>();
         public readonly List<SailwindCoop.Server.Contracts.ItemTransferredEvent> Transferred = new List<SailwindCoop.Server.Contracts.ItemTransferredEvent>();
@@ -2259,7 +2263,7 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
         var cfg = new ServerConfig { WorldId = "sprint3b-v41", EnableServerPlugins = true };
         var transport = new ModApiSmokeTransport();
         var idA = IdentityCrypto.GenerateIdentity();
-        uint probeModId = ModIdHasher.ComputeModId("com.smoke.sprint3b.client");
+        uint probeModId = ModIdHasher.ComputeModId(Sprint3BProbePlugin.ClientGuid);
 
         using (var host = new WorldServerHost(worldDir, transport, cfg))
         {
@@ -2273,7 +2277,7 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
             {
                 new ModRegistrationRecord
                 {
-                    ModGuid = "com.smoke.sprint3b.client",
+                    ModGuid = Sprint3BProbePlugin.ClientGuid,
                     DisplayName = "Sprint3B Client",
                     ModVersion = "1.0.0",
                     ModId = probeModId,
@@ -2309,6 +2313,12 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
                     Persistent = true,
                 },
             };
+            // Without a registered endpoint the server writer defaults to schema 1.
+            // It must not seize the active schema-2 peer's empty namespace.
+            Assert(!ctx.State.SubmitTransaction(probeModId, tx1, out var deniedRevisions, out string schemaError) &&
+                   deniedRevisions.Length == 0 && schemaError.Contains("schema") && ctx.State.EnumerateKeys(probeModId).Count == 0,
+                "A schema-1 server transaction must not publish into the active schema-2 namespace");
+            plugin.RegisterClientSchema();
             Assert(ctx.State.SubmitTransaction(probeModId, tx1, out uint[] revs1, out string txErr1) && revs1.Length == 2,
                 "SubmitTransaction must commit 2 ops: " + txErr1);
             var allKeys = ctx.State.EnumerateKeys(probeModId);
@@ -2396,6 +2406,11 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
         // Reload world and verify WAL durability of SubmitTransaction and persistent:false deletion
         using (var host2 = new WorldServerHost(worldDir, new ModApiSmokeTransport(), cfg))
         {
+            // The reloaded WAL still belongs to schema 2; only a matching endpoint can read it.
+            Assert(!host2.ModApi.TryGetGlobal(probeModId, 10, out _, out _), "The default schema-1 reader cannot see schema-2 state");
+            var reloadedPlugin = new Sprint3BProbePlugin();
+            host2.RegisterServerPluginV4(reloadedPlugin);
+            reloadedPlugin.RegisterClientSchema();
             Assert(host2.ModApi.TryGetGlobal(probeModId, 10, out byte[] reloadedVal, out uint reloadedRev) &&
                    reloadedVal.Length == 3 && reloadedVal[0] == 1 && reloadedRev > 0u,
                 "SubmitTransaction WAL write must survive server restart");

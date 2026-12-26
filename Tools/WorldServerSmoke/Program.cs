@@ -4599,6 +4599,24 @@ internal static partial class Program
             new ModCapabilityEntry { Guid = "com.nandbrew.boatcolors", Version = "1.0.0", FeatureFlags = (ulong)ModFeatures.BoatColors },
         };
 
+        // HooksHangMore is explicitly required: use the same two-step manifest/proof
+        // flow as the game, including for the peer whose changed inventory must be rejected.
+        void SendCheckedHello(WorldServerHost host, TestUdpClient client, TestUdpClient other, string name, ModCapabilityEntry[] caps)
+        {
+            client.AuthRequestedMode = (byte)(1 | HelloExtMsg.ModeFlagModCheck);
+            client.SendHello(cfgModel.WorldId, name, host.Checkpoints.TemplateSha256, capabilities: caps);
+            PumpUntil(() => client.ReceivedAll.OfType<ModManifestMsg>().Any() || client.WasDisconnected,
+                5000, host, client, other, client);
+            var offer = client.ReceivedAll.OfType<ModManifestMsg>().SingleOrDefault();
+            Assert(offer != null, "Expected HooksHangMore rule profile offer, got: " + client.LastRejectDetail);
+            var localSettings = new[] { new ModSetting { Guid = DedicatedManifestMeta.HooksGuid,
+                Section = "Settings", Key = "Knife hangs down", Value = "True" } };
+            var proof = ModSyncResultMsg.BuildRuleProof(offer.Settings, guid => ModCatalog.RuleDigest(guid, localSettings), out string problem);
+            Assert(problem == null && proof?.Length == 1 && proof[0].ModGuid == ModSyncResultMsg.RuleProofPrefix + DedicatedManifestMeta.HooksGuid,
+                "The peer must prove its actual HooksHangMore rule before continuing: " + problem);
+            client.Send(new ModSyncResultMsg { Decision = ModSyncDecision.Proceed, ClientModApis = proof });
+        }
+
         string worldDir = Path.Combine(tempRoot, "compat-sidecars-world");
         using (var t1 = new LiteNetLibWorldTransport(10, 10000))
         {
@@ -4641,12 +4659,13 @@ internal static partial class Program
                 PumpUntil(() => cBad.Peer != null && cBad.Peer.ConnectionState == ConnectionState.Connected, 3000, host1, cBad, c1, c2);
                 cBad.SendHello(cfgModel.WorldId, "MissingReq", host1.Checkpoints.TemplateSha256, capabilities: mismatchCaps);
                 PumpUntil(() => cBad.WasDisconnected, 3000, host1, cBad, c1, c2);
-                Assert(cBad.AssignedNetId == 0u, "Peer missing required mod must not receive AssignedNetId");
+                Assert(cBad.AssignedNetId == 0u && cBad.LastRejectReason == RejectReason.ModVersionMismatch &&
+                       cBad.LastRejectDetail.Contains(DedicatedManifestMeta.HooksGuid), "Peer must be rejected for the missing required mod: " + cBad.LastRejectDetail);
 
                 // Client 1 pins capabilities
                 c1.Connect(port1, cfgModel.WorldId, "ModHost");
                 PumpUntil(() => c1.Peer != null && c1.Peer.ConnectionState == ConnectionState.Connected, 3000, host1, c1, c2, c1);
-                c1.SendHello(cfgModel.WorldId, "ModHost", host1.Checkpoints.TemplateSha256, capabilities: fullCaps);
+                SendCheckedHello(host1, c1, c2, "ModHost", fullCaps);
                 PumpUntil(() => c1.BootstrapEnds == 1, 5000, host1, c1, c2, c1);
                 c1.Send(new ClientBootstrapReadyMsg { SessionId = 1, AppliedBaselineTick = c1.BaselineTick, SceneLoadOk = true });
                 PumpUntil(() => c1.SpawnGrants == 1 && c1.CatchUpBarriers == 3, 5000, host1, c1, c2, c1);
@@ -4661,7 +4680,7 @@ internal static partial class Program
                 // Client 2 with matching capabilities joins cleanly
                 c2.Connect(port1, cfgModel.WorldId, "ModJoiner");
                 PumpUntil(() => c2.Peer != null && c2.Peer.ConnectionState == ConnectionState.Connected, 3000, host1, c1, c2, c1);
-                c2.SendHello(cfgModel.WorldId, "ModJoiner", host1.Checkpoints.TemplateSha256, capabilities: fullCaps);
+                SendCheckedHello(host1, c2, c1, "ModJoiner", fullCaps);
                 PumpUntil(() => c2.BootstrapEnds == 1, 5000, host1, c1, c2, c2);
                 c2.Send(new ClientBootstrapReadyMsg { SessionId = 2, AppliedBaselineTick = c2.BaselineTick, SceneLoadOk = true });
                 PumpUntil(() => c2.SpawnGrants == 1 && c2.CatchUpBarriers == 3, 5000, host1, c1, c2, c2);
@@ -4764,14 +4783,15 @@ internal static partial class Program
                 PumpUntil(() => cLateMismatch.Peer != null && cLateMismatch.Peer.ConnectionState == ConnectionState.Connected,
                     3000, host2, cLateMismatch, cLateMatch, dummy);
                 var extraCaps = fullCaps.Concat(new[] { new ModCapabilityEntry { Guid = "com.raddude.climate", Version = "1.0.0", FeatureFlags = (ulong)ModFeatures.Climate } }).ToArray();
-                cLateMismatch.SendHello(cfgModel.WorldId, "LateMismatch", host2.Checkpoints.TemplateSha256, capabilities: extraCaps);
+                SendCheckedHello(host2, cLateMismatch, dummy, "LateMismatch", extraCaps);
                 PumpUntil(() => cLateMismatch.WasDisconnected, 3000, host2, cLateMismatch, cLateMatch, dummy);
-                Assert(cLateMismatch.AssignedNetId == 0u, "Extra pinned-mode mod must be rejected after restart");
+                Assert(cLateMismatch.AssignedNetId == 0u && cLateMismatch.LastRejectReason == RejectReason.ModVersionMismatch &&
+                       cLateMismatch.LastRejectDetail.Contains("com.raddude.climate"), "Extra pinned-mode mod must be rejected after restart: " + cLateMismatch.LastRejectDetail);
 
                 cLateMatch.Connect(port2, cfgModel.WorldId, "LateMatch");
                 PumpUntil(() => cLateMatch.Peer != null && cLateMatch.Peer.ConnectionState == ConnectionState.Connected,
                     3000, host2, cLateMatch, dummy, cLateMatch);
-                cLateMatch.SendHello(cfgModel.WorldId, "LateMatch", host2.Checkpoints.TemplateSha256, capabilities: fullCaps);
+                SendCheckedHello(host2, cLateMatch, dummy, "LateMatch", fullCaps);
                 PumpUntil(() => cLateMatch.BootstrapEnds == 1, 5000, host2, cLateMatch, dummy, cLateMatch);
 
                 cLateMatch.Send(new ClientBootstrapReadyMsg { SessionId = 1, AppliedBaselineTick = cLateMatch.BaselineTick, SceneLoadOk = true });
