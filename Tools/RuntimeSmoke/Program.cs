@@ -4305,12 +4305,23 @@ internal static partial class Program
         }
     }
 
+    // Inspect the body actually reached by the live three-argument cold-join entry, not
+    // an unrelated method that happens to contain save conversion or export code.
+    internal static MethodDefinition ColdJoinSynthesisBody(AssemblyDefinition plugin)
+    {
+        var type = plugin.MainModule.GetType("SailwindCoop.Sync.ClientBootstrapSynthesizer");
+        var entry = type.Methods.Single(m => m.Name == "SynthesizeSaveContainer" && m.Parameters.Count == 3);
+        var core = type.Methods.Single(m => m.Name == "SynthesizeSaveContainerCore" && m.Parameters.Count == 4);
+        Assert(entry.Body.Instructions.Any(i => i.Operand is MethodReference r && r.FullName == core.FullName &&
+               i.Previous?.OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4_1), "cold join must call the shared save synthesizer in cold mode");
+        return core;
+    }
+
     private static void VerifyDedicatedParityWiring()
     {
         using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
         {
-            var synth = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ClientBootstrapSynthesizer");
-            var synthSave = synth.Methods.Single(m => m.Name == "SynthesizeSaveContainer" && m.Parameters.Count == 3);
+            var synthSave = ColdJoinSynthesisBody(plugin);
             Assert(synthSave.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "DeriveWorldGuid") &&
                    synthSave.Body.Instructions.Any(i => Equals(i.Operand, DiceJournal.SaveKey)),
                 "SynthesizeSaveContainer must derive deterministic world GUID into modData[DiceJournal.SaveKey]");
@@ -5107,7 +5118,16 @@ internal static partial class Program
                     // native CargoCarrier registry absent in the host process.
                     MethodInfo staging = synthType.GetMethod("SynthesizeSaveContainer", BindingFlags.NonPublic | BindingFlags.Static);
                     var omitted = (System.Collections.IList)Activator.CreateInstance(staging.GetParameters()[2].ParameterType);
+                    // The native template has an unversioned rig. The current server record,
+                    // not the old template, must stamp the actual cold join image.
+                    dtoBoat.GetType().GetField("ModRig").SetValue(dtoBoat, "custom-stay-rig|0.12.2");
                     object cold = staging.Invoke(null, new object[] { richBytes, expDto, omitted });
+                    var coldModData = (Dictionary<string, string>)scType.GetField("modData").GetValue(cold);
+                    Assert(coldModData.TryGetValue("com.nandbrew.shipyardexpansion", out string coldRigVersion) &&
+                           coldRigVersion == "0.12.2", "cold join image did not stamp the server boat's Shipyard Expansion version");
+                    string coldWorld = (string)expDto.GetType().GetField("WorldId").GetValue(expDto);
+                    Assert(coldModData.TryGetValue(DiceJournal.SaveKey, out string coldGuid) &&
+                           coldGuid == TradeWorldIdentity.Derive(coldWorld).ToString("N"), "cold join image lost the deterministic dice world identity");
                     var coldPrefs = (System.Collections.IList)scType.GetField("savedPrefabs").GetValue(cold);
                     int PrefabId(object prefabRow) => (int)spdType.GetField("instanceId").GetValue(prefabRow);
                     var coldIds = coldPrefs.Cast<object>().Select(PrefabId).ToArray();

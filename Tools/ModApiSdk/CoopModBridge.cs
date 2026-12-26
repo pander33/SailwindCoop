@@ -1300,7 +1300,9 @@ namespace SailwindCoop.ModBridge
         public static bool TryGetNetworkRunTimeMs(out Guid run, out long tickMs)
         {
             run = Guid.Empty; tickMs = 0L;
-            if (!EnsureBound() || _readRunClock == null || !_readRunClock(out var id, out var tick) ||
+            Guid id;
+            long tick;
+            if (!EnsureBound() || _readRunClock == null || !_readRunClock(out id, out tick) ||
                 id == Guid.Empty || tick < 0) return false;
             run = id; tickMs = tick; return true;
         }
