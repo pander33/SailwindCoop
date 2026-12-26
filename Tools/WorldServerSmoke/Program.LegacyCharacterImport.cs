@@ -620,18 +620,33 @@ internal static partial class Program
             Assert(!rejected, "wrong-origin guest spawned normally");
         }
 
-        // Minor 1: exhausted sidecar capacity (4096) disables AllowOldCharacters offer.
+        // At the real checkpoint limit a new required inventory cannot be pinned.
+        // Once it exists a vanilla guest needs no new mod pins, but cannot import a legacy character.
         string dirFull = Path.Combine(root, "t21-sidecar-full");
         Directory.CreateDirectory(dirFull);
         var transportFull = new ModApiSmokeTransport();
         using (var hostFull = new WorldServerHost(dirFull, transportFull, new ServerConfig
         {
-            WorldId = "t21-sidecar-full", Port = 0, UseRealStarterWorld = false, ShareMods = false, AllowOldCharacters = true,
+            WorldId = "t21-sidecar-full", Port = 0, UseRealStarterWorld = false, ShareMods = false, AllowOldCharacters = true, PinFirstClientMods = true,
         }))
         {
-            for (int i = 0; i < 4096; i++)
-                hostFull.Database.Sidecars["pad:" + i] = new byte[] { 1 };
-            Assert(!WorldContentStarterBeltLedger.HasRoom(hostFull.Database), "sidecar capacity is exhausted");
+            var db = hostFull.Database;
+            int pad = 0;
+            while (CheckpointWriter.HasSidecarRoom(db, 1))
+                db.Sidecars.Add("pad:" + pad++, new byte[] { 1 });
+            Assert(CheckpointWriter.HasSidecarRoom(db, 0) && !WorldContentStarterBeltLedger.HasRoom(db),
+                "full fixture is exactly checkpointable including serialization-only keys");
+            var firstGuest = IdentityCrypto.GenerateIdentity();
+            AuthenticateModClient(hostFull, transportFull, 704, firstGuest, "UnpinnedGuest", Array.Empty<ModRegistrationRecord>(), out bool firstRejected);
+            Assert(firstRejected && transportFull.Disconnects.Any(d => d.SessionId == 704 && d.Reason == RejectReason.SessionLocked) &&
+                !db.Sidecars.ContainsKey(ServerModCompatCoordinator.SidecarPinnedCaps) &&
+                !LegacyCharacterImport.HasImported(db, firstGuest.PlayerId) && CheckpointWriter.HasSidecarRoom(db, 0),
+                "refuse first strict inventory before changing a full world");
+            Assert(db.Sidecars.Remove("pad:" + --pad), "free one slot for the first inventory");
+            AuthenticateModClient(hostFull, transportFull, 705, firstGuest, "PinnedGuest", Array.Empty<ModRegistrationRecord>(), out bool seedRejected);
+            Assert(!seedRejected && db.Sidecars.ContainsKey(ServerModCompatCoordinator.SidecarPinnedCaps) &&
+                CheckpointWriter.HasSidecarRoom(db, 0) && !WorldContentStarterBeltLedger.HasRoom(db),
+                "exact-fit first join establishes the inventory but leaves no import slot");
             var fullGuest = IdentityCrypto.GenerateIdentity();
             AuthenticateModClient(hostFull, transportFull, 703, fullGuest, "FullSidecarGuest", Array.Empty<ModRegistrationRecord>(), out bool rejected,
                 configureSignedHello: (h, _) => h.SupportsInteractiveSpawn = true,
@@ -639,12 +654,18 @@ internal static partial class Program
                 {
                     var offer = transportFull.Sent.Where(x => x.SessionId == 703).Select(x => x.Msg).OfType<SpawnOptionsMsg>().LastOrDefault();
                     Assert(offer != null && !offer.AllowOldCharacters, "exhausted sidecar capacity suppresses old character offer");
+                    SendModWireMsg(hostFull, 703, new SpawnSelectMsg { OptionId = 1, Kind = 0, Region = 0,
+                        LegacyCharacter = SampleLegacyPayload(seed: 91) });
+                    Assert(!db.Players[fullGuest.PlayerId].HasCompletedInitialSpawn && !LegacyCharacterImport.HasImported(db, fullGuest.PlayerId),
+                        "sending an unoffered legacy character never stamps or starts the guest");
                     SendModWireMsg(hostFull, 703, new SpawnSelectMsg { OptionId = 1, Kind = 0, Region = 0 });
                     SendModWireMsg(hostFull, 703, new ClientBootstrapReadyMsg { SessionId = 703, AppliedBaselineTick = 0, SceneLoadOk = true });
                     var barrier = transportFull.Sent.Where(x => x.SessionId == 703).Select(x => x.Msg).OfType<CatchUpBarrierMsg>().Last();
                     SendModWireMsg(hostFull, 703, new CatchUpAckMsg { SubscriptionId = barrier.SubscriptionId, LastSeq = barrier.Seq });
                 });
-            Assert(!rejected, "guest joined normally when sidecars full");
+            Assert(!rejected && db.Players[fullGuest.PlayerId].HasCompletedInitialSpawn &&
+                !LegacyCharacterImport.HasImported(db, fullGuest.PlayerId) && CheckpointWriter.HasSidecarRoom(db, 0),
+                "guest joined normally when sidecars full, without importing a character");
         }
 
         // Minor 3: WAL replay of subop 59 rejects invalid belt item fields (PrefabIndex <= 0, DaysInStorage < 0, non-finite Health/Amount/ExtraValues).

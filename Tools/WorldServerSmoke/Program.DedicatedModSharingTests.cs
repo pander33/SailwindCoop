@@ -204,16 +204,13 @@ internal static partial class Program
         Directory.CreateDirectory(serverDir);
         Directory.CreateDirectory(installedRoot);
 
-        var sharingType = typeof(WorldServerHost).Assembly.GetType("SailwindCoop.WorldServer.ServerModSharing", throwOnError: true);
-        object embeddedSharing = Activator.CreateInstance(sharingType, new object[] { new ServerConfig(), worldDir, null });
+        using var embeddedSharing = new ServerModSharing(new ServerConfig(), worldDir);
         Func<List<ModSetting>> readSimulationSettings = () => new List<ModSetting>
         {
             new ModSetting { Guid = "com.test.simulation", Section = "Weather", Key = "Storms", Value = "True" },
         };
-        sharingType.GetMethod("ConfigureExplicitHostPlugins").Invoke(embeddedSharing,
-            new object[] { installedRoot, null, null, null, readSimulationSettings });
-        var embeddedSettings = (ModSetting[])sharingType.GetMethod("BuildManifestSettings")
-            .Invoke(embeddedSharing, new object[] { "Embedded Bay", "" });
+        embeddedSharing.ConfigureExplicitHostPlugins(installedRoot, null, null, null, readSimulationSettings);
+        var embeddedSettings = embeddedSharing.BuildManifestSettings("Embedded Bay", "");
         Assert(embeddedSettings.Any(s => s.Guid == DedicatedManifestMeta.MetaGuid && s.Value == "Embedded Bay") &&
                embeddedSettings.Any(s => s.Guid == "com.test.simulation" && s.Key == "Storms" && s.Value == "True"),
             "Embedded discovery settings must include simulation preferences alongside the server name");
