@@ -17,6 +17,10 @@ namespace SailwindCoop.WorldServer
         private const string Systems = "com.raddude.climate.PressureSystems";
         private const int MaxText = 128 * 1024;
         private const uint Magic = 0x534D4331; // existing compat:climate envelope
+        // One checkpoint slot, not a second marker beside active weather. An imported
+        // native dictionary does not establish that its mod is running in this session.
+        internal const string ImportedSidecar = "compat:climate-imported-v1";
+        internal const string RevisionSidecar = "compat:climate-revision-v1";
         private static readonly CultureInfo Culture = CultureInfo.InvariantCulture;
 
         internal static void Seed(WorldDatabase db, Dictionary<string,string> source)
@@ -27,7 +31,7 @@ namespace SailwindCoop.WorldServer
             using var stream = new MemoryStream();
             using var w = new BinaryWriter(stream);
             w.Write(Magic); w.Write(writer.Length); w.Write(writer.Data, 0, writer.Length);
-            db.Sidecars[ServerModCompatCoordinator.SidecarClimate] = stream.ToArray();
+            db.Sidecars[ImportedSidecar] = stream.ToArray();
         }
 
         internal static void CopyNativeForFirstLoad(Dictionary<string,string> source, Dictionary<string,string> target)
@@ -42,9 +46,9 @@ namespace SailwindCoop.WorldServer
         {
             if (!db.Sidecars.TryGetValue(ServerModCompatCoordinator.SidecarClimate, out var blob))
             {
-                if (db.Sidecars.ContainsKey("compat:climate-revision-v1"))
+                if (db.Sidecars.ContainsKey(RevisionSidecar))
                     throw Invalid("waiting for pressure for the current world day; retry before saving");
-                return null; // older worlds with no authoritative pressure history
+                return null; // dormant native import or no authoritative pressure history
             }
             if (blob == null || blob.Length < 8 || blob.Length > MaxText)
                 throw Invalid("incomplete stored pressure");
@@ -57,6 +61,23 @@ namespace SailwindCoop.WorldServer
             if (input.AvailableBytes != 0 || state.Day != db.GameDay)
                 throw Invalid("no accepted pressure for the current world day; wait for the weather and retry");
             return state;
+        }
+
+        internal static void WriteNativeForExport(Dictionary<string,string> target, ClimateStateMsg state,
+            WorldDatabase db, Dictionary<string,string> original)
+        {
+            if (state != null)
+            {
+                WriteNative(target, state);
+                return;
+            }
+            if (db == null || !db.Sidecars.ContainsKey(ImportedSidecar)) return;
+            // A dormant native import is not a simulation update, even if a stale
+            // live/disk overlay still contains these same public keys. Preserve the
+            // source text exactly, including order and formatting. No other key is owned.
+            if (original == null || !original.TryGetValue(Cells,out var cells) || !original.TryGetValue(Systems,out var systems))
+                throw Invalid("missing the original imported pressure fields");
+            target[Cells] = cells; target[Systems] = systems;
         }
 
         internal static void WriteNative(Dictionary<string,string> target, ClimateStateMsg state)

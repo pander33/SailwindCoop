@@ -18,8 +18,8 @@ internal static partial class Program
             var data = new Dictionary<string,string> { [cells]="1|2|3|4|5|6|7|8|9\r\n",
                 [systems]="-1|0.25|3\n", ["other.private"]="never publish", [cells+".personal"]="never publish" };
             VanillaExportState.CaptureModData(db,data);
-            Assert(db.Sidecars.ContainsKey(ServerModCompatCoordinator.SidecarClimate), "existing compat baseline must exist at genesis");
-            using var r = new BinaryReader(new MemoryStream(db.Sidecars[ServerModCompatCoordinator.SidecarClimate]));
+            Assert(db.Sidecars.ContainsKey(ClimateSaveBaseline.ImportedSidecar) && !db.Sidecars.ContainsKey(ServerModCompatCoordinator.SidecarClimate), "imported pressure must start with explicit dormant provenance");
+            using var r = new BinaryReader(new MemoryStream(db.Sidecars[ClimateSaveBaseline.ImportedSidecar]));
             Assert(r.ReadUInt32()==0x534d4331, "climate storage envelope");
             var msg = new ClimateStateMsg(); msg.Deserialize(new NetDataReader(r.ReadBytes(r.ReadInt32())));
             Assert(msg.Day==73 && msg.Tick==0 && msg.Cells.Length==1 && msg.Cells[0].Velocity.y==4 &&
@@ -30,6 +30,11 @@ internal static partial class Program
             var late = reloaded.BuildBaselineMessages(ModFeatures.Climate).Select(x=>x.Message).OfType<ClimateStateMsg>().Single();
             Assert(late.Day==db.GameDay && late.Cells[0].Radius==5 &&
                 !reloaded.BuildBaselineMessages(ModFeatures.None).Any(x=>x.Message is ClimateStateMsg),"late join uses accepted field only for Climate");
+            var writer = ClimateWriter(1);
+            reloaded.SetPrimaryEconomyLeader(writer.NetId);
+            reloaded.ClimateWriterGrant(writer.NetId,writer.SessionId,writer.ModFeatures);
+            Assert(ClimateSaveBaseline.ForExport(db)?.Day==73 && !db.Sidecars.ContainsKey(ClimateSaveBaseline.ImportedSidecar),
+                "writer election promotes the exact genesis into active weather");
             db.GameDay++;
             try { ClimateSaveBaseline.ForExport(db); throw new Exception("old day was treated as current"); }
             catch(InvalidDataException) { }
@@ -41,7 +46,75 @@ internal static partial class Program
             try { VanillaExportState.CaptureModData(invalid,new Dictionary<string,string>{{cells,"NaN|2|3|4|5|6|7|8|9"},{systems,"0|1|2"}});
                 throw new Exception("incompatible Climate data silently accepted"); }
             catch(InvalidDataException) { }
-            Assert(!invalid.Sidecars.ContainsKey(ServerModCompatCoordinator.SidecarClimate), "no partial invalid baseline");
+            Assert(!invalid.Sidecars.ContainsKey(ServerModCompatCoordinator.SidecarClimate) && !invalid.Sidecars.ContainsKey(ClimateSaveBaseline.ImportedSidecar), "no partial invalid baseline");
+        });
+
+        Test("Save compatibility PM02: dormant imported Climate survives checkpoint reload and calendar changes", () =>
+        {
+            var cfg = new ServerConfig();
+            var db = WorldDatabase.CreateDefault("climate-dormant");
+            db.GameDay = 73;
+            const string cells = "com.raddude.climate.PressureCells", systems = "com.raddude.climate.PressureSystems";
+            var native = new Dictionary<string,string> { [cells]="01|2|3|4|5|6|7|8|9\r\n",
+                [systems]="-1|0.2500|3\n", ["other.private"]="opaque" };
+            VanillaExportState.CaptureModData(db,native);
+            var c = new ServerModCompatCoordinator(db,cfg);
+            Assert(WeatherField(c)?.Day == 73, "the current imported field remains available before Playing");
+            var vanilla = ClimateWriter(1); vanilla.ModFeatures=ModFeatures.None;
+            c.SetPrimaryEconomyLeader(vanilla.NetId);
+            Assert(c.ClimateWriterGrant(vanilla.NetId,vanilla.SessionId,vanilla.ModFeatures)==null, "vanilla authority has no Climate grant");
+            db.GameDay++;
+            c.OnClimateCalendarChanged(73);
+            using var cp=new CheckpointWriter(Path.Combine(root,"climate-dormant-reload"));
+            cp.AcquireWorldLock(); cp.WriteCheckpoint(db,Array.Empty<OperationReceiptRecord>());
+            Assert(cp.TryLoadLatestValid(out var reloaded,out _,out _), "dormant checkpoint reload");
+            c=new ServerModCompatCoordinator(reloaded,cfg);
+            Assert(WeatherField(c)==null, "retired imported weather is not a current Playing baseline");
+            var output=VanillaExportState.ReadModData(reloaded);
+            output[cells]="stale live state"; output[systems]="stale disk state";
+            ClimateSaveBaseline.WriteNativeForExport(output,ClimateSaveBaseline.ForExport(reloaded),reloaded,VanillaExportState.ReadModData(reloaded));
+            Assert(output.Count==native.Count && native.All(kv=>output[kv.Key]==kv.Value), "inactive weather and opaque fields must round-trip exactly");
+
+            // Rewinding the calendar cannot resurrect a retired field. Activating its
+            // actual writer now, before a new observation, must fence native export.
+            reloaded.GameDay=73; c.OnClimateCalendarChanged(74);
+            Assert(WeatherField(c)==null && ClimateSaveBaseline.ForExport(reloaded)==null, "dormant rewind keeps only private original data");
+            for(int i=0;CheckpointWriter.HasSidecarRoom(reloaded,1);i++)
+                reloaded.Sidecars.Add("climate-fixture-"+i,Array.Empty<byte>());
+            int sidecarCount=reloaded.Sidecars.Count;
+            var writer=ClimateWriter(2); c.SetPrimaryEconomyLeader(writer.NetId);
+            c.ClimateWriterGrant(writer.NetId,writer.SessionId,writer.ModFeatures);
+            Assert(reloaded.Sidecars.Count==sidecarCount && CheckpointWriter.HasSidecarRoom(reloaded,0),
+                "activation trades dormant slot for the active revision fence at exact capacity");
+            c.SetPrimaryEconomyLeader(0); c=new ServerModCompatCoordinator(reloaded,cfg);
+            try { ClimateSaveBaseline.ForExport(reloaded); throw new Exception("active writer gap after restart allowed stale pressure"); }
+            catch(InvalidDataException) { }
+            c.SetPrimaryEconomyLeader(writer.NetId);
+            Assert(c.HandleModMessage(Weather(73,1,77),writer,null,new[]{writer}), "legacy Climate writer can still publish after activation");
+            Assert(reloaded.Sidecars.Count==sidecarCount && CheckpointWriter.HasSidecarRoom(reloaded,0),
+                "publication trades the active revision slot for the current field");
+            var fresh=ClimateSaveBaseline.ForExport(reloaded);
+            Assert(fresh?.PressureSystems.Single().x==77, "new accepted field is the export source");
+            c.SetPrimaryEconomyLeader(0);
+            reloaded.GameDay++; c.OnClimateCalendarChanged(73);
+            try { ClimateSaveBaseline.ForExport(reloaded); throw new Exception("losing an active writer removed the export fence"); }
+            catch(InvalidDataException) { }
+        });
+        Test("Save compatibility PM02: legacy Climate checkpoint without provenance stays conservative", () =>
+        {
+            var cfg=new ServerConfig();
+            var db=WorldDatabase.CreateDefault("climate-legacy-active");
+            db.GameDay=41;
+            VanillaExportState.CaptureModData(db,new Dictionary<string,string>{
+                ["com.raddude.climate.PressureCells"]="",["com.raddude.climate.PressureSystems"]="1|2|3"});
+            db.Sidecars[ServerModCompatCoordinator.SidecarClimate]=db.Sidecars[ClimateSaveBaseline.ImportedSidecar];
+            db.Sidecars.Remove(ClimateSaveBaseline.ImportedSidecar);
+            var c=new ServerModCompatCoordinator(db,cfg);
+            Assert(ClimateSaveBaseline.ForExport(db)?.Day==41,"old accepted or ambiguous field is active");
+            db.GameDay++; c.OnClimateCalendarChanged(41);
+            c=new ServerModCompatCoordinator(db,cfg);
+            try { ClimateSaveBaseline.ForExport(db); throw new Exception("old revision marker was incorrectly downgraded"); }
+            catch(InvalidDataException) { }
         });
 
         Test("Save compatibility C18: overflow refuses a legacy spawn before the one-shot ledger; a fresh spawn still joins", () =>

@@ -332,7 +332,7 @@ namespace SailwindCoop.WorldServer
         {
             if (_primaryEconomyNetId == 0 || !IsEconomyAuthoritySender(sender) || (sender.ModFeatures & ModFeatures.Climate) == 0)
                 return false;
-            if (!(_db.Sidecars.ContainsKey(ClimateRevisionSidecar) || StableSidecarRoom(SidecarClimate)) || msg.Day != _db.GameDay || msg.Day < 0 || msg.Tick < 0 || msg.Cells == null || msg.PressureSystems == null ||
+            if (!(HasDormantClimate || _db.Sidecars.ContainsKey(ClimateRevisionSidecar) || StableSidecarRoom(SidecarClimate)) || msg.Day != _db.GameDay || msg.Day < 0 || msg.Tick < 0 || msg.Cells == null || msg.PressureSystems == null ||
                 msg.Cells.Length > byte.MaxValue || msg.PressureSystems.Length > byte.MaxValue)
                 return false;
 
@@ -367,8 +367,7 @@ namespace SailwindCoop.WorldServer
             }
             _climateState = CloneClimate(msg);
             _climateState.Tick = ++_climateRevision;
-            SaveClimate();
-            _db.Sidecars.Remove(ClimateRevisionSidecar); // swap the retired marker back for the live field
+            SaveClimate(); // replace the retired marker in the same slot
             Broadcast(transport, peers, sender.NetId, ModFeatures.Climate, _climateState);
             return true;
         }
@@ -657,7 +656,7 @@ namespace SailwindCoop.WorldServer
             _leopardByBubble[0u] = state;
         });
 
-        private void SaveClimate() => WriteSidecar(SidecarClimate, w =>
+        private void SaveClimate() => ReplaceClimateSidecar(SidecarClimate, w =>
         {
             var msg = _climateState ?? new ClimateStateMsg();
             var writer = new NetDataWriter();
@@ -666,7 +665,23 @@ namespace SailwindCoop.WorldServer
             w.Write(writer.Data, 0, writer.Length);
         });
 
-        private const string ClimateRevisionSidecar = "compat:climate-revision-v1";
+        private void ReplaceClimateSidecar(string key, Action<BinaryWriter> writeBody)
+        {
+            // Serialize before modifying storage. Never transiently consume two
+            // slots while promoting/retiring/replacing the single weather record.
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream, Encoding.UTF8);
+            writer.Write(SidecarMagic);
+            writeBody(writer);
+            writer.Flush();
+            byte[] replacement = stream.ToArray();
+            if (key != SidecarClimate) _db.Sidecars.Remove(SidecarClimate);
+            if (key != ClimateRevisionSidecar) _db.Sidecars.Remove(ClimateRevisionSidecar);
+            _db.Sidecars.Remove(ClimateSaveBaseline.ImportedSidecar);
+            _db.Sidecars[key] = replacement;
+        }
+
+        private const string ClimateRevisionSidecar = ClimateSaveBaseline.RevisionSidecar;
         private long _climateRevision, _climateWriterTick = -1;
         private ulong _climateEpoch, _climateLease;
         private uint _climateSession;
@@ -678,10 +693,28 @@ namespace SailwindCoop.WorldServer
             _climateSession=0; _climateWriterTick=-1; _climateEpoch=_db?.WorldEpoch ?? 0;
             if (++_climateLease==0) _climateLease++;
         }
+        // Older checkpoints with the original field/revision marker have no proof
+        // of dormancy. Keep their conservative active export fence.
+        private bool HasDormantClimate => _db.Sidecars.ContainsKey(ClimateSaveBaseline.ImportedSidecar) &&
+            !_db.Sidecars.ContainsKey(SidecarClimate) && !_db.Sidecars.ContainsKey(ClimateRevisionSidecar);
+
+        private void ActivateImportedClimate()
+        {
+            if (!HasDormantClimate) return;
+            // Reuse the reserved slot at the exact checkpoint cap. If the seed
+            // was retired, persist the active gap before accepting a new writer.
+            if (_climateState != null && _climateState.Day == _db.GameDay)
+                SaveClimate();
+            else
+                ReplaceClimateSidecar(ClimateRevisionSidecar, w => w.Write(_climateRevision));
+        }
+
         internal ClimateStateMsg ClimateWriterGrant(uint netId,uint sessionId,ModFeatures features)
         {
             if (_primaryEconomyNetId!=netId || netId==0 || sessionId==0 ||
-                (features & ClimateStateMsg.LeaseFeature)!=ClimateStateMsg.LeaseFeature) return null;
+                (features & ModFeatures.Climate)==0) return null;
+            ActivateImportedClimate(); // even a plain p149 writer takes ownership
+            if ((features & ClimateStateMsg.LeaseFeature)!=ClimateStateMsg.LeaseFeature) return null;
             if (_climateEpoch!=_db.WorldEpoch || _climateSession!=0 && _climateSession!=sessionId) RenewClimateWriter();
             _climateSession=sessionId;
             // A grant's Tick advertises the current calendar's minimum acceptable accepted
@@ -696,17 +729,24 @@ namespace SailwindCoop.WorldServer
             if (previousDay == _db.GameDay) return;
             RenewClimateWriter();
             if (_climateState == null) return;
+            if (HasDormantClimate)
+            {
+                // Keep provenance and the original private native dictionary, but
+                // never publish the retired import as pressure for a later day.
+                _db.Sidecars[ClimateSaveBaseline.ImportedSidecar] = Array.Empty<byte>();
+                _climateState = null;
+                return;
+            }
             // Do not resurrect the same numbered day after an admin rewind (even after a restart).
             // Preserve the revision independently; legacy clients also must not see the retired field.
-            WriteSidecar(ClimateRevisionSidecar, w => w.Write(_climateRevision));
-            _db.Sidecars.Remove(SidecarClimate);
+            ReplaceClimateSidecar(ClimateRevisionSidecar, w => w.Write(_climateRevision));
             _climateState = null;
         }
 
         private void LoadClimate()
         {
             ReadSidecar(ClimateRevisionSidecar, r => _climateRevision = Math.Max(0, r.ReadInt64()));
-            ReadSidecar(SidecarClimate, r =>
+            ReadSidecar(HasDormantClimate ? ClimateSaveBaseline.ImportedSidecar : SidecarClimate, r =>
             {
                 int len = ReadBoundedCount(r,128 * 1024);
                 if (len != r.BaseStream.Length-r.BaseStream.Position) return;
