@@ -199,8 +199,9 @@ in the file. The ones most often changed:
 - **Lag:** prefer a wired connection; the server machine and its connection matter most.
 - **Reporting a bug:** press **F8 -> Settings (show) -> DIAGNOSTICS -> Logging: off** to switch
   full diagnostics on before reproducing the problem, then attach `BepInEx/LogOutput.log` (or
-  use **Export report** in the same card) and say which version each machine runs. Issues:
-  <https://github.com/pander33/SailwindCoop/issues>.
+  use **Export report** in the same card) and say which version each machine runs. Send reports to
+  [GitHub Issues](https://github.com/pander33/SailwindCoop/issues) or message **pander33** on
+  [Discord](https://discord.com/users/314436692498972672).
 
 ## Thanks
 
