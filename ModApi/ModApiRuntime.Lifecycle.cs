@@ -392,7 +392,7 @@ namespace SailwindCoop.ModApi
             ModHandle[] snapshot;
             bool wasStarted;
             var abortedStreams = new List<MemoryStream>();
-            var transactionCompletions = new List<QueuedCallback>();
+            var terminalCompletions = new List<QueuedCallback>();
 
             lock (Sync)
             {
@@ -406,20 +406,17 @@ namespace SailwindCoop.ModApi
                 EntityBridge.Clear();
                 Endpoints.Clear();
                 foreach (QueuedCallback callback in QueuedCallbacks)
-                    if (callback.IsTransactionCompletion) transactionCompletions.Add(callback);
+                {
+                    if (callback.IsTerminalCompletion) terminalCompletions.Add(callback);
+                    else if (callback.IfSessionCloses != null) terminalCompletions.Add(callback.IfSessionCloses);
+                }
                 foreach (var tx in PendingTransactions.TakeDue(0f, drain: true))
-                    transactionCompletions.Add(MakeMissingReceiptCompletion(tx, "Session closed without a transaction receipt; outcome unknown."));
+                    terminalCompletions.Add(MakeMissingReceiptCompletion(tx, "Session closed without a transaction receipt; outcome unknown."));
                 if (PendingRpcs.Count > 0)
                 {
                     foreach (PendingRpcEntry rpc in PendingRpcs.Values)
                     {
-                        PendingRpcEntry captured = rpc;
-                        transactionCompletions.Add(new QueuedCallback
-                        {
-                            TargetMod = captured.Mod,
-                            Site = "RpcSessionClosed#" + captured.MessageId,
-                            Invoke = () => captured.Callback?.Invoke(null),
-                        });
+                        terminalCompletions.Add(MakeRpcCompletion(rpc.Mod, rpc.Callback, "RpcSessionClosed#", rpc.MessageId));
                     }
                     PendingRpcs.Clear();
                 }
@@ -452,7 +449,7 @@ namespace SailwindCoop.ModApi
                 for (int i = 0; i < snapshot.Length; i++)
                 {
                     ModHandle h = snapshot[i];
-                    CollectWorldOperations(h, ending: true, transactionCompletions.Add, worldOperationCallbacks);
+                    CollectWorldOperations(h, ending: true, terminalCompletions.Add, worldOperationCallbacks);
                     h.StateCache.Clear();
                     h.SoloSavedReceipts.Clear();
                     h.SoloSavedReceiptOrder.Clear();
@@ -475,7 +472,7 @@ namespace SailwindCoop.ModApi
                 CoopModApiBridgeEntry.ClearBridgeLeases();
                 CoopModApiBridgeEntry.ClearBridgeInterpolators();
 
-                foreach (QueuedCallback callback in transactionCompletions)
+                foreach (QueuedCallback callback in terminalCompletions)
                     callback.TargetMod.Faults.ExecuteGuarded(callback.Site, NowMs(), callback.Invoke);
 
                 if (wasStarted)
@@ -512,30 +509,7 @@ namespace SailwindCoop.ModApi
                 foreach (var tx in PendingTransactions.TakeDue(nowRt))
                     QueuedCallbacks.Enqueue(MakeMissingReceiptCompletion(tx, "No transaction receipt before the deadline; outcome unknown."));
 
-                if (PendingRpcs.Count > 0)
-                {
-                    List<uint> expiredRpcs = null;
-                    foreach (KeyValuePair<uint, PendingRpcEntry> kv in PendingRpcs)
-                    {
-                        if (nowRt >= kv.Value.DeadlineRealtime)
-                            (expiredRpcs ?? (expiredRpcs = new List<uint>())).Add(kv.Key);
-                    }
-                    if (expiredRpcs != null)
-                    {
-                        for (int i = 0; i < expiredRpcs.Count; i++)
-                        {
-                            uint id = expiredRpcs[i];
-                            PendingRpcEntry rpc = PendingRpcs[id];
-                            PendingRpcs.Remove(id);
-                            QueuedCallbacks.Enqueue(new QueuedCallback
-                            {
-                                TargetMod = rpc.Mod,
-                                Site = "RpcTimeout#" + rpc.MessageId,
-                                Invoke = () => rpc.Callback?.Invoke(null),
-                            });
-                        }
-                    }
-                }
+                ExpireRpcsLocked(nowRt);
 
                 snapshot = OrderedHandles.ToArray();
                 var worldOperationCallbacks = new List<Action>();
@@ -581,6 +555,22 @@ namespace SailwindCoop.ModApi
                 ModHandle h = snapshot[i];
                 h.BubbleService.TickRenewals();
                 h.EmitNetworkTick(dt);
+            }
+        }
+
+        private static void ExpireRpcsLocked(float now)
+        {
+            if (PendingRpcs.Count == 0) return;
+            List<uint> expired = null;
+            foreach (var kv in PendingRpcs)
+                if (now >= kv.Value.DeadlineRealtime)
+                    (expired ??= new List<uint>()).Add(kv.Key);
+            if (expired == null) return;
+            foreach (uint id in expired)
+            {
+                PendingRpcEntry rpc = PendingRpcs[id];
+                PendingRpcs.Remove(id);
+                QueuedCallbacks.Enqueue(MakeRpcCompletion(rpc.Mod, rpc.Callback, "RpcTimeout#", rpc.MessageId));
             }
         }
 

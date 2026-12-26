@@ -73,7 +73,8 @@ namespace SailwindCoop.ModApi
             public ModHandle TargetMod;
             public string Site;
             public Action Invoke;
-            public bool IsTransactionCompletion;
+            public bool IsTerminalCompletion; // Preserve a settled RPC or transaction across session teardown.
+            public QueuedCallback IfSessionCloses; // Cancel queued Solo RPC work without invoking its request handler.
         }
 
         private sealed class PendingTxEntry

@@ -374,7 +374,7 @@ namespace SailwindCoop.ModApi
                     {
                         TargetMod = owner,
                         Site = "TransactionStatus",
-                        IsTransactionCompletion = true,
+                        IsTerminalCompletion = true,
                         Invoke = () => onStatus(inFlight),
                     });
                     return true;
@@ -437,7 +437,7 @@ namespace SailwindCoop.ModApi
                     {
                         TargetMod = owner,
                         Site = "TransactionStatus",
-                        IsTransactionCompletion = true,
+                        IsTerminalCompletion = true,
                         Invoke = () => onStatus(inFlight),
                     });
                     return true;
@@ -961,6 +961,15 @@ namespace SailwindCoop.ModApi
         private const byte RpcEnvelopeResponse = 0x02;
         private const int MaxPendingRpcs = 512;
 
+        private static QueuedCallback MakeRpcCompletion(ModHandle mod, Action<ModPayloadReader> callback, string site,
+            ushort method, byte[] body = null) => new QueuedCallback
+        {
+            TargetMod = mod,
+            Site = site + method,
+            IsTerminalCompletion = true,
+            Invoke = () => callback?.Invoke(body == null ? null : new ModPayloadReader(body)),
+        };
+
         private static void SendRpcInternal(
             ModHandle owner,
             ModRoutingTarget target,
@@ -974,7 +983,7 @@ namespace SailwindCoop.ModApi
                 if (onResponse != null && owner != null)
                 {
                     lock (Sync)
-                        QueuedCallbacks.Enqueue(new QueuedCallback { TargetMod = owner, Site = "RpcError#" + messageId, Invoke = () => onResponse(null) });
+                        QueuedCallbacks.Enqueue(MakeRpcCompletion(owner, onResponse, "RpcError#", messageId));
                 }
                 return;
             }
@@ -986,7 +995,7 @@ namespace SailwindCoop.ModApi
                 if (onResponse != null)
                 {
                     lock (Sync)
-                        QueuedCallbacks.Enqueue(new QueuedCallback { TargetMod = owner, Site = "RpcTooLarge#" + messageId, Invoke = () => onResponse(null) });
+                        QueuedCallbacks.Enqueue(MakeRpcCompletion(owner, onResponse, "RpcTooLarge#", messageId));
                 }
                 return;
             }
@@ -997,7 +1006,7 @@ namespace SailwindCoop.ModApi
                 if (onResponse != null && PendingRpcs.Count >= MaxPendingRpcs)
                 {
                     Plugin.Logger?.LogWarning("[ModApi][" + owner.ModGuid + "] Too many pending RPC calls (max " + MaxPendingRpcs + ").");
-                    QueuedCallbacks.Enqueue(new QueuedCallback { TargetMod = owner, Site = "RpcQuota#" + messageId, Invoke = () => onResponse(null) });
+                    QueuedCallbacks.Enqueue(MakeRpcCompletion(owner, onResponse, "RpcQuota#", messageId));
                     return;
                 }
                 corrId = _nextRpcCorrId++;
@@ -1021,10 +1030,12 @@ namespace SailwindCoop.ModApi
                             {
                                 TargetMod = owner,
                                 Site = "SoloRpc#" + messageId,
+                                IfSessionCloses = onResponse == null ? null : MakeRpcCompletion(owner, onResponse, "RpcSessionClosed#", messageId),
                                 Invoke = () =>
                                 {
-                                    byte[] resp = soloHandler(soloCtx, new ModPayloadReader(copyReq)) ?? Array.Empty<byte>();
-                                    onResponse?.Invoke(new ModPayloadReader(resp));
+                                    byte[] resp = null;
+                                    try { resp = soloHandler(soloCtx, new ModPayloadReader(copyReq)) ?? Array.Empty<byte>(); }
+                                    finally { onResponse?.Invoke(resp == null ? null : new ModPayloadReader(resp)); }
                                 },
                             });
                         }
@@ -1034,7 +1045,7 @@ namespace SailwindCoop.ModApi
                 if (onResponse != null)
                 {
                     lock (Sync)
-                        QueuedCallbacks.Enqueue(new QueuedCallback { TargetMod = owner, Site = "RpcOffline#" + messageId, Invoke = () => onResponse(null) });
+                        QueuedCallbacks.Enqueue(MakeRpcCompletion(owner, onResponse, "RpcOffline#", messageId));
                 }
                 return;
             }
@@ -1077,29 +1088,17 @@ namespace SailwindCoop.ModApi
             uint corrId = BitConverter.ToUInt32(payload, 1);
             if (kind == RpcEnvelopeResponse)
             {
-                PendingRpcEntry pending = null;
                 lock (Sync)
                 {
-                    if (PendingRpcs.TryGetValue(corrId, out PendingRpcEntry found) &&
-                        found.Mod.ModId == handle.ModId &&
-                        found.MessageId == msg.MessageId &&
-                        (found.ExpectedTarget != ModRoutingTarget.ToWorldServer || ctx.SenderNetId == 1u))
-                    {
-                        PendingRpcs.Remove(corrId);
-                        pending = found;
-                    }
-                }
-                if (pending == null) return false;
-                byte[] respBody = new byte[payload.Length - 5];
-                if (respBody.Length > 0) Buffer.BlockCopy(payload, 5, respBody, 0, respBody.Length);
-                lock (Sync)
-                {
-                    QueuedCallbacks.Enqueue(new QueuedCallback
-                    {
-                        TargetMod = pending.Mod,
-                        Site = "RpcResponse#" + msg.MessageId,
-                        Invoke = () => pending.Callback?.Invoke(new ModPayloadReader(respBody)),
-                    });
+                    if (!PendingRpcs.TryGetValue(corrId, out PendingRpcEntry pending) ||
+                        pending.Mod.ModId != handle.ModId || pending.MessageId != msg.MessageId ||
+                        (pending.ExpectedTarget == ModRoutingTarget.ToWorldServer && ctx.SenderNetId != 1u))
+                        return false;
+                    byte[] body = new byte[payload.Length - 5];
+                    if (body.Length > 0) Buffer.BlockCopy(payload, 5, body, 0, body.Length);
+                    // Claim and enqueue in one critical section. Close or timeout can never win the same call.
+                    PendingRpcs.Remove(corrId);
+                    QueuedCallbacks.Enqueue(MakeRpcCompletion(pending.Mod, pending.Callback, "RpcResponse#", pending.MessageId, body));
                 }
                 return true;
             }

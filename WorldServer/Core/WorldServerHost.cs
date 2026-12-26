@@ -605,6 +605,7 @@ namespace SailwindCoop.WorldServer
                 {
                     OptionalRouteLog = EmitLog,
                     HasModWorldRecipe = Economy.HasModWorldRecipe,
+                    MatchesStateSchema = ModApi.MatchesSchema,
                     CargoPriceGridActive = _cargoTradeCatalog?.PriceGrid != null,
                     CargoCreditActive = _cargoTradeCatalog?.Credit != null,
                     PairedMarketJournal = offlineMaintenanceMode ? null : new PairedMarketWal(WalTx),

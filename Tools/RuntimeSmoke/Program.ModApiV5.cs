@@ -19,6 +19,7 @@ internal static partial class Program
         Test("Mod API v5: one player is responsible for world, place, vessel and item state", VerifyModApiV5Scopes);
         Test("Mod API v5: a state binding saves, catches up and gives way to the server", VerifyModApiV5Binding);
         Test("Mod API v5: a registered mod's bindings follow the session", VerifyModApiV5BindingWiring);
+        Test("Mod compatibility SDK: accepted RPC and pending cancellation survive teardown exactly once", VerifySdkRpcTerminal);
         RunModApiV5WorldOperationsClientTests();
     }
 
