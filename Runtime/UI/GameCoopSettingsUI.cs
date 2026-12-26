@@ -678,7 +678,7 @@ namespace SailwindCoop.Runtime
                 return;
             }
             _nameDraftProfileRevision = _coop.ClientProfileRevision;
-            _nameDraft = _window.PlayerNameField ?? Plugin.Cfg.PlayerName.Value ?? "Player";
+            _nameDraft = _window.PlayerNameField ?? _coop.LocalPlayerName ?? _coop.DefaultNauticalPlayerName;
             _typingName = true;
             UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.25f);
             Refresh();
@@ -900,7 +900,7 @@ namespace SailwindCoop.Runtime
             if (_typingName && !CanCommitNameDraft())
                 _typingName = false;
 
-            string playerName = _window.PlayerNameField ?? Plugin.Cfg.PlayerName.Value ?? "Player";
+            string playerName = _window.PlayerNameField ?? _coop.LocalPlayerName ?? _coop.DefaultNauticalPlayerName;
             if (_typingName)
             {
                 string caret = (int)(Time.unscaledTime * 2f) % 2 == 0 ? "_" : " ";

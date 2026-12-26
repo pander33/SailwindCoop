@@ -466,6 +466,52 @@ namespace SailwindCoop.Runtime
             return clean.Length == 0 ? "Player" : clean;
         }
 
+        private static readonly string[] NauticalAdjectives =
+        {
+            "Salty", "Rusty", "Jolly", "Dizzy", "Lucky", "Grumpy", "Breezy", "Soggy",
+            "Stormy", "Tipsy", "Wobbly", "Cranky", "Foggy", "Plucky", "Briny", "Rowdy",
+            "Sleepy", "Barmy", "Crusty", "Snappy", "Grog", "Drift", "Daring", "Tangled",
+            "Wandering", "Sneaky", "Clumsy", "Fierce", "Misty", "Bold", "Scurvy", "Cheeky"
+        };
+
+        private static readonly string[] NauticalNouns =
+        {
+            "Barnacle", "Seagull", "Pelican", "Kraken", "Anchor", "Compass", "Deckhand", "Skipper",
+            "Walrus", "Albatross", "Crab", "Rudder", "Bowsprit", "Buoy", "Lantern", "Parrot",
+            "Haddock", "Mackerel", "Lobster", "Narwhal", "Puffin", "Squid", "Octopus", "Otter",
+            "Mariner", "Corsair", "Clam", "Keg", "Hammock", "Sextant", "Spyglass", "Galleon"
+        };
+
+        private static readonly string FallbackNauticalSeed = Guid.NewGuid().ToString("N");
+
+        public static bool IsDefaultPlayerNamePlaceholder(string raw)
+            => string.IsNullOrWhiteSpace(raw) ||
+               string.Equals(SanitizePlayerName(raw), "Player", StringComparison.Ordinal);
+
+        /// <summary>
+        /// Generates a stable, fun nautical default nickname from a per-install profile seed
+        /// for non-Steam players who have not set a custom name.
+        /// </summary>
+        public static string DefaultNauticalPlayerName(string profileSeed)
+        {
+            string key = string.IsNullOrWhiteSpace(profileSeed) ? FallbackNauticalSeed : profileSeed.Trim();
+            ulong h = 14695981039346656037UL;
+            for (int i = 0; i < key.Length; i++)
+            {
+                h ^= key[i];
+                h *= 1099511628211UL;
+            }
+            h ^= h >> 30;
+            h *= 0xbf58476d1ce4e5b9UL;
+            h ^= h >> 27;
+            h *= 0x94d049bb133111ebUL;
+            h ^= h >> 31;
+
+            int adjIdx = (int)(h % (ulong)NauticalAdjectives.Length);
+            int nounIdx = (int)((h / (ulong)NauticalAdjectives.Length) % (ulong)NauticalNouns.Length);
+            return NauticalAdjectives[adjIdx] + " " + NauticalNouns[nounIdx];
+        }
+
         /// <summary>
         /// Pure visibility predicate for the local player's third-person avatar.
         /// BoatCamera is always third-person; FreeCam/PhotoMode only show the avatar once the camera

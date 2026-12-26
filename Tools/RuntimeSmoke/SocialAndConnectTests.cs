@@ -605,6 +605,31 @@ internal static class SocialAndConnectTests
             assert(CoopSettingsLogic.SanitizePlayerName("  \u0007Captain\nHook  ") == "CaptainHook", "control/trim sanitization failed");
             string over = new string('A', 40);
             assert(CoopSettingsLogic.SanitizePlayerName(over).Length == 32, "32-char player name cap failed");
+
+            // DefaultNauticalPlayerName & IsDefaultPlayerNamePlaceholder
+            assert(CoopSettingsLogic.IsDefaultPlayerNamePlaceholder(null), "null should be default placeholder");
+            assert(CoopSettingsLogic.IsDefaultPlayerNamePlaceholder("   "), "whitespace should be default placeholder");
+            assert(CoopSettingsLogic.IsDefaultPlayerNamePlaceholder("Player"), "Player should be default placeholder");
+            assert(CoopSettingsLogic.IsDefaultPlayerNamePlaceholder(" Player "), "padded Player should be default placeholder");
+            assert(!CoopSettingsLogic.IsDefaultPlayerNamePlaceholder("Salty Barnacle"), "nautical name should not be placeholder");
+
+            string nauticalA = CoopSettingsLogic.DefaultNauticalPlayerName("0123456789abcdef0123456789abcdef");
+            string nauticalA2 = CoopSettingsLogic.DefaultNauticalPlayerName("0123456789abcdef0123456789abcdef");
+            assert(nauticalA == nauticalA2, "nautical default name must be deterministic for the same profile seed");
+            assert(!string.IsNullOrWhiteSpace(nauticalA) && nauticalA != "Player", "nautical default name must not be empty or Player");
+            assert(nauticalA.Length <= 32 && CoopSettingsLogic.SanitizePlayerName(nauticalA) == nauticalA, "nautical default name must already be sanitized");
+
+            string nauticalBlank = CoopSettingsLogic.DefaultNauticalPlayerName("");
+            assert(!string.IsNullOrWhiteSpace(nauticalBlank) && nauticalBlank != "Player", "blank seed fallback must still produce a nautical name");
+
+            var distinctNautical = new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal);
+            for (int i = 0; i < 64; i++)
+            {
+                string generated = CoopSettingsLogic.DefaultNauticalPlayerName(System.Guid.NewGuid().ToString("N"));
+                assert(generated.Length <= 32 && generated != "Player" && generated.Contains(" "), "generated nautical name format invalid: " + generated);
+                distinctNautical.Add(generated);
+            }
+            assert(distinctNautical.Count >= 40, "nautical name generator should spread across many combinations, got " + distinctNautical.Count);
         });
     }
 }

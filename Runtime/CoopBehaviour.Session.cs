@@ -300,6 +300,19 @@ namespace SailwindCoop.Runtime
             !GameState.currentlyLoading && !HasPendingWorldJoin &&
             !_fastReconnectFallbackPending;
 
+        internal string DefaultNauticalPlayerName
+            => CoopSettingsLogic.DefaultNauticalPlayerName(LocalProfileGuid);
+
+        internal bool IsConfigPlayerNameUntouched()
+            => LocalInstanceSlot.CurrentSlot <= 0 &&
+               string.IsNullOrWhiteSpace(LocalInstanceSlot.StartupNameOverride) &&
+               CoopSettingsLogic.IsDefaultPlayerNamePlaceholder(Plugin.Cfg?.PlayerName?.Value);
+
+        internal bool IsUntouchedDefaultPlayerName(string name)
+            => IsConfigPlayerNameUntouched() &&
+               (CoopSettingsLogic.IsDefaultPlayerNamePlaceholder(name) ||
+                string.Equals(name, DefaultNauticalPlayerName, System.StringComparison.Ordinal));
+
         internal string ResolveCurrentSlotPlayerName()
         {
             int slot = LocalInstanceSlot.CurrentSlot;
@@ -308,7 +321,10 @@ namespace SailwindCoop.Runtime
             {
                 if (!_slot0NameEdited && !string.IsNullOrWhiteSpace(LocalInstanceSlot.StartupNameOverride))
                     return CoopSettingsLogic.SanitizePlayerName(LocalInstanceSlot.StartupNameOverride);
-                return CoopSettingsLogic.SanitizePlayerName(slot0Base);
+                string sanitized = CoopSettingsLogic.SanitizePlayerName(slot0Base);
+                if (string.Equals(sanitized, "Player", System.StringComparison.Ordinal))
+                    return DefaultNauticalPlayerName;
+                return sanitized;
             }
             return CoopSettingsLogic.SanitizePlayerName(
                 LocalInstanceSlot.ReadSlotPlayerName(CoopConfigSubDir, slot, slot0Base));
@@ -680,7 +696,11 @@ namespace SailwindCoop.Runtime
         {
             if (!SteamLink.Ready) return;
             string persona = SteamLink.MyName;
-            if (LocalPlayerName == "Player" && !string.IsNullOrWhiteSpace(persona)) LocalPlayerName = persona.Trim();
+            if (IsUntouchedDefaultPlayerName(LocalPlayerName) && !string.IsNullOrWhiteSpace(persona))
+            {
+                LocalPlayerName = CoopSettingsLogic.SanitizePlayerName(persona);
+                _menuUI?.SyncPlayerName(LocalPlayerName);
+            }
         }
 
         // Steam hands the same endpoint to an already-running game or to a game launched with arguments.
