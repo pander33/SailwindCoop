@@ -23,13 +23,14 @@ namespace SailwindCoop.WorldServer
             registry.AddWrite("env.storm", false, AdminPrepareStorm, AdminApplyStorm, AdminStormStatus);
             registry.AddRead("diag.snapshot", AdminReadDiagnostic);
             registry.AddWrite("diag.mark", false, AdminPrepareDiagnosticMark, AdminApplyDiagnosticMark);
+            registry.AddWrite("diag.recipe", true, AdminPrepareRecipe, AdminApplyRecipe, minRole: AdminWorkbenchRole.Tester);
         }
 
         private static bool NoEnvironmentPayload(AdminWorkbenchRequest req) => req.Payload == null || req.Payload.Length == 0;
         private static AdminWorkbenchPrepared EnvironmentReject(AdminWorkbenchCode code, string message) =>
             new AdminWorkbenchPrepared(new AdminWorkbenchReply(code, message));
 
-        private bool CanEditEnvironment => !_disposed && !PreparingStop && !RequiresStorageRecovery &&
+        private bool CanEditEnvironment => !_disposed && !PreparingStop && !IsDraining &&
             _finalDrainPhase == FinalDrainPhase.NotStarted && !Wal.HasOpenFrame;
 
         private AdminWorkbenchReply AdminReadEnvironment(WorldClientSession session, AdminWorkbenchRequest req)
@@ -67,14 +68,19 @@ namespace SailwindCoop.WorldServer
 
         private AdminWorkbenchReply AdminApplyPause(WorldClientSession session, AdminWorkbenchRequest req, object state)
         {
-            if (!(state is AdminPausePlan plan) || !CanEditEnvironment || plan.Source != _paused || plan.Revision != _pauseRevision)
-                return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict, "Pause state changed; request a fresh preview.");
-            // Reuse the same revision and authoritative publication as the legacy pause command.
-            var publish = ApplyWorldPausedChangeLocked(plan.Target);
+            Action publish;
+            if (!(state is AdminPausePlan plan)) return new AdminWorkbenchReply(AdminWorkbenchCode.Invalid, "Invalid pause preview.");
+            lock (WalTx.SyncRoot)
+            {
+                if (!CanEditEnvironment || plan.Source != _paused || plan.Revision != _pauseRevision)
+                    return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict, "Pause state changed; request a fresh preview.");
+                // Reuse the same revision and authoritative publication as the legacy pause command.
+                publish = ApplyWorldPausedChangeLocked(plan.Target);
+            }
             publish?.Invoke();
+            if (_paused != plan.Target) return EnvironmentReply(session, AdminWorkbenchCode.Partial, "Pause changed again during publication. Inspect current state.");
             return EnvironmentReply(session, AdminWorkbenchCode.Applied, _paused ? "World time paused." : "World time resumed.");
         }
-
         private sealed class AdminCalendarPlan
         {
             internal int SourceDay, TargetDay;
@@ -101,16 +107,23 @@ namespace SailwindCoop.WorldServer
 
         private AdminWorkbenchReply AdminApplyCalendar(WorldClientSession session, AdminWorkbenchRequest req, object state)
         {
-            if (!(state is AdminCalendarPlan plan) || !CanEditEnvironment || !_paused || _serverSleepWarpActive ||
-                plan.PauseRevision != _pauseRevision || plan.SourceDay != Database.GameDay ||
-                plan.SourceHour != Database.TimeOfDay || !CanEditCalendarDay(plan.TargetDay))
-                return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict, "Calendar or pause state changed; request a fresh preview.");
-            // The same calendar reducer as the established debug-time path.
-            ApplyAdminCalendarChange(plan.TargetDay, plan.TargetHour, publishDayChange: true);
+            if (!(state is AdminCalendarPlan plan)) return new AdminWorkbenchReply(AdminWorkbenchCode.Invalid, "Invalid calendar preview.");
+            lock (WalTx.SyncRoot)
+            {
+                if (!CanEditEnvironment || !_paused || _serverSleepWarpActive ||
+                    plan.PauseRevision != _pauseRevision || plan.SourceDay != Database.GameDay ||
+                    plan.SourceHour != Database.TimeOfDay || !CanEditCalendarDay(plan.TargetDay))
+                    return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict, "Calendar or pause state changed; request a fresh preview.");
+                ApplyAdminCalendarChange(plan.TargetDay, plan.TargetHour, publishDayChange: true);
+            }
+            if (plan.SourceDay != plan.TargetDay && Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.WorldDayChangedEvent>())
+                Events.Publish(new SailwindCoop.Server.Contracts.WorldDayChangedEvent
+                { PreviousDay = plan.SourceDay, NewDay = plan.TargetDay, TimeOfDay = plan.TargetHour });
+            if (Database.GameDay != plan.TargetDay || Database.TimeOfDay != plan.TargetHour)
+                return EnvironmentReply(session, AdminWorkbenchCode.Partial, "Calendar changed again during publication. Inspect current state.");
             return EnvironmentReply(session, AdminWorkbenchCode.Applied,
                 "Calendar changed. The new clock is authoritative; durable publication follows normal checkpoint rules.");
         }
-
         private void ApplyAdminCalendarChange(int day, float hour, bool publishDayChange)
         {
             int previous = Database.GameDay;
@@ -130,9 +143,7 @@ namespace SailwindCoop.WorldServer
                 _clockProjection = hour;
                 _clockProjectionDay = day;
                 _clockRemainder = 0d;
-                if (previous != day && Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.WorldDayChangedEvent>())
-                    Events.Publish(new SailwindCoop.Server.Contracts.WorldDayChangedEvent
-                    { PreviousDay = previous, NewDay = day, TimeOfDay = hour });
+
             }
             BroadcastWorldClockState(CurrentLogicMs());
         }
@@ -146,12 +157,12 @@ namespace SailwindCoop.WorldServer
         private bool TryStormScope(WorldClientSession session, out AdminStormPlan plan)
         {
             plan = null;
-            if (session == null || session.Stage != PeerJoinStage.Playing || !IsFinite(session.Routing.RealPos) ||
+            if (_paused || session == null || session.Stage != PeerJoinStage.Playing || !IsReasonablePos(session.Routing.RealPos) ||
                 !Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble bubble) ||
                 bubble == null || bubble.BubbleEpoch != session.Routing.BubbleEpoch ||
                 !bubble.MemberNetIds.Contains(session.NetId) ||
                 !_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out WorldClientSession leader) ||
-                leader == null || leader.Stage != PeerJoinStage.Playing ||
+                leader == null || leader.Stage != PeerJoinStage.Playing || !leader.SupportsAdminWorkbenchV1 || !bubble.MemberNetIds.Contains(leader.NetId) ||
                 leader.Routing.BubbleId != bubble.BubbleId || leader.Routing.BubbleEpoch != bubble.BubbleEpoch) return false;
             plan = new AdminStormPlan { Bubble = bubble.BubbleId, Epoch = bubble.BubbleEpoch, Leader = bubble.LeaderNetId,
                 LeaderSession = leader.SessionId, Position = session.Routing.RealPos };
@@ -162,7 +173,7 @@ namespace SailwindCoop.WorldServer
         {
             if (!NoEnvironmentPayload(req)) return EnvironmentReject(AdminWorkbenchCode.Invalid, "No position payload expected; use your current position.");
             if (!CanEditEnvironment || !TryStormScope(session, out var plan))
-                return EnvironmentReject(AdminWorkbenchCode.Conflict, "No current Unity leader for your bubble.");
+                return EnvironmentReject(AdminWorkbenchCode.Conflict, "Resume world time and ensure your bubble has a workbench-capable Unity leader.");
             return new AdminWorkbenchPrepared(new AdminWorkbenchReply(AdminWorkbenchCode.Prepared,
                 "Request the nearest native storm at your current position in bubble #" + plan.Bubble +
                 ". The Unity leader may be unable to apply it; no application acknowledgement exists."), plan);
@@ -174,7 +185,9 @@ namespace SailwindCoop.WorldServer
                 current.Bubble != plan.Bubble || current.Epoch != plan.Epoch || current.Leader != plan.Leader ||
                 current.LeaderSession != plan.LeaderSession || (current.Position - plan.Position).sqrMagnitude > 25f)
                 return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict, "Leader, scope or target position changed; request a fresh preview.");
-            SendAdminStormRequest(plan.LeaderSession, plan.Position);
+            byte[] directive = AdminEnvironmentWire.ScopedStorm(plan.Position.x, plan.Position.y, plan.Position.z, plan.Bubble, plan.Epoch);
+            _transport.SendToPeer(plan.LeaderSession, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                new WorldAdminEnvelopeMsg { SubType = (ushort)WorldAdminSubType.DebugForceStorm, Payload = directive });
             return new AdminWorkbenchReply(AdminWorkbenchCode.Pending, "Storm requested from the bubble leader, but the effect is unconfirmed.");
         }
 
@@ -234,11 +247,92 @@ namespace SailwindCoop.WorldServer
         {
             if (!(state is AdminDiagnosticMarkKind kind) || !AdminEnvironmentWire.IsMark(kind))
                 return new AdminWorkbenchReply(AdminWorkbenchCode.Invalid, "Invalid diagnostic mark.");
-            if (_adminDiagnosticMarks.Count >= AdminEnvironmentWire.MaxMarks) _adminDiagnosticMarks.Dequeue();
-            var mark = new AdminDiagnosticMark(++_adminDiagnosticMarkSequence, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Database.ServerTick, kind);
-            _adminDiagnosticMarks.Enqueue(mark);
+            var mark = RecordAdminDiagnosticMark(kind);
             return new AdminWorkbenchReply(AdminWorkbenchCode.Applied,
                 "Diagnostic mark #" + mark.Sequence + " (" + kind + ") recorded for this run.");
         }
+
+        private AdminDiagnosticMark RecordAdminDiagnosticMark(AdminDiagnosticMarkKind kind)
+        {
+            if (_adminDiagnosticMarks.Count >= AdminEnvironmentWire.MaxMarks) _adminDiagnosticMarks.Dequeue();
+            var mark = new AdminDiagnosticMark(++_adminDiagnosticMarkSequence, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Database.ServerTick, kind);
+            _adminDiagnosticMarks.Enqueue(mark);
+            return mark;
+        }
+
+        private sealed class AdminRecipePlan
+        {
+            internal uint PauseRevision;
+            internal bool Paused;
+            internal AdminRecipeStep[] Steps;
+        }
+
+        private AdminWorkbenchPrepared AdminPrepareRecipe(WorldClientSession session, AdminWorkbenchRequest req)
+        {
+            if (req.Payload == null || req.Payload.Length == 0 || req.Payload.Length > 8)
+                return EnvironmentReject(AdminWorkbenchCode.Invalid, "A LAB recipe contains one to eight fixed steps.");
+            if (!CanEditEnvironment) return EnvironmentReject(AdminWorkbenchCode.Conflict, "World storage unavailable.");
+            var steps = new AdminRecipeStep[req.Payload.Length];
+            for (int i = 0; i < steps.Length; i++)
+            {
+                steps[i] = (AdminRecipeStep)req.Payload[i];
+                if (steps[i] < AdminRecipeStep.Pause || steps[i] > AdminRecipeStep.MarkTestEnd)
+                    return EnvironmentReject(AdminWorkbenchCode.Invalid, "Unsupported recipe step.");
+            }
+            return new AdminWorkbenchPrepared(new AdminWorkbenchReply(AdminWorkbenchCode.Prepared,
+                "LAB recipe: " + string.Join(" > ", steps) + ". Stops at first failure; completed steps are not undone."),
+                new AdminRecipePlan { PauseRevision = _pauseRevision, Paused = _paused, Steps = steps });
+        }
+
+        private AdminWorkbenchReply AdminApplyRecipe(WorldClientSession session, AdminWorkbenchRequest req, object state)
+        {
+            if (!(state is AdminRecipePlan plan) || !CanEditEnvironment || plan.PauseRevision != _pauseRevision || plan.Paused != _paused)
+                return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict, "Pause or world state changed; request a new recipe preview.");
+            int complete = 0;
+            foreach (var step in plan.Steps)
+            {
+                if (!CanEditEnvironment) return RecipeFailure(complete, plan.Steps.Length, step, "world stopped");
+                try
+                {
+                    switch (step)
+                    {
+                        case AdminRecipeStep.Pause:
+                        case AdminRecipeStep.Resume:
+                            bool target = step == AdminRecipeStep.Pause;
+                            Action publish;
+                            lock (WalTx.SyncRoot)
+                                publish = ApplyWorldPausedChangeLocked(target);
+                            publish?.Invoke();
+                            if (_paused != target)
+                                return RecipeFailure(complete, plan.Steps.Length, step, "state changed during publish");
+                            break;
+                        case AdminRecipeStep.AssertPaused:
+                        case AdminRecipeStep.AssertRunning:
+                            if (_paused != (step == AdminRecipeStep.AssertPaused))
+                                return RecipeFailure(complete, plan.Steps.Length, step, "assertion false");
+                            break;
+                        case AdminRecipeStep.MarkReproduction:
+                            RecordAdminDiagnosticMark(AdminDiagnosticMarkKind.Reproduction); break;
+                        case AdminRecipeStep.MarkTestStart:
+                            RecordAdminDiagnosticMark(AdminDiagnosticMarkKind.TestStart); break;
+                        case AdminRecipeStep.MarkTestEnd:
+                            RecordAdminDiagnosticMark(AdminDiagnosticMarkKind.TestEnd); break;
+                        default:
+                            return RecipeFailure(complete, plan.Steps.Length, step, "unknown step");
+                    }
+                    complete++;
+                }
+                catch (Exception)
+                {
+                    return new AdminWorkbenchReply(AdminWorkbenchCode.Partial, "Completed " + complete + " of " + plan.Steps.Length +
+                        " steps; current step " + step + " has unknown outcome. Later steps skipped; no automatic rollback.");
+                }
+            }
+            return new AdminWorkbenchReply(AdminWorkbenchCode.Applied, "Completed " + complete + " of " + plan.Steps.Length + " steps.");
+        }
+
+        private static AdminWorkbenchReply RecipeFailure(int completed, int total, AdminRecipeStep step, string reason) =>
+            new AdminWorkbenchReply(completed == 0 ? AdminWorkbenchCode.Failed : AdminWorkbenchCode.Partial,
+                "Completed " + completed + " of " + total + " steps. " + step + ": " + reason + ". Later steps skipped; no rollback.");
     }
 }

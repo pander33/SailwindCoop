@@ -274,6 +274,43 @@ Flags defined in `Server/Program.cs`:
 
 > **Note:** Runtime CLI overrides (`--port`, `--passcode`, `--name`, `--bind`, `--max-clients`, `--region`) apply in memory for that run only and do not overwrite `server.config.json` on disk; only administrative mutations (`op`/`deop`, `ban`/`unban`, `whitelist`, `WorldId`) update `server.config.json`. Existing corrupt checkpoints or missing explicit `--import-save`/`ImportSave` paths fail closed instead of overwriting world data.
 
+## Private Admin Workbench LAB
+
+The standalone server can create a **new disposable test world** for local testing.
+Select an existing private parent directory outside the game installation, live
+world directories and previous LABs. Supply the verified player UUID of the
+operator and, optionally, up to seven ordinary guest UUIDs:
+
+```powershell
+SailwindCoop.Server.exe --admin-lab "D:\SailwindLabs" --owner <player-uuid> --port 17782 --guest <guest-uuid>
+```
+
+This exclusive launch mode creates a unique child directory, a new world and
+a dedicated server identity. It binds **127.0.0.1 only**, disables discovery,
+Steam friend advertisement, server plugins and server mod sharing, and admits
+only the listed identities. It never imports a Solo slot, existing save or
+backup. Ordinary Dedicated startup refuses the LAB marker; make a fresh LAB
+for another run. A copied marker or a configuration flag cannot grant LAB
+rights. Stopping leaves the test directory for manual inspection; nothing is
+automatically deleted or copied back. Embedded currently has no verified LAB
+launcher; it retains only the normal LIVE actions.
+
+In the native Co-op **Admin tools** menu, World conditions previews pause,
+resume and forward calendar changes; the calendar must be paused, and calendar
+changes follow normal checkpoint rules (not an automatic backup or physics
+step). A native storm request is available only with an active compatible
+bubble leader and the world clock running. The server verifies the selected
+scope and sends it to the leader; **requested does not mean applied**. There
+is no client acknowledgement to the server. Wind/wave overrides and physics
+single-step are not supported.
+
+Diagnostics provides a bounded aggregate server sample on request, up to
+sixteen run-local predefined marks, and an explicitly copied redacted report
+(no names, endpoints, private messages, user state or raw logs). Zero timing
+samples means unavailable, not zero lag. Dedicated LAB recipes expose only
+fixed pause/resume, mark and pause-state assertion steps. A failed step stops
+the remaining sequence and reports completed steps; no automatic rollback,
+arbitrary script evaluation, object spawning or reset is part of these recipes.
 ## Backups and recovery
 
 On a new installation, an hourly timer runs even when the game clock is paused.

@@ -33,6 +33,7 @@ namespace SailwindCoop.WorldServer
                 invited.Distinct().Count() != invited.Length) throw new ArgumentException("Invalid LAB guests.");
             string fullParent = Path.GetFullPath(parent);
             EmbeddedOwnedWorld.RequireUnlinkedDirectory(fullParent, allowMissing: false);
+            RequirePrivateParent(fullParent);
             string id = Guid.NewGuid().ToString("N");
             string directory = Path.Combine(fullParent, "test-" + id);
             if (File.Exists(directory) || System.IO.Directory.Exists(directory)) throw new IOException("LAB directory collision.");
@@ -53,6 +54,16 @@ namespace SailwindCoop.WorldServer
             return new AdminLabProvision(directory, id, owner, port, invited, marker);
         }
 
+        private static void RequirePrivateParent(string directory)
+        {
+            // Do not put a disposable LAB inside any initialized world,
+            // game installation or prior LAB even if a caller supplies that parent.
+            for (var cursor = new DirectoryInfo(directory); cursor != null; cursor = cursor.Parent)
+                foreach (string marker in new[] { "current.manifest", "previous.manifest", "server.config.json",
+                    "world.lock", "Sailwind.exe", "BepInEx", MarkerName })
+                    if (File.Exists(Path.Combine(cursor.FullName, marker)) || System.IO.Directory.Exists(Path.Combine(cursor.FullName, marker)))
+                        throw new IOException("Choose a private parent outside an existing world, LAB or game installation.");
+        }
         private static void WriteNew(string path, byte[] content)
         {
             using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
@@ -93,11 +104,13 @@ namespace SailwindCoop.WorldServer
                 !string.IsNullOrEmpty(cfg.PublicEndpoint) || cfg.AllowSteamFriendJoin || cfg.EnableServerPlugins || cfg.ShareMods ||
                 !string.IsNullOrEmpty(cfg.AdminToken) || !string.IsNullOrEmpty(cfg.ImportSave) ||
                 !string.IsNullOrEmpty(cfg.ImportSavePath) || cfg.MaxClients != _guests.Length + 1 ||
-                cfg.AdminIds == null || cfg.WhitelistIds == null || cfg.AdminIds.Count != 1 || cfg.AdminIds[0] != Owner.ToString("N") ||
+                cfg.AdminIds == null || cfg.WhitelistIds == null || cfg.AdminWorkbenchObserverIds == null || cfg.AdminWorkbenchTesterIds == null ||
+                cfg.AdminWorkbenchObserverIds.Count != 0 || cfg.AdminWorkbenchTesterIds.Count != 0 || cfg.AdminIds.Count != 1 || cfg.AdminIds[0] != Owner.ToString("N") ||
                 cfg.WhitelistIds.Count != _guests.Length + 1) return false;
             var expected = new HashSet<string>(_guests.Select(g => g.ToString("N")), StringComparer.Ordinal);
             expected.Add(Owner.ToString("N"));
-            return expected.SetEquals(cfg.WhitelistIds) && cfg.PointsAtWorld(cfg.ConfigFilePath, Directory);
+            try { return expected.SetEquals(cfg.WhitelistIds) && cfg.PointsAtWorld(cfg.ConfigFilePath, Directory); }
+            catch (Exception ex) when (ex is IOException || ex is ArgumentException || ex is NotSupportedException) { return false; }
         }
     }
 
@@ -132,6 +145,8 @@ namespace SailwindCoop.WorldServer
             _adminLabProvision = proof;
             return true;
         }
+
+        partial void CheckAdminWorkbenchLab(ref bool isolated) => isolated = IsIsolatedAdminLab;
 
         private bool IsIsolatedAdminLab
         {

@@ -27,6 +27,25 @@ namespace SailwindCoop.Net
             return day >= 1 && day < int.MaxValue && !float.IsNaN(hour) && !float.IsInfinity(hour) && hour >= 0f && hour < 24f;
         }
 
+        internal static byte[] ScopedStorm(float x, float y, float z, uint bubble, uint epoch)
+        {
+            using var stream = new MemoryStream(20);
+            using var writer = new BinaryWriter(stream);
+            writer.Write(x); writer.Write(y); writer.Write(z); writer.Write(bubble); writer.Write(epoch);
+            return stream.ToArray();
+        }
+
+        internal static bool MatchesScopedStorm(byte[] payload, uint bubble, uint epoch, bool isLeader)
+        {
+            if (payload == null || payload.Length != 20 || !isLeader || bubble == 0 || epoch == 0) return false;
+            using var reader = new BinaryReader(new MemoryStream(payload, false));
+            for (int i = 0; i < 3; i++)
+            {
+                float value = reader.ReadSingle();
+                if (float.IsNaN(value) || float.IsInfinity(value) || Math.Abs(value) > 2000000f) return false;
+            }
+            return reader.ReadUInt32() == bubble && reader.ReadUInt32() == epoch;
+        }
         internal static byte[] EncodeEnvironment(AdminEnvironmentState state)
         {
             using var stream = new MemoryStream();
@@ -117,6 +136,8 @@ namespace SailwindCoop.Net
             NativeMarket = market; StormAvailable = storm; BubbleId = bubble; BubbleEpoch = epoch;
         }
     }
+
+    internal enum AdminRecipeStep : byte { Pause = 1, Resume, AssertPaused, AssertRunning, MarkReproduction, MarkTestStart, MarkTestEnd }
 
     internal enum AdminDiagnosticMarkKind : byte { Checkpoint = 1, Reproduction, Network, Visual, TestStart, TestEnd }
 

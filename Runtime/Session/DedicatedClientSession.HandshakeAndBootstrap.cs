@@ -1134,8 +1134,12 @@ namespace SailwindCoop.Runtime
             if ((WorldAdminSubType)adminReply.SubType == WorldAdminSubType.DebugForceStorm)
             {
                 byte[] payload = adminReply.Payload;
-                if (payload != null && payload.Length >= 12)
+                if (payload != null && (payload.Length == 12 || payload.Length == 20))
                 {
+                    if (payload.Length == 20 && (!SupportsAdminWorkbenchV1 || !SessionGateway.IsGameplayConnected() ||
+                        !AdminEnvironmentWire.MatchesScopedStorm(payload, _authority.ActiveBubbleId, _authority.ActiveBubbleEpoch,
+                            _authority.HasBubbleAssignment && _authority.IsBubbleLeader))) return;
+                    // Legacy 12-byte requests retain their original compatibility path.
                     Vector3 pos = new Vector3(
                         BitConverter.ToSingle(payload, 0),
                         BitConverter.ToSingle(payload, 4),
@@ -1144,8 +1148,10 @@ namespace SailwindCoop.Runtime
                         !float.IsNaN(pos.y) && !float.IsInfinity(pos.y) &&
                         !float.IsNaN(pos.z) && !float.IsInfinity(pos.z))
                     {
-                        WeatherStormSync.ForceStormAtRealPosition(pos);
-                        Plugin.Logger?.LogInfo("[Dedicated] Admin debug storm applied at " + pos);
+                        if (WeatherStormSync.ForceStormAtRealPosition(pos))
+                            Plugin.Logger?.LogInfo("[Dedicated] Admin debug storm applied.");
+                        else
+                            Plugin.Logger?.LogInfo("[Dedicated] Admin debug storm could not be applied locally.");
                     }
                 }
                 return;

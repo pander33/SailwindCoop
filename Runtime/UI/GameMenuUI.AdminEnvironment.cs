@@ -16,6 +16,7 @@ namespace SailwindCoop.Runtime
         private AdminWorkbenchRequest _adminEnvReceipt;
         private string _adminEnvMessage;
         private float _adminEnvSentAt, _adminDiagReceivedAt;
+        private Guid _adminDiagRun;
         private int _adminDiagPage;
         private bool _adminDiagMarks, _adminDiagChooseMark;
         private int _adminDiagMarkPage;
@@ -26,12 +27,13 @@ namespace SailwindCoop.Runtime
                 ResetAdminEnvironment, () => QueryAdminEnvironment("env.status"), BackAdminEnvironment));
             pages.Add(new AdminPage("Diagnostics", "diag.snapshot", BuildAdminDiagnostics,
                 ResetAdminEnvironment, () => QueryAdminEnvironment("diag.snapshot"), BackAdminEnvironment));
+            pages.Add(new AdminPage("LAB recipes", "diag.recipe", BuildAdminRecipes, ResetAdminEnvironment, back: BackAdminEnvironment));
         }
 
         private void ResetAdminEnvironment()
         {
             _adminEnv = null; _adminDiag = null; _adminEnvPending = null; _adminEnvPreview = null; _adminEnvReceipt = null;
-            _adminEnvMessage = ""; _adminDiagPage = 0; _adminDiagMarkPage = 0; _adminDiagMarks = false; _adminDiagChooseMark = false;
+            _adminEnvMessage = ""; _adminDiagRun = Guid.Empty; _adminDiagPage = 0; _adminDiagMarkPage = 0; _adminDiagMarks = false; _adminDiagChooseMark = false;
         }
 
         private bool BackAdminEnvironment()
@@ -108,7 +110,7 @@ namespace SailwindCoop.Runtime
             { _adminEnvMessage = "Mismatched reply. Inspect state before retrying."; return; }
             if (AdminEnvironmentWire.TryReadEnvironment(reply.Payload, out var env)) _adminEnv = env;
             if (reply.ActionId == "diag.snapshot" && AdminEnvironmentWire.TryReadDiagnostic(reply.Payload, out var diag))
-            { _adminDiag = diag; _adminDiagReceivedAt = Time.unscaledTime; }
+            { _adminDiag = diag; _adminDiagRun = reply.RunId; _adminDiagReceivedAt = Time.unscaledTime; }
             if (reply.Code == AdminWorkbenchCode.Prepared && req.Phase == AdminWorkbenchPhase.Prepare && reply.PreviewId != Guid.Empty)
             { _adminEnvPreview = reply; return; }
             if (req.Phase != AdminWorkbenchPhase.Query || reply.Code != AdminWorkbenchCode.Ok)
@@ -209,7 +211,7 @@ namespace SailwindCoop.Runtime
             rows.Add(AdminEntry("Add diagnostic mark", "diag.mark", () => { _adminDiagChooseMark = true; _adminDiagMarkPage = 0; Refresh(); }));
             rows.Add(AdminEntry("Copy redacted report", "diag.snapshot", () =>
             {
-                GUIUtility.systemCopyBuffer = DiagnosticReport(data);
+                GUIUtility.systemCopyBuffer = DiagnosticReport(data, _adminDiagRun);
                 _adminEnvMessage = "Redacted report copied.";
                 Refresh();
             }));
@@ -220,10 +222,29 @@ namespace SailwindCoop.Runtime
                 Math.Max(0, (int)(Time.unscaledTime - _adminDiagReceivedAt)) + "s ago.";
         }
 
-        private static string DiagnosticReport(AdminDiagnosticSnapshot data)
+        private string BuildAdminRecipes(List<Entry> rows, out Entry primary)
+        {
+            string blocking = EnvironmentBlockingRows(rows, out primary);
+            if (blocking != null) return blocking;
+            void Prepare(params AdminRecipeStep[] steps)
+            {
+                var payload = new byte[steps.Length];
+                for (int i = 0; i < steps.Length; i++) payload[i] = (byte)steps[i];
+                PrepareAdminEnvironment("diag.recipe", payload);
+            }
+            rows.Add(AdminEntry("Pause & mark test start", "diag.recipe", () =>
+                Prepare(AdminRecipeStep.Pause, AdminRecipeStep.AssertPaused, AdminRecipeStep.MarkTestStart)));
+            rows.Add(AdminEntry("Mark reproduction (paused)", "diag.recipe", () =>
+                Prepare(AdminRecipeStep.AssertPaused, AdminRecipeStep.MarkReproduction)));
+            rows.Add(AdminEntry("Mark test end & resume", "diag.recipe", () =>
+                Prepare(AdminRecipeStep.MarkTestEnd, AdminRecipeStep.Resume, AdminRecipeStep.AssertRunning)));
+            return "Only fixed LAB steps are supported.\nStops at first failure; no rollback.\nNo physics step or arbitrary script.";
+        }
+        private static string DiagnosticReport(AdminDiagnosticSnapshot data, Guid run)
         {
             var b = new StringBuilder();
             b.AppendLine("SailwindCoop redacted administrator diagnostics v1");
+            b.AppendLine("Protocol: " + Protocol.Version + " / Run: " + run.ToString("N"));
             b.AppendLine("Server sample UTC ms: " + data.CapturedUtcMs + " / World tick: " + data.Tick);
             b.AppendLine("Players: " + data.Playing + " / connected " + data.Connected + " / bubbles " + data.Bubbles);
             b.AppendLine("Checkpoint generation: " + data.Checkpoint);
