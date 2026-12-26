@@ -374,6 +374,51 @@ internal static partial class Program
             {
                 adapterReady.SetValue(null,true); adapterPrefix.SetValue(null,"vendor.hung.");
                 // A new imported hung geometry is seeded server-side, never in the immutable template.
+                // A real pre-HAM1 checkpoint stored only SMC1 item details. Exercise the
+                // final native save writer, not a second hand-written projection.
+                object oldDb=db.GetMethod("CreateDefault").Invoke(null,new object[]{"legacy-hammock"});
+                var itemType=plugin.GetType("SailwindCoop.WorldServer.ItemRecord",true);
+                var oldItems=(System.Collections.IDictionary)db.GetField("Items").GetValue(oldDb);
+                var oldData=new Dictionary<string,string>{{"vendor.hung.117","stale-original"},
+                    {"vendor.hung.118","other-prefab-original"},{"vendor.hung.119","absent-original"},{"other.117","opaque"}};
+                var oldSource=MakeSave(oldData,initialFx);
+                var oldPrefabs=(System.Collections.IList)Activator.CreateInstance(prefabs.FieldType);
+                foreach(int id in new[]{117,118,119})
+                {
+                    var current=Activator.CreateInstance(itemType);
+                    itemType.GetField("ItemId").SetValue(current,(uint)id);
+                    itemType.GetField("PrefabIndex").SetValue(current,100);
+                    oldItems[(uint)id]=current;
+                    var native=FormatterServices.GetUninitializedObject(prefab);
+                    prefab.GetField("instanceId").SetValue(native,id);
+                    prefab.GetField("prefabIndex").SetValue(native,id==118 ? 99 : 100);
+                    prefab.GetField("inventorySlot").SetValue(native,-1);
+                    oldPrefabs.Add(native);
+                }
+                prefabs.SetValue(oldSource,oldPrefabs);
+                var sidecars=(Dictionary<string,byte[]>)db.GetField("Sidecars").GetValue(oldDb);
+                using(var oldStream=new MemoryStream())
+                using(var oldWriter=new BinaryWriter(oldStream))
+                {
+                    oldWriter.Write(0x534D4331u); oldWriter.Write(2);
+                    foreach(uint id in new uint[]{117,118})
+                    { oldWriter.Write(id); oldWriter.Write("accepted-legacy-geometry"); oldWriter.Write((byte)0); }
+                    sidecars["compat:itemdetails"]=oldStream.ToArray();
+                }
+                byte[] originalWorld=Bytes(oldSource);
+                string actualPath=Path.Combine(tempRoot,"pm03-legacy-native.save");
+                pack.GetMethod("ExportDatabaseToSave").Invoke(null,new object[]{oldDb,actualPath,originalWorld,Guid.Empty,false,null});
+                var written=(Dictionary<string,string>)modField.GetValue(ReadSave(actualPath));
+                Assert(written["vendor.hung.117"]=="accepted-legacy-geometry" &&
+                    written["vendor.hung.118"]=="other-prefab-original" && written["vendor.hung.119"]=="absent-original" &&
+                    written["other.117"]=="opaque","PM03: real native export must adopt exact old geometry only, not a reused template ID or unknown key");
+                // A different independently preserved native slot vetoes the same ID
+                // even if the historical template and generated output now agree.
+                prefab.GetField("prefabIndex").SetValue(oldPrefabs[0],101);
+                File.WriteAllBytes(actualPath,Bytes(oldSource));
+                pack.GetMethod("ExportDatabaseToSave").Invoke(null,new object[]{oldDb,actualPath,originalWorld,Guid.NewGuid(),false,null});
+                var conflict=(Dictionary<string,string>)modField.GetValue(ReadSave(actualPath));
+                Assert(conflict["vendor.hung.117"]=="stale-original","PM03: conflicting disk identity vetoes the legacy update");
                 var templateBuilder=pack.GetMethod("BuildNeutralTemplateBytes",allCompat);
                 // Simulate the former world-space item row in a cached old template; the authoritative bootstrap now puts it in belt slot 1.
                 prefab.GetField("inventorySlot").SetValue(item,-1);

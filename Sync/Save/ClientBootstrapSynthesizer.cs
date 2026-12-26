@@ -841,12 +841,11 @@ namespace SailwindCoop.Sync
 
         internal static SaveContainer SynthesizeSaveContainer(byte[] templateBytes, JoinBootstrapData bootstrap,
             List<ItemRecord> deferredSceneItems)
-            => SynthesizeSaveContainerCore(templateBytes, bootstrap, deferredSceneItems, true);
+            => SynthesizeSaveContainerCore(DeserializeOrCreateTemplate(templateBytes), bootstrap, deferredSceneItems, true);
 
-        private static SaveContainer SynthesizeSaveContainerCore(byte[] templateBytes, JoinBootstrapData bootstrap,
+        private static SaveContainer SynthesizeSaveContainerCore(SaveContainer container, JoinBootstrapData bootstrap,
             List<ItemRecord> deferredSceneItems, bool coldJoin)
         {
-            SaveContainer container = DeserializeOrCreateTemplate(templateBytes);
             if (bootstrap == null) return container;
             if (coldJoin) StripOldHammockTemplateState(container);
 
@@ -1440,7 +1439,11 @@ namespace SailwindCoop.Sync
             ClimateStateMsg climate = null, WorldDatabase managedSave = null)
         {
             JoinBootstrapData filtered = bootstrap != null ? FilterBootstrapWithoutDynamicClones(bootstrap) : null;
-            SaveContainer container = SynthesizeSaveContainerCore(templateBytes, filtered, null, false);
+            SaveContainer container = DeserializeOrCreateTemplate(templateBytes);
+            // The synthesized savedPrefabs are rebuilt from the checkpoint. Keep the
+            // original native identities as independent evidence against a reused ID.
+            var originalPrefabs = container.savedPrefabs;
+            container = SynthesizeSaveContainerCore(container, filtered, null, false);
             container.currencyRates = VanillaExportState.ExportCurrencyRates(authoritativeRates, importedCurrencyRates, container.currencyRates);
             // The vanilla market snapshot changes throughout a session while the
             // profile-side FX may still be the original import. Prefer current FX.
@@ -1475,7 +1478,7 @@ namespace SailwindCoop.Sync
             }
             LiveSceneSaveMerger.ApplyOverlay(container, liveOverlay, diskFallback);
             ClimateSaveBaseline.WriteNative(container.modData, climate);
-            ApplyManagedHammockSave(container, managedSave);
+            ApplyManagedHammockSave(container, managedSave, originalPrefabs, diskFallback?.savedPrefabs);
             ApplyVanillaMarketExport(container, market);
             // The server crew journal represents this player. A current in-game
             // capture takes precedence; an old empty checkpoint does not erase
@@ -1644,14 +1647,33 @@ namespace SailwindCoop.Sync
                     container.modData.Remove(prefix+row.instanceId.ToString(CultureInfo.InvariantCulture));
         }
 
-        private static void ApplyManagedHammockSave(SaveContainer container, WorldDatabase db)
+        private static void ApplyManagedHammockSave(SaveContainer container, WorldDatabase db,
+            List<SavePrefabData> originalPrefabs, List<SavePrefabData> diskPrefabs)
         {
             if (db == null) return;
-            var native = new Dictionary<uint,int>();
-            if (container.savedPrefabs != null)
-                foreach (var row in container.savedPrefabs)
-                    if (row != null && row.instanceId > 0) native[(uint)row.instanceId]=row.prefabIndex;
-            HammockSaveLedger.ApplyNative(db, container.modData, native, HangingHammocksCompat.NativeSavePrefix);
+            var native = IndexSavedPrefabs(container.savedPrefabs);
+            Dictionary<uint,int> source = null;
+            if (db.Sidecars.ContainsKey(ServerModCompatCoordinator.SidecarItemDetails))
+            {
+                source = IndexSavedPrefabs(originalPrefabs);
+                if (diskPrefabs != null)
+                    foreach (var row in IndexSavedPrefabs(diskPrefabs))
+                        source[row.Key] = source.TryGetValue(row.Key, out int old) && old != row.Value ? 0 : row.Value;
+            }
+            HammockSaveLedger.ApplyNative(db, container.modData, native, HangingHammocksCompat.NativeSavePrefix, source);
+        }
+
+        private static Dictionary<uint,int> IndexSavedPrefabs(List<SavePrefabData> rows)
+        {
+            var result = new Dictionary<uint,int>();
+            if (rows != null)
+                foreach (var row in rows)
+                    if (row != null && row.instanceId > 0)
+                    {
+                        uint id = (uint)row.instanceId;
+                        result[id] = result.ContainsKey(id) ? 0 : row.prefabIndex;
+                    }
+            return result;
         }
 
         internal static byte[] SerializeContainer(SaveContainer container)

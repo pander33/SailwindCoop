@@ -732,27 +732,42 @@ namespace SailwindCoop.WorldServer
             });
         }
 
-        private void LoadCompatItemDetails() => ReadSidecar(SidecarItemDetails, r =>
+        private void LoadCompatItemDetails()
         {
-            int count = ReadBoundedCount(r, MaxEntriesPerMap);
-            for (int i = 0; i < count; i++)
+            foreach (var row in ReadStoredItemDetails(_db))
+                _compatItemDetails[row.Key] = row.Value;
+        }
+
+        // Old SMC1 records never carried a prefab or explicit unhang. Read the
+        // same bounded checkpoint cut for rejoin and native export, without
+        // touching the database or accepting half a corrupt legacy sidecar.
+        internal static Dictionary<uint, PersistedCompatItemDetails> ReadStoredItemDetails(WorldDatabase db)
+        {
+            var result = new Dictionary<uint, PersistedCompatItemDetails>();
+            ReadSidecar(db, SidecarItemDetails, r =>
             {
-                uint itemId = r.ReadUInt32();
-                string hammock = r.ReadString();
-                byte ovenDoor = r.ReadByte();
-                if (itemId == 0u) continue;
-                if (hammock.Length > ItemDetails.MaxHammockLength) continue;
-                if (ovenDoor > 2) ovenDoor = 0;
-                if (string.IsNullOrEmpty(hammock) && ovenDoor == 0) continue;
-                if (_db != null && _db.Items.TryGetValue(itemId, out ItemRecord rec) && rec.Placement == ItemPlacementKind.Tombstone)
-                    continue;
-                _compatItemDetails[itemId] = new PersistedCompatItemDetails
+                int count = ReadBoundedCount(r, MaxEntriesPerMap);
+                var rows = new Dictionary<uint, PersistedCompatItemDetails>(count);
+                var seen = new HashSet<uint>();
+                for (int i = 0; i < count; i++)
                 {
-                    Hammock = string.IsNullOrEmpty(hammock) ? null : hammock,
-                    OvenDoor = ovenDoor,
-                };
-            }
-        });
+                    uint id = r.ReadUInt32();
+                    string hammock = r.ReadString();
+                    byte oven = r.ReadByte();
+                    if (!seen.Add(id)) return; // the original writer emitted exactly one row per instance
+                    if (id == 0 || hammock.Length > ItemDetails.MaxHammockLength) continue;
+                    if (oven > 2) oven = 0;
+                    db.Items.TryGetValue(id, out var item);
+                    if (item?.Placement == ItemPlacementKind.Tombstone) continue;
+                    bool positive = id <= int.MaxValue && item?.ItemId == id && item.PrefabIndex > 0 && hammock.Length != 0;
+                    if (positive || oven != 0)
+                        rows[id] = new PersistedCompatItemDetails { Hammock = positive ? hammock : null,
+                            LegacyHammockPrefab = positive ? item.PrefabIndex : 0, OvenDoor = oven };
+                }
+                if (r.BaseStream.Position == r.BaseStream.Length) result = rows;
+            });
+            return result;
+        }
 
 
     }

@@ -367,15 +367,27 @@ namespace SailwindCoop.WorldServer
                 ? !RequiresEconomyOverhaulAdapter(_config)
                 : sender.NetId == _primaryEconomyNetId);
 
-        private sealed class PersistedCompatItemDetails
+        internal sealed class PersistedCompatItemDetails
         {
             public string Hammock;
+            internal int LegacyHammockPrefab;
             public byte OvenDoor;
         }
 
         internal void RecordCompatItemDetails(uint itemId, ItemDetails details)
         {
-            if (itemId == 0u || details == null) return;
+            if (itemId == 0u) return;
+            // A re-authored spawn can reuse an instance with a different prefab and
+            // no item details. Do not bind the previous SMC1 geometry to its successor.
+            if (_compatItemDetails.Count != 0 && _compatItemDetails.TryGetValue(itemId, out var old) && old.Hammock != null &&
+                (!_db.Items.TryGetValue(itemId, out var current) || current?.ItemId != itemId ||
+                 old.LegacyHammockPrefab != current.PrefabIndex))
+            {
+                old.Hammock = null;
+                if (old.OvenDoor == 0) _compatItemDetails.Remove(itemId);
+                SaveCompatItemDetails();
+            }
+            if (details == null) return;
             bool hasHammock = details.Hammock != null;
             bool hasOvenDoor = details.OvenDoor == 1 || details.OvenDoor == 2;
             if (!hasHammock && !hasOvenDoor) return;
@@ -419,7 +431,12 @@ namespace SailwindCoop.WorldServer
 
         internal void RemoveCompatItemDetails(uint itemId)
         {
-            if (_hammockSave.ContainsKey(itemId)) RecordHammockSave(itemId, "");
+            // This is a new, observed despawn; unlike absence in an old SMC1
+            // checkpoint it can retire a known hammock of the exact prefab.
+            if (_db.Items.TryGetValue(itemId, out var item) && item?.ItemId == itemId &&
+                (_hammockSave.TryGetValue(itemId, out var saved) ? saved.Prefab == item.PrefabIndex :
+                 _compatItemDetails.TryGetValue(itemId, out var old) && old.Hammock != null && old.LegacyHammockPrefab == item.PrefabIndex))
+                RecordHammockSave(itemId, "");
             if (itemId != 0u && _compatItemDetails.Remove(itemId))
                 SaveCompatItemDetails();
         }
@@ -428,7 +445,12 @@ namespace SailwindCoop.WorldServer
         {
             hammock = null; ovenDoor = 0;
             if (_compatItemDetails.TryGetValue(itemId, out PersistedCompatItemDetails entry))
-            { hammock = entry.Hammock; ovenDoor = entry.OvenDoor; }
+            {
+                if (entry.Hammock != null && _db.Items.TryGetValue(itemId, out var legacyItem) &&
+                    legacyItem?.ItemId == itemId && legacyItem.PrefabIndex == entry.LegacyHammockPrefab && legacyItem.Placement != ItemPlacementKind.Tombstone)
+                    hammock = entry.Hammock;
+                ovenDoor = entry.OvenDoor;
+            }
             if (_hammockSave.TryGetValue(itemId,out var row))
                 hammock = _db.Items.TryGetValue(itemId,out var item) && item != null &&
                     item.PrefabIndex == row.Prefab && item.Placement != ItemPlacementKind.Tombstone ? row.State : null;
@@ -1339,9 +1361,11 @@ namespace SailwindCoop.WorldServer
             _db.Sidecars[key] = ms.ToArray();
         }
 
-        private void ReadSidecar(string key, Action<BinaryReader> readBody)
+        private void ReadSidecar(string key, Action<BinaryReader> readBody) => ReadSidecar(_db, key, readBody);
+
+        private static void ReadSidecar(WorldDatabase db, string key, Action<BinaryReader> readBody)
         {
-            if (!_db.Sidecars.TryGetValue(key, out byte[] blob) || blob == null || blob.Length < 4)
+            if (!db.Sidecars.TryGetValue(key, out byte[] blob) || blob == null || blob.Length < 4)
                 return;
             try
             {

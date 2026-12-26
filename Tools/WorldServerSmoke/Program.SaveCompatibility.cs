@@ -99,6 +99,76 @@ internal static partial class Program
             }
         });
 
+        Test("PM03 legacy hammock: checkpoint rejoin and native writeback adopt only positive exact rows", () =>
+        {
+            const string prefix = "vendor.hung.";
+            var db = WorldDatabase.CreateDefault("hammock-before-HAM1");
+            foreach (uint id in new uint[] {117, 118, 119, 121, 122, 123, 124})
+                db.Items[id] = new ItemRecord { ItemId=id, PrefabIndex=100, Placement=ItemPlacementKind.WorldShore };
+            db.Items[121].Placement = ItemPlacementKind.Tombstone;
+            db.Items[123].Placement = ItemPlacementKind.PlayerBelt;
+            // Real pre-HAM1 payload: instance, hung geometry (never a deletion marker), oven door.
+            using (var stream = new MemoryStream())
+            using (var writer = new BinaryWriter(stream))
+            {
+                writer.Write(0x534D4331u);
+                writer.Write(7);
+                foreach (uint id in new uint[]{117,119,120,121,122,123,124})
+                {
+                    writer.Write(id);
+                    writer.Write(id==119 ? "" : "accepted-legacy-geometry");
+                    writer.Write((byte)(id==119 ? 2 : 0));
+                }
+                db.Sidecars[ServerModCompatCoordinator.SidecarItemDetails] = stream.ToArray();
+            }
+            using var cp = new CheckpointWriter(Path.Combine(root,"hammock-before-HAM1"));
+            cp.AcquireWorldLock(); cp.WriteCheckpoint(db,Array.Empty<OperationReceiptRecord>());
+            Assert(cp.TryLoadLatestValid(out db,out _,out _), "old checkpoint could not reload");
+            var coordinator = new ServerModCompatCoordinator(db,new ServerConfig());
+            var baseline = coordinator.BuildBaselineMessages().Select(x=>x.Message).OfType<ItemStateMsg>().ToArray();
+            Assert(baseline.Any(x=>x.InstanceId==117 && x.PrefabIndex==100 && x.Details.Hammock=="accepted-legacy-geometry") &&
+                baseline.Any(x=>x.InstanceId==119 && x.Details.OvenDoor==2 && x.Details.Hammock==null),
+                "legacy network rejoin lost the accepted geometry or oven state");
+            var native = new Dictionary<uint,int>{{117,100},{118,100},{119,100},{120,100},{121,100},{122,99},{123,100}};
+            var output = Enumerable.Range(117,8).ToDictionary(i=>prefix+i,i=>"stale-original");
+            output["unowned.117"]="opaque-control";
+            HammockSaveLedger.ApplyNative(db,output,native,null);
+            Assert(output[prefix+"117"]=="stale-original" && output["unowned.117"]=="opaque-control",
+                "legacy content without a verified namespace cannot claim any key");
+            HammockSaveLedger.ApplyNative(db,output,native,prefix);
+            Assert(output[prefix+"117"]=="accepted-legacy-geometry",
+                "checkpoint rejoin has accepted-legacy-geometry but native export returned "+output[prefix+"117"]);
+            Assert(output["unowned.117"]=="opaque-control" && Enumerable.Range(118,7).All(i=>output[prefix+i]=="stale-original"),
+                "absent/oven-only, missing, tombstoned, prefab-mismatched, stowed or non-exported identities must remain untouched");
+            // New per-instance evidence wins even if old bytes survive unchanged beside it.
+            HammockSaveLedger.CaptureNativePrefix(db,prefix);
+            Assert(HammockSaveLedger.Write(db,new Dictionary<uint,HammockSaveLedger.Row>{
+                [117]=new HammockSaveLedger.Row{ Prefab=100, State="" },
+                [122]=new HammockSaveLedger.Row{ Prefab=99, State="not-this-prefab" }}), "write current HAM2");
+            native[122]=100; native[124]=100;
+            HammockSaveLedger.ApplyNative(db,output,native,null);
+            Assert(!output.ContainsKey(prefix+"117") && output[prefix+"122"]=="stale-original" && output[prefix+"124"]=="accepted-legacy-geometry",
+                "HAM2 is authoritative per instance, and its verified namespace also covers other old positives");
+            db.Items[124].PrefabIndex=101; native[124]=101;
+            coordinator.RecordCompatItemDetails(124,null);
+            Assert(!coordinator.TryGetCompatItemDetails(124,out _,out _),"an instance rebound to another prefab must drop the old positive");
+            output[prefix+"124"]="control-on-successor";
+            HammockSaveLedger.ApplyNative(db,output,native,null);
+            Assert(output[prefix+"124"]=="control-on-successor","a fresh load of the legacy sidecar must not rebind the retired geometry");
+            Assert(new ServerModCompatCoordinator(db,new ServerConfig()).TryGetCompatItemDetails(117,out var state,out _) && state=="",
+                "HAM2 tombstone wins on the next network join too");
+
+            // Unlike an absent historical row, a new authoritative despawn is evidence.
+            // Load the old positive while the item is live, as it would be in a running world.
+            db.Items[123].Placement=ItemPlacementKind.WorldShore;
+            coordinator=new ServerModCompatCoordinator(db,new ServerConfig());
+            db.Items[123].Placement=ItemPlacementKind.Tombstone;
+            coordinator.RemoveCompatItemDetails(123);
+            native.Remove(123);
+            HammockSaveLedger.ApplyNative(db,output,native,null);
+            Assert(!output.ContainsKey(prefix+"123"),"an observed despawn of a legacy positive must not resurrect the original native key");
+        });
+
         Test("Save compatibility C09: explicit unhang survives server restart and emits an empty native baseline", () =>
         {
             var db=WorldDatabase.CreateDefault("hammock-restart"); var cfg=new ServerConfig();
