@@ -447,7 +447,8 @@ namespace SailwindCoop.WorldServer
             if (_compatItemDetails.TryGetValue(itemId, out PersistedCompatItemDetails entry))
             {
                 if (entry.Hammock != null && _db.Items.TryGetValue(itemId, out var legacyItem) &&
-                    legacyItem?.ItemId == itemId && legacyItem.PrefabIndex == entry.LegacyHammockPrefab && legacyItem.Placement != ItemPlacementKind.Tombstone)
+                    legacyItem?.ItemId == itemId && legacyItem.PrefabIndex == entry.LegacyHammockPrefab &&
+                    HammockSaveLedger.LegacyHammockPlacement(legacyItem.Placement))
                     hammock = entry.Hammock;
                 ovenDoor = entry.OvenDoor;
             }

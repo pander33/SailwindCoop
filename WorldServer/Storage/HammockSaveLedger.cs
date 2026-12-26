@@ -156,6 +156,11 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("Imported Hanging Hammocks projection exceeds its supported size.");
         }
 
+        // A legacy positive describes an attached world-space geometry, not an
+        // item tucked away in inventory or a crate. Shared by rejoin and export.
+        internal static bool LegacyHammockPlacement(ItemPlacementKind placement) =>
+            placement == ItemPlacementKind.WorldShore || placement == ItemPlacementKind.VesselDeck || placement == ItemPlacementKind.Fixture;
+
         internal static void ApplyNative(WorldDatabase db, Dictionary<string,string> data,
             Dictionary<uint,int> nativeItems, string loadedPrefix, Dictionary<uint,int> sourceItems = null)
         {
@@ -181,7 +186,7 @@ namespace SailwindCoop.WorldServer
                     // Rejoin publishes legacy positive geometry only for a world-space item.
                     // An omitted or stowed item is not proof of a historical unhang.
                     var placement = db.Items[id].Placement;
-                    if (placement != ItemPlacementKind.WorldShore && placement != ItemPlacementKind.VesselDeck && placement != ItemPlacementKind.Fixture)
+                    if (!LegacyHammockPlacement(placement))
                         continue;
                     prefix ??= ResolveNativePrefix(snapshot.Prefix, loadedPrefix);
                     data[prefix + id.ToString(CultureInfo.InvariantCulture)] = pair.Value.Hammock;
@@ -194,6 +199,11 @@ namespace SailwindCoop.WorldServer
                 string key=prefix+pair.Key.ToString(CultureInfo.InvariantCulture);
                 bool present=nativeItems.TryGetValue(pair.Key,out int prefab);
                 if(present && prefab!=pair.Value.Prefab) continue;
+                // A current matching native row is authoritative. When it was
+                // omitted or despawned, do not erase a retained key belonging to
+                // another (or ambiguous) source prefab, even after HAM2 migration.
+                if (!present && sourceItems != null && sourceItems.TryGetValue(pair.Key, out int originalPrefab) &&
+                    originalPrefab != pair.Value.Prefab) continue;
                 bool stowed=db.Items.TryGetValue(pair.Key,out var item) && item!=null &&
                     (item.Placement==ItemPlacementKind.PlayerBelt || item.Placement==ItemPlacementKind.Container);
                 if(!present || stowed || pair.Value.State.Length==0) data.Remove(key);

@@ -1653,7 +1653,8 @@ namespace SailwindCoop.Sync
             if (db == null) return;
             var native = IndexSavedPrefabs(container.savedPrefabs);
             Dictionary<uint,int> source = null;
-            if (db.Sidecars.ContainsKey(ServerModCompatCoordinator.SidecarItemDetails))
+            if (db.Sidecars.ContainsKey(ServerModCompatCoordinator.SidecarItemDetails) ||
+                db.Sidecars.ContainsKey(HammockSaveLedger.Key))
             {
                 source = IndexSavedPrefabs(originalPrefabs);
                 if (diskPrefabs != null)

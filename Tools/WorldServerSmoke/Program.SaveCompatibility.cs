@@ -167,6 +167,45 @@ internal static partial class Program
             native.Remove(123);
             HammockSaveLedger.ApplyNative(db,output,native,null);
             Assert(!output.ContainsKey(prefix+"123"),"an observed despawn of a legacy positive must not resurrect the original native key");
+            // A new tombstone proves a despawn happened, not that the old native key
+            // belonged to that canonical instance. A contradictory source prefab vetoes.
+            foreach (int originalPrefab in new[]{99,0,100})
+            {
+                output[prefix+"123"]="source-geometry";
+                HammockSaveLedger.ApplyNative(db,output,native,null,new Dictionary<uint,int>{{123,originalPrefab}});
+                Assert(output.ContainsKey(prefix+"123")==(originalPrefab!=100),
+                    "despawn must erase only the exact old native identity; source prefab="+originalPrefab);
+            }
+        });
+
+        Test("PM03 legacy hammock: vessel restore direct spawn never publishes stowed positive geometry", () =>
+        {
+            var transport = new ModApiSmokeTransport();
+            using var host = new WorldServerHost(Path.Combine(root,"hammock-direct-restore"),transport,
+                new ServerConfig{WorldId="hammock-direct-restore",Port=0,UseRealStarterWorld=false,ShareMods=false});
+            var db = host.Database;
+            var vessel = new VesselRecord{VesselId=Guid.NewGuid(),BoatIndex=26};
+            db.Items[117] = new ItemRecord{ItemId=117,PrefabIndex=100,Placement=ItemPlacementKind.VesselDeck,VesselId=vessel.VesselId};
+            db.Items[118] = new ItemRecord{ItemId=118,PrefabIndex=100,Placement=ItemPlacementKind.Container,ParentItemId=112};
+            db.Items[112] = new ItemRecord{ItemId=112,PrefabIndex=101,Placement=ItemPlacementKind.VesselDeck,VesselId=vessel.VesselId};
+            using (var stream = new MemoryStream())
+            using (var writer = new BinaryWriter(stream))
+            {
+                writer.Write(0x534D4331u); writer.Write(2);
+                foreach(uint id in new uint[]{117,118})
+                { writer.Write(id); writer.Write("legacy-positive"); writer.Write((byte)2); }
+                db.Sidecars[ServerModCompatCoordinator.SidecarItemDetails]=stream.ToArray();
+            }
+            host.ModCompat.BindDatabase(db,host.Config);
+            var build=typeof(WorldServerHost).GetMethod("BuildDirectItemSpawnMsg",BindingFlags.Instance|BindingFlags.NonPublic);
+            SpawnObjectMsg Spawn(uint id) => (SpawnObjectMsg)build.Invoke(host,new object[]{db.Items[id],vessel});
+            Assert(Spawn(117).Details.Hammock=="legacy-positive","direct vessel snapshot must retain the loose legacy state");
+            var nested=Spawn(118);
+            Assert(nested.CrateId==112 && nested.Details.Hammock==null && nested.Details.OvenDoor==2,
+                "direct snapshot of a nested item must not send stale positive geometry or wipe independent oven state");
+            host.ModCompat.RecordCompatItemDetails(118,new ItemDetails{Hammock=""});
+            nested=Spawn(118);
+            Assert(nested.Details.Hammock=="" && nested.Details.OvenDoor==2,"an explicit HAM2 unhang remains authoritative even for a stowed item");
         });
 
         Test("Save compatibility C09: explicit unhang survives server restart and emits an empty native baseline", () =>

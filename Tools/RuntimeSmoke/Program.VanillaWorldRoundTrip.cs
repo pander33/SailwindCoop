@@ -419,6 +419,38 @@ internal static partial class Program
                 pack.GetMethod("ExportDatabaseToSave").Invoke(null,new object[]{oldDb,actualPath,originalWorld,Guid.NewGuid(),false,null});
                 var conflict=(Dictionary<string,string>)modField.GetValue(ReadSave(actualPath));
                 Assert(conflict["vendor.hung.117"]=="stale-original","PM03: conflicting disk identity vetoes the legacy update");
+
+                var oldCoordinator=plugin.GetType("SailwindCoop.WorldServer.ServerModCompatCoordinator",true);
+                var oldConfig=Activator.CreateInstance(plugin.GetType("SailwindCoop.WorldServer.ServerConfig",true));
+                var oldCompat=Activator.CreateInstance(oldCoordinator,oldDb,oldConfig);
+                foreach(uint id in new uint[]{117,118})
+                {
+                    var doomed=oldItems[id];
+                    var placement=doomed.GetType().GetField("Placement");
+                    placement.SetValue(doomed,Enum.Parse(placement.FieldType,"Tombstone"));
+                    oldCoordinator.GetMethod("RemoveCompatItemDetails",allCompat).Invoke(oldCompat,new object[]{id});
+                }
+                oldDb=db.GetMethod("CloneSnapshot").Invoke(oldDb,null);
+                File.WriteAllBytes(actualPath,Bytes(oldSource));
+                pack.GetMethod("ExportDatabaseToSave").Invoke(null,new object[]{oldDb,actualPath,originalWorld,Guid.NewGuid(),false,null});
+                var conflictingDespawn=(Dictionary<string,string>)modField.GetValue(ReadSave(actualPath));
+                Assert(conflictingDespawn.TryGetValue("vendor.hung.118",out string otherPrefab) && otherPrefab=="other-prefab-original" &&
+                    conflictingDespawn.TryGetValue("vendor.hung.117",out string otherDisk) && otherDisk=="stale-original",
+                    "PM03: canonical despawn must not erase a conflicting original template or disk prefab");
+                // Remove the disk contradiction for the matching native identity only.
+                prefab.GetField("prefabIndex").SetValue(oldPrefabs[0],100);
+                File.WriteAllBytes(actualPath,Bytes(oldSource));
+                pack.GetMethod("ExportDatabaseToSave").Invoke(null,new object[]{oldDb,actualPath,originalWorld,Guid.NewGuid(),false,null});
+                var matchingDespawn=(Dictionary<string,string>)modField.GetValue(ReadSave(actualPath));
+                Assert(!matchingDespawn.ContainsKey("vendor.hung.117") && matchingDespawn["vendor.hung.118"]=="other-prefab-original",
+                    "PM03: exact observed despawn must still publish the explicit erasure");
+                // Once the last old row disappears, HAM2 still needs the source identity.
+                ((Dictionary<string,byte[]>)db.GetField("Sidecars").GetValue(oldDb)).Remove("compat:itemdetails");
+                File.WriteAllBytes(actualPath,Bytes(oldSource));
+                pack.GetMethod("ExportDatabaseToSave").Invoke(null,new object[]{oldDb,actualPath,originalWorld,Guid.NewGuid(),false,null});
+                var ham2Only=(Dictionary<string,string>)modField.GetValue(ReadSave(actualPath));
+                Assert(!ham2Only.ContainsKey("vendor.hung.117") && ham2Only["vendor.hung.118"]=="other-prefab-original",
+                    "PM03: HAM2 without SMC1 must retain the source identity veto");
                 var templateBuilder=pack.GetMethod("BuildNeutralTemplateBytes",allCompat);
                 // Simulate the former world-space item row in a cached old template; the authoritative bootstrap now puts it in belt slot 1.
                 prefab.GetField("inventorySlot").SetValue(item,-1);
