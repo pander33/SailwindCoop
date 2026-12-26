@@ -245,6 +245,7 @@ namespace SailwindCoop.WorldServer
         private readonly List<EncounterStoredEntry> _encounterSpawns = new List<EncounterStoredEntry>();
         private readonly Dictionary<uint, FishingBoatStateMsg> _fishingBoatsByBubble = new Dictionary<uint, FishingBoatStateMsg>();
         private readonly Dictionary<uint, PersistedCompatItemDetails> _compatItemDetails = new Dictionary<uint, PersistedCompatItemDetails>();
+        private Dictionary<uint,HammockSaveLedger.Row> _hammockSave = new Dictionary<uint,HammockSaveLedger.Row>();
         private byte[] _petDogPurchaseWorldData;
         private readonly Dictionary<uint, RadioStateMsg> _radioByBubble = new Dictionary<uint, RadioStateMsg>();
         private uint _latestRadioBubbleId;
@@ -378,12 +379,14 @@ namespace SailwindCoop.WorldServer
             bool hasHammock = details.Hammock != null;
             bool hasOvenDoor = details.OvenDoor == 1 || details.OvenDoor == 2;
             if (!hasHammock && !hasOvenDoor) return;
+            if (hasHammock) RecordHammockSave(itemId, details.Hammock);
 
             bool changed = false;
             if (!_compatItemDetails.TryGetValue(itemId, out PersistedCompatItemDetails entry))
             {
-                if ((!hasHammock || details.Hammock.Length == 0) && !hasOvenDoor)
-                    return;
+                // New hammock state is exclusively durable in the reserved projection.
+                // Do not allocate a second legacy sidecar for this adapter alone.
+                if (!hasOvenDoor) return;
                 if (_compatItemDetails.Count >= MaxEntriesPerMap) return;
                 entry = new PersistedCompatItemDetails();
                 _compatItemDetails[itemId] = entry;
@@ -391,9 +394,9 @@ namespace SailwindCoop.WorldServer
             }
             if (hasHammock)
             {
-                string nextHammock = details.Hammock.Length > ItemDetails.MaxHammockLength
-                    ? details.Hammock.Substring(0, ItemDetails.MaxHammockLength)
-                    : details.Hammock;
+                // The exact projection supersedes any historical legacy value.
+                // Retain legacy oven-door state but no duplicate hammock state.
+                string nextHammock = null;
                 if (!string.Equals(entry.Hammock, nextHammock, StringComparison.Ordinal))
                 {
                     entry.Hammock = nextHammock;
@@ -416,21 +419,30 @@ namespace SailwindCoop.WorldServer
 
         internal void RemoveCompatItemDetails(uint itemId)
         {
+            if (_hammockSave.ContainsKey(itemId)) RecordHammockSave(itemId, "");
             if (itemId != 0u && _compatItemDetails.Remove(itemId))
                 SaveCompatItemDetails();
         }
 
         internal bool TryGetCompatItemDetails(uint itemId, out string hammock, out byte ovenDoor)
         {
+            hammock = null; ovenDoor = 0;
             if (_compatItemDetails.TryGetValue(itemId, out PersistedCompatItemDetails entry))
-            {
-                hammock = entry.Hammock;
-                ovenDoor = entry.OvenDoor;
-                return !string.IsNullOrEmpty(hammock) || ovenDoor != 0;
-            }
-            hammock = null;
-            ovenDoor = 0;
-            return false;
+            { hammock = entry.Hammock; ovenDoor = entry.OvenDoor; }
+            if (_hammockSave.TryGetValue(itemId,out var row))
+                hammock = _db.Items.TryGetValue(itemId,out var item) && item != null &&
+                    item.PrefabIndex == row.Prefab && item.Placement != ItemPlacementKind.Tombstone ? row.State : null;
+            return hammock != null || ovenDoor != 0;
+        }
+
+        private void RecordHammockSave(uint itemId, string state)
+        {
+            if (_db == null || itemId > int.MaxValue || !_db.Items.TryGetValue(itemId,out var item) || item == null ||
+                item.PrefabIndex <= 0 || state.Length > ItemDetails.MaxHammockLength)
+                return;
+            if(_hammockSave.TryGetValue(itemId,out var old) && old.Prefab == item.PrefabIndex && old.State == state) return;
+            _hammockSave[itemId]=new HammockSaveLedger.Row{Prefab=item.PrefabIndex,State=state};
+            HammockSaveLedger.Write(_db,_hammockSave);
         }
 
         private sealed class KeepsakeRackEntry
@@ -1225,6 +1237,7 @@ namespace SailwindCoop.WorldServer
             LoadPet();
             LoadPaintings();
             LoadCompatItemDetails();
+            _hammockSave = HammockSaveLedger.Read(_db);
             LoadRegisteredModules();
         }
 
@@ -1289,6 +1302,7 @@ namespace SailwindCoop.WorldServer
             _fishingBoatsByBubble.Clear();
             ResetStableScopes();
             _compatItemDetails.Clear();
+            _hammockSave.Clear();
             _hasSailPaintBaseline = false;
             _hasSailDamageBaseline = false;
             _petDogPurchaseWorldData = null;

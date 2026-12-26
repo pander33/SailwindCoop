@@ -139,6 +139,12 @@ namespace SailwindCoop.Sync
 
         public static string FormatUnknownItemsWarning(LegacyGuestReadResult result)
         {
+            string names = FormatUnknownItems(result);
+            return names.Length == 0 ? "" : "Skipped (unknown in this world, kept in file): " + names;
+        }
+
+        internal static string FormatUnknownItems(LegacyGuestReadResult result)
+        {
             if (result == null || result.UnknownBeltItems == null || result.UnknownBeltItems.Length == 0)
                 return "";
             var names = new List<string>(result.UnknownBeltItems.Length);
@@ -149,15 +155,16 @@ namespace SailwindCoop.Sync
                 names.Add(!string.IsNullOrWhiteSpace(u.DisplayName) ? u.DisplayName : ("Prefab #" + u.PrefabIndex));
             }
             if (names.Count == 0) return "";
-            return "Skipped (unknown in this world, kept in file): " + string.Join(", ", names);
+            return string.Join(", ", names);
         }
 
         public static bool IsKnownWorldPrefab(SpawnOptionsMsg options, int prefabIndex)
         {
-            if (LegacyCharacterImport.IsKnownVanillaPrefab(prefabIndex))
-                return true;
-            if (ItemCatalogService.Default.TryGetItem(prefabIndex, out _))
-                return true;
+            // An old server's numeric override alone must not migrate a Kemy slot.
+            bool kemy = KemyNavigationWire.IsPrefab(prefabIndex);
+            if (kemy && !ModApi.ModApiRuntime.HasNegotiatedKemyBelt()) return false;
+            if (!kemy && (LegacyCharacterImport.IsKnownVanillaPrefab(prefabIndex) ||
+                ItemCatalogService.Default.TryGetItem(prefabIndex, out _))) return true;
             int[] extra = options?.ExtraKnownPrefabs;
             if (extra != null)
             {

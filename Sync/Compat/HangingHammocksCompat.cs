@@ -24,6 +24,9 @@ namespace SailwindCoop.Sync
         private static FieldInfo _item, _supportDeadline;
         private static MethodInfo _ensureTwin, _restore, _unhang;
         private static string _keyPrefix;
+        internal static string NativeSavePrefix => Ready ? _keyPrefix : null;
+        private static readonly ManagedSaveErasures SaveChanges = new ManagedSaveErasures();
+        internal static void CaptureErasedKeys(LiveSceneExportOverlay overlay) => SaveChanges.Capture(overlay);
         private static CoopLog.Repeat _faults;
 
         internal static void Install(Harmony harmony)
@@ -100,7 +103,7 @@ namespace SailwindCoop.Sync
             finally { PendingItems.Clear(); }
         }
 
-        internal static void Clear() => Pending.Clear();
+        internal static void Clear() { Pending.Clear(); SaveChanges.Clear(); }
 
         private static bool TryApply(ShipItem item, string state, ItemSync items)
         {
@@ -117,6 +120,7 @@ namespace SailwindCoop.Sync
                         using (InteractionContext.Begin(InteractionSource.RemoteApply))
                             _unhang.Invoke(hanger, null);
                     GameState.modData?.Remove(key);
+                    SaveChanges.Record(key, present: false);
                     return true;
                 }
 
@@ -129,6 +133,7 @@ namespace SailwindCoop.Sync
                     GameState.modData ??= new Dictionary<string, string>();
                     GameState.modData[key] = state;
                     _restore.Invoke(hanger, null);
+                    SaveChanges.Record(key, present: true);
                 }
                 return (bool)_hung.GetValue(hanger);
             }
@@ -153,6 +158,8 @@ namespace SailwindCoop.Sync
             {
                 var item = _item.GetValue(hanger) as ShipItem;
                 if (item == null || !item.sold || items.IsRemoteHeld(item)) return;
+                // A native Unhang has completed, independently of any later network delivery.
+                SaveChanges.Record(SaveKey(item), present: hung);
                 Pending.Remove(item);
                 // A pickup travels through ItemRequest.Pickup. Unhang during that pickup has no
                 // new resting pose, but removing the old save string is still a semantic change.

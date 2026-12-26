@@ -392,6 +392,12 @@ namespace SailwindCoop.Sync
             db.GameDay = Math.Max(1, source.day);
             VanillaExportState.CaptureCurrencyRates(db, source.currencyRates);
             VanillaExportState.CaptureModData(db, source.modData);
+            var nativePrefabIds = new Dictionary<uint,int>();
+            if (source.savedPrefabs != null)
+                foreach (var row in source.savedPrefabs)
+                    if (row != null && row.instanceId > 0 && row.prefabIndex > 0 && row.crateId <= 0 && !CoopProfile.IsPersonalBelt(row))
+                        nativePrefabIds[(uint)row.instanceId]=row.prefabIndex;
+            HammockSaveLedger.SeedForSolo(db,HangingHammocksCompat.NativeSavePrefix,source.modData,nativePrefabIds);
             neutralTemplate = BuildNeutralTemplateBytes(rawSourceBytes, source, intendedPrivateRecipient != Guid.Empty);
             afterTemplate?.Invoke();
             db.IsNewWorld = false;
@@ -774,7 +780,7 @@ namespace SailwindCoop.Sync
             return ClientBootstrapSynthesizer.SynthesizeSaveBytesForExportFromDatabase(templateBytes, bootstrap,
                 currentSlot, liveOverlay, VanillaExportState.ReadModData(db), db.CurrencyRates,
                 VanillaExportState.HasImportedCurrencyRates(db), crew?.SavedMissions ?? new List<MissionEntry>(),
-                ServerModCompatCoordinator.ReadVanillaMarketForExport(db), hostedOwner: true);
+                ServerModCompatCoordinator.ReadVanillaMarketForExport(db), hostedOwner: true, climate: ClimateSaveBaseline.ForExport(db), managedSave: db);
         }
 
         internal static byte[] BuildHostedSaveWithCatalog(OwnerExportView view, Guid owner, byte[] templateBytes, byte[] currentSlot,
@@ -831,7 +837,7 @@ namespace SailwindCoop.Sync
             return ClientBootstrapSynthesizer.SynthesizeSaveBytesForExportFromDatabase(templateBytes, bootstrap,
                 preservePersonalBytes, liveOverlay, VanillaExportState.ReadModData(exportDb), exportDb.CurrencyRates,
                 VanillaExportState.HasImportedCurrencyRates(exportDb), journal,
-                ServerModCompatCoordinator.ReadVanillaMarketForExport(exportDb));
+                ServerModCompatCoordinator.ReadVanillaMarketForExport(exportDb), climate: ClimateSaveBaseline.ForExport(exportDb), managedSave: exportDb);
         }
 
         private static string ResolveTargetSavePath(string targetSavePath)
@@ -905,6 +911,7 @@ namespace SailwindCoop.Sync
             // Guests receive this template. Unknown imported mod values stay in the
             // server-only checkpoint sidecar and are restored on vanilla export.
             clone.modData.Clear();
+            ClimateSaveBaseline.CopyNativeForFirstLoad(source?.modData, clone.modData);
             if (clone.savedObjects != null)
             {
                 for (int i = clone.savedObjects.Count - 1; i >= 0; i--)

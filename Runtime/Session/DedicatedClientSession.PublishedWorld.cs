@@ -22,15 +22,6 @@ namespace SailwindCoop.Runtime
             if (JoinTicket == ticket && HasPublishedWorldSession)
             {
                 Bootstrap.ClearLegacyGuestPersonalSource(WorldId, WorldEpoch, PlayerId);
-                if (_automaticEmbeddedSpawnTicket == ticket && !string.IsNullOrEmpty(_automaticEmbeddedSpawnWarning))
-                {
-                    // Show skipped-item detail once more after a long native
-                    // load; an informative toast never introduces a choice.
-                    string warning = _automaticEmbeddedSpawnWarning;
-                    _automaticEmbeddedSpawnWarning = "";
-                    try { CoopBehaviour.Instance?.ShowToast(warning, 12f); }
-                    catch (System.Exception) { } // Presentation cannot undo a published character.
-                }
             }
         }
     }

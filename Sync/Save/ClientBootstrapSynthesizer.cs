@@ -841,9 +841,14 @@ namespace SailwindCoop.Sync
 
         internal static SaveContainer SynthesizeSaveContainer(byte[] templateBytes, JoinBootstrapData bootstrap,
             List<ItemRecord> deferredSceneItems)
+            => SynthesizeSaveContainerCore(templateBytes, bootstrap, deferredSceneItems, true);
+
+        private static SaveContainer SynthesizeSaveContainerCore(byte[] templateBytes, JoinBootstrapData bootstrap,
+            List<ItemRecord> deferredSceneItems, bool coldJoin)
         {
             SaveContainer container = DeserializeOrCreateTemplate(templateBytes);
             if (bootstrap == null) return container;
+            if (coldJoin) StripOldHammockTemplateState(container);
 
             ResetPersonalState(container);
             if (container.modData == null)
@@ -1431,10 +1436,11 @@ namespace SailwindCoop.Sync
             bool importedCurrencyRates,
             IReadOnlyList<MissionEntry> crewJournal,
             EconomyStateMsg market,
-            bool hostedOwner = false)
+            bool hostedOwner = false,
+            ClimateStateMsg climate = null, WorldDatabase managedSave = null)
         {
             JoinBootstrapData filtered = bootstrap != null ? FilterBootstrapWithoutDynamicClones(bootstrap) : null;
-            SaveContainer container = SynthesizeSaveContainer(templateBytes, filtered);
+            SaveContainer container = SynthesizeSaveContainerCore(templateBytes, filtered, null, false);
             container.currencyRates = VanillaExportState.ExportCurrencyRates(authoritativeRates, importedCurrencyRates, container.currencyRates);
             // The vanilla market snapshot changes throughout a session while the
             // profile-side FX may still be the original import. Prefer current FX.
@@ -1468,6 +1474,8 @@ namespace SailwindCoop.Sync
                     throw new InvalidDataException("Your current save could not be read. It was not overwritten.");
             }
             LiveSceneSaveMerger.ApplyOverlay(container, liveOverlay, diskFallback);
+            ClimateSaveBaseline.WriteNative(container.modData, climate);
+            ApplyManagedHammockSave(container, managedSave);
             ApplyVanillaMarketExport(container, market);
             // The server crew journal represents this player. A current in-game
             // capture takes precedence; an old empty checkpoint does not erase
@@ -1625,6 +1633,25 @@ namespace SailwindCoop.Sync
                 supply[index] = (float[])port.Supply.Clone();
             }
             container.marketsSupply = supply;
+        }
+
+        private static void StripOldHammockTemplateState(SaveContainer container)
+        {
+            string prefix=HangingHammocksCompat.NativeSavePrefix;
+            if (string.IsNullOrEmpty(prefix) || container.modData==null || container.savedPrefabs==null) return;
+            foreach(var row in container.savedPrefabs)
+                if(row!=null && row.instanceId>0 && row.prefabIndex>0)
+                    container.modData.Remove(prefix+row.instanceId.ToString(CultureInfo.InvariantCulture));
+        }
+
+        private static void ApplyManagedHammockSave(SaveContainer container, WorldDatabase db)
+        {
+            if (db == null) return;
+            var native = new Dictionary<uint,int>();
+            if (container.savedPrefabs != null)
+                foreach (var row in container.savedPrefabs)
+                    if (row != null && row.instanceId > 0) native[(uint)row.instanceId]=row.prefabIndex;
+            HammockSaveLedger.ApplyNative(db, container.modData, native, HangingHammocksCompat.NativeSavePrefix);
         }
 
         internal static byte[] SerializeContainer(SaveContainer container)

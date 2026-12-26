@@ -66,6 +66,23 @@ internal static partial class Program
 
     private static void TestEmbeddedDirectedGuestSpawn(string parent)
     {
+        using (var f = new M4EmbeddedGuestHarness(parent, "embedded-directed-old-client", maximum: 3))
+        {
+            f.PublishFirstOwner(out _);
+            var b=f.Hello(2,f.B);
+            f.Send(b,new ModSyncResultMsg{Decision=ModSyncDecision.Proceed});
+            f.Send(b,new TemplateRequestMsg{TemplateSha256=f.Host.Checkpoints.TemplateSha256,ResumeChunkIndex=-1});
+            var packet=f.Sent<SpawnOptionsMsg>(2).Single();
+            // Same SpawnOptions codec as e9e551e0, including existing bounded HullName.
+            var bytes=Protocol.Write(packet).CopyData();
+            var reread=(SpawnOptionsMsg)Protocol.ReadBody((MsgType)bytes[0],new LiteNetLib.Utils.NetDataReader(bytes,1,bytes.Length));
+            var opt=reread.Options.Single();
+            Assert(opt.HullName=="coop:lossless-belt-v1", "server advertises proof contract only inside the existing directed offer");
+            var legacy=SampleLegacyPayload(seed:63,emptyBelt:true); // legacy client may have silently filtered all items
+            f.Send(b,new SpawnSelectMsg{OptionId=opt.OptionId,Kind=opt.Kind,Region=opt.Region,LegacyCharacter=legacy});
+            Assert(!f.Host.Database.Players[f.B.PlayerId].HasCompletedInitialSpawn &&
+                !LegacyCharacterImport.HasImported(f.Host.Database,f.B.PlayerId), "old partial automatic payload must not consume the one-shot import");
+        }
         foreach (bool aboard in new[] { false, true })
         {
             using var f = new M4EmbeddedGuestHarness(parent, "embedded-directed-" + aboard, maximum: 3);
@@ -108,7 +125,7 @@ internal static partial class Program
             int vessels = f.Host.Database.Vessels.Count;
             var legacy = aboard ? SampleLegacyPayload(withDebt: true) : null;
             var opt = offer.Options[0];
-            f.Send(b, new SpawnSelectMsg { OptionId = opt.OptionId, Kind = opt.Kind, Region = opt.Region,
+            f.Send(b, new SpawnSelectMsg { OptionId = legacy != null ? (byte)129 : opt.OptionId, Kind = opt.Kind, Region = opt.Region,
                 VesselId = opt.VesselId, LegacyCharacter = legacy });
             Assert(p.HasCompletedInitialSpawn && p.SupportPos.Equals(current) && p.SupportBoatIndex == boatIndex &&
                 p.SupportVesselId == vesselId && p.SupportKind == owner.SupportKind &&
@@ -121,7 +138,7 @@ internal static partial class Program
             else
                 Assert(!LegacyCharacterImport.HasImported(f.Host.Database, p.PlayerId), "missing profile remains a new character");
             long committed = (long)f.Host.Database.LastOperationId;
-            f.Send(b, new SpawnSelectMsg { OptionId = opt.OptionId, Kind = opt.Kind, Region = opt.Region,
+            f.Send(b, new SpawnSelectMsg { OptionId = legacy != null ? (byte)129 : opt.OptionId, Kind = opt.Kind, Region = opt.Region,
                 VesselId = opt.VesselId, LegacyCharacter = legacy });
             Assert((long)f.Host.Database.LastOperationId == committed, "duplicate automatic selection cannot grant twice");
             var key = ScopedSent(f.Transport.Wire, b.SessionId, ScopedAuthorityOp.JoinBegin).Single();

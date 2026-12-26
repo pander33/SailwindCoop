@@ -306,17 +306,17 @@ namespace SailwindCoop.WorldServer
 
         private void AppendCompatItemDetailsBaseline(List<ModCompatBaselineItem> list, ModFeatures peerFeatures)
         {
-            if (_compatItemDetails.Count == 0 || _db == null) return;
+            if ((_compatItemDetails.Count == 0 && _hammockSave.Count == 0) || _db == null) return;
             bool allowOvenDoor = (peerFeatures & (ModFeatures.BetterStoves | ModFeatures.VittlesSoup)) != 0;
-            foreach (var kv in _compatItemDetails)
+            var ids = new HashSet<uint>(_compatItemDetails.Keys);
+            ids.UnionWith(_hammockSave.Keys);
+            foreach (uint itemId in ids)
             {
-                PersistedCompatItemDetails entry = kv.Value;
-                if (entry == null) continue;
-                string hammock = !string.IsNullOrEmpty(entry.Hammock) ? entry.Hammock : null;
-                byte ovenDoor = allowOvenDoor ? entry.OvenDoor : (byte)0;
+                if (!TryGetCompatItemDetails(itemId,out string hammock,out byte ovenDoor)) continue;
+                if (!allowOvenDoor) ovenDoor=0;
                 if (hammock == null && ovenDoor == 0) continue;
 
-                if (!_db.Items.TryGetValue(kv.Key, out ItemRecord rec) || rec == null ||
+                if (!_db.Items.TryGetValue(itemId, out ItemRecord rec) || rec == null ||
                     rec.Placement == ItemPlacementKind.Tombstone)
                     continue;
 

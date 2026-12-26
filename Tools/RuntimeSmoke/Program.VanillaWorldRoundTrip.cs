@@ -145,7 +145,12 @@ internal static partial class Program
                 ["SailwindCoop.LiveHostSession"] = "stale-session",
                 ["SailwindCoop.DiceJournal"] = "stale-dice",
                 ["SEboatSails.1000"] = "stale-clone",
+                ["vendor.hung.721"] = "old-hung", ["other.721"] = "opaque",
             };
+            const string cells = "com.raddude.climate.PressureCells", systems = "com.raddude.climate.PressureSystems";
+            data[cells] = "1|2|3|4|5|6|7|8|9\n";
+            data[systems] = "1|2|3\n";
+            data[cells + ".private"] = "must never be shared";
             var source = MakeSave(data, initialFx);
             save.GetField("playerCurrency").SetValue(source, new[] { 777, 5, 0, 0 });
             string[] vitalFields = { "food", "water", "sleep", "vitamins", "protein", "alcohol" };
@@ -296,6 +301,10 @@ internal static partial class Program
             pack.GetMethod("ExportSaveContainerToWorldDirectory").Invoke(null, new[] { source, bytes, worldDir, "Roundtrip", (object)player });
             string template = Path.Combine(worldDir, "template.save");
             object neutral = ReadSave(template);
+            var initialPressure = (Dictionary<string, string>)modField.GetValue(neutral);
+            Assert(initialPressure.TryGetValue(cells, out string firstCell) && firstCell == data[cells] &&
+                initialPressure[systems] == data[systems] && !initialPressure.ContainsKey(cells + ".private"),
+                "C08: native Climate must see exact pressure fields before first Playing, never namespace lookalikes");
             Assert(!((Dictionary<string, string>)modField.GetValue(neutral)).ContainsKey(privateKey),
                 "Guest template exposes unknown imported mod data");
             Assert(vitalFields.Select(f => (float)save.GetField(f).GetValue(neutral))
@@ -354,12 +363,62 @@ internal static partial class Program
                 ["disk-wins"] = "disk", ["live-wins"] = "disk",
             }, initialFx)));
 
+            // The old neutral template may contain original public geometry. Cold
+            // rejoin must never reload it; the server's current baseline owns it.
+            const BindingFlags allCompat = BindingFlags.Static|BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
+            var hammockAdapter=plugin.GetType("SailwindCoop.Sync.HangingHammocksCompat",true);
+            var adapterReady=hammockAdapter.GetField("_adapterReady",allCompat);
+            var adapterPrefix=hammockAdapter.GetField("_keyPrefix",allCompat);
+            var beforeReady=adapterReady.GetValue(null); var beforePrefix=adapterPrefix.GetValue(null);
+            try
+            {
+                adapterReady.SetValue(null,true); adapterPrefix.SetValue(null,"vendor.hung.");
+                // A new imported hung geometry is seeded server-side, never in the immutable template.
+                var templateBuilder=pack.GetMethod("BuildNeutralTemplateBytes",allCompat);
+                // Simulate the former world-space item row in a cached old template; the authoritative bootstrap now puts it in belt slot 1.
+                prefab.GetField("inventorySlot").SetValue(item,-1);
+                byte[] staleTemplate;
+                try { staleTemplate=Bytes(source); } finally { prefab.GetField("inventorySlot").SetValue(item,1); }
+                var pristine=(byte[])templateBuilder.Invoke(null,new object[]{staleTemplate,source,false});
+                using(var pristineStream=new MemoryStream(pristine))
+                {
+                    var pristineSave=new BinaryFormatter().Deserialize(pristineStream);
+                    Assert(!((Dictionary<string,string>)modField.GetValue(pristineSave)).ContainsKey("vendor.hung.721"),"C09: new template does not embed historical managed geometry");
+                }
+                var raw=(byte[])db.GetMethod("BuildJoinBootstrapRaw").Invoke(loaded,new object[]{player,1L,false});
+                var decoded=plugin.GetType("SailwindCoop.WorldServer.JoinBootstrapCodec",true).GetMethod("Decode").Invoke(null,new object[]{raw});
+                // Old world row still carries its hung key, plus unrelated opaque data.
+                var synth=plugin.GetType("SailwindCoop.Sync.ClientBootstrapSynthesizer",true);
+                var cold=synth.GetMethods(allCompat).Single(x=>x.Name=="SynthesizeSaveContainer" && x.GetParameters().Length==2).Invoke(null,new object[]{staleTemplate,decoded});
+                var beltRow=((System.Collections.IList)prefabs.GetValue(cold)).Cast<object>().Single(x=>(int)prefab.GetField("instanceId").GetValue(x)==721);
+                Assert((int)prefab.GetField("inventorySlot").GetValue(beltRow)==1,"old world row reconstructed as current owner belt");
+                var coldData=(Dictionary<string,string>)modField.GetValue(cold);
+                Assert(!coldData.ContainsKey("vendor.hung.721") && coldData["other.721"]=="opaque",
+                    "C09: rejoining belt/container must not resurrect stale native template state");
+            }
+            finally { adapterReady.SetValue(null,beforeReady);adapterPrefix.SetValue(null,beforePrefix); }
+            var ledger = plugin.GetType("SailwindCoop.WorldServer.HammockSaveLedger",true);
+            ledger.GetMethod("CaptureNativePrefix",allCompat).Invoke(null,new object[]{loaded,"vendor.hung."});
+            var coordinator = plugin.GetType("SailwindCoop.WorldServer.ServerModCompatCoordinator",true);
+            var compatConfig = Activator.CreateInstance(plugin.GetType("SailwindCoop.WorldServer.ServerConfig",true));
+            var compat = Activator.CreateInstance(coordinator,loaded,compatConfig);
+            var detail = Activator.CreateInstance(plugin.GetType("SailwindCoop.Net.ItemDetails",true));
+            detail.GetType().GetField("Hammock").SetValue(detail,"");
+            coordinator.GetMethod("RecordCompatItemDetails",allCompat).Invoke(compat,new object[]{721u,detail});
+            loaded = db.GetMethod("CloneSnapshot").Invoke(loaded,null);
+            // Old native disk source + no live overlay after coordinator/session restart.
+            string stoppedPath = Path.Combine(tempRoot,"hammock-restart-native.save");
+            File.WriteAllBytes(stoppedPath,bytes);
+            pack.GetMethod("ExportDatabaseToSave").Invoke(null,new[]{loaded,stoppedPath,File.ReadAllBytes(template),(object)player,false,null});
+            var resumed = (Dictionary<string,string>)modField.GetValue(ReadSave(stoppedPath));
+            Assert(!resumed.ContainsKey("vendor.hung.721") && resumed["other.721"]=="opaque","C09: actual null-overlay native writeback after restart retains exact erasure");
             Type overlay = plugin.GetType("SailwindCoop.Sync.LiveSceneExportOverlay", true);
             object live = Activator.CreateInstance(overlay);
-            overlay.GetField("ModData").SetValue(live, new Dictionary<string, string> { ["live-wins"] = "live" });
+            overlay.GetField("ModData").SetValue(live, new Dictionary<string, string> { ["live-wins"] = "live", [cells] = "stale-live-native", [systems] = "stale-live-native" });
             pack.GetMethod("ExportDatabaseToSave").Invoke(null, new[] { loaded, vanilla, File.ReadAllBytes(template), (object)player, false, live });
             object exported = ReadSave(vanilla);
             var output = (Dictionary<string, string>)modField.GetValue(exported);
+            Assert(output[cells].Trim() == data[cells].Trim() && output[systems].Trim() == data[systems].Trim(), "C08: native pressure survives writeback");
             Assert(output[privateKey] == data[privateKey] && output["disk-wins"] == "disk" &&
                 output["live-wins"] == "live" && output["null-value"] == null &&
                 !output.ContainsKey("SailwindCoop.LiveHostSession") && !output.ContainsKey("SEboatSails.1000") &&

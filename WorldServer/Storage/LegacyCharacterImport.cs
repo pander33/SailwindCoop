@@ -32,6 +32,8 @@ namespace SailwindCoop.WorldServer
         public static bool IsKnownPrefab(int prefabIndex, ItemCatalogService itemCatalog, Func<int, bool> isExtraKnownPrefab = null)
         {
             if (prefabIndex <= 0) return false;
+            // A catalog entry is a display/stock definition, not an attestation of native Kemy slots.
+            if (KemyNavigationWire.IsPrefab(prefabIndex)) return isExtraKnownPrefab?.Invoke(prefabIndex) == true;
             if (IsKnownVanillaPrefab(prefabIndex)) return true;
             if (itemCatalog != null && itemCatalog.TryGetItem(prefabIndex, out _)) return true;
             return isExtraKnownPrefab != null && isExtraKnownPrefab(prefabIndex);

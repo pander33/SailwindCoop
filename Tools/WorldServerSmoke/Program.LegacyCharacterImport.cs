@@ -9,6 +9,7 @@ internal static partial class Program
 {
     private static void RunLegacyCharacterImportTests(string root)
     {
+        RunLegacyCompatibilityMigration(root);
         Test("HostThisGame T21: exact character, belt items, debt, empty belt and unknown prefab", () => TestLegacyImportExactFieldsAndBelt(root));
         Test("HostThisGame T21: personal and shared host money modes", () => TestLegacyImportPersonalAndSharedMoney(root));
         Test("HostThisGame T21: duplicate request, Start new then another world, and two worlds isolation", () => TestLegacyImportDuplicateStartNewAndTwoWorlds(root));

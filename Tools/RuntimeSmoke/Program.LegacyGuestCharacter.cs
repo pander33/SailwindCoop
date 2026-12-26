@@ -58,6 +58,7 @@ internal static partial class Program
             overlay.Fill(source,9);
             string primary = Path.Combine(dir,"coop_profile.dat");
             byte[] before = f.WriteBinaryProfile(primary,source);
+            var complete = f.Read(dir, isKnown: n => n == 88 || n == 98765);
             var readable = f.Read(dir, resolveName: n => n==98765 ? "Old Mod Lantern" : null);
             var missing = f.Read(f.MakeDir("auto-missing"));
             string badDir=f.MakeDir("auto-damaged");
@@ -68,7 +69,7 @@ internal static partial class Program
             Type optionType=f.Asm.GetType("SailwindCoop.Net.SpawnOptionDto",true);
             Type optionsType=f.Asm.GetType("SailwindCoop.Net.SpawnOptionsMsg",true);
             var decisions=f.Asm.GetType("SailwindCoop.Sync.LegacyProfileDecision",true);
-            foreach (var profile in new[]{readable,missing,unreadable,null})
+            foreach (var profile in new[]{readable,complete,missing,unreadable,null})
             {
                 var session=f.CreateDedicatedSession(); var boot=f.Get(session,"Bootstrap");
                 Guid actor=Guid.NewGuid();
@@ -88,6 +89,14 @@ internal static partial class Program
                 Arm();
                 object[] args={option,null};
                 bool succeeded=(bool)f.Invoke(session,"TrySelectEmbeddedHostSpawn",args);
+                if (ReferenceEquals(profile,readable))
+                {
+                    Assert(!succeeded && ((string)args[1]).Contains("Old Mod Lantern") &&
+                        f.Get(session,"State").ToString()=="WaitingSpawnSelection" &&
+                        f.Invoke(boot,"GetLegacyGuestPersonalSource","embedded-auto",99UL,actor)==null,
+                        "an unknown belt prefab cannot consume the automatic one-shot import");
+                    continue;
+                }
                 if (ReferenceEquals(profile,unreadable))
                 {
                     Assert(!succeeded && ((string)args[1]).Contains("could not be read") &&
@@ -97,13 +106,11 @@ internal static partial class Program
                 Assert(succeeded && f.Get(session,"State").ToString()=="LoadingBootstrap" &&
                     f.Get(session,"PendingSpawnOptions")==null, "automatic offer left a spawn picker active");
                 object Journal()=>f.Invoke(boot,"GetLegacyGuestPersonalSource","embedded-auto",99UL,actor);
-                Assert((Journal()!=null)==ReferenceEquals(profile,readable),"wrong legacy journal source");
-                if(ReferenceEquals(profile,readable))
-                    Assert(((string)f.Get(session,"_automaticEmbeddedSpawnWarning")).Contains("Old Mod Lantern"),
-                        "skipped unknown item warning not retained for playing");
+                Assert((Journal()!=null)==ReferenceEquals(profile,complete),"wrong legacy journal source");
+
                 Arm(); object[] replay={option,null};
                 Assert(!(bool)f.Invoke(session,"TrySelectEmbeddedHostSpawn",replay) &&
-                    (Journal()!=null)==ReferenceEquals(profile,readable),"repeat offer replaced the accepted legacy source");
+                    (Journal()!=null)==ReferenceEquals(profile,complete),"repeat offer replaced the accepted legacy source");
             }
             Assert(File.ReadAllBytes(primary).SequenceEqual(before),"legacy source file changed");
             Assert(File.ReadAllBytes(Path.Combine(badDir,"coop_profile.dat")).SequenceEqual(new byte[]{1,2,3}),"unreadable source file changed");

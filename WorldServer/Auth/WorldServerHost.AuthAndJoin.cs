@@ -895,8 +895,24 @@ namespace SailwindCoop.WorldServer
         private bool TryCompleteJoinCapabilities(WorldClientSession session, HelloExtMsg hello,
             ServerModCatalogSnapshot currentCatalog, bool commitPins)
         {
+            // The adapter publishes native state which must survive a checkpoint.
+            // Reserve its one sidecar at admission (old worlds can be exactly full).
+            bool managedHammock = Array.Exists(hello.Capabilities ?? Array.Empty<ModCapabilityEntry>(),
+                row => row != null && string.Equals(row.Guid,HammockSaveLedger.Guid,StringComparison.OrdinalIgnoreCase));
+            if (managedHammock && !HammockSaveLedger.HasRoom(Database))
+            {
+                DisconnectJoinPeer(session.SessionId,RejectReason.SessionLocked,HammockSaveLedger.CapacityError);
+                _sessionsById.Remove(session.SessionId);
+                return false;
+            }
             if (ModCompat == null || ModCompat.EvaluateCapabilities(hello, Config, out RejectReason modReject,
-                out string modDetail, out _, commitPins: commitPins)) return true;
+                out string modDetail, out _, commitPins: commitPins))
+            {
+                if (!managedHammock || !commitPins || HammockSaveLedger.TryReserve(Database)) return true;
+                DisconnectJoinPeer(session.SessionId,RejectReason.SessionLocked,HammockSaveLedger.CapacityError);
+                _sessionsById.Remove(session.SessionId);
+                return false;
+            }
 
             if (currentCatalog != null)
                 modDetail = currentCatalog.EnrichProblemText(modDetail);
@@ -1631,13 +1647,20 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        private const string LegacyCatalogOverflow =
+            "The world's item catalog exceeds the 256 extra prefabs supported for old-character import. " +
+            "Your old character was not imported. Ask the host to reduce the catalog and reconnect.";
+
+        // null means the entire catalog cannot be represented, never an arbitrarily sorted subset.
         private int[] CollectExtraKnownBeltPrefabs(WorldClientSession session)
         {
             var seen = new HashSet<int>();
             var extra = new List<int>();
+            bool kemy = KemyNavigationWire.AllowsImport(session?.EffectiveModApis);
             void AddExtra(int prefab)
             {
-                if (prefab <= 0) return;
+                if (prefab <= 0 || extra.Count > SpawnOptionsMsg.MaxExtraKnownPrefabs) return;
+                if (KemyNavigationWire.IsPrefab(prefab) && !kemy) return;
                 if (LegacyCharacterImport.IsKnownVanillaPrefab(prefab)) return;
                 if (ItemCatalogService.Default.TryGetItem(prefab, out _)) return;
                 if (seen.Add(prefab))
@@ -1660,10 +1683,11 @@ namespace SailwindCoop.WorldServer
                 for (int prefab = ModConsumable.FirstBox; prefab < ModConsumable.FirstUnit + 4; prefab++)
                     AddExtra(prefab);
             }
+            if (kemy)
+                for (int id = KemyNavigationWire.FirstPrefab; id <= KemyNavigationWire.LastPrefab; id++) AddExtra(id);
+            if (extra.Count > SpawnOptionsMsg.MaxExtraKnownPrefabs) return null;
             if (extra.Count == 0) return Array.Empty<int>();
             extra.Sort();
-            if (extra.Count > SpawnOptionsMsg.MaxExtraKnownPrefabs)
-                extra.RemoveRange(SpawnOptionsMsg.MaxExtraKnownPrefabs, extra.Count - SpawnOptionsMsg.MaxExtraKnownPrefabs);
             return extra.ToArray();
         }
 
@@ -1677,6 +1701,7 @@ namespace SailwindCoop.WorldServer
 
         private SpawnOptionsMsg BuildDirectedEmbeddedGuestOffer(WorldClientSession session)
         {
+            int[] catalog = CollectExtraKnownBeltPrefabs(session);
             byte region = (byte)DirectedEmbeddedOfferRegion;
             // Do not write host world/deck coordinates or the selected vessel into the offer.
             // Legacy-aware clients need the offer to read a local file, not to choose a spawn.
@@ -1685,11 +1710,13 @@ namespace SailwindCoop.WorldServer
             return new SpawnOptionsMsg
             {
                 CrewMode = 0, DefaultRegion = region, AllowOldCharacters = true,
-                ExtraKnownPrefabs = CollectExtraKnownBeltPrefabs(session),
+                ExtraKnownPrefabs = catalog ?? Array.Empty<int>(),
                 Options = new[] { new SpawnOptionDto
                 {
                     OptionId = 1, Kind = SpawnOptionDto.KindEmbeddedHost, Region = region,
                     VesselId = Guid.Empty, BoatIndex = 0, Title = "Join host", CurrencyRegion = region,
+                    Subtitle = catalog == null ? "This world exceeds the 256 extra item limit for old-character import." : "",
+                    HullName = EmbeddedLegacyBeltWire.OfferMarker,
                 } },
             };
         }
@@ -1895,7 +1922,7 @@ namespace SailwindCoop.WorldServer
                 DefaultRegion = (byte)Math.Max(0, Math.Min(2, Database.StartRegion)),
                 Options = options.ToArray(),
                 AllowOldCharacters = allowOld,
-                ExtraKnownPrefabs = allowOld ? CollectExtraKnownBeltPrefabs(session) : Array.Empty<int>(),
+                ExtraKnownPrefabs = allowOld ? CollectExtraKnownBeltPrefabs(session) ?? Array.Empty<int>() : Array.Empty<int>(),
             };
         }
 
@@ -1912,10 +1939,12 @@ namespace SailwindCoop.WorldServer
             if (!ContinueEmbeddedReadyJoin(session)) return;
             if (IsDirectedEmbeddedGuest(session))
             {
-                if (msg.Kind != SpawnOptionDto.KindEmbeddedHost || msg.OptionId != 1 ||
+                if (!EmbeddedLegacyBeltWire.Matches(msg) ||
                     msg.Region != DirectedEmbeddedOfferRegion || msg.VesselId != Guid.Empty)
                 {
-                    RefuseDirectedGuestSpawn(session, "The hosted guest must use the server-directed host spawn.");
+                    RefuseDirectedGuestSpawn(session, msg.LegacyCharacter != null
+                        ? "Your earlier character was not imported. Update Co-op to a version supporting lossless Embedded belt import, then reconnect."
+                        : "The hosted guest must use the server-directed host spawn.");
                     return;
                 }
                 CompleteDirectedEmbeddedGuestSpawn(session, msg.LegacyCharacter, logicNowMs, wallNowMs);
@@ -1924,6 +1953,12 @@ namespace SailwindCoop.WorldServer
             if (msg.Kind == SpawnOptionDto.KindEmbeddedHost)
             {
                 RefuseDirectedGuestSpawn(session, "No server-directed Embedded host spawn was offered.");
+                return;
+            }
+            // The lossless marker is reserved to the directed offer, never a regular region/vessel option.
+            if (msg.OptionId == EmbeddedLegacyBeltWire.ImportOptionId)
+            {
+                RefuseDirectedGuestSpawn(session, "No lossless Embedded legacy spawn was offered.");
                 return;
             }
             int kind = msg.Kind == 1 ? 1 : 0;
@@ -2022,6 +2057,22 @@ namespace SailwindCoop.WorldServer
             Guid directedEmbeddedOwner = default)
         {
             if (!ContinueEmbeddedReadyJoin(session)) return false;
+            // Even older peers may have prepared a partial legacy payload from the offer.
+            // Never stamp the one-shot ledger if we could not advertise the complete set.
+            if (legacyCharacter != null)
+            {
+                bool kemy = KemyNavigationWire.AllowsImport(session.EffectiveModApis);
+                string denied = CollectExtraKnownBeltPrefabs(session) == null ? LegacyCatalogOverflow : null;
+                if (denied == null && !kemy && Array.Exists(legacyCharacter.BeltItems ?? Array.Empty<LegacyBeltItemDto>(),
+                    row => row != null && KemyNavigationWire.IsPrefab(row.PrefabIndex)))
+                    denied = "The Kemy navigation tools on the old belt need a matching world catalog. No character was imported.";
+                if (denied != null)
+                {
+                    DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked, denied);
+                    OnPeerDisconnected(session.SessionId, "legacy-belt-catalog-mismatch");
+                    return false;
+                }
+            }
             if (!Economy.CompleteInitialPlayerSpawn(
                 session.PlayerId,
                 kind,
@@ -2034,7 +2085,8 @@ namespace SailwindCoop.WorldServer
                 claimPrivateImport: legacyCharacter == null && MayClaimPrivateImport(session.PlayerId, session.IdentityPubKeyHex),
                 legacyCharacter: legacyCharacter,
                 itemCatalog: ItemCatalog,
-                isExtraKnownPrefab: prefab => IsWorldContentPrefab(prefab) || IsManagedConsumablePrefab(session, prefab),
+                isExtraKnownPrefab: prefab => KemyNavigationWire.IsPrefab(prefab) ? KemyNavigationWire.AllowsImport(session.EffectiveModApis) :
+                    IsWorldContentPrefab(prefab) || IsManagedConsumablePrefab(session, prefab),
                 directedEmbeddedOwner: directedEmbeddedOwner))
             {
                 if (!automatic && session.Stage == PeerJoinStage.WaitingSpawnChoice &&

@@ -21,6 +21,7 @@ namespace SailwindCoop.Sync
         public PriceReport[] PlayerKnownPrices;
         public DaySheet[][] CurrencyDayLogs;
         public Dictionary<string, string> ModData;
+        internal string[] RemovedManagedKeys;
 
         public bool HasWind;
         public SerializableVector3 Wind;
@@ -133,6 +134,7 @@ namespace SailwindCoop.Sync
             });
             TrySafe(() =>
             {
+                HangingHammocksCompat.CaptureErasedKeys(overlay);
                 if (GameState.modData != null && GameState.modData.Count > 0)
                     overlay.ModData = new Dictionary<string, string>(GameState.modData, StringComparer.Ordinal);
             });
@@ -359,6 +361,10 @@ namespace SailwindCoop.Sync
             if (live.MarketsKnownPrices != null) container.marketsKnownPrices = live.MarketsKnownPrices;
             if (live.MissionWarehouses != null) container.missionWarehouses = live.MissionWarehouses;
 
+            // Remove only specific keys actually erased by a participating adapter.
+            // A subsequently re-added native value still wins over an older tombstone.
+            if (live.RemovedManagedKeys != null && container.modData != null)
+                foreach (string key in live.RemovedManagedKeys) container.modData.Remove(key);
             MergeModData(container, live.ModData, preserveDiceJournal: true);
         }
 
