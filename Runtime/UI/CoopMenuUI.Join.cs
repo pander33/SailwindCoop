@@ -33,6 +33,19 @@ namespace SailwindCoop.Runtime
             if (!_steamReady || Time.realtimeSinceStartup < _friendsRefreshAt) return;
             _friendsRefreshAt = Time.realtimeSinceStartup + 2f;
             _steamSelf = SteamLink.MyName;
+            if (!_coop.IsDedicatedActive && !_coop.IsBubbleHosting &&
+                _steamMode && _steamReady && !string.IsNullOrWhiteSpace(_steamSelf) &&
+                _coop.IsUntouchedDefaultPlayerName(_playerName))
+            {
+                string steamName = CoopSettingsLogic.SanitizePlayerName(_steamSelf);
+                _playerName = steamName;
+                _lastSyncedPlayerName = steamName;
+                if (!string.Equals(_coop.LocalPlayerName, steamName, System.StringComparison.Ordinal))
+                {
+                    _coop.LocalPlayerName = steamName;
+                    _coop.Players?.OnLocalSelectionChanged();
+                }
+            }
             _friends = System.Array.FindAll(SteamLink.FriendsInGame(), friend => friend.Hosting && friend.IsDedicated);
         }
 
@@ -169,7 +182,24 @@ namespace SailwindCoop.Runtime
                 Plugin.Cfg.UseSteam.Value = steam;
                 Plugin.Cfg.TransportChosen.Value = true;
             }
-            if (steam) _steamInitTried = false;
+            if (steam)
+            {
+                _steamInitTried = false;
+            }
+            else if (!_coop.IsDedicatedActive && !_coop.IsBubbleHosting &&
+                     _coop.IsConfigPlayerNameUntouched() &&
+                     !string.IsNullOrWhiteSpace(_steamSelf) &&
+                     string.Equals(_playerName, CoopSettingsLogic.SanitizePlayerName(_steamSelf), System.StringComparison.Ordinal))
+            {
+                string nautical = _coop.DefaultNauticalPlayerName;
+                _playerName = nautical;
+                _lastSyncedPlayerName = nautical;
+                if (!string.Equals(_coop.LocalPlayerName, nautical, System.StringComparison.Ordinal))
+                {
+                    _coop.LocalPlayerName = nautical;
+                    _coop.Players?.OnLocalSelectionChanged();
+                }
+            }
         }
 
         private void DrawSteam(bool canJoin)
@@ -285,22 +315,20 @@ namespace SailwindCoop.Runtime
             string cleanInput = CoopSettingsLogic.SanitizePlayerName(name);
             bool dirty = forcePersist || !string.Equals(cleanInput, _lastSyncedPlayerName, System.StringComparison.Ordinal);
             if (dirty)
-            {
                 _coop.PersistCurrentSlotPlayerName(cleanInput);
-                _lastSyncedPlayerName = cleanInput;
-            }
 
             string effective = cleanInput;
-            // An untouched default name is replaced by the Steam persona name in memory when Steam is in use on primary slot.
-            if (LocalInstanceSlot.CurrentSlot <= 0 &&
-                string.IsNullOrWhiteSpace(LocalInstanceSlot.StartupNameOverride) &&
-                _steamMode && _steamReady && effective == "Player" && !string.IsNullOrWhiteSpace(_steamSelf))
+            // An untouched default name uses the Steam persona name when Steam is in use on primary slot,
+            // or a generated nautical nickname otherwise.
+            if (_coop.IsUntouchedDefaultPlayerName(effective))
             {
-                effective = CoopSettingsLogic.SanitizePlayerName(_steamSelf);
+                if (_steamMode && _steamReady && !string.IsNullOrWhiteSpace(_steamSelf))
+                    effective = CoopSettingsLogic.SanitizePlayerName(_steamSelf);
+                else
+                    effective = _coop.DefaultNauticalPlayerName;
             }
 
-            if (!dirty)
-                _lastSyncedPlayerName = effective;
+            _lastSyncedPlayerName = effective;
 
             string prev = _coop.LocalPlayerName;
             _coop.LocalPlayerName = effective;

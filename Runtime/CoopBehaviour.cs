@@ -340,8 +340,8 @@ namespace SailwindCoop.Runtime
         private void Awake()
         {
             Instance = this;
-            LocalPlayerName = ResolveCurrentSlotPlayerName();
             LocalProfileGuid = CoopIdentity.Load(CoopConfigSubDir).ToString("N");
+            LocalPlayerName = ResolveCurrentSlotPlayerName();
 
             Players = new PlayerSync(SessionClock)
             {
