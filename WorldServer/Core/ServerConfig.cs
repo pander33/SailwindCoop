@@ -621,6 +621,8 @@ namespace SailwindCoop.WorldServer
         public string ClientConfigsDirectory = "";
         /// <summary>Startup-only opt-in for adding the exact Signal Flares consumables catalog to a pinned world.</summary>
         public bool AddSignalFlaresConsumablesToWorld;
+        /// <summary>Operator-written boxed package target. Embedded's generated RequiredModGuids must not authorize a pin rewrite.</summary>
+        public string SignalFlaresConsumablesTargetVersion = "";
         public bool AuthoritativeCargoTrade;
         // Opt-in checkout against the elected vanilla writer, never the static pilot ledger.
         public bool VanillaWarehouseCheckout;
@@ -791,6 +793,7 @@ namespace SailwindCoop.WorldServer
             if (EnforceSimulationConfigs != defaults.EnforceSimulationConfigs) dict["EnforceSimulationConfigs"] = EnforceSimulationConfigs;
             if (!string.IsNullOrWhiteSpace(ClientConfigsDirectory)) dict["ClientConfigsDirectory"] = ClientConfigsDirectory.Trim();
             if (AddSignalFlaresConsumablesToWorld) dict["AddSignalFlaresConsumablesToWorld"] = true;
+            if (!string.IsNullOrEmpty(SignalFlaresConsumablesTargetVersion)) dict["SignalFlaresConsumablesTargetVersion"] = SignalFlaresConsumablesTargetVersion;
             if (VanillaWarehouseCheckout) dict["VanillaWarehouseCheckout"] = true;
             if (AtomicNativeShipyard) dict["AtomicNativeShipyard"] = true;
             if (NativeOnsenPurchases) dict["NativeOnsenPurchases"] = true;
@@ -963,6 +966,7 @@ namespace SailwindCoop.WorldServer
             cfg.EnforceSimulationConfigs = SimpleJson.GetBool(map, "EnforceSimulationConfigs", cfg.EnforceSimulationConfigs);
             cfg.ClientConfigsDirectory = (SimpleJson.GetString(map, "ClientConfigsDirectory", cfg.ClientConfigsDirectory) ?? "").Trim();
             cfg.AddSignalFlaresConsumablesToWorld = SimpleJson.GetBool(map, "AddSignalFlaresConsumablesToWorld", false);
+            cfg.SignalFlaresConsumablesTargetVersion = SimpleJson.GetString(map, "SignalFlaresConsumablesTargetVersion", "");
             cfg.VanillaWarehouseCheckout = SimpleJson.GetBool(map, "VanillaWarehouseCheckout", false);
             cfg.AtomicNativeShipyard = SimpleJson.GetBool(map, "AtomicNativeShipyard", false);
             cfg.NativeOnsenPurchases = SimpleJson.GetBool(map, "NativeOnsenPurchases", false);

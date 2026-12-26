@@ -211,11 +211,11 @@ namespace SailwindCoop.WorldServer
                 if (worldFlares && (!incomingById.TryGetValue(ModConsumable.ModId, out var stock) || !NativeContentAdmission.LiveFlares(stock)))
                 {
                     reason = RejectReason.ModVersionMismatch;
-                    detail = "This world requires Signal Flares 1.1.0 and all eight bound supply templates. Update Sailwind Co-op and reload the matching mod.";
+                    detail = $"This world requires Signal Flares {ModConsumable.SupportedVersions} and all eight bound supply templates. Update Sailwind Co-op and reload the matching mod.";
                     return false;
                 }
                 if (!incomingByGuid.ContainsKey(ModConsumable.ModGuid) &&
-                    !ValidateSignalFlaresRegistration(incomingByGuid, out detail))
+                    !ValidateSignalFlaresRegistration(cfg, incomingByGuid, capabilities, out detail))
                 {
                     reason = RejectReason.ModVersionMismatch;
                     return false;
@@ -268,6 +268,12 @@ namespace SailwindCoop.WorldServer
                     {
                         reason = RejectReason.ModVersionMismatch;
                         detail = FormatRequiredModProblem("Historical native catalog has no proven ID mapping; verify or migrate its saved IDs and explicitly release the old pin", p);
+                        return false;
+                    }
+                    if (ModConsumable.IsCompatible(p) && p.ModVersion != c.ModVersion)
+                    {
+                        reason = RejectReason.ModVersionMismatch;
+                        detail = FormatRequiredModProblem("This world pins the exact Signal Flares release; install it or explicitly migrate the stopped world", p);
                         return false;
                     }
                     if (!ModRecordMatches(p, c, out string diffReason))
@@ -326,7 +332,7 @@ namespace SailwindCoop.WorldServer
                         return false;
                     }
                     if (c.ModId == ModConsumable.ModId && statuses[i] != ModWorldStatus.Inactive &&
-                        !ValidateSignalFlaresRegistration(incomingByGuid, out detail))
+                        !ValidateSignalFlaresRegistration(cfg, incomingByGuid, capabilities, out detail))
                     {
                         reason = RejectReason.ModVersionMismatch;
                         return false;
@@ -692,7 +698,8 @@ namespace SailwindCoop.WorldServer
             const string fireworks = "com.pander33.sailwind.newyearfireworks";
             bool currentHerald = string.Equals(entry.Guid, herald, StringComparison.OrdinalIgnoreCase) &&
                 (entry.Version == "0.1.3" || entry.Version == "0.1.4");
-            if (currentHerald || (string.Equals(entry.Guid, fireworks, StringComparison.OrdinalIgnoreCase) && entry.Version == "1.0.1"))
+            if (currentHerald || (string.Equals(entry.Guid, fireworks, StringComparison.OrdinalIgnoreCase) &&
+                (entry.Version == "1.0.1" || entry.Version == "1.0.2")))
             {
                 bool foundBase = false;
                 foreach (var registration in registrations ?? Array.Empty<ModRegistrationRecord>())

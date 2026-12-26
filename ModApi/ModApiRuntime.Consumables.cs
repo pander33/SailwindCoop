@@ -35,7 +35,7 @@ namespace SailwindCoop.ModApi
             (mod == ModConsumable.ModId || ContentMods.ContainsKey(mod));
 
         internal static uint ConsumableFingerprint(string guid, string version, ushort schema, ModRequirementPolicy policy, uint config) =>
-            string.Equals(version, ModConsumable.ModVersion, StringComparison.Ordinal) &&
+            ModConsumable.IsBoxedVersion(version) &&
             schema == ModConsumable.Schema && config == ModConsumable.ConfigFingerprint &&
             policy == ModRequirementPolicy.WorldCritical && string.Equals(guid, ModConsumable.ModGuid, StringComparison.Ordinal)
                 ? ModConsumable.PrefabFingerprint : 0u;
@@ -50,16 +50,22 @@ namespace SailwindCoop.ModApi
             if (guid != ModConsumable.ModGuid) return RegisterWorldContentTemplates(guid, prefabs);
             // Drop old proof first. A failed scene rebind must never authorize the previous catalog.
             _consumableTemplates = null;
-            // Signal Flares 1.1.0 registers from a PrefabsDirectory.Start prefix, before instance = this runs.
+            // Reject incomplete/early bridge calls before touching native Unity APIs.
+            if (prefabs == null || prefabs.Length != 8 || !HasConsumableRegistration(guid) ||
+                Array.Exists(prefabs, item => ReferenceEquals(item, null))) return false;
+            // Signal Flares registers from a PrefabsDirectory.Start prefix, before instance = this runs.
             var directory = PrefabsDirectory.instance != null
                 ? PrefabsDirectory.instance
                 : UnityEngine.Object.FindObjectOfType<PrefabsDirectory>();
-            if (!HasConsumableRegistration(guid) || prefabs == null ||
-                !NativeContentBindings.Flares(directory, prefabs) || !StockOwnedByVendor(prefabs)) return false;
+            if (!NativeContentBindings.Flares(directory, prefabs) || !StockOwnedByVendor(prefabs)) return false;
             if (SharedPrefabRegistry.RegisterCustomModPrefabs(guid, prefabs) == 0) return false;
             _consumableTemplates = (GameObject[])prefabs.Clone();
             return true;
         }
+
+        private static bool VendorReleaseMatches(string registered, Version metadata, Version assembly) =>
+            ModConsumable.IsBoxedVersion(registered) && metadata?.ToString() == registered &&
+            assembly?.ToString() == registered + ".0";
 
         private static bool StockOwnedByVendor(GameObject[] templates)
         {
@@ -67,9 +73,11 @@ namespace SailwindCoop.ModApi
             // correct ID (or with the same translated label) is not evidence of matching stock.
             try
             {
-                if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(ModConsumable.ModGuid, out var plugin) ||
-                    plugin?.Instance == null || plugin.Metadata.Version.ToString() != ModConsumable.ModVersion) return false;
+                if (!TryGetHandleById(ModConsumable.ModId, out var handle) ||
+                    !BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(ModConsumable.ModGuid, out var plugin) ||
+                    plugin?.Instance == null) return false;
                 var assembly = plugin.Instance.GetType().Assembly;
+                if (!VendorReleaseMatches(handle.Spec.ModVersion, plugin.Metadata.Version, assembly.GetName().Version)) return false;
                 var type = assembly.GetType("SailwindSignalFlares.FlareSupply");
                 var find = assembly.GetType("SailwindSignalFlares.FlareCatalog")?.GetMethod("Find",
                     System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);

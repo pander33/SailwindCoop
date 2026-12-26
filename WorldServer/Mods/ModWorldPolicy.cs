@@ -136,6 +136,10 @@ namespace SailwindCoop.WorldServer
             foreach (ModRegistrationRecord pin in _pinnedModApis)
             {
                 if (pin == null || string.IsNullOrEmpty(pin.ModGuid)) continue;
+                // The boxed release is a saved catalog, even when it first entered via an
+                // automatically generated Embedded requirement. Neither losing that entry nor
+                // changing owner/adapter lets an ordinary join substitute a different release.
+                if (ModConsumable.IsCompatible(pin)) { pins.Add(pin); continue; }
                 bool named = ConfigNames(cfg, pin.ModGuid);
                 // The Embedded host rebuilds RequiredModGuids from installed mods. Losing a plugin is
                 // not an explicit migration of old numeric items: an opaque pre-map pin or an exact

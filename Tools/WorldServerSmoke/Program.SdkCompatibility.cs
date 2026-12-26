@@ -159,7 +159,7 @@ internal static partial class Program
         }
         foreach (bool strict in new[] { true, false })
         foreach (bool modFirst in new[] { true, false })
-        foreach (var release in new[] { (herald, "0.1.3"), (herald, "0.1.4"), (fireworks, "1.0.1") })
+        foreach (var release in new[] { (herald, "0.1.3"), (herald, "0.1.4"), (fireworks, "1.0.1"), (fireworks, "1.0.2") })
         {
             var cfg = new ServerConfig { PinFirstClientMods = strict };
             var db = WorldDatabase.CreateStarterWorld("actual-inventory", 0);
@@ -197,6 +197,20 @@ internal static partial class Program
         Assert(reopened.ReleasePinnedMod(herald) == ServerModCompatCoordinator.ModReleaseResult.Released &&
             new ServerModCompatCoordinator(legacyWorld, config).EvaluateCapabilities(new HelloExtMsg(), config, out _, out _, out _),
             "Only explicit release retires the historical inventory requirement");
+
+        foreach (var version in new[] { "1.0.1", "1.0.2", "1.0.3" })
+        {
+            var fireworksDb = WorldDatabase.CreateStarterWorld("fireworks-" + version, 0);
+            var check = new ServerModCompatCoordinator(fireworksDb, config);
+            var report = new HelloExtMsg { Capabilities = new[] { V5Cap(fireworks, version) }, ClientModApis = new[] { Row(fireworks, version) } };
+            Assert(check.EvaluateCapabilities(report, config, out _, out _, out var inv) &&
+                inv.Any(c => c.Guid == fireworks) == (version == "1.0.3"), "only reviewed optional Fireworks patches: " + version);
+        }
+        var explicitFireworks = new ServerConfig { PinFirstClientMods = true };
+        explicitFireworks.RequiredModGuids.Add(fireworks + "@1.0.1");
+        var explicitCoord = new ServerModCompatCoordinator(new WorldDatabase(), explicitFireworks);
+        var newer = new HelloExtMsg { Capabilities = new[] { V5Cap(fireworks, "1.0.2") }, ClientModApis = new[] { Row(fireworks, "1.0.2") } };
+        Assert(!explicitCoord.EvaluateCapabilities(newer, explicitFireworks, out _, out _, out _), "Fireworks 1.0.2 cannot replace an explicit 1.0.1 pin");
 
         var baseRow = Row(herald, "0.1.3");
         var hello = new HelloExtMsg { Capabilities = new[] { V5Cap(herald, "0.1.3") }, ClientModApis = new[] { baseRow } };

@@ -20,14 +20,22 @@ namespace SailwindCoop.WorldServer
                 if (_activeSessionApis.Count != 0)
                     throw new InvalidOperationException("Signal Flares migration requires a stopped server.");
 
+                string requestedVersion = null;
                 foreach (var spec in _config.RequiredModGuids ?? new List<string>())
                 {
                     if (string.IsNullOrWhiteSpace(spec)) continue;
                     ParseRequiredSpec(spec, out string guid, out string version);
-                    if (string.Equals(guid, ModConsumable.ModGuid, StringComparison.OrdinalIgnoreCase) &&
-                        !string.IsNullOrEmpty(version) && version != ModConsumable.ModVersion)
-                        throw new InvalidDataException($"Update RequiredModGuids for Signal Flares to {ModConsumable.ModVersion} before migrating.");
+                    if (!string.Equals(guid, ModConsumable.ModGuid, StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(version)) continue;
+                    if (!ModConsumable.IsBoxedVersion(version) || (requestedVersion != null && requestedVersion != version))
+                        throw new InvalidDataException($"Set one exact RequiredModGuids version for Signal Flares ({ModConsumable.SupportedVersions}) before migrating.");
+                    requestedVersion = version;
                 }
+
+                string operatorTarget = _config.SignalFlaresConsumablesTargetVersion;
+                if (string.IsNullOrEmpty(operatorTarget)) operatorTarget = null;
+                if (operatorTarget != null && (!ModConsumable.IsBoxedVersion(operatorTarget) ||
+                    (requestedVersion != null && requestedVersion != operatorTarget)))
+                    throw new InvalidDataException($"SignalFlaresConsumablesTargetVersion must be {ModConsumable.SupportedVersions} and match any exact RequiredModGuids entry.");
 
                 // An uninitialized world must still gather the *entire* first client's required set.
                 // ValidateSignalFlaresRegistration requires the catalog on that first join as well.
@@ -38,32 +46,40 @@ namespace SailwindCoop.WorldServer
                     (!_hasPinnedModApis && _pinnedModApis.Length != 0) || (!_hasPinnedCaps && _pinnedCaps.Length != 0))
                     throw new InvalidDataException("Signal Flares migration needs an intact SMC3 mod baseline. Restore the backup first.");
 
-                bool alreadyPinned = false;
+                ModRegistrationRecord boxedPin = null;
                 foreach (var pin in _pinnedModApis)
                 {
                     if (pin.ModId != ModConsumable.ModId && !string.Equals(pin.ModGuid, ModConsumable.ModGuid, StringComparison.OrdinalIgnoreCase))
                         continue;
-                    if (alreadyPinned || !ModConsumable.IsCompatible(pin))
+                    if (boxedPin != null || !ModConsumable.IsCompatible(pin))
                         throw new InvalidDataException("Cannot replace a conflicting pinned Signal Flares ModApi record.");
-                    alreadyPinned = true;
+                    boxedPin = pin;
                 }
 
-                // The old optional v1 client may also appear in PinFirstClientMods' separate
-                // BepInEx list. Upgrade that exact version only; never remove any capability.
-                int legacyIndex = -1;
-                bool foundCapability = false;
-                for (int i = 0; i < _pinnedCaps.Length; i++)
+                // An SMC3 may also carry a strict inventory pin. Validate both before changing either.
+                ModCapabilityEntry inventory = null;
+                foreach (var cap in _pinnedCaps)
                 {
-                    var cap = _pinnedCaps[i];
                     if (!string.Equals(cap.Guid, ModConsumable.ModGuid, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (foundCapability || cap.FeatureFlags != 0 || (cap.Version != LegacySignalFlaresVersion && cap.Version != ModConsumable.ModVersion))
-                        throw new InvalidDataException($"Conflicting pinned Signal Flares capability. Migration supports {LegacySignalFlaresVersion} to {ModConsumable.ModVersion}.");
-                    foundCapability = true;
-                    if (cap.Version == "1.0.0") legacyIndex = i;
+                    if (inventory != null || cap.FeatureFlags != 0 ||
+                        (cap.Version != LegacySignalFlaresVersion && !ModConsumable.IsBoxedVersion(cap.Version)))
+                        throw new InvalidDataException("Cannot replace a conflicting pinned Signal Flares capability.");
+                    inventory = cap;
                 }
-
-                bool append = _hasPinnedModApis && !alreadyPinned;
-                if (!append && legacyIndex < 0) return false;
+                string boxedInventory = inventory != null && ModConsumable.IsBoxedVersion(inventory.Version) ? inventory.Version : null;
+                if (boxedPin != null && inventory != null && boxedPin.ModVersion != inventory.Version)
+                    throw new InvalidDataException("The saved Signal Flares catalog and inventory versions disagree; restore a matching baseline.");
+                string existing = boxedPin?.ModVersion ?? boxedInventory;
+                // Embedded derives RequiredModGuids from installed mods each start. Even an exact entry
+                // plus the legacy startup flag is not an operator decision to replace an existing boxed pin.
+                if (existing != null && operatorTarget == null && requestedVersion != null && requestedVersion != existing)
+                    throw new InvalidDataException($"Signal Flares is pinned to {existing}. After backing up the world, set SignalFlaresConsumablesTargetVersion to {requestedVersion} to migrate it.");
+                string target = operatorTarget ?? existing ?? requestedVersion ?? ModConsumable.ModVersion;
+                if (existing == ModConsumable.ModVersion && target == ModConsumable.PreviousBoxedVersion)
+                    throw new InvalidDataException("Restore the complete matching backup to roll back Signal Flares.");
+                bool append = _hasPinnedModApis && boxedPin == null;
+                if (!append && (boxedPin == null || boxedPin.ModVersion == target) &&
+                    (inventory == null || inventory.Version == target)) return false;
                 if (append && _pinnedModApis.Length >= HelloExtMsg.MaxClientModApis)
                     throw new InvalidDataException("ModApi baseline is full. Signal Flares cannot be added.");
                 if (append)
@@ -71,13 +87,14 @@ namespace SailwindCoop.WorldServer
                     Array.Resize(ref _pinnedModApis, _pinnedModApis.Length + 1);
                     _pinnedModApis[_pinnedModApis.Length - 1] = new ModRegistrationRecord
                     {
-                        ModGuid = ModConsumable.ModGuid, DisplayName = "Signal Flares", ModVersion = ModConsumable.ModVersion,
+                        ModGuid = ModConsumable.ModGuid, DisplayName = "Signal Flares", ModVersion = target,
                         ModId = ModConsumable.ModId, SchemaVersion = ModConsumable.Schema,
                         Requirement = ModRequirementPolicy.WorldCritical, ConfigFingerprint = ModConsumable.ConfigFingerprint,
                         PrefabFingerprint = ModConsumable.PrefabFingerprint,
                     };
                 }
-                if (legacyIndex >= 0) _pinnedCaps[legacyIndex].Version = ModConsumable.ModVersion;
+                else if (boxedPin != null) boxedPin.ModVersion = target;
+                if (inventory != null) inventory.Version = target;
                 SavePinnedCapabilities();
                 return true;
             }
@@ -94,20 +111,33 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
-        private bool ValidateSignalFlaresRegistration(Dictionary<string, ModRegistrationRecord> incoming, out string detail)
+        private static bool ValidateSignalFlaresRegistration(ServerConfig cfg, Dictionary<string, ModRegistrationRecord> incoming, ModCapabilityEntry[] capabilities, out string detail)
         {
             detail = "";
             if (incoming.TryGetValue(ModConsumable.ModGuid, out var row))
             {
-                if (NativeContentAdmission.LiveFlares(row)) return true;
+                if (NativeContentAdmission.LiveFlares(row))
+                {
+                    if (cfg.AddSignalFlaresConsumablesToWorld && !string.IsNullOrEmpty(cfg.SignalFlaresConsumablesTargetVersion) &&
+                        row.ModVersion != cfg.SignalFlaresConsumablesTargetVersion)
+                    {
+                        detail = "This world requires Signal Flares " + cfg.SignalFlaresConsumablesTargetVersion + ".";
+                        return false;
+                    }
+                    if (!Array.Exists(capabilities ?? Array.Empty<ModCapabilityEntry>(), cap =>
+                        string.Equals(cap?.Guid?.Trim(), ModConsumable.ModGuid, StringComparison.OrdinalIgnoreCase) &&
+                        cap.Version != row.ModVersion)) return true;
+                    detail = "Signal Flares inventory version does not match the live catalog registration.";
+                    return false;
+                }
                 // Prior visual-only clients may still join worlds without the boxed-item pin.
-                if (!_config.AddSignalFlaresConsumablesToWorld && row.SchemaVersion == 1 &&
+                if (!cfg.AddSignalFlaresConsumablesToWorld && row.SchemaVersion == 1 &&
                     row.Requirement == ModRequirementPolicy.ClientOptional &&
                     string.Equals(row.ModVersion, LegacySignalFlaresVersion, StringComparison.Ordinal))
                     return true; // An existing WorldCritical pin is always checked by the caller.
             }
-            else if (!_config.AddSignalFlaresConsumablesToWorld) return true;
-            detail = $"Signal Flares requires {ModConsumable.ModVersion} for boxed items (WorldCritical, schema {ModConsumable.Schema}).";
+            else if (!cfg.AddSignalFlaresConsumablesToWorld) return true;
+            detail = $"Signal Flares requires {ModConsumable.SupportedVersions} for boxed items (WorldCritical, schema {ModConsumable.Schema}).";
             return false;
         }
 

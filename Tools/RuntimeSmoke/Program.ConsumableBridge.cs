@@ -355,21 +355,47 @@ internal static partial class Program
                 "registration without RegisterConsumablePrefabs must not advertise stock on a real built plugin");
         }));
 
-        Test("Signal Flares release version is independent of wire schema", () =>
+        Test("Signal Flares release versions share only the reviewed schema-2 catalog", () => WithRuntimeAssembly(asm =>
         {
-            using (var asm = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+            const string guid = "com.pander33.sailwind.signalflares";
+            var runtime = asm.GetType("SailwindCoop.ModApi.ModApiRuntime", true);
+            var fingerprint = runtime.GetMethod("ConsumableFingerprint", V5Static);
+            var policy = fingerprint.GetParameters()[3].ParameterType;
+            uint Fingerprint(string v, ushort schema, byte req, uint config) =>
+                (uint)fingerprint.Invoke(null, new object[] { guid, v, schema, Enum.ToObject(policy, req), config });
+            foreach (string version in new[] { "1.1.0", "1.1.1" })
+                Assert(Fingerprint(version, 2, 2, 0x53460208u) == 0x5FF05FF7u &&
+                    Fingerprint(version, 1, 2, 0x53460208u) == 0 && Fingerprint(version, 2, 0, 0x53460208u) == 0 &&
+                    Fingerprint(version, 2, 2, 123u) == 0, "exact schema/config/requirement for " + version);
+            var vendor = runtime.GetMethod("VendorReleaseMatches", V5Static);
+            bool Owns(string r, Version meta, Version dll) => (bool)vendor.Invoke(null, new object[] { r, meta, dll });
+            foreach (string v in new[] { "1.1.0", "1.1.1" })
             {
-                var definition = asm.MainModule.Types.Single(t => t.Name == "ModConsumable");
-                Assert((string)definition.Fields.Single(f => f.Name == "ModVersion").Constant == "1.1.0" &&
-                       (ushort)definition.Fields.Single(f => f.Name == "Schema").Constant == 2,
-                    "Signal Flares 1.1.0 must keep the boxed-item wire schema 2");
-                var fingerprint = asm.MainModule.Types.Single(t => t.Name == "ModApiRuntime")
-                    .Methods.Single(m => m.Name == "ConsumableFingerprint");
-                Assert(fingerprint.Parameters[1].Name == "version" &&
-                       fingerprint.Body.Instructions.Any(i => i.Operand is string version && version == "1.1.0"),
-                    "client fingerprint must be stamped for the release only");
+                var otherPatch = v == "1.1.0" ? "1.1.1" : "1.1.0";
+                Assert(Owns(v, new Version(v), new Version(v + ".0")) &&
+                    !Owns(v, new Version(otherPatch), new Version(v + ".0")) &&
+                    !Owns(v, new Version(v), new Version(otherPatch + ".0")) &&
+                    !Owns(v, new Version(v), new Version(v + ".1")) && !Owns(v, null, null),
+                    "registered, plugin and CLR assembly versions must describe the same reviewed package: " + v);
             }
-        });
+            Assert(!Owns("1.1.2", new Version("1.1.2"), new Version("1.1.2.0")), "no blanket patch compatibility");
+            foreach (string other in new[] { null, "1.0.0", "1.1.2", "1.1.1.0", "1.1.1-preview" })
+                Assert(Fingerprint(other, 2, 2, 0x53460208u) == 0, "unknown release " + other);
+        }));
+
+        Test("Signal Flares public bridge rejects missing stock without entering Unity", () => WithRuntimeAssembly(asm =>
+        {
+            const string guid = "com.pander33.sailwind.signalflares";
+            var bridge = asm.GetType("SailwindCoop.ModApi.CoopModApiBridgeEntry", true);
+            var bind = bridge.GetMethod("RegisterConsumablePrefabs");
+            Type item = bind.GetParameters()[1].ParameterType.GetElementType();
+            bool Bind(Array stock) => (bool)bind.Invoke(null, new object[] { guid, stock });
+            Assert(!Bind(null) && !Bind(Array.CreateInstance(item, 8)), "unregistered stock is not a Unity lookup");
+            bridge.GetMethod("RegisterMod").Invoke(null, new object[] { guid, "Flares", "1.1.1", (ushort)2, (byte)2, 0x53460208u });
+            foreach (int length in new[] { 0, 7, 8, 9 })
+                Assert(!Bind(Array.CreateInstance(item, length)), "incomplete stock of length " + length);
+            Assert(!Bind(null), "null stock after registration");
+        }));
 
         Test("Consumable bridge: receipts and direct native projection wired", () =>
         {

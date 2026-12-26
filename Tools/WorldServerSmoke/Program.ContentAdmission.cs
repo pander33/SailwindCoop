@@ -70,6 +70,9 @@ internal static partial class Program
                 finally { host.SimulateCrashDispose(); }
             }
         });
+        Test("Content admission: Signal Flares reviewed patch and historical strict inventories", TestSignalFlaresReleasePins);
+        Test("Signal Flares exact boxed pin survives config removal and owner change", TestSignalFlaresStickyCatalog);
+        Test("Signal Flares refuses contradictory historical catalog and inventory", TestSignalFlaresMixedBaseline);
         Test("Content admission: Signal Flares declaration alone cannot enable supplies", () =>
         {
             var cfg = new ServerConfig { AddSignalFlaresConsumablesToWorld = true };
