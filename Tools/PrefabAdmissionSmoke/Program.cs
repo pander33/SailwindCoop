@@ -80,6 +80,23 @@ internal static class Program
             return rows.Length==1&&rows[0].Key==mod&&SharedPrefabRegistry.LegacyCatalog(mod,out var fp)&&fp==rows[0].Value&&
                 SharedPrefabRegistry.ImportedLegacyMaps(new[]{1,830}).Length==0;
         });
+        Check("host departure restores all siblings only for a used legacy owner, atomically",()=>{
+            var a=Item("Compass",840);var b=Item("Clock",841);var unrelated=Item("Other mod",842);
+            if(Map(mod,a,b)==0||Map("fixture.unused",unrelated)==0)return false;
+            var approval=SharedPrefabRegistry.CaptureHostThisGamePrefabApproval(PrefabsDirectory.instance,new[]{840},
+                new System.Collections.Generic.Dictionary<int,string>());
+            if(!approval.Bindings.Select(x=>x.Id).SequenceEqual(new[]{840,841}))return false;
+            var title=PrefabsDirectory.instance=new PrefabsDirectory();
+            var blocker=Item("Foreign",841);title.directory[841]=blocker;
+            bool Refuses(){try{SharedPrefabRegistry.ReapplyHostThisGamePrefabApproval(approval,title);return false;}
+                catch(System.IO.InvalidDataException){return true;}}
+            if(!Refuses()||title.directory[840]!=null||title.directory[841]!=blocker)return false;
+            title.directory[841]=null;var saved=b.Save;b.Save=null;
+            if(!Refuses()||title.directory[840]!=null)return false;b.Save=saved;
+            SharedPrefabRegistry.ReapplyHostThisGamePrefabApproval(approval,title);
+            return title.directory[840]==a&&title.directory[841]==b&&title.directory[842]==null&&
+                SharedPrefabRegistry.LegacyCatalog(mod,out var fp)&&fp!=0;
+        });
         Check("idempotent exact registration",()=>{var row=Item("Known",835); uint fp=Map(mod,row);return fp!=0&&Map(mod,row)==fp;});
         Check("cross-owner conflict rolls back valid first row",()=>{
             var orig=Item("Old",835); if (Map(mod,orig)==0) return false;

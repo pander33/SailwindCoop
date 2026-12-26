@@ -63,14 +63,23 @@ namespace SailwindCoop.Sync
         {
             if (directory == null || directory.directory == null || requested == null || expectedWorldContent == null)
                 throw HostPrefabChanged();
+            // A saved numeric item proves ownership only for its registered package. The package's
+            // fingerprint includes all sibling IDs, even siblings absent from this particular save.
+            var included = new HashSet<int>(requested);
+            var neededOwners = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (int id in included)
+                if (Bindings.TryGetValue(id, out var binding) && !binding.WorldContent) neededOwners.Add(binding.Owner);
+            foreach (var pair in Bindings)
+                if (!pair.Value.WorldContent && neededOwners.Contains(pair.Value.Owner)) included.Add(pair.Key);
+            included.UnionWith(expectedWorldContent.Keys);
             var bindings = new List<HostThisGamePrefabBinding>();
-            foreach (int id in requested.Concat(expectedWorldContent.Keys).Distinct().OrderBy(id => id))
+            foreach (int id in included.OrderBy(id => id))
             {
                 if (id <= 0) throw HostPrefabChanged();
                 expectedWorldContent.TryGetValue(id, out string expectedOwner);
                 if (!CustomPrefabsByIndex.TryGetValue(id, out var template))
                 {
-                    if (expectedOwner != null) throw HostPrefabChanged();
+                    if (expectedOwner != null || Bindings.ContainsKey(id)) throw HostPrefabChanged();
                     // Vanilla or externally registered native rows are not ours to restore.
                     // The title's strict native validation will still require their real bindings.
                     continue;
