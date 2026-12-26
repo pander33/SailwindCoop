@@ -82,6 +82,7 @@ function Write-WindowsLinuxTarGz([string]$source, [string]$target) {
     }
 }
 
+. (Join-Path $PSScriptRoot 'New-CheckedReleaseArchive.ps1')
 $repo = Split-Path -Parent $PSScriptRoot
 $serverProj = Join-Path (Join-Path $repo 'Server') 'SailwindCoop.Server.csproj'
 $worldMapPluginProj = Join-Path (Join-Path (Join-Path $repo 'ServerPlugins') 'WorldMap') 'SailwindWorldMap.ServerPlugin.csproj'
@@ -246,26 +247,23 @@ else {
     $ext = if ($Format -eq 'TarGz') { '.tar.gz' } else { '.zip' }
     $archiveName = "SailwindCoop-Server-$resolvedVersion-$suffix$ext"
     $archivePath = Join-Path $outDir $archiveName
-    if (Test-Path -LiteralPath $archivePath) { Remove-Item -LiteralPath $archivePath -Force }
-
-    if ($Format -eq 'TarGz' -and $runtimeLabel.StartsWith('linux-', [StringComparison]::OrdinalIgnoreCase) -and
-        [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Windows)) {
-        Write-WindowsLinuxTarGz $stageDir $archivePath
-    }
-    elseif ($Format -eq 'TarGz') {
-        if (-not (Get-Command tar -ErrorAction SilentlyContinue)) {
-            Fail "tar executable not found in PATH; cannot create $archiveName"
+    $identity = Join-Path $PSScriptRoot 'check-release-identity.ps1'
+    New-CheckedReleaseArchive $archivePath {
+        param($candidate)
+        if ($Format -eq 'TarGz' -and $runtimeLabel.StartsWith('linux-', [StringComparison]::OrdinalIgnoreCase) -and
+            [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Windows)) {
+            Write-WindowsLinuxTarGz $stageDir $candidate
         }
-        $global:LASTEXITCODE = 0
-        & tar -czf $archivePath -C $stageDir .
-        if ($LASTEXITCODE -ne 0) {
-            Fail "tar failed with exit code $LASTEXITCODE"
+        elseif ($Format -eq 'TarGz') {
+            if (-not (Get-Command tar -ErrorAction SilentlyContinue)) { Fail "tar executable not found; cannot create $archiveName" }
+            & tar -czf $candidate -C $stageDir .
+            if ($LASTEXITCODE -ne 0) { Fail "tar failed with exit code $LASTEXITCODE" }
         }
+        else { [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $candidate) }
+    } {
+        param($candidate)
+        & $identity -Mode Record -Role server -Archive $candidate
     }
-    else {
-        [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $archivePath)
-    }
-
     $shaLower = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
     $checksumLine = "$shaLower  $archiveName`n"
     [System.IO.File]::WriteAllText("$archivePath.sha256", $checksumLine, [System.Text.UTF8Encoding]::new($false))

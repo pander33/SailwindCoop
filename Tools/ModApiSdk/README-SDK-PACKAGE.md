@@ -133,6 +133,10 @@ This is the same WorldServer timeline used by Co-op interpolation, not UTC or
 Unity wall-clock time. Missing Co-op, older Co-op runtimes without the clock
 entry, and worlds that are not yet published or synchronized return false and
 zero. Keep Solo behavior separate. A timestamp confers no write authority.
+If a short-lived effect can outlive a reconnect in the state store, stamp it with
+`TryGetNetworkRunTimeMs(out Guid run, out long tickMs)`. Only compare samples with
+the same nonempty WorldServer run. Skip unverifiable legacy replays; never substitute
+the sender's or receiver's UTC. This optional query does not change any wire schema.
 For a countdown that follows sleep or skipped days, use the separate optional
 `TryGetSharedGameHours` rather than network milliseconds or the local sun. It
 returns the latest confirmed global calendar used by bound-state catch-up.

@@ -31,6 +31,10 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      - name: Regression-test archive identity checks
+        shell: pwsh
+        run: pwsh -NoProfile -File Tools/ReleaseIdentitySmoke.ps1
+
       - name: Run WorldServerSmoke gate
         run: dotnet run --project Tools/WorldServerSmoke/WorldServerSmoke.csproj -c Release --nologo
 
@@ -105,12 +109,41 @@ jobs:
             "SailwindCoop-Server-$v-linux-x64-selfcontained.tar.gz",
             "SailwindCoop-Server-$v-linux-arm64-selfcontained.tar.gz"
           )) {
-            if (-not ($sums | Where-Object { $_ -match "^[0-9a-f]{64}\s+\*?$([regex]::Escape($f))$" })) {
-              throw "Missing checksum entry for $f in $sumsPath"
+            $file = Join-Path $out $f
+            $digest = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            $entries = @($sums | Where-Object { $_ -match "^[0-9a-f]{64}\s+\*?$([regex]::Escape($f))$" })
+            if ($entries.Length -ne 1 -or $entries[0].Substring(0,64) -cne $digest) {
+              throw "Missing, duplicate or wrong checksum for $f in $sumsPath"
             }
+            & ./Tools/check-release-identity.ps1 -Mode Verify -Role server -Archive $file
           }
           Write-Host "Verified all 3 archives and SHA256SUMS:"
           $sums | ForEach-Object { Write-Host "  $_" }
+
+      # Linux runners have no licensed game assemblies. The maintainer attaches the actual Full
+      # client ZIP and the packer-generated identity sidecar first; absence is a publication block.
+      - name: Require matching pinned client before publishing any server
+        if: startsWith(github.ref, 'refs/tags/') || inputs.publish == true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          $releaseCommit = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:RELEASE_TAG" --jq .sha
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve release tag commit' }
+          $checkoutCommit = git rev-parse --verify 'HEAD^{commit}'
+          if ($LASTEXITCODE -ne 0 -or $releaseCommit -cne $checkoutCommit) { throw 'Checkout does not match the actual release tag commit' }
+          $dir = Join-Path $env:RUNNER_TEMP 'release-client'
+          if ((Get-Content -Raw -LiteralPath Plugin.cs) -notmatch 'public const string Version = "(\d+\.\d+\.\d+)"') { throw 'No client version' }
+          $name = "SailwindCoop-$($Matches[1]).zip"
+          gh release download $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --dir $dir --pattern $name --pattern "$name.identity.json"
+          if ($LASTEXITCODE -ne 0) { throw "Attach $name and its .identity.json to this release (draft is fine), then rerun" }
+          $client = Join-Path $dir $name
+          foreach ($suffix in 'win-x64-selfcontained.zip','linux-x64-selfcontained.tar.gz','linux-arm64-selfcontained.tar.gz') {
+            $server = Join-Path 'dist/server' "SailwindCoop-Server-$env:RELEASE_VERSION-$suffix"
+            & ./Tools/check-release-identity.ps1 -Mode Pair -Archive $client -ServerArchive $server
+          }
 
       - name: Upload GitHub Release assets
         if: startsWith(github.ref, 'refs/tags/') || inputs.publish == true

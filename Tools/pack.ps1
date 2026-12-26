@@ -47,6 +47,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+. (Join-Path $PSScriptRoot 'New-CheckedReleaseArchive.ps1')
 $repo = Split-Path -Parent $PSScriptRoot
 $dist = if ($OutputDirectory) { [System.IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $repo 'dist' }
 if ($PublishedArchive) { $PublishedArchive = [System.IO.Path]::GetFullPath($PublishedArchive) }
@@ -181,6 +182,7 @@ function Pack([string]$name) {
         # by the pinned one below like in any other build.
         $unpacked = Join-Path $dist 'stage\published'
         $pluginFolder = PublishedPluginFolder $PublishedArchive $unpacked
+        $publishedDllHash = (Get-FileHash -LiteralPath (Join-Path $pluginFolder 'SailwindCoop.dll') -Algorithm SHA256).Hash
         Copy-Item (Join-Path $pluginFolder '*') $stage -Recurse -Force
         Remove-Item $unpacked -Recurse -Force
         $publishedManifest = Get-Content (Join-Path $stage 'manifest.json') -Raw | ConvertFrom-Json
@@ -245,9 +247,16 @@ function Pack([string]$name) {
 
     $archiveName = if ($name -eq 'Full') { "SailwindCoop-$version.zip" } else { "SailwindCoop-$version-thunderstore.zip" }
     $zip = Join-Path $dist $archiveName
-    if (Test-Path $zip) { Remove-Item $zip -Force }
-    # CreateFromDirectory also includes the loader's hidden .doorstop_version file.
-    [System.IO.Compression.ZipFile]::CreateFromDirectory($archiveStage, $zip)
+    $identity = Join-Path $PSScriptRoot 'check-release-identity.ps1'
+    New-CheckedReleaseArchive $zip {
+        param($candidate)
+        # Includes the loader's hidden .doorstop_version file.
+        [System.IO.Compression.ZipFile]::CreateFromDirectory($archiveStage, $candidate)
+    } {
+        param($candidate)
+        if ($PublishedArchive) { & $identity -Mode Preserve -Archive $candidate -PublishedPluginHash $publishedDllHash }
+        else { & $identity -Mode Record -Role client -Archive $candidate }
+    } ([bool]$PublishedArchive)
     Write-Host ("   " + $zip + "  " + [math]::Round((Get-Item $zip).Length / 1MB, 1) + " MB")
     Get-ChildItem $archiveStage -Recurse -File | ForEach-Object { Write-Host ("     " + $_.FullName.Substring($archiveStage.Length + 1)) }
 }
@@ -273,5 +282,14 @@ if ($Edition -eq 'Server') {
 else {
     $editions = if ($Edition -eq 'All') { 'Thunderstore', 'Full' } else { , $Edition }
     foreach ($name in $editions) { Pack $name }
-    if ($IncludeServer) { PackServer }
+    if ($IncludeServer) {
+        PackServer
+        $suffix = if ($ServerSelfContained) { "$ServerRuntime-selfcontained" } else { $ServerRuntime }
+        $ext = if ($ServerFormat -eq 'TarGz') { '.tar.gz' } else { '.zip' }
+        $server = Join-Path $dist "SailwindCoop-Server-$version-$suffix$ext"
+        foreach ($name in $editions) {
+            $clientName = if ($name -eq 'Full') { "SailwindCoop-$version.zip" } else { "SailwindCoop-$version-thunderstore.zip" }
+            & (Join-Path $PSScriptRoot 'check-release-identity.ps1') -Mode Pair -Archive (Join-Path $dist $clientName) -ServerArchive $server
+        }
+    }
 }
