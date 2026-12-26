@@ -313,6 +313,19 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        // CrewMutation is a legacy outer kind. These appended admin-only fact subtypes
+        // must still elect a physical downgrade fence before any durable frame is written.
+        internal static DurableWorldFeatures RequiredFeatureFor(WalRecord record)
+        {
+            if (record != null && record.OpKind == (ushort)WalOpKind.CrewMutation && record.Facts != null && record.Facts.Length >= 2 && record.Facts[0] == 11 &&
+                record.Facts[1] >= 60 && record.Facts[1] <= 62)
+            {
+                // 60 = item spawn batch, 61 = vessel spawn, 62 reserved for quarantine.
+                return DurableWorldFeatures.AdminWorkbenchV1;
+            }
+            return RequiredFeatureFor((WalOpKind)(record?.OpKind ?? 0));
+        }
+
         internal WalRecoveryFailure RecoveryFailure => _recoveryFailure;
         internal Action AfterFrameFlushForTest { get; set; }
 
@@ -389,7 +402,7 @@ namespace SailwindCoop.WorldServer
         {
             EnsureCheckpointable();
             if (record == null) throw new ArgumentNullException(nameof(record));
-            var required = RequiredFeatureFor((WalOpKind)record.OpKind);
+            var required = RequiredFeatureFor(record);
             // The dice engine refuses new stakes by the command gate; the journal cannot tell them from a settlement.
             if (required != DurableWorldFeatures.None && !(record.OpKind == (ushort)WalOpKind.DiceMatchV1
                 ? CanSettleDurableFeature(required) : CanWriteDurableFeature(required)))
@@ -604,7 +617,7 @@ namespace SailwindCoop.WorldServer
         {
             var needed = DurableWorldFeatures.None;
             foreach (var record in records)
-                needed |= RequiredFeatureFor((WalOpKind)record.OpKind) & DurableWorldLayout.Promotable;
+                needed |= RequiredFeatureFor(record) & DurableWorldLayout.Promotable;
             if (needed == DurableWorldFeatures.None) return;
             var features = DurableWorldLayout.Decode(CheckpointWriter.ReadVerifiedDurableCommandMarker(worldDir));
             if ((features & needed) != needed)

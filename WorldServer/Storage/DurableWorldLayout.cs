@@ -97,6 +97,8 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("Atomic seal needs the native consumption layout.");
             if ((features & DurableWorldFeatures.DiceMatchesV1) != 0 && (features & DurableWorldFeatures.AtomicIntentV1) != 0)
                 throw new InvalidDataException("Durable dice matches and the experimental intent layout cannot share a writer.");
+            if ((features & DurableWorldFeatures.AdminWorkbenchV1) != 0 && (features & DurableWorldFeatures.AtomicIntentV1) != 0)
+                throw new InvalidDataException("Admin workbench mutations and the experimental intent layout cannot share a writer.");
             if ((features & (DurableWorldFeatures.AtomicCatalogClosureV1 | DurableWorldFeatures.PaidVesselServiceV1)) != 0 &&
                     (features & DurableWorldFeatures.AtomicIntentV1) == 0 ||
                 (features & (DurableWorldFeatures.NativeShelfCheckoutV1 | DurableWorldFeatures.AtomicIntentV1)) != 0 &&

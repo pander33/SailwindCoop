@@ -306,6 +306,10 @@ internal static partial class Program
         Test("Dedicated non-leader admin debug commands", () => TestNonLeaderAdminDebugCommands(tempRoot));
         Test("Admin workbench contract authority and replay", () => TestAdminWorkbenchContract(tempRoot));
         Test("Admin workbench strict inner wire", TestAdminWorkbenchWire);
+        Test("Admin workbench negotiated packet authority", () => TestAdminWorkbenchPacketAuthority(tempRoot));
+        Test("Admin workbench physical downgrade fence", () => TestAdminWorkbenchDurableFence(tempRoot));
+        string oldWorkbenchReader = Environment.GetEnvironmentVariable("SAILWIND_ADMIN_BASELINE_DLL");
+        if (!string.IsNullOrEmpty(oldWorkbenchReader)) Test("Admin workbench old reader refusal", () => TestAdminWorkbenchOldReader(tempRoot, oldWorkbenchReader));
         Test("Dedicated disconnected player needs stay frozen", () => TestDisconnectedPlayerNeedsFrozen(tempRoot));
         Test("Dedicated clean disconnect applies the last needs on real UDP", () => TestCharacterDepartureSnapshot(tempRoot));
         Test("Dedicated operator-pinned World Content catalog and transactions", () => TestWorldContentCatalog(tempRoot));

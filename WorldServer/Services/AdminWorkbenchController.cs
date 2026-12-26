@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
 using SailwindCoop.Net;
 
 namespace SailwindCoop.WorldServer
@@ -10,7 +11,7 @@ namespace SailwindCoop.WorldServer
     internal sealed class AdminWorkbenchController
     {
         internal const long PreviewLifetimeMs = 30_000, ReceiptLifetimeMs = 10*60_000;
-        private const int MaxOperations = 4096, MaxActivePreviewsPerActor = 8;
+        private const int MaxOperations = 2048, MaxActivePreviewsPerActor = 8, MaxActivePreviews = 64;
         private readonly AdminWorkbenchRegistry _registry;
         private readonly Guid _run = Guid.NewGuid();
         private readonly Dictionary<Guid, Operation> _operations = new Dictionary<Guid, Operation>();
@@ -22,6 +23,7 @@ namespace SailwindCoop.WorldServer
             public string Key;
             public WorldClientSession Session;
             public AdminWorkbenchRequest Request;
+            public byte[] Fingerprint;
             public AdminWorkbenchRole Role;
             public bool Lab;
             public ulong Acl;
@@ -52,6 +54,7 @@ namespace SailwindCoop.WorldServer
             }
             AdminWorkbenchReply Result(AdminWorkbenchCode code, string message) => Finish(new AdminWorkbenchReply(code,message));
 
+            if (r == null) return new AdminWorkbenchReply(AdminWorkbenchCode.Invalid, "Invalid request.");
             if (!AdminWorkbenchWire.IsValidRequest(r)) return Result(AdminWorkbenchCode.Invalid, "Invalid request.");
             if (session == null || role == AdminWorkbenchRole.None || session.PlayerId == Guid.Empty || string.IsNullOrEmpty(session.IdentityPubKeyHex))
                 return Result(AdminWorkbenchCode.Denied, "Admin privileges required.");
@@ -119,14 +122,15 @@ namespace SailwindCoop.WorldServer
                 if (previous != null)
                 {
                     if (previous.Terminal?.Code == AdminWorkbenchCode.Unknown) return Finish(previous.Terminal, previous.Preview);
-                    if (!previous.Request.Payload.SequenceEqual(r.Payload))
+                    if (!previous.Fingerprint.SequenceEqual(Fingerprint(r.Payload)))
                         return Result(AdminWorkbenchCode.Conflict, "Operation ID already has a different intent.");
                     if (previous.Terminal != null) return Finish(previous.Terminal, previous.Preview);
                     if (!SamePreview(previous, session, role, lab, acl))
                         return Result(AdminWorkbenchCode.Conflict, "Preview no longer belongs to this grant.");
                     return Finish(previous.PreviewReply, previous.Preview);
                 }
-                if (_operations.Count >= MaxOperations || _operations.Values.Count(o => o.Terminal == null && SameActor(o, session)) >= MaxActivePreviewsPerActor)
+                if (_operations.Count >= MaxOperations || _operations.Values.Count(o => o.Terminal == null) >= MaxActivePreviews ||
+                    _operations.Values.Count(o => o.Terminal == null && SameActor(o, session)) >= MaxActivePreviewsPerActor)
                     return Result(AdminWorkbenchCode.Expired, "Workbench operation budget exhausted or too many open previews.");
                 try
                 {
@@ -137,7 +141,7 @@ namespace SailwindCoop.WorldServer
                     var preview = Finish(prepared.Reply, previewId);
                     if (preview.Code != AdminWorkbenchCode.Prepared) { preview.PreviewId = Guid.Empty; return preview; }
                     var op = new Operation { Actor=session.PlayerId, Key=session.IdentityPubKeyHex, Session=session,
-                        Request=frozen, Preview=previewId, Role=role, Lab=lab, Acl=acl, Expires=now+PreviewLifetimeMs,
+                        Request=frozen, Fingerprint=Fingerprint(frozen.Payload), Preview=previewId, Role=role, Lab=lab, Acl=acl, Expires=now+PreviewLifetimeMs,
                         State=prepared.State, PreviewReply=CloneReply(prepared.Reply) };
                     _operations.Add(r.OperationId,op);
                     return preview;
@@ -170,6 +174,7 @@ namespace SailwindCoop.WorldServer
                 outcome = Finish(previous.Terminal, previous.Preview);
             }
             previous.Terminal = CloneReply(outcome);
+            previous.Request.Payload = Array.Empty<byte>();
             // Deliberately omit payloads, names, arbitrary handler text and transport addresses.
             try { _audit?.Invoke("Workbench " + r.ActionId + " actor=" + session.PlayerId.ToString("N") +
                 " operation=" + r.OperationId.ToString("N") + " result=" + outcome.Code); } catch { }
@@ -196,12 +201,18 @@ namespace SailwindCoop.WorldServer
             op.State = null;
             op.Session = null;
             op.PreviewReply = null;
+            op.Request.Payload = Array.Empty<byte>();
             op.Terminal = new AdminWorkbenchReply(AdminWorkbenchCode.Expired, "Preview expired; obtain a new one.");
         }
         private static bool Fits(AdminWorkbenchReply r)
         {
             try { AdminWorkbenchWire.PackReply(r); return true; }
             catch (Exception) { return false; }
+        }
+        private static byte[] Fingerprint(byte[] payload)
+        {
+            using var sha = SHA256.Create();
+            return sha.ComputeHash(payload);
         }
         private static byte[] CloneBytes(byte[] b) => b == null || b.Length == 0 ? Array.Empty<byte>() : (byte[])b.Clone();
         private static AdminWorkbenchRequest CloneRequest(AdminWorkbenchRequest r) => new AdminWorkbenchRequest {
