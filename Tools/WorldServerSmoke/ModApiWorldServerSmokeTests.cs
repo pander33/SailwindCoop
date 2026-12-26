@@ -2152,6 +2152,16 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
             ModFeatures = leaderA.ModFeatures,
         };
         var peers = new[] { leaderA, leaderB };
+        var tarpRoutes = new Dictionary<ushort,uint>();
+        foreach (var p in peers)
+        {
+            ushort index = (ushort)(30+p.BubbleId);
+            var v = new VesselRecord { VesselId=Guid.NewGuid(), OwnerCrewId=Guid.NewGuid(), BoatIndex=index };
+            db.Vessels.Add(v.VesselId,v); db.VesselByBoatIndex[index]=v.VesselId; tarpRoutes[index]=p.BubbleId;
+        }
+        void Route(ServerModCompatCoordinator compat) => compat.OnActiveBubblesChanged(new uint[]{1,2},
+            null,transport,peers,boatRoutes:tarpRoutes);
+        Route(coord);
 
         // Once published, SailPaint & SailDamage baselines DO emit and survive reload
         Assert(coord.HandleModMessage(new SailPaintMsg { Key = "mast:0", Paint = "blue" }, leaderA, transport, peers), "SailPaint accepted");
@@ -2163,7 +2173,7 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
 
         // 2. Climate enforces IsEconomyAuthoritySender
         coord.SetPrimaryEconomyLeader(leaderA.NetId);
-        var climateMsg = new ClimateStateMsg { Day = 2, Tick = 100L, Cells = Array.Empty<ClimateCellState>(), PressureSystems = Array.Empty<Vector3>() };
+        var climateMsg = new ClimateStateMsg { Day = db.GameDay, Tick = 100L, Cells = Array.Empty<ClimateCellState>(), PressureSystems = Array.Empty<Vector3>() };
         Assert(!coord.HandleModMessage(climateMsg, leaderB, transport, peers), "Non-economy leaderB must not publish Climate");
         Assert(coord.HandleModMessage(climateMsg, leaderA, transport, peers), "Primary economy leaderA must publish Climate");
 
@@ -2184,10 +2194,10 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
         Assert(fbA.Boats[0].SceneIndex == 1 && fbB.Boats[0].SceneIndex == 2, "FishingBoats must isolate per bubble");
 
         // 5. Multi-bubble Pet, Tarp, Clothesline + ItemDetails (Hammock & OvenDoor) persistence across reload
-        Assert(coord.HandleModMessage(new PetStateMsg { Data = new byte[] { 1, 0xAA, 0x11 } }, leaderA, transport, peers), "Pet A");
-        Assert(coord.HandleModMessage(new PetStateMsg { Data = new byte[] { 1, 0xBB, 0x22 } }, leaderB, transport, peers), "Pet B");
-        Assert(coord.HandleModMessage(new TarpStateMsg { Payload = "tarp-bubble-A" }, leaderA, transport, peers), "Tarp A");
-        Assert(coord.HandleModMessage(new TarpStateMsg { Payload = "tarp-bubble-B" }, leaderB, transport, peers), "Tarp B");
+        Assert(coord.HandleModMessage(new PetStateMsg { Data = PetWorld(31,65) }, leaderA, transport, peers), "Pet A");
+        Assert(coord.HandleModMessage(new PetStateMsg { Data = PetWorld(32,66) }, leaderB, transport, peers), "Pet B");
+        Assert(coord.HandleModMessage(new TarpStateMsg { Payload = TarpWorld(TarpShape(31,0,"tarp-bubble-A")) }, leaderA, transport, peers), "Tarp A");
+        Assert(coord.HandleModMessage(new TarpStateMsg { Payload = TarpWorld(TarpShape(32,0,"tarp-bubble-B")) }, leaderB, transport, peers), "Tarp B");
         Assert(coord.HandleModMessage(new ClotheslineStateMsg { Lines = new[] { new ClotheslineStateMsg.Line { HookA = 10, HookB = 11, Items = Array.Empty<ClotheslineStateMsg.Hung>() } } }, leaderA, transport, peers), "Clothesline A");
         Assert(coord.HandleModMessage(new ClotheslineStateMsg { Lines = new[] { new ClotheslineStateMsg.Line { HookA = 20, HookB = 21, Items = Array.Empty<ClotheslineStateMsg.Hung>() } } }, leaderB, transport, peers), "Clothesline B");
 
@@ -2198,12 +2208,13 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
 
         // Reload coordinator from database sidecars
         var reloaded = new ServerModCompatCoordinator(db, cfg);
+        Route(reloaded);
         var petA = reloaded.BuildBaselineMessages(ModFeatures.FurstMate, Guid.Empty, 1u).Select(b => b.Message).OfType<PetStateMsg>().Single();
         var petB = reloaded.BuildBaselineMessages(ModFeatures.FurstMate, Guid.Empty, 2u).Select(b => b.Message).OfType<PetStateMsg>().Single();
-        Assert(petA.Data[1] == 0xAA && petB.Data[1] == 0xBB, "Multi-bubble Pet sidecar v2 must survive reload");
+        Assert(petA.Data.SequenceEqual(PetWorld(31,65)) && petB.Data.SequenceEqual(PetWorld(32,66)), "Distinct vessel pet snapshots must survive reload");
         var tarpA = reloaded.BuildBaselineMessages(ModFeatures.TentandPlank, Guid.Empty, 1u).Select(b => b.Message).OfType<TarpStateMsg>().Single();
         var tarpB = reloaded.BuildBaselineMessages(ModFeatures.TentandPlank, Guid.Empty, 2u).Select(b => b.Message).OfType<TarpStateMsg>().Single();
-        Assert(tarpA.Payload == "tarp-bubble-A" && tarpB.Payload == "tarp-bubble-B", "Multi-bubble Tarp sidecar v2 must survive reload");
+        Assert(tarpA.Payload.Contains("tarp-bubble-A") && tarpB.Payload.Contains("tarp-bubble-B"), "Distinct vessel tarp sets must survive reload");
         var clMerged = reloaded.BuildBaselineMessages(ModFeatures.Clothesline, Guid.Empty, 0u).Select(b => b.Message).OfType<ClotheslineStateMsg>().Single();
         Assert(clMerged.Lines.Length == 2, "Merged Clothesline sidecar must preserve lines from both bubbles (got " + clMerged.Lines.Length + ")");
         Assert(!reloaded.BuildBaselineMessages(ModFeatures.BetterNpcBoats, Guid.Empty, 1u).Any(b => b.Message is FishingBoatStateMsg),

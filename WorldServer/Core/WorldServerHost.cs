@@ -611,6 +611,7 @@ namespace SailwindCoop.WorldServer
                     SharedCatalogRequires = SharedCatalogRequires,
                     IsWorldHost = id => id != Guid.Empty && id == EmbeddedOwnerPlayerId,
                 };
+                ModCompat.ReportStableScopeWarnings();
                 if (!offlineMaintenanceMode && Config.AtomicNativeShipyard &&
                     (!ModCompat.SupportsVanillaWarehouseStockFence || Config.AuthoritativeCargoTrade || Config.OwnerBoundFinancedCargo))
                     throw new InvalidDataException("AtomicNativeShipyard requires a vanilla world without alternate economy rules.");
@@ -725,6 +726,7 @@ namespace SailwindCoop.WorldServer
                     Database.TimeOfDay = _clockProjection = (float)nextHour;
                     _clockRemainder = nextHour - _clockProjection;
                     Database.GameDay++;
+                    RefreshClimateCalendar(prevDay);
                     _clockProjectionDay = Database.GameDay;
                     AdvanceMissionTimers(prevDay);
                     AdvanceCargoStorageAge(prevDay);

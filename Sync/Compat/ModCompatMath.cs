@@ -8,6 +8,8 @@ namespace SailwindCoop.Sync
     internal struct TarpRecordView
     {
         public int Ship;
+        public string Colour;
+        public bool Nailed;
         public float Wear;
         public float[] Corners;
         public float[] Turns;
@@ -25,7 +27,7 @@ namespace SailwindCoop.Sync
 
         public static bool SameRecord(TarpRecordView a, TarpRecordView b)
         {
-            if (a.Ship != b.Ship) return false;
+            if (a.Ship != b.Ship || a.Nailed!=b.Nailed || !string.Equals(a.Colour,b.Colour,StringComparison.Ordinal)) return false;
             if (Math.Abs(a.Wear - b.Wear) > WearTolerance) return false;
             if (a.Corners == null || b.Corners == null || a.Corners.Length != b.Corners.Length) return false;
             for (int i = 0; i < a.Corners.Length; i++)

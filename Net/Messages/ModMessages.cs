@@ -201,6 +201,14 @@ namespace SailwindCoop.Net
     {
         public long Tick;
         public int Day;
+        internal const ModFeatures LeaseFeature = ModFeatures.Climate | ModFeatures.ClimateWriterLease;
+        // A pre-grant server forwards independent sender uptimes. Its authenticated pushes
+        // must not be fenced by the previous writer's tick after an ordinary handover.
+        internal bool CanReceiveAfter(long observed,bool negotiated,bool serverPush) =>
+            Tick>observed || !negotiated && serverPush;
+        private const uint LeaseTag = 0x31574c43; // CLW1; sent only after bilateral bit-56 negotiation.
+        internal byte LeaseOp; // 1=server grant, 2=client publication, 0=plain viewer/sidecar or legacy writer.
+        internal ulong WriterLease;
         public ClimateCellState[] Cells = Array.Empty<ClimateCellState>();
         public Vector3[] PressureSystems = Array.Empty<Vector3>();
         public MsgType Type => MsgType.ClimateState;
@@ -221,6 +229,11 @@ namespace SailwindCoop.Net
             }
             w.Put((byte)PressureSystems.Length);
             foreach (var system in PressureSystems) w.PutVector3(system);
+            if (LeaseOp != 0 || WriterLease != 0)
+            {
+                if (!ValidLease()) throw new System.IO.InvalidDataException("Invalid Climate writer fence");
+                w.Put(LeaseTag); w.Put(LeaseOp); w.Put(WriterLease);
+            }
         }
 
         public void Deserialize(NetDataReader r)
@@ -257,7 +270,17 @@ namespace SailwindCoop.Net
                     throw new System.IO.InvalidDataException("Invalid Climate pressure system value");
                 PressureSystems[i] = system;
             }
+            LeaseOp=0; WriterLease=0;
+            if (!r.EndOfData)
+            {
+                if (r.AvailableBytes != 13 || r.GetUInt()!=LeaseTag) throw new System.IO.InvalidDataException("Unknown Climate writer fence");
+                LeaseOp=r.GetByte(); WriterLease=r.GetULong();
+                if (!ValidLease()) throw new System.IO.InvalidDataException("Invalid Climate writer fence");
+            }
         }
+
+        private bool ValidLease() => WriterLease!=0 && (LeaseOp==2 ||
+            LeaseOp==1 && Tick==0 && Day>=0 && Cells.Length==0 && PressureSystems.Length==0);
 
         private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
     }

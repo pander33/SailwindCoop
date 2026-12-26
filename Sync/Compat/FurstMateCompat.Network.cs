@@ -73,7 +73,7 @@ namespace SailwindCoop.Sync
                 _pFood.SetValue(plugin, dogFood);
                 _pBoughtDay.SetValue(plugin, bought);
                 int gen = int.Parse(dogGen, CultureInfo.InvariantCulture);
-                if (gen != _dogGen || (gen != 0 && Dog == null))
+                if (gen != _dogGen || (gen != 0 && (Dog == null || AttachmentChanged(_dogSave,dogSave))))
                 {
                     if (dogSave.Length == 0)
                     {
@@ -104,7 +104,7 @@ namespace SailwindCoop.Sync
                 _kFood.SetValue(keeper, catFood);
                 _kFed.SetValue(keeper, fed);
                 int gen = int.Parse(catGen, CultureInfo.InvariantCulture);
-                if (gen != _catGen || (gen != 0 && Cat == null))
+                if (gen != _catGen || (gen != 0 && (Cat == null || AttachmentChanged(_catSave,catSave))))
                 {
                     if (catSave.Length == 0)
                     {
@@ -136,18 +136,18 @@ namespace SailwindCoop.Sync
             {
                 _bStage.SetValue(bk, Enum.ToObject(_stage, stage));
                 _bFood.SetValue(bk, birdFood);
-                if (birdGen != _birdGen || (birdGen != 0 && Bird == null))
+                if (birdGen != _birdGen || (birdGen != 0 && (Bird == null || birdIdx!=_birdVessel)))
                 {
                     if (Bird != null)
                     {
                         try { Call(_bForget, bk); } catch { }
                     }
-                    _birdGen = 0;
+                    _birdGen = 0; _birdVessel=-1;
                     _birdPose = null;
                     var birdBoat = ResolveBoat(birdIdx);
                     if (birdGen != 0)
                     {
-                        if (birdBoat != null && BuildBirdPuppet(bk, birdBoat, birdSize)) _birdGen = birdGen;
+                        if (birdBoat != null && BuildBirdPuppet(bk, birdBoat, birdSize)) { _birdGen = birdGen; _birdVessel=birdIdx; }
                         else if (birdBoat == null && birdIdx >= 0) missingBoat = true;
                     }
                 }
@@ -183,6 +183,16 @@ namespace SailwindCoop.Sync
             {
                 _pendingWorldPayload = null;
             }
+        }
+
+        // Position/heading can change every snapshot. Recreate only on a real attachment change.
+        private static bool AttachmentChanged(string previous,string current)
+        {
+            if (string.IsNullOrEmpty(previous) || string.IsNullOrEmpty(current)) return false;
+            int a=previous.IndexOf('|'), b=current.IndexOf('|');
+            if (a<0 || b<0) return false;
+            int ae=previous.IndexOf('|',a+1),be=current.IndexOf('|',b+1);
+            return ae>a && be>b && (ae-a!=be-b || string.CompareOrdinal(previous,a+1,current,b+1,ae-a-1)!=0);
         }
 
         /// <summary>Read the scene index, position and forward vector from the pet save record. Field 8 holds the dog command.</summary>

@@ -297,16 +297,7 @@ namespace SailwindCoop.WorldServer
             if (!TarpStateMsg.Fits(msg.Payload))
                 return false;
 
-            uint bubbleKey = sender.BubbleId;
-            _tarpPayloadByBubble.Remove(0u);
-            _tarpPayloadByBubble[bubbleKey] = msg.Payload;
-            _latestTarpBubbleId = bubbleKey;
-            SaveTarps();
-            if (bubbleKey != 0u)
-                BroadcastInBubble(transport, peers, sender, ModFeatures.TentandPlank, msg);
-            else
-                Broadcast(transport, peers, sender.NetId, ModFeatures.TentandPlank, msg);
-            return true;
+            return ApplyStableTarps(msg, sender, transport, peers);
         }
 
         private bool HandleAlarmClock(AlarmClockStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
@@ -609,42 +600,6 @@ namespace SailwindCoop.WorldServer
             {
                 string id = r.ReadString();
                 if (!string.IsNullOrEmpty(id)) _playerHomes.Add(id);
-            }
-        });
-
-        private const string TarpSidecarV2Magic = "__TARP_V2__";
-
-        private void SaveTarps() => WriteSidecar(SidecarTarps, w =>
-        {
-            w.Write(TarpSidecarV2Magic);
-            w.Write(_tarpPayloadByBubble.Count);
-            foreach (var kv in _tarpPayloadByBubble)
-            {
-                w.Write(kv.Key);
-                w.Write(kv.Value ?? "");
-            }
-        });
-
-        private void LoadTarps() => ReadSidecar(SidecarTarps, r =>
-        {
-            string first = r.ReadString();
-            if (string.Equals(first, TarpSidecarV2Magic, StringComparison.Ordinal))
-            {
-                int count = ReadBoundedCount(r, 256);
-                for (int i = 0; i < count; i++)
-                {
-                    uint bId = r.ReadUInt32();
-                    string s = r.ReadString();
-                    if (!string.IsNullOrEmpty(s) && TarpStateMsg.Fits(s))
-                    {
-                        _tarpPayloadByBubble[bId] = s;
-                        if (bId != 0u) _latestTarpBubbleId = bId;
-                    }
-                }
-            }
-            else if (!string.IsNullOrEmpty(first) && TarpStateMsg.Fits(first))
-            {
-                _tarpPayloadByBubble[0u] = first;
             }
         });
 

@@ -1089,6 +1089,7 @@ namespace SailwindCoop.WorldServer
                 flags |= (uint)HelloExtServerFlags.EoMarketSettings;
             }
             else capsMask &= ~(ModFeatures.EoMarketContinuation124 | ModFeatures.EoTraderFleet124);
+            bool climateLease = (capsMask & ClimateStateMsg.LeaseFeature) == ClimateStateMsg.LeaseFeature;
             ModFeatures perPeerEconomy = capsMask & perPeerEconomyFeatures;
             if (_cargoTradeCatalog?.Credit?.Native != true)
                 perPeerEconomy &= ~ModFeatures.EconomyCreditPayoff124;
@@ -1096,6 +1097,8 @@ namespace SailwindCoop.WorldServer
             if (Config.PinFirstClientMods && ModCompat != null)
                 capsMask &= ModCompat.GetEffectiveModFeatures();
             capsMask |= perPeerEconomy;
+            capsMask &= ~ModFeatures.ClimateWriterLease;
+            if (climateLease && (capsMask & ModFeatures.Climate)!=0) capsMask |= ModFeatures.ClimateWriterLease;
             // A strict grid requires the adapter independently of the general
             // mod pin. Its build/settings handshake has already checked the bit.
             bool strictCargoCondition = _cargoTradeCatalog?.PriceGrid?.RequiresVerifiedCondition == true;
@@ -1265,6 +1268,7 @@ namespace SailwindCoop.WorldServer
             if (_cargoTradeCatalog?.Credit?.Native == true)
                 effectiveModFeatures |= ModFeatures.EconomyNativeCredit124;
             effectiveModFeatures = (effectiveModFeatures & ~perPeerEconomyFeatures) | perPeerEconomy;
+            effectiveModFeatures = (effectiveModFeatures & ~ModFeatures.ClimateWriterLease) | (capsMask & ModFeatures.ClimateWriterLease);
 
             _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new HelloExtAckMsg
             {

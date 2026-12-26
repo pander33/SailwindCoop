@@ -1152,7 +1152,7 @@ namespace SailwindCoop.WorldServer
             if (nextId == prevId) return;
 
             const ModFeatures economyFeatures = ModFeatures.SharedMarkets | ModFeatures.BetterTradeBook |
-                ModFeatures.VirtualCrewTrade | ModFeatures.EconomyOverhaul | ModFeatures.EconomicEvents |
+                ModFeatures.VirtualCrewTrade | ModFeatures.EconomyOverhaul | ModFeatures.EconomicEvents | ModFeatures.Climate |
                 ModFeatures.DedicatedFinancedCargo124 | ModFeatures.EoMarketContinuation124 | ModFeatures.EoTraderFleet124;
             CancelOfficeWagesOrder();
             ModCompat.SetPrimaryEconomyLeader(nextId, _transport, BuildActiveModCompatPeers());
@@ -1185,6 +1185,21 @@ namespace SailwindCoop.WorldServer
                 SubType = (ushort)WorldAdminSubType.EconomyAuthority,
                 Payload = ModCompat?.EconomyAuthorityPayload(isAuthority, session.ModFeatures) ?? new byte[] { 0 },
             });
+            if (isAuthority) SendClimateGrant(session);
+        }
+
+        private void SendClimateGrant(WorldClientSession session)
+        {
+            var grant = ModCompat?.ClimateWriterGrant(session.NetId,session.SessionId,session.ModFeatures);
+            if (grant!=null) _transport.SendToPeer(session.SessionId,PeerExt.MarketChannel,DeliveryMethod.ReliableOrdered,grant);
+        }
+
+        internal void RefreshClimateCalendar(int previousDay)
+        {
+            if (ModCompat==null || previousDay==Database.GameDay) return;
+            ModCompat.OnClimateCalendarChanged(previousDay);
+            if (_sessionsByNetId.TryGetValue(ModCompat.PrimaryEconomyNetId,out var writer) && writer.Stage==PeerJoinStage.Playing)
+                SendClimateGrant(writer);
         }
 
         private static ModCompatSenderContext BuildModCompatSender(WorldClientSession session, ActiveBubble bubble)

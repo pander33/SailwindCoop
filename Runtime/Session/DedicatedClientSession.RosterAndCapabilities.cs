@@ -116,7 +116,7 @@ namespace SailwindCoop.Runtime
                 if (string.Equals(guid, AlarmClockCompat.Guid, StringComparison.OrdinalIgnoreCase))
                     return AlarmClockCompat.Ready ? (ulong)ModFeatures.AlarmClock : 0UL;
                 if (string.Equals(guid, ClimateCompat.Guid, StringComparison.OrdinalIgnoreCase))
-                    return ClimateCompat.Ready ? (ulong)ModFeatures.Climate : 0UL;
+                    return ClimateCompat.Ready ? (ulong)ClimateStateMsg.LeaseFeature : 0UL;
                 if (string.Equals(guid, ThrowingHooksCompat.Guid, StringComparison.OrdinalIgnoreCase))
                     return ThrowingHooksCompat.Ready ? (ulong)ModFeatures.ThrowingHooks : 0UL;
                 if (string.Equals(guid, SailCustomizationCompat.Guid, StringComparison.OrdinalIgnoreCase))

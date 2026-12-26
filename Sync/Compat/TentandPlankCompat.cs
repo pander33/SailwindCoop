@@ -39,7 +39,8 @@ namespace SailwindCoop.Sync
         private static FieldInfo _palletLastCut;
         private static MethodInfo _tarpMake;
         private static MethodInfo _tarpUntie;
-        private static MethodInfo _tarpRepair;
+        private static MethodInfo _tarpRepair, _colourStep, _knotStart, _knotHeld;
+        private static FieldInfo _hammerTarp, _liveNailed;
         private static FieldInfo _tarpLastPack;
         private static FieldInfo _tarpLastTarp;
         private static FieldInfo _tarpLastRepaired;
@@ -57,7 +58,7 @@ namespace SailwindCoop.Sync
         private static FieldInfo _worldState;
         private static FieldInfo _worldReady;
         private static FieldInfo _worldLoading;
-        private static FieldInfo _recShip, _recCorners, _recTurns, _recWear;
+        private static FieldInfo _recShip, _recCorners, _recTurns, _recWear, _recColour, _recNailed;
 
         private static bool _applying;
         private static ShipItem _lastAuthoredPack;
@@ -73,7 +74,7 @@ namespace SailwindCoop.Sync
             _tarpRecords = _tarpFourSpots = _tarpLoaded = _codecWrite = _codecRead = null;
             _palletLastCut = _tarpLastPack = _tarpLastTarp = _tarpLastRepaired = _tarpWaiting = _tarpAll = null;
             _stateTarps = _stateOtherTarps = _worldState = _worldReady = _worldLoading = null;
-            _recShip = _recCorners = _recTurns = _recWear = null;
+            _recShip = _recCorners = _recTurns = _recWear = _recColour = _recNailed = null;
             _tarpType = _saveStateType = null;
             Reset();
             try
@@ -88,10 +89,17 @@ namespace SailwindCoop.Sync
                 var planksType = asm.GetType("TentandPlank.WoodPlanks");
                 var palletCutType = asm.GetType("TentandPlank.PalletCut");
                 var tarpsType = asm.GetType("TentandPlank.Tarps");
+                var recordsType = asm.GetType("TentandPlank.TarpRecords") ?? tarpsType;
                 var worldType = asm.GetType("TentandPlank.World");
                 var codecType = asm.GetType("TentandPlank.StateCodec");
                 var recordType = asm.GetType("TentandPlank.TarpState");
                 _tarpType = asm.GetType("TentandPlank.Tarp");
+                var colours=asm.GetType("TentandPlank.TarpColours"); var knots=asm.GetType("TentandPlank.KnotNails");
+                _colourStep=colours!=null ? AccessTools.Method(colours,"Step") : null;
+                _knotStart=knots!=null ? AccessTools.Method(knots,"Start") : null;
+                _knotHeld=knots!=null ? AccessTools.Method(knots,"Held") : null;
+                _hammerTarp=knots!=null ? AccessTools.Field(knots,"tarp") : null;
+                _liveNailed=_tarpType!=null ? AccessTools.Field(_tarpType,"nailed") : null;
                 _saveStateType = asm.GetType("TentandPlank.SaveState");
 
                 _finishPlank = planksType != null ? AccessTools.Method(planksType, "Finish", new[] { typeof(ShipItem), typeof(BoatDamage), typeof(bool) }) : null;
@@ -107,10 +115,10 @@ namespace SailwindCoop.Sync
                     _tarpLastPack = AccessTools.Field(tarpsType, "LastPack");
                     _tarpLastTarp = AccessTools.Field(tarpsType, "LastTarp");
                     _tarpLastRepaired = AccessTools.Field(tarpsType, "LastRepaired");
-                    _tarpWaiting = AccessTools.Field(tarpsType, "waiting");
-                    _tarpRecords = AccessTools.Method(tarpsType, "Records");
-                    _tarpFourSpots = AccessTools.Method(tarpsType, "FourSpots");
-                    _tarpLoaded = AccessTools.Method(tarpsType, "Loaded");
+                    _tarpWaiting = AccessTools.Field(recordsType, "waiting");
+                    _tarpRecords = AccessTools.Method(recordsType, "Records");
+                    _tarpFourSpots = AccessTools.Method(recordsType, "FourSpots");
+                    _tarpLoaded = AccessTools.Method(recordsType, "Loaded");
                 }
                 _tarpAll = _tarpType != null ? AccessTools.Field(_tarpType, "All") : null;
                 if (_saveStateType != null)
@@ -135,6 +143,7 @@ namespace SailwindCoop.Sync
                     _recCorners = AccessTools.Field(recordType, "corners");
                     _recTurns = AccessTools.Field(recordType, "turns");
                     _recWear = AccessTools.Field(recordType, "wear");
+                    _recColour = AccessTools.Field(recordType, "colour"); _recNailed = AccessTools.Field(recordType,"nailed");
                 }
 
                 TarpSyncEnabled = _tarpRecords != null && _tarpFourSpots != null && _tarpLoaded != null && _tarpWaiting != null &&
@@ -183,8 +192,16 @@ namespace SailwindCoop.Sync
                         harmony.Patch(_tarpRepair,
                             prefix: new HarmonyMethod(typeof(TentandPlankCompat), nameof(PreTarpRepair)),
                             postfix: new HarmonyMethod(typeof(TentandPlankCompat), nameof(PostTarpRepair)));
+                    if (_colourStep!=null && _recColour!=null) harmony.Patch(_colourStep,
+                        postfix:new HarmonyMethod(typeof(TentandPlankCompat),nameof(PostColour)));
+                    if (_knotStart?.ReturnType==typeof(bool) && _recNailed!=null) harmony.Patch(_knotStart,
+                        postfix:new HarmonyMethod(typeof(TentandPlankCompat),nameof(PostKnotStart)));
+                    if (_knotHeld!=null && _recNailed!=null && _hammerTarp!=null && _liveNailed?.FieldType==typeof(bool)) harmony.Patch(_knotHeld,
+                        prefix:new HarmonyMethod(typeof(TentandPlankCompat),nameof(PreKnotHeld)),
+                        postfix:new HarmonyMethod(typeof(TentandPlankCompat),nameof(PostKnotHeld)));
                     if (_tarpUntie != null)
-                        harmony.Patch(_tarpUntie, postfix: new HarmonyMethod(typeof(TentandPlankCompat), nameof(PostTarpUntie)));
+                        harmony.Patch(_tarpUntie,
+                            prefix: new HarmonyMethod(typeof(TentandPlankCompat), nameof(PreTarpUntie)), postfix: new HarmonyMethod(typeof(TentandPlankCompat), nameof(PostTarpUntie)));
                 }
             }
             catch (Exception e)
@@ -198,6 +215,7 @@ namespace SailwindCoop.Sync
         {
             _applying = false;
             _lastAuthoredPack = null;
+            _beforeUntie = null;
             _pendingRemote = null;
             _broadcastQueued = false;
         }
@@ -381,6 +399,35 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogWarning("[TentandPlankCompat] PostTarpRepair: " + e.Message); }
         }
 
+        private static string _beforeUntie;
+        private static void PostColour() { if(!_applying && Active) BroadcastTarps(); }
+        private static void PostKnotStart(bool __result)
+        {
+            // The vendor returns false when the hammer is operating on a knot (including unlock).
+            if(!__result && !_applying && Active) BroadcastTarps();
+        }
+        private static void PreKnotHeld(out object __state)
+        {
+            __state=null;
+            if(_applying || !Active) return;
+            var target=_hammerTarp.GetValue(null) as Component;
+            if(target!=null && !(bool)_liveNailed.GetValue(target)) __state=target;
+        }
+        private static void PostKnotHeld(object __state)
+        {
+            if(__state is Component tarp && tarp!=null && (bool)_liveNailed.GetValue(tarp)) BroadcastTarps();
+        }
+
+        private static void PreTarpUntie()
+        {
+            try
+            {
+                if (!_applying && _beforeUntie == null && CanPublishTarpSnapshot())
+                    _beforeUntie = BuildPayload();
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[TentandPlankCompat] Unable to identify untied tarp: " + e.Message); }
+        }
+
         private static void PostTarpUntie(object __0)
         {
             try
@@ -435,9 +482,12 @@ namespace SailwindCoop.Sync
         private static void FlushBroadcast()
         {
             _broadcastQueued = false;
+            string before = _beforeUntie;
+            _beforeUntie = null;
             if (!CanPublishTarpSnapshot()) return;
             string payload = BuildPayload();
             if (payload == null) return;
+            payload = WorldServer.TarpSnapshotShape.MarkRemovals(before, payload);
             if (!TarpStateMsg.Fits(payload))
             {
                 Plugin.Logger.LogWarning("[TentandPlankCompat] Tarp snapshot is too large to send (" + payload.Length + " chars); skipped.");
@@ -541,6 +591,8 @@ namespace SailwindCoop.Sync
         {
             Ship = (int)_recShip.GetValue(rec),
             Wear = (float)_recWear.GetValue(rec),
+            Colour = _recColour?.GetValue(rec) as string,
+            Nailed = _recNailed?.GetValue(rec) is bool nailed && nailed,
             Corners = _recCorners.GetValue(rec) as float[],
             Turns = _recTurns.GetValue(rec) as float[],
         };
