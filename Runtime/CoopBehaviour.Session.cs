@@ -305,7 +305,7 @@ namespace SailwindCoop.Runtime
 
         internal bool IsConfigPlayerNameUntouched()
             => LocalInstanceSlot.CurrentSlot <= 0 &&
-               string.IsNullOrWhiteSpace(LocalInstanceSlot.StartupNameOverride) &&
+               (_slot0NameEdited || string.IsNullOrWhiteSpace(LocalInstanceSlot.StartupNameOverride)) &&
                CoopSettingsLogic.IsDefaultPlayerNamePlaceholder(Plugin.Cfg?.PlayerName?.Value);
 
         internal bool IsUntouchedDefaultPlayerName(string name)
