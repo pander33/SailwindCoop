@@ -198,15 +198,24 @@ internal static partial class Program
             var recovery = asm.GetType("SailwindCoop.Sync.RecoveryPatches", true);
             var pending = recovery.GetField("_pendingDedicatedRequestId", Hidden);
             var resolved = recovery.GetField("_dedicatedBoatResolved", Hidden);
+            var succeeded = recovery.GetField("_dedicatedRecoverySucceeded", Hidden);
             var notify = recovery.GetMethod("NotifyDedicatedRecoveryResolved", Hidden);
             pending.SetValue(null, 37u);
+            resolved.SetValue(null, false);
+            succeeded.SetValue(null, false);
             foreach (uint other in new[] { 0u, 36u, 0x80000025u })
-                notify.Invoke(null, new object[] { other });
-            Assert(!(bool)resolved.GetValue(null) && (uint)pending.GetValue(null) == 37u,
+                notify.Invoke(null, new object[] { other, true });
+            Assert(!(bool)resolved.GetValue(null) && !(bool)succeeded.GetValue(null) && (uint)pending.GetValue(null) == 37u,
                 "broadcast, unrelated or admin receipt completed a pending player recovery");
-            notify.Invoke(null, new object[] { 37u });
-            Assert((bool)resolved.GetValue(null) && (uint)pending.GetValue(null) == 0u,
-                "only our receipt should consume the outstanding recovery");
+            notify.Invoke(null, new object[] { 37u, false });
+            Assert((bool)resolved.GetValue(null) && !(bool)succeeded.GetValue(null) && (uint)pending.GetValue(null) == 0u,
+                "refused receipt must resolve the wait without marking recovery succeeded");
+            pending.SetValue(null, 38u);
+            resolved.SetValue(null, false);
+            succeeded.SetValue(null, false);
+            notify.Invoke(null, new object[] { 38u, true });
+            Assert((bool)resolved.GetValue(null) && (bool)succeeded.GetValue(null) && (uint)pending.GetValue(null) == 0u,
+                "only our accepted receipt should consume and succeed the outstanding recovery");
             var sessionType = asm.GetType("SailwindCoop.Runtime.DedicatedClientSession", true);
             var session = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(sessionType);
             var rosterProperty = sessionType.GetProperty("LatestCrewRoster");
