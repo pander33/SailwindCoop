@@ -182,47 +182,73 @@ internal static class Program
 
     private static void VerifyLevel24MutationFailsClosed(string dir, MonoScriptTable scripts)
     {
-        var originalBytes = File.ReadAllBytes(Path.Combine(dir, "level24"));
-        Check(scripts.TryResolve("Assembly-CSharp.dll", "", "Port", out long portScriptId), "Missing Port MonoScript.");
-        Check(scripts.TryResolve("Assembly-CSharp.dll", "", "MooringSet", out long mooringSetScriptId), "Missing MooringSet MonoScript.");
-        long portStart = -1, setStart = -1;
-        int portSize = 0, setSize = 0;
-        using (var mem = new MemoryStream(originalBytes, false))
+        var bytes = File.ReadAllBytes(Path.Combine(dir, "level24"));
+        using var mem = new MemoryStream(bytes, false);
+        var index = UnitySerializedFile.OpenByClasses(mem, new HashSet<int>
         {
-            var index = UnitySerializedFile.OpenByClasses(mem, new HashSet<int> { UnitySerializedFile.ClassMonoBehaviour });
-            int ggmFileId = index.FindExternalFileId("globalgamemanagers.assets");
-            var header = new byte[28];
-            foreach (var obj in index.Objects.Values)
-            {
-                if (!UnitySerializedFile.TryReadPrefix(mem, obj, header, 28)) continue;
-                if (BitConverter.ToInt32(header, 16) != ggmFileId) continue;
-                long spid = BitConverter.ToInt64(header, 20);
-                if (portStart < 0 && spid == portScriptId) { portStart = obj.Start; portSize = obj.Size; }
-                else if (setStart < 0 && spid == mooringSetScriptId) { setStart = obj.Start; setSize = obj.Size; }
-                if (portStart > 0 && setStart > 0) break;
-            }
-        }
-        Check(portStart > 0 && portSize >= 48 && setStart > 0 && setSize >= 48,
-            "Expected Port and MooringSet MonoBehaviours in level24.");
+            UnitySerializedFile.ClassMonoBehaviour, UnitySerializedFile.ClassTransform,
+        });
+        int ggmFileId = index.FindExternalFileId("globalgamemanagers.assets");
 
-        // 1. Mutating Port.portIndex must invalidate BOTH Freight and SoloCopy.
-        var portBytes = (byte[])originalBytes.Clone();
-        portBytes[(int)portStart + 32] ^= 0xFF;
-        using (var mem = new MemoryStream(portBytes, false))
+        UnitySerializedFile.Obj Behaviour(string name)
         {
-            var mutated = NativeFreightScene.Analyze(mem, scripts);
-            Check(!mutated.FreightVerified && !mutated.SoloCopyVerified,
-                "Mutating a Port in level24 must invalidate both Freight and SoloCopy scene verification.");
+            Check(scripts.TryResolve("Assembly-CSharp.dll", "", name, out long scriptId), "Missing MonoScript: " + name);
+            return index.Objects.Values.First(obj => obj.Layout.Class == UnitySerializedFile.ClassMonoBehaviour &&
+                obj.Size >= 28 && BitConverter.ToInt32(bytes, (int)obj.Start + 16) == ggmFileId &&
+                BitConverter.ToInt64(bytes, (int)obj.Start + 20) == scriptId);
         }
 
-        // 2. Mutating a MooringSet's Enabled flag must invalidate ONLY SoloCopy while keeping Freight intact.
-        var setBytes = (byte[])originalBytes.Clone();
-        setBytes[(int)setStart + 12] ^= 0x01;
-        using (var mem = new MemoryStream(setBytes, false))
+        UnitySerializedFile.Obj TransformOf(UnitySerializedFile.Obj behaviour)
         {
-            var mutated = NativeFreightScene.Analyze(mem, scripts);
-            Check(mutated.FreightVerified && !mutated.SoloCopyVerified,
-                "Mutating a MooringSet in level24 must fail SoloCopy while leaving Freight verified.");
+            long go = BitConverter.ToInt64(bytes, (int)behaviour.Start + 4);
+            return index.Objects.Values.First(obj => obj.Layout.Class == UnitySerializedFile.ClassTransform &&
+                obj.Size >= 68 && BitConverter.ToInt64(bytes, (int)obj.Start + 4) == go);
         }
+
+        void Reject(long offset, byte[] replacement, bool freightExpected, string field, bool malformed = false)
+        {
+            // Patch only the in-memory scene. Restore each field before the next independent check.
+            var saved = new byte[replacement.Length];
+            Buffer.BlockCopy(bytes, (int)offset, saved, 0, saved.Length);
+            Buffer.BlockCopy(replacement, 0, bytes, (int)offset, replacement.Length);
+            var mutated = NativeFreightScene.Analyze(mem, scripts);
+            Buffer.BlockCopy(saved, 0, bytes, (int)offset, saved.Length);
+            Check(mutated.FreightVerified == freightExpected && !mutated.SoloCopyVerified &&
+                mutated.SoloCopyDigest != NativeFreightScene.SoloCopyContractDigest,
+                "Unexpected qualification after changing " + field + " freight=" + mutated.FreightDigest + ", solo=" + mutated.SoloCopyDigest);
+            Check(string.IsNullOrEmpty(mutated.SoloCopyDigest) == malformed,
+                "Expected " + (malformed ? "parse rejection" : "a changed digest") + " for " + field);
+        }
+
+        byte[] FlipBit(long offset) => new[] { (byte)(bytes[offset] ^ 1) };
+        var port = Behaviour("Port");
+        var set = Behaviour("MooringSet");
+        Check(port.Size >= 48 && set.Size >= 48, "Short Port or MooringSet record.");
+        Reject(port.Start + 32, new[] { (byte)(bytes[port.Start + 32] ^ 0xff) }, false, "Port.portIndex");
+        Reject(set.Start + 12, FlipBit(set.Start + 12), true, "MooringSet.enabled");
+
+        // A single low bit must survive even if composing world positions would round it away.
+        // Leaf rotation and scale do not affect the leaf's own world position at all.
+        var portTransform = TransformOf(port);
+        var dude = TransformOf(Behaviour("PortDude"));
+        var dock = TransformOf(Behaviour("GPButtonDockMooring"));
+        Reject(portTransform.Start + 28, FlipBit(portTransform.Start + 28), false, "Port position.x");
+        Reject(dude.Start + 24, FlipBit(dude.Start + 24), false, "PortDude rotation.w");
+        Reject(dock.Start + 40, FlipBit(dock.Start + 40), true, "dock scale.x");
+        Reject(dock.Start + 28, FlipBit(dock.Start + 28), true, "dock position.x");
+
+        int ParentIdOffset(UnitySerializedFile.Obj transform)
+        {
+            int children = BitConverter.ToInt32(bytes, (int)transform.Start + 52);
+            return checked((int)transform.Start + 56 + children * 12 + 4);
+        }
+
+        Check(index.TryGetObject(BitConverter.ToInt64(bytes, ParentIdOffset(dude)), out var parent) &&
+            parent.Layout.Class == UnitySerializedFile.ClassTransform, "Expected a PortDude parent.");
+        Reject(parent.Start + 44, FlipBit(parent.Start + 44), false, "PortDude parent scale.y");
+        int fatherId = ParentIdOffset(dock);
+        Reject(fatherId, BitConverter.GetBytes(0L), true, "detached dock");
+        Reject(fatherId, BitConverter.GetBytes(dock.PathId), true, "dock parent cycle", malformed: true);
+        Reject(dock.Start + 28, BitConverter.GetBytes(float.NaN), true, "nonfinite dock position", malformed: true);
     }
 }

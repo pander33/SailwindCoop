@@ -8,12 +8,13 @@ using System.Text;
 namespace SailwindCoop.Runtime
 {
     // Semantic verification of freight ports/PortDudes and Solo-copy scene layout (Moorings,
-    // GPButtonDockMooring names & world positions, SaveableObject indices, MooringSet bindings)
+    // GPButtonDockMooring names & transform chains, SaveableObject indices, MooringSet bindings)
     // in level24. Resolves scripts by MonoScript (Assembly, Namespace, ClassName) — never whole-file SHA-256.
     internal static class NativeFreightScene
     {
-        internal const string ContractDigest = "debcc47bf959fa81639834b8a92f216162381d26e4d39f5634007a7a8f886425";
-        internal const string SoloCopyContractDigest = "5655fccdb14547180fcecd420642567b1a9a22a727679ebf46a8284ca9683f3f";
+        // Both v2 contracts match the stock 1.0.6 and 1.0.7 scenes.
+        internal const string ContractDigest = "f4493127f7ceabc6eea9a33d69e35b1c88f9f33516b72e3d375613118c4e8432";
+        internal const string SoloCopyContractDigest = "95c29d8bd9b5faa5d37ef7dfc5e1db01d8cbcfbcd4b0cd7d524719626e5bd601";
 
         private static readonly MonoScriptKey PortKey = new MonoScriptKey("Assembly-CSharp.dll", "", "Port");
         private static readonly MonoScriptKey PortDudeKey = new MonoScriptKey("Assembly-CSharp.dll", "", "PortDude");
@@ -134,7 +135,7 @@ namespace SailwindCoop.Runtime
                     int enabledOffset = 12;
                     if (goFileId != 0 ||
                         !UnitySerializedFile.TryReadAlignedBool(header, ref enabledOffset, out bool dockEnabled) ||
-                        !TryReadGameObjectInfo(level24, index, goPathId, out string dockName, out var pos))
+                        !TryReadGameObjectInfo(level24, index, goPathId, out string dockName, out var transformChain))
                         soloSceneValid = false;
                     else
                         docksByPathId[obj.PathId] = new DockRecord
@@ -143,7 +144,7 @@ namespace SailwindCoop.Runtime
                             LayoutScript = obj.Layout.Script,
                             Enabled = dockEnabled,
                             Name = dockName,
-                            WorldPos = pos,
+                            TransformChain = transformChain,
                         };
                 }
                 else if (soloSceneValid && scriptPathId == saveableScriptId)
@@ -198,16 +199,16 @@ namespace SailwindCoop.Runtime
                 .OrderBy(d => d.PortIndex)
                 .ThenBy(d => d.Enabled)
                 .ThenBy(d => d.HasMissionTable)
-                .ThenBy(d => d.WorldPos.X)
-                .ThenBy(d => d.WorldPos.Y)
-                .ThenBy(d => d.WorldPos.Z)
+                .ThenBy(d => BitConverter.ToString(d.TransformChain), StringComparer.Ordinal)
+                .ThenBy(d => BitConverter.ToString(d.LayoutHash), StringComparer.Ordinal)
+                .ThenBy(d => BitConverter.ToString(d.LayoutScript), StringComparer.Ordinal)
                 .ToArray();
 
             using (var buffer = new MemoryStream())
             using (var w = new BinaryWriter(buffer, Encoding.UTF8, true))
             using (var sha = SHA256.Create())
             {
-                w.Write("sailwind.native-freight-scene.v1");
+                w.Write("sailwind.native-freight-scene.v2");
                 w.Write(orderedPorts.Length);
                 foreach (var p in orderedPorts)
                 {
@@ -225,7 +226,7 @@ namespace SailwindCoop.Runtime
                     foreach (int dst in p.DestinationIndices) w.Write(dst);
                     w.Write(p.MissionCount);
                     w.Write(p.TeleportPlayer);
-                    WriteVec3(w, p.WorldPos);
+                    WriteTransformChain(w, p.TransformChain);
                 }
 
                 w.Write(orderedDudes.Length);
@@ -236,7 +237,7 @@ namespace SailwindCoop.Runtime
                     w.Write(d.Enabled);
                     w.Write(d.PortIndex);
                     w.Write(d.HasMissionTable);
-                    WriteVec3(w, d.WorldPos);
+                    WriteTransformChain(w, d.TransformChain);
                 }
 
                 w.Flush();
@@ -256,7 +257,7 @@ namespace SailwindCoop.Runtime
             using (var w = new BinaryWriter(buffer, Encoding.UTF8, true))
             using (var sha = SHA256.Create())
             {
-                w.Write("sailwind.native-solocopy-scene.v1");
+                w.Write("sailwind.native-solocopy-scene.v2");
                 w.Write(freightDigest);
                 w.Write(moorings.LayoutHash);
                 w.Write(moorings.LayoutScript);
@@ -278,7 +279,7 @@ namespace SailwindCoop.Runtime
                     w.Write(dock.LayoutScript);
                     w.Write(dock.Enabled);
                     w.Write(dock.Name);
-                    WriteVec3(w, dock.WorldPos);
+                    WriteTransformChain(w, dock.TransformChain);
                 }
 
                 var orderedSaveables = saveables
@@ -378,7 +379,7 @@ namespace SailwindCoop.Runtime
                 if (!UnitySerializedFile.TryReadPPtr(raw, ref offset, out _, out _)) return false;
             if (!UnitySerializedFile.TryReadAlignedBool(raw, ref offset, out bool teleportPlayer)) return false;
             if (offset != raw.Length) return false;
-            if (!TryReadGameObjectInfo(level24, index, goPathId, out _, out var worldPos)) return false;
+            if (!TryReadGameObjectInfo(level24, index, goPathId, out _, out var transformChain)) return false;
 
             port = new PortRecord
             {
@@ -395,7 +396,7 @@ namespace SailwindCoop.Runtime
                 DestinationPathIds = destPathIds,
                 MissionCount = missionCount,
                 TeleportPlayer = teleportPlayer,
-                WorldPos = worldPos,
+                TransformChain = transformChain,
             };
             return true;
         }
@@ -413,7 +414,7 @@ namespace SailwindCoop.Runtime
             if (!UnitySerializedFile.TryReadPPtr(raw, ref offset, out int portFileId, out long portPathId)) return false;
             if (!UnitySerializedFile.TryReadPPtr(raw, ref offset, out int tableFileId, out long tablePathId)) return false;
             if (offset != raw.Length) return false;
-            if (!TryReadGameObjectInfo(level24, index, goPathId, out _, out var worldPos)) return false;
+            if (!TryReadGameObjectInfo(level24, index, goPathId, out _, out var transformChain)) return false;
 
             dude = new DudeRecord
             {
@@ -423,7 +424,7 @@ namespace SailwindCoop.Runtime
                 PortFileId = portFileId,
                 PortPathId = portPathId,
                 HasMissionTable = tableFileId != 0 || tablePathId != 0,
-                WorldPos = worldPos,
+                TransformChain = transformChain,
             };
             return true;
         }
@@ -588,10 +589,10 @@ namespace SailwindCoop.Runtime
         }
 
         private static bool TryReadGameObjectInfo(Stream level24, UnitySerializedFile index,
-            long gameObjectPathId, out string name, out Vec3 worldPos)
+            long gameObjectPathId, out string name, out byte[] transformChain)
         {
             name = "";
-            worldPos = default;
+            transformChain = default;
             if (!index.TryGetObject(gameObjectPathId, out var goObj) ||
                 goObj.Layout.Class != UnitySerializedFile.ClassGameObject)
                 return false;
@@ -611,40 +612,33 @@ namespace SailwindCoop.Runtime
             if (!UnitySerializedFile.TryReadInt32(goRaw, ref offset, out _)) return false; // m_Layer
             if (!UnitySerializedFile.TryReadAlignedString(goRaw, ref offset, 512, out name)) return false; // m_Name
 
-            var chain = new List<TransformData>(8);
+            // Mono and .NET round composed world positions differently. Keep the exact serialized
+            // local rotation, position and scale (10 little-endian floats per node), leaf to root.
+            // Path IDs only resolve the hierarchy and may change between game builds.
+            using var chain = new MemoryStream();
             var visited = new HashSet<long>();
             long cur = transformId;
             while (cur != 0)
             {
-                if (chain.Count >= 64 || !visited.Add(cur)) return false;
+                if (visited.Count >= 64 || !visited.Add(cur)) return false;
                 if (!index.TryGetObject(cur, out var trObj) || trObj.Layout.Class != UnitySerializedFile.ClassTransform)
                     return false;
                 var trRaw = UnitySerializedFile.ReadRaw(level24, trObj);
-                int to = 12; // skip m_GameObject PPtr
-                if (!TryReadQuat(trRaw, ref to, out var rot) ||
-                    !TryReadVec3(trRaw, ref to, out var pos) ||
-                    !TryReadVec3(trRaw, ref to, out var scl) ||
-                    !UnitySerializedFile.TryReadInt32(trRaw, ref to, out int childCount) ||
+                const int trsOffset = 12; // skip m_GameObject PPtr
+                int to = trsOffset;
+                for (int i = 0; i < 10; i++)
+                    if (!TryReadFiniteSingle(trRaw, ref to, out _)) return false;
+                chain.Write(trRaw, trsOffset, to - trsOffset);
+                if (!UnitySerializedFile.TryReadInt32(trRaw, ref to, out int childCount) ||
                     childCount < 0 || childCount > 4096)
                     return false;
                 to += childCount * 12;
                 if (!UnitySerializedFile.TryReadPPtr(trRaw, ref to, out int ffid, out long fpid) || ffid != 0)
                     return false;
-                chain.Add(new TransformData { Pos = pos, Rot = rot, Scale = scl });
                 cur = fpid;
             }
 
-            // Bottom-up TRS composition: exact even under non-uniform parent scale and rotation.
-            var acc = chain[0].Pos;
-            for (int i = 1; i < chain.Count; i++)
-            {
-                var parent = chain[i];
-                var scaled = new Vec3(acc.X * parent.Scale.X, acc.Y * parent.Scale.Y, acc.Z * parent.Scale.Z);
-                var rotated = Rotate(parent.Rot, scaled);
-                acc = new Vec3(parent.Pos.X + rotated.X, parent.Pos.Y + rotated.Y, parent.Pos.Z + rotated.Z);
-            }
-            if (!IsFinite(acc.X) || !IsFinite(acc.Y) || !IsFinite(acc.Z)) return false;
-            worldPos = new Vec3(CanonicalZero(acc.X), CanonicalZero(acc.Y), CanonicalZero(acc.Z));
+            transformChain = chain.ToArray();
             return true;
         }
 
@@ -662,64 +656,10 @@ namespace SailwindCoop.Runtime
             return true;
         }
 
-        private static bool TryReadVec3(byte[] raw, ref int offset, out Vec3 v)
+        private static void WriteTransformChain(BinaryWriter w, byte[] chain)
         {
-            v = default;
-            if (!TryReadFiniteSingle(raw, ref offset, out float x) ||
-                !TryReadFiniteSingle(raw, ref offset, out float y) ||
-                !TryReadFiniteSingle(raw, ref offset, out float z))
-                return false;
-            v = new Vec3(x, y, z);
-            return true;
-        }
-
-        private static bool TryReadQuat(byte[] raw, ref int offset, out Quat q)
-        {
-            q = default;
-            if (!TryReadFiniteSingle(raw, ref offset, out float x) ||
-                !TryReadFiniteSingle(raw, ref offset, out float y) ||
-                !TryReadFiniteSingle(raw, ref offset, out float z) ||
-                !TryReadFiniteSingle(raw, ref offset, out float w))
-                return false;
-            q = new Quat(x, y, z, w);
-            return true;
-        }
-
-        private static Vec3 Rotate(Quat q, Vec3 v)
-        {
-            float tx = 2f * (q.Y * v.Z - q.Z * v.Y);
-            float ty = 2f * (q.Z * v.X - q.X * v.Z);
-            float tz = 2f * (q.X * v.Y - q.Y * v.X);
-            return new Vec3(
-                v.X + q.W * tx + (q.Y * tz - q.Z * ty),
-                v.Y + q.W * ty + (q.Z * tx - q.X * tz),
-                v.Z + q.W * tz + (q.X * ty - q.Y * tx));
-        }
-
-        private static void WriteVec3(BinaryWriter w, Vec3 v)
-        {
-            w.Write(CanonicalZero(v.X));
-            w.Write(CanonicalZero(v.Y));
-            w.Write(CanonicalZero(v.Z));
-        }
-
-        private struct Vec3
-        {
-            internal readonly float X, Y, Z;
-            internal Vec3(float x, float y, float z) { X = x; Y = y; Z = z; }
-        }
-
-        private struct Quat
-        {
-            internal readonly float X, Y, Z, W;
-            internal Quat(float x, float y, float z, float w) { X = x; Y = y; Z = z; W = w; }
-        }
-
-        private struct TransformData
-        {
-            internal Vec3 Pos;
-            internal Quat Rot;
-            internal Vec3 Scale;
+            w.Write(chain.Length);
+            w.Write(chain);
         }
 
         private sealed class PortRecord
@@ -730,7 +670,7 @@ namespace SailwindCoop.Runtime
             internal string PortName;
             internal long[] DestinationPathIds;
             internal int[] DestinationIndices;
-            internal Vec3 WorldPos;
+            internal byte[] TransformChain;
         }
 
         private sealed class DudeRecord
@@ -739,7 +679,7 @@ namespace SailwindCoop.Runtime
             internal bool Enabled, HasMissionTable;
             internal int PortFileId, PortIndex;
             internal long PortPathId;
-            internal Vec3 WorldPos;
+            internal byte[] TransformChain;
         }
 
         private sealed class MooringsRecord
@@ -755,7 +695,7 @@ namespace SailwindCoop.Runtime
             internal byte[] LayoutHash, LayoutScript;
             internal bool Enabled;
             internal string Name;
-            internal Vec3 WorldPos;
+            internal byte[] TransformChain;
         }
 
         private sealed class SaveableRecord

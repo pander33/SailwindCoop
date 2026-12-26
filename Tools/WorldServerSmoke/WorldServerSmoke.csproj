@@ -19,6 +19,7 @@
     <Compile Include="..\..\Runtime\Session\SlotCharacterReset.cs" Link="Runtime\SlotCharacterReset.cs" />
     <Compile Include="..\..\Sync\Save\AtomicOperationPendingJournal.cs" Link="Sync\AtomicOperationPendingJournal.cs" />
     <Compile Include="..\..\Sync\Boats\RemoteBoatWaterInterpolation.cs" Link="Sync\RemoteBoatWaterInterpolation.cs" />
+    <Compile Include="..\..\Sync\World\VesselRelocationPlan.cs" Link="Sync\VesselRelocationPlan.cs" />
     <Compile Include="..\..\Sync\Boats\MooringRecovery.cs" Link="MooringRecovery.cs" />
     <Compile Include="..\..\Sync\Bubbles\PaidVesselClientProof.cs" Link="Sync\PaidVesselClientProof.cs" />
     <Compile Include="..\..\Sync\Economy\MissionCargoProjection.cs" Link="MissionCargoProjection.cs" />

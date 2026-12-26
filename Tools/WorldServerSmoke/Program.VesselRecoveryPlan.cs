@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using SailwindCoop.Net;
+using SailwindCoop.Sync;
 using SailwindCoop.WorldServer;
 using UnityEngine;
 
@@ -64,6 +65,11 @@ internal static partial class Program
                lifecycle.RequestId == 2 && lifecycle.BoatIndex == target.BoatIndex && lifecycle.Succeeded) &&
                target.RealPos == placement.RealPos && target.Generation == plan.NextGeneration && target.WaterLevel == 0f,
             "legacy adapter must apply the planned move and reply with the same wire contract");
+        var shorePlan = VesselRelocationPlan.FromServer(wire.Sent.Where(p => p.SessionId == sid)
+            .Select(p => p.Msg).OfType<VesselLifecycleStateMsg>().Single(m => m.RequestId == 2));
+        Assert(shorePlan.PlaceAshore(false) && shorePlan.PlaceAshore(true) &&
+            !shorePlan.RideWithVessel && shorePlan.TryGetWater(false, out float water) && water == 0f,
+            "normal recovery drains the hull and places the requester ashore even under another simulator");
         Assert(target.Moorings.Count == 0 && inbound.Moorings.Count == 1 &&
                inbound.Moorings[0].TargetDockId == 99 && bystander.Moorings.Count == 1,
             "recovery must preserve dock links and links to other vessels");
@@ -107,7 +113,7 @@ internal static partial class Program
                target.RealPos == placement.RealPos,
             "occupied recovery must leave boat untouched and recover player ashore with shore RealPos");
 
-        // Admin debug teleport (via debug tp-confirm) while aboard moves boat + admin + co-rider together.
+        // Admin rider/observer routing is covered by TestNonLeaderAdminDebugCommands.
         primarySess.AboardBoatIndex = target.BoatIndex;
         riderSess.AboardBoatIndex = target.BoatIndex;
         wire.Sent.Clear();

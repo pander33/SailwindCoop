@@ -919,12 +919,11 @@ namespace SailwindCoop.Runtime
                             boatIdx,
                             realBoatPos,
                             boatRot,
-                            stayAboard: true,
+                            plan: Sync.VesselRelocationPlan.LocalDebug,
                             usedPierBerth: true,
                             destinationPortIndex: portIdx,
                             anchorSet: false,
                             anchorLength: 0f,
-                            clearDamage: false,
                             explicitRecoveryPort: rp,
                             onDone: (ok, msg) => _status = ok ? ("teleport -> " + RecoveryPortName(rp) + " (on boat)") : ("teleport: " + msg));
                     }

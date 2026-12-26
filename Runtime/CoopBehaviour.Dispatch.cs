@@ -412,6 +412,12 @@ namespace SailwindCoop.Runtime
         private void HandleVesselLifecycleState(VesselLifecycleStateMsg msg)
         {
             if (msg == null) return;
+            if (msg.Kind == VesselLifecycleStateMsg.KindRecoveredVesselTeleport && msg.Succeeded && msg.BoatIndex != 0)
+            {
+                if (msg.Manifest != null && BoatGenerationBook.Session.Compare(msg.BoatIndex, msg.Manifest.Generation) == GenerationOrder.Past)
+                    return;
+                VesselRelocationRunner.SupersedeBoat(msg.BoatIndex);
+            }
             if ((msg.Kind == VesselLifecycleStateMsg.KindRecoveredVesselTeleport ||
                 msg.Kind == VesselLifecycleStateMsg.KindVesselJoinCancelled) && msg.PoseEpoch != 0 && Dedicated != null)
             {
@@ -617,7 +623,8 @@ namespace SailwindCoop.Runtime
                         break;
                     }
                     Dedicated?.FarBoats?.Remove(msg.BoatIndex);
-                    bool stayAboard = msg.StayAboard;
+                    var plan = VesselRelocationPlan.FromServer(msg);
+                    bool stayAboard = plan.RideWithVessel;
                     bool usedPierBerth = msg.UsedPierBerth;
 
                     Transform hull = BoatLocator.FindByIndex(msg.BoatIndex);
@@ -647,16 +654,10 @@ namespace SailwindCoop.Runtime
                     Transform body = resolvedBody != null ? resolvedBody : hull;
                     if (body != null)
                     {
-                        ShipyardSync.ReleaseControls(msg.BoatIndex);
-                        DynamicBoatCloneManager.DropHeldItemsForVessel(body, null, forceAll: false, notifyNetwork: true);
-
                         float targetAnchorLen = msg.Manifest?.Anchor != null ? Mathf.Clamp01(msg.Manifest.Anchor.CurrentLength) : 0f;
                         bool targetAnchorSet = msg.Manifest?.Anchor != null && msg.Manifest.Anchor.Set;
                         bool weSimulate = Authority == null || !SessionGateway.IsConnected() || Authority.SimulatesBoat(msg.BoatIndex);
-                        bool localAboardThisBoat = LocalEmbark.Hull() == hull;
-                        bool ridingAboard = stayAboard && (localAboardThisBoat || isAdminDebugTp);
-
-                        if (weSimulate || ridingAboard || (msg.RequestId != 0u && !SessionGateway.DrivesRemoteBoat(msg.BoatIndex)))
+                        if (stayAboard)
                         {
                             if (!weSimulate && SessionGateway.DrivesRemoteBoat(msg.BoatIndex))
                                 Boats?.SnapSlavedVesselImmediate(msg.BoatIndex, msg.RealPos, msg.Rot);
@@ -665,18 +666,20 @@ namespace SailwindCoop.Runtime
                                 msg.BoatIndex,
                                 msg.RealPos,
                                 msg.Rot,
-                                stayAboard: ridingAboard,
+                                plan: plan,
                                 usedPierBerth: usedPierBerth,
                                 destinationPortIndex: msg.DestinationPortIndex,
                                 anchorSet: targetAnchorSet,
                                 anchorLength: targetAnchorLen,
-                                clearDamage: !isAdminDebugTp,
                                 recoveryRequestId: msg.RequestId);
                             BoatLocator.ForceRescan();
                             break;
                         }
 
-                        // Remote/slaved observer: snap slaved body cleanly without disturbing bystanders.
+                        // Synchronous projection. No player recovery, world freeze or delayed
+                        // writes to the hull from an observer's prior relocation.
+                        ShipyardSync.ReleaseControls(msg.BoatIndex);
+                        DynamicBoatCloneManager.DropHeldItemsForVessel(body, null, forceAll: false, notifyNetwork: true);
                         Mooring?.UnmoorAll(msg.BoatIndex, hull);
                         BoatMooringRopes ropes = body.GetComponent<BoatMooringRopes>();
                         if (ropes == null) ropes = hull.GetComponentInChildren<BoatMooringRopes>(true);
@@ -691,45 +694,27 @@ namespace SailwindCoop.Runtime
                         }
                         BoatDamage dmg = body.GetComponent<BoatDamage>();
                         if (dmg == null) dmg = hull.GetComponentInChildren<BoatDamage>(true);
-                        if (dmg != null && (!isAdminDebugTp || dmg.sunk))
-                        {
-                            dmg.waterLevel = 0f;
-                            dmg.sunk = false;
-                            dmg.enabled = true;
-                            Damage?.ResetRemoteWaterLevel(msg.BoatIndex, 0f);
-                        }
+                        var deck = weSimulate ? Items?.CaptureHandoverDeckItems(hull) : null;
+                        if (dmg != null && dmg.sunk)
+                            VesselRelocationRunner.PrepareCachedCargo(body, hull);
+                        VesselRelocationRunner.ApplyWater(this, msg.BoatIndex, dmg, plan);
                         Boats?.SnapSlavedVesselImmediate(msg.BoatIndex, msg.RealPos, msg.Rot);
-
-                        SaveableObject so = body.GetComponent<SaveableObject>();
-                        if (so == null && SaveLoadManager.instance != null)
-                            so = SaveLoadManager.instance.GetObject(msg.BoatIndex);
-                        Anchor anc = anchorCtrl != null && anchorCtrl.joint != null ? anchorCtrl.joint.GetComponent<Anchor>() : null;
-                        if (anc == null && so != null && so.anchor != null)
-                            anc = so.anchor.GetComponent<Anchor>();
-                        if (anc == null)
-                            anc = body.GetComponentInChildren<Anchor>(true);
-                        AnchorSync.ApplyAuthoritativeAnchorState(body, anc, anchorCtrl, targetAnchorSet, targetAnchorLen);
-
-                        if (!isAdminDebugTp && msg.RequestId != 0u)
+                        if (deck != null) Items?.ApplyHandoverDeckItems(hull, deck, restoreVelocity: true);
+                        VesselRelocationRunner.FinishMooring(this, body, hull, msg.BoatIndex, msg.RealPos,
+                            weSimulate && usedPierBerth, ropes, anchorCtrl, targetAnchorSet, targetAnchorLen,
+                            weSimulate && usedPierBerth ? VesselRelocationRunner.FindRecoveryPortByIndex(msg.DestinationPortIndex) : null);
+                        if (weSimulate)
                         {
-                            // Bubble member requested shore recovery while another leader drove the boat:
-                            // still relocate the recovering player safely to the destination pier.
-                            RecoveryPort shorePort = VesselRelocationRunner.FindRecoveryPortByIndex(msg.DestinationPortIndex);
-                            VesselRelocationRunner.StartPlayerOnlyRelocation(
-                                this,
-                                shorePort,
-                                null,
-                                msg.RealPos,
-                                recoveryRequestId: msg.RequestId,
-                                destinationPortIndex: msg.DestinationPortIndex);
-                            BoatLocator.ForceRescan();
-                            break;
+                            AnchorSync.Instance?.InvalidateHull(msg.BoatIndex);
+                            MooringSync.Instance?.InvalidateHull(msg.BoatIndex);
+                            Dedicated?.Bubbles?.RequestImmediateCheckpoint();
                         }
+
                     }
-                    else if (!isAdminDebugTp && msg.RequestId != 0u)
+                    if (plan.Player == VesselRelocationPlan.PlayerAction.GoAshore ||
+                        (body == null && !isAdminDebugTp && msg.RequestId != 0u))
                     {
-                        // Boat is not loaded locally (e.g. parked across the map): still relocate the
-                        // recovering player ashore safely at the destination port.
+                        // Keep the landing independent of the boat, even if it is unloaded.
                         RecoveryPort shorePort = VesselRelocationRunner.FindRecoveryPortByIndex(msg.DestinationPortIndex);
                         VesselRelocationRunner.StartPlayerOnlyRelocation(
                             this,
