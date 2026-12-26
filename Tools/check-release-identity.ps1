@@ -22,6 +22,10 @@ if ($Mode -eq 'Preserve') {
     $source = (& git -C $root show 'HEAD:Net/Protocol.cs') -join [Environment]::NewLine
     if ($LASTEXITCODE -ne 0 -or $source -notmatch '(?m)^\s*public const int Version = (\d+);') { throw 'No committed Protocol.Version' }
     $wire = $Matches[1]
+    $pluginSource = (& git -C $root show 'HEAD:Plugin.cs') -join [Environment]::NewLine
+    if ($LASTEXITCODE -ne 0) { throw 'No committed Plugin.Version' }
+    . (Join-Path $PSScriptRoot 'ReleaseVersion.ps1')
+    $version = Get-PluginReleaseVersion $pluginSource
     if ($Mode -eq 'Record') {
         # An informational version may still say HEAD when the actual build used edited/new sources.
         $dirty = & git -C $root status --porcelain --untracked-files=normal
@@ -29,9 +33,9 @@ if ($Mode -eq 'Preserve') {
     }
     if ($Mode -eq 'Pair') {
         if (!$ServerArchive) { throw 'Pair requires the actual -ServerArchive' }
-        $arguments = @('pair', $path, (Resolve-Path -LiteralPath $ServerArchive).ProviderPath, $wire, $commit)
+        $arguments = @('pair', $path, (Resolve-Path -LiteralPath $ServerArchive).ProviderPath, $wire, $commit, $version)
     } else {
-        $arguments = @($Mode.ToLowerInvariant(), $Role, $path, $wire, $commit)
+        $arguments = @($Mode.ToLowerInvariant(), $Role, $path, $wire, $commit, $version)
     }
 }
 & dotnet run --project $project -c Release -- @arguments

@@ -8,12 +8,13 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 
 // Inspect metadata; never execute archive assemblies or unpack files to a shared directory.
-internal sealed record Artifact(int Schema, string File, string Role, int Protocol, string Commit,
+internal sealed record Artifact(int Schema, string File, string Role, int Protocol, string Commit, string ReleaseVersion,
     string AssemblySha256, string ArchiveSha256);
 
 internal static class Program
 {
     const int MaxDll = 64 * 1024 * 1024;
+    const string SemanticBasePattern = @"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)";
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
     static int Main(string[] args)
@@ -29,16 +30,17 @@ internal static class Program
                 Console.WriteLine($"Historical packaging only: unchanged published DLL SHA256={Hash(dll)}");
                 return 0;
             }
-            if (args.Length != 5 || !int.TryParse(args[3], out int wire) || wire <= 0 ||
-                !Regex.IsMatch(args[4], "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"))
-                throw new ArgumentException("Expected (inspect|record|verify) (client|server) ARCHIVE WIRE FULL_COMMIT, pair CLIENT SERVER WIRE FULL_COMMIT, or preserve CLIENT DLL_SHA256");
+            if (args.Length != 6 || !int.TryParse(args[3], out int wire) || wire <= 0 ||
+                !Regex.IsMatch(args[4], @"^(?:[0-9a-f]{40}|[0-9a-f]{64})\z") ||
+                !Regex.IsMatch(args[5], "^" + SemanticBasePattern + @"\z"))
+                throw new ArgumentException("Expected (inspect|record|verify) (client|server) ARCHIVE WIRE FULL_COMMIT PLUGIN_VERSION, pair CLIENT SERVER WIRE FULL_COMMIT PLUGIN_VERSION, or preserve CLIENT DLL_SHA256");
             if (args[0] == "pair")
             {
-                Check("verify", "client", args[1], wire, args[4]);
-                Check("verify", "server", args[2], wire, args[4]);
-                Console.WriteLine($"Matched client/server: protocol {wire}, source {args[4]}");
+                Check("verify", "client", args[1], wire, args[4], args[5]);
+                Check("verify", "server", args[2], wire, args[4], args[5]);
+                Console.WriteLine($"Matched client/server: version base {args[5]}, protocol {wire}, source {args[4]}");
             }
-            else Check(args[0], args[1], args[2], wire, args[4]);
+            else Check(args[0], args[1], args[2], wire, args[4], args[5]);
             return 0;
         }
         catch (Exception e)
@@ -48,7 +50,7 @@ internal static class Program
         }
     }
 
-    static void Check(string mode, string role, string archive, int wire, string commit)
+    static void Check(string mode, string role, string archive, int wire, string commit, string expectedBase)
     {
         if (role is not ("client" or "server") || mode is not ("inspect" or "verify" or "record"))
             throw new ArgumentException("Unknown release check or archive role");
@@ -73,17 +75,26 @@ internal static class Program
         var value = md.GetBlobReader(info.Value);
         if (value.ReadUInt16() != 1) throw new InvalidDataException("invalid informational version");
         string version = value.ReadSerializedString() ?? "";
-        var tail = Regex.Match(version, @"\+([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$");
+        var tail = Regex.Match(version, @"\+([0-9a-fA-F]{40}|[0-9a-fA-F]{64})\z");
         if (!tail.Success) throw new InvalidDataException("assembly does not contain a full source commit");
         string foundCommit = tail.Groups[1].Value.ToLowerInvariant();
         if (foundWire != wire || foundCommit != commit)
             throw new InvalidDataException($"{Path.GetFileName(archive)}: actual Protocol={foundWire} commit={foundCommit}; expected {wire} {commit}");
 
-        var actual = new Artifact(1, Path.GetFileName(archive), role, foundWire, foundCommit, Hash(dll), archiveHash);
+        // Client projects currently use a general AssemblyInformationalVersion of 1.0.0.
+        // The literal that BepInEx and the game actually use is Plugin.Version instead.
+        string releaseVersion = role == "client" ? ReadPluginVersion(md) : version[..tail.Index];
+        string actualBase = ReleaseBase(releaseVersion, role == "server");
+        if (actualBase != expectedBase)
+            throw new InvalidDataException($"{Path.GetFileName(archive)}: actual release version {releaseVersion} does not match Plugin.Version {expectedBase}");
+
+        var actual = new Artifact(2, Path.GetFileName(archive), role, foundWire, foundCommit, releaseVersion, Hash(dll), archiveHash);
         string sidecar = archive + ".identity.json";
         if (mode == "verify")
         {
             var pinned = JsonSerializer.Deserialize<Artifact>(File.ReadAllText(sidecar));
+            if (pinned?.Schema != 2 || string.IsNullOrEmpty(pinned.ReleaseVersion))
+                throw new InvalidDataException($"no version-proven identity: {sidecar}; rebuild or record from the exact clean source");
             if (pinned != actual) throw new InvalidDataException($"stale identity or SHA256 mismatch: {sidecar}");
         }
         if (mode == "record")
@@ -92,7 +103,33 @@ internal static class Program
             try { File.WriteAllText(pending, JsonSerializer.Serialize(actual, Json) + "\n"); File.Move(pending, sidecar, true); }
             finally { File.Delete(pending); }
         }
-        Console.WriteLine($"{actual.Role} {actual.File} protocol={foundWire} commit={foundCommit} DLL-SHA256={actual.AssemblySha256} archive-SHA256={archiveHash}");
+        Console.WriteLine($"{actual.Role} {actual.File} version={releaseVersion} protocol={foundWire} commit={foundCommit} DLL-SHA256={actual.AssemblySha256} archive-SHA256={archiveHash}");
+    }
+
+    static string ReadPluginVersion(MetadataReader md)
+    {
+        var types = md.TypeDefinitions.Select(md.GetTypeDefinition).Where(t =>
+            md.StringComparer.Equals(t.Name, "Plugin") && md.StringComparer.Equals(t.Namespace, "SailwindCoop")).ToArray();
+        if (types.Length != 1) throw new InvalidDataException("cannot identify the archived Plugin.Version");
+        var fields = types[0].GetFields().Select(md.GetFieldDefinition)
+            .Where(f => md.StringComparer.Equals(f.Name, "Version")).ToArray();
+        if (fields.Length != 1 || !fields[0].Attributes.HasFlag(FieldAttributes.Literal) || fields[0].GetDefaultValue().IsNil)
+            throw new InvalidDataException("archived Plugin.Version is not a string constant");
+        var constant = md.GetConstant(fields[0].GetDefaultValue());
+        if (constant.TypeCode != ConstantTypeCode.String)
+            throw new InvalidDataException("archived Plugin.Version is not a string constant");
+        var blob = md.GetBlobReader(constant.Value);
+        return blob.ReadUTF16(blob.Length);
+    }
+
+    static string ReleaseBase(string release, bool allowPrerelease)
+    {
+        string pattern = "^(" + SemanticBasePattern + ")" +
+            (allowPrerelease ? @"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?" : "") + @"\z";
+        var match = Regex.Match(release, pattern);
+        if (!match.Success || (allowPrerelease && Regex.IsMatch(match.Groups[2].Value, @"(?:^|\.)0[0-9]+(?:\.|\z)")))
+            throw new InvalidDataException($"unknown or invalid archived release version: {release}");
+        return match.Groups[1].Value;
     }
 
     static bool IsVersionAttribute(MetadataReader md, CustomAttribute a)

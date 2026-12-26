@@ -48,6 +48,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 . (Join-Path $PSScriptRoot 'New-CheckedReleaseArchive.ps1')
+. (Join-Path $PSScriptRoot 'ReleaseVersion.ps1')
 $repo = Split-Path -Parent $PSScriptRoot
 $dist = if ($OutputDirectory) { [System.IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $repo 'dist' }
 if ($PublishedArchive) { $PublishedArchive = [System.IO.Path]::GetFullPath($PublishedArchive) }
@@ -114,9 +115,7 @@ function Fail([string]$message) { throw "pack: $message" }
 if ($PublishedArchive -and $Edition -ne 'Full') { Fail '-PublishedArchive requires -Edition Full' }
 if ($PublishedArchive -and $IncludeServer) { Fail '-PublishedArchive cannot be combined with -IncludeServer' }
 
-$pluginSource = Get-Content (Join-Path $repo 'Plugin.cs') -Raw
-if ($pluginSource -notmatch 'public const string Version = "(\d+\.\d+\.\d+)"') { Fail 'Plugin.Version not found in Plugin.cs' }
-$version = $Matches[1]
+$version = Get-PluginReleaseVersion (Get-Content -LiteralPath (Join-Path $repo 'Plugin.cs') -Raw)
 
 $manifestPath = Join-Path $repo 'manifest.json'
 $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json

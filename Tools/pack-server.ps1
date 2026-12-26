@@ -85,6 +85,7 @@ function Write-WindowsLinuxTarGz([string]$source, [string]$target) {
 }
 
 . (Join-Path $PSScriptRoot 'New-CheckedReleaseArchive.ps1')
+. (Join-Path $PSScriptRoot 'ReleaseVersion.ps1')
 $repo = Split-Path -Parent $PSScriptRoot
 $serverProj = Join-Path (Join-Path $repo 'Server') 'SailwindCoop.Server.csproj'
 $worldMapPluginProj = Join-Path (Join-Path (Join-Path $repo 'ServerPlugins') 'WorldMap') 'SailwindWorldMap.ServerPlugin.csproj'
@@ -104,22 +105,10 @@ foreach ($rel in $bundleSources) {
     if (-not (Test-Path -LiteralPath $full)) { Fail "Required server bundle file missing: $rel" }
 }
 
-if ([string]::IsNullOrWhiteSpace($Version)) {
-    $pluginPath = Join-Path $repo 'Plugin.cs'
-    if (-not (Test-Path -LiteralPath $pluginPath)) { Fail "Plugin.cs not found: $pluginPath" }
-    $pluginSource = Get-Content -LiteralPath $pluginPath -Raw
-    if ($pluginSource -notmatch 'public const string Version = "(\d+\.\d+\.\d+)"') {
-        Fail 'Plugin.Version not found in Plugin.cs'
-    }
-    $resolvedVersion = $Matches[1]
-}
-else {
-    $resolvedVersion = $Version.Trim()
-}
-
-if ($resolvedVersion.IndexOfAny([System.IO.Path]::GetInvalidFileNameChars()) -ge 0) {
-    Fail "Invalid -Version value: $resolvedVersion"
-}
+$pluginPath = Join-Path $repo 'Plugin.cs'
+if (-not (Test-Path -LiteralPath $pluginPath)) { Fail "Plugin.cs not found: $pluginPath" }
+$baseVersion = Get-PluginReleaseVersion (Get-Content -LiteralPath $pluginPath -Raw)
+$resolvedVersion = Resolve-ServerReleaseVersion $baseVersion $Version
 
 $isPortable = [string]::Equals($Runtime.Trim(), 'portable', [System.StringComparison]::OrdinalIgnoreCase)
 $useSelfContained = [bool]$SelfContained

@@ -5,7 +5,8 @@
     First fails if product code gained Classic P2P references (Check-ClassicUsage.ps1).
     Builds Debug (unless -SkipDebug), Thunderstore (+ scan-strings), Full Release
     (into the checkout, without changing the installed game), DevConsole, SailwindCoop.Server,
-    then runs ProtocolSmoke, RuntimeSmoke, WorldServerSmoke, CompatSmoke, and git diff --check.
+    then runs ProtocolSmoke, RuntimeSmoke, WorldServerSmoke, CompatSmoke, release identity,
+    and git diff --check.
     Note: smoke tests run on .NET Framework / stubs; gameplay still requires in-game Unity Mono verification.
 #>
 [CmdletBinding()]
@@ -113,6 +114,10 @@ try {
 
     Invoke-Step 'CompatSmoke' {
         & $psExe -NoProfile -ExecutionPolicy Bypass -File Tools\CompatSmoke.ps1
+    }
+
+    Invoke-Step 'Release identity' {
+        & $psExe -NoProfile -ExecutionPolicy Bypass -File Tools\ReleaseIdentitySmoke.ps1
     }
 
     if (-not $SkipDiffCheck) {

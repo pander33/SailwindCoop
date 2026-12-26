@@ -50,25 +50,11 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($raw) -and $env:REF_TYPE -eq "tag") {
             $raw = $env:REF_NAME
           }
-          $pluginText = Get-Content -LiteralPath "Plugin.cs" -Raw
-          if ($pluginText -notmatch 'public const string Version = "(\d+\.\d+\.\d+)"') {
-            throw "Could not resolve version from Plugin.cs"
-          }
-          $pluginVersion = $Matches[1]
-          if (-not [string]::IsNullOrWhiteSpace($raw)) {
-            $clean = ($raw.Trim() -replace '^[vV]', '')
-            if ($clean -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
-              throw "Invalid SemVer release tag/version: $raw"
-            }
-          } else {
-            $clean = $pluginVersion
-          }
-          # Protocol/commit equality does not imply the tag represents the plugin's version.
-          # Keep the agreed prerelease suffix but never release under another semantic base.
-          $baseVersion = ($clean -split '-', 2)[0]
-          if ($baseVersion -cne $pluginVersion) {
-            throw "Release tag/version $clean does not match Plugin.Version $pluginVersion"
-          }
+          . ./Tools/ReleaseVersion.ps1
+          $pluginVersion = Get-PluginReleaseVersion (Get-Content -LiteralPath "Plugin.cs" -Raw)
+          $requested = ([string]$raw).Trim() -replace '^[vV]', ''
+          if (![string]::IsNullOrWhiteSpace($raw) -and !$requested) { throw "Invalid SemVer release tag/version: $raw" }
+          $clean = Resolve-ServerReleaseVersion $pluginVersion $requested
           "version=$clean" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "tag=v$clean" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
@@ -142,8 +128,9 @@ jobs:
           $checkoutCommit = git rev-parse --verify 'HEAD^{commit}'
           if ($LASTEXITCODE -ne 0 -or $releaseCommit -cne $checkoutCommit) { throw 'Checkout does not match the actual release tag commit' }
           $dir = Join-Path $env:RUNNER_TEMP 'release-client'
-          if ((Get-Content -Raw -LiteralPath Plugin.cs) -notmatch 'public const string Version = "(\d+\.\d+\.\d+)"') { throw 'No client version' }
-          $name = "SailwindCoop-$($Matches[1]).zip"
+          . ./Tools/ReleaseVersion.ps1
+          $clientVersion = Get-PluginReleaseVersion (Get-Content -Raw -LiteralPath Plugin.cs)
+          $name = "SailwindCoop-$clientVersion.zip"
           gh release download $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --dir $dir --pattern $name --pattern "$name.identity.json"
           if ($LASTEXITCODE -ne 0) { throw "Attach $name and its .identity.json to this release (draft is fine), then rerun" }
           $client = Join-Path $dir $name

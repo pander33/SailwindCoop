@@ -16,18 +16,23 @@ function Check([bool]$ok, [string]$name) {
     Write-Host "PASS $name"
 }
 function Guard([bool]$pass, [string]$why, [string[]]$argv) {
+    if ($argv.Length -eq 5) { $argv += '0.20.0' } # exact fixture checkout base
     $out = & dotnet $tool @argv 2>&1
     $exit = $LASTEXITCODE
     if (($exit -eq 0) -ne $pass) { throw "FAIL $why (exit $exit): $out" }
     Check $true $why
 }
-function Fixture([string]$role, [int]$wire, [string]$rev, [string]$suffix, [bool]$tar) {
+function Fixture([string]$role, [int]$wire, [string]$rev, [string]$suffix, [bool]$tar, [string]$releaseVersion = "0.20.0", [string]$pluginVersion = "0.20.0") {
     $name = if ($role -eq 'client') { 'SailwindCoop' } else { 'SailwindCoop.Server' }
     $src = Join-Path $dir $suffix
     $null = New-Item -ItemType Directory -Path $src
-    $xml = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><AssemblyName>' + $name + '</AssemblyName><InformationalVersion>0.20.0+' + $rev + '</InformationalVersion><IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion></PropertyGroup></Project>'
+    $infoVersion = if ($role -eq 'client') { '1.0.0' } else { $releaseVersion }
+    $xml = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><AssemblyName>' + $name + '</AssemblyName><InformationalVersion>' + $infoVersion + '+' + $rev + '</InformationalVersion><IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion></PropertyGroup></Project>'
     Set-Content -LiteralPath (Join-Path $src 'Fixture.csproj') -Value $xml -Encoding utf8
     Set-Content -LiteralPath (Join-Path $src 'Protocol.cs') -Value "namespace SailwindCoop.Net { public static class Protocol { public const int Version = $wire; } }" -Encoding utf8
+    if ($role -eq 'client' -and $pluginVersion) {
+        Set-Content -LiteralPath (Join-Path $src 'Plugin.cs') -Value ('namespace SailwindCoop { public static class Plugin { public const string Version = "' + $pluginVersion + '"; } }') -Encoding utf8
+    }
     & dotnet build (Join-Path $src 'Fixture.csproj') -c Release -v:q --nologo | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'Fixture build failed' }
     $stage = Join-Path $src 'stage'
@@ -53,6 +58,8 @@ try {
     $versionRoot = Join-Path $dir 'version-fixture'
     [void][IO.Directory]::CreateDirectory($versionRoot)
     [IO.File]::WriteAllText((Join-Path $versionRoot 'Plugin.cs'), 'public const string Version = "0.20.0";')
+    $null = New-Item -ItemType Directory -Path (Join-Path $versionRoot 'Tools')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ReleaseVersion.ps1') -Destination (Join-Path $versionRoot 'Tools')
     $savedEnv = @{}
     foreach ($n in 'INPUT_TAG','REF_TYPE','REF_NAME','GITHUB_OUTPUT') { $savedEnv[$n] = [Environment]::GetEnvironmentVariable($n) }
     Push-Location $versionRoot
@@ -66,6 +73,10 @@ try {
         & $resolveVersion
         Check ((Get-Content -Raw -LiteralPath $env:GITHUB_OUTPUT) -match 'version=0\.20\.0-rc\.2') 'CI preserves prerelease suffix with the same base'
         [IO.File]::Delete($env:GITHUB_OUTPUT)
+        $env:REF_NAME = 'v0.20.0-rc..2'
+        $failed = $false
+        try { & $resolveVersion } catch { $failed = $_.Exception.Message -like '*Invalid SemVer*' }
+        Check ($failed -and !(Test-Path -LiteralPath $env:GITHUB_OUTPUT)) 'CI refuses malformed prerelease'
         $env:REF_TYPE = 'branch'; $env:INPUT_TAG = ''; $env:REF_NAME = 'develop'
         & $resolveVersion
         Check ((Get-Content -Raw -LiteralPath $env:GITHUB_OUTPUT) -match 'tag=v0\.20\.0') 'untagged dry-run defaults to Plugin.Version'
@@ -81,12 +92,15 @@ try {
     $checkout = Join-Path $dir 'release-source'
     $miniTools = Join-Path $checkout 'Tools'
     $null = New-Item -ItemType Directory -Force -Path (Join-Path $checkout 'Net'), (Join-Path $miniTools 'ReleaseIdentity')
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'check-release-identity.ps1') -Destination $miniTools
+    foreach ($src in 'check-release-identity.ps1','ReleaseVersion.ps1') {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $src) -Destination $miniTools
+    }
     foreach ($src in 'Program.cs','ReleaseIdentity.csproj') {
         Copy-Item -LiteralPath (Join-Path $guard $src) -Destination (Join-Path $miniTools 'ReleaseIdentity')
     }
     Set-Content -LiteralPath (Join-Path $checkout '.gitignore') -Value "bin/`nobj/"
     Set-Content -LiteralPath (Join-Path $checkout 'Net/Protocol.cs') -Value "public const int Version = 149;"
+    Copy-Item -LiteralPath (Join-Path $versionRoot 'Plugin.cs') -Destination $checkout
     & git -C $checkout init -q
     if ($LASTEXITCODE -ne 0) { throw 'fixture git init failed' }
     & git -C $checkout add -- .
@@ -96,6 +110,26 @@ try {
     $sha = & git -C $checkout rev-parse --verify HEAD
     if ($LASTEXITCODE -ne 0) { throw 'fixture git rev-parse failed' }
     $entry = Join-Path $miniTools 'check-release-identity.ps1'
+    # Actual local packer entry point, isolated miniature input tree. The sentinel
+    # stops the command before any publish if the version guard fails to reject.
+    $packRoot = Join-Path $dir 'local-packer'
+    $packTools = Join-Path $packRoot 'Tools'
+    $null = New-Item -ItemType Directory -Force -Path $packTools, (Join-Path $packRoot 'Server'), (Join-Path $packRoot 'ServerPlugins/WorldMap')
+    foreach ($src in 'pack-server.ps1','New-CheckedReleaseArchive.ps1','ReleaseVersion.ps1') {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $src) -Destination $packTools
+    }
+    Copy-Item -LiteralPath (Join-Path $versionRoot 'Plugin.cs') -Destination $packRoot
+    foreach ($stub in 'Server/SailwindCoop.Server.csproj','ServerPlugins/WorldMap/SailwindWorldMap.ServerPlugin.csproj','Server/README-SERVER.md','Server/docker-compose.yml','Server/sailwind-server.service','Server/server.config.example.json','Server/start-server.bat','Server/start-server.sh') {
+        [IO.File]::WriteAllText((Join-Path $packRoot $stub),'stub')
+    }
+    $packOut = Join-Path $packRoot 'unpublished-output'
+    $pack = Join-Path $packTools 'pack-server.ps1'
+    $localReason = & {
+        function dotnet { throw "Publish sentinel: $args" }
+        try { & $pack -Runtime portable -NoZip -Version 0.21.0 -OutputDirectory $packOut }
+        catch { $_.Exception.Message }
+    }
+    $localRejected = ($localReason -like '*Plugin.Version*') -and !(Test-Path -LiteralPath $packOut)
     $client = Fixture client 149 $sha 'client' $false
     $server = Fixture server 149 $sha 'server' $true
     $old = Fixture server 143 $sha 'historical' $false
@@ -103,9 +137,52 @@ try {
     Guard $true 'record actual ZIP client' @('record','client',$client,'149',$sha)
     Guard $true 'record actual TAR server' @('record','server',$server,'149',$sha)
     Guard $true 'matched pair' @('pair',$client,$server,'149',$sha)
+    $wrongServerVersion = Fixture server 149 $sha 'wrong-server-version' $false '0.21.0'
+    $badServerOutput = & dotnet $tool record server $wrongServerVersion 149 $sha 0.20.0 2>&1
+    $serverVersionRejected = $LASTEXITCODE -ne 0
+    Write-Host "Local pack mismatch refused: $localRejected; archive mismatch refused: $serverVersionRejected"
+    Check ($localRejected -and $serverVersionRejected) 'local pack and actual server archive both refuse another semantic base'
+    $localMalformed = & {
+        function dotnet { throw "Publish sentinel: $args" }
+        try { & $pack -Runtime portable -NoZip -Version 0.20.0-rc.02 -OutputDirectory $packOut }
+        catch { $_.Exception.Message }
+    }
+    Check (($localMalformed -like '*Invalid SemVer*') -and !(Test-Path -LiteralPath $packOut)) 'local packer refuses malformed numeric prerelease before staging'
+    $localPrerelease = & {
+        function dotnet { throw "Publish sentinel: $args" }
+        try { & $pack -Runtime portable -NoZip -Version 0.20.0-rc.2 -OutputDirectory $packOut }
+        catch { $_.Exception.Message }
+    }
+    Check ($localPrerelease -like 'Publish sentinel: *-p:Version=0.20.0-rc.2*') 'local pack forwards the valid same-base prerelease to MSBuild'
+    Guard $true 'pin wrong-base server only under its own base' @('record','server',$wrongServerVersion,'149',$sha,'0.21.0')
+    Guard $false 'pair refuses individually pinned server with another base' @('pair',$client,$wrongServerVersion,'149',$sha)
+    $rcServer = Fixture server 149 $sha 'prerelease' $false '0.20.0-rc.2'
+    Guard $true 'pin actual same-base server prerelease' @('record','server',$rcServer,'149',$sha)
+    Guard $true 'pair permits same-base prerelease with ordinary client version' @('pair',$client,$rcServer,'149',$sha)
+    $badClient = Fixture client 149 $sha 'wrong-client-version' $false '0.20.0' '0.21.0'
+    Guard $false 'record reads Plugin.Version, not client assembly 1.0.0' @('record','client',$badClient,'149',$sha)
+    Guard $true 'pin alternate client only under its actual Plugin.Version' @('record','client',$badClient,'149',$sha,'0.21.0')
+    Guard $false 'pair refuses a wrongly versioned archived client' @('pair',$badClient,$server,'149',$sha)
+    $unknownClient = Fixture client 149 $sha 'unknown-client' $false '0.20.0' ''
+    Guard $false 'historical client without Plugin.Version cannot mint current identity' @('record','client',$unknownClient,'149',$sha)
+    $unknownDll = Join-Path $dir 'unknown-client/stage/BepInEx/plugins/SailwindCoop/SailwindCoop.dll'
+    Guard $true 'historical unknown version still supports byte-preserving repack' @('preserve',$unknownClient,(Get-FileHash -LiteralPath $unknownDll).Hash)
+    $oldPin = Get-Content -Raw -LiteralPath "$client.identity.json"
+    $previous = $oldPin | ConvertFrom-Json
+    $previous.Schema = 1
+    $previous.PSObject.Properties.Remove('ReleaseVersion')
+    Set-Content -LiteralPath "$client.identity.json" -Value ($previous | ConvertTo-Json)
+    Guard $false 'old proof without version witness is not publishable' @('pair',$client,$server,'149',$sha)
+    [IO.File]::WriteAllText("$client.identity.json",$oldPin)
     & $entry -Mode Record -Role client -Archive $client
     & $entry -Mode Pair -Archive $client -ServerArchive $server
-    Check $true 'production pack/CI wrapper pins and pairs exact checkout commit and wire'
+    Check $true 'production pack/CI wrapper pins and pairs exact checkout version, commit and wire'
+    $refused = $false
+    try { & $entry -Mode Record -Role server -Archive $wrongServerVersion } catch { $refused = $_.Exception.Message -like '*Record check failed*' }
+    Check $refused 'production wrapper refuses matching commit with wrong semantic base'
+    Set-Content -LiteralPath (Join-Path $checkout 'Plugin.cs') -Value 'public const string Version = "0.21.0";'
+    & $entry -Mode Pair -Archive $client -ServerArchive $server
+    Check $true 'Pair compares against committed version, not altered working-tree Plugin.cs'
     Add-Content -LiteralPath (Join-Path $checkout 'Net/Protocol.cs') -Value '// a local edit'
     $refused = $false
     try { & $entry -Mode Record -Role server -Archive $server } catch { $refused = $_.Exception.Message -like '*clean checkout*' }
@@ -118,24 +195,28 @@ try {
     Guard $true 'pin historical server at its own protocol' @('record','server',$old,'143',$sha)
     $validBefore = Join-Path $dir 'valid-release'
     [void][IO.Directory]::CreateDirectory($validBefore)
-    $pairNames = @('client.zip','client.zip.identity.json','historical.zip','historical.zip.identity.json')
-    foreach ($n in $pairNames) { [IO.File]::WriteAllText((Join-Path $validBefore $n), "previous $n") }
     . (Join-Path $PSScriptRoot 'New-CheckedReleaseArchive.ps1')
-    $pairRefused = $false
-    try {
-        New-CheckedReleaseSet $validBefore $pairNames {
-            param($setDir)
-            foreach ($source in @($client, "$client.identity.json", $old, "$old.identity.json")) {
-                Copy-Item -LiteralPath $source -Destination $setDir
+    foreach ($refusal in @(@{Archive=$old; Name='protocol'}, @{Archive=$wrongServerVersion; Name='semantic base'})) {
+        $incompatible = $refusal.Archive
+        $incompatibleName = Split-Path -Leaf $incompatible
+        $pairNames = @('client.zip','client.zip.identity.json',$incompatibleName,"$incompatibleName.identity.json")
+        foreach ($n in $pairNames) { [IO.File]::WriteAllText((Join-Path $validBefore $n), "previous $n") }
+        $pairRefused = $false
+        try {
+            New-CheckedReleaseSet $validBefore $pairNames {
+                param($setDir)
+                foreach ($source in @($client, "$client.identity.json", $incompatible, "$incompatible.identity.json")) {
+                    Copy-Item -LiteralPath $source -Destination $setDir
+                }
+            } {
+                param($setDir)
+                & dotnet $tool pair (Join-Path $setDir 'client.zip') (Join-Path $setDir $incompatibleName) 149 $sha 0.20.0 2>&1 | Out-Host
+                if ($LASTEXITCODE -ne 0) { throw 'pair identity rejected' }
             }
-        } {
-            param($setDir)
-            & dotnet $tool pair (Join-Path $setDir 'client.zip') (Join-Path $setDir 'historical.zip') 149 $sha 2>&1 | Out-Host
-            if ($LASTEXITCODE -ne 0) { throw 'pair identity rejected' }
-        }
-    } catch { $pairRefused = $_.Exception.Message -ceq 'pair identity rejected' }
-    $unchanged = @($pairNames | Where-Object { [IO.File]::ReadAllText((Join-Path $validBefore $_)) -cne "previous $_" }).Count -eq 0
-    Check ($pairRefused -and $unchanged) 'real protocol mismatch leaves prior release pair untouched'
+        } catch { $pairRefused = $_.Exception.Message -ceq 'pair identity rejected' }
+        $unchanged = @($pairNames | Where-Object { [IO.File]::ReadAllText((Join-Path $validBefore $_)) -cne "previous $_" }).Count -eq 0
+        Check ($pairRefused -and $unchanged) "real $($refusal.Name) mismatch leaves prior release pair untouched"
+    }
     $identity = Get-Content -Raw -LiteralPath "$client.identity.json" | ConvertFrom-Json
     Guard $true 'historical repack preserves original DLL without claiming HEAD' @('preserve',$client,$identity.AssemblySha256)
     Guard $false 'historical repack rejects different DLL bytes' @('preserve',$client,('f' * 64))
