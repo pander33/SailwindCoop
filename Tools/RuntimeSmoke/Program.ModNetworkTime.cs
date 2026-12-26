@@ -14,6 +14,10 @@ internal static partial class Program
         Assert(publicProbe.IsPublic && publicProbe.IsStatic && publicProbe.ReturnType.Name == "Boolean" &&
             publicProbe.Parameters.Single().IsOut && publicProbe.Parameters.Single().ParameterType.FullName == "System.Int64&",
             "the public direct-DLL API adds a bool/out-long query without requiring a new interface");
+        Assert(api.Methods.Any(m => m.Name == "TryGetNetworkRunTimeMs" && m.IsPublic &&
+            m.Parameters.Count == 2 && m.Parameters[0].IsOut && m.Parameters[0].ParameterType.FullName == "System.Guid&" &&
+            m.Parameters[1].IsOut && m.Parameters[1].ParameterType.FullName == "System.Int64&"),
+            "persisted effects need a public clock paired to the current WorldServer run");
         var runtime = module.MainModule.GetType("SailwindCoop.ModApi.ModApiRuntime");
         string[] Calls(string method) => runtime.Methods.Single(m => m.Name == method).Body.Instructions
             .Select(i => i.Operand as MethodReference).Where(m => m != null).Select(m => m.Name).ToArray();
@@ -97,6 +101,32 @@ internal static partial class Program
                 Assert(Time(out long sample) && sample >= before && sample <= ServerTick(),
                     "published WorldServer returns the exact composed sampled tick");
 
+
+                var runProbe = assembly.GetType("SailwindCoop.ModApi.ModApiRuntime", true)
+                    .GetMethod("TryReadPublishedNetworkRunTime", BindingFlags.Static | BindingFlags.NonPublic);
+                bool ReadRun(out Guid id, out long ms)
+                {
+                    object[] args = { client, clock, Guid.NewGuid(), -1L };
+                    bool ok = (bool)runProbe.Invoke(null, args);
+                    id = (Guid)args[2]; ms = (long)args[3]; return ok;
+                }
+                Assert(!ReadRun(out Guid id, out long ms) && id == Guid.Empty && ms == 0,
+                    "an unverified run is not an age epoch");
+                var runId = Guid.NewGuid();
+                var scopeField = sessionType.GetField("_scopedJoin", hidden);
+                object scope = scopeField.FieldType.GetConstructors(hidden).Single().Invoke(
+                    new object[] { runId, 17u, 3u, 4UL, 10L, 2UL, 1u });
+                sessionType.GetProperty("WorldEpoch").SetValue(client, 4UL);
+                sessionType.GetProperty("SessionId").SetValue(client, 17UL);
+                scopeField.SetValue(client, scope);
+                before = ServerTick();
+                Assert(ReadRun(out id, out ms) && id == runId && ms >= before && ms <= ServerTick(),
+                    "published scoped join returns its run paired to that session's sampled network tick");
+                scoped.SetValue(client, false);
+                Assert(!ReadRun(out id, out ms) && id == Guid.Empty && ms == 0, "unscoped fallback has no run");
+                scoped.SetValue(client, true);
+                sessionType.GetProperty("SessionId").SetValue(client, 18UL);
+                Assert(!ReadRun(out id, out ms) && id == Guid.Empty && ms == 0, "stale session key is refused");
 
                 peerField.SetValue(client, null);
                 Refuse("a published flag retained after losing the socket may not expose stale network time");

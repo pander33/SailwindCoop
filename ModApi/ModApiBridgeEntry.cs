@@ -505,6 +505,9 @@ namespace SailwindCoop.ModApi
         public static bool TryGetNetworkTimeMs(out long tickMs)
             => CoopModApi.TryGetNetworkTimeMs(out tickMs);
 
+        public static bool TryGetNetworkRunTimeMs(out Guid run, out long tickMs)
+            => CoopModApi.TryGetNetworkRunTimeMs(out run, out tickMs);
+
         public static uint GetLocalNetId(string modGuid)
         {
             if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
