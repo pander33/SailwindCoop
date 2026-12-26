@@ -24,6 +24,7 @@ namespace SailwindCoop.Sync
         private static FieldInfo _item, _supportDeadline;
         private static MethodInfo _ensureTwin, _restore, _unhang;
         private static string _keyPrefix;
+        internal static string NativeSavePrefix => Ready ? _keyPrefix : null;
         private static readonly ManagedSaveErasures SaveChanges = new ManagedSaveErasures();
         internal static void CaptureErasedKeys(LiveSceneExportOverlay overlay) => SaveChanges.Capture(overlay);
         private static CoopLog.Repeat _faults;

@@ -1427,7 +1427,7 @@ namespace SailwindCoop.Sync
             IReadOnlyList<MissionEntry> crewJournal,
             EconomyStateMsg market,
             bool hostedOwner = false,
-            ClimateStateMsg climate = null)
+            ClimateStateMsg climate = null, WorldDatabase managedSave = null)
         {
             JoinBootstrapData filtered = bootstrap != null ? FilterBootstrapWithoutDynamicClones(bootstrap) : null;
             SaveContainer container = SynthesizeSaveContainer(templateBytes, filtered);
@@ -1465,6 +1465,7 @@ namespace SailwindCoop.Sync
             }
             LiveSceneSaveMerger.ApplyOverlay(container, liveOverlay, diskFallback);
             ClimateSaveBaseline.WriteNative(container.modData, climate);
+            ApplyManagedHammockSave(container, managedSave);
             ApplyVanillaMarketExport(container, market);
             // The server crew journal represents this player. A current in-game
             // capture takes precedence; an old empty checkpoint does not erase
@@ -1622,6 +1623,16 @@ namespace SailwindCoop.Sync
                 supply[index] = (float[])port.Supply.Clone();
             }
             container.marketsSupply = supply;
+        }
+
+        private static void ApplyManagedHammockSave(SaveContainer container, WorldDatabase db)
+        {
+            if (db == null || (!db.Sidecars.ContainsKey(HammockSaveLedger.Key) && !db.Sidecars.ContainsKey(HammockSaveLedger.IncompleteKey))) return;
+            var native = new Dictionary<uint,int>();
+            if (container.savedPrefabs != null)
+                foreach (var row in container.savedPrefabs)
+                    if (row != null && row.instanceId > 0) native[(uint)row.instanceId]=row.prefabIndex;
+            HammockSaveLedger.ApplyNative(db, container.modData, native, HangingHammocksCompat.NativeSavePrefix);
         }
 
         internal static byte[] SerializeContainer(SaveContainer container)

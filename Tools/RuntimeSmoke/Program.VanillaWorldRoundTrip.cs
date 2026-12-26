@@ -145,6 +145,7 @@ internal static partial class Program
                 ["SailwindCoop.LiveHostSession"] = "stale-session",
                 ["SailwindCoop.DiceJournal"] = "stale-dice",
                 ["SEboatSails.1000"] = "stale-clone",
+                ["vendor.hung.721"] = "old-hung", ["other.721"] = "opaque",
             };
             const string cells = "com.raddude.climate.PressureCells", systems = "com.raddude.climate.PressureSystems";
             data[cells] = "1|2|3|4|5|6|7|8|9\n";
@@ -362,6 +363,22 @@ internal static partial class Program
                 ["disk-wins"] = "disk", ["live-wins"] = "disk",
             }, initialFx)));
 
+            const BindingFlags allCompat = BindingFlags.Static|BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
+            var ledger = plugin.GetType("SailwindCoop.WorldServer.HammockSaveLedger",true);
+            ledger.GetMethod("CaptureNativePrefix",allCompat).Invoke(null,new object[]{loaded,"vendor.hung."});
+            var coordinator = plugin.GetType("SailwindCoop.WorldServer.ServerModCompatCoordinator",true);
+            var compatConfig = Activator.CreateInstance(plugin.GetType("SailwindCoop.WorldServer.ServerConfig",true));
+            var compat = Activator.CreateInstance(coordinator,loaded,compatConfig);
+            var detail = Activator.CreateInstance(plugin.GetType("SailwindCoop.Net.ItemDetails",true));
+            detail.GetType().GetField("Hammock").SetValue(detail,"");
+            coordinator.GetMethod("RecordCompatItemDetails",allCompat).Invoke(compat,new object[]{721u,detail});
+            loaded = db.GetMethod("CloneSnapshot").Invoke(loaded,null);
+            // Old native disk source + no live overlay after coordinator/session restart.
+            string stoppedPath = Path.Combine(tempRoot,"hammock-restart-native.save");
+            File.WriteAllBytes(stoppedPath,bytes);
+            pack.GetMethod("ExportDatabaseToSave").Invoke(null,new[]{loaded,stoppedPath,File.ReadAllBytes(template),(object)player,false,null});
+            var resumed = (Dictionary<string,string>)modField.GetValue(ReadSave(stoppedPath));
+            Assert(!resumed.ContainsKey("vendor.hung.721") && resumed["other.721"]=="opaque","C09: actual null-overlay native writeback after restart retains exact erasure");
             Type overlay = plugin.GetType("SailwindCoop.Sync.LiveSceneExportOverlay", true);
             object live = Activator.CreateInstance(overlay);
             overlay.GetField("ModData").SetValue(live, new Dictionary<string, string> { ["live-wins"] = "live", [cells] = "stale-live-native", [systems] = "stale-live-native" });

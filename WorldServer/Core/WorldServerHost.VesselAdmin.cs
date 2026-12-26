@@ -836,7 +836,7 @@ namespace SailwindCoop.WorldServer
             };
             if (ModCompat != null && ModCompat.TryGetCompatItemDetails(item.ItemId, out string hammock, out byte ovenDoor))
             {
-                if (!string.IsNullOrEmpty(hammock)) msg.Details.Hammock = hammock;
+                if (hammock != null) msg.Details.Hammock = hammock;
                 if (ovenDoor != 0) msg.Details.OvenDoor = ovenDoor;
             }
             return msg;

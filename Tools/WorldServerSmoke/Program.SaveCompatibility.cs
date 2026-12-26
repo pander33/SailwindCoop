@@ -99,6 +99,36 @@ internal static partial class Program
             }
         });
 
+        Test("Save compatibility C09: explicit unhang survives server restart and emits an empty native baseline", () =>
+        {
+            var db=WorldDatabase.CreateDefault("hammock-restart"); var cfg=new ServerConfig();
+            db.Items[117]=new ItemRecord{ItemId=117,PrefabIndex=100,Placement=ItemPlacementKind.WorldShore};
+            db.Items[118]=new ItemRecord{ItemId=118,PrefabIndex=100,Placement=ItemPlacementKind.WorldShore};
+            var publicData=HammockSaveLedger.SeedForSolo(db,"vendor.hung.",
+                new Dictionary<string,string>{{"vendor.hung.117","old"},{"vendor.hung.999","not an item"},{"vendor.hung.private","opaque"}},
+                new Dictionary<uint,int>{{117,100},{118,100}});
+            Assert(publicData.Count==1 && publicData["vendor.hung.117"]=="old","only the exact native instance enters first load");
+            var c=new ServerModCompatCoordinator(db,cfg);
+            Assert(c.TryGetCompatItemDetails(117,out var seeded,out _) && seeded=="old","authoritative initial geometry before first Playing");
+            c.RecordCompatItemDetails(117,new ItemDetails{Hammock=""});
+            c.RecordCompatItemDetails(118,new ItemDetails{OvenDoor=2});
+            HammockSaveLedger.CaptureNativePrefix(db,"vendor.hung.");
+            using var cp=new CheckpointWriter(Path.Combine(root,"hammock-restart"));
+            cp.AcquireWorldLock(); cp.WriteCheckpoint(db,Array.Empty<OperationReceiptRecord>());
+            Assert(cp.TryLoadLatestValid(out var restarted,out _,out _),"checkpoint reload");
+            c=new ServerModCompatCoordinator(restarted,cfg);
+            Assert(c.TryGetCompatItemDetails(117,out var state,out _) && state=="","unhang must survive durable reload");
+            var list=c.BuildBaselineMessages().Select(x=>x.Message).OfType<ItemStateMsg>().ToArray();
+            Assert(list.Any(x=>x.InstanceId==117 && x.Details.Hammock=="") &&
+                list.Any(x=>x.InstanceId==118 && x.Details.Hammock==null),"empty tombstone differs from unavailable oven-only state");
+            c.RecordCompatItemDetails(117,new ItemDetails{Hammock="rehung"});
+            var output=new Dictionary<string,string>{{"vendor.hung.117","old"},{"vendor.hung.118","opaque"},{"another.117","opaque"}};
+            HammockSaveLedger.ApplyNative(restarted,output,new Dictionary<uint,int>{{117,100},{118,100}},null);
+            Assert(output["vendor.hung.117"]=="rehung" && output["vendor.hung.118"]=="opaque" && output["another.117"]=="opaque","rehang updates only observed native key");
+            c.RecordCompatItemDetails(117,new ItemDetails{Hammock=""});
+            HammockSaveLedger.ApplyNative(restarted,output,new Dictionary<uint,int>{{117,99}},null);
+            Assert(output["vendor.hung.117"]=="rehung","different prefab does not inherit tombstone");
+        });
         foreach (var size in new[]{ 0, 256, 257 })
         {
             Test("Save compatibility C10/C18: precise Kemy identity and full catalog "+size, () =>

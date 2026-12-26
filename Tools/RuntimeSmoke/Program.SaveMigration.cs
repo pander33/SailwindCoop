@@ -33,6 +33,21 @@ internal static partial class Program
             }
             finally { endpoints.GetType().GetMethod("Clear",all).Invoke(endpoints,null); }
         }));
+        Test("Save compatibility C10: proof only echoed for an exact new directed offer", () => WithRuntimeAssembly(a=>
+        {
+            const BindingFlags all=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
+            var wire=a.GetType("SailwindCoop.Net.EmbeddedLegacyBeltWire",true);
+            var opt=Activator.CreateInstance(a.GetType("SailwindCoop.Net.SpawnOptionDto",true));
+            var t=opt.GetType();
+            t.GetField("OptionId").SetValue(opt,(byte)1);t.GetField("Kind").SetValue(opt,(byte)2);
+            var select=wire.GetMethod("SelectionId",all);
+            byte Select(bool legacy)=>(byte)select.Invoke(null,new object[]{opt,legacy});
+            Assert(Select(true)==1 && Select(false)==1,"old server gets original option ID");
+            t.GetField("HullName").SetValue(opt,"coop:lossless-belt-v1");
+            Assert(Select(true)==129 && Select(false)==1,"new server gets proof only for auto-import");
+            t.GetField("Kind").SetValue(opt,(byte)0);
+            Assert(Select(true)==1,"normal dedicated choice never overloads the ID");
+        }));
         Test("Save compatibility C09: a confirmed unhang is not resurrected by disk fallback", () => WithRuntimeAssembly(a =>
         {
             var f = new OverlayFixture(a);

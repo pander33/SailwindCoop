@@ -1673,6 +1673,7 @@ namespace SailwindCoop.WorldServer
                     OptionId = 1, Kind = SpawnOptionDto.KindEmbeddedHost, Region = region,
                     VesselId = Guid.Empty, BoatIndex = 0, Title = "Join host", CurrencyRegion = region,
                     Subtitle = catalog == null ? "This world exceeds the 256 extra item limit for old-character import." : "",
+                    HullName = EmbeddedLegacyBeltWire.OfferMarker,
                 } },
             };
         }
@@ -1895,10 +1896,12 @@ namespace SailwindCoop.WorldServer
             if (!ContinueEmbeddedReadyJoin(session)) return;
             if (IsDirectedEmbeddedGuest(session))
             {
-                if (msg.Kind != SpawnOptionDto.KindEmbeddedHost || msg.OptionId != 1 ||
+                if (!EmbeddedLegacyBeltWire.Matches(msg) ||
                     msg.Region != DirectedEmbeddedOfferRegion || msg.VesselId != Guid.Empty)
                 {
-                    RefuseDirectedGuestSpawn(session, "The hosted guest must use the server-directed host spawn.");
+                    RefuseDirectedGuestSpawn(session, msg.LegacyCharacter != null
+                        ? "Your earlier character was not imported. Update Co-op to a version supporting lossless Embedded belt import, then reconnect."
+                        : "The hosted guest must use the server-directed host spawn.");
                     return;
                 }
                 CompleteDirectedEmbeddedGuestSpawn(session, msg.LegacyCharacter, logicNowMs, wallNowMs);
@@ -1907,6 +1910,12 @@ namespace SailwindCoop.WorldServer
             if (msg.Kind == SpawnOptionDto.KindEmbeddedHost)
             {
                 RefuseDirectedGuestSpawn(session, "No server-directed Embedded host spawn was offered.");
+                return;
+            }
+            // The lossless marker is reserved to the directed offer, never a regular region/vessel option.
+            if (msg.OptionId == EmbeddedLegacyBeltWire.ImportOptionId)
+            {
+                RefuseDirectedGuestSpawn(session, "No lossless Embedded legacy spawn was offered.");
                 return;
             }
             int kind = msg.Kind == 1 ? 1 : 0;

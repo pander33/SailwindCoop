@@ -377,7 +377,7 @@ namespace SailwindCoop.Runtime
             State = DedicatedClientState.LoadingBootstrap;
             Send(new SpawnSelectMsg
             {
-                OptionId = opt.OptionId,
+                OptionId = EmbeddedLegacyBeltWire.SelectionId(opt, legacyPayload != null),
                 Kind = opt.Kind,
                 Region = opt.Region,
                 VesselId = opt.VesselId,
