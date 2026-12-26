@@ -34,6 +34,8 @@ namespace SailwindCoop.Runtime
             _friendsRefreshAt = Time.realtimeSinceStartup + 2f;
             _steamSelf = SteamLink.MyName;
             if (!_coop.IsDedicatedActive && !_coop.IsBubbleHosting &&
+                !(_visible && _typingText) &&
+                string.Equals(_playerName, _lastSyncedPlayerName, System.StringComparison.Ordinal) &&
                 _steamMode && _steamReady && !string.IsNullOrWhiteSpace(_steamSelf) &&
                 _coop.IsUntouchedDefaultPlayerName(_playerName))
             {
@@ -301,13 +303,7 @@ namespace SailwindCoop.Runtime
             if (string.Equals(clean, _lastSyncedPlayerName, System.StringComparison.Ordinal))
                 return;
 
-            string prev = _coop.LocalPlayerName;
-            _coop.PersistCurrentSlotPlayerName(clean);
-            _lastSyncedPlayerName = clean;
-            _coop.LocalPlayerName = clean;
-            _playerName = clean;
-            if (!string.Equals(prev, clean, System.StringComparison.Ordinal))
-                _coop.Players?.OnLocalSelectionChanged();
+            ApplyPlayerName(clean, forcePersist: true);
         }
 
         private void ApplyPlayerName(string name, bool forcePersist = false)

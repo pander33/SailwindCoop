@@ -70,6 +70,7 @@ namespace SailwindCoop.Runtime
         {
             if (!CanConfirmPrivateRelayJoin ||
                 !SteamLink.TryConfirmReviewedRelayInvite(review, out var target, out ulong recipient)) return false;
+            PrepareSteamRequest();
             var route = new JoinTarget(JoinTransport.Steam, target.Account.ToString(CultureInfo.InvariantCulture),
                 target.VirtualPort, LocalPlayerName, SteamLink.NameOf(target.Account), isDedicated: true);
             _privateRelayConsent.Add(route, new PrivateRelayConsent
