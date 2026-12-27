@@ -203,7 +203,7 @@ namespace SailwindCoop.WorldServer
         private void InstallAdminSpawn(AdminSpawnLedger.Receipt receipt,ItemRecord[] items,byte[] blob)
         {
             for(int i=0;i<items.Length;i++)_db.Items.Add(items[i].ItemId,items[i]);
-            _db.NextItemId=receipt.Ids[receipt.Ids.Length-1]+1u;
+            _db.NextItemId=Math.Max(_db.NextItemId,receipt.Ids[receipt.Ids.Length-1]+1u);
             _db.Sidecars[AdminSpawnLedger.Key]=blob;
         }
         private void ApplyAdminSpawnBatch(BinaryReader r,Guid walActor,long utcMs)
@@ -215,8 +215,12 @@ namespace SailwindCoop.WorldServer
             var history=AdminSpawnLedger.Read(_db);
             // Replay validates the stored facts; no today's catalog or client
             // registration is consulted while replaying an already committed item.
+            // Volatile item allocations may be absent from the durable cut. Preserve
+            // the stored IDs/allocator high watermark, not a recalculated gapless sequence.
+            // ReadReceipt already enforces strictly ascending, bounded nonzero IDs.
             if(r.BaseStream.Position!=r.BaseStream.Length||history.Any(e=>e.OperationId==receipt.OperationId)||
-                !AdminSpawnLedger.HasRoom(_db,history)||!receipt.Ids.SequenceEqual(NextSpawnIds(receipt.Ids.Length)??Array.Empty<uint>()))
+                !AdminSpawnLedger.HasRoom(_db,history)||receipt.Ids[0]<Math.Max(1u,_db.NextItemId)||
+                receipt.Ids.Any(id=>_db.Items.ContainsKey(id)))
                 throw AdminSpawnLedger.Bad();
             for(int i=0;i<items.Length;i++)
             {

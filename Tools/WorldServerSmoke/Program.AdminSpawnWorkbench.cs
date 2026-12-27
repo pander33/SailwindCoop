@@ -14,7 +14,7 @@ internal static partial class Program
         var actor = Guid.NewGuid();
         var run = Guid.NewGuid();
         var op = Guid.NewGuid();
-        uint[] ids; uint failedId; Guid failedOp=Guid.NewGuid();
+        uint[] ids; uint failedId, transientId; Guid failedOp=Guid.NewGuid();
         using (var host = new WorldServerHost(world, new NullTransport(), cfg))
         {
             var db = host.Database;
@@ -65,6 +65,12 @@ internal static partial class Program
             Assert(AdminSpawnLedger.TryGetProvenance(copied,ids[0],out var copiedReceipt)&&
                 copiedReceipt.Ids.SequenceEqual(ids)&&copiedReceipt.Actor==actor&&copied.Items.ContainsKey(ids[1]),
                 "full world state snapshot lost provenance");
+            // A live item can allocate an identity after the last checkpoint without
+            // a durable transaction. Protocol 152 unpaid trade items are one such case.
+            // A crash discards this uncommitted row; the later committed admin ID
+            // must not be reconstructed from the older allocator watermark.
+            transientId=db.AllocateItemId();
+            db.Items.Add(transientId,new ItemRecord{ItemId=transientId,PrefabIndex=80,Placement=ItemPlacementKind.WorldShore});
             failedId=db.NextItemId;
             host.Wal.AfterFrameFlushForTest=()=>throw new IOException("injected termination after durable admin spawn frame");
             ExpectWalFence(()=>host.Economy.CommitAdminSpawnBatch(actor,run,failedOp,changed,126,out _,out _,out _));
@@ -80,6 +86,7 @@ internal static partial class Program
             Assert(AdminSpawnLedger.TryGet(host.Database,failedOp,out var crashReceipt)&&
                 crashReceipt.Ids.SequenceEqual(new[]{failedId})&&host.Database.Items.ContainsKey(failedId),
                 "committed frame recovery lost its exact spawn identity");
+            Assert(!host.Database.Items.ContainsKey(transientId)&&host.Database.NextItemId>failedId,"replay revived transient allocation or reused committed ID");
         }
     }
     private static void TestAdminSpawnCatalogQualifiedProviders(string tempRoot)
