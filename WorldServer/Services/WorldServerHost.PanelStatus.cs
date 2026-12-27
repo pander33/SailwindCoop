@@ -316,6 +316,7 @@ namespace SailwindCoop.WorldServer
                     { "crewId", onlineCrewId },
                     { "crewName", onlineCrewName },
                     { "isCrewLeader", onlineCrewLeader },
+                    { "unknownMods", s.UnknownMods ?? new List<string>() },
                 });
             }
 
@@ -580,6 +581,7 @@ namespace SailwindCoop.WorldServer
                 { "connectedPeers", onlineSorted.Count },
                 { "requiredModGuids", requiredMods },
                 { "pinFirstClientMods", config.PinFirstClientMods },
+                { "unknownModPolicy", config.UnknownModPolicy },
 #if !THUNDERSTORE
                 { "shareMods", config.ShareMods },
 #endif

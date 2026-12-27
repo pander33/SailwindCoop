@@ -415,6 +415,8 @@ Add any of these to `server.config.json` only if needed; non-default values are 
 | `EnforceSimulationConfigs` | bool | `false` | When `true`, a client whose shared-world mod settings differ from the files in `ClientConfigsDirectory` cannot join. When `false`, the player only sees a warning. |
 | `ClientConfigsDirectory` | string | `""` | Folder with the BepInEx `.cfg` files of client mods, used to compare settings at join. It must be inside the server/config root. When empty, `client_configs` next to `server.config.json` is used, then `client_configs` in the world folder. |
 | `AllowUnsupportedDedicatedMods` | bool | `false` | When `true`, lets in clients with mods that are blocked by default (**Terra Incognita**, **Scrambled Seas**, **Ship Shuffle**). They are not supported: back up the world first. |
+| `UnknownModPolicy` | string | `"Allow"` | What happens to a player with a mod the server does not know. `"Allow"`: the player joins and is told which mods are not verified for co-op. `"Ask"`: the player must also confirm before joining. `"Refuse"`: the player cannot join; the message names the mods. See **Unknown mods** below. |
+| `ApprovedModGuids` | string[] | `[]` | Plugin GUIDs of mods you have checked yourself. They are never treated as unknown. This does not require anyone to install them. |
 | `ShareMods` | bool | `true` | Offers automatic in-game mod downloading (`ModManifest` / `ModFileChunk` on `FileTransferChannel`) to joining **Full** edition clients for mods discovered in `ClientModsDirectory` (Thunderstore clients continue to use mod managers or the web panel's client modpack `.zip`). |
 | `ClientModsDirectory` | string | `""` | Optional directory holding client BepInEx mods to offer to **Full** edition clients. When empty (`""`), automatically resolves `<configDir>/client_mods` if populated, otherwise `../mods/installed` when managed by `sailwind-server-panel` (honoring each package's `Enabled` flag), or `<configDir>/client_mods`. |
 | `CheckpointIntervalSeconds` | int | `60` | Interval in seconds between periodic world checkpoints (`>= 5` clamped at runtime). |
@@ -434,6 +436,16 @@ Add any of these to `server.config.json` only if needed; non-default values are 
 | `ServerPluginsDirectory` | string | `"server_plugins"` | Subdirectory strictly confined inside the server/config root containing `.NET 10` server plugin DLLs. |
 | `ModApiMaxBytesPerMod` | int | `2097152` | Maximum `ModStateStore` byte budget per mod (`2 MiB`, clamped `65536..15728640`). |
 | `ModApiMaxTotalBytes` | int | `15728640` | Maximum total `ModStateStore` byte budget across all mods (`15 MiB`, clamped `65536..15728640`). |
+
+### Unknown mods
+
+The server receives the names and versions of each player's mods, but it cannot tell what a mod does. A mod counts as unknown when it is not in `MOD_COMPATIBILITY.md`, does not use the Mod API, and is not in `RequiredModGuids`, the mods recorded by `PinFirstClientMods`, your shared client mods or `ApprovedModGuids`. Unknown does not mean broken: most HUD, sound and visual mods are harmless.
+
+- The log has one line for each joining player with unknown mods. `players` and the web panel show them too. When a player sees a different world, check these mods first.
+- `Refuse` also stops harmless mods that nobody has checked yet. Add those you trust to `ApprovedModGuids`, then run `reload-mods`. Players who are already online stay connected.
+- `Ask` asks once per server until the player closes the game. It relies on the player's client: a client without this feature joins without the question.
+- A misspelled `UnknownModPolicy` counts as `Refuse`, and the log says so.
+- The list comes from the player's PC. This setting prevents accidents, not cheating.
 
 ### Adding or updating boxed Signal Flares on an existing world
 
@@ -465,7 +477,7 @@ When running interactively in a terminal (`!Console.IsInputRedirected`), type an
 - `op <netId|playerId|pubKeyHex>` / `deop <netId|playerId|pubKeyHex>` / `ops` (alias `admins`) — manages operator `AdminIds` in memory and in `server.config.json`.
 - `whitelist [list|add <netId|playerId|pubKeyHex>|remove <netId|playerId|pubKeyHex>]` — manages allowlist `WhitelistIds` in memory and in `server.config.json`, disconnecting non-whitelisted peers.
 - `modapi [status|prune <modGuid|0xModId>]` — prints `ModApiStore` / `ModApiRouter` counters (`entries`, `bytes`, dropped packets, rejected streams) or prunes persisted mod state entries for a mod.
-- `reload-mods` (alias `mods reload`) — hot-reloads `RequiredModGuids`, `ShareMods`, and `ClientModsDirectory` from `server.config.json` and rescans the shared client mod catalog without restarting the server.
+- `reload-mods` (alias `mods reload`) — hot-reloads `RequiredModGuids`, `UnknownModPolicy`, `ApprovedModGuids`, `ShareMods`, and `ClientModsDirectory` from `server.config.json` and rescans the shared client mod catalog without restarting the server.
 - `plugins` — lists loaded `.NET 10` server plugins, active/suspended state, and fault counts.
 - `drain [on|off]` — blocks new client connections (`on`, default) or cancels drain (`off`); while draining, standalone `SailwindCoop.Server` automatically writes a final checkpoint and exits cleanly once 0 peers remain connected.
 - `stop` / `quit` / `exit` — drains connections, writes a final checkpoint, and exits cleanly (`Ctrl+C` / `SIGINT`, `SIGTERM`, and `SIGHUP` trigger the same graceful shutdown).

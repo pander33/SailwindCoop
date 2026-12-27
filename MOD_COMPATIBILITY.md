@@ -148,6 +148,8 @@ These mods were audited against Sailwind Co-op's sources and need no adapter:
 
 ## 3. Which Other Mods Are Likely Automatically Compatible
 
+A server only sees the name and version of a player's mods, not what they do. A mod that is not in this document, does not use the Mod API and is not required, shared or approved by the server is reported as **not verified for co-op**. That is a warning, not proof of a problem. By default the player still joins; the server owner can change this with `UnknownModPolicy` and `ApprovedModGuids`.
+
 Even if a mod is not listed above, it will **usually work out of the box** with Sailwind Co-op if it falls into one of these categories:
 
 - **Purely local / client-side mods** (safe even when only one player has them installed): HUD overlays, extra tooltips and instrument readouts, compass/chart/clock annotations that only change display text, camera tweaks, audio/music replacements, weather visuals, lighting/shader/color tweaks, hotkeys, UI layout fixes, and local CPU/rendering performance mods.

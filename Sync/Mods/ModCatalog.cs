@@ -290,6 +290,22 @@ namespace SailwindCoop.Sync
             return result;
         }
 
+        /// <summary>Names the mods that the server reported as unknown, leaving out the player's personal exclusions.</summary>
+        internal static List<string> UnknownNames(IEnumerable<string> guids, IList<LoadedPlugin> localPlugins, ICollection<string> excludedGuids)
+        {
+            var result = new List<string>();
+            foreach (string guid in guids)
+            {
+                if (Contains(excludedGuids, guid)) continue;
+                LoadedPlugin plugin = null;
+                foreach (LoadedPlugin candidate in localPlugins)
+                    if (Same(candidate.Guid, guid)) { plugin = candidate; break; }
+                result.Add(string.IsNullOrEmpty(plugin?.Name) ? guid : (plugin.Name + " " + plugin.Version).Trim());
+            }
+            result.Sort(StringComparer.OrdinalIgnoreCase);
+            return result;
+        }
+
         /// <summary>
         /// True when a completed mod comparison found zero simulation problems, zero guest-only
         /// non-excluded plugins, and every host mod entry matched (<see cref="ModDiffKind.Same"/>).

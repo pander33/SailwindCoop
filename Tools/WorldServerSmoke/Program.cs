@@ -211,6 +211,11 @@ internal static partial class Program
             () => TestDedicatedAccessConfigEditWhileRunning(tempRoot));
         Test("Dedicated treasury export and retired routes", () => TestDedicatedTreasuryAndRetiredRoutes(tempRoot));
         Test("Embedded metadata-only mod compatibility", () => TestModManifestParity(tempRoot));
+        Test("Unknown mod policy config", TestUnknownModConfig);
+        Test("Every mod with an adapter is known", TestAdaptedModsAreKnown);
+        Test("Unknown mod list fits the manifest", TestUnknownModManifestRows);
+        Test("Unknown mods are reported, asked about or refused", () => TestUnknownModAdmission(tempRoot));
+        Test("A pinned unknown mod does not lock the world", () => TestPinnedUnknownMod(tempRoot));
         Test("Dedicated backup rotation, restore and first-launch defaults", () => TestDedicatedBackups(tempRoot));
         Test("Verified crew backup restores players, treasury, cargo and mission state to a fresh directory", () => TestCrewBackupRestore(tempRoot));
         Test("Author port preflight matches WorldServer and preserves the source", () => TestMapAuthorPortCatalog(tempRoot));

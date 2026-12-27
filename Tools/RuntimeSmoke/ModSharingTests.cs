@@ -23,6 +23,31 @@ internal static class ModSharingTests
             notice.Record(Array.Empty<string>());
             Assert(notice.Details == "", "matching manifests produce no notice");
         });
+        test("Mods the server does not know are warned about by name", () => {
+            var local = new List<LoadedPlugin> {
+                new LoadedPlugin { Guid = "com.a.weather", Name = "Odd Weather", Version = "1.2" },
+                new LoadedPlugin { Guid = "com.b.hud", Name = "Small HUD", Version = "2.0" },
+                new LoadedPlugin { Guid = "com.c.translator", Name = "Translator", Version = "3" } };
+            var names = ModCatalog.UnknownNames(new[] { "COM.A.weather", "com.c.translator", "com.gone" }, local, new[] { "com.c.translator" });
+            Assert(names.SequenceEqual(new[] { "com.gone", "Odd Weather 1.2" }), "names: " + string.Join("|", names));
+            var notice = new DedicatedLocalModNotice();
+            notice.Record(new[] { "Small HUD" }, new[] { "Odd Weather 1.2" });
+            Assert(notice.Details.IndexOf("Not verified for co-op") == 0 && notice.Details.Contains("- Odd Weather 1.2\n") &&
+                notice.Details.IndexOf("- Small HUD") > notice.Details.IndexOf("Only on your client"), "both lists: " + notice.Details);
+            Assert(notice.TakeToast(true, "Press F8") == "1 of your mods is not verified for co-op. Press F8 for the list.", "the warning replaces the plain count");
+            notice.Record(new[] { "Small HUD" });
+            Assert(!notice.Details.Contains("Not verified") && notice.TakeToast(true, "Press F8").StartsWith("1 mod is only"), "no stale warning");
+        });
+        test("A player agrees to the same unknown mods on a server once", () => {
+            var consent = new UnknownModConsent();
+            Assert(consent.IsNeeded("Harbour", new[] { "com.a", "com.b" }), "first join asks");
+            consent.Give("Harbour", new[] { "com.a", "com.b" });
+            Assert(!consent.IsNeeded("harbour", new[] { "COM.B", "com.a" }), "a reconnect does not ask again");
+            Assert(!consent.IsNeeded("Harbour", new[] { "com.a" }), "fewer mods need no new answer");
+            Assert(consent.IsNeeded("Harbour", new[] { "com.a", "com.c" }), "a new mod asks");
+            Assert(consent.IsNeeded("Other bay", new[] { "com.a" }), "another server asks");
+            Assert(!consent.IsNeeded("Other bay", new string[0]), "nothing to ask about");
+        });
         test("mod file names cannot leave their folder", () => {
             foreach (string bad in new[] { "", "..", "../x.dll", "a/../../x.dll", "/x.dll", "C:/x.dll", "a\\b.dll", "a//b.dll",
                                            "x.dll.", "x.dll ", " x.dll", "CON", "nul.dll", "com1.txt", "a/LPT9", "a:b", "a\0b", "a|b" })

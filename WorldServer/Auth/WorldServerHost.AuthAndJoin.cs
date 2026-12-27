@@ -635,7 +635,8 @@ namespace SailwindCoop.WorldServer
                     _sessionsById.Remove(session.SessionId);
                     return;
                 }
-                if (modCheckRequested && (catalog.Entries.Length > 0 || ruleOffers != null))
+                List<ModCapabilityEntry> unknownMods = FindUnknownMods(hello, catalog);
+                if (modCheckRequested && (catalog.Entries.Length > 0 || ruleOffers != null || unknownMods.Count > 0))
                 {
                     var staleModCheckIds = new List<uint>();
                     int activeModChecks = 0;
@@ -680,11 +681,14 @@ namespace SailwindCoop.WorldServer
                         }
                     }
 
+                    if (string.IsNullOrEmpty(compatProblem))
+                        compatProblem = UnknownModRefusal(playerId, unknownMods) ?? "";
                     if (!string.IsNullOrEmpty(compatProblem))
                         compatProblem = catalog.EnrichProblemText(compatProblem);
 
                     long enteredMs = Math.Max(1L, logicNowMs);
                     session.PendingRuleOffers = ruleOffers;
+                    session.UnknownMods = UnknownModLabels(unknownMods);
                     session.PendingAuthHello = hello;
                     session.PendingAuthPlayerId = playerId;
                     session.PendingAuthPubKeyHex = IdentityCrypto.ToHex(hello.IdentityPubKey);
@@ -716,7 +720,8 @@ namespace SailwindCoop.WorldServer
                         FilesOffered = ModSharing.IsShareEnabled,
 #endif
                         Mods = catalog.Entries,
-                        Settings = ModSharing.BuildManifestSettings(Config.WorldName, compatProblem, ruleOffers, sourceSettings, catalog),
+                        Settings = ModSharing.BuildManifestSettings(Config.WorldName, compatProblem, ruleOffers, sourceSettings, catalog,
+                            unknownMods, Config.UnknownModPolicy == ServerConfig.UnknownModsAsk),
                         Features = manifestFeatures,
                         HostModApis = manifestApis,
                     }
@@ -1105,6 +1110,20 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+            // Before the pins are committed: a refused player must not leave their mods in them.
+            List<ModCapabilityEntry> unknownMods = FindUnknownMods(hello, currentCatalog);
+            string unknownModProblem = UnknownModRefusal(playerId, unknownMods);
+            if (unknownModProblem != null)
+            {
+                EmitLog("Rejected join from " + SanitizeForLog(session.Endpoint, 64) +
+                    (!string.IsNullOrWhiteSpace(hello.PlayerName) ? " (\"" + SanitizeForLog(hello.PlayerName) + "\")" : "") +
+                    ": " + SanitizeForLog(unknownModProblem, 1000));
+                DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch, unknownModProblem);
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+            session.UnknownMods = UnknownModLabels(unknownMods);
+
 #if HEADLESS_SERVER
             if ((_transport as LiteNetLibWorldTransport)?.OwnerAuthFixture is EmbeddedOwnerAuthFixture ownerFixture)
             {
@@ -1335,6 +1354,9 @@ namespace SailwindCoop.WorldServer
 
             EmitLog("Player \"" + SanitizeForLog(session.PlayerName) + "\" authenticated from " +
                 SanitizeForLog(session.Endpoint, 64) + " (NetId=" + netId + ", PlayerId=" + playerId.ToString("N") + ")");
+            if (unknownMods.Count > 0)
+                EmitLog("[Mods] Player \"" + SanitizeForLog(session.PlayerName) + "\" has mods this server does not know: " +
+                    DescribeUnknownMods(unknownMods) + ". Suspect them first if this player sees a different world.");
 
             ModFeatures effectiveModFeatures = Config.PinFirstClientMods && ModCompat != null
                 ? ModCompat.GetEffectiveModFeatures()

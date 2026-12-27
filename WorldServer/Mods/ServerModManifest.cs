@@ -155,7 +155,7 @@ namespace SailwindCoop.WorldServer
         }
 
         public ModSetting[] BuildManifestSettings(string serverWorldName, string blockingProblem, ModSetting[] ruleOffers = null, List<ModSetting> sourceSettings = null,
-            ServerModCatalogSnapshot catalog = null)
+            ServerModCatalogSnapshot catalog = null, List<ModCapabilityEntry> unknownMods = null, bool askUnknownMods = false)
         {
             var list = new List<ModSetting>(4);
             string cleanName = (serverWorldName ?? "").Trim();
@@ -215,10 +215,17 @@ namespace SailwindCoop.WorldServer
                 });
             }
 
+            if (askUnknownMods && unknownMods?.Count > 0)
+                list.Add(new ModSetting { Guid = DedicatedManifestMeta.MetaGuid, Section = DedicatedManifestMeta.Section,
+                    Key = DedicatedManifestMeta.AskUnknownModsKey, Value = "true" });
             if (ruleOffers != null) list.AddRange(ruleOffers); // reserve bounded v1 offer rows before generic config
             if (catalog != null) list.AddRange(ModCatalog.BuildPlayableOwnerSettings(catalog.Entries));
             var shared = sourceSettings ?? ReadSimulationSettings();
             for (int i = 0; i < shared.Count && list.Count < ModLimits.MaxSettings; ++i) list.Add(shared[i]);
+            // Last: a long list of unknown mods must not push out the settings that are compared.
+            if (unknownMods != null)
+                foreach (ModSetting row in DedicatedManifestMeta.PackUnknownMods(unknownMods.ConvertAll(m => ClipText(m.Guid))))
+                    if (list.Count < ModLimits.MaxSettings) list.Add(row);
             return list.Count == 0 ? Array.Empty<ModSetting>() : list.ToArray();
         }
 

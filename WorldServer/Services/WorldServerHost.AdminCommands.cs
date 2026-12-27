@@ -560,6 +560,8 @@ namespace SailwindCoop.WorldServer
                             sb.Append(" Boat=").Append(s.AboardBoatIndex);
                         sb.Append(" Ping=").Append(s.PingMs).Append("ms")
                           .Append(" PlayerId=").Append(s.PlayerId.ToString("N"));
+                        if (s.UnknownMods?.Count > 0)
+                            sb.Append(" Unknown mods: ").Append(string.Join(", ", s.UnknownMods.ToArray()));
                     }
                     for (int i = 0; i < pendingModList.Count; i++)
                     {
@@ -608,6 +610,9 @@ namespace SailwindCoop.WorldServer
                         {
                             Config.RequiredModGuids = diskCfg.RequiredModGuids ?? new List<string>();
                             Config.PinFirstClientMods = diskCfg.PinFirstClientMods;
+                            Config.UnknownModPolicy = diskCfg.UnknownModPolicy;
+                            Config.UnknownModPolicyProblem = diskCfg.UnknownModPolicyProblem;
+                            Config.ApprovedModGuids = diskCfg.ApprovedModGuids ?? new List<string>();
                             Config.ShareMods = diskCfg.ShareMods;
                             Config.ClientModsDirectory = diskCfg.ClientModsDirectory ?? "";
                         }
@@ -627,6 +632,8 @@ namespace SailwindCoop.WorldServer
                     int sharedCount = snap != null && snap.Entries != null ? snap.Entries.Length : 0;
                     int reqCount = Config.RequiredModGuids != null ? Config.RequiredModGuids.Count : 0;
                     return "Reloaded client mods: catalog=" + sharedCount + ", shareMods=" + Config.ShareMods + ", required=" + reqCount +
+                        ", unknownMods=" + Config.UnknownModPolicy +
+                        (Config.UnknownModPolicyProblem.Length > 0 ? ". " + Config.UnknownModPolicyProblem : "") +
                         (Config.AccessChangesSessionOnly ? " (using live settings; configuration belongs to a different world)" : "");
                 }
 #endif

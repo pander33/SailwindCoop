@@ -616,6 +616,29 @@ namespace SailwindCoop.WorldServer
         public bool PinFirstClientMods;
         /// <summary>When false (default), rejects known map-override mods (Terra Incognita, Scrambled Seas, Ship Shuffle) unless explicitly listed in RequiredModGuids or self-synced via Mod API.</summary>
         public bool AllowUnsupportedDedicatedMods;
+        public const string UnknownModsAllow = "Allow", UnknownModsAsk = "Ask", UnknownModsRefuse = "Refuse";
+        /// <summary>What happens to a player whose mod neither this build nor the operator knows. Allow (default) tells the player, Ask also waits for their answer, Refuse does not let them in.</summary>
+        public string UnknownModPolicy = UnknownModsAllow;
+        /// <summary>Mods the operator has checked: never treated as unknown. This does not require them.</summary>
+        public List<string> ApprovedModGuids = new List<string>();
+
+        /// <summary>Why the configured policy was not used (not persisted to JSON). Empty when it is valid.</summary>
+        internal string UnknownModPolicyProblem = "";
+
+        // A typo must not throw: the loader would then take every setting from an older .bak file.
+        private void ReadUnknownModPolicy(object raw)
+        {
+            string value = (raw as string)?.Trim();
+            UnknownModPolicy = UnknownModsRefuse;
+            foreach (string policy in new[] { UnknownModsAllow, UnknownModsAsk, UnknownModsRefuse })
+                if (string.Equals(value, policy, StringComparison.OrdinalIgnoreCase))
+                {
+                    UnknownModPolicy = policy;
+                    return;
+                }
+            UnknownModPolicyProblem = "UnknownModPolicy must be Allow, Ask or Refuse. The value in server.config.json is not valid, so Refuse is used.";
+        }
+
         /// <summary>When true, restricts Mod API atomic world operations (ModWorldOperationV1) to mods with an explicit server-side recipe. Default false (co-op trust model: structural, custody, wallet, CAS and WAL invariants are always enforced).</summary>
         public bool RequireModWorldRecipes;
         /// <summary>When true, requires all simulation mods present in the server's client catalog on every joining client.</summary>
@@ -791,6 +814,8 @@ namespace SailwindCoop.WorldServer
             if (RequiredModGuids != null && RequiredModGuids.Count > 0) dict["RequiredModGuids"] = RequiredModGuids;
             if (PinFirstClientMods != defaults.PinFirstClientMods) dict["PinFirstClientMods"] = PinFirstClientMods;
             if (AllowUnsupportedDedicatedMods != defaults.AllowUnsupportedDedicatedMods) dict["AllowUnsupportedDedicatedMods"] = AllowUnsupportedDedicatedMods;
+            if (UnknownModPolicy != defaults.UnknownModPolicy) dict["UnknownModPolicy"] = UnknownModPolicy;
+            if (ApprovedModGuids != null && ApprovedModGuids.Count > 0) dict["ApprovedModGuids"] = ApprovedModGuids;
             if (RequireModWorldRecipes != defaults.RequireModWorldRecipes) dict["RequireModWorldRecipes"] = RequireModWorldRecipes;
             if (AutoRequireSharedClientMods != defaults.AutoRequireSharedClientMods) dict["AutoRequireSharedClientMods"] = AutoRequireSharedClientMods;
             if (EnforceSimulationConfigs != defaults.EnforceSimulationConfigs) dict["EnforceSimulationConfigs"] = EnforceSimulationConfigs;
@@ -964,6 +989,9 @@ namespace SailwindCoop.WorldServer
             cfg.RequiredModGuids = SimpleJson.GetStringList(map, "RequiredModGuids");
             cfg.PinFirstClientMods = SimpleJson.GetBool(map, "PinFirstClientMods", cfg.PinFirstClientMods);
             cfg.AllowUnsupportedDedicatedMods = SimpleJson.GetBool(map, "AllowUnsupportedDedicatedMods", cfg.AllowUnsupportedDedicatedMods);
+            if (map.TryGetValue("UnknownModPolicy", out object unknownMods))
+                cfg.ReadUnknownModPolicy(unknownMods);
+            cfg.ApprovedModGuids = SimpleJson.GetStringList(map, "ApprovedModGuids");
             cfg.RequireModWorldRecipes = SimpleJson.GetBool(map, "RequireModWorldRecipes", cfg.RequireModWorldRecipes);
             cfg.AutoRequireSharedClientMods = SimpleJson.GetBool(map, "AutoRequireSharedClientMods", cfg.AutoRequireSharedClientMods);
             cfg.EnforceSimulationConfigs = SimpleJson.GetBool(map, "EnforceSimulationConfigs", cfg.EnforceSimulationConfigs);

@@ -138,6 +138,11 @@ namespace SailwindCoop.WorldServer
 
         public bool HasPinnedCapabilities => _hasPinnedCaps;
 
+        /// <summary>True when every player must have this mod because it was recorded for the world.</summary>
+        internal bool RequiresPinnedMod(ServerConfig config, string guid) =>
+            config?.PinFirstClientMods == true && _hasPinnedCaps && Array.Exists(_pinnedCaps,
+                pin => string.Equals(pin?.Guid, guid?.Trim(), StringComparison.OrdinalIgnoreCase));
+
         private WorldDatabase _db;
         private ServerConfig _config;
 

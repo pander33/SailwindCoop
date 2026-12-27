@@ -67,11 +67,43 @@ namespace SailwindCoop.Net
         public const string EnforceSettingsKey = "EnforceSimulationConfigs";
         public const string CatalogOverridesPinKey = "CatalogOverridesPin";
         public const int MaxProblemParts = 8;
+        internal const string UnknownModsKeyPrefix = "UnknownMods", AskUnknownModsKey = "AskUnknownMods";
+        internal const string UnknownModRefusal = "This server does not allow mods it does not know. Remove them or ask the server operator to approve them: ";
         internal const string RuleProfileKey = "RuleProfileV1:";
         internal const string FirstRuleProfile = "first";
         internal const string InvalidRuleProfile = "unreadable";
         internal const string EncounterGuid = "com.raddude.randomencounters", HooksGuid = "com.raddude.hookshangmore";
         internal static readonly string[] RuleProfileGuids = { EncounterGuid, HooksGuid };
+
+        /// <summary>The GUIDs of the player's mods that the server does not know, several to a row.</summary>
+        internal static List<ModSetting> PackUnknownMods(IEnumerable<string> guids)
+        {
+            var rows = new List<ModSetting>();
+            foreach (string guid in guids)
+            {
+                if (rows.Count > 0 && rows[rows.Count - 1].Value.Length + 1 + guid.Length <= ModLimits.MaxTextChars)
+                    rows[rows.Count - 1].Value += "\n" + guid;
+                else
+                    rows.Add(new ModSetting { Guid = MetaGuid, Section = Section, Key = UnknownModsKeyPrefix + rows.Count, Value = guid });
+            }
+            return rows;
+        }
+
+        internal static List<string> ReadUnknownMods(ModSetting[] settings)
+        {
+            var guids = new List<string>();
+            foreach (ModSetting row in settings ?? Array.Empty<ModSetting>())
+                if (IsOwnRow(row) && row.Key.StartsWith(UnknownModsKeyPrefix, StringComparison.Ordinal))
+                    guids.AddRange((row.Value ?? "").Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries));
+            return guids;
+        }
+
+        internal static bool AsksAboutUnknownMods(ModSetting[] settings) =>
+            Array.Exists(settings ?? Array.Empty<ModSetting>(), row => IsOwnRow(row) && row.Key == AskUnknownModsKey && row.Value == "true");
+
+        private static bool IsOwnRow(ModSetting row) =>
+            row?.Key != null && row.Guid == MetaGuid && row.Section == Section;
+
         internal static bool IsRuleDigest(string value)
         {
             if (value == null || value.Length != 64) return false;

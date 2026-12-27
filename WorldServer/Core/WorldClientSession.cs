@@ -221,6 +221,8 @@ namespace SailwindCoop.WorldServer
         public bool DegradedHost;
         public ModFeatures ModFeatures = ~ModFeatures.None;
         public ModCapabilityEntry[] Capabilities = Array.Empty<ModCapabilityEntry>();
+        /// <summary>Shown to the operator only; never used to decide what the player may do.</summary>
+        internal List<string> UnknownMods;
         public ModRegistrationRecord[] ModApis = Array.Empty<ModRegistrationRecord>();
         public NegotiatedModApiEntry[] EffectiveModApis = Array.Empty<NegotiatedModApiEntry>();
 

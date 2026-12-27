@@ -131,6 +131,8 @@ namespace SailwindCoop.Server
                                 logger.Info("Created default server.config.json at \"" + configPath + "\"");
 
                             host.LogSink = logger.Info;
+                            if (host.Config.UnknownModPolicyProblem.Length > 0)
+                                logger.Warn("[Mods] " + host.Config.UnknownModPolicyProblem);
                             if (host.Checkpoints.StoppedProfileBackup != null)
                                 logger.Info("[Save] Verified stopped-world PRO6 rollback image: " + host.Checkpoints.StoppedProfileBackup +
                                     " (see COMPLETE.txt for its date and checkpoint; later progress is not included).");

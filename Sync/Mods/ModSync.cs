@@ -85,6 +85,10 @@ namespace SailwindCoop.Sync
         private List<ModDiff> _diffs = new List<ModDiff>();
         private List<ModSettingDiff> _settingDiffs = new List<ModSettingDiff>();
         private List<string> _localOnly = new List<string>();
+        // Mods that the server reported as unknown, and the rest of _localOnly.
+        private List<string> _unknownMods = new List<string>(), _otherLocalOnly = new List<string>();
+        private List<string> _unknownGuids = new List<string>();
+        private readonly UnknownModConsent _unknownConsent = new UnknownModConsent();
         private readonly DedicatedLocalModNotice _dedicatedLocalMods = new DedicatedLocalModNotice();
 
         internal bool HasDedicatedLocalModToast => _dedicatedLocalMods.HasPendingToast;
@@ -144,6 +148,9 @@ namespace SailwindCoop.Sync
             _diffs = new List<ModDiff>();
             _settingDiffs = new List<ModSettingDiff>();
             _localOnly = new List<string>();
+            _unknownMods = new List<string>();
+            _otherLocalOnly = new List<string>();
+            _unknownGuids = new List<string>();
             if (!KeepsPhase) { _phase = Phase.Idle; _message = ""; }
         }
 
@@ -284,6 +291,13 @@ namespace SailwindCoop.Sync
                 InvalidateDownloadPlanCache();
 #endif
                 _localOnly = ModCatalog.LocalOnly(mods, local, excludedSet);
+                var unknownGuids = DedicatedManifestMeta.ReadUnknownMods(msg.Settings);
+                _unknownMods = ModCatalog.UnknownNames(unknownGuids, local, excludedSet);
+                _unknownGuids = unknownGuids;
+                var named = new HashSet<string>(excludedSet, StringComparer.OrdinalIgnoreCase);
+                named.UnionWith(unknownGuids);
+                // A server without a mod list of its own says nothing about the other mods.
+                _otherLocalOnly = rawMods.Length == 0 ? new List<string>() : ModCatalog.LocalOnly(mods, local, named);
                 var localSettings = ReadSettings("Client");
                 _settingDiffs = ModCatalog.CompareSettings(_remoteSettings, localSettings);
                 _ruleProof = ModSyncResultMsg.BuildRuleProof(_remoteSettings, guid => ModCatalog.RuleDigest(guid, localSettings), out string profileProblem);
@@ -325,9 +339,11 @@ namespace SailwindCoop.Sync
 
                 Count(out int missing, out int different);
                 Plugin.Logger.LogInfo("[Mods] role=DedicatedClient server lists " + mods.Count + " mods: " +
-                                      missing + " missing, " + different + " different, " + _localOnly.Count + " only here");
+                                      missing + " missing, " + different + " different, " + _localOnly.Count + " only here, " + _unknownMods.Count + " unknown to the server");
 
-                if (missing == 0 && different == 0 && _clientSimulationProblem == null)
+                bool ask = _unknownMods.Count > 0 && DedicatedManifestMeta.AsksAboutUnknownMods(msg.Settings) &&
+                    _unknownConsent.IsNeeded(_dedicatedHostLabel, unknownGuids);
+                if (missing == 0 && different == 0 && _clientSimulationProblem == null && !ask)
                 {
                     _phase = Phase.Idle;
                     var text = new StringBuilder();
@@ -339,7 +355,7 @@ namespace SailwindCoop.Sync
 #else
                     SendResult(ModSyncDecision.Proceed);
 #endif
-                    _dedicatedLocalMods.Record(_localOnly);
+                    _dedicatedLocalMods.Record(_otherLocalOnly, _unknownMods);
                     ClearDedicatedContext();
 #if EMBEDDED_OWNER_UNITY_QA
                     _cleanDedicatedQaManifest = cleanQaManifest && localCallbackCompleted;
@@ -364,6 +380,8 @@ namespace SailwindCoop.Sync
                 _phase = Phase.Idle;
                 _diffs = new List<ModDiff>();
                 _localOnly = new List<string>();
+                _unknownMods = new List<string>();
+                _otherLocalOnly = new List<string>();
                 _settingDiffs = new List<ModSettingDiff>();
                 SendResult(ModSyncDecision.Proceed);
                 ClearDedicatedContext();
@@ -401,12 +419,15 @@ namespace SailwindCoop.Sync
 #endif
             Count(out int missing, out int different);
             if (!SendResult(ModSyncDecision.Proceed)) return;
+            _unknownConsent.Give(_dedicatedHostLabel, _unknownGuids);
             _phase = Phase.Idle;
-            var text = new StringBuilder("Joined with a different mod set (" + missing + " missing, " + different +
-                                         " different). Some things may not match the host.");
+            var text = new StringBuilder();
+            if (missing > 0 || different > 0)
+                text.Append("Joined with a different mod set (").Append(missing).Append(" missing, ").Append(different)
+                    .Append(" different). Some things may not match the host.");
             AppendSettings(text);
             _message = text.ToString();
-            _dedicatedLocalMods.Record(_localOnly);
+            _dedicatedLocalMods.Record(_otherLocalOnly, _unknownMods);
             ClearDedicatedContext();
         }
 
@@ -548,14 +569,18 @@ namespace SailwindCoop.Sync
                     text.Append(" (update it yourself)");
                 }
             }
-            if (_localOnly.Count > 0)
-                text.Append("\nOnly you have: ").Append(string.Join(", ", _localOnly.ToArray()));
+            if (_unknownMods.Count > 0)
+                text.Append('\n').Append(DedicatedLocalModNotice.DescribeUnknown(_unknownMods));
+            if (_otherLocalOnly.Count > 0)
+                text.Append("\nOnly you have: ").Append(string.Join(", ", _otherLocalOnly.ToArray()));
             AppendSettings(text);
 
             view.Deciding = true;
             view.CanJoinAnyway = _clientSimulationProblem == null;
 #if THUNDERSTORE
-            text.Append("\nInstall any missing mods, restart the game and join again.");
+            Count(out int missingHere, out int differentHere);
+            if (missingHere > 0 || differentHere > 0)
+                text.Append("\nInstall any missing mods, restart the game and join again.");
             if (view.CanJoinAnyway) text.Append(" \"Join anyway\" joins with the mods you have now.");
 #else
             view.CanDownload = CanDownload(out int missingMods, out int updateMods, out long bytes);
@@ -591,6 +616,15 @@ namespace SailwindCoop.Sync
         {
             const int maxWidth = 47;
             var lines = new List<string>(4);
+            Count(out int missingMods, out int differentMods);
+            if (_unknownMods.Count > 0 && missingMods == 0 && differentMods == 0 && (canJoinAnyway || IsUnknownModRefusal(_clientSimulationProblem)))
+            {
+                lines.Add(FormatCompactList(canJoinAnyway ? "Not verified: " : "Not allowed: ", _unknownMods, maxWidth));
+                lines.Add(canJoinAnyway ? "This server does not know these mods." : "This server refuses mods it does not know.");
+                lines.Add(canJoinAnyway ? "Others may not see what they change, and what" : "Remove them, restart and join again,");
+                lines.Add(canJoinAnyway ? "they add may be lost when you leave." : "or ask the server operator for approval.");
+                return string.Join("\n", lines.ToArray());
+            }
 #if !THUNDERSTORE
             if (_phase == Phase.Failed && !string.IsNullOrEmpty(_message))
             {
@@ -634,7 +668,9 @@ namespace SailwindCoop.Sync
             }
             else
             {
-                lines.Add(ClipScrollLine(_dedicatedClientActive && _localOnly.Count > 0
+                lines.Add(_unknownMods.Count > 0
+                    ? FormatCompactList("Not verified: ", _unknownMods, maxWidth)
+                    : ClipScrollLine(_dedicatedClientActive && _localOnly.Count > 0
                     ? "Only on your client: " + _localOnly.Count + " (F8: list)"
                     : "Optional on " + ActiveHostLabel + " (F8: list)", maxWidth));
             }
@@ -705,9 +741,14 @@ namespace SailwindCoop.Sync
             return string.Join("\n", lines.ToArray());
         }
 
+        private static bool IsUnknownModRefusal(string problem) =>
+            problem != null && problem.StartsWith(DedicatedManifestMeta.UnknownModRefusal, StringComparison.Ordinal);
+
         private static string FormatRequiredProblemForScroll(string problem)
         {
             string flat = (problem ?? "").Replace('\r', ' ').Replace('\n', ' ').Trim();
+            if (IsUnknownModRefusal(flat))
+                return "Not allowed here: " + flat.Substring(DedicatedManifestMeta.UnknownModRefusal.Length);
             if (flat.StartsWith("Missing required mod: ", StringComparison.OrdinalIgnoreCase))
                 return "Missing: " + flat.Substring("Missing required mod: ".Length).Trim();
             if (flat.StartsWith("Missing required mods: ", StringComparison.OrdinalIgnoreCase))
