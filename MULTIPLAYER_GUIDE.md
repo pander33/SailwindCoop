@@ -282,13 +282,12 @@ The Dedicated server controls world time and sleep.
   does not get tired, hungry or thirsty, and still counts as asleep, so the shared sleep starts as
   soon as the rest of the crew lies down. Any key gets him up after the first 3 seconds; a player
   who collapsed outside a bed is woken by any key too.
-- A hard hit, dragging over the bottom, or water coming over the side of his boat wakes a player
-  asleep by himself.
+- A hit that damages his boat, or water coming over its side, wakes a player asleep by himself.
 - A tavern night taken alone restores the player but does not skip to the morning.
 - Once the screen is dark, press Escape or use the native bed controls (after about 3 real seconds)
   to leave a shared sleep. World time returns to normal, and the other players continue sleeping
-  individually. A collision, running aground or water coming into the hull wakes the whole crew,
-  as in the single-player game.
+  individually. A hard hit, running aground or water coming into the hull wakes the whole crew,
+  as in the single-player game. A boat rubbing at its mooring does not.
 - Loose cargo stays where it was on deck while the crew sleeps. Its weight still affects the ship.
 - A player woken by his own hunger or thirst gets up alone. Time stops running fast, and the
   others sleep on, each by himself, until he lies down again. A player who is nearly out of water
