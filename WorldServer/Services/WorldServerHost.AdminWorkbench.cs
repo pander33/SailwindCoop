@@ -52,7 +52,7 @@ namespace SailwindCoop.WorldServer
 
         private void Add(Entry entry)
         {
-            if (entry.MinRole == AdminWorkbenchRole.None ||
+            if (entry.MinRole == AdminWorkbenchRole.None || !Enum.IsDefined(typeof(AdminWorkbenchRole), entry.MinRole) ||
                 string.IsNullOrEmpty(entry.ActionId) || entry.ActionId.Length > AdminWorkbenchWire.MaxActionIdBytes ||
                 Entries.Count >= AdminWorkbenchWire.MaxActions)
                 throw new ArgumentException("Invalid admin action registration.");

@@ -155,6 +155,7 @@ internal static partial class Program
         Test("Portable owner copy: loaded DTO roundtrip; unverified live scene authoring refused", () =>
             WithVanillaSaveTypes((plugin, save) => VerifyPortableOwnerCopy(plugin, save, dir)));
         Test("F8 admin reply history and native Dedicated menus", TestDedicatedAdminMenuParity);
+        Test("Admin workbench client lifecycle and lost ACK", TestAdminWorkbenchClientLifecycle);
         Test("Profile availability and save-transfer reset do not require a Classic transport", VerifyM2ProfileSaveRoute);
         Test("Mod API exposes only a sampled published WorldServer clock", VerifyModNetworkTime);
         Test("Mod API permissions distinguish Solo and retained WorldServer without Classic", VerifyM2ModApiContext);

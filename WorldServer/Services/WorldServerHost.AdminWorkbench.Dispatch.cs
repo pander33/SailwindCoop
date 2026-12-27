@@ -9,6 +9,8 @@ namespace SailwindCoop.WorldServer
     public sealed partial class WorldServerHost
     {
         private AdminWorkbenchController _adminWorkbench;
+        private string _workbenchWorld;
+        private ulong _workbenchEpoch;
         private readonly Queue<string> _workbenchAudit = new Queue<string>();
         private long _workbenchWindowAt;
         private int _workbenchWindowCount;
@@ -17,13 +19,18 @@ namespace SailwindCoop.WorldServer
         private bool WorkbenchLabActive()
         {
             bool isolated = false;
-            CheckAdminWorkbenchLab(ref isolated);
+            try { CheckAdminWorkbenchLab(ref isolated); }
+            catch (Exception) { return false; } // unavailable proof must never grant LAB privileges
             return isolated;
         }
 
         private AdminWorkbenchController AdminWorkbenchController()
         {
-            if (_adminWorkbench != null) return _adminWorkbench;
+            if (_adminWorkbench != null && _workbenchWorld == Database.WorldId && _workbenchEpoch == Database.WorldEpoch)
+                return _adminWorkbench;
+            _workbenchAudit.Clear();
+            _workbenchWorld = Database.WorldId;
+            _workbenchEpoch = Database.WorldEpoch;
             var registry = new AdminWorkbenchRegistry();
             registry.AddRead("workbench.audit", (_, request) =>
             {
@@ -63,7 +70,7 @@ namespace SailwindCoop.WorldServer
                 !_sessionsById.TryGetValue(session.SessionId, out var bound) || !ReferenceEquals(session, bound) ||
                 !_onlineSessionByPlayerId.TryGetValue(session.PlayerId, out uint boundId) || boundId != session.SessionId ||
                 session.PlayerId == Guid.Empty || session.IdentityPubKeyHex?.Length != 64 ||
-                RequiresScopedAuthorityV1 && (!session.ScopedGrantSent || !VerifyScopedJoinScope(session)) ||
+                RequiresScopedAuthorityV1 && (!session.ScopedGrantSent || session.ScopedResnapshotSent || !VerifyScopedJoinScope(session)) ||
                 Identity.IsBanned(session.PlayerId, session.IdentityPubKeyHex))
                 return AdminWorkbenchRole.None;
 

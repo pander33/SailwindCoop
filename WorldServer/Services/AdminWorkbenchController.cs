@@ -22,6 +22,8 @@ namespace SailwindCoop.WorldServer
             public Guid Actor, Preview;
             public string Key;
             public WorldClientSession Session;
+            public uint Subscription;
+            public ScopedJoinKey Join;
             public AdminWorkbenchRequest Request;
             public byte[] Fingerprint;
             public AdminWorkbenchRole Role;
@@ -121,7 +123,6 @@ namespace SailwindCoop.WorldServer
             {
                 if (previous != null)
                 {
-                    if (previous.Terminal?.Code == AdminWorkbenchCode.Unknown) return Finish(previous.Terminal, previous.Preview);
                     if (!previous.Fingerprint.SequenceEqual(Fingerprint(r.Payload)))
                         return Result(AdminWorkbenchCode.Conflict, "Operation ID already has a different intent.");
                     if (previous.Terminal != null) return Finish(previous.Terminal, previous.Preview);
@@ -141,7 +142,8 @@ namespace SailwindCoop.WorldServer
                     var preview = Finish(prepared.Reply, previewId);
                     if (preview.Code != AdminWorkbenchCode.Prepared) { preview.PreviewId = Guid.Empty; return preview; }
                     var op = new Operation { Actor=session.PlayerId, Key=session.IdentityPubKeyHex, Session=session,
-                        Request=frozen, Fingerprint=Fingerprint(frozen.Payload), Preview=previewId, Role=role, Lab=lab, Acl=acl, Expires=now+PreviewLifetimeMs,
+                        Request=frozen, Subscription=session.SubscriptionId, Join=session.ScopedJoin,
+                        Fingerprint=Fingerprint(frozen.Payload), Preview=previewId, Role=role, Lab=lab, Acl=acl, Expires=now+PreviewLifetimeMs,
                         State=prepared.State, PreviewReply=CloneReply(prepared.Reply) };
                     _operations.Add(r.OperationId,op);
                     return preview;
@@ -195,7 +197,8 @@ namespace SailwindCoop.WorldServer
         private static bool SameActor(Operation op, WorldClientSession session) =>
             op.Actor == session.PlayerId && string.Equals(op.Key, session.IdentityPubKeyHex, StringComparison.Ordinal);
         private static bool SamePreview(Operation op, WorldClientSession session, AdminWorkbenchRole role, bool lab, ulong acl) =>
-            ReferenceEquals(op.Session, session) && op.Role == role && op.Lab == lab && op.Acl == acl;
+            ReferenceEquals(op.Session, session) && op.Subscription == session.SubscriptionId && op.Join.Equals(session.ScopedJoin) &&
+            op.Role == role && op.Lab == lab && op.Acl == acl;
         private static void Expire(Operation op)
         {
             op.State = null;

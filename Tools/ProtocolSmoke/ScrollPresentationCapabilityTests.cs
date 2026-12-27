@@ -25,6 +25,14 @@ namespace ProtocolSmoke
             var newProof = legacyProof.Concat(scrollTag).ToArray();
             Check(Preserved(legacyProof), "new client/server must retain the old authenticated proof byte-for-byte.");
             Check(Preserved(newProof), "an offered WSP1 after NCP1 must survive the authenticated proof.");
+            var adminTag = new byte[] { (byte)'A', (byte)'W', (byte)'B', (byte)'1' };
+            var bothProofs = newProof.Concat(adminTag).ToArray();
+            Check(Preserved(bothProofs) && Read(bothProofs) is HelloExtMsg both && both.WorldContentScrollPresentation && both.AdminWorkbenchV1,
+                "AWB1 must follow WSP1 without changing its bytes.");
+            Check(Read(legacyProof.Concat(adminTag).Concat(scrollTag).ToArray()) == null, "reordered AWB1/WSP1 accepted.");
+            Check(Read(bothProofs.Concat(adminTag).ToArray()) == null, "duplicate AWB1 accepted.");
+            for (int i = 1; i < adminTag.Length; ++i)
+                Check(Read(newProof.Concat(adminTag.Take(i)).ToArray()) == null, "truncated AWB1 accepted.");
             hello.NativeDomains = NativeDomainContract.None;
             Check(Preserved(Write(hello).Concat(scrollTag).ToArray()), "WSP1 must not require NCP1 when no native profile was negotiated.");
             Check(Read(newProof.Concat(scrollTag).ToArray()) == null, "duplicate WSP1 accepted.");
@@ -135,6 +143,16 @@ namespace ProtocolSmoke
                 Check(Read(bad) == null, "duplicate/unordered CAP1 ID accepted.");
                 Check(Read(negotiated.Take(negotiated.Length - 1).ToArray()) == null, "incomplete CAP1 count accepted.");
                 Check(Read(Add(negotiated, 26)) == null, "phase-specific capability count limit exceeded.");
+                Check(Read(Add(negotiated, 45)) == null, "unknown capability cannot increase the extended count limit.");
+                // CAP1/27 extends a mode-one grant only after its own explicit echo.
+                var withAdmin = Add(mode == 0 ? old : negotiated, 27);
+                oldAck.WorldContentScrollPresentation = mode == 1;
+                oldAck.AdminWorkbenchV1 = true;
+                var parsedAdmin = Read(withAdmin) as HelloExtAckMsg;
+                Check(Write(oldAck).SequenceEqual(withAdmin) && parsedAdmin?.AdminWorkbenchV1 == true &&
+                    parsedAdmin.WorldContentScrollPresentation == (mode == 1), "CAP1/27 roundtrip and sorted order.");
+                Check(LegacyFits(withAdmin) == (mode == 0), "AWB1 challenge must fit old readers; extended grant follows negotiation.");
+                Check(Read(Add(withAdmin, 45)) == null, "no extra unknown ID beyond the negotiated limit.");
             }
         }
     }

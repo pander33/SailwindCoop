@@ -67,6 +67,11 @@ internal static partial class Program
         var revokedApply = Request(AdminWorkbenchPhase.Apply,"test.write",revokeId,revoke.PreviewId);
         Assert(Run(a, AdminWorkbenchRole.None, revokedApply).Code == AdminWorkbenchCode.Denied && writes == 1, "revocation closes apply");
         Assert(Run(a, AdminWorkbenchRole.Operator, revokedApply, acl:3).Code == AdminWorkbenchCode.Conflict && writes == 1, "deop/reop cannot revive preview");
+        var scopedId = Guid.NewGuid();
+        var scoped = Run(a, AdminWorkbenchRole.Operator, Request(AdminWorkbenchPhase.Prepare,"test.write",scopedId,data:new byte[]{2}));
+        a.SubscriptionId++;
+        Assert(Run(a, AdminWorkbenchRole.Operator, Request(AdminWorkbenchPhase.Apply,"test.write",scopedId,scoped.PreviewId)).Code == AdminWorkbenchCode.Conflict && writes==1,
+            "same session with replaced scope cannot reuse a preview");
         var expireId = Guid.NewGuid();
         var expire = Run(a, AdminWorkbenchRole.Operator, Request(AdminWorkbenchPhase.Prepare,"test.write",expireId,data:new byte[]{8}));
         Assert(Run(a, AdminWorkbenchRole.Operator, Request(AdminWorkbenchPhase.Apply,"test.write",expireId,expire.PreviewId), now:120000).Code == AdminWorkbenchCode.Expired && writes == 1,
@@ -76,6 +81,10 @@ internal static partial class Program
             "old run cannot replay apply after restart");
         Assert(restarted.Handle(a, AdminWorkbenchRole.Operator,false,1,1,Request(AdminWorkbenchPhase.Status,"test.write",operation)).Code == AdminWorkbenchCode.Unknown,
             "no durable receipt explicitly unknown after restart");
+        Assert(Run(a, AdminWorkbenchRole.Operator, apply, now:700000).Code == AdminWorkbenchCode.Unknown && writes==1,
+            "expired receipt never turns old operation ID into a new mutation");
+        Assert(Run(a, AdminWorkbenchRole.Operator, Request(AdminWorkbenchPhase.Prepare,"test.write",operation,data:new byte[]{77}), now:700001).Code == AdminWorkbenchCode.Conflict && writes==1,
+            "expired receipt still rejects the same operation ID with different intent");
     }
 
     private static void TestAdminWorkbenchWire()

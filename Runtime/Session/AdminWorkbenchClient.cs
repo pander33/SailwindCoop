@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
 using SailwindCoop.Net;
-using LiteNetLib;
-using UnityEngine;
 
 namespace SailwindCoop.Runtime
 {
@@ -11,7 +9,10 @@ namespace SailwindCoop.Runtime
     {
         private const float GrantLifetime = 10f, DiscoveryInterval = 3f, RequestLifetime = 12f, ResultLifetime = 30f;
         private const int MaxPending = 32, MaxResults = 64;
-        private readonly DedicatedClientSession _session;
+        private readonly Func<bool> _ready;
+        private readonly Func<long> _joinTicket;
+        private readonly Func<float> _clock;
+        private readonly Func<WorldAdminEnvelopeMsg,bool> _send;
         private readonly Dictionary<Guid, Pending> _pending = new Dictionary<Guid,Pending>();
         private readonly Dictionary<Guid, Result> _replies = new Dictionary<Guid,Result>();
         private AdminWorkbenchReply _grant;
@@ -23,7 +24,7 @@ namespace SailwindCoop.Runtime
             public AdminWorkbenchPhase Phase;
             public Guid Op, Run, Preview;
             public string Action;
-            public float Until;
+            public float Until, SentAt;
         }
         private sealed class Result
         {
@@ -31,12 +32,18 @@ namespace SailwindCoop.Runtime
             public float Until;
         }
 
-        internal AdminWorkbenchClient(DedicatedClientSession session) { _session = session; }
+        internal AdminWorkbenchClient(Func<bool> ready, Func<long> joinTicket, Func<float> clock, Func<WorldAdminEnvelopeMsg,bool> send)
+        {
+            _ready=ready ?? throw new ArgumentNullException(nameof(ready));
+            _joinTicket=joinTicket ?? throw new ArgumentNullException(nameof(joinTicket));
+            _clock=clock ?? throw new ArgumentNullException(nameof(clock));
+            _send=send ?? throw new ArgumentNullException(nameof(send));
+        }
         internal AdminWorkbenchReply Grant
         {
             get
             {
-                if (!Ready() || Time.realtimeSinceStartup >= _grantUntil) return null;
+                if (!Ready() || _clock() >= _grantUntil) return null;
                 return _grant;
             }
         }
@@ -45,12 +52,12 @@ namespace SailwindCoop.Runtime
 
         private bool Ready()
         {
-            if (_ticket != _session.JoinTicket)
+            if (_ticket != _joinTicket())
             {
                 Reset();
-                _ticket = _session.JoinTicket;
+                _ticket = _joinTicket();
             }
-            if (!_session.SupportsAdminWorkbenchV1 || !_session.HasPublishedWorldSession || !_session.IsConnected)
+            if (!_ready())
             {
                 Reset();
                 return false;
@@ -69,9 +76,9 @@ namespace SailwindCoop.Runtime
         internal bool Send(AdminWorkbenchRequest request)
         {
             if (request == null || !Ready()) return false;
-            float now = Time.realtimeSinceStartup;
+            float now = _clock();
             Sweep(now);
-            if (_pending.Count >= MaxPending) return false;
+            if (_pending.Count >= MaxPending || _pending.Count + _replies.Count >= MaxResults) return false;
             if (request.Phase != AdminWorkbenchPhase.Discover)
             {
                 var grant = Grant;
@@ -86,10 +93,10 @@ namespace SailwindCoop.Runtime
             try
             {
                 var packet = AdminWorkbenchWire.PackRequest(request);
-                if (!_session.SendWorkbenchEnvelope(packet)) return false;
+                if (!_send(packet)) return false;
                 _pending.Add(request.RequestId, new Pending {
                     Phase=request.Phase, Op=request.OperationId, Run=request.RunId, Preview=request.PreviewId,
-                    Action=request.ActionId ?? "", Until=now+RequestLifetime });
+                    Action=request.ActionId ?? "", SentAt=now, Until=now+RequestLifetime });
                 return true;
             }
             catch (Exception) { return false; }
@@ -99,7 +106,7 @@ namespace SailwindCoop.Runtime
         {
             reply = null;
             if (!Ready()) return false;
-            Sweep(Time.realtimeSinceStartup);
+            Sweep(_clock());
             if (!_replies.TryGetValue(requestId,out var result)) return false;
             _replies.Remove(requestId);
             reply = result.Reply;
@@ -109,7 +116,7 @@ namespace SailwindCoop.Runtime
         internal void RefreshCapabilities()
         {
             if (!Ready()) return;
-            float now = Time.realtimeSinceStartup;
+            float now = _clock();
             if (now < _nextDiscovery) return;
             _nextDiscovery = now + DiscoveryInterval;
             // Keep at most one discovery pending. Timeout expires its grant rather than
@@ -123,7 +130,7 @@ namespace SailwindCoop.Runtime
         {
             if (!Ready() || !AdminWorkbenchWire.TryReadReply(packet,out var reply) ||
                 !_pending.TryGetValue(reply.RequestId,out var pending)) return;
-            float now = Time.realtimeSinceStartup;
+            float now = _clock();
             if (now >= pending.Until || pending.Op != reply.OperationId || pending.Action != reply.ActionId ||
                 (pending.Phase == AdminWorkbenchPhase.Apply && pending.Preview != reply.PreviewId &&
                     reply.Code != AdminWorkbenchCode.Denied && reply.Code != AdminWorkbenchCode.Conflict))
@@ -134,17 +141,17 @@ namespace SailwindCoop.Runtime
             _pending.Remove(reply.RequestId);
             if (pending.Phase == AdminWorkbenchPhase.Discover)
             {
-                if (reply.Code == AdminWorkbenchCode.Ok && reply.Role != AdminWorkbenchRole.None)
+                if (reply.Code == AdminWorkbenchCode.Ok && reply.Role != AdminWorkbenchRole.None && now < pending.SentAt + GrantLifetime)
                 {
                     // Invalidate queued observations and pending controls after a changed grant.
-                    if (_grant != null && !SameGrant(_grant,reply)) ClearRequests();
+                    if (_grant != null && !SameGrant(_grant,reply)) InvalidateGrantRequests(now);
                     _grant = reply;
-                    _grantUntil = now+GrantLifetime;
+                    _grantUntil = pending.SentAt+GrantLifetime;
                 }
                 else
                 {
                     _grant = null; _grantUntil = 0;
-                    ClearRequests();
+                    InvalidateGrantRequests(now);
                 }
                 return;
             }
@@ -152,17 +159,38 @@ namespace SailwindCoop.Runtime
             if (reply.Code == AdminWorkbenchCode.Denied)
             {
                 _grant = null; _grantUntil=0;
-                ClearRequests();
+                InvalidateGrantRequests(now);
             }
-            if (_replies.Count >= MaxResults) _replies.Clear();
             _replies[reply.RequestId] = new Result { Reply=reply, Until=now+ResultLifetime };
         }
 
-        private void ClearRequests()
+        // Capability refresh may race an outstanding apply. Drop stale reads and
+        // previews, but do not erase the fact that a previously submitted
+        // mutation has an unknown outcome within this still-current link.
+        private void InvalidateGrantRequests(float now)
         {
+            var uncertain = new Dictionary<Guid, Result>();
+            foreach (var pair in _pending)
+            {
+                var p = pair.Value;
+                if (p.Phase != AdminWorkbenchPhase.Apply && p.Phase != AdminWorkbenchPhase.Status) continue;
+                uncertain[pair.Key] = UncertainMutation(pair.Key, p.Run, p.Op, p.Preview, p.Action, now);
+            }
+            foreach (var pair in _replies)
+            {
+                var r = pair.Value.Reply;
+                if (r.OperationId == Guid.Empty || r.Code == AdminWorkbenchCode.Prepared) continue;
+                uncertain[pair.Key] = UncertainMutation(pair.Key, r.RunId, r.OperationId, r.PreviewId, r.ActionId, now);
+            }
             _pending.Clear();
             _replies.Clear();
+            foreach(var pair in uncertain) _replies.Add(pair.Key, pair.Value);
         }
+
+        private static Result UncertainMutation(Guid request, Guid run, Guid operation, Guid preview, string action, float now) =>
+            new Result { Until=now+ResultLifetime, Reply=new AdminWorkbenchReply(AdminWorkbenchCode.Unknown,
+                "Permission changed before the mutation outcome was consumed. Check the original operation status before sending another mutation.") {
+                RequestId=request, RunId=run, OperationId=operation, PreviewId=preview, ActionId=action } };
 
         private static bool SameGrant(AdminWorkbenchReply a, AdminWorkbenchReply b)
         {
@@ -175,34 +203,22 @@ namespace SailwindCoop.Runtime
         {
             var expired = new List<Guid>();
             foreach(var pair in _pending) if(now >= pair.Value.Until) expired.Add(pair.Key);
-            foreach (Guid id in expired) _pending.Remove(id);
+            foreach (Guid id in expired)
+            {
+                Pending pending = _pending[id];
+                _pending.Remove(id);
+                if (pending.Phase == AdminWorkbenchPhase.Discover) continue;
+                // No authoritative apply receipt is not a failure/no-change proof.
+                _replies[id] = new Result { Until=now+ResultLifetime, Reply=new AdminWorkbenchReply(AdminWorkbenchCode.Unknown,
+                    pending.Phase == AdminWorkbenchPhase.Apply || pending.Phase == AdminWorkbenchPhase.Status
+                        ? "No reply; check the operation status before attempting another mutation."
+                        : "No authoritative reply; refresh the affected view.") {
+                    RequestId=id, RunId=pending.Run, OperationId=pending.Op, PreviewId=pending.Preview, ActionId=pending.Action } };
+            }
             expired.Clear();
             foreach(var pair in _replies) if(now >= pair.Value.Until) expired.Add(pair.Key);
             foreach (Guid id in expired) _replies.Remove(id);
         }
     }
 
-    public sealed partial class DedicatedClientSession
-    {
-        private AdminWorkbenchClient _workbench;
-        private bool _offeredAdminWorkbenchV1;
-        internal bool SupportsAdminWorkbenchV1 { get; private set; }
-        internal AdminWorkbenchClient AdminWorkbench => _workbench ??= new AdminWorkbenchClient(this);
-
-        private void ResetAdminWorkbench()
-        {
-            SupportsAdminWorkbenchV1 = _offeredAdminWorkbenchV1 = false;
-            _workbench?.Reset();
-        }
-
-        internal bool SendWorkbenchEnvelope(WorldAdminEnvelopeMsg msg)
-        {
-            if (!SupportsAdminWorkbenchV1 || !HasPublishedWorldSession || !IsConnected ||
-                _serverPeer?.ConnectionState != ConnectionState.Connected ||
-                msg?.SubType != AdminWorkbenchWire.RequestSubtype || !CanSendScopedMessage(msg)) return false;
-            _serverPeer.Send(Protocol.WriteShared(msg), PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered);
-            NetTrafficStats.RecordSend(msg.Type, msg.Payload.Length + 7);
-            return true;
-        }
-    }
 }
