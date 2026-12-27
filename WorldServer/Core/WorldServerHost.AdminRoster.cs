@@ -207,8 +207,8 @@ namespace SailwindCoop.WorldServer
                     if (action=="players.unban" && !(Config.BlacklistIds ?? new List<string>()).Any(
                         s=>Guid.TryParse(s,out Guid id) && id==t.Id))
                         return RosterBlock(p,"use console to remove legacy public-key ban");
-                    p.Preview.Impact = action.Substring(8) + " player " + RosterText(player.Name) +
-                        " ("+t.Id.ToString("N")+"). No character data is deleted.";
+                    p.Preview.Impact = action.Substring(8)+" player "+RosterText(player.Name,32)+
+                        "\nID "+t.Id.ToString("N")+"\nNo character data is deleted.";
                     return p;
                 }
                 if (t.Port<0) return RosterBlock(p,"select a port");
@@ -228,16 +228,25 @@ namespace SailwindCoop.WorldServer
             if (RosterVesselActions.Contains(action))
             {
                 p.Preview.Impact=action.Substring(8)+" vessel #"+Database.Vessels[t.Id].BoatIndex+
-                    "\nItems: "+SimpleJson.GetInt(reply,"items",0)+
-                    "\nIncoming moorings: "+SimpleJson.GetInt(reply,"incomingMoorings",0)+
-                    ", outgoing: "+SimpleJson.GetInt(reply,"outgoingMoorings",0)+
-                    "\nForeign: "+SimpleJson.GetInt(reply,"foreign",0)+
-                    ", mission cargo: "+SimpleJson.GetInt(reply,"missions",0);
+                    "\nID "+t.Id.ToString("N");
+                if(p.Preview.Confirmation.Length!=0)p.Preview.Impact+="\nWARNING: last active vessel";
+                if(action=="vessels.transfer")
+                {
+                    p.Preview.Impact+="\nCrew "+t.CrewId.ToString("N")+
+                        "\nOwner "+(t.OwnerId==Guid.Empty?"resolve from crew":t.OwnerId.ToString("N"));
+                }
+                else if(action=="vessels.recover" || action=="vessels.restore")
+                    p.Preview.Impact+="\nPort "+t.Port+" "+RosterText(Field(reply,"portName"),30);
+                p.Preview.Impact+="\nItems: "+SimpleJson.GetInt(reply,"items",0)+
+                    ", foreign: "+SimpleJson.GetInt(reply,"foreign",0)+
+                    ", mission: "+SimpleJson.GetInt(reply,"missions",0)+
+                    "\nMoorings in/out: "+SimpleJson.GetInt(reply,"incomingMoorings",0)+"/"+SimpleJson.GetInt(reply,"outgoingMoorings",0);
                 if (reply.TryGetValue("offline",out object offline) && offline is IEnumerable<string> anchors)
                     p.Preview.Impact+="\nOffline anchors: "+anchors.Count();
             }
-            else p.Preview.Impact="Evacuate "+RosterText(Database.Players[t.Id].Name)+" to "+RosterText(Field(reply,"portName"))+
-                ". Does not move the vessel or delete inventory.";
+            else p.Preview.Impact="Evacuate "+RosterText(Database.Players[t.Id].Name,32)+
+                "\nID "+t.Id.ToString("N")+"\nPort "+t.Port+" "+RosterText(Field(reply,"portName"),26)+
+                "\nVessel and inventory unchanged.";
             return p;
         }
 

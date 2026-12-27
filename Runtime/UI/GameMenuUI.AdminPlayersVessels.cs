@@ -8,6 +8,15 @@ namespace SailwindCoop.Runtime
 {
     internal sealed partial class GameMenuUI
     {
+        private sealed class RosterSubmittedOperation
+        {
+            public Guid Operation, Run;
+            public string Action;
+        }
+        // Submitted receipts survive closing/revoking this page. Only the same world and player
+        // may recover one. A new preview never silently erases an uncertain Apply.
+        private readonly Dictionary<string,RosterSubmittedOperation> _rosterSubmitted=new Dictionary<string,RosterSubmittedOperation>();
+        private string RosterReceiptKey => _coop.Dedicated?.WorldId+"/"+_coop.Dedicated?.PlayerId.ToString("N");
         private bool _rosterBoats;
         private int _rosterOffset, _rosterMenuIndex, _rosterPort = -1;
         private string _rosterSearch = "", _rosterNotice = "", _rosterReason = "";
@@ -39,10 +48,19 @@ namespace SailwindCoop.Runtime
             _rosterPendingId=_rosterOperation=_rosterPreviewId=_rosterTransferCrew=_rosterTransferOwner=Guid.Empty;
             _rosterPreview=null; _rosterConfirmLast=false; _rosterPort=-1; _rosterSpawnHullIndex=0; _rosterChoosingPort=false; _rosterPorts=null; _rosterPortOffset=0; _rosterPortName="";
         }
-        private void BeginAdminPlayersVessels()=>RosterQuery();
+        private void BeginAdminPlayersVessels()
+        {
+            if(_rosterSubmitted.TryGetValue(RosterReceiptKey,out var submitted))
+            {
+                _rosterOperation=submitted.Operation; _rosterAction=submitted.Action;
+                _rosterNotice="Previous outcome unknown. Check status before any new operation.";
+            }
+            else RosterQuery();
+        }
         private string RosterListAction => _rosterBoats?"vessels.list":"players.list";
         private void RosterQuery()
         {
+            if(_rosterSubmitted.ContainsKey(RosterReceiptKey))return;
             _rosterPreview=null; _rosterPlayer=null; _rosterVessel=null; _rosterMenuIndex=0;
             RosterSend(RosterListAction,AdminWorkbenchPhase.Query,AdminRosterWire.EncodeQuery(_rosterOffset,4,_rosterSearch));
         }
@@ -52,10 +70,15 @@ namespace SailwindCoop.Runtime
             var client=_coop.Dedicated?.AdminWorkbench;
             var grant=client?.Grant;
             if(grant==null || !client.HasAction(action)) { _rosterNotice="Action unavailable."; return; }
+            string receiptKey=RosterReceiptKey;
+            _rosterSubmitted.TryGetValue(receiptKey,out var submitted);
+            if(phase==AdminWorkbenchPhase.Apply && (submitted!=null || _rosterSubmitted.Count>=16))
+            { _rosterNotice="Resolve a submitted operation before applying another.";return; }
             var req=new AdminWorkbenchRequest{ActionId=action,Phase=phase,Payload=payload,RequestId=Guid.NewGuid(),
-                RunId=grant.RunId,OperationId=phase==AdminWorkbenchPhase.Query?Guid.Empty:_rosterOperation,
+                RunId=phase==AdminWorkbenchPhase.Status && submitted!=null?submitted.Run:grant.RunId,OperationId=phase==AdminWorkbenchPhase.Query?Guid.Empty:_rosterOperation,
                 PreviewId=phase==AdminWorkbenchPhase.Apply?_rosterPreviewId:Guid.Empty};
             if(!client.Send(req)){_rosterNotice="Request not sent.";return;}
+            if(phase==AdminWorkbenchPhase.Apply)_rosterSubmitted[receiptKey]=new RosterSubmittedOperation{Operation=req.OperationId,Run=req.RunId,Action=req.ActionId};
             _rosterPendingId=req.RequestId; _rosterPendingPhase=phase; _rosterPendingUntil=Time.unscaledTime+15f;
             _rosterNotice="Waiting for server...";
         }
@@ -85,7 +108,7 @@ namespace SailwindCoop.Runtime
                         _rosterPreview=null; _rosterPreviewId=Guid.Empty;
                         _rosterNotice=response.Code+": "+response.Message;
                         if(response.Code==AdminWorkbenchCode.Applied)
-                        { _rosterOperation=Guid.Empty; _rosterPlayer=null; _rosterVessel=null; _rosterAction=""; }
+                        { _rosterSubmitted.Remove(RosterReceiptKey); _rosterOperation=Guid.Empty; _rosterPlayer=null; _rosterVessel=null; _rosterAction=""; }
                     }
                 }
                 catch(Exception){_rosterNotice="Invalid server response. Refresh before any further operation.";_rosterPreview=null;_rosterPreviewId=Guid.Empty;}
@@ -98,18 +121,21 @@ namespace SailwindCoop.Runtime
         }
         private void RosterSelect(AdminPlayerCard card)
         {
+            if(_rosterSubmitted.ContainsKey(RosterReceiptKey))return;
             _rosterPlayer=card; _rosterVessel=null; _rosterMenuIndex=0; _rosterOperation=Guid.Empty;
             _rosterPreview=null; _rosterPreviewId=Guid.Empty;
             RosterSend("players.detail",AdminWorkbenchPhase.Query,AdminRosterWire.EncodeTarget(card.Id));
         }
         private void RosterSelect(AdminVesselCard card)
         {
+            if(_rosterSubmitted.ContainsKey(RosterReceiptKey))return;
             _rosterVessel=card; _rosterPlayer=null; _rosterMenuIndex=0; _rosterOperation=Guid.Empty;
             _rosterPreview=null; _rosterPreviewId=Guid.Empty;
             RosterSend("vessels.detail",AdminWorkbenchPhase.Query,AdminRosterWire.EncodeTarget(card.Id,card.Generation));
         }
         private void RosterPrepare(string action)
         {
+            if(_rosterSubmitted.ContainsKey(RosterReceiptKey))return;
             Guid id=_rosterVessel?.Id??_rosterPlayer?.Id??Guid.Empty;
             if(id==Guid.Empty)return;
             _rosterOperation=Guid.NewGuid(); _rosterAction=action; _rosterPreviewId=Guid.Empty;
@@ -119,6 +145,7 @@ namespace SailwindCoop.Runtime
         private int RosterSelectedNativeHull=>AdminNativeVesselSpawnWire.NativeHullIds[_rosterSpawnHullIndex];
         private void RosterPrepareSpawn(AdminPlayerCard p)
         {
+            if(_rosterSubmitted.ContainsKey(RosterReceiptKey))return;
             int prefab=RosterSelectedNativeHull;
             var profile=NativeSailwindBuild.ObservedExactProfile;
             // Do not create a clone or change a scene merely to discover its template.
@@ -135,6 +162,7 @@ namespace SailwindCoop.Runtime
         }
         private void RosterOpenPorts(int offset)
         {
+            if(_rosterSubmitted.ContainsKey(RosterReceiptKey))return;
             _rosterChoosingPort=true; _rosterPortOffset=Math.Max(0,offset); _rosterMenuIndex=0;
             RosterSend("vessels.ports",AdminWorkbenchPhase.Query,AdminRosterWire.EncodeQuery(_rosterPortOffset,6));
         }
@@ -144,6 +172,7 @@ namespace SailwindCoop.Runtime
             { _rosterChoosingPort=false; _rosterPendingId=Guid.Empty; _rosterMenuIndex=0; return true; }
             if(_rosterPendingId!=Guid.Empty && _rosterPendingPhase==AdminWorkbenchPhase.Apply)
             { _rosterNotice="Waiting for the operation outcome."; return true; }
+            if(_rosterSubmitted.ContainsKey(RosterReceiptKey)){ _rosterPreview=null; _rosterPreviewId=Guid.Empty; return false; }
             if(_rosterPreview!=null)
             { _rosterPreview=null; _rosterPreviewId=Guid.Empty; _rosterOperation=Guid.Empty; return true; }
             if(_rosterPlayer!=null || _rosterVessel!=null)
@@ -157,20 +186,37 @@ namespace SailwindCoop.Runtime
             if(_rosterPendingId!=Guid.Empty)return _rosterNotice;
             if(_rosterPreview!=null)
             {
-                string blockers=string.Join(", ",_rosterPreview.Blocked);
-                if(_rosterPreviewId!=Guid.Empty)
-                    primary=AdminEntry("Confirm & apply",_rosterAction,()=>
+                var shown=_rosterPreview;
+                var shownPreviewId=_rosterPreviewId;
+                var shownOperation=_rosterOperation;
+                string shownAction=_rosterAction;
+                string blockers=string.Join(", ",shown.Blocked);
+                bool SameShown()=>ReferenceEquals(shown,_rosterPreview) && shownPreviewId==_rosterPreviewId &&
+                    shownOperation==_rosterOperation && shownAction==_rosterAction;
+                if(shownPreviewId!=Guid.Empty)
+                    primary=AdminEntry("Confirm & apply",shownAction,()=>
                     {
-                        if(_rosterPreviewId==Guid.Empty)return;
-                        RosterSend(_rosterAction,AdminWorkbenchPhase.Apply,Array.Empty<byte>());
+                        if(!SameShown())return;
+                        RosterSend(shownAction,AdminWorkbenchPhase.Apply,Array.Empty<byte>());
                     });
-                rows.Add(new Entry("Cancel preview",()=>{_rosterPreview=null;_rosterPreviewId=Guid.Empty;_rosterOperation=Guid.Empty;Refresh();}));
-                return _rosterPreview.Impact+(blockers.Length==0?"":"\nBlocked: "+blockers);
+                rows.Add(new Entry("Cancel preview",()=>
+                {
+                    if(!SameShown())return;
+                    _rosterPreview=null;_rosterPreviewId=Guid.Empty;_rosterOperation=Guid.Empty;Refresh();
+                }));
+                string detail=shown.Impact+(blockers.Length==0?"":"\nBlocked: "+blockers);
+                rows.Add(new Entry("Copy preview details",()=>GUIUtility.systemCopyBuffer=detail+
+                    (shown.Confirmation.Length==0?"":"\nLast active vessel confirmed #"+shown.Confirmation)));
+                return detail;
             }
             if(_rosterOperation!=Guid.Empty)
             {
-                rows.Add(AdminEntry("Check operation status",_rosterAction,()=>RosterSend(_rosterAction,AdminWorkbenchPhase.Status,Array.Empty<byte>())));
-                rows.Add(new Entry("Dismiss outcome",()=>{_rosterOperation=Guid.Empty;_rosterAction="";RosterQuery();}));
+                Guid shownOperation=_rosterOperation; string shownAction=_rosterAction, shownKey=RosterReceiptKey;
+                bool SameOutcome()=>shownOperation==_rosterOperation && shownAction==_rosterAction && shownKey==RosterReceiptKey;
+                rows.Add(AdminEntry("Check operation status",shownAction,()=>
+                {if(SameOutcome())RosterSend(shownAction,AdminWorkbenchPhase.Status,Array.Empty<byte>());}));
+                rows.Add(new Entry("Dismiss after verification",()=>
+                {if(!SameOutcome())return;_rosterSubmitted.Remove(shownKey);_rosterOperation=Guid.Empty;_rosterAction="";RosterQuery();}));
                 return _rosterNotice+"\nRefresh after verifying.";
             }
             var actions=new List<Entry>();

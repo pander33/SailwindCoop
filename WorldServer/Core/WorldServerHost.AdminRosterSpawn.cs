@@ -67,8 +67,10 @@ namespace SailwindCoop.WorldServer
             if(op==Guid.Empty){p.Preview.Blocked=new[]{"invalid operation"};return p;}
             using(var hash=SHA256.Create())p.Fingerprint=IdentityCrypto.ToHex(hash.ComputeHash(AdminNativeVesselSpawnWire.Encode(p.Request)));
             if(!TryRosterSpawnPlan(p.Request,out p.Plan,out string error)){p.Preview.Blocked=new[]{error};return p;}
-            p.Preview.Impact="Spawn one "+RosterText(VesselCatalog.DescribeHull(request.PrefabIndex))+" in LAB.\nPort #"+request.PortIndex+
-                "\nOwner "+RosterText(Database.Players[request.OwnerId].Name)+"\nAt "+p.Plan.RealPos.x.ToString("0")+", "+p.Plan.RealPos.z.ToString("0");
+            p.Preview.Impact="Spawn one "+RosterText(VesselCatalog.DescribeHull(request.PrefabIndex),24)+" in LAB."+
+                "\nPort #"+request.PortIndex+"\nOwner "+RosterText(Database.Players[request.OwnerId].Name,24)+
+                "\nID "+request.OwnerId.ToString("N")+"\nCrew "+request.CrewId.ToString("N")+
+                "\nAt "+p.Plan.RealPos.x.ToString("0")+", "+p.Plan.RealPos.z.ToString("0");
             return p;
         }
 

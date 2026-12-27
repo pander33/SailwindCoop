@@ -118,4 +118,41 @@ internal static partial class Program
                 "A4 WAL crash replay restores exactly one spawned vessel and receipt");
         }
     }
+    private static void TestAdminWorkbenchNativeSpawnWorldPack(string root)
+    {
+        Guid op=Guid.NewGuid(),actor=Guid.NewGuid();
+        var fixture=new M5OwnedPackFixture(root,pending:false,beforeStop:host=>
+        {
+            var owner=host.Database.GetOrCreatePlayer(actor,"Pack boat owner","");
+            int port=host.Ports.GetAllPorts().First(p=>host.Ports.HasSurveyedAnchorage(p.PortIndex)).PortIndex;
+            var req=new AdminNativeVesselSpawn{PrefabIndex=10,TemplateSceneIndex=10,GameBuild="1.0.7",
+                AssemblyHash=SailwindBuildProfile.Assembly107,CrewId=owner.CrewId,OwnerId=actor,PortIndex=port};
+            Assert(host.AdminRosterApplySpawn(host.AdminRosterPrepareSpawn(req,op)).Applied,"A4 pack seed has a committed on-disk admin vessel receipt");
+        });
+        Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(fixture.Source,out var original,out _,out _),"A4 original pack checkpoint");
+        string receipt=EconomyEngine.FindAdminReceipt(original,op.ToString("N"));
+        Assert(receipt!=null && receipt.StartsWith("spawn/"),"A4 receipt includes output identity");
+        Guid created=Guid.Parse(receipt.Split('/')[2]);
+        string stage=M5EmptyPackStage(fixture.Root,"admin-vessel-dedicated");
+        string target=Path.Combine(Path.GetDirectoryName(stage),"admin-vessel-target");
+        using(var transfer=StoppedWorldPackPreparation.CreateVerifiedStage(fixture.Source,stage,target,
+            StoppedWorldPackPreparation.TargetShell.Dedicated,fixture.Fingerprint,fixture.OwnerKey))transfer.ConfirmPreparation(transfer.Preview);
+        string returned=M5EmptyPackStage(fixture.Root,"admin-vessel-embedded");
+        string returnTarget=Path.Combine(Path.GetDirectoryName(returned),fixture.WorldId.ToString("N"));
+        using(var transfer=StoppedWorldPackPreparation.CreateVerifiedStage(stage,returned,returnTarget,
+            StoppedWorldPackPreparation.TargetShell.Embedded,fixture.Fingerprint,fixture.OwnerKey))transfer.ConfirmPreparation(transfer.Preview);
+        foreach(string copy in new[]{stage,returned})
+        {
+            Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(copy,out var result,out _,out _) &&
+                (result.RequiredDurableFeatures & DurableWorldFeatures.AdminWorkbenchV1)!=0 &&
+                EconomyEngine.FindAdminReceipt(result,op.ToString("N"))==receipt &&
+                result.Vessels.TryGetValue(created,out var vessel) && vessel.OriginalOwnerPlayerId==actor,
+                "A4 full WorldPack retains actual vessel and precise receipt in both directions");
+        }
+        string json=Path.Combine(fixture.Root,"admin-vessel-lossy.json");
+        Refused(()=>SailwindCoop.Server.PortableWorldTransferCli.WriteWorldOnly(fixture.Source,json,
+            ServerConfig.ReadRequiredPrimaryConfig(Path.Combine(fixture.Source,"server.config.json"),true,out _)),
+            "A4 portable JSON must reject lossy admin receipt export");
+        Assert(!File.Exists(json),"A4 portable refusal before output publication");
+    }
 }
