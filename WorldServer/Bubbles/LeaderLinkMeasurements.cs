@@ -52,6 +52,9 @@ namespace SailwindCoop.WorldServer
         }
 
         public void ReadTransport(long nowMs, int fallbackPing, out float p95, out float jitter, out float loss)
+            => ReadTransport(nowMs,fallbackPing,out p95,out jitter,out loss,out _);
+
+        internal void ReadTransport(long nowMs, int fallbackPing, out float p95, out float jitter, out float loss,out int samples)
         {
             int n = 0, priorRtt = 0;
             double variation = 0d, sent = 0d, retries = 0d;
@@ -66,6 +69,7 @@ namespace SailwindCoop.WorldServer
                 retries += sample.Retries;
             }
 
+            samples=n;
             Array.Sort(_sortedRtts, 0, n);
             p95 = n > 0 ? _sortedRtts[(n * 95 + 99) / 100 - 1] : fallbackPing;
             jitter = n > 1 ? (float)(variation / (n - 1)) : 2f;

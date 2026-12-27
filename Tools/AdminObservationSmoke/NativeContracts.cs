@@ -35,6 +35,10 @@ internal static partial class Program
             Assert(!calls.Any(m=>m.Name=="SetPlayerControl"||m.Name=="IgnoreLayerCollision"||m.Name=="set_isKinematic"||m.Name=="set_useGravity"||m.Name=="SetParent"||m.DeclaringType.FullName.StartsWith("SailwindCoop.WorldServer.")));
             Assert(calls.OfType<GenericInstanceMethod>().Any(m=>m.Name=="AddComponent"&&m.GenericArguments.Any(t=>t.FullName=="UnityEngine.Camera")));
             Assert(!calls.OfType<GenericInstanceMethod>().Any(m=>m.Name=="AddComponent"&&m.GenericArguments.Any(t=>t.Name=="AudioListener"||t.Name=="Rigidbody"||t.Name=="CharacterController")));
+            var picker=ctrl.Methods.Single(m=>m.Name=="CaptureInspectionTarget").Body.Instructions;
+            Assert(picker.Count(i=>i.Operand is MethodReference mr&&mr.DeclaringType.Name=="Physics"&&mr.Name=="Raycast")==1);
+            Assert(!calls.Any(m=>m.DeclaringType.Name=="Physics"&&m.Name!="Raycast"||m.Name=="set_enabled"&&m.DeclaringType.Name=="Collider"));
+            Assert(ctrl.Methods.Single(m=>m.Name=="TickInspection").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="_inspectPicking"));
             // Protocol 152 panel evacuation suspends pose publication until the
             // destination scene has loaded. Observation cannot begin or remain
             // active on that stale scene cut or while the relocation runner owns it.

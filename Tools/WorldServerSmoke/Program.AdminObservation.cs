@@ -45,6 +45,7 @@ internal static partial class Program
         Assert(denied.Code==AdminWorkbenchCode.Denied&&denied.Actions.Length==0,"ordinary peer receives no grant");
         var grant=Request(91,AdminWorkbenchPhase.Discover);
         Assert(grant.Code==AdminWorkbenchCode.Ok&&grant.Actions.Contains("observe.map")&&grant.Actions.Contains("observe.inspect")&&grant.Actions.Contains("observe.camera"),"registered real observation capabilities");
+        Assert(grant.Actions.Contains("inspect.target"),"current-state inspector capability is advertised");
         Assert(Request(92,AdminWorkbenchPhase.Query,"observe.map",grant.RunId,AdminObservationWire.EncodeQuery(new AdminObservationQuery{Kind=AdminObservationKind.Player})).Code==AdminWorkbenchCode.Denied,"guessed run and action don't authorize guest");
         AdminObservationMap Page(AdminObservationKind kind,ushort page=0)
         {
