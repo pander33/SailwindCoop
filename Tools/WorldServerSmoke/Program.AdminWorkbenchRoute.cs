@@ -26,10 +26,12 @@ internal static partial class Program
             AuthenticateModClient(host,transport,sid,identity,"player-"+sid,Array.Empty<ModRegistrationRecord>(),out bool rejected,
                 coreFeatures: HelloExtClientFeatures.CargoStorageAge,
                 configureSignedHello:(hello,offer)=> {
-                    Assert(offer.AdminWorkbenchV1,"server offers typed capability in challenge");
+                    Assert(offer.AdminWorkbenchV1 && offer.StampedBoatState,"server offers both capabilities in challenge");
+                    hello.StampedBoatState = offer.StampedBoatState;
                     hello.AdminWorkbenchV1 = workbench;
                 });
             Assert(!rejected && host.SessionsByIdInternal[sid].SupportsAdminWorkbenchV1 == workbench, "feature only when the client echoes it");
+            Assert(host.SessionsByIdInternal[sid].Routing.SupportsStampedBoatState, "boat route capability is preserved independently of AWB1 support");
             Assert(transport.Sent.Where(p=>p.SessionId==sid).Select(p=>p.Msg).OfType<HelloExtAckMsg>().Last().AdminWorkbenchV1==workbench,
                 "mode-one grant is negotiated and old clients never receive the extension");
         }

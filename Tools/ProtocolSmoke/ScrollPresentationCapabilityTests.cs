@@ -31,6 +31,11 @@ namespace ProtocolSmoke
                 "AWB1 must follow WSP1 without changing its bytes.");
             Check(Read(legacyProof.Concat(adminTag).Concat(scrollTag).ToArray()) == null, "reordered AWB1/WSP1 accepted.");
             Check(Read(bothProofs.Concat(adminTag).ToArray()) == null, "duplicate AWB1 accepted.");
+            var boatTag = new byte[] { (byte)'B', (byte)'S', (byte)'R', (byte)'1' };
+            var allProofs = legacyProof.Concat(boatTag).Concat(scrollTag).Concat(adminTag).ToArray();
+            Check(Preserved(allProofs) && Read(allProofs) is HelloExtMsg all && all.StampedBoatState && all.WorldContentScrollPresentation && all.AdminWorkbenchV1,
+                "BSR1, WSP1 and AWB1 must keep their independent meaning and canonical order on protocol 152.");
+            Check(Read(newProof.Concat(boatTag).Concat(adminTag).ToArray()) == null, "reordered WSP1/BSR1/AWB1 accepted.");
             for (int i = 1; i < adminTag.Length; ++i)
                 Check(Read(newProof.Concat(adminTag.Take(i)).ToArray()) == null, "truncated AWB1 accepted.");
             hello.NativeDomains = NativeDomainContract.None;
@@ -153,6 +158,18 @@ namespace ProtocolSmoke
                     parsedAdmin.WorldContentScrollPresentation == (mode == 1), "CAP1/27 roundtrip and sorted order.");
                 Check(LegacyFits(withAdmin) == (mode == 0), "AWB1 challenge must fit old readers; extended grant follows negotiation.");
                 Check(Read(Add(withAdmin, 45)) == null, "no extra unknown ID beyond the negotiated limit.");
+                if (mode == 0)
+                {
+                    // The actual server challenge never advertises authenticated-only
+                    // hand transfer, mission accept or mission history flags. Both new
+                    // optional offers plus WSP1 still fit the 16-entry legacy reader.
+                    oldAck.HandTransfersV1 = oldAck.CanonicalMissionAcceptV1 = false;
+                    oldAck.StampedBoatState = oldAck.WorldContentScrollPresentation = true;
+                    var allOffers = Write(oldAck);
+                    var actual = Read(allOffers) as HelloExtAckMsg;
+                    Check(BitConverter.ToUInt16(allOffers, allOffers.Length - 34) == 16 && actual?.StampedBoatState == true &&
+                        actual.AdminWorkbenchV1 && actual.WorldContentScrollPresentation, "all mode-zero offers must fit legacy CAP1 count 16.");
+                }
             }
         }
     }
