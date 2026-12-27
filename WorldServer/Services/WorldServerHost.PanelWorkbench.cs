@@ -34,13 +34,30 @@ namespace SailwindCoop.WorldServer
             internal Row Preview, Terminal;
         }
 
+        // The console's queued file RPC runs before Tick. Do not rely on the
+        // next periodic LAB health check or on an earlier healthy preview.
+        private bool PanelRpcLabHealthy() => (_adminLabProvision == null && !AdminLabFence.IsLab(Database)) ||
+            AdminLabHealth(force: true);
+
         private bool PanelWorkbenchAvailable => !_disposed && !_offlineMaintenanceMode &&
             !PreparingStop && !IsDraining && _finalDrainPhase == FinalDrainPhase.NotStarted &&
-            !RequiresStorageRecovery && !Wal.HasOpenFrame;
+            !RequiresStorageRecovery && !Wal.HasOpenFrame && PanelRpcLabHealthy();
 
         private void AddPanelWorkbenchCapabilities(Row status)
         {
-            if (!PanelWorkbenchAvailable || !(status["worldAdminCapabilities"] is List<string> caps)) return;
+            if (!PanelWorkbenchAvailable)
+            {
+                // No legacy capability fallback for a lost private LAB.
+                if (_adminLabProofLost || AdminLabFence.IsLab(Database))
+                    status["worldAdminCapabilities"] = new List<string>();
+                if (IsDraining)
+                {
+                    status["draining"] = true;
+                    if (SimpleJson.GetString(status, "state", "") == "running") status["state"] = "draining";
+                }
+                return;
+            }
+            if (!(status["worldAdminCapabilities"] is List<string> caps)) return;
             caps.Add("workbench.status.v1");
             caps.Add("workbench.map.v1");
             caps.Add("workbench.environment.v1");
@@ -316,6 +333,7 @@ namespace SailwindCoop.WorldServer
                 }
                 if (preview) return new Row(existing.Preview);
 
+                if (!PanelWorkbenchAvailable) return PanelWorkbenchError("busy");
                 // Mark before calling the shared domain kernel: an exception or
                 // re-entrant publication may happen after a committed side effect.
                 existing.Terminal = PanelMutationReply(operation, AdminWorkbenchCode.Unknown,
@@ -348,9 +366,15 @@ namespace SailwindCoop.WorldServer
                 return PanelWorkbenchError("conflict", "Receipt window rotated. Refresh; prior run receipts are unavailable.");
             }
             AdminWorkbenchPrepared prepared;
+            bool beforePaused;
+            int beforeDay;
+            float beforeHour;
             lock (WalTx.SyncRoot)
             {
                 if (!PanelWorkbenchAvailable) return PanelWorkbenchError("busy");
+                beforePaused = _paused;
+                beforeDay = Database.GameDay;
+                beforeHour = Database.TimeOfDay;
                 var typed = new AdminWorkbenchRequest { ActionId = "env." + action, Payload = payload, Phase = AdminWorkbenchPhase.Prepare };
                 prepared = action == "pause" ? AdminPreparePause(null, typed) : AdminPrepareCalendar(null, typed);
             }
@@ -367,6 +391,9 @@ namespace SailwindCoop.WorldServer
             result["expiresInMs"] = PanelWorkbenchPreviewMs;
             result["receiptDurability"] = "runOnly";
             result["action"] = action;
+            result["beforePaused"] = beforePaused;
+            result["beforeDay"] = beforeDay;
+            result["beforeHour"] = beforeHour;
             if (action == "pause") result["paused"] = payload[0] == 1;
             else
             {

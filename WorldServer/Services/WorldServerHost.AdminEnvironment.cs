@@ -81,11 +81,18 @@ namespace SailwindCoop.WorldServer
             if (_paused != plan.Target) return EnvironmentReply(session, AdminWorkbenchCode.Partial, "Pause changed again during publication. Inspect current state.");
             return EnvironmentReply(session, AdminWorkbenchCode.Applied, _paused ? "World time paused." : "World time resumed.");
         }
+        // Explicit calendar changes may return to the exact previous clock but
+        // still advance mission deadlines, climate and cargo aging. Fence such
+        // ABA changes independently of the pause revision and natural ticks.
+        private ulong _adminCalendarRevision;
+        internal void RecordExplicitCalendarEdit() => _adminCalendarRevision++;
+
         private sealed class AdminCalendarPlan
         {
             internal int SourceDay, TargetDay;
             internal float SourceHour, TargetHour;
             internal uint PauseRevision;
+            internal ulong CalendarRevision;
         }
 
         private AdminWorkbenchPrepared AdminPrepareCalendar(WorldClientSession session, AdminWorkbenchRequest req)
@@ -102,7 +109,7 @@ namespace SailwindCoop.WorldServer
                 "This is not a physics step or a backup; ordinary checkpoint rules apply.";
             return new AdminWorkbenchPrepared(EnvironmentReply(session, AdminWorkbenchCode.Prepared, explanation),
                 new AdminCalendarPlan { SourceDay = Database.GameDay, SourceHour = Database.TimeOfDay,
-                    TargetDay = day, TargetHour = hour, PauseRevision = _pauseRevision });
+                    TargetDay = day, TargetHour = hour, PauseRevision = _pauseRevision, CalendarRevision = _adminCalendarRevision });
         }
 
         private AdminWorkbenchReply AdminApplyCalendar(WorldClientSession session, AdminWorkbenchRequest req, object state)
@@ -111,7 +118,7 @@ namespace SailwindCoop.WorldServer
             lock (WalTx.SyncRoot)
             {
                 if (!CanEditEnvironment || !_paused || _serverSleepWarpActive ||
-                    plan.PauseRevision != _pauseRevision || plan.SourceDay != Database.GameDay ||
+                    plan.PauseRevision != _pauseRevision || plan.CalendarRevision != _adminCalendarRevision || plan.SourceDay != Database.GameDay ||
                     plan.SourceHour != Database.TimeOfDay || !CanEditCalendarDay(plan.TargetDay))
                     return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict, "Calendar or pause state changed; request a fresh preview.");
                 ApplyAdminCalendarChange(plan.TargetDay, plan.TargetHour, publishDayChange: true);
@@ -126,6 +133,9 @@ namespace SailwindCoop.WorldServer
         }
         private void ApplyAdminCalendarChange(int day, float hour, bool publishDayChange)
         {
+            // Both the legacy debug command and typed game/web actions use this
+            // kernel. Mark before any irreversible side effect.
+            RecordExplicitCalendarEdit();
             int previous = Database.GameDay;
             Database.GameDay = day;
             RefreshClimateCalendar(previous);

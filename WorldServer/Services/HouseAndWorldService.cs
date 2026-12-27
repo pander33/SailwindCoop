@@ -111,6 +111,9 @@ namespace SailwindCoop.WorldServer
             if (wrapped < 0f) wrapped += 24f;
             if (gameDay.HasValue && gameDay.Value >= 1 && !_host.CanEditCalendarDay(gameDay.Value))
                 throw new InvalidOperationException(WorldServerHost.NativeMarketRewindError);
+            // Preserve the existing plugin API semantics, but invalidate any
+            // outstanding admin calendar preview before changing the clock.
+            _host.RecordExplicitCalendarEdit();
             _host.Database.TimeOfDay = wrapped;
             if (gameDay.HasValue && gameDay.Value >= 1)
             {

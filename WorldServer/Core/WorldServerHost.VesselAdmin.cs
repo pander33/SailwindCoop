@@ -132,6 +132,11 @@ namespace SailwindCoop.WorldServer
                 return AdminError("unsupported");
 #endif
             }
+#if HEADLESS_SERVER
+            // A queued local panel request must never outlive a LAB proof loss,
+            // including by choosing an older built-in or plugin route.
+            if (!PanelRpcLabHealthy()) return AdminError("busy");
+#endif
             // A1: Route built-in entities and modes BEFORE custom plugin RPC handlers so no plugin can shadow them.
             if (mode == "checkpoint")
                 return DispatchBuiltInAdminRpc(Database, this, Config, request);

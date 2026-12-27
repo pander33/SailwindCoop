@@ -41,6 +41,8 @@ internal static partial class Program
             string command = !initialPause ? "PAUSE" : "RESUME";
             var preview = Preview(operation, !initialPause);
             Assert(preview.ContainsKey("fingerprint") && (string)preview["confirmText"] == command, "preview uses explicit intent");
+            Assert((bool)preview["beforePaused"] == initialPause && (bool)preview["paused"] != initialPause,
+                "preview exposes authoritative before state separately from target");
             Assert((bool)Call("status")["paused"] == initialPause, "preview does not mutate");
             Assert(Apply(operation, initialPause, preview, command).ContainsKey("error"), "apply must match typed target");
             Assert(Apply(operation, !initialPause, preview, "WRONG").ContainsKey("error"), "explicit confirmation required");
@@ -86,6 +88,8 @@ internal static partial class Program
             string calendarOp = Guid.NewGuid().ToString("N");
             var calendarPreview = Calendar("preview", calendarOp, day + 1, hour);
             Assert(calendarPreview.ContainsKey("fingerprint") && host.Database.GameDay == day, "calendar preview is read only");
+            Assert((int)calendarPreview["beforeDay"] == day && (float)calendarPreview["beforeHour"] == hour &&
+                (bool)calendarPreview["beforePaused"], "calendar preview records exact source under prepare lock");
             var calendar = Calendar("apply", calendarOp, day + 1, hour, calendarPreview);
             Assert(SimpleJson.GetBool(calendar,"applied",false) && host.Database.GameDay == day + 1 &&
                 host.Database.TimeOfDay == hour, "shared typed A5 calendar kernel advances exact clock");
@@ -153,5 +157,128 @@ internal static partial class Program
         Assert(SimpleJson.GetBool(Mutation(oldApply, false, 60001), "applied", false), "new confirmed action works after rotation");
         Assert(SimpleJson.GetString(host.RunPanelRpc(new Row { ["version"] = 1, ["entity"] = "workbench", ["mode"] = "operation",
             ["runId"] = run, ["operationId"] = first }), "error", "") == "unknown", "old-run receipt cannot alias identical operation in new run");
+    }
+
+    private static void TestPanelWorkbenchCalendarAba(string root)
+    {
+        string world = Path.Combine(root, "web-workbench-calendar-aba");
+        var cfg = new ServerConfig { WorldId = "web-workbench-calendar-aba", Port = 0, UseRealStarterWorld = false,
+            MissionTimerMode = ServerConfig.CrewOnlineTime, ShareMods = false };
+        using var host = new WorldServerHost(world, new NullTransport(), cfg);
+        var crew = host.Database.Crews[host.Database.GetOrCreatePlayer(Guid.NewGuid(), "Offline crew", "").CrewId];
+        crew.SavedMissions.Add(new SailwindCoop.Net.MissionEntry { GoodCount = 1, GoodPrefabIndex = 55, DueDay = 5 });
+        host.ExecuteAdminCommand("pause on");
+        var status = host.RunPanelRpc(new Row { ["version"] = 1, ["entity"] = "workbench", ["mode"] = "status" });
+        string run = (string)status["runId"];
+        int day = host.Database.GameDay;
+        float hour = host.Database.TimeOfDay;
+        Row Request() => new Row
+        {
+            ["version"] = 1, ["entity"] = "workbench", ["mode"] = "preview", ["action"] = "calendar",
+            ["runId"] = run, ["operationId"] = Guid.NewGuid().ToString("N"), ["day"] = day + 1, ["hour"] = hour
+        };
+        Row Prepare(Row req)
+        {
+            var p = host.RunPanelRpc(req);
+            Assert(p.ContainsKey("fingerprint"), "calendar preview");
+            return p;
+        }
+        Row Apply(Row req, Row p)
+        {
+            req["mode"] = "apply"; req["confirm"] = p["confirmText"]; req["fingerprint"] = p["fingerprint"];
+            return host.RunPanelRpc(req);
+        }
+        var pending = Request(); var preview = Prepare(pending);
+        host.ExecuteAdminCommand("debug time 24");
+        host.ExecuteAdminCommand("debug time -24");
+        Assert(host.Database.GameDay == day && host.Database.TimeOfDay == hour &&
+            crew.SavedMissions[0].DueDay == 6, "legacy explicit ABA restores clock but has extended actual offline freight");
+        var result = Apply(pending, preview);
+        Assert(SimpleJson.GetString(result, "error", "") == "conflict" && host.Database.GameDay == day &&
+            crew.SavedMissions[0].DueDay == 6, "legacy clock ABA must invalidate preview, not extend deadline again");
+        pending = Request(); preview = Prepare(pending);
+        host.EnvironmentService.SetTimeOfDay(hour, day + 1);
+        host.EnvironmentService.SetTimeOfDay(hour, day);
+        Assert(host.Database.GameDay == day && host.Database.TimeOfDay == hour &&
+            crew.SavedMissions[0].DueDay == 7, "plugin SetTimeOfDay ABA also extends offline freight");
+        result = Apply(pending, preview);
+        Assert(SimpleJson.GetString(result, "error", "") == "conflict" && host.Database.GameDay == day &&
+            crew.SavedMissions[0].DueDay == 7, "plugin clock ABA must invalidate preview");
+        pending = Request(); preview = Prepare(pending);
+        result = Apply(pending, preview);
+        Assert(SimpleJson.GetBool(result, "applied", false) && crew.SavedMissions[0].DueDay == 8,
+            "fresh explicit confirmation still advances authoritative clock once");
+    }
+
+    private static void TestPanelWorkbenchLabDrift(string root)
+    {
+        foreach (bool markerDrift in new[] { true, false })
+        foreach (string first in new[] { "apply", "status", "capabilities", "legacy" })
+        {
+            string parent = Path.Combine(root, (markerDrift ? "panel-lab-marker-" : "panel-lab-acl-") + first);
+            Directory.CreateDirectory(parent);
+            int port;
+            using (var socket = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0)))
+                port = ((System.Net.IPEndPoint)socket.Client.LocalEndPoint).Port;
+            var owner = IdentityCrypto.GenerateIdentity();
+            var proof = AdminLabProvision.CreateFresh(parent, owner.PlayerId, port);
+            DedicatedServerApp.ResolveStartupConfig(new ServerCliOptions { WorldArg = proof.Directory, BaseDir = parent, LabProvision = proof },
+                out var config, out var configDir, out var worldDir, out _);
+            var startup = PlayableWorldStartup.PrepareDedicated(config, configDir, worldDir, true, null);
+            using var tx = new LiteNetLibWorldTransport(10, 10000);
+            Assert(tx.StartAdminLabLoopback(port, 1), "real private LAB loopback");
+            using var host = startup.Open(tx, proof);
+            var challenge = Enumerable.Repeat((byte)19, 32).ToArray();
+            var hello = new SailwindCoop.Net.HelloExtMsg
+            {
+                ProtocolVersion = SailwindCoop.Net.Protocol.Version, WorldId = proof.WorldId, IdentityPubKey = owner.PublicKey,
+                AuthSignature = IdentityCrypto.Sign(owner.PrivateKey,
+                    IdentityCrypto.BuildHelloSignaturePayload(SailwindCoop.Net.Protocol.Version, proof.WorldId, owner.PublicKey, challenge))
+            };
+            Assert(host.Identity.AuthorizeJoin(hello, proof.WorldId, SailwindCoop.Net.Protocol.Version, challenge, out _, out _, out _),
+                "signed owner admitted to certified fresh LAB");
+            var status = host.RunPanelRpc(new Row { ["version"] = 1, ["entity"] = "workbench", ["mode"] = "status" });
+            Assert(!status.ContainsKey("error"), "healthy LAB workbench");
+            bool before = (bool)status["paused"];
+            var req = new Row
+            {
+                ["version"] = 1, ["entity"] = "workbench", ["mode"] = "preview", ["action"] = "pause",
+                ["runId"] = status["runId"], ["operationId"] = Guid.NewGuid().ToString("N"), ["paused"] = !before
+            };
+            var p = host.RunPanelRpc(req);
+            Assert(p.ContainsKey("fingerprint"), "healthy preview");
+            req["mode"] = "apply"; req["confirm"] = p["confirmText"]; req["fingerprint"] = p["fingerprint"];
+            string marker = Path.Combine(worldDir, CheckpointWriter.DurableCommandArchiveMarker);
+            byte[] original = File.ReadAllBytes(marker);
+            if (markerDrift) File.WriteAllText(marker, "WST8\ninvalid-marker\n");
+            else host.Config.WhitelistIds.Clear();
+            // No health tick or admission detects loss first. Every panel entry
+            // that can observe/control the world must close this administration route.
+            if (first == "status")
+                Assert(host.RunPanelRpc(new Row { ["version"] = 1, ["entity"] = "workbench", ["mode"] = "status" }).ContainsKey("error"),
+                    "status as first request must detect proof loss");
+            if (first == "capabilities")
+            {
+                var caps = host.BuildPanelStatusObject("running", 0, 0, "");
+                Assert(((List<string>)caps["worldAdminCapabilities"]).Count == 0 &&
+                    SimpleJson.GetBool(caps, "draining", false), "capability discovery itself detects proof loss");
+            }
+            if (first == "legacy")
+                Assert(host.RunPanelRpc(new Row { ["version"] = 1, ["mode"] = "checkpoint" }).ContainsKey("error"),
+                    "older panel route cannot bypass lost proof");
+            var result = host.RunPanelRpc(req);
+            Assert(result.ContainsKey("error") && host.IsPaused == before && host.IsDraining,
+                "queued Apply must detect lost proof before any world change and latch drain");
+            Assert(((List<string>)host.BuildPanelStatusObject("running", 0, 0, "")["worldAdminCapabilities"]).Count == 0,
+                "proof loss no longer advertises legacy or workbench action capabilities");
+            Assert(host.RunPanelRpc(new Row { ["version"] = 1, ["entity"] = "workbench", ["mode"] = "status" }).ContainsKey("error"),
+                "failed LAB cannot read or fall back to LIVE workbench");
+            // Restore only the synthetic test's marker/config so final Dispose may
+            // finish; the production proof loss must remain latched.
+            if (markerDrift) File.WriteAllBytes(marker, original);
+            else host.Config.WhitelistIds.Add(owner.PlayerId.ToString("N"));
+            Assert(host.RunPanelRpc(req).ContainsKey("error") && host.IsDraining && host.IsPaused == before,
+                "restored proof cannot resurrect outstanding preview");
+        }
     }
 }
