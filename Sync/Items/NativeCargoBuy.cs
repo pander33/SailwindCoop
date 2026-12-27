@@ -154,7 +154,8 @@ namespace SailwindCoop.Sync
                 var save = item.GetComponent<SaveablePrefab>();
                 if (save == null || save.instanceId <= 0 || item.GetComponent<Good>()?.GetMissionIndex() != -1) return;
                 ItemOwnership.MarkPurchase(item);
-                ItemSync.Instance?.NotifyClientAuthored(item);
+                if (!MarketPatches.TryRecordWarehouseItem(item, save.instanceId, false))
+                    ItemSync.Instance?.NotifyClientAuthored(item);
             }
             catch (Exception ex) { Plugin.Logger?.LogWarning("[Items] Could not sync completed cargo purchase: " + ex.Message); }
         }

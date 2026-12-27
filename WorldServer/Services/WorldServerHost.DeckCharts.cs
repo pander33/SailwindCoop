@@ -20,6 +20,25 @@ namespace SailwindCoop.WorldServer
 		}
 		// Only one incomplete seed per leader; its session, route, custody and revision bind every chunk.
 		private readonly Dictionary<uint, ChartSeed> _deckSeeds = new Dictionary<uint, ChartSeed>();
+		// Keep the refusal for later guest queries, scoped to this leader and item lifetime.
+		private readonly Dictionary<uint, Frame> _oversizedCharts = new Dictionary<uint, Frame>();
+
+		private void PruneOversizedCharts()
+		{
+			if (_oversizedCharts.Count == 0) return;
+			List<uint> stale = null;
+			foreach (var pair in _oversizedCharts)
+			{
+				var ov = pair.Value;
+				if (!Database.Items.TryGetValue(pair.Key, out var it) || it == null ||
+					it.Placement == ItemPlacementKind.Tombstone || it.LifecycleRevision != ov.Life ||
+					!Clusterer.CurrentBubbles.TryGetValue(ov.Bubble, out var cb) ||
+					cb.BubbleEpoch != ov.Epoch || cb.LeaderNetId != ov.Leader)
+					(stale ?? (stale = new List<uint>())).Add(pair.Key);
+			}
+			if (stale != null)
+				for (int i = 0; i < stale.Count; i++) _oversizedCharts.Remove(stale[i]);
+		}
 		private void ChartSend(WorldClientSession s, Frame f) => _transport.SendToPeer(s.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, f.Pack());
 		private bool ChartRoute(WorldClientSession s, Frame f, out ActiveBubble b)
 		{
@@ -43,7 +62,7 @@ namespace SailwindCoop.WorldServer
 			if (!DeckChartsEnabled) return cursor.DeckScope == null;
 			var f = cursor.DeckScope;
 			if (f == null || f.Item != (uint) cursor.InstanceId || f.Prefab != cursor.PrefabIndex || !ChartRoute(s, f, out var b) ||
-				!Guid.TryParse(Database.WorldId, out var world) || !Database.Items.TryGetValue(f.Item, out var item) ||
+				!Guid.TryParse(Database.WorldId, out var world) || !Database.Items.TryGetValue(f.Item, out var item) || item.UnpaidPurchase ||
 				!Database.Vessels.TryGetValue(f.Vessel, out var vessel) || !IsItemInBubbleScope(item, b) ||
 				IsDeckAuthorityPending(vessel.BoatIndex, f.Item) || Handovers.HasActiveHandover(vessel.BoatIndex) ||
 				!_sessionsByNetId.TryGetValue(b.LeaderNetId, out var leader) || !ChartRoute(leader, f, out _) || !CanPublishScopedVessel(leader, vessel.BoatIndex)) return false;
@@ -67,7 +86,7 @@ namespace SailwindCoop.WorldServer
 			if (!DeckChartsEnabled || !DeckChartWire.Read(msg, out var f) || !ChartRoute(s, f, out var b)) return;
 			var deny = f.Copy(Kind.Denied);
 			deny.Vessel = Guid.Empty; deny.Life = deny.Generation = 0; deny.Revision = 0; deny.Chunk = 0; deny.Chunks = 1; deny.Marks = Array.Empty<ChartMark>();
-			if (!Guid.TryParse(Database.WorldId, out var world) || !Database.Items.TryGetValue(f.Item, out var item) ||
+			if (!Guid.TryParse(Database.WorldId, out var world) || !Database.Items.TryGetValue(f.Item, out var item) || item.UnpaidPurchase ||
 				!Database.Vessels.TryGetValue(item.VesselId, out var v) || !IsItemInBubbleScope(item, b) ||
 				!_sessionsByNetId.TryGetValue(b.LeaderNetId, out var leader) || !ChartRoute(leader, f, out _) ||
 				IsDeckAuthorityPending(v.BoatIndex, f.Item) || Handovers.HasActiveHandover(v.BoatIndex) || !CanPublishScopedVessel(leader, v.BoatIndex))
@@ -83,12 +102,31 @@ namespace SailwindCoop.WorldServer
 				DurableChartCheckpoint.TryRebind(Database, w, out var rebound) && PublishChartCheckpoint(rebound))
 				status = DurableChartCheckpoint.Read(Database, f.Item, f.Prefab, out prev, out rows);
 			stamp.Revision = prev;
+			if (_oversizedCharts.TryGetValue(f.Item, out var oversized) &&
+				(status != DurableChartCheckpoint.ReadStatus.Missing || !stamp.Witness(oversized)))
+			{
+				_oversizedCharts.Remove(f.Item);
+				oversized = null;
+			}
+			if (f.Op == Kind.Oversized && s == leader && stamp.Witness(f) &&
+				status == DurableChartCheckpoint.ReadStatus.Missing && f.Revision == 0)
+			{
+				PruneOversizedCharts();
+				if (_oversizedCharts.Count < 256 || _oversizedCharts.ContainsKey(f.Item))
+					_oversizedCharts[f.Item] = stamp.Copy(Kind.Oversized);
+				var reply = stamp.Copy(Kind.Oversized);
+				foreach (var id in b.MemberNetIds)
+					if (_sessionsByNetId.TryGetValue(id, out var member) && ChartRoute(member, stamp, out _))
+						ChartSend(member, reply);
+				return;
+			}
 			if (f.Op == Kind.Query)
 			{
 				if (status == DurableChartCheckpoint.ReadStatus.Available)
 				{
 					if (f.Revision != prev || !stamp.Witness(f)) SendRows(stamp, rows, p => ChartSend(s, p));
 				}
+				else if (oversized != null && s != leader) ChartSend(s, oversized);
 				else if (status == DurableChartCheckpoint.ReadStatus.Missing && s == leader) ChartSend(s, stamp.Copy(Kind.New));
 				else ChartSend(s, deny);
 				return;

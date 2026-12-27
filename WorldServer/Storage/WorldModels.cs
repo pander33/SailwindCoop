@@ -255,6 +255,10 @@ namespace SailwindCoop.WorldServer
                 BubbleId == bubbleId && Epoch == epoch && Leader == leader && Revision == revision;
         }
 
+        // Live projection only. A rapid resale can have both legs pending at once.
+        internal bool UnpaidPurchase;
+        internal ItemRecord BeforeSale;
+
         public ItemRecord Clone()
         {
             var copy = (ItemRecord)MemberwiseClone();

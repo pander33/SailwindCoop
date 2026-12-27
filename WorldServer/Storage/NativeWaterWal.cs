@@ -28,8 +28,8 @@ namespace SailwindCoop.WorldServer
 
         internal static bool CanUse(Guid actor, ItemRecord source, ItemRecord target)
         {
-            if (actor == Guid.Empty || source == null || target == null || !Bottle(source.PrefabIndex) ||
-                Capacity(target.PrefabIndex) == 0f || !source.IsSold || !target.IsSold ||
+            if (actor == Guid.Empty || source == null || target == null || source.UnpaidPurchase || target.UnpaidPurchase ||
+                !Bottle(source.PrefabIndex) || Capacity(target.PrefabIndex) == 0f || !source.IsSold || !target.IsSold ||
                 source.Amount != 1f || !Public(source) || !Public(target))
                 return false;
             if (source.Placement == ItemPlacementKind.PlayerHand && source.HolderPlayerId == actor) return true;

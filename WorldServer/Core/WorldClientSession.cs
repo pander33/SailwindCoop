@@ -92,6 +92,14 @@ namespace SailwindCoop.WorldServer
         internal int ScopedQueueBytes;
         internal long ScopedLeaseBackoffUntilMs;
         public uint LastWalletDeltaSeq;
+        internal uint LastQueuedWalletSeq;
+        internal struct PendingWalletDelta
+        {
+            internal WalletDeltaMsg Message;
+            internal long Deadline;
+        }
+        internal readonly Queue<PendingWalletDelta> PendingWalletDeltas = new Queue<PendingWalletDelta>();
+        internal bool DrainingWallet;
         internal NativeRescuePeer NativeRescue;
         internal bool SupportsVanillaExchange;
         internal bool SupportsExactMoneyOffers, SupportsHandTransfers, SupportsDedicatedCaulk;
@@ -165,14 +173,28 @@ namespace SailwindCoop.WorldServer
         internal List<PublicHandSample> PublicHands;
         public Vector3 PendingTeleportTargetPos;
         internal uint PendingTeleportGeneration;
+        internal bool AwaitingPanelLanding;
+        internal bool IsRelocating => PendingTeleportVesselId != Guid.Empty || AwaitingPanelLanding;
+        internal bool CanAcceptLivePanelEvacuation => Stage == PeerJoinStage.Playing || Stage == PeerJoinStage.WaitingCatchUpAck;
         internal uint PlayerPoseEpoch;
         internal bool HasPlayerPoseSequence;
         internal uint LastPlayerPoseSequence;
         internal uint StalePlayerPoses, WrongEpochPlayerPoses, RejectedPlayerPoses, InterimPlayerPoses;
 
+        internal void ClearRelocationState()
+        {
+            AwaitingPanelLanding = false;
+            PendingTeleportVesselId = Guid.Empty;
+            PendingTeleportTargetBoatIndex = 0;
+            PendingTeleportGuardUntilMs = 0L;
+            PendingTeleportGeneration = 0u;
+            PendingTeleportTargetPos = default;
+        }
+
         internal uint AdvancePlayerPoseEpoch()
         {
             // Zero on a recovery broadcast means that this recipient did not teleport.
+            AwaitingPanelLanding = false;
             PlayerPoseEpoch = PlayerPoseEpoch == uint.MaxValue ? 1u : PlayerPoseEpoch + 1u;
             HasMirrorPose = false;
             NativeLampPoseVessel = Guid.Empty;

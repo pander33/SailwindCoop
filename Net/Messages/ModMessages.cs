@@ -349,18 +349,19 @@ namespace SailwindCoop.Net
     {
         public Guid World, Sale, Author;
         public int Instance, Prefab;
+        public bool WalletTrade;
         public MsgType Type => MsgType.TradeSale;
 
         public void Serialize(NetDataWriter w)
         {
             w.Put(World.ToByteArray()); w.Put(Sale.ToByteArray()); w.Put(Author.ToByteArray());
-            w.Put(Instance); w.Put(Prefab);
+            w.Put(Instance); w.Put(Prefab); w.Put(WalletTrade);
         }
 
         public void Deserialize(NetDataReader r)
         {
             World = ReadId(r); Sale = ReadId(r); Author = ReadId(r);
-            Instance = r.GetInt(); Prefab = r.GetInt();
+            Instance = r.GetInt(); Prefab = r.GetInt(); WalletTrade = r.GetBool();
         }
 
         internal static Guid ReadId(NetDataReader r)

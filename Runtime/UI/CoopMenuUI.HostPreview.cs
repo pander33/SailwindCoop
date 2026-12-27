@@ -394,7 +394,7 @@ namespace SailwindCoop.Runtime
             {
                 if (host.TryCountHostedSlotLeftBehind(out int boats, out int items) && (boats > 0 || items > 0))
                     return boats.ToString(CultureInfo.InvariantCulture) + " boats and " +
-                        items.ToString(CultureInfo.InvariantCulture) + " items stay in the hosted world until you host this save again.";
+                        items.ToString(CultureInfo.InvariantCulture) + " items stay in this world. Hosting this solo save again creates a new world.";
             }
             catch (Exception e) { Plugin.Logger?.LogWarning("[EmbeddedHost] Could not count what stays in the hosted world: " + e.Message); }
             return "";

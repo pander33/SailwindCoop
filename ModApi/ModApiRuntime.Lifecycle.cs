@@ -37,7 +37,14 @@ namespace SailwindCoop.ModApi
         {
             if (vessels == null) return;
             lock (Sync)
-                EntityBridge.SeedFromManifests(vessels);
+            {
+                var live = new HashSet<Guid>();
+                foreach (var vessel in vessels)
+                    if (vessel != null && vessel.BoatIndex != 0 && vessel.BoatIndex != BoatLocator.NoBoat &&
+                        vessel.VesselId != Guid.Empty) live.Add(vessel.VesselId);
+                foreach (var vessel in vessels)
+                    if (vessel != null) RegisterVesselLocked(vessel.BoatIndex, vessel.VesselId, live);
+            }
         }
 
         internal static void OnDedicatedBubbleAssign(BubbleAssignMsg assign, uint localNetId)
@@ -281,10 +288,46 @@ namespace SailwindCoop.ModApi
 
         internal static void OnDedicatedVesselRegistered(ushort boatIndex, Guid vesselId)
         {
+            lock (Sync) RegisterVesselLocked(boatIndex, vesselId);
+        }
+
+        private static void RegisterVesselLocked(ushort boatIndex, Guid vesselId, HashSet<Guid> batchLive = null)
+        {
             if (boatIndex == 0 || boatIndex == BoatLocator.NoBoat || vesselId == Guid.Empty)
                 return;
-            lock (Sync)
-                EntityBridge.RegisterVessel(boatIndex, vesselId);
+            bool retirePrevious = true;
+            if (EntityBridge.TryResolveVesselId(boatIndex, out Guid previous) && previous != vesselId)
+            {
+                if (batchLive != null && batchLive.Contains(previous))
+                {
+                    retirePrevious = false;
+                    ForgetVesselState(boatIndex, Guid.Empty);
+                }
+                else ForgetVesselState(boatIndex, previous);
+            }
+            ushort oldIndex = EntityBridge.ResolveBoatIndex(vesselId, 0);
+            if (oldIndex != BoatLocator.NoBoat && oldIndex != boatIndex)
+                ForgetVesselState(oldIndex, Guid.Empty);
+            // Keep the GUID's revision (including a deletion) and align its cached index alias.
+            if (oldIndex != boatIndex)
+            {
+                foreach (var handle in OrderedHandles)
+                {
+                    List<ModStateCacheKey> moved = null;
+                    foreach (var pair in handle.StateCache)
+                        if (pair.Key.Scope == ModStateScope.Vessel && pair.Key.VesselId == vesselId &&
+                            pair.Value.BoatIndex != boatIndex)
+                            (moved ?? (moved = new List<ModStateCacheKey>())).Add(pair.Key);
+                    if (moved == null) continue;
+                    foreach (var key in moved)
+                    {
+                        var value = handle.StateCache[key];
+                        value.BoatIndex = boatIndex;
+                        handle.StateCache[key] = value;
+                    }
+                }
+            }
+            EntityBridge.RegisterVessel(boatIndex, vesselId, retirePrevious);
         }
 
         internal static void OnDedicatedVesselRemoved(ushort boatIndex, Guid vesselId)
@@ -292,7 +335,31 @@ namespace SailwindCoop.ModApi
             if (boatIndex == 0 && vesselId == Guid.Empty)
                 return;
             lock (Sync)
+            {
+                if (EntityBridge.TryResolveVesselId(boatIndex, out Guid current))
+                {
+                    if (vesselId != Guid.Empty && current != vesselId) return;
+                    vesselId = current;
+                }
+                else if (vesselId != Guid.Empty && boatIndex != 0 && EntityBridge.ResolveBoatIndex(vesselId, boatIndex) != boatIndex)
+                    return;
                 EntityBridge.RemoveVessel(boatIndex, vesselId);
+                ForgetVesselState(boatIndex, vesselId);
+            }
+        }
+
+        private static void ForgetVesselState(ushort boatIndex, Guid vesselId)
+        {
+            foreach (var handle in OrderedHandles)
+            {
+                List<ModStateCacheKey> stale = null;
+                foreach (var key in handle.StateCache.Keys)
+                    if (key.Scope == ModStateScope.Vessel &&
+                        (key.VesselId != Guid.Empty ? key.VesselId == vesselId : key.BoatIndex == boatIndex))
+                        (stale ?? (stale = new List<ModStateCacheKey>())).Add(key);
+                if (stale != null)
+                    foreach (var key in stale) handle.StateCache.Remove(key);
+            }
         }
 
         internal static void SeedDedicatedBootstrapVessels(JoinBootstrapData bootstrap)
@@ -300,7 +367,14 @@ namespace SailwindCoop.ModApi
             if (bootstrap == null || bootstrap.Vessels == null)
                 return;
             lock (Sync)
-                EntityBridge.SeedFromVessels(bootstrap.Vessels);
+            {
+                var live = new HashSet<Guid>();
+                foreach (var vessel in bootstrap.Vessels)
+                    if (vessel != null && vessel.BoatIndex != 0 && vessel.BoatIndex != BoatLocator.NoBoat &&
+                        vessel.VesselId != Guid.Empty) live.Add(vessel.VesselId);
+                foreach (var vessel in bootstrap.Vessels)
+                    if (vessel != null) RegisterVesselLocked(vessel.BoatIndex, vessel.VesselId, live);
+            }
         }
 
         internal static void OnDedicatedCatchUpComplete(string worldId, uint localNetId, Guid localPlayerId, JoinBootstrapData bootstrap)

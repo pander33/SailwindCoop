@@ -284,6 +284,9 @@ namespace SailwindCoop.WorldServer
                             ApplyCompoundItemOp(consumed, newIds, prefabs, spawn, record.OperationId);
                             break;
                         }
+                        case ItemTradeFacts:
+                            ReplayItemTrade(br, record);
+                            break;
                         case 9:
                         {
                             Guid pid = new Guid(br.ReadBytes(16));
@@ -385,7 +388,10 @@ namespace SailwindCoop.WorldServer
 
         internal bool TryGetExternalCachedReceipt(Guid playerId, Guid requestGuid, long nowUtcMs,
             out OperationReceiptMsg cached, out ushort opKind)
-            => WalTx.TryGetCachedReceiptLocked(playerId, requestGuid, nowUtcMs, out cached, out opKind);
+        {
+            lock (_txLock)
+                return WalTx.TryGetCachedReceiptLocked(playerId, requestGuid, nowUtcMs, out cached, out opKind);
+        }
 
         internal OperationReceiptMsg CommitExternalWalTransaction(
             WalOpKind kind,

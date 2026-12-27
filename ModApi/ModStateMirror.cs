@@ -77,28 +77,30 @@ namespace SailwindCoop.ModApi
             revision = 0u;
             if (stateCache == null) return false;
 
-            if (stateCache.TryGetValue(cacheKey, out ModApiRuntime.CachedStateValue cached) && !cached.Deleted)
+            if (stateCache.TryGetValue(cacheKey, out ModApiRuntime.CachedStateValue cached))
             {
+                if (cached.Deleted) return false;
                 value = (byte[])(cached.Value ?? Array.Empty<byte>()).Clone();
                 revision = cached.Revision;
                 return true;
             }
 
-            if (cacheKey.Scope == ModStateScope.Vessel)
+            if (cacheKey.Scope != ModStateScope.Vessel || cacheKey.VesselId != Guid.Empty ||
+                cacheKey.BoatIndex == 0 || cacheKey.BoatIndex == ushort.MaxValue) return false;
+
+            // Legacy index-only reads are safe only when the index identifies one vessel.
+            bool found = false;
+            foreach (var cv in stateCache.Values)
             {
-                foreach (ModApiRuntime.CachedStateValue cv in stateCache.Values)
-                {
-                    if (cv.Deleted || cv.Scope != ModStateScope.Vessel || cv.KeyId != cacheKey.KeyId) continue;
-                    if ((cacheKey.BoatIndex != 0 && cv.BoatIndex == cacheKey.BoatIndex) ||
-                        (cacheKey.VesselId != Guid.Empty && cv.VesselId == cacheKey.VesselId))
-                    {
-                        value = (byte[])(cv.Value ?? Array.Empty<byte>()).Clone();
-                        revision = cv.Revision;
-                        return true;
-                    }
-                }
+                if (cv.Scope != ModStateScope.Vessel || cv.KeyId != cacheKey.KeyId || cv.BoatIndex != cacheKey.BoatIndex) continue;
+                if (found || cv.Deleted) return false;
+                cached = cv;
+                found = true;
             }
-            return false;
+            if (!found) return false;
+            value = (byte[])(cached.Value ?? Array.Empty<byte>()).Clone();
+            revision = cached.Revision;
+            return true;
         }
     }
 }

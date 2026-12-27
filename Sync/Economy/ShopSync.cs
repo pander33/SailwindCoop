@@ -455,23 +455,16 @@ namespace SailwindCoop.Sync
             {
                 var item = __state.Item;
                 if (item == null || !item.sold || ((__state.Reserved || __exception != null) && !__state.Paid)) return;
-                // A reserved shelf sale is confirmed by the server itself.
-                if (!__state.Reserved) HoldUntilServerHasIt(item, __state.Wallet);
+                if (Array.Exists(WalletSync.CargoTradeDifference(__state.Wallet), n => n < 0))
+                    ItemSync.Instance?.MarkWalletTrade(item, false);
                 ShopSync.Instance?.OnBought(item);
+                // A reservation confirms shelf stock only. Native atomic checkout
+                // bypasses vanilla entirely and never enters this finalizer.
+                WalletSync.Instance?.RecordTrade(__state.Wallet, false, new[] { item });
                 if (!__state.Reserved && __state.HasPlace)
                     ShopSync.Instance?.OnShelfBought(__state.PrefabIndex, __state.Place);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[ShopPatches] FinishBuy: " + e.Message); }
-        }
-
-        // A bubble member learns that the server has the item when its id arrives. The leader gets no
-        // answer for its own item, which goes ahead of the payment: a short wait covers a resend.
-        private static void HoldUntilServerHasIt(ShipItem item, int[] before)
-        {
-            bool leader = SessionGateway.IsBubbleLeader();
-            WalletSync.Instance?.HoldPurchase(before, leader ? 2f : 15f,
-                () => Runtime.CoopBehaviour.Instance?.LeavingWorld != true &&
-                    (leader || ItemSync.Instance?.AwaitsServerItem(item) == true));
         }
 
         private sealed class Sale
@@ -480,6 +473,7 @@ namespace SailwindCoop.Sync
             internal ShipItem Item;
             internal int InstanceId, PrefabIndex;
             internal bool Destroyed;
+            internal int[] Wallet;
         }
 
         private static Sale _sale;
@@ -489,13 +483,14 @@ namespace SailwindCoop.Sync
             __state = null;
             try
             {
-                if (item == null || ItemSync.Instance?.IsClientSession != true) return;
+                if (item == null || !SessionGateway.IsDedicatedPlaying) return;
                 // DestroyItem unregisters the item, so retain its identity before the transaction.
                 var save = item.GetComponent<SaveablePrefab>();
                 if (save == null) return;
                 __state = _sale = new Sale
                 {
-                    Previous = _sale, Item = item, InstanceId = save.instanceId, PrefabIndex = save.prefabIndex
+                    Previous = _sale, Item = item, InstanceId = save.instanceId, PrefabIndex = save.prefabIndex,
+                    Wallet = (int[])PlayerGold.currency?.Clone()
                 };
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[ShopPatches] PreSell: " + e.Message); }
@@ -520,7 +515,11 @@ namespace SailwindCoop.Sync
             _sale = __state.Previous;
             try
             {
-                if (__state.Destroyed) ShopSync.Instance?.OnSold(__state.Item, __state.InstanceId, __state.PrefabIndex);
+                if (__state.Destroyed)
+                {
+                    WalletSync.PublishCargoSales(__state.Wallet, new[] { __state.Item },
+                        new[] { __state.InstanceId }, new[] { __state.PrefabIndex });
+                }
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[ShopPatches] FinishSell: " + e.Message); }
         }

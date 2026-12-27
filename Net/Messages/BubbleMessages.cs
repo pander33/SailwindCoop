@@ -194,6 +194,8 @@ namespace SailwindCoop.Net
         public const int MaxSteamTicketBytes = 2048;
         internal bool DeckCharts, CompleteNativeConsumption, NativeWaterReceiptV3;
         internal bool WorldContentScrollPresentation;
+        internal bool StampedBoatState;
+        private const uint BoatRouteTag = 0x31525342u; // BSR1, only after challenge capability 26.
         private const uint ScrollPresentationTag = 0x31505357u; // WSP1; echo only after a CAP1/25 challenge.
         private bool IsWorldContentProof => (RequestedMode & (1 | ModeFlagWorldContent)) == (1 | ModeFlagWorldContent) &&
             CoreFeatures != HelloExtClientFeatures.None;
@@ -309,6 +311,7 @@ namespace SailwindCoop.Net
                     if ((NativeDomains & ~NativeDomainContract.All) != 0) throw new InvalidDataException("Unknown native contract.");
                     w.Put(NativeDomainsTag); w.Put((byte)NativeDomains);
                 }
+                if (StampedBoatState) w.Put(BoatRouteTag);
                 if (RequestsWorldContentScrollPresentation) w.Put(ScrollPresentationTag);
             }
         }
@@ -344,7 +347,7 @@ namespace SailwindCoop.Net
             }
             EoMarketSettings = "";
             NativeRescueGameAssembly = NativeRescueSceneDigest = NativeOnsenGameAssembly = NativeOnsenSceneDigest = "";
-            WorldContentScrollPresentation = DeckCharts = CompleteNativeConsumption = NativeWaterReceiptV3 = false;
+            StampedBoatState = WorldContentScrollPresentation = DeckCharts = CompleteNativeConsumption = NativeWaterReceiptV3 = false;
             NativeDomains = NativeDomainContract.None;
             NativeCaulkCatalogDigest = "";
             CoreFeatures = HelloExtClientFeatures.None;
@@ -389,6 +392,8 @@ namespace SailwindCoop.Net
                     if (NativeDomains == NativeDomainContract.None || (NativeDomains & ~NativeDomainContract.All) != 0)
                         throw new InvalidDataException("Unknown native contract.");
                 }
+                if (r.AvailableBytes >= sizeof(uint) && r.PeekUInt() == BoatRouteTag)
+                    StampedBoatState = r.GetUInt() == BoatRouteTag;
                 if (IsWorldContentProof && r.AvailableBytes == sizeof(uint) && r.PeekUInt() == ScrollPresentationTag)
                     WorldContentScrollPresentation = r.GetUInt() == ScrollPresentationTag;
                 if (r.AvailableBytes != 0)
@@ -469,6 +474,8 @@ namespace SailwindCoop.Net
         private const ushort AtomicNativeWaterCapability = 14;
         private const ushort NativeWaterReceiptV3Capability = 23;
         private const ushort NativeDomainContractsCapability = 24;
+        internal bool StampedBoatState;
+        private const ushort BoatRouteCapability = 26;
         private const ushort WorldContentScrollPresentationCapability = 25;
         internal bool WorldContentScrollPresentation;
         private bool HasWorldContent => (ServerFlags & (uint)HelloExtServerFlags.WorldContent) != 0;
@@ -516,6 +523,7 @@ namespace SailwindCoop.Net
                     w.Put(PreparedMissionPortMask.Value);
                 }
             }
+            bool boatRoute = Mode == 0 && StampedBoatState;
             bool scrollPresentation = Mode <= 1 && WorldContentScrollPresentation;
             bool nativeDomains = Mode <= 1 && NativeDomainContracts;
             bool history = Mode == 1 && PreparedMissionHistory;
@@ -527,11 +535,11 @@ namespace SailwindCoop.Net
             bool starter = Mode <= 1 && AtomicStarterSetV1;
             bool completeConsumption = Mode <= 1 && CompleteNativeConsumption;
             bool shelfCheckout = Mode <= 1 && NativeShelfCheckoutV1;
-            if (NativeRescueV2 || HandTransfersV1 || CanonicalMissionAcceptV1 || history || AtomicNativeShipyardV1 || onsen || caulk || ScopedItemStreamsV1 || NativeConsumptionV1 || water || starter || charts || completeConsumption || shelfCheckout || nativeDomains || scrollPresentation)
+            if (NativeRescueV2 || HandTransfersV1 || CanonicalMissionAcceptV1 || history || AtomicNativeShipyardV1 || onsen || caulk || ScopedItemStreamsV1 || NativeConsumptionV1 || water || starter || charts || completeConsumption || shelfCheckout || nativeDomains || scrollPresentation || boatRoute)
             {
                 w.Put(ServerCapabilitiesTag);
                 w.Put((ushort)((NativeRescueV2 ? 1 : 0) + (HandTransfersV1 ? 1 : 0) +
-                    (CanonicalMissionAcceptV1 ? 1 : 0) + (history ? 1 : 0) + (AtomicNativeShipyardV1 ? 1 : 0) + (onsen ? 1 : 0) + (caulk ? 1 : 0) + (ScopedItemStreamsV1 ? 1 : 0) + (NativeConsumptionV1 ? 1 : 0) + (water ? 1 : 0) + (waterReceipt ? 1 : 0) + (starter ? 1 : 0) + (charts ? 1 : 0) + (completeConsumption ? 1 : 0) + (shelfCheckout ? 1 : 0) + (nativeDomains ? 1 : 0) + (scrollPresentation ? 1 : 0)));
+                    (CanonicalMissionAcceptV1 ? 1 : 0) + (history ? 1 : 0) + (AtomicNativeShipyardV1 ? 1 : 0) + (onsen ? 1 : 0) + (caulk ? 1 : 0) + (ScopedItemStreamsV1 ? 1 : 0) + (NativeConsumptionV1 ? 1 : 0) + (water ? 1 : 0) + (waterReceipt ? 1 : 0) + (starter ? 1 : 0) + (charts ? 1 : 0) + (completeConsumption ? 1 : 0) + (shelfCheckout ? 1 : 0) + (nativeDomains ? 1 : 0) + (scrollPresentation ? 1 : 0) + (boatRoute ? 1 : 0)));
                 if (NativeRescueV2) w.Put(NativeRescueCapability);
                 if (HandTransfersV1) w.Put(HandTransfersCapability);
                 if (CanonicalMissionAcceptV1) w.Put(CanonicalMissionAcceptCapability);
@@ -552,6 +560,7 @@ namespace SailwindCoop.Net
                 if (waterReceipt) w.Put(NativeWaterReceiptV3Capability);
                 if (nativeDomains) w.Put(NativeDomainContractsCapability);
                 if (scrollPresentation) w.Put(WorldContentScrollPresentationCapability);
+                if (boatRoute) w.Put(BoatRouteCapability);
             }
         }
 
@@ -583,7 +592,7 @@ namespace SailwindCoop.Net
                 if (r.AvailableBytes < sizeof(ulong)) throw new InvalidDataException("Incomplete mission port policy.");
                 PreparedMissionPortMask = r.GetULong();
             }
-            WorldContentScrollPresentation = NativeDomainContracts = false;
+            StampedBoatState = WorldContentScrollPresentation = NativeDomainContracts = false;
             DeckCharts = CompleteNativeConsumption = AtomicStarterSetV1 = NativeShelfCheckoutV1 = NativeWaterReceiptV3 = false;
             NativeRescueV2 = HandTransfersV1 = CanonicalMissionAcceptV1 = PreparedMissionHistory = AtomicNativeShipyardV1 = NativeOnsenPurchaseV1 = ScopedItemStreamsV1 = DedicatedCaulkV1 = NativeConsumptionV1 = AtomicNativeWaterV1 = NativeShipyardLeaseContinuity = false;
             if (r.AvailableBytes >= sizeof(uint) && r.PeekUInt() == ServerCapabilitiesTag)
@@ -621,6 +630,7 @@ namespace SailwindCoop.Net
                     if (id == AtomicNativeWaterCapability) AtomicNativeWaterV1 = true;
                     if (id == NativeWaterReceiptV3Capability) NativeWaterReceiptV3 = true;
                     if (id == NativeDomainContractsCapability) NativeDomainContracts = true;
+                    if (id == BoatRouteCapability && Mode == 0) StampedBoatState = true;
                     if (id == WorldContentScrollPresentationCapability) WorldContentScrollPresentation = true;
                 }
                 if (count > MaxLegacyServerCapabilities && !WorldContentScrollPresentation)

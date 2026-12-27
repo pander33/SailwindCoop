@@ -323,16 +323,81 @@ namespace SailwindCoop.Sync
         private readonly List<DedicatedPendingDelta> _dedicatedPending = new List<DedicatedPendingDelta>();
         private uint _seq;
         private WalletStateMsg _waiting;  // arrived before the wallet existed
-        private readonly HeldDebits _held = new HeldDebits();
+        private readonly HeldTrades<ShipItem> _held = new HeldTrades<ShipItem>();
         private static double Now => System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
 
-        /// <summary>A good was just paid for: report the payment once <paramref name="waiting"/> says no more.</summary>
-        internal void HoldPurchase(int[] before, float seconds, Func<bool> waiting)
+        internal void BindTradeItem(ShipItem item, int id) => _held.Bind(item, id);
+
+        internal static void PublishCargoPurchases(int[] before, ShipItem[] items)
         {
-            int[] wallet = PlayerGold.currency;
-            if (!SessionGateway.IsDedicatedPlaying || before == null || wallet == null || before.Length != wallet.Length) return;
-            for (int i = 0; i < wallet.Length; i++)
-                _held.Add(i, before[i] - wallet[i], Now + seconds, waiting);
+            if (items == null || items.Length == 0) return;
+            var delta = CargoTradeDifference(before);
+            bool paid = Array.Exists(delta, n => n < 0);
+            if (SessionGateway.IsDedicatedPlaying && paid && items.Length > WalletDeltaMsg.MaxTradeItems)
+            {
+                ReversePersonalCargoTrade(delta);
+                Runtime.CoopBehaviour.Notice("Trade too large to confirm. Please rejoin to check your inventory.");
+                return;
+            }
+            var sync = ItemSync.Instance;
+            if (paid)
+                foreach (var item in items) sync?.MarkWalletTrade(item, false);
+            // A leader scans the entire batch and can replace colliding IDs. A follower
+            // creates a pending author request per item. Capture IDs only after that.
+            if (SessionGateway.IsBubbleLeader()) sync?.NotifyClientAuthored(items[0]);
+            else foreach (var item in items) sync?.NotifyClientAuthored(item);
+            Instance?.RecordTrade(before, false, items);
+        }
+
+        internal static void PublishCargoSales(int[] before, ShipItem[] items, int[] ids, int[] prefabs,
+            bool saveTradeSale = true)
+        {
+            if (items == null || items.Length == 0) return;
+            if (SessionGateway.IsDedicatedPlaying && before != null && items.Length > WalletDeltaMsg.MaxTradeItems)
+            {
+                var delta = CargoTradeDifference(before);
+                if (Array.Exists(delta, n => n > 0)) ReversePersonalCargoTrade(delta);
+                Runtime.CoopBehaviour.Notice("Trade too large to confirm. Please rejoin to check your inventory.");
+                return;
+            }
+            try { Instance?.RecordTrade(before, true, items, ids); }
+            finally
+            {
+                var sync = ItemSync.Instance;
+                if (sync != null)
+                {
+                    for (int i = 0; i < items.Length; i++)
+                        sync.NotifySold(items[i], ids[i], prefabs[i], saveTradeSale: saveTradeSale, flushLeader: false);
+                    sync.FlushLeaderSales();
+                    if (!saveTradeSale) sync.FlushTradeSales();
+                }
+            }
+        }
+
+        internal void RecordTrade(int[] before, bool sale, ShipItem[] items, int[] capturedIds = null)
+        {
+            if (!SessionGateway.IsDedicatedPlaying || items.Length == 0 || CargoTradeCapture.Active ||
+                InteractionContext.Suppressed || before == null) return;
+            var delta = CargoTradeDifference(before);
+            if (!Array.Exists(delta, n => sale ? n > 0 : n < 0)) return;
+            if (items.Length > WalletDeltaMsg.MaxTradeItems)
+            {
+                ReversePersonalCargoTrade(delta);
+                Runtime.CoopBehaviour.Notice("Trade too large to confirm. Please rejoin to check your inventory.");
+                return;
+            }
+            var ids = new uint[items.Length];
+            for (int i = 0; i < items.Length; i++)
+            {
+                var item = items[i];
+                ItemSync.Instance?.MarkWalletTrade(item, sale);
+                if (ItemSync.Instance?.AwaitsServerItem(item) == true) continue;
+                int id = capturedIds != null ? capturedIds[i] :
+                    (item != null ? item.GetComponent<SaveablePrefab>()?.instanceId ?? 0 : 0);
+                if (id > 0) ids[i] = (uint)id;
+            }
+            _dedicatedBaseline ??= _held.WithoutPending(before, _dedicatedShared);
+            _held.Add(delta, sale, _dedicatedShared, Now + 15, items, ids);
         }
 
         private Runtime.CoopLog.Repeat _tickFailures;
@@ -377,7 +442,8 @@ namespace SailwindCoop.Sync
             {
                 if (!SessionGateway.IsDedicatedPlaying && !SessionGateway.IsDedicatedCatchingUp) return;
                 if (msg == null || msg.Currency == null) return;
-                if (SessionGateway.IsDedicatedPlaying && Ready)
+                if (SessionGateway.IsDedicatedPlaying && Ready &&
+                    Runtime.CoopBehaviour.Instance?.Dedicated?.HoldsNativeRescueWallet != true)
                 {
                     _waiting = null;
                     FlushDedicatedDelta();
@@ -391,7 +457,7 @@ namespace SailwindCoop.Sync
 
         private void TickDedicated()
         {
-            if (!Ready) return;
+            if (!Ready || Runtime.CoopBehaviour.Instance?.Dedicated?.HoldsNativeRescueWallet == true) return;
             if (_waiting != null)
             {
                 WalletStateMsg waiting = _waiting;
@@ -409,7 +475,20 @@ namespace SailwindCoop.Sync
             if (!Ready || Runtime.CoopBehaviour.Instance?.Dedicated?.HoldsNativeRescueWallet == true) return;
             int[] wallet = PlayerGold.currency;
             if (wallet == null) return;
-            int[] seen = _held.Including(wallet, Now);
+            while (_held.Take(Now, out var trade, out bool expired))
+            {
+                if (expired)
+                {
+                    if (trade.Shared == _dedicatedShared) ReversePersonalCargoTrade(trade.Delta);
+                    Runtime.CoopBehaviour.Notice("Trade item was not confirmed. Please rejoin to check your inventory.");
+                    continue;
+                }
+                if (trade.Shared == _dedicatedShared && _dedicatedBaseline != null)
+                    for (int i = 0; i < trade.Delta.Length && i < _dedicatedBaseline.Length; i++)
+                        _dedicatedBaseline[i] += trade.Delta[i];
+                SendDedicatedDelta(trade.Delta, trade.Shared, trade);
+            }
+            int[] seen = _held.WithoutPending(wallet, _dedicatedShared);
             if (_dedicatedBaseline == null)
             {
                 _dedicatedBaseline = seen;
@@ -423,13 +502,17 @@ namespace SailwindCoop.Sync
             SendDedicatedDelta(delta, _dedicatedShared);
         }
 
-        private void SendDedicatedDelta(int[] delta, bool wasShared)
+        private void SendDedicatedDelta(int[] delta, bool wasShared, HeldTrades<ShipItem>.Trade trade = null)
         {
             _seq = (_seq + 1u) & 0x7FFFFFFFu;
             if (_seq == 0u) _seq = 1u;
             _dedicatedPending.Add(new DedicatedPendingDelta { Seq = _seq, WasShared = wasShared, Delta = delta });
             uint wireSeq = wasShared ? (_seq | DedicatedSharedSeqFlag) : _seq;
-            SessionGateway.Send(new WalletDeltaMsg { Seq = wireSeq, Delta = delta }, DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(new WalletDeltaMsg
+            {
+                Seq = wireSeq, Delta = delta, TradeId = trade?.Id ?? Guid.Empty,
+                TradeItems = trade?.Ids ?? Array.Empty<uint>(), Sale = trade?.Sale == true,
+            }, DeliveryMethod.ReliableOrdered);
         }
 
         // The server ordered this absolute state immediately before the confirmed recovery.
@@ -445,7 +528,7 @@ namespace SailwindCoop.Sync
             _waiting = null;
             _dedicatedShared = msg.Shared;
             // Payments still held are not in the server balance yet, but the player has made them.
-            int[] seen = _held.Including(PlayerGold.currency, Now);
+            int[] seen = _held.WithoutPending(PlayerGold.currency, _dedicatedShared);
             for (int i = 0; i < 4; i++) PlayerGold.currency[i] = msg.Currency[i] - (seen[i] - PlayerGold.currency[i]);
             _dedicatedBaseline = (int[])msg.Currency.Clone();
             return true;
@@ -462,8 +545,11 @@ namespace SailwindCoop.Sync
             int[] unsent = new int[wallet.Length];
             if (_dedicatedBaseline != null)
             {
+                // Preserve only held trades belonging to the incoming wallet mode so a
+                // shared<->personal flip does not project one wallet's pending debit onto the other.
+                int[] seenForIncoming = _held.WithoutPending(wallet, msg.Shared);
                 for (int i = 0; i < wallet.Length; i++)
-                    unsent[i] = wallet[i] - (i < _dedicatedBaseline.Length ? _dedicatedBaseline[i] : 0);
+                    unsent[i] = wallet[i] - seenForIncoming[i];
             }
 
             int count = Math.Min(wallet.Length, currency.Length);

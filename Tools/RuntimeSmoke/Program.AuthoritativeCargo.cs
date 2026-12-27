@@ -47,6 +47,7 @@ internal static partial class Program
 
     private static void RunAuthoritativeCargoTests(string dir)
     {
+        Test("Wallet trades preserve purchase and resale identity through delayed binding", TestHeldTrades);
         Test("Vanilla cargo buy binds the actual installed spawn and debit IL", VerifyNativeCargoBuyIl);
         Test("Vanilla cargo buy publishes once after its native debit through the patched action", VerifyNativeCargoBuyEntry);
         Test("Authoritative cargo: member sale uses post-haul revision without inventing state", () => WithRuntimeAssembly(plugin =>

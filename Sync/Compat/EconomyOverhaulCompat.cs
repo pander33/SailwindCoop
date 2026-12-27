@@ -434,6 +434,7 @@ namespace SailwindCoop.Sync
         private static bool _tradeSyncItems;
         private static readonly List<TradeDestroyedItem> TradeDestroyed = new List<TradeDestroyedItem>();
         private static HashSet<int> _tradeIds;
+        private static int[] _tradeWallet;
 
         private struct TradeDestroyedItem
         {
@@ -525,7 +526,9 @@ namespace SailwindCoop.Sync
                         if (save != null && save.instanceId > 0) _tradeIds.Add(save.instanceId);
                     }
                 }
-                _tradeSelling = bubbleFollower && action == TradeSell;
+                _tradeSelling = (bubbleFollower || SessionGateway.IsDedicatedPlaying) && action == TradeSell;
+                _tradeWallet = SessionGateway.IsDedicatedPlaying && (action == 0 || action == TradeSell)
+                    ? (int[])PlayerGold.currency?.Clone() : null;
                 TradeDestroyed.Clear();
                 MarketSync.Instance?.BeginTrade();
                 _inTrade = true;
@@ -551,32 +554,37 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Fault("publish financed cargo", e); }
             if (!_inTrade) return __exception;
             bool syncItems = _tradeSyncItems;
+            var before = _tradeWallet;
+            _tradeWallet = null;
             _inTrade = false;
             _tradeSelling = false;
             _tradeSyncItems = false;
             try { MarketSync.Instance?.EndTrade(); }
             catch (Exception e) { Fault("trade book market", e); }
-            if (!syncItems && _tradeIds == null) { TradeDestroyed.Clear(); return __exception; }
+            if (!syncItems && _tradeIds == null && before == null) { TradeDestroyed.Clear(); return __exception; }
             try
             {
                 var sync = ItemSync.Instance;
                 if (sync != null && TradeDestroyed.Count > 0)
                 {
-                    foreach (var sale in TradeDestroyed)
-                        sync.NotifySold(sale.Item, sale.Id, sale.Prefab, saveTradeSale: false);
-                    sync.FlushTradeSales();
+                    WalletSync.PublishCargoSales(before, TradeDestroyed.ConvertAll(s => s.Item).ToArray(),
+                        TradeDestroyed.ConvertAll(s => s.Id).ToArray(),
+                        TradeDestroyed.ConvertAll(s => s.Prefab).ToArray(), saveTradeSale: false);
                 }
                 if (sync == null || _tradeIds == null) return __exception;
+                var purchases = new List<ShipItem>();
                 foreach (var item in ShipItemRegistry.Active())
                 {
                     if (item == null || !item.sold || item.GetComponent<Good>() == null) continue;
                     var save = item.GetComponent<SaveablePrefab>();
                     if (save == null || save.instanceId <= 0 || _tradeIds.Contains(save.instanceId)) continue;
                     ItemOwnership.MarkPurchase(item);
-                    if (!syncItems) continue;
-                    sync.NotifyClientAuthored(item);
-                    if (InCart(item)) sync.QueueCargoAfterAuthor(item);
+                    purchases.Add(item);
                 }
+                if (syncItems || before != null) WalletSync.PublishCargoPurchases(before, purchases.ToArray());
+                if (syncItems)
+                    foreach (var item in purchases)
+                        if (InCart(item)) sync.QueueCargoAfterAuthor(item);
             }
             catch (Exception e) { Fault("trade end", e); }
             finally { _tradeIds = null; TradeDestroyed.Clear(); }

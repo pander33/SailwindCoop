@@ -1203,6 +1203,23 @@ namespace SailwindCoop.Sync
             catch { return Vector3.zero; }
         }
 
+        // Key by object identity, including destroyed Unity objects awaiting their author response.
+        private sealed class TradeIntent { internal bool Purchase, Sale; }
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<ShipItem, TradeIntent> _tradeIntent =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<ShipItem, TradeIntent>();
+
+        internal void MarkWalletTrade(ShipItem item, bool sale)
+        {
+            if (ReferenceEquals(item, null)) return;
+            var intent = _tradeIntent.GetValue(item, _ => new TradeIntent());
+            if (sale) intent.Sale = true;
+            else intent.Purchase = true;
+        }
+
+        private bool IsWalletTrade(ShipItem item, bool sale) =>
+            !ReferenceEquals(item, null) && _tradeIntent.TryGetValue(item, out var intent) &&
+            (sale ? intent.Sale : intent.Purchase);
+
         // Client-authored runtime items (fishing, shop buy). Such an item is created on the client
         // (RNG id) but must be host-authoritative. The client asks the host to create the real twin;
         // the host's SpawnObject then replicates it and the client remaps its local copy (ResolveClient
@@ -1239,7 +1256,7 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>Asked the host for this item and have not had its id back.</summary>
-        internal bool AwaitsServerItem(ShipItem item) => item != null && _pendingClientItems.Contains(item);
+        internal bool AwaitsServerItem(ShipItem item) => !ReferenceEquals(item, null) && _pendingClientItems.Contains(item);
 
         private FishCatchMsg BuildAuthorRequest(ShipItem item, uint requestId, Guid tradeAuthor)
         {
@@ -1261,6 +1278,7 @@ namespace SailwindCoop.Sync
                 Sold = item.sold,
                 MissionIndex = MissionIndexOf(item),
                 Purchased = ItemOwnership.Purchased(item),
+                WalletTrade = IsWalletTrade(item, false),
                 Held = held,
             };
         }
@@ -1309,33 +1327,55 @@ namespace SailwindCoop.Sync
         public void NotifySold(int instanceId, int prefabIndex)
             => NotifySold(null, instanceId, prefabIndex);
 
-        internal void NotifySold(ShipItem item, int instanceId, int prefabIndex, bool saveTradeSale = true)
+        internal void NotifySold(ShipItem item, int instanceId, int prefabIndex, bool saveTradeSale = true,
+            bool flushLeader = true)
         {
             if (CargoTradeCapture.Active) return;
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
+            if (SessionGateway.IsDedicatedPlaying && SessionGateway.IsBubbleLeader())
+            {
+                // Mark the leader's sold entry before refreshing so DespawnObjectMsg(WalletTrade=true)
+                // is emitted in the same frame and survives demotion.
+                ItemEntry entry = null;
+                if (!ReferenceEquals(item, null)) _byItem.TryGetValue(item, out entry);
+                if (entry == null && instanceId > 0) _byInstanceId.TryGetValue(instanceId, out entry);
+                if (entry != null)
+                {
+                    entry.Disappearance = ItemDisappearance.NativeDestruction;
+                    if (!ReferenceEquals(entry.Item, null)) _destroyingItems.Add(entry.Item);
+                    if (flushLeader) RefreshItems(force: true);
+                }
+                return;
+            }
             if (!IsClientSession) return;
             if (prefabIndex <= 0) return;
             // Check the object first: its temporary id can even match an unrelated host item.
             bool durable = !ReferenceEquals(item, null) && CanSendTradeSales;
             if (_pendingClientItems.MarkSoldBeforeBind(item, prefabIndex, durable, out var author))
             {
-                if (durable && author != Guid.Empty) QueueTradeSale(0, prefabIndex, author, saveTradeSale);
+                if (durable && author != Guid.Empty) QueueTradeSale(0, prefabIndex, author, saveTradeSale, IsWalletTrade(item, true));
                 return;
             }
             if (instanceId <= 0 || !_hostIds.Contains(instanceId)) return;
             if (durable)
             {
-                QueueTradeSale(instanceId, prefabIndex, Guid.Empty, saveTradeSale);
+                QueueTradeSale(instanceId, prefabIndex, Guid.Empty, saveTradeSale, IsWalletTrade(item, true));
                 return;
             }
-            SendSold(instanceId, prefabIndex);
+            SendSold(instanceId, prefabIndex, IsWalletTrade(item, true));
         }
 
-        private void SendSold(int instanceId, int prefabIndex)
+        internal void FlushLeaderSales()
+        {
+            if (SessionGateway.IsDedicatedPlaying && SessionGateway.IsBubbleLeader())
+                RefreshItems(force: true);
+        }
+
+        private void SendSold(int instanceId, int prefabIndex, bool walletTrade)
         {
             TombstoneClientSoldInstance(instanceId);
-            SessionGateway.Send(new ItemRequestMsg { Action = ItemAction.Consume, InstanceId = instanceId, PrefabIndex = prefabIndex },
+            SessionGateway.Send(new ItemRequestMsg { Action = ItemAction.Consume, InstanceId = instanceId, PrefabIndex = prefabIndex, WalletTrade = walletTrade },
                            LiteNetLib.DeliveryMethod.ReliableOrdered);
             Remember("out sold(despawn) id=" + instanceId);
         }
@@ -1498,6 +1538,7 @@ namespace SailwindCoop.Sync
                 DisableTemplateMeshCollider(item);
                 _authoringItem = item;
                 if (msg.Purchased) ItemOwnership.MarkPurchase(item);
+                if (msg.WalletTrade) MarkWalletTrade(item, false);
                 _authoredIdentity[item] = new KeyValuePair<uint, uint>(actor, msg.RequestId);
                 item.sold = true;
                 // As IslandMarket.SpawnGood does: a Good prefab carries a serialized mission slot

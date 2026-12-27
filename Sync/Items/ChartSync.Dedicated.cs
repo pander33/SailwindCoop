@@ -13,7 +13,7 @@ namespace SailwindCoop.Sync
 		private static bool DeckMode => SessionGateway.IsDedicatedPlaying && CoopBehaviour.Instance?.Dedicated?.DeckCharts == true;
 		private sealed class DeckRoute
 		{
-			internal Frame Accepted, Partial;
+			internal Frame Accepted, Partial, Oversized;
 			internal bool Requested, ForceSnapshot;
 			internal ushort Next;
 			internal readonly List<ChartMark> Rows = new List<ChartMark>();
@@ -45,11 +45,14 @@ namespace SailwindCoop.Sync
 		}
 		private static void Emit(Frame f) => CoopBehaviour.Instance?.Dedicated?.SendMarketEnvelope(f.Pack());
 		private static bool LocalWitness(Frame actual, Frame received) => actual.Scope(received) && actual.Vessel == received.Vessel && actual.Generation == received.Generation;
+		private static void OversizedNotice() => CoopBehaviour.Notice(
+			"Deck chart exceeds 4096 marks. Local view only. Other players may see different marks.");
 		private void PollDeck(Document doc)
 		{
 			if (!LocalDeck(doc, out var current)) { doc.Deck = null; return; }
 			var st = doc.Deck ?? (doc.Deck = new DeckRoute());
-			if (st.Accepted != null && !LocalWitness(current, st.Accepted)) doc.Deck = st = new DeckRoute();
+			if (st.Oversized != null && LocalWitness(current, st.Oversized)) return;
+			if (st.Oversized != null || (st.Accepted != null && !LocalWitness(current, st.Accepted))) doc.Deck = st = new DeckRoute();
 			float now = Time.unscaledTime;
 			if (now >= st.QueryAt)
 			{
@@ -81,6 +84,12 @@ namespace SailwindCoop.Sync
 			var st = doc.Deck ?? (doc.Deck = new DeckRoute());
 			if (f.Op == Kind.Denied) { doc.Deck = new DeckRoute { QueryAt = Time.unscaledTime + 1 }; return; }
 			if (!LocalWitness(local, f) || f.Life == 0) return;
+			if (f.Op == Kind.Oversized && st.Accepted == null)
+			{
+				if (st.Oversized == null) OversizedNotice();
+				doc.Deck = new DeckRoute { Oversized = f };
+				return;
+			}
 			if (f.Op == Kind.Unavailable)
 			{
 				st.QueryAt = Time.unscaledTime + 60f;
@@ -94,7 +103,13 @@ namespace SailwindCoop.Sync
 				// Capture actual native chart, never substitute "not loaded" with an empty document.
 				var map = doc.Map;
 				if (map == null || map.chartData == null || (map.chartData.lines == null && map.chartData.points == null)) return;
-				var seed = Capture(map).Values.ToArray();
+				var original = Capture(map);
+				if (original.Count > DeckChartWire.MaxMarks)
+				{
+					Emit(f.Copy(Kind.Oversized));
+					return;
+				}
+				var seed = original.Values.ToArray();
 				for (int i = 0; i < seed.Length; ++i) { seed[i].Id = (uint) i + 1; seed[i].Order = (uint) i + 1; }
 				SendRows(f.Copy(Kind.Seed), seed, Emit); return;
 			}
@@ -108,11 +123,20 @@ namespace SailwindCoop.Sync
 			if (++st.Next != f.Chunks) return;
 			var rows = st.Rows.ToArray(); st.Rows.Clear(); st.Partial = null;
 			if (!HasUniqueMarkIds(rows)) return;
+			// A new leader or a pre-existing checkpoint can supply a smaller snapshot.
+			// Never project it over an oversized native original, including on guests.
+			if (st.Accepted == null && Capture(doc.Map).Count > DeckChartWire.MaxMarks)
+			{
+				if (st.Oversized == null) OversizedNotice();
+				doc.Deck = new DeckRoute { Oversized = f.Copy(Kind.Oversized) };
+				return;
+			}
 			if (st.Accepted != null && !f.Witness(st.Accepted))
 			{
 				st.Edits.Clear();
 				st.Retry = default;
 			}
+			st.Oversized = null;
 			st.Accepted = f.Copy(Kind.State); st.Accepted.Chunk = 0; st.Accepted.Chunks = 1; st.Accepted.Marks = Array.Empty<ChartMark>();
 			doc.Marks.Clear(); foreach (var row in rows) doc.Marks.Add(row.Id, row);
 			if (st.Edits.Count > 0)

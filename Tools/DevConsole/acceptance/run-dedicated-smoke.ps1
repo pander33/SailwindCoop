@@ -193,7 +193,7 @@ function Buy-AndKill([System.Collections.Generic.List[string]] $Problems, [strin
     Wait-Return A $a.Value.joinTicket $Problems
     Wait-Return B $b.Value.joinTicket $Problems
     Start-Sleep -Seconds $SettleSeconds
-    # The item and the money arrive separately. Only a mismatch that stays is a failure.
+    # Wallet and inventory can be projected on different frames after a restart.
     for ($try = 0; $try -lt 5; $try++) {
         if ($try) { Start-Sleep -Seconds 3 }
         $after = Save-Snapshot B "$Name-after"
@@ -207,12 +207,12 @@ function Buy-AndKill([System.Collections.Generic.List[string]] $Problems, [strin
     }
     $script:notes.Add("$($offer.name), price $($offer.price): paid $paid, new items $($new.Count) [$($new -join ',')], sold locally: $($bought.soldLocally).")
     if ($lost.Count) { $Problems.Add("Items lost after the restart: $($lost -join ',').") }
-    # The server saves the item before the buyer pays, so a crash in between may leave it unpaid, never the reverse.
-    if ($paid -notin 0, $offer.price -or $new.Count -gt 1 -or ($paid -and !$new.Count)) {
-        $Problems.Add('Money was taken without the item, or the amounts are wrong.')
+    # A recovered trade must have both effects or neither, even on an immediate crash.
+    if (!(($paid -eq $offer.price -and $new.Count -eq 1) -or ($paid -eq 0 -and $new.Count -eq 0))) {
+        $Problems.Add('The item and payment did not recover together.')
     } elseif ($DelaySeconds -and !($paid -and $new.Count)) {
         $Problems.Add("A purchase made $DelaySeconds s before the crash was not saved whole.")
-    } elseif (!$paid -and $new.Count) { $script:notes.Add('The item was saved and the payment not yet: allowed at this instant.') }
+    }
 }
 
 $script:broken = ''

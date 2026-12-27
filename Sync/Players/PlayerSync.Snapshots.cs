@@ -24,6 +24,24 @@ namespace SailwindCoop.Sync
             EnsureLocalPlayer();
             if (_localPlayer == null) return;
 
+            // Never stamp an old scene pose with the new evacuation epoch.
+            var landing = ded.PendingPanelLanding;
+            if (landing != null)
+            {
+                _poseSender.Suspend();
+                if (!GameState.playing || GameState.loadingScenes > 0 || VesselRelocationRunner.IsRelocating) return;
+                VesselRelocationRunner.StartPlayerOnlyRelocation(CoopBehaviour.Instance,
+                    VesselRelocationRunner.FindRecoveryPortByIndex(landing.DestinationPortIndex),
+                    null, landing.RealPos, destinationPortIndex: landing.DestinationPortIndex,
+                    onDone: (ok, _) =>
+                    {
+                        // The runner's bounded scene wait can expire before the pier loads.
+                        if (ok && GameState.loadingScenes == 0 && ReferenceEquals(ded.PendingPanelLanding, landing))
+                            ded.PendingPanelLanding = null;
+                    });
+                return;
+            }
+
             float interval = 1f / Mathf.Max(1, SnapshotHz);
             if (!_poseSender.CaptureDue(ded.SessionId, ded.PlayerPoseEpoch, unscaledDt, interval, out bool resetMotion))
                 return;

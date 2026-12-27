@@ -232,6 +232,17 @@ namespace SailwindCoop.Runtime
                         _session.RaiseGameMessageInternal(env.InnerMsgType, sample, peer);
                     return;
                 }
+                if (env.InnerMsgType == MsgType.BoatState)
+                {
+                    var authority = _session.AuthorityInternal;
+                    if (!_session.SupportsStampedBoatState || !_session.IsServerPeer(peer) ||
+                        _session.State != DedicatedClientState.Playing || !authority.HasBubbleAssignment ||
+                        authority.IsBubbleLeader) return;
+                    var pose = BoatStateMsg.ReadCurrentRelay(env, authority.ActiveBubbleId,
+                        authority.ActiveBubbleEpoch, authority.LeaderNetId);
+                    if (pose != null) _session.RaiseGameMessageInternal(MsgType.BoatState, pose, peer);
+                    return;
+                }
                 if (env.InnerMsgType == MsgType.NpcBoatState)
                 {
                     var authority = _session.AuthorityInternal;

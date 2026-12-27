@@ -32,6 +32,17 @@ namespace SailwindCoop.Net
 
         public MsgType Type => MsgType.BoatState;
 
+        internal static BoatStateMsg ReadCurrentRelay(RelayStampedEnvelopeMsg env, uint bubble, uint epoch, uint leader)
+        {
+            // Compare at dispatch, before either readiness or interpolation sees the tick.
+            if (env == null || env.InnerMsgType != MsgType.BoatState || env.InnerPayload == null ||
+                bubble == 0 || leader == 0 || env.BubbleId != bubble ||
+                env.BubbleEpoch != epoch || env.TrueSenderNetId != leader) return null;
+            var reader = new NetDataReader(env.InnerPayload);
+            var pose = Protocol.ReadBody(MsgType.BoatState, reader) as BoatStateMsg;
+            return pose != null && reader.AvailableBytes == 0 ? pose : null;
+        }
+
         public void Serialize(NetDataWriter w)
         {
             w.Put(NetId);

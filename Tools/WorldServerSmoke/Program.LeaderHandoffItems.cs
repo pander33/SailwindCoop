@@ -54,8 +54,8 @@ internal static partial class Program
                 Sold = true, Health = 81, Amount = 1, Tick = 100 + rev
             };
             DespawnObjectMsg Remove(int id) => new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = id };
-            for (int id = 4200; id <= 4208; id++) former.Send(Item(id));
-            PumpUntilAll(() => host.Database.Items.ContainsKey(4208), 5000, host, a, b);
+            for (int id = 4199; id <= 4209; id++) former.Send(Item(id));
+            PumpUntilAll(() => host.Database.Items.ContainsKey(4209), 5000, host, a, b);
             former.Send(Move(4201, 2, 1));
             PumpUntilAll(() => host.Database.Items[4201].LastLoosePose.SampleTick == 101, 5000, host, a, b);
             host.WriteEmbeddedCheckpoint();
@@ -69,6 +69,14 @@ internal static partial class Program
             // The former leader has not seen its demotion yet, and the deck is changing hands.
             Assert(host.Handovers.HasActiveHandover(boat), "the deck is still being handed over");
             former.Send(Remove(4200));
+            var paidSale = Remove(4209);
+            var pendingSale = Remove(4199);
+            paidSale.WalletTrade = pendingSale.WalletTrade = true;
+            former.Send(paidSale);
+            former.Send(pendingSale);
+            int beforeSale = DurableMoney(host, formerSession.PlayerId);
+            former.Send(new WalletDeltaMsg { Seq = 1, Delta = new[] { 5, 0, 0, 0 },
+                Sale = true, TradeId = Guid.NewGuid(), TradeItems = new uint[] { 4209 } });
             var obsolete = Move(4201, 99, 1); obsolete.Tick = 1; former.Send(obsolete);
             former.Send(Move(4201, 4));
             // The same item's second message must be ignored, even when re-ordered.
@@ -173,6 +181,8 @@ internal static partial class Program
             Assert(!host.Database.Items.ContainsKey(4103), "a late manifest cannot create an item");
 
             Assert(host.Database.LastOperationId > checkpointOp, "late removal must append durable WAL");
+            Assert(formerSession.LastWalletDeltaSeq == 1 && DurableMoney(host, formerSession.PlayerId) == beforeSale + 5,
+                "a former leader's delayed sale must settle with the matching payment");
             // Preserve the original restart coverage, then prove two real WAL
             // deletes (one item not present in the checkpoint) after the cut.
             host.WriteEmbeddedCheckpoint();
@@ -195,6 +205,9 @@ internal static partial class Program
             host.SimulateCrashDispose();
         }
         using var reload = new WorldServerHost(dir, new NullTransport(), cfg);
+        Assert(reload.Database.Items[4209].Placement == ItemPlacementKind.Tombstone &&
+            reload.Database.Items[4199].Placement == ItemPlacementKind.VesselDeck,
+            "only a paid former-leader sale can survive the checkpoint");
         Assert(reload.ReplayedWalRecords >= 2 && reload.Database.Items[4207].Placement == ItemPlacementKind.Tombstone &&
             reload.Database.Items[4211].Placement == ItemPlacementKind.Tombstone && reload.Database.NextItemId > 4211, "late deletion of known and never-checkpointed rows replays after abrupt stop");
         Assert(reload.Database.Items.TryGetValue(4100, out var kept) && kept.Placement == ItemPlacementKind.VesselDeck,

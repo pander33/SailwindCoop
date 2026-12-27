@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
-using SailwindCoop.Net;
 using SailwindCoop.Sync;
-using SailwindCoop.WorldServer;
 
 namespace SailwindCoop.ModApi
 {
@@ -16,12 +14,20 @@ namespace SailwindCoop.ModApi
         private readonly Dictionary<ushort, Guid> _vesselIdsByBoat = new Dictionary<ushort, Guid>();
         private readonly Dictionary<Guid, ushort> _boatByVesselId = new Dictionary<Guid, ushort>();
 
-        public void RegisterVessel(ushort boatIndex, Guid vesselId)
+        // Ignore in-flight state until an authoritative registration or session reset.
+        private readonly HashSet<Guid> _retiredVessels = new HashSet<Guid>();
+        public bool IsRetired(Guid id) => id != Guid.Empty && _retiredVessels.Contains(id);
+
+        public void RegisterVessel(ushort boatIndex, Guid vesselId, bool retirePrevious = true)
         {
             if (boatIndex == 0 || boatIndex == BoatLocator.NoBoat || vesselId == Guid.Empty)
                 return;
             if (_vesselIdsByBoat.TryGetValue(boatIndex, out Guid prevId) && prevId != Guid.Empty && prevId != vesselId)
+            {
+                if (retirePrevious) _retiredVessels.Add(prevId);
                 _boatByVesselId.Remove(prevId);
+            }
+            _retiredVessels.Remove(vesselId);
             if (_boatByVesselId.TryGetValue(vesselId, out ushort prevBoat) && prevBoat != 0 && prevBoat != boatIndex)
                 _vesselIdsByBoat.Remove(prevBoat);
             _vesselIdsByBoat[boatIndex] = vesselId;
@@ -30,39 +36,22 @@ namespace SailwindCoop.ModApi
 
         public void RemoveVessel(ushort boatIndex, Guid vesselId)
         {
-            if (boatIndex != 0 && _vesselIdsByBoat.TryGetValue(boatIndex, out Guid mappedId))
+            if (vesselId != Guid.Empty && (!_boatByVesselId.TryGetValue(vesselId, out ushort active) ||
+                boatIndex == 0 || active == boatIndex))
+                _retiredVessels.Add(vesselId);
+            if (boatIndex != 0 && _vesselIdsByBoat.TryGetValue(boatIndex, out Guid mappedId) &&
+                (vesselId == Guid.Empty || vesselId == mappedId))
             {
                 _vesselIdsByBoat.Remove(boatIndex);
                 if (mappedId != Guid.Empty)
                     _boatByVesselId.Remove(mappedId);
             }
-            if (vesselId != Guid.Empty && _boatByVesselId.TryGetValue(vesselId, out ushort mappedBoat))
+            if (vesselId != Guid.Empty && _boatByVesselId.TryGetValue(vesselId, out ushort mappedBoat) &&
+                (boatIndex == 0 || boatIndex == mappedBoat))
             {
                 _boatByVesselId.Remove(vesselId);
                 if (mappedBoat != 0)
                     _vesselIdsByBoat.Remove(mappedBoat);
-            }
-        }
-
-        public void SeedFromManifests(VesselManifestDto[] vessels)
-        {
-            if (vessels == null) return;
-            for (int i = 0; i < vessels.Length; i++)
-            {
-                VesselManifestDto v = vessels[i];
-                if (v != null && v.BoatIndex != 0 && v.VesselId != Guid.Empty)
-                    RegisterVessel(v.BoatIndex, v.VesselId);
-            }
-        }
-
-        public void SeedFromVessels(IList<VesselRecord> vessels)
-        {
-            if (vessels == null) return;
-            for (int i = 0; i < vessels.Count; i++)
-            {
-                VesselRecord vr = vessels[i];
-                if (vr != null && vr.BoatIndex != 0 && vr.VesselId != Guid.Empty)
-                    RegisterVessel(vr.BoatIndex, vr.VesselId);
             }
         }
 
@@ -81,17 +70,16 @@ namespace SailwindCoop.ModApi
 
         public ushort ResolveBoatIndex(Guid vesselId, ushort fallbackBoatIndex)
         {
-            if (fallbackBoatIndex != 0 && fallbackBoatIndex != BoatLocator.NoBoat)
-                return fallbackBoatIndex;
             if (vesselId != Guid.Empty && _boatByVesselId.TryGetValue(vesselId, out ushort idx))
                 return idx;
-            return BoatLocator.NoBoat;
+            return fallbackBoatIndex == 0 ? BoatLocator.NoBoat : fallbackBoatIndex;
         }
 
         public void Clear()
         {
             _vesselIdsByBoat.Clear();
             _boatByVesselId.Clear();
+            _retiredVessels.Clear();
         }
     }
 }

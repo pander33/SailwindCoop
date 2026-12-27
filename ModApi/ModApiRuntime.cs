@@ -41,10 +41,13 @@ namespace SailwindCoop.ModApi
             public Guid PlayerId;
             public string SceneKey;
 
+            // A known vessel keeps its revision history across index changes.
+            private ushort IdentityIndex => Scope == ModStateScope.Vessel && VesselId != Guid.Empty ? (ushort)0 : BoatIndex;
+
             public bool Equals(ModStateCacheKey other)
                 => Scope == other.Scope &&
                    KeyId == other.KeyId &&
-                   BoatIndex == other.BoatIndex &&
+                   IdentityIndex == other.IdentityIndex &&
                    VesselId == other.VesselId &&
                    ItemId == other.ItemId &&
                    PlayerId == other.PlayerId &&
@@ -58,11 +61,11 @@ namespace SailwindCoop.ModApi
                 {
                     int h = (int)Scope;
                     h = (h * 397) ^ KeyId;
-                    h = (h * 397) ^ BoatIndex;
+                    h = (h * 397) ^ IdentityIndex;
                     h = (h * 397) ^ VesselId.GetHashCode();
                     h = (h * 397) ^ (int)ItemId;
                     h = (h * 397) ^ PlayerId.GetHashCode();
-                    h = (h * 397) ^ (SceneKey != null ? StringComparer.Ordinal.GetHashCode(SceneKey) : 0);
+                    h = (h * 397) ^ StringComparer.Ordinal.GetHashCode(SceneKey ?? "");
                     return h;
                 }
             }

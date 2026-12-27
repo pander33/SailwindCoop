@@ -115,6 +115,14 @@ namespace SailwindCoop.Sync
                 foreach (var purchase in purchases) ItemOwnership.MarkPurchase(purchase);
                 var sales = _knownGoods == null ? _destroyed.ToArray() : Array.Empty<TradeSaleCapture>();
                 if (purchases.Length == 0 && sales.Length == 0) return;
+                if (_hosting)
+                {
+                    if (sales.Length > 0)
+                        WalletSync.PublishCargoSales(_wallet, sales.Select(s => s.Item).ToArray(),
+                            sales.Select(s => s.Instance).ToArray(), sales.Select(s => s.Prefab).ToArray());
+                    else WalletSync.PublishCargoPurchases(_wallet, purchases);
+                    if (_betterTradeBook) return; // its existing EndTrade publishes the market
+                }
                 var effects = new List<TradeMarketEffect>();
                 foreach (var pair in _supply)
                 {

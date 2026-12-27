@@ -198,6 +198,7 @@ namespace SailwindCoop.Net
         public ItemDetails Details = new ItemDetails();
         public float[] Extras = System.Array.Empty<float>();
 
+        public bool WalletTrade;
         public MsgType Type => MsgType.ItemRequest;
 
         public void Serialize(NetDataWriter w)
@@ -228,7 +229,7 @@ namespace SailwindCoop.Net
             w.Put(CargoPort);
             w.Put(CargoIndex);
             w.Put(InventorySlot);
-            w.Put(Attached);
+            w.Put((byte)((Attached ? 1 : 0) | (WalletTrade ? 2 : 0)));
         }
 
         public void Deserialize(NetDataReader r)
@@ -261,7 +262,9 @@ namespace SailwindCoop.Net
             CargoPort = r.GetInt();
             CargoIndex = r.GetInt();
             InventorySlot = r.GetInt();
-            Attached = r.GetBool();
+            byte flags = r.GetByte();
+            Attached = (flags & 1) != 0;
+            WalletTrade = (flags & 2) != 0;
         }
     }
 
@@ -325,6 +328,7 @@ namespace SailwindCoop.Net
 
         // Negotiated leader -> server only. Removed before relay.
         public System.Guid FreightId;
+        public bool WalletTrade;
         public MsgType Type => MsgType.SpawnObject;
 
         public void Serialize(NetDataWriter w)
@@ -362,7 +366,7 @@ namespace SailwindCoop.Net
             w.Put(IsSnapshot);
             w.Put(MissionIndex);
             w.Put(StarterItem);
-            w.Put(Purchased);
+            w.Put((byte)((Purchased ? 1 : 0) | (WalletTrade ? 2 : 0)));
             if (FreightId != System.Guid.Empty) BubbleWire.PutGuid(w, FreightId);
         }
 
@@ -403,7 +407,9 @@ namespace SailwindCoop.Net
             IsSnapshot = r.GetBool();
             MissionIndex = r.GetInt();
             StarterItem = r.GetBool();
-            Purchased = r.GetBool();
+            byte flags = r.GetByte();
+            Purchased = (flags & 1) != 0;
+            WalletTrade = (flags & 2) != 0;
             FreightId = System.Guid.Empty;
             if (r.AvailableBytes != 0 && (r.AvailableBytes != 16 || (FreightId = BubbleWire.ReadGuid(r)) == System.Guid.Empty))
                 throw new System.IO.InvalidDataException("Invalid freight spawn.");
@@ -416,10 +422,11 @@ namespace SailwindCoop.Net
         public byte Kind;          // NetObjKind (Item)
         public int InstanceId;
 
+        public bool WalletTrade;
         public MsgType Type => MsgType.DespawnObject;
 
-        public void Serialize(NetDataWriter w) { w.Put(Kind); w.Put(InstanceId); }
-        public void Deserialize(NetDataReader r) { Kind = r.GetByte(); InstanceId = r.GetInt(); }
+        public void Serialize(NetDataWriter w) { w.Put(Kind); w.Put(InstanceId); w.Put(WalletTrade); }
+        public void Deserialize(NetDataReader r) { Kind = r.GetByte(); InstanceId = r.GetInt(); WalletTrade = r.GetBool(); }
     }
 
     /// <summary>
@@ -505,6 +512,7 @@ namespace SailwindCoop.Net
         public bool Held;
         public bool Purchased;
 
+        public bool WalletTrade;
         public MsgType Type => MsgType.FishCatch;
 
         public void Serialize(NetDataWriter w)
@@ -521,7 +529,7 @@ namespace SailwindCoop.Net
             w.Put(Sold);
             w.Put(MissionIndex);
             // Old pending TradePurchase journal entries stored a single boolean here.
-            w.Put((byte)((Held ? 1 : 0) | (Purchased ? 2 : 0)));
+            w.Put((byte)((Held ? 1 : 0) | (Purchased ? 2 : 0) | (WalletTrade ? 4 : 0)));
         }
 
         public void Deserialize(NetDataReader r)
@@ -540,6 +548,7 @@ namespace SailwindCoop.Net
             byte flags = r.GetByte();
             Held = (flags & 1) != 0;
             Purchased = (flags & 2) != 0;
+            WalletTrade = (flags & 4) != 0;
         }
     }
 

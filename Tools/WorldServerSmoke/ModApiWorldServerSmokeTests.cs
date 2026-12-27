@@ -955,6 +955,82 @@ internal static partial class Program
             Assert(postPrewarmBase != null && postPrewarmBase.ElapsedGameHours >= 23.5,
                 "Expected >= 23.5 ElapsedGameHours after Parked->Prewarming->Parked->Simulated, got " + (postPrewarmBase?.ElapsedGameHours ?? -1));
             Assert(vWake.ParkedAtUtcMs == 0L, "Expected ClearVesselParked to reset ParkedAtUtcMs to 0");
+
+            // A proximity component straddles the prewarm cut after its player leaves.
+            vWake.RealPos = new Vector3(2200, 0, 0);
+            var far = hostWake.Database.AddStarterVessel(40, new Vector3(3000, 0, 0));
+            ClusterStepResult MoveScout(float x, long advance)
+            {
+                SendModWireMsg(hostWake, 61u, new PlayerStateMsg { NetId = nScout, Frame = CoordFrame.World,
+                    Pos = new Vector3(x, 0, 0), Rot = Quaternion.identity });
+                return hostWake.StepClustering(stepClock += advance, forceRun: true);
+            }
+            MoveScout(2200, 500);
+            Assert(far.SimState == VesselSimState.Simulated, "Both boats start simulated");
+            MoveScout(0, 500);
+            var departed = MoveScout(0, BubbleClusterer.SplitHoldMs + 500);
+            Assert(vWake.SimState == VesselSimState.Prewarming && vWake.AssignedBubbleId == 0 &&
+                far.SimState == VesselSimState.Parked && far.AssignedBubbleId == 0 &&
+                departed.ParkedBoatIndices.Contains(far.BoatIndex) && !departed.BoatToBubbleId.ContainsKey(far.BoatIndex) &&
+                hostWake.ModApi.HasParkedVessel(far.VesselId), "Only the far boat parks after the split");
+            long parkedAt = far.ParkedAtUtcMs;
+            MoveScout(0, 2000);
+            Assert(parkedAt > 0 && far.ParkedAtUtcMs == parkedAt, "Parking is idempotent");
+            hostWake.Database.GameDay++;
+            tWake.Sent.Clear();
+            var back = MoveScout(2200, 500);
+            Assert(back.BoatToBubbleId[far.BoatIndex] == far.AssignedBubbleId && far.SimState == VesselSimState.Simulated &&
+                back.Bubbles.Any(b => b.BubbleId == far.AssignedBubbleId && b.LeaderNetId == nScout &&
+                    b.SimulatedBoatIndices.Contains(far.BoatIndex)) && !hostWake.ModApi.HasParkedVessel(far.VesselId) &&
+                back.AwakenedBoatIndices.Contains(far.BoatIndex) && !MoveScout(2200, 500).AwakenedBoatIndices.Contains(far.BoatIndex),
+                "Returning restores one live assignment and wakes once");
+            Assert(tWake.Sent.Count(p => p.SessionId == 61u && p.Msg is ModStateBaselineMsg baseline &&
+                baseline.ElapsedGameHours >= 23.5) == 2 && vWake.ParkedAtUtcMs == 0L && far.ParkedAtUtcMs == 0L,
+                "Both unsimulated vessels (Prewarming and Parked) receive one elapsed-time baseline each after the return");
+
+            vWake.Moorings.Add(new MooringLinkDto { IsActive = true, IsVesselTarget = true, TargetBoatIndex = far.BoatIndex });
+            MoveScout(0, 500);
+            var linked = MoveScout(0, BubbleClusterer.SplitHoldMs + 500);
+            Assert(linked.Bubbles.Any(b => b.PrewarmBoatIndices.Contains(vWake.BoatIndex) &&
+                b.PrewarmBoatIndices.Contains(far.BoatIndex)) && !linked.ParkedBoatIndices.Contains(far.BoatIndex),
+                "A moored pair prewarms together");
+            var receiver = linked.Bubbles.Single(b => b.LeaderNetId == nScout);
+            hostWake.Handovers.BeginHandover(far.BoatIndex, far.VesselId, receiver.BubbleId,
+                receiver.BubbleEpoch + 1, 0, nScout, stepClock);
+            var pinned = MoveScout(0, 500);
+            Assert(pinned.BoatToBubbleId[far.BoatIndex] == pinned.PlayerToBubbleId[nScout] &&
+                pinned.BoatToBubbleId[vWake.BoatIndex] == far.AssignedBubbleId && hostWake.Handovers.HasActiveHandover(far.BoatIndex) &&
+                far.SimState == VesselSimState.Simulated, "Handover keeps the pair with the receiving leader");
+
+            var waiting = new BubbleClusterer().Step(0,
+                new[] { new ClusterPlayerInput { NetId = nScout, CannotLead = true, AboardBoatIndex = far.BoatIndex } },
+                new[] { new ClusterVesselInput { BoatIndex = far.BoatIndex, VesselId = far.VesselId } });
+            Assert(waiting.BoatToBubbleId.Count == 0 && waiting.Bubbles.Single().SimulatedBoatIndices.Count == 0 &&
+                waiting.Bubbles.Single().PrewarmBoatIndices.Single() == far.BoatIndex,
+                "A bubble awaiting a leader cannot claim a simulator");
+
+            var rings = new BubbleClusterer();
+            long ringTime = 0;
+            void CheckRing(float distance, bool warm, bool visible, bool awakened = false)
+            {
+                var step = rings.Step(ringTime += 500, new[] { new ClusterPlayerInput { NetId = nScout } },
+                    new[] { new ClusterVesselInput { BoatIndex = far.BoatIndex, VesselId = far.VesselId,
+                        RealPos = new Vector3(distance, 0, 0) } });
+                var bubble = step.Bubbles.Single();
+                Assert(bubble.PrewarmBoatIndices.Contains(far.BoatIndex) == warm &&
+                    bubble.HorizonBoatIndices.Contains(far.BoatIndex) == visible &&
+                    step.ParkedBoatIndices.Contains(far.BoatIndex) == !warm &&
+                    step.AwakenedBoatIndices.Contains(far.BoatIndex) == awakened,
+                    "Ring transition at " + distance);
+            }
+            CheckRing(6501, false, false);
+            CheckRing(6500, false, true);
+            CheckRing(2400, true, true, true);
+            CheckRing(2800, true, true);
+            CheckRing(2801, false, true);
+            CheckRing(2401, false, true);
+            CheckRing(7500, false, true);
+            CheckRing(7501, false, false);
         }
     }
 

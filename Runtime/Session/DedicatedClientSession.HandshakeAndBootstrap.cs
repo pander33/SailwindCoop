@@ -426,6 +426,8 @@ namespace SailwindCoop.Runtime
                     {
                         if (spawnGrant.SupportKind == (byte)SupportAnchorKind.Vessel && spawnGrant.BoatIndex > 0)
                         {
+                            // A late crew grant must not supersede a newer panel landing.
+                            if (!VesselLifecycleStateMsg.IsNewPoseEpoch(spawnGrant.PoseEpoch, PlayerPoseEpoch)) break;
                             PlayerPoseEpoch = spawnGrant.PoseEpoch;
                             CoopBehaviour coop = CoopBehaviour.Instance;
                             if (GameState.playing && !GameState.currentlyLoading && coop != null && coop.Teleport != null)
@@ -790,6 +792,7 @@ namespace SailwindCoop.Runtime
                     DeckCharts = DeckCharts,
                     CompleteNativeConsumption = _offeredCompleteNativeConsumption,
                     NativeWaterReceiptV3 = RequiresAtomicNativeWater,
+                    StampedBoatState = SupportsStampedBoatState = ack.StampedBoatState,
                     WorldContentScrollPresentation = _offeredWorldContentScrollPresentation,
                     NativeDomains = ack.NativeDomainContracts ?
                         ((_offeredCompleteNativeConsumption ? NativeDomainContract.Meals : 0) |

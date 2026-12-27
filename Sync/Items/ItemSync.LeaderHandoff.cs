@@ -50,6 +50,8 @@ namespace SailwindCoop.Sync
                 if (_pendingHeldItem == item) _pendingHeldItem = null;
                 _droppedBeforeBind.Remove(item);
                 if (seen.Contains(_byItem[item].InstanceId)) TryPublishAuthor(_byItem[item]);
+                // This request no longer receives a binding reply after promotion.
+                WalletSync.Instance?.BindTradeItem(item, _byItem[item].InstanceId);
             }
         }
     }

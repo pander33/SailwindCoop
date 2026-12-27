@@ -156,25 +156,61 @@ namespace SailwindCoop.WorldServer
         {
             if (session.Stage != PeerJoinStage.Playing || wDelta.Delta == null)
                 return;
-            bool deltaShared = (wDelta.Seq & 0x80000000u) != 0u;
             uint rawSeq = wDelta.Seq & 0x7FFFFFFFu;
             if (rawSeq == 0u) return;
-            if (rawSeq <= session.LastWalletDeltaSeq)
+            if (rawSeq <= session.LastWalletDeltaSeq || rawSeq <= session.LastQueuedWalletSeq)
             {
                 _host.SendWalletSnapshotExternal(session);
                 return;
             }
-            session.LastWalletDeltaSeq = rawSeq;
+            session.LastQueuedWalletSeq = rawSeq;
+            session.PendingWalletDeltas.Enqueue(new WorldClientSession.PendingWalletDelta
+                { Message = wDelta, Deadline = wallNowMs + 20000 });
+            DrainWalletDeltas(session, wallNowMs);
+        }
+
+        // AckSeq is cumulative. Never acknowledge a later delta while a preceding
+        // purchase or sale is still waiting for its exact spawn/despawn.
+        internal void DrainWalletDeltas(WorldClientSession session, long now)
+        {
+            if (session.DrainingWallet) return;
+            session.DrainingWallet = true;
+            try
+            {
+                var queue = session.PendingWalletDeltas;
+                while (queue.Count != 0 && _host.IsCurrentTradeSession(session) && !_host.RequiresStorageRecovery)
+                {
+                    var head = queue.Peek();
+                    var msg = head.Message;
+                    bool shared = (msg.Seq & 0x80000000u) != 0u;
+                    if (msg.TradeId != Guid.Empty)
+                    {
+                        if (!_host.TryCompleteTrade(session, msg, now, out bool applied, out bool retireUnpaid) &&
+                            now < head.Deadline && queue.Count < 128) return;
+                        if (!applied)
+                        {
+                            _host.RememberRejectedTrade(session.PlayerId, msg.TradeId);
+                            if (retireUnpaid || (!msg.Sale && now >= head.Deadline))
+                                _host.RetireRejectedUnpaidPurchase(session, msg, now);
+                            _host.SendGameplayNoticeExternal(session.NetId, 0u, GameplayNoticeKind.ActionUnavailable,
+                                "The trade could not be confirmed. Your balance has been refreshed.");
+                        }
+                    }
+                    else ApplyPlainDelta(session, msg, shared, now);
+                    queue.Dequeue();
+                    session.LastWalletDeltaSeq = msg.Seq & 0x7FFFFFFFu;
+                    _host.BroadcastWalletStateToCrewExternal(session.PlayerId, excludeSessionId: 0u);
+                    if (!shared && _host.Economy.IsPlayerUsingSharedWallet(session.PlayerId))
+                        _host.SendCrewRosterToSessionExternal(session);
+                }
+            }
+            finally { session.DrainingWallet = false; }
+        }
+
+        private void ApplyPlainDelta(WorldClientSession session, WalletDeltaMsg wDelta, bool deltaShared, long wallNowMs)
+        {
             bool rejectedUnverifiedCredit = false;
             int deltaCount = Math.Min(4, wDelta.Delta.Length);
-            bool spent = false, earned = false;
-            for (int c = 0; c < deltaCount; c++)
-            {
-                spent |= wDelta.Delta[c] < 0;
-                earned |= wDelta.Delta[c] > 0 && !_host.HasCanonicalCargoCredit;
-            }
-            if (spent) _host.ObserveTradePayment(session, sale: false, wallNowMs);
-            if (earned) _host.ObserveTradePayment(session, sale: true, wallNowMs);
             for (int c = 0; c < deltaCount; c++)
             {
                 if (wDelta.Delta[c] == 0) continue;
@@ -190,11 +226,6 @@ namespace SailwindCoop.WorldServer
             if (rejectedUnverifiedCredit)
                 _host.SendGameplayNoticeExternal(session.NetId, 0u, GameplayNoticeKind.ActionUnavailable,
                     "This deposit was not recorded. This cargo-credit world accepts earnings only from server-authorized transactions.");
-            bool activeShared = _host.Economy.IsPlayerUsingSharedWallet(session.PlayerId);
-            // Acknowledge successful changes too: the actor can retire optimistic
-            // deltas even when no one else changes a personal or shared wallet.
-            _host.BroadcastWalletStateToCrewExternal(session.PlayerId, excludeSessionId: 0u);
-            if (activeShared && !deltaShared) _host.SendCrewRosterToSessionExternal(session);
         }
 
         public bool IsSingleCrewMode => _host.Economy.IsSingleCrewMode;

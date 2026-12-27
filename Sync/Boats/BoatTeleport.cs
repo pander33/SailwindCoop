@@ -570,11 +570,25 @@ namespace SailwindCoop.Sync
             return null;
         }
 
+        // isGrounded describes the last controller move. It may still be true on
+        // the frame the observer crosses the rail. Recheck only when teleporting.
+        private static bool HasDeckSupport(Transform walk, CharacterController cc, Vector3 local)
+        {
+            Vector3 up = walk.up;
+            Vector3 feet = walk.TransformPoint(local + cc.center - Vector3.up * (cc.height * 0.5f));
+            foreach (var hit in Physics.RaycastAll(feet + up * 0.5f, -up, 1f, ~0, QueryTriggerInteraction.Ignore))
+                if (hit.collider != null && hit.collider.transform.IsChildOf(walk) &&
+                    Vector3.Dot(hit.normal, up) >= 0.7f) return true;
+            return false;
+        }
+
         private bool PickSpot(Transform hull, Transform walk, CharacterController cc, out Vector3 pos, out string spot)
         {
             pos = Vector3.zero;
-            if (_deckBoat == hull) { pos = _deckPos; spot = "where you last stood"; return true; }
-            if (_players != null && _players.TryGetCrewDeckPos(hull, out pos)) { spot = "next to the crew"; return true; }
+            if (_deckBoat == hull && HasDeckSupport(walk, cc, _deckPos))
+            { pos = _deckPos; spot = "where you last stood"; return true; }
+            if (_players != null && _players.TryGetCrewDeckPos(hull, out pos) && HasDeckSupport(walk, cc, pos))
+            { spot = "next to the crew"; return true; }
 
             // Nobody has stood here in this session: drop a ray through the middle of the walk copy
             // and take the lowest floor, so a boom or a cabin roof above it is not chosen.

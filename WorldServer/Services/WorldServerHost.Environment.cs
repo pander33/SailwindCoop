@@ -222,25 +222,13 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
+            SailwindCoop.Server.Contracts.SleepWarpCompletedEvent completedWarp = null;
             if (!eligibleAllSleeping)
             {
                 if (_serverSleepWarpActive)
                 {
-                    double sleptHours = _warpSleptGameHours;
-                    _serverSleepWarpActive = false;
-                    _warpAllTimeskip = false;
-                    _warpTavern = false;
-                    _warpTavernStartGameHours = -1.0;
-                    _warpSleptGameHours = 0.0;
-                    _warpTavernMorningReachedPeers.Clear();
+                    completedWarp = TakeSleepWarpCompletedEvent();
                     stateChanged = true;
-                    Events?.Publish(new SailwindCoop.Server.Contracts.SleepWarpCompletedEvent
-                    {
-                        GameDay = Database.GameDay,
-                        TimeOfDay = Database.TimeOfDay,
-                        ElapsedGameHours = sleptHours,
-                        SleepingPlayers = sleepingCount,
-                    });
                 }
             }
             else
@@ -294,6 +282,7 @@ namespace SailwindCoop.WorldServer
             _clockEligibleCount = nextEligibleByte;
             _clockAfkCount = nextAfkByte;
             _clockWarpMultiplier = nextMult;
+            if (completedWarp != null) Events?.Publish(completedWarp);
             return nextMult;
         }
 
@@ -360,6 +349,25 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        private SailwindCoop.Server.Contracts.SleepWarpCompletedEvent TakeSleepWarpCompletedEvent()
+        {
+            var completed = new SailwindCoop.Server.Contracts.SleepWarpCompletedEvent
+            {
+                GameDay = Database.GameDay,
+                TimeOfDay = Database.TimeOfDay,
+                ElapsedGameHours = _warpSleptGameHours,
+                SleepingPlayers = _clockSleepingCount,
+            };
+            _serverSleepWarpActive = false;
+            _warpAllTimeskip = false;
+            _warpTavern = false;
+            _warpTavernStartGameHours = -1.0;
+            _clockWarpMultiplier = 1f;
+            _warpSleptGameHours = 0.0;
+            _warpTavernMorningReachedPeers.Clear();
+            return completed;
+        }
+
         private void CheckServerSleepWarpCompletion(
             long logicNowMs,
             float prevTimeOfDay,
@@ -389,13 +397,7 @@ namespace SailwindCoop.WorldServer
                 return;
 
             string reason = _warpTavern ? "morning" : (allRested ? "crew rested" : "slept long enough");
-            _serverSleepWarpActive = false;
-            _warpAllTimeskip = false;
-            _warpTavern = false;
-            _warpTavernStartGameHours = -1.0;
-            _clockWarpMultiplier = 1f;
-            _warpSleptGameHours = 0.0;
-            _warpTavernMorningReachedPeers.Clear();
+            var completedWarp = TakeSleepWarpCompletedEvent();
             _clockSleepingCount = 0;
             _sleepWarpCooldownUntilLogicMs = logicNowMs + 1500L;
             stateChanged = true;
@@ -417,6 +419,7 @@ namespace SailwindCoop.WorldServer
                     });
                 }
             }
+            Events?.Publish(completedWarp);
         }
 
         private WorldClockStateMsg BuildWorldClockStateMsg(long logicNowMs) => new WorldClockStateMsg

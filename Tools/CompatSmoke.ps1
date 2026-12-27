@@ -82,6 +82,7 @@ public class Good { public ShipItem Item; public T GetComponent<T>() where T:cla
 public static class ShipItemRegistry { public static IEnumerable<ShipItem> Active()=>new ShipItem[0]; }
 public class SaveablePrefab { public int instanceId,prefabIndex; }
 public static class GameState { public static object modData; public static bool playing=true, currentlyLoading; public static int day=5; }
+public static class PlayerGold { public static int[] currency = new int[4]; }
 namespace LiteNetLib {
  public enum DeliveryMethod { ReliableOrdered }
  public class NetPeer { public List<object> Sent=new List<object>(); public void Send(object m,DeliveryMethod d){Sent.Add(m);} }
@@ -149,8 +150,18 @@ namespace SailwindCoop.Sync {
   { if (fuel != null) throw new InvalidOperationException("Warehouse fixture has no stove fuel"); }
   internal void ObserveCompletedItemDestruction(ShipItem item, bool rangeEviction, bool hookBound, bool gameplayRemoval)
   { if (gameplayRemoval && !rangeEviction) GameplayNativeRemovals.Add(item); }
-  public void NotifyClientAuthored(ShipItem item){}
-  public void NotifySold(ShipItem item,int id,int prefab){Sold.Add(id);}
+  public readonly HashSet<ShipItem> Marked=new HashSet<ShipItem>();
+  public readonly List<bool> Authored=new List<bool>();
+  internal bool AwaitsServerItem(ShipItem item)=>false;
+  internal void MarkWalletTrade(ShipItem item,bool sale)=>Marked.Add(item);
+  public int RemappedId;
+  public void NotifyClientAuthored(ShipItem item){
+   Authored.Add(Marked.Contains(item));
+   if(RemappedId!=0){item.Save.instanceId=RemappedId;RemappedId=0;}
+  }
+  public void NotifySold(ShipItem item,int id,int prefab,bool saveTradeSale=true,bool flushLeader=true){Sold.Add(id);}
+  public void FlushLeaderSales(){}
+  public void FlushTradeSales(){}
  }
  public static class SessionGateway {
   public static bool IsDedicatedActive=>IsDedicatedPlaying;
@@ -203,6 +214,7 @@ namespace SailwindCoop.Sync {
 }
 namespace SailwindCoop.Runtime {
  internal sealed partial class CoopBehaviour {
+  internal static void Notice(string text)=>throw new Exception(text);
   internal static CoopBehaviour Instance;
   internal LinkStub Net;
   internal bool _sessionIsDedicated, IsDedicatedWorldContext, _loadedDedicatedWorldCopy,
@@ -231,12 +243,27 @@ namespace SailwindCoop.Sync {
  }
  public partial class ItemSync { public static ItemSync Instance=new ItemSync();public int Forwarded;public bool ForwardUnseal(ShipItemCrate item){Forwarded++;return true;} public IReadOnlyList<TradePurchaseMsg> PendingCargoTradeBatches => Array.Empty<TradePurchaseMsg>(); public bool OverlayCargoTrade(TradePurchaseMsg e)=>false; }
  public static partial class ItemPatches { private static void WarnPatch(string s){throw new Exception(s);}public static bool Forward(ShipItemCrate item,bool run)=>PreUnseal(item,run); }
+ internal static class CargoTradeCapture { public static bool Active=>false; }
+ internal static class WalletDeltaMsg { internal const int MaxTradeItems=256; }
+ internal sealed partial class WalletSync {
+  internal static WalletSync Instance=new WalletSync();
+  internal readonly HeldTrades<ShipItem> _held=new HeldTrades<ShipItem>();
+  private int[] _dedicatedBaseline;
+  private bool _dedicatedShared;
+  private const double Now=0;
+  private static void ReversePersonalCargoTrade(int[] delta)=>throw new Exception("unexpected rollback");
+ }
+ internal static partial class MarketPatches {
+  [ThreadStatic] private static VanillaTrade _active;
+  internal static void StartFixture(bool sale) => _active=new VanillaTrade{Sale=sale,Wallet=(int[])PlayerGold.currency.Clone()};
+  internal static void EndFixture()=>EndVanillaTrade(null,_active);
+ }
  internal static partial class EconomyOverhaulCompat {
  private static bool IsClient=>true;
  private static bool IsBubbleFollower=>true;
  private static string HostOnlyText="host", FinancedText="finance";
  private static void Notify(string s){} private static void Fault(string s,Exception e){throw new Exception(s,e);}
- private const int TradeLoan=1,TradeSell=2; private static bool _inTrade,_tradeSelling,_tradeSyncItems; private static HashSet<int> _tradeIds;
+ private const int TradeLoan=1,TradeSell=2; private static bool _inTrade,_tradeSelling,_tradeSyncItems; private static HashSet<int> _tradeIds; private static int[] _tradeWallet;
  private static readonly List<object> TradeDestroyed=new List<object>();
  private static MethodInfo _tradeQuote; private static FieldInfo _tradeUnits,_tradeCargo;
  public sealed class FakeUnit { public Good Cargo; }
@@ -743,26 +770,54 @@ public static class CompatChecks {
  Check(shop.BeforeShelfUpdate(spawner),"a shelf notice outside a WorldServer session is ignored");
  EconomyOverhaulCompat.Present=false;
  BetterTradeBookCompat.Ready=false;
+ SessionGateway.IsDedicatedPlaying=true;
  var tradeSync=ItemSync.Instance;
  tradeSync.IsClientSession=true;
  tradeSync.Sold.Clear();
  tradeSync.GameplayNativeRemovals.Clear();
+ MarketPatches.StartFixture(true);
  var rejectedGoods=new ShipItem{Save=new SaveablePrefab{instanceId=125,prefabIndex=12}};
  var selectedGoods=new ShipItem{Save=new SaveablePrefab{instanceId=126,prefabIndex=12},ThrowAfterDestroy=true};
  try{ItemPatches.DestroyWarehouseFixture(selectedGoods);}catch(InvalidOperationException){}
+ PlayerGold.currency[0]+=3;
+ MarketPatches.EndFixture();
  Check(!rejectedGoods.Destroyed && selectedGoods.Destroyed && tradeSync.Sold.SequenceEqual(new[]{126}) &&
+    WalletSync.Instance._held.Take(1,out var receipt,out _) && receipt.Sale && receipt.Ids.Single()==126 &&
     tradeSync.GameplayNativeRemovals.SequenceEqual(new[]{selectedGoods}),
     "vanilla sale publishes only the native-selected crate even if a later call throws");
  var skippedGoods=new ShipItem{Save=new SaveablePrefab{instanceId=127,prefabIndex=12},SkipDestroy=true};
+ MarketPatches.StartFixture(true);
  ItemPatches.DestroyWarehouseFixture(skippedGoods);
+ MarketPatches.EndFixture();
  Check(!skippedGoods.Destroyed && tradeSync.Sold.SequenceEqual(new[]{126}) &&
+    !tradeSync.Marked.Contains(skippedGoods) &&
     tradeSync.GameplayNativeRemovals.SequenceEqual(new[]{selectedGoods}),
     "vanilla sale never publishes a skipped native destruction");
  EconomyOverhaulCompat.Present=true;
  var modGoods=new ShipItem{Save=new SaveablePrefab{instanceId=129,prefabIndex=12},sold=true};
  ItemPatches.DestroyWarehouseFixture(modGoods);
- Check(modGoods.Destroyed && tradeSync.Sold.SequenceEqual(new[]{126}),"new warehouse hooks do not replace mod transaction capture");
+ Check(modGoods.Destroyed && tradeSync.Sold.SequenceEqual(new[]{126}) &&
+    !tradeSync.Marked.Contains(modGoods),"new warehouse hooks do not replace mod transaction capture");
  EconomyOverhaulCompat.Present=false;
+ tradeSync.Authored.Clear();
+ var free=new ShipItem{Save=new SaveablePrefab{instanceId=130,prefabIndex=12}};
+ MarketPatches.StartFixture(false);
+ MarketPatches.TryRecordWarehouseItem(free,130,false);
+ MarketPatches.EndFixture();
+ MarketPatches.StartFixture(true);
+ ItemPatches.DestroyWarehouseFixture(free);
+ MarketPatches.EndFixture();
+ Check(tradeSync.Authored.SequenceEqual(new[]{false}) && !tradeSync.Marked.Contains(free) &&
+    tradeSync.Sold.Last()==130 && !WalletSync.Instance._held.Take(1,out _,out _),
+    "zero-price warehouse purchase and sale publish without a payment marker or receipt");
+ var paid=new ShipItem{Save=new SaveablePrefab{instanceId=131,prefabIndex=12}};
+ MarketPatches.StartFixture(false);
+ MarketPatches.TryRecordWarehouseItem(paid,131,false);
+ tradeSync.RemappedId=132;
+ PlayerGold.currency[0]-=3;
+ MarketPatches.EndFixture();
+ Check(tradeSync.Authored.SequenceEqual(new[]{false,true}) && WalletSync.Instance._held.Take(1,out receipt,out _) &&
+    !receipt.Sale && receipt.Ids.Single()==132,"a late warehouse debit marks the item before publication and uses its remapped ID");
  tradeSync.IsClientSession=false;
  SessionGateway.IsDedicatedPlaying=true;
  SessionGateway.Current=shopNet;
@@ -948,6 +1003,18 @@ function Get-ProductionMethod([string]$source, [string]$signature) {
     $source.Substring($start, $end - $start)
 }
 $shop = Get-Content (Join-Path $repo 'Sync/Economy/ShopSync.cs') -Raw
+$sources += [regex]::Replace((Get-Content (Join-Path $repo 'Sync/Economy/HeldTrades.cs') -Raw), '(?m)^using [^\r\n]+;\r?\n', '')
+$wallet = Get-Content (Join-Path $repo 'Sync/Economy/WalletSync.cs') -Raw
+$sources += 'namespace SailwindCoop.Sync { internal sealed partial class WalletSync {' +
+    (Get-ProductionMethod $wallet 'internal static void PublishCargoPurchases(') +
+    (Get-ProductionMethod $wallet 'internal static void PublishCargoSales(') +
+    (Get-ProductionMethod $wallet 'internal void RecordTrade(') +
+    (Get-ProductionMethod $wallet 'internal static int[] CargoTradeDifference(') + '}}'
+$market = Get-Content (Join-Path $repo 'Sync/Economy/MarketPatches.cs') -Raw
+$sources += 'namespace SailwindCoop.Sync { internal static partial class MarketPatches {' +
+    (Get-ProductionMethod $market 'private sealed class VanillaTrade') +
+    (Get-ProductionMethod $market 'internal static bool TryRecordWarehouseItem(') +
+    (Get-ProductionMethod $market 'private static Exception EndVanillaTrade(') + '}}'
 $sources += 'namespace SailwindCoop.Sync {' + (Get-ProductionMethod $shop 'public sealed class ShopSync') + '}'
 $coop = Get-Content (Join-Path $repo 'Runtime/CoopBehaviour.cs') -Raw
 $shelfScope = [regex]::Match($coop, 'internal bool HasDedicatedSceneOrTransition\s*=>[^;]+;')

@@ -208,6 +208,10 @@ internal static partial class Program
                     "EvacuateVesselCore must split real occupancy from stale embarker references");
 
                 var teleport = FindType("BoatTeleport");
+                Assert(Calls(FindMethod("BoatTeleport", "PickSpot"), "HasDeckSupport") &&
+                       Calls(FindMethod("BoatTeleport", "HasDeckSupport"), "RaycastAll") &&
+                       Calls(FindMethod("BoatTeleport", "HasDeckSupport"), "IsChildOf"),
+                    "F8 must recheck the walk copy under a remembered deck position after a fall");
                 Assert(teleport.Methods.Any(m => Calls(m, "SyncAfterScriptedEmbark")) &&
                        teleport.Methods.Any(m => Calls(m, "SyncAfterScriptedDisembark")),
                     "BoatTeleport must sync PlayerEmbarkGuard after scripted embark/disembark");

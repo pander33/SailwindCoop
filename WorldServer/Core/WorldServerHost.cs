@@ -693,6 +693,8 @@ namespace SailwindCoop.WorldServer
             RetirePreviousEmbeddedGuestJoins(_embeddedGuestAdmission, playingOnly: true);
             PollNetwork();
             if (RequiresStorageRecovery) return;
+            PumpTradePayments();
+            if (RequiresStorageRecovery) return;
             FlushScheduledDisconnects(logicNowMs);
             ExpireNativeLampTickets(logicNowMs);
             ExpireShelfHolds(logicNowMs);
@@ -1121,7 +1123,7 @@ namespace SailwindCoop.WorldServer
                     throw new InvalidOperationException(shuttingDown
                         ? "Dice funds still await settlement. The hosted checkpoint kept the pending funds; the vanilla save was not replaced."
                         : PendingDiceExportMessage);
-                return Database.CloneSnapshot();
+                return Database.CloneCommittedSnapshot();
             }
         }
 

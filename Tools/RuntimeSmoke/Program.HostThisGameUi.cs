@@ -290,7 +290,7 @@ internal static partial class Program
                 UiField(UiMethod(game, "RefreshMainMenuExitPrompt"), "_mainMenuHostedSlotNotice", Code.Ldfld),
                 "Render must use the notice cached when the page opened");
             Assert(UiText(capture, " boats and ") &&
-                UiText(capture, " items stay in the hosted world until you host this save again."),
+                UiText(capture, " items stay in this world. Hosting this solo save again creates a new world."),
                 "Missing the exact player-facing left-behind text");
         });
     }

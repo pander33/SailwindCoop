@@ -33,6 +33,7 @@ internal static partial class Program
             ItemSync.Instance.IsConnectedSession = true;
             PlayerGold.currency = new[] { 70 };
             ItemSync.Instance.Published.Clear();
+            MarketPatches.Purchases.Clear();
             market.Price = 20;
             ui.BuyGood();
             Assert(market.LastSpawn?.sold == true && market.Price == 24 && PlayerGold.currency[0] == 50 &&
@@ -77,6 +78,9 @@ internal static partial class Program
             ui.BuyGood();
             Assert(ItemSync.Instance.Published.Count == 3 && _legacyFixturePublishes == 3,
                 "EO, BTB and solo preserve the prior spawn route");
+            Assert(MarketPatches.Purchases.Count == 3 &&
+                MarketPatches.Purchases.TrueForAll(p => ItemSync.Instance.Published.Contains(p)),
+                "only completed native spawns enter the wallet capture with the exact crate and post-debit balance");
         }
         finally
         {
@@ -173,6 +177,17 @@ namespace SailwindCoop
 
 namespace SailwindCoop.Sync
 {
+    internal static class MarketPatches
+    {
+        internal static readonly List<Tuple<ShipItem, int>> Purchases = new List<Tuple<ShipItem, int>>();
+        internal static bool TryRecordWarehouseItem(ShipItem item, int id, bool sale)
+        {
+            if (!sale && id == item.GetComponent<SaveablePrefab>().instanceId)
+                Purchases.Add(Tuple.Create(item, PlayerGold.currency[0]));
+            return false;
+        }
+    }
+
     internal sealed class ItemSync
     {
         internal static ItemSync Instance { get; } = new ItemSync();

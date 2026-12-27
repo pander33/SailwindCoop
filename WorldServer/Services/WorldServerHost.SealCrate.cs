@@ -38,7 +38,7 @@ namespace SailwindCoop.WorldServer
             {
                 if(IsPaused||IsDraining||actor.PendingTeleportVesselId!=Guid.Empty||actor.PendingTeleportGuardUntilMs>CurrentLogicMs()||
                     q.Bubble!=bubble.BubbleId||q.BubbleEpoch!=bubble.BubbleEpoch||actor.Routing.BubbleEpoch!=bubble.BubbleEpoch||!bubble.MemberNetIds.Contains(actor.NetId)||
-                    !_sessionsById.TryGetValue(actor.SessionId,out var live)||!ReferenceEquals(live,actor)||
+                    !_sessionsById.TryGetValue(actor.SessionId,out var live)||!ReferenceEquals(live,actor)||item.UnpaidPurchase||
                     !IsItemInBubbleScope(item,bubble)||Economy.IsBoundFreightItem(item)||IsManagedCarrierItem((int)item.ItemId)||
                     Handovers.ActiveCount!=0&&IsDeckAuthorityPending(itemId:item.ItemId)||BlocksNativeLampPlacement(item.ItemId)||HasNonWorldSceneMetadata(item.SceneKey))return false;
                 if(item.VesselId!=Guid.Empty&&(!Database.Vessels.TryGetValue(item.VesselId,out var vessel)||Handovers.HasActiveHandover(vessel.BoatIndex)))return false;

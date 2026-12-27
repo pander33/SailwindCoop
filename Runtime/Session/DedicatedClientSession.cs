@@ -176,6 +176,7 @@ namespace SailwindCoop.Runtime
         internal bool SupportsCrestAtomicFollowerClock { get; private set; }
         internal bool SupportsCargoStorageAge { get; private set; }
         internal bool SupportsAuthoritativeCargoCarrierFees { get; private set; }
+        internal bool SupportsStampedBoatState { get; private set; }
         internal bool SupportsStampedNpcBoats { get; private set; }
         internal bool SupportsDeckHandoverFence { get; private set; }
         internal bool SupportsAtomicStarterSet { get; private set; }
@@ -222,7 +223,21 @@ namespace SailwindCoop.Runtime
         }
         internal bool IsLocalEmbeddedOwner { get; set; }
         public SpawnGrantMsg PendingSpawnGrant { get; private set; }
-        internal uint PlayerPoseEpoch { get; set; }
+        internal VesselLifecycleStateMsg PendingPanelLanding;
+        private uint _playerPoseEpoch;
+        internal uint PlayerPoseEpoch
+        {
+            get => _playerPoseEpoch;
+            set
+            {
+                if (PendingPanelLanding != null && (value == 0 || value != _playerPoseEpoch))
+                {
+                    PendingPanelLanding = null;
+                    VesselRelocationRunner.Cancel();
+                }
+                _playerPoseEpoch = value;
+            }
+        }
         public SpawnOptionsMsg PendingSpawnOptions { get; private set; }
         public LegacyGuestReadResult PendingLegacyProfile { get; private set; }
         public LegacyProfileDecision PendingLegacyDecision { get; private set; }
@@ -715,7 +730,7 @@ namespace SailwindCoop.Runtime
                 SupportsWorldContentScrollPresentation = _offeredWorldContentScrollPresentation = false;
                 SupportsVanillaWarehouseStockFence = SupportsVanillaWarehouseCheckout = false;
                 SupportsAtomicStarterSet = false;
-                SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
+                SupportsVerifiedCargoCondition = SupportsStampedBoatState = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
                 SupportsExactMoneyOffers = SupportsHandTransfers = SupportsDedicatedCaulk = false;
                 _pendingExchange = null;
                 ResetNativeOnsen();
@@ -861,7 +876,7 @@ namespace SailwindCoop.Runtime
             SupportsWorldContentScrollPresentation = _offeredWorldContentScrollPresentation = false;
             SupportsVanillaWarehouseStockFence = SupportsVanillaWarehouseCheckout = false;
             SupportsAtomicStarterSet = false;
-            SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
+            SupportsVerifiedCargoCondition = SupportsStampedBoatState = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
             SupportsExactMoneyOffers = SupportsHandTransfers = SupportsDedicatedCaulk = false;
             ResetNativeConsumption();
             _pendingExchange = null;
@@ -1044,6 +1059,7 @@ namespace SailwindCoop.Runtime
                 if (_stopping || !IsActive || !IsServerPeer(peer) || reader.AvailableBytes < 1) return;
                 MsgType type = Protocol.PeekType(reader);
                 if (IsRetiredHostInput(type)) return; // Do not decode or buffer this on any lane.
+                if (SupportsStampedBoatState && type == MsgType.BoatState) return;
                 if (SupportsScopedItemStreams && ScopedItemStreams.IsStream(type)) return;
                 if (SupportsScopedAuthorityV1 && type == MsgType.VesselHandoverFreeze &&
                     (channelNumber != PeerExt.InteractiveChannel || deliveryMethod != DeliveryMethod.ReliableOrdered)) return;

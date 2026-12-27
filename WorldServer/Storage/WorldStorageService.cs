@@ -187,7 +187,7 @@ namespace SailwindCoop.WorldServer
             Wal?.EnsureCheckpointable();
             if (Wal != null && Wal.LastOperationId != Database.LastOperationId)
                 throw new InvalidOperationException("Cannot checkpoint an unapplied WAL operation.");
-            var snapshot = Database.CloneSnapshot();
+            var snapshot = Database.CloneCommittedSnapshot();
             prepareSnapshot?.Invoke(snapshot);
             return new CapturedCheckpoint
             {

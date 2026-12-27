@@ -728,7 +728,16 @@ namespace SailwindCoop.WorldServer
             Items = new Dictionary<uint, ItemRecord>(itemCapacity);
         }
 
-        public WorldDatabase CloneSnapshot()
+        public WorldDatabase CloneSnapshot() => CloneSnapshotCore(committedOnly: false);
+
+        /// <summary>
+        /// Clones the durable committed projection for checkpoints and singleplayer export:
+        /// omits unpaid optimistic purchases (cascading belt and parent references) and restores
+        /// pre-sale snapshots for unpaid sales (releasing offline hands cleanly).
+        /// </summary>
+        internal WorldDatabase CloneCommittedSnapshot() => CloneSnapshotCore(committedOnly: true);
+
+        private WorldDatabase CloneSnapshotCore(bool committedOnly)
         {
             var copy = new WorldDatabase(Items.Count)
             {
@@ -762,9 +771,76 @@ namespace SailwindCoop.WorldServer
                 copy.Vessels[kv.Key] = v;
                 copy.VesselByBoatIndex[v.BoatIndex] = kv.Key;
             }
-            foreach (var kv in Items) copy.Items[kv.Key] = kv.Value.Clone();
-            if (RequiresNativeLampSockets) copy.NativeLampSocketOwnership.Restore(copy.Items.Values);
             foreach (var kv in Players) copy.Players[kv.Key] = kv.Value.Clone();
+
+            HashSet<uint> omittedUnpaid = null;
+            List<ItemRecord> restoredSales = null;
+            foreach (var kv in Items)
+            {
+                var live = kv.Value;
+                if (committedOnly && live.UnpaidPurchase)
+                {
+                    (omittedUnpaid ?? (omittedUnpaid = new HashSet<uint>())).Add(kv.Key);
+                    continue;
+                }
+                if (committedOnly && live.BeforeSale != null)
+                {
+                    var restored = live.BeforeSale.Clone();
+                    restored.UnpaidPurchase = false;
+                    restored.BeforeSale = null;
+                    copy.Items[kv.Key] = restored;
+                    (restoredSales ?? (restoredSales = new List<ItemRecord>())).Add(restored);
+                    continue;
+                }
+                copy.Items[kv.Key] = live.Clone();
+            }
+
+            if (committedOnly && omittedUnpaid != null)
+            {
+                foreach (var player in copy.Players.Values)
+                    for (int i = 0; i < player.BeltItemIds.Length; i++)
+                        if (omittedUnpaid.Contains(player.BeltItemIds[i]))
+                            player.BeltItemIds[i] = 0u;
+                foreach (var item in copy.Items.Values)
+                {
+                    if (item.ParentItemId != 0 && omittedUnpaid.Contains(item.ParentItemId))
+                    {
+                        item.ParentItemId = 0;
+                        item.NativeSocket = NativeSocketKind.None;
+                        item.NativeWall = default;
+                        if (item.Placement == ItemPlacementKind.Container || item.Placement == ItemPlacementKind.Fixture)
+                            copy.RestoreHandPlacement(item);
+                    }
+                }
+            }
+            if (committedOnly && restoredSales != null)
+            {
+                foreach (var restored in restoredSales)
+                {
+                    if (restored.ParentItemId != 0 &&
+                        (!copy.Items.TryGetValue(restored.ParentItemId, out var parent) ||
+                         parent == null || parent.Placement == ItemPlacementKind.Tombstone))
+                    {
+                        restored.ParentItemId = 0;
+                        restored.NativeSocket = NativeSocketKind.None;
+                        restored.NativeWall = default;
+                        if (restored.Placement == ItemPlacementKind.Container || restored.Placement == ItemPlacementKind.Fixture)
+                            copy.RestoreHandPlacement(restored);
+                    }
+                    if (restored.VesselId != Guid.Empty && !copy.Vessels.ContainsKey(restored.VesselId) &&
+                        (restored.Placement == ItemPlacementKind.VesselDeck ||
+                         restored.Placement == ItemPlacementKind.Container ||
+                         restored.Placement == ItemPlacementKind.Fixture))
+                        copy.RestoreHandPlacement(restored);
+                    if (restored.Placement == ItemPlacementKind.PlayerHand &&
+                        (restored.HolderPlayerId == Guid.Empty ||
+                         !copy.Players.TryGetValue(restored.HolderPlayerId, out var holder) ||
+                         holder.CurrentNetId == 0u))
+                        copy.RestoreHandPlacement(restored);
+                }
+            }
+
+            if (RequiresNativeLampSockets) copy.NativeLampSocketOwnership.Restore(copy.Items.Values);
             foreach (var kv in MushroomDoses) copy.MushroomDoses[kv.Key] = kv.Value;
             foreach (var kv in Crews) copy.Crews[kv.Key] = kv.Value.Clone();
             foreach (var kv in Markets) copy.Markets[kv.Key] = kv.Value.Clone();

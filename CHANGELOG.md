@@ -4,11 +4,16 @@ All notable user-facing changes are documented in this file.
 
 ## [Unreleased]
 
-Target version **0.20.0**. Host a world from the game or join a Dedicated server. Use Sailwind **1.0.7** and matching client and server builds (protocol **151**). Update the server, host and all guests together. New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.
+Target version **0.20.0**. Host a world from the game or join a Dedicated server. Use Sailwind **1.0.7** and matching client and server builds (protocol **152**). Update the server, host and all guests together. New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.
 
 - **Host this game** saves and reloads the current solo game for co-op. **Save and stop** writes progress back to the original slot and keeps the previous save as a backup. **From Solo...** creates a separate copy.
 - After a server crash, a purchase, Co-op Guide or starter item can reclaim a belt slot freed since the last checkpoint. The previous item returns to its last confirmed location.
 - House and ship purchases recheck the buyer's account and funds after server plugins run. Selling a ship from a plugin during the same sale no longer pays twice.
+- Shop payments identify the exact goods bought or sold. A sale no longer makes an unrelated item removal permanent after a crash.
+- Evacuating a connected player from the server panel sends that player to the chosen pier. Other crew members stay aboard.
+- F8 checks for a deck under the last standing position before returning a swimmer to the boat.
+- Distant boats park when they lose their simulator. Clients discard delayed hull updates from the previous leader. Mods no longer inherit a sold boat's data when another boat takes its index.
+- Sleep completion reports the elapsed time and sleeper count to mods. Deck charts above 4,096 marks open read-only and keep the original marks.
 - Joining requires an exclusive local profile. A window without a profile leaves the first profile's avatar, name and join settings alone. Use the profile arrows to select a newly available slot. A previous session cannot overwrite the new owner's co-op save or avatar.
 - Sailwind 1.0.7 support: recognizes the updated prefab metadata, hooks `BoatMass.FixedUpdate` (falling back to `Update` on earlier builds), and enables the verified native freight and Solo copy checks on 1.0.7 without changing the protocol.
 

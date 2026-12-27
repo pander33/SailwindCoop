@@ -128,6 +128,7 @@ namespace SailwindCoop.Sync
                 AuthorRequester = e.AuthorRequester,
                 AuthorRequestId = e.AuthorRequestId,
                 Purchased = ItemOwnership.Purchased(e.Item),
+                WalletTrade = !snapshot && IsWalletTrade(e.Item, false),
                 StarterItem = ItemOwnership.Starter(e.Item),
                 IsBaselineItem = NativeFreightBaseline.Includes(_baselineItems.Contains(e.Item), nativeFreight),
                 FarLod = FarLodFlag?.GetValue(e.Item) is true,
@@ -187,7 +188,7 @@ namespace SailwindCoop.Sync
                 CancelPendingDynamic(e.Item);
             }
             if (_operationApplying) return;
-            SessionGateway.Send(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = e.InstanceId },
+            SessionGateway.Send(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = e.InstanceId, WalletTrade = IsWalletTrade(e.Item, true) },
                            LiteNetLib.DeliveryMethod.ReliableOrdered);
 
         }
@@ -345,6 +346,9 @@ namespace SailwindCoop.Sync
             if (TryDeferCargoTradeSpawn(msg)) return;
             if (_tombstones.Contains(msg.InstanceId) || _localClaimed.Contains(msg.InstanceId)) return;
             uint myNetId = SessionGateway.LocalNetId();
+            var tradeItem = _pendingClientItems.Resolve(msg.AuthorRequester, myNetId, msg.AuthorRequestId,
+                msg.PrefabIndex, msg.InstanceId);
+            if (!ReferenceEquals(tradeItem, null)) WalletSync.Instance?.BindTradeItem(tradeItem, msg.InstanceId);
             if (_pendingClientItems.TakeSoldBeforeBind(msg.AuthorRequester, myNetId, msg.AuthorRequestId,
                 msg.PrefabIndex, msg.InstanceId, out bool durableSale))
             {
@@ -355,7 +359,7 @@ namespace SailwindCoop.Sync
                 _pendingSpawns.Remove(msg.InstanceId);
                 _pendingStates.Remove(msg.InstanceId);
                 _spawnWait.Remove(msg.InstanceId);
-                if (!durableSale) SendSold(msg.InstanceId, msg.PrefabIndex);
+                if (!durableSale) SendSold(msg.InstanceId, msg.PrefabIndex, IsWalletTrade(tradeItem, true));
                 return;
             }
             bool sceneWasDeferred = _pendingDedicatedBootstrapSpawns.TryGet(msg.InstanceId, out var stored);

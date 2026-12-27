@@ -712,7 +712,7 @@ namespace SailwindCoop.Sync
             return code;
         }
 
-        private static bool UsesModWarehouseHooks => EconomyOverhaulCompat.Present || BetterTradeBookCompat.Ready;
+        private static bool UsesModWarehouseHooks => EconomyOverhaulCompat.Present || CargoTradeCapture.Active;
 
         private sealed class WarehouseSale
         {
@@ -728,7 +728,7 @@ namespace SailwindCoop.Sync
             WarehouseSale sale = null;
             try
             {
-                if (!UsesModWarehouseHooks && ItemSync.Instance?.IsClientSession == true && item != null)
+                if (!UsesModWarehouseHooks && SessionGateway.IsDedicatedPlaying && item != null)
                 {
                     var save = item.GetComponent<SaveablePrefab>();
                     if (save != null)
@@ -745,7 +745,11 @@ namespace SailwindCoop.Sync
                 // The native DestroyItem could be skipped by an item-operation or save fence.
                 // Conversely, a finished DestroyItem can be followed by a throwing UI postfix.
                 if (sale?.Destroyed == true)
-                    try { ItemSync.Instance?.NotifySold(sale.Item, sale.Instance, sale.Prefab); }
+                    try
+                    {
+                        if (!MarketPatches.TryRecordWarehouseItem(sale.Item, sale.Instance, true, sale.Prefab))
+                            ItemSync.Instance?.NotifySold(sale.Item, sale.Instance, sale.Prefab);
+                    }
                     catch (Exception e) { WarnPatch("[ItemPatches] Complete warehouse sale: " + e.Message); }
             }
         }
@@ -877,7 +881,8 @@ namespace SailwindCoop.Sync
                 if (best != null)
                 {
                     ItemOwnership.MarkPurchase(best);
-                    ItemSync.Instance?.NotifyClientAuthored(best);
+                    if (!MarketPatches.TryRecordWarehouseItem(best, PatchInstanceId(best), false))
+                        ItemSync.Instance?.NotifyClientAuthored(best);
                     Plugin.Logger.LogInfo("[ItemPatches] Market buy sync prefab=" + __state.PrefabIndex +
                                           " id=" + PatchInstanceId(best) + " '" + best.name + "'");
                 }

@@ -772,6 +772,8 @@ internal static partial class Program
             "FinishScopedRefresh must accept grant, replay pre-barrier, apply snapshot, replay post-barrier, publish, then replay post-grant leases/charts");
 
         var applySnap = Find("DedicatedClientSession", "ApplyScopedRefreshSnapshot");
+        Assert(Calls(applySnap, "SeedDedicatedBootstrapVessels") && Calls(applySnap, "OnDedicatedVesselRemoved"),
+            "Join refresh must reconcile removed vessels in the mod state mirror");
         Assert(Calls(applySnap, "ReconcileJoinRefreshInPlace") &&
                Calls(applySnap, "ApplyBootstrapPlayerInPlace") &&
                Calls(applySnap, "ReconcileDedicatedBootstrapItemsInPlace") &&

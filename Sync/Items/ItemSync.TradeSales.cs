@@ -157,13 +157,13 @@ namespace SailwindCoop.Sync
             RemoveCachedLocalItem(instanceId);
         }
 
-        private void QueueTradeSale(int instance, int prefab, Guid author, bool flush)
+        private void QueueTradeSale(int instance, int prefab, Guid author, bool flush, bool walletTrade)
         {
             if (!TradeProfileReady() || ActiveTradeSales == null) return;
             TombstoneClientSoldInstance(instance);
             ActiveTradeSales.Pending.Add(Guid.NewGuid(), new TradeSaleJournal.Sale
             {
-                World = _tradeWorld, Author = author, Instance = instance, Prefab = prefab,
+                World = _tradeWorld, Author = author, Instance = instance, Prefab = prefab, WalletTrade = walletTrade,
             });
             _tradeProfileDirty = true;
             if (flush) FlushTradeSales();
@@ -206,7 +206,7 @@ namespace SailwindCoop.Sync
                 var saleMsg = new TradeSaleMsg
                 {
                     World = sale.World, Sale = entry.Key, Author = sale.Author,
-                    Instance = sale.Instance, Prefab = sale.Prefab,
+                    Instance = sale.Instance, Prefab = sale.Prefab, WalletTrade = sale.WalletTrade,
                 };
                 SessionGateway.Send(saleMsg, DeliveryMethod.ReliableOrdered);
             }
@@ -221,26 +221,30 @@ namespace SailwindCoop.Sync
             if (!TradeSaleJournal.IsComplete(data, world, msg.Sale))
             {
                 int id = msg.Author != Guid.Empty ? TradeSaleJournal.FindAuthor(data, world, msg.Author) : msg.Instance;
-                if (id > 0 && (!ItemOwnership.CanSellFor(SessionGateway.SenderNetId(), id) || !ConsumeTradedItem(id, msg.Prefab))) return;
+                // InteractiveChannel FishCatchMsg and MarketChannel TradeSaleMsg can cross.
+                // Let the client's durable journal retry until the purchase has spawned and bound.
+                if (msg.Author != Guid.Empty && id == 0 && msg.WalletTrade) return;
+                if (id > 0 && (!ItemOwnership.CanSellFor(SessionGateway.SenderNetId(), id) || !ConsumeTradedItem(id, msg.Prefab, msg.WalletTrade))) return;
                 if (msg.Author != Guid.Empty) TradeSaleJournal.RecordAuthor(data, world, msg.Author, -1);
                 TradeSaleJournal.Complete(data, world, msg.Sale);
             }
             SessionGateway.Send(new TradeSaleReceiptMsg { World = world, Sale = msg.Sale }, DeliveryMethod.ReliableOrdered);
         }
 
-        private bool ConsumeTradedItem(int id, int prefab)
+        private bool ConsumeTradedItem(int id, int prefab, bool walletTrade)
         {
             var item = HostFindItem(id, prefab);
             if (item == null)
             {
                 if (!TryRemoveCachedLocalItem(id, prefab, out bool removed)) return false;
                 if (removed)
-                    SessionGateway.Send(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = id }, DeliveryMethod.ReliableOrdered);
+                    SessionGateway.Send(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = id, WalletTrade = walletTrade }, DeliveryMethod.ReliableOrdered);
                 return true;
             }
             if (_destroyingItems.Contains(item)) return true;
             var previous = _consumingItem;
             _consumingItem = item;
+            if (walletTrade) MarkWalletTrade(item, true);
             try { item.DestroyItem(); }
             catch (Exception e) { Plugin.Logger.LogWarning("[ItemSync] Trade sale consume: " + e.Message); }
             finally { _consumingItem = previous; }

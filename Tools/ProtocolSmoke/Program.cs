@@ -607,11 +607,82 @@ namespace ProtocolSmoke
             byte[] bsBytes = Protocol.Write(bs).CopyData();
             var bsDec = Protocol.ReadBody(MsgType.BoatState, new NetDataReader(bsBytes, 1, bsBytes.Length)) as BoatStateMsg;
             Assert(bsDec != null && bsDec.SimWaveYmm == 1234, "BoatStateMsg SimWaveYmm must round-trip");
+            INetMessage BoatRoundTrip(INetMessage message)
+            {
+                var bytes = Protocol.Write(message).CopyData();
+                return Protocol.ReadBody(message.Type, new NetDataReader(bytes, 1, bytes.Length));
+            }
+            var offer = (HelloExtAckMsg)BoatRoundTrip(new HelloExtAckMsg { Mode = 0, StampedBoatState = true });
+            var proof = new HelloExtMsg
+            {
+                RequestedMode = 1 | HelloExtMsg.ModeFlagWorldContent, ProtocolVersion = Protocol.Version,
+                CoreFeatures = HelloExtClientFeatures.ScopedItemStreamsV1, WorldContentScrollPresentation = true
+            };
+            Assert(!((HelloExtMsg)BoatRoundTrip(proof)).StampedBoatState, "R06 legacy proof keeps direct poses");
+            proof.StampedBoatState = offer.StampedBoatState;
+            Assert(BoatRoundTrip(proof) is HelloExtMsg echoed && echoed.StampedBoatState &&
+                echoed.WorldContentScrollPresentation, "R06 negotiate stamped BoatState alongside other capabilities");
+
+            RelayStampedEnvelopeMsg RelayPose(long tick, uint epoch, uint leader)
+            {
+                bs.Tick = tick;
+                bs.RealPos = new UnityEngine.Vector3(leader, 0, 0);
+                var body = new NetDataWriter();
+                bs.Serialize(body);
+                var bytes = Protocol.Write(new RelayStampedEnvelopeMsg
+                {
+                    BubbleId = 7, BubbleEpoch = epoch, TrueSenderNetId = leader,
+                    InnerMsgType = MsgType.BoatState, InnerPayload = body.CopyData()
+                }).CopyData();
+                return (RelayStampedEnvelopeMsg)Protocol.ReadBody(MsgType.RelayStampedEnvelope,
+                    new NetDataReader(bytes, 1, bytes.Length));
+            }
+            var delayedA1 = RelayPose(1100, 8, 41);
+            var delayedA2 = RelayPose(1150, 8, 41);
+            Assert(BoatStateMsg.ReadCurrentRelay(delayedA1, 7, 8, 41)?.Tick == 1100 &&
+                BoatStateMsg.ReadCurrentRelay(delayedA1, 7, 9, 42) == null &&
+                BoatStateMsg.ReadCurrentRelay(delayedA2, 7, 9, 42) == null &&
+                BoatStateMsg.ReadCurrentRelay(delayedA2, 7, 9, 41) == null &&
+                BoatStateMsg.ReadCurrentRelay(delayedA2, 7, 8, 42) == null &&
+                BoatStateMsg.ReadCurrentRelay(delayedA2, 6, 8, 41) == null,
+                "R06 delayed A pair must not enter C's pose buffer after reassignment");
+            var firstB = BoatStateMsg.ReadCurrentRelay(RelayPose(1125, 9, 42), 7, 9, 42);
+            Assert(firstB?.Tick == 1125 && firstB.RealPos.x == 42, "R06 accept first B below delayed A tick");
 
             var fbs = new FarBoatStateMsg { BoatIndex = 10, Generation = 1, Tick = 200, SimWaveYmm = BoatStateMsg.EncodeSimWaveY(-2.345f) };
             byte[] fbsBytes = Protocol.Write(fbs).CopyData();
             var fbsDec = Protocol.ReadBody(MsgType.FarBoatState, new NetDataReader(fbsBytes, 1, fbsBytes.Length)) as FarBoatStateMsg;
             Assert(fbsDec != null && fbsDec.SimWaveYmm == -2345, "FarBoatStateMsg SimWaveYmm must round-trip");
+        }
+
+        private static void TestWalletTradeWire(List<string> failures)
+        {
+            WalletDeltaMsg Decode(byte[] packet) => Protocol.ReadBody(MsgType.WalletDelta,
+                new NetDataReader(packet, 1, packet.Length)) as WalletDeltaMsg;
+            var msg = new WalletDeltaMsg
+            {
+                Seq = 0x80000002u, TradeId = Guid.NewGuid(), Sale = true, Delta = new[] { 5, 0, 0, 0 },
+                TradeItems = Enumerable.Range(1, WalletDeltaMsg.MaxTradeItems).Select(i => (uint)i).ToArray()
+            };
+            byte[] valid = Protocol.Write(msg).CopyData();
+            var roundTrip = Decode(valid);
+            if (roundTrip == null || !roundTrip.Sale || roundTrip.TradeId != msg.TradeId ||
+                roundTrip.Seq != msg.Seq || !roundTrip.TradeItems.SequenceEqual(msg.TradeItems))
+                failures.Add("WalletDelta lost a grouped trade or shared wallet bit");
+            int firstId = valid.Length - 4 * msg.TradeItems.Length;
+            void Reject(string reason, Action<byte[]> corrupt)
+            {
+                var bytes = (byte[])valid.Clone();
+                corrupt(bytes);
+                if (Decode(bytes) != null) failures.Add("WalletDelta accepted " + reason);
+            }
+            Reject("a duplicate item", b => Array.Copy(b, firstId, b, firstId + 4, 4));
+            Reject("an empty item", b => Array.Clear(b, firstId, 4));
+            Reject("an invalid direction", b => b[firstId - 1] = 2);
+            Reject("a missing operation key", b => Array.Clear(b, firstId - 17, 16));
+            Reject("a mismatched count", b => b[firstId - 19]++);
+            if (Decode(valid.Concat(new byte[] { 1 }).ToArray()) != null)
+                failures.Add("WalletDelta accepted trailing data");
         }
 
         private static int Main(string[] args)
@@ -620,8 +691,9 @@ namespace ProtocolSmoke
             NativeWaterProjectionTests.Run(failures);
             DeckChartEditRetryTests.Run(failures);
             NativeShelfCheckoutWireTests.Run(failures);
+            TestWalletTradeWire(failures);
             int wireVersion = Protocol.Version;
-            if (wireVersion != 151) failures.Add("the WorldServer protocol is 151");
+            if (wireVersion != 152) failures.Add("the WorldServer protocol is 152");
             TestDeckFenceAndAnchorWire(failures);
             TestLegacyCharacterWire(failures);
             DedicatedProtocol143Tests.Run(failures);
@@ -951,6 +1023,8 @@ namespace ProtocolSmoke
                 new MoneyTransferMsg { FromNetId = 0x12345678, ToNetId = 0x87654321, Currency = 3, Amount = 1250, Returned = true },
                 new WalletStateMsg { Shared = true, AckSeq = 0x01020304, Currency = new[] { 120, 0, -5, 99999 } },
                 new WalletDeltaMsg { Seq = 0x0A0B0C0D, Delta = new[] { -30, 0, 0, 12 } },
+                new WalletDeltaMsg { Seq = 7, Delta = new[] { 30, 0, 0, 0 }, Sale = true,
+                    TradeId = Guid.NewGuid(), TradeItems = new uint[] { 4300, 4311 } },
                 new FinancedCargoMsg { Enabled = true, InstanceIds = new[] { 1001, 927381, int.MaxValue } },
                 new OfficeStateMsg { Data = new byte[] { 1, 2, 0, 255, 7 } },
                 new OfficeStateMsg { Data = Array.Empty<byte>() },

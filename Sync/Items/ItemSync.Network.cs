@@ -565,6 +565,7 @@ namespace SailwindCoop.Sync
                     CancelPendingDynamic(item);
                     var previous = _consumingItem;
                     _consumingItem = item;
+                    if (msg.WalletTrade) MarkWalletTrade(item, true);
                     try { item.DestroyItem(); }
                     catch (Exception ex) { Plugin.Logger.LogWarning("[ItemSync] Consume destroy: " + ex.Message); }
                     finally { _consumingItem = previous; }

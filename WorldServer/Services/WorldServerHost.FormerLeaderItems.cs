@@ -104,6 +104,7 @@ namespace SailwindCoop.WorldServer
             public FormerLeaderItemCut Item;
             public uint Id;
             public ItemStateMsg State; // null for removal
+            public DespawnObjectMsg Removal;
             public long DeadlineMs, ReceiveOrder;
         }
 
@@ -139,6 +140,10 @@ namespace SailwindCoop.WorldServer
         private bool HasFormerLeaderItemBarrier(FormerLeaderCut cut, ItemRecord row)
         {
             if (!cut.Repeated) return true;
+            // A departing leader's own held shop sale is bound to their player identity,
+            // never a stale vessel pose from an earlier tenure.
+            if (row != null && row.Placement == ItemPlacementKind.PlayerHand && row.HolderPlayerId == cut.Former.PlayerId)
+                return true;
             // Raw ItemState and DespawnObject have no producer epoch. On a
             // second/later demotion, a packet may still be from the first
             // tenure. Only a new matched Ready on the same ordered lane drains
@@ -178,8 +183,10 @@ namespace SailwindCoop.WorldServer
                         if (cut.Repeated && HasFormerLeaderQueueBarrier(former, old, vessel)) cut.ReadyBoats.Add(boat);
                     }
                 foreach (var row in Database.Items.Values)
-                    if (row != null && IsUnheldFormerLeaderItem(row) && IsItemInBubbleScope(row, old) &&
-                        HasFormerLeaderItemBarrier(cut, row))
+                    if (row != null &&
+                        (IsUnheldFormerLeaderItem(row) ||
+                         (row.Placement == ItemPlacementKind.PlayerHand && row.HolderPlayerId == former.PlayerId)) &&
+                        IsItemInBubbleScope(row, old) && HasFormerLeaderItemBarrier(cut, row))
                         cut.Items[row.ItemId] = new FormerLeaderItemCut { Row = row.Clone() };
                 _formerLeaderCuts[former] = cut;
             }
@@ -235,13 +242,18 @@ namespace SailwindCoop.WorldServer
                 !vessel.IsStored && previous.Vessel == vessel.VesselId && previous.Generation == vessel.Generation;
         }
 
+        private static bool IsFormerLeaderHeldSale(FormerLeaderCut cut, ItemRecord row, DespawnObjectMsg removal) =>
+            removal != null && removal.WalletTrade &&
+            row.Placement == ItemPlacementKind.PlayerHand && row.HolderPlayerId == cut.Former.PlayerId;
+
         private bool IsCurrentFormerLeaderItem(FormerLeaderCut cut, ItemRecord row)
         {
             for (int depth = 0; row != null && depth < 8; depth++)
             {
                 if (!cut.Items.TryGetValue(row.ItemId, out var entry) || entry.Changed ||
                     !SameFormerLeaderRow(entry.Row, row)) return false;
-                if (row.VesselId != System.Guid.Empty && (!Database.Vessels.TryGetValue(row.VesselId, out var anchor) ||
+                if (row.Placement != ItemPlacementKind.PlayerHand &&
+                    row.VesselId != System.Guid.Empty && (!Database.Vessels.TryGetValue(row.VesselId, out var anchor) ||
                     !IsCurrentFormerLeaderBoat(cut, anchor.BoatIndex))) return false;
                 if (row.ParentItemId == 0) return true;
                 Database.Items.TryGetValue(row.ParentItemId, out row);
@@ -307,6 +319,8 @@ namespace SailwindCoop.WorldServer
             if (id <= 0 || !reader.EndOfData || !cut.Items.TryGetValue((uint)id, out var entry) || entry.Changed) return true;
             if (state != null)
             {
+                // Held items captured for shopkeeper sales may only settle as WalletTrade despawns.
+                if (entry.Row.Placement == ItemPlacementKind.PlayerHand) return true;
                 uint revision = System.Math.Max(1u, state.Revision);
                 var previousPose = entry.Row.LastLoosePose;
                 if (entry.MoveSeen || entry.RemovalSeen || state.HolderNetId != 0 || state.InventorySlot >= 0 ||
@@ -321,10 +335,13 @@ namespace SailwindCoop.WorldServer
             }
             else
             {
+                var dso = message as DespawnObjectMsg;
+                if (entry.Row.Placement == ItemPlacementKind.PlayerHand && (dso == null || !dso.WalletTrade)) return true;
                 if (entry.RemovalSeen) return true;
                 entry.RemovalSeen = true;
             }
             var late = new FormerLeaderMutation { Cut = cut, Item = entry, Id = (uint)id, State = state,
+                Removal = message as DespawnObjectMsg,
                 DeadlineMs = nowMs + FormerLeaderDeckWaitMs, ReceiveOrder = ++_formerLeaderReceiveOrder };
             if ((_formerLeaderMutations.Exists(m => m.Cut == cut) || !TryApplyFormerLeaderMutation(late)) &&
                 _formerLeaderMutations.Count < MaxFormerLeaderSpawns)
@@ -339,7 +356,8 @@ namespace SailwindCoop.WorldServer
             // leadership lease or a newer accepted item observation.
             if (late.Item.Changed || cut.Former.Routing.IsBubbleLeader || cut.Former.LostLeaderAtMs != cut.LostAtMs ||
                 !_formerLeaderCuts.TryGetValue(cut.Former, out var currentCut) || currentCut != cut ||
-                !Database.Items.TryGetValue(late.Id, out var row) || !IsUnheldFormerLeaderItem(row) ||
+                !Database.Items.TryGetValue(late.Id, out var row) ||
+                (!IsUnheldFormerLeaderItem(row) && !(late.State == null && IsFormerLeaderHeldSale(cut, row, late.Removal))) ||
                 !IsCurrentFormerLeaderItem(cut, row)) return true;
             var st = late.State;
             if (st != null && late.Item.CommittedFinalOrder != 0 && System.Math.Max(1u, st.Revision) <= row.ItemRevision &&
@@ -360,8 +378,10 @@ namespace SailwindCoop.WorldServer
             if (bubble == null || bubble.LeaderNetId == 0 || !_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leader)) return true;
             if (st == null)
             {
-                var remove = new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)late.Id };
-                if (!HandleBubbleLeaderDespawnObject(bubble, remove, durableFormerLeader: true)) return true;
+                // Ordinary removals need their own WAL entry. Sales are durable
+                // only together with the seller's matching wallet change.
+                var remove = late.Removal;
+                if (!HandleBubbleLeaderDespawnObject(bubble, remove, durableFormerLeader: !remove.WalletTrade)) return true;
                 MarkFormerLeaderItemChanged(late.Id);
                 foreach (uint netId in bubble.MemberNetIds)
                     if (_sessionsByNetId.TryGetValue(netId, out var peer)) SendItemMessageToPeer(peer, remove, null);

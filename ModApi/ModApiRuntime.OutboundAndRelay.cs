@@ -162,8 +162,9 @@ namespace SailwindCoop.ModApi
             out byte[] value,
             out uint revision)
         {
-            if (scope == ModStateScope.Vessel && vesselId == Guid.Empty && boatIndex != 0 && boatIndex != BoatLocator.NoBoat)
-                TryResolveVesselId(boatIndex, out vesselId);
+            if (scope == ModStateScope.Vessel && vesselId == Guid.Empty && boatIndex != 0 && boatIndex != BoatLocator.NoBoat &&
+                TryResolveVesselId(boatIndex, out Guid mappedId))
+                vesselId = mappedId;
             if (scope == ModStateScope.Vessel && (boatIndex == 0 || boatIndex == BoatLocator.NoBoat) && vesselId != Guid.Empty)
                 boatIndex = ResolveBoatIndex(vesselId, 0);
 

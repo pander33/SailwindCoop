@@ -60,6 +60,9 @@ namespace SailwindCoop.Sync
                         MarketSync.Instance.BeginTrade();
                         __state.VanillaMarketTrade = true;
                     }
+                    if (SessionGateway.IsDedicatedPlaying && SessionGateway.IsBubbleLeader())
+                        __state.Capture = CargoTradeCapture.Begin(
+                            string.Equals(__args[1]?.ToString(), "Buy", StringComparison.Ordinal), true, hosting: true);
                     return true;
                 }
                 if (!ItemSync.Instance.CanQueueCargoTrade)

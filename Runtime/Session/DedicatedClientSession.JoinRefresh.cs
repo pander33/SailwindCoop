@@ -386,6 +386,9 @@ namespace SailwindCoop.Runtime
             Guid crew = LatestCrewRoster?.CrewId ?? refresh.Player?.CrewId ?? Guid.Empty;
             HouseOwnershipSync.ApplyFromBootstrap(refresh, crew);
             SailwindCoop.ModApi.ModApiRuntime.SeedDedicatedBootstrapVessels(refresh);
+            // Resolve moves first so removing a vacated index keeps the GUID's revisions.
+            foreach (ushort removedBoat in plan.Removed)
+                SailwindCoop.ModApi.ModApiRuntime.OnDedicatedVesselRemoved(removedBoat, Guid.Empty);
             return plan;
         }
 

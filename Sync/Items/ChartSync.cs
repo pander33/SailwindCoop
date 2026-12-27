@@ -127,6 +127,12 @@ namespace SailwindCoop.Sync
             if (!ItemOwnership.IsPublicOrdinary(doc.Id)) return true;
             if (!LocalDeck(doc,out var f)) { if (!ItemSync.Instance.IsPotentialDeckChart(MapRootOf(doc.Map)))return true; DeckWaitNotice(); return false; }
             if (doc.Deck?.Accepted!=null && LocalWitness(f,doc.Deck.Accepted)) return true;
+            // OnActivate edits the chart. Viewing the native map needs no activation.
+            if (doc.Deck?.Oversized != null && LocalWitness(f, doc.Deck.Oversized))
+            {
+                OversizedNotice();
+                return false;
+            }
             PollDeck(doc); DeckWaitNotice(); return false;
         }
         internal static Dictionary<object, ChartMark> Capture(MapChart map)

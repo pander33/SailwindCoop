@@ -724,7 +724,10 @@ namespace SailwindCoop.WorldServer
             // Mission cargo and what comes out of a crate are not bought.
             if (isNew && sp.Sold && !sp.IsBaselineItem && !sp.StarterItem && rec.MissionIndex < 0 &&
                 rec.Placement != ItemPlacementKind.Container)
+            {
+                rec.UnpaidPurchase = sp.WalletTrade;
                 ObserveTradeItem(stateBubble, iid, sale: false, wallNowMs);
+            }
             if (rec.Placement != ItemPlacementKind.PlayerHand || rec.HolderPlayerId != previousHand)
                 ForgetPublicHandSample(previousHand, iid);
             if (rec.Placement == ItemPlacementKind.PlayerHand && sp.Sold)
@@ -817,6 +820,7 @@ namespace SailwindCoop.WorldServer
                 {
                     bool sellable = rec.MissionIndex < 0 && rec.Placement != ItemPlacementKind.Container &&
                         rec.Placement != ItemPlacementKind.Tombstone;
+                    if (sellable && dso.WalletTrade) rec.BeforeSale = rec.Clone();
                     rec.Placement = ItemPlacementKind.Tombstone;
                     rec.TombstoneReason = "BubbleDespawn";
                     rec.LifecycleRevision++;

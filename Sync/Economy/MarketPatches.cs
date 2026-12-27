@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
 using SailwindCoop.Net;
@@ -202,16 +203,48 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static void BeginVanillaTrade(out bool __state)
+        private sealed class VanillaTrade
         {
-            __state = false;
+            internal VanillaTrade Previous;
+            internal int[] Wallet;
+            internal bool Sale;
+            internal readonly List<ShipItem> Items = new List<ShipItem>();
+            internal readonly List<int> Ids = new List<int>();
+            internal readonly List<int> Prefabs = new List<int>();
+        }
+
+        [ThreadStatic] private static VanillaTrade _active;
+
+        // SpawnGood and DestroyItem may run before EconomyUI writes the price. Wait for
+        // the final balance before publishing a lifecycle that requires a wallet receipt.
+        internal static bool TryRecordWarehouseItem(ShipItem item, int id, bool sale, int prefab = 0)
+        {
+            var trade = _active;
+            if (trade?.Wallet == null || trade.Sale != sale || CargoTradeCapture.Active) return false;
+            if (trade.Items.Exists(other => ReferenceEquals(other, item))) return true;
+            trade.Items.Add(item);
+            trade.Ids.Add(id);
+            trade.Prefabs.Add(prefab);
+            return true;
+        }
+
+        private static void BeginVanillaTrade(MethodBase __originalMethod, out VanillaTrade __state)
+        {
+            __state = null;
             try
             {
                 if (EconomyOverhaulCompat.MarketsOn || InteractionContext.Suppressed) return;
                 var sync = MarketSync.Instance;
                 if (sync == null) return;
+                var trade = new VanillaTrade { Previous = _active };
+                if (__originalMethod.DeclaringType == typeof(EconomyUI) && SessionGateway.IsDedicatedPlaying &&
+                    !AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo && !CargoTradeCapture.Active)
+                {
+                    trade.Wallet = (int[])PlayerGold.currency?.Clone();
+                    trade.Sale = __originalMethod.Name == nameof(EconomyUI.SellGood);
+                }
                 sync.BeginTrade();
-                __state = true;
+                _active = __state = trade;
             }
             catch (Exception e)
             {
@@ -219,14 +252,21 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static Exception EndVanillaTrade(Exception __exception, bool __state)
+        private static Exception EndVanillaTrade(Exception __exception, VanillaTrade __state)
         {
             try
             {
-                if (!__state) return __exception;
-                var sync = MarketSync.Instance;
-                if (sync == null) return __exception;
-                sync.EndTrade();
+                if (__state == null || _active != __state) return __exception;
+                _active = __state.Previous;
+                try
+                {
+                    if (__state.Items.Count == 0) return __exception;
+                    var items = __state.Items.ToArray();
+                    if (__state.Sale)
+                        WalletSync.PublishCargoSales(__state.Wallet, items, __state.Ids.ToArray(), __state.Prefabs.ToArray());
+                    else WalletSync.PublishCargoPurchases(__state.Wallet, items);
+                }
+                finally { MarketSync.Instance?.EndTrade(); }
             }
             catch (Exception e)
             {

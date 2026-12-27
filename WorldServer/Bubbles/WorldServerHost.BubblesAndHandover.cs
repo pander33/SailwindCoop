@@ -371,6 +371,17 @@ namespace SailwindCoop.WorldServer
 
             if (!IsReasonablePos(realPos))
                 return PoseResult.Rejected;
+            // Scene streaming can outlast the ordinary teleport guard.
+            if (session.AwaitingPanelLanding)
+            {
+                // The first shore snapshots are unreliable. After the guard, a validated
+                // nearby boat pose also proves arrival if the player already boarded.
+                if ((state.Frame != CoordFrame.World && session.PendingTeleportGuardUntilMs > 0 &&
+                     CurrentLogicMs() <= session.PendingTeleportGuardUntilMs) ||
+                    (realPos - session.PendingTeleportTargetPos).sqrMagnitude > 400f * 400f)
+                    return PoseResult.Rejected;
+                session.AwaitingPanelLanding = false;
+            }
             if (session.PendingTeleportVesselId != Guid.Empty)
             {
                 if (CurrentLogicMs() > session.PendingTeleportGuardUntilMs)
@@ -525,9 +536,10 @@ namespace SailwindCoop.WorldServer
                     RttP95Ms = p95,
                     JitterMs = s.JitterMs,
                     LossRate = s.LossRate,
-                    IsLoadingOrTeleporting = s.Stage != PeerJoinStage.Playing || s.PendingTeleportVesselId != Guid.Empty,
-                    CannotLead = RequiresScopedAuthorityV1 && (!s.ScopedGrantSent ||
-                        s.Stage != PeerJoinStage.Playing || nowMs < s.ScopedLeaseBackoffUntilMs),
+                    IsLoadingOrTeleporting = s.Stage != PeerJoinStage.Playing || s.IsRelocating,
+                    CannotLead = (RequiresScopedAuthorityV1 && (!s.ScopedGrantSent ||
+                        s.Stage != PeerJoinStage.Playing || nowMs < s.ScopedLeaseBackoffUntilMs)) ||
+                        s.AwaitingPanelLanding,
                     DegradedHost = s.DegradedHost,
                     SettlingAfterJoin = s.Stage == PeerJoinStage.Playing && s.JoinedPlayingAtMs != 0 && (nowMs - s.JoinedPlayingAtMs) < 5000L,
                 });
@@ -576,28 +588,28 @@ namespace SailwindCoop.WorldServer
             double currentGameHours = ModStateStore.TotalGameHours(Database.GameDay, Database.TimeOfDay);
             var wokenVesselInfoByBoat = new Dictionary<ushort, double[]>();
 
-            // Apply updated Parked vs Prewarming vs Simulated vessel states
-            for (int i = 0; i < step.ParkedBoatIndices.Count; i++)
+            // Apply updated Parked vs Prewarming vs Simulated vessel states through one
+            // transition helper so lease revocation, handover cancel, and parked-time
+            // accounting stay identical across every Simulated -> non-Simulated path.
+            void TransitionVesselToUnsimulated(ushort boatIndex, VesselSimState targetState)
             {
-                if (RequiresScopedAuthorityV1)
+                if (RequiresScopedAuthorityV1) ForgetScopedLease(boatIndex);
+                Handovers.CancelBoat(boatIndex);
+                if (!Database.TryGetVesselByBoatIndex(boatIndex, out VesselRecord vr) || vr == null) return;
+                vr.AssignedBubbleId = 0;
+                if (vr.SimState != targetState)
                 {
-                    ForgetScopedLease(step.ParkedBoatIndices[i]);
-                    Handovers.CancelBoat(step.ParkedBoatIndices[i]);
-                }
-                if (Database.TryGetVesselByBoatIndex(step.ParkedBoatIndices[i], out VesselRecord vr))
-                {
-                    vr.AssignedBubbleId = 0;
-                    if (vr.SimState != VesselSimState.Parked)
+                    vr.SimState = targetState;
+                    if (vr.ParkedAtUtcMs == 0L && (ModApi == null || !ModApi.HasParkedVessel(vr.VesselId)))
                     {
-                        vr.SimState = VesselSimState.Parked;
-                        if (vr.ParkedAtUtcMs == 0L && (ModApi == null || !ModApi.HasParkedVessel(vr.VesselId)))
-                        {
-                            vr.ParkedAtUtcMs = wallNowMs;
-                            ModApi?.RecordVesselParked(vr.VesselId, currentGameHours);
-                        }
+                        vr.ParkedAtUtcMs = wallNowMs;
+                        ModApi?.RecordVesselParked(vr.VesselId, currentGameHours);
                     }
                 }
             }
+
+            for (int i = 0; i < step.ParkedBoatIndices.Count; i++)
+                TransitionVesselToUnsimulated(step.ParkedBoatIndices[i], VesselSimState.Parked);
 
             var prewarmingBoats = new HashSet<ushort>();
             for (int b = 0; b < step.Bubbles.Count; b++)
@@ -606,14 +618,8 @@ namespace SailwindCoop.WorldServer
                     prewarmingBoats.Add(step.Bubbles[b].PrewarmBoatIndices[p]);
             }
             foreach (ushort pBoat in prewarmingBoats)
-            {
-                if (Database.TryGetVesselByBoatIndex(pBoat, out VesselRecord vr) &&
-                    !step.BoatToBubbleId.ContainsKey(pBoat))
-                {
-                    vr.AssignedBubbleId = 0;
-                    vr.SimState = VesselSimState.Prewarming;
-                }
-            }
+                if (!step.BoatToBubbleId.ContainsKey(pBoat))
+                    TransitionVesselToUnsimulated(pBoat, VesselSimState.Prewarming);
 
             var coldWakeManifestsByBubbleId = new Dictionary<uint, List<VesselManifestDto>>();
             for (int b = 0; b < step.Bubbles.Count; b++)
@@ -630,6 +636,10 @@ namespace SailwindCoop.WorldServer
                         {
                             ModApi.ClearVesselParked(vr.VesselId, currentGameHours, wallNowMs, out double elapsedGameHours, out double elapsedRealSec);
                             wokenVesselInfoByBoat[boatIdx] = new[] { elapsedGameHours, elapsedRealSec };
+                        }
+                        else if (!wasSimulated)
+                        {
+                            vr.ParkedAtUtcMs = 0L;
                         }
                         if (!wasSimulated && !Handovers.HasActiveHandover(boatIdx))
                         {
@@ -649,12 +659,6 @@ namespace SailwindCoop.WorldServer
                          ongoing.NewEpoch != bubble.BubbleEpoch || retained.HasValue && !stillRetained);
                     bool missingScopedLease = RequiresScopedAuthorityV1 && ongoing == null &&
                         vr != null && !ScopedLeaseStillOwns(vr, bubble);
-                    if (RequiresScopedAuthorityV1 && bubble.LeaderNetId == 0u)
-                    {
-                        ForgetScopedLease(boatIdx);
-                        Handovers.CancelBoat(boatIdx);
-                        continue;
-                    }
                     if (bubble.LeaderNetId != 0u &&
                         (missingScopedLease || replacingHandover || oldLeader != 0u && oldLeader != bubble.LeaderNetId))
                     {

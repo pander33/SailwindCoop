@@ -74,7 +74,8 @@ namespace SailwindCoop.Net
         //      and leader SimWaveYmm on BoatState/FarBoatState for distant LOD-5 visual parity.
         // 151: CrewRosterState.PassOutRecoverToPort toggle, RecoverVesselRequest ModePlayerAndVesselAboard,
         //      and VesselLifecycleState recovery flags + destination port index.
-        public const int Version = 151; // Dedicated / EmbeddedHost.
+        // 152: WalletDelta names the exact legacy trade and its items. Lifecycle flags distinguish pending wallet trades.
+        public const int Version = 152; // Dedicated / EmbeddedHost.
         internal const int DedicatedFieldsVersion = 143;
         /// <summary>Can this build join an advertised host? Only a WorldServer of the same version.</summary>
         internal static bool CanJoinAdvertised(int version, bool worldServer) => worldServer && version == Version;

@@ -198,8 +198,8 @@ namespace SailwindCoop.WorldServer
                 if (ticket.Player == actor.PlayerId) return false;
             if (_nativeSocketTickets.Count >= MaxLampTickets || HasPendingFittingRefit(vessel, nowMs) ||
                 BlocksPendingNativeLampEndpoint(intent.Hook) || BlocksPendingNativeLampEndpoint(intent.Item) ||
-                !Database.Items.TryGetValue(intent.Item, out var item) || item == null ||
-                !Database.Items.TryGetValue(intent.Hook, out var hook) || hook == null ||
+                !Database.Items.TryGetValue(intent.Item, out var item) || item == null || item.UnpaidPurchase ||
+                !Database.Items.TryGetValue(intent.Hook, out var hook) || hook == null || hook.UnpaidPurchase ||
                 !LampActorReach(actor, vessel, hook, nowMs))
                 return false;
             var change = new NativeLampSocketChange(intent.Action, intent.Vessel, intent.Generation,

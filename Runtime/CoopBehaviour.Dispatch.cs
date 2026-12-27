@@ -412,6 +412,10 @@ namespace SailwindCoop.Runtime
         private void HandleVesselLifecycleState(VesselLifecycleStateMsg msg)
         {
             if (msg == null) return;
+            if (Dedicated != null && msg.PoseEpoch != 0 &&
+                (msg.Kind == VesselLifecycleStateMsg.KindRecoveredVesselTeleport ||
+                 msg.Kind == VesselLifecycleStateMsg.KindVesselJoinCancelled) &&
+                !msg.AdvancesPose(Dedicated.PlayerPoseEpoch)) return;
             if (msg.Kind == VesselLifecycleStateMsg.KindRecoveredVesselTeleport && msg.Succeeded && msg.BoatIndex != 0)
             {
                 if (msg.Manifest != null && BoatGenerationBook.Session.Compare(msg.BoatIndex, msg.Manifest.Generation) == GenerationOrder.Past)
@@ -423,6 +427,12 @@ namespace SailwindCoop.Runtime
             {
                 Dedicated.PlayerPoseEpoch = msg.PoseEpoch;
                 Teleport?.StopPendingCrewJoin();
+                if (msg.IsPanelLanding)
+                {
+                    VesselRelocationRunner.Cancel();
+                    Dedicated.PendingPanelLanding = msg;
+                    return;
+                }
             }
             if (msg.Kind == VesselLifecycleStateMsg.KindVesselJoinCancelled) return;
             if (msg.Kind == VesselLifecycleStateMsg.KindRecoveredVesselTeleport && msg.RequestId >= 0x80000000u)

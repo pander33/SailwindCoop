@@ -131,7 +131,8 @@ namespace SailwindCoop.WorldServer
                 }
                 if (request.Kind == NativeRescueRequest.Prepare)
                 {
-                    bool allowed = !state.WaitingForShore && !state.HoldingWallet;
+                    if (s.PendingWalletDeltas.Count != 0) EconomyService.DrainWalletDeltas(s, utc);
+                    bool allowed = !state.WaitingForShore && !state.HoldingWallet && s.PendingWalletDeltas.Count == 0;
                     if (_nativeRescueIntents.TryReadPending(actor.PlayerId, request.Epoch, request.Id, logic,
                         out Guid ticket, out var frozen))
                     {
@@ -166,7 +167,9 @@ namespace SailwindCoop.WorldServer
                     else SendNativeRescueReply(s, request, NativeRescueResult.Refused);
                     return true;
                 }
+                if (s.PendingWalletDeltas.Count != 0) EconomyService.DrainWalletDeltas(s, utc);
                 if (request.Kind == NativeRescueRequest.Status || state.WaitingForShore || state.HoldingWallet ||
+                    s.PendingWalletDeltas.Count != 0 ||
                     !_nativeRescueIntents.TryConsume(actor.PlayerId, request.Epoch, request.Id, logic, out var accepted))
                 {
                     SendNativeRescueReply(s, request, NativeRescueResult.Unknown);

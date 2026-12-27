@@ -239,6 +239,9 @@ namespace SailwindCoop.WorldServer
                 _prevNodeBubble.Clear();
                 _prevBubbles.Clear();
                 _splitTimersMs.Clear();
+                _prevPrewarmPairs.Clear();
+                _prevHorizonPairs.Clear();
+                _prevAwakeBoats.Clear();
                 return result;
             }
 
@@ -278,6 +281,7 @@ namespace SailwindCoop.WorldServer
             }
 
             var uf = new UnionFind(totalNodes);
+            UnionFind linkedBoats = null;
             var hardConnectedPairs = new HashSet<PairKey>();
 
             // 1. Apply hard dependency edges (player aboard boat, tow/mooring, thrown item, handover, drydock)
@@ -310,6 +314,7 @@ namespace SailwindCoop.WorldServer
                         vesselIndexByBoat.TryGetValue(edge.BoatIndexB, out int nB))
                     {
                         uf.Union(nA, nB);
+                        (linkedBoats ?? (linkedBoats = new UnionFind(vCount))).Union(nA - pCount, nB - pCount);
                         hardConnectedPairs.Add(PairKey.Create(nodes[nA].StableKey, nodes[nB].StableKey));
                     }
                 }
@@ -428,81 +433,6 @@ namespace SailwindCoop.WorldServer
                 else compVessels[root].Add(nodes[i].VesselInputIndex);
             }
 
-            // Determine Parked vs Awake for 0-player vessel components (Prewarm ring 2400/2800 m keeps vessels awake)
-            var newAwakeBoats = new HashSet<ushort>();
-            for (int r = 0; r < compRoots.Count; r++)
-            {
-                int root = compRoots[r];
-                List<int> cp = compPlayers[root];
-                List<int> cv = compVessels[root];
-
-                if (cp.Count == 0 && cv.Count > 0)
-                {
-                    bool nearAnyPlayer = false;
-                    for (int vi = 0; vi < cv.Count && !nearAnyPlayer; vi++)
-                    {
-                        var ves = vessels[cv[vi]];
-                        float wakeThreshold = _prevAwakeBoats.Contains(ves.BoatIndex) ? PrewarmExitMeters : PrewarmEnterMeters;
-                        float wakeSq = wakeThreshold * wakeThreshold;
-                        for (int pi = 0; pi < pCount; pi++)
-                        {
-                            if ((players[pi].RealPos - ves.RealPos).sqrMagnitude <= wakeSq)
-                            {
-                                nearAnyPlayer = true;
-                                break;
-                            }
-                        }
-                    }
-
-                    if (!nearAnyPlayer)
-                    {
-                        for (int vi = 0; vi < cv.Count; vi++)
-                            result.ParkedBoatIndices.Add(vessels[cv[vi]].BoatIndex);
-                        continue;
-                    }
-                }
-
-                // If 0 players but awakened by nearby Prewarm player, attach it to nearest player component for leadership
-                if (cp.Count == 0 && cv.Count > 0)
-                {
-                    float bestSq = float.MaxValue;
-                    int bestRoot = -1;
-                    for (int vi = 0; vi < cv.Count; vi++)
-                    {
-                        Vector3 vPos = vessels[cv[vi]].RealPos;
-                        for (int or = 0; or < compRoots.Count; or++)
-                        {
-                            int candidateRoot = compRoots[or];
-                            List<int> candPlayers = compPlayers[candidateRoot];
-                            for (int pi = 0; pi < candPlayers.Count; pi++)
-                            {
-                                float sq = (players[candPlayers[pi]].RealPos - vPos).sqrMagnitude;
-                                if (sq < bestSq)
-                                {
-                                    bestSq = sq;
-                                    bestRoot = candidateRoot;
-                                }
-                            }
-                        }
-                    }
-                    if (bestRoot >= 0)
-                    {
-                        // Prewarm-awakened vessel enters target player's component only once merged, otherwise keep tracked below
-                        for (int vi = 0; vi < cv.Count; vi++)
-                            newAwakeBoats.Add(vessels[cv[vi]].BoatIndex);
-                        continue;
-                    }
-                }
-
-                for (int vi = 0; vi < cv.Count; vi++)
-                    newAwakeBoats.Add(vessels[cv[vi]].BoatIndex);
-            }
-
-            foreach (ushort b in newAwakeBoats)
-            {
-                if (!_prevAwakeBoats.Contains(b)) result.AwakenedBoatIndices.Add(b);
-            }
-
             // 4. Build active bubbles for every component containing >= 1 player
             var nextBubbles = new Dictionary<uint, ActiveBubble>();
             var usedPrevIds = new HashSet<uint>();
@@ -587,8 +517,12 @@ namespace SailwindCoop.WorldServer
                 for (int vi = 0; vi < cv.Count; vi++)
                 {
                     ClusterVesselInput v = vessels[cv[vi]];
-                    bubble.SimulatedBoatIndices.Add(v.BoatIndex);
-                    result.BoatToBubbleId[v.BoatIndex] = bubbleId;
+                    if (leaderNetId != 0)
+                    {
+                        bubble.SimulatedBoatIndices.Add(v.BoatIndex);
+                        result.BoatToBubbleId[v.BoatIndex] = bubbleId;
+                    }
+                    else bubble.PrewarmBoatIndices.Add(v.BoatIndex);
                     nextNodeBubble[nodes[pCount + cv[vi]].StableKey] = bubbleId;
                     sumPos += v.RealPos;
                 }
@@ -651,12 +585,20 @@ namespace SailwindCoop.WorldServer
 
             // 5. Compute independent visibility rings (Prewarm 2400/2800 m, Horizon 6500/7500 m)
             // using minimum distance to any player or simulated vessel inside the bubble.
+            var newAwakeBoats = new HashSet<ushort>(result.BoatToBubbleId.Keys);
             var nextPrewarmPairs = new HashSet<ulong>();
             var nextHorizonPairs = new HashSet<ulong>();
 
             for (int b = 0; b < result.Bubbles.Count; b++)
             {
                 ActiveBubble bubble = result.Bubbles[b];
+                // A component awaiting a leader is already prewarming, even beyond the ring.
+                foreach (ushort boat in bubble.PrewarmBoatIndices)
+                {
+                    newAwakeBoats.Add(boat);
+                    nextPrewarmPairs.Add(((ulong)bubble.BubbleId << 16) | boat);
+                }
+                var warmRoots = linkedBoats == null ? null : new HashSet<int>();
                 for (int vi = 0; vi < vCount; vi++)
                 {
                     ClusterVesselInput v = vessels[vi];
@@ -686,10 +628,11 @@ namespace SailwindCoop.WorldServer
                     ulong pairId = ((ulong)bubble.BubbleId << 16) | v.BoatIndex;
 
                     float prewarmCut = _prevPrewarmPairs.Contains(pairId) ? PrewarmExitMeters : PrewarmEnterMeters;
-                    if (dist <= prewarmCut)
+                    if (dist <= prewarmCut && nextPrewarmPairs.Add(pairId))
                     {
                         bubble.PrewarmBoatIndices.Add(v.BoatIndex);
-                        nextPrewarmPairs.Add(pairId);
+                        newAwakeBoats.Add(v.BoatIndex);
+                        if (linkedBoats != null) warmRoots.Add(linkedBoats.Find(vi));
                     }
 
                     float horizonCut = _prevHorizonPairs.Contains(pairId) ? HorizonExitMeters : HorizonEnterMeters;
@@ -699,6 +642,28 @@ namespace SailwindCoop.WorldServer
                         nextHorizonPairs.Add(pairId);
                     }
                 }
+                // A moored chain prewarms together. Only direct proximity earns ring hysteresis.
+                if (warmRoots != null && warmRoots.Count != 0)
+                {
+                    for (int vi = 0; vi < vCount; vi++)
+                    {
+                        ushort boat = vessels[vi].BoatIndex;
+                        if (warmRoots.Contains(linkedBoats.Find(vi)) &&
+                            !nextPrewarmPairs.Contains(((ulong)bubble.BubbleId << 16) | boat))
+                        {
+                            bubble.PrewarmBoatIndices.Add(boat);
+                            newAwakeBoats.Add(boat);
+                        }
+                    }
+                }
+            }
+
+            // Proximity alone does not keep an entire playerless component awake.
+            for (int vi = 0; vi < vCount; vi++)
+            {
+                ushort boat = vessels[vi].BoatIndex;
+                if (!newAwakeBoats.Contains(boat)) result.ParkedBoatIndices.Add(boat);
+                else if (!_prevAwakeBoats.Contains(boat)) result.AwakenedBoatIndices.Add(boat);
             }
 
             _prevNodeBubble.Clear();

@@ -15,6 +15,7 @@ namespace SailwindCoop.Sync
         {
             internal Guid World, Author;
             internal int Instance, Prefab;
+            internal bool WalletTrade; // Dispatch only. Cold profile entries go to review.
         }
 
         internal void LoadProfile(Dictionary<string, string> data, Guid? onlyWorld = null)

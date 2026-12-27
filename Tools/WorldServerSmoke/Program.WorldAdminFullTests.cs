@@ -500,7 +500,8 @@ internal static partial class Program
         var cfg = new ServerConfig { WorldId = "wa-5", Port = 0, CrewMode = "solo_teams" };
         Guid aliceId = Guid.NewGuid(), bobId = Guid.NewGuid();
         Guid transferVesselId;
-        using (var host = new WorldServerHost(world, new NullTransport(), cfg))
+        var capture = new CapturingTransport();
+        using (var host = new WorldServerHost(world, capture, cfg))
         {
             var db = host.Database;
             var alice = db.GetOrCreatePlayer(aliceId, "Alice", "");
@@ -550,16 +551,85 @@ internal static partial class Program
                 "House unclaim must clear both dictionaries");
 
             // 2. Player evacuate (non-destructive!)
-            var evPrev = host.RunPanelRpc(new Row { ["entity"] = "player", ["mode"] = "preview", ["action"] = "evacuate", ["id"] = aliceId.ToString("N"), ["port"] = 0 });
+            var session = new WorldClientSession { SessionId = 29, NetId = 2, PlayerId = aliceId, Stage = PeerJoinStage.Playing };
+            session.Routing.NetId = session.NetId;
+            host.Sessions.ById.Add(session.SessionId, session);
+            host.Sessions.ByNetId.Add(session.NetId, session);
+            host.Sessions.OnlineByPlayerId.Add(aliceId, session.SessionId);
+            var evPrev = host.RunPanelRpc(new Row { ["entity"] = "player", ["mode"] = "preview", ["action"] = "evacuate", ["id"] = aliceId.ToString("N"), ["port"] = 9 });
             string evOp = Guid.NewGuid().ToString("N");
             var evApply = host.RunPanelRpc(new Row
             {
-                ["entity"] = "player", ["mode"] = "apply", ["action"] = "evacuate", ["id"] = aliceId.ToString("N"), ["port"] = 0,
+                ["entity"] = "player", ["mode"] = "apply", ["action"] = "evacuate", ["id"] = aliceId.ToString("N"), ["port"] = 9,
                 ["operationId"] = evOp, ["fingerprint"] = SimpleJson.GetString(evPrev, "fingerprint", ""),
             });
             Assert(SimpleJson.GetBool(evApply, "applied", false), "Player evacuate must succeed");
             Assert(alice.SupportKind == SupportAnchorKind.Shore && alice.SupportVesselId == Guid.Empty && alice.Currencies[0] == 777 && alice.BeltItemIds[0] == 900,
                 "Player evacuate must move anchor to shore while preserving money & belt");
+
+            var landing = capture.Sent.Where(x => x.SessionId == session.SessionId).Select(x => x.Msg)
+                .OfType<VesselLifecycleStateMsg>().Single(m => m.IsPanelLanding);
+            Assert(landing.DestinationPortIndex == 9 && alice.LastVisitedPort == 9 &&
+                (landing.RealPos - alice.SupportPos).sqrMagnitude < 0.01f && landing.AdvancesPose(0) &&
+                !landing.AdvancesPose(landing.PoseEpoch) && !landing.AdvancesPose(landing.PoseEpoch + 1),
+                "Panel landing must carry the pier and reject duplicate and older epochs");
+            Assert(VesselLifecycleStateMsg.IsNewPoseEpoch(1, uint.MaxValue) &&
+                !VesselLifecycleStateMsg.IsNewPoseEpoch(uint.MaxValue, 1), "Epoch wrap preserves serial order");
+            foreach (var request in new uint[] { 1, 0x80000000 })
+                Assert(!new VesselLifecycleStateMsg { Kind = landing.Kind, Succeeded = true, PoseEpoch = 1,
+                    DestinationPortIndex = 9, RequestId = request }.IsPanelLanding, "Local recovery keeps its own route");
+            Assert(!new VesselLifecycleStateMsg { Kind = landing.Kind, Succeeded = true, PoseEpoch = 1,
+                DestinationPortIndex = 9, BoatIndex = 3 }.IsPanelLanding, "Passenger stays on vessel route");
+            var pose = typeof(WorldServerHost).GetMethod("UpdatePlayerPoseFromState",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var state = new PlayerStateMsg { Frame = CoordFrame.World, Pos = landing.RealPos + new Vector3(900, 0, 0) };
+            string ApplyPose() => pose.Invoke(host, new object[] { session, state }).ToString();
+            Assert(ApplyPose() == "WrongEpoch", "Pre-evacuation pose rejected");
+            session.PendingTeleportGuardUntilMs = 0;
+            state.PoseEpoch = landing.PoseEpoch;
+            Assert(ApplyPose() == "Rejected", "Loading pose rejected even after the ordinary guard expires");
+            var oldPosition = vessel.RealPos;
+            vessel.RealPos = landing.RealPos;
+            state.Frame = CoordFrame.Boat;
+            state.BoatIndex = vessel.BoatIndex;
+            state.Pos = Vector3.zero;
+            session.PendingTeleportGuardUntilMs = long.MaxValue;
+            Assert(ApplyPose() == "Rejected" && session.AwaitingPanelLanding, "Early deck frame cannot confirm landing");
+            session.PendingTeleportGuardUntilMs = 0;
+            Assert(ApplyPose() != "Rejected" && !session.AwaitingPanelLanding && session.AboardBoatIndex == vessel.BoatIndex,
+                "Boarding after lost pier snapshots must resume pose routing");
+            vessel.RealPos = oldPosition;
+
+            // Pre-Playing session evacuation must not arm AwaitingPanelLanding or send premature VesselLifecycleStateMsg.
+            session.Stage = PeerJoinStage.WaitingSpawnChoice;
+            uint epochBeforePrePlaying = session.PlayerPoseEpoch;
+            int sentBeforePrePlaying = capture.Sent.Count;
+            var prePrev = host.RunPanelRpc(new Row { ["entity"] = "player", ["mode"] = "preview", ["action"] = "evacuate", ["id"] = aliceId.ToString("N"), ["port"] = 9 });
+            var preApply = host.RunPanelRpc(new Row
+            {
+                ["entity"] = "player", ["mode"] = "apply", ["action"] = "evacuate", ["id"] = aliceId.ToString("N"), ["port"] = 9,
+                ["operationId"] = Guid.NewGuid().ToString("N"), ["fingerprint"] = SimpleJson.GetString(prePrev, "fingerprint", ""),
+            });
+            Assert(SimpleJson.GetBool(preApply, "applied", false) && !session.AwaitingPanelLanding &&
+                session.PlayerPoseEpoch == epochBeforePrePlaying &&
+                capture.Sent.Skip(sentBeforePrePlaying).All(x => !(x.Msg is VesselLifecycleStateMsg)),
+                "Pre-Playing panel evacuation updates support without arming AwaitingPanelLanding or advancing epoch");
+            session.Stage = PeerJoinStage.Playing;
+
+            var repeat = new Row { ["entity"] = "player", ["mode"] = "preview", ["action"] = "evacuate",
+                ["id"] = aliceId.ToString("N"), ["port"] = 9 };
+            string fingerprint = SimpleJson.GetString(host.RunPanelRpc(repeat), "fingerprint", "");
+            repeat["mode"] = "apply";
+            repeat["operationId"] = Guid.NewGuid().ToString("N");
+            repeat["fingerprint"] = fingerprint;
+            Assert(SimpleJson.GetBool(host.RunPanelRpc(repeat), "applied", false) && session.AwaitingPanelLanding &&
+                ApplyPose() == "WrongEpoch", "Repeat evacuation supersedes the last boarding epoch");
+            state = new PlayerStateMsg { Frame = CoordFrame.World, PoseEpoch = session.PlayerPoseEpoch, PoseSequence = 1 };
+            state.Pos = landing.RealPos;
+            Assert(ApplyPose() != "Rejected" && !session.AwaitingPanelLanding, "Pier pose confirms evacuation");
+            host.Sessions.ById.Remove(session.SessionId);
+            host.Sessions.ByNetId.Remove(session.NetId);
+            host.Sessions.OnlineByPlayerId.Remove(aliceId);
 
             // 3. Vessel transfer Alice -> Bob
             var trPrev = host.RunPanelRpc(new Row

@@ -20,6 +20,7 @@ internal static partial class Program
         Test("Mod API v5: a built-in adapter yields to a self-synchronizing or inactive mod", VerifyModApiV5AdapterYield);
         Test("Mod API v5: one player is responsible for world, place, vessel and item state", VerifyModApiV5Scopes);
         Test("Mod API v5: a state binding saves, catches up and gives way to the server", VerifyModApiV5Binding);
+        Test("Mod API: vessel state survives index changes without crossing identities", VerifyVesselMirrorIdentity);
         Test("Mod API v5: a registered mod's bindings follow the session", VerifyModApiV5BindingWiring);
         Test("Mod compatibility SDK: accepted RPC and pending cancellation survive teardown exactly once", VerifySdkRpcTerminal);
         Test("Mod compatibility SDK: teardown inside Tick cancels undispatched RPC work", VerifySdkRpcTickClose);

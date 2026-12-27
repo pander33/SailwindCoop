@@ -117,7 +117,19 @@ internal static partial class Program
             host.Database.Items[id]=new ItemRecord {ItemId=id,PrefabIndex=116,Placement=ItemPlacementKind.VesselDeck,VesselId=v.VesselId};
             Send(peer,query);Wait(()=>Received(peer,Kind.Denied)!=null,"no guest authoring from absence");
             Send(leader,query);Wait(()=>Received(leader,Kind.New)!=null,"exact fresh grant");
-            var seed=Received(leader,Kind.New).Copy(Kind.Seed);Send(leader,seed);
+            var seed=Received(leader,Kind.New).Copy(Kind.Seed);
+            int chunks = 0;
+            SendRows(seed, new ChartMark[4096], _ => chunks++);
+            Assert(chunks == 32, "4096 marks fit exactly");
+            SendRows(seed, new ChartMark[4097], _ => chunks++);
+            Assert(chunks == 32, "oversized seeds must never be truncated");
+            Send(leader, seed.Copy(Kind.Oversized));
+            Wait(() => Received(leader, Kind.Oversized) != null && Received(peer, Kind.Oversized) != null,
+                "leader and guest get read-only chart status");
+            peer.ReceivedAll.Clear();
+            Send(peer, query);
+            Wait(() => Received(peer, Kind.Oversized) != null, "late guest gets read-only status");
+            Send(leader,seed);
             Wait(()=>Received(peer,Kind.State,1)!=null,"committed empty initialization");
             var edit=Received(peer,Kind.State,1).Copy(Kind.Edit);
             edit.Marks=new[]{new ChartMark{Id=91,Point=true,X=1.5f,Y=-2.6f}};Send(peer,edit);

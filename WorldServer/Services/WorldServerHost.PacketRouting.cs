@@ -841,6 +841,9 @@ namespace SailwindCoop.WorldServer
                     if (CrestWaveRouting.IsLegacyStream(type))
                         Router.RelayBubbleBroadcast(session.Routing, stateBubble, _routingByNetId, type, payload,
                             method, excludeNetId: 0u, stampFor: UsesScopedCrestFallback);
+                    else if (type == MsgType.BoatState)
+                        Router.RelayBubbleBroadcast(session.Routing, stateBubble, _routingByNetId, type, payload,
+                            method, excludeNetId: 0u, stampFor: static peer => peer.SupportsStampedBoatState);
                     else if (ScopedItemStreams.IsState(type))
                         Router.RelayBubbleBroadcast(session.Routing, stateBubble, _routingByNetId, type, payload,
                             method, excludeNetId: 0u, stampFor: static peer => peer.SupportsScopedItemStreams);

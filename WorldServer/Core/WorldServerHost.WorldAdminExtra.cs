@@ -1003,18 +1003,33 @@ namespace SailwindCoop.WorldServer
                 if (onlineNow && host._onlineSessionByPlayerId.TryGetValue(playerId, out uint sessId) &&
                     host._sessionsById.TryGetValue(sessId, out WorldClientSession liveSess) && liveSess != null)
                 {
-                    long logicNowMs = host.CurrentLogicMs();
-                    host.ApplyPlayerShoreRecovery(player, liveSess, portEntry, shorePos, logicNowMs);
-                    host.StepClustering(logicNowMs, forceRun: true);
-                    host.BroadcastCrewRosterToAllPlaying();
-                    host._transport.SendToPeer(liveSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
+                    if (liveSess.CanAcceptLivePanelEvacuation)
                     {
-                        Kind = VesselLifecycleStateMsg.KindRecoveredVesselTeleport,
-                        PoseEpoch = liveSess.PlayerPoseEpoch,
-                        Succeeded = true,
-                        BoatIndex = 0,
-                        RealPos = shorePos,
-                    });
+                        long logicNowMs = host.CurrentLogicMs();
+                        host.ApplyPlayerShoreRecovery(player, liveSess, portEntry, shorePos, logicNowMs);
+                        liveSess.AwaitingPanelLanding = true;
+                        // Notify the client before StepClustering so relocation begins before
+                        // any new destination bubble assignment or leader election.
+                        host._transport.SendToPeer(liveSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
+                        {
+                            Kind = VesselLifecycleStateMsg.KindRecoveredVesselTeleport,
+                            PoseEpoch = liveSess.PlayerPoseEpoch,
+                            DestinationPortIndex = (short)portEntry.PortIndex,
+                            Succeeded = true,
+                            BoatIndex = 0,
+                            RealPos = shorePos,
+                        });
+                        host.StepClustering(logicNowMs, forceRun: true);
+                        host.BroadcastCrewRosterToAllPlaying();
+                    }
+                    else
+                    {
+                        // Connecting / pre-SpawnGrant session: update its routing position without
+                        // advancing PlayerPoseEpoch or setting AwaitingPanelLanding so bootstrap
+                        // lands cleanly at the evacuated port without deadlocking poses.
+                        liveSess.Routing.RealPos = shorePos;
+                        liveSess.AboardBoatIndex = 0;
+                    }
                 }
 
                 return new Row

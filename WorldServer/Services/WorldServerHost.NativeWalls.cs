@@ -107,7 +107,7 @@ namespace SailwindCoop.WorldServer
                 HasPendingFittingRefit(vessel, nowMs) ||
                 _nativeSocketTickets.ContainsKey(request) || BlocksPendingNativeLampEndpoint((uint)b.Item) ||
                 !FittingInReach(player, vessel, change.Pose.Position, nowMs) ||
-                !Database.Items.TryGetValue((uint)b.Item, out var item) || item == null ||
+                !Database.Items.TryGetValue((uint)b.Item, out var item) || item == null || item.UnpaidPurchase ||
                 !NativeWallPlacementPlanner.TryPlan(Database, player.PlayerId, b, change, item.NativeWall, out var plan) ||
                 !NativeFittingSeed.From(plan.Next, vessel, plan.NextMark.HasValue ? NativeFittingKind.Wall : NativeFittingKind.Hand,
                     plan.NextMark.HasValue ? 0u : player.NetId).IsValid)

@@ -18,7 +18,7 @@ namespace SailwindCoop.WorldServer
             lock (_txLock)
             {
                 if (id == 0 || vesselId == Guid.Empty || BlocksNativeSocketItem(id) ||
-                    !_db.Items.TryGetValue(id, out var target) || target == null ||
+                    !_db.Items.TryGetValue(id, out var target) || target == null || target.UnpaidPurchase ||
                     target.VesselId != vesselId || target.Placement != ItemPlacementKind.VesselDeck ||
                     target.ParentItemId != 0 || target.HolderPlayerId != Guid.Empty || target.SlotKey != 0 ||
                     !string.IsNullOrEmpty(target.SceneKey) || target.MissionIndex >= 0 || !target.IsSold)

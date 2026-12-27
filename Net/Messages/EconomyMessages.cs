@@ -308,11 +308,16 @@ namespace SailwindCoop.Net
         }
     }
 
-    /// <summary>Client → host: a change the client made to the shared wallet, per currency.</summary>
+    /// <summary>Local changes to a personal or shared wallet, optionally bound to one item trade.</summary>
     public sealed class WalletDeltaMsg : INetMessage
     {
         public uint Seq;
         public int[] Delta = new int[0];
+        // A wallet-only adjustment must never claim a nearby item's lifecycle.
+        public const int MaxTradeItems = 256;
+        public Guid TradeId;
+        public uint[] TradeItems = Array.Empty<uint>();
+        public bool Sale;
 
         public MsgType Type => MsgType.WalletDelta;
 
@@ -320,12 +325,43 @@ namespace SailwindCoop.Net
         {
             w.Put(Seq);
             WalletWire.Put(w, Delta);
+            if (TradeItems == null || TradeItems.Length > MaxTradeItems ||
+                (TradeItems.Length == 0) != (TradeId == Guid.Empty) || (Sale && TradeItems.Length == 0))
+                throw new InvalidOperationException("Invalid trade identity.");
+            w.Put((ushort)TradeItems.Length);
+            if (TradeItems.Length == 0) return;
+            BubbleWire.PutGuid(w, TradeId);
+            w.Put(Sale);
+            var ids = new System.Collections.Generic.HashSet<uint>();
+            foreach (uint id in TradeItems)
+            {
+                if (id == 0 || id > int.MaxValue || !ids.Add(id))
+                    throw new InvalidOperationException("Invalid trade item.");
+                w.Put(id);
+            }
         }
 
         public void Deserialize(NetDataReader r)
         {
             Seq = r.GetUInt();
             Delta = WalletWire.Get(r);
+            int count = r.GetUShort();
+            if (count > MaxTradeItems || r.AvailableBytes != (count == 0 ? 0 : 17 + 4 * count))
+                throw new FormatException("Invalid trade size.");
+            TradeId = count == 0 ? Guid.Empty : BubbleWire.ReadGuid(r);
+            TradeItems = new uint[count];
+            Sale = false;
+            if (count == 0) return;
+            byte direction = r.GetByte();
+            if (TradeId == Guid.Empty || direction > 1) throw new FormatException("Invalid trade identity.");
+            Sale = direction == 1;
+            var ids = new System.Collections.Generic.HashSet<uint>();
+            for (int i = 0; i < count; ++i)
+            {
+                uint id = r.GetUInt();
+                if (id == 0 || id > int.MaxValue || !ids.Add(id)) throw new FormatException("Invalid trade item.");
+                TradeItems[i] = id;
+            }
         }
     }
 

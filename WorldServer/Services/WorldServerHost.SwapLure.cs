@@ -77,7 +77,7 @@ namespace SailwindCoop.WorldServer
             {
                 if(msg.MessageId==Wire.StatusId||IsPaused||IsDraining||session.PendingTeleportVesselId!=Guid.Empty||session.PendingTeleportGuardUntilMs>CurrentLogicMs()||
                     !Database.Players.TryGetValue(session.PlayerId,out var player)||!Economy.CanUse(player,item)||!IsItemInBubbleScope(item,bubble)||
-                    !Database.Items.TryGetValue(q.Incoming,out var incoming)||Economy.IsBoundFreightItem(incoming)||IsManagedCarrierItem((int)q.Incoming)||
+                    !Database.Items.TryGetValue(q.Incoming,out var incoming)||incoming.UnpaidPurchase||item.UnpaidPurchase||Economy.IsBoundFreightItem(incoming)||IsManagedCarrierItem((int)q.Incoming)||
                     IsDeckAuthorityPending(itemId:item.ItemId)||IsDeckAuthorityPending(itemId:q.Incoming)||BlocksNativeLampPlacement(item.ItemId)||
                     BlocksNativeLampPlacement(q.Incoming)||IsManagedCarrierItem((int)item.ItemId)||Economy.IsBoundFreightItem(item)||
                     !TryMissionCargoWorldPos(item,out Vector3 pos)||(pos-session.Routing.RealPos).sqrMagnitude>16f) return false;

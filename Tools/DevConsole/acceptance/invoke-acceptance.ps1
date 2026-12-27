@@ -108,7 +108,10 @@ if ($CompileOnly) {
     }
     $gameAssembly = Join-Path $GameDir 'Sailwind_Data\Managed\Assembly-CSharp.dll'
     foreach ($p in $PluginDll, $DevConsoleDll, $gameAssembly) { Assert-NoReparse $p }
-    if ((Get-FileHash -LiteralPath $PluginDll).Hash -ine $manifest.pluginSha256 -or
+    # A mixed-edition run can pin a different build for an individual copy.
+    $expectedPlugin = $row.ContainsKey('pluginSha256') ? $row.pluginSha256 : $manifest.pluginSha256
+    if ($expectedPlugin -notmatch '^[0-9a-f]{64}$' -or
+        (Get-FileHash -LiteralPath $PluginDll).Hash -ine $expectedPlugin -or
         (Get-FileHash -LiteralPath $gameAssembly).Hash -ine $manifest.gameSha256) {
         throw 'Copy assemblies no longer match the run manifest.'
     }
@@ -199,7 +202,7 @@ try {
     if (!$result.ok) { throw $result.error }
     if ($Action -in 'Snapshot','Verify') {
         $result.value | Add-Member -NotePropertyName build -NotePropertyValue $manifest.commit
-        $result.value | Add-Member -NotePropertyName pluginSha256 -NotePropertyValue $manifest.pluginSha256
+        $result.value | Add-Member -NotePropertyName pluginSha256 -NotePropertyValue $expectedPlugin
     }
     if ($Action -eq 'Screenshot') {
         $clock = [Diagnostics.Stopwatch]::StartNew()

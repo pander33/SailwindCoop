@@ -301,6 +301,7 @@ namespace SailwindCoop.WorldServer
                 AtomicNativeWaterV1 = _requireAtomicNativeWater,
                 NativeWaterReceiptV3 = _requireAtomicNativeWater,
                 NativeDomainContracts = true,
+                StampedBoatState = true,
                 WorldContentScrollPresentation = session.OfferedWorldContentScrollPresentation,
                 WorldId = Database.WorldId,
                 SessionId = session.SessionId,
@@ -1276,6 +1277,7 @@ namespace SailwindCoop.WorldServer
             session.SupportsDeckHandoverFence = (hello.CoreFeatures & HelloExtClientFeatures.DeckHandoverFence) != 0;
             session.SupportsAtomicStarterSet = (hello.CoreFeatures & HelloExtClientFeatures.AtomicStarterSetV1) != 0;
             if (session.SupportsDeckHandoverFence) flags |= (uint)HelloExtServerFlags.DeckHandoverFence;
+            session.Routing.SupportsStampedBoatState = hello.StampedBoatState;
             session.Routing.SupportsScopedItemStreams = (hello.CoreFeatures & HelloExtClientFeatures.ScopedItemStreamsV1) != 0;
             session.SupportsWorldContentScrollPresentation = session.OfferedWorldContentScrollPresentation &&
                 (flags & (uint)HelloExtServerFlags.WorldContent) != 0 && hello.RequestsWorldContentScrollPresentation;
@@ -1366,6 +1368,7 @@ namespace SailwindCoop.WorldServer
             GrantCoopGuideBeltBeforeBootstrap(session);
             GrantWorldContentStarterBeltBeforeBootstrap(session);
             session.Stage = PeerJoinStage.LoadingBootstrap;
+            session.ClearRelocationState();
             session.LoadingStartedMs = nowMs;
             session.CatchUpQueue.Clear();
 
@@ -2104,6 +2107,7 @@ namespace SailwindCoop.WorldServer
 
             if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr))
             {
+                session.ClearRelocationState();
                 session.AboardBoatIndex = pr.SupportKind == SupportAnchorKind.Vessel ? pr.SupportBoatIndex : (ushort)0;
                 session.Routing.RealPos = ResolveInitialSessionWorldPos(pr, session.SupportsInteractiveSpawn);
             }

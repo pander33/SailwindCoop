@@ -258,6 +258,7 @@ internal static partial class Program
         Test("Vanilla export checkpoint preserves private mod data and authoritative rates", () => TestVanillaExportStateCheckpoint(tempRoot));
         Test("Ephemeral shops, forage and doors survive a checkpoint restart", () => TestEphemeralWorldCheckpoint(tempRoot));
         Test("WorldServer replays collected forage cooldowns without creating items", () => TestWorldServerForage(tempRoot));
+        Test("Sleep completion events", () => TestSleepCompletionEvents(tempRoot));
         Test("WorldServer owns sleep across awake joins, departures, and pending crew invitations", () => TestWorldServerSleepAdmission(tempRoot));
         Test("WorldServer preserves absolute house door targets through ordinary scoped join and checkpoint", () => TestWorldServerHouseDoors(tempRoot));
         Test("D4-1 Verified Steam account blacklist is separated from native UDP and passcode", TestVerifiedSteamAdmission);
@@ -795,6 +796,7 @@ internal static partial class Program
             }
             if (args.Contains("--worldserver-sleep-only"))
             {
+                Test("Sleep completion events", () => TestSleepCompletionEvents(tempRoot));
                 Test("WorldServer owns sleep across awake joins, departures, and pending crew invitations", () => TestWorldServerSleepAdmission(tempRoot));
                 return _failed == 0 ? 0 : 1;
             }
@@ -806,6 +808,7 @@ internal static partial class Program
             }
             if (args.Contains("--player-pose-routing-only"))
             {
+                Test("Online panel evacuation and player persistence", () => TestStage5HousesPlayersTransferAndDice(tempRoot));
                 RunWorldServerPlayerPoseRouting(tempRoot);
                 return _failed == 0 ? 0 : 1;
             }

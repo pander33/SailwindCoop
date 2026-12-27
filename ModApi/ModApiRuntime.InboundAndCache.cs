@@ -273,8 +273,13 @@ namespace SailwindCoop.ModApi
                 {
                     ModStateDeltaEntry e = asm.Entries[i];
                     if (e == null) continue;
-                    if (e.Scope == ModStateScope.Vessel && e.EntityUInt > 0 && e.EntityUInt <= ushort.MaxValue)
-                        affectedBoats.Add((ushort)e.EntityUInt);
+                    if (e.Scope == ModStateScope.Vessel)
+                    {
+                        if (!TryResolveVesselDeltaBoatLocked(e, out ushort resolvedBoat, registerIfNew: false))
+                            continue;
+                        if (resolvedBoat != 0 && resolvedBoat != BoatLocator.NoBoat)
+                            affectedBoats.Add(resolvedBoat);
+                    }
                     ApplyDeltaEntryLocked(e, isBaseline: true);
                 }
 
@@ -454,6 +459,20 @@ namespace SailwindCoop.ModApi
 
         // ---- Internal State Cache Helpers (locked by Sync) -----------------
 
+        private static bool TryResolveVesselDeltaBoatLocked(ModStateDeltaEntry e, out ushort boatIdx, bool registerIfNew)
+        {
+            boatIdx = 0;
+            if (EntityBridge.IsRetired(e.EntityGuid)) return false;
+            boatIdx = EntityBridge.ResolveBoatIndex(e.EntityGuid, (ushort)Math.Min(ushort.MaxValue, e.EntityUInt));
+            if (e.EntityGuid != Guid.Empty && boatIdx != BoatLocator.NoBoat && boatIdx != 0)
+            {
+                if (EntityBridge.TryResolveVesselId(boatIdx, out Guid current) && current != e.EntityGuid)
+                    return false; // A late delta cannot replace a lifecycle registration.
+                if (registerIfNew) EntityBridge.RegisterVessel(boatIdx, e.EntityGuid);
+            }
+            return true;
+        }
+
         private static ModStateChangeEvent? ApplyDeltaEntryLocked(ModStateDeltaEntry e, bool isBaseline, bool enqueueCallback = true)
         {
             if (Endpoints.TryApplySystemStateEntry(e, out uint dirPeerNetId, out int dirChange))
@@ -473,12 +492,8 @@ namespace SailwindCoop.ModApi
                 return null;
 
             ushort boatIdx = 0;
-            if (e.Scope == ModStateScope.Vessel)
-            {
-                boatIdx = EntityBridge.ResolveBoatIndex(e.EntityGuid, (ushort)Math.Min(ushort.MaxValue, e.EntityUInt));
-                if (e.EntityGuid != Guid.Empty && boatIdx != BoatLocator.NoBoat && boatIdx != 0)
-                    EntityBridge.RegisterVessel(boatIdx, e.EntityGuid);
-            }
+            if (e.Scope == ModStateScope.Vessel && !TryResolveVesselDeltaBoatLocked(e, out boatIdx, registerIfNew: true))
+                return null;
 
             ModStateChangeEvent? changeEv = ModStateMirror.ApplyDeltaToCache(handle.StateCache, e, boatIdx, isBaseline);
             if (changeEv.HasValue && enqueueCallback)

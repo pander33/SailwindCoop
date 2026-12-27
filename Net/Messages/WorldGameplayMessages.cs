@@ -296,6 +296,13 @@ namespace SailwindCoop.Net
         // Only set for the transitioning player, including partial recovery (boat left behind).
         public uint PoseEpoch;
 
+        internal bool IsPanelLanding => Kind == KindRecoveredVesselTeleport && Succeeded &&
+            BoatIndex == 0 && RequestId == 0 && PoseEpoch != 0 && DestinationPortIndex >= 0;
+
+        internal bool AdvancesPose(uint current) => IsNewPoseEpoch(PoseEpoch, current);
+        internal static bool IsNewPoseEpoch(uint incoming, uint current) => incoming != 0 &&
+            (current == 0 || unchecked((int)(incoming - current)) > 0);
+
         public const byte RecoveryFlagNone = 0;
         public const byte RecoveryFlagStayAboard = 1 << 0;
         public const byte RecoveryFlagUsedPierBerth = 1 << 1;

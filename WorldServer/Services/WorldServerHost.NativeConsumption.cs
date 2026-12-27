@@ -224,7 +224,7 @@ namespace SailwindCoop.WorldServer
                 !Clusterer.CurrentBubbles.TryGetValue(bubbleId, out var bubble) || !IsPlayingHandScope(session, bubble) ||
                 !bubble.MemberNetIds.Contains(session.NetId) || session.PendingTeleportVesselId != Guid.Empty ||
                 session.PendingTeleportGuardUntilMs > CurrentLogicMs() ||
-                !Database.Items.TryGetValue(request.Item, out var source) || source == null ||
+                !Database.Items.TryGetValue(request.Item, out var source) || source == null || source.UnpaidPurchase ||
                 !IsItemInBubbleScope(source, bubble) || IsDeckAuthorityPending(itemId: request.Item) ||
                 BlocksNativeLampPlacement(request.Item) || IsManagedCarrierItem((int)request.Item) ||
                 IsManagedConsumablePrefab(session, source.PrefabIndex) || Economy.IsBoundFreightItem(source) ||
