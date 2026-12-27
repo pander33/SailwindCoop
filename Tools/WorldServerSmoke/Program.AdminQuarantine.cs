@@ -130,7 +130,7 @@ internal static partial class Program
             Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(stage,out var db,out _,out var m)&&m.DurableFingerprint()==f.Fingerprint,"staged cut mismatch");
             AdminQuarantineVault.Validate(db);
             Assert(AdminQuarantineVault.Contains(db,id)&&AdminQuarantineVault.TryReceipt(db,op,out var r)&&r.Actor==actor&&r.Origin==spawn&&
-                r.Plan.Source.PrefabIndex==NativeCaulkCatalog.OakumPrefab&&r.Plan.Source.Amount==10&&r.Plan.Source.OwnerPlayerId==actor,
+                r.Plan.Source.PrefabIndex==NativeCaulkCatalog.OakumPrefab&&r.Plan.Source.Health==0f&&r.Plan.Source.Amount==200f&&r.Plan.Source.OwnerPlayerId==actor,
                 "full WorldPack lost canonical vault image or receipt");
         }
     }
@@ -193,7 +193,7 @@ internal static partial class Program
         {
             var db=host.Database;var it=db.Items[id];
             Assert(!AdminQuarantineVault.Contains(db,id)&&it.Placement==ItemPlacementKind.WorldShore&&it.LocalPos==pos&&
-                it.OwnerPlayerId==actor&&it.ItemRevision==3&&it.LifecycleRevision==3&&it.Health==100&&it.Amount==10,"inexact restart restore");
+                it.OwnerPlayerId==actor&&it.ItemRevision==3&&it.LifecycleRevision==3&&it.Health==0f&&it.Amount==200f,"inexact restart restore");
             Assert(AdminQuarantineVault.TryReceipt(db,restore,out var r)&&r.Restore&&r.Item==id&&r.Origin==spawn,"lost restore origin");
             Assert(AdminSpawnLedger.TryGetProvenance(db,id,out var p)&&p.OperationId==spawn,"lost A2 origin");
             Assert(!AdminQuarantineVault.TryPlan(db,actor,id,true,out _,out _),"repeat restore created a second copy");
