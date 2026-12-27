@@ -109,6 +109,8 @@
     <Compile Include="..\..\Sync\Bubbles\HorizonVisualPolicy.cs" Link="HorizonVisualPolicy.cs" />
     <Compile Include="..\..\Sync\World\OceanSurfaceMath.cs" Link="OceanSurfaceMath.cs" />
     <Compile Include="..\..\Sync\World\SharedSleepTiming.cs" Link="SharedSleepTiming.cs" />
+    <Compile Include="..\..\Net\Messages\WorldClockRates.cs" Link="Net\Messages\WorldClockRates.cs" />
+    <Compile Include="..\..\Sync\World\SleepPhysicsPolicy.cs" Link="SleepPhysicsPolicy.cs" />
     <Compile Include="..\..\Sync\Core\WorldPauseClock.cs" Link="WorldPauseClock.cs" />
     <Compile Include="..\..\Sync\Boats\BoatPauseSnapshot.cs" Link="BoatPauseSnapshot.cs" />
     <Compile Include="..\..\Runtime\Session\DedicatedAdminReplyHistory.cs" Link="DedicatedAdminReplyHistory.cs" />

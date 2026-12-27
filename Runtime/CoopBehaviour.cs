@@ -717,7 +717,8 @@ namespace SailwindCoop.Runtime
         // While the host's world stands still after a teleport or a recovery, the streams whose
         // host tick only counts time to the next send keep counting, so their state goes out
         // inside the hold. Damage is not one of them: its tick also animates the pumps.
-        private float SendDt => Pause.Settling ? Time.unscaledDeltaTime : _dt;
+        // Send timers also keep real time while a sleeping leader simulates faster.
+        private float SendDt => Pause.Settling || (SleepPhysics.Active && _dt > 0f) ? Time.unscaledDeltaTime : _dt;
 
         private void TickHostPause()
         {
@@ -765,6 +766,8 @@ namespace SailwindCoop.Runtime
             {
                 // Touches no game object: file chunks for a joining client and the download watchdog.
                 new SyncStep("Mods.Tick", () => Mods.Tick()),
+                // Before the pause steps: a pause that ends the sleep must remember the normal rate.
+                new SyncStep("SleepPhysics.Tick", SleepPhysics.Tick),
                 new SyncStep("Pause.Tick", () => Pause.Tick()),
                 // PollEvents has already applied the latest pause and environment packets.
                 // Update the lock before boats consume the pause edge, even on a zero-dt frame.
@@ -1123,6 +1126,7 @@ namespace SailwindCoop.Runtime
 
             if (ClientAwaitingWorldSync)
             {
+                SleepPhysics.Clear();
                 Mods?.Tick();
                 Pause?.Tick();
                 try { Voice?.TickIdlePreview(AllowVoiceKeybinds()); }

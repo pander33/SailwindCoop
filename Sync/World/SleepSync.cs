@@ -26,6 +26,7 @@ namespace SailwindCoop.Sync
 		/// <summary>Sleep meter values at or above this threshold mark the player as rested.</summary>
 		private const float NeedsSleepBelow = 99f;
 		private const float AlarmPeriod = 10f;
+		private const float HullAlarmPeriod = 60f;
 		private const float DeferredEntranceRetryPeriod = 1f;
 		public const float AfkThresholdSeconds = 120f;
 		/// <summary>The game's recovery takes a few seconds plus the loading of the port.</summary>
@@ -47,6 +48,7 @@ namespace SailwindCoop.Sync
 		private uint _nextRequest;
 		private float _entranceRetryAt, _entrancePendingAge, _deferredEntranceRetryAt;
 		private float _presenceAt, _presenceResendAt, _personalAge, _recoveryAge;
+		private float _hullAlarmAt;
 		private int _sentPresence = -1;
 		private bool _personal, _applying, _recovery, _restoreLookAfterMenu;
 		private float _secondsSinceLocalInput;
@@ -154,6 +156,28 @@ namespace SailwindCoop.Sync
 					OnNotice(notice);
 				}
 			}
+		}
+
+		/// <summary>
+		/// The local player's boat struck something hard or drags over the bottom while somebody sleeps. A crew
+		/// aground can lie down again, so this repeats once a minute, like the game's own warning.
+		/// </summary>
+		internal void HullAlarm(Transform body)
+		{
+			if (!Connected || body == null || !(CoopBehaviour.Instance?.Env?.DedicatedSleepingCount > 0)) return;
+			float now = Time.realtimeSinceStartup;
+			if (now < _hullAlarmAt) return;
+			_hullAlarmAt = now + HullAlarmPeriod;
+			if (SessionGateway.IsBubbleLeader()) BoatAlarm(body);
+			else WakeFromHull(body);
+		}
+
+		// The leader may sail another boat of the bubble and never look at this hull.
+		private void WakeFromHull(Transform body)
+		{
+			if (!_personal || GameState.recovering || GameState.currentBoat == null || !GameState.currentBoat.IsChildOf(body)) return;
+			Log("personal sleep ends: hull alarm");
+			EndEffects(SessionGateway.IsDedicatedPlaying);
 		}
 
 		public void OnNotice(GameplayNoticeMsg msg)
@@ -479,7 +503,7 @@ namespace SailwindCoop.Sync
 				: 0f;
 			bool tavern = GameState.sleepingInTavern;
 
-			float amount = Time.unscaledDeltaTime * Sun.sun.timescale * scale * 8f;
+			float amount = SleepPhysics.SimulatedUnscaledDelta * Sun.sun.timescale * scale * 8f;
 			if (tavern) amount *= 4f;
 			float debt = before.Debt;
 			if (debt < 100f)
@@ -641,6 +665,7 @@ namespace SailwindCoop.Sync
 			_appliedEntrances.Clear();
 			_deferredEntranceRetryAt = 0f;
 			_alarmAt.Clear();
+			_hullAlarmAt = 0f;
 			_pendingEntrance = null;
 			_nextRequest = 0;
 			_sentPresence = -1;

@@ -2112,6 +2112,7 @@ namespace SailwindCoop.Runtime
             _linkHealth.Reset();
             _linkPeerLabel = "";
             Mods?.Reset();
+            SleepPhysics.Clear();
             Pause?.Clear();
             _sessionGen++;
             bool keepFailedState = preserveDedicatedFailure && Dedicated != null && Dedicated.State == DedicatedClientState.Failed;

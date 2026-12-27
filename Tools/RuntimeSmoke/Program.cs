@@ -200,6 +200,7 @@ internal static partial class Program
         Test("Server key prompt is wired in both menus", VerifyServerKeyPrompt);
         Test("Client lifecycle keeps exclusively Dedicated stages separate from Solo without a Classic object", TestWorldServerClientLifecycleWithoutClassic);
         Test("WorldServer sleep acknowledgement and pause locks ignore provisional routes", TestWorldServerSleepAndPause);
+        RunSleepPhysicsTests();
         RunDedicatedSteamInviteTests();
         Test("Native shelf checkout suppresses local debit and persists status-only recovery", () => VerifyNativeShelfCheckoutClient(dir));
         RunConsumableBridgeTests();
@@ -589,6 +590,7 @@ internal static partial class Program
             if (args.Contains("--worldserver-sleep-only"))
             {
                 Test("WorldServer sleep acknowledgement, personal alarm and genuine Solo sleep", TestWorldServerSleepAndPause);
+                RunSleepPhysicsTests();
                 Console.WriteLine("WorldServer sleep: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }

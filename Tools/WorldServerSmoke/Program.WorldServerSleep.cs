@@ -35,7 +35,7 @@ internal static partial class Program
         Join(ScopedBegin(host, cfg, wire, a, Vector3.zero));
         Join(ScopedBegin(host, cfg, wire, b, new Vector3(6400, 0, 0)));
         Present(a, moored); Expect(1, 2, 1, "An awake sailor elsewhere blocks warp");
-        Present(b, sleeping); Expect(2, 2, 16, "Two occupied beds start ordinary rest");
+        Present(b, sleeping); Expect(2, 2, 4, "Two occupied beds start ordinary rest");
         Present(b, moored); Expect(2, 2, 144, "Time-skip beds advance the canonical clock faster");
 
         var waiting = ScopedBegin(host, cfg, wire, c, new Vector3(20000, 0, 0), reuseIdentity: visitor);

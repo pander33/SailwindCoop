@@ -28,6 +28,8 @@ namespace SailwindCoop.Sync
             Install(harmony, hooks, typeof(PlayerNeeds), "LateUpdate", Type.EmptyTypes, nameof(PreNeeds), nameof(PostNeeds));
             Install(harmony, hooks, typeof(BoatDamage), "Impact", new[] { typeof(Collider), typeof(float) }, nameof(PreBoatHarm), nameof(PostImpact));
             Install(harmony, hooks, typeof(BoatDamage), "Overflow", new[] { typeof(float) }, nameof(PreBoatHarm), nameof(PostOverflow));
+            Install(harmony, hooks, typeof(BoatImpactSounds), "Impact", new[] { typeof(Collision) }, null, nameof(PostStrongImpact));
+            Install(harmony, hooks, typeof(BoatImpactSounds), "IsScraping", new[] { typeof(Transform) }, null, nameof(PostScrape));
             hooks.Inspect(typeof(GPButtonBed), "GPButtonBed", "OnActivate", Type.EmptyTypes, null);
             hooks.Inspect(typeof(GPButtonTavernSleep), "GPButtonTavernSleep", "OnActivate", Type.EmptyTypes, null);
             hooks.Inspect(typeof(ShipItemBed), "ShipItemBed", "OnAltActivate", Type.EmptyTypes, null);
@@ -146,6 +148,30 @@ namespace SailwindCoop.Sync
                     SleepSync.Instance.BoatAlarm(__instance.transform);
             }
             catch (Exception error) { Warn(nameof(PostOverflow), error); }
+        }
+
+        // The game also wakes its sleeper when the hull strikes hard or drags over the bottom, neither of
+        // which has to do damage. Both methods react only to the boat the local player is aboard.
+        private static void PostStrongImpact(BoatImpactSounds __instance, Collision __0, float ___strongImpactTreshold)
+        {
+            try
+            {
+                Transform body = __instance.transform.parent;
+                if (Active && __0 != null && GameState.lastBoat == body && __0.relativeVelocity.magnitude >= ___strongImpactTreshold)
+                    SleepSync.Instance.HullAlarm(body);
+            }
+            catch (Exception error) { Warn(nameof(PostStrongImpact), error); }
+        }
+
+        private const float ScrapeSpeed = 0.3f;
+        private static void PostScrape(Collider __result, Rigidbody ___boat)
+        {
+            try
+            {
+                if ((object)__result == null || !Active || ___boat == null) return;
+                if (___boat.velocity.sqrMagnitude > ScrapeSpeed * ScrapeSpeed) SleepSync.Instance.HullAlarm(___boat.transform);
+            }
+            catch (Exception error) { Warn(nameof(PostScrape), error); }
         }
 
         private static void PreTavern(Tavern __instance)

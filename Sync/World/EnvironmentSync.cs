@@ -52,6 +52,8 @@ namespace SailwindCoop.Sync
         }
         private bool _hasDedicatedWorldClock;
         internal bool HasDedicatedWorldClock => _hasDedicatedWorldClock;
+        private float _worldClockStamp = float.NegativeInfinity;
+        internal float SecondsSinceWorldClock => Time.unscaledTime - _worldClockStamp;
         internal float SecondsSinceHostState => Time.unscaledTime - _receivedStamp;
         // The slowest supported snapshot interval is two seconds. Allow one missed sample.
         internal bool HasRecentHostState => SecondsSinceHostState < 5f;
@@ -203,7 +205,12 @@ namespace SailwindCoop.Sync
             // WorldServer owns sleep warp. This pose sample reports only the local engine scale.
             var coopInst = Runtime.CoopBehaviour.Instance;
             bool hostPaused = coopInst != null && coopInst.HostPause != null && coopInst.HostPause.Frozen;
-            msg.HostTimeScale = hostPaused ? 0f : Time.timeScale;
+            // A sleeping leader below 10 FPS simulates less than it asks for; followers' water must not run ahead.
+            float real = Time.unscaledTime - _rateRealStamp, simulated = Time.time - _rateSimulatedStamp;
+            _rateRealStamp = Time.unscaledTime;
+            _rateSimulatedStamp = Time.time;
+            msg.HostTimeScale = hostPaused ? 0f : SleepPhysics.Active
+                ? SharedSleepTiming.EffectiveScale(Time.timeScale, simulated, real) : Time.timeScale;
 
             if (Crest != null) Crest.Capture(msg);
             else msg.ResetCrestSample();
@@ -214,6 +221,7 @@ namespace SailwindCoop.Sync
         }
 
         private float _lastNormalGlobalTime, _lastNormalLocalTime, _lastNormalStamp, _sunRate;
+        private float _rateRealStamp, _rateSimulatedStamp;
         private int _lastNormalDay;
         private bool _hasNormalSunTime;
 
@@ -331,6 +339,7 @@ namespace SailwindCoop.Sync
                 Plugin.Logger.LogInfo("[SleepSync] server clock day=" + msg.GameDay + " hour=" + msg.GlobalTimeOfDay.ToString("F3") +
                     " rate=" + msg.TimeScale + " sleeping=" + msg.SleepingCount + "/" + msg.EligibleCount);
             _hasDedicatedWorldClock = true;
+            _worldClockStamp = Time.unscaledTime;
             DedicatedAuthoritativeDay = msg.GameDay;
             var calendarSource = Runtime.CoopBehaviour.Instance?.Dedicated;
             _sharedCalendar.Observe(calendarSource, calendarSource?.JoinTicket ?? 0L, msg.ServerLogicClockMs, msg.GameDay, msg.GlobalTimeOfDay);
@@ -348,20 +357,14 @@ namespace SailwindCoop.Sync
                 {
                     RestoreLocalSun();
                     _drivenSun = sun;
-                    _localInitialTimescale = sun.initialTimescale;
-                }
-                else if (!sun.initialTimescale.Equals(_appliedInitialTimescale))
-                {
-                    _localInitialTimescale = sun.initialTimescale;
+                    _localInitialTimescale = _appliedInitialTimescale = sun.initialTimescale;
                 }
 
                 // Server drives warp multiplier via initialTimescale; keep vanilla timeskip flag off to prevent double 9x.
                 global::Sleep.timeskipSleep = false;
                 // Both normal play and sleep follow the authoritative vanilla-rate clock.
                 // Keep the local rate only to restore it when leaving the session.
-                float scaledInitial = msg.TimeScale / WorldClockStateMsg.SecondsPerGameHour;
-                _appliedInitialTimescale = sun.initialTimescale = scaledInitial;
-                sun.timescale = scaledInitial;
+                ApplySunRate();
 
                 if (!FreeCamCompat.IsPhotoModeOpen && !skipDayRollback)
                 {
@@ -429,6 +432,17 @@ namespace SailwindCoop.Sync
             Crest?.SetHostTimeScale(HostTimeScale);
         }
 
+        /// <summary>Drives the Sun at the server rate. Called on every clock message and whenever this client's
+        /// physics rate changes, because the game multiplies the two.</summary>
+        internal void ApplySunRate()
+        {
+            var sun = _drivenSun;
+            if (sun == null || !_hasDedicatedWorldClock) return;
+            if (!sun.initialTimescale.Equals(_appliedInitialTimescale)) _localInitialTimescale = sun.initialTimescale;
+            float rate = SleepPhysicsPolicy.SunRate(DedicatedClockTimeScale, SleepPhysics.Scale);
+            _appliedInitialTimescale = sun.initialTimescale = sun.timescale = rate;
+        }
+
         private void RestoreLocalSun()
         {
             if (_drivenSun != null && _drivenSun.initialTimescale.Equals(_appliedInitialTimescale))
@@ -471,6 +485,7 @@ namespace SailwindCoop.Sync
             HasHostState = false;
             HostTimeScale = 1f;
             _hasDedicatedWorldClock = false;
+            _worldClockStamp = float.NegativeInfinity;
             _lastWorldClockLogicMs = -1L;
             DedicatedAuthoritativeDay = 0;
             _sharedCalendar.Clear();

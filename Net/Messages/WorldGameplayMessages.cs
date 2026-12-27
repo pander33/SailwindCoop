@@ -7,8 +7,7 @@ namespace SailwindCoop.Net
 {
     public sealed class WorldClockStateMsg : INetMessage
     {
-        // Match the native Sun rate (0.008 game hours per real second).
-        public const float SecondsPerGameHour = 125f;
+        public const float SecondsPerGameHour = WorldClockRates.SecondsPerGameHour;
 
         public long ServerLogicClockMs;
         public int GameDay;
