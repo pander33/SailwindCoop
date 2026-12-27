@@ -2081,6 +2081,7 @@ namespace SailwindCoop.Runtime
         private void TeardownSession(string reason, bool preserveDedicatedFailure = false,
             EmbeddedHostController.OwnerLink ownerLink = null, bool preserveLocalHost = false)
         {
+            _adminBody?.Teardown();
             _adminObservation?.Stop(releaseInput:false,notify:false);
             if (!preserveLocalHost && ownerLink == null && _ownerJoin != null)
                 ForgetOwnerJoin(_ownerJoin);

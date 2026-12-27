@@ -1,0 +1,157 @@
+using System;
+using System.Collections.Generic;
+using LiteNetLib;
+using SailwindCoop.Net;
+using UnityEngine;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed partial class WorldServerHost
+    {
+        // Explicit privilege for this disposable run only. Never inferred from friendship, address or an old save.
+        partial void ResolveBodyLabNoclipOwner(ref Guid owner);
+        private Guid AdminLabNoclipOwner {get{Guid o=Guid.Empty;ResolveBodyLabNoclipOwner(ref o);return o;}}
+        private readonly HashSet<WorldClientSession> _flyingAdminBodies=new HashSet<WorldClientSession>();
+        private sealed class BodyPreview
+        {
+            internal Guid Player; internal uint Session,Bubble,Epoch,Pose;
+            internal Vector3 Anchor; internal string Action;
+        }
+        partial void RegisterAdminBodyFlight(AdminWorkbenchRegistry registry)
+        {
+            registry.AddWrite(AdminBodyFlightWire.Fly,true,PrepareBodyFlight,ApplyBodyFlight,minRole:AdminWorkbenchRole.Tester);
+            registry.AddWrite(AdminBodyFlightWire.Yield,true,PrepareBodyFlight,ApplyBodyFlight,minRole:AdminWorkbenchRole.Operator);
+            if(AdminLabNoclipOwner!=Guid.Empty)
+                registry.AddWrite(AdminBodyFlightWire.Noclip,true,PrepareBodyFlight,ApplyBodyFlight,minRole:AdminWorkbenchRole.Operator);
+        }
+
+        // Two narrow transport controls. A guest may advertise its OWN renderer and a revoked actor
+        // may release only its own exact lease. Neither route can start, renew or mutate a flight.
+        private bool ConsumeBodyControl(WorldClientSession s,AdminWorkbenchRequest req)
+        {
+            if(req.RunId!=AdminBodyFlightWire.Family||req.Phase!=AdminWorkbenchPhase.Query)return false;
+            if(req.ActionId==AdminBodyFlightWire.Peer)
+            { if(req.Payload.Length==0)s.AdminBodyFlightReceiver=true;return true; }
+            if(req.ActionId!=AdminBodyFlightWire.Release)return false;
+            if(req.Payload.Length==16&&s.AdminBodyFlight!=null&&new Guid(req.Payload)==s.AdminBodyFlight.Token)
+            { s.AdminBodyFlight=null;s.AdminBodyYieldUntil=0;_flyingAdminBodies.Remove(s); }
+            return true;
+        }
+
+        private string BodyScope(WorldClientSession s,bool yield,bool noclip,out Vector3 anchor)
+        {
+            anchor=default;
+            if(_disposed||PreparingStop||IsDraining||IsPaused||RequiresStorageRecovery||s==null||s.Stage!=PeerJoinStage.Playing||
+                !s.Routing.IsPlaying||s.IsRelocating||s.PendingTeleportGuardUntilMs>CurrentLogicMs()||s.BeltWithdrawal!=null||
+                s.NativeRescue?.HoldingWallet==true||s.NativeRescue?.WaitingForShore==true)
+                return "World, player or relocation not ready.";
+            if(!s.AdminBodyFlightReceiver||!s.SupportsAdminWorkbenchV1||!Database.Players.TryGetValue(s.PlayerId,out var p)||
+                p.SupportKind!=SupportAnchorKind.Shore ||s.AboardBoatIndex!=0||!s.HasPlayerPoseSequence||
+                !IsReasonablePos(p.SupportPos)||(p.SupportPos-s.Routing.RealPos).sqrMagnitude>4f)
+                return "Start on clear, solid shore. Boat, water and moving supports are not supported.";
+            if(noclip&&(AdminLabNoclipOwner==Guid.Empty||AdminLabNoclipOwner!=s.PlayerId))
+                return "Noclip was not granted to this identity for this LAB.";
+            anchor=p.SupportPos;
+            if(!Clusterer.CurrentBubbles.TryGetValue(s.Routing.BubbleId,out var b)||b.BubbleId==0||b.BubbleEpoch!=s.Routing.BubbleEpoch||
+                !b.MemberNetIds.Contains(s.NetId)||b.LeaderNetId==0)return "No stable bubble leader.";
+            foreach(var boat in b.SimulatedBoatIndices)if(Handovers.HasActiveHandover(boat))return "Wait for the current physics handover.";
+            bool replacement=false;
+            foreach(uint n in b.MemberNetIds)
+            {
+                if(!_sessionsByNetId.TryGetValue(n,out var member)||member.Stage!=PeerJoinStage.Playing||!member.AdminBodyFlightReceiver)
+                    return "Everyone in this bubble needs the body-flight renderer.";
+                if(n!=s.NetId&&member.AdminBodyFlight==null&&member.AdminBodyYieldUntil<=ClockMs&&!member.IsRelocating&&!member.DegradedHost&&
+                    (!RequiresScopedAuthorityV1||member.ScopedGrantSent&&!member.ScopedResnapshotSent&&member.ScopedLeaseBackoffUntilMs<=CurrentLogicMs()))
+                    replacement=true;
+            }
+            if(yield)
+            {
+                if(b.LeaderNetId!=s.NetId)return "You do not own this bubble's physics.";
+                if(!replacement)return "No eligible replacement for the physics leader. Invite a second player.";
+            }
+            else if(b.LeaderNetId==s.NetId||s.Routing.IsBubbleLeader)
+                return "Transfer physics leadership first. A solo bubble cannot fly.";
+            return null;
+        }
+        private AdminWorkbenchPrepared PrepareBodyFlight(WorldClientSession s,AdminWorkbenchRequest req)
+        {
+            bool yield=req.ActionId==AdminBodyFlightWire.Yield, noclip=req.ActionId==AdminBodyFlightWire.Noclip;
+            string why=BodyScope(s,yield,noclip,out var anchor);
+            if(why==null&&s.AdminBodyFlight!=null)why="Return from the current flight first.";
+            if(why==null&&(!AdminBodyFlightWire.TryPoint(req.Payload,out var proposed)||(proposed-anchor).sqrMagnitude>2.25f))
+                why="Your shore anchor changed. Stand still, then retry.";
+            if(why!=null)return new AdminWorkbenchPrepared(new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,why));
+            var state=new BodyPreview{Player=s.PlayerId,Session=s.SessionId,Bubble=s.Routing.BubbleId,Epoch=s.Routing.BubbleEpoch,
+                Pose=s.PlayerPoseEpoch,Anchor=anchor,Action=req.ActionId};
+            return new AdminWorkbenchPrepared(new AdminWorkbenchReply(AdminWorkbenchCode.Prepared,yield?"Transfer physics leadership for 25s? Fly only after handover.":noclip?
+                "Fly without body collisions for up to 60s? Return is to this shore point.":
+                "Fly with collisions for up to 60s? Return is to this shore point."),state);
+        }
+        private AdminWorkbenchReply ApplyBodyFlight(WorldClientSession s,AdminWorkbenchRequest req,object saved)
+        {
+            bool yield=req.ActionId==AdminBodyFlightWire.Yield,noclip=req.ActionId==AdminBodyFlightWire.Noclip;
+            var why=BodyScope(s,yield,noclip,out var anchor);
+            if(!(saved is BodyPreview p)||p.Player!=s.PlayerId||p.Session!=s.SessionId||p.Action!=req.ActionId||p.Bubble!=s.Routing.BubbleId||
+                p.Epoch!=s.Routing.BubbleEpoch||p.Pose!=s.PlayerPoseEpoch||(p.Anchor-anchor).sqrMagnitude>0.25f||s.AdminBodyFlight!=null||why!=null)
+                return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,why??"The preview or shore anchor changed.");
+            if(yield)
+            {
+                s.AdminBodyYieldUntil=ClockMs+25000;
+                return new AdminWorkbenchReply(AdminWorkbenchCode.Applied,"Transfer requested; wait until the new leader is active, then choose flight.");
+            }
+            uint serial=++s.AdminBodyFlightSerial;if(serial==0)serial=++s.AdminBodyFlightSerial;
+            var f=s.AdminBodyFlight=new AdminBodyFlightLease(s.SessionId,s.NetId,Database.WorldEpoch,s.PlayerId,
+                s.Routing.BubbleId,s.Routing.BubbleEpoch,s.PlayerPoseEpoch,serial,anchor,noclip,ClockMs);
+            _flyingAdminBodies.Add(s);
+            f.Join=s.ScopedJoin;f.Subscription=s.SubscriptionId;f.Acl=Identity.WorkbenchAclRevision;
+            f.Token=req.OperationId; // reliable cancellation is possible even if the apply reply was lost.
+            return new AdminWorkbenchReply(AdminWorkbenchCode.Applied,"LAB flight authorized.",AdminBodyFlightWire.Grant(f.Token,serial,anchor,noclip));
+        }
+        private bool BodyStillScoped(WorldClientSession s,AdminBodyFlightLease f)
+        {
+            return f.Join.Equals(s.ScopedJoin)&&f.Subscription==s.SubscriptionId&&f.Acl==Identity.WorkbenchAclRevision&&f.SameScope(s.SessionId,s.NetId,Database.WorldEpoch,s.PlayerId,s.Routing.BubbleId,s.Routing.BubbleEpoch,s.PlayerPoseEpoch,f.Serial)
+                && BodyScope(s,false,f.NoClip,out var anchor)==null&&(anchor-f.Anchor).sqrMagnitude<0.25f;
+        }
+        private void ReturnAdminBodyFlight(WorldClientSession s,AdminBodyFlightLease f,long now)
+        {
+            if(f.ReturnAt>=0)return;
+            f.ReturnAt=now;
+            _transport.SendToPeer(s.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,
+                new WorldAdminEnvelopeMsg{SubType=AdminBodyFlightWire.ReturnNotice,Payload=f.Token.ToByteArray()});
+        }
+        private void TickAdminBodyFlights(long now)
+        {
+            if(_flyingAdminBodies.Count==0)return;
+            _flyingAdminBodies.RemoveWhere(s=>s.AdminBodyFlight==null||!_sessionsById.TryGetValue(s.SessionId,out var live)||!ReferenceEquals(s,live));
+            List<uint> expired=null;
+            foreach(var s in _flyingAdminBodies)
+            {
+                var f=s.AdminBodyFlight;if(f==null)continue;
+                if(f.ReturnAt>=0)
+                {
+                    if(now-f.ReturnAt>=10000)(expired??(expired=new List<uint>())).Add(s.SessionId);
+                    continue;
+                }
+                if(now<f.NextCheck)continue;
+                f.NextCheck=now+400;
+                if(now>=f.ExpiresAt||!BodyStillScoped(s,f)||!WorkbenchLabActive()||
+                    ResolveWorkbenchRole(s)<(f.NoClip?AdminWorkbenchRole.Operator:AdminWorkbenchRole.Tester))
+                    ReturnAdminBodyFlight(s,f,now);
+            }
+            if(expired!=null)foreach(uint id in expired)
+            {
+                DisconnectJoinPeer(id,RejectReason.SessionLocked,"Flight restoration was not acknowledged; reconnect from your shore anchor.");
+                OnPeerDisconnected(id,"body-flight-restore");
+            }
+        }
+        private PoseResult BodyProjection(WorldClientSession s,PlayerStateMsg msg)
+        {
+            var f=s.AdminBodyFlight;
+            if(f==null||!AdminBodyFlightWire.Projected(msg)||!BodyStillScoped(s,f)||msg.Hands!=0||msg.UnsoldHeldPrefab!=0||
+                !f.AcceptProjection(ClockMs,msg.PoseEpoch,msg.PoseSequence,msg.Pos))return PoseResult.Rejected;
+            // Do not call TryObserveNativeRescuePose / BoatAuthority / lamp / mirror / normal support reducer.
+            if(s.NativeRescue!=null)s.NativeRescue.PoseSequence=msg.PoseSequence;
+            return PoseResult.Projected;
+        }
+    }
+}

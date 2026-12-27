@@ -100,6 +100,8 @@ namespace SailwindCoop.WorldServer
             if (session.AdminWorkbenchBudgetCount >= 12) return;
             session.AdminWorkbenchBudgetCount++;
             if (!AdminWorkbenchWire.TryReadRequest(packet, out var request)) return;
+            if (ConsumeBodyControl(session,request)) return;
+            if(session.AdminBodyFlight!=null && request.Phase!=AdminWorkbenchPhase.Discover && request.Phase!=AdminWorkbenchPhase.Status) return;
             var role = ResolveWorkbenchRole(session);
             if (role != AdminWorkbenchRole.None)
             {

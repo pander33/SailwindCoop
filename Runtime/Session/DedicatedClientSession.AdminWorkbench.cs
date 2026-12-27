@@ -7,6 +7,7 @@ namespace SailwindCoop.Runtime
     public sealed partial class DedicatedClientSession
     {
         private AdminWorkbenchClient _workbench;
+        private long _bodyPresentationTicket = long.MinValue;
         private bool _offeredAdminWorkbenchV1, _offeredAdminQuarantine;
         internal bool SupportsAdminQuarantine {get;private set;}
         internal bool SupportsAdminWorkbenchV1 { get; private set; }
@@ -19,6 +20,7 @@ namespace SailwindCoop.Runtime
         private void ResetAdminWorkbench()
         {
             SupportsAdminWorkbenchV1 = _offeredAdminWorkbenchV1 = SupportsAdminQuarantine = _offeredAdminQuarantine = false;
+            _bodyPresentationTicket=long.MinValue;
             _workbench?.Reset();
         }
 

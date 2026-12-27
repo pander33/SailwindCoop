@@ -206,6 +206,7 @@ namespace SailwindCoop.Sync
             msg.UnsoldHeldPos = unsoldHeldPos;
             msg.UnsoldHeldRot = unsoldHeldRot;
 
+            CoopBehaviour.Instance?.ProjectAdminBody(msg);
             float unscaledNow = Time.unscaledTime;
             var currentSample = PlayerPoseSample.From(msg);
             bool activeDelta = !_poseSender.HasSent || PlayerPoseSample.IsActiveDelta(

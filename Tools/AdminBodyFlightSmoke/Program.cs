@@ -1,0 +1,45 @@
+using System;
+using System.IO;
+using System.Linq;
+using Mono.Cecil;
+
+internal static class Program
+{
+    private static int checkedCount,failed;
+    private static void Check(bool ok,string text)
+    {checkedCount++;if(!ok)failed++;Console.WriteLine((ok?"PASS ":"FAIL ")+text);}
+    private static bool Calls(MethodDefinition m,string type,string method)=>m.Body.Instructions.Any(i=>i.Operand is MethodReference r && r.DeclaringType.Name==type && r.Name==method);
+    private static MethodDefinition M(TypeDefinition t,string name)=>t.Methods.Single(x=>x.Name==name);
+    public static int Main(string[] args)
+    {
+        if(args.Length<2){Console.WriteLine("usage: AdminBodyFlightSmoke <game Managed directory> <built plugin> [second edition]");return 2;}
+        using(var o=AssemblyDefinition.ReadAssembly(Path.Combine(args[0],"Oculus.VR.dll")))
+        {
+            var c=o.MainModule.GetType("OVRPlayerController");
+            Check(c!=null,"native locomotor type");var update=M(c,"UpdateController");
+            Check(!update.IsStatic&&update.Parameters.Count==0&&update.ReturnType.MetadataType==MetadataType.Void,"exact client-only movement prefix");
+            Check(Calls(update,"CharacterController","Move"),"hook owns the native capsule movement rather than camera projection");
+            Check(M(c,"Stop").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="FallSpeed"),"native Stop resets accumulated descent");
+        }
+        foreach(string file in args.Skip(1))
+        using(var a=AssemblyDefinition.ReadAssembly(file))
+        {
+            var types=a.MainModule.Types;var body=types.Single(t=>t.Name=="AdminBodyController");var anchor=types.Single(t=>t.Name=="AdminBodyShoreAnchor");
+            var coop=types.Single(t=>t.Name=="CoopBehaviour");var ps=types.Single(t=>t.Name=="PlayerSync");var ui=types.Single(t=>t.Name=="GameMenuUI");
+            Check(Calls(M(body,"Tick"),"CharacterController","Move"),"collision flight physically moves only the character");
+            Check(Calls(M(body,"Tick"),"Transform","set_position"),"noclip moves owned body rather than a detached camera");
+            Check(Calls(M(body,"Tick"),"CharacterController","set_detectCollisions")&&Calls(M(body,"RestoreCollision"),"CharacterController","set_detectCollisions"),"owned collision flag restored");
+            Check(Calls(M(anchor,"TrySurface"),"Physics","RaycastNonAlloc")&&Calls(M(anchor,"TrySurface"),"Physics","OverlapCapsuleNonAlloc"),"landing requires current floor and empty capsule");
+            Check(Calls(M(body,"get_NativeContext"),"CoopBehaviour","get_AdminObservationInputBlocked")&&Calls(M(body,"get_NativeContext"),"VesselRelocationRunner","get_IsRelocating"),"observation, handover/landing excluded");
+            Check(Calls(M(ui,"get_AdminPages"),"GameMenuUI","RegisterAdminBodyPages"),"native ESC Admin page registered");
+            Check(Calls(M(coop,"Update"),"AdminBodyController","Tick")&&Calls(M(coop,"OnGUI"),"AdminBodyController","Draw"),"mode serviced & visibly labelled");
+            foreach(string m in new[]{"OnDestroy","OnApplicationQuit","TeardownSession"})
+                Check(Calls(M(coop,m),"AdminBodyController","Teardown"),"cleanup on "+m);
+            Check(Calls(M(ps,"SendLocalPose"),"CoopBehaviour","ProjectAdminBody")&&Calls(M(ps,"OnPlayerState"),"AdminBodyFlightWire","Projected"),"visual pose projection has independent physics fence");
+            Check(!body.Methods.Where(m=>m.HasBody).SelectMany(m=>m.Body.Instructions).Any(i=>i.Operand is MethodReference r&&r.DeclaringType.Name=="Physics"&&
+                (r.Name=="set_gravity"||r.Name=="set_autoSimulation"||r.Name=="IgnoreLayerCollision")),"no global gravity, simulation or collision-layer changes");
+        }
+        Console.WriteLine("Admin body flight native/offline contracts: "+(checkedCount-failed)+" passed, "+failed+" failed (not a Unity playtest)");
+        return failed==0?0:1;
+    }
+}

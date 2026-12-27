@@ -447,6 +447,8 @@ namespace SailwindCoop.Runtime
                 EndLink("join-timeout", expired, DedicatedJoinOutcome.TimedOut, preserveHouseScene: InPlaceReconnectMode);
                 return;
             }
+            if(SupportsAdminWorkbenchV1 && HasPublishedWorldSession && _bodyPresentationTicket!=JoinTicket &&
+                SendWorkbenchEnvelope(AdminBodyFlightWire.PeerHello())) _bodyPresentationTicket=JoinTicket;
             TickSteamInvite();
             TickNativeRescue();
             TickHandTransfer();
@@ -1096,6 +1098,13 @@ namespace SailwindCoop.Runtime
                 {
                     if(SupportsAdminQuarantine && reader.EndOfData && channelNumber==PeerExt.InteractiveChannel &&
                         deliveryMethod==DeliveryMethod.ReliableOrdered) ReceiveAdminQuarantineProjection(vault,peer);
+                    return;
+                }
+                if(msg is WorldAdminEnvelopeMsg bodyReturn && bodyReturn.SubType==AdminBodyFlightWire.ReturnNotice)
+                {
+                    if(IsServerPeer(peer)&&reader.EndOfData&&channelNumber==PeerExt.InteractiveChannel&&deliveryMethod==DeliveryMethod.ReliableOrdered&&
+                        SupportsAdminWorkbenchV1&&HasPublishedWorldSession&&bodyReturn.Payload?.Length==16)
+                        CoopBehaviour.Instance?.ReturnAdminBodyFlight(this,new Guid(bodyReturn.Payload));
                     return;
                 }
                 if (msg is WorldAdminEnvelopeMsg workbench && AdminWorkbenchWire.IsSubtype(workbench.SubType))

@@ -181,6 +181,10 @@ namespace SailwindCoop.WorldServer
         internal bool AwaitingPanelLanding;
         internal bool IsRelocating => PendingTeleportVesselId != Guid.Empty || AwaitingPanelLanding;
         internal bool CanAcceptLivePanelEvacuation => Stage == PeerJoinStage.Playing || Stage == PeerJoinStage.WaitingCatchUpAck;
+        internal bool AdminBodyFlightReceiver;
+        internal AdminBodyFlightLease AdminBodyFlight;
+        internal uint AdminBodyFlightSerial;
+        internal long AdminBodyYieldUntil;
         internal uint PlayerPoseEpoch;
         internal bool HasPlayerPoseSequence;
         internal uint LastPlayerPoseSequence;

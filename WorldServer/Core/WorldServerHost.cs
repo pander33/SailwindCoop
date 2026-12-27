@@ -729,6 +729,7 @@ namespace SailwindCoop.WorldServer
             if (RequiresStorageRecovery) return;
             PumpTradePayments();
             if (RequiresStorageRecovery) return;
+            TickAdminBodyFlights(clockNow);
             FlushScheduledDisconnects(logicNowMs);
             ExpireNativeLampTickets(logicNowMs);
             ExpireShelfHolds(logicNowMs);

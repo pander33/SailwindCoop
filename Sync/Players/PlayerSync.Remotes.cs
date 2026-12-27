@@ -36,7 +36,7 @@ namespace SailwindCoop.Sync
             double localNow = _clock.LocalTimeMs;
             if (!TryBufferRemotePose(a, msg, localNow, localNow + _clock.OffsetMs)) return;
             _lastPoseSequences[msg.NetId] = msg.PoseSequence;
-            if (SessionGateway.IsBubbleLeader())
+            if (SessionGateway.IsBubbleLeader() && !AdminBodyFlightWire.Projected(msg))
                 BoatAuthority.Instance?.Record(msg, fromPeer);
             a.StateAt = Time.unscaledTime;
 

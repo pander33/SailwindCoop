@@ -24,6 +24,16 @@ namespace SailwindCoop.WorldServer
             if (!_sessionsById.TryGetValue(sessionId, out WorldClientSession session))
                 return;
 
+            if(session.AdminBodyFlight!=null)
+            {
+                bool control=false;
+                if((type==MsgType.WorldAdminEnvelope||type==MsgType.BubbleControlEnvelope)&&payload.Array!=null&&payload.Count>=2)
+                {
+                    int id=payload.Array[payload.Offset]|(payload.Array[payload.Offset+1]<<8);
+                    control=type==MsgType.WorldAdminEnvelope ? id==AdminWorkbenchWire.RequestSubtype : id==NativeRescueWire.RequestSubtype;
+                }
+                if(!control&&type!=MsgType.PlayerState&&type!=MsgType.TimeSync&&type!=MsgType.Disconnect)return;
+            }
             AtomicLeaderMissionProofWire.Stamp ownFreightProof = default;
             if (type == MsgType.WorldAdminEnvelope && AtomicLeaderMissionProofWire.Claims(payload))
             {

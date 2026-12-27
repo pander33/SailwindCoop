@@ -90,6 +90,7 @@ namespace SailwindCoop.WorldServer
             var incoming = Protocol.ReadBody(MsgType.BubbleControlEnvelope, reader) as BubbleControlEnvelopeMsg;
             if (!reader.EndOfData || !NativeRescueWire.TryRequest(incoming, out var request)) return true;
 
+            if(s.AdminBodyFlight!=null && !(request.Sample is PlayerStateMsg))return true;
             long logic = CurrentLogicMs(), utc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             lock (WalTx.SyncRoot)
             {

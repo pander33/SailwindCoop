@@ -620,6 +620,7 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("Crest wave inputs", () => CrestWaterSync.Apply(_harmony), patchFault);
             PatchHealth.Install("Game menu", () => GameMenuUI.Apply(_harmony), patchFault);
             PatchHealth.Install("Escape menu clock", () => GameMenuPause.Apply(_harmony), patchFault, required: true);
+            PatchHealth.Install("Admin body flight", () => AdminBodyNative.Install(_harmony), patchFault);
             PatchHealth.Install("Admin observer input", () => AdminObservationInputPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Pause sun clock", () => EnvironmentSync.PatchSun(_harmony), patchFault);
 
@@ -856,6 +857,7 @@ namespace SailwindCoop.Runtime
 
         private void Update()
         {
+            _adminBody?.Tick();
             _adminObservation?.Tick();
             BetterFishingCompat.Tick();
             // Both of these can fail every single frame (a null _menuUI after a failed Awake), so
@@ -990,7 +992,7 @@ namespace SailwindCoop.Runtime
 
             try
             {
-                bool guideInputAllowed = !AdminObservationInputBlocked && !CoopMenuOpen && !_emoteWheel.IsOpen && !_moneyHand.IsOffering;
+                bool guideInputAllowed = !AdminBodyInputBlocked && !AdminObservationInputBlocked && !CoopMenuOpen && !_emoteWheel.IsOpen && !_moneyHand.IsOffering;
                 CoopGuideScrollPatches.TickHeldGuideInput(guideInputAllowed);
             }
             catch (System.Exception e)
@@ -1157,7 +1159,7 @@ namespace SailwindCoop.Runtime
         /// </summary>
         private bool EmoteWheelAllowed()
         {
-            if (AdminObservationInputBlocked || CoopKeybinds.SuppressGameplayInput || MenuTypingText) return false;
+            if (AdminBodyInputBlocked || AdminObservationInputBlocked || CoopKeybinds.SuppressGameplayInput || MenuTypingText) return false;
             if (!PlayingCoop || Players == null || GameState.inBed != null) return false;
             if (_menuUI != null && _menuUI.Visible) return false;
             return _emoteWheel.IsOpen || !GameState.inCursorMenu;
@@ -1187,6 +1189,7 @@ namespace SailwindCoop.Runtime
 #endif
                 }
                 _adminObservation?.Draw();
+                _adminBody?.Draw();
                 _debugPanel.Draw();
                 if (_avatarUI != null) _avatarUI.Draw();
 #if EMBEDDED_HOST
@@ -1278,6 +1281,7 @@ namespace SailwindCoop.Runtime
 #if EMBEDDED_HOST
             CancelHostThisGameOnShutdown();
 #endif
+            _adminBody?.Teardown();
             _adminObservation?.Stop(releaseInput:false,notify:false);
             CoopKeybinds.Changed -= OnCoopGuideSettingsChanged;
             if (Plugin.Cfg?.VoiceOpenMic != null)
@@ -1307,6 +1311,7 @@ namespace SailwindCoop.Runtime
 #if EMBEDDED_HOST
             CancelHostThisGameOnShutdown();
 #endif
+            _adminBody?.Teardown();
             _adminObservation?.Stop(releaseInput:false,notify:false);
             AvatarCatalog.FlushPending();
             RadioCompat.Shutdown();

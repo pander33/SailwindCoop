@@ -336,10 +336,11 @@ namespace SailwindCoop.WorldServer
                 });
         }
 
-        internal enum PoseResult { Rejected, Stale, WrongEpoch, RoutingOnly, Accepted }
+        internal enum PoseResult { Rejected, Stale, WrongEpoch, RoutingOnly, Accepted, Projected }
 
         private PoseResult UpdatePlayerPoseFromState(WorldClientSession session, PlayerStateMsg state)
         {
+            if (session.AdminBodyFlight != null || AdminBodyFlightWire.Projected(state)) return BodyProjection(session,state);
             // The grant is reliable but poses can cross it in either direction.
             // Native rescue already checked its own sequence before dispatch.
             if (state.PoseEpoch != session.PlayerPoseEpoch) return PoseResult.WrongEpoch;
@@ -537,7 +538,7 @@ namespace SailwindCoop.WorldServer
                     JitterMs = s.JitterMs,
                     LossRate = s.LossRate,
                     IsLoadingOrTeleporting = s.Stage != PeerJoinStage.Playing || s.IsRelocating,
-                    CannotLead = (RequiresScopedAuthorityV1 && (!s.ScopedGrantSent ||
+                    CannotLead = s.AdminBodyFlight != null || s.AdminBodyYieldUntil > ClockMs || (RequiresScopedAuthorityV1 && (!s.ScopedGrantSent ||
                         s.Stage != PeerJoinStage.Playing || nowMs < s.ScopedLeaseBackoffUntilMs)) ||
                         s.AwaitingPanelLanding,
                     DegradedHost = s.DegradedHost,

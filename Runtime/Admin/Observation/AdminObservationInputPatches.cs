@@ -27,7 +27,7 @@ namespace SailwindCoop.Runtime
         { if(!AdminObservationController.BlocksGameplayInput)return true; __result=false;return false; }
         private static bool Axis(ref float __result)
         { if(!AdminObservationController.BlocksGameplayInput)return true; __result=0f;return false; }
-        private static bool Mouse()=>!AdminObservationController.BlocksGameplayInput;
+        private static bool Mouse()=>CoopBehaviour.Instance?.AdminObservationInputBlocked != true; // physical flight keeps native first-person look
         private static bool Movement(OVRPlayerController __instance,ref Vector3 ___MoveThrottle)
         {
             if(!AdminObservationController.BlocksGameplayInput||__instance!=Refs.ovrController)return true;

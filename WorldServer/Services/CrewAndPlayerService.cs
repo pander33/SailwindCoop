@@ -65,6 +65,7 @@ namespace SailwindCoop.WorldServer
             pState.NetId = session.NetId;
             switch (_host.UpdatePlayerPoseFromStateExternal(session, pState))
             {
+                case WorldServerHost.PoseResult.Projected:
                 case WorldServerHost.PoseResult.Accepted:
                     _host.BroadcastWithinBubbleInternal(session, PeerExt.InteractiveChannel, method, pState);
                     break;

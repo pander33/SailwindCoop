@@ -307,6 +307,9 @@ internal static partial class Program
         Test("Admin workbench contract authority and replay", () => TestAdminWorkbenchContract(tempRoot));
         Test("Admin workbench operation budget rotation", TestAdminWorkbenchOperationRotation);
         Test("Admin workbench strict inner wire", TestAdminWorkbenchWire);
+        Test("Admin body flight bounded ephemeral lease", TestAdminBodyFlightLease);
+        Test("Admin body flight scoped reducers and leadership", () => TestAdminBodyFlightReducers(tempRoot));
+        Test("Admin body flight negotiated projection and LIVE denial", () => TestAdminBodyFlightPeerRoute(tempRoot));
         Test("Admin workbench negotiated packet authority", () => TestAdminWorkbenchPacketAuthority(tempRoot));
         Test("Admin workbench physical downgrade fence", () => TestAdminWorkbenchDurableFence(tempRoot));
         string oldWorkbenchReader = Environment.GetEnvironmentVariable("SAILWIND_ADMIN_BASELINE_DLL");
