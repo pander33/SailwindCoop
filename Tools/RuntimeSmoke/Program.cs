@@ -3570,6 +3570,7 @@ internal static partial class Program
             RunModApiV5Tests();
             RunHostThisGameTests(dir);
             RunEmbarkGuardTests();
+            RunSelfUpdateTests(dir);
         }
         finally { Directory.Delete(dir, true); }
         Console.WriteLine("Runtime smoke: " + _passed + " passed, " + _failed + " failed (.NET Framework; Unity Mono still needs in-game verification)");

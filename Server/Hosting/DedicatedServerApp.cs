@@ -63,6 +63,7 @@ namespace SailwindCoop.Server
 
             using (var logger = new ServerLogger(Path.Combine(configDir, "logs")))
             {
+                cfg.ServerModVersion = serverModVersion ?? "";
                 if (opt.PortOverride.HasValue) cfg.Port = opt.PortOverride.Value;
                 if (!string.IsNullOrEmpty(opt.BindOverride)) cfg.BindAddress = opt.BindOverride;
                 if (opt.MaxClientsOverride.HasValue) cfg.MaxClients = opt.MaxClientsOverride.Value;

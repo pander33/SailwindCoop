@@ -99,6 +99,107 @@ namespace SailwindCoop.Net
                 : "the host's mod" + host + " is older than yours" + numbers + ". The host has to update the mod";
         }
 
+        /// <summary>True when <paramref name="version"/> is a strict 3-part <c>Major.Minor.Patch</c> release version.</summary>
+        public static bool IsPlainReleaseVersion(string version)
+        {
+            if (string.IsNullOrEmpty(version) || version.Length > MaxLength || ContainsControlOrFormat(version))
+                return false;
+            int i = 0;
+            if (!TryReadNonNegativeInt(version, ref i, out _)) return false;
+            if (i >= version.Length || version[i] != '.') return false;
+            i++;
+            if (!TryReadNonNegativeInt(version, ref i, out _)) return false;
+            if (i >= version.Length || version[i] != '.') return false;
+            i++;
+            if (!TryReadNonNegativeInt(version, ref i, out _)) return false;
+            return i == version.Length;
+        }
+
+        /// <summary>Formats the Dedicated / Embedded protocol mismatch detail, including the server's
+        /// SailwindCoop version when known so clients can switch to the exact matching release.</summary>
+        public static string DedicatedProtocolMismatch(int serverProtocol, int clientProtocol, string serverModVersion)
+        {
+            string clean = Clean(serverModVersion);
+            if (clean.Length > 1 && (clean[0] == 'v' || clean[0] == 'V'))
+                clean = clean.Substring(1);
+            if (IsPlainReleaseVersion(clean))
+            {
+                return "Dedicated protocol mismatch: server v" + clean +
+                       " (protocol " + serverProtocol + "), client protocol " + clientProtocol + ".";
+            }
+            return "Dedicated protocol mismatch: server " + serverProtocol + ", client " + clientProtocol + ".";
+        }
+
+        /// <summary>Extracts a validated 3-part <c>Major.Minor.Patch</c> server version from a
+        /// <see cref="RejectReason.ProtocolMismatch"/> detail string.</summary>
+        public static bool TryParseServerVersionFromMismatch(
+            string detail, out string serverVersion, out int serverProtocol, out int clientProtocol)
+        {
+            serverVersion = "";
+            serverProtocol = 0;
+            clientProtocol = 0;
+            if (string.IsNullOrWhiteSpace(detail)) return false;
+
+            // Format 1: "Dedicated protocol mismatch: server v0.20.1 (protocol 153), client protocol 152."
+            const string dedicatedMarker = "server v";
+            int idx = detail.IndexOf(dedicatedMarker, StringComparison.OrdinalIgnoreCase);
+            if (idx >= 0)
+            {
+                int start = idx + dedicatedMarker.Length;
+                int end = start;
+                while (end < detail.Length && (IsAsciiDigit(detail[end]) || detail[end] == '.'))
+                    end++;
+                string candidate = detail.Substring(start, end - start);
+                if (IsPlainReleaseVersion(candidate) && IsVersionTokenBoundary(detail, end))
+                {
+                    serverVersion = candidate;
+                    TryExtractTaggedInt(detail, "(protocol ", out serverProtocol);
+                    TryExtractTaggedInt(detail, "client protocol ", out clientProtocol);
+                    return true;
+                }
+            }
+
+            // Format 2 (legacy host): "... host's 0.20.1 (protocol 151, host 152) ..." or "the host's mod 0.20.1 is older..."
+            string[] legacyMarkers = { "the host's mod ", "the host's " };
+            for (int m = 0; m < legacyMarkers.Length; m++)
+            {
+                int lidx = detail.IndexOf(legacyMarkers[m], StringComparison.OrdinalIgnoreCase);
+                if (lidx < 0) continue;
+                int start = lidx + legacyMarkers[m].Length;
+                if (start < detail.Length && (detail[start] == 'v' || detail[start] == 'V'))
+                    start++;
+                int end = start;
+                while (end < detail.Length && (IsAsciiDigit(detail[end]) || detail[end] == '.'))
+                    end++;
+                string candidate = detail.Substring(start, end - start);
+                if (IsPlainReleaseVersion(candidate) && IsVersionTokenBoundary(detail, end))
+                {
+                    serverVersion = candidate;
+                    TryExtractTaggedInt(detail, "host ", out serverProtocol);
+                    TryExtractTaggedInt(detail, "(protocol ", out clientProtocol);
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool IsVersionTokenBoundary(string text, int end)
+        {
+            if (end >= text.Length) return true;
+            char c = text[end];
+            return c == ' ' || c == ')' || c == ',' || c == ';';
+        }
+
+        private static bool TryExtractTaggedInt(string text, string tag, out int value)
+        {
+            value = 0;
+            int idx = text.IndexOf(tag, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) return false;
+            int pos = idx + tag.Length;
+            return TryReadNonNegativeInt(text, ref pos, out value);
+        }
+
         public static string Notice(string holder, string theirs, string mine)
         {
             return (string.IsNullOrEmpty(holder) ? "A crewmate" : holder) + " plays with a later mod version, " +

@@ -508,6 +508,8 @@ namespace SailwindCoop.WorldServer
 
         public string WorldId = Guid.NewGuid().ToString("N");
         public string WorldName = "Sailwind Dedicated World";
+        /// <summary>Runtime-only SailwindCoop release version advertised on protocol mismatch (not persisted to config JSON).</summary>
+        public string ServerModVersion = "";
         /// <summary>Directory where world checkpoints and WAL live (relative to config directory or absolute).</summary>
         public string WorldDirectory = "world";
         /// <summary>Starting region when creating a brand-new world: 0 = Al'Ankh, 1 = Emerald, 2 = Aestrin.</summary>

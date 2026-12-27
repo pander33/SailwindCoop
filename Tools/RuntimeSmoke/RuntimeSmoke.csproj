@@ -156,6 +156,7 @@
     <Compile Include="..\..\Runtime\Session\FastReconnectPolicy.cs" Link="FastReconnectPolicy.cs" />
     <Compile Include="..\..\Runtime\Session\ConnectionHints.cs" Link="ConnectionHints.cs" />
     <Compile Include="..\..\Runtime\Session\UpdateVersionCheck.cs" Link="UpdateVersionCheck.cs" />
+    <Compile Include="..\..\Runtime\Session\SelfUpdater.cs" Link="SelfUpdater.cs" />
     <Compile Include="..\..\Runtime\Session\PublicServerListFormat.cs" Link="PublicServerListFormat.cs" />
     <Compile Include="..\..\Runtime\Session\HostThisGameFlow.cs" Link="HostThisGameFlow.cs" />
     <Compile Include="..\..\Runtime\Session\ClientProfileSelection.cs" Link="ClientProfileSelection.cs" />
@@ -175,6 +176,7 @@
     <Compile Include="..\..\Sync\Boats\Clones\BoatClonePolicy.cs" Link="Sync\Boats\Clones\BoatClonePolicy.cs" />
     <Compile Include="..\..\Sync\Items\ClientItemLedger.cs" Link="Sync\Items\ClientItemLedger.cs" />
     <Reference Include="LiteNetLib"><HintPath>..\..\libs\LiteNetLib.dll</HintPath></Reference>
+    <Reference Include="System.IO.Compression" />
     <None Include="..\..\libs\native\sailwind_opus.dll" Link="native\sailwind_opus.dll" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\libs\native\sailwind_rnnoise.dll" Link="native\sailwind_rnnoise.dll" CopyToOutputDirectory="PreserveNewest" />
     <Reference Include="netstandard"><HintPath>$(GameDir)\Sailwind_Data\Managed\netstandard.dll</HintPath><Private>false</Private></Reference>

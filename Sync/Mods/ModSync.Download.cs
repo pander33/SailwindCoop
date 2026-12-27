@@ -38,10 +38,24 @@ namespace SailwindCoop.Sync
 
         private static string StagingRoot => Path.Combine(Path.Combine(BepInEx.Paths.CachePath, "SailwindCoop"), "modsync");
         private static string PendingRoot => Path.Combine(Path.Combine(BepInEx.Paths.CachePath, "SailwindCoop"), "modsync-pending");
+        internal static string PendingUpdatesRoot => PendingRoot;
+
+        private static bool _relaunchOnExit;
+
+        public static void RequestRelaunchOnExit()
+        {
+            _relaunchOnExit = true;
+        }
 
         public static void FlushPendingUpdatesOnExit()
         {
-            ModPendingUpdates.LaunchOnExit(PendingRoot, PluginsRoot, msg => Plugin.Logger?.LogInfo("[Mods] " + msg));
+            string relaunchExe = null;
+            if (_relaunchOnExit)
+            {
+                try { relaunchExe = System.Diagnostics.Process.GetCurrentProcess().MainModule?.FileName; }
+                catch { relaunchExe = null; }
+            }
+            ModPendingUpdates.LaunchOnExit(PendingRoot, PluginsRoot, msg => Plugin.Logger?.LogInfo("[Mods] " + msg), relaunchExe);
         }
 
         /// <summary>Menu: download every missing or updatable differing mod the host offers.</summary>

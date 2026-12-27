@@ -176,6 +176,7 @@
     <Compile Remove="WorldServer\Mods\ServerModSharing.cs" />
     <Compile Remove="Runtime\Session\UpdateChecker.cs" />
     <Compile Remove="Runtime\Session\UpdateVersionCheck.cs" />
+    <Compile Remove="Runtime\Session\SelfUpdater.cs" />
   </ItemGroup>
 
   <ItemGroup>
@@ -206,6 +207,9 @@
       <Private>false</Private>
     </Reference>
     <Reference Include="System.Numerics">
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="System.IO.Compression" Condition="'$(Edition)'!='Thunderstore'">
       <Private>false</Private>
     </Reference>
 

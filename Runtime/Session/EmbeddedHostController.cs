@@ -827,6 +827,7 @@ namespace SailwindCoop.Runtime
 
             // The caller can install a replacement checkpoint before it creates
             // WorldServerHost, so reject mixed cargo modes here as well.
+            cfg.ServerModVersion = Plugin.Version;
             cfg.ValidateCargoTradeModes();
 
             if (resetExistingWorld)
