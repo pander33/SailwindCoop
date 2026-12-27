@@ -174,6 +174,7 @@ internal static partial class Program
         Test("Private freight profiles migrate real legacy checkpoint files and remain bounded after restart",
             () => TestPrivateFreightProfileMigration(tempRoot));
         Test("Exact freight projection distinguishes plain, unknown, foreign and stale cargo", TestExactMissionCargoProjection);
+        Test("Salt mission cargo presentation rejects foreign or retired items and waits for exact identity", TestSaltMissionCargoPresentation);
         Test("Mission board retries use the original request after timeout and accept late receipts", TestMissionBoardRetries);
         Test("Legacy mission advertisements never migrate to another item, crew or mission", TestLegacyMissionAdvertisement);
         Test("Closed legacy mission cargo remains physically unchanged and cannot join a recycled slot", () => TestClosedLegacyMissionCargo(tempRoot));
