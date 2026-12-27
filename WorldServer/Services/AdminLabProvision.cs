@@ -89,7 +89,7 @@ namespace SailwindCoop.WorldServer
                     if (stream.ReadByte() != _marker[i]) return false;
                 return stream.ReadByte() == -1;
             }
-            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException || ex is NotSupportedException)
+            catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException || ex is ArgumentException || ex is NotSupportedException)
             { return false; }
         }
 
@@ -105,7 +105,7 @@ namespace SailwindCoop.WorldServer
             var expected = new HashSet<string>(_guests.Select(g => g.ToString("N")), StringComparer.Ordinal);
             expected.Add(Owner.ToString("N"));
             try { return expected.SetEquals(cfg.WhitelistIds) && cfg.PointsAtWorld(cfg.ConfigFilePath, Directory); }
-            catch (Exception ex) when (ex is IOException || ex is ArgumentException || ex is NotSupportedException) { return false; }
+            catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is ArgumentException || ex is NotSupportedException) { return false; }
         }
     }
 
@@ -130,6 +130,8 @@ namespace SailwindCoop.WorldServer
     {
         private AdminLabProvision _adminLabProvision;
         private bool _adminLabProofLost;
+        private string _adminLabTerminalSaveError;
+        internal bool AdminLabDrainFailed => _adminLabTerminalSaveError != null;
         private long _adminLabNextCheckMs;
 
         private void SetFreshAdminLabProof(AdminLabProvision proof, string directory, ServerConfig config, bool productionWorld)
@@ -171,9 +173,24 @@ namespace SailwindCoop.WorldServer
                 var physical = DurableWorldLayout.Decode(CheckpointWriter.ReadVerifiedDurableCommandMarker(_worldDir));
                 return AdminLabFence.IsLab(physical) && DurableWorldLayout.MarkerCovers(physical, Database.RequiredDurableFeatures);
             }
-            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException)
             { return false; }
         }
+
+        private void DrainLostAdminLab()
+        {
+            if (_adminLabTerminalSaveError != null) return;
+            // Do normal final cleanup, but a damaged physical layout refuses
+            // checkpoint publication. Keep the explicit failure terminal so
+            // the standalone loop cannot report a successful shutdown or retry
+            // the same corrupt layout during FinishShutdown/Dispose.
+            if (!TryFinalizeShutdown(out string error))
+            {
+                _adminLabTerminalSaveError = string.IsNullOrEmpty(error) ? "Unknown final checkpoint failure." : error;
+                EmitLog("[LAB] Shutdown did not confirm a final checkpoint: " + _adminLabTerminalSaveError);
+            }
+        }
+
         partial void CheckAdminWorkbenchLab(ref bool isolated) =>
             isolated = _adminLabProvision != null && AdminLabHealth(force: true);
     }

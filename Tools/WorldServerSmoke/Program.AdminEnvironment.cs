@@ -21,6 +21,7 @@ internal static partial class Program
         Test("Admin workbench environment/LAB recipe stops on failure and reports partial", () => TestAdminLabRecipe(root));
         Test("Admin workbench environment/LAB launch binds private transport, ordinary host fails closed", () => TestAdminLabLaunch(root));
         Test("Admin workbench environment/LAB durable provenance refuses backup restore and exports without loose marker", () => TestAdminLabExportFences(root));
+        Test("Admin workbench environment/LAB corrupt durable marker closes admission and reports final save failure", () => TestAdminLabCorruptMarker(root));
     }
 
     private static AdminWorkbenchRegistry EnvRegistry(WorldServerHost host)
@@ -274,6 +275,46 @@ internal static partial class Program
         var after = M4FileSnapshot(worldDir);
         Assert(before.Count == after.Count && before.All(row => after.TryGetValue(row.Key, out var digest) && digest == row.Value),
             "refused startup/export/restore leaves the source untouched");
+    }
+    private static void TestAdminLabCorruptMarker(string root)
+    {
+        foreach (bool oversized in new[] { false, true })
+        {
+            string parent = Path.Combine(root, oversized ? "lab-oversized-marker" : "lab-corrupt-marker");
+            Directory.CreateDirectory(parent);
+            int port;
+            using (var socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+                port = ((IPEndPoint)socket.Client.LocalEndPoint).Port;
+            var proof = AdminLabProvision.CreateFresh(parent, Guid.NewGuid(), port);
+            DedicatedServerApp.ResolveStartupConfig(new ServerCliOptions { WorldArg = proof.Directory, BaseDir = parent, LabProvision = proof },
+                out var config, out var configDir, out var worldDir, out _);
+            var startup = PlayableWorldStartup.PrepareDedicated(config, configDir, worldDir, true, null);
+            using var tx = new LiteNetLibWorldTransport(10, 10000);
+            Assert(tx.StartAdminLabLoopback(port, 1), "LAB private transport");
+            using var host = startup.Open(tx, proof);
+            string marker = Path.Combine(worldDir, CheckpointWriter.DurableCommandArchiveMarker);
+            string pointer = Path.Combine(worldDir, "current.manifest");
+            byte[] originalPointer = File.ReadAllBytes(pointer);
+            byte[] bad = oversized ? new byte[DurableWorldLayout.MaxMarkerBytes + 1] : System.Text.Encoding.ASCII.GetBytes("WST8\nunknown-feature\n");
+            File.WriteAllBytes(marker, bad);
+            var logs = new System.Collections.Generic.List<string>();
+            host.LogSink = logs.Add;
+            if (!oversized)
+            {
+                host.OnPeerConnected(42, "127.0.0.1:5555"); // proof check must not throw from admission.
+                Assert(host.IsDraining && host.ConnectedPeerCount == 0, "corrupt marker denies new admission");
+            }
+            host.Tick(host.ClockMs); // proof failure must not throw from the ordinary host loop.
+            Assert(host.IsDraining && host.ConnectedPeerCount == 0, "invalid LAB marker stops server and admits no peers");
+            bool saved = host.TryFinalizeShutdown(out string error);
+            Assert(host.AdminLabDrainFailed && !saved && !string.IsNullOrEmpty(error),
+                "final save failure is reported rather than silently succeeding");
+            Assert(!host.TryFinalizeShutdown(out string repeated) && repeated == error,
+                "terminal failure is retained, no silent save retry or success");
+            Assert(logs.Any(l => l.Contains("final checkpoint") || l.Contains("Final checkpoint")), "shutdown failure is logged explicitly");
+            Assert(File.ReadAllBytes(marker).SequenceEqual(bad) && File.ReadAllBytes(pointer).SequenceEqual(originalPointer),
+                "failed drain never repairs marker or republishes checkpoint");
+        }
     }
     private static void TestAdminLabProof(string root)
     {

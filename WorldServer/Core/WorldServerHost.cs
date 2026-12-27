@@ -713,7 +713,7 @@ namespace SailwindCoop.WorldServer
 #if HEADLESS_SERVER
             if (AdminLabFence.IsLab(Database) && !AdminLabHealth(force: false))
             {
-                DrainAndSave();
+                DrainLostAdminLab();
                 return;
             }
 #endif
@@ -1021,6 +1021,14 @@ namespace SailwindCoop.WorldServer
 
         internal bool TryFinalizeShutdown(out string error)
         {
+#if HEADLESS_SERVER
+            if (_adminLabTerminalSaveError != null)
+            {
+                _shutdownResultHandled = true;
+                error = _adminLabTerminalSaveError;
+                return false;
+            }
+#endif
             // Hosted and standalone callers report the outcome before disposing. Do not retry
             // silently during Dispose after either caller has reported a terminal result.
             _shutdownResultHandled = true;

@@ -358,6 +358,13 @@ namespace SailwindCoop.Server
                         performance.RecordTick(elapsed, cadence.PeriodMs, delayMs, resetDeadline);
                     }
 
+                    if (host.AdminLabDrainFailed)
+                    {
+                        logger.Error("LAB final checkpoint failed; shutting down without claiming a saved world.");
+                        stopSignal.Set();
+                        break;
+                    }
+
                     if (host.IsDraining && host.ConnectedPeerCount == 0)
                     {
                         onStatusTick?.Invoke();
