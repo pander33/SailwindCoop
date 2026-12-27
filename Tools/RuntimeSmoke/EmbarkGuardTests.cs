@@ -1,0 +1,225 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Mono.Cecil;
+using SailwindCoop.Sync;
+
+internal static partial class Program
+{
+    private static void RunEmbarkGuardTests()
+    {
+        Test("EmbarkMembershipTracker reverts to boat A after brushing and exiting passing boat B", () =>
+        {
+            var tracker = new EmbarkMembershipTracker<object, object>();
+            object boatA = new object(), boatB = new object();
+            object smallA = new object(), bigA = new object(), bigB = new object();
+
+            tracker.Enter(bigA, boatA, isSmall: false);
+            tracker.Enter(smallA, boatA, isSmall: true);
+            // Brush boat B's EmbarkColPlayer while embarked on boat A.
+            tracker.Enter(bigB, boatB, isSmall: false);
+
+            // While still inside B's trigger, keep B so ship-to-ship stepping works.
+            Assert(tracker.TryResolveBoat(boatB, tracker.ContainsBoat(boatB), boatA, out object targetWhileOverlapping) &&
+                   ReferenceEquals(targetWhileOverlapping, boatB),
+                "must preserve neighbor B as currentBoat while actively inside B's trigger");
+
+            // Sail away from B: B exits.
+            Assert(tracker.Exit(bigB, out object exited, out bool wasSmall) && ReferenceEquals(exited, boatB) && !wasSmall,
+                "exit should report boat B big trigger");
+            Assert(tracker.TryResolveBoat(boatB, tracker.ContainsBoat(boatB), boatA, out object resolved) &&
+                   ReferenceEquals(resolved, boatA),
+                "must revert currentBoat back to boat A once boat B exits");
+            Assert(tracker.TryResolveSmall(boatA, out object resolvedSmall, out object smallBoat) &&
+                   ReferenceEquals(resolvedSmall, smallA) && ReferenceEquals(smallBoat, boatA),
+                "boat A's inner EmbarkCol must remain intact");
+        });
+
+        Test("EmbarkMembershipTracker preserves ship-to-ship transfer from boat A onto boat B", () =>
+        {
+            var tracker = new EmbarkMembershipTracker<object, object>();
+            object boatA = new object(), boatB = new object();
+            object smallA = new object(), bigB = new object(), smallB = new object();
+
+            tracker.Enter(smallA, boatA, isSmall: true);
+            tracker.Enter(bigB, boatB, isSmall: false);
+            tracker.Enter(smallB, boatB, isSmall: true);
+
+            // Player steps onto boat B (embarked changes to B) and then leaves A's trigger.
+            tracker.Exit(smallA, out _, out _);
+
+            Assert(tracker.TryResolveBoat(boatB, tracker.ContainsBoat(boatB), boatB, out object resolved) &&
+                   ReferenceEquals(resolved, boatB),
+                "currentBoat must stay on boat B after transferring from A to B");
+            Assert(tracker.TryResolveSmall(boatB, out object small, out object smallBoat) &&
+                   ReferenceEquals(small, smallB) && ReferenceEquals(smallBoat, boatB),
+                "currentSmallCol must remain on boat B");
+        });
+
+        Test("EmbarkMembershipTracker keeps currentSmallCol across overlapping EmbarkCols", () =>
+        {
+            var tracker = new EmbarkMembershipTracker<object, object>();
+            object boatA = new object(), boatB = new object();
+            object deckA = new object(), cabinA = new object(), smallB = new object();
+
+            // Multi-EmbarkCol ship (deck + cabin) plus neighbor boat B's small col.
+            tracker.Enter(deckA, boatA, isSmall: true);
+            tracker.Enter(cabinA, boatA, isSmall: true);
+            tracker.Enter(smallB, boatB, isSmall: true);
+
+            // Exit B's small col -> prefers embarked boat A's MRU small col (cabinA).
+            tracker.Exit(smallB, out _, out bool wasSmall);
+            Assert(wasSmall, "smallB must be flagged as small");
+            Assert(tracker.TryResolveSmall(boatA, out object fallback1, out _) && ReferenceEquals(fallback1, cabinA),
+                "should fall back to embarked boat A's cabin EmbarkCol");
+
+            // Exit cabinA while still inside deckA -> falls back to deckA (never null).
+            tracker.Exit(cabinA, out _, out _);
+            Assert(tracker.TryResolveSmall(boatA, out object fallback2, out _) && ReferenceEquals(fallback2, deckA),
+                "should fall back to deckA while still inside deckA");
+
+            // Exit deckA -> truly left all EmbarkCols -> returns false (null).
+            tracker.Exit(deckA, out _, out _);
+            Assert(!tracker.TryResolveSmall(boatA, out _, out _),
+                "should return false once all EmbarkCols are exited");
+        });
+
+        Test("EmbarkMembershipTracker handles Unity fake-null liveness, stateful Prune, and ReplaceWithSingle", () =>
+        {
+            var dead = new HashSet<object>();
+            var tracker = new EmbarkMembershipTracker<object, object>(
+                isTriggerAlive: t => !dead.Contains(t),
+                isBoatAlive: b => !dead.Contains(b));
+            object boatA = new object(), boatB = new object();
+            object bigB = new object(), smallB = new object();
+
+            // Player spawned/teleported onto boat A (Enter(A) never fired), then brushed B.
+            tracker.Enter(bigB, boatB, isSmall: false);
+            tracker.Enter(smallB, boatB, isSmall: true);
+
+            // Simulate Unity destroyed fake-null on boat B without explicit Exit.
+            dead.Add(boatB);
+            Assert(!tracker.ContainsBoat(boatB), "destroyed fake-null boat must never report active");
+            Assert(!tracker.TryResolveSmall(boatB, out _, out _), "destroyed fake-null small trigger must never be returned");
+            Assert(tracker.TryResolveBoat(boatB, tracker.ContainsBoat(boatB), boatA, out object resolved) &&
+                   ReferenceEquals(resolved, boatA),
+                "must fall back to embarked boat A when boat B is destroyed fake-null");
+
+            // Stateful Prune<TState> sweeps dead entries without closure allocation.
+            Assert(tracker.Prune(boatA, (t, b, state) => ReferenceEquals(b, state)), "stateful Prune should sweep boat B");
+            Assert(tracker.BigCount == 0 && tracker.SmallCount == 0, "pruned dead entries must be removed");
+
+            // ReplaceWithSingle seeds cleanly and drops prior state.
+            dead.Remove(boatB);
+            object bigA = new object(), smallA = new object();
+            tracker.Enter(bigB, boatB, isSmall: false);
+            tracker.ReplaceWithSingle(bigA, smallA, boatA);
+            Assert(!tracker.ContainsBoat(boatB) && tracker.ContainsBoat(boatA) && tracker.ContainsSmallTrigger(smallA),
+                "ReplaceWithSingle must replace stale triggers with the scripted boat");
+        });
+
+        Test("EmbarkStabilityPolicy suppresses anchor, PickupableItem and ItemRigidbody disembarks but allows piers and terrain", () =>
+        {
+            Assert(EmbarkStabilityPolicy.ShouldSuppressSpuriousDisembark(false, 0, isAnchor: true, isPickupableItem: true, isItemRigidbody: false),
+                "detached anchor on Default layer must not disembark");
+            Assert(EmbarkStabilityPolicy.ShouldSuppressSpuriousDisembark(false, 0, isAnchor: false, isPickupableItem: true, isItemRigidbody: false),
+                "world-parented PickupableItem on Default layer must not disembark");
+            Assert(EmbarkStabilityPolicy.ShouldSuppressSpuriousDisembark(false, 2, isAnchor: false, isPickupableItem: false, isItemRigidbody: true),
+                "world-parented ItemRigidbody proxy on layer 2 must not disembark");
+            Assert(EmbarkStabilityPolicy.ShouldSuppressSpuriousDisembark(false, EmbarkStabilityPolicy.SmallItemsLayer, false, false, false),
+                "layer 18 SmallItems collider must not disembark");
+            Assert(EmbarkStabilityPolicy.ShouldSuppressSpuriousDisembark(false, EmbarkStabilityPolicy.ShipItemSubcolliderLayer, false, false, false),
+                "layer 20 ShipItemSubcollider must not disembark");
+            Assert(EmbarkStabilityPolicy.ShouldSuppressSpuriousDisembark(false, 0, false, false, false, isBoatOrWalkColTagged: true),
+                "collider directly on Boat/WalkColBoat-tagged object must not disembark");
+            Assert(EmbarkStabilityPolicy.ShouldSuppressSpuriousDisembark(false, 0, false, false, false, isUnderWalkColAncestor: true),
+                "deep walkCol descendant collider must not disembark");
+            Assert(EmbarkStabilityPolicy.ShouldSuppressSpuriousDisembark(false, EmbarkStabilityPolicy.SailShadowColLayer, false, false, false),
+                "layer 24 SailShadowCol must not disembark");
+            Assert(EmbarkStabilityPolicy.ShouldSuppressSpuriousDisembark(false, EmbarkStabilityPolicy.DisabledItemLayer, false, false, false),
+                "layer 26 Disabled item collider must not disembark");
+            Assert(EmbarkStabilityPolicy.ShouldSuppressSpuriousDisembark(false, EmbarkStabilityPolicy.PlayerLayer, false, false, false),
+                "layer 11 Player collider must not disembark");
+
+            Assert(!EmbarkStabilityPolicy.ShouldSuppressSpuriousDisembark(false, 0, isAnchor: false, isPickupableItem: false, isItemRigidbody: false),
+                "static pier/dock on Default layer must still disembark");
+            Assert(!EmbarkStabilityPolicy.ShouldSuppressSpuriousDisembark(false, 14, isAnchor: false, isPickupableItem: false, isItemRigidbody: false),
+                "island terrain on layer 14 must still disembark");
+            Assert(!EmbarkStabilityPolicy.ShouldSuppressSpuriousDisembark(true, 0, isAnchor: true, isPickupableItem: true, isItemRigidbody: true),
+                "trigger colliders are never in the disembark branch");
+
+            Assert(!EmbarkStabilityPolicy.ShouldEvacuateLocalPlayerFromVessel(
+                    forceDisembarkAll: false, controllerOnVessel: false, observerOnVessel: false, gameStateBoatOnVessel: false),
+                "stale debugOutCurrentBoat alone must never force-disembark a player standing on another boat");
+            Assert(EmbarkStabilityPolicy.ShouldEvacuateLocalPlayerFromVessel(
+                    forceDisembarkAll: false, controllerOnVessel: false, observerOnVessel: false, gameStateBoatOnVessel: true),
+                "player actually embarked on the torn-down vessel must be evacuated");
+        });
+
+        Test("Compiled SailwindCoop.dll wires PlayerEmbarkGuard into lifecycle, clone evacuation, teleport and sit", () =>
+        {
+            using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+            {
+                bool Calls(MethodDefinition m, string name) =>
+                    m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == name);
+                TypeDefinition FindType(string name) => plugin.MainModule.Types.Single(t => t.Name == name);
+                MethodDefinition FindMethod(string type, string method) =>
+                    FindType(type).Methods.Single(m => m.Name == method);
+
+                var coopAwake = FindType("CoopBehaviour").Methods.Where(m => m.Name == "Awake" || m.Name.Contains("Awake"));
+                Assert(coopAwake.Any(m => m.Body.Instructions.Any(i =>
+                        i.Operand is MethodReference mr && mr.DeclaringType.Name == "PlayerEmbarkGuard" && mr.Name == "Apply")),
+                    "CoopBehaviour.Awake must install PlayerEmbarkGuard.Apply");
+
+                var sessionReset = FindType("CoopBehaviour").Methods.Any(m =>
+                    m.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                        mr.DeclaringType.Name == "PlayerEmbarkGuard" && mr.Name == "Reset"));
+                Assert(sessionReset, "CoopBehaviour session teardown must call PlayerEmbarkGuard.Reset");
+
+                var preEnter = FindMethod("PlayerEmbarkGuard", "PreObserverTriggerEnter");
+                Assert(preEnter.Body.Instructions.Any(i => i.Operand is GenericInstanceMethod gim &&
+                        gim.GenericArguments.Any(ga => ga.Name == "ItemRigidbody")),
+                    "PreObserverTriggerEnter must check ItemRigidbody proxies");
+
+                var preExit = FindMethod("PlayerEmbarkGuard", "PreObserverTriggerExit");
+                Assert(preExit.ReturnType.FullName == "System.Boolean" &&
+                       Calls(preExit, "ColliderStrictlyContainsInterior"),
+                    "PreObserverTriggerExit must be a bool prefix suppressing phantom origin-shift exits");
+
+                var probeDeck = FindMethod("PlayerEmbarkGuard", "ProbeDeckVsLand");
+                Assert(probeDeck.Body.Instructions.Any(i => i.Operand is GenericInstanceMethod gim &&
+                        gim.GenericArguments.Any(ga => ga.Name == "DockPushCol")) &&
+                       probeDeck.Body.Instructions.Any(i => i.Operand is GenericInstanceMethod gim &&
+                        gim.GenericArguments.Any(ga => ga.Name == "ItemRigidbody")) &&
+                       probeDeck.Body.Instructions.Any(i => i.Operand is GenericInstanceMethod gim &&
+                        gim.GenericArguments.Any(ga => ga.Name == "CleanableObjectCollider")),
+                    "ProbeDeckVsLand must resolve exact boat identity via CleanableObjectCollider, DockPushCol and ItemRigidbody");
+
+                var postLate = FindMethod("PlayerEmbarkGuard", "PostLateUpdate");
+                Assert(Calls(postLate, "ProbeDeckVsLand") &&
+                       Calls(postLate, "IsEmbarkerOverlappingWalkColAtPose") &&
+                       Calls(postLate, "ResetResidualMovementInertia"),
+                    "PostLateUpdate must validate exact boat underfoot, test walkCol overlap without premature mutation, and clear movement inertia");
+
+                var evacuate = FindMethod("DynamicBoatCloneManager", "EvacuateVesselCore");
+                Assert(Calls(evacuate, "ShouldEvacuateLocalPlayerFromVessel") &&
+                       Calls(evacuate, "OnVesselRemoved") &&
+                       Calls(evacuate, "SyncAfterScriptedDisembark"),
+                    "EvacuateVesselCore must split real occupancy from stale embarker references");
+
+                var teleport = FindType("BoatTeleport");
+                Assert(teleport.Methods.Any(m => Calls(m, "SyncAfterScriptedEmbark")) &&
+                       teleport.Methods.Any(m => Calls(m, "SyncAfterScriptedDisembark")),
+                    "BoatTeleport must sync PlayerEmbarkGuard after scripted embark/disembark");
+
+                var sitSwitch = FindMethod("PlayerSit", "TrySwitchFrame");
+                Assert(Calls(sitSwitch, "SyncAfterScriptedEmbark") && Calls(sitSwitch, "SyncAfterScriptedDisembark"),
+                    "PlayerSit.TrySwitchFrame must sync PlayerEmbarkGuard after cross-frame transitions");
+
+                var sitStandUp = FindMethod("PlayerSit", "StandUp");
+                Assert(Calls(sitStandUp, "SyncAfterScriptedEmbark") && Calls(sitStandUp, "SyncAfterScriptedDisembark"),
+                    "PlayerSit.StandUp must re-sync PlayerEmbarkGuard after standing up");
+            }
+        });
+    }
+}

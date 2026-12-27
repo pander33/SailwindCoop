@@ -2153,6 +2153,7 @@ namespace SailwindCoop.Runtime
             ItemCatch?.Clear();
             Knockdown?.Clear();
             Sit?.Clear();
+            PlayerEmbarkGuard.Reset();
             PlayerSounds?.Clear();
             _emoteWheel?.Cancel();
             _guideNotice?.Reset();

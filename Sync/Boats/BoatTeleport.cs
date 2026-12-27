@@ -42,6 +42,7 @@ namespace SailwindCoop.Sync
         private float _targetDeadline;
         private bool _targetDisembarked;
         private Guid _crewJoinVessel;
+        internal bool Busy => _pending || _targetPending;
         internal bool JoiningCrewVessel => _targetPending && _crewJoinVessel != Guid.Empty;
         internal bool WakingForJoin(ushort index, Guid vessel) =>
             JoiningCrewVessel && index == _targetBoatIndex && vessel == _crewJoinVessel;
@@ -173,6 +174,7 @@ namespace SailwindCoop.Sync
             Transform ctrl = cc.transform;
             bool aboard = GameState.currentBoat == hull && ctrl.parent == walk;
             // A character controller that stays enabled can put itself back where it was.
+            bool embarkedNow = false;
             cc.enabled = false;
             try
             {
@@ -180,13 +182,16 @@ namespace SailwindCoop.Sync
                 {
                     ctrl.localPosition = pos;
                     emb.playerObserver.localPosition = pos;
+                    embarkedNow = true;
                 }
                 else if (Reflect())
                 {
                     emb.playerObserver.position = hull.TransformPoint(pos);
                     _fCurrentBoat.SetValue(emb, new EmbarkBoat(hull, walk));
+                    emb.debugOutCurrentBoat = hull;
                     _mToWalkCol.Invoke(emb, null);
                     _mEmbark.Invoke(emb, null);
+                    embarkedNow = true;
                 }
                 else
                 {
@@ -198,6 +203,7 @@ namespace SailwindCoop.Sync
             }
             finally { cc.enabled = true; }
             Physics.SyncTransforms();
+            if (embarkedNow) PlayerEmbarkGuard.SyncAfterScriptedEmbark(emb, hull, walk);
 
             text = "Teleported to the boat (" + spot + ")";
             return true;
@@ -259,6 +265,8 @@ namespace SailwindCoop.Sync
                 {
                     try { _fCurrentBoat.SetValue(emb, null); } catch { }
                 }
+                emb.debugOutCurrentBoat = null;
+                PlayerEmbarkGuard.SyncAfterScriptedDisembark(emb, clearCurrentBoat: true);
                 Vector3 localTarget = CoordSpace.RealToLocal(_targetRealPos);
                 cc.enabled = false;
                 cc.transform.position = localTarget;
@@ -307,6 +315,7 @@ namespace SailwindCoop.Sync
             if (!PickSpot(hull, walk, cc, out pos, out spot))
                 pos = new Vector3(0f, 1.8f, 0f);
 
+            bool embarkedNow = false;
             cc.enabled = false;
             try
             {
@@ -314,8 +323,10 @@ namespace SailwindCoop.Sync
                 {
                     emb.playerObserver.position = hull.TransformPoint(pos);
                     _fCurrentBoat.SetValue(emb, new EmbarkBoat(hull, walk));
+                    emb.debugOutCurrentBoat = hull;
                     _mToWalkCol.Invoke(emb, null);
                     _mEmbark.Invoke(emb, null);
+                    embarkedNow = true;
                 }
                 else
                 {
@@ -325,6 +336,7 @@ namespace SailwindCoop.Sync
             }
             finally { cc.enabled = true; }
             Physics.SyncTransforms();
+            if (embarkedNow) PlayerEmbarkGuard.SyncAfterScriptedEmbark(emb, hull, walk);
 
             _targetPending = false;
             _targetDisembarked = false;
@@ -345,6 +357,7 @@ namespace SailwindCoop.Sync
                 if (oldHull != null) _mDisembark.Invoke(emb, null);
                 emb.playerObserver.position = hull.TransformPoint(deck);
                 _fCurrentBoat.SetValue(emb, new EmbarkBoat(hull, walk));
+                emb.debugOutCurrentBoat = hull;
                 _mToWalkCol.Invoke(emb, null);
                 _mEmbark.Invoke(emb, null);
                 arrived = LocalEmbark.Hull() == hull;
@@ -352,6 +365,7 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogWarning("[BoatTeleport] boarding failed: " + e.Message); }
             finally
             {
+                bool restoredOld = false;
                 try
                 {
                     if (!arrived)
@@ -363,8 +377,10 @@ namespace SailwindCoop.Sync
                         {
                             emb.playerObserver.position = oldHull.TransformPoint(oldLocal);
                             _fCurrentBoat.SetValue(emb, new EmbarkBoat(oldHull, oldWalk));
+                            emb.debugOutCurrentBoat = oldHull;
                             _mToWalkCol.Invoke(emb, null);
                             _mEmbark.Invoke(emb, null);
+                            restoredOld = true;
                         }
                     }
                 }
@@ -374,6 +390,9 @@ namespace SailwindCoop.Sync
                     if (arrived) _crewJoinVessel = Guid.Empty;
                     Clear();
                     Physics.SyncTransforms();
+                    if (arrived) PlayerEmbarkGuard.SyncAfterScriptedEmbark(emb, hull, walk);
+                    else if (restoredOld) PlayerEmbarkGuard.SyncAfterScriptedEmbark(emb, oldHull, oldWalk);
+                    else PlayerEmbarkGuard.SyncAfterScriptedDisembark(emb);
                 }
             }
             Done?.Invoke(arrived, arrived ? "Joined vessel #" + _targetBoatIndex + " (" + landing + ")" : "Could not board the vessel");

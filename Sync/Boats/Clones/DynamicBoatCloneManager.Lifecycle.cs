@@ -491,11 +491,12 @@ namespace SailwindCoop.Sync
             PlayerEmbarkerNew emb = null;
             try { emb = UnityEngine.Object.FindObjectOfType<PlayerEmbarkerNew>(); } catch { }
 
-            bool localOnVessel = forceDisembarkAll ||
-                (ccTr != null && (IsUnderTransform(ccTr, body) || IsUnderTransform(ccTr, walkCol))) ||
-                (obsTr != null && (IsUnderTransform(obsTr, body) || IsUnderTransform(obsTr, walkCol))) ||
-                (GameState.currentBoat != null && (IsUnderTransform(GameState.currentBoat, body) || IsUnderTransform(GameState.currentBoat, walkCol))) ||
-                (emb != null && emb.debugOutCurrentBoat != null && (IsUnderTransform(emb.debugOutCurrentBoat, body) || IsUnderTransform(emb.debugOutCurrentBoat, walkCol)));
+            bool controllerOnVessel = ccTr != null && (IsUnderTransform(ccTr, body) || IsUnderTransform(ccTr, walkCol));
+            bool observerOnVessel = obsTr != null && (IsUnderTransform(obsTr, body) || IsUnderTransform(obsTr, walkCol));
+            bool gameStateBoatOnVessel = GameState.currentBoat != null &&
+                (IsUnderTransform(GameState.currentBoat, body) || IsUnderTransform(GameState.currentBoat, walkCol));
+            bool localOnVessel = EmbarkStabilityPolicy.ShouldEvacuateLocalPlayerFromVessel(
+                forceDisembarkAll, controllerOnVessel, observerOnVessel, gameStateBoatOnVessel);
 
             if (localOnVessel)
             {
@@ -517,6 +518,7 @@ namespace SailwindCoop.Sync
                         try { _embFrameDelay?.SetValue(emb, 6); } catch { }
                         emb.debugOutCurrentBoat = null;
                     }
+                    PlayerEmbarkGuard.SyncAfterScriptedDisembark(emb);
                     GameState.currentBoat = null;
                     if (obsTr != null && obsTr.parent != worldParent)
                         obsTr.SetParent(worldParent, true);
@@ -542,6 +544,12 @@ namespace SailwindCoop.Sync
                     if (cc != null && wasEnabled) cc.enabled = true;
                 }
                 Physics.SyncTransforms();
+            }
+            else
+            {
+                // The player is on another boat or ashore; only scrub stale PlayerEmbarkerNew
+                // references pointing at the removed vessel without disembarking them.
+                PlayerEmbarkGuard.OnVesselRemoved(emb, body, walkCol);
             }
         }
 

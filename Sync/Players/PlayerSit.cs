@@ -520,6 +520,14 @@ namespace SailwindCoop.Sync
 
             PlayerSitPatches.ClearMoveThrottle();
             RestorePlayerControl();
+            var postStandEmb = Embarker();
+            if (postStandEmb != null)
+            {
+                if (LocalEmbark.TryGetFrame(out Transform standHull, out Transform standWalk))
+                    PlayerEmbarkGuard.SyncAfterScriptedEmbark(postStandEmb, standHull, standWalk);
+                else
+                    PlayerEmbarkGuard.SyncAfterScriptedDisembark(postStandEmb);
+            }
             Plugin.Logger?.LogInfo("[PlayerSit] stood up");
         }
 

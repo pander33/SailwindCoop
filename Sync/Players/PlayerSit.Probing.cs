@@ -290,14 +290,17 @@ namespace SailwindCoop.Sync
                     MethodPlayerEmbark.Invoke(emb, null);
                     emb.debugOutCurrentBoat = targetRenderFrame;
                     LevelToTargetFrameYaw(emb.playerObserver, ctrl, onBoat: true);
+                    Vector3? seatRefWorld = null;
                     if (FieldCurrentSmallCol != null)
                     {
                         Vector3 seatRenderWorld = targetRenderFrame.TransformPoint(targetPhysicsFrame.InverseTransformPoint(seatPointInTarget));
                         Vector3 returnRenderWorld = targetRenderFrame.TransformPoint(targetPhysicsFrame.InverseTransformPoint(standReturnInTarget));
+                        seatRefWorld = seatRenderWorld;
                         FieldCurrentSmallCol.SetValue(emb, FindContainingSmallEmbarkCollider(targetRenderFrame, seatRenderWorld, returnRenderWorld));
                     }
                     Physics.SyncTransforms();
                     switched = ctrl.parent == targetPhysicsFrame && GameState.currentBoat == targetRenderFrame;
+                    if (switched) PlayerEmbarkGuard.SyncAfterScriptedEmbark(emb, targetRenderFrame, targetPhysicsFrame, seatRefWorld);
                 }
                 else
                 {
@@ -306,6 +309,7 @@ namespace SailwindCoop.Sync
                     FieldCurrentSmallCol?.SetValue(emb, null);
                     Physics.SyncTransforms();
                     switched = ctrl.parent != null && GameState.currentBoat == null;
+                    if (switched) PlayerEmbarkGuard.SyncAfterScriptedDisembark(emb);
                 }
             }
             catch (Exception e)

@@ -569,6 +569,7 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("Needs FPS", () => NeedsFrameRatePatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Player sounds", () => PlayerSoundPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Player sit", () => PlayerSitPatches.Apply(_harmony), patchFault);
+            PatchHealth.Install("Player embark", () => PlayerEmbarkGuard.Apply(_harmony), patchFault);
             PatchHealth.Install("Crew music", () => CrewMusic.Apply(_harmony), patchFault);
             PatchHealth.Install("HooksHangMore", () => { HooksHangMoreCompat.Init(); HooksHangMoreCompat.ApplyPatches(_harmony); }, patchFault);
             PatchHealth.Install("Sail Damage", () => { SailDamageCompat.Init(); SailDamageCompat.ApplyPatches(_harmony); }, patchFault);

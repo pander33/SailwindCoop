@@ -682,10 +682,11 @@ namespace SailwindCoop.Sync
                 return embarked;
             }
 
-            // Not embarked. debugOutCurrentBoat is the hull of the embark zone entered last (the game
-            // never clears it), and the ray says whether the player stands on that boat — the frames
-            // before PlayerEmbark — or on the pier next to it.
-            Transform boat = _emb != null ? _emb.debugOutCurrentBoat : null;
+            // Not embarked. debugOutCurrentBoat is the hull of the embark zone entered last (cleared
+            // by PlayerEmbarkGuard once ashore); fall back to _lastLocalBoat so aloft/bowsprit checks
+            // still recognize the deck below even when outside EmbarkColPlayer.
+            Transform reported = _emb != null ? _emb.debugOutCurrentBoat : null;
+            Transform boat = reported != null ? reported : _lastLocalBoat;
             int surface = 0;
             bool probed = false;
             if (boat != null)
