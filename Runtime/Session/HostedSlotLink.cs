@@ -73,6 +73,14 @@ namespace SailwindCoop.Runtime
 
         internal void Abandon() => State = HostedSlotState.Abandoned;
 
+        internal void Forget(IEnumerable<Guid> removed)
+        {
+            var ids = new HashSet<Guid>(removed);
+            if (ids.Contains(WorldId) || ids.Contains(WrittenBackWorldId))
+                throw new InvalidOperationException("A hosted world which this slot still needs cannot be forgotten.");
+            CreatedWorlds.RemoveAll(ids.Contains);
+        }
+
         // Rollback a synchronous failed fresh launch only. Persist with the same
         // predecessor CAS as Begin; never forget the ID of either imported world.
         internal sealed class Unpublished
@@ -92,6 +100,26 @@ namespace SailwindCoop.Runtime
             if (prior == null || !CreatedWorlds.Contains(prior.World) || prior.World == WorldId)
                 throw new InvalidOperationException("Invalid prior hosted slot link.");
             WorldId = prior.World; State = prior.State; SourceDigest = prior.Source; PublishedDigest = prior.Published;
+            _canRetryPublication = false;
+        }
+
+        // The solo game went on after the hosted one stopped. The same world continues over the present slot.
+        // The result puts everything back when the start does not happen.
+        internal Unpublished Rebase(string currentSlotDigest)
+        {
+            if (!IsDigest(currentSlotDigest)) throw new ArgumentException("Invalid source digest.", nameof(currentSlotDigest));
+            var prior = CaptureUnpublished() ?? throw new InvalidOperationException("No unfinished hosted game belongs to this slot.");
+            SourceDigest = currentSlotDigest;
+            PublishedDigest = "";
+            State = HostedSlotState.Open;
+            _canRetryPublication = false;
+            return prior;
+        }
+
+        internal void Rebase(Unpublished prior)
+        {
+            if (prior == null || prior.World != WorldId) throw new InvalidOperationException("Invalid prior hosted slot link.");
+            State = prior.State; SourceDigest = prior.Source; PublishedDigest = prior.Published;
             _canRetryPublication = false;
         }
 

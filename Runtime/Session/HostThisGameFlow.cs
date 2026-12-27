@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 
 namespace SailwindCoop.Runtime
 {
-    internal enum HostThisGameStage { Idle, Saving, ReturningToTitle, Importing, Starting, Failed, JoiningOwner }
+    internal enum HostThisGameStage { Idle, Saving, ReturningToTitle, Importing, Starting, Failed, JoiningOwner, AskingCarryover }
 
     // One foreground operation. Only Update may poll an import; a stale save/title callback
     // must not take over a later operation. Neither Unity nor any global slot is needed here.
@@ -71,6 +71,9 @@ namespace SailwindCoop.Runtime
             void SetSource(byte[] bytes);
             IImport OpenImport();
             void CheckNewWorld(Guid world);
+            // The friends of the last hosted game. Null: still reading. True: ready, or there are none. False: reason is set.
+            bool? PrepareCarryover(Guid world, out string reason);
+            void SkipCarryover();
             bool Start(Guid world, string digest);
             // Null while the exact accepted owner attempt is loading/catching up.
             // True only when this owner is Playing; false only after terminal teardown.
@@ -84,7 +87,7 @@ namespace SailwindCoop.Runtime
         private object _request;
         private IImport _import;
         private ImportStep? _last;
-        private bool _createdProfile;
+        private bool _createdProfile, _imported;
         private string _digest, _snapshotError;
         private Guid _world;
         private readonly Action<string> _notice;
@@ -109,7 +112,7 @@ namespace SailwindCoop.Runtime
             { error = "The loaded slot or local profile changed. Open Host this game again."; return false; }
             _run = run;
             var request = _request = new object();
-            _last = null; _createdProfile = false; _digest = _snapshotError = null; _world = Guid.Empty;
+            _last = null; _createdProfile = _imported = false; _digest = _snapshotError = null; _world = Guid.Empty;
             Enter(HostThisGameStage.Saving, "Saving your game...");
             try
             {
@@ -148,7 +151,7 @@ namespace SailwindCoop.Runtime
         internal void Tick()
         {
             if (Stage != HostThisGameStage.Importing && Stage != HostThisGameStage.Starting &&
-                Stage != HostThisGameStage.JoiningOwner) return;
+                Stage != HostThisGameStage.JoiningOwner && Stage != HostThisGameStage.AskingCarryover) return;
             try
             {
                 if (Stage == HostThisGameStage.JoiningOwner)
@@ -164,6 +167,14 @@ namespace SailwindCoop.Runtime
                     if (!_run.Start(_world, _digest)) throw new InvalidOperationException("The imported world could not be started.");
                     if (Stage == HostThisGameStage.Starting)
                         Enter(HostThisGameStage.JoiningOwner, "Joining your hosted world...");
+                    return;
+                }
+                if (Stage == HostThisGameStage.AskingCarryover) return;
+                if (_imported)
+                {
+                    bool? ready = _run.PrepareCarryover(_world, out string reason);
+                    if (ready == true) Enter(HostThisGameStage.Starting, "Starting...");
+                    else if (ready == false) Enter(HostThisGameStage.AskingCarryover, CarryoverQuestion(reason));
                     return;
                 }
                 if (_import == null)
@@ -187,7 +198,7 @@ namespace SailwindCoop.Runtime
                 if (page.Next == ImportStep.Done)
                 {
                     _import.Close(); _import = null;
-                    Enter(HostThisGameStage.Starting, "Starting..."); return;
+                    _imported = true; return;
                 }
                 if (page.Next == ImportStep.SetUpProfile) _createdProfile = true;
                 _last = page.Next;
@@ -206,6 +217,20 @@ namespace SailwindCoop.Runtime
         {
             if (!_run.TitleIdle || !_run.Current(false))
                 throw new InvalidOperationException("The title is no longer idle or the local co-op profile changed. Hosting was cancelled.");
+        }
+
+        internal const string CarryoverWarning = "Your friends will start without their boats, items and money from that game.";
+        internal static string CarryoverQuestion(string reason) =>
+            "Friends' progress from the last hosted game could not be loaded: " +
+            (string.IsNullOrWhiteSpace(reason) ? "unknown error" : reason.Trim().TrimEnd('.')) + ".";
+
+        // Nothing is written yet: the slot, its link and both worlds are as before.
+        internal void AnswerCarryover(bool hostWithout)
+        {
+            if (Stage != HostThisGameStage.AskingCarryover) return;
+            if (!hostWithout) { Fail("Hosting was cancelled. Your solo save was not replaced."); return; }
+            try { _run.SkipCarryover(); Enter(HostThisGameStage.Starting, "Starting..."); }
+            catch (Exception ex) { Fail(ex.Message); }
         }
 
         internal void Cancel(string reason) { if (Running) Fail(reason); }

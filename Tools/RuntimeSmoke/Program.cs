@@ -34,12 +34,27 @@ internal static partial class Program
         try { action(); } catch { failed = true; }
         Assert(failed, "expected failure");
     }
+    // --shard=i/n runs every n-th test, so independent processes can share one full run.
+    private static readonly int[] _shard = Environment.GetCommandLineArgs()
+        .FirstOrDefault(a => a.StartsWith("--shard=", StringComparison.Ordinal))?.Substring(8).Split('/').Select(int.Parse).ToArray();
+    private static int _testIndex;
+    // These build on the files or the patch state of the check before them, so one process runs all of them in order.
+    private static readonly HashSet<string> _ordered = new HashSet<string>
+    {
+        "new target", "replace and backup", "serialization failure preserves both files", "locked target",
+        "corrupt primary and preserved recovery", "process exit before commit", "process exit after commit", "both corrupt", "missing primary backup recovery",
+        "hook catalog rejects wrong overload and inherited empty fallback",
+        "a faulted patch set stays in its domain and only a required one blocks sessions",
+        "hook installation failure and pending relay stay visible",
+        "incomplete patch catalogs appear in DegradedSets and ProblemDetails without polluting FaultedSets",
+    };
     // Repeat one check while working on it: --only=<part of its name>.
     private static readonly string _only = Environment.GetCommandLineArgs()
         .FirstOrDefault(a => a.StartsWith("--only=", StringComparison.Ordinal))?.Substring(7);
     private static void Test(string name, Action action)
     {
-        if (_only != null && name.IndexOf(_only, StringComparison.OrdinalIgnoreCase) < 0) return;
+        if (_shard != null && (_ordered.Contains(name) ? 0 : _testIndex++ % _shard[1]) != _shard[0] ||
+            _only != null && name.IndexOf(_only, StringComparison.OrdinalIgnoreCase) < 0) return;
         try { action(); _passed++; Console.WriteLine("PASS " + name); }
         catch (Exception e) { _failed++; Console.Error.WriteLine("FAIL " + name + ": " + e); }
     }

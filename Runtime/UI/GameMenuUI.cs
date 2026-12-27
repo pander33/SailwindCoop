@@ -87,6 +87,9 @@ namespace SailwindCoop.Runtime
 
         private static readonly FieldInfo AnimsPlaying = AccessTools.Field(typeof(StartMenu), "animsPlaying");
         private static readonly MethodInfo MoveToPlayer = AccessTools.Method(typeof(StartMenu), "MoveMenuToPlayer");
+#if EMBEDDED_HOST
+        private static readonly MethodInfo LoadNativeSlot = AccessTools.Method(typeof(StartMenu), "LoadGame", new[] { typeof(int) });
+#endif
         private static FieldInfo NightLightField;
         private static bool _nightLightPatched;
         private NativeSettingsPageToggle _showNativeSettings, _hideNativeSettings;
@@ -190,7 +193,7 @@ namespace SailwindCoop.Runtime
                 postfix: new HarmonyMethod(typeof(GameMenuUI), nameof(AfterNativeTitleLoad))));
             hooks.Install(typeof(StartMenu), "StartNewGame", Type.EmptyTypes, method => harmony.Patch(method,
                 prefix: new HarmonyMethod(typeof(GameMenuUI), nameof(BeforeNativeNew)),
-                postfix: new HarmonyMethod(typeof(GameMenuUI), nameof(AfterNativeTitleLoad))));
+                postfix: new HarmonyMethod(typeof(GameMenuUI), nameof(AfterNativeNew))));
 #endif
             PatchHealth.Report("Game menu", hooks);
 
@@ -346,8 +349,10 @@ namespace SailwindCoop.Runtime
         private static bool BeforeNativeContinue(int __0)
         {
             var coop = CoopBehaviour.Instance;
-            try { return coop == null || coop.AllowHostThisGameNativeLoad(true, __0); }
+            try { if (coop != null && !coop.AllowHostThisGameNativeLoad(true, __0)) return false; }
             catch (Exception error) { Report(error); return coop?.HostThisGameTransitionVisible != true; }
+            try { return coop?.GameMenu?.AskBeforeNativeLoad(__0) != true; }
+            catch (Exception error) { Report(error); return true; }
         }
 
         private static bool BeforeNativeNew()
@@ -355,6 +360,14 @@ namespace SailwindCoop.Runtime
             var coop = CoopBehaviour.Instance;
             try { return coop == null || coop.AllowHostThisGameNativeLoad(false, 0); }
             catch (Exception error) { Report(error); return coop?.HostThisGameTransitionVisible != true; }
+        }
+
+        private static void AfterNativeNew(bool __runOriginal)
+        {
+            if (!__runOriginal) return;
+            try { CoopBehaviour.Instance?.CloseHostedSlotForNewGame(); }
+            catch (Exception error) { Report(error); }
+            AfterNativeTitleLoad(__runOriginal);
         }
 
         // Both native methods return void after scheduling the accepted transition.
@@ -555,6 +568,10 @@ namespace SailwindCoop.Runtime
                 // may affect the hidden page while the confirmed host transition owns the screen.
                 if (_coop.HostThisGameTransitionVisible) return;
                 if (_place == Place.Closed) return;
+#if EMBEDDED_HOST
+                TickHostedSlotPrompt();
+                if (_place == Place.Closed) return;
+#endif
                 if (_settings != null && _settings.Open) return;
 
                 if (_adminTypingSubmit != null && !_coop.ModalOverlayOpen && !CoopKeybinds.SuppressGameplayInput)
@@ -716,6 +733,7 @@ namespace SailwindCoop.Runtime
         {
             _automaticJoinPage = false;
 #if EMBEDDED_HOST
+            DropHostedSlotPrompt();
             CloseRelayJoinPreview();
             EndHostField();
             _lanOptions = null;
@@ -768,6 +786,9 @@ namespace SailwindCoop.Runtime
             bool wasInWorldMenu = _pauseOpen || was == Place.World || (_settings != null && _settings.Open);
             try
             {
+#if EMBEDDED_HOST
+                DropHostedSlotPrompt();
+#endif
                 if (_menu != null && was == Place.Title) Invoke("EnableStartMenu");
                 if (_menu != null && wasInWorldMenu && _settingsUI != null)
                 {
@@ -1386,6 +1407,7 @@ namespace SailwindCoop.Runtime
         private void Back()
         {
 #if EMBEDDED_HOST
+            if (BackFromHostedSlotPrompt() || BackFromCarryoverQuestion()) return;
             if (_place == Place.Title && _coop.HostThisGameStage == HostThisGameStage.Failed)
                 _coop.DismissHostThisGameFailurePresentation();
 #endif
@@ -1794,7 +1816,15 @@ namespace SailwindCoop.Runtime
             else
 #endif
 #if EMBEDDED_HOST
-            if (_window.ViewHostThisGameConfirmation != null)
+            if (_hostedSlot != null)
+            {
+                body = HostedSlotPage(rows, out primary);
+            }
+            else if (AskingCarryover)
+            {
+                body = CarryoverPage(rows, out primary);
+            }
+            else if (_window.ViewHostThisGameConfirmation != null)
             {
                 body = HostThisGameConfirmation(rows, out primary);
             }
@@ -1943,7 +1973,7 @@ namespace SailwindCoop.Runtime
             if (!renderedAdmin) CloseAdminTools();
             string message = renderedAdmin ? "" : _window.ViewMessage;
 #if EMBEDDED_HOST
-            if (_window.ViewHostThisGameConfirmation != null || _window.ViewHostThisGameBusy) message = "";
+            if (_hostedSlot != null || _window.ViewHostThisGameConfirmation != null || _window.ViewHostThisGameBusy) message = "";
 #endif
             if (message.Length > 0 && body.IndexOf(message, StringComparison.Ordinal) < 0) body += "\n" + message;
             Show(body, rows, primary);

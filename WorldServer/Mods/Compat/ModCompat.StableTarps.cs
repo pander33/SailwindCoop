@@ -32,7 +32,7 @@ namespace SailwindCoop.WorldServer
                 return true;
             }
         }
-        private const string StableTarpTombstones = "compat:tarp-untied-v1";
+        internal const string StableTarpTombstones = "compat:tarp-untied-v1";
         // An older full-snapshot publisher cannot prove it newly attached an
         // anchor after untie. Preserve this fence across a checkpoint/restart.
         private readonly SortedDictionary<string,AnchoredTarp> _tarpTombstones = new SortedDictionary<string,AnchoredTarp>(StringComparer.Ordinal);

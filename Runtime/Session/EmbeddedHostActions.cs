@@ -59,11 +59,11 @@ namespace SailwindCoop.Runtime
 
         internal bool TryStartContinue(EmbeddedOwnedWorldSummary displayed, EmbeddedHostController.StandardOwnerAudience audience,
             EmbeddedHostController.EmbeddedLanBindConfig lanConfig = default, string passcode = "",
-            SaveContainer ownerPersonalSource = null, int nativeQuestCount = 0)
+            SaveContainer ownerPersonalSource = null, int nativeQuestCount = 0, HostedCarryoverSource carryover = null)
         {
             _coop.EmbeddedHost?.ClearSlotTargetBeforeOrdinaryStart();
             if (displayed?.CanContinue != true) return false;
-            return _coop.TryStartContinueStandardEmbeddedOwnerWithAudience(displayed, audience, lanConfig, passcode, ownerPersonalSource, nativeQuestCount);
+            return _coop.TryStartContinueStandardEmbeddedOwnerWithAudience(displayed, audience, lanConfig, passcode, ownerPersonalSource, nativeQuestCount, carryover);
         }
 
         internal bool TrySetSessionLocked(bool locked, out bool effectiveLocked)
@@ -165,7 +165,7 @@ namespace SailwindCoop.Runtime
         internal bool TryStartContinueStandardEmbeddedOwnerWithAudience(EmbeddedOwnedWorldSummary displayed,
             EmbeddedHostController.StandardOwnerAudience audience,
             EmbeddedHostController.EmbeddedLanBindConfig lanConfig = default, string passcode = "",
-            SaveContainer ownerPersonalSource = null, int nativeQuestCount = 0)
+            SaveContainer ownerPersonalSource = null, int nativeQuestCount = 0, HostedCarryoverSource carryover = null)
         {
             if (ownerPersonalSource?.quests?.Length > 0 && nativeQuestCount <= 0) return false;
             if (displayed?.CanContinue != true || displayed.WorldGuid == Guid.Empty ||
@@ -173,11 +173,12 @@ namespace SailwindCoop.Runtime
                 return false;
             var client = Dedicated;
             var host = EmbeddedHost;
-            return !IsolatedUnityQa.FixtureBuild && CanStartOwner() &&
-                !host.RetainsHostedWorld && !host.RecoveryRequired &&
-                TrySelectStandardEmbeddedOwnedWorld(displayed.WorldGuid, out var selection) &&
-                selection.OwnedWorld.MatchesListing(displayed) &&
-                ReferenceEquals(client, Dedicated) && ReferenceEquals(host, EmbeddedHost) &&
+            if (IsolatedUnityQa.FixtureBuild || !CanStartOwner() ||
+                host.RetainsHostedWorld || host.RecoveryRequired ||
+                !TrySelectStandardEmbeddedOwnedWorld(displayed.WorldGuid, out var selection) ||
+                !selection.OwnedWorld.MatchesListing(displayed)) return false;
+            selection.Carryover = carryover;
+            return ReferenceEquals(client, Dedicated) && ReferenceEquals(host, EmbeddedHost) &&
                 host.TryPrepareStandardEmbeddedOwner(client, selection, out var preparation, audience, lanConfig, passcode) &&
                 TryStartPreparedOwner(host, preparation, passcode, ownerPersonalSource, nativeQuestCount);
         }

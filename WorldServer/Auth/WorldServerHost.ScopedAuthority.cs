@@ -160,6 +160,7 @@ namespace SailwindCoop.WorldServer
             if (firstAdmission && AtomicMissionStageConfigured && session.AtomicBoundMissionBindNonce == Guid.Empty)
                 session.StagedFreightScopeWasRevoked = false;
             CompleteCatchUpPlayingJoinExternal(session, logicNowMs);
+            TellCarriedGuest(session.PlayerId, session.SessionId);
         }
 
         private bool TryHandleScopedAuthorityPacket(WorldClientSession s, byte channel, DeliveryMethod method,

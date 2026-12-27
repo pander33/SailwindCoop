@@ -27,11 +27,15 @@ namespace SailwindCoop.WorldServer
         }
 
         internal static Snapshot ReadSnapshotLocked(CheckpointWriter stopped, ServerConfig config,
-            bool includeCatalogEvidence, string expectedManifestFingerprint = null, bool requireRegularWalPaths = false)
+            bool includeCatalogEvidence, string expectedManifestFingerprint = null, bool requireRegularWalPaths = false,
+            bool ordinaryWriterSizes = false)
         {
             string worldDir = stopped.RequireStoppedWorldLease();
             AdminLabFence.RequireOrdinary(worldDir);
-            if (!CheckpointWriter.TryLoadCurrentValidReadOnly(worldDir, out var db, out var savedReceipts, out var manifest))
+            // A world that stays on this computer may be as large as its ordinary writer allows.
+            if (!(ordinaryWriterSizes
+                ? CheckpointWriter.TryLoadActivatedCurrentReadOnly(worldDir, out var db, out var savedReceipts, out var manifest)
+                : CheckpointWriter.TryLoadCurrentValidReadOnly(worldDir, out db, out savedReceipts, out manifest)))
                 throw new InvalidDataException("Cannot verify current world checkpoint and its catalog dependencies. Recover the stopped world explicitly before exporting.");
             AdminLabFence.RequireOrdinary(db.RequiredDurableFeatures);
             if (expectedManifestFingerprint != null && manifest.DurableFingerprint() != expectedManifestFingerprint)

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using SailwindCoop.WorldServer;
 using UnityEngine;
@@ -46,6 +47,15 @@ namespace SailwindCoop.Sync
             _chartPrefabs[instanceId] = prefabIndex;
             ChartDataByInstanceId[instanceId] = OwnerPersonalOverlay.CopyChart(data);
         }
+        // The fields of OwnerPersonalOverlay in the game's own save type. Null means "not read", not "empty".
+        internal SaveContainer ToPersonalSave() => new SaveContainer
+        {
+            loggedMissions = LoggedMissions, tradeReceipts = TradeReceipts, quests = Quests, playerKnownPrices = PlayerKnownPrices,
+            currencyDayLogs = CurrencyDayLogs, dayLogs = null,
+            savedPrefabs = ChartDataByInstanceId?.Select(c => new SavePrefabData(Vector3.zero, Quaternion.identity, _chartPrefabs[c.Key],
+                false, false, 0f, 0f, 0, 0, 0, 0, 0, 0) { instanceId = c.Key, chartData = c.Value }).ToList(),
+        };
+
         internal bool TryReadChart(int id, int prefab, out ChartData chart)
         {
             chart = null;
@@ -81,24 +91,28 @@ namespace SailwindCoop.Sync
             }
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private static LiveSceneExportOverlay CaptureFromLiveSceneCore()
+        // Only what the owner's own game knows, without the slow reading of hull dirt. Null: no loaded game.
+        internal static SaveContainer TryCapturePersonal()
         {
-            if (!GameState.playing || GameState.currentlyLoading || SaveLoadManager.instance == null)
-                return null;
-
-            var overlay = new LiveSceneExportOverlay();
-
-            TrySafe(() =>
+            try { return CapturePersonalCore(); }
+            catch (Exception e)
             {
-                if (PlayerMissions.missions != null)
-                {
-                    var src = PlayerMissions.missions;
-                    overlay.SavedMissions = new SaveMissionData[src.Length];
-                    for (int i = 0; i < src.Length; i++)
-                        if (src[i] != null) overlay.SavedMissions[i] = src[i].PrepareSaveData();
-                }
-            });
+                Plugin.Logger?.LogWarning("[Live export] The owner's journal was not read: " + e.Message);
+                return null;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static SaveContainer CapturePersonalCore()
+        {
+            if (!GameState.playing || GameState.currentlyLoading || SaveLoadManager.instance == null) return null;
+            var overlay = new LiveSceneExportOverlay();
+            CapturePersonal(overlay);
+            return overlay.ToPersonalSave();
+        }
+
+        private static void CapturePersonal(LiveSceneExportOverlay overlay)
+        {
             TrySafe(() =>
             {
                 if (MissionLog.instance != null)
@@ -132,6 +146,46 @@ namespace SailwindCoop.Sync
                     }
                 }
             });
+            TrySafe(() =>
+            {
+                List<SaveablePrefab> prefabs = SaveLoadManager.instance.GetCurrentPrefabs();
+                if (prefabs != null && prefabs.Count > 0)
+                {
+                    for (int i = 0; i < prefabs.Count; i++)
+                    {
+                        SaveablePrefab sp = prefabs[i];
+                        if (sp == null || sp.instanceId <= 0) continue;
+                        var chart = sp.GetComponent<ShipItemFoldable>(); // the only item the game saves chart marks for
+                        if (chart == null || !chart.allowCharting) continue;
+                        SavePrefabData data = null;
+                        try { data = sp.PrepareSaveData(); } catch { }
+                        if (data != null && data.chartData != null)
+                            overlay.RecordChartRead(sp.instanceId, data.prefabIndex, data.chartData);
+                    }
+                }
+            });
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static LiveSceneExportOverlay CaptureFromLiveSceneCore()
+        {
+            if (!GameState.playing || GameState.currentlyLoading || SaveLoadManager.instance == null)
+                return null;
+
+            var overlay = new LiveSceneExportOverlay();
+            CapturePersonal(overlay);
+
+            TrySafe(() =>
+            {
+                if (PlayerMissions.missions != null)
+                {
+                    var src = PlayerMissions.missions;
+                    overlay.SavedMissions = new SaveMissionData[src.Length];
+                    for (int i = 0; i < src.Length; i++)
+                        if (src[i] != null) overlay.SavedMissions[i] = src[i].PrepareSaveData();
+                }
+            });
+
             TrySafe(() =>
             {
                 HangingHammocksCompat.CaptureErasedKeys(overlay);
@@ -198,25 +252,6 @@ namespace SailwindCoop.Sync
                         if (office != null)
                             overlay.MissionWarehouses[i] = office.GetData();
                     }
-                }
-            });
-
-            TrySafe(() =>
-            {
-                List<SaveablePrefab> prefabs = SaveLoadManager.instance.GetCurrentPrefabs();
-                if (prefabs != null && prefabs.Count > 0)
-                {
-
-                    for (int i = 0; i < prefabs.Count; i++)
-                    {
-                        SaveablePrefab sp = prefabs[i];
-                        if (sp == null || sp.instanceId <= 0) continue;
-                        SavePrefabData data = null;
-                        try { data = sp.PrepareSaveData(); } catch { }
-                        if (data != null && data.chartData != null)
-                            overlay.RecordChartRead(sp.instanceId, data.prefabIndex, data.chartData);
-                    }
-
                 }
             });
 

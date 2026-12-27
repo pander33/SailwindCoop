@@ -31,6 +31,13 @@ namespace SailwindCoop.WorldServer
 
         internal static bool HasPending(WorldDatabase db) => db.Sidecars.ContainsKey(Key);
 
+        // The crew without members that holds the imported boats and houses until their owner joins, or Guid.Empty.
+        internal static Guid PendingAssetCrew(WorldDatabase db) =>
+            (HasPending(db) ? Read(db) : null)?.PendingAssetCrewId ?? Guid.Empty;
+
+        internal static IReadOnlyList<MissionEntry> PendingMissions(WorldDatabase db) =>
+            (HasPending(db) ? Read(db) : null)?.Journal ?? new List<MissionEntry>();
+
         internal static void Capture(WorldDatabase db, PlayerRecord imported, IReadOnlyList<MissionEntry> missions,
             bool privateWallet = false, Guid pendingAssetCrewId = default, bool openOwner = false, bool hostResume = false)
             => Store(db, imported, restoreProfile: true, missions, privateWallet, pendingAssetCrewId, openOwner, hostResume);

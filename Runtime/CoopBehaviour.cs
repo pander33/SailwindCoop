@@ -893,6 +893,7 @@ namespace SailwindCoop.Runtime
             // A broken or closed menu must not strand a confirmed operation.
             TickHostThisGame();
             TickHostThisGamePresentation();
+            TickOwnerPersonalJournal();
 #endif
             try
             {
@@ -1281,6 +1282,7 @@ namespace SailwindCoop.Runtime
         {
 #if EMBEDDED_HOST
             CancelHostThisGameOnShutdown();
+            FlushOwnerPersonalJournal();
 #endif
             _adminBody?.Teardown();
             _adminObservation?.Stop(releaseInput:false,notify:false);
@@ -1312,6 +1314,7 @@ namespace SailwindCoop.Runtime
         {
 #if EMBEDDED_HOST
             CancelHostThisGameOnShutdown();
+            FlushOwnerPersonalJournal();
 #endif
             _adminBody?.Teardown();
             _adminObservation?.Stop(releaseInput:false,notify:false);

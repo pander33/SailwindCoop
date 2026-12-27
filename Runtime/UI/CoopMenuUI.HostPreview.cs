@@ -129,6 +129,8 @@ namespace SailwindCoop.Runtime
 
         internal const string HostThisGameLabel = "Host this game";
         internal const string HostThisGamePrompt = "Your game will be saved and reloaded, then opened to LAN and Steam friends. Save and stop writes the progress back to this save; the old one is kept as a backup.";
+        internal const string HostThisGameLeavesEarlier = "An earlier hosted game from this save was not written back. It will be left out.";
+        internal static string HostThisGameNote(HostThisGameOptions shown) => shown?.LeavesEarlierGame == true ? "\n" + HostThisGameLeavesEarlier : "";
         private HostThisGameOptions _hostThisGameConfirmation;
         internal HostThisGameOptions ViewHostThisGameConfirmation { get; private set; }
         internal bool ViewHostThisGameVisible { get; private set; }
@@ -222,6 +224,7 @@ namespace SailwindCoop.Runtime
         private void SnapshotHostPreview()
         {
             var stage = _coop.HostThisGameStage;
+            if (stage != HostThisGameStage.AskingCarryover) _hostWithoutFriends = false;
             ViewHostThisGameBusy = stage != HostThisGameStage.Idle && stage != HostThisGameStage.Failed;
             ViewHostThisGameStatus = stage == HostThisGameStage.Idle ? "" : _coop.HostThisGameStatus ?? "";
             ViewHostThisGameVisible = _coop.IsHostThisGameVisible && !ViewHostThisGameBusy;
@@ -432,9 +435,26 @@ namespace SailwindCoop.Runtime
             return "";
         }
 
+        // The fallback window, when the game's own menu is not available.
+        private bool _hostWithoutFriends;
+        private void DrawCarryoverQuestion()
+        {
+            GUILayout.Label(_hostWithoutFriends ? HostThisGameFlow.CarryoverWarning : _coop.HostThisGameStatus, _text);
+            if (GUILayout.Button("Host without it", _primaryButton))
+            {
+                if (_hostWithoutFriends) _coop.AnswerHostThisGameCarryover(hostWithout: true);
+                _hostWithoutFriends = !_hostWithoutFriends;
+            }
+            if (GUILayout.Button(_hostWithoutFriends ? "Cancel" : "Stop", _smallButton))
+            {
+                if (!_hostWithoutFriends) _coop.AnswerHostThisGameCarryover(hostWithout: false);
+                _hostWithoutFriends = false;
+            }
+        }
+
         private void DrawHostThisGameConfirmation(HostThisGameOptions shown)
         {
-            GUILayout.Label(HostThisGamePrompt, _text);
+            GUILayout.Label(HostThisGamePrompt + HostThisGameNote(shown), _text);
             if (GUILayout.Button(HostThisGameLabel, _primaryButton)) ConfirmHostThisGame(shown);
             if (GUILayout.Button("Cancel", _smallButton)) CloseHostThisGameConfirmation();
         }

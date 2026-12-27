@@ -5,6 +5,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using BepInEx;
 using SailwindCoop.Sync;
 using SailwindCoop.ModApi;
@@ -20,7 +21,10 @@ namespace SailwindCoop.Runtime
         internal int Port, PlayerLimit = 4;
         internal bool AdvertiseLan = true;
         internal string Passcode = "";
+        internal EmbeddedHostController.EmbeddedLanBindConfig Lan => Audience == Audience.LanGuests || Audience == Audience.DirectAndSteamFriends
+            ? new EmbeddedHostController.EmbeddedLanBindConfig(Port, AdvertiseLan, PlayerLimit) : default;
         internal HostThisGameSelection Selection;
+        internal bool LeavesEarlierGame; // the last hosted game of this save was never written back
     }
 
     // The selected co-op identity is separate from the UI/dice player-identity GUID.
@@ -123,7 +127,7 @@ namespace SailwindCoop.Runtime
     internal sealed class HostThisGameLink
     {
         private readonly string _config, _path;
-        private readonly int _slot;
+        private readonly int _slot, _profile;
         private readonly HostedSlotLink _link;
         private bool _reopenIdentical;
 
@@ -132,7 +136,7 @@ namespace SailwindCoop.Runtime
 
         internal HostThisGameLink(string config, int slot, int profile, string path)
         {
-            _config = config; _path = path; _slot = slot;
+            _config = config; _path = path; _slot = slot; _profile = profile;
             _link = HostedSlotLink.Read(config, slot, profile) ?? new HostedSlotLink(slot, profile);
         }
 
@@ -144,6 +148,9 @@ namespace SailwindCoop.Runtime
             if (_link.State == HostedSlotState.Publishing && _link.CompleteIfPublished(CurrentDigest()))
                 _link.Write(_config);
         }
+
+        internal bool HasUnfinishedGame => _link.CaptureUnpublished() != null;
+        internal Guid WrittenBackWorld => _link.WrittenBackWorldId; // the only source of friends, see T12
 
         internal void CheckNewWorld(Guid world)
         {
@@ -187,11 +194,49 @@ namespace SailwindCoop.Runtime
         {
             if (source == null || nativeQuestCount < 0 || (source.quests?.Length > 0 && nativeQuestCount == 0) ||
                 continueWorld == null || host == null || host.RetainsHostedWorld || host.RecoveryRequired) return false;
-            var target = new HostedSlotTarget { Slot = _slot, Path = _path, ConfigRoot = _config,
-                SourceDigest = digest, Publishing = Publishing, Published = Published };
+            var target = Target(world, digest);
             if (!StartFresh(world, digest, () => continueWorld(source, nativeQuestCount),
                 () => host.RetainsHostedWorld || host.RecoveryRequired)) return false;
             host.SlotTarget = target;
+            return true;
+        }
+
+        private HostedSlotTarget Target(Guid world, string digest) => new HostedSlotTarget
+        {
+            Slot = _slot, Profile = _profile, Path = _path, ConfigRoot = _config, SourceDigest = digest, Publishing = Publishing, Published = Published,
+            Personal = new OwnerPersonalRecorder(OwnerPersonalJournal.PathFor(_config, _slot, _profile, world), world),
+        };
+
+        // Continue the world which this slot was already hosted in. Unlike a fresh start the world exists and holds the newest progress.
+        internal bool StartLinked(Guid world, bool replaceDiverged, SaveContainer personal, int nativeQuestCount,
+            Func<SaveContainer, int, bool> continueWorld, EmbeddedHostController host)
+        {
+            if (personal == null || nativeQuestCount < 0 || (personal.quests?.Length > 0 && nativeQuestCount == 0) ||
+                continueWorld == null || host == null || host.RetainsHostedWorld || host.RecoveryRequired) return false;
+            using var primary = PreparedSoloWorldImport.OpenPrimary(_path);
+            string digest = PreparedSoloWorldImport.ReadSourceDigest(primary);
+            var decision = _link.WorldId == world ? _link.Decide(digest) : HostedSlotDecision.None;
+            if (decision == HostedSlotDecision.None)
+                throw new InvalidOperationException("The last hosted game of this save changed. Open Continue again.");
+            HostedSlotLink.Unpublished prior = null;
+            if (decision == HostedSlotDecision.OfferRestoreDiverged)
+            {
+                if (!replaceDiverged) throw new InvalidDataException("This save changed. Open Continue again.");
+                prior = _link.Rebase(digest);
+                _link.Write(_config); // before the start, like Begin
+            }
+            bool Retained() => host.RetainsHostedWorld || host.RecoveryRequired;
+            void Restore()
+            {
+                if (prior == null || Retained()) return;
+                _link.Rebase(prior);
+                _link.Write(_config);
+            }
+            bool started;
+            try { started = continueWorld(personal, nativeQuestCount); }
+            catch { Restore(); throw; }
+            if (!started) { Restore(); return false; }
+            host.SlotTarget = Target(world, digest);
             return true;
         }
 
@@ -315,8 +360,9 @@ namespace SailwindCoop.Runtime
                 if (SlotCharacterReset.HasPendingMarker(lease.LockPath)) throw new InvalidOperationException("Finish local profile recovery first.");
                 var selected = new HostThisGameSelection(this, state.Slot, state.QuestCount, lease);
                 HostPreviewSoloImport.RequireNoPending(selected);
-                HostThisGameLink.ForSelection(selected).CheckNoPendingLink();
-                return new HostThisGameOptions { Port = Plugin.Cfg.Port.Value, Selection = selected };
+                var link = HostThisGameLink.ForSelection(selected);
+                link.CheckNoPendingLink();
+                return new HostThisGameOptions { Port = Plugin.Cfg.Port.Value, Selection = selected, LeavesEarlierGame = link.HasUnfinishedGame };
             }
             catch (Exception ex) { error = ex.Message; return null; }
         }
@@ -342,10 +388,11 @@ namespace SailwindCoop.Runtime
         internal HostThisGameStage HostThisGameStage => _hostThisGame?.Stage ?? HostThisGameStage.Idle;
         // The flow owns this interval. Cancellation, failure, shutdown and post-verification start all leave it.
         internal bool RestoringHostThisGamePrefabs => HostThisGameStage == HostThisGameStage.ReturningToTitle ||
-            HostThisGameStage == HostThisGameStage.Importing ||
+            HostThisGameStage == HostThisGameStage.Importing || HostThisGameStage == HostThisGameStage.AskingCarryover ||
             (HostThisGameStage == HostThisGameStage.Starting && !_hostThisGamePrefabsRestored);
         internal string HostThisGameStatus => _hostThisGame?.Status ?? "";
         private void TickHostThisGame() => _hostThisGame?.Tick();
+        internal void AnswerHostThisGameCarryover(bool hostWithout) => _hostThisGame?.AnswerCarryover(hostWithout);
         internal bool TryCancelHostThisGamePresentation()
         {
             // Before the listener starts we can cancel the import; after accepting the
@@ -418,12 +465,12 @@ namespace SailwindCoop.Runtime
             private HostThisGameSourcePose.NativeFrame _beforeSaveFrame;
             private string _sourceDigest;
             private SharedPrefabRegistry.HostThisGamePrefabApproval _prefabApproval;
+            private Task<HostedCarryoverSource> _carryover;
 
             internal SoloHostRun(CoopBehaviour coop, HostThisGameSelection scope, HostThisGameOptions options)
             {
                 _coop = coop; _scope = scope; _audience = options.Audience; _passcode = options.Passcode ?? "";
-                _lan = _audience == Audience.LanGuests || _audience == Audience.DirectAndSteamFriends
-                    ? new EmbeddedHostController.EmbeddedLanBindConfig(options.Port, options.AdvertiseLan, options.PlayerLimit) : default;
+                _lan = options.Lan;
                 _link = HostThisGameLink.ForSelection(scope);
             }
 
@@ -527,6 +574,37 @@ namespace SailwindCoop.Runtime
 
             public void CheckNewWorld(Guid world) => _link.CheckNewWorld(world);
 
+            public bool? PrepareCarryover(Guid world, out string reason)
+            {
+                reason = null;
+                Guid previous = _link.WrittenBackWorld;
+                if (previous == Guid.Empty) return true;
+                if (_carryover == null)
+                {
+                    string root = EmbeddedLocalProfilePaths.WorldsUnder(_scope.ConfigRoot);
+                    string key = Path.Combine(_scope.ConfigRoot, "SailwindCoop",
+                        EmbeddedLocalProfilePaths.FormatSlotFileName("coop_identity.key", _scope.Lease.Slot));
+                    _carryover = Task.Run(() => ReadCarryover(root, previous, world, key));
+                }
+                if (!_carryover.IsCompleted) return null;
+                if (_carryover.Status == TaskStatus.RanToCompletion) return true;
+                var error = _carryover.Exception?.GetBaseException();
+                Plugin.Logger?.LogWarning("[HostThisGame] Could not take the friends of the last hosted game: " + error);
+                reason = error?.Message;
+                return false;
+            }
+
+            private static HostedCarryoverSource ReadCarryover(string root, Guid previous, Guid world, string key)
+            {
+                var source = HostedCarryoverSource.Read(root, previous, key);
+                // The real run repeats this on the same two worlds, so an error shows up here, before anything is written.
+                if (source.Try(Path.Combine(root, world.ToString("N"))) == null)
+                    throw new InvalidDataException("The new hosted world does not accept them");
+                return source;
+            }
+
+            public void SkipCarryover() => _carryover = null;
+
             public bool Start(Guid world, string digest)
             {
                 if (!TitleIdle || !Current(false)) return false;
@@ -545,7 +623,11 @@ namespace SailwindCoop.Runtime
                     _scope.OwnerPin.RequireCurrent();
                     _coop._startingHostThisGameOwner = true;
                     _coop._startingHostThisGamePose = _sourcePose;
-                    try { return _coop.HostActions.TryStartContinue(selected, _audience, _lan, _passcode, source, count); }
+                    try
+                    {
+                        return _coop.HostActions.TryStartContinue(selected, _audience, _lan, _passcode, source, count,
+                            _carryover?.Status == TaskStatus.RanToCompletion ? _carryover.Result : null);
+                    }
                     finally { _coop._startingHostThisGamePose = null; _coop._startingHostThisGameOwner = false; }
                 }
                 if (!_link.StartOwner(world, digest, _personal, _scope.QuestCount, Continue, _coop.EmbeddedHost))

@@ -1071,6 +1071,12 @@ namespace SailwindCoop.Runtime
                 GUILayout.EndVertical();
                 return;
             }
+            if (_coop.HostThisGameStage == HostThisGameStage.AskingCarryover)
+            {
+                DrawCarryoverQuestion();
+                GUILayout.EndVertical();
+                return;
+            }
             if (ViewHostThisGameBusy && _mode == Mode.Connecting)
             {
                 GUILayout.Label(ViewHostThisGameStatus, _text);

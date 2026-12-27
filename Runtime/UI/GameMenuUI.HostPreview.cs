@@ -27,7 +27,7 @@ namespace SailwindCoop.Runtime
                 _window.ConfirmHostThisGame(shown);
                 Refresh();
             });
-            return CoopMenuUI.HostThisGamePrompt;
+            return CoopMenuUI.HostThisGamePrompt + CoopMenuUI.HostThisGameNote(shown);
         }
 
         private void EditHostField(HostPreviewSetup setup, bool port)

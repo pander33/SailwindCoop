@@ -1,0 +1,1025 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using LiteNetLib.Utils;
+using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
+using UnityEngine;
+
+internal static partial class Program
+{
+    private static void RunHostedGuestCarryoverTests(string root)
+    {
+        Test("HostThisGame T11: only a genesis for this owner accepts guests", TestCarryoverGenesisOnly);
+        Test("HostThisGame T11: refusals keep the previous world unchanged", TestCarryoverRefusals);
+        Test("HostThisGame T11: rules 1-3 players, money and crews", TestCarryoverPlayersAndCrews);
+        Test("HostThisGame T11: rules 4-6 boats, numbers, moorings and place", TestCarryoverVessels);
+        Test("HostThisGame T11: rule 7 items, parents, belts and hands", TestCarryoverItems);
+        Test("HostThisGame T11: rule 7 things from a boat the owner no longer has", TestCarryoverLostBoat);
+        Test("HostThisGame T11: rules 8-10 houses, missions and positions", TestCarryoverHousesMissionsPlaces);
+        Test("HostThisGame T11: conservation, references and equal results", TestCarryoverConservation);
+        Test("HostThisGame T11: sidecar rows with item ids", TestCarryoverItemSidecars);
+        Test("HostThisGame T11: sidecar rows with boats", TestCarryoverBoatSidecars);
+        Test("HostThisGame T11: pictures, charts and mod state", TestCarryoverMediaAndModState);
+        Test("HostThisGame T11: debts come with the crate or stop the start", TestCarryoverDebts);
+        Test("HostThisGame T11: freight, issued goods and unknown records", TestCarryoverIssued);
+        Test("HostThisGame T11: rule 11 host crew, live and after WAL replay", () => TestCarryoverHostCrew(root));
+        Test("HostThisGame T11: full host crew", () => TestCarryoverFullHostCrew(root));
+        Test("HostThisGame T11: a guest of a long world accepts a mission at once", () => TestCarryoverMissionAfterLongWorld(root));
+        Test("HostThisGame T11: owner joins as without guests", () => TestCarryoverOwnerJoin(root));
+        Test("HostThisGame T11: three hosted worlds in a row", () => TestCarryoverThreeWorlds(root));
+        Test("HostThisGame T11: old world without guests changes only the mark", TestCarryoverNothingToDo);
+    }
+
+    private const int CarryPortOwner = 2, CarryPortGuest = 11;
+
+    /// <summary>An old hosted world with an owner, two guests in the host crew, one guest in an own crew and their things.</summary>
+    private sealed class CarryWorld
+    {
+        internal ClientIdentity OwnerKey;
+        internal WorldDatabase Old;
+        internal PlayerRecord Owner, First, Second, Solo;
+        internal CrewRecord HostCrew, SoloCrew;
+        internal VesselRecord Slot, Clone, FirstBoat, SoloBoat, StoredBoat;
+    }
+
+    private static string CarryBytes(WorldDatabase db) => Convert.ToBase64String(db.SerializeWorldState()) + ":" +
+        Convert.ToBase64String(db.SerializeProfiles(Array.Empty<OperationReceiptRecord>())) + ":" + string.Join(";",
+            db.Sidecars.OrderBy(s => s.Key, StringComparer.Ordinal).Select(s => s.Key + "=" + Convert.ToBase64String(s.Value)));
+
+    private static MissionEntry CarryMission(byte index, int good, int count, int destination) => new MissionEntry
+    {
+        MissionIndex = index, GoodPrefabIndex = good, GoodCount = count, OriginPort = 2, DestinationPort = destination,
+        TotalPrice = 500, DueDay = 30, InsuranceLevel = 0f, Distance = 10f,
+    };
+
+    private static CarryWorld CreateCarryWorld(ClientIdentity key = null)
+    {
+        var c = new CarryWorld { OwnerKey = key ?? IdentityCrypto.GenerateIdentity() };
+        var db = c.Old = WorldDatabase.CreateStarterWorld(Guid.NewGuid().ToString("N"));
+        db.IsNewWorld = false;
+        db.Vessels.Clear();
+        db.VesselByBoatIndex.Clear();
+        db.Items.Clear();
+        db.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);
+        EmbeddedWorldOrigin.RecordNew(db, c.OwnerKey.PlayerId, IdentityCrypto.ToHex(c.OwnerKey.PublicKey));
+        PlayerRecord Add(Guid id, string name, short port)
+        {
+            var p = db.GetOrCreatePlayerWithOptions(id, name, "", false, true);
+            p.HasCompletedInitialSpawn = true;
+            p.StarterBoatGranted = true;
+            p.LastVisitedPort = port;
+            p.SupportPos = new Vector3(100f, 2f, 100f);
+            return p;
+        }
+        c.Owner = Add(c.OwnerKey.PlayerId, "Owner", CarryPortOwner);
+        c.First = Add(Guid.NewGuid(), "First", CarryPortGuest);
+        c.Second = Add(Guid.NewGuid(), "Second", CarryPortGuest);
+        c.Solo = Add(Guid.NewGuid(), "Solo", CarryPortGuest);
+        c.HostCrew = db.Crews[c.Owner.CrewId];
+        c.HostCrew.IsExplicitTeam = true;
+        c.HostCrew.LeaderPlayerId = c.Owner.PlayerId;
+        foreach (var guest in new[] { c.First, c.Second })
+        {
+            db.Crews.Remove(guest.CrewId);
+            guest.CrewId = c.HostCrew.CrewId;
+            c.HostCrew.MemberPlayerIds.Add(guest.PlayerId);
+        }
+        c.SoloCrew = db.Crews[c.Solo.CrewId];
+        HostCrewRecord.Record(db, c.Owner.PlayerId, c.HostCrew.CrewId);
+
+        Guid host = c.HostCrew.CrewId;
+        VesselRecord Boat(ushort index, int prefab, Guid crew, Guid title, float x, bool stored = false)
+        {
+            var v = AddTestVessel(db, index, prefab, crew, title, stored);
+            v.RealPos = new Vector3(x, 0f, 50f);
+            v.CustomName = "boat " + index;
+            return v;
+        }
+        c.Slot = Boat(10, 10, host, c.Owner.PlayerId, 0f);
+        c.Clone = Boat(1000, 10, host, c.Owner.PlayerId, 100f);
+        c.FirstBoat = Boat(1010, 20, host, c.First.PlayerId, 200f);
+        c.SoloBoat = Boat(20, 20, c.SoloCrew.CrewId, c.Solo.PlayerId, 300f);
+        c.StoredBoat = Boat(1020, 20, host, c.First.PlayerId, 0f, stored: true);
+
+        c.HostCrew.SavedMissions.Add(CarryMission(0, 40, 3, 5));
+        c.SoloCrew.SavedMissions.Add(CarryMission(1, 41, 2, 6));
+        Guid first = c.First.PlayerId, solo = c.Solo.PlayerId;
+        AddTestItem(db, 1, 5, ItemPlacementKind.VesselDeck, vesselId: c.Slot.VesselId); // the owner's
+        AddTestItem(db, 2, 90, ItemPlacementKind.VesselDeck, vesselId: c.Slot.VesselId); // the owner's crate
+        AddTestItem(db, 3, 6, ItemPlacementKind.Container, ItemAccessMode.Personal, first, vesselId: c.Slot.VesselId, parentItemId: 2);
+        AddTestItem(db, 4, 90, ItemPlacementKind.VesselDeck, ItemAccessMode.Personal, first, vesselId: c.Slot.VesselId);
+        AddTestItem(db, 5, 90, ItemPlacementKind.Container, ItemAccessMode.Personal, first, vesselId: c.Slot.VesselId, parentItemId: 4);
+        AddTestItem(db, 6, 7, ItemPlacementKind.Container, ItemAccessMode.Public, vesselId: c.Slot.VesselId, parentItemId: 5);
+        AddTestItem(db, 7, 8, ItemPlacementKind.PlayerBelt, ItemAccessMode.Personal, first, holderPlayer: first, slotKey: 1);
+        AddTestItem(db, 8, 9, ItemPlacementKind.PlayerHand, ItemAccessMode.Personal, c.Second.PlayerId, holderPlayer: c.Second.PlayerId);
+        AddTestItem(db, 9, 11, ItemPlacementKind.VesselDeck, ItemAccessMode.Crew, ownerCrew: host, vesselId: c.Clone.VesselId);
+        AddTestItem(db, 10, 40, ItemPlacementKind.VesselDeck, ItemAccessMode.Crew, ownerCrew: host, vesselId: c.FirstBoat.VesselId, missionIndex: 0);
+        AddTestItem(db, 11, 40, ItemPlacementKind.VesselDeck, ItemAccessMode.Personal, first, vesselId: c.FirstBoat.VesselId, missionIndex: 0);
+        AddTestItem(db, 12, 41, ItemPlacementKind.VesselDeck, ItemAccessMode.Crew, ownerCrew: c.SoloCrew.CrewId, vesselId: c.SoloBoat.VesselId, missionIndex: 1);
+        AddTestItem(db, 13, 12, ItemPlacementKind.WorldShore, ItemAccessMode.Personal, solo, sceneKey: "Port_2;parent:1010");
+        AddTestItem(db, 14, 13, ItemPlacementKind.VesselDeck, ItemAccessMode.Personal, first, vesselId: c.StoredBoat.VesselId);
+        AddTestItem(db, 15, CoopGuideScrollPolicy.PrefabIndex, ItemPlacementKind.PlayerBelt, ItemAccessMode.Personal, c.Owner.PlayerId,
+            holderPlayer: c.Owner.PlayerId, slotKey: 2, amount: CoopGuideScrollPolicy.ReservedAmount);
+        c.First.BeltItemIds[1] = 7;
+        c.Owner.BeltItemIds[2] = 15;
+        c.First.Currencies = new[] { 70, 1, 2, 3 };
+        c.Second.Currencies = new[] { 80, 0, 0, 0 };
+        c.Solo.Currencies = new[] { 90, 0, 0, 0 };
+        c.Solo.SupportKind = SupportAnchorKind.Vessel;
+        c.Solo.SupportVesselId = c.SoloBoat.VesselId;
+        c.Solo.SupportBoatIndex = c.SoloBoat.BoatIndex;
+        c.Second.SupportKind = SupportAnchorKind.Vessel;
+        c.Second.SupportVesselId = c.Slot.VesselId;
+        c.Second.SupportBoatIndex = c.Slot.BoatIndex;
+        c.Second.SupportPos = new Vector3(4f, 1f, 4f);
+        db.DomainRevision = 5000;
+        db.LastOperationId = 77;
+        return c;
+    }
+
+    /// <summary>Save and stop, then a new import of the slot, shaped like WorldPackExporter.ConvertTrustedSolo.</summary>
+    private static WorldDatabase NextCarryGenesis(ClientIdentity key, WorldDatabase old, Action<WorldDatabase> slot = null)
+    {
+        var view = OwnerExportView.Create(old, key.PlayerId);
+        HostLeftBehind.Store(old, view);
+        var db = WorldDatabase.CreateStarterWorld(Guid.NewGuid().ToString("N"));
+        db.IsNewWorld = false;
+        db.Vessels.Clear();
+        db.VesselByBoatIndex.Clear();
+        db.Items.Clear();
+        db.Players.Clear();
+        db.Crews.Clear();
+        db.WorldEpoch = 987654321UL;
+        db.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);
+        var escrow = new CrewRecord { CrewId = Guid.NewGuid(), Name = "Pending import", JoinPolicy = CrewJoinPolicy.InviteOnly, IsExplicitTeam = true };
+        db.Crews.Add(escrow.CrewId, escrow);
+        var boats = new Dictionary<Guid, Guid>();
+        foreach (var v in view.Database.Vessels.Values)
+        {
+            var boat = v.Clone();
+            boat.VesselId = boats[v.VesselId] = Guid.NewGuid();
+            boat.OwnerCrewId = boat.OriginalOwnerPlayerId = escrow.CrewId;
+            boat.PrivateControls = true;
+            db.Vessels.Add(boat.VesselId, boat);
+            db.VesselByBoatIndex[boat.BoatIndex] = boat.VesselId;
+            escrow.OwnedVesselIds.Add(boat.VesselId);
+        }
+        foreach (var i in view.Database.Items.Values)
+        {
+            var item = i.Clone();
+            ItemAccessPolicyEngine.SetAccess(item, ItemAccessMode.Public, Guid.Empty);
+            item.HolderPlayerId = Guid.Empty;
+            if (item.VesselId != Guid.Empty) item.VesselId = boats[item.VesselId];
+            item.LastConfirmedVesselId = item.VesselId;
+            db.Items.Add(item.ItemId, item);
+            db.NextItemId = Math.Max(db.NextItemId, item.ItemId + 1);
+        }
+        foreach (ushort house in view.Database.OwnedHouses.Keys) db.OwnedHouses[house] = escrow.CrewId;
+        var profile = view.Database.Players[key.PlayerId].Clone();
+        profile.CrewId = Guid.Empty;
+        profile.HasCompletedInitialSpawn = false;
+        if (profile.SupportKind == SupportAnchorKind.Vessel) profile.SupportVesselId = boats[profile.SupportVesselId];
+        VanillaOwnerImport.Capture(db, profile, view.Database.Crews[view.Database.Players[key.PlayerId].CrewId].SavedMissions,
+            privateWallet: true, pendingAssetCrewId: escrow.CrewId, hostResume: true);
+        EmbeddedWorldOrigin.RecordNew(db, key.PlayerId, IdentityCrypto.ToHex(key.PublicKey));
+        db.PersistSpawnSidecar();
+        db.PersistHousesSidecar();
+        slot?.Invoke(db);
+        return db;
+    }
+
+    private static ItemRecord CarriedItem(WorldDatabase fresh, WorldDatabase old, uint id)
+    {
+        // Every item of the fixture has its own prefab or place, and new numbers follow the order of the old ones.
+        HostLeftBehind.TryRead(old, out _, out uint[] left);
+        uint first = fresh.NextItemId - (uint)left.Length;
+        int at = Array.IndexOf(left.OrderBy(i => i).ToArray(), id);
+        Assert(at >= 0, "item " + id + " was not left behind");
+        return fresh.Items[first + (uint)at];
+    }
+
+    private static void CarryRefuses(Action action, string part)
+    {
+        try { action(); }
+        catch (InvalidDataException e)
+        {
+            Assert(e.Message.IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0, "unexpected reason: " + e.Message);
+            return;
+        }
+        throw new Exception("not refused: " + part);
+    }
+
+    private static void TestCarryoverGenesisOnly()
+    {
+        var c = CreateCarryWorld();
+        var fresh = NextCarryGenesis(c.OwnerKey, c.Old);
+        Guid owner = c.Owner.PlayerId;
+        Assert(HostedGuestCarryover.CanApplyTo(fresh, owner) && !HostedGuestCarryover.CanApplyTo(fresh, c.First.PlayerId) &&
+            !HostedGuestCarryover.CanApplyTo(c.Old, owner), "genesis for this owner only");
+        var played = fresh.CloneSnapshot();
+        played.LastOperationId = 1;
+        Assert(!HostedGuestCarryover.CanApplyTo(played, owner), "a played world is no genesis");
+        Assert(!HostedGuestCarryover.TryReadMark(fresh, out _), "no mark yet");
+        HostedGuestCarryover.Apply(fresh, c.Old, 4, owner);
+        Assert(!HostedGuestCarryover.CanApplyTo(fresh, owner), "never twice");
+        Assert(HostedGuestCarryover.TryReadMark(fresh, out var mark) && mark.SourceWorld.ToString("N") == c.Old.WorldId && mark.SourceGeneration == 4 &&
+            mark.HostCrewMembers.SequenceEqual(new[] { c.First.PlayerId, c.Second.PlayerId }), "mark facts");
+        byte[] bytes = fresh.Sidecars[HostedGuestCarryover.SidecarKey];
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            var damaged = (byte[])bytes.Clone();
+            damaged[i] ^= 1;
+            fresh.Sidecars[HostedGuestCarryover.SidecarKey] = damaged;
+            CarryRefuses(() => HostedGuestCarryover.TryReadMark(fresh, out _), "damaged");
+        }
+        fresh.Sidecars[HostedGuestCarryover.SidecarKey] = new byte[0];
+        CarryRefuses(() => HostedGuestCarryover.TryReadMark(fresh, out _), "damaged");
+    }
+
+    private static void TestCarryoverRefusals()
+    {
+        void Case(string reason, Action<CarryWorld, WorldDatabase> change)
+        {
+            var c = CreateCarryWorld();
+            var fresh = NextCarryGenesis(c.OwnerKey, c.Old);
+            change(c, fresh);
+            string before = CarryBytes(c.Old);
+            CarryRefuses(() => HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId), reason);
+            Assert(CarryBytes(c.Old) == before, "the previous world changed: " + reason);
+        }
+        Case("no readable list", (c, f) => c.Old.Sidecars.Remove(HostLeftBehind.SidecarKey));
+        Case("no readable list", (c, f) => c.Old.Sidecars[HostLeftBehind.SidecarKey][8] ^= 1);
+        Case("item left", (c, f) => c.Old.Items.Remove(7));
+        Case("item left", (c, f) => c.Old.Items[7].Placement = ItemPlacementKind.Tombstone);
+        Case("boat left", (c, f) => c.Old.Vessels.Remove(c.Clone.VesselId));
+        Case("storage layout", (c, f) => c.Old.Sidecars[DurableWorldLayout.FeatureSidecar] = DurableWorldLayout.Encode(
+            DedicatedWorldProfile.RequiredFeatures & ~DurableWorldFeatures.DeckCharts));
+        Case("another player", (c, f) => c.Old.Sidecars.Remove(HostCrewRecord.Key));
+        Case("already exists", (c, f) => { var boat = c.Clone.Clone(); boat.BoatIndex = 77; f.Vessels[boat.VesselId] = boat; f.VesselByBoatIndex[77] = boat.VesselId; });
+        Case("no members", (c, f) =>
+        {
+            c.SoloCrew.MemberPlayerIds.Clear();
+            c.Solo.CrewId = c.HostCrew.CrewId;
+        });
+        // A world gains these while it is played. A new import cannot have them yet.
+        var ok = CreateCarryWorld();
+        var genesis = NextCarryGenesis(ok.OwnerKey, ok.Old);
+        ok.Old.Sidecars[DurableWorldLayout.FeatureSidecar] = DurableWorldLayout.Encode(
+            DedicatedWorldProfile.RequiredFeatures | DurableWorldFeatures.SwapLureV1 | DurableWorldFeatures.DiceMatchesV1);
+        HostedGuestCarryover.Apply(genesis, ok.Old, 1, ok.Owner.PlayerId);
+    }
+
+    private static void TestCarryoverPlayersAndCrews()
+    {
+        var c = CreateCarryWorld();
+        c.First.CanonicalAcceptRevision = 4999;
+        c.First.PreparedFreightHistory = new byte[] { 1 };
+        c.First.IsOnline = c.First.IsSleeping = true;
+        c.First.CurrentNetId = 5;
+        c.First.CurrentBubbleId = 6;
+        c.First.SleepTargetRate = 9f;
+        c.First.Food = 33f;
+        c.First.Reputation[1] = 7;
+        c.SoloCrew.Treasury[0] = 12;
+        c.SoloCrew.UseSharedTreasury = false;
+        c.SoloCrew.MemberPlayerIds.Insert(0, Guid.NewGuid()); // somebody who no longer exists
+        c.SoloCrew.LeaderPlayerId = c.SoloCrew.MemberPlayerIds[0];
+        c.SoloCrew.PendingJoinRequests.Add(c.Owner.PlayerId);
+        c.SoloCrew.PendingJoinRequests.Add(c.First.PlayerId);
+        var empty = new CrewRecord { CrewId = Guid.NewGuid(), Name = "Nobody" };
+        c.Old.Crews.Add(empty.CrewId, empty);
+        // Sharing is on when the world stops.
+        HostCrewMoney.Toggle(c.Old, HostCrewRecord.Read(c.Old), c.HostCrew, true);
+        Assert(c.First.Currencies[0] == 0 && c.First.PersonalReserve[0] == 70, "fixture shares the purse");
+        var fresh = NextCarryGenesis(c.OwnerKey, c.Old);
+        var report = HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId);
+        Assert(report.Players == 3 && !fresh.Players.ContainsKey(c.Owner.PlayerId), "every guest, not the owner");
+        var first = fresh.Players[c.First.PlayerId];
+        Assert(first.Currencies.SequenceEqual(new[] { 70, 1, 2, 3 }) && first.PersonalReserve.All(m => m == 0) &&
+            fresh.Players[c.Second.PlayerId].Currencies[0] == 80 && fresh.Players[c.Solo.PlayerId].Currencies[0] == 90, "own money back");
+        Assert(first.CanonicalAcceptRevision == null && first.PreparedFreightHistory == null && !first.IsOnline && !first.IsSleeping &&
+            first.CurrentNetId == 0 && first.CurrentBubbleId == 0 && first.SleepTargetRate == 1f && first.Food == 33f &&
+            first.Reputation[1] == 7 && first.HasCompletedInitialSpawn, "session fields reset, character kept");
+        Assert(!fresh.Crews.ContainsKey(c.HostCrew.CrewId) && !fresh.Crews.ContainsKey(empty.CrewId), "old host crew and empty crew are gone");
+        var solo = fresh.Crews[first.CrewId];
+        Assert(solo.MemberPlayerIds.SequenceEqual(new[] { first.PlayerId }) && solo.LeaderPlayerId == first.PlayerId && !solo.UseSharedTreasury &&
+            !solo.IsExplicitTeam && first.CrewId != fresh.Players[c.Second.PlayerId].CrewId, "solo crew");
+        var own = fresh.Crews[c.SoloCrew.CrewId];
+        Assert(own.Treasury[0] == 12 && own.LeaderPlayerId == c.Solo.PlayerId && own.MemberPlayerIds.SequenceEqual(new[] { c.Solo.PlayerId }) &&
+            own.PendingJoinRequests.SequenceEqual(new[] { c.First.PlayerId }) && own.SavedMissions.Count == 1, "other crew kept");
+    }
+
+    private static void TestCarryoverVessels()
+    {
+        var c = CreateCarryWorld();
+        c.SoloBoat.PrefabIndex = 0; // a canonical hull may be saved without its model
+        c.SoloBoat.RopeLengths = new[] { 3f };
+        c.SoloBoat.LastPaidServiceOp = 7;
+        c.SoloBoat.LastPaidServiceGeneration = 2;
+        c.SoloBoat.AssignedBubbleId = 3;
+        c.SoloBoat.ActiveYardVisitId = Guid.NewGuid();
+        c.FirstBoat.Moorings.Add(new MooringLinkDto { IsVesselTarget = true, TargetBoatIndex = 20, IsActive = true });
+        c.FirstBoat.Moorings.Add(new MooringLinkDto { IsVesselTarget = true, TargetBoatIndex = 10, IsActive = true });
+        c.FirstBoat.Moorings.Add(new MooringLinkDto { TargetDockId = 4, IsActive = true });
+        var nobody = AddTestVessel(c.Old, 1030, 20, Guid.Empty, Guid.Empty);
+        nobody.RealPos = new Vector3(900f, 0f, 0f);
+        var fresh = NextCarryGenesis(c.OwnerKey, c.Old);
+        Guid escrow = VanillaOwnerImport.PendingAssetCrew(fresh);
+        Guid slotBoat = fresh.VesselByBoatIndex[10];
+        var report = HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId);
+        Assert(report.Vessels == 5 && report.MovedToDock == 0 && fresh.VesselByBoatIndex[10] == slotBoat && !fresh.VesselByBoatIndex.ContainsKey(20),
+            "the native hull stays what the slot says");
+        VesselRecord Now(VesselRecord v) => fresh.Vessels[v.VesselId];
+        Assert(Now(c.SoloBoat).BoatIndex == 1000 && Now(c.Clone).BoatIndex == 1010 && Now(c.FirstBoat).BoatIndex == 1020 &&
+            Now(c.StoredBoat).BoatIndex == 1030 && Now(nobody).BoatIndex == 1040, "new numbers in the order of the old ones");
+        Assert(Now(c.SoloBoat).PrefabIndex == 20 && Now(c.SoloBoat).RopeLengths[0] == 3f && Now(c.SoloBoat).CustomName == "boat 20" &&
+            Now(c.SoloBoat).LastPaidServiceOp == 0 && Now(c.SoloBoat).LastPaidServiceGeneration == 0 && Now(c.SoloBoat).AssignedBubbleId == 0 &&
+            Now(c.SoloBoat).ActiveYardVisitId == Guid.Empty && Now(c.SoloBoat).RealPos.x == 300f, "boat state");
+        Assert(Now(c.SoloBoat).OwnerCrewId == c.SoloCrew.CrewId && Now(c.FirstBoat).OwnerCrewId == fresh.Players[c.First.PlayerId].CrewId &&
+            Now(c.FirstBoat).OriginalOwnerPlayerId == c.First.PlayerId && Now(c.StoredBoat).IsStored, "guests keep their boats");
+        Assert(Now(c.Clone).OwnerCrewId == escrow && Now(c.Clone).OriginalOwnerPlayerId == escrow && Now(c.Clone).PrivateControls &&
+            Now(nobody).OwnerCrewId == Guid.Empty, "the owner's boats wait for the owner");
+        foreach (var crew in fresh.Crews.Values)
+            Assert(crew.OwnedVesselIds.OrderBy(v => v).SequenceEqual(fresh.Vessels.Values.Where(v => v.OwnerCrewId == crew.CrewId)
+                .Select(v => v.VesselId).OrderBy(v => v)), "fleet list of " + crew.Name);
+        var ropes = Now(c.FirstBoat).Moorings;
+        Assert(ropes.Count == 2 && ropes[0].TargetBoatIndex == 1000 && ropes[1].TargetDockId == 4, "moorings");
+        Assert(report.Told.Contains(c.First.PlayerId) && report.Told.Contains(c.Solo.PlayerId), "told");
+
+        // The owner sailed their own boat to the guest's place in solo.
+        c = CreateCarryWorld();
+        c.SoloBoat.Moorings.Add(new MooringLinkDto { IsVesselTarget = true, TargetBoatIndex = 1010 });
+        fresh = NextCarryGenesis(c.OwnerKey, c.Old, f => f.Vessels[f.VesselByBoatIndex[10]].RealPos = new Vector3(203f, 0f, 50f));
+        report = HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId);
+        var moved = fresh.Vessels[c.FirstBoat.VesselId];
+        WorldPortCatalog.TryGetPort(CarryPortGuest, out PortCatalogEntry port);
+        Assert(report.MovedToDock == 1 && (moved.RealPos - new Vector3(203f, 0f, 50f)).magnitude > 100f &&
+            Math.Abs(moved.RealPos.x - port.X) + Math.Abs(moved.RealPos.z - port.Z) < 2000f &&
+            fresh.Vessels[c.SoloBoat.VesselId].Moorings.Count == 0, "moved to the last port of its owner: " + moved.RealPos.x + " " + port.X);
+
+        // Boats which lay side by side before stay side by side.
+        c = CreateCarryWorld();
+        c.FirstBoat.RealPos = new Vector3(3f, 0f, 50f);
+        fresh = NextCarryGenesis(c.OwnerKey, c.Old);
+        report = HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId);
+        Assert(report.MovedToDock == 0 && fresh.Vessels[c.FirstBoat.VesselId].RealPos.x == 3f, "rafted boats stay");
+    }
+
+    private static void TestCarryoverItems()
+    {
+        var c = CreateCarryWorld();
+        c.Old.Items[4].LastConfirmedVesselId = c.FirstBoat.VesselId;
+        c.Old.Items[13].LastConfirmedKind = SupportAnchorKind.Vessel;
+        c.Old.Items[13].LastConfirmedVesselId = Guid.NewGuid();
+        c.Old.Items[12].CargoStorageLastCountedDay = 400;
+        c.Old.Items[12].ExtraValues[0] = 5f;
+        c.Old.Items[11].LocalPos = new Vector3(8f, 1f, 0f);
+        AddTestItem(c.Old, 16, 14, ItemPlacementKind.PlayerBelt, ItemAccessMode.Personal, c.First.PlayerId, holderPlayer: c.Owner.PlayerId, slotKey: 3);
+        AddTestItem(c.Old, 17, 15, ItemPlacementKind.Container, ItemAccessMode.Personal, c.First.PlayerId, parentItemId: 7);
+        c.Owner.BeltItemIds[3] = 16;
+        c.Owner.SupportPos = new Vector3(55f, 2f, 55f);
+        var fresh = NextCarryGenesis(c.OwnerKey, c.Old);
+        fresh.GameDay = 20;
+        Guid slotBoat = fresh.VesselByBoatIndex[10];
+        uint next = fresh.NextItemId;
+        var report = HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId);
+        Assert(HostLeftBehind.TryRead(c.Old, out _, out uint[] left) && report.Items == left.Length && fresh.NextItemId == next + left.Length,
+            "one new number each");
+        ItemRecord Now(uint id) => CarriedItem(fresh, c.Old, id);
+        foreach (uint id in left) Assert(Now(id).PrefabIndex == c.Old.Items[id].PrefabIndex, "order of numbers");
+        Assert(Now(3).ParentItemId == 0 && Now(3).Placement == ItemPlacementKind.VesselDeck && Now(3).VesselId == slotBoat &&
+            Now(3).LocalPos == c.Old.Items[2].LocalPos, "a thing in the owner's crate lies loose at the crate");
+        Assert(Now(4).VesselId == slotBoat && Now(4).AccessMode == ItemAccessMode.Personal && Now(4).OwnerPlayerId == c.First.PlayerId &&
+            Now(4).LastConfirmedVesselId == c.FirstBoat.VesselId, "personal crate on the slot's boat");
+        Assert(Now(5).ParentItemId == Now(4).ItemId && Now(6).ParentItemId == Now(5).ItemId && Now(6).Placement == ItemPlacementKind.Container &&
+            Now(6).VesselId == slotBoat, "nested crates");
+        Assert(fresh.Players[c.First.PlayerId].BeltItemIds[1] == Now(7).ItemId && Now(7).HolderPlayerId == c.First.PlayerId &&
+            Now(7).Placement == ItemPlacementKind.PlayerBelt && Now(17).ParentItemId == Now(7).ItemId && Now(17).VesselId == Guid.Empty, "belt");
+        Assert(Now(8).Placement == ItemPlacementKind.VesselDeck && Now(8).VesselId == slotBoat && Now(8).HolderPlayerId == Guid.Empty &&
+            Now(8).LocalPos == c.Second.SupportPos, "a thing in a hand lies where the player stands");
+        Assert(Now(9).AccessMode == ItemAccessMode.Public && Now(9).OwnerCrewId == Guid.Empty && Now(9).VesselId == c.Clone.VesselId, "crew thing");
+        Assert(Now(12).AccessMode == ItemAccessMode.Crew && Now(12).OwnerCrewId == c.SoloCrew.CrewId && Now(12).CargoStorageLastCountedDay == 20 &&
+            Now(12).ExtraValues[0] == 5f, "cargo of an own crew with its condition and calendar");
+        Assert(Now(13).Placement == ItemPlacementKind.WorldShore && Now(13).SceneKey == "Port_2;parent:" + fresh.Vessels[c.FirstBoat.VesselId].BoatIndex &&
+            Now(13).LastConfirmedKind == SupportAnchorKind.Shore && Now(13).LastConfirmedVesselId == Guid.Empty, "shore thing");
+        Assert(Now(14).VesselId == c.StoredBoat.VesselId && Now(14).Placement == ItemPlacementKind.VesselDeck, "stored boat keeps its things");
+        Assert(Now(16).Placement == ItemPlacementKind.WorldShore && Now(16).LocalPos == c.Owner.SupportPos && Now(16).HolderPlayerId == Guid.Empty &&
+            Now(16).OwnerPlayerId == c.First.PlayerId, "a guest's thing in the owner's belt lies where the owner stood");
+        Assert(fresh.Items.Values.Count(i => CoopGuideScrollPolicy.IsGuide(i.PrefabIndex, i.Amount)) == 0, "the owner's guide is not copied");
+
+        // Things inside each other in a ring must not disappear.
+        c = CreateCarryWorld();
+        c.Old.Items[4].Placement = ItemPlacementKind.Container;
+        c.Old.Items[4].ParentItemId = 5;
+        fresh = NextCarryGenesis(c.OwnerKey, c.Old);
+        HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId);
+        Assert(Now(4).ParentItemId == 0 && Now(5).ParentItemId == 0 && Now(6).ParentItemId == 0 &&
+            Now(4).Placement == ItemPlacementKind.VesselDeck, "ring is opened");
+    }
+
+    private static void TestCarryoverLostBoat()
+    {
+        var c = CreateCarryWorld();
+        var gone = c.Old.Vessels[c.Old.VesselByBoatIndex[10]];
+        gone.RealPos = new Vector3(1200f, 0.5f, -800f);
+        gone.Rot = new Quaternion(0f, 0.70710677f, 0f, 0.70710677f);
+        var fresh = NextCarryGenesis(c.OwnerKey, c.Old, f =>
+        {
+            Guid sold = f.VesselByBoatIndex[10];
+            f.Vessels.Remove(sold);
+            f.VesselByBoatIndex.Remove(10);
+            f.Crews[VanillaOwnerImport.PendingAssetCrew(f)].OwnedVesselIds.Remove(sold);
+            foreach (var i in f.Items.Values.Where(i => i.VesselId == sold)) { i.VesselId = Guid.Empty; i.Placement = ItemPlacementKind.WorldShore; }
+            var profile = c.Owner.Clone();
+            profile.SupportKind = SupportAnchorKind.Shore;
+            profile.SupportVesselId = profile.CrewId = Guid.Empty;
+        });
+        HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId);
+        OwnerExportView.ResolveOwnerDockPose(fresh, c.First, out Vector3 dock, out _, out _);
+        var things = new uint[] { 3, 4 }.Select(id => CarriedItem(fresh, c.Old, id)).ToArray();
+        // The thing in the owner's crate (3) lay in crate 2, the guest's crate (4) on the deck itself.
+        var places = new uint[] { 2, 4 }.Select(id => gone.RealPos + gone.Rot * c.Old.Items[id].LocalPos).ToArray();
+        for (int i = 0; i < things.Length; i++)
+            Assert(things[i].Placement == ItemPlacementKind.WorldShore && things[i].VesselId == Guid.Empty && !things[i].Nailed &&
+                (things[i].LocalPos - places[i]).magnitude < 0.01f, "a thing stays where it lay in the world: " + things[i].LocalPos);
+        Assert(CarriedItem(fresh, c.Old, 5).ParentItemId == things[1].ItemId && CarriedItem(fresh, c.Old, 5).VesselId == Guid.Empty, "contents follow");
+        var second = fresh.Players[c.Second.PlayerId];
+        Assert(second.SupportKind == SupportAnchorKind.Shore && second.SupportVesselId == Guid.Empty && second.SupportBoatIndex == 0 &&
+            (second.SupportPos - dock).magnitude < 0.01f, "a guest who stood there is at the dock");
+    }
+
+    private static void TestCarryoverHousesMissionsPlaces()
+    {
+        var c = CreateCarryWorld();
+        ushort[] houses = Enumerable.Range(1, 999).Select(i => (ushort)i).Where(WorldPortCatalog.IsHouseSceneIndex).Take(4).ToArray();
+        void House(int i, Guid crew, Guid buyer) { c.Old.OwnedHouses[houses[i]] = crew; if (buyer != Guid.Empty) c.Old.OwnedHouseOriginalBuyers[houses[i]] = buyer; }
+        House(0, c.HostCrew.CrewId, c.First.PlayerId);
+        House(1, c.HostCrew.CrewId, c.Owner.PlayerId);
+        House(2, c.SoloCrew.CrewId, c.Solo.PlayerId);
+        House(3, c.HostCrew.CrewId, Guid.Empty);
+        // A crate which the server took out of its mission, and one of a mission the owner has finished since then.
+        AddTestItem(c.Old, 20, 40, ItemPlacementKind.VesselDeck, ItemAccessMode.Crew, ownerCrew: c.HostCrew.CrewId, vesselId: c.FirstBoat.VesselId, missionIndex: 0);
+        LegacyMissionCargoFence.Record(c.Old, new uint[] { 20 });
+        c.HostCrew.SavedMissions.Add(CarryMission(2, 44, 1, 7));
+        AddTestItem(c.Old, 21, 44, ItemPlacementKind.VesselDeck, ItemAccessMode.Crew, ownerCrew: c.HostCrew.CrewId, vesselId: c.FirstBoat.VesselId, missionIndex: 2);
+        var contract = new ContractRecord { ContractId = Guid.NewGuid(), CrewId = c.SoloCrew.CrewId, OwnerPlayerId = c.Solo.PlayerId, CargoItemIds = { 12, 999 } };
+        c.Old.Contracts.Add(contract.ContractId, contract);
+        c.SoloCrew.ActiveContracts.Add(contract.ContractId);
+        var fresh = NextCarryGenesis(c.OwnerKey, c.Old, f =>
+        {
+            f.OwnedHouses[houses[2]] = VanillaOwnerImport.PendingAssetCrew(f); // the slot says the owner has it
+            var profile = c.Owner.Clone();
+            profile.CrewId = Guid.Empty;
+            profile.BeltItemIds = new uint[5];
+            VanillaOwnerImport.Capture(f, profile, new[] { CarryMission(0, 40, 3, 5) }, true, VanillaOwnerImport.PendingAssetCrew(f), hostResume: true);
+        });
+        Guid escrow = VanillaOwnerImport.PendingAssetCrew(fresh);
+        HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId);
+        Assert(fresh.OwnedHouses[houses[0]] == fresh.Players[c.First.PlayerId].CrewId && fresh.OwnedHouseOriginalBuyers[houses[0]] == c.First.PlayerId &&
+            fresh.OwnedHouses[houses[1]] == escrow && fresh.OwnedHouses[houses[2]] == escrow && fresh.OwnedHouses[houses[3]] == escrow, "houses");
+        var again = fresh.CloneSnapshot();
+        again.RestoreHousesSidecar();
+        Assert(again.OwnedHouses[houses[0]] == fresh.OwnedHouses[houses[0]] && again.OwnedHouseOriginalBuyers[houses[0]] == c.First.PlayerId, "houses are saved");
+        ItemRecord Now(uint id) => CarriedItem(fresh, c.Old, id);
+        foreach (uint id in new uint[] { 10, 11 })
+            Assert(Now(id).MissionIndex == 0 && Now(id).AccessMode == ItemAccessMode.Public && Now(id).OwnerPlayerId == Guid.Empty, "crate " + id + " of the owner's mission");
+        Assert(Now(20).MissionIndex == -1 && Now(21).MissionIndex == -1 && Now(21).AccessMode == ItemAccessMode.Public, "ordinary cargo");
+        Assert(Now(12).MissionIndex == 1, "mission of the own crew");
+        Assert(fresh.Contracts[contract.ContractId].CargoItemIds.SequenceEqual(new[] { Now(12).ItemId }) &&
+            fresh.Crews[c.SoloCrew.CrewId].ActiveContracts.Single() == contract.ContractId, "contract");
+        var solo = fresh.Players[c.Solo.PlayerId];
+        var second = fresh.Players[c.Second.PlayerId];
+        Assert(solo.SupportVesselId == c.SoloBoat.VesselId && solo.SupportBoatIndex == fresh.Vessels[c.SoloBoat.VesselId].BoatIndex, "on the carried boat");
+        Assert(second.SupportVesselId == fresh.VesselByBoatIndex[10] && second.SupportBoatIndex == 10 && second.SupportPos == c.Second.SupportPos, "on the slot's boat");
+        Assert(fresh.Players[c.First.PlayerId].SupportPos == c.First.SupportPos, "on the shore");
+    }
+
+    private static void RequireNoDanglingReferences(WorldDatabase db)
+    {
+        void Player(Guid id, string what) => Assert(id == Guid.Empty || db.Players.ContainsKey(id), "unknown player: " + what);
+        void Crew(Guid id, string what) => Assert(id == Guid.Empty || db.Crews.ContainsKey(id), "unknown crew: " + what);
+        void Boat(Guid id, string what) => Assert(id == Guid.Empty || db.Vessels.ContainsKey(id), "unknown boat: " + what);
+        Guid escrow = VanillaOwnerImport.PendingAssetCrew(db);
+        foreach (var p in db.Players.Values)
+        {
+            Assert(db.Crews[p.CrewId].MemberPlayerIds.Contains(p.PlayerId), "crew of " + p.Name);
+            Boat(p.SupportVesselId, "support");
+            for (int i = 0; i < p.BeltItemIds.Length; i++)
+                Assert(p.BeltItemIds[i] == 0 || db.Items[p.BeltItemIds[i]].HolderPlayerId == p.PlayerId, "belt of " + p.Name);
+        }
+        foreach (var crew in db.Crews.Values)
+        {
+            foreach (Guid m in crew.MemberPlayerIds.Concat(crew.PendingJoinRequests)) Player(m, "crew " + crew.Name);
+            Player(crew.LeaderPlayerId, "leader");
+            foreach (Guid b in crew.OwnedVesselIds) Boat(b, "fleet");
+            foreach (Guid k in crew.ActiveContracts) Assert(db.Contracts.ContainsKey(k), "contract");
+        }
+        foreach (var v in db.Vessels.Values)
+        {
+            Assert(db.VesselByBoatIndex[v.BoatIndex] == v.VesselId, "boat number");
+            Crew(v.OwnerCrewId, "boat");
+            if (v.OriginalOwnerPlayerId != escrow) Player(v.OriginalOwnerPlayerId, "boat title");
+            foreach (var m in v.Moorings) Assert(!m.IsVesselTarget || db.VesselByBoatIndex.ContainsKey(m.TargetBoatIndex), "mooring");
+        }
+        foreach (var i in db.Items.Values)
+        {
+            Assert(db.NextItemId > i.ItemId, "next number");
+            Assert(i.ParentItemId == 0 || db.Items.ContainsKey(i.ParentItemId), "parent");
+            Player(i.OwnerPlayerId, "item owner");
+            Player(i.HolderPlayerId, "item holder");
+            Crew(i.OwnerCrewId, "item");
+            Boat(i.VesselId, "item");
+            Boat(i.LastConfirmedVesselId, "last place");
+        }
+        foreach (var k in db.Contracts.Values)
+        {
+            Player(k.OwnerPlayerId, "contract");
+            Crew(k.CrewId, "contract");
+            foreach (uint i in k.CargoItemIds) Assert(db.Items.ContainsKey(i), "contract cargo");
+        }
+        foreach (Guid crew in db.OwnedHouses.Values) Crew(crew, "house");
+    }
+
+    private static void TestCarryoverConservation()
+    {
+        var c = CreateCarryWorld();
+        var genesis = NextCarryGenesis(c.OwnerKey, c.Old);
+        string before = CarryBytes(c.Old);
+        int slotItems = genesis.Items.Count;
+        var fresh = genesis.CloneSnapshot();
+        var twin = genesis.CloneSnapshot();
+        var report = HostedGuestCarryover.Apply(fresh, c.Old, 9, c.Owner.PlayerId);
+        HostedGuestCarryover.Apply(twin, c.Old, 9, c.Owner.PlayerId);
+        Assert(CarryBytes(c.Old) == before, "the previous world is not changed");
+        Assert(CarryBytes(fresh) == CarryBytes(twin), "equal inputs give equal results");
+        const int guides = 1;
+        Assert(slotItems + report.Items + guides == c.Old.Items.Count && fresh.Items.Count == slotItems + report.Items, "no item lost or doubled");
+        Assert(fresh.Players.Values.Sum(p => (long)p.Currencies.Sum()) == c.First.Currencies.Sum() + c.Second.Currencies.Sum() + c.Solo.Currencies.Sum(), "money");
+        RequireNoDanglingReferences(fresh);
+        Assert(VanillaOwnerImport.TryReadHostResume(fresh, c.Owner.PlayerId, out _), "the owner's exact return is still possible");
+    }
+
+    private static byte[] CarryCompat(Action<BinaryWriter> body)
+    {
+        using var ms = new MemoryStream();
+        using var w = new BinaryWriter(ms, Encoding.UTF8);
+        w.Write(0x534D4331u);
+        body(w);
+        w.Flush();
+        return ms.ToArray();
+    }
+
+    private static BinaryReader ReadCompat(WorldDatabase db, string key)
+    {
+        var r = new BinaryReader(new MemoryStream(db.Sidecars[key], false), Encoding.UTF8);
+        Assert(r.ReadUInt32() == 0x534D4331u, "header of " + key);
+        return r;
+    }
+
+    private static void CarryEnd(BinaryReader r, string what) => Assert(r.BaseStream.Position == r.BaseStream.Length, "end of " + what);
+
+    private static void TestCarryoverItemSidecars()
+    {
+        var c = CreateCarryWorld();
+        var side = c.Old.Sidecars;
+        side["compat:alarmclock"] = CarryCompat(w =>
+        {
+            w.Write(2);
+            foreach (int id in new[] { 1, 4 }) { w.Write(id); w.Write(90); w.Write(30); w.Write(true); w.Write(12.5); w.Write(3u); }
+        });
+        side["compat:soupmug"] = CarryCompat(w => { w.Write(1); w.Write(7); for (int i = 0; i < 5; i++) w.Write((float)i); });
+        side["compat:itemdetails"] = CarryCompat(w => { w.Write(1); w.Write(9u); w.Write("hung"); w.Write((byte)2); });
+        side["compat:keepsakes"] = CarryCompat(w =>
+        {
+            w.Write(2);
+            w.Write(4); w.Write((sbyte)1); w.Write(9); w.Write(true);
+            w.Write(4); w.Write((sbyte)2); w.Write(1); w.Write(true); // the owner's thing on it stays with the owner
+            w.Write(1); w.Write(12); w.Write(true);
+            w.Write(1); w.Write(300); w.Write(1f); w.Write(2f); w.Write(3f);
+        });
+        side["compat:hookshangmore"] = CarryCompat(w =>
+        {
+            w.Write(2);
+            w.Write((byte)0); w.Write(true); w.Write((ushort)1010); w.Write(10); w.Write(40); w.Write(11); w.Write(40);
+            w.Write((byte)0); w.Write(true); w.Write((ushort)10); w.Write(1); w.Write(5); w.Write(2); w.Write(90);
+        });
+        var line = new ClotheslineStateMsg { Lines = new[]
+        {
+            new ClotheslineStateMsg.Line { HookA = 10, HookB = 11, Items = new[] { new ClotheslineStateMsg.Hung { Item = 9, Side = 1, Along = 0.5f },
+                new ClotheslineStateMsg.Hung { Item = 1 } } },
+            new ClotheslineStateMsg.Line { HookA = 1, HookB = 11, Items = new ClotheslineStateMsg.Hung[0] },
+        } };
+        var data = new NetDataWriter();
+        line.Serialize(data);
+        side["compat:clothesline"] = CarryCompat(w => { w.Write(data.Length); w.Write(data.Data, 0, data.Length); });
+        Assert(HammockSaveLedger.Write(c.Old, new Dictionary<uint, HammockSaveLedger.Row> { [9] = new HammockSaveLedger.Row { Prefab = 11, State = "low" },
+            [1] = new HammockSaveLedger.Row { Prefab = 5, State = "owner" } }), "hammock fixture");
+        var fresh = NextCarryGenesis(c.OwnerKey, c.Old, f =>
+        {
+            f.Sidecars["compat:alarmclock"] = CarryCompat(w => { w.Write(1); w.Write(1); w.Write(90); w.Write(45); w.Write(false); w.Write(1.0); w.Write(1u); });
+            f.Sidecars["compat:keepsakes"] = CarryCompat(w => { w.Write(0); w.Write(0); w.Write(1); w.Write(301); w.Write(4f); w.Write(5f); w.Write(6f); });
+        });
+        var report = HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId);
+        Assert(report.LeftOutSidecars.Count == 0, "left out: " + string.Join(",", report.LeftOutSidecars));
+        int Now(uint id) => (int)CarriedItem(fresh, c.Old, id).ItemId;
+        using (var r = ReadCompat(fresh, "compat:alarmclock"))
+        {
+            Assert(r.ReadInt32() == 2 && r.ReadInt32() == 1 && r.ReadInt32() == 90 && r.ReadInt32() == 45, "clock of the slot stays");
+            r.ReadBoolean(); r.ReadDouble(); r.ReadUInt32();
+            Assert(r.ReadInt32() == Now(4) && r.ReadInt32() == 90 && r.ReadInt32() == 30 && r.ReadBoolean() && r.ReadDouble() == 12.5 && r.ReadUInt32() == 3u, "clock");
+            CarryEnd(r, "clocks");
+        }
+        using (var r = ReadCompat(fresh, "compat:soupmug")) Assert(r.ReadInt32() == 1 && r.ReadInt32() == Now(7) && r.ReadSingle() == 0f && r.ReadSingle() == 1f, "mug");
+        using (var r = ReadCompat(fresh, "compat:itemdetails")) Assert(r.ReadInt32() == 1 && r.ReadUInt32() == Now(9) && r.ReadString() == "hung" && r.ReadByte() == 2, "details");
+        using (var r = ReadCompat(fresh, "compat:keepsakes"))
+        {
+            Assert(r.ReadInt32() == 1 && r.ReadInt32() == Now(4) && r.ReadSByte() == 1 && r.ReadInt32() == Now(9) && r.ReadBoolean(), "rack");
+            Assert(r.ReadInt32() == 1 && r.ReadInt32() == Now(12) && r.ReadBoolean(), "incense");
+            Assert(r.ReadInt32() == 1 && r.ReadInt32() == 301, "treasures come from the slot");
+        }
+        using (var r = ReadCompat(fresh, "compat:hookshangmore"))
+        {
+            Assert(r.ReadInt32() == 1 && r.ReadByte() == 0 && r.ReadBoolean() && r.ReadUInt16() == fresh.Vessels[c.FirstBoat.VesselId].BoatIndex &&
+                r.ReadInt32() == Now(10) && r.ReadInt32() == 40 && r.ReadInt32() == Now(11) && r.ReadInt32() == 40, "hook");
+            CarryEnd(r, "hooks");
+        }
+        using (var r = ReadCompat(fresh, "compat:clothesline"))
+        {
+            var msg = new ClotheslineStateMsg();
+            msg.Deserialize(new NetDataReader(r.ReadBytes(r.ReadInt32())));
+            Assert(msg.Lines.Length == 1 && msg.Lines[0].HookA == Now(10) && msg.Lines[0].HookB == Now(11) && msg.Lines[0].Items.Length == 1 &&
+                msg.Lines[0].Items[0].Item == Now(9) && msg.Lines[0].Items[0].Along == 0.5f && msg.Lines[0].Items[0].Side == 1, "clothesline");
+        }
+        var hammocks = HammockSaveLedger.Read(fresh);
+        Assert(hammocks.Count == 1 && hammocks[(uint)Now(9)].State == "low", "hammock");
+
+        // One damaged record costs that record only.
+        c.Old.Sidecars["compat:soupmug"] = new byte[] { 1, 2, 3 };
+        c.Old.Sidecars["compat:alarmclock"] = CarryCompat(w => w.Write(5));
+        fresh = NextCarryGenesis(c.OwnerKey, c.Old, f => f.Sidecars["compat:alarmclock"] = CarryCompat(w => w.Write(0)));
+        byte[] own = fresh.Sidecars["compat:alarmclock"];
+        report = HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId);
+        Assert(report.LeftOutSidecars.OrderBy(k => k).SequenceEqual(new[] { "compat:alarmclock", "compat:soupmug" }) && !fresh.Sidecars.ContainsKey("compat:soupmug") &&
+            fresh.Sidecars["compat:alarmclock"].SequenceEqual(own), "damaged records are reported");
+    }
+
+    private static void TestCarryoverBoatSidecars()
+    {
+        var c = CreateCarryWorld();
+        var side = c.Old.Sidecars;
+        side["compat:boatcolors"] = CarryCompat(w =>
+        {
+            w.Write(3);
+            foreach (string key in new[] { "1010_hull", "10_hull", "hull" }) { w.Write(key); for (int i = 0; i < 4; i++) w.Write(0.25f * i); }
+        });
+        side["compat:sailpaint"] = CarryCompat(w => { w.Write(2); w.Write("boat:1010/mast:20/sail:0"); w.Write("e:star"); w.Write("boat:10/mast:1/sail:0"); w.Write("e:sun"); });
+        side["compat:saildamage"] = CarryCompat(w => { w.Write(1); w.Write("20/1/233/0"); for (int i = 0; i < SailDamageEntry.ValueCount; i++) w.Write(0.5f); });
+        byte[] Pets(Guid boat, byte body) => CarryCompat(w => { w.Write(1); w.Write(boat.ToByteArray()); w.Write(2); w.Write(new[] { body, body }); w.Write(1); w.Write((byte)7); });
+        side["compat:pet-vessel-v1"] = Pets(c.FirstBoat.VesselId, 5);
+        side["compat:tarp-anchors-v1"] = CarryCompat(w =>
+        {
+            w.Write(2);
+            foreach (Guid id in new[] { Guid.Empty, c.SoloBoat.VesselId }) { w.Write(id.ToByteArray()); w.Write(true); w.Write("{}"); }
+        });
+        var fresh = NextCarryGenesis(c.OwnerKey, c.Old);
+        var report = HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId);
+        Assert(report.LeftOutSidecars.Count == 0, "left out: " + string.Join(",", report.LeftOutSidecars));
+        ushort first = fresh.Vessels[c.FirstBoat.VesselId].BoatIndex, solo = fresh.Vessels[c.SoloBoat.VesselId].BoatIndex;
+        using (var r = ReadCompat(fresh, "compat:boatcolors")) Assert(r.ReadInt32() == 1 && r.ReadString() == first + "_hull" && r.ReadSingle() == 0f && r.ReadSingle() == 0.25f, "colours");
+        using (var r = ReadCompat(fresh, "compat:sailpaint")) Assert(r.ReadInt32() == 1 && r.ReadString() == "boat:" + first + "/mast:20/sail:0" && r.ReadString() == "e:star", "sail paint");
+        using (var r = ReadCompat(fresh, "compat:saildamage")) Assert(r.ReadInt32() == 1 && r.ReadString() == solo + "/1/233/0" && r.ReadSingle() == 0.5f, "sail damage");
+        using (var r = ReadCompat(fresh, "compat:pet-vessel-v1"))
+        {
+            Assert(r.ReadInt32() == 1 && new Guid(r.ReadBytes(16)) == c.FirstBoat.VesselId && r.ReadInt32() == 2 && r.ReadByte() == 5, "pet");
+            r.ReadByte();
+            Assert(r.ReadInt32() == 0, "the purchase stamp of the old world is not copied");
+            CarryEnd(r, "pets");
+        }
+        using (var r = ReadCompat(fresh, "compat:tarp-anchors-v1")) Assert(r.ReadInt32() == 1 && new Guid(r.ReadBytes(16)) == c.SoloBoat.VesselId, "tarp");
+    }
+
+    private static byte[] CarryModState(params (byte scope, Guid entity, uint item, uint revision)[] rows)
+    {
+        using var body = new MemoryStream();
+        using var w = new BinaryWriter(body, Encoding.UTF8);
+        w.Write(ModStateStore.FormatVersion);
+        w.Write(1); w.Write(77u); w.Write(500u);
+        w.Write(0);
+        w.Write(rows.Length);
+        foreach (var row in rows)
+        {
+            w.Write(77u); w.Write((ushort)1); w.Write(row.scope); w.Write((byte)0); w.Write((byte)0); w.Write((ushort)3);
+            w.Write(row.entity.ToByteArray()); w.Write(row.item); w.Write(row.scope == 4 ? "scene" : ""); w.Write(row.revision); w.Write(1L); w.Write(1); w.Write((byte)9);
+        }
+        w.Flush();
+        byte[] bytes = body.ToArray();
+        return BitConverter.GetBytes(ModStateStore.MagicSma1).Concat(bytes).Concat(BitConverter.GetBytes(Crc32.Compute(bytes))).ToArray();
+    }
+
+    private static void TestCarryoverMediaAndModState()
+    {
+        var c = CreateCarryWorld();
+        byte[] image = { 1, 2, 3 }, hash = System.Security.Cryptography.SHA256.HashData(image);
+        byte[] Painting(int id)
+        {
+            var w = new NetDataWriter();
+            new PaintingStateMsg { InstanceId = id, PrefabIndex = 90, HasPicture = true, ImageHash = hash }.Serialize(w);
+            return w.CopyData();
+        }
+        c.Old.Sidecars["compat:paintings"] = CarryCompat(w =>
+        {
+            w.Write(2);
+            foreach (int id in new[] { 1, 4 }) { byte[] p = Painting(id); w.Write(p.Length); w.Write(p); }
+            w.Write(1); w.Write(hash.Length); w.Write(hash); w.Write((byte)1); w.Write(image.Length); w.Write(image);
+        });
+        c.Old.Items[9].AccessMode = ItemAccessMode.Public;
+        c.Old.Items[9].OwnerCrewId = Guid.Empty;
+        var witness = new DurableChartSnapshot.Witness(Guid.Parse(c.Old.WorldId), c.Old.WorldEpoch, 9, 11, c.Old.Items[9].LifecycleRevision, c.Clone.VesselId, c.Clone.Generation);
+        Assert(DurableChartCheckpoint.TryRecordCommitted(c.Old, witness, 11, 6, Array.Empty<ChartMark>()), "chart fixture");
+        c.Old.Sidecars["modapi:v1"] = CarryModState((0, Guid.Empty, 0, 1), (1, c.FirstBoat.VesselId, 0, 2), (1, c.Slot.VesselId, 0, 3), (2, Guid.Empty, 4, 4),
+            (2, Guid.Empty, 1, 5), (3, c.Solo.PlayerId, 0, 6), (3, c.Owner.PlayerId, 0, 7), (4, Guid.Empty, 0, 8));
+        var fresh = NextCarryGenesis(c.OwnerKey, c.Old, f => f.Sidecars["modapi:v1"] = CarryModState((0, Guid.Empty, 0, 50)));
+        var report = HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId);
+        Assert(report.LeftOutSidecars.Count == 0, "left out: " + string.Join(",", report.LeftOutSidecars));
+        using (var r = ReadCompat(fresh, "compat:paintings"))
+        {
+            Assert(r.ReadInt32() == 1, "one painting");
+            var state = new PaintingStateMsg();
+            state.Deserialize(new NetDataReader(r.ReadBytes(r.ReadInt32())));
+            Assert(state.InstanceId == CarriedItem(fresh, c.Old, 4).ItemId && state.ImageHash.SequenceEqual(hash) && r.ReadInt32() == 1, "its picture");
+        }
+        Assert(DurableChartCheckpoint.Read(fresh, CarriedItem(fresh, c.Old, 9).ItemId, 11, out ulong revision, out _) == DurableChartCheckpoint.ReadStatus.Available &&
+            revision == 6, "chart on the deck of a carried boat");
+        var store = new ModStateStore(fresh, log: text => throw new Exception(text));
+        Assert(store.TryGetVessel(c.FirstBoat.VesselId, 77, 3, out _, out _) && !store.TryGetVessel(c.Slot.VesselId, 77, 3, out _, out _) &&
+            store.TryGetItem(CarriedItem(fresh, c.Old, 4).ItemId, 77, 3, out _, out uint item) && item == 4 && store.TryGetPlayer(c.Solo.PlayerId, 77, 3, out _, out _) &&
+            !store.TryGetPlayer(c.Owner.PlayerId, 77, 3, out _, out _) && store.TryGetGlobal(77, 3, out _, out uint global) && global == 50, "mod state by scope");
+    }
+
+    private static byte[] CarryCredit(params (uint item, Guid owner)[] rows)
+    {
+        using var ms = new MemoryStream();
+        using var w = new BinaryWriter(ms);
+        foreach (var row in rows) { w.Write(row.item); w.Write(row.owner.ToByteArray()); w.Write(2); w.Write(100); w.Write(5); w.Write((byte)1); }
+        return ms.ToArray();
+    }
+
+    private static void TestCarryoverDebts()
+    {
+        var c = CreateCarryWorld();
+        c.Old.Sidecars["cargo.v1.catalog"] = new byte[] { 1 };
+        c.Old.Sidecars["cargo.v1.credit"] = CarryCredit((1, c.Owner.PlayerId), (4, c.First.PlayerId));
+        c.Old.Sidecars["cargo.v1.pricegrid.items"] = new uint[] { 1, 4 }.SelectMany(BitConverter.GetBytes).ToArray();
+        c.Old.Sidecars["compat:financedcargo"] = CarryCompat(w => { w.Write(true); w.Write(true); w.Write(2); w.Write(1); w.Write(4); });
+        var fresh = NextCarryGenesis(c.OwnerKey, c.Old, f =>
+        {
+            f.Sidecars["cargo.v1.catalog"] = new byte[] { 1 };
+            f.Sidecars["cargo.v1.credit"] = CarryCredit((1, c.Owner.PlayerId));
+        });
+        HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId);
+        uint crate = CarriedItem(fresh, c.Old, 4).ItemId;
+        Assert(fresh.Sidecars["cargo.v1.credit"].SequenceEqual(CarryCredit((1, c.Owner.PlayerId), (crate, c.First.PlayerId))), "credit");
+        Assert(fresh.Sidecars["cargo.v1.pricegrid.items"].SequenceEqual(BitConverter.GetBytes(crate)), "paid cargo");
+        using (var r = ReadCompat(fresh, "compat:financedcargo"))
+            Assert(r.ReadBoolean() && r.ReadBoolean() && r.ReadInt32() == 1 && r.ReadInt32() == crate, "financed cargo");
+
+        fresh = NextCarryGenesis(c.OwnerKey, c.Old);
+        CarryRefuses(() => HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId), "cargo debts");
+        c.Old.Sidecars.Remove("cargo.v1.credit");
+        byte[] Loans(int id) => CarryCompat(w => { w.Write(1UL); w.Write(1); w.Write(c.First.PlayerId.ToByteArray()); w.Write(id); w.Write(10); w.Write(1); w.Write(0); w.Write(2); w.Write(1.0); w.Write(false); });
+        c.Old.Sidecars["compat:owner_bound_cargo.v1"] = Loans(4);
+        fresh = NextCarryGenesis(c.OwnerKey, c.Old);
+        CarryRefuses(() => HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId), "cargo loans");
+        c.Old.Sidecars["compat:owner_bound_cargo.v1"] = Loans(1);
+        fresh = NextCarryGenesis(c.OwnerKey, c.Old);
+        HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId);
+        Assert(!fresh.Sidecars.ContainsKey("compat:owner_bound_cargo.v1"), "a loan on the owner's own crate is not ours");
+    }
+
+    private static void TestCarryoverIssued()
+    {
+        var c = CreateCarryWorld();
+        var side = c.Old.Sidecars;
+        string Guide(PlayerRecord p) => CoopGuideScrollPolicy.SidecarKey(p.PlayerId);
+        side[Guide(c.First)] = BitConverter.GetBytes(7u);
+        side[Guide(c.Second)] = BitConverter.GetBytes(999u);
+        side[Guide(c.Owner)] = BitConverter.GetBytes(15u);
+        string starter = WorldContentStarterBeltLedger.Key(9, "lamp", c.Solo.PlayerId);
+        side[starter] = BitConverter.GetBytes(12u);
+        Guid issue = Guid.NewGuid();
+        byte[] Freight(params uint[] ids)
+        {
+            using var ms = new MemoryStream();
+            using var w = new BinaryWriter(ms);
+            w.Write(issue.ToByteArray());
+            WorldDatabase.WriteSavedMission(w, c.SoloCrew.SavedMissions[0]);
+            w.Write(ids.Length);
+            foreach (uint id in ids) w.Write(id);
+            return ms.ToArray();
+        }
+        string freight = "freight:v1:" + c.SoloCrew.CrewId.ToString("N") + ":1", hostFreight = "freight:v1:" + c.HostCrew.CrewId.ToString("N") + ":0";
+        side[freight] = Freight(12, 500);
+        c.Old.MushroomDoses[c.First.PlayerId] = NativeMushroomDose.Schedule(default, 5, 1, 1f);
+        side["bf_lure_v1_s_4"] = new byte[] { 1 };
+        side["plugin.somebody"] = new byte[] { 1 };
+        side["compat:market"] = new byte[] { 9 };
+        side["world_admin_receipts"] = new byte[] { 9 };
+        var fresh = NextCarryGenesis(c.OwnerKey, c.Old);
+        var report = HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId);
+        Assert(fresh.Items[BitConverter.ToUInt32(fresh.Sidecars[Guide(c.First)], 0)].PrefabIndex == 8, "guide of a guest");
+        Assert(BitConverter.ToUInt32(fresh.Sidecars[Guide(c.Second)], 0) == 0 && !fresh.Sidecars.ContainsKey(Guide(c.Owner)), "already issued");
+        uint crate = BitConverter.ToUInt32(fresh.Sidecars[starter], 0);
+        Assert(fresh.Items[crate].PrefabIndex == 41, "starter goods");
+        using (var r = new BinaryReader(new MemoryStream(fresh.Sidecars[freight])))
+        {
+            Assert(new Guid(r.ReadBytes(16)) == issue && WorldDatabase.ReadSavedMission(r).Equals(c.SoloCrew.SavedMissions[0]) && r.ReadInt32() == 2 && r.ReadUInt32() == crate, "freight");
+            uint delivered = r.ReadUInt32();
+            Assert(delivered != 500 && !fresh.Items.ContainsKey(delivered) && delivered < fresh.NextItemId, "a delivered crate still counts as given out");
+        }
+        Assert(fresh.MushroomDoses.Count == 0 && !fresh.Sidecars.ContainsKey(hostFreight) && !fresh.Sidecars.ContainsKey("compat:market") &&
+            !fresh.Sidecars.ContainsKey("world_admin_receipts"), "facts of the old world stay there");
+        Assert(report.LeftOutSidecars.OrderBy(k => k, StringComparer.Ordinal).SequenceEqual(new[] { "bf_lure_v1_", "plugin.somebody" }),
+            "reported: " + string.Join(",", report.LeftOutSidecars));
+    }
+
+    private static EconomyEngine CarryEngine(WorldDatabase db, WalJournal wal) => new EconomyEngine(db, wal, new ReceiptCache());
+
+    private static void JoinCarryOwner(EconomyEngine e, WorldDatabase db, Guid owner)
+    {
+        if (!db.Players.ContainsKey(owner)) db.GetOrCreatePlayerWithOptions(owner, "Owner", "", false, true);
+        Assert(e.CompleteInitialPlayerSpawn(owner, 0, 0, Guid.Empty, 2, out _, out _, claimPrivateImport: true), "owner spawn");
+        Assert(e.EnsureHostCrew(owner, 3), "host crew");
+    }
+
+    private static void TestCarryoverHostCrew(string root)
+    {
+        var c = CreateCarryWorld();
+        var fresh = NextCarryGenesis(c.OwnerKey, c.Old);
+        HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId);
+        Guid owner = c.Owner.PlayerId, first = c.First.PlayerId, second = c.Second.PlayerId;
+        fresh.GetOrCreatePlayerWithOptions(owner, "Owner", "", false, true);
+        var replay = fresh.CloneSnapshot();
+        string path = Path.Combine(root, "carry-host-crew");
+        var missions = fresh.Items.Values.Where(i => i.MissionIndex == 0).Select(i => i.ItemId).ToArray();
+        Assert(missions.Length == 2, "fixture crates");
+        using (var wal = new WalJournal(path))
+        {
+            wal.OpenAndScan(0, out _);
+            JoinCarryOwner(CarryEngine(fresh, wal), fresh, owner);
+        }
+        var crew = fresh.Crews[fresh.Players[owner].CrewId];
+        Assert(crew.MemberPlayerIds.SequenceEqual(new[] { owner, first, second }) && crew.LeaderPlayerId == owner && !crew.UseSharedTreasury &&
+            fresh.Players[first].CrewId == crew.CrewId && fresh.Players[c.Solo.PlayerId].CrewId == c.SoloCrew.CrewId, "guests are back in the host crew");
+        Assert(fresh.Vessels[c.FirstBoat.VesselId].OwnerCrewId == crew.CrewId && fresh.Vessels[c.FirstBoat.VesselId].OriginalOwnerPlayerId == first &&
+            fresh.Vessels[c.Clone.VesselId].OwnerCrewId == crew.CrewId && fresh.Vessels[c.Clone.VesselId].OriginalOwnerPlayerId == owner, "boats");
+        Assert(missions.All(id => fresh.Items[id].Placement != ItemPlacementKind.Tombstone) && crew.SavedMissions.Count == 1, "mission crates survive");
+        Assert(fresh.Players[first].Currencies[0] == 70, "money stays personal");
+        RequireNoDanglingReferences(fresh);
+        using (var wal = new WalJournal(path))
+        {
+            wal.OpenAndScan(0, out var records);
+            var engine = CarryEngine(replay, wal);
+            foreach (var record in records) engine.ApplyWalReplay(record);
+        }
+        Assert(CarryBytes(replay) == CarryBytes(fresh), "WAL replay gives the same world");
+
+        // A full crew leaves the rest solo, and a world without the mark is as before.
+        var full = NextCarryGenesis(c.OwnerKey, c.Old);
+        HostedGuestCarryover.Apply(full, c.Old, 1, owner);
+        full.Sidecars.Remove(HostedGuestCarryover.SidecarKey);
+        using (var wal = new WalJournal(Path.Combine(root, "carry-no-mark")))
+        {
+            wal.OpenAndScan(0, out _);
+            JoinCarryOwner(CarryEngine(full, wal), full, owner);
+            Assert(full.Crews[full.Players[owner].CrewId].MemberPlayerIds.Single() == owner && full.Players[first].CrewId != full.Players[owner].CrewId, "no mark, no change");
+        }
+    }
+
+    private static void TestCarryoverOwnerJoin(string root)
+    {
+        var c = CreateCarryWorld();
+        c.Owner.Currencies = new[] { 11, 22, 33, 44 };
+        c.Owner.SupportKind = SupportAnchorKind.Vessel;
+        c.Owner.SupportVesselId = c.Slot.VesselId;
+        c.Owner.SupportBoatIndex = 10;
+        c.Owner.SupportPos = new Vector3(2f, 3f, 4f);
+        AddTestItem(c.Old, 30, 16, ItemPlacementKind.PlayerBelt, ItemAccessMode.Personal, c.Owner.PlayerId, holderPlayer: c.Owner.PlayerId, slotKey: 0);
+        c.Owner.BeltItemIds[0] = 30;
+        var genesis = NextCarryGenesis(c.OwnerKey, c.Old);
+        var with = genesis.CloneSnapshot();
+        HostedGuestCarryover.Apply(with, c.Old, 1, c.Owner.PlayerId);
+        string Join(WorldDatabase db, string name)
+        {
+            using var wal = new WalJournal(Path.Combine(root, name));
+            wal.OpenAndScan(0, out _);
+            JoinCarryOwner(CarryEngine(db, wal), db, c.Owner.PlayerId);
+            var p = db.Players[c.Owner.PlayerId];
+            return string.Join("|", p.SupportKind, p.SupportVesselId, p.SupportBoatIndex, p.SupportPos.x, p.SupportPos.y, p.SupportPos.z, string.Join(",", p.Currencies),
+                string.Join(",", p.BeltItemIds), string.Join(",", db.Crews[p.CrewId].SavedMissions.Select(m => m.MissionIndex + ":" + m.GoodPrefabIndex)));
+        }
+        string alone = Join(genesis, "carry-alone"), guests = Join(with, "carry-guests");
+        Assert(alone == guests && alone.Contains("11,22,33,44") && alone.Contains("30,0"), "alone " + alone + " / with guests " + guests);
+    }
+
+    private static void TestCarryoverThreeWorlds(string root)
+    {
+        var c = CreateCarryWorld();
+        Guid owner = c.Owner.PlayerId;
+        var world = c.Old;
+        for (int round = 1; round <= 3; round++)
+        {
+            var next = NextCarryGenesis(c.OwnerKey, world);
+            var report = HostedGuestCarryover.Apply(next, world, round, owner);
+            Assert(report.Vessels == 4, "round " + round + " carries " + report.Vessels + " boats");
+            // The checkpoint of the genesis is the only durable form of the carry-over.
+            string dir = Path.Combine(root, "carry-round-" + round);
+            WorldDatabase loaded;
+            using (var writer = new CheckpointWriter(dir))
+            {
+                writer.AcquireWorldLock();
+                writer.CreateFreshDurableCommandLayout(next.RequiredDurableFeatures);
+                writer.EnsureTemplate();
+                writer.WriteCheckpoint(next, Array.Empty<OperationReceiptRecord>());
+                Assert(writer.TryLoadLatestValid(out loaded, out _, out _), "checkpoint loads");
+            }
+            loaded.RestoreHousesSidecar();
+            Assert(HostedGuestCarryover.TryReadMark(loaded, out var mark) && mark.HostCrewMembers.Length == 2, "saved mark");
+            using (var wal = new WalJournal(Path.Combine(dir, "wal")))
+            {
+                wal.OpenAndScan(0, out _);
+                JoinCarryOwner(CarryEngine(loaded, wal), loaded, owner);
+            }
+            RequireNoDanglingReferences(loaded);
+            var clone = loaded.Vessels[c.Clone.VesselId];
+            var guest = loaded.Vessels[c.FirstBoat.VesselId];
+            Assert(clone.CustomName == "boat 1000" && clone.OriginalOwnerPlayerId == owner && guest.CustomName == "boat 1010" && guest.OriginalOwnerPlayerId == c.First.PlayerId,
+                "boats in round " + round);
+            Assert(loaded.Items.Values.Count(i => i.PrefabIndex == 11 && i.VesselId == clone.VesselId) == 1 &&
+                loaded.Items.Values.Count(i => i.PrefabIndex == 40 && i.VesselId == guest.VesselId) == 2, "cargo in round " + round);
+            Assert(loaded.Players[c.First.PlayerId].Currencies[0] == 70 && loaded.Items[loaded.Players[c.First.PlayerId].BeltItemIds[1]].PrefabIndex == 8, "guest in round " + round);
+            Assert(loaded.Items.Values.Count(i => i.Placement != ItemPlacementKind.Tombstone) == 14, "items in round " + round);
+            world = loaded;
+        }
+    }
+
+    private static void TestCarryoverNothingToDo()
+    {
+        var c = CreateCarryWorld();
+        var db = c.Old;
+        foreach (var guest in new[] { c.First, c.Second, c.Solo }) db.Players.Remove(guest.PlayerId);
+        c.HostCrew.MemberPlayerIds.RemoveAll(id => id != c.Owner.PlayerId);
+        db.Crews.Remove(c.SoloCrew.CrewId);
+        foreach (var boat in new[] { c.Clone, c.FirstBoat, c.SoloBoat, c.StoredBoat }) { db.Vessels.Remove(boat.VesselId); db.VesselByBoatIndex.Remove(boat.BoatIndex); }
+        foreach (uint id in db.Items.Keys.Where(id => id > 2).ToArray()) db.Items.Remove(id);
+        c.Owner.BeltItemIds = new uint[5];
+        var fresh = NextCarryGenesis(c.OwnerKey, db);
+        string before = CarryBytes(fresh);
+        var report = HostedGuestCarryover.Apply(fresh, db, 3, c.Owner.PlayerId);
+        Assert(report.Players == 0 && report.Vessels == 0 && report.Items == 0 && report.Told.Count == 0 && fresh.Sidecars.Remove(HostedGuestCarryover.SidecarKey), "nothing carried");
+        Assert(CarryBytes(fresh) == before, "only the mark was added");
+    }
+
+    private static void TestCarryoverMissionAfterLongWorld(string root)
+    {
+        var c = CreateCarryWorld();
+        c.Solo.CanonicalAcceptRevision = 4990;
+        var fresh = NextCarryGenesis(c.OwnerKey, c.Old);
+        HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId);
+        Assert(c.Old.DomainRevision == 5000 && fresh.DomainRevision < 4990, "fixture revisions");
+        using var wal = new WalJournal(Path.Combine(root, "carry-accept"));
+        wal.OpenAndScan(0, out _);
+        var receipt = CarryEngine(fresh, wal).AcceptCanonicalMission(c.Solo.PlayerId, new CanonicalMissionAcceptRequest
+        {
+            RequestId = Guid.NewGuid(), CrewId = c.SoloCrew.CrewId, WorldEpoch = fresh.WorldEpoch, JournalRevision = fresh.DomainRevision,
+            DockPosition = new Vector3(1f, 2f, 3f), DockRotation = Quaternion.identity,
+            Offer = new MissionEntry { OriginPort = 9, DestinationPort = 0, GoodCount = 2, TotalPrice = 180, GoodPrefabIndex = 26,
+                DueDay = fresh.GameDay + 5, Distance = 10 },
+        }, 1000, out uint[] crates);
+        Assert(receipt.Status == (byte)OperationReceiptStatus.Applied && crates.Length == 2, "refused: " + receipt.Status + " " + System.Text.Encoding.UTF8.GetString(receipt.ResultPayload));
+    }
+
+    private static void TestCarryoverFullHostCrew(string root)
+    {
+        var c = CreateCarryWorld();
+        for (int i = c.HostCrew.MemberPlayerIds.Count; i < CrewRosterStateMsg.MaxMembers + 1; i++)
+        {
+            var p = c.Old.GetOrCreatePlayerWithOptions(Guid.NewGuid(), "Guest " + i, "", false, true);
+            p.HasCompletedInitialSpawn = true;
+            c.Old.Crews.Remove(p.CrewId);
+            p.CrewId = c.HostCrew.CrewId;
+            c.HostCrew.MemberPlayerIds.Add(p.PlayerId);
+        }
+        Guid last = c.HostCrew.MemberPlayerIds.Last();
+        var fresh = NextCarryGenesis(c.OwnerKey, c.Old);
+        HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId);
+        using var wal = new WalJournal(Path.Combine(root, "carry-full"));
+        wal.OpenAndScan(0, out _);
+        JoinCarryOwner(CarryEngine(fresh, wal), fresh, c.Owner.PlayerId);
+        var crew = fresh.Crews[fresh.Players[c.Owner.PlayerId].CrewId];
+        Assert(crew.MemberPlayerIds.Count == CrewRosterStateMsg.MaxMembers && !crew.MemberPlayerIds.Contains(last) &&
+            fresh.Crews[fresh.Players[last].CrewId].LeaderPlayerId == last, "the last guest keeps a crew of their own");
+    }
+}
