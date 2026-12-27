@@ -119,6 +119,16 @@ internal static partial class Program
         SendModWireMsg(host,91,new StormStateMsg {Tick=now-1,Pos=new[]{Vector3.zero},Active=new[]{false},Distance=0});
         Assert(AdminWeatherWire.TryDecode(weather.Query(admin,EnvReq("env.weather")).Payload,out live) &&
             live.ActiveStorms==1,"out-of-order storm observation cannot replace newer state");
+        long futureBase=host.CurrentLogicMsExternal();
+        SendModWireMsg(host,91,new StormStateMsg {Tick=futureBase+400,Pos=new[]{Vector3.zero},Active=new[]{true},Distance=52f});
+        long receiveUpperBound=host.CurrentLogicMsExternal();
+        host.Tick(receiveUpperBound+100);
+        Assert(AdminWeatherWire.TryDecode(weather.Query(admin,EnvReq("env.weather")).Payload,out live) &&
+            live.StormDistance==52f && live.StormAgeMs>=100,
+            "future-dated capture may be accepted for order, but its displayed age grows from receipt time");
+        SendModWireMsg(host,91,new StormStateMsg {Tick=futureBase+200,Pos=new[]{Vector3.zero},Active=new[]{false},Distance=99f});
+        Assert(AdminWeatherWire.TryDecode(weather.Query(admin,EnvReq("env.weather")).Payload,out live) &&
+            live.StormDistance==52f && live.ActiveStorms==1,"age clamping must not weaken producer-tick ordering");
         var bubble=host.Clusterer.CurrentBubbles[admin.Routing.BubbleId];
         bubble.BubbleEpoch++;
         Assert(AdminWeatherWire.TryDecode(weather.Query(admin,EnvReq("env.weather")).Payload,out live) &&

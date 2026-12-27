@@ -183,7 +183,7 @@ namespace SailwindCoop.Runtime
                 // Both calls occur on Unity's main thread with the same already validated scope.
                 // A failed receipt admission must fail closed even if Apply reached the wire.
                 if (!_adminEnvReceipts.RecordSent(scope, req.RunId, req.OperationId, req.ActionId,
-                    _adminWeatherIntentScope,req.PreviewId,_adminEnvSentAt))
+                    _adminWeatherIntentScope,req.PreviewId))
                 {
                     _adminEnvFenceBroken = true;
                     _adminEnvMessage = "Submitted operation could not be tracked. Inspect the world before restarting.";
@@ -271,8 +271,7 @@ namespace SailwindCoop.Runtime
         {
             // This button exists only after the user enters the explicit review page.
             if (!_adminEnvReceiptReview || _adminEnvPending!=null ||
-                !_adminEnvReceipts.Dismiss(AdminEnvironmentScope(),receipt,inspected:true,_adminWeather?.Observation??default,
-                    CurrentWeatherScope(),_adminWeatherAt,Time.unscaledTime,_adminWeatherRun)) return;
+                !_adminEnvReceipts.Dismiss(AdminEnvironmentScope(),receipt,inspected:true)) return;
             _adminEnvReceiptReview = false;
             _adminEnv = null; _adminWeather=null; _adminDiag = null; _adminEnvPreview = null;
             _adminEnvMessage = "Receipt dismissed after inspection. No world change was undone.";
@@ -372,10 +371,8 @@ namespace SailwindCoop.Runtime
             rows.Add(AdminEntry("Read weather",AdminWeatherWire.Read,()=>QueryAdminEnvironment(AdminWeatherWire.Read)));
             var current=CurrentWeatherScope();
             var original=receipt.WeatherScope;
-            bool canDismiss=_adminEnvReceipts.CanDismiss(AdminEnvironmentScope(),receipt,_adminWeather?.Observation??default,
-                current,_adminWeatherAt,Time.unscaledTime,_adminWeatherRun);
-            if(canDismiss)primary=new Entry(receipt.DefinitiveWeatherOutcome?"Dismiss confirmed receipt":"Inspected: dismiss receipt",
-                ()=>DismissAdminEnvironmentReceipt(receipt));
+            bool canDismiss=_adminEnvReceipts.CanDismiss(AdminEnvironmentScope(),receipt);
+            if(canDismiss)primary=new Entry("Dismiss confirmed receipt",()=>DismissAdminEnvironmentReceipt(receipt));
             string source="Original bubble #"+original.Bubble+" / epoch "+original.Epoch+" / leader #"+original.Leader;
             string detail;
             if(!original.Equals(current) || _adminWeather!=null && _adminWeatherRun!=receipt.RunId)
@@ -392,11 +389,10 @@ namespace SailwindCoop.Runtime
                     _adminWeather.Wind.y.ToString("0.0",CultureInfo.InvariantCulture)+", "+
                     _adminWeather.Wind.z.ToString("0.0",CultureInfo.InvariantCulture))+
                     " ("+seconds.ToString("0.0",CultureInfo.InvariantCulture)+"s old)";
-                if(!canDismiss && age>=0)detail+="; stale or predates the operation.";
+                if(age>=0 && seconds>AdminWeatherScope.FreshMs/1000d)detail+="; stale report.";
             }
             string instruction=receipt.DefinitiveWeatherOutcome?"Original operation has a definitive result.":
-                canDismiss?"Inspect the report, then acknowledge. This does not confirm success.":
-                    "Cannot dismiss without a fresh matching post-operation report.";
+                "Weather reports cannot confirm this operation. Check its receipt, or start a fresh LAB.";
             return source+"\n"+detail+"\n"+instruction+"\n"+Clip(receipt.Outcome,100)+
                 (string.IsNullOrEmpty(_adminEnvMessage)?"":"\n"+Clip(_adminEnvMessage,78));
         }

@@ -136,6 +136,5 @@ namespace SailwindCoop.Net
         internal float WavesMagnitude,WavesInertia,CrestMultiplier,StormDistance;
         internal byte StormCount,ActiveStorms;
         internal AdminWeatherScope Scope=>new AdminWeatherScope(Bubble,Epoch,Leader);
-        internal AdminWeatherObservation Observation=>new AdminWeatherObservation(Scope,EnvironmentAgeMs,StormAgeMs);
     }
 }

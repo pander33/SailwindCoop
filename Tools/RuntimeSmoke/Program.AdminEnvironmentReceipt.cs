@@ -53,56 +53,49 @@ internal static partial class Program
             "native weather receipt cannot accept a missing original bubble/epoch/leader");
         var native=new AdminEnvironmentReceiptBook();
         var originalWeather=new AdminWeatherScope(1,2,3);
-        var changedBubble=new AdminWeatherScope(4,2,3);
-        var changedEpoch=new AdminWeatherScope(1,5,3);
-        var changedLeader=new AdminWeatherScope(1,2,6);
+        Assert(!originalWeather.Equals(new AdminWeatherScope(4,2,3)) &&
+            !originalWeather.Equals(new AdminWeatherScope(1,5,3)) &&
+            !originalWeather.Equals(new AdminWeatherScope(1,2,6)),
+            "changed bubble, epoch or leader are independently distinct from original scope");
         Guid preview=Guid.NewGuid();
-        Assert(native.RecordSent(scope,originalRun,op,AdminWeatherScope.VerifiedStorm,originalWeather,preview,10),
-            "sent native operation retains original scope and monotonic submission cut");
+        Assert(native.RecordSent(scope,originalRun,op,AdminWeatherScope.VerifiedStorm,originalWeather,preview),
+            "sent native operation retains original scope and exact preview");
         var weatherReceipt=native.Get(scope);
-        var observed=new AdminWeatherObservation(originalWeather,100,100);
-        Assert(native.CanDismiss(scope,weatherReceipt,observed,originalWeather,20,20.5,originalRun),
-            "fresh matching post-submission native sample can be acknowledged by operator");
-        Assert(!native.CanDismiss(scope,weatherReceipt,default,originalWeather,20,20.5,originalRun) &&
-            !native.CanDismiss(scope,weatherReceipt,observed,changedBubble,20,20.5,originalRun) &&
-            !native.CanDismiss(scope,weatherReceipt,observed,changedEpoch,20,20.5,originalRun) &&
-            !native.CanDismiss(scope,weatherReceipt,observed,changedLeader,20,20.5,originalRun),
-            "failed query or changed bubble, epoch or leader cannot unlock original receipt");
-        Assert(!native.CanDismiss(scope,weatherReceipt,observed,originalWeather,20,20.5,newRun),
-            "reused bubble/epoch/leader in a different workbench run is not original scope");
-        observed=new AdminWeatherObservation(changedBubble,100,100);
-        Assert(!native.CanDismiss(scope,weatherReceipt,observed,originalWeather,20,20.5,originalRun),
-            "a report from a different bubble is not original scope evidence");
-        observed=new AdminWeatherObservation(originalWeather,100,-1);
-        Assert(!native.CanDismiss(scope,weatherReceipt,observed,originalWeather,20,20.5,originalRun),
-            "fresh wind is not a native storm report");
-        observed=new AdminWeatherObservation(originalWeather,100,100);
-        Assert(!native.CanDismiss(scope,weatherReceipt,observed,originalWeather,20,35.1,originalRun) &&
-            !native.CanDismiss(scope,weatherReceipt,observed,originalWeather,10,10.1,originalRun) &&
-            !native.CanDismiss(scope,weatherReceipt,observed,originalWeather,double.NaN,20.5,originalRun) &&
+        Assert(AdminWeatherScope.Fresh(0,20,20.5) && !native.CanDismiss(scope,weatherReceipt) &&
             !native.Dismiss(scope,weatherReceipt,true),
-            "elapsed age, a sample preceding the command and unobserved manual dismissal stay fenced");
-        AdminWorkbenchReply Result(AdminWorkbenchCode code,Guid p,Guid run)=>
-            new AdminWorkbenchReply(code){ActionId=AdminWeatherScope.VerifiedStorm,RunId=run,OperationId=op,PreviewId=p};
+            "age-zero telemetry may predate delayed Apply; it must never unlock an uncertain native receipt");
+        Assert(!AdminWeatherScope.Fresh(100,20,35.1) && !AdminWeatherScope.Fresh(-1,20,20.5) &&
+            !AdminWeatherScope.Fresh(0,double.NaN,20.5) && !native.CanDismiss(scope,weatherReceipt),
+            "stale or absent telemetry likewise cannot unlock any native receipt");
+        Assert(native.CanSubmit(otherWorld) && !native.CanSubmit(scope) &&
+            native.RecordSent(otherWorld,newRun,Guid.NewGuid(),AdminWeatherScope.WindSeed,originalWeather,Guid.NewGuid()) &&
+            native.Get(scope)==weatherReceipt,
+            "a fresh isolated LAB has a distinct authenticated scope and does not erase the old fence");
+        AdminWorkbenchReply Result(AdminWorkbenchCode code,Guid p,Guid run,string action=AdminWeatherScope.VerifiedStorm)=>
+            new AdminWorkbenchReply(code){ActionId=action,RunId=run,OperationId=op,PreviewId=p};
         Assert(native.RecordOutcome(scope,originalRun,op,AdminWeatherScope.VerifiedStorm,"Pending",Result(AdminWorkbenchCode.Pending,preview,originalRun)) &&
-            !native.CanDismiss(scope,weatherReceipt,default,changedBubble,20,20.5,originalRun),
-            "Pending typed response is not a definitive status");
-        Assert(native.RecordOutcome(scope,originalRun,op,AdminWeatherScope.VerifiedStorm,"Denied",Result(AdminWorkbenchCode.Denied,Guid.Empty,originalRun)) &&
+            !native.CanDismiss(scope,weatherReceipt) &&
+            native.RecordOutcome(scope,originalRun,op,AdminWeatherScope.VerifiedStorm,"Unknown",Result(AdminWorkbenchCode.Unknown,preview,originalRun)) &&
+            !native.CanDismiss(scope,weatherReceipt),
+            "Pending and Unknown typed results are not definitive");
+        Assert(native.RecordOutcome(scope,originalRun,op,AdminWeatherScope.VerifiedStorm,"Applied") &&
+            native.RecordOutcome(scope,originalRun,op,AdminWeatherScope.VerifiedStorm,"Denied",Result(AdminWorkbenchCode.Denied,Guid.Empty,originalRun)) &&
             native.RecordOutcome(scope,originalRun,op,AdminWeatherScope.VerifiedStorm,"Applied",Result(AdminWorkbenchCode.Applied,preview,newRun)) &&
-            !native.CanDismiss(scope,weatherReceipt,default,changedBubble,20,20.5,originalRun),
-            "uncorrelated denial and different run do not prove original effect");
+            !native.CanDismiss(scope,weatherReceipt),
+            "display text, uncorrelated denial and another run do not prove original effect");
         Assert(native.RecordOutcome(scope,originalRun,op,AdminWeatherScope.VerifiedStorm,"Applied",Result(AdminWorkbenchCode.Applied,preview,originalRun)) &&
-            native.CanDismiss(scope,weatherReceipt,default,changedBubble,20,20.5,originalRun) &&
+            native.CanDismiss(scope,weatherReceipt) &&
+            !native.Dismiss(scope,weatherReceipt,false) && native.Dismiss(scope,weatherReceipt,true),
+            "only deliberate acknowledgement of definitive exact original server result admits dismissal");
+        Assert(native.RecordSent(scope,originalRun,op,AdminWeatherScope.WindSeed,originalWeather,preview),"native wind receipt fixture");
+        weatherReceipt=native.Get(scope);
+        Assert(AdminWeatherScope.Fresh(0,30,30) &&
+            native.RecordOutcome(scope,originalRun,op,AdminWeatherScope.WindSeed,"Unknown",Result(AdminWorkbenchCode.Unknown,preview,originalRun,AdminWeatherScope.WindSeed)) &&
+            !native.Dismiss(scope,weatherReceipt,true),
+            "fresh wind report cannot unlock unknown wind operation");
+        Assert(native.RecordOutcome(scope,originalRun,op,AdminWeatherScope.WindSeed,"Failed",Result(AdminWorkbenchCode.Failed,preview,originalRun,AdminWeatherScope.WindSeed)) &&
             native.Dismiss(scope,weatherReceipt,true),
-            "definitive exact original result can be acknowledged without a matching report");
-        // Wind needs its own fresh sample and not an unrelated current storm count.
-        Assert(native.RecordSent(scope,originalRun,op,AdminWeatherScope.WindSeed,originalWeather,preview,10),"native wind receipt fixture");
-        weatherReceipt=native.Get(scope); observed=new AdminWeatherObservation(originalWeather,-1,100);
-        Assert(!native.CanDismiss(scope,weatherReceipt,observed,originalWeather,20,20.5,originalRun),
-            "fresh storm cannot unlock missing wind observation");
-        observed=new AdminWeatherObservation(originalWeather,100,100);
-        Assert(native.Dismiss(scope,weatherReceipt,true,observed,originalWeather,20,20.5,originalRun),
-            "explicit acknowledgement of matching fresh wind report");
+            "definitive correlated failure may be acknowledged without claiming the effect occurred");
         var limited = new AdminEnvironmentReceiptBook();
         var first = new AdminEnvironmentReceiptBook.Scope(AdminReceiptScope.Create(world, 1, player, key));
         for (int i = 0; i < AdminEnvironmentReceiptBook.MaxScopes; i++)

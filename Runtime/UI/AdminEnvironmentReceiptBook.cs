@@ -29,12 +29,11 @@ namespace SailwindCoop.Runtime
             internal readonly string ActionId;
             internal readonly AdminWeatherScope WeatherScope;
             internal readonly Guid PreviewId;
-            internal readonly double SentAt;
             internal bool DefinitiveWeatherOutcome { get; set; }
             internal string Outcome { get; set; } = "Outcome not confirmed. Check this operation.";
 
-            internal Receipt(Guid run, Guid operation, string action,AdminWeatherScope weatherScope,Guid previewId,double sentAt)
-            { RunId=run; OperationId=operation; ActionId=action; WeatherScope=weatherScope; PreviewId=previewId; SentAt=sentAt; }
+            internal Receipt(Guid run, Guid operation, string action,AdminWeatherScope weatherScope,Guid previewId)
+            { RunId=run; OperationId=operation; ActionId=action; WeatherScope=weatherScope; PreviewId=previewId; }
             internal bool Matches(Guid run, Guid operation, string action) => run == RunId &&
                 operation == OperationId && string.Equals(action, ActionId, StringComparison.Ordinal);
         }
@@ -46,12 +45,11 @@ namespace SailwindCoop.Runtime
         // The caller records only after Send(Apply) accepted the request. A Prepare, a canceled
         // preview or a refused send is not a submitted effect and must not occupy a scope.
         internal bool RecordSent(Scope scope, Guid run, Guid operation, string action,
-            AdminWeatherScope weatherScope=default,Guid previewId=default,double sentAt=0)
+            AdminWeatherScope weatherScope=default,Guid previewId=default)
         {
             if (!CanSubmit(scope) || run == Guid.Empty || operation == Guid.Empty || string.IsNullOrEmpty(action)) return false;
-            if(AdminWeatherScope.IsNativeAction(action) && (!weatherScope.Valid || previewId==Guid.Empty ||
-                sentAt<0 || double.IsNaN(sentAt) || double.IsInfinity(sentAt)))return false;
-            _receipts.Add(scope, new Receipt(run,operation,action,weatherScope,previewId,sentAt));
+            if(AdminWeatherScope.IsNativeAction(action) && (!weatherScope.Valid || previewId==Guid.Empty))return false;
+            _receipts.Add(scope, new Receipt(run,operation,action,weatherScope,previewId));
             return true;
         }
 
@@ -74,22 +72,20 @@ namespace SailwindCoop.Runtime
             return true;
         }
 
-        internal bool CanDismiss(Scope scope,Receipt expected,AdminWeatherObservation report,
-            AdminWeatherScope current,double queryAt,double now,Guid observationRun=default)
+        internal bool CanDismiss(Scope scope,Receipt expected)
         {
-            if(expected==null || !ReferenceEquals(Get(scope),expected))return false;
-            if(!AdminWeatherScope.IsNativeAction(expected.ActionId) || expected.DefinitiveWeatherOutcome)return true;
-            if(observationRun!=expected.RunId || !report.Scope.Valid || !current.Valid ||
-                !expected.WeatherScope.Equals(current) || !report.Scope.Equals(current))return false;
-            int age=expected.ActionId==AdminWeatherScope.VerifiedStorm?report.StormAgeMs:report.EnvironmentAgeMs;
-            return AdminWeatherScope.Fresh(age,queryAt,now,expected.SentAt);
+            // Weather telemetry is independent of Apply and cannot prove an operation,
+            // even if the scope, frame time or visible result appear to match. For V2
+            // only the correlated technical receipt admits dismissal. A disposable
+            // fresh LAB has a different scope and does not inherit this fence.
+            return expected!=null && ReferenceEquals(Get(scope),expected) &&
+                (!AdminWeatherScope.IsNativeAction(expected.ActionId) || expected.DefinitiveWeatherOutcome);
         }
 
-        internal bool Dismiss(Scope scope, Receipt expected, bool inspected,AdminWeatherObservation report=default,
-            AdminWeatherScope current=default,double queryAt=0,double now=0,Guid observationRun=default)
+        internal bool Dismiss(Scope scope, Receipt expected, bool inspected)
         {
             // Deliberate acknowledgement only, never on Back, timeout, role change or preview reset.
-            if (!inspected || !CanDismiss(scope,expected,report,current,queryAt,now,observationRun)) return false;
+            if (!inspected || !CanDismiss(scope,expected)) return false;
             return _receipts.Remove(scope);
         }
     }

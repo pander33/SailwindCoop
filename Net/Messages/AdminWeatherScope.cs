@@ -19,24 +19,12 @@ namespace SailwindCoop.Net
         // Use the query send time, not response arrival; this conservatively
         // includes all network delay in the displayed age. No sample is fresh
         // if the local monotonic cut cannot be established.
-        internal static bool Fresh(int ageMs,double queryAt,double now,double notBefore=0)
+        internal static bool Fresh(int ageMs,double queryAt,double now)
         {
             if(ageMs<0 || double.IsNaN(now) || double.IsInfinity(now) ||
                 double.IsNaN(queryAt) || double.IsInfinity(queryAt) ||
-                double.IsNaN(notBefore) || double.IsInfinity(notBefore) ||
-                queryAt<notBefore || now<queryAt)return false;
-            double seconds=ageMs/1000d;
-            return seconds+now-queryAt<=FreshMs/1000d && queryAt-seconds>=notBefore;
+                queryAt<0 || now<queryAt)return false;
+            return ageMs/1000d+now-queryAt<=FreshMs/1000d;
         }
-    }
-
-    // The receipt gate needs only the pure scope and sample ages; never depend
-    // on Unity vectors or a simulated game object.
-    internal readonly struct AdminWeatherObservation
-    {
-        internal readonly AdminWeatherScope Scope;
-        internal readonly int EnvironmentAgeMs,StormAgeMs;
-        internal AdminWeatherObservation(AdminWeatherScope scope,int environmentAgeMs,int stormAgeMs)
-        { Scope=scope; EnvironmentAgeMs=environmentAgeMs; StormAgeMs=stormAgeMs; }
     }
 }

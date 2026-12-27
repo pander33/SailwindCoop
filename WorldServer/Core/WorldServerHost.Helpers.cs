@@ -55,7 +55,7 @@ namespace SailwindCoop.WorldServer
             public bool AdminHasWaves, AdminHasCrest, AdminHasStorm;
             public float AdminWavesMagnitude, AdminWavesInertia, AdminCrestMultiplier, AdminStormDistance;
             public byte AdminStormCount, AdminActiveStorms;
-            public long AdminStormTick;
+            public long AdminStormTick,AdminStormSampleLogicMs;
         }
 
         private struct AuthorizedRefitLease

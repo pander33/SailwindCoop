@@ -58,7 +58,7 @@ namespace SailwindCoop.WorldServer
                     }
                     if(sample.AdminHasStorm && sample.AdminStormEpoch==bubble.BubbleEpoch && sample.AdminStormLink==leader.SessionId)
                     {
-                        snapshot.StormAgeMs=WeatherAge(now,sample.AdminStormTick);
+                        snapshot.StormAgeMs=WeatherAge(now,sample.AdminStormSampleLogicMs);
                         snapshot.StormCount=sample.AdminStormCount; snapshot.ActiveStorms=sample.AdminActiveStorms;
                         snapshot.StormDistance=sample.AdminStormDistance;
                     }
@@ -81,9 +81,10 @@ namespace SailwindCoop.WorldServer
                 if(payload.Array==null || payload.Count<=0)return;
                 var r=new NetDataReader(payload.Array,payload.Offset,payload.Offset+payload.Count);
                 var msg=Protocol.ReadBody(MsgType.StormState,r) as StormStateMsg;
+                long receiveNow=CurrentLogicMs();
                 if(msg==null || !r.EndOfData || msg.Pos==null || msg.Active==null || msg.Pos.Length!=msg.Active.Length ||
                     msg.Pos.Length>255 || !IsFinite(msg.Distance) || !IsFinite(msg.TotemAttraction) ||
-                    !NpcBoatRouting.IsRecentCaptureTick(msg.Tick,CurrentLogicMs(),AdminWeatherWire.FreshMs,CrestCaptureMaxLeadMs))
+                    !NpcBoatRouting.IsRecentCaptureTick(msg.Tick,receiveNow,AdminWeatherWire.FreshMs,CrestCaptureMaxLeadMs))
                     return;
                 int active=0;
                 for(int i=0;i<msg.Pos.Length;i++)
@@ -95,7 +96,10 @@ namespace SailwindCoop.WorldServer
                 if(state.AdminHasStorm && state.AdminStormEpoch==bubble.BubbleEpoch && state.AdminStormLink==s.SessionId &&
                     msg.Tick<=state.AdminStormTick)return;
                 state.AdminHasStorm=true; state.AdminStormEpoch=bubble.BubbleEpoch; state.AdminStormLink=s.SessionId;
-                state.AdminStormTick=msg.Tick; state.AdminStormDistance=msg.Distance;
+                // Retain the raw producer tick for ordering, not for the display clock.
+                // A tolerated future clock skew must not keep weather looking newly captured.
+                state.AdminStormTick=msg.Tick; state.AdminStormSampleLogicMs=Math.Min(receiveNow,msg.Tick);
+                state.AdminStormDistance=msg.Distance;
                 state.AdminStormCount=(byte)msg.Pos.Length; state.AdminActiveStorms=(byte)active;
             }
             catch(Exception) { /* Observational decode cannot interfere with gameplay relay. */ }
