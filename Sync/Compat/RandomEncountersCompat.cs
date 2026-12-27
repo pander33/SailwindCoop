@@ -47,7 +47,6 @@ namespace SailwindCoop.Sync
         private static Type _bonanzaType;
         private static Type _stormType;
         private static Type _flotsamType;
-        private static Type _assetType;
         private static Type _seaLifeType;
 
         private static MethodInfo _mGenerate;
@@ -78,10 +77,7 @@ namespace SailwindCoop.Sync
 
         // Flotsam / AssetLoader
         private static MethodInfo _mSpawnItem;
-        private static PropertyInfo _pAssetHull;
-        private static PropertyInfo _pAssetSmallWreck;
-        private static FieldInfo _fAssetHull;
-        private static FieldInfo _fAssetSmallWreck;
+        private static Func<GameObject> _assetHull, _assetSmallWreck;
 
         // SeaLifeMod
         private static MethodInfo _mSpawnWhale;
@@ -136,7 +132,7 @@ namespace SailwindCoop.Sync
                 _bonanzaType = asm.GetType("RandomEncounters.FishingBonanzaEncounter");
                 _stormType = asm.GetType("RandomEncounters.IntenseStormEncounter");
                 _flotsamType = asm.GetType("RandomEncounters.Flotsam");
-                _assetType = asm.GetType("RandomEncounters.AssetLoader");
+                var assetType = asm.GetType("RandomEncounters.AssetLoader");
                 _seaLifeType = asm.GetType("RandomEncounters.SeaLifeMod");
 
                 if (_genType == null || _regType == null || encType == null) return;
@@ -168,13 +164,8 @@ namespace SailwindCoop.Sync
                 if (_flotsamType != null)
                     _mSpawnItem = AccessTools.Method(_flotsamType, "SpawnItem",
                         new[] { typeof(Vector3), typeof(GameObject), typeof(float), typeof(bool) });
-                if (_assetType != null)
-                {
-                    _pAssetHull = AccessTools.Property(_assetType, "Hull");
-                    _pAssetSmallWreck = AccessTools.Property(_assetType, "SmallWreck");
-                    _fAssetHull = AccessTools.Field(_assetType, "Hull");
-                    _fAssetSmallWreck = AccessTools.Field(_assetType, "SmallWreck");
-                }
+                _assetHull = ResolveWreckageAsset(assetType, "Hull");
+                _assetSmallWreck = ResolveWreckageAsset(assetType, "SmallWreck");
                 if (_seaLifeType != null)
                 {
                     _mSpawnWhale = AccessTools.Method(_seaLifeType, "SpawnWhale", new[] { typeof(int), typeof(Vector3) });
@@ -279,10 +270,16 @@ namespace SailwindCoop.Sync
         private static bool PreClientLoadEncounter() => !ClientInSession;
         private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
 
-        private static GameObject AssetHull() =>
-            (_pAssetHull != null ? _pAssetHull.GetValue(null, null) : _fAssetHull?.GetValue(null)) as GameObject;
-        private static GameObject AssetSmallWreck() =>
-            (_pAssetSmallWreck != null ? _pAssetSmallWreck.GetValue(null, null) : _fAssetSmallWreck?.GetValue(null)) as GameObject;
+        // Assets load after detection. Cache the accessor, never the initial null prefab.
+        private static Func<GameObject> ResolveWreckageAsset(Type loader, string name)
+        {
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            var getter = loader?.GetProperty(name, flags)?.GetGetMethod(true);
+            if (getter != null && getter.ReturnType == typeof(GameObject) && getter.GetParameters().Length == 0)
+                return (Func<GameObject>)Delegate.CreateDelegate(typeof(Func<GameObject>), getter);
+            Plugin.Logger?.LogWarning("[RandomEncountersCompat] Missing static GameObject property AssetLoader." + name);
+            return null;
+        }
 
         // Intercept asset-bundle wreckage on host so it is NOT registered as a SaveablePrefab
         // (which is absent from PrefabsDirectory and would confuse ItemSync) and relay it explicitly.
@@ -292,8 +289,8 @@ namespace SailwindCoop.Sync
             if (!__3 || !Active || !Host || __1 == null) return true;
             try
             {
-                bool isHull = __1 == AssetHull();
-                if (!isHull && __1 != AssetSmallWreck()) return true; // not one of our two transient assets
+                bool isHull = __1 == _assetHull?.Invoke();
+                if (!isHull && __1 != _assetSmallWreck?.Invoke()) return true; // not one of our two transient assets
                 Vector3 pos = __0;
                 pos.y = OceanHeight.GetHeight(_heightHelper, pos);
                 Quaternion rot = Quaternion.Euler(
@@ -691,7 +688,7 @@ namespace SailwindCoop.Sync
         {
             if (!IsFinite(msg.X) || !IsFinite(msg.Y) || !IsFinite(msg.Z) ||
                 !IsFinite(msg.Rx) || !IsFinite(msg.Ry) || !IsFinite(msg.Rz) || !IsFinite(msg.Rw)) return;
-            var prefab = msg.Flag ? AssetHull() : AssetSmallWreck();
+            var prefab = (msg.Flag ? _assetHull : _assetSmallWreck)?.Invoke();
             if (prefab == null) return;
             Vector3 pos = CoordSpace.RealToLocal(new Vector3(msg.X, msg.Y, msg.Z));
             Quaternion rot = new Quaternion(msg.Rx, msg.Ry, msg.Rz, msg.Rw);

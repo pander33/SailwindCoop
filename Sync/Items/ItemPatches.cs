@@ -14,6 +14,7 @@ namespace SailwindCoop.Sync
         private static bool _authoritativeCarrierBaseReady;
         private static bool _warehouseDestroyObserverReady, _nativeWarehouseSaleBound;
         private static bool _nativeItemRangeEvictionBound;
+        private static Action<ShipItem> _economyRangeCleanup;
         [ThreadStatic] private static ShipItem _nativeRangeEvictionItem;
         private const string NativeRangeEvictionMessage = " is out of range and not on boat, destroying!";
         internal static bool AuthoritativeCargoCarrierReady => _authoritativeCarrierBaseReady &&
@@ -129,6 +130,10 @@ namespace SailwindCoop.Sync
                 HarmonyMethod postfix = postfixName == null ? null : Callback(postfixName);
                 if (postfixName == nameof(PostWarehouseDestroy)) postfix.priority = Priority.First;
                 HarmonyMethod transpiler = transpilerName == null ? null : Callback(transpilerName);
+                // EO requires exactly one original DestroyItem site. Let it replace that site
+                // first, including when Harmony rebuilds FixedUpdate after a late plugin load.
+                if (transpilerName == nameof(BindNativeItemRangeEviction))
+                    transpiler.after = new[] { EconomyOverhaulCompat.Guid };
                 harmony.Patch(target, prefix: prefix, postfix: postfix, transpiler: transpiler);
             });
             if (!ok) WarnPatch("[ItemPatches] role=initializing required hook " +
@@ -759,28 +764,41 @@ namespace SailwindCoop.Sync
             _nativeItemRangeEvictionBound = false;
             var code = new List<CodeInstruction>(instructions);
             var destroy = AccessTools.DeclaredMethod(typeof(ShipItem), "DestroyItem", Type.EmptyTypes);
-            var wrapper = AccessTools.DeclaredMethod(typeof(ItemPatches), nameof(NativeItemRangeEviction));
             var log = AccessTools.Method(typeof(Debug), nameof(Debug.Log), new[] { typeof(object) });
             var concat = AccessTools.Method(typeof(string), nameof(string.Concat), new[] { typeof(string), typeof(string) });
             var name = AccessTools.PropertyGetter(typeof(UnityEngine.Object), nameof(UnityEngine.Object.name));
             var obj = AccessTools.PropertyGetter(typeof(Component), nameof(Component.gameObject));
             int marker = code.FindIndex(i => Equals(i.operand, NativeRangeEvictionMessage));
-            int call = destroy == null ? -1 : code.FindIndex(i => i.Calls(destroy));
-            if (wrapper == null || marker < 4 || call != marker + 5 || log == null || concat == null || name == null || obj == null ||
+            int call = marker + 5;
+            bool Removal(CodeInstruction i) => (destroy != null && i.Calls(destroy)) ||
+                (i.opcode == OpCodes.Call && IsEconomyRangeCleanup(i.operand as MethodInfo));
+            if (marker < 4 || code.FindIndex(Removal) != call || code.FindIndex(call + 1, Removal) >= 0 ||
+                log == null || concat == null || name == null || obj == null ||
                 !code[marker + 2].Calls(log) || !code[marker + 1].Calls(concat) || !code[marker - 1].Calls(name) ||
                 !code[marker - 2].Calls(obj) || code[marker - 3].opcode != OpCodes.Ldfld ||
-                code[marker - 4].opcode != OpCodes.Ldarg_0 || code.FindIndex(call + 1, i => i.Calls(destroy)) >= 0)
+                code[marker - 4].opcode != OpCodes.Ldarg_0 || code[marker + 3].opcode != OpCodes.Ldarg_0 ||
+                code[marker + 4].opcode != OpCodes.Ldfld || !Equals(code[marker + 4].operand, code[marker - 3].operand))
             {
                 WarnPatch("[ItemPatches] Native range eviction call not recognized; unattributed item loss stays local.");
                 return code;
             }
-            for (int i = marker - 4; i <= marker + 2; i++)
+            for (int i = marker - 4; i <= call; i++)
             {
                 if (code[i].blocks.Count != 0 || (i != marker - 4 && code[i].labels.Count != 0))
                 {
                     WarnPatch("[ItemPatches] Native range diagnostic has unexpected control flow; unattributed item loss stays local.");
                     return code;
                 }
+            }
+            // The transpiler runs before all BepInEx plugins have necessarily started.
+            // Bind the actual target in this instruction stream, without running EO discovery.
+            bool economy = IsEconomyRangeCleanup(code[call].operand as MethodInfo);
+            var wrapper = AccessTools.DeclaredMethod(typeof(ItemPatches),
+                economy ? nameof(EvictEconomyItem) : nameof(EvictNativeItem));
+            if (economy)
+            {
+                var target = (MethodInfo)code[call].operand;
+                _economyRangeCleanup = (Action<ShipItem>)Delegate.CreateDelegate(typeof(Action<ShipItem>), target);
             }
             // Suppress the native "destroying" diagnostic on each physics tick if
             // we retain the replica. The wrapper logs only actual evictions.
@@ -795,19 +813,34 @@ namespace SailwindCoop.Sync
             return code;
         }
 
-        private static void NativeItemRangeEviction(ShipItem item)
+        private static bool IsEconomyRangeCleanup(MethodInfo method)
+        {
+            if (method?.Name != "Cleanup" || method.DeclaringType?.FullName != "EconomyOverhaul.Loans" ||
+                !method.IsStatic || method.ReturnType != typeof(void) || method.IsGenericMethod) return false;
+            var assembly = method.DeclaringType.Assembly.GetName();
+            var args = method.GetParameters();
+            return assembly.Name == "EconomyOverhaul" && ModCatalog.IsEconomyOverhaul133(assembly.Version.ToString()) &&
+                args.Length == 1 && args[0].ParameterType == typeof(ShipItem);
+        }
+
+        private static void EvictNativeItem(ShipItem item) => NativeItemRangeEviction(item, null);
+        private static void EvictEconomyItem(ShipItem item) => NativeItemRangeEviction(item, _economyRangeCleanup);
+
+        private static void NativeItemRangeEviction(ShipItem item, Action<ShipItem> cleanup)
         {
             var sync = ItemSync.Instance;
             // Keep the live simulation copy in an online host/leader. Until interest
             // streaming can restore the same ID on demand, a nearby guest must be
             // able to interact even when the leader's own camera is out of range.
-            if (sync != null && sync.RetainAuthoritativeProjection(item)) return;
+            if (sync != null && sync.RetainAuthoritativeProjection(item, cleanup != null)) return;
             var previous = _nativeRangeEvictionItem;
             _nativeRangeEvictionItem = item;
             try
             {
                 Debug.Log(item.gameObject.name + NativeRangeEvictionMessage);
-                item.DestroyItem();
+                // Loans.Cleanup collects the debt and calls DestroyItem itself, exactly once.
+                if (cleanup != null) cleanup(item);
+                else item.DestroyItem();
             }
             finally { _nativeRangeEvictionItem = previous; }
         }

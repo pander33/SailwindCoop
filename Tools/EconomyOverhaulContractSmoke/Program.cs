@@ -330,6 +330,14 @@ try
             source?.Body?.Instructions.Any(ins => ins.OpCode.Code == Code.Call &&
                 ins.Operand is MethodReference call && call.FullName == destination?.FullName) == true;
         Check(Calls(kindRefusal, route) && Calls(route, target), "OfficeFleet.KindRefusal overloads reach the guarded implementation");
+        var cleanup = Method("Loans", "Cleanup", V, "ShipItem");
+        var cleanupCalls = cleanup?.Body?.Instructions.Where(i => i.OpCode.Code == Code.Call || i.OpCode.Code == Code.Callvirt)
+            .Select(i => ((MethodReference)i.Operand).FullName).ToArray();
+        Check(cleanupCalls != null && cleanupCalls.SequenceEqual(new[] {
+            "EconomyOverhaul.CargoState EconomyOverhaul.Loans::Find(ShipItem)",
+            "System.Void EconomyOverhaul.Loans::Collect(EconomyOverhaul.CargoState)",
+            "System.Void ShipItem::DestroyItem()"
+        }), "range cleanup collects the exact loan and destroys the item once");
         Fields("OfficeState", I, "regionDay");
         Fields("OfficeState", I + "[]", "regionShares regionWages regionClerk regionFrom regionCouncil");
         EnumValue("Rules", "SumDays", 30);

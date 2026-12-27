@@ -26,6 +26,13 @@ internal static class DedicatedItemTests
         var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
         MethodDefinition Method(TypeDefinition type, string name) => type.Methods.Single(m => m.Name == name);
         int Call(MethodDefinition m, string name) => m.Body.Instructions.ToList().FindIndex(i => i.Operand is MethodReference c && c.Name == name);
+        var eviction = Method(patches, "NativeItemRangeEviction");
+        var retain = Method(items, "RetainAuthoritativeProjection");
+        Check(Call(retain, "IsBubbleLeader") >= 0 && Call(retain, "LocalFinanced") >= 0 &&
+              Call(retain, "IsCurrentItemEntry") >= 0 && Call(retain, "IsCurrentItemEntry") < Call(retain, "LocalFinanced") &&
+              Call(eviction, "RetainAuthoritativeProjection") < Call(eviction, "Invoke") &&
+              eviction.Body.ExceptionHandlers.Any(h => h.HandlerType == Mono.Cecil.Cil.ExceptionHandlerType.Finally),
+            "range guard must run before loan collection, protect locally financed replicas and unwind the eviction marker");
         Check(Method(patches, "Apply").Body.Instructions.Any(i => Equals(i.Operand, "BindNativeItemRangeEviction")) &&
               Call(Method(patches, "NativeItemRangeEviction"), "RetainAuthoritativeProjection") >= 0 &&
               Call(Method(patches, "NativeItemRangeEviction"), "RetainAuthoritativeProjection") <

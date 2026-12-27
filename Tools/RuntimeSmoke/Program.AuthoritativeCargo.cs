@@ -45,8 +45,60 @@ internal static partial class Program
             "the legacy prefab scan must leave captured vanilla purchases alone");
     });
 
+    private static void VerifyRangeEvictionRewrite(string game, byte[] economy) => WithRuntimeAssembly(plugin =>
+    {
+        const BindingFlags hidden = BindingFlags.Static | BindingFlags.NonPublic;
+        var native = Assembly.LoadFrom(Path.Combine(game, "Sailwind_Data", "Managed", "Assembly-CSharp.dll"));
+        var update = AccessTools.DeclaredMethod(native.GetType("ItemRigidbody", true), "FixedUpdate");
+        var hooks = plugin.GetType("SailwindCoop.Sync.ItemPatches", true);
+        var rewrite = hooks.GetMethod("BindNativeItemRangeEviction", hidden);
+        var bound = hooks.GetField("_nativeItemRangeEvictionBound", hidden);
+        var loans = economy == null ? null : Assembly.Load(economy).GetType("EconomyOverhaul.Loans", true);
+        var cleanup = loans?.GetMethod("Cleanup", hidden);
+        var destroy = native.GetType("ShipItem", true).GetMethod("DestroyItem", Type.EmptyTypes);
+        List<CodeInstruction> Rewrite(List<CodeInstruction> input) =>
+            ((IEnumerable<CodeInstruction>)rewrite.Invoke(null, new object[] { input })).ToList();
+        var code = PatchProcessor.GetOriginalInstructions(update);
+        int site = code.FindIndex(i => i.Calls(destroy));
+        Assert(site >= 0, "missing native eviction site");
+        if (loans != null)
+        {
+            // Same replacement as EO's CleanupDebtPatch, without executing any vendor code.
+            code[site].opcode = OpCodes.Call;
+            code[site].operand = cleanup;
+        }
+        var result = Rewrite(code);
+        Assert((bool)bound.GetValue(null) && result[site].Calls(hooks.GetMethod(
+            loans == null ? "EvictNativeItem" : "EvictEconomyItem", hidden)), "range guard did not bind");
+        if (loans != null)
+        {
+            var callback = (Delegate)hooks.GetField("_economyRangeCleanup", hidden).GetValue(null);
+            Assert(callback.Method == cleanup, "must preserve the exact EO loan cleanup");
+            var other = PatchProcessor.GetOriginalInstructions(update);
+            other[site] = new CodeInstruction(OpCodes.Call, loans.GetMethod("Sacrifice", hidden));
+            Assert(Rewrite(other)[site].Calls(loans.GetMethod("Sacrifice", hidden)) && !(bool)bound.GetValue(null),
+                "a different EO removal must not be interpreted as range eviction");
+        }
+        var ambiguous = PatchProcessor.GetOriginalInstructions(update);
+        ambiguous.Add(new CodeInstruction(OpCodes.Call, cleanup ?? destroy));
+        Assert(Rewrite(ambiguous)[site].Calls(destroy) && !(bool)bound.GetValue(null),
+            "ambiguous removal must leave the native method intact");
+    });
+
     private static void RunAuthoritativeCargoTests(string dir)
     {
+        string game = ResolveGameRootDir(FindRepoRoot());
+        Test("Range guard binds vanilla FixedUpdate and declines ambiguous removal", () => VerifyRangeEvictionRewrite(game, null));
+        string eo = Path.Combine(game, "BepInEx", "plugins", "EconomyOverhaul", "EconomyOverhaul.dll");
+        if (File.Exists(eo))
+        {
+            var bytes = File.ReadAllBytes(eo);
+            using var sha = System.Security.Cryptography.SHA256.Create();
+            if (BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").Equals(
+                ModCatalog.EconomyOverhaul133Digest, StringComparison.OrdinalIgnoreCase))
+                Test("Range guard preserves EO 1.3.3 Cleanup and rejects unrelated loan calls",
+                    () => VerifyRangeEvictionRewrite(game, bytes));
+        }
         Test("Wallet trades preserve purchase and resale identity through delayed binding", TestHeldTrades);
         Test("Vanilla cargo buy binds the actual installed spawn and debit IL", VerifyNativeCargoBuyIl);
         Test("Vanilla cargo buy publishes once after its native debit through the patched action", VerifyNativeCargoBuyEntry);

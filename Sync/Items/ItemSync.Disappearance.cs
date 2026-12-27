@@ -44,9 +44,14 @@ namespace SailwindCoop.Sync
             return ItemDedicatedBridge.IsAuthoritativeLiveItem(id);
         }
 
-        internal bool RetainAuthoritativeProjection(ShipItem item)
-            => IsHostSession && item != null && _byItem.TryGetValue(item, out var entry) &&
-                !_tombstones.Contains(entry.InstanceId) && IsCurrentItemEntry(entry);
+        internal bool RetainAuthoritativeProjection(ShipItem item, bool economyCleanup)
+        {
+            if (!SessionGateway.IsGameplayConnected() || item == null || !_byItem.TryGetValue(item, out var entry) ||
+                _tombstones.Contains(entry.InstanceId) || !IsCurrentItemEntry(entry)) return false;
+            // The economy simulator can be a bubble follower. Its local range cleanup
+            // must not settle an outstanding loan on a still-live world item.
+            return SessionGateway.IsBubbleLeader() || (economyCleanup && EconomyOverhaulCompat.LocalFinanced(item));
+        }
 
         internal void ObserveCompletedItemDestruction(ShipItem item, bool rangeEviction, bool rangeHookBound, bool gameplayRemoval)
         {
