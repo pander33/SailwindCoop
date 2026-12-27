@@ -13,8 +13,10 @@ internal static partial class Program
         var cfg = new ServerConfig { WorldId = "admin-roster", Port = 0, CrewMode = "solo_teams" };
         using (var host = new WorldServerHost(world, new NullTransport(), cfg))
         {
-            var owner = host.Database.GetOrCreatePlayer(Guid.NewGuid(), "Ada", "");
-            var guest = host.Database.GetOrCreatePlayer(Guid.NewGuid(), "Bea", "");
+            // Name search is also a substring search over GUIDs. Fixed IDs
+            // keep the "Bea" test independent of accidental hexadecimal bea.
+            var owner = host.Database.GetOrCreatePlayer(Guid.ParseExact("11111111111111111111111111111111", "N"), "Ada", "");
+            var guest = host.Database.GetOrCreatePlayer(Guid.ParseExact("22222222222222222222222222222222", "N"), "Bea", "");
             var vessel = host.Database.Vessels.Values.First();
             vessel.OwnerCrewId = owner.CrewId;
             vessel.OriginalOwnerPlayerId = owner.PlayerId;
@@ -26,6 +28,9 @@ internal static partial class Program
                 !page.Rows[0].Online, "A4 stable player list filters records, offline marked separately");
             Assert(AdminRosterWire.ReadPlayers(AdminRosterWire.WritePlayers(page)).Rows[0].Id == guest.PlayerId,
                 "A4 player page round trip preserves identity");
+            var exact = host.AdminRosterPlayers(AdminRosterWire.ReadQuery(AdminRosterWire.EncodeQuery(0, 1, guest.PlayerId.ToString("N"))));
+            Assert(exact.Total == 1 && exact.Rows.Length == 1 && exact.Rows[0].Id == guest.PlayerId,
+                "A4 full player GUID lookup independently preserves exact identity");
             var boats = host.AdminRosterVessels(AdminRosterWire.ReadQuery(AdminRosterWire.EncodeQuery(0, 1, vessel.VesselId.ToString("N"))));
             Assert(boats.Total == 1 && boats.Rows[0].Id == vessel.VesselId &&
                 boats.Rows[0].Generation == vessel.Generation && boats.Rows[0].OwnerId == owner.PlayerId,
