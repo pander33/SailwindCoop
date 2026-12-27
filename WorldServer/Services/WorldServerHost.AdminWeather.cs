@@ -12,9 +12,9 @@ namespace SailwindCoop.WorldServer
         {
             registry.AddRead(AdminWeatherWire.Read, ReadAdminWeather);
             registry.AddWrite(AdminWeatherWire.VerifiedStorm, true, PrepareVerifiedStorm, ApplyVerifiedStorm,
-                waitForNativeAck: true);
+                waitForNativeAck: true, receiptOnly: true);
             registry.AddWrite(AdminWeatherWire.WindSeed, true, PrepareWindSeed, ApplyVerifiedStorm,
-                waitForNativeAck: true);
+                waitForNativeAck: true, receiptOnly: true);
         }
 
         // Exactly the same current playing-leader boundary as the existing relay,

@@ -195,9 +195,13 @@ namespace SailwindCoop.WorldServer
                 _nextExpiryAt = Math.Min(_nextExpiryAt, previous.NativeDeadline);
             }
             previous.Request.Payload = Array.Empty<byte>();
-            // Deliberately omit payloads, names, arbitrary handler text and transport addresses.
-            try { _audit?.Invoke("Workbench " + r.ActionId + " actor=" + session.PlayerId.ToString("N") +
-                " operation=" + r.OperationId.ToString("N") + " result=" + outcome.Code); } catch { }
+            // V2 retains technical dedup/status receipts, not an operator-visible
+            // action history or standard-log copy. Leave the existing V1 audit intact.
+            if (!entry.ReceiptOnly)
+            {
+                try { _audit?.Invoke("Workbench " + r.ActionId + " actor=" + session.PlayerId.ToString("N") +
+                    " operation=" + r.OperationId.ToString("N") + " result=" + outcome.Code); } catch { }
+            }
             return outcome;
         }
 

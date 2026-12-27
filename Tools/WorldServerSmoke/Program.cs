@@ -896,6 +896,7 @@ internal static partial class Program
             Test("Admin workbench A4 native vessel WorldPack", () => TestAdminWorkbenchNativeSpawnWorldPack(tempRoot));
             Test("Admin workbench A4 players & vessels", () => TestAdminWorkbenchPlayersVessels(tempRoot));
             Test("Admin support malformed codec rejects all bad text and truncation", TestAdminSupportMalformedCodec);
+            Test("Admin support technical receipt without new audit history", () => TestAdminSupportReceiptWithoutAudit(tempRoot));
             Test("Admin support expired idle game notice", () => TestAdminSupportIdleExpiry(tempRoot));
             Test("Admin support peer and notices", () => TestAdminSupportPeerAndNotice(tempRoot));
             Test("World admin stages 3-5: A1-A6, item inspector/move/delete, clone purge, sweep, batch, houses, players, dice", () => TestWorldAdminStages3to5(tempRoot));

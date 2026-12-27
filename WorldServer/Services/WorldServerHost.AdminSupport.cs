@@ -149,12 +149,12 @@ namespace SailwindCoop.WorldServer
         {
             registry.AddRead("support.players",(s,r)=>SupportList(r,false),AdminWorkbenchRole.Operator);
             registry.AddRead("support.help",(s,r)=>SupportList(r,true),AdminWorkbenchRole.Operator);
-            registry.AddWrite("support.notice",false,PrepareSupportNotice,ApplySupportNotice);
+            registry.AddWrite("support.notice",false,PrepareSupportNotice,ApplySupportNotice,receiptOnly:true);
             foreach(string action in new[]{"support.visit","support.bring","support.return"})
                 registry.AddWrite(action,false,PrepareSupportMove,ApplySupportMove,(s,r)=>
                 EconomyEngine.FindAdminReceipt(Database,RosterOperation(s,r).ToString("N"))==null
                     ?new AdminWorkbenchReply(AdminWorkbenchCode.Unknown,"No retained relocation receipt.")
-                    :new AdminWorkbenchReply(AdminWorkbenchCode.Applied,"Relocation committed; arrival not confirmed."));
+                    :new AdminWorkbenchReply(AdminWorkbenchCode.Applied,"Relocation committed; arrival not confirmed."),receiptOnly:true);
         }
 
         private AdminWorkbenchReply SupportList(AdminWorkbenchRequest r,bool helpOnly)

@@ -38,6 +38,50 @@ internal static partial class Program
     }
 
 
+
+    private static void TestAdminSupportReceiptWithoutAudit(string root)
+    {
+        var cfg=new ServerConfig{WorldId="admin-technical-receipt",Port=0,UseRealStarterWorld=false,ShareMods=false};
+        var a=IdentityCrypto.GenerateIdentity();cfg.AdminIds.Add(a.PlayerId.ToString("N"));
+        var tx=new ModApiSmokeTransport();
+        using var host=new WorldServerHost(Path.Combine(root,cfg.WorldId),tx,cfg);
+        Assert(AuthenticateModClient(host,tx,91,a,"Admin",Array.Empty<ModRegistrationRecord>(),out _,coreFeatures:HelloExtClientFeatures.CargoStorageAge,
+            configureSignedHello:(hello,offer)=>hello.AdminWorkbenchV1=offer.AdminWorkbenchV1)>1,"signed admin");
+        var logs=new System.Collections.Generic.List<string>();host.LogSink=logs.Add;
+        SendModWireMsg(host,91,AdminSupportWire.Hello());
+        var run=Guid.Empty;
+        AdminWorkbenchReply Send(AdminWorkbenchPhase phase,string action="",Guid op=default,Guid preview=default,byte[] payload=null)
+        {
+            tx.Sent.Clear();
+            SendModWireMsg(host,91,AdminWorkbenchWire.PackRequest(new AdminWorkbenchRequest{RequestId=Guid.NewGuid(),Phase=phase,
+                RunId=run,OperationId=op,ActionId=action,PreviewId=preview,Payload=payload??Array.Empty<byte>()}));
+            return tx.Sent.Select(p=>p.Msg).OfType<WorldAdminEnvelopeMsg>().Where(p=>p.SubType==AdminWorkbenchWire.ReplySubtype)
+                .Select(p=>AdminWorkbenchWire.TryReadReply(p,out var r)?r:null).Single();
+        }
+        run=Send(AdminWorkbenchPhase.Discover).RunId;
+        Guid baseline=AdminWorkbenchWire.NewOperationId(run),op=AdminWorkbenchWire.NewOperationId(run);
+        var pause=Send(AdminWorkbenchPhase.Prepare,"env.pause",baseline,payload:new byte[]{1});
+        Assert(pause.Code==AdminWorkbenchCode.Prepared&&Send(AdminWorkbenchPhase.Apply,"env.pause",baseline,pause.PreviewId).Code==AdminWorkbenchCode.Applied,"unchanged V1 action applied");
+        const string text="Private QA notice";
+        var notice=Send(AdminWorkbenchPhase.Prepare,"support.notice",op,payload:AdminSupportWire.Notice(a.PlayerId,text,false,false));
+        int Notices()=>tx.Sent.Select(p=>p.Msg).OfType<WorldAdminEnvelopeMsg>().Count(p=>AdminSupportWire.TryRead(p,out var f)&&f.Type==AdminSupportWire.Kind.Notice);
+        Assert(notice.Code==AdminWorkbenchCode.Prepared&&Send(AdminWorkbenchPhase.Apply,"support.notice",op,notice.PreviewId).Code==AdminWorkbenchCode.Applied&&Notices()==1,"V2 action delivered");
+        Assert(Send(AdminWorkbenchPhase.Apply,"support.notice",op,notice.PreviewId).Code==AdminWorkbenchCode.Applied&&Notices()==0&&
+            Send(AdminWorkbenchPhase.Status,"support.notice",op).Code==AdminWorkbenchCode.Applied,"V2 apply is one-shot and its technical receipt remains queryable");
+        var audit=Send(AdminWorkbenchPhase.Query,"workbench.audit");
+        Assert(audit.Code==AdminWorkbenchCode.Ok&&audit.Message.Contains(baseline.ToString("N"))&&logs.Any(l=>l.Contains(baseline.ToString("N"))),"legacy audit and ordinary log keep V1 entry");
+        Assert(!audit.Message.Contains(op.ToString("N"))&&!audit.Message.Contains("support.notice")&&!logs.Any(l=>l.Contains(op.ToString("N"))||l.Contains("support.notice")||l.Contains(text)),
+            "V2 receipt must not add an operation-history row or log the notice");
+
+        var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+        var controller=(AdminWorkbenchController)typeof(WorldServerHost).GetField("_adminWorkbench",flags).GetValue(host);
+        var registry=(AdminWorkbenchRegistry)typeof(AdminWorkbenchController).GetField("_registry",flags).GetValue(controller);
+        var expected=new[]{AdminObjectEditWire.Move,AdminObjectEditWire.Duplicate,AdminWeatherWire.VerifiedStorm,AdminWeatherWire.WindSeed,
+            "support.notice","support.visit","support.bring","support.return"}.OrderBy(s=>s,StringComparer.Ordinal);
+        Assert(registry.Entries.Values.Where(e=>e.ReceiptOnly).Select(e=>e.ActionId).OrderBy(s=>s,StringComparer.Ordinal).SequenceEqual(expected),
+            "only new V2 writes use receipt-only registration; all V1 writers retain their existing audit policy");
+    }
+
     private static void TestAdminSupportIdleExpiry(string root)
     {
         var cfg=new ServerConfig{WorldId="admin-support-idle",Port=0,UseRealStarterWorld=false,ShareMods=false};

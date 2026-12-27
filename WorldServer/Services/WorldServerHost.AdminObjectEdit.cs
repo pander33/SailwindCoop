@@ -19,8 +19,8 @@ namespace SailwindCoop.WorldServer
         {
             registry.AddRead(AdminObjectEditWire.Inspect, InspectEditorTarget);
             registry.AddRead(AdminObjectEditWire.Surface,SubmitEditorSurface,AdminWorkbenchRole.Tester,labOnly:true);
-            registry.AddWrite(AdminObjectEditWire.Move,true,PrepareEditorMove,ApplyAdminQuarantine,StatusAdminQuarantine,AdminWorkbenchRole.Tester);
-            registry.AddWrite(AdminObjectEditWire.Duplicate,true,PrepareEditorDuplicate,ApplyEditorDuplicate,StatusEditorDuplicate,AdminWorkbenchRole.Tester);
+            registry.AddWrite(AdminObjectEditWire.Move,true,PrepareEditorMove,ApplyAdminQuarantine,StatusAdminQuarantine,AdminWorkbenchRole.Tester,receiptOnly:true);
+            registry.AddWrite(AdminObjectEditWire.Duplicate,true,PrepareEditorDuplicate,ApplyEditorDuplicate,StatusEditorDuplicate,AdminWorkbenchRole.Tester,receiptOnly:true);
         }
         private AdminTargetRef EditorTarget(WorldClientSession actor,AdminQuarantineVault.Plan p)
         {

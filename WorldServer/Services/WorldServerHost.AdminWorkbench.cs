@@ -22,7 +22,7 @@ namespace SailwindCoop.WorldServer
         {
             public string ActionId;
             public AdminWorkbenchRole MinRole;
-            public bool LabOnly, WaitForNativeAck;
+            public bool LabOnly, WaitForNativeAck, ReceiptOnly;
             public Func<WorldClientSession, AdminWorkbenchRequest, AdminWorkbenchReply> Query, Status;
             public Func<WorldClientSession, AdminWorkbenchRequest, AdminWorkbenchPrepared> Prepare;
             public Func<WorldClientSession, AdminWorkbenchRequest, object, AdminWorkbenchReply> Apply;
@@ -41,13 +41,13 @@ namespace SailwindCoop.WorldServer
             Func<WorldClientSession, AdminWorkbenchRequest, AdminWorkbenchPrepared> prepare,
             Func<WorldClientSession, AdminWorkbenchRequest, object, AdminWorkbenchReply> apply,
             Func<WorldClientSession, AdminWorkbenchRequest, AdminWorkbenchReply> status = null,
-            AdminWorkbenchRole minRole = AdminWorkbenchRole.Operator, bool waitForNativeAck = false)
+            AdminWorkbenchRole minRole = AdminWorkbenchRole.Operator, bool waitForNativeAck = false, bool receiptOnly = false)
         {
             if (prepare == null || apply == null) throw new ArgumentNullException("Admin write requires prepare and apply.");
             if (minRole < AdminWorkbenchRole.Operator && !(labOnly && minRole == AdminWorkbenchRole.Tester))
                 throw new ArgumentException("Admin write requires an operator or LAB tester.");
             Add(new Entry { ActionId = actionId, LabOnly = labOnly, MinRole = minRole,
-                Prepare = prepare, Apply = apply, Status = status, WaitForNativeAck = waitForNativeAck });
+                Prepare = prepare, Apply = apply, Status = status, WaitForNativeAck = waitForNativeAck, ReceiptOnly = receiptOnly });
         }
 
         private void Add(Entry entry)
