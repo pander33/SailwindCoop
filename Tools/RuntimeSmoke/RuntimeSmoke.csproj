@@ -92,6 +92,7 @@
     <Compile Include="..\..\Sync\Items\InstrumentRevisionQueue.cs" Link="InstrumentRevisionQueue.cs" />
     <Compile Include="..\..\Sync\Items\InstrumentRequestEpoch.cs" Link="InstrumentRequestEpoch.cs" />
     <Compile Include="..\..\Sync\Boats\HingePlayback.cs" Link="HingePlayback.cs" />
+    <Compile Include="..\..\Sync\Boats\BoatPresentation.cs" Link="BoatPresentation.cs" />
     <Compile Include="..\..\Sync\Boats\BilgeWaterVisualMath.cs" Link="BilgeWaterVisualMath.cs" />
     <Compile Include="..\..\Sync\Boats\PumpVisualMotion.cs" Link="PumpVisualMotion.cs" />
     <Compile Include="..\..\Sync\Boats\AnchorStateGate.cs" Link="AnchorStateGate.cs" />

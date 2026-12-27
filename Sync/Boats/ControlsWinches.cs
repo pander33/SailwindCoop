@@ -31,6 +31,8 @@ namespace SailwindCoop.Sync
         // and TouchRotateHandle turn a crank), so the pose is always rest * AngleAxis(angle).
         private CrankState[] _crank = new CrankState[0];
         private Quaternion[] _crankRest = System.Array.Empty<Quaternion>();
+        private float[] _crankPhase = System.Array.Empty<float>();
+        private bool[] _crankPhaseValid = System.Array.Empty<bool>();
         private AudioSource[] _winchRemoteAudio = System.Array.Empty<AudioSource>();
         private AudioLowPassFilter[] _winchRemoteFilter = System.Array.Empty<AudioLowPassFilter>();
         private WorldAudioOcclusion.Tracker[] _winchOcclusion = System.Array.Empty<WorldAudioOcclusion.Tracker>();
@@ -45,6 +47,29 @@ namespace SailwindCoop.Sync
         /// the winch (a rope length jump). A missing handle is better than a moved rope.</summary>
         private static bool _winchAngleUsable = true;
 
+        private static Quaternion NormalizeRotation(Quaternion q)
+        {
+            float n2 = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+            if (float.IsNaN(n2) || float.IsInfinity(n2) || n2 < 1e-12f) return Quaternion.identity;
+            float inv = 1f / Mathf.Sqrt(n2);
+            return new Quaternion(q.x * inv, q.y * inv, q.z * inv, q.w * inv);
+        }
+
+        private static bool IsWinchLocallyActive(GPButtonRopeWinch winch)
+            => winch != null && (winch.IsCliked() ||
+                (StickyClickedByRef != null && StickyClickedByRef(winch) != null) ||
+                WinchHeld(winch));
+
+        private bool HasActiveWinchForRope(RopeController rope)
+        {
+            for (int i = 0; i < _winches.Length; i++)
+            {
+                var w = _winches[i];
+                if (w != null && w.rope == rope && IsWinchLocallyActive(w)) return true;
+            }
+            return false;
+        }
+
         /// <summary>Take the current crank poses as the reference (new boat, refit, connect).</summary>
         private void ResetCranks()
         {
@@ -52,6 +77,8 @@ namespace SailwindCoop.Sync
             int n = _winches.Length;
             _crank = new CrankState[n];
             _crankRest = new Quaternion[n];
+            _crankPhase = new float[n];
+            _crankPhaseValid = new bool[n];
             _winchRemoteAudio = new AudioSource[n];
             _winchRemoteFilter = new AudioLowPassFilter[n];
             _winchOcclusion = new WorldAudioOcclusion.Tracker[n];
@@ -59,9 +86,13 @@ namespace SailwindCoop.Sync
             {
                 var winch = _winches[i];
                 if (winch == null) continue;
-                _crankRest[i] = winch.transform.localRotation;
-                _crank[i].Bind(winch.rope != null ? winch.rope.currentLength : 0f,
-                    WinchCrank.Fold(winch.transform.localEulerAngles.z));
+                Quaternion rest = NormalizeRotation(winch.transform.localRotation);
+                _crankRest[i] = rest;
+                bool valid = WinchCrank.TryCanonicalPhase(rest.x, rest.y, rest.z, rest.w, out float phase);
+                _crankPhaseValid[i] = valid;
+                _crankPhase[i] = phase;
+                float seen = valid ? phase : WinchCrank.Fold(winch.transform.localEulerAngles.z);
+                _crank[i].Bind(winch.rope != null ? winch.rope.currentLength : 0f, seen);
             }
         }
 
@@ -94,14 +125,22 @@ namespace SailwindCoop.Sync
                 StopWinchAudio();
                 return;
             }
-            if (_crank.Length != _winches.Length) ResetCranks();
+            if (_crank.Length != _winches.Length || _crankRest.Length != _winches.Length ||
+                _crankPhase.Length != _winches.Length || _crankPhaseValid.Length != _winches.Length)
+                ResetCranks();
             if (_winches.Length == 0 || !SessionGateway.IsGameplayConnected()) return;
 
+            var coop = Runtime.CoopBehaviour.Instance;
+            bool paused = Time.timeScale == 0f ||
+                (coop != null && (coop.WorldGameplayPaused || coop.Pause?.Active == true));
+
             bool anyGrabbed = false;
+            bool anyLocalWinch = false;
             for (int i = 0; i < _winches.Length; i++)
             {
                 var w = _winches[i];
-                if (WinchHeld(w)) { anyGrabbed = true; break; }
+                if (WinchHeld(w)) anyGrabbed = true;
+                if (IsWinchLocallyActive(w)) anyLocalWinch = true;
             }
             for (int i = 0; i < _winches.Length; i++)
             {
@@ -110,30 +149,46 @@ namespace SailwindCoop.Sync
                 var rope = winch.rope;
                 if (rope == null) continue;
                 Transform tr = winch.transform;
-                float z = WinchCrank.Fold(tr.localEulerAngles.z);
+                Quaternion localRot = tr.localRotation;
+                float seen = WinchCrank.TryCanonicalPhase(localRot.x, localRot.y, localRot.z, localRot.w, out float curPhase)
+                    ? curPhase
+                    : WinchCrank.Fold(tr.localEulerAngles.z);
 
                 // This winch itself first (the common case while the local player cranks), then the
                 // rope: two winches may share one rope, and a crank in the hand must never be driven.
                 // A carried anchor lengthens its rope as the player walks (Anchor.Update); the game does
                 // not turn the winch for that, so the crank stands as if held and keeps its reference.
-                bool heldHere = held == winch || (anyGrabbed && WinchHeld(winch)) || IsLocalRopeHeld(rope, held, anyGrabbed) ||
+                bool heldHere = held == winch || IsWinchLocallyActive(winch) ||
+                    IsLocalRopeHeld(rope, held, anyGrabbed) ||
+                    (anyLocalWinch && HasActiveWinchForRope(rope)) ||
                     (rope is RopeControllerAnchor anchorRope && (AnchorSync.Instance?.AnchorCarried(anchorRope) ?? false));
 
-                float prevZ = _crank[i].Seen;
-                CrankStep step = _crank[i].Advance(rope.currentLength, heldHere, z, dt,
-                    winch.gearRatio, out float poseAngle);
-                if (step == CrankStep.Moved)
+                float prevSeen = _crank[i].Seen;
+                CrankStep step = _crank[i].Advance(rope.currentLength, heldHere, seen, dt,
+                    winch.gearRatio, out float poseAngle, paused);
+                bool align = false;
+                if (!paused && !heldHere && step == CrankStep.Idle && _crankPhaseValid[i] &&
+                    winch.isActiveAndEnabled &&
+                    (_hasRemoteControlsBaseline || SessionGateway.SimulatesBoat(_boatId)))
                 {
-                    Quaternion pose = _crankRest[i] * Quaternion.AngleAxis(poseAngle, Vector3.forward);
+                    align = _crank[i].AlignIdle(_crankPhase[i], winch.gearRatio, dt, out poseAngle, paused);
+                }
+                if (!paused && (step == CrankStep.Moved || align))
+                {
+                    Quaternion pose = NormalizeRotation(_crankRest[i] * Quaternion.AngleAxis(poseAngle, Vector3.forward));
                     float poseZ = WinchCrank.Fold(pose.eulerAngles.z);
                     // The game's delta reference first: a pose it does not know about would be read as
                     // player input on the next grab, so without the reference the pose is not written.
                     if (!SetWinchAngle(winch, poseZ)) { StopWinchAudio(); continue; }
                     tr.localRotation = pose;
-                    z = poseZ;
+                    float actualZ = WinchCrank.Fold(tr.localEulerAngles.z);
+                    if (actualZ != poseZ) SetWinchAngle(winch, actualZ);
+                    seen = _crankPhaseValid[i]
+                        ? WinchCrank.Fold(_crankPhase[i] + poseAngle)
+                        : actualZ;
                 }
-                UpdateRemoteWinchAudio(i, winch, rope, heldHere, step, prevZ, z, dt);
-                _crank[i].Seen = z;
+                UpdateRemoteWinchAudio(i, winch, rope, heldHere, step, prevSeen, seen, paused ? 0f : dt);
+                _crank[i].Seen = seen;
             }
         }
 

@@ -370,6 +370,7 @@ namespace SailwindCoop.Sync
                     manifest.Damage != null ? manifest.Damage.WaterLevel : 0f,
                     manifest.Damage != null ? manifest.Damage.HullDamage : 0f,
                     manifest.Damage != null ? manifest.Damage.Oakum : 1f,
+                    manifest.Rot,
                     hasDamage: manifest.Damage != null,
                     resetUnspecifiedToDefault: (!existed && !freshPristineClone) || forceAppearanceReconcile,
                     hidePurchaseUi: false,
@@ -508,6 +509,7 @@ namespace SailwindCoop.Sync
             float waterLevel,
             float hullDamage,
             float oakum,
+            Quaternion rot,
             bool hasDamage,
             bool resetUnspecifiedToDefault,
             bool hidePurchaseUi,
@@ -549,15 +551,15 @@ namespace SailwindCoop.Sync
                     damage.waterLevel = waterLevel;
                     damage.hullDamage = hullDamage;
                     damage.oakum = oakum;
-                    if (waterLevel < 0.99f)
-                        damage.sunk = false;
+                    // Callers place the hull after this, so its transform is not the wreck's pose yet.
+                    BoatDamageSync.RestoreFlooding(saveable.transform, damage, null, rot);
                 }
                 else if (resetUnspecifiedToDefault)
                 {
                     damage.waterLevel = 0f;
                     damage.hullDamage = 0f;
                     damage.oakum = 1f;
-                    damage.sunk = false;
+                    BoatDamageSync.RestoreFlooding(saveable.transform, damage, null);
                 }
             }
 
@@ -735,6 +737,7 @@ namespace SailwindCoop.Sync
                             manifest.Damage != null ? manifest.Damage.WaterLevel : 0f,
                             manifest.Damage != null ? manifest.Damage.HullDamage : 0f,
                             manifest.Damage != null ? manifest.Damage.Oakum : 1f,
+                            manifest.Rot,
                             hasDamage: manifest.Damage != null,
                             resetUnspecifiedToDefault: false,
                             hidePurchaseUi: true,

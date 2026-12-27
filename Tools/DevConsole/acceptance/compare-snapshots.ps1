@@ -175,6 +175,32 @@ function Close($x, $y, [double] $Tolerance, [string] $Key) {
 function Numbers([string] $Csv) {
     @($Csv -split ',' | Where-Object { $_ } | ForEach-Object { [double]::Parse($_, [cultureinfo]::InvariantCulture) })
 }
+function Compare-Mechanisms($LeftBoat, $RightBoat, $Id) {
+    if (!$LeftBoat.Contains('hinges') -and !$RightBoat.Contains('hinges')) { return }
+    Equal $LeftBoat.sunk $RightBoat.sunk "boat $Id.sunk"
+    foreach ($key in 'bilgeTilt','colliderTilt','hinges','winches','anchorLocal') {
+        $x, $y = @(Numbers $LeftBoat[$key]), @(Numbers $RightBoat[$key])
+        $isQuat = $key -in 'hinges','winches'
+        $stride = if ($isQuat) { 4 } else { 1 }
+        if ($x.Count -ne $y.Count -or $x.Count % $stride) { $diffs.Add("boat $Id.$key count"); continue }
+        for ($i = 0; $i -lt $x.Count; $i += $stride) {
+            $delta = [math]::Abs($x[$i] - $y[$i])
+            if ($isQuat) {
+                $dot = $nx = $ny = 0.0
+                for ($j = $i; $j -lt $i + 4; $j++) {
+                    $dot += $x[$j] * $y[$j]; $nx += $x[$j] * $x[$j]; $ny += $y[$j] * $y[$j]
+                }
+                if (![double]::IsFinite($dot) -or ![double]::IsFinite($nx) -or ![double]::IsFinite($ny) -or
+                    $nx -le 1e-12 -or $ny -le 1e-12) {
+                    $diffs.Add("boat $Id.$key invalid quaternion"); continue
+                }
+                $delta = 360 / [math]::PI * [math]::Acos([math]::Min(1.0, [math]::Abs($dot) / [math]::Sqrt($nx * $ny)))
+            }
+            $limit = if ($key -eq 'anchorLocal') { 1.0 } else { [math]::Max(10.0, $BoatRotationToleranceDegrees) }
+            if (!($delta -le $limit)) { $diffs.Add("boat $Id.$key index $($i / $stride) differs by $delta") }
+        }
+    }
+}
 $boatCount = 0
 if ($sections.boats) {
     $boatsA = @{}; foreach ($boat in $a.boats) { $boatsA[[string]$boat.index] = $boat }
@@ -204,6 +230,7 @@ if ($sections.boats) {
         if ([math]::Max([double]$l.speed, [double]$r.speed) -gt $BoatStillSpeed) {
             $skipped.Add("boat ${id}: moving, pose not compared"); continue
         }
+        if ($peers) { Compare-Mechanisms $l $r $id }
         $distance = [math]::Sqrt((@('x','y','z') | ForEach-Object { [math]::Pow([double]$l[$_] - [double]$r[$_], 2) } | Measure-Object -Sum).Sum)
         if (!($distance -le $BoatPositionTolerance)) { $diffs.Add("boat ${id}: position differs by $([math]::Round($distance, 2)) m") }
         $dot = (@('qx','qy','qz','qw') | ForEach-Object { [double]$l[$_] * [double]$r[$_] } | Measure-Object -Sum).Sum

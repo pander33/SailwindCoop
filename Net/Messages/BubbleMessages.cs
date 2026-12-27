@@ -1625,6 +1625,11 @@ namespace SailwindCoop.Net
         public AnchorSnapshotDto Anchor = new AnchorSnapshotDto();
         public MooringLinkDto[] Moorings = Array.Empty<MooringLinkDto>();
         public BoatDamageDto Damage = new BoatDamageDto();
+        // Live physics only. Checkpoints retain their durable BoatDamageDto layout.
+        public float WaterIntakeChunk;
+        public bool Sunk;
+        public float SunkTime;
+        public Quaternion SinkRotation = Quaternion.identity;
         public DeckItemPoseDto[] LiveItems = Array.Empty<DeckItemPoseDto>();
 
         public MsgType Type => MsgType.VesselHandoverSnapshot;
@@ -1655,6 +1660,10 @@ namespace SailwindCoop.Net
             w.Put((ushort)moorings.Length);
             for (int i = 0; i < moorings.Length; i++) (moorings[i] ?? new MooringLinkDto()).Write(w);
             (Damage ?? new BoatDamageDto()).Write(w);
+            w.Put(WaterIntakeChunk);
+            w.Put(Sunk);
+            w.Put(SunkTime);
+            w.PutQuaternion(SinkRotation);
             w.Put((ushort)items.Length);
             for (int i = 0; i < items.Length; i++) (items[i] ?? new DeckItemPoseDto()).Write(w);
         }
@@ -1684,6 +1693,10 @@ namespace SailwindCoop.Net
             for (int i = 0; i < mooringCount; i++) Moorings[i] = MooringLinkDto.Read(r);
 
             Damage = BoatDamageDto.Read(r);
+            WaterIntakeChunk = r.GetFloat();
+            Sunk = r.GetBool();
+            SunkTime = r.GetFloat();
+            SinkRotation = r.GetQuaternion();
 
             int itemCount = BubbleWire.ReadCheckedCount(r, MaxLiveItems, 64);
             LiveItems = itemCount == 0 ? Array.Empty<DeckItemPoseDto>() : new DeckItemPoseDto[itemCount];

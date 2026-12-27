@@ -577,9 +577,12 @@ namespace ProtocolSmoke
                 "ItemRequestRejected must round-trip cleanly");
 
             // 3. AnchorSnapshotDto v2 with pose round-trip
+            var sinkRot = new UnityEngine.Quaternion(0.1f, 0.2f, 0.3f, 0.92736185f);
             var snap = new VesselHandoverSnapshotMsg
             {
                 HandoverId = 9, NewEpoch = 8, BoatIndex = 1000, Generation = 2, Tick = 5000L,
+                WaterIntakeChunk = .625f, Sunk = true, SunkTime = .375f, SinkRotation = sinkRot,
+                Damage = new BoatDamageDto { WaterLevel = 1f },
                 RealPos = new UnityEngine.Vector3(10f, 0f, 20f), Rot = UnityEngine.Quaternion.identity,
                 Anchor = new AnchorSnapshotDto
                 {
@@ -594,6 +597,26 @@ namespace ProtocolSmoke
             Assert(snapDec != null && snapDec.Anchor.HasPose && snapDec.Anchor.Frame == CoordFrame.World &&
                 Math.Abs(snapDec.Anchor.Pos.y - (-3.5f)) < 1e-4f,
                 "AnchorSnapshotDto v2 live pose must round-trip");
+
+            Assert(snapDec != null && snapDec.WaterIntakeChunk == .625f && snapDec.Sunk && snapDec.SunkTime == .375f &&
+                snapDec.Damage.WaterLevel == 1f &&
+                Math.Abs(snapDec.SinkRotation.x - sinkRot.x) < 1e-5f &&
+                Math.Abs(snapDec.SinkRotation.y - sinkRot.y) < 1e-5f &&
+                Math.Abs(snapDec.SinkRotation.z - sinkRot.z) < 1e-5f &&
+                Math.Abs(snapDec.SinkRotation.w - sinkRot.w) < 1e-5f, "live handover lost bilge or sink rotation state");
+            var bilge = new BoatDamageStateMsg { BoatIndex = 1000, Generation = 2, Sunk = true, SunkTime = .375f, WaterLevel = 1f, SinkRotation = sinkRot };
+            byte[] bilgeBytes = Protocol.Write(bilge).CopyData();
+            var decoded = Protocol.ReadBody(MsgType.BoatDamageState, new NetDataReader(bilgeBytes, 1, bilgeBytes.Length)) as BoatDamageStateMsg;
+            Assert(decoded != null && decoded.Sunk && decoded.SunkTime == .375f &&
+                Math.Abs(decoded.SinkRotation.x - sinkRot.x) < 1e-5f &&
+                Math.Abs(decoded.SinkRotation.w - sinkRot.w) < 1e-5f &&
+                bilgeBytes.Length == 60, "late join lost sinking progress or sink rotation");
+            var opHull = new ItemOperationResultMsg { OperationId = 7, Actor = 2, Hull = new[] { bilge } };
+            byte[] opHullBytes = Protocol.Write(opHull).CopyData();
+            var opHullDec = Protocol.ReadBody(MsgType.ItemOperationResult, new NetDataReader(opHullBytes, 1, opHullBytes.Length)) as ItemOperationResultMsg;
+            Assert(opHullDec != null && opHullDec.Hull.Length == 1 &&
+                Math.Abs(opHullDec.Hull[0].SinkRotation.z - sinkRot.z) < 1e-5f,
+                "ItemOperationResult hull entry must round-trip 59-byte BoatDamageStateMsg");
 
             // 4. BoatStateMsg & FarBoatStateMsg SimWaveYmm encoding/decoding
             Assert(BoatStateMsg.EncodeSimWaveY(float.NaN) == 0 &&
@@ -693,7 +716,7 @@ namespace ProtocolSmoke
             NativeShelfCheckoutWireTests.Run(failures);
             TestWalletTradeWire(failures);
             int wireVersion = Protocol.Version;
-            if (wireVersion != 152) failures.Add("the WorldServer protocol is 152");
+            if (wireVersion != 153) failures.Add("the WorldServer protocol is 153");
             TestDeckFenceAndAnchorWire(failures);
             TestLegacyCharacterWire(failures);
             TestAdminQuarantineProjection(failures);

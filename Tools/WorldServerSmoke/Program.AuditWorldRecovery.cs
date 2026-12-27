@@ -72,12 +72,39 @@ internal static partial class Program
         }
 
         var coordinator = new HandoverCoordinator();
+        var cold = new PendingHandover { BoatIndex = ship.BoatIndex, HandoverId = 1, NewEpoch = 2 };
+        float oldWater = ship.WaterLevel;
+        var oldRot = ship.Rot;
+        var tilted = new Quaternion(0.15f, 0.25f, 0.05f, 0.9552487f);
+        ship.WaterLevel = 1f;
+        ship.Rot = tilted;
+        var wreck = RoundTrip(HandoverCoordinator.SynthesizeFromDatabase(cold, db));
+        Assert(wreck.Sunk && wreck.SunkTime == 1f && wreck.WaterIntakeChunk == 0f &&
+               Math.Abs(wreck.SinkRotation.x - tilted.x) < 1e-5f && Math.Abs(wreck.SinkRotation.w - tilted.w) < 1e-5f,
+            "cold wreck replays sinking or lost sink rotation");
+        ship.Rot = new Quaternion(0f, 0f, 0f, 0f);
+        var zeroRotWreck = RoundTrip(HandoverCoordinator.SynthesizeFromDatabase(cold, db));
+        Assert(zeroRotWreck.Sunk && zeroRotWreck.SinkRotation == Quaternion.identity,
+            "cold wreck with degenerate DB rotation must fall back to identity sink rotation");
+        ship.Rot = oldRot;
+        ship.WaterLevel = .9999f;
+        var afloat = RoundTrip(HandoverCoordinator.SynthesizeFromDatabase(cold, db));
+        Assert(!afloat.Sunk && afloat.SunkTime == 0f && afloat.SinkRotation == Quaternion.identity,
+            "cold takeover sank a nearly full hull");
+        ship.WaterLevel = oldWater;
         var freeze = coordinator.BeginHandover(ship.BoatIndex, ship.VesselId, 1, 2, 10, 11, 0);
         var transfer = RoundTrip(HandoverCoordinator.SynthesizeFromDatabase(new PendingHandover
         {
             BoatIndex = ship.BoatIndex, HandoverId = freeze.HandoverId, NewEpoch = freeze.NewEpoch,
         }, db));
-        Assert(coordinator.OnSnapshotReceived(10, transfer, 100, out uint recipient, out var forwarded) &&
+        transfer.WaterIntakeChunk = .625f;
+        transfer.Sunk = true;
+        transfer.Damage.WaterLevel = 1f;
+        transfer.SunkTime = .25f;
+        transfer.SinkRotation = tilted;
+        Assert(coordinator.OnSnapshotReceived(10, RoundTrip(transfer), 100, out uint recipient, out var forwarded) &&
+               forwarded.WaterIntakeChunk == .625f && forwarded.Sunk && forwarded.SunkTime == .25f &&
+               Math.Abs(forwarded.SinkRotation.x - tilted.x) < 1e-5f && Math.Abs(forwarded.SinkRotation.w - tilted.w) < 1e-5f &&
                recipient == 11 && forwarded.LiveItems.Single().ItemId == held.ItemId &&
                forwarded.LiveItems[0].ItemRevision == held.ItemRevision && forwarded.LiveItems[0].LocalPos == held.LocalPos,
             "handover must forward the loose pose, not nested cargo, before commit");

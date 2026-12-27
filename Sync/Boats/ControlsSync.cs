@@ -154,7 +154,7 @@ namespace SailwindCoop.Sync
                 {
                     long s = BoatLayout.BeginStamp();
                     BoatLayout.AddGroup<RopeController>(ref s, boat);
-                    BoatLayout.AddGroup<HingeJoint>(ref s, boat);
+                    AddBoatHingesStamp(ref s, boat);
                     BoatLayout.AddGroup<GPButtonSteeringWheel>(ref s, boat);
                     BoatLayout.AddGroup<GPButtonRopeWinch>(ref s, boat);
                     return s;
@@ -1289,14 +1289,20 @@ namespace SailwindCoop.Sync
             }
 
             // Moving parts whose rotation we replicate, in a stable enumeration order:
-            // every hinge (sail booms + rudder). Winch cranks are not here and are not sent: a
+            // every hinge (sail booms + rudder + bilge water). Winch cranks are not here and are not sent: a
             // host-side neutral pose would snap the client's local handle back, so their angle is
             // derived on each machine from the rope length (ControlsWinches.cs).
-            var nodes = new List<Node>();
-            foreach (var h in boat.GetComponentsInChildren<HingeJoint>(true))
+            HingeJoint[] hullHinges = boat.GetComponentsInChildren<HingeJoint>(true);
+            HingeJoint[] hinges = CollectBoatHinges(boat, hullHinges);
+            var nodes = new List<Node>(hinges.Length);
+            for (int i = 0; i < hinges.Length; i++)
+            {
+                var h = hinges[i];
+                if (h == null) continue;
                 nodes.Add(new Node { T = h.transform, Rb = h.GetComponent<Rigidbody>() });
+            }
             _nodes = nodes.ToArray();
-            _layoutHash = BoatLayout.Hash(boat, _ropes, boat.GetComponentsInChildren<HingeJoint>(true), _wheels);
+            _layoutHash = BoatLayout.Hash(boat, _ropes, hinges, _wheels);
             ResetControlTracks();
             ResetCranks();
 
@@ -1304,6 +1310,63 @@ namespace SailwindCoop.Sync
                                   ", nodes=" + _nodes.Length + ", wheels=" + _wheels.Length +
                                   ", winches=" + _winches.Length +
                                   (boat != null ? " ('" + boat.name + "')" : ""));
+        }
+
+        private static void AddBoatHingesStamp(ref long stamp, Transform boat)
+        {
+            if (boat == null) return;
+            HingeJoint[] hinges = CollectBoatHinges(boat);
+            for (int i = 0; i < hinges.Length; i++)
+                BoatLayout.AddStamp(ref stamp, hinges[i]);
+        }
+
+        // Preserve the exact hull child hinge order for normal boats while also capturing sibling
+        // hinges mounted directly under the saveable body without duplicates or foreign hulls/items.
+        internal static HingeJoint[] CollectBoatHinges(Transform boat, HingeJoint[] hullHinges = null)
+        {
+            if (boat == null) return System.Array.Empty<HingeJoint>();
+            HingeJoint[] baseHinges = hullHinges ?? boat.GetComponentsInChildren<HingeJoint>(true);
+            Transform body = BoatSync.ResolveSaveableBody(boat);
+            if (body == null || body == boat) return baseHinges;
+
+            ushort boatId = BoatLocator.IndexOf(boat);
+            if (boatId != BoatLocator.NoBoat && BoatLocator.TryGetSameSaveableRoot(boatId, out _, out _))
+                return baseHinges;
+
+            HingeJoint[] bodyHinges = body.GetComponentsInChildren<HingeJoint>(true);
+            if (bodyHinges == null || bodyHinges.Length <= baseHinges.Length) return baseHinges;
+
+            List<HingeJoint> combined = null;
+            HashSet<HingeJoint> seen = null;
+            for (int i = 0; i < bodyHinges.Length; i++)
+            {
+                HingeJoint h = bodyHinges[i];
+                if (h == null || h.transform.IsChildOf(boat)) continue;
+                if (!BelongsToBodyWithoutForeignHull(h.transform, boat, body)) continue;
+                if (combined == null)
+                {
+                    combined = new List<HingeJoint>(baseHinges.Length + 2);
+                    seen = new HashSet<HingeJoint>();
+                    for (int k = 0; k < baseHinges.Length; k++)
+                        if (baseHinges[k] != null && seen.Add(baseHinges[k]))
+                            combined.Add(baseHinges[k]);
+                }
+                if (seen.Add(h)) combined.Add(h);
+            }
+            return combined != null ? combined.ToArray() : baseHinges;
+        }
+
+        private static bool BelongsToBodyWithoutForeignHull(Transform t, Transform boat, Transform body)
+        {
+            for (Transform cur = t; cur != null && cur != body; cur = cur.parent)
+            {
+                if (cur == boat) return false;
+                if (BoatLocator.IndexOf(cur) != BoatLocator.NoBoat) return false;
+                if (cur.GetComponent<SaveablePrefab>() != null) return false;
+                if (cur.GetComponent<SaveableObject>() != null) return false;
+                if (cur.GetComponent<BoatDamage>() != null) return false;
+            }
+            return true;
         }
 
         /// <summary>Client: make the physics nodes and sails kinematic so they hold the synced rotation.</summary>

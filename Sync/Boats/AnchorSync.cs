@@ -481,7 +481,9 @@ namespace SailwindCoop.Sync
             Vector3 fwd = Vector3.forward;
             if (boat != null)
             {
-                Vector3 candidate = boat.forward;
+                // Callers supply either the embark hull or the saveable body. Only the
+                // latter defines the bow. Snapshot positions remain in their original frame.
+                Vector3 candidate = BoatSync.ResolveSaveableBody(boat).forward;
                 candidate.y = 0f;
                 if (candidate.sqrMagnitude > 1e-4f) fwd = candidate.normalized;
             }

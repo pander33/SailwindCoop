@@ -88,6 +88,7 @@ try {
         $f.crew = '00000000-0000-0000-0000-000000000031'
         $f.boats = @(@{ index=10; name='dhow'; generation=1; leads=($Client -eq 'A'); live=$true; x=100.0; y=0.0; z=50.0
             qx=0; qy=0; qz=0; qw=1; speed=0.0; ropes='0.100,1.000'; wheelLocked=$false; anchorSet=$true; moorings='0>dock7#2'; mooringsAt='10.0,0.0,20.0'
+            bilgeTilt='1.0'; colliderTilt='1.0'; hinges='0,0,0,1'; winches='0,0,-0.009,1.000'; anchorLocal='1,2,3'; sunk=$false
             hullDamage=0.0; waterLevel=0.0; oakum=1.0; parts='0,1'; colors='1,2,3,4,5'; sails='3@0 color=1'; modRig=''; refitError=$null })
         $f.wallet = @{ ready=$true; shared=$true; pending=0; balances='100,0,0,0' }
         $f.missions = @('4: port 1>2 good 7 delivered 0/5 price 300 due 9')
@@ -104,6 +105,27 @@ try {
         $b = Full B; $b.boats[0][$case[0]] = $case[1]
         Assert-Comparison "deliberate boat mismatch: $($case[2])" (Full A) $b @() $case[2]
     }
+    foreach ($case in @(@('bilgeTilt','90'), @('colliderTilt','90'), @('hinges','0.707,0,0,0.707'),
+            @('winches','0,0,1,0'), @('anchorLocal','3,2,1'), @('sunk',$true))) {
+        $b = Full B; $b.boats[0][$case[0]] = $case[1]
+        Assert-Comparison "mechanism mismatch $($case[0])" (Full A) $b @() $case[0]
+    }
+    $b = Full B; $b.boats[0].winches = '0,0,-0.009,-1.000'; $b.boats[0].hinges = '0,0,0,-1'
+    Assert-Comparison 'equivalent angles and quaternion signs' (Full A) $b @() ''
+    # Nearly vertical winch across the x=90 deg Euler gimbal lock boundary: R_x(89.9)*R_z(45) vs -2*(R_x(90.1)*R_z(45)).
+    $a = Full A; $b = Full B
+    $a.boats[0].winches = '0.652711,-0.270362,0.270834,0.653851'
+    $b.boats[0].winches = '-1.307702,0.541668,-0.540724,-1.305422'
+    Assert-Comparison 'nearly vertical winch agrees across gimbal lock with normalization and opposite sign' $a $b @() ''
+    # Nearly vertical winch with a real 120 deg handle twist mismatch: R_x(89.9)*R_z(0) vs R_x(89.9)*R_z(120).
+    $a = Full A; $b = Full B
+    $a.boats[0].winches = '0.706490,0.000000,0.000000,0.707723'
+    $b.boats[0].winches = '0.353245,-0.611838,0.612907,0.353862'
+    Assert-Comparison 'deliberate nearly vertical winch twist mismatch' $a $b @() 'winches'
+    $b = Full B; $b.boats[0].winches = '0,0,0,0'
+    Assert-Comparison 'deliberate zero winch quaternion rejected' (Full A) $b @() 'winches invalid quaternion'
+    $b = Full B; $b.boats[0].winches = '45'
+    Assert-Comparison 'deliberate raw Euler scalar winch rejected' (Full A) $b @() 'winches count'
     $b = Full B; $b.boats[0].mooringsAt = '10.4,0.0,20.0'
     Assert-Comparison 'the same dock measured on two copies' (Full A) $b @() ''
     $b = Full B; $b.boats[0].mooringsAt = '14.0,0.0,20.0'

@@ -9,7 +9,7 @@ An Open World co-op mod for Sailwind by **pander33**. Sail one ship together or 
 separate ships across different archipelagos in a persistent Dedicated world.
 
 - **Development version:** 0.20.0
-- **Requirements:** Sailwind 1.0.7, BepInEx 5.x, and matching client and Dedicated server builds (protocol 152).
+- **Requirements:** Sailwind 1.0.7, BepInEx 5.x, and matching client and Dedicated server builds (protocol 153).
 - **Hosting:** Choose **Co-op → Host a world** in the game, or run `SailwindCoop.Server` on Windows, Linux, or Docker.
 - **Project site:** <https://sailwind-mp.online/>
 - **Worlds:** Start in an empty directory or restore a compatible Dedicated backup. Older Open World
@@ -21,7 +21,7 @@ Update the server, host and all guests together.
 
 ## Start here
 
-1. Ask your server operator for its **0.20.0 Dedicated client build**, and for the address and passcode if the server is not listed in the game. Use Sailwind **1.0.7**, BepInEx **5.x**, and matching client and server builds (protocol **152**, including the matching world profile).
+1. Ask your server operator for its **0.20.0 Dedicated client build**, and for the address and passcode if the server is not listed in the game. Use Sailwind **1.0.7**, BepInEx **5.x**, and matching client and server builds (protocol **153**, including the matching world profile).
 2. Follow [Installation](#installation). Start Sailwind, choose **Co-op** and select a public or discovered server or a bookmark, or choose **Join by address**.
 3. Choose a starting location if asked. Leave with **Co-op → Disconnect**. Return with the same client identity to keep your character progress.
 
@@ -188,7 +188,7 @@ in the file. The ones most often changed:
 ## Troubleshooting
 
 - **Friends can't connect:** the server and every client need matching SailwindCoop builds
-  (protocol **152**) and Sailwind **1.0.7**. Allow `SailwindCoop.Server` through the server
+  (protocol **153**) and Sailwind **1.0.7**. Allow `SailwindCoop.Server` through the server
   firewall; over the internet, forward UDP 7777 and set `PublicEndpoint` in `server.config.json`.
 - **The mod does not start:** check that BepInEx is installed (a `BepInEx/LogOutput.log` appears
   after a start) and that `SailwindCoop.dll` is in `BepInEx/plugins/SailwindCoop/`. If a notice

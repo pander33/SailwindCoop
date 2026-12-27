@@ -3243,6 +3243,8 @@ internal static partial class Program
                 Assert(delayedIdleTick >= 1490 && delayedIdleTick <= 1510, "ObserveIdle inflated playback delay: renderTick=" + delayedIdleTick);
 
             });
+            Test("Remote bilge sound, sinking clock and hull-relative oar tilt", VerifyBoatPresentation);
+            Test("Idle winch phase converges independently of join angle and leaves held input alone", VerifyIdleWinches);
             Test("BilgeWaterVisualMath matches vanilla level, quadratic scale, sunk decay, and hinge anchor alignment", () => {
                 Assert(!BilgeWaterVisualMath.IsRendererEnabled(0f), "0 water enabled renderer");
                 Assert(!BilgeWaterVisualMath.IsRendererEnabled(0.02f), "0.02 water enabled renderer");
@@ -4194,6 +4196,7 @@ internal static partial class Program
             { "ShipItemQuadrant", new[] { "inspecting" } },
             { "ShipItemSpyglass", new[] { "currentZoom" } },
             { "BilgePump", new[] { "audio" } },
+            { "BoatDamage", new[] { "boat", "baseBuoyancy", "boatCol" } },
             { "BoatDamageWater", new[] { "damage", "heightRange", "minScale", "minScaleY", "joint", "renderer", "body", "anchor", "sunkTime" } },
             { "BoatPhysicsSwitcher", new[] { "paused" } },
             { "TouchRotateHandle", new[] { "debugGrabbed", "grabbable" } },
@@ -5642,6 +5645,11 @@ internal static partial class Program
                 "BoatDamageSync.OnDamageState must invoke SyncClientWaterVisuals");
 
             var syncWater = damageSync.Methods.Single(m => m.Name == "SyncClientWaterVisuals");
+            Assert(!syncWater.Body.Instructions.Any(i => i.Operand is MethodReference m &&
+                (m.Name == "set_rotation" || m.Name == "set_localRotation" || m.Name == "LookRotation" ||
+                 m.Name == "SetPositionAndRotation" || m.Name == "MoveRotation")),
+                "visual update overwrote the authored XY/XZ water and bailing collider rotation");
+            VerifyWaterHookTargets(plugin);
             var waterCalls = syncWater.Body.Instructions
                 .Select(i => i.Operand as MethodReference)
                 .Where(m => m != null)

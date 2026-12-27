@@ -1570,9 +1570,11 @@ namespace SailwindCoop.Sync
         private static void ApplyRemoteOarSideTilt(ShipItemOar oar, Transform avatarRoot, Transform boat)
         {
             if (oar == null || oar.waterPos == null || avatarRoot == null || boat == null) return;
-            float angle = Vector3.Angle(avatarRoot.forward, boat.forward);
-            bool aftSide = boat.InverseTransformPoint(oar.transform.position).z < 0f;
-            float tiltDeg = ((aftSide && angle < 90f) || (!aftSide && angle >= 90f)) ? 20f : -20f;
+            // ShipItemOar.AddSideTilt uses the parent body's heading and the side in
+            // walk-collider space (mirrored by the visual hull), not the body's local Z.
+            Vector3 bow = BoatSync.ResolveSaveableBody(boat).forward;
+            float tiltDeg = BoatPresentation.OarTilt(Vector3.Dot(avatarRoot.forward, bow),
+                boat.InverseTransformPoint(oar.transform.position).z);
             oar.waterPos.Rotate(Vector3.forward * tiltDeg, Space.Self);
         }
 

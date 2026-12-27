@@ -242,6 +242,7 @@ namespace SailwindCoop.WorldServer
                 !IsFinite(snap.Damage.HullDamage) ||
                 !IsFinite(snap.Damage.WaterLevel) ||
                 !IsFinite(snap.Damage.Oakum) ||
+                !IsFinite(snap.WaterIntakeChunk) || !IsFinite(snap.SunkTime) || !IsFinite(snap.SinkRotation) ||
                 !AreFloatsFinite(snap.RopeLengths) ||
                 !AreMooringsFinite(snap.Moorings) ||
                 !Database.TryGetVesselByBoatIndex(snap.BoatIndex, out VesselRecord vr))

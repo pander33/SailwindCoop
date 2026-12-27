@@ -291,6 +291,8 @@ namespace SailwindCoop.Sync
                     try
                     {
                         Quaternion sinkRot = dmg.GetSinkRotation();
+                        if (!BoatPresentation.IsValidQuaternion(sinkRot.x, sinkRot.y, sinkRot.z, sinkRot.w))
+                            sinkRot = targetRot;
                         ApplyKinematicBodyPose(body, rb, hull, CoordSpace.RealToLocal(targetRealPos), sinkRot);
                         PrepareCachedCargo(body, hull);
                     }
@@ -493,7 +495,7 @@ namespace SailwindCoop.Sync
             if (damage != null)
             {
                 damage.waterLevel = water;
-                damage.sunk = false;
+                BoatDamageSync.ResetFlooding(damage.transform, damage);
                 damage.enabled = true;
             }
             coop.Damage?.ResetRemoteWaterLevel(boatIndex, water);

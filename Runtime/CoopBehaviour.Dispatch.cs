@@ -518,7 +518,7 @@ namespace SailwindCoop.Runtime
                             if (damage != null && msg.ErrorReason == "admin-drain")
                             {
                                 damage.waterLevel = 0f;
-                                damage.sunk = false;
+                                BoatDamageSync.ResetFlooding(root, damage);
                                 damage.enabled = true;
                                 Damage?.ResetRemoteWaterLevel(msg.BoatIndex, 0f);
                             }

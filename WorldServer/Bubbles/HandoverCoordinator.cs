@@ -450,8 +450,26 @@ namespace SailwindCoop.WorldServer
                     WaterLevel = vessel != null ? vessel.WaterLevel : 0f,
                     Oakum = vessel != null ? vessel.Oakum : 1f,
                 },
+                // A cold takeover has no running decay clock. An already sunken vessel
+                // has completed the animation and must not cache its cargo again.
+                Sunk = vessel != null && vessel.WaterLevel >= 1f,
+                SunkTime = vessel != null && vessel.WaterLevel >= 1f ? 1f : 0f,
+                SinkRotation = vessel != null && vessel.WaterLevel >= 1f
+                    ? ValidOrIdentity(vessel.Rot)
+                    : UnityEngine.Quaternion.identity,
                 LiveItems = liveItems,
             };
+        }
+
+        private static UnityEngine.Quaternion ValidOrIdentity(UnityEngine.Quaternion q)
+        {
+            if (float.IsNaN(q.x) || float.IsInfinity(q.x) ||
+                float.IsNaN(q.y) || float.IsInfinity(q.y) ||
+                float.IsNaN(q.z) || float.IsInfinity(q.z) ||
+                float.IsNaN(q.w) || float.IsInfinity(q.w))
+                return UnityEngine.Quaternion.identity;
+            float sq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+            return sq >= 0.01f && sq <= 100f ? q : UnityEngine.Quaternion.identity;
         }
     }
 }

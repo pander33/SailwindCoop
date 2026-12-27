@@ -546,6 +546,8 @@ namespace SailwindCoop.Net
         public float Oakum;
         public float WaterIntakeChunk;
         public bool Sunk;
+        public float SunkTime;
+        public Quaternion SinkRotation = Quaternion.identity;
 
         public MsgType Type => MsgType.BoatDamageState;
 
@@ -559,6 +561,8 @@ namespace SailwindCoop.Net
             w.Put(Oakum);
             w.Put(WaterIntakeChunk);
             w.Put(Sunk);
+            w.Put(SunkTime);
+            w.PutQuaternion(SinkRotation);
         }
 
         public void Deserialize(NetDataReader r)
@@ -571,6 +575,8 @@ namespace SailwindCoop.Net
             Oakum = r.GetFloat();
             WaterIntakeChunk = r.GetFloat();
             Sunk = r.GetBool();
+            SunkTime = r.GetFloat();
+            SinkRotation = r.GetQuaternion();
         }
     }
 

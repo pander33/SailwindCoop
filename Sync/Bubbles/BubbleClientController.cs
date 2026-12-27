@@ -990,8 +990,7 @@ namespace SailwindCoop.Sync
                 anchor.Rot = world ? anc.transform.rotation : Quaternion.Inverse(boat.rotation) * anc.transform.rotation;
             }
 
-            BoatDamage dmg = boat.GetComponentInParent<BoatDamage>();
-            if (dmg == null) dmg = boat.GetComponentInChildren<BoatDamage>(true);
+            BoatDamage dmg = BoatDamageSync.FindDamage(boat);
             damage = new BoatDamageDto
             {
                 HullDamage = dmg != null ? dmg.hullDamage : 0f,
@@ -1192,7 +1191,7 @@ namespace SailwindCoop.Sync
             bool wheelLocked,
             AnchorSnapshotDto anchor,
             BoatDamageDto damage,
-            bool staged = false)
+            bool staged = false, VesselHandoverSnapshotMsg live = null)
         {
             if (boat == null) return;
             if (ropeLengths != null && ropeLengths.Length > 0)
@@ -1229,13 +1228,13 @@ namespace SailwindCoop.Sync
                     seatIfStowed: true, snapshot: anchor, staged: staged);
             }
 
-            BoatDamage dmg = boat.GetComponentInParent<BoatDamage>();
-            if (dmg == null) dmg = boat.GetComponentInChildren<BoatDamage>(true);
+            BoatDamage dmg = BoatDamageSync.FindDamage(boat);
             if (dmg != null && damage != null)
             {
                 dmg.hullDamage = damage.HullDamage;
                 dmg.waterLevel = damage.WaterLevel;
                 dmg.oakum = damage.Oakum;
+                BoatDamageSync.RestoreFlooding(boat, dmg, live);
             }
         }
 

@@ -4,7 +4,7 @@ All notable user-facing changes are documented in this file.
 
 ## [Unreleased]
 
-Target version **0.20.0**. Host a world from the game or join a Dedicated server. Use Sailwind **1.0.7** and matching client and server builds (protocol **152**). Update the server, host and all guests together. New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.
+Target version **0.20.0**. Host a world from the game or join a Dedicated server. Use Sailwind **1.0.7** and matching client and server builds (protocol **153**). Update the server, host and all guests together. New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.
 
 - **Host this game** saves and reloads the current solo game for co-op. **Save and stop** writes progress back to the original slot and keeps the previous save as a backup. **From Solo...** creates a separate copy.
 - After a server crash, a purchase, Co-op Guide or starter item can reclaim a belt slot freed since the last checkpoint. The previous item returns to its last confirmed location.
@@ -17,6 +17,7 @@ Target version **0.20.0**. Host a world from the game or join a Dedicated server
 - **Economy Overhaul:** a crewmate can hand in cargo while a member of the same crew with the mod leads the area.
 - **Unknown mods:** a player with a mod the server does not know is told that it is not verified for co-op. The server log, the `players` command and the server status name these mods. Server owners can ask such players to confirm, or refuse them (`UnknownModPolicy`), and list the mods they have checked themselves (`ApprovedModGuids`).
 - **Handing money over** works right next to the other player. With two players in line, the nearer one is chosen.
+- Bilge water lies flat for everyone aboard medium and large boats, so crewmates can bail it where they see it. A flooding or sunk boat keeps its state when another player takes over the area, and leaks work on every boat the crew sails. Winch handles, a remote rower's oar and the fallback anchor position now match across players. Not checked in the game yet.
 - Distant boats park when they lose their simulator. Clients discard delayed hull updates from the previous leader. Mods no longer inherit a sold boat's data when another boat takes its index.
 - Sleep completion reports the elapsed time and sleeper count to mods. Deck charts above 4,096 marks open read-only and keep the original marks.
 - Joining requires an exclusive local profile. A window without a profile leaves the first profile's avatar, name and join settings alone. Use the profile arrows to select a newly available slot. A previous session cannot overwrite the new owner's co-op save or avatar.

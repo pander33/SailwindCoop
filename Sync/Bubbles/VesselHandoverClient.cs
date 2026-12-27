@@ -118,6 +118,9 @@ namespace SailwindCoop.Sync
                     out AnchorSnapshotDto anchor,
                     out BoatDamageDto damage,
                     includeAnchorPose: true);
+                // A paid repair clears flooding only when projecting a predecessor. The
+                // current generation may already have taken fresh damage since the repair.
+                bool projectingRepair = needsPaidFinal && paid.Repair && generation != paid.Generation;
                 if (needsPaidFinal && (!MatchesOutgoingPaidShipyardFinal(paid, freeze, boatIndex, boat) ||
                     !ShipyardOrderWire.TryProjectOutgoingPaidFinal(generation, paid.Generation, paid.Repair, damage, out generation)))
                     continue; // never send a predecessor or a different body
@@ -153,6 +156,7 @@ namespace SailwindCoop.Sync
                     LiveItems = liveItems,
                 };
 
+                if (!projectingRepair) BoatDamageSync.CaptureFlooding(boat, snapshot);
                 sendReliable(snapshot, DeliveryMethod.ReliableOrdered);
                 Plugin.Logger?.LogInfo("[Handover] Froze boat #" + boatIndex +
                     " HandoverId=" + freeze.HandoverId + " NewEpoch=" + freeze.NewEpoch);
@@ -542,7 +546,7 @@ namespace SailwindCoop.Sync
             }
             else if (_boats != null && !_boats.PromoteToDynamicLeader(snap.BoatIndex, snap.RealPos, snap.Rot, snap.LinearVel, snap.AngularVel))
                 return false;
-            BubbleClientController.ApplyBoatSubsystems(boat, snap.RopeLengths, snap.RudderInput, snap.WheelLocked, snap.Anchor, snap.Damage, staged: staged);
+            BubbleClientController.ApplyBoatSubsystems(boat, snap.RopeLengths, snap.RudderInput, snap.WheelLocked, snap.Anchor, snap.Damage, staged: staged, live: snap);
             try
             {
                 if (ItemSync.Instance?.ApplyHandoverDeckItems(boat, snap.LiveItems) == false && UsesDeckFence)

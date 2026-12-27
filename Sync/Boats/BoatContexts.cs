@@ -230,6 +230,9 @@ namespace SailwindCoop.Sync
         public static uint Hash(Transform boat, params Component[][] groups)
         {
             uint hash = 2166136261;
+            // A part beside the hull is identified from the body down. Above it are scene objects,
+            // whose names and order differ between machines.
+            Transform body = boat != null ? BoatSync.ResolveSaveableBody(boat) : null;
             foreach (var group in groups)
             {
                 Add(ref hash, "|");
@@ -239,6 +242,7 @@ namespace SailwindCoop.Sync
                     string path = "";
                     for (Transform t = node.transform; t != null && t != boat; t = t.parent)
                     {
+                        if (t == body) { path = "^/" + path; break; }
                         // Dynamic cargo/player siblings do not change a static control's identity.
                         int ordinal = 0;
                         if (t.parent != null) for (int i = 0; i < t.GetSiblingIndex(); i++)

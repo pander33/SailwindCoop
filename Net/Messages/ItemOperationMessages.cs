@@ -53,7 +53,7 @@ namespace SailwindCoop.Net
             Created = new CreatedItemState[Count(r, 104)];
             for (int i = 0; i < Created.Length; i++) { Created[i] = new CreatedItemState { LocalId = r.GetInt() }; Created[i].State.Deserialize(r); }
             Consumed = new int[Count(r, 4)]; for (int i = 0; i < Consumed.Length; i++) Consumed[i] = r.GetInt();
-            Hull = new BoatDamageStateMsg[Count(r, 35)];
+            Hull = new BoatDamageStateMsg[Count(r, 59)];
             for (int i = 0; i < Hull.Length; i++) { Hull[i] = new BoatDamageStateMsg(); Hull[i].Deserialize(r); }
             Damage = new DamageRequestMsg[Count(r, 11)];
             for (int i = 0; i < Damage.Length; i++) { Damage[i] = new DamageRequestMsg(); Damage[i].Deserialize(r); }

@@ -49,9 +49,64 @@ namespace SailwindCoop.Sync
         /// readings is not in [0, 360) any more, so both directions are wrapped here.</summary>
         internal static float Fold(float degrees)
         {
+            if (float.IsNaN(degrees) || float.IsInfinity(degrees)) return 0f;
             while (degrees >= 180f) degrees -= 360f;
             while (degrees < -180f) degrees += 360f;
             return degrees;
+        }
+
+        /// <summary>
+        /// Compute a deterministic crank twist phase in [-180, 180) around the local +Z spindle
+        /// axis directly from a local quaternion. Two peers sharing the same spindle axis produce
+        /// phases differing by the exact local +Z angle between them, independent of Euler gimbal
+        /// lock, quaternion sign, scaling, or <c>Awake</c> initial angles.
+        /// </summary>
+        internal static bool TryCanonicalPhase(float qx, float qy, float qz, float qw, out float phaseDegrees)
+        {
+            phaseDegrees = 0f;
+            double x = qx, y = qy, z = qz, w = qw;
+            double n2 = x * x + y * y + z * z + w * w;
+            if (double.IsNaN(n2) || double.IsInfinity(n2) || n2 < 1e-12) return false;
+            double inv = 1.0 / Math.Sqrt(n2);
+            x *= inv; y *= inv; z *= inv; w *= inv;
+
+            // Local +Z spindle axis a = q * (0,0,1) and local +X crank arm r = q * (1,0,0).
+            double ax = 2.0 * (x * z + w * y);
+            double ay = 2.0 * (y * z - w * x);
+            double az = 1.0 - 2.0 * (x * x + y * y);
+
+            double rx = 1.0 - 2.0 * (y * y + z * z);
+            double ry = 2.0 * (x * y + w * z);
+            double rz = 2.0 * (x * z - w * y);
+
+            // Asymmetric unit reference away from all 6 cardinal axes and coordinate planes.
+            const double ux0 = 0.51994801, uy0 = 0.66993301, uz0 = 0.52994701;
+            double ux = ux0, uy = uy0, uz = uz0;
+            double dot = ax * ux + ay * uy + az * uz;
+            if (Math.Abs(dot) > 0.99)
+            {
+                ux = 1.0; uy = 0.0; uz = 0.0;
+                dot = ax;
+            }
+
+            // Orthonormal basis (ex, ey) in the crank plane perpendicular to spindle axis a:
+            // ey = normalize(u - (u . a) a), ex = ey x a (Unity left-handed: up x forward = right).
+            double eyx = ux - dot * ax;
+            double eyy = uy - dot * ay;
+            double eyz = uz - dot * az;
+            double eyLen2 = eyx * eyx + eyy * eyy + eyz * eyz;
+            if (eyLen2 < 1e-12) return false;
+            double invEy = 1.0 / Math.Sqrt(eyLen2);
+            eyx *= invEy; eyy *= invEy; eyz *= invEy;
+
+            double exx = eyy * az - eyz * ay;
+            double exy = eyz * ax - eyx * az;
+            double exz = eyx * ay - eyy * ax;
+
+            double cos = rx * exx + ry * exy + rz * exz;
+            double sin = rx * eyx + ry * eyy + rz * eyz;
+            phaseDegrees = Fold((float)(Math.Atan2(sin, cos) * (180.0 / Math.PI)));
+            return true;
         }
 
         /// <summary>The short way from one folded crank angle to another (what
@@ -124,6 +179,7 @@ namespace SailwindCoop.Sync
         internal float Seen;
         /// <summary>A first length has been taken as the reference.</summary>
         internal bool Ready;
+        private float _idleSeconds;
 
         /// <summary>Above this many degrees the accumulator is folded by whole turns: a crank turned
         /// for hours reaches a magnitude where a float loses sub-degree precision, and the rotation is
@@ -139,6 +195,7 @@ namespace SailwindCoop.Sync
             Length = length;
             Seen = seen;
             Ready = false;
+            _idleSeconds = 0f;
         }
 
         /// <summary>
@@ -148,9 +205,11 @@ namespace SailwindCoop.Sync
         /// angle it wrote.
         /// </summary>
         internal CrankStep Advance(float length, bool held, float seen, float dt, float gearRatio,
-            out float poseAngle)
+            out float poseAngle, bool paused = false)
         {
             poseAngle = Angle;
+            if (paused || held || !Ready || length != Length || Angle != Target) _idleSeconds = 0f;
+            else if (dt > 0f && !float.IsInfinity(dt)) _idleSeconds += dt;
 
             if (held)
             {
@@ -163,6 +222,10 @@ namespace SailwindCoop.Sync
                 Ready = true;
                 return CrankStep.Followed;
             }
+
+            // Checked after the hand: a VR grip turns the handle regardless of timeScale, and a turn
+            // left out of Angle here would snap back with the first rope step after the pause.
+            if (paused) return CrankStep.Idle;
 
             float step = length - Length;
             Length = length;
@@ -185,6 +248,31 @@ namespace SailwindCoop.Sync
             KeepSmall();
             poseAngle = Angle;
             return CrankStep.Moved;
+        }
+
+        // A join, a large length jump or carrying an anchor may leave two peers with
+        // different crank phases. Reconcile only the free, settled handle, silently.
+        internal bool AlignIdle(float boundPhase, float gear, float dt, out float pose, bool paused = false)
+        {
+            pose = Angle;
+            if (paused)
+            {
+                _idleSeconds = 0f;
+                return false;
+            }
+            if (_idleSeconds < .35f || !(dt > 0f && gear > 0f) || float.IsInfinity(dt) ||
+                float.IsInfinity(gear) || float.IsNaN(boundPhase) || float.IsInfinity(boundPhase))
+                return false;
+            float target = WinchCrank.Turn(Length, gear) - boundPhase;
+            if (float.IsNaN(target) || float.IsInfinity(target)) return false;
+            float gap = WinchCrank.Fold((target - Angle) % 360f);
+            if (Math.Abs(gap) <= WinchCrank.SnapDegrees) return false;
+            float maxStep = Math.Min(15f, dt * 180f);
+            Angle += Math.Max(-maxStep, Math.Min(maxStep, gap));
+            Target = Angle;
+            KeepSmall();
+            pose = Angle;
+            return true;
         }
 
         /// <summary>Fold whole turns out of both angles, keeping their difference: the pose and the

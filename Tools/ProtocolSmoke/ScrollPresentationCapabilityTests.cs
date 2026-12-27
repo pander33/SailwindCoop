@@ -34,7 +34,7 @@ namespace ProtocolSmoke
             var boatTag = new byte[] { (byte)'B', (byte)'S', (byte)'R', (byte)'1' };
             var allProofs = legacyProof.Concat(boatTag).Concat(scrollTag).Concat(adminTag).ToArray();
             Check(Preserved(allProofs) && Read(allProofs) is HelloExtMsg all && all.StampedBoatState && all.WorldContentScrollPresentation && all.AdminWorkbenchV1,
-                "BSR1, WSP1 and AWB1 must keep their independent meaning and canonical order on protocol 152.");
+                "BSR1, WSP1 and AWB1 must keep their independent meaning and canonical order on protocol 153.");
             Check(Read(newProof.Concat(boatTag).Concat(adminTag).ToArray()) == null, "reordered WSP1/BSR1/AWB1 accepted.");
             for (int i = 1; i < adminTag.Length; ++i)
                 Check(Read(newProof.Concat(adminTag.Take(i)).ToArray()) == null, "truncated AWB1 accepted.");

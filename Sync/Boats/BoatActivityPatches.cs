@@ -130,7 +130,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static bool CanAuthorBodyPhysics(CoopBehaviour runtime, Rigidbody body)
+        internal static bool CanAuthorBodyPhysics(CoopBehaviour runtime, Rigidbody body)
         {
             if (body == null || !HasLiveBoatAssignment(runtime) || !runtime.Authority.IsBubbleLeader ||
                 runtime.Boats?.DrivesBody(body) == true) return false;

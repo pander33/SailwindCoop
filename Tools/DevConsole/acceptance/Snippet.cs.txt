@@ -150,6 +150,43 @@ public static class Snippet
         string.Join(",", values.Select(v => v.ToString(CultureInfo.InvariantCulture)).ToArray());
     private static string Csv(IEnumerable<float> values) => string.Join(",", values.Select(F).ToArray());
 
+    // XY and XZ meshes have different local normals, including when the collider is disabled.
+    private static float Tilt(Transform t, Mesh mesh)
+    {
+        if (mesh == null) return -1f;
+        Vector3 size = mesh.bounds.size;
+        Vector3 normal = size.y <= size.z ? t.up : t.forward;
+        return Mathf.Acos(Mathf.Clamp01(Mathf.Abs(normal.y))) * Mathf.Rad2Deg;
+    }
+
+    private static void CaptureMechanisms(Dictionary<string, object> row, Transform boat)
+    {
+        var sync = Dev.Type("SailwindCoop.Sync.BoatDamageSync") ?? Dev.Type("BoatDamageSync");
+        var damage = (BoatDamage)Dev.Call(sync, "FindDamage", boat);
+        var waters = (BoatDamageWater[])Dev.Call(sync, "CollectWaters", boat, damage);
+        row["sunk"] = damage != null && damage.sunk;
+        row["bilgeTilt"] = Csv(waters.Select(w => Tilt(w.transform, w.GetComponent<MeshFilter>()?.sharedMesh)));
+        row["colliderTilt"] = Csv(waters.Select(w => Tilt(w.transform, w.GetComponent<MeshCollider>()?.sharedMesh)));
+        row["sloshVolume"] = Csv(waters.Select(w => w.GetComponent<AudioSource>()?.volume ?? 0f));
+        row["hinges"] = Csv(((HingeJoint[])Dev.Call(Dev.Type("SailwindCoop.Sync.ControlsSync") ?? Dev.Type("ControlsSync"), "CollectBoatHinges", boat, null)).SelectMany(h => {
+            Quaternion q = h.transform.localRotation;
+            return new[] { q.x, q.y, q.z, q.w };
+        }));
+        row["winches"] = Csv(boat.GetComponentsInChildren<GPButtonRopeWinch>(true)
+            .Where(w => w.gameObject.activeInHierarchy).SelectMany(w => {
+                Quaternion q = w.transform.localRotation;
+                return new[] { q.x, q.y, q.z, q.w };
+            }));
+        var joint = boat.GetComponentInChildren<RopeControllerAnchor>(true)?.joint;
+        var anchor = joint == null ? null : joint.GetComponent<Anchor>();
+        if (anchor == null) row["anchorLocal"] = "";
+        else
+        {
+            Vector3 p = boat.InverseTransformPoint(anchor.transform.position);
+            row["anchorLocal"] = Csv(new[] { p.x, p.y, p.z });
+        }
+    }
+
     // Lists inside a row are text: the console does not expand a fourth level.
     private static Dictionary<string, object> Boat(CoopBehaviour coop, Transform boat)
     {
@@ -179,6 +216,7 @@ public static class Snippet
             { "hullDamage", Read(damage, "HullDamage") }, { "waterLevel", Read(damage, "WaterLevel") },
             { "oakum", Read(damage, "Oakum") }
         };
+        CaptureMechanisms(row, boat);
         string parts = null, colors = null, sails = null, rig = null, error = null;
         try
         {
