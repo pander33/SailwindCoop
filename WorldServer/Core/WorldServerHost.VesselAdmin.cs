@@ -216,6 +216,36 @@ namespace SailwindCoop.WorldServer
                 return Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(SimpleJson.SerializeObject(signature, false))));
         }
 
+        private static bool PendingTradeTouchesVessel(WorldDatabase db,Guid vesselId)
+        {
+            // Ordinary committed cargo is unaffected. Only if an optimistic trade is pending
+            // do we compare the exact projection that adminBaseline will publish on disk.
+            if(!db.Items.Values.Any(i=>i!=null && (i.UnpaidPurchase || i.BeforeSale!=null)))return false;
+            WorldDatabase committed=db.CloneCommittedSnapshot();
+            bool Attached(WorldDatabase source,ItemRecord i)=>i!=null && source.IsItemAttachedToVessel(i,vesselId);
+            bool Mentions(ItemRecord i)=>i!=null && (i.VesselId==vesselId ||
+                i.LastConfirmedKind==SupportAnchorKind.Vessel && i.LastConfirmedVesselId==vesselId);
+            foreach(var pair in db.Items)
+            {
+                var live=pair.Value;
+                if(live==null) continue;
+                committed.Items.TryGetValue(pair.Key,out ItemRecord saved);
+                bool liveAttached=Attached(db,live), savedAttached=Attached(committed,saved);
+                if(liveAttached!=savedAttached)return true;
+                if(live.UnpaidPurchase || live.BeforeSale!=null)
+                {
+                    if(liveAttached || savedAttached || Mentions(live) || Mentions(live.BeforeSale) ||
+                        Attached(db,live.BeforeSale) || Attached(committed,live.BeforeSale))return true;
+                }
+                // Omission of an unpaid parent can release a committed child to its last
+                // support even when the child itself has no pending wallet leg.
+                if(saved!=null && (liveAttached || savedAttached || Mentions(live) || Mentions(saved)) &&
+                    (live.ParentItemId!=saved.ParentItemId || live.Placement!=saved.Placement ||
+                     live.VesselId!=saved.VesselId || live.HolderPlayerId!=saved.HolderPlayerId))return true;
+            }
+            return false;
+        }
+
         private static Row VesselAdmin(
             WorldDatabase db,
             WorldServerHost host,
@@ -339,6 +369,8 @@ namespace SailwindCoop.WorldServer
             }
 
             var blocked = new List<string>();
+            if(host!=null && !host._offlineMaintenanceMode && PendingTradeTouchesVessel(db,id))
+                blocked.Add("pending_trade");
             var aboard = new List<string>();
             var offline = new List<string>();
             var facts = new List<string>();
@@ -390,7 +422,7 @@ namespace SailwindCoop.WorldServer
                 }
                 if (host != null && !host._offlineMaintenanceMode && host._sessionsById.Values.Any(s => s.PlayerId == p.PlayerId)) aboard.Add(p.Name);
                 else offline.Add(p.Name);
-                facts.Add($"p{p.PlayerId}/{p.SupportVesselId}/{p.SupportBoatIndex}");
+                facts.Add($"p{p.PlayerId}/{p.CrewId}/{p.SupportVesselId}/{p.SupportBoatIndex}");
             }
             if (aboard.Count != 0) blocked.Add("aboard");
             if (purge && offline.Count != 0) blocked.Add("offline");
@@ -454,7 +486,7 @@ namespace SailwindCoop.WorldServer
             // Transfer target validation (Stage 5.3)
             Guid targetCrewId = Guid.Empty;
             Guid targetOwnerPlayerId = Guid.Empty;
-            Guid fallbackVesselId = Guid.Empty;
+            Guid fallbackVesselId = Guid.Empty; VesselRecord fallbackVessel = null;
             string targetCrewName = "";
             if (transfer)
             {
@@ -481,9 +513,11 @@ namespace SailwindCoop.WorldServer
                     {
                         foreach (Guid ovid in srcCrew.OwnedVesselIds)
                         {
-                            if (ovid != id && db.Vessels.TryGetValue(ovid, out VesselRecord fb) && fb != null && !fb.IsStored)
+                            if (ovid != id && db.Vessels.TryGetValue(ovid, out VesselRecord fb) && fb != null && !fb.IsStored &&
+                                fb.OwnerCrewId==vessel.OwnerCrewId && db.VesselByBoatIndex.TryGetValue(fb.BoatIndex,out Guid mappedFallback) &&
+                                mappedFallback==fb.VesselId)
                             {
-                                fallbackVesselId = ovid;
+                                fallbackVesselId = ovid; fallbackVessel=fb;
                                 break;
                             }
                         }
@@ -546,12 +580,21 @@ namespace SailwindCoop.WorldServer
                 int region = Math.Max(0, Math.Min(2, db.StartRegion));
                 WorldDatabase.GetRegionStarterSpec(region, out _, out _, out _, out shore, out _, out _, out _, out _, out _, out _);
             }
+            int displacedOffline=0;
+            if(transfer)
+                displacedOffline=db.Players.Values.Count(p=>p!=null && p.SupportKind==SupportAnchorKind.Vessel &&
+                    p.SupportVesselId==id && p.CrewId==vessel.OwnerCrewId);
+            else if(hide) displacedOffline=offline.Count;
             var signature = new Row
             {
                 ["world"] = db.WorldId, ["vessel"] = id.ToString("N"), ["generation"] = vessel.Generation,
                 ["owner"] = vessel.OriginalOwnerPlayerId.ToString(), ["crew"] = vessel.OwnerCrewId.ToString(),
                 ["boat"] = boat, ["state"] = vessel.StorageKind, ["last"] = last, ["action"] = action, ["note"] = note,
-                ["port"] = portId, ["items"] = facts, ["shoreX"] = shore.x, ["shoreZ"] = shore.z, ["x"] = berth.x, ["z"] = berth.z,
+                ["port"] = portId, ["items"] = facts, ["shoreX"] = shore.x, ["shoreY"] = shore.y, ["shoreZ"] = shore.z,
+                ["x"] = berth.x, ["y"] = berth.y, ["z"] = berth.z,
+                ["fallbackVessel"] = fallbackVesselId.ToString("N"), ["fallbackGeneration"] = fallbackVessel?.Generation ?? 0,
+                ["fallbackBoat"] = fallbackVessel?.BoatIndex ?? 0,
+                ["fallbackLocalY"] = fallbackVessel == null ? 0f : 1.8f, ["displacedOffline"] = displacedOffline,
                 ["targetCrew"] = targetCrewId.ToString("N"), ["targetOwner"] = targetOwnerPlayerId.ToString("N"),
             };
             string fingerprint = ComputeSha256Fingerprint(signature);
@@ -563,7 +606,10 @@ namespace SailwindCoop.WorldServer
                     ["vessel"] = Summary(vessel),
                     ["blocked"] = blocked.Distinct().ToArray(),
                     ["portName"] = (ports != null ? ports.TryGetPort(portId, out var selectedPort) : WorldPortCatalog.TryGetPort(portId, out selectedPort)) ? selectedPort.Name : "—",
-                    ["targetCrewName"] = targetCrewName,
+                    ["targetCrewName"] = targetCrewName, ["targetOwnerPlayerId"] = targetOwnerPlayerId.ToString("N"),
+                    ["fallbackVesselId"] = fallbackVesselId.ToString("N"), ["fallbackBoat"] = fallbackVessel?.BoatIndex ?? 0,
+                    ["fallbackShoreX"] = shore.x, ["fallbackShoreY"] = shore.y, ["fallbackShoreZ"] = shore.z,
+                    ["displacedOffline"] = displacedOffline,
                     ["incomingMoorings"] = incoming,
                     ["outgoingMoorings"] = outgoing,
                     ["items"] = items.Count,

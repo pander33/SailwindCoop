@@ -155,4 +155,104 @@ internal static partial class Program
             "A4 portable JSON must reject lossy admin receipt export");
         Assert(!File.Exists(json),"A4 portable refusal before output publication");
     }
+    private static void TestAdminRosterPendingTradeAndFallback(string root)
+    {
+        string world=Path.Combine(root,"admin-roster-pending-trade");
+        var cfg=new ServerConfig{WorldId="admin-roster-pending-trade",Port=0,CrewMode="solo_teams"};
+        Guid vesselId=Guid.Empty,foreignOwner=Guid.Empty,op=Guid.NewGuid();
+        const uint itemId=9001;
+        var host=new WorldServerHost(world,new NullTransport(),cfg);
+        try
+        {
+            var owner=host.Database.GetOrCreatePlayer(Guid.NewGuid(),"Owner","");
+            var guest=host.Database.GetOrCreatePlayer(Guid.NewGuid(),"Foreign owner","");
+            foreignOwner=guest.PlayerId;
+            var vessel=host.Database.Vessels.Values.First();
+            vesselId=vessel.VesselId; vessel.OwnerCrewId=owner.CrewId; vessel.OriginalOwnerPlayerId=owner.PlayerId;
+            var target=AdminRosterWire.ReadTarget(AdminRosterWire.EncodeTarget(vesselId,vessel.Generation,confirmLast:true));
+            // An unrelated shore trade must not freeze vessel admin tools.
+            host.Database.Items[8999]=new ItemRecord{ItemId=8999,PrefabIndex=1,Placement=ItemPlacementKind.Tombstone,
+                BeforeSale=new ItemRecord{ItemId=8999,PrefabIndex=1,Placement=ItemPlacementKind.WorldShore}};
+            var clean=host.AdminRosterPrepare("vessels.quarantine",target,op);
+            Assert(clean.Preview.Blocked.Length==0,"A4 clean hull may be quarantined");
+            host.Database.Items[8998]=new ItemRecord{ItemId=8998,PrefabIndex=1,Placement=ItemPlacementKind.VesselDeck,VesselId=vesselId,
+                UnpaidPurchase=true,OwnerPlayerId=owner.PlayerId};
+            Assert(host.AdminRosterPrepare("vessels.quarantine",target,Guid.NewGuid()).Preview.Blocked.Contains("pending_trade"),
+                "A4 unpaid optimistic deck item is blocked before it can disappear from committed baseline");
+            host.Database.Items.Remove(8998);
+            // The unpaid parent is on shore; its committed child falls back onto the target hull.
+            host.Database.Items[8997]=new ItemRecord{ItemId=8997,PrefabIndex=1,Placement=ItemPlacementKind.WorldShore,UnpaidPurchase=true};
+            host.Database.Items[8996]=new ItemRecord{ItemId=8996,PrefabIndex=1,Placement=ItemPlacementKind.Container,ParentItemId=8997,
+                LastConfirmedKind=SupportAnchorKind.Vessel,LastConfirmedVesselId=vesselId,LastConfirmedPos=new Vector3(1,1,1)};
+            Assert(host.AdminRosterPrepare("vessels.quarantine",target,Guid.NewGuid()).Preview.Blocked.Contains("pending_trade"),
+                "A4 committed child released by omitted unpaid parent reaches target hull");
+            host.Database.Items.Remove(8997);host.Database.Items.Remove(8996);
+            var foreign=new ItemRecord{ItemId=itemId,PrefabIndex=1,Placement=ItemPlacementKind.VesselDeck,VesselId=vesselId,
+                OwnerPlayerId=foreignOwner,AccessMode=ItemAccessMode.Personal,LastConfirmedKind=SupportAnchorKind.Vessel,
+                LastConfirmedVesselId=vesselId,LastConfirmedPos=new Vector3(1,1,1)};
+            // Protocol 152's optimistic sale hides this row in the live collection but not in a checkpoint.
+            host.Database.Items[itemId]=new ItemRecord{ItemId=itemId,PrefabIndex=1,Placement=ItemPlacementKind.Tombstone,
+                BeforeSale=foreign,OwnerPlayerId=foreignOwner};
+            host.Database.NextItemId=itemId+1;
+            host.ExecuteAdminCommand("save");
+            var checkpoint=host.Checkpoints.CurrentGeneration; ulong watermark=host.Database.LastOperationId;
+            var raced=host.AdminRosterPrepare("vessels.quarantine",target,Guid.NewGuid());
+            Assert(raced.Preview.Blocked.Length!=0,"A4 pending sale is visible as a blocker even when live tombstone looks empty");
+            Assert(!host.AdminRosterApply(clean).Applied && vessel.StorageKind==0 &&
+                host.Checkpoints.CurrentGeneration==checkpoint && host.Database.LastOperationId==watermark,
+                "A4 stale clean preview cannot hide a checkpoint-restored foreign item or publish WAL/checkpoint");
+            Assert(EconomyEngine.FindAdminReceipt(host.Database,op.ToString("N"))==null,"A4 refusal has no receipt");
+        }
+        finally {host.SimulateCrashDispose();}
+        using(var reopen=new WorldServerHost(world,new NullTransport(),cfg))
+        {
+            Assert(reopen.Database.Vessels[vesselId].StorageKind==0 && reopen.Database.Items[itemId].Placement==ItemPlacementKind.VesselDeck &&
+                reopen.Database.Items[itemId].OwnerPlayerId==foreignOwner && reopen.Database.Items[itemId].VesselId==vesselId,
+                "A4 crash reopening restores foreign item on still-active hull");
+        }
+
+        string transferWorld=Path.Combine(root,"admin-roster-fallback");
+        using(var h=new WorldServerHost(transferWorld,new NullTransport(),new ServerConfig{WorldId="admin-roster-fallback",Port=0,CrewMode="solo_teams"}))
+        {
+            var db=h.Database;
+            var owner=db.GetOrCreatePlayer(Guid.NewGuid(),"Origin","");
+            var recipient=db.GetOrCreatePlayer(Guid.NewGuid(),"Recipient","");
+            var v=db.Vessels.Values.First();
+            v.OwnerCrewId=owner.CrewId;v.OriginalOwnerPlayerId=owner.PlayerId;
+            owner.SupportKind=SupportAnchorKind.Vessel;owner.SupportVesselId=v.VesselId;owner.SupportBoatIndex=v.BoatIndex;
+            db.Crews[owner.CrewId].OwnedVesselIds.Add(v.VesselId);
+            var fallback=new VesselRecord{VesselId=Guid.NewGuid(),BoatIndex=1000,PrefabIndex=10,OwnerCrewId=owner.CrewId,RealPos=new Vector3(70,0,70)};
+            db.Vessels[fallback.VesselId]=fallback;db.VesselByBoatIndex[fallback.BoatIndex]=fallback.VesselId;
+            db.Crews[owner.CrewId].OwnedVesselIds.Add(fallback.VesselId);
+            var t=AdminRosterWire.ReadTarget(AdminRosterWire.EncodeTarget(v.VesselId,v.Generation,crewId:recipient.CrewId));
+            var preview=h.AdminRosterPrepare("vessels.transfer",t,Guid.NewGuid());
+            Assert(preview.Preview.Blocked.Length==0 && preview.Preview.Impact.Contains(recipient.PlayerId.ToString("N")) &&
+                preview.Preview.Impact.Contains(fallback.VesselId.ToString("N")),
+                "A4 transfer preview discloses actual resolved owner and exact fallback vessel");
+            fallback.IsStored=true;
+            Assert(!h.AdminRosterApply(preview).Applied && v.OwnerCrewId==owner.CrewId &&
+                owner.SupportVesselId==v.VesselId,"A4 fallback transition invalidates transfer before displacement");
+        }
+        string lampWorld=Path.Combine(root,"admin-roster-native-lamp-fence");
+        using(var seed=new CheckpointWriter(lampWorld))
+        {
+            seed.AcquireWorldLock(); seed.CreateFreshDurableCommandLayout(DurableWorldFeatures.NativeLampSocketsV1);
+            seed.EnsureTemplate();
+            var db=WorldDatabase.CreateDefault("admin-roster-native-lamp-fence");
+            db.InitializeDurableCommandWorld(DurableWorldFeatures.NativeLampSocketsV1);
+            seed.WriteAdminBaseline(db.CloneSnapshot(),Array.Empty<OperationReceiptRecord>());
+        }
+        using(var lamp=new WorldServerHost(lampWorld,new NullTransport(),
+            new ServerConfig{WorldId="admin-roster-native-lamp-fence",RequireScopedAuthorityV1=true,DurableCommandWorld=true,Port=0},
+            prelockedCheckpoints:null,qualifyNativeLampLayoutForTests:true))
+        {
+            var boat=lamp.Database.AddStarterVessel(10,new Vector3(20,0,20));
+            var target=AdminRosterWire.ReadTarget(AdminRosterWire.EncodeTarget(boat.VesselId,boat.Generation));
+            ulong watermark=lamp.Database.LastOperationId;var generation=lamp.Checkpoints.CurrentGeneration;
+            var preview=lamp.AdminRosterPrepare("vessels.repair",target,Guid.NewGuid());
+            Assert(preview.Preview.Blocked.Any(b=>b.Contains("native lamp socket")) && !lamp.AdminRosterApply(preview).Applied &&
+                lamp.Database.LastOperationId==watermark && lamp.Checkpoints.CurrentGeneration==generation,
+                "A4 legacy mutation unavailable in native-layout world at preview, not after confirmation");
+        }
+    }
 }

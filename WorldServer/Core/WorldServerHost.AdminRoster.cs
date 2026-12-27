@@ -175,6 +175,14 @@ namespace SailwindCoop.WorldServer
             };
         }
 
+        private bool PendingTradeTouchesPlayer(Guid playerId)
+        {
+            if(!Database.Players.TryGetValue(playerId,out var p))return false;
+            return Database.Items.Values.Any(i=>i!=null && (i.UnpaidPurchase || i.BeforeSale!=null) &&
+                (i.HolderPlayerId==playerId || i.BeforeSale?.HolderPlayerId==playerId ||
+                 (p.BeltItemIds?.Contains(i.ItemId)??false)));
+        }
+
         internal AdminRosterPrepared AdminRosterPrepare(string action, AdminRosterTarget input, Guid operation)
         {
             var p=new AdminRosterPrepared{ Action=action, Operation=operation };
@@ -217,6 +225,8 @@ namespace SailwindCoop.WorldServer
             }
             else return RosterBlock(p,"unsupported online operation");
 
+            if(Database.RequiresNativeLampSockets)return RosterBlock(p,"native lamp socket layout: legacy admin mutation unavailable");
+            if(p.Action=="players.evacuate" && PendingTradeTouchesPlayer(t.Id)) return RosterBlock(p,"pending_trade");
             if(!RosterReceiptRoom())return RosterBlock(p,"checkpoint receipt capacity exhausted");
             Row reply=RunVesselAdmin(RosterLegacyRequest(p,"preview"));
             p.Fingerprint=Field(reply,"fingerprint");
@@ -232,11 +242,25 @@ namespace SailwindCoop.WorldServer
                 if(p.Preview.Confirmation.Length!=0)p.Preview.Impact+="\nWARNING: last active vessel";
                 if(action=="vessels.transfer")
                 {
+                    string resolvedOwner=Field(reply,"targetOwnerPlayerId");
                     p.Preview.Impact+="\nCrew "+t.CrewId.ToString("N")+
-                        "\nOwner "+(t.OwnerId==Guid.Empty?"resolve from crew":t.OwnerId.ToString("N"));
+                        "\nOwner "+(Guid.TryParse(resolvedOwner,out var resolved)&&resolved!=Guid.Empty?resolved.ToString("N"):"crew-owned (no personal owner)");
                 }
                 else if(action=="vessels.recover" || action=="vessels.restore")
                     p.Preview.Impact+="\nPort "+t.Port+" "+RosterText(Field(reply,"portName"),30);
+                int displaced=SimpleJson.GetInt(reply,"displacedOffline",0);
+                if(displaced>0)
+                {
+                    p.Preview.Impact+="\nDisplaced offline: "+displaced;
+                    string fallback=Field(reply,"fallbackVesselId");
+                    if(Guid.TryParse(fallback,out Guid fallbackId) && fallbackId!=Guid.Empty)
+                        p.Preview.Impact+="\nFallback hull "+fallbackId.ToString("N")+"\nBoat #"+SimpleJson.GetInt(reply,"fallbackBoat",0)+" deck anchor (0, 1.8, 0)";
+                    else
+                    {
+                        string N(string k)=>reply.TryGetValue(k,out var value)?Convert.ToString(value,System.Globalization.CultureInfo.InvariantCulture):"?";
+                        p.Preview.Impact+="\nShore fallback "+N("fallbackShoreX")+", "+N("fallbackShoreY")+", "+N("fallbackShoreZ");
+                    }
+                }
                 p.Preview.Impact+="\nItems: "+SimpleJson.GetInt(reply,"items",0)+
                     ", foreign: "+SimpleJson.GetInt(reply,"foreign",0)+
                     ", mission: "+SimpleJson.GetInt(reply,"missions",0)+
@@ -288,6 +312,8 @@ namespace SailwindCoop.WorldServer
                 }
             }
             else return Fail("unsupported online operation");
+            if(Database.RequiresNativeLampSockets) return Fail("native lamp socket layout: legacy admin mutation unavailable");
+            if(p.Action=="players.evacuate" && PendingTradeTouchesPlayer(t.Id)) return Fail("pending_trade");
             if(!RosterReceiptRoom())return Fail("checkpoint receipt capacity exhausted");
             Row current=RunVesselAdmin(RosterLegacyRequest(p,"preview"));
             if (RosterBlockers(current).Length!=0 || p.Fingerprint!=Field(current,"fingerprint"))
@@ -296,6 +322,8 @@ namespace SailwindCoop.WorldServer
             // published checkpoint; do not continue a transaction referring to unsaved records.
             if (WriteAndPruneCheckpoint(adminBaseline:true)==null) return Fail("checkpoint failed");
             if (RequiresStorageRecovery || IsDraining) return Fail("world unavailable");
+            if(Database.RequiresNativeLampSockets) return Fail("native lamp socket layout: legacy admin mutation unavailable");
+            if(p.Action=="players.evacuate" && PendingTradeTouchesPlayer(t.Id)) return Fail("pending_trade");
             if(!RosterReceiptRoom())return Fail("checkpoint receipt capacity exhausted");
             Row result=DispatchBuiltInAdminRpc(Database,this,Config,RosterLegacyRequest(p,"apply"),skipAdminBaseline:true);
             return result.ContainsKey("applied") ? new AdminRosterResult{Applied=true,Message="Committed."} :
@@ -307,7 +335,7 @@ namespace SailwindCoop.WorldServer
             // Existing WAL receipt key is a GUID, but workbench operations are scoped by actor and action.
             using (var hash=SHA256.Create())
             {
-                byte[] key=hash.ComputeHash(Encoding.UTF8.GetBytes("admin-roster-v1/"+session.PlayerId.ToString("N")+
+                byte[] key=hash.ComputeHash(Encoding.UTF8.GetBytes("admin-roster-v1/"+Database.WorldId+"/"+Database.WorldEpoch.ToString(System.Globalization.CultureInfo.InvariantCulture)+"/"+session.PlayerId.ToString("N")+
                     "/"+request.ActionId+"/"+request.OperationId.ToString("N")));
                 byte[] id=new byte[16]; Array.Copy(key,id,16); return new Guid(id);
             }
