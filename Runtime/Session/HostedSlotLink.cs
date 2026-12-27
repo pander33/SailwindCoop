@@ -73,6 +73,13 @@ namespace SailwindCoop.Runtime
 
         internal void Abandon() => State = HostedSlotState.Abandoned;
 
+        // Another playthrough begins in the slot: nothing of the hosted games before it belongs to it. The worlds themselves are not touched.
+        internal void StartOver()
+        {
+            State = HostedSlotState.Abandoned;
+            WrittenBackWorldId = Guid.Empty;
+        }
+
         internal void Forget(IEnumerable<Guid> removed)
         {
             var ids = new HashSet<Guid>(removed);

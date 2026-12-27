@@ -113,12 +113,10 @@ namespace SailwindCoop.WorldServer
             HostCrewMoney.Settle(old);
             if (!HostLeftBehind.TryRead(old, out Guid[] vessels, out uint[] items))
                 throw new InvalidDataException("The previous hosted world has no readable list of what was left in it.");
-            foreach (Guid id in vessels)
-                if (!old.Vessels.TryGetValue(id, out var vessel) || vessel == null)
-                    throw new InvalidDataException("A boat left in the previous hosted world is missing: " + id + ".");
-            foreach (uint id in items)
-                if (!old.Items.TryGetValue(id, out var item) || item == null || item.Placement == ItemPlacementKind.Tombstone)
-                    throw new InvalidDataException("An item left in the previous hosted world is missing: " + id + ".");
+            // The world can be played from the ordinary world list after its write-back. What was used up, sold or removed there
+            // since then is no reason to leave everything else behind.
+            vessels = Array.FindAll(vessels, id => old.Vessels.TryGetValue(id, out var vessel) && vessel != null);
+            items = Array.FindAll(items, id => old.Items.TryGetValue(id, out var item) && item != null && item.Placement != ItemPlacementKind.Tombstone);
             foreach (var crew in old.Crews.Values)
                 if (crew.IsGlobalSingleCrew)
                     throw new InvalidDataException("The previous hosted world uses one crew for everyone.");

@@ -18,6 +18,7 @@ internal static partial class Program
         Test("HostThisGame T11: rules 4-6 boats, numbers, moorings and place", TestCarryoverVessels);
         Test("HostThisGame T11: rule 7 items, parents, belts and hands", TestCarryoverItems);
         Test("HostThisGame T11: rule 7 things from a boat the owner no longer has", TestCarryoverLostBoat);
+        Test("HostThisGame T11: things used up, sold or removed since the write-back are skipped", TestCarryoverUsedUpThings);
         Test("HostThisGame T11: rules 8-10 houses, missions and positions", TestCarryoverHousesMissionsPlaces);
         Test("HostThisGame T11: conservation, references and equal results", TestCarryoverConservation);
         Test("HostThisGame T11: sidecar rows with item ids", TestCarryoverItemSidecars);
@@ -252,9 +253,6 @@ internal static partial class Program
         }
         Case("no readable list", (c, f) => c.Old.Sidecars.Remove(HostLeftBehind.SidecarKey));
         Case("no readable list", (c, f) => c.Old.Sidecars[HostLeftBehind.SidecarKey][8] ^= 1);
-        Case("item left", (c, f) => c.Old.Items.Remove(7));
-        Case("item left", (c, f) => c.Old.Items[7].Placement = ItemPlacementKind.Tombstone);
-        Case("boat left", (c, f) => c.Old.Vessels.Remove(c.Clone.VesselId));
         Case("storage layout", (c, f) => c.Old.Sidecars[DurableWorldLayout.FeatureSidecar] = DurableWorldLayout.Encode(
             DedicatedWorldProfile.RequiredFeatures & ~DurableWorldFeatures.DeckCharts));
         Case("another player", (c, f) => c.Old.Sidecars.Remove(HostCrewRecord.Key));
@@ -418,6 +416,34 @@ internal static partial class Program
         HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId);
         Assert(Now(4).ParentItemId == 0 && Now(5).ParentItemId == 0 && Now(6).ParentItemId == 0 &&
             Now(4).Placement == ItemPlacementKind.VesselDeck, "ring is opened");
+    }
+
+    // The world was played from the ordinary world list after its write-back: things on its list may be used up, sold or given back.
+    private static void TestCarryoverUsedUpThings()
+    {
+        var c = CreateCarryWorld();
+        var fresh = NextCarryGenesis(c.OwnerKey, c.Old);
+        int before = fresh.Items.Count;
+        HostLeftBehind.TryRead(c.Old, out Guid[] boats, out uint[] items);
+        c.Old.Items.Remove(7); // on the first guest's belt
+        c.Old.Items[4].Placement = ItemPlacementKind.Tombstone; // the crate which holds crate 5
+        c.Old.Items[13].Placement = ItemPlacementKind.Tombstone;
+        c.Old.Vessels.Remove(c.Clone.VesselId); // item 9 lay on it
+        c.Old.VesselByBoatIndex.Remove(c.Clone.BoatIndex);
+        c.HostCrew.OwnedVesselIds.Remove(c.Clone.VesselId);
+        var report = HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId);
+        Assert(report.Players == 3 && report.Vessels == boats.Length - 1 && report.Items == items.Length - 3 &&
+            fresh.Items.Count == before + items.Length - 3 && fresh.Items.Values.All(i => i.Placement != ItemPlacementKind.Tombstone),
+            "everything else comes: " + report.Vessels + " boats, " + report.Items + " items");
+        Assert(!fresh.Vessels.ContainsKey(c.Clone.VesselId) && fresh.Vessels.ContainsKey(c.FirstBoat.VesselId) &&
+            fresh.Players[c.First.PlayerId].BeltItemIds.All(id => id == 0u), "no boat and no belt entry without the thing itself");
+        var inner = fresh.Items.Values.Single(i => i.PrefabIndex == 7);
+        var crate = fresh.Items[inner.ParentItemId];
+        Assert(crate.PrefabIndex == 90 && crate.ParentItemId == 0u && crate.Placement == ItemPlacementKind.VesselDeck &&
+            fresh.Vessels.ContainsKey(crate.VesselId), "a crate whose own crate is gone lies on the deck");
+        var stranded = fresh.Items.Values.Single(i => i.PrefabIndex == 11);
+        Assert(stranded.VesselId == Guid.Empty && stranded.Placement == ItemPlacementKind.WorldShore && stranded.ParentItemId == 0u,
+            "a thing from a removed boat is ashore");
     }
 
     private static void TestCarryoverLostBoat()

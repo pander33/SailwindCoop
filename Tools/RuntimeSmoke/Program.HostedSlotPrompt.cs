@@ -144,6 +144,19 @@ internal static partial class Program
             type.GetMethod("AbandonForNewGame", AnyMember).Invoke(null, new object[] { f.ConfigPath, native, profile });
             Assert(State() == "Abandoned", "a new vanilla game takes the slot over");
 
+            // Saved and stopped, then a new game in the same slot: its next Host must not bring the friends of the old game.
+            Begin();
+            finished = api.Read(f.ConfigPath, number, profile);
+            api.Call(finished, "MarkPublishing", HostedSlotFixture.Digest(File.ReadAllBytes(f.Primary)));
+            api.Call(finished, "MarkPublished");
+            api.Call(finished, "Write", f.ConfigPath);
+            Guid Source() => api.Field<Guid>(api.Read(f.ConfigPath, number, profile), "WrittenBackWorldId");
+            Assert(Open() == null && Source() == cut.World, "an ordinary load keeps the friends");
+            type.GetMethod("AbandonForNewGame", AnyMember).Invoke(null, new object[] { f.ConfigPath, native, profile });
+            Assert(State() == "Abandoned" && Source() == Guid.Empty && Directory.Exists(cut.Destination) &&
+                api.Field<List<Guid>>(api.Read(f.ConfigPath, number, profile), "CreatedWorlds").Contains(cut.World),
+                "a new game after Save and stop kept the friends of the old one");
+
             Begin();
             using (File.Open(f.Primary, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                 Assert(Open() == null, "a slot which cannot be read loads as usual");
