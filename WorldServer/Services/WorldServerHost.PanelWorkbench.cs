@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Security.Cryptography;
 using SailwindCoop.Net;
 using UnityEngine;
 using Row = System.Collections.Generic.Dictionary<string, object>;
@@ -63,6 +64,7 @@ namespace SailwindCoop.WorldServer
             caps.Add("workbench.environment.v1");
             caps.Add("workbench.receipts.v1");
             if(PanelInspectWorld(out _))caps.Add("workbench.inspect.v2");
+            caps.Add("workbench.notice.v2");
         }
 
         private void EnsurePanelWorkbenchRun()
@@ -161,6 +163,12 @@ namespace SailwindCoop.WorldServer
             {
                 _panelWorkbenchBudgetAt = now;
                 _panelWorkbenchBudget = 0;
+                // Keep only transient unexpired notice preview text/state.
+                // Bounded cleanup piggybacks on the existing local RPC budget
+                // window, not a world tick or a new operation history.
+                foreach(var entry in _panelWorkbenchOperations.Values)
+                    if(entry.Action=="notice"&&now>=entry.ExpiresAt)
+                    { entry.PreparedState=null;entry.Preview=null; }
             }
             if (_panelWorkbenchBudget++ >= 12) return PanelWorkbenchError("busy");
             if (!PanelText(request, "mode", out string mode)) return PanelWorkbenchError("invalid");
@@ -304,6 +312,9 @@ namespace SailwindCoop.WorldServer
             string[] keys;
             byte[] payload;
             string confirm;
+            Guid noticeTarget=Guid.Empty;
+            bool noticeAll=false,noticeWarning=false;
+            string noticeText=null;
             if (action == "pause" && request.TryGetValue("paused", out object desired) && desired is bool pause)
             {
                 keys = new[] { "action", "runId", "operationId", "paused" };
@@ -315,6 +326,20 @@ namespace SailwindCoop.WorldServer
                 keys = new[] { "action", "runId", "operationId", "day", "hour" };
                 payload = AdminEnvironmentWire.Calendar(day, hour);
                 confirm = "ADVANCE";
+            }
+            else if(action=="notice"&&request.TryGetValue("all",out var allRaw)&&allRaw is bool all&&
+                request.TryGetValue("warning",out var warningRaw)&&warningRaw is bool warning&&
+                PanelText(request,"text",out noticeText)&&!string.IsNullOrWhiteSpace(noticeText)&&noticeText.Length<=64&&
+                AdminSupportWire.ValidText(noticeText)&&
+                (all?!request.ContainsKey("targetId")&&!warning:PanelGuid(request,"targetId",out noticeTarget)))
+            {
+                noticeAll=all;noticeWarning=warning;
+                keys=all?new[]{"action","runId","operationId","all","warning","text"}:
+                    new[]{"action","runId","operationId","all","warning","text","targetId"};
+                // Hash canonical wire intent for replay matching. No raw notice
+                // remains in the technical receipt after submit or expiry.
+                payload=SHA256.HashData(AdminSupportWire.Notice(noticeTarget,noticeText,noticeAll,noticeWarning));
+                confirm="SEND";
             }
             else return PanelWorkbenchError("invalid");
             string fingerprint = null, providedConfirm = null;
@@ -336,6 +361,7 @@ namespace SailwindCoop.WorldServer
                 if (now >= existing.ExpiresAt)
                 {
                     existing.PreparedState = null;
+                    if(action=="notice")existing.Preview=null;
                     return PanelWorkbenchError("expired", "Preview expired; no action taken.");
                 }
                 if (preview) return new Row(existing.Preview);
@@ -347,17 +373,23 @@ namespace SailwindCoop.WorldServer
                     "Action outcome is unknown; inspect current state before issuing a new operation.");
                 try
                 {
-                    var typed = new AdminWorkbenchRequest { ActionId = "env." + action, Payload = existing.Payload, Phase = AdminWorkbenchPhase.Apply };
-                    var reply = action == "pause" ? AdminApplyPause(null, typed, existing.PreparedState) :
-                        AdminApplyCalendar(null, typed, existing.PreparedState);
+                    AdminWorkbenchReply reply;
+                    if(action=="notice")reply=SupportPanelApplyNotice(existing.PreparedState);
+                    else
+                    {
+                        var typed = new AdminWorkbenchRequest { ActionId = "env." + action, Payload = existing.Payload, Phase = AdminWorkbenchPhase.Apply };
+                        reply = action == "pause" ? AdminApplyPause(null, typed, existing.PreparedState) :
+                            AdminApplyCalendar(null, typed, existing.PreparedState);
+                    }
                     existing.Terminal = PanelMutationReply(operation, reply.Code, reply.Message);
                 }
                 catch (Exception ex)
                 {
-                    EmitLog("[PanelWorkbench] local-panel action " + action + " outcome unknown: " + ex.GetType().Name);
+                    if(action!="notice")EmitLog("[PanelWorkbench] local-panel action " + action + " outcome unknown: " + ex.GetType().Name);
                 }
                 existing.PreparedState = null;
-                RecordPanelWorkbenchMutation(operation, action, (string)existing.Terminal["code"]);
+                if(action=="notice")existing.Preview=null;
+                else RecordPanelWorkbenchMutation(operation, action, (string)existing.Terminal["code"]);
                 return new Row(existing.Terminal);
             }
             if (!preview) return PanelWorkbenchError("unknown", "Preview or receipt unavailable. Do not retry an uncertain action.");
@@ -376,14 +408,26 @@ namespace SailwindCoop.WorldServer
             bool beforePaused;
             int beforeDay;
             float beforeHour;
+            int noticeRecipients=0;
+            string noticeName=null;
             lock (WalTx.SyncRoot)
             {
                 if (!PanelWorkbenchAvailable) return PanelWorkbenchError("busy");
                 beforePaused = _paused;
                 beforeDay = Database.GameDay;
                 beforeHour = Database.TimeOfDay;
-                var typed = new AdminWorkbenchRequest { ActionId = "env." + action, Payload = payload, Phase = AdminWorkbenchPhase.Prepare };
-                prepared = action == "pause" ? AdminPreparePause(null, typed) : AdminPrepareCalendar(null, typed);
+                if(action=="notice")
+                {
+                    var reply=SupportPanelPrepareNotice(noticeTarget,noticeAll,noticeWarning,noticeText,out object state);
+                    prepared=new AdminWorkbenchPrepared(reply,state);
+                    if(reply.Code==AdminWorkbenchCode.Prepared&&!SupportPanelNoticeDetails(state,out noticeRecipients,out noticeName))
+                        return PanelMutationReply(operation,AdminWorkbenchCode.Conflict,"Recipient preview unavailable.");
+                }
+                else
+                {
+                    var typed = new AdminWorkbenchRequest { ActionId = "env." + action, Payload = payload, Phase = AdminWorkbenchPhase.Prepare };
+                    prepared = action == "pause" ? AdminPreparePause(null, typed) : AdminPrepareCalendar(null, typed);
+                }
             }
             if (prepared.Reply.Code != AdminWorkbenchCode.Prepared)
                 return PanelMutationReply(operation, prepared.Reply.Code, prepared.Reply.Message);
@@ -402,6 +446,12 @@ namespace SailwindCoop.WorldServer
             result["beforeDay"] = beforeDay;
             result["beforeHour"] = beforeHour;
             if (action == "pause") result["paused"] = payload[0] == 1;
+            else if(action=="notice")
+            {
+                result["all"]=noticeAll;result["warning"]=noticeWarning;result["text"]=noticeText;
+                result["recipientCount"]=noticeRecipients;result["targetName"]=noticeName;
+                if(!noticeAll)result["targetId"]=noticeTarget.ToString("N");
+            }
             else
             {
                 AdminEnvironmentWire.TryCalendar(payload, out int targetDay, out float targetHour);

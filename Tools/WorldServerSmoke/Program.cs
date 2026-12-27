@@ -902,6 +902,7 @@ internal static partial class Program
             Test("Panel Workbench calendar explicit ABA fences offline freight deadline", () => TestPanelWorkbenchCalendarAba(tempRoot));
             Test("Panel Workbench LAB proof drift rejected before queued apply", () => TestPanelWorkbenchLabDrift(tempRoot));
             Test("Panel Workbench V2 exact inspection targets and redacted current state", () => TestPanelWorkbenchV2Inspect(tempRoot));
+            Test("Panel Workbench V2 notice exact audience and technical receipt only", () => TestPanelWorkbenchV2Notice(tempRoot));
             if (args.Contains("--vessel-admin-only")) return _failed == 0 ? 0 : 1;
             Test("Zero-Unity dependency audit and Crc32 / SteamJoinLink sanity", TestZeroUnityAndPrimitives);
             Test("IdentityStore secp256k1 Schnorr auth, tamper rejection, reload, and banlist", () => TestIdentity(tempRoot));
