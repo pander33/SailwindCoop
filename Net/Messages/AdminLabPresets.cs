@@ -11,6 +11,15 @@ namespace SailwindCoop.Net
         internal const string Oakum = "vanilla:oakum", Charts = "vanilla:chart-115";
         internal const byte Count = 3;
 
+        // Prefer the qualified LAB action. Older servers may expose only the
+        // legacy storm path, which must be clearly labelled unverified.
+        internal static string WeatherGuidePage(Func<string,bool> hasAction)
+        {
+            if (hasAction == null) return null;
+            if (hasAction(AdminWeatherWire.Read) && hasAction(AdminWeatherWire.VerifiedStorm)) return AdminWeatherWire.Read;
+            if (hasAction("env.status") && hasAction("env.storm")) return "env.status";
+            return null;
+        }
         internal static AdminSpawnCatalogEntry Find(AdminSpawnCatalogEntry[] rows, string key)
         {
             if (key != Oakum && key != Charts || rows == null) return null;

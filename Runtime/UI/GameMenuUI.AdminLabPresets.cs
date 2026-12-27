@@ -103,7 +103,14 @@ namespace SailwindCoop.Runtime
                     () => OpenLabItemPreset(selected), available));
             }
             entries.Add(AdminEntry("Two boats / test crew...", "vessels.spawn", () => ShowLabPresetGuide(1)));
-            entries.Add(AdminEntry("Native weather test...", "env.status", () => ShowLabPresetGuide(2)));
+            string weatherPage = AdminLabPresets.WeatherGuidePage(_coop.Dedicated.AdminWorkbench.HasAction);
+            if (weatherPage != null)
+            {
+                bool verified = weatherPage == AdminWeatherWire.Read;
+                entries.Add(AdminEntry(verified ? "Verified weather test..." : "Legacy storm test (unverified)...",
+                    verified ? AdminWeatherWire.VerifiedStorm : "env.storm", () => ShowLabPresetGuide(2)));
+            }
+            else entries.Add(new Entry("Weather test unavailable", null, false));
             entries.Add(AdminEntry("Second player / late join...", "players.list", () => ShowLabPresetGuide(3)));
             entries.Add(AdminEntry("Fresh LAB / reset instructions", AdminLabPresets.Action, () => ShowLabPresetGuide(4)));
             entries.Add(AdminEntry("Refresh item qualification", AdminLabPresets.Action, () => { QueryAdminLabPresets(); Refresh(); }, _labPresetQuery == Guid.Empty));
@@ -129,8 +136,20 @@ namespace SailwindCoop.Runtime
                     primary = AdminEntry("Open players & vessels", "vessels.spawn", () => OpenLabPresetTool("players.list"));
                     return "Two actual test clients with crews.\nSelect a player, surveyed port and native hull.\nConfirm one vessel per crew at clear berths.\nVerify each client can steer its own vessel.";
                 case 2:
-                    primary = AdminEntry("Open world conditions", "env.status", () => OpenLabPresetTool("env.status"));
-                    return "Connect a qualified simulation leader.\nRequest native storm; verify the visual effect.\nA server receipt does not prove client weather.";
+                {
+                    string page = AdminLabPresets.WeatherGuidePage(_coop.Dedicated.AdminWorkbench.HasAction);
+                    if (page == AdminWeatherWire.Read)
+                    {
+                        primary = AdminEntry("Open Weather", AdminWeatherWire.VerifiedStorm, () => OpenLabPresetTool(AdminWeatherWire.Read));
+                        return "Connect a qualified vanilla simulation leader.\nRead weather, then request the verified LAB storm.\nCheck its original receipt and both client views.";
+                    }
+                    if (page == "env.status")
+                    {
+                        primary = AdminEntry("Open legacy world conditions", "env.storm", () => OpenLabPresetTool("env.status"));
+                        return "Legacy server: no qualified storm acknowledgement.\nRequest only in this LAB. Inspect the visual effect.\nA server receipt does not prove client weather.";
+                    }
+                    return "No storm test action is available in this LAB.";
+                }
                 case 3:
                     primary = AdminEntry("Open players & vessels", "players.list", () => OpenLabPresetTool("players.list"));
                     return "Spawn a shore setup, then connect a test guest.\nExpect the committed items on both screens.\nFor separate bubbles, sail over 3 km apart.\nCheck separate simulation, then regroup.";

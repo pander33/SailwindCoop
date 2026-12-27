@@ -47,6 +47,13 @@ internal static partial class Program
 
     private static void TestAdminLabPresetsInputAndPreview()
     {
+        string Page(params string[] actions) => AdminLabPresets.WeatherGuidePage(actions.Contains);
+        Assert(Page(AdminWeatherWire.Read, AdminWeatherWire.VerifiedStorm, "env.status", "env.storm") == AdminWeatherWire.Read,
+            "verified weather guide takes priority when both commands are present");
+        Assert(Page("env.status", "env.storm") == "env.status", "older compatible server keeps labelled legacy guide");
+        Assert(Page(AdminWeatherWire.Read) == null && Page(AdminWeatherWire.VerifiedStorm) == null &&
+            Page("env.status") == null && Page("env.storm") == null,
+            "a partial/read-only capability never advertises a weather test");
         var row = new AdminSpawnCatalogEntry { Key = AdminLabPresets.Oakum, Provider = "vanilla", Kind = AdminSpawnKind.Item, NativeId = NativeCaulkCatalog.OakumPrefab };
         var input = AdminLabPresets.Input(row);
         Assert(input != null && input.Key == row.Key && input.Owner == AdminSpawnOwner.Public && input.Count == 3,
