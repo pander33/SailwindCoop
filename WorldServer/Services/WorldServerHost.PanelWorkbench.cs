@@ -1,0 +1,414 @@
+#if HEADLESS_SERVER
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using SailwindCoop.Net;
+using UnityEngine;
+using Row = System.Collections.Generic.Dictionary<string, object>;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed partial class WorldServerHost
+    {
+        // This is the dedicated server's local stdin/file RPC principal, not a game
+        // player's identity. No packet route, game actor, raw console or plugin dispatch.
+        // Called only on the server thread by DedicatedServerApp. A new process/world
+        // gets a fresh run, and session-only receipts never claim durable publication.
+        private const int PanelWorkbenchMaxOperations = 2048, PanelWorkbenchMaxAudit = 128;
+        private const long PanelWorkbenchPreviewMs = 60000;
+        private Guid _panelWorkbenchRun;
+        private string _panelWorkbenchWorld;
+        private ulong _panelWorkbenchEpoch;
+        private long _panelWorkbenchBudgetAt;
+        private int _panelWorkbenchBudget;
+        private readonly Dictionary<Guid, PanelWorkbenchOperation> _panelWorkbenchOperations = new Dictionary<Guid, PanelWorkbenchOperation>();
+        private readonly Queue<Row> _panelWorkbenchAudit = new Queue<Row>();
+
+        private sealed class PanelWorkbenchOperation
+        {
+            internal string Action, Fingerprint, Confirm;
+            internal byte[] Payload;
+            internal object PreparedState;
+            internal long ExpiresAt;
+            internal Row Preview, Terminal;
+        }
+
+        private bool PanelWorkbenchAvailable => !_disposed && !_offlineMaintenanceMode &&
+            !PreparingStop && !IsDraining && _finalDrainPhase == FinalDrainPhase.NotStarted &&
+            !RequiresStorageRecovery && !Wal.HasOpenFrame;
+
+        private void AddPanelWorkbenchCapabilities(Row status)
+        {
+            if (!PanelWorkbenchAvailable || !(status["worldAdminCapabilities"] is List<string> caps)) return;
+            caps.Add("workbench.status.v1");
+            caps.Add("workbench.map.v1");
+            caps.Add("workbench.environment.v1");
+            caps.Add("workbench.receipts.v1");
+        }
+
+        private void EnsurePanelWorkbenchRun()
+        {
+            if (_panelWorkbenchRun != Guid.Empty && Database.WorldId == _panelWorkbenchWorld &&
+                Database.WorldEpoch == _panelWorkbenchEpoch) return;
+            _panelWorkbenchRun = Guid.NewGuid();
+            _panelWorkbenchWorld = Database.WorldId;
+            _panelWorkbenchEpoch = Database.WorldEpoch;
+            _panelWorkbenchOperations.Clear();
+            _panelWorkbenchAudit.Clear();
+        }
+
+        private Row PanelWorkbenchScope()
+            => new Row
+            {
+                ["world"] = Database.WorldId,
+                ["worldEpoch"] = Database.WorldEpoch.ToString(CultureInfo.InvariantCulture),
+                ["runId"] = _panelWorkbenchRun.ToString("N"),
+            };
+
+        private Row PanelWorkbenchError(string code, string message = null)
+        {
+            var row = PanelWorkbenchScope();
+            row["error"] = code;
+            row["code"] = code;
+            if (!string.IsNullOrEmpty(message)) row["message"] = message;
+            return row;
+        }
+
+        private static bool PanelFields(Row request, params string[] extra)
+        {
+            if (request == null || !PanelInt(request, "version", 1, 1, out _) ||
+                !PanelText(request, "entity", out string entity) || entity != "workbench") return false;
+            foreach (string key in request.Keys)
+                if (key != "version" && key != "entity" && key != "mode" && !extra.Contains(key, StringComparer.Ordinal))
+                    return false;
+            return true;
+        }
+
+        private static bool PanelText(Row request, string key, out string value)
+        {
+            value = null;
+            if (!request.TryGetValue(key, out object raw) || !(raw is string text) || text.Length > 128) return false;
+            value = text;
+            return true;
+        }
+
+        private static bool PanelGuid(Row request, string key, out Guid value)
+        {
+            value = Guid.Empty;
+            return PanelText(request, key, out string text) && Guid.TryParseExact(text, "N", out value) && value != Guid.Empty;
+        }
+
+        private static bool PanelInt(Row request, string key, int min, int max, out int value)
+        {
+            value = 0;
+            if (!request.TryGetValue(key, out object raw)) return false;
+            long number;
+            if (raw is long l) number = l;
+            else if (raw is int i) number = i;
+            else return false;
+            if (number < min || number > max) return false;
+            value = (int)number;
+            return true;
+        }
+
+        private static bool PanelHour(Row request, out float value)
+        {
+            value = 0;
+            if (!request.TryGetValue("hour", out object raw)) return false;
+            double number;
+            if (raw is double d) number = d;
+            else if (raw is float f) number = f;
+            else if (raw is long l) number = l;
+            else if (raw is int i) number = i;
+            else return false;
+            if (double.IsNaN(number) || double.IsInfinity(number) || number < 0 || number >= 24) return false;
+            value = (float)number;
+            return value >= 0 && value < 24;
+        }
+
+        private static bool PanelPage(Row request, out int offset, out int limit)
+        {
+            offset = 0; limit = 25;
+            return (!request.ContainsKey("offset") || PanelInt(request, "offset", 0, 1000000, out offset)) &&
+                (!request.ContainsKey("limit") || PanelInt(request, "limit", 1, 50, out limit));
+        }
+
+        private Row RunPanelWorkbench(Row request)
+        {
+            if (!PanelWorkbenchAvailable) return AdminError("busy");
+            EnsurePanelWorkbenchRun();
+            long now = ClockMs;
+            if (now - _panelWorkbenchBudgetAt >= 1000)
+            {
+                _panelWorkbenchBudgetAt = now;
+                _panelWorkbenchBudget = 0;
+            }
+            if (_panelWorkbenchBudget++ >= 12) return PanelWorkbenchError("busy");
+            if (!PanelText(request, "mode", out string mode)) return PanelWorkbenchError("invalid");
+            switch (mode)
+            {
+                case "status":
+                    if (!PanelFields(request)) return PanelWorkbenchError("invalid");
+                    lock (WalTx.SyncRoot) return PanelWorkbenchAvailable ? PanelWorkbenchStatus() : PanelWorkbenchError("busy");
+                case "list":
+                    if (!PanelText(request, "action", out string action) || !PanelPage(request, out int offset, out int limit))
+                        return PanelWorkbenchError("invalid");
+                    if (action == "audit" && PanelFields(request, "action", "offset", "limit"))
+                        return PanelWorkbenchPage(_panelWorkbenchAudit.Reverse().Skip(offset).Take(limit).Select(x => new Row(x)).ToList(), _panelWorkbenchAudit.Count);
+                    if (action == "map" && PanelFields(request, "action", "kind", "offset", "limit") && PanelText(request, "kind", out string kind))
+                        lock (WalTx.SyncRoot) return PanelWorkbenchAvailable ? PanelWorkbenchMap(kind, offset, limit) : PanelWorkbenchError("busy");
+                    return PanelWorkbenchError("invalid");
+                case "preview":
+                case "apply":
+                    return RunPanelWorkbenchMutation(request, mode == "preview", now);
+                case "operation":
+                    if (!PanelFields(request, "runId", "operationId") || !PanelGuid(request, "runId", out Guid run) ||
+                        !PanelGuid(request, "operationId", out Guid op)) return PanelWorkbenchError("invalid");
+                    if (run != _panelWorkbenchRun || !_panelWorkbenchOperations.TryGetValue(op, out var prepared))
+                        return PanelWorkbenchError("unknown", "Session receipt unavailable; inspect the world. Do not retry an uncertain operation.");
+                    if (prepared.Terminal != null) return new Row(prepared.Terminal);
+                    return PanelWorkbenchError(now >= prepared.ExpiresAt ? "expired" : "pending",
+                        "Preview only; no action confirmed.");
+                default:
+                    return PanelWorkbenchError("unsupported");
+            }
+        }
+
+        private Row PanelWorkbenchStatus()
+        {
+            Row row = PanelWorkbenchScope();
+            row["paused"] = _paused;
+            row["pauseRevision"] = _pauseRevision;
+            row["gameDay"] = Database.GameDay;
+            row["timeOfDay"] = Database.TimeOfDay;
+            row["sleepWarp"] = _serverSleepWarpActive;
+            row["marketContinuation"] = ModCompat?.HasNativeMarketContinuation == true;
+            row["checkpointGeneration"] = Checkpoints.CurrentGeneration;
+            row["serverTick"] = Database.ServerTick;
+            row["players"] = PlayingCount;
+            row["connected"] = _sessionsById.Count;
+            row["bubbles"] = Clusterer.CurrentBubbles.Count;
+            row["vessels"] = Database.Vessels.Count;
+            row["items"] = Database.Items.Count;
+            var diagnostic = AdminReadDiagnostic(null, new AdminWorkbenchRequest());
+            if (diagnostic.Code == AdminWorkbenchCode.Ok && AdminEnvironmentWire.TryReadDiagnostic(diagnostic.Payload, out var sample))
+                row["diagnostics"] = new Row
+                {
+                    ["capturedUtcMs"] = sample.CapturedUtcMs,
+                    ["tickSamples"] = sample.TickSamples, ["tickP95Ms"] = sample.TickP95Ms, ["tickP99Ms"] = sample.TickP99Ms,
+                    ["pollGapMaxMs"] = sample.PollGapMaxMs, ["checkpointBlockedMaxMs"] = sample.CheckpointBlockedMaxMs,
+                    ["joinSamples"] = sample.JoinSamples, ["joinP95Ms"] = sample.JoinP95Ms, ["catchUpMessages"] = sample.CatchUpMessages
+                };
+            return row;
+        }
+
+        private Row PanelWorkbenchPage(List<Row> rows, int total)
+        {
+            Row result = PanelWorkbenchScope();
+            result["rows"] = rows;
+            result["total"] = total;
+            result["stampMs"] = Math.Max(0, CurrentLogicMs());
+            return result;
+        }
+
+        private static Row PanelMapRow(string kind, string id, string name, Vector3 pos, bool live, uint bubbleId, uint epoch)
+            => new Row
+            {
+                ["kind"] = kind, ["id"] = id, ["name"] = AdminObservationWire.BoundName(name ?? ""),
+                ["x"] = pos.x, ["y"] = pos.y, ["z"] = pos.z, ["source"] = live ? "live" : "lastKnown",
+                ["bubbleId"] = bubbleId, ["epoch"] = epoch
+            };
+
+        private Row PanelWorkbenchMap(string kind, int offset, int limit)
+        {
+            var rows = new List<Row>(limit);
+            int total = 0;
+            long now = Math.Max(0, CurrentLogicMs());
+            bool InPage() { int index = total++; return index >= offset && rows.Count < limit; }
+            switch (kind)
+            {
+                case "player":
+                    foreach (var s in _sessionsByNetId.Values.OrderBy(x => x.NetId))
+                    {
+                        if (s.Stage != PeerJoinStage.Playing || s.NetId <= 1 || s.PlayerId == Guid.Empty || !IsReasonablePos(s.Routing.RealPos)) continue;
+                        if (!InPage()) continue;
+                        bool live = s.HasMirrorPose && s.MirrorPoseAt <= now && now - s.MirrorPoseAt <= 5000 &&
+                            s.MirrorPoseBubble == s.Routing.BubbleId && s.MirrorPoseEpoch == s.Routing.BubbleEpoch && s.Routing.BubbleId != 0;
+                        Row row = PanelMapRow(kind, s.PlayerId.ToString("N"), s.PlayerName, s.Routing.RealPos, live, s.Routing.BubbleId, s.Routing.BubbleEpoch);
+                        row["netId"] = s.NetId;
+                        rows.Add(row);
+                    }
+                    break;
+                case "vessel":
+                    foreach (var vessel in Database.Vessels.Values.Where(ValidObservationVessel).OrderBy(x => x.BoatIndex))
+                    {
+                        if (!InPage()) continue;
+                        uint epoch = 0;
+                        bool live = Clusterer.CurrentBubbles.TryGetValue(vessel.AssignedBubbleId, out ActiveBubble bubble) &&
+                            bubble.SimulatedBoatIndices.Contains(vessel.BoatIndex);
+                        if (live) epoch = bubble.BubbleEpoch;
+                        Row row = PanelMapRow(kind, vessel.VesselId.ToString("N"), string.IsNullOrEmpty(vessel.CustomName) ?
+                            "Vessel #" + vessel.BoatIndex : vessel.CustomName, vessel.RealPos, live, vessel.AssignedBubbleId, epoch);
+                        row["boat"] = vessel.BoatIndex;
+                        row["generation"] = vessel.Generation;
+                        rows.Add(row);
+                    }
+                    break;
+                case "bubble":
+                    foreach (var bubble in Clusterer.CurrentBubbles.Values.OrderBy(x => x.BubbleId))
+                    {
+                        if (bubble.BubbleId == 0 || bubble.BubbleEpoch == 0 || !IsReasonablePos(bubble.Centroid)) continue;
+                        if (!InPage()) continue;
+                        Row row = PanelMapRow(kind, bubble.BubbleId.ToString(CultureInfo.InvariantCulture), "Bubble #" + bubble.BubbleId,
+                            bubble.Centroid, true, bubble.BubbleId, bubble.BubbleEpoch);
+                        row["leader"] = bubble.LeaderNetId;
+                        row["count"] = bubble.MemberNetIds.Count;
+                        rows.Add(row);
+                    }
+                    break;
+                default: return PanelWorkbenchError("invalid");
+            }
+            return PanelWorkbenchPage(rows, total);
+        }
+
+        private Row RunPanelWorkbenchMutation(Row request, bool preview, long now)
+        {
+            if (!PanelGuid(request, "runId", out Guid run) || !PanelGuid(request, "operationId", out Guid operation) ||
+                !PanelText(request, "action", out string action)) return PanelWorkbenchError("invalid");
+            if (run != _panelWorkbenchRun) return PanelWorkbenchError(preview ? "conflict" : "unknown", "The world workbench run changed.");
+            string[] keys;
+            byte[] payload;
+            string confirm;
+            if (action == "pause" && request.TryGetValue("paused", out object desired) && desired is bool pause)
+            {
+                keys = new[] { "action", "runId", "operationId", "paused" };
+                payload = new[] { (byte)(pause ? 1 : 0) };
+                confirm = pause ? "PAUSE" : "RESUME";
+            }
+            else if (action == "calendar" && PanelInt(request, "day", 1, int.MaxValue - 1, out int day) && PanelHour(request, out float hour))
+            {
+                keys = new[] { "action", "runId", "operationId", "day", "hour" };
+                payload = AdminEnvironmentWire.Calendar(day, hour);
+                confirm = "ADVANCE";
+            }
+            else return PanelWorkbenchError("invalid");
+            string fingerprint = null, providedConfirm = null;
+            if (!preview)
+            {
+                keys = keys.Concat(new[] { "fingerprint", "confirm" }).ToArray();
+                if (!PanelText(request, "fingerprint", out fingerprint) || !PanelText(request, "confirm", out providedConfirm))
+                    return PanelWorkbenchError("invalid");
+            }
+            if (!PanelFields(request, keys)) return PanelWorkbenchError("invalid");
+
+            if (_panelWorkbenchOperations.TryGetValue(operation, out PanelWorkbenchOperation existing))
+            {
+                if (existing.Action != action || !existing.Payload.SequenceEqual(payload))
+                    return PanelWorkbenchError("conflict", "Operation ID already has a different intent.");
+                if (!preview && (existing.Fingerprint != fingerprint || existing.Confirm != providedConfirm))
+                    return PanelWorkbenchError("conflict", "Exact preview and confirmation are required.");
+                if (existing.Terminal != null) return new Row(existing.Terminal);
+                if (now >= existing.ExpiresAt)
+                {
+                    existing.PreparedState = null;
+                    return PanelWorkbenchError("expired", "Preview expired; no action taken.");
+                }
+                if (preview) return new Row(existing.Preview);
+
+                // Mark before calling the shared domain kernel: an exception or
+                // re-entrant publication may happen after a committed side effect.
+                existing.Terminal = PanelMutationReply(operation, AdminWorkbenchCode.Unknown,
+                    "Action outcome is unknown; inspect current state before issuing a new operation.");
+                try
+                {
+                    var typed = new AdminWorkbenchRequest { ActionId = "env." + action, Payload = existing.Payload, Phase = AdminWorkbenchPhase.Apply };
+                    var reply = action == "pause" ? AdminApplyPause(null, typed, existing.PreparedState) :
+                        AdminApplyCalendar(null, typed, existing.PreparedState);
+                    existing.Terminal = PanelMutationReply(operation, reply.Code, reply.Message);
+                }
+                catch (Exception ex)
+                {
+                    EmitLog("[PanelWorkbench] local-panel action " + action + " outcome unknown: " + ex.GetType().Name);
+                }
+                existing.PreparedState = null;
+                RecordPanelWorkbenchMutation(operation, action, (string)existing.Terminal["code"]);
+                return new Row(existing.Terminal);
+            }
+            if (!preview) return PanelWorkbenchError("unknown", "Preview or receipt unavailable. Do not retry an uncertain action.");
+            if (_panelWorkbenchOperations.Count >= PanelWorkbenchMaxOperations)
+            {
+                // Never evict active previews. Once all are terminal/expired rotate
+                // the entire namespace. Old captures cannot pass with the original
+                // run even if an operation ID is reused in a new explicit preview.
+                if (_panelWorkbenchOperations.Values.Any(x => x.Terminal == null && now < x.ExpiresAt))
+                    return PanelWorkbenchError("busy", "Too many pending previews.");
+                _panelWorkbenchRun = Guid.NewGuid();
+                _panelWorkbenchOperations.Clear();
+                return PanelWorkbenchError("conflict", "Receipt window rotated. Refresh; prior run receipts are unavailable.");
+            }
+            AdminWorkbenchPrepared prepared;
+            lock (WalTx.SyncRoot)
+            {
+                if (!PanelWorkbenchAvailable) return PanelWorkbenchError("busy");
+                var typed = new AdminWorkbenchRequest { ActionId = "env." + action, Payload = payload, Phase = AdminWorkbenchPhase.Prepare };
+                prepared = action == "pause" ? AdminPreparePause(null, typed) : AdminPrepareCalendar(null, typed);
+            }
+            if (prepared.Reply.Code != AdminWorkbenchCode.Prepared)
+                return PanelMutationReply(operation, prepared.Reply.Code, prepared.Reply.Message);
+
+            // The token is an opaque nonce attached to immutable server-side state,
+            // not a user-provided hash or a promise to execute after restart.
+            fingerprint = Guid.NewGuid().ToString("N");
+            Row result = PanelMutationReply(operation, AdminWorkbenchCode.Prepared, prepared.Reply.Message);
+            result["fingerprint"] = fingerprint;
+            result["blocked"] = Array.Empty<string>();
+            result["confirmText"] = confirm;
+            result["expiresInMs"] = PanelWorkbenchPreviewMs;
+            result["receiptDurability"] = "runOnly";
+            result["action"] = action;
+            if (action == "pause") result["paused"] = payload[0] == 1;
+            else
+            {
+                AdminEnvironmentWire.TryCalendar(payload, out int targetDay, out float targetHour);
+                result["day"] = targetDay; result["hour"] = targetHour;
+            }
+            _panelWorkbenchOperations.Add(operation, new PanelWorkbenchOperation
+            {
+                Action = action, Payload = payload, Fingerprint = fingerprint, Confirm = confirm,
+                PreparedState = prepared.State, ExpiresAt = now + PanelWorkbenchPreviewMs, Preview = result
+            });
+            return new Row(result);
+        }
+
+        private Row PanelMutationReply(Guid operation, AdminWorkbenchCode code, string message)
+        {
+            Row row = PanelWorkbenchScope();
+            string name = code.ToString().ToLowerInvariant();
+            row["code"] = name;
+            row["operationId"] = operation.ToString("N");
+            row["message"] = message ?? "";
+            row["receiptDurability"] = "runOnly";
+            if (code == AdminWorkbenchCode.Applied) row["applied"] = true;
+            else if (code != AdminWorkbenchCode.Prepared) row["error"] = name;
+            row["paused"] = _paused;
+            row["pauseRevision"] = _pauseRevision;
+            row["gameDay"] = Database.GameDay;
+            row["timeOfDay"] = Database.TimeOfDay;
+            return row;
+        }
+
+        private void RecordPanelWorkbenchMutation(Guid operation, string action, string code)
+        {
+            if (_panelWorkbenchAudit.Count >= PanelWorkbenchMaxAudit) _panelWorkbenchAudit.Dequeue();
+            _panelWorkbenchAudit.Enqueue(new Row
+            {
+                ["principal"] = "local-panel", ["runId"] = _panelWorkbenchRun.ToString("N"),
+                ["operationId"] = operation.ToString("N"), ["action"] = action, ["code"] = code,
+                ["utcMs"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            });
+            EmitLog("[PanelWorkbench] local-panel " + action + " " + operation.ToString("N") + " " + code);
+        }
+    }
+}
+#endif

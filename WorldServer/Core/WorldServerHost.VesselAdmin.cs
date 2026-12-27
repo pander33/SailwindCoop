@@ -74,6 +74,7 @@ namespace SailwindCoop.WorldServer
 
         internal static Row OfflineVesselAdmin(string world, ServerConfig cfg, Row request)
         {
+            if (string.Equals(Field(request, "entity").Trim(), "workbench", StringComparison.OrdinalIgnoreCase)) return AdminError("unsupported");
             if (!Directory.Exists(world)) return AdminError("missingWorld");
             string mode = Field(request, "mode");
             if (mode != "apply")
@@ -121,6 +122,16 @@ namespace SailwindCoop.WorldServer
             string entity = Field(request, "entity").Trim().ToLowerInvariant();
             string action = Field(request, "action").Trim();
 
+            // The dedicated local panel workbench never falls through to a generic
+            // built-in mode, plugin or legacy command. It has no offline or game route.
+            if (entity == "workbench")
+            {
+#if HEADLESS_SERVER
+                return RunPanelWorkbench(request);
+#else
+                return AdminError("unsupported");
+#endif
+            }
             // A1: Route built-in entities and modes BEFORE custom plugin RPC handlers so no plugin can shadow them.
             if (mode == "checkpoint")
                 return DispatchBuiltInAdminRpc(Database, this, Config, request);

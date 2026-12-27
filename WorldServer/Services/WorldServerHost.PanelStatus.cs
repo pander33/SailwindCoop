@@ -85,6 +85,7 @@ namespace SailwindCoop.WorldServer
                 pinnedMods,
                 BuildLoadedServerPluginsStatus());
 #if HEADLESS_SERVER
+            AddPanelWorkbenchCapabilities(payload);
             var performance = Storage.Performance.ToStatus();
             Storage.Wal.AppendPerformanceStatus(performance);
             AppendNpcCacheStatus(performance, CurrentLogicMs());
