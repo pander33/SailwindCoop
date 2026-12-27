@@ -174,6 +174,7 @@ internal static partial class Program
         Test("Dedicated world epoch guards in-place reconnect and Steam lobby version", () => VerifyDedicatedWorldEpoch(dir));
         Test("Embedded owner start and flush guardrails", () => VerifyEmbeddedStartAndFlush(dir));
         Test("Dedicated UI review: admin reply matching and Steam friend routing", TestDedicatedUiReview);
+        Test("Admin Environment submitted receipt fence", TestAdminEnvironmentReceiptFence);
         Test("M2 vessel and player sync consume the client session clock and registry", VerifyM2VesselPlayerDependencies);
         Test("Game client uses the encrypted login", VerifySecureClientLogin);
         Test("Known server keys", TestKnownServerKeys);

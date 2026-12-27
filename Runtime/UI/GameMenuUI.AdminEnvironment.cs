@@ -13,7 +13,9 @@ namespace SailwindCoop.Runtime
         private AdminDiagnosticSnapshot _adminDiag;
         private AdminWorkbenchRequest _adminEnvPending;
         private AdminWorkbenchReply _adminEnvPreview;
-        private AdminWorkbenchRequest _adminEnvReceipt;
+        private readonly AdminEnvironmentReceiptBook _adminEnvReceipts = new AdminEnvironmentReceiptBook();
+        private AdminEnvironmentReceiptBook.Scope _adminEnvPendingScope;
+        private bool _adminEnvReceiptReview, _adminEnvFenceBroken;
         private string _adminEnvMessage;
         private float _adminEnvSentAt, _adminDiagReceivedAt;
         private Guid _adminDiagRun;
@@ -30,16 +32,38 @@ namespace SailwindCoop.Runtime
             pages.Add(new AdminPage("LAB recipes", "diag.recipe", BuildAdminRecipes, ResetAdminEnvironment, back: BackAdminEnvironment));
         }
 
+        private AdminEnvironmentReceiptBook.Scope AdminEnvironmentScope()
+        {
+            var session = _coop.Dedicated;
+            return session == null ? default : new AdminEnvironmentReceiptBook.Scope(session.WorldId, session.PlayerId);
+        }
+
+        private AdminEnvironmentReceiptBook.Receipt CurrentAdminEnvironmentReceipt() => _adminEnvReceipts.Get(AdminEnvironmentScope());
+
         private void ResetAdminEnvironment()
         {
-            _adminEnv = null; _adminDiag = null; _adminEnvPending = null; _adminEnvPreview = null; _adminEnvReceipt = null;
+            // The preview and pending transport request belong to this particular native UI visit.
+            // A submitted Apply may already have changed the world; its opaque operation/run and
+            // outcome are retained in the process-local world/actor receipt book.
+            _adminEnv = null; _adminDiag = null; _adminEnvPending = null; _adminEnvPreview = null;
+            _adminEnvPendingScope = default; _adminEnvReceiptReview = false;
             _adminEnvMessage = ""; _adminDiagRun = Guid.Empty; _adminDiagPage = 0; _adminDiagMarkPage = 0; _adminDiagMarks = false; _adminDiagChooseMark = false;
         }
 
         private bool BackAdminEnvironment()
         {
+            if (_adminEnvReceiptReview)
+            {
+                _adminEnvReceiptReview = false;
+                if (_adminEnvPending?.Phase == AdminWorkbenchPhase.Query)
+                { _adminEnvPending = null; _adminEnvPendingScope = default; }
+                _adminEnvMessage = "";
+                return true;
+            }
             if (_adminEnvPreview != null)
-            { _adminEnvPreview = null; _adminEnvReceipt = null; _adminEnvMessage = "Preview discarded."; return true; }
+            { _adminEnvPreview = null; _adminEnvMessage = "Preview discarded."; return true; }
+            // Back may leave the page (even during Apply), but never dismisses a receipt.
+            if (CurrentAdminEnvironmentReceipt() != null) return false;
             if (_adminDiagMarks || _adminDiagChooseMark)
             { _adminDiagMarks = _adminDiagChooseMark = false; _adminDiagPage = 0; return true; }
             if (_adminEnvMessage?.Length > 0) { _adminEnvMessage = ""; return true; }
@@ -49,23 +73,51 @@ namespace SailwindCoop.Runtime
         private bool SendAdminEnvironment(AdminWorkbenchRequest req)
         {
             var client = _coop.Dedicated?.AdminWorkbench;
-            if (client?.Grant == null || _adminEnvPending != null || !client.HasAction(req.ActionId)) return false;
+            var grant = client?.Grant;
+            var scope = AdminEnvironmentScope();
+            if (grant == null || !scope.Valid || _adminEnvPending != null || !client.HasAction(req.ActionId)) return false;
+            var receipt = _adminEnvReceipts.Get(scope);
+            bool mutating = req.Phase == AdminWorkbenchPhase.Prepare || req.Phase == AdminWorkbenchPhase.Apply;
+            if (mutating && (_adminEnvFenceBroken || !_adminEnvReceipts.CanSubmit(scope))) return false;
+            if (req.Phase == AdminWorkbenchPhase.Status &&
+                (receipt == null || !receipt.Matches(req.RunId, req.OperationId, req.ActionId))) return false;
+            if (req.RunId == Guid.Empty) req.RunId = grant.RunId;
+            if (req.Phase != AdminWorkbenchPhase.Status && req.RunId != grant.RunId) return false;
+            if (req.Phase == AdminWorkbenchPhase.Apply && (req.RunId == Guid.Empty || req.OperationId == Guid.Empty ||
+                req.PreviewId == Guid.Empty || string.IsNullOrEmpty(req.ActionId))) return false;
             req.RequestId = Guid.NewGuid();
-            req.RunId = client.Grant.RunId;
             if (!client.Send(req)) { _adminEnvMessage = "Request could not be sent."; return false; }
-            _adminEnvPending = req; _adminEnvSentAt = Time.unscaledTime; _adminEnvMessage = "";
+            _adminEnvPending = req; _adminEnvPendingScope = scope; _adminEnvSentAt = Time.unscaledTime; _adminEnvMessage = "";
             return true;
         }
 
         private void QueryAdminEnvironment(string action)
         {
+            // Opening a different A5 page must show an unresolved receipt first.
+            if (CurrentAdminEnvironmentReceipt() != null && !_adminEnvReceiptReview) return;
+            // In the review page, a failed refresh must not masquerade as a fresh sample.
+            if (_adminEnvReceiptReview)
+            {
+                if (action == "env.status") _adminEnv = null;
+                else if (action == "diag.snapshot") _adminDiag = null;
+            }
             _adminEnvPreview = null;
-            SendAdminEnvironment(new AdminWorkbenchRequest { ActionId = action, Phase = AdminWorkbenchPhase.Query });
+            if (!SendAdminEnvironment(new AdminWorkbenchRequest { ActionId = action, Phase = AdminWorkbenchPhase.Query }))
+                _adminEnvMessage = "Read unavailable. Inspect the world or check access.";
         }
 
         private void PrepareAdminEnvironment(string action, byte[] payload = null)
         {
-            _adminEnvPreview = null; _adminEnvReceipt = null;
+            var scope = AdminEnvironmentScope();
+            if (_adminEnvFenceBroken || !_adminEnvReceipts.CanSubmit(scope))
+            {
+                _adminEnvMessage = !scope.Valid ? "No authenticated world identity." : CurrentAdminEnvironmentReceipt() != null
+                    ? "Resolve the previous operation before preparing another one."
+                    : "Receipt limit reached. Resolve outstanding receipts in their worlds.";
+                Refresh();
+                return;
+            }
+            _adminEnvPreview = null;
             SendAdminEnvironment(new AdminWorkbenchRequest { ActionId = action, Phase = AdminWorkbenchPhase.Prepare,
                 OperationId = Guid.NewGuid(), Payload = payload ?? Array.Empty<byte>() });
             Refresh();
@@ -74,39 +126,63 @@ namespace SailwindCoop.Runtime
         private void ApplyAdminEnvironment()
         {
             var preview = _adminEnvPreview;
-            if (preview == null) return;
+            var scope = AdminEnvironmentScope();
+            if (preview == null || _adminEnvFenceBroken || !_adminEnvReceipts.CanSubmit(scope)) return;
             _adminEnvPreview = null;
             var req = new AdminWorkbenchRequest { ActionId = preview.ActionId, Phase = AdminWorkbenchPhase.Apply,
-                OperationId = preview.OperationId, PreviewId = preview.PreviewId };
-            if (SendAdminEnvironment(req)) _adminEnvReceipt = req;
+                OperationId = preview.OperationId, RunId = preview.RunId, PreviewId = preview.PreviewId };
+            if (SendAdminEnvironment(req))
+            {
+                // Both calls occur on Unity's main thread with the same already validated scope.
+                // A failed receipt admission must fail closed even if Apply reached the wire.
+                if (!_adminEnvReceipts.RecordSent(scope, req.RunId, req.OperationId, req.ActionId))
+                {
+                    _adminEnvFenceBroken = true;
+                    _adminEnvMessage = "Submitted operation could not be tracked. Inspect the world before restarting.";
+                }
+            }
             Refresh();
         }
 
         private void CheckAdminEnvironmentReceipt()
         {
-            var receipt = _adminEnvReceipt;
+            var receipt = CurrentAdminEnvironmentReceipt();
             if (receipt == null) return;
-            SendAdminEnvironment(new AdminWorkbenchRequest { ActionId = receipt.ActionId, Phase = AdminWorkbenchPhase.Status,
-                OperationId = receipt.OperationId });
+            // Status for an old run is a deliberate server-supported lookup; never substitute
+            // the new grant's run or create a fresh operation ID to recover a missing result.
+            if (!SendAdminEnvironment(new AdminWorkbenchRequest { ActionId = receipt.ActionId, Phase = AdminWorkbenchPhase.Status,
+                OperationId = receipt.OperationId, RunId = receipt.RunId }))
+                _adminEnvMessage = "Receipt lookup unavailable. Inspect the actual world.";
             Refresh();
         }
 
         private void PollAdminEnvironment()
         {
             var req = _adminEnvPending;
+            var scope = _adminEnvPendingScope;
             if (req == null) return;
-            if (!_coop.Dedicated.AdminWorkbench.TryTake(req.RequestId, out var reply))
+            if (!scope.Equals(AdminEnvironmentScope()))
+            { _adminEnvPending = null; _adminEnvPendingScope = default; return; }
+            var client = _coop.Dedicated.AdminWorkbench;
+            if (!client.TryTake(req.RequestId, out var reply))
             {
-                if (Time.unscaledTime - _adminEnvSentAt > 10f)
+                if (Time.unscaledTime - _adminEnvSentAt > 12f)
                 {
-                    _adminEnvPending = null;
-                    _adminEnvMessage = req.Phase == AdminWorkbenchPhase.Apply || req.Phase == AdminWorkbenchPhase.Status
-                        ? "Outcome unknown. Check receipt; do not repeat." : "Request timed out. Nothing was confirmed.";
+                    _adminEnvPending = null; _adminEnvPendingScope = default;
+                    bool submitted = req.Phase == AdminWorkbenchPhase.Apply || req.Phase == AdminWorkbenchPhase.Status;
+                    _adminEnvMessage = submitted
+                        ? "Outcome unknown. Check original receipt; do not repeat." : "Request timed out. Nothing was confirmed.";
+                    if (req.Phase == AdminWorkbenchPhase.Apply)
+                        _adminEnvReceipts.RecordOutcome(scope, req.RunId, req.OperationId, req.ActionId, _adminEnvMessage);
                 }
                 return;
             }
-            _adminEnvPending = null;
-            if (reply.ActionId != req.ActionId || reply.RunId != req.RunId || reply.OperationId != req.OperationId)
+            _adminEnvPending = null; _adminEnvPendingScope = default;
+            // Status responses report the current run even when the request names an older run;
+            // A0's authenticated correlation also checks the request/action/operation.
+            Guid expectedRun = req.Phase == AdminWorkbenchPhase.Status ? client.Grant?.RunId ?? Guid.Empty : req.RunId;
+            if (reply.RequestId != req.RequestId || reply.ActionId != req.ActionId || reply.RunId != expectedRun ||
+                reply.OperationId != req.OperationId)
             { _adminEnvMessage = "Mismatched reply. Inspect state before retrying."; return; }
             if (AdminEnvironmentWire.TryReadEnvironment(reply.Payload, out var env)) _adminEnv = env;
             if (reply.ActionId == "diag.snapshot" && AdminEnvironmentWire.TryReadDiagnostic(reply.Payload, out var diag))
@@ -116,9 +192,26 @@ namespace SailwindCoop.Runtime
             if (req.Phase != AdminWorkbenchPhase.Query || reply.Code != AdminWorkbenchCode.Ok)
                 _adminEnvMessage = reply.Code + ": " + reply.Message;
             if (req.Phase == AdminWorkbenchPhase.Apply || req.Phase == AdminWorkbenchPhase.Status)
-            {
-                if (reply.Code != AdminWorkbenchCode.Pending && reply.Code != AdminWorkbenchCode.Unknown) _adminEnvReceipt = null;
-            }
+                _adminEnvReceipts.RecordOutcome(scope, req.RunId, req.OperationId, req.ActionId, _adminEnvMessage);
+        }
+
+        private void ReviewAdminEnvironmentReceipt(AdminEnvironmentReceiptBook.Receipt receipt)
+        {
+            if (!ReferenceEquals(receipt, CurrentAdminEnvironmentReceipt())) return;
+            _adminEnvReceiptReview = true;
+            _adminEnv = null; _adminDiag = null; _adminEnvMessage = "";
+            QueryAdminEnvironment(receipt.ActionId.StartsWith("diag.", StringComparison.Ordinal) ? "diag.snapshot" : "env.status");
+            Refresh();
+        }
+
+        private void DismissAdminEnvironmentReceipt(AdminEnvironmentReceiptBook.Receipt receipt)
+        {
+            // This button exists only after the user enters the explicit review page.
+            if (!_adminEnvReceiptReview || !_adminEnvReceipts.Dismiss(AdminEnvironmentScope(), receipt, inspected: true)) return;
+            _adminEnvReceiptReview = false;
+            _adminEnv = null; _adminDiag = null; _adminEnvPreview = null;
+            _adminEnvMessage = "Receipt dismissed after inspection. No world change was undone.";
+            Refresh();
         }
 
         private string EnvironmentBlockingRows(List<Entry> rows, out Entry primary)
@@ -126,6 +219,32 @@ namespace SailwindCoop.Runtime
             primary = default;
             PollAdminEnvironment();
             if (_adminEnvPending != null) return "Waiting for server...";
+            var receipt = CurrentAdminEnvironmentReceipt();
+            if (receipt != null)
+            {
+                if (_adminEnvReceiptReview)
+                {
+                    rows.Add(AdminEntry("Read world conditions", "env.status", () => QueryAdminEnvironment("env.status")));
+                    rows.Add(AdminEntry("Read diagnostic marks", "diag.snapshot", () => QueryAdminEnvironment("diag.snapshot")));
+                    primary = new Entry("Verified: dismiss receipt", () => DismissAdminEnvironmentReceipt(receipt));
+                    string condition = _adminEnv == null ? "" : "\nDay " + _adminEnv.Day + " | " +
+                        _adminEnv.Hour.ToString("0.00", CultureInfo.InvariantCulture) + "h | " + (_adminEnv.Paused ? "Paused" : "Running");
+                    string marks = _adminDiag == null ? "" : "\nMarks: " + _adminDiag.Marks.Count +
+                        (_adminDiag.Marks.Count == 0 ? "" : ", last " + _adminDiag.Marks[_adminDiag.Marks.Count - 1].Kind);
+                    return "Inspect the actual world before unlocking.\nDismissal does not undo the operation." + condition + marks +
+                        (receipt.ActionId == "env.storm" ? "\nStorm effect must be checked visually." : "") +
+                        (string.IsNullOrEmpty(_adminEnvMessage) ? "" : "\n" + Clip(_adminEnvMessage, 78));
+                }
+                rows.Add(AdminEntry("Check original receipt", receipt.ActionId, CheckAdminEnvironmentReceipt));
+                rows.Add(new Entry("Copy operation & run", () => GUIUtility.systemCopyBuffer =
+                    receipt.ActionId + "\nOperation: " + receipt.OperationId.ToString("N") +
+                    "\nOriginal run: " + receipt.RunId.ToString("N") + "\n" + receipt.Outcome));
+                primary = new Entry("Review / dismiss...", () => ReviewAdminEnvironmentReceipt(receipt));
+                return "Previous: " + receipt.ActionId + "\nDo not repeat until inspected.\n" + Clip(receipt.Outcome, 150) +
+                    (string.IsNullOrEmpty(_adminEnvMessage) || _adminEnvMessage == receipt.Outcome ? "" : "\n" + Clip(_adminEnvMessage, 78));
+            }
+            if (_adminEnvFenceBroken)
+                return "Environment writes disabled: a submitted receipt could not be tracked. Inspect before restarting.";
             if (_adminEnvPreview != null)
             {
                 rows.Add(new Entry("Cancel", () => { _adminEnvPreview = null; Refresh(); }));
@@ -134,8 +253,6 @@ namespace SailwindCoop.Runtime
             }
             if (!string.IsNullOrEmpty(_adminEnvMessage))
             {
-                if (_adminEnvReceipt != null)
-                    rows.Add(AdminEntry("Check receipt", _adminEnvReceipt.ActionId, CheckAdminEnvironmentReceipt));
                 rows.Add(new Entry("Close message", () => { _adminEnvMessage = ""; Refresh(); }));
                 return _adminEnvMessage;
             }
