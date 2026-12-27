@@ -17,22 +17,31 @@ namespace SailwindCoop.Runtime
             long join=s.JoinTicket;
             bool Same()=>ReferenceEquals(s,AdminWorldSession())&&join==s.JoinTicket;
             void Send(K kind,Guid token=default){if(Same())s.SendSupport(kind,token);Refresh();}
-            K help=s.SupportHelpOpen?K.CancelHelp:K.Help;
-            rows.Add(new Entry(help==K.CancelHelp?"Cancel admin help":"Request admin help",()=>Send(help)));
             Guid invite=s.SupportInvite;
             if(invite!=Guid.Empty){
-                rows.Add(new Entry("Accept admin teleport",()=>Send(K.Accept,invite)));
-                rows.Add(new Entry("Decline admin teleport",()=>Send(K.Decline,invite)));
+                if(s.SupportInviteWaiting)rows.Add(new Entry("Waiting for response",()=>{},false));
+                else{
+                    rows.Add(new Entry("Accept shown teleport",()=>Send(K.Accept,invite)));
+                    rows.Add(new Entry("Decline shown teleport",()=>Send(K.Decline,invite)));
+                }
+                return;
             }
+            K help=s.SupportHelpOpen?K.CancelHelp:K.Help;
+            rows.Add(new Entry(help==K.CancelHelp?"Cancel admin help":"Request admin help",()=>Send(help)));
         }
-        private string PlayerSupportMessage()
+        // While a consent is offered, the native caption belongs to that consent
+        // alone. Connection text, unrelated notices and warnings never push it off.
+        private string PlayerSupportCaption(string fallback)
         {
             var s=AdminWorldSession();
-            return s!=null&&s.SupportAvailable&&!string.IsNullOrEmpty(s.SupportMessage)?"\n"+s.SupportMessage:"";
+            if(s==null||!s.SupportAvailable)return fallback;
+            if(s.SupportInvite!=Guid.Empty)return "Admin teleport invitation\n"+s.SupportInviteText+
+                (s.SupportInviteWaiting?"\nResponse sent; waiting.":"");
+            return fallback+(!string.IsNullOrEmpty(s.SupportMessage)?"\n"+s.SupportMessage:"");
         }
 
-        private sealed class SupportSubmission { internal Guid Operation,Run; internal string Action; }
-        private readonly Dictionary<string,SupportSubmission> _supportSubmitted=new Dictionary<string,SupportSubmission>();
+        private readonly Dictionary<string,AdminSupportSubmission> _supportSubmitted=new Dictionary<string,AdminSupportSubmission>();
+        private bool _supportDismissReview;
         private string SupportScope=>_coop.Dedicated?.AdminReceiptScopeKey??"";
         private Guid _supportRequest,_supportOp,_supportPreview;
         private AdminWorkbenchPhase _supportPhase;
@@ -50,7 +59,7 @@ namespace SailwindCoop.Runtime
         private void ResetAdminSupportPage(){
             _supportRequest=_supportOp=_supportPreview=Guid.Empty;_supportAction=_supportStatus="";
             _supportPlayer=null;_supportPlayers=null;_supportReview=null;
-            _supportHelpOnly=false;_supportOffset=_supportMenuIndex=0;
+            _supportHelpOnly=_supportDismissReview=false;_supportOffset=_supportMenuIndex=0;
         }
         private void BeginAdminSupportPage(){
             if(_supportSubmitted.TryGetValue(SupportScope,out var sub)){_supportAction=sub.Action;_supportOp=sub.Operation;_supportStatus="Previous outcome unknown. Check status.";}
@@ -75,7 +84,8 @@ namespace SailwindCoop.Runtime
                 OperationId=phase==AdminWorkbenchPhase.Query?Guid.Empty:_supportOp,
                 PreviewId=phase==AdminWorkbenchPhase.Apply?_supportPreview:Guid.Empty};
             if(!c.Send(req)){_supportStatus="Request not sent.";return;}
-            if(phase==AdminWorkbenchPhase.Apply)_supportSubmitted[scope]=new SupportSubmission{Action=action,Operation=req.OperationId,Run=req.RunId};
+            if(phase==AdminWorkbenchPhase.Apply)_supportSubmitted[scope]=new AdminSupportSubmission(req.OperationId,req.RunId,action);
+            if(phase==AdminWorkbenchPhase.Status&&sub!=null){sub.BeginStatus();_supportDismissReview=false;}
             _supportRequest=req.RequestId;_supportPhase=phase;_supportTimeout=Time.unscaledTime+15f;_supportStatus="Waiting for server...";
         }
         private void SupportPoll(){
@@ -89,7 +99,8 @@ namespace SailwindCoop.Runtime
                         _supportReview=new AdminRosterPreviewReview(answer.Message);
                     }
                     if(_supportPhase==AdminWorkbenchPhase.Apply||_supportPhase==AdminWorkbenchPhase.Status){
-                        _supportReview=null;_supportPreview=Guid.Empty;
+                        _supportReview=null;_supportPreview=Guid.Empty;_supportDismissReview=false;
+                        if(_supportSubmitted.TryGetValue(SupportScope,out var sub))sub.Observe(_supportPhase,answer.Code);
                         if(answer.Code!=AdminWorkbenchCode.Unknown&&answer.Code!=AdminWorkbenchCode.Pending){
                             _supportSubmitted.Remove(SupportScope);_supportOp=Guid.Empty;
                         }
@@ -114,6 +125,7 @@ namespace SailwindCoop.Runtime
         }
         private bool BackAdminSupport(){
             if(_supportRequest!=Guid.Empty&&_supportPhase==AdminWorkbenchPhase.Apply)return true;
+            if(_supportDismissReview){_supportDismissReview=false;return true;}
             if(_supportSubmitted.ContainsKey(SupportScope))return false;
             if(_supportReview!=null){_supportReview=null;_supportPreview=Guid.Empty;return true;}
             if(_supportPlayer!=null){_supportPlayer=null;_supportMenuIndex=0;return true;}
@@ -124,8 +136,22 @@ namespace SailwindCoop.Runtime
             primary=default;SupportPoll();
             if(AdminTypedText!=null)return "Enter notice:\n"+AdminTypedText;
             if(_supportRequest!=Guid.Empty)return _supportStatus;
-            if(_supportSubmitted.ContainsKey(SupportScope)){
-                rows.Add(AdminEntry("Check status",_supportAction,()=>SupportRequest(_supportAction,AdminWorkbenchPhase.Status)));
+            string scope=SupportScope;
+            if(_supportSubmitted.TryGetValue(scope,out var submission)){
+                bool SameSubmission()=>scope==SupportScope&&_supportSubmitted.TryGetValue(scope,out var current)&&ReferenceEquals(current,submission);
+                if(_supportDismissReview&&submission.MayDismiss){
+                    rows.Add(AdminEntry("Discard local receipt",submission.Action,()=>{
+                        if(_supportDismissReview&&SameSubmission()&&submission.MayDismiss){
+                            _supportSubmitted.Remove(scope);_supportDismissReview=false;
+                            _supportOp=Guid.Empty;_supportPreview=Guid.Empty;_supportAction="";
+                            _supportStatus="Previous outcome remains unknown. Nothing was repeated.";
+                            Refresh();
+                        }
+                    }));
+                    return "Check the actual player/world first.\nDiscard only this uncertain local receipt.\nThis does not undo or repeat the command.\nBack cancels.";
+                }
+                rows.Add(AdminEntry("Check status",submission.Action,()=>SupportRequest(submission.Action,AdminWorkbenchPhase.Status)));
+                if(submission.MayDismiss)rows.Add(AdminEntry("Review unknown receipt",submission.Action,()=>{if(SameSubmission()){_supportDismissReview=true;Refresh();}}));
                 return _supportStatus;
             }
             if(_supportReview!=null){
@@ -147,14 +173,15 @@ namespace SailwindCoop.Runtime
                 entries.Add(AdminEntry("Visit at nearby pier","support.visit",()=>PrepareSupport("support.visit",p.Id.ToByteArray())));
                 entries.Add(AdminEntry("Invite to my pier","support.bring",()=>PrepareSupport("support.bring",p.Id.ToByteArray())));
                 PaginateEntries(entries,rows,ref _supportMenuIndex,delta=>{_supportMenuIndex+=delta;Refresh();});
-                return p.Name+"\n"+(p.HasPose?"Position "+p.RealPos.ToString():"Position unavailable")+"\n"+_supportStatus;
+                return p.Name+" #"+p.NetId+"\nID "+p.Id.ToString("N")+"\nCrew: "+p.CrewName+
+                    (p.CrewId!=Guid.Empty?"\nCrew ID "+p.CrewId.ToString("N"):"")+"\n"+(p.HasPose?"Position snapshot "+p.RealPos.ToString():"Position unavailable (no fresh pose)")+"\n"+_supportStatus;
             }
             entries.Add(new Entry(_supportHelpOnly?"Show all players":"Open help requests",()=>{_supportHelpOnly=!_supportHelpOnly;_supportOffset=0;SupportQuery();}));
             entries.Add(new Entry("Refresh",SupportQuery));
             entries.Add(AdminEntry("Announce to everyone","support.notice",()=>TypeSupportNotice(Guid.Empty,true,false)));
             entries.Add(AdminEntry("Return to previous pier","support.return",()=>PrepareSupport("support.return",Guid.Empty.ToByteArray())));
             if(_supportPlayers!=null){
-                foreach(var p in _supportPlayers.Rows){var target=p;entries.Add(new Entry(target.Name,()=>{_supportPlayer=target;_supportMenuIndex=0;_supportStatus="";Refresh();}));}
+                foreach(var p in _supportPlayers.Rows){var target=p;entries.Add(new Entry(target.Name+" #"+target.NetId,()=>{_supportPlayer=target;_supportMenuIndex=0;_supportStatus="";Refresh();}));}
                 if(_supportOffset>0)entries.Add(new Entry("Previous players",()=>{_supportOffset=Math.Max(0,_supportOffset-4);SupportQuery();}));
                 if(_supportOffset+_supportPlayers.Rows.Length<_supportPlayers.Total)entries.Add(new Entry("Next players",()=>{_supportOffset+=4;SupportQuery();}));
             }

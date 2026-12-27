@@ -10,16 +10,18 @@ namespace SailwindCoop.Runtime
     {
         private long _supportHelloTicket=long.MinValue;
         private int _supportHelloAttempts;
-        private float _supportHelloAt, _supportInviteUntil;
+        private float _supportHelloAt;
+        private readonly AdminSupportPresentation _supportPresentation=new AdminSupportPresentation();
         internal bool SupportAvailable {get;private set;}
-        internal bool SupportHelpOpen {get;private set;}
-        internal Guid SupportInvite => Time.unscaledTime<_supportInviteUntil?_supportInvite:Guid.Empty;
-        private Guid _supportInvite;
-        internal string SupportMessage {get;private set;}="";
+        internal bool SupportHelpOpen => _supportPresentation.HelpOpen;
+        internal Guid SupportInvite => _supportPresentation.Invitation(Time.unscaledTime);
+        internal string SupportInviteText => _supportPresentation.InvitationText(Time.unscaledTime);
+        internal bool SupportInviteWaiting => _supportPresentation.WaitingForChoice(Time.unscaledTime);
+        internal string SupportMessage => _supportPresentation.LastMessage;
         private void ResetAdminSupport()
         {
-            _supportHelloTicket=long.MinValue; _supportHelloAt=0; _supportHelloAttempts=0; SupportAvailable=SupportHelpOpen=false;
-            _supportInvite=Guid.Empty;_supportInviteUntil=0;SupportMessage="";
+            _supportHelloTicket=long.MinValue; _supportHelloAt=0; _supportHelloAttempts=0; SupportAvailable=false;
+            _supportPresentation.Reset();
         }
         private void TickAdminSupport()
         {
@@ -29,22 +31,21 @@ namespace SailwindCoop.Runtime
                 if(SendWorkbenchEnvelope(AdminSupportWire.Hello())){_supportHelloTicket=JoinTicket;_supportHelloAttempts++;}
                 _supportHelloAt=Time.realtimeSinceStartup+2f;
             }
-            if(_supportInvite!=Guid.Empty&&Time.unscaledTime>=_supportInviteUntil){
-                _supportInvite=Guid.Empty;SupportMessage="Admin invitation expired.";
-            }
+            _supportPresentation.Expire(Time.unscaledTime);
         }
         internal bool SendSupport(K kind,Guid token=default)
         {
             if(!SupportAvailable||!HasPublishedWorldSession||!IsConnected||
                 _serverPeer?.ConnectionState!=ConnectionState.Connected)return false;
-            if(kind==K.Accept||kind==K.Decline){
-                if(token==Guid.Empty||token!=SupportInvite)return false;
+            bool choice=kind==K.Accept||kind==K.Decline;
+            if(choice){
+                if(token==Guid.Empty||token!=SupportInvite||SupportInviteWaiting)return false;
             }else if((kind!=K.Help&&kind!=K.CancelHelp)||token!=Guid.Empty)return false;
             var packet=AdminSupportWire.Pack(kind,token,"");
             if(!CanSendScopedMessage(packet))return false;
             _serverPeer.Send(Protocol.WriteShared(packet),PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered);
             NetTrafficStats.RecordSend(packet.Type,packet.Payload.Length+7);
-            if(kind==K.Accept||kind==K.Decline){_supportInvite=Guid.Empty;SupportMessage="Response sent to server.";}
+            if(choice)_supportPresentation.MarkChoiceSent(token,Time.unscaledTime);
             return true;
         }
 
@@ -56,22 +57,9 @@ namespace SailwindCoop.Runtime
                 return;
             }
             if(!SupportAvailable)return;
-            if(frame.Type==K.Invite){
-                if(frame.Token==Guid.Empty)return;
-                _supportInvite=frame.Token;_supportInviteUntil=Time.unscaledTime+60;
-                SupportMessage=frame.Text+" Respond in Co-op.";
-            } else {
-                if(frame.Token!=Guid.Empty)return;
-                switch(frame.Type){
-                    case K.HelpOpen: SupportHelpOpen=true;break;
-                    case K.HelpClosed: SupportHelpOpen=false;break;
-                    case K.Notice:case K.Warning:case K.Result: break;
-                    default:return;
-                }
-                SupportMessage=(frame.Type==K.Warning?"Admin warning: ":"")+frame.Text;
-            }
+            string toast=_supportPresentation.Observe(frame,Time.unscaledTime);
             // Native transient toast, not an inbox or replay history.
-            CoopBehaviour.Instance?.ShowToast(SupportMessage,8f);
+            if(!string.IsNullOrEmpty(toast))CoopBehaviour.Instance?.ShowToast(toast,8f);
         }
     }
 }

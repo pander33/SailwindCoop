@@ -1925,10 +1925,10 @@ namespace SailwindCoop.Runtime
                 }
                 else
                 {
-                    body = "Connected to " + HostName() + CrewSummary() + (_window.ViewSharedWallet ? "\nShared crew wallet." : "") + PlayerSupportMessage();
+                    body = PlayerSupportCaption("Connected to " + HostName() + CrewSummary() + (_window.ViewSharedWallet ? "\nShared crew wallet." : ""));
                     var actions = new List<Entry>(6);
-                    AddAdminToolsEntry(actions);
                     AddPlayerSupportEntries(actions);
+                    AddAdminToolsEntry(actions);
                     AddCrewEntries(actions);
                     actions.Add(new Entry("Invite via Steam", () => ShowSteamInvites(SteamInvitePicker.Open(_coop.Dedicated))));
                     actions.Add(SettingsEntry());
@@ -1942,7 +1942,7 @@ namespace SailwindCoop.Runtime
             else body = JoinList(rows, out primary, _place == Place.World);
 
             if (!renderedAdmin) CloseAdminTools();
-            string message = renderedAdmin ? "" : _window.ViewMessage;
+            string message = renderedAdmin || body.StartsWith("Admin teleport invitation\n",StringComparison.Ordinal) ? "" : _window.ViewMessage;
 #if EMBEDDED_HOST
             if (_window.ViewHostThisGameConfirmation != null || _window.ViewHostThisGameBusy) message = "";
 #endif
@@ -2323,8 +2323,8 @@ namespace SailwindCoop.Runtime
             if (_crew.Open)
                 return BuildCrewSubPage(rows, out primary);
             var actions = new List<Entry>();
-            AddAdminToolsEntry(actions);
             AddPlayerSupportEntries(actions);
+            AddAdminToolsEntry(actions);
             AddCrewEntries(actions);
             bool canCopy = (_window.ViewBubbleSteamRelay && _window.ViewBubbleSteamId != 0UL) || _window.ViewHostAddress.Length > 0;
             actions.Add(new Entry(_window.ViewBubbleSteamRelay ? "Copy Steam address" : "Copy address", _window.CopyHostAddress, canCopy));
@@ -2341,8 +2341,8 @@ namespace SailwindCoop.Runtime
             string addrLine = _window.ViewBubbleSteamRelay && _window.ViewBubbleSteamId != 0UL
                 ? ("Steam: steam:" + _window.ViewBubbleSteamId)
                 : (_window.ViewHostAddress.Length > 0 ? "Address: " + _window.ViewHostAddress : _window.ViewBubbleHostSummary);
-            return "Multi-Ship Server on port " + _window.ViewBubbleHostPort +
-                   (_window.ViewBubbleAcceptingClients ? "." : " (locked).") + "\n" + addrLine + PlayerSupportMessage();
+            return PlayerSupportCaption("Multi-Ship Server on port " + _window.ViewBubbleHostPort +
+                   (_window.ViewBubbleAcceptingClients ? "." : " (locked).") + "\n" + addrLine);
         }
 
         private string HostName()

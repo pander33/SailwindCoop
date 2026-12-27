@@ -33,6 +33,10 @@ namespace SailwindCoop.WorldServer
         // One ephemeral return anchor per visiting actor, only for this exact connection/run.
         private readonly Dictionary<WorldClientSession,Tuple<int,uint,ulong,Vector3>> _supportReturn=new Dictionary<WorldClientSession,Tuple<int,uint,ulong,Vector3>>();
 
+        // A temporary in-run rate fence keyed by identity, not connection. Cancel
+        // remains immediate, consent has an independent limit, and no alert history is kept.
+        private readonly Dictionary<Guid,long> _nextSupportHelpByPlayer=new Dictionary<Guid,long>();
+        private long _nextSupportAlertAt;
         private bool SupportLive(WorldClientSession s) =>
             s!=null && !_disposed && !IsDraining && !PreparingStop && !_offlineMaintenanceMode &&
             !RequiresStorageRecovery && (!AdminLabFence.IsLab(Database)||WorkbenchLabActive()) &&
@@ -45,6 +49,14 @@ namespace SailwindCoop.WorldServer
         private bool SupportOperator(WorldClientSession s) => SupportPeer(s)&&ResolveWorkbenchRole(s)>=AdminWorkbenchRole.Operator;
         private static string SupportText(string text,int limit=AdminSupportWire.MaxText) =>
             RosterText(text,limit).Replace("<","").Replace(">","");
+        private static string SupportLabel(WorldClientSession s)=>SupportText(s.PlayerName,24)+" #"+s.NetId;
+        private string SupportIdentity(WorldClientSession s)
+        {
+            bool known=Database.Players.TryGetValue(s.PlayerId,out var p);
+            string crew=known?SupportText(RosterCrewName(p.CrewId),32):"";
+            return SupportLabel(s)+"\nID "+s.PlayerId.ToString("N")+"\nCrew: "+(crew.Length==0?"—":crew)+
+                (known&&p.CrewId!=Guid.Empty?"\nCrew ID "+p.CrewId.ToString("N"):"");
+        }
         private void SupportSend(WorldClientSession s,K kind,string text="",Guid token=default)
         {
             if(!SupportPeer(s))return;
@@ -64,25 +76,46 @@ namespace SailwindCoop.WorldServer
 
         internal void HandleAdminSupportPeer(WorldClientSession s,WorldAdminEnvelopeMsg packet)
         {
-            if(!SupportPeer(s)||s.AdminBodyFlight!=null||!AdminSupportWire.TryRead(packet,out var frame)||
-                frame.Text.Length!=0 || ClockMs<s.NextAdminSupportAt)return;
-            s.NextAdminSupportAt=ClockMs+350;
+            if(!SupportPeer(s)||s.AdminBodyFlight!=null||!AdminSupportWire.TryRead(packet,out var frame)||frame.Text.Length!=0)return;
+            long now=ClockMs;
             if(frame.Type==K.Help&&frame.Token==Guid.Empty){
-                bool opened=!s.AdminSupportHelp;
+                if(now<s.NextAdminSupportControlAt)return;
+                s.NextAdminSupportControlAt=now+350;
+                if(s.AdminSupportHelp){SupportSend(s,K.HelpOpen,"Help already requested.");return;}
+                foreach(var expired in _nextSupportHelpByPlayer.Where(p=>p.Value<=now).Select(p=>p.Key).ToArray())_nextSupportHelpByPlayer.Remove(expired);
+                if(_nextSupportHelpByPlayer.ContainsKey(s.PlayerId)||_nextSupportHelpByPlayer.Count>=2048){
+                    SupportSend(s,K.Result,"Wait before requesting admin help again.");return;
+                }
+                _nextSupportHelpByPlayer[s.PlayerId]=now+20000;
                 s.AdminSupportHelp=true;SupportSend(s,K.HelpOpen,"Help requested.");
-                if(opened)foreach(var op in _sessionsById.Values.Where(SupportOperator))
-                    SupportSend(op,K.Result,SupportText(s.PlayerName,32)+" requests admin help.");
+                // Bound fan-out even when multiple identities request help at once.
+                // All open requests remain visible through support.help.
+                if(now>=_nextSupportAlertAt){
+                    _nextSupportAlertAt=now+500;
+                    foreach(var op in _sessionsById.Values.Where(SupportOperator))
+                        SupportSend(op,K.Result,SupportText(s.PlayerName,24)+" #"+s.NetId+" requests admin help.");
+                }
             } else if(frame.Type==K.CancelHelp&&frame.Token==Guid.Empty){
+                if(!s.AdminSupportHelp)return;
                 s.AdminSupportHelp=false;SupportSend(s,K.HelpClosed,"Help request closed.");
-            } else if(frame.Type==K.Accept||frame.Type==K.Decline) {
+            } else if((frame.Type==K.Accept||frame.Type==K.Decline)&&frame.Token!=Guid.Empty) {
+                if(now<s.NextAdminSupportConsentAt)return;
+                s.NextAdminSupportConsentAt=now+350;
                 SupportPrune();
-                if(!_supportInvites.TryGetValue(s,out var move)||move.Token!=frame.Token){SupportSend(s,K.Result,"Invitation expired or unavailable.");return;}
+                if(!_supportInvites.TryGetValue(s,out var move)||move.Token!=frame.Token){SupportSend(s,K.Result,"Invitation expired or unavailable.",frame.Token);return;}
                 _supportInvites.Remove(s); // consume exactly once, also when the final checks fail
                 if(frame.Type==K.Decline){
-                    SupportSend(s,K.Result,"Invitation declined.");SupportSend(move.Admin,K.Result,"Player declined the invitation.");return;
+                    SupportSend(s,K.Result,"Invitation declined.",frame.Token);SupportSend(move.Admin,K.Result,"Player declined the invitation.");return;
                 }
-                var answer=SupportRelocate(move);
-                SupportSend(s,K.Result,answer.Message);SupportSend(move.Admin,K.Result,answer.Message);
+                AdminWorkbenchReply answer;
+                try {answer=SupportRelocate(move);}
+                catch(Exception){
+                    // The receipt may already have committed before a projection failure.
+                    // Never replay the consumed consent or report that nothing moved.
+                    EmitLog("[Admin support] Consent relocation outcome uncertain.");
+                    answer=new AdminWorkbenchReply(AdminWorkbenchCode.Unknown,"Teleport outcome uncertain. Check your current position.");
+                }
+                SupportSend(s,K.Result,answer.Message,frame.Token);SupportSend(move.Admin,K.Result,answer.Message);
             }
         }
 
@@ -126,15 +159,28 @@ namespace SailwindCoop.WorldServer
                     .Where(p=>RosterMatches(q.Query,p.Name,p.PlayerId.ToString("N")))
                     .OrderBy(p=>p.Name,StringComparer.OrdinalIgnoreCase).ThenBy(p=>p.PlayerId).ToArray();
                 return new AdminWorkbenchReply(AdminWorkbenchCode.Ok,helpOnly?"Open help requests":"Connected players",
-                    AdminRosterWire.WritePlayers(new AdminRosterPage<AdminPlayerCard>{Rows=list.Skip(q.Offset).Take(q.Limit).Select(RosterCard).ToArray(),Total=list.Length,Offset=q.Offset}));
+                    AdminRosterWire.WritePlayers(new AdminRosterPage<AdminPlayerCard>{Rows=list.Skip(q.Offset).Take(q.Limit).Select(SupportRosterCard).ToArray(),Total=list.Length,Offset=q.Offset}));
             }catch(InvalidDataException){return new AdminWorkbenchReply(AdminWorkbenchCode.Invalid,"Invalid player query.");}
         }
 
+        private AdminPlayerCard SupportRosterCard(PlayerRecord p)
+        {
+            var card=RosterCard(p);
+            if(!SupportFreshPose(RosterPlayingPeer(p.PlayerId))){card.HasPose=false;card.RealPos=Vector3.zero;}
+            return card;
+        }
+        private bool SupportFreshPose(WorldClientSession s)
+        {
+            long now=CurrentLogicMs();
+            return s!=null&&s.HasPlayerPoseSequence&&s.HasMirrorPose&&s.MirrorPoseAt<=now&&now-s.MirrorPoseAt<=5000&&
+                s.MirrorPoseBubble==s.Routing.BubbleId&&s.MirrorPoseEpoch==s.Routing.BubbleEpoch&&
+                IsReasonablePos(s.Routing.RealPos)&&SupportStableBubble(s);
+        }
         private static AdminWorkbenchPrepared SupportBlock(string text) => new AdminWorkbenchPrepared(new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,text));
         private AdminWorkbenchPrepared PrepareSupportNotice(WorldClientSession s,AdminWorkbenchRequest r)
         {
             if(!SupportOperator(s)||!AdminSupportWire.ReadNotice(r.Payload,out var id,out var text,out bool all,out bool warning))return SupportBlock("Invalid support notice.");
-            return BuildSupportNotice(SupportText(s.PlayerName,18),id,text,all,warning,false);
+            return BuildSupportNotice(SupportText(s.PlayerName,16)+" #"+s.NetId,id,text,all,warning,false);
         }
 
 #if HEADLESS_SERVER
@@ -173,8 +219,8 @@ namespace SailwindCoop.WorldServer
             string message=sender+": "+text;
             if(!AdminSupportWire.ValidText(message))return SupportBlock("Notice too long. Maximum 64 message characters.");
             var notice=new SupportNotice{Recipient=target,Text=message,All=all,Warning=warning,Audience=audience,IsPanel=isPanel,
-                TargetName=all?"":SupportText(target.PlayerName,30)};
-            string caption=all?"Announce to "+audience.Length+" connected players":(warning?"Warn ":"Message ")+SupportText(target.PlayerName,30);
+                TargetName=all?"":SupportLabel(target)};
+            string caption=all?"Announce to "+audience.Length+" connected players":(warning?"Warn ":"Message ")+SupportIdentity(target);
             return new AdminWorkbenchPrepared(new AdminWorkbenchReply(AdminWorkbenchCode.Prepared,caption+":\n"+message),notice);
         }
 
@@ -199,16 +245,13 @@ namespace SailwindCoop.WorldServer
 
         private bool SupportShore(WorldClientSession s)
         {
-            long now=CurrentLogicMs();
             return SupportPeer(s)&&s.AdminBodyFlight==null&&!s.IsRelocating&&!IsPaused&&s.PendingTeleportGuardUntilMs<=CurrentLogicMs()&&
                 s.NativeRescue?.HoldingWallet!=true&&s.NativeRescue?.WaitingForShore!=true&&s.AboardBoatIndex==0&&
                 s.BeltWithdrawal==null&&s.PendingWalletDeltas.Count==0&&!s.DrainingWallet&&s.PendingCaulkOperation==0&&
                 s.StagedLeaderFreightHand.Item==0&&(s.PreparedNativeShelfQuote==null||s.PreparedNativeShelfQuote.ExpiresAtLogicMs<CurrentLogicMs())&&
-                !HasUnsettledBodyHand(s.PlayerId)&&s.HasPlayerPoseSequence&&s.HasMirrorPose&&s.MirrorPoseAt<=now&&now-s.MirrorPoseAt<=5000&&
-                s.MirrorPoseBubble==s.Routing.BubbleId&&s.MirrorPoseEpoch==s.Routing.BubbleEpoch&&s.MirrorPoseVessel==Guid.Empty&&
-                IsReasonablePos(s.Routing.RealPos)&&Database.Players.TryGetValue(s.PlayerId,out var p)&&
-                p.SupportKind==SupportAnchorKind.Shore&&p.HasCompletedInitialSpawn&&!p.IsSleeping&&IsReasonablePos(p.SupportPos)&&
-                (p.SupportPos-s.Routing.RealPos).sqrMagnitude<=4f&&!PendingTradeTouchesPlayer(s.PlayerId)&&SupportStableBubble(s);
+                !HasUnsettledBodyHand(s.PlayerId)&&SupportFreshPose(s)&&s.MirrorPoseVessel==Guid.Empty&&
+                Database.Players.TryGetValue(s.PlayerId,out var p)&&p.SupportKind==SupportAnchorKind.Shore&&p.HasCompletedInitialSpawn&&
+                !p.IsSleeping&&IsReasonablePos(p.SupportPos)&&(p.SupportPos-s.Routing.RealPos).sqrMagnitude<=4f&&!PendingTradeTouchesPlayer(s.PlayerId);
         }
         private bool SupportStableBubble(WorldClientSession s)
         {
@@ -269,7 +312,8 @@ namespace SailwindCoop.WorldServer
             if(!Ports.TryGetPort(p.Port,out var port)||!TrySupportPier(p.Port,out p.PierPosition))return SupportBlock("Port unavailable.");
             if(p.ReturnPort>=0&&!TrySupportPier(p.ReturnPort,out p.ReturnPosition))return SupportBlock("Return pier unavailable.");
             return new AdminWorkbenchPrepared(new AdminWorkbenchReply(AdminWorkbenchCode.Prepared,
-                (r.ActionId=="support.bring"?"Invite "+SupportText(p.Mover.PlayerName,30)+" to pier ":r.ActionId=="support.return"?"Return to pier ":"Visit player at pier ")+port.Name+
+                (r.ActionId=="support.bring"?"Invite:\n"+SupportIdentity(p.Mover):r.ActionId=="support.return"?"Return:\n"+SupportIdentity(p.Admin):"Visit:\n"+SupportIdentity(p.Peer))+
+                "\nDestination: "+SupportText(port.Name,40)+" pier #"+p.Port+
                 (r.ActionId=="support.bring"?". Requires their consent.":p.ReturnPort<0&&r.ActionId=="support.visit"?". No return anchor.":".")+
                 "\nOnly one player moves; no vessel relocation."),p);
         }
@@ -296,7 +340,7 @@ namespace SailwindCoop.WorldServer
             if(_supportInvites.ContainsKey(p.Mover))return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Invitation already pending.");
             if(!Ports.TryGetPort(p.Port,out var port))return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Port unavailable.");
             p.Token=Guid.NewGuid();p.Until=ClockMs+60000;_supportInvites.Add(p.Mover,p);
-            SupportSend(p.Mover,K.Invite,SupportText(s.PlayerName,24)+" invites you to "+SupportText(port.Name,30)+" pier.",p.Token);
+            SupportSend(p.Mover,K.Invite,SupportLabel(s)+" invites you to "+SupportText(port.Name,25)+" pier #"+p.Port+".",p.Token);
             return new AdminWorkbenchReply(AdminWorkbenchCode.Applied,"Invitation sent. Waiting for player's consent.");
         }
 

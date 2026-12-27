@@ -28,7 +28,7 @@ namespace SailwindCoop.WorldServer
         internal long AdminWorkbenchBudgetAtMs;
         internal int AdminWorkbenchBudgetCount;
         internal bool AdminSupportReady, AdminSupportHelp;
-        internal long NextAdminSupportAt;
+        internal long NextAdminSupportConsentAt, NextAdminSupportControlAt;
         internal uint LastScrollPresentationRequest; // per authenticated connection; not a durable item revision
         public uint NetId;
         public Guid PlayerId;

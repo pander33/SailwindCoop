@@ -48,7 +48,7 @@ namespace SailwindCoop.Net
                     if(!Enum.IsDefined(typeof(Kind),kind)||ms.Position!=ms.Length)return false;
                     frame=new Frame{Type=kind,Token=token,Text=text};return true;
                 }
-            } catch(Exception e) when(e is IOException||e is ArgumentException){return false;}
+            } catch(Exception e) when(e is InvalidDataException||e is IOException||e is ArgumentException){return false;}
         }
 
         internal static byte[] Notice(Guid id,string text,bool all,bool warning) {
@@ -66,7 +66,7 @@ namespace SailwindCoop.Net
                     all=a==1;warning=b==1;
                     return all?id==Guid.Empty&&!warning:id!=Guid.Empty;
                 }
-            } catch(Exception e)when(e is IOException||e is ArgumentException){return false;}
+            } catch(Exception e)when(e is InvalidDataException||e is IOException||e is ArgumentException){return false;}
         }
     }
 }

@@ -20,6 +20,8 @@
     <Compile Include="..\..\Net\Messages\AtomicBoundMissionTransport.cs" Link="Net\Messages\AtomicBoundMissionTransport.cs" />
     <Compile Include="..\..\Runtime\Session\AtomicMissionHandInClient.cs" Link="Runtime\Session\AtomicMissionHandInClient.cs" />
     <Compile Include="..\..\Net\Messages\AdminWorkbenchWire*.cs" Link="Net\Messages\%(Filename)%(Extension)" />
+    <Compile Include="..\..\Net\Messages\AdminSupportWire.cs" Link="Net\Messages\AdminSupportWire.cs" />
+    <Compile Include="..\..\Runtime\Session\AdminSupportPresentation.cs" Link="Runtime\Session\AdminSupportPresentation.cs" />
     <Compile Include="..\..\Runtime\Session\AdminWorkbenchClient.cs" Link="Runtime\Session\AdminWorkbenchClient.cs" />
     <Compile Include="..\..\Runtime\Session\AtomicMissionHandInControls.cs" Link="Runtime\Session\AtomicMissionHandInControls.cs" />
     <Compile Include="..\..\Runtime\Session\AtomicCheckoutClient.cs" Link="Runtime\Session\AtomicCheckoutClient.cs" />
