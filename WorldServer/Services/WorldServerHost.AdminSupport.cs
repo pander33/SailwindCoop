@@ -99,11 +99,18 @@ namespace SailwindCoop.WorldServer
                 if(!s.AdminSupportHelp)return;
                 s.AdminSupportHelp=false;SupportSend(s,K.HelpClosed,"Help request closed.");
             } else if((frame.Type==K.Accept||frame.Type==K.Decline)&&frame.Token!=Guid.Empty) {
-                if(now<s.NextAdminSupportConsentAt)return;
-                s.NextAdminSupportConsentAt=now+350;
-                SupportPrune();
-                if(!_supportInvites.TryGetValue(s,out var move)||move.Token!=frame.Token){SupportSend(s,K.Result,"Invitation expired or unavailable.",frame.Token);return;}
+                // A valid one-time invitation is already rate-bounded by the
+                // operator's AWB issue path. Only invalid/no-match responses are
+                // throttled; an old token cannot suppress the current choice.
+                if(!_supportInvites.TryGetValue(s,out var move)||move.Token!=frame.Token){
+                    if(now<s.NextAdminSupportConsentAt)return;
+                    s.NextAdminSupportConsentAt=now+350;
+                    SupportSend(s,K.Result,"Invitation expired or unavailable.",frame.Token);return;
+                }
                 _supportInvites.Remove(s); // consume exactly once, also when the final checks fail
+                if(move.Until<=now||move.WorldEpoch!=Database.WorldEpoch||move.Acl!=Identity.WorkbenchAclRevision||!SupportOperator(move.Admin)){
+                    SupportSend(s,K.Result,"Invitation expired or unavailable.",frame.Token);return;
+                }
                 if(frame.Type==K.Decline){
                     SupportSend(s,K.Result,"Invitation declined.",frame.Token);SupportSend(move.Admin,K.Result,"Player declined the invitation.");return;
                 }

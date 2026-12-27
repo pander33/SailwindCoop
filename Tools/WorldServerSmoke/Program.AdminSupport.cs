@@ -133,8 +133,19 @@ internal static partial class Program
         Assert(guest.Routing.RealPos==originG&&third.Routing.RealPos==originT,"third player cannot consent for guest");
         Peer(92,AdminSupportWire.Kind.Decline,invite.Token);
         Assert(guest.Routing.RealPos==originG&&Frames(92).Any(f=>f.Type==AdminSupportWire.Kind.Result&&f.Token==invite.Token),"decline never moves and resolves only its token");
-        Peer(92,AdminSupportWire.Kind.Accept,invite.Token);
+        // A second authorization is independent of the previous token and must
+        // succeed even when a stale token just consumed the invalid-response budget.
+        var second=Prepare("support.bring",guest.PlayerId);
+        Assert(second.prep.Code==AdminWorkbenchCode.Prepared,"new independent invitation after decline");
+        Request(91,AdminWorkbenchPhase.Apply,"support.bring",grant.RunId,second.id,second.prep.PreviewId);
+        Guid secondToken=Frames(92).Single(f=>f.Type==AdminSupportWire.Kind.Invite).Token;
+        Assert(secondToken!=invite.Token,"new invitation has independent token");
+        transport.Sent.Clear();SendModWireMsg(host,92,AdminSupportWire.Pack(AdminSupportWire.Kind.Accept,invite.Token,""));
         Assert(guest.Routing.RealPos==originG,"consumed invitation cannot be applied");
+        transport.Sent.Clear();SendModWireMsg(host,92,AdminSupportWire.Pack(AdminSupportWire.Kind.Decline,secondToken,""));
+        Assert(guest.Routing.RealPos==originG&&Frames(92).Any(f=>f.Token==secondToken&&f.Type==AdminSupportWire.Kind.Result&&f.Text.Contains("declined")),
+            "valid consecutive token is handled despite preceding stale token, no resetting consent budget");
+        System.Threading.Thread.Sleep(1100); // independent AWB per-second limit
         var stale=Prepare("support.visit",guest.PlayerId);
         Assert(stale.prep.Code==AdminWorkbenchCode.Prepared,"first visit preview");
         guest.AdvancePlayerPoseEpoch(); Pose(guest,Pier(1));

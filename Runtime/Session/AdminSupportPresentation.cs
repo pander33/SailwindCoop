@@ -61,12 +61,23 @@ namespace SailwindCoop.Runtime
     // Only an explicit Status=Unknown permits the user's subsequent reviewed local discard.
     internal sealed class AdminSupportSubmission
     {
-        internal readonly Guid Operation,Run;
+        internal readonly Guid Operation,Run,Preview;
         internal readonly string Action;
         internal bool MayDismiss {get;private set;}
-        internal AdminSupportSubmission(Guid operation,Guid run,string action){Operation=operation;Run=run;Action=action;}
+        internal AdminSupportSubmission(Guid operation,Guid run,Guid preview,string action){Operation=operation;Run=run;Preview=preview;Action=action;}
         internal void BeginStatus()=>MayDismiss=false;
-        internal void Observe(AdminWorkbenchPhase phase,AdminWorkbenchCode code) =>
-            MayDismiss=phase==AdminWorkbenchPhase.Status&&code==AdminWorkbenchCode.Unknown;
+
+        // Scope/ACL errors originate before receipt lookup and omit the original
+        // preview. Do not interpret them as a no-mutation verdict. A committed
+        // durable status may omit the preview, but is still operation/actor-correlated.
+        internal bool Observe(AdminWorkbenchPhase phase,AdminWorkbenchCode code,bool receivedFromServer,Guid replyPreview){
+            MayDismiss=receivedFromServer&&phase==AdminWorkbenchPhase.Status&&code==AdminWorkbenchCode.Unknown;
+            if(!receivedFromServer||(phase!=AdminWorkbenchPhase.Apply&&phase!=AdminWorkbenchPhase.Status))return false;
+            if(code==AdminWorkbenchCode.Applied)return true;
+            if(Preview==Guid.Empty||replyPreview!=Preview)return false;
+            return code==AdminWorkbenchCode.Conflict||code==AdminWorkbenchCode.Denied||
+                code==AdminWorkbenchCode.Unsupported||code==AdminWorkbenchCode.Invalid||
+                code==AdminWorkbenchCode.Expired||code==AdminWorkbenchCode.Failed;
+        }
     }
 }

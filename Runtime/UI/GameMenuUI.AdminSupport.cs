@@ -84,13 +84,13 @@ namespace SailwindCoop.Runtime
                 OperationId=phase==AdminWorkbenchPhase.Query?Guid.Empty:_supportOp,
                 PreviewId=phase==AdminWorkbenchPhase.Apply?_supportPreview:Guid.Empty};
             if(!c.Send(req)){_supportStatus="Request not sent.";return;}
-            if(phase==AdminWorkbenchPhase.Apply)_supportSubmitted[scope]=new AdminSupportSubmission(req.OperationId,req.RunId,action);
+            if(phase==AdminWorkbenchPhase.Apply)_supportSubmitted[scope]=new AdminSupportSubmission(req.OperationId,req.RunId,req.PreviewId,action);
             if(phase==AdminWorkbenchPhase.Status&&sub!=null){sub.BeginStatus();_supportDismissReview=false;}
             _supportRequest=req.RequestId;_supportPhase=phase;_supportTimeout=Time.unscaledTime+15f;_supportStatus="Waiting for server...";
         }
         private void SupportPoll(){
             if(_supportRequest==Guid.Empty)return;
-            if(_coop.Dedicated.AdminWorkbench.TryTake(_supportRequest,out var answer)){
+            if(_coop.Dedicated.AdminWorkbench.TryTake(_supportRequest,out var answer,out bool receivedFromServer)){
                 _supportRequest=Guid.Empty;_supportStatus=answer.Message;
                 try{
                     if(_supportPhase==AdminWorkbenchPhase.Query&&answer.Code==AdminWorkbenchCode.Ok)_supportPlayers=AdminRosterWire.ReadPlayers(answer.Payload);
@@ -100,10 +100,11 @@ namespace SailwindCoop.Runtime
                     }
                     if(_supportPhase==AdminWorkbenchPhase.Apply||_supportPhase==AdminWorkbenchPhase.Status){
                         _supportReview=null;_supportPreview=Guid.Empty;_supportDismissReview=false;
-                        if(_supportSubmitted.TryGetValue(SupportScope,out var sub))sub.Observe(_supportPhase,answer.Code);
-                        if(answer.Code!=AdminWorkbenchCode.Unknown&&answer.Code!=AdminWorkbenchCode.Pending){
+                        if(_supportSubmitted.TryGetValue(SupportScope,out var sub)&&
+                            sub.Observe(_supportPhase,answer.Code,receivedFromServer,answer.PreviewId)){
                             _supportSubmitted.Remove(SupportScope);_supportOp=Guid.Empty;
-                        }
+                        }else if(!receivedFromServer||answer.Code!=AdminWorkbenchCode.Unknown&&answer.Code!=AdminWorkbenchCode.Pending)
+                            _supportStatus+="\nOriginal outcome unresolved. Check status again.";
                     }
                 }catch(Exception){_supportStatus="Invalid server response.";_supportPreview=Guid.Empty;_supportReview=null;}
             }else if(Time.unscaledTime>=_supportTimeout){

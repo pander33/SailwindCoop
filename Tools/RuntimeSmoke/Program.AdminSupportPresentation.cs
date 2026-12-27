@@ -43,15 +43,40 @@ internal static partial class Program
         state.Reset();
         Assert(!state.HelpOpen&&state.LastMessage==""&&state.Invitation(70)==Guid.Empty,"reset connection scope");
 
-        var submission=new AdminSupportSubmission(Guid.NewGuid(),Guid.NewGuid(),"support.visit");
+        var preview=Guid.NewGuid();
+        var submission=new AdminSupportSubmission(Guid.NewGuid(),Guid.NewGuid(),preview,"support.visit");
         Assert(!submission.MayDismiss,"cannot dismiss before querying status");
-        submission.Observe(AdminWorkbenchPhase.Apply,AdminWorkbenchCode.Unknown);
-        Assert(!submission.MayDismiss,"uncertain apply alone cannot authorize dismiss");
-        submission.Observe(AdminWorkbenchPhase.Status,AdminWorkbenchCode.Pending);
-        Assert(!submission.MayDismiss,"pending operation is not dismissible");
-        submission.Observe(AdminWorkbenchPhase.Status,AdminWorkbenchCode.Unknown);
-        Assert(submission.MayDismiss,"explicit Unknown status allows reviewed discard only");
+        Assert(!submission.Observe(AdminWorkbenchPhase.Apply,AdminWorkbenchCode.Unknown,false,preview)&&!submission.MayDismiss,"lost apply ACK retains guard");
+        foreach(var code in new[]{AdminWorkbenchCode.Denied,AdminWorkbenchCode.Conflict,AdminWorkbenchCode.Unsupported,AdminWorkbenchCode.Failed,AdminWorkbenchCode.Expired}){
+            submission.BeginStatus();
+            Assert(!submission.Observe(AdminWorkbenchPhase.Status,code,true,Guid.Empty)&&!submission.MayDismiss,"role/scope error before receipt lookup retains guard: "+code);
+        }
+        Assert(!submission.Observe(AdminWorkbenchPhase.Status,AdminWorkbenchCode.Pending,true,preview)&&!submission.MayDismiss,"pending operation is not dismissible");
+        Assert(!submission.Observe(AdminWorkbenchPhase.Status,AdminWorkbenchCode.Unknown,false,Guid.Empty)&&!submission.MayDismiss,"synthetic timeout is not explicit unknown");
+        Assert(!submission.Observe(AdminWorkbenchPhase.Status,AdminWorkbenchCode.Unknown,true,Guid.Empty)&&submission.MayDismiss,"authentic Unknown status allows reviewed discard only");
         submission.BeginStatus();
         Assert(!submission.MayDismiss,"new status clears earlier proof");
+        Assert(submission.Observe(AdminWorkbenchPhase.Status,AdminWorkbenchCode.Applied,true,Guid.Empty),"after regrant durable matching Applied resolves original operation");
+        Assert(submission.Observe(AdminWorkbenchPhase.Status,AdminWorkbenchCode.Conflict,true,preview),"exact cached terminal with original preview can resolve no-change outcome");
+
+        // Synthetic timeout and grant invalidation cannot masquerade as received
+        // server replies, even though both already use Unknown for UI messaging.
+        long join=1;float clock=0;AdminWorkbenchRequest queued=null;
+        var client=new AdminWorkbenchClient(()=>true,()=>join,()=>clock,p=>AdminWorkbenchWire.TryReadRequest(p,out queued));
+        var run=Guid.NewGuid();client.RefreshCapabilities();
+        void Reply(AdminWorkbenchRequest req,AdminWorkbenchCode code,AdminWorkbenchRole role=AdminWorkbenchRole.None){
+            client.Receive(AdminWorkbenchWire.PackReply(new AdminWorkbenchReply(code){
+                RequestId=req.RequestId,OperationId=req.OperationId,PreviewId=req.PreviewId,ActionId=req.ActionId,RunId=run,Role=role,
+                Actions=role==AdminWorkbenchRole.None?Array.Empty<string>():new[]{"support.visit"}}));
+        }
+        Reply(queued,AdminWorkbenchCode.Ok,AdminWorkbenchRole.Operator);
+        var apply=new AdminWorkbenchRequest{ActionId="support.visit",Phase=AdminWorkbenchPhase.Apply,OperationId=AdminWorkbenchWire.NewOperationId(run),PreviewId=preview};
+        Assert(client.Send(apply),"apply dispatched");
+        clock=13;Assert(client.TryTake(apply.RequestId,out var lost,out bool fromServer)&&lost.Code==AdminWorkbenchCode.Unknown&&!fromServer,"lost ACK marked local, not server");
+        clock=14;client.RefreshCapabilities();Reply(queued,AdminWorkbenchCode.Ok,AdminWorkbenchRole.Operator);
+        var status=new AdminWorkbenchRequest{ActionId="support.visit",Phase=AdminWorkbenchPhase.Status,OperationId=apply.OperationId,RunId=run};
+        Assert(client.Send(status),"status on regrant dispatched");Reply(status,AdminWorkbenchCode.Denied);
+        Assert(client.TryTake(status.RequestId,out var denied,out fromServer)&&denied.Code==AdminWorkbenchCode.Denied&&fromServer,"authentic denied status recorded without proof of no mutation");
+        Assert(!submission.Observe(AdminWorkbenchPhase.Status,denied.Code,fromServer,denied.PreviewId),"denied status cannot unlock blind repeat");
     }
 }
