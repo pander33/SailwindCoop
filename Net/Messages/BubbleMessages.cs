@@ -196,7 +196,8 @@ namespace SailwindCoop.Net
         internal bool WorldContentScrollPresentation;
         internal bool StampedBoatState;
         private const uint BoatRouteTag = 0x31525342u; // BSR1, only after challenge capability 26.
-        internal bool AdminWorkbenchV1;
+        internal bool AdminWorkbenchV1, AdminQuarantineV1;
+        private const uint AdminQuarantineProofTag=0x31515741u; // AWQ1 includes AWB1; one tail word per profile.
         private const uint AdminWorkbenchProofTag = 0x31425741u; // AWB1; echo only after a CAP1/27 challenge.
         private const uint ScrollPresentationTag = 0x31505357u; // WSP1; echo only after a CAP1/25 challenge.
         private bool IsWorldContentProof => (RequestedMode & (1 | ModeFlagWorldContent)) == (1 | ModeFlagWorldContent) &&
@@ -315,7 +316,7 @@ namespace SailwindCoop.Net
                 }
                 if (StampedBoatState) w.Put(BoatRouteTag);
                 if (RequestsWorldContentScrollPresentation) w.Put(ScrollPresentationTag);
-                if (AdminWorkbenchV1) w.Put(AdminWorkbenchProofTag);
+                if (AdminWorkbenchV1) w.Put(AdminQuarantineV1 ? AdminQuarantineProofTag : AdminWorkbenchProofTag);
             }
         }
 
@@ -350,7 +351,7 @@ namespace SailwindCoop.Net
             }
             EoMarketSettings = "";
             NativeRescueGameAssembly = NativeRescueSceneDigest = NativeOnsenGameAssembly = NativeOnsenSceneDigest = "";
-            AdminWorkbenchV1 = StampedBoatState = WorldContentScrollPresentation = DeckCharts = CompleteNativeConsumption = NativeWaterReceiptV3 = false;
+            AdminQuarantineV1 = AdminWorkbenchV1 = StampedBoatState = WorldContentScrollPresentation = DeckCharts = CompleteNativeConsumption = NativeWaterReceiptV3 = false;
             NativeDomains = NativeDomainContract.None;
             NativeCaulkCatalogDigest = "";
             CoreFeatures = HelloExtClientFeatures.None;
@@ -399,7 +400,9 @@ namespace SailwindCoop.Net
                     StampedBoatState = r.GetUInt() == BoatRouteTag;
                 if (IsWorldContentProof && r.AvailableBytes >= sizeof(uint) && r.PeekUInt() == ScrollPresentationTag)
                     WorldContentScrollPresentation = r.GetUInt() == ScrollPresentationTag;
-                if (r.AvailableBytes == sizeof(uint) && r.PeekUInt() == AdminWorkbenchProofTag)
+                if (r.AvailableBytes == sizeof(uint) && r.PeekUInt() == AdminQuarantineProofTag)
+                    AdminQuarantineV1 = AdminWorkbenchV1 = r.GetUInt() == AdminQuarantineProofTag;
+                else if (r.AvailableBytes == sizeof(uint) && r.PeekUInt() == AdminWorkbenchProofTag)
                     AdminWorkbenchV1 = r.GetUInt() == AdminWorkbenchProofTag;
                 if (r.AvailableBytes != 0)
                     throw new InvalidDataException("Invalid trailing core client capability.");
@@ -483,7 +486,8 @@ namespace SailwindCoop.Net
         private const ushort BoatRouteCapability = 26;
         private const ushort WorldContentScrollPresentationCapability = 25;
         private const ushort AdminWorkbenchCapability = 27;
-        internal bool AdminWorkbenchV1;
+        private const ushort AdminQuarantineCapability=28; // substitute for AWB; never increase CAP1 count
+        internal bool AdminWorkbenchV1, AdminQuarantineV1;
         internal bool WorldContentScrollPresentation;
         private bool HasWorldContent => (ServerFlags & (uint)HelloExtServerFlags.WorldContent) != 0;
         internal bool OffersWorldContentScrollPresentation => Mode == 0 && HasWorldContent && WorldContentScrollPresentation;
@@ -569,7 +573,7 @@ namespace SailwindCoop.Net
                 if (nativeDomains) w.Put(NativeDomainContractsCapability);
                 if (scrollPresentation) w.Put(WorldContentScrollPresentationCapability);
                 if (boatRoute) w.Put(BoatRouteCapability);
-                if (adminWorkbench) w.Put(AdminWorkbenchCapability);
+                if (adminWorkbench) w.Put(AdminQuarantineV1 ? AdminQuarantineCapability : AdminWorkbenchCapability);
             }
         }
 
@@ -601,7 +605,7 @@ namespace SailwindCoop.Net
                 if (r.AvailableBytes < sizeof(ulong)) throw new InvalidDataException("Incomplete mission port policy.");
                 PreparedMissionPortMask = r.GetULong();
             }
-            AdminWorkbenchV1 = StampedBoatState = WorldContentScrollPresentation = NativeDomainContracts = false;
+            AdminQuarantineV1 = AdminWorkbenchV1 = StampedBoatState = WorldContentScrollPresentation = NativeDomainContracts = false;
             DeckCharts = CompleteNativeConsumption = AtomicStarterSetV1 = NativeShelfCheckoutV1 = NativeWaterReceiptV3 = false;
             NativeRescueV2 = HandTransfersV1 = CanonicalMissionAcceptV1 = PreparedMissionHistory = AtomicNativeShipyardV1 = NativeOnsenPurchaseV1 = ScopedItemStreamsV1 = DedicatedCaulkV1 = NativeConsumptionV1 = AtomicNativeWaterV1 = NativeShipyardLeaseContinuity = false;
             if (r.AvailableBytes >= sizeof(uint) && r.PeekUInt() == ServerCapabilitiesTag)
@@ -642,6 +646,10 @@ namespace SailwindCoop.Net
                     if (id == BoatRouteCapability && Mode == 0) StampedBoatState = true;
                     if (id == WorldContentScrollPresentationCapability) WorldContentScrollPresentation = true;
                     if (id == AdminWorkbenchCapability) AdminWorkbenchV1 = true;
+                    if (id == AdminQuarantineCapability) {
+                        if (AdminWorkbenchV1) throw new InvalidDataException("Duplicate workbench profile.");
+                        AdminQuarantineV1=AdminWorkbenchV1=true;
+                    }
                 }
                 if (count > MaxLegacyServerCapabilities + (Mode == 1 && WorldContentScrollPresentation ? 1 : 0) +
                     (Mode == 1 && AdminWorkbenchV1 ? 1 : 0))

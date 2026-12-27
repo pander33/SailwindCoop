@@ -800,7 +800,7 @@ namespace SailwindCoop.WorldServer
             uint iid = unchecked((uint)dso.InstanceId);
             if (BlocksNativeLampPlacement(iid) || IsDeckAuthorityPending(itemId: iid)) return false;
             if (_cargoTradeCatalog?.Credit != null && Economy.IsCargoCreditCollateral(iid)) return false;
-            if (IsManagedCarrierItem(dso.InstanceId)) return false;
+            if (IsManagedCarrierItem(dso.InstanceId) || AdminQuarantineVault.Contains(Database,iid)) return false;
             if (Database.Items.TryGetValue(iid, out ItemRecord rec) && rec != null)
             {
                 if (!IsItemInBubbleScope(rec, stateBubble) || Economy.IsBoundFreightItem(rec) ||

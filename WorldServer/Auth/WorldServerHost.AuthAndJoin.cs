@@ -281,6 +281,7 @@ namespace SailwindCoop.WorldServer
 
             session.ChallengeIssued = true;
             session.OfferedWorldContentScrollPresentation = _worldContent != null;
+            session.OfferedAdminQuarantine = WorkbenchLabActive() || AdminQuarantineVault.Active(Database);
             ModFeatures mode0Features = Config.PinFirstClientMods && ModCompat != null
                 ? ModCompat.GetEffectiveModFeatures()
                 : ModFeatures.None;
@@ -288,6 +289,7 @@ namespace SailwindCoop.WorldServer
             {
                 Mode = 0,
                 AdminWorkbenchV1 = true,
+                AdminQuarantineV1 = session.OfferedAdminQuarantine,
                 NativeRescueV2 = NativeRescueAdapterActive,
                 AtomicNativeShipyardV1 = Config.AtomicNativeShipyard,
                 NativeShipyardLeaseContinuity = Config.AtomicNativeShipyard && RequiresScopedAuthorityV1,
@@ -393,6 +395,11 @@ namespace SailwindCoop.WorldServer
             guestStockJoin?.ObserveConsumedChallenge(session, hello);
 #endif
 
+            if (AdminQuarantineVault.Active(Database) && !(session.OfferedAdminQuarantine && hello.AdminQuarantineV1 && hello.AdminWorkbenchV1))
+            {
+                DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch,"This LAB contains quarantined items. Update SailwindCoop before joining.");
+                _sessionsById.Remove(session.SessionId);return;
+            }
             const HelloExtClientFeatures completeProfileFeatures = HelloExtClientFeatures.NativeConsumptionV1 |
                 HelloExtClientFeatures.ScopedItemStreamsV1 | HelloExtClientFeatures.ExactMoneyOffers |
                 HelloExtClientFeatures.HandTransfersV1;
@@ -1283,6 +1290,7 @@ namespace SailwindCoop.WorldServer
             session.SupportsWorldContentScrollPresentation = session.OfferedWorldContentScrollPresentation &&
                 (flags & (uint)HelloExtServerFlags.WorldContent) != 0 && hello.RequestsWorldContentScrollPresentation;
             session.SupportsAdminWorkbenchV1 = hello.AdminWorkbenchV1;
+            session.SupportsAdminQuarantine = session.OfferedAdminQuarantine && hello.AdminWorkbenchV1 && hello.AdminQuarantineV1;
             session.SupportsBubbleModProducers = (hello.CoreFeatures & HelloExtClientFeatures.BubbleModProducers) != 0;
             if (session.SupportsBubbleModProducers) flags |= (uint)HelloExtServerFlags.BubbleModProducers;
             session.SupportsStampedNpcBoats = (hello.RequestedMode & HelloExtMsg.ModeFlagStampedNpcBoats) != 0;
@@ -1316,6 +1324,7 @@ namespace SailwindCoop.WorldServer
             {
                 Mode = 1,
                 AdminWorkbenchV1 = session.SupportsAdminWorkbenchV1,
+                AdminQuarantineV1 = session.SupportsAdminQuarantine,
                 NativeRescueV2 = session.NativeRescue != null,
                 AtomicNativeShipyardV1 = Config.AtomicNativeShipyard,
                 NativeShipyardLeaseContinuity = Config.AtomicNativeShipyard && RequiresScopedAuthorityV1,
@@ -1407,7 +1416,7 @@ namespace SailwindCoop.WorldServer
             if (RequiresScopedAuthorityV1) session.ScopedJoinItems = new HashSet<uint>();
             byte[] packed = Database.BuildJoinBootstrapCompressed(session.PlayerId, baselineTick, out int rawBytes, out uint crc32,
                 includeEoConditions: (session.ModFeatures & ModFeatures.EconomyCargoCondition124) != 0,
-                visibleItems: session.ScopedJoinItems, joinPlayer: joinPlayer);
+                visibleItems: session.ScopedJoinItems, joinPlayer: joinPlayer, adminProjection: session.SupportsAdminQuarantine);
             int chunkSize = Math.Max(1024, Math.Min(BubbleWire.MaxChunkBytes, Config.JoinBootstrapChunkBytes));
             int chunkCount = Math.Max(1, (packed.Length + chunkSize - 1) / chunkSize);
 

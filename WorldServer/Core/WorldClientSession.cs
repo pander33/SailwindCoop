@@ -22,6 +22,8 @@ namespace SailwindCoop.WorldServer
     {
         public uint SessionId;
         internal bool SupportsAdminWorkbenchV1;
+        internal bool OfferedAdminQuarantine, SupportsAdminQuarantine;
+        internal ulong AdminProjectionSession;
         internal long AdminWorkbenchBudgetAtMs;
         internal int AdminWorkbenchBudgetCount;
         internal uint LastScrollPresentationRequest; // per authenticated connection; not a durable item revision

@@ -173,6 +173,7 @@ namespace SailwindCoop.WorldServer
             dispatcher.RegisterDecoded(MsgType.WorldAdminEnvelope, (in PacketDispatchContext ctx) =>
             {
                 var message = (WorldAdminEnvelopeMsg)ctx.Message;
+                if (message.SubType==AdminQuarantineWire.ProjectionSubtype) return; // Server-to-client only, never raw admin.
                 if (AdminWorkbenchWire.IsSubtype(message.SubType))
                 {
                     if (message.SubType == AdminWorkbenchWire.RequestSubtype && ctx.Method == DeliveryMethod.ReliableOrdered &&

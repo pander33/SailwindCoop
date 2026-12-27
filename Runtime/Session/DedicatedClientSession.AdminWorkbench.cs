@@ -7,7 +7,8 @@ namespace SailwindCoop.Runtime
     public sealed partial class DedicatedClientSession
     {
         private AdminWorkbenchClient _workbench;
-        private bool _offeredAdminWorkbenchV1;
+        private bool _offeredAdminWorkbenchV1, _offeredAdminQuarantine;
+        internal bool SupportsAdminQuarantine {get;private set;}
         internal bool SupportsAdminWorkbenchV1 { get; private set; }
         internal string AdminReceiptScopeKey => HasPublishedWorldSession && IsConnected
             ? AdminReceiptScope.Create(WorldId,WorldEpoch,PlayerId,ServerPublicKey) : "";
@@ -17,7 +18,7 @@ namespace SailwindCoop.Runtime
 
         private void ResetAdminWorkbench()
         {
-            SupportsAdminWorkbenchV1 = _offeredAdminWorkbenchV1 = false;
+            SupportsAdminWorkbenchV1 = _offeredAdminWorkbenchV1 = SupportsAdminQuarantine = _offeredAdminQuarantine = false;
             _workbench?.Reset();
         }
 

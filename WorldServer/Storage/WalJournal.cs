@@ -320,7 +320,8 @@ namespace SailwindCoop.WorldServer
             if (record != null && record.OpKind == (ushort)WalOpKind.CrewMutation && record.Facts != null && record.Facts.Length >= 2 && record.Facts[0] == 11 &&
                 record.Facts[1] >= 60 && record.Facts[1] <= 62)
             {
-                // 60 = item spawn batch, 61 = vessel spawn, 62 reserved for quarantine.
+                // Older workbench builds have no reducer for 62: fence them before writing it.
+                if (record.Facts[1] == 62) return AdminQuarantineVault.Features;
                 return DurableWorldFeatures.AdminWorkbenchV1;
             }
             return RequiredFeatureFor((WalOpKind)(record?.OpKind ?? 0));

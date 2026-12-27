@@ -868,7 +868,7 @@ namespace SailwindCoop.WorldServer
             BuildJoinBootstrapRaw(playerId, baselineTick, fullWorldExport, false);
 
         internal byte[] BuildJoinBootstrapRaw(Guid playerId, long baselineTick, bool fullWorldExport, bool includeEoConditions,
-            HashSet<uint> visibleItems = null, PlayerRecord joinPlayer = null)
+            HashSet<uint> visibleItems = null, PlayerRecord joinPlayer = null, bool adminProjection = false)
         {
             if (joinPlayer != null && joinPlayer.PlayerId != playerId)
                 throw new ArgumentException("Join player identity mismatch.", nameof(joinPlayer));
@@ -911,7 +911,13 @@ namespace SailwindCoop.WorldServer
             var localItems = new List<ItemRecord>();
             foreach (var item in Items.Values)
             {
-                if (item.Placement == ItemPlacementKind.Tombstone) continue;
+                if (item.Placement == ItemPlacementKind.Tombstone)
+                {
+                    if (adminProjection && !fullWorldExport && item.TombstoneReason==AdminQuarantineVault.Hidden && AdminQuarantineVault.Contains(this,item.ItemId))
+                        localItems.Add(new ItemRecord {ItemId=item.ItemId,ItemRevision=item.ItemRevision,LifecycleRevision=item.LifecycleRevision,
+                            Placement=ItemPlacementKind.Tombstone,TombstoneReason=AdminQuarantineVault.Hidden});
+                    continue;
+                }
                 if (IsItemAnchoredToStoredVessel(item)) continue;
                 if (item.Placement == ItemPlacementKind.PlayerHand)
                 {
@@ -943,7 +949,7 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < localItems.Count; i++)
             {
                 var item = localItems[i];
-                visibleItems?.Add(item.ItemId);
+                if(item.Placement!=ItemPlacementKind.Tombstone) visibleItems?.Add(item.ItemId);
                 int projectedSlot = LegacyMissionCargoFence.ProjectSlot(this, item);
                 if (projectedSlot == item.MissionIndex) continue;
                 item = item.Clone();
@@ -1045,9 +1051,9 @@ namespace SailwindCoop.WorldServer
             BuildJoinBootstrapCompressed(playerId, baselineTick, out rawBytes, out rawCrc32, false);
 
         internal byte[] BuildJoinBootstrapCompressed(Guid playerId, long baselineTick, out int rawBytes, out uint rawCrc32,
-            bool includeEoConditions, HashSet<uint> visibleItems = null, PlayerRecord joinPlayer = null)
+            bool includeEoConditions, HashSet<uint> visibleItems = null, PlayerRecord joinPlayer = null, bool adminProjection = false)
         {
-            byte[] raw = BuildJoinBootstrapRaw(playerId, baselineTick, false, includeEoConditions, visibleItems, joinPlayer);
+            byte[] raw = BuildJoinBootstrapRaw(playerId, baselineTick, false, includeEoConditions, visibleItems, joinPlayer, adminProjection);
             rawBytes = raw.Length;
             rawCrc32 = Crc32.Compute(raw);
             return SaveCompression.Pack(raw) ?? raw;

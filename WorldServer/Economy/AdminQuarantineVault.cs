@@ -1,0 +1,271 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using SailwindCoop.Net;
+using UnityEngine;
+
+namespace SailwindCoop.WorldServer
+{
+    // Private manifest-fenced vault. A hidden item's old ID remains reserved as an
+    // inert canonical row. A generic gameplay tombstone is NEVER sufficient to restore.
+    internal static partial class AdminQuarantineVault
+    {
+        internal const string Key="admin.workbench.quarantine.v1", Hidden="AdminQuarantineV1";
+        internal const int MaxOps=512;
+        internal const DurableWorldFeatures Features=DurableWorldFeatures.AdminWorkbenchV1|DurableWorldFeatures.AdminQuarantineV1;
+        internal sealed class Plan
+        {
+            internal ItemRecord Source;
+            internal bool Restore;
+            internal Guid Origin, Actor;
+            internal uint Generation;
+            internal string World;
+            internal ulong Epoch;
+            internal uint Item=>Source.ItemId;
+            internal uint Floor=>Source.ItemRevision+(Restore?2u:1u);
+        }
+        internal sealed class Receipt
+        {
+            internal Plan Plan;
+            internal Guid Run,Op;
+            internal Guid Actor=>Plan.Actor;
+            internal Guid Origin=>Plan.Origin;
+            internal uint Item=>Plan.Item;
+            internal bool Restore=>Plan.Restore;
+        }
+        internal sealed class State
+        {
+            internal readonly Dictionary<Guid,Receipt> ByOp=new Dictionary<Guid,Receipt>();
+            internal readonly Dictionary<uint,Receipt> Active=new Dictionary<uint,Receipt>();
+            internal void Add(Receipt r)
+            {
+                if(ByOp.Count>=MaxOps||ByOp.ContainsKey(r.Op))throw Bad();
+                if(r.Restore){
+                    if(!Active.TryGetValue(r.Item,out var hidden)||r.Actor!=hidden.Actor||r.Origin!=hidden.Origin||
+                        r.Plan.Generation!=hidden.Plan.Generation||!SameSource(r.Plan.Source,hidden.Plan.Source))throw Bad();
+                    Active.Remove(r.Item);
+                } else {
+                    if(Active.ContainsKey(r.Item))throw Bad();
+                    Active.Add(r.Item,r);
+                }
+                ByOp.Add(r.Op,r);
+            }
+        }
+        // Sidecar buffers are installed atomically and never modified in place.
+        // Querying an item's quarantine must not deserialize all receipts per physics tick.
+        private static readonly ConditionalWeakTable<byte[],State> Cache=new ConditionalWeakTable<byte[],State>();
+        private static readonly State Empty=new State();
+        internal static State Read(WorldDatabase db)
+        {
+            if(!db.Sidecars.TryGetValue(Key,out byte[] raw))return Empty;
+            if((db.RequiredDurableFeatures&Features)!=Features||raw==null||raw.Length<5||raw.Length>512*1024)throw Bad();
+            var state=Cache.GetValue(raw, value=>{
+                using var r=new BinaryReader(new MemoryStream(value,false));
+                if(r.ReadByte()!=1)throw Bad();
+                int n=r.ReadInt32();if(n<1||n>MaxOps)throw Bad();
+                var result=new State();
+                for(int i=0;i<n;i++)result.Add(ReadReceipt(r));
+                if(r.BaseStream.Position!=value.Length)throw Bad();return result;
+            });
+            return state;
+        }
+        internal static bool Contains(WorldDatabase db,uint id)=>db.Sidecars.ContainsKey(Key)&&Read(db).Active.ContainsKey(id);
+        internal static bool TryReceipt(WorldDatabase db,Guid op,out Receipt receipt)=>Read(db).ByOp.TryGetValue(op,out receipt);
+        internal static bool Active(WorldDatabase db)=>Read(db).Active.Count!=0;
+        internal static InvalidDataException Bad()=>new InvalidDataException("Invalid quarantine record. Preserve the full world pack.");
+        private static bool Finite(float v)=>!float.IsNaN(v)&&!float.IsInfinity(v);
+        private static bool SafeRot(Quaternion q)=>Finite(q.x)&&Finite(q.y)&&Finite(q.z)&&Finite(q.w)&&
+            Math.Abs(q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w-1f)<.03f;
+        internal static bool SupportedRow(ItemRecord i,Guid actor)
+        {
+            // First adapter covers loose native oakum and the five native chart templates.
+            // No scripts, NPCs, fixtures, goods/escrow, containers or mod opaque state.
+            if(i==null||i.ItemId==0||i.ItemId>int.MaxValue||i.PrefabIndex!=NativeCaulkCatalog.OakumPrefab&&(i.PrefabIndex<115||i.PrefabIndex>119)||
+                i.ItemRevision==0||i.ItemRevision>uint.MaxValue-2||i.LifecycleRevision==0||i.LifecycleRevision>uint.MaxValue-2||
+                i.Placement!=ItemPlacementKind.WorldShore&&i.Placement!=ItemPlacementKind.VesselDeck||
+                (i.Placement==ItemPlacementKind.WorldShore)!=(i.VesselId==Guid.Empty)||i.LastConfirmedVesselId!=i.VesselId||
+                i.LastConfirmedKind!=(i.VesselId==Guid.Empty?SupportAnchorKind.Shore:SupportAnchorKind.Vessel)||
+                i.MissionIndex!=-1||!i.IsSold||i.DaysInStorage!=0||i.CargoStorageLastCountedDay!=0||i.CargoStorageStayRevision!=0||
+                i.ParentItemId!=0||i.HolderPlayerId!=Guid.Empty||i.SlotKey!=0||i.Nailed||
+                i.NativeSocket!=NativeSocketKind.None||i.NativeWall!=null||i.NativeSocketReleaseRevision!=0||
+                i.AtomicMissionFenceLifecycle!=0||i.AtomicMissionFenceRevision!=0||i.AtomicMissionRecoveryFence||
+                !string.IsNullOrEmpty(i.SceneKey)||!string.IsNullOrEmpty(i.LastConfirmedSceneKey)||!string.IsNullOrEmpty(i.TombstoneReason)||
+                !EconomyEngine.ValidSpawnPosition(i.LocalPos)||!EconomyEngine.ValidSpawnPosition(i.LastConfirmedPos)||
+                !SafeRot(i.LocalRot)||!SafeRot(i.LastConfirmedRot)||!Finite(i.Health)||!Finite(i.Amount)||i.Health<0||i.Amount<0||
+                i.ExtraValues==null||i.ExtraValues.Length!=5||i.ExtraValues.Any(x=>x!=0f)||
+                i.AccessMode!=ItemAccessMode.Personal&&i.AccessMode!=ItemAccessMode.Public||
+                i.OwnerCrewId!=Guid.Empty||i.OwnerPlayerId!=(i.AccessMode==ItemAccessMode.Personal?actor:Guid.Empty))return false;
+            return true;
+        }
+
+        // Initial LAB adapters cannot assert that an arbitrary sidecar has no references to
+        // an item. Fail closed even for an apparently unrelated mod instead of erasing its data.
+        internal static bool KnownSidecar(string k)=>k==Key||AdminSpawnLedger.IsReserved(k)||k==DurableWorldLayout.FeatureSidecar||
+            k=="world_spawn"||k=="world_houses"||k=="world_host_crew";
+        // Protocol 152 introduced speculative trade transitions. Integration must
+        // explicitly qualify those fields; unknown future trade schemas fail closed.
+        internal static bool TradeSafe(ItemRecord i)
+        {
+            bool supported=Protocol.Version<=151;
+            CheckTradeSchema(i,ref supported);
+            return supported;
+        }
+        static partial void CheckTradeSchema(ItemRecord i,ref bool supported);
+
+        internal static bool TryPlan(WorldDatabase db,Guid actor,uint id,bool restore,out Plan plan,out string reason)
+        {
+            plan=null;reason="A test item you spawned in a durable LAB world is required.";
+            if(db==null||!db.IsDurableCommandWorld||actor==Guid.Empty||!db.Players.ContainsKey(actor)||
+                (db.RequiredDurableFeatures&DurableWorldFeatures.AtomicIntentV1)!=0||
+                !db.Items.TryGetValue(id,out var current)||current==null||
+                !AdminSpawnLedger.TryGetProvenance(db,id,out var origin)||origin.Actor!=actor)return false;
+            reason="Unknown item references in this world's private data.";
+            if(db.Sidecars.Any(kv=>!KnownSidecar(kv.Key)&&(kv.Key!=ModStateStore.SidecarKey||!ModStateStore.QuarantineSafeSidecar(kv.Value))))return false;
+            var state=Read(db);reason="Quarantine history is full. Preserve this LAB and use a new world.";
+            // Reserve a future restore receipt for EVERY active entry; full history
+            // can refuse new hides, never strand an item just because it is full.
+            if(!restore&&state.ByOp.Count+state.Active.Count+2>MaxOps||
+                state.ByOp.Count>=MaxOps||!CheckpointWriter.HasSidecarRoom(db,
+                    (db.Sidecars.ContainsKey(Key)?0:1)+(db.Sidecars.ContainsKey(DurableWorldLayout.FeatureSidecar)?0:1)))return false;
+            reason="Held, equipped, traded, mission, attached or otherwise dependent item.";
+            if(!TradeSafe(current)||db.IsNativeLampSocketEndpoint(id)||db.Players.Values.Any(p=>p?.BeltItemIds!=null&&Array.IndexOf(p.BeltItemIds,id)>=0)||
+                db.Items.Values.Any(x=>x!=null&&x.ItemId!=id&&x.ParentItemId==id&&x.Placement!=ItemPlacementKind.Tombstone)||
+                db.Contracts.Values.Any(c=>c?.CargoItemIds?.Contains(id)==true))return false;
+            ItemRecord source;
+            if(restore)
+            {
+                reason="No matching vault entry and unchanged identity reservation.";
+                if(!state.Active.TryGetValue(id,out var hidden)||hidden.Actor!=actor||hidden.Origin!=origin.OperationId||
+                    !SameSource(current,ResultRow(hidden.Plan)))return false;
+                source=hidden.Plan.Source;
+            }
+            else
+            {
+                if(state.Active.ContainsKey(id)||!SupportedRow(current,actor))return false;
+                source=current;
+            }
+            uint gen=0;reason="The original deck is no longer available at the same generation.";
+            if(source.VesselId!=Guid.Empty)
+            {
+                if(!db.Vessels.TryGetValue(source.VesselId,out var v)||v==null||v.IsStored||
+                    v.ActiveYardVisitId!=Guid.Empty||v.Generation==0)return false;
+                gen=v.Generation;
+                if(restore&&state.Active[id].Plan.Generation!=gen)return false;
+            }
+            if(restore)
+            {
+                reason="Another canonical item occupies the original position.";
+                if(db.Items.Values.Any(x=>x!=null&&x.ItemId!=id&&x.VesselId==source.VesselId&&
+                    (x.Placement==ItemPlacementKind.WorldShore||x.Placement==ItemPlacementKind.VesselDeck||x.Placement==ItemPlacementKind.Fixture)&&
+                    (x.LocalPos-source.LocalPos).sqrMagnitude<.64f))return false;
+            }
+            plan=new Plan{Source=source.Clone(),Origin=origin.OperationId,Actor=actor,World=db.WorldId,
+                Epoch=db.WorldEpoch,Generation=gen,Restore=restore};reason="";return true;
+        }
+        internal static ItemRecord ResultRow(Plan p)
+        {
+            var row=p.Source.Clone();
+            row.ItemRevision+=p.Restore?2u:1u;row.LifecycleRevision+=p.Restore?2u:1u;
+            row.LastLoosePose=default;
+            if(!p.Restore){
+                row.Placement=ItemPlacementKind.Tombstone;row.TombstoneReason=Hidden;
+                row.VesselId=row.LastConfirmedVesselId=Guid.Empty;
+                row.LastConfirmedKind=SupportAnchorKind.Shore;
+            }
+            return row;
+        }
+        private static byte[] RowBytes(ItemRecord i)
+        {
+            using var ms=new MemoryStream();using var w=new BinaryWriter(ms);
+            WorldDatabase.WriteItem(w,i,7);return ms.ToArray();
+        }
+        internal static bool SameSource(ItemRecord a,ItemRecord b)=>RowBytes(a).SequenceEqual(RowBytes(b));
+        internal static bool Same(Plan a,Plan b)=>a.Actor==b.Actor&&a.Origin==b.Origin&&a.World==b.World&&a.Epoch==b.Epoch&&
+            a.Restore==b.Restore&&a.Generation==b.Generation&&SameSource(a.Source,b.Source);
+        internal static byte[] Append(WorldDatabase db,State state,Receipt receipt)
+        {
+            // An append-only binary history; dictionary iteration order is never relied on.
+            using var ms=new MemoryStream();
+            using(var w=new BinaryWriter(ms,System.Text.Encoding.UTF8,true)){
+                w.Write((byte)1);w.Write(state.ByOp.Count+1);
+                if(db.Sidecars.TryGetValue(Key,out var old))w.Write(old,5,old.Length-5);
+                WriteReceipt(w,receipt);
+            }
+            if(ms.Length>512*1024)throw Bad();return ms.ToArray();
+        }
+        internal static void WriteReceipt(BinaryWriter w,Receipt r)
+        {
+            var p=r.Plan;w.Write(r.Run.ToByteArray());w.Write(r.Op.ToByteArray());w.Write(p.Actor.ToByteArray());
+            w.Write(p.Origin.ToByteArray());w.Write(p.World);w.Write(p.Epoch);w.Write(p.Generation);
+            w.Write((byte)(p.Restore?1:0));WorldDatabase.WriteItem(w,p.Source,7);
+        }
+        internal static Receipt ReadReceipt(BinaryReader r)
+        {
+            var run=new Guid(r.ReadBytes(16));var op=new Guid(r.ReadBytes(16));
+            var actor=new Guid(r.ReadBytes(16));var origin=new Guid(r.ReadBytes(16));var world=r.ReadString();
+            var epoch=r.ReadUInt64();var gen=r.ReadUInt32();var kind=r.ReadByte();var source=WorldDatabase.ReadItem(r,7);
+            if(run==Guid.Empty||op==Guid.Empty||origin==Guid.Empty||actor==Guid.Empty||world.Length==0||world.Length>128||
+                epoch==0||kind>1||!SupportedRow(source,actor)||(source.VesselId==Guid.Empty)!=(gen==0))throw Bad();
+            return new Receipt{Run=run,Op=op,Plan=new Plan{Source=source,World=world,Epoch=epoch,Actor=actor,Origin=origin,
+                Generation=gen,Restore=kind==1}};
+        }
+    }
+
+    public sealed partial class EconomyEngine
+    {
+        internal bool CommitAdminQuarantine(Guid actor,Guid run,Guid op,AdminQuarantineVault.Plan plan,long now,
+            out AdminQuarantineVault.Receipt receipt,out bool created,out string error)
+        {
+            created=false;receipt=null;error="Invalid operation or durable format.";
+            if(actor==Guid.Empty||run==Guid.Empty||op==Guid.Empty||plan==null||plan.Actor!=actor||now<=0||
+                _wal?.CanWriteDurableFeature(AdminQuarantineVault.Features)!=true)return false;
+            lock(_txLock){
+                var state=AdminQuarantineVault.Read(_db);
+                if(state.ByOp.TryGetValue(op,out var previous)){
+                    error="Operation identity conflict.";
+                    if(previous.Run!=run||!AdminQuarantineVault.Same(previous.Plan,plan))return false;
+                    receipt=previous;error="";return true;
+                }
+                if(AdminSpawnLedger.TryGet(_db,op,out _)){error="Operation ID already in the spawn ledger.";return false;}
+                if(!AdminQuarantineVault.TryPlan(_db,actor,plan.Item,plan.Restore,out var current,out error))return false;
+                if(!AdminQuarantineVault.Same(plan,current)){error="Target or revision changed. Inspect it again.";return false;}
+                var candidate=new AdminQuarantineVault.Receipt{Run=run,Op=op,Plan=current};
+                var blob=AdminQuarantineVault.Append(_db,state,candidate);
+                var result=AdminQuarantineVault.ResultRow(current);
+                var marker=DurableWorldLayout.Encode(_db.RequiredDurableFeatures|AdminQuarantineVault.Features);
+                CommitCrewMutation(actor,CrewMutationSubOp.AdminQuarantine,now,w=>AdminQuarantineVault.WriteReceipt(w,candidate),
+                    ()=>InstallQuarantine(result,blob,marker));
+                created=true;receipt=candidate;error="";return true;
+            }
+        }
+        private void InstallQuarantine(ItemRecord row,byte[] blob,byte[] marker)
+        {
+            _db.Items[row.ItemId]=row;
+            _db.Sidecars[DurableWorldLayout.FeatureSidecar]=marker;
+            _db.Sidecars[AdminQuarantineVault.Key]=blob;
+        }
+        private void ApplyAdminQuarantine(BinaryReader r,Guid actor)
+        {
+            var next=AdminQuarantineVault.ReadReceipt(r);var p=next.Plan;var state=AdminQuarantineVault.Read(_db);
+            if(!_db.IsDurableCommandWorld||actor!=p.Actor||p.World!=_db.WorldId||p.Epoch!=_db.WorldEpoch||
+                r.BaseStream.Position!=r.BaseStream.Length||state.ByOp.Count>=AdminQuarantineVault.MaxOps||state.ByOp.ContainsKey(next.Op)||
+                !_db.Items.TryGetValue(p.Item,out var existing)||existing==null||existing.PrefabIndex!=p.Source.PrefabIndex||
+                !AdminSpawnLedger.TryGetProvenance(_db,p.Item,out var origin)||origin.Actor!=p.Actor||origin.OperationId!=p.Origin||
+                AdminSpawnLedger.TryGet(_db,next.Op,out _)||!CheckpointWriter.HasSidecarRoom(_db,_db.Sidecars.ContainsKey(AdminQuarantineVault.Key)?0:1))
+                throw AdminQuarantineVault.Bad();
+            if(p.Restore){
+                if(!state.Active.TryGetValue(p.Item,out var original)||original.Actor!=p.Actor||original.Origin!=p.Origin||
+                    original.Plan.Generation!=p.Generation||!AdminQuarantineVault.SameSource(p.Source,original.Plan.Source)||
+                    !AdminQuarantineVault.SameSource(existing,AdminQuarantineVault.ResultRow(original.Plan)))throw AdminQuarantineVault.Bad();
+            }else if(existing.Placement==ItemPlacementKind.Tombstone||state.Active.ContainsKey(p.Item)||
+                state.ByOp.Count+state.Active.Count+2>AdminQuarantineVault.MaxOps)throw AdminQuarantineVault.Bad();
+            // The inspected image includes the accepted final loose pose, which may have
+            // advanced after the last checkpoint without its own individual WAL record.
+            var blob=AdminQuarantineVault.Append(_db,state,next);
+            var marker=DurableWorldLayout.Encode(_db.RequiredDurableFeatures|AdminQuarantineVault.Features);
+            InstallQuarantine(AdminQuarantineVault.ResultRow(p),blob,marker);
+        }
+    }
+}

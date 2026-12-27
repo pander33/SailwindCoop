@@ -128,6 +128,7 @@ namespace SailwindCoop.WorldServer
             bool firstAdmission = session.JoinedPlayingAtMs == 0;
             bool wasPlaying = session.Stage == PeerJoinStage.Playing;
             session.Stage = PeerJoinStage.Playing;
+            RegisterQuarantinePeer(session);
             session.ScopedJoinItems = null;
             session.Routing.IsPlaying = true;
             if (!wasPlaying && session.PendingTransportConnectedTimestamp is long connected &&

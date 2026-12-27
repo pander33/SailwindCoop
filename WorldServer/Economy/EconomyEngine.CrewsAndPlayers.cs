@@ -1731,6 +1731,9 @@ namespace SailwindCoop.WorldServer
                 case CrewMutationSubOp.AdminVesselTransfer:
                     ApplyAdminVesselTransfer(br);
                     break;
+                case CrewMutationSubOp.AdminQuarantine:
+                    ApplyAdminQuarantine(br, walActor);
+                    break;
                 case CrewMutationSubOp.AdminSpawnBatch:
                     ApplyAdminSpawnBatch(br,walActor,utcMs);
                     break;

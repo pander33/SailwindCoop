@@ -617,6 +617,7 @@ namespace SailwindCoop.Runtime
                 _offeredScopedItemStreams = ack.ScopedItemStreamsV1;
                 _offeredWorldContentScrollPresentation = ack.OffersWorldContentScrollPresentation;
                 _offeredAdminWorkbenchV1 = ack.AdminWorkbenchV1;
+                _offeredAdminQuarantine = ack.AdminWorkbenchV1 && ack.AdminQuarantineV1;
                 if (ack.AtomicStarterSetV1) coreFeatures |= HelloExtClientFeatures.AtomicStarterSetV1;
                 if (_offeredScopedItemStreams) coreFeatures |= HelloExtClientFeatures.ScopedItemStreamsV1;
                 string caulkCatalog = ack.DedicatedCaulkV1 && BoatDamagePatches.DedicatedCaulkReady ? NativeSailwindBuild.CaulkCatalogIdentity : "";
@@ -796,6 +797,7 @@ namespace SailwindCoop.Runtime
                     StampedBoatState = SupportsStampedBoatState = ack.StampedBoatState,
                     WorldContentScrollPresentation = _offeredWorldContentScrollPresentation,
                     AdminWorkbenchV1 = _offeredAdminWorkbenchV1,
+                    AdminQuarantineV1 = _offeredAdminQuarantine,
                     NativeDomains = ack.NativeDomainContracts ?
                         ((_offeredCompleteNativeConsumption ? NativeDomainContract.Meals : 0) |
                         (RequiresAtomicNativeWater ? NativeDomainContract.Water : 0) |
@@ -894,6 +896,7 @@ namespace SailwindCoop.Runtime
             SupportsScopedItemStreams = _offeredScopedItemStreams && ack.ScopedItemStreamsV1;
             SupportsWorldContentScrollPresentation = _offeredWorldContentScrollPresentation && ack.WorldContentScrollPresentation;
             SupportsAdminWorkbenchV1 = _offeredAdminWorkbenchV1 && ack.AdminWorkbenchV1;
+            SupportsAdminQuarantine = SupportsAdminWorkbenchV1 && _offeredAdminQuarantine && ack.AdminQuarantineV1;
             SupportsAtomicStarterSet = ack.AtomicStarterSetV1;
             if (ack.NativeConsumptionV1 != _offeredNativeConsumption)
             {

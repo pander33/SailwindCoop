@@ -537,6 +537,7 @@ namespace SailwindCoop.WorldServer
             GrantCoopGuideBelt = 58,
             CompleteInitialSpawnWithLegacyCharacter = 59,
             AdminSpawnBatch = 60,
+            AdminQuarantine = 62,
         }
 
         private void AdvanceOp(ulong opId)

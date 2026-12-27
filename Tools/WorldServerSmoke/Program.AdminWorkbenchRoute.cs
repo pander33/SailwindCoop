@@ -92,7 +92,8 @@ internal static partial class Program
         Assert(DurableWorldLayout.Decode(DurableWorldLayout.Encode(all))==all && DedicatedWorldProfile.IsPlayableLayout(all),
             "all playable optional features still fit the verified marker");
         WalRecord NewRecord(byte sub) => new WalRecord { OpKind=(ushort)WalOpKind.CrewMutation, Facts=new byte[]{11,sub}, UtcMs=1 };
-        Assert(new byte[]{60,61,62}.All(sub=>WalJournal.RequiredFeatureFor(NewRecord(sub))==feature) &&
+        Assert(new byte[]{60,61}.All(sub=>WalJournal.RequiredFeatureFor(NewRecord(sub))==feature) &&
+            WalJournal.RequiredFeatureFor(NewRecord(62)) == (feature|DurableWorldFeatures.AdminQuarantineV1) &&
             WalJournal.RequiredFeatureFor(NewRecord(59))==DurableWorldFeatures.None, "only new admin subops need the fence");
         var wrongKind = NewRecord(62); wrongKind.OpKind = (ushort)WalOpKind.ItemCreate;
         Assert(WalJournal.RequiredFeatureFor(wrongKind)==DurableWorldFeatures.None, "other WAL kinds keep their own facts contract");
