@@ -233,12 +233,36 @@ internal static partial class Program
             Assert(AdminLabFence.IsLab(host.Database) && AdminLabFence.IsLab(DurableWorldLayout.Decode(
                 CheckpointWriter.ReadVerifiedDurableCommandMarker(worldDir))), "genesis carries physical and checkpoint layout fence");
             Assert(!DedicatedWorldProfile.IsPlayableLayout(host.Database.RequiredDurableFeatures), "normal playable layout may never accept LAB");
+            // Reproduce the A2/A3 pre-append storage-fence cut with the same
+            // real writer in the certified LAB. Both promotable workbench
+            // features must preserve the non-promotable LAB origin.
+            lock (host.WalTx.SyncRoot)
+                host.Checkpoints.FenceOptionalFeature(host.Database, AdminQuarantineVault.Features);
+            var expected = DedicatedWorldProfile.RequiredFeatures | AdminQuarantineVault.Features | DurableWorldFeatures.AdminLabV1;
+            byte[] physical = CheckpointWriter.ReadVerifiedDurableCommandMarker(worldDir);
+            string markerText = System.Text.Encoding.ASCII.GetString(physical);
+            Assert(host.Database.RequiredDurableFeatures == expected && DurableWorldLayout.Decode(physical) == expected &&
+                markerText.IndexOf("AWQ1\n", StringComparison.Ordinal) >= 0 &&
+                markerText.IndexOf("AWQ1\n", StringComparison.Ordinal) < markerText.IndexOf("LAB-1\n", StringComparison.Ordinal),
+                "A2/A3 promotion keeps every native and LAB feature, AWQ1 before LAB-1");
+            Assert(!DurableWorldLayout.MarkerCovers(expected & ~DurableWorldFeatures.AdminLabV1, expected) &&
+                !DurableWorldLayout.MarkerCovers(expected, expected & ~DurableWorldFeatures.AdminLabV1),
+                "LAB feature cannot be dropped or promoted into an ordinary checkpoint");
+            var maxLabFeatures = DedicatedWorldProfile.RequiredFeatures | DurableWorldLayout.Promotable | DurableWorldFeatures.AdminLabV1;
+            Assert(DurableWorldLayout.Decode(DurableWorldLayout.Encode(maxLabFeatures)) == maxLabFeatures,
+                "combined optional durable features fit the physical marker bound");
+            Assert(AdminQuarantineVault.KnownSidecar(DurableWorldLayout.FeatureSidecar),
+                "certified LAB provenance uses the already-supported durable layout sidecar");
+            Assert((bool)typeof(WorldServerHost).GetMethod("WorkbenchLabActive", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(host, null),
+                "A3 storage promotion must not tear down the certified LAB proof");
         }
         // Simulate accidental loss of the operational witness after clean stop.
         File.Delete(Path.Combine(worldDir, AdminLabProvision.MarkerName));
         Assert(!AdminLabProvision.HasMarker(worldDir), "loose marker absent");
         Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(worldDir, out var db, out _, out var manifest) &&
-            AdminLabFence.IsLab(db) && AdminLabFence.IsLab(manifest.RequiredDurableFeatures), "verified checkpoint retains LAB bit");
+            AdminLabFence.IsLab(db) && AdminLabFence.IsLab(manifest.RequiredDurableFeatures) &&
+            (manifest.RequiredDurableFeatures & AdminQuarantineVault.Features) == AdminQuarantineVault.Features,
+            "verified checkpoint retains LAB, workbench and quarantine bits");
         Assert(DurableWorldLayout.Decode(DurableWorldLayout.Encode(manifest.RequiredDurableFeatures)) == manifest.RequiredDurableFeatures,
             "genesis-only marker round trip");
         var before = M4FileSnapshot(worldDir);
