@@ -167,7 +167,6 @@ namespace SailwindCoop.WorldServer
         // Rules 7 and 9.
         private static void CarryItems(Work w)
         {
-            var piled = new Dictionary<Vector3, int>();
             var spots = new Dictionary<uint, Spot>(); // by old id, for things which have no parent in the new world
             foreach (uint id in w.LeftItems) w.ItemIds.Add(id, 0u);
             var ids = new List<uint>(w.LeftItems);
@@ -208,7 +207,7 @@ namespace SailwindCoop.WorldServer
                 }
                 item.ParentItemId = 0u;
                 var root = RootOf(w.Old, old);
-                spots[id] = PlaceLoose(w, item, old, root, piled);
+                spots[id] = PlaceLoose(w, item, old, root);
             }
 
             foreach (uint id in ids)
@@ -283,7 +282,7 @@ namespace SailwindCoop.WorldServer
             return root;
         }
 
-        private static Spot PlaceLoose(Work w, ItemRecord item, ItemRecord old, ItemRecord root, Dictionary<Vector3, int> piled)
+        private static Spot PlaceLoose(Work w, ItemRecord item, ItemRecord old, ItemRecord root)
         {
             bool moved = root != old; // taken out of something that was not carried
             Spot spot;
@@ -300,12 +299,9 @@ namespace SailwindCoop.WorldServer
                     Scene = TranslateScene(w, root.SceneKey, stripParents: true) };
             else
             {
-                // Its boat went into the slot and is gone since. Several things must not lie inside each other.
+                // Its boat went into the slot and the owner no longer has it: the thing stays where it lay in the world.
                 moved = true;
-                spot = Dock(w, PersonOrOwner(w, PersonOf(w, old)));
-                piled.TryGetValue(spot.Pos, out int count);
-                piled[spot.Pos] = count + 1;
-                spot.Pos += new Vector3(count % 5, 0.3f + count / 25 * 0.6f, count / 5 % 5);
+                spot = InWorld(w, root) ?? Dock(w, PersonOrOwner(w, PersonOf(w, old)));
             }
             if (moved || item.Placement == ItemPlacementKind.Container)
             {
@@ -318,6 +314,15 @@ namespace SailwindCoop.WorldServer
             item.LocalRot = spot.Rot;
             item.SceneKey = spot.Scene;
             return spot;
+        }
+
+        // Null when the old world has no usable place of that boat.
+        private static Spot? InWorld(Work w, ItemRecord item)
+        {
+            w.Old.Vessels.TryGetValue(item.VesselId, out var boat);
+            if (!WorldServerHost.TryResolveVesselBodyLocalToWorldPos(boat, item.LocalPos, out Vector3 pos)) return null;
+            Quaternion rot = WorldPortCatalog.NormalizeOrIdentity(boat.Rot) * WorldPortCatalog.NormalizeOrIdentity(item.LocalRot);
+            return new Spot { Pos = pos, Rot = WorldPortCatalog.NormalizeOrIdentity(rot), Scene = "" };
         }
 
         private static Guid PersonOf(Work w, ItemRecord old)

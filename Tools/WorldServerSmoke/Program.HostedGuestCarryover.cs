@@ -423,6 +423,9 @@ internal static partial class Program
     private static void TestCarryoverLostBoat()
     {
         var c = CreateCarryWorld();
+        var gone = c.Old.Vessels[c.Old.VesselByBoatIndex[10]];
+        gone.RealPos = new Vector3(1200f, 0.5f, -800f);
+        gone.Rot = new Quaternion(0f, 0.70710677f, 0f, 0.70710677f);
         var fresh = NextCarryGenesis(c.OwnerKey, c.Old, f =>
         {
             Guid sold = f.VesselByBoatIndex[10];
@@ -437,13 +440,15 @@ internal static partial class Program
         HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId);
         OwnerExportView.ResolveOwnerDockPose(fresh, c.First, out Vector3 dock, out _, out _);
         var things = new uint[] { 3, 4 }.Select(id => CarriedItem(fresh, c.Old, id)).ToArray();
-        foreach (var thing in things)
-            Assert(thing.Placement == ItemPlacementKind.WorldShore && thing.VesselId == Guid.Empty && (thing.LocalPos - dock).magnitude < 8f, "at the dock");
-        Assert((things[0].LocalPos - things[1].LocalPos).magnitude > 0.5f, "not inside each other");
+        // The thing in the owner's crate (3) lay in crate 2, the guest's crate (4) on the deck itself.
+        var places = new uint[] { 2, 4 }.Select(id => gone.RealPos + gone.Rot * c.Old.Items[id].LocalPos).ToArray();
+        for (int i = 0; i < things.Length; i++)
+            Assert(things[i].Placement == ItemPlacementKind.WorldShore && things[i].VesselId == Guid.Empty && !things[i].Nailed &&
+                (things[i].LocalPos - places[i]).magnitude < 0.01f, "a thing stays where it lay in the world: " + things[i].LocalPos);
         Assert(CarriedItem(fresh, c.Old, 5).ParentItemId == things[1].ItemId && CarriedItem(fresh, c.Old, 5).VesselId == Guid.Empty, "contents follow");
         var second = fresh.Players[c.Second.PlayerId];
         Assert(second.SupportKind == SupportAnchorKind.Shore && second.SupportVesselId == Guid.Empty && second.SupportBoatIndex == 0 &&
-            (second.SupportPos - dock).magnitude < 0.01f, "a guest who stood there is at the dock too");
+            (second.SupportPos - dock).magnitude < 0.01f, "a guest who stood there is at the dock");
     }
 
     private static void TestCarryoverHousesMissionsPlaces()
