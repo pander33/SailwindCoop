@@ -9,6 +9,8 @@ namespace SailwindCoop.Runtime
         private AdminWorkbenchClient _workbench;
         private bool _offeredAdminWorkbenchV1;
         internal bool SupportsAdminWorkbenchV1 { get; private set; }
+        internal string AdminReceiptScopeKey => HasPublishedWorldSession && IsConnected
+            ? AdminReceiptScope.Create(WorldId,WorldEpoch,PlayerId,ServerPublicKey) : "";
         internal AdminWorkbenchClient AdminWorkbench => _workbench ??= new AdminWorkbenchClient(
             () => SupportsAdminWorkbenchV1 && HasPublishedWorldSession && IsConnected,
             () => JoinTicket, () => Time.realtimeSinceStartup, SendWorkbenchEnvelope);

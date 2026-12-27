@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 
 namespace SailwindCoop.Net
 {
@@ -34,6 +35,22 @@ namespace SailwindCoop.Net
             Code = code;
             Message = message ?? "";
             Payload = payload ?? Array.Empty<byte>();
+        }
+    }
+
+    // Private client receipt-journal key. Different worlds, restores, players
+    // and authenticated peers must never alias even when a display name agrees.
+    internal static class AdminReceiptScope
+    {
+        internal static string Create(string worldId, ulong worldEpoch, Guid actor, byte[] serverPublicKey)
+        {
+            if (!Guid.TryParse(worldId, out Guid world) || world == Guid.Empty || worldEpoch == 0 ||
+                actor == Guid.Empty || serverPublicKey?.Length != 32) return "";
+            bool nonzero = false;
+            foreach (byte value in serverPublicKey) nonzero |= value != 0;
+            if (!nonzero) return "";
+            return world.ToString("N") + "|" + worldEpoch.ToString(CultureInfo.InvariantCulture) + "|" +
+                actor.ToString("N") + "|" + Convert.ToBase64String(serverPublicKey);
         }
     }
 
