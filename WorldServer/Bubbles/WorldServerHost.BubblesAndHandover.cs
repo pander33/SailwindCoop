@@ -538,7 +538,9 @@ namespace SailwindCoop.WorldServer
                     JitterMs = s.JitterMs,
                     LossRate = s.LossRate,
                     IsLoadingOrTeleporting = s.Stage != PeerJoinStage.Playing || s.IsRelocating,
-                    CannotLead = s.AdminBodyFlight != null || s.AdminBodyYieldUntil > ClockMs || (RequiresScopedAuthorityV1 && (!s.ScopedGrantSent ||
+                    VolunteerYield = s.AdminBodyYieldUntil > ClockMs,
+                    CanReceiveBodyHandover = s.AdminBodyFlightReceiver && s.Stage==PeerJoinStage.Playing && !s.ScopedResnapshotSent,
+                    CannotLead = s.AdminBodyFlight != null || (RequiresScopedAuthorityV1 && (!s.ScopedGrantSent ||
                         s.Stage != PeerJoinStage.Playing || nowMs < s.ScopedLeaseBackoffUntilMs)) ||
                         s.AwaitingPanelLanding,
                     DegradedHost = s.DegradedHost,
@@ -582,6 +584,8 @@ namespace SailwindCoop.WorldServer
             }
 
             ClusterStepResult step = Clusterer.Step(nowMs, playerInputs, vesselInputs, hardEdges);
+            if(step.CancelledVoluntaryYields!=null)foreach(uint n in step.CancelledVoluntaryYields)
+                if(_sessionsByNetId.TryGetValue(n,out var retained))retained.AdminBodyYieldUntil=0;
             CaptureFormerLeaderCuts(previousItemBubbles, step, nowMs);
             PruneNpcPoseCaches();
 

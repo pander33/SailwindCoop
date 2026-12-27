@@ -942,6 +942,9 @@ namespace SailwindCoop.WorldServer
 
             if (action == "evacuate")
             {
+                if(host!=null&&host._onlineSessionByPlayerId.TryGetValue(playerId,out uint flightSid)&&
+                    host._sessionsById.TryGetValue(flightSid,out var flying)&&flying.AdminBodyFlight!=null)
+                    blocked.Add("returnFromAdminFlightFirst");
                 int portId = SimpleJson.GetInt(targetObj, "portId", SimpleJson.GetInt(req, "port", -1));
                 PortCatalogEntry portEntry;
                 bool foundPort;

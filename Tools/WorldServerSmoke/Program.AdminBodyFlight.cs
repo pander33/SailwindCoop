@@ -29,9 +29,9 @@ internal static partial class Program
 
     // Exercise the real scoped flight actions + real pose/election reducers with signed host sessions.
     // The LAB proof/launch and non-privileged ingress are tested separately, not bypassed in production.
-    private static void TestAdminBodyFlightReducers(string root)
+    private static void TestAdminBodyFlightReducers(string root,bool loseReplacement=false)
     {
-        var cfg=new ServerConfig{WorldId="body-flight-reducers",Port=0,UseRealStarterWorld=false,ShareMods=false};
+        var cfg=new ServerConfig{WorldId="body-flight-reducers"+(loseReplacement?"-lost":""),Port=0,UseRealStarterWorld=false,ShareMods=false};
         var a=IdentityCrypto.GenerateIdentity();var b=IdentityCrypto.GenerateIdentity();
         cfg.AdminIds.Add(a.PlayerId.ToString("N"));cfg.AdminIds.Add(b.PlayerId.ToString("N"));
         var t=new ModApiSmokeTransport();
@@ -49,23 +49,39 @@ internal static partial class Program
         }
         var first=Join(65,a);var second=Join(66,b);host.StepClustering(host.ClockMs+6000,true);
         var leader=first.Routing.IsBubbleLeader?first:second;var pilot=ReferenceEquals(leader,first)?second:first;
+        t.Sent.Clear();SendModWireMsg(host,leader.SessionId,AdminWorkbenchWire.PackRequest(
+            new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Discover,RequestId=Guid.NewGuid()}));
+        var env=t.Sent.Select(p=>p.Msg).OfType<WorldAdminEnvelopeMsg>().Single();Assert(AdminWorkbenchWire.TryReadReply(env,out var grant),"typed run");
         var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
         var typ=typeof(WorldServerHost);
+        Guid preparedOp=Guid.Empty;
         AdminWorkbenchPrepared Preview(WorldClientSession s,string act) => (AdminWorkbenchPrepared)typ.GetMethod("PrepareBodyFlight",flags)
-            .Invoke(host,new object[]{s,new AdminWorkbenchRequest{ActionId=act,Payload=AdminBodyFlightWire.Point(shore)}});
+            .Invoke(host,new object[]{s,new AdminWorkbenchRequest{OperationId=(preparedOp=AdminWorkbenchWire.NewOperationId(grant.RunId)),ActionId=act,Payload=AdminBodyFlightWire.Point(shore)}});
         AdminWorkbenchReply Apply(WorldClientSession s,string act,AdminWorkbenchPrepared preview) => (AdminWorkbenchReply)typ.GetMethod("ApplyBodyFlight",flags)
-            .Invoke(host,new object[]{s,new AdminWorkbenchRequest{ActionId=act,OperationId=Guid.NewGuid()},preview.State});
+            .Invoke(host,new object[]{s,new AdminWorkbenchRequest{ActionId=act,RunId=grant.RunId,OperationId=preparedOp},preview.State});
         Assert(leader.Routing.IsBubbleLeader&&!pilot.Routing.IsBubbleLeader,"two peers share one stable leader");
         Assert(Preview(leader,AdminBodyFlightWire.Fly).Reply.Code==AdminWorkbenchCode.Conflict,"active leader cannot silently take flight");
         Assert(Preview(pilot,AdminBodyFlightWire.Noclip).Reply.Code==AdminWorkbenchCode.Conflict,"noclip is off independently of ordinary flight");
         leader.AdminBodyFlightReceiver=false;
         Assert(Preview(pilot,AdminBodyFlightWire.Fly).Reply.Code==AdminWorkbenchCode.Conflict,"unknown observer cannot receive or authorize special body poses");
         leader.AdminBodyFlightReceiver=true;
+        var quote=new NativeShelfPreparedQuote(new NativeShelfCheckoutWire.Intent(Guid.NewGuid(),1,1,1,1),new NativeShelfOffer(1,0,1,1,1,shore,Quaternion.identity,"shore",1,1,false,0,1),1,long.MaxValue/2);
+        pilot.PreparedNativeShelfQuote=quote;Assert(Preview(pilot,AdminBodyFlightWire.Fly).Reply.Code==AdminWorkbenchCode.Conflict,"waiting shelf quote not bypassed by fly");
+        pilot.PreparedNativeShelfQuote=null;pilot.PendingCaulkOperation=4;
+        Assert(Preview(pilot,AdminBodyFlightWire.Fly).Reply.Code==AdminWorkbenchCode.Conflict,"in-flight repair excludes flight");pilot.PendingCaulkOperation=0;
+        pilot.PendingWalletDeltas.Enqueue(default);
+        Assert(Preview(pilot,AdminBodyFlightWire.Fly).Reply.Code==AdminWorkbenchCode.Conflict&&pilot.PendingWalletDeltas.Count==1,"unsettled wallet receipt neither lost nor bypassed");pilot.PendingWalletDeltas.Clear();
         var pplan=Preview(pilot,AdminBodyFlightWire.Fly);Assert(pplan.Reply.Code==AdminWorkbenchCode.Prepared,"nonleader flight prepared: "+pplan.Reply.Message);
+        host.AuthorizeBodyControl(pilot,new WorldAdminEnvelopeMsg{SubType=AdminBodyFlightWire.MarketFence,Payload=preparedOp.ToByteArray()});
         var ok=Apply(pilot,AdminBodyFlightWire.Fly,pplan);Assert(ok.Code==AdminWorkbenchCode.Applied,"flight applied: "+ok.Message);
         var saved=host.Database.Players[pilot.PlayerId];var anchor=saved.SupportPos;ulong wal=host.Wal.LastOperationId;
         var f=pilot.AdminBodyFlight;
         Assert(f!=null&&AdminBodyFlightWire.TryGrant(ok.Payload,out var token,out var serial,out var point,out var noclip)&&token==f.Token&&serial==f.Serial&&point==anchor&&!noclip,"exact flight grant");
+        var evac=new System.Collections.Generic.Dictionary<string,object>{{"entity","player"},{"mode","preview"},{"action","evacuate"},{"id",pilot.PlayerId.ToString("N")},{"port",9}};
+        var previewEvac=host.RunPanelRpc(evac);evac["mode"]="apply";evac["operationId"]=Guid.NewGuid().ToString("N");evac["fingerprint"]=SimpleJson.GetString(previewEvac,"fingerprint","");
+        var blockedEvac=host.RunPanelRpc(evac);
+        Assert(!SimpleJson.GetBool(blockedEvac,"applied",false)&&pilot.PlayerPoseEpoch==f.NormalEpoch&&saved.SupportPos==anchor&&
+            previewEvac.TryGetValue("blocked",out var blocked)&&((string[])blocked).Contains("returnFromAdminFlightFirst"),"online panel evacuation cannot supersede active body or old shore");
         var msg=new PlayerStateMsg{NetId=pilot.NetId,Frame=CoordFrame.World,BoatIndex=AdminBodyFlightWire.ProjectionMarker,Pos=anchor+new Vector3(0,1,0),
             Rot=Quaternion.identity,HeadRot=Quaternion.identity,PoseSequence=201,PoseEpoch=f.Serial};
         t.Sent.Clear();SendModWireMsg(host,pilot.SessionId,msg);
@@ -75,17 +91,23 @@ internal static partial class Program
         Assert(host.UpdatePlayerPoseFromStateExternal(pilot,msg)==WorldServerHost.PoseResult.Rejected,"ordinary state cannot bypass airborne isolation");
         var id=pilot.Routing.BubbleId;host.StepClustering(host.ClockMs+7000,true);
         Assert(pilot.Routing.BubbleId==id&&!pilot.Routing.IsBubbleLeader&&pilot.Routing.RealPos==anchor,"special pose does not form a bubble or elect pilot");
-        SendModWireMsg(host,leader.SessionId,AdminBodyFlightWire.End(f.Token));Assert(pilot.AdminBodyFlight==f,"another player cannot return someone else");
-        SendModWireMsg(host,pilot.SessionId,AdminBodyFlightWire.End(Guid.NewGuid()));Assert(pilot.AdminBodyFlight==f,"stale operation cannot release flight");
+        SendModWireMsg(host,leader.SessionId,AdminBodyFlightWire.End(f.Token,pilot.SessionId,pilot.PlayerPoseEpoch));Assert(pilot.AdminBodyFlight==f,"another player cannot return someone else");
+        SendModWireMsg(host,pilot.SessionId,AdminBodyFlightWire.End(Guid.NewGuid(),pilot.SessionId,pilot.PlayerPoseEpoch));Assert(pilot.AdminBodyFlight==f,"stale operation cannot release flight");
+        SendModWireMsg(host,pilot.SessionId,AdminBodyFlightWire.End(f.Token,pilot.SessionId,pilot.PlayerPoseEpoch+1));Assert(pilot.AdminBodyFlight==f,"wrong pose epoch cannot release flight");
         host.Identity.RevokeAdmin(pilot.PlayerId.ToString("N"));host.Tick(host.ClockMs+8000);
         Assert(f.ReturnAt>=0&&saved.SupportPos==anchor,"revocation requests recovery, not an airborne save");
-        SendModWireMsg(host,pilot.SessionId,AdminBodyFlightWire.End(f.Token));Assert(pilot.AdminBodyFlight==null,"revoked actor can release exact own lease");
+        SendModWireMsg(host,pilot.SessionId,AdminBodyFlightWire.End(f.Token,pilot.SessionId,pilot.PlayerPoseEpoch));Assert(pilot.AdminBodyFlight==null,"revoked actor can release exact own lease");
+        pilot.AdminWorkbenchBudgetCount=99;pilot.AdminBodyControlNext=0;t.Sent.Clear();
+        SendModWireMsg(host,pilot.SessionId,AdminBodyFlightWire.End(f.Token,pilot.SessionId,pilot.PlayerPoseEpoch));
+        Assert(t.Sent.Any(p=>p.Msg is WorldAdminEnvelopeMsg ack&&ack.SubType==AdminBodyFlightWire.Released&&AdminBodyFlightWire.IsRelease(ack.Payload,f.Token,pilot.SessionId,pilot.PlayerPoseEpoch)),"lost release acknowledgment retry works despite saturated workbench budget");
         msg.BoatIndex=AdminBodyFlightWire.ProjectionMarker;msg.PoseEpoch=f.Serial;
         Assert(host.UpdatePlayerPoseFromStateExternal(pilot,msg)==WorldServerHost.PoseResult.Rejected,"late airborne frames dropped after return");
         var hp=Preview(leader,AdminBodyFlightWire.Yield);
         Assert(hp.Reply.Code==AdminWorkbenchCode.Prepared&&Apply(leader,AdminBodyFlightWire.Yield,hp).Code==AdminWorkbenchCode.Applied,"handover is a separate confirmation");
+        if(loseReplacement)host.OnPeerDisconnected(pilot.SessionId,"replacement left before the election");
         host.StepClustering(host.ClockMs+10000,true);
-        Assert(!leader.Routing.IsBubbleLeader&&pilot.Routing.IsBubbleLeader&&leader.AdminBodyFlight==null,"normal election transfers leadership before flight; no auto-takeoff");
+        if(loseReplacement)Assert(leader.Routing.IsBubbleLeader&&leader.AdminBodyYieldUntil==0&&leader.AdminBodyFlight==null,"last candidate remains leader if replacement disconnects before election");
+        else Assert(!leader.Routing.IsBubbleLeader&&pilot.Routing.IsBubbleLeader&&leader.AdminBodyFlight==null,"normal election transfers leadership before flight; no auto-takeoff");
     }
 
     private static void TestAdminBodyFlightPeerRoute(string root)

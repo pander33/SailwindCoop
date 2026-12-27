@@ -8,7 +8,7 @@ namespace SailwindCoop.Net
     // normal support/routing/physics. The actor and EVERY receiver must opt in on this link.
     internal static class AdminBodyFlightWire
     {
-        internal const ushort ProjectionMarker = 65534, ReturnNotice = 0x6a92;
+        internal const ushort ProjectionMarker = 65534, ReturnNotice = 0x6a92, Released = 0x6a93, MarketFence = 0x6a94, ReleaseRequest = 0x6a95;
         internal const int DurationMs = 60000, Radius = 72, Height = 36;
         internal const string Fly = "body.fly", Noclip = "body.noclip", Yield = "body.yield";
         internal const string Peer = "body.presentation", Release = "body.release";
@@ -17,7 +17,17 @@ namespace SailwindCoop.Net
         // A legal, private query for every AWB1 server. Older servers refuse it normally.
         // This is a per-link renderer offer, not an admin capability or privilege.
         internal static WorldAdminEnvelopeMsg PeerHello() => Control(Peer, Array.Empty<byte>());
-        internal static WorldAdminEnvelopeMsg End(Guid id) => Control(Release, id.ToByteArray());
+        internal static WorldAdminEnvelopeMsg End(Guid id,uint link,uint normalEpoch)
+        {
+            using(var m=new MemoryStream())using(var w=new BinaryWriter(m))
+            {w.Write(id.ToByteArray());w.Write(link);w.Write(normalEpoch);return new WorldAdminEnvelopeMsg{SubType=ReleaseRequest,Payload=m.ToArray()};}
+        }
+        internal static bool IsRelease(byte[] payload,Guid op,uint link,uint epoch)
+        {
+            if(op==Guid.Empty||payload==null||payload.Length!=24)return false;
+            using(var r=new BinaryReader(new MemoryStream(payload,false)))
+                return new Guid(r.ReadBytes(16))==op&&r.ReadUInt32()==link&&r.ReadUInt32()==epoch;
+        }
         private static WorldAdminEnvelopeMsg Control(string action, byte[] payload) => AdminWorkbenchWire.PackRequest(
             new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Query,RequestId=Guid.NewGuid(),RunId=Family,ActionId=action,Payload=payload});
         internal static byte[] Point(Vector3 v)

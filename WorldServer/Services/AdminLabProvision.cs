@@ -18,15 +18,16 @@ namespace SailwindCoop.WorldServer
         internal const int MaxPlayers = 8;
         internal readonly string Directory, WorldId;
         internal readonly Guid Owner;
+        internal readonly bool AllowBodyNoclip; // immutable, one process, never from config/marker/checkpoint
         internal readonly int Port;
         private readonly byte[] _marker;
         private readonly Guid[] _guests;
         internal Guid[] AllowedPlayers => new[] { Owner }.Concat(_guests).ToArray();
 
-        private AdminLabProvision(string directory, string worldId, Guid owner, int port, Guid[] guests, byte[] marker)
-        { Directory = directory; WorldId = worldId; Owner = owner; Port = port; _guests = guests; _marker = marker; }
+        private AdminLabProvision(string directory, string worldId, Guid owner, int port, Guid[] guests, byte[] marker, bool allowBodyNoclip)
+        { Directory = directory; WorldId = worldId; Owner = owner; Port = port; _guests = guests; _marker = marker; AllowBodyNoclip=allowBodyNoclip; }
 
-        internal static AdminLabProvision CreateFresh(string parent, Guid owner, int port, IEnumerable<Guid> guests = null)
+        internal static AdminLabProvision CreateFresh(string parent, Guid owner, int port, IEnumerable<Guid> guests = null, bool allowBodyNoclip = false)
         {
             if (owner == Guid.Empty || port < 1 || port > 65535) throw new ArgumentException("LAB requires an exact owner UUID and UDP port.");
             var invited = (guests ?? Array.Empty<Guid>()).Take(MaxPlayers).ToArray();
@@ -52,7 +53,7 @@ namespace SailwindCoop.WorldServer
             };
             cfg.WhitelistIds.AddRange(invited.Select(g => g.ToString("N")));
             WriteNew(Path.Combine(directory, "server.config.json"), Encoding.UTF8.GetBytes(cfg.ToJson()));
-            return new AdminLabProvision(directory, id, owner, port, invited, marker);
+            return new AdminLabProvision(directory, id, owner, port, invited, marker, allowBodyNoclip);
         }
 
         private static void RequirePrivateParent(string directory)
@@ -128,6 +129,10 @@ namespace SailwindCoop.WorldServer
 
     public sealed partial class WorldServerHost
     {
+        partial void ResolveBodyLabNoclipOwner(ref Guid owner)
+        {
+            if (_adminLabProvision?.AllowBodyNoclip==true && AdminLabHealth(force:false)) owner=_adminLabProvision.Owner;
+        }
         private AdminLabProvision _adminLabProvision;
         private bool _adminLabProofLost;
         private string _adminLabTerminalSaveError;

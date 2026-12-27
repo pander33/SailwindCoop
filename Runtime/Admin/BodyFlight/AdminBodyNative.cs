@@ -13,9 +13,16 @@ namespace SailwindCoop.Runtime
             var hooks=new PatchHookCatalog();
             hooks.Install(typeof(OVRPlayerController),"UpdateController",Type.EmptyTypes,m=>h.Patch(m,
                 prefix:new HarmonyMethod(typeof(AdminBodyNative),nameof(RunNativeController))));
-            Ready=hooks.Installed==hooks.Total;
+            foreach(string name in new[]{"ObserverTriggerEnter","OnTriggerEnter"})
+                hooks.Install(typeof(PlayerEmbarkerNew),name,new[]{typeof(Collider)},m=>h.Patch(m,
+                    prefix:new HarmonyMethod(typeof(AdminBodyNative),nameof(RunNativeEmbark))));
+            Ready=hooks.Installed==hooks.Total&&BoatField!=null&&Embarked!=null;
             if(!Ready)throw new InvalidOperationException(hooks.Detail);
         }
+        private static readonly System.Reflection.FieldInfo BoatField=AccessTools.Field(typeof(PlayerEmbarkerNew),"currentBoat");
+        private static readonly System.Reflection.FieldInfo Embarked=AccessTools.Field(typeof(PlayerEmbarkerNew),"embarked");
+        internal static bool IsClearShore(PlayerEmbarkerNew e)=>e!=null&&BoatField!=null&&Embarked!=null&&BoatField.GetValue(e)==null&&Embarked.GetValue(e) is false;
+        private static bool RunNativeEmbark(PlayerEmbarkerNew __instance)=>CoopBehaviour.Instance?.BodyEmbarkLeased(__instance)!=true;
         // Only this avatar's locomotion is owned. Desktop MouseLook, cameras, clocks and the
         // world's gravity/colliders are untouched. Collision-on uses CharacterController.Move.
         private static bool RunNativeController(OVRPlayerController __instance) =>
@@ -27,9 +34,20 @@ namespace SailwindCoop.Runtime
         internal CharacterController Body;
         internal OVRPlayerController Motor;
         internal Collider Floor;
+        internal PlayerEmbarkerNew Embark;
+        private Transform _observer,_shoreFrame;
         internal Vector3 RootReal, FloorLocal;
         internal Quaternion Rotation;
         internal int Scene;
+        private UnityEngine.SceneManagement.Scene _playScene, _bodyScene; private bool _heldMotor;
+        internal bool OldBodyGone => Body==null || !_bodyScene.IsValid() || !_bodyScene.isLoaded || !_playScene.IsValid() || !_playScene.isLoaded;
+        internal void HoldNativeMotor()
+        {
+            if(OldBodyGone)return;
+            if(Motor==null&&Refs.ovrController!=null&&Refs.ovrController.transform==Body.transform)Motor=Refs.ovrController;
+            if(Motor!=null&&Motor.enabled){Motor.enabled=false;_heldMotor=true;}
+        }
+        internal void ReleaseHeldMotor(){if(_heldMotor&&Motor!=null&&!Motor.enabled)Motor.enabled=true;_heldMotor=false;}
         private readonly Collider[] _overlap=new Collider[32];
         private readonly RaycastHit[] _hits=new RaycastHit[20];
 
@@ -40,13 +58,25 @@ namespace SailwindCoop.Runtime
                 GameState.currentBoat!=null||cc.transform!=motor.transform||Vector3.Angle(cc.transform.up,Vector3.up)>1||
                 !InputScopePatches.CanObserveWithoutReleasingHands())return false;
             var a=new AdminBodyShoreAnchor{Body=cc,Motor=motor,Rotation=cc.transform.rotation,Scene=cc.gameObject.scene.handle};
+            a._playScene=UnityEngine.SceneManagement.SceneManager.GetActiveScene();a._bodyScene=cc.gameObject.scene;
+            a.Embark=UnityEngine.Object.FindObjectOfType<PlayerEmbarkerNew>();
+            if(a.Embark==null||Refs.observerMirror==null)return false;
+            a._observer=a.Embark.playerObserver;a._shoreFrame=a.Embark.shiftingWorld;
+            if(!a.SameShoreFrame)return false;
             var p=cc.transform.position;
             if(!a.TrySurface(p,out var safe,out var floor)||Vector3.Distance(p,safe)>.45f)return false;
             a.RootReal=CoordSpace.LocalToReal(p);a.Floor=floor;a.FloorLocal=floor.transform.InverseTransformPoint(p);
             anchor=a;return true;
         }
 
-        internal bool SameBody => Body!=null && Motor!=null && Body==Refs.charController && Motor==Refs.ovrController &&
+        // Native embark first assigns an EmbarkBoat/walkCol, then changes GameState.currentBoat.
+        // On shore BOTH controller and observer must still belong to the same original shifting world.
+        internal bool SameShoreFrame=>_shoreFrame!=null&&_observer!=null&&Embark!=null&&Body!=null&&
+            Embark.shiftingWorld==_shoreFrame&&Refs.shiftingWorld==_shoreFrame&&Refs.observerMirror!=null&&
+            Refs.observerMirror.transform==_observer&&Embark.playerObserver==_observer&&Embark.playerController==Body.transform&&
+            Body.transform.parent!=null&&_observer.parent!=null&&AdminBodyRecoveryGate.BothOnOriginalShore(_shoreFrame.GetInstanceID(),
+                Body.transform.parent.GetInstanceID(),_observer.parent.GetInstanceID())&&GameState.currentBoat==null&&AdminBodyNative.IsClearShore(Embark);
+        internal bool SameBody => SameShoreFrame && Body!=null && Motor!=null && Body==Refs.charController && Motor==Refs.ovrController &&
             Body.gameObject.scene.handle==Scene && Body.gameObject.activeInHierarchy;
         internal bool Restore()
         {

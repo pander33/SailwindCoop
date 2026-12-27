@@ -32,10 +32,36 @@ namespace SailwindCoop.WorldServer
             if(req.RunId!=AdminBodyFlightWire.Family||req.Phase!=AdminWorkbenchPhase.Query)return false;
             if(req.ActionId==AdminBodyFlightWire.Peer)
             { if(req.Payload.Length==0)s.AdminBodyFlightReceiver=true;return true; }
-            if(req.ActionId!=AdminBodyFlightWire.Release)return false;
-            if(req.Payload.Length==16&&s.AdminBodyFlight!=null&&new Guid(req.Payload)==s.AdminBodyFlight.Token)
-            { s.AdminBodyFlight=null;s.AdminBodyYieldUntil=0;_flyingAdminBodies.Remove(s); }
-            return true;
+            return false;
+        }
+
+        // Small, separately bounded exact cleanup route, independent of workbench discovery/mutation budgets.
+        // May acknowledge a retransmit even after the active lease was cleared. A newer active lease always wins.
+        internal void AuthorizeBodyControl(WorldClientSession s,WorldAdminEnvelopeMsg msg)
+        {
+            if(s==null||!s.SupportsAdminWorkbenchV1||!s.AdminBodyFlightReceiver||s.Stage!=PeerJoinStage.Playing||
+                !_sessionsById.TryGetValue(s.SessionId,out var current)||!ReferenceEquals(current,s))return;
+            long now=ClockMs;
+            if(msg.SubType==AdminBodyFlightWire.MarketFence)
+            {
+                if(s.AdminBodyFlight!=null||s.AdminBodyPreviewOp==Guid.Empty||now>s.AdminBodyPreviewUntil||
+                    msg.Payload?.Length!=16||new Guid(msg.Payload)!=s.AdminBodyPreviewOp||now<s.AdminBodyControlNext)return;
+                s.AdminBodyDrainedMarketOp=s.AdminBodyPreviewOp;s.AdminBodyControlNext=now+120;
+                _transport.SendToPeer(s.SessionId,PeerExt.MarketChannel,DeliveryMethod.ReliableOrdered,msg);return;
+            }
+            if(msg.SubType!=AdminBodyFlightWire.ReleaseRequest||msg.Payload?.Length!=24)return;
+            var f=s.AdminBodyFlight;
+            Guid expected=f!=null?f.Token:s.AdminBodyReleasedOp; uint epoch=f!=null?f.NormalEpoch:s.AdminBodyReleasedEpoch;
+            if(!AdminBodyFlightWire.IsRelease(msg.Payload,expected,s.SessionId,epoch))
+            {
+                if(f!=null||now>s.AdminBodyPreviewUntil||!AdminBodyFlightWire.IsRelease(msg.Payload,s.AdminBodyPreviewOp,s.SessionId,s.PlayerPoseEpoch))return;
+                expected=s.AdminBodyPreviewOp;epoch=s.PlayerPoseEpoch; // Apply did not install a lease.
+            }
+            if(f!=null){s.AdminBodyFlight=null;s.AdminBodyYieldUntil=0;_flyingAdminBodies.Remove(s);}
+            else if(now<s.AdminBodyControlNext)return;
+            s.AdminBodyReleasedOp=expected;s.AdminBodyReleasedEpoch=epoch;s.AdminBodyControlNext=now+120;
+            _transport.SendToPeer(s.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,
+                new WorldAdminEnvelopeMsg{SubType=AdminBodyFlightWire.Released,Payload=msg.Payload});
         }
 
         private string BodyScope(WorldClientSession s,bool yield,bool noclip,out Vector3 anchor)
@@ -45,6 +71,9 @@ namespace SailwindCoop.WorldServer
                 !s.Routing.IsPlaying||s.IsRelocating||s.PendingTeleportGuardUntilMs>CurrentLogicMs()||s.BeltWithdrawal!=null||
                 s.NativeRescue?.HoldingWallet==true||s.NativeRescue?.WaitingForShore==true)
                 return "World, player or relocation not ready.";
+            if(s.PendingWalletDeltas.Count!=0||s.DrainingWallet||s.PendingCaulkOperation!=0||s.StagedLeaderFreightHand.Item!=0||
+                s.PreparedNativeShelfQuote!=null&&s.PreparedNativeShelfQuote.ExpiresAtLogicMs>=CurrentLogicMs())
+                return "Wait for the pending purchase, wallet update, placement or repair to finish.";
             if(!s.AdminBodyFlightReceiver||!s.SupportsAdminWorkbenchV1||!Database.Players.TryGetValue(s.PlayerId,out var p)||
                 p.SupportKind!=SupportAnchorKind.Shore ||s.AboardBoatIndex!=0||!s.HasPlayerPoseSequence||
                 !IsReasonablePos(p.SupportPos)||(p.SupportPos-s.Routing.RealPos).sqrMagnitude>4f)
@@ -81,6 +110,7 @@ namespace SailwindCoop.WorldServer
             if(why==null&&(!AdminBodyFlightWire.TryPoint(req.Payload,out var proposed)||(proposed-anchor).sqrMagnitude>2.25f))
                 why="Your shore anchor changed. Stand still, then retry.";
             if(why!=null)return new AdminWorkbenchPrepared(new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,why));
+            s.AdminBodyPreviewOp=req.OperationId;s.AdminBodyDrainedMarketOp=Guid.Empty;s.AdminBodyPreviewUntil=ClockMs+30000;
             var state=new BodyPreview{Player=s.PlayerId,Session=s.SessionId,Bubble=s.Routing.BubbleId,Epoch=s.Routing.BubbleEpoch,
                 Pose=s.PlayerPoseEpoch,Anchor=anchor,Action=req.ActionId};
             return new AdminWorkbenchPrepared(new AdminWorkbenchReply(AdminWorkbenchCode.Prepared,yield?"Transfer physics leadership for 25s? Fly only after handover.":noclip?
@@ -99,17 +129,20 @@ namespace SailwindCoop.WorldServer
                 s.AdminBodyYieldUntil=ClockMs+25000;
                 return new AdminWorkbenchReply(AdminWorkbenchCode.Applied,"Transfer requested; wait until the new leader is active, then choose flight.");
             }
+            if(req.OperationId==Guid.Empty||s.AdminBodyDrainedMarketOp!=req.OperationId||s.AdminBodyPreviewOp!=req.OperationId||ClockMs>s.AdminBodyPreviewUntil)
+                return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Earlier market operations must settle before flight. Reopen the preview.");
+            s.AdminBodyDrainedMarketOp=Guid.Empty;
             uint serial=++s.AdminBodyFlightSerial;if(serial==0)serial=++s.AdminBodyFlightSerial;
             var f=s.AdminBodyFlight=new AdminBodyFlightLease(s.SessionId,s.NetId,Database.WorldEpoch,s.PlayerId,
                 s.Routing.BubbleId,s.Routing.BubbleEpoch,s.PlayerPoseEpoch,serial,anchor,noclip,ClockMs);
             _flyingAdminBodies.Add(s);
-            f.Join=s.ScopedJoin;f.Subscription=s.SubscriptionId;f.Acl=Identity.WorkbenchAclRevision;
+            f.WorkbenchRun=req.RunId;f.Join=s.ScopedJoin;f.Subscription=s.SubscriptionId;f.Acl=Identity.WorkbenchAclRevision;
             f.Token=req.OperationId; // reliable cancellation is possible even if the apply reply was lost.
             return new AdminWorkbenchReply(AdminWorkbenchCode.Applied,"LAB flight authorized.",AdminBodyFlightWire.Grant(f.Token,serial,anchor,noclip));
         }
         private bool BodyStillScoped(WorldClientSession s,AdminBodyFlightLease f)
         {
-            return f.Join.Equals(s.ScopedJoin)&&f.Subscription==s.SubscriptionId&&f.Acl==Identity.WorkbenchAclRevision&&f.SameScope(s.SessionId,s.NetId,Database.WorldEpoch,s.PlayerId,s.Routing.BubbleId,s.Routing.BubbleEpoch,s.PlayerPoseEpoch,f.Serial)
+            return AdminWorkbenchController().IsCurrentWorkbenchRun(f.WorkbenchRun)&&f.Join.Equals(s.ScopedJoin)&&f.Subscription==s.SubscriptionId&&f.Acl==Identity.WorkbenchAclRevision&&f.SameScope(s.SessionId,s.NetId,Database.WorldEpoch,s.PlayerId,s.Routing.BubbleId,s.Routing.BubbleEpoch,s.PlayerPoseEpoch,f.Serial)
                 && BodyScope(s,false,f.NoClip,out var anchor)==null&&(anchor-f.Anchor).sqrMagnitude<0.25f;
         }
         private void ReturnAdminBodyFlight(WorldClientSession s,AdminBodyFlightLease f,long now)

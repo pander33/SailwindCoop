@@ -17,6 +17,7 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<ushort, AwaitingCaulk> _caulkAwaiting = new Dictionary<ushort, AwaitingCaulk>();
         private readonly List<ItemOperationResultMsg> _caulkProjectionRetries = new List<ItemOperationResultMsg>();
 
+        internal bool HasUnsettledAdminBodyFlight=>_caulkAwaiting.Count!=0||_caulkProjectionRetries.Count!=0;
         internal bool AwaitingCaulkProjection(ushort boat)
         {
             if (!_caulkAwaiting.TryGetValue(boat, out var pending)) return false;

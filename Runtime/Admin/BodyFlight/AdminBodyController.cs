@@ -12,8 +12,11 @@ namespace SailwindCoop.Runtime
         internal bool AdminBodyFlightActive => _adminBody?.Active==true;
         internal bool AdminBodyInputBlocked => _adminBody?.InputBlocked==true;
         internal bool BodyMovementLeased(OVRPlayerController v)=>_adminBody?.Owns(v)==true;
+        internal bool BodyEmbarkLeased(PlayerEmbarkerNew e)=>_adminBody?.OwnsEmbark(e)==true;
         internal void ReturnAdminBodyFlight(DedicatedClientSession s,Guid id)=>_adminBody?.ReturnNotice(s,id);
         internal void ProjectAdminBody(PlayerStateMsg p)=>_adminBody?.Project(p);
+        internal void EvacuateAdminBody()=>LeaveTerminatedBorrowedWorld("admin-flight-restore","No clear landing. Returning to the title; reconnect from your shore anchor.",reportError:true);
+        internal void ArmBodySceneDiscard(){_discardDedicatedWorldOnLoadEnd=true;_fastReconnectFallbackPending=false;Reconnect?.Cancel();}
     }
 
     internal sealed class AdminBodyController
@@ -27,12 +30,17 @@ namespace SailwindCoop.Runtime
         private long _join;private ulong _world;
         private float _deadline,_recoverAt;private bool _noclip,_land,_changedCollision;
         private string _status;
+        private AdminWorkbenchRequest _deferredApply;
+        private bool _marketDrained,_appliedSent,_serverRefused,_releaseAck,_quitRequested;
+        private float _nextRelease,_releaseUntil;
+        private readonly AdminBodyRecoveryGate _returnGate=new AdminBodyRecoveryGate();
         private readonly AdminObservationReleaseFence _release=new AdminObservationReleaseFence();
         private bool InGameplay=>_coop.PlayingCoop&&!GameState.inCursorMenu&&!_coop.ModalOverlayOpen&&Application.isFocused;
         private static bool KeysHeld()=>Input.GetKey(KeyCode.W)||Input.GetKey(KeyCode.A)||Input.GetKey(KeyCode.S)||Input.GetKey(KeyCode.D)||Input.GetKey(KeyCode.Space)||Input.GetKey(KeyCode.LeftControl)||Input.GetKey(KeyCode.LeftShift)||Input.GetKey(KeyCode.Home)||Input.GetMouseButton(0)||Input.GetMouseButton(1);
         internal bool InputBlocked=>Active||(_release.Blocking&&InGameplay);
         internal bool Active=>_anchor!=null;
         internal bool Owns(OVRPlayerController motor)=>Active&&_anchor.Motor==motor;
+        internal bool OwnsEmbark(PlayerEmbarkerNew e)=>Active&&_anchor.Embark==e;
         private bool NativeContext=>AdminBodyNative.Ready&&AdminObservationInputPatches.Ready&&SessionGateway.IsGameplayConnected()&&
             _coop.PlayingCoop&&!_coop.AdminObservationInputBlocked&&GameState.playing&&!GameState.currentlyLoading&&GameState.loadingScenes==0&&
             !GameState.recovering&&!GameState.sleeping&&GameState.inBed==null&&!GameState.inCursorMenu&&
@@ -56,11 +64,21 @@ namespace SailwindCoop.Runtime
             var s=_coop.Dedicated;if(s==null)return;
             _noclip=preview.ActionId==AdminBodyFlightWire.Noclip;_session=s;_run=preview.RunId;_operation=preview.OperationId;
             _join=s.JoinTicket;_world=s.WorldEpoch;_normalEpoch=s.PlayerPoseEpoch;_bubble=_coop.Authority.ActiveBubbleId;_bubbleEpoch=_coop.Authority.ActiveBubbleEpoch;
-            if(!SameGrant){Clear();return;}
+            WalletSync.Instance?.FlushDedicatedDelta();
+            if(!SameGrant||s.HasUnsettledBodyFlightWork){Clear();_coop.NotifyAdminObservation("Finish the pending purchase, wallet update or repair before flying.");return;}
             var req=new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Apply,RunId=_run,ActionId=preview.ActionId,
                 OperationId=_operation,PreviewId=preview.PreviewId};
-            if(!s.AdminWorkbench.Send(req)){Clear();_coop.NotifyAdminObservation("Flight request was not sent.");return;}
-            _anchor=anchor;_request=req.RequestId;_deadline=Time.realtimeSinceStartup+8f;_status="Waiting for flight clearance.";
+            // Input is held from this frame. Drain the reliable Market lane AFTER earlier commits.
+            if(!s.SendMarketEnvelope(new WorldAdminEnvelopeMsg{SubType=AdminBodyFlightWire.MarketFence,Payload=_operation.ToByteArray()}))
+            {Clear();_coop.NotifyAdminObservation("Flight request was not sent.");return;}
+            _returnGate.Reset();_anchor=anchor;_deferredApply=req;_deadline=Time.realtimeSinceStartup+8f;_status="Waiting for prior market operations.";
+        }
+        internal void ConfirmControl(DedicatedClientSession s,WorldAdminEnvelopeMsg m)
+        {
+            if(!Active||!SameLink||!ReferenceEquals(s,_session))return;
+            if(m.SubType==AdminBodyFlightWire.MarketFence&&m.Payload?.Length==16&&new Guid(m.Payload)==_operation)_marketDrained=true;
+            if(_land&&m.SubType==AdminBodyFlightWire.Released&&AdminBodyFlightWire.IsRelease(m.Payload,_operation,(uint)s.SessionId,_normalEpoch))
+                _releaseAck=true;
         }
         internal void Project(PlayerStateMsg p)
         {
@@ -86,10 +104,18 @@ namespace SailwindCoop.Runtime
                     now>=_deadline||Input.GetKeyDown(KeyCode.Home)||Input.GetKeyDown(KeyCode.Escape)))
                     RequestReturn("Returning to the departure point.");
                 if(_land){TryReturn(now);return;}
+                if(_deferredApply!=null)
+                {
+                    if(!_marketDrained)return;
+                    if(_session.HasUnsettledBodyFlightWork||!_anchor.SameBody||!_session.AdminWorkbench.Send(_deferredApply))
+                    {RequestReturn("A previous transaction or placement has not finished.");return;}
+                    _appliedSent=true;_request=_deferredApply.RequestId;_deferredApply=null;_status="Waiting for flight clearance.";return;
+                }
                 if(_request!=Guid.Empty)
                 {
                     if(!_session.AdminWorkbench.TryTake(_request,out var reply))return;
                     _request=Guid.Empty;
+                    if(reply.Code!=AdminWorkbenchCode.Applied)_serverRefused=true;
                     if(reply.Code!=AdminWorkbenchCode.Applied||!AdminBodyFlightWire.TryGrant(reply.Payload,out var id,out var serial,out var a,out var mode)||
                         id!=_operation||mode!=_noclip||(a-_anchor.RootReal).sqrMagnitude>2.25f)
                     {RequestReturn(reply.Message.Length==0?"Flight clearance changed.":reply.Message);return;}
@@ -115,15 +141,34 @@ namespace SailwindCoop.Runtime
         private static int Key(KeyCode k)=>Input.GetKey(k)?1:0;
         private void TryReturn(float now)
         {
-            if(_serial==0||!_anchor.SameBody||_anchor.Restore())
-            {RestoreCollision();End(_status);return;}
-            _status="Shore point obstructed: finding safe footing.";
-            if(now-_recoverAt<2f)return;
-            // Never hand the avatar to native physics in an airway or inside a wall.
-            // End the private world link; the authoritative shore anchor was never overwritten.
-            var s=_session;_coop.InvalidateLoadedHostWorld();
-            if(s!=null&&s.HasPublishedWorldSession)s.Stop("No safe landing; rejoin the disposable LAB from shore.",failed:true);
-            if(Active){RestoreCollision();End("No safe landing. Rejoin the LAB from shore.");}
+            var a=_anchor;
+            if(a.OldBodyGone){RestoreCollision();a.ReleaseHeldMotor();End(_status);return;}
+            bool superseded=SameLink&&_session.PlayerPoseEpoch!=_normalEpoch;
+            if(_returnGate.CanRelease(_serial==0&&!superseded,false,()=>!superseded&&a.Restore(),a.HoldNativeMotor,
+                now-_recoverAt>=2f,Evacuate))
+            {
+                if(WaitForRelease(now)){RestoreCollision();a.ReleaseHeldMotor();End(_status);}
+                return;
+            }
+            _status="Shore point obstructed. Holding the character until safe landing or title reload.";
+        }
+        private void Evacuate()
+        {
+            if(_quitRequested)return;_quitRequested=true;
+            try{_coop.EvacuateAdminBody();}catch{_quitRequested=false;throw;}
+        }
+        private bool WaitForRelease(float now)
+        {
+            if(!_appliedSent||_serverRefused||_releaseAck)return true;
+            _anchor.HoldNativeMotor();_status="Shore reached. Waiting for the server to release flight controls.";
+            if(_releaseUntil==0)_releaseUntil=now+6f;
+            if(!SameLink||now>=_releaseUntil){Evacuate();return false;}
+            if(now>=_nextRelease)
+            {
+                _nextRelease=now+.65f;
+                _session.SendWorkbenchEnvelope(AdminBodyFlightWire.End(_operation,(uint)_session.SessionId,_normalEpoch));
+            }
+            return false;
         }
         private void RestoreCollision()
         {
@@ -133,17 +178,24 @@ namespace SailwindCoop.Runtime
         internal void Teardown()
         {
             if(!Active)return;
-            try{if(_serial!=0&&_anchor.SameBody&&!_anchor.Restore())_coop.InvalidateLoadedHostWorld();}
-            catch(Exception){_coop.InvalidateLoadedHostWorld();}
-            finally{RestoreCollision();End(null);}
+            var a=_anchor;RequestReturn("Returning from the LAB.");
+            bool superseded=SameLink&&_session.PlayerPoseEpoch!=_normalEpoch;
+            bool needAck=_appliedSent&&!_serverRefused&&!_releaseAck;
+            if(a.OldBodyGone||!needAck&&_returnGate.CanRelease(_serial==0&&!superseded,false,()=>!superseded&&a.Restore(),a.HoldNativeMotor,false,()=>{}))
+            {RestoreCollision();a.ReleaseHeldMotor();End(null);return;}
+            a.HoldNativeMotor();
+            // Do not recurse into Teardown. This marks the actual borrowed-world exit path;
+            // the next TickJoinFlow restores the slot and loads the native title. Keep all
+            // fences and the exact motor until the old scene is gone or a landing is verified.
+            _coop.ArmBodySceneDiscard();_recoverAt=float.NegativeInfinity;
         }
         private void End(string text)
         {
-            try{_release.Begin(InGameplay,KeysHeld());if(SameLink&&_operation!=Guid.Empty)_session.SendWorkbenchEnvelope(AdminBodyFlightWire.End(_operation));}
+            try{_release.Begin(InGameplay,KeysHeld());}
             finally{Clear();if(!string.IsNullOrEmpty(text))_coop.NotifyAdminObservation(text);}
         }
         private void Clear()
-        {_anchor=null;_session=null;_request=_run=_operation=Guid.Empty;_serial=0;_land=_changedCollision=false;_status=null;}
+        {_anchor=null;_session=null;_request=_run=_operation=Guid.Empty;_serial=0;_deferredApply=null;_land=_changedCollision=_marketDrained=_appliedSent=_serverRefused=_releaseAck=_quitRequested=false;_nextRelease=_releaseUntil=0;_status=null;}
         internal void Draw()
         {
             if(Active)GUI.Label(new Rect(16,54,680,38),_status??("LAB body flight | "+(_noclip?"NOCLIP":"collisions on")+" | "+

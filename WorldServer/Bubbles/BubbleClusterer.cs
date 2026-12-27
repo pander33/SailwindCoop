@@ -27,6 +27,9 @@ namespace SailwindCoop.WorldServer
         public float LossRate;
         public bool IsLoadingOrTeleporting;
         public bool CannotLead;
+        // Unlike a hard authority fence, a voluntary LAB handover is only effective if
+        // this election's new component actually contains another eligible simulator.
+        internal bool VolunteerYield, CanReceiveBodyHandover;
         public bool DegradedHost;
         public bool SettlingAfterJoin;
     }
@@ -74,6 +77,7 @@ namespace SailwindCoop.WorldServer
 
     public sealed class ClusterStepResult
     {
+        internal List<uint> CancelledVoluntaryYields; // allocated only for a cancelled LAB transfer
         public readonly List<ActiveBubble> Bubbles = new List<ActiveBubble>();
         public readonly List<ushort> ParkedBoatIndices = new List<ushort>();
         public readonly List<ushort> AwakenedBoatIndices = new List<ushort>();
@@ -465,11 +469,14 @@ namespace SailwindCoop.WorldServer
                 }
 
                 uint prevLeader = prevBubble != null ? prevBubble.LeaderNetId : 0u;
+                bool anyYield=false, readyReplacement=false;
                 var candidates = new List<LeaderCandidate>(cp.Count);
                 for (int pi = 0; pi < cp.Count; pi++)
                 {
                     ClusterPlayerInput p = players[cp[pi]];
                     int ownedCount = p.CrewId != Guid.Empty && crewShipCounts.TryGetValue(p.CrewId, out int cnt) ? cnt : 0;
+                    anyYield |= p.VolunteerYield;
+                    readyReplacement |= p.CanReceiveBodyHandover && !p.VolunteerYield && !p.CannotLead && !p.IsLoadingOrTeleporting && !p.DegradedHost;
                     candidates.Add(new LeaderCandidate
                     {
                         NetId = p.NetId,
@@ -487,6 +494,14 @@ namespace SailwindCoop.WorldServer
                     });
                 }
 
+                if(anyYield)
+                {
+                    for(int i=0;i<cp.Count;i++)if(players[cp[i]].VolunteerYield)
+                    {
+                        if(readyReplacement){var c=candidates[i];c.CannotLead=true;candidates[i]=c;}
+                        else (result.CancelledVoluntaryYields??(result.CancelledVoluntaryYields=new List<uint>())).Add(players[cp[i]].NetId);
+                    }
+                }
                 uint leaderNetId = LeaderElection.SelectLeader(candidates);
                 long? outscoredSince = null;
                 // In a merge one of the two leaders loses the role anyway, so the better one takes it at once.

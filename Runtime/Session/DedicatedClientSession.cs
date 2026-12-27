@@ -1100,6 +1100,14 @@ namespace SailwindCoop.Runtime
                         deliveryMethod==DeliveryMethod.ReliableOrdered) ReceiveAdminQuarantineProjection(vault,peer);
                     return;
                 }
+                if(msg is WorldAdminEnvelopeMsg edge&&(edge.SubType==AdminBodyFlightWire.MarketFence||edge.SubType==AdminBodyFlightWire.Released||edge.SubType==AdminBodyFlightWire.ReleaseRequest))
+                {
+                    if(IsServerPeer(peer)&&reader.EndOfData&&deliveryMethod==DeliveryMethod.ReliableOrdered&&SupportsAdminWorkbenchV1&&HasPublishedWorldSession&&
+                        (edge.SubType==AdminBodyFlightWire.MarketFence&&channelNumber==PeerExt.MarketChannel||
+                        edge.SubType==AdminBodyFlightWire.Released&&channelNumber==PeerExt.InteractiveChannel))
+                        CoopBehaviour.Instance?.BodyAdmin.ConfirmControl(this,edge);
+                    return;
+                }
                 if(msg is WorldAdminEnvelopeMsg bodyReturn && bodyReturn.SubType==AdminBodyFlightWire.ReturnNotice)
                 {
                     if(IsServerPeer(peer)&&reader.EndOfData&&channelNumber==PeerExt.InteractiveChannel&&deliveryMethod==DeliveryMethod.ReliableOrdered&&

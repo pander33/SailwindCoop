@@ -308,7 +308,10 @@ internal static partial class Program
         Test("Admin workbench operation budget rotation", TestAdminWorkbenchOperationRotation);
         Test("Admin workbench strict inner wire", TestAdminWorkbenchWire);
         Test("Admin body flight bounded ephemeral lease", TestAdminBodyFlightLease);
+        Test("Admin body flight real LAB solid", () => TestAdminBodyFlightLabUdp(tempRoot,false));
+        Test("Admin body flight real LAB explicit noclip", () => TestAdminBodyFlightLabUdp(tempRoot,true));
         Test("Admin body flight scoped reducers and leadership", () => TestAdminBodyFlightReducers(tempRoot));
+        Test("Admin body flight failed transfer preserves remaining candidate", () => TestAdminBodyFlightReducers(tempRoot,true));
         Test("Admin body flight negotiated projection and LIVE denial", () => TestAdminBodyFlightPeerRoute(tempRoot));
         Test("Admin workbench negotiated packet authority", () => TestAdminWorkbenchPacketAuthority(tempRoot));
         Test("Admin workbench physical downgrade fence", () => TestAdminWorkbenchDurableFence(tempRoot));
@@ -2108,6 +2111,7 @@ internal static partial class Program
         public bool SupportsNativeWaterReceiptV3 = true;
         public string PendingGameBuild = "1.0-beta";
         public NativeDomainContract PendingNativeDomains;
+        public bool PendingBodyWorkbench;
         public bool SupportsInteractiveSpawn;
         public bool WasDisconnected;
         public bool ReceivedFinalServerDrain;
@@ -2245,6 +2249,7 @@ internal static partial class Program
                             ProtocolVersion = Protocol.Version,
                             RequestedMode = AuthRequestedMode,
                             CoreFeatures = PendingCoreFeatures,
+                            AdminWorkbenchV1=PendingBodyWorkbench&&ack.AdminWorkbenchV1,
                             DeckCharts = ack.DeckCharts && PendingDeckCharts,
                             CompleteNativeConsumption = ack.CompleteNativeConsumption && PendingCompleteNativeConsumption,
                             NativeWaterReceiptV3 = ack.HasCurrentNativeWaterContract && SupportsNativeWaterReceiptV3,

@@ -21,6 +21,26 @@ internal static class Program
             Check(Calls(update,"CharacterController","Move"),"hook owns the native capsule movement rather than camera projection");
             Check(M(c,"Stop").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="FallSpeed"),"native Stop resets accumulated descent");
         }
+        var shore=17;
+        Check(SailwindCoop.Runtime.AdminBodyRecoveryGate.BothOnOriginalShore(shore,17,17)&&
+            !SailwindCoop.Runtime.AdminBodyRecoveryGate.BothOnOriginalShore(shore,21,17)&&!SailwindCoop.Runtime.AdminBodyRecoveryGate.BothOnOriginalShore(shore,17,21)&&
+            !SailwindCoop.Runtime.AdminBodyRecoveryGate.BothOnOriginalShore(shore,21,21),"walkCol or observer reparent, including both moving together, rejects captured shore");
+        using(var game=AssemblyDefinition.ReadAssembly(Path.Combine(args[0],"Assembly-CSharp.dll")))
+        {
+            var embark=game.MainModule.GetType("PlayerEmbarkerNew");
+            Check(new[]{"ObserverTriggerEnter","OnTriggerEnter"}.All(n=>M(embark,n).Parameters.Single().ParameterType.FullName=="UnityEngine.Collider")&&
+                embark.Fields.Any(f=>f.Name=="embarked"&&f.FieldType.MetadataType==MetadataType.Boolean)&&embark.Fields.Any(f=>f.Name=="currentBoat"&&!f.FieldType.IsValueType),
+                "native own embark triggers and pre-GameState staged boat fields verified");
+        }
+        foreach(string edge in new[]{"Home","revoke","disconnect","scene teardown"})
+        {
+            var g=new SailwindCoop.Runtime.AdminBodyRecoveryGate();int holds=0,exits=0;bool oldGone=false;
+            bool Step(bool ground,bool request)=>g.CanRelease(false,oldGone,()=>ground,()=>holds++,request,()=>{exits++;Check(!g.CanRelease(false,false,()=>false,()=>holds++,true,()=>exits++),"nested teardown keeps fence");});
+            Check(!Step(false,false)&&holds==1&&exits==0,edge+": blocked departure and backup offsets hold native locomotion");
+            Check(!Step(false,true)&&!Step(false,true)&&exits==1,edge+": one title request is not proof of release");
+            oldGone=true;Check(Step(false,true),edge+": release only after old scene is actually unloaded");
+            g.Reset();oldGone=false;Check(Step(true,false),edge+": verified clear landing can release without a disconnect");
+        }
         foreach(string file in args.Skip(1))
         using(var a=AssemblyDefinition.ReadAssembly(file))
         {
@@ -32,6 +52,11 @@ internal static class Program
             Check(Calls(M(anchor,"TrySurface"),"Physics","RaycastNonAlloc")&&Calls(M(anchor,"TrySurface"),"Physics","OverlapCapsuleNonAlloc"),"landing requires current floor and empty capsule");
             Check(Calls(M(body,"get_NativeContext"),"CoopBehaviour","get_AdminObservationInputBlocked")&&Calls(M(body,"get_NativeContext"),"VesselRelocationRunner","get_IsRelocating"),"observation, handover/landing excluded");
             Check(Calls(M(ui,"get_AdminPages"),"GameMenuUI","RegisterAdminBodyPages"),"native ESC Admin page registered");
+            Check(Calls(M(body,"TryReturn"),"AdminBodyRecoveryGate","CanRelease")&&Calls(M(body,"Teardown"),"AdminBodyRecoveryGate","CanRelease")&&
+                Calls(M(coop,"EvacuateAdminBody"),"CoopBehaviour","LeaveTerminatedBorrowedWorld"),"obstructed runtime and teardown paths share gated real borrowed-world exit");
+            Check(Calls(M(anchor,"get_SameBody"),"AdminBodyShoreAnchor","get_SameShoreFrame")&&Calls(M(anchor,"Restore"),"AdminBodyShoreAnchor","get_SameBody"),"changed observer/controller parent cannot return to old shore");
+            Check(Calls(M(body,"TryReturn"),"AdminBodyController","WaitForRelease"),"controls stay held past safe touchdown until exact actor release acknowledgment");
+            Check(Calls(M(anchor,"HoldNativeMotor"),"Behaviour","set_enabled"),"native motor fence survives Harmony/plugin teardown until old scene removal");
             Check(Calls(M(coop,"Update"),"AdminBodyController","Tick")&&Calls(M(coop,"OnGUI"),"AdminBodyController","Draw"),"mode serviced & visibly labelled");
             foreach(string m in new[]{"OnDestroy","OnApplicationQuit","TeardownSession"})
                 Check(Calls(M(coop,m),"AdminBodyController","Teardown"),"cleanup on "+m);

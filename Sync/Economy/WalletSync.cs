@@ -320,6 +320,7 @@ namespace SailwindCoop.Sync
         }
         private int[] _dedicatedBaseline;
         private bool _dedicatedShared;
+        internal bool HasUnsettledAdminBodyFlight=>_dedicatedPending.Count!=0;
         private readonly List<DedicatedPendingDelta> _dedicatedPending = new List<DedicatedPendingDelta>();
         private uint _seq;
         private WalletStateMsg _waiting;  // arrived before the wallet existed

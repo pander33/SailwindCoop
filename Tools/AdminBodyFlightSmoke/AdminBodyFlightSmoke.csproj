@@ -2,6 +2,7 @@
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net46</TargetFramework><LangVersion>9.0</LangVersion><PlatformTarget>x64</PlatformTarget><GameDir>D:\SteamLibrary\steamapps\common\Sailwind</GameDir></PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <Compile Include="..\..\Runtime\Admin\BodyFlight\AdminBodyRecoveryGate.cs" Link="AdminBodyRecoveryGate.cs" />
     <Reference Include="Mono.Cecil"><HintPath>$(GameDir)\BepInEx\core\Mono.Cecil.dll</HintPath></Reference>
   </ItemGroup>
 </Project>

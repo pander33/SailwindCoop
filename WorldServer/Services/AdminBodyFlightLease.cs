@@ -13,6 +13,7 @@ namespace SailwindCoop.WorldServer
         internal readonly Guid Player; internal Guid Token = Guid.NewGuid();
         internal readonly Vector3 Anchor;
         internal readonly bool NoClip;
+        internal Guid WorkbenchRun;
         internal ScopedJoinKey Join;
         internal uint Subscription;
         internal ulong Acl;

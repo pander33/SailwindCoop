@@ -14,6 +14,7 @@ namespace SailwindCoop.WorldServer
         private const int MaxOperations = 2048, MaxActivePreviewsPerActor = 8, MaxActivePreviews = 64;
         private readonly AdminWorkbenchRegistry _registry;
         private Guid _run = Guid.NewGuid();
+        internal bool IsCurrentWorkbenchRun(Guid run)=>run!=Guid.Empty&&run==_run;
         private readonly Dictionary<Guid, Operation> _operations = new Dictionary<Guid, Operation>();
         private readonly Action<string> _audit;
 
