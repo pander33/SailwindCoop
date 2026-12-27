@@ -450,6 +450,7 @@ namespace SailwindCoop.Runtime
             if(SupportsAdminWorkbenchV1 && HasPublishedWorldSession && _bodyPresentationTicket!=JoinTicket &&
                 SendWorkbenchEnvelope(AdminBodyFlightWire.PeerHello())) _bodyPresentationTicket=JoinTicket;
             TickAdminWeather();
+            TickAdminSupport();
             TickSteamInvite();
             TickNativeRescue();
             TickHandTransfer();
@@ -1095,6 +1096,12 @@ namespace SailwindCoop.Runtime
                     !IsModWorldOperationReceiptLane(channelNumber, deliveryMethod)) return;
                 if (msg is OperationReceiptMsg opReceipt && opReceipt.ClientRequestGuid != Guid.Empty)
                     Telemetry.CompleteOperation(opReceipt.ClientRequestGuid, opReceipt.Status);
+                if(msg is WorldAdminEnvelopeMsg support && support.SubType==AdminSupportWire.Subtype)
+                {
+                    if(IsServerPeer(peer)&&reader.EndOfData&&channelNumber==PeerExt.InteractiveChannel&&deliveryMethod==DeliveryMethod.ReliableOrdered&&
+                        SupportsAdminWorkbenchV1&&HasPublishedWorldSession) ReceiveAdminSupport(support);
+                    return;
+                }
                 if(msg is WorldAdminEnvelopeMsg vault && vault.SubType==AdminQuarantineWire.ProjectionSubtype)
                 {
                     if(SupportsAdminQuarantine && reader.EndOfData && channelNumber==PeerExt.InteractiveChannel &&

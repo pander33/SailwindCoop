@@ -127,6 +127,7 @@ namespace SailwindCoop.WorldServer
 #if EMBEDDED_OWNER_UNITY_QA
             ForgetPrivateQaGuestStockJoin(session);
 #endif
+            RetireSupportPeer(session);
             RetireMirrorPeer(session); // private transient display data has no disconnect persistence
             ModCompat?.OnMjolnirSessionClosed(sessionId); // old anonymous replies cannot cross a physical connection
             RevokeScopedAtomicIntentRoute(session); // transient authority only; never appends a world mutation

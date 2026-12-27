@@ -28,6 +28,7 @@ namespace SailwindCoop.Runtime
             _bodyPresentationTicket=long.MinValue;
             ResetAdminWeather();
             _workbench?.Reset();
+            ResetAdminSupport();
         }
 
         internal bool SendWorkbenchEnvelope(WorldAdminEnvelopeMsg msg)

@@ -1925,9 +1925,10 @@ namespace SailwindCoop.Runtime
                 }
                 else
                 {
-                    body = "Connected to " + HostName() + CrewSummary() + (_window.ViewSharedWallet ? "\nShared crew wallet." : "");
+                    body = "Connected to " + HostName() + CrewSummary() + (_window.ViewSharedWallet ? "\nShared crew wallet." : "") + PlayerSupportMessage();
                     var actions = new List<Entry>(6);
                     AddAdminToolsEntry(actions);
+                    AddPlayerSupportEntries(actions);
                     AddCrewEntries(actions);
                     actions.Add(new Entry("Invite via Steam", () => ShowSteamInvites(SteamInvitePicker.Open(_coop.Dedicated))));
                     actions.Add(SettingsEntry());
@@ -2323,6 +2324,7 @@ namespace SailwindCoop.Runtime
                 return BuildCrewSubPage(rows, out primary);
             var actions = new List<Entry>();
             AddAdminToolsEntry(actions);
+            AddPlayerSupportEntries(actions);
             AddCrewEntries(actions);
             bool canCopy = (_window.ViewBubbleSteamRelay && _window.ViewBubbleSteamId != 0UL) || _window.ViewHostAddress.Length > 0;
             actions.Add(new Entry(_window.ViewBubbleSteamRelay ? "Copy Steam address" : "Copy address", _window.CopyHostAddress, canCopy));
@@ -2340,7 +2342,7 @@ namespace SailwindCoop.Runtime
                 ? ("Steam: steam:" + _window.ViewBubbleSteamId)
                 : (_window.ViewHostAddress.Length > 0 ? "Address: " + _window.ViewHostAddress : _window.ViewBubbleHostSummary);
             return "Multi-Ship Server on port " + _window.ViewBubbleHostPort +
-                   (_window.ViewBubbleAcceptingClients ? "." : " (locked).") + "\n" + addrLine;
+                   (_window.ViewBubbleAcceptingClients ? "." : " (locked).") + "\n" + addrLine + PlayerSupportMessage();
         }
 
         private string HostName()

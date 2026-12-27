@@ -18,8 +18,10 @@ namespace SailwindCoop.Net
             Phase=AdminWorkbenchPhase.Query,RequestId=Guid.NewGuid(),RunId=Family,ActionId=Peer,Payload=Array.Empty<byte>()});
 
         // Strict UTF8, no markup or control characters in notifications.
-        internal static bool ValidText(string text) => text != null && text.Length<=MaxText &&
-            text.IndexOfAny(new[]{'<','>'})<0 && !HasControl(text);
+        internal static bool ValidText(string text) {
+            if(text==null||text.Length>MaxText||text.IndexOfAny(new[]{'<','>'})>=0||HasControl(text))return false;
+            try { return Utf8.GetByteCount(text)<=MaxText*4; }catch(EncoderFallbackException){return false;}
+        }
         private static bool HasControl(string s) { foreach(char c in s) if(char.IsControl(c)) return true; return false; }
         private static void PutText(BinaryWriter w,string text) {
             if(!ValidText(text)) throw new InvalidDataException("Invalid support notice.");
