@@ -65,32 +65,47 @@ namespace SailwindCoop.WorldServer
         private sealed class EditorSurfaceWitness
         {
             internal AdminObjectEditWire.Challenge Challenge;
-            internal WorldClientSession Actor;
+            internal WeakReference<WorldClientSession> Actor;
             internal uint Subscription,PoseEpoch;
             internal ScopedJoinKey Join;
             internal long Until,ProvenUntil;
             internal bool Proved,Consumed;
             internal AdminQuarantineVault.Plan Plan;
+            internal void Release(){Consumed=true;Plan=null;Actor=null;}
         }
         // Bounded transient validation only, never persisted or exposed as history.
         private readonly Dictionary<Guid,EditorSurfaceWitness> _editorWitnesses=new Dictionary<Guid,EditorSurfaceWitness>();
-        private void SweepEditorWitnesses()
+        private long _nextEditorWitnessSweep;
+        private void TickAdminObjectEditor(long now)
         {
-            foreach(var pair in _editorWitnesses.Where(x=>x.Value.Consumed||ClockMs>x.Value.Until||
-                !_sessionsById.TryGetValue(x.Value.Actor.SessionId,out var now)||!ReferenceEquals(now,x.Value.Actor)).ToArray())_editorWitnesses.Remove(pair.Key);
+            // No scans or allocations in ordinary worlds (no LAB editor witnesses).
+            if(_editorWitnesses.Count==0||now<_nextEditorWitnessSweep)return;
+            _nextEditorWitnessSweep=now+250;
+            SweepEditorWitnesses(now);
+        }
+        private void SweepEditorWitnesses(long now)
+        {
+            List<Guid> retired=null;
+            foreach(var pair in _editorWitnesses){
+                var w=pair.Value;
+                if(!w.Consumed&&now<w.Until&&(!w.Proved||now<w.ProvenUntil)&&w.Actor!=null&&w.Actor.TryGetTarget(out var actor)&&
+                    _sessionsById.TryGetValue(actor.SessionId,out var current)&&ReferenceEquals(current,actor))continue;
+                w.Release();(retired??=new List<Guid>()).Add(pair.Key);
+            }
+            if(retired!=null)foreach(var nonce in retired)_editorWitnesses.Remove(nonce);
         }
         private bool EditorWitnessCurrent(WorldClientSession actor,EditorSurfaceWitness w)
         {
-            return w!=null&&!w.Consumed&&ClockMs<=w.Until&&ReferenceEquals(w.Actor,actor)&&actor.SubscriptionId==w.Subscription&&
-                actor.PlayerPoseEpoch==w.PoseEpoch&&actor.ScopedJoin.Equals(w.Join)&&EditorRefMatches(actor,w.Plan,w.Challenge.Pose.Target)&&
-                EligibleEditorDestination(actor,w.Plan,out _);
+            return w!=null&&!w.Consumed&&w.Plan!=null&&ClockMs<w.Until&&w.Actor!=null&&w.Actor.TryGetTarget(out var origin)&&ReferenceEquals(origin,actor)&&
+                actor.SubscriptionId==w.Subscription&&actor.PlayerPoseEpoch==w.PoseEpoch&&actor.ScopedJoin.Equals(w.Join)&&
+                EditorRefMatches(actor,w.Plan,w.Challenge.Pose.Target)&&EligibleEditorDestination(actor,w.Plan,out _);
         }
         internal AdminWorkbenchReply SubmitEditorSurface(WorldClientSession actor,AdminWorkbenchRequest req)
         {
             if(!AdminObjectEditWire.ReadProof(req.Payload,out var proof)||proof.Challenge.Run!=req.RunId)
                 return new AdminWorkbenchReply(AdminWorkbenchCode.Invalid,"Invalid geometry witness.");
             lock(WalTx.SyncRoot){
-                SweepEditorWitnesses();
+                SweepEditorWitnesses(ClockMs);
                 if(!_editorWitnesses.TryGetValue(proof.Challenge.Nonce,out var w)||w.Proved||!EditorWitnessCurrent(actor,w)||
                     !AdminObjectEditWire.EncodeChallenge(w.Challenge).SequenceEqual(AdminObjectEditWire.EncodeChallenge(proof.Challenge)))
                     return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Geometry challenge expired or does not match the current leader and target.");
@@ -108,9 +123,9 @@ namespace SailwindCoop.WorldServer
         private bool ConsumeEditorSurface(WorldClientSession actor,AdminVaultPreview preview,AdminWorkbenchRequest req)
         {
             var w=preview.Witness;
-            if(w==null||!w.Proved||ClockMs>w.ProvenUntil||w.Challenge.Run!=req.RunId||w.Challenge.Operation!=req.OperationId||
+            if(w==null||!w.Proved||ClockMs>=w.ProvenUntil||w.Challenge.Run!=req.RunId||w.Challenge.Operation!=req.OperationId||
                 !_editorWitnesses.TryGetValue(w.Challenge.Nonce,out var registered)||!ReferenceEquals(registered,w)||!EditorWitnessCurrent(actor,w))return false;
-            w.Consumed=true;_editorWitnesses.Remove(w.Challenge.Nonce);return true;
+            w.Release();_editorWitnesses.Remove(w.Challenge.Nonce);return true;
         }
         internal AdminWorkbenchPrepared PrepareEditorMove(WorldClientSession actor,AdminWorkbenchRequest req)
         {
@@ -122,14 +137,14 @@ namespace SailwindCoop.WorldServer
                 if(!AdminQuarantineVault.TryMovePlan(Database,actor.PlayerId,input.Target.NumericId,input.Position,input.Rotation,out var p,out var e)||
                     !EditorRefMatches(actor,p,input.Target)||!EligibleEditorDestination(actor,p,out e))
                     return RejectSpawn(AdminWorkbenchCode.Conflict,string.IsNullOrEmpty(e)?"Target changed. Inspect again.":e);
-                SweepEditorWitnesses();if(_editorWitnesses.Count>=64)return RejectSpawn(AdminWorkbenchCode.Expired,"Too many open surface checks. Try again shortly.");
+                SweepEditorWitnesses(ClockMs);if(_editorWitnesses.Count>=64)return RejectSpawn(AdminWorkbenchCode.Expired,"Too many open surface checks. Try again shortly.");
                 var challenge=new AdminObjectEditWire.Challenge(input,req.RunId,req.OperationId,Guid.NewGuid());
-                var witness=new EditorSurfaceWitness{Challenge=challenge,Actor=actor,Subscription=actor.SubscriptionId,Join=actor.ScopedJoin,
+                var witness=new EditorSurfaceWitness{Challenge=challenge,Actor=new WeakReference<WorldClientSession>(actor),Subscription=actor.SubscriptionId,Join=actor.ScopedJoin,
                     PoseEpoch=actor.PlayerPoseEpoch,Plan=p,Until=ClockMs+15000};
                 _editorWitnesses.Add(challenge.Nonce,witness);
                 return new AdminWorkbenchPrepared(new AdminWorkbenchReply(AdminWorkbenchCode.Prepared,
                     "Restore same ID at the selected pose. Confirm the native surface within 15 seconds.",AdminObjectEditWire.EncodeChallenge(challenge)),
-                    new AdminVaultPreview{Plan=p,Bubble=actor.Routing.BubbleId,Epoch=actor.Routing.BubbleEpoch,Witness=witness});
+                    new AdminVaultPreview{Bubble=actor.Routing.BubbleId,Epoch=actor.Routing.BubbleEpoch,Witness=witness});
             }
         }
         internal AdminWorkbenchPrepared PrepareEditorDuplicate(WorldClientSession actor,AdminWorkbenchRequest req)

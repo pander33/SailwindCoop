@@ -109,10 +109,13 @@ namespace SailwindCoop.WorldServer
             Scheduler.AssertServerThread(nameof(ApplyAdminQuarantine));
             if(!(state is AdminVaultPreview preview))return new AdminWorkbenchReply(AdminWorkbenchCode.Invalid,"Missing quarantine preview.");
             lock(WalTx.SyncRoot){
-                var p=preview.Plan;
-                if(req.ActionId!=(p.Reposition?AdminObjectEditWire.Move:p.Restore?AdminQuarantineWire.Restore:AdminQuarantineWire.Hide))
-                    return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Preview action changed.");
+                string expected=preview.Witness!=null?AdminObjectEditWire.Move:preview.Plan?.Restore==true?AdminQuarantineWire.Restore:AdminQuarantineWire.Hide;
+                if(req.ActionId!=expected)return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Preview action changed.");
                 if(AdminQuarantineVault.TryReceipt(Database,req.OperationId,out var prior))return QuarantineReceipt(actor,req,prior);
+                // The editor witness owns the only archived-plan reference in a moved preview.
+                // A normal tick can release that state even when the AWB preview is never used.
+                var p=preview.Witness!=null?preview.Witness.Plan:preview.Plan;
+                if(p==null)return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Surface challenge expired. Preview again.");
                 if(actor.Routing.BubbleId!=preview.Bubble||actor.Routing.BubbleEpoch!=preview.Epoch)
                     return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Simulation scope changed. Inspect again.");
                 if(!EligibleQuarantineScope(actor,p,out var e))return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,e);

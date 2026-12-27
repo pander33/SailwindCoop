@@ -54,6 +54,16 @@ internal static partial class Program
             var prepared=host.PrepareEditorMove(actor,request);
             Assert(prepared.Reply.Code==AdminWorkbenchCode.Prepared,"move preview: "+prepared.Reply.Message);
             Assert(db.NextItemId==next&&db.Items.Count==count&&AdminQuarantineVault.Contains(db,id),"preview mutated item");
+            var abandoned=prepared;
+            bool Released(AdminWorkbenchPrepared preview)
+            {
+                var flags=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance;
+                var state=preview.State;var w=state.GetType().GetField("Witness",flags).GetValue(state);
+                var challenge=(AdminObjectEditWire.Challenge)w.GetType().GetField("Challenge",flags).GetValue(w);
+                var active=(System.Collections.IDictionary)typeof(WorldServerHost).GetField("_editorWitnesses",flags).GetValue(host);
+                return !active.Contains(challenge.Nonce)&&w.GetType().GetField("Plan",flags).GetValue(w)==null&&w.GetType().GetField("Actor",flags).GetValue(w)==null&&
+                    state.GetType().GetField("Plan",flags).GetValue(state)==null;
+            }
             Assert(host.ApplyAdminQuarantine(actor,request,prepared.State).Code==AdminWorkbenchCode.Conflict&&AdminQuarantineVault.Contains(db,id),"bare destination without a fresh native support witness was applied");
             AdminObjectEditWire.Challenge ReadChallenge(AdminWorkbenchPrepared preview){
                 Assert(AdminObjectEditWire.ReadChallenge(preview.Reply.Payload,out var ch),"missing exact surface challenge: "+preview.Reply.Code+" / "+preview.Reply.Message);return ch;
@@ -78,6 +88,7 @@ internal static partial class Program
             Assert(Prove(actor,challenge).Code==AdminWorkbenchCode.Ok&&Prove(actor,challenge).Code==AdminWorkbenchCode.Conflict,"fresh proof must be accepted exactly once");
             System.Threading.Thread.Sleep(2600); // real monotonic native-proof deadline, not simulation/game time
             host.Tick(host.ClockMs+500L);SendModWireMsg(host,212,new PlayerStateMsg{NetId=net,Frame=CoordFrame.World,Pos=pos,Rot=Quaternion.identity});host.Tick(host.ClockMs+550L);
+            Assert(Released(prepared),"normal Tick retained expired surface proof, archived plan or actor");
             bubble=host.Clusterer.CurrentBubbles[actor.Routing.BubbleId];reference=new AdminTargetRef(AdminTargetKind.Item,Guid.Parse(db.WorldId),db.WorldEpoch,numericId:id,prefabIndex:166,revision:item.ItemRevision,lifecycleRevision:item.LifecycleRevision,bubbleId:actor.Routing.BubbleId,bubbleEpoch:actor.Routing.BubbleEpoch,leaderNetId:bubble.LeaderNetId,poseEpoch:actor.PlayerPoseEpoch);
             Assert(host.ApplyAdminQuarantine(actor,request,prepared.State).Code==AdminWorkbenchCode.Conflict&&AdminQuarantineVault.Contains(db,id),"expired geometry proof applied");
             request=Req(dest);prepared=host.PrepareEditorMove(actor,request);
@@ -115,9 +126,15 @@ internal static partial class Program
             Assert(AdminObjectEditWire.ReadDuplicatePreview(dupPreview.Reply.Payload,out var duplicateTarget,out var factoryPreview)&&duplicateTarget.Encode().SequenceEqual(dup.Payload)&&factoryPreview.Owner==AdminSpawnOwner.Personal,"duplicate preview must bind source, factory owner and exact frame");
             Assert(AdminObjectEditWire.MatchesDuplicatePreview(dupPreview.Reply.Payload,dup.Payload,out _)&&!AdminObjectEditWire.MatchesDuplicatePreview(dupPreview.Reply.Payload,reference.Encode(),out _),"stale selected duplicate target accepted");
             var dupResult=host.ApplyEditorDuplicate(actor,dup,dupPreview.State);
-            Assert(dupResult.Code==AdminWorkbenchCode.Applied&&AdminSpawnWire.TryReadIds(dupResult.Payload,out var ids)&&ids.Length==1&&ids[0]!=id&&
+            bool idsRead=AdminSpawnWire.TryReadIds(dupResult.Payload,out var ids);
+            Assert(dupResult.Code==AdminWorkbenchCode.Applied&&idsRead&&ids.Length==1&&ids[0]!=id&&
                 db.Items[ids[0]].Amount==200&&after.Amount==12&&db.Items.Count==count+1,"duplicate copied source state or ID");
             Assert(host.ApplyEditorDuplicate(actor,dup,dupPreview.State).Code==AdminWorkbenchCode.Unknown&&db.Items.Count==count+1,"action-blind durable factory receipt mislabeled or duplicate applied twice");
+            var statusReq=new AdminWorkbenchRequest{ActionId=AdminSpawnWire.Spawn,RunId=dup.RunId,OperationId=dup.OperationId,Phase=AdminWorkbenchPhase.Status};
+            var factoryStatus=(AdminWorkbenchReply)typeof(WorldServerHost).GetMethod("StatusAdminItemSpawn",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)
+                .Invoke(host,new object[]{actor,statusReq});
+            Assert(factoryStatus.Code==AdminWorkbenchCode.Applied&&factoryStatus.Message.Contains("Initiating action is not recorded")&&
+                AdminSpawnWire.TryReadIds(factoryStatus.Payload,out var checkedIds)&&checkedIds.SequenceEqual(ids),"factory fallback must preserve exact IDs without naming the original action");
             // Persist the test source's actual original value for the later WAL replay
             // assertion; the deliberate runtime-only scalar variation is discarded.
             after.Amount=200;
@@ -140,6 +157,8 @@ internal static partial class Program
             var denied=host.PrepareEditorMove(actor,NewMove(actor));
             Assert(denied.Reply.Code==AdminWorkbenchCode.Conflict&&denied.Reply.Message.Contains("rejoin")&&AdminQuarantineVault.Contains(db,id),"moved restore bypassed reconnect barrier");
             host.OnPeerDisconnected(212,"reconnect fixture");
+            System.Threading.Thread.Sleep(300);host.Tick(host.ClockMs+500L);
+            Assert(Released(abandoned),"normal Tick retained abandoned disconnected challenge and its archived plan/actor");
             net=AuthenticateModClient(host,transport,213,identity,"Tester",Array.Empty<ModRegistrationRecord>(),out bad,
                 coreFeatures:HelloExtClientFeatures.CargoStorageAge,configureSignedHello:(hello,offer)=>{hello.AdminWorkbenchV1=true;hello.AdminQuarantineV1=offer.AdminQuarantineV1;});
             Assert(!bad,"rejoin");actor=host.Sessions.ByNetId[net];actor.SupportsDedicatedCaulk=true;db.Players[actorId].HasCompletedInitialSpawn=true;db.Players[actorId].SupportPos=pos;
