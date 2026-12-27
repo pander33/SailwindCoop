@@ -28,7 +28,8 @@ namespace SailwindCoop.Runtime
         private Guid _run,_operation,_request;
         private uint _serial,_bubble,_bubbleEpoch,_normalEpoch;
         private long _join;private ulong _world;
-        private float _deadline,_recoverAt;private bool _noclip,_land,_changedCollision;
+        private float _deadline,_recoverAt;private bool _noclip,_land;
+        private readonly AdminBodyCollisionLease _collision=new AdminBodyCollisionLease();
         private string _status;
         private AdminWorkbenchRequest _deferredApply;
         private bool _marketDrained,_quitRequested;
@@ -122,7 +123,7 @@ namespace SailwindCoop.Runtime
                         id!=_operation||mode!=_noclip||(a-_anchor.RootReal).sqrMagnitude>2.25f)
                     {RequestReturn(reply.Message.Length==0?"Flight clearance changed.":reply.Message);return;}
                     _serial=serial;_anchor.Motor.Stop();
-                    if(_noclip){_anchor.Body.detectCollisions=false;_changedCollision=true;}
+                    if(_collision.Begin(_noclip,_anchor.Body.detectCollisions))_anchor.Body.detectCollisions=false;
                     _deadline=now+(AdminBodyFlightWire.DurationMs*.001f)-2f;_status=null;
                 }
                 var cc=_anchor.Body;
@@ -174,8 +175,8 @@ namespace SailwindCoop.Runtime
         }
         private void RestoreCollision()
         {
-            if(_changedCollision&&_anchor?.Body!=null&&!_anchor.Body.detectCollisions)_anchor.Body.detectCollisions=true;
-            _changedCollision=false;
+            if(_collision.TryRestore(out bool original)&&_anchor?.Body!=null&&_anchor.Body.detectCollisions!=original)
+                _anchor.Body.detectCollisions=original;
         }
         internal void Teardown()
         {
@@ -197,7 +198,7 @@ namespace SailwindCoop.Runtime
             finally{Clear();if(!string.IsNullOrEmpty(text))_coop.NotifyAdminObservation(text);}
         }
         private void Clear()
-        {_anchor=null;_session=null;_request=_run=_operation=Guid.Empty;_serial=0;_deferredApply=null;_land=_changedCollision=_marketDrained=_quitRequested=false;_nextRelease=_releaseUntil=0;_status=null;}
+        {_anchor=null;_session=null;_request=_run=_operation=Guid.Empty;_serial=0;_deferredApply=null;_land=_marketDrained=_quitRequested=false;_nextRelease=_releaseUntil=0;_status=null;}
         internal void Draw()
         {
             if(Active)GUI.Label(new Rect(16,54,680,38),_status??("LAB body flight | "+(_noclip?"NOCLIP":"collisions on")+" | "+

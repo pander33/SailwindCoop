@@ -16,12 +16,20 @@ namespace SailwindCoop.Runtime
             foreach(string name in new[]{"ObserverTriggerEnter","OnTriggerEnter"})
                 hooks.Install(typeof(PlayerEmbarkerNew),name,new[]{typeof(Collider)},m=>h.Patch(m,
                     prefix:new HarmonyMethod(typeof(AdminBodyNative),nameof(RunNativeEmbark))));
-            Ready=hooks.Installed==hooks.Total&&BoatField!=null&&Embarked!=null;
+            Ready=hooks.Installed==hooks.Total&&BoatField!=null&&Embarked!=null&&SmallCol!=null&&FrameDelay!=null;
             if(!Ready)throw new InvalidOperationException(hooks.Detail);
         }
         private static readonly System.Reflection.FieldInfo BoatField=AccessTools.Field(typeof(PlayerEmbarkerNew),"currentBoat");
         private static readonly System.Reflection.FieldInfo Embarked=AccessTools.Field(typeof(PlayerEmbarkerNew),"embarked");
-        internal static bool IsClearShore(PlayerEmbarkerNew e)=>e!=null&&BoatField!=null&&Embarked!=null&&BoatField.GetValue(e)==null&&Embarked.GetValue(e) is false;
+        private static readonly System.Reflection.FieldInfo SmallCol=AccessTools.Field(typeof(PlayerEmbarkerNew),"currentSmallCol");
+        private static readonly System.Reflection.FieldInfo FrameDelay=AccessTools.Field(typeof(PlayerEmbarkerNew),"frameDelay");
+        internal static object BoatShadow(PlayerEmbarkerNew e)=>BoatField.GetValue(e);
+        // Native PlayerDisembark leaves the former EmbarkBoat on the separate
+        // embarker probe. Only the exact retained reference, after settlement
+        // and with both actual player frames on shore, can be a passive shadow.
+        internal static bool IsClearShore(PlayerEmbarkerNew e,object shadow)=>e!=null&&Ready&&Embarked.GetValue(e) is bool embarked&&
+            FrameDelay.GetValue(e) is int delay&&AdminBodyRecoveryGate.PassiveShoreFrame(shadow,BoatShadow(e),embarked,
+                SmallCol.GetValue(e) as Collider !=null,delay);
         private static bool RunNativeEmbark(PlayerEmbarkerNew __instance)=>CoopBehaviour.Instance?.BodyEmbarkLeased(__instance)!=true;
         // Only this avatar's locomotion is owned. Desktop MouseLook, cameras, clocks and the
         // world's gravity/colliders are untouched. Collision-on uses CharacterController.Move.
@@ -35,7 +43,10 @@ namespace SailwindCoop.Runtime
         internal OVRPlayerController Motor;
         internal Collider Floor;
         internal PlayerEmbarkerNew Embark;
+        private PlayerEmbarkerNewObserverCol _observerProbe;
+        private Collider _observerTrigger;
         private Transform _observer,_shoreFrame;
+        private object _embarkShadow;
         internal Vector3 RootReal, FloorLocal;
         internal Quaternion Rotation;
         internal int Scene;
@@ -49,12 +60,15 @@ namespace SailwindCoop.Runtime
         }
         internal void ReleaseHeldMotor(){if(_heldMotor&&Motor!=null&&!Motor.enabled)Motor.enabled=true;_heldMotor=false;}
         private readonly Collider[] _overlap=new Collider[32];
+        private readonly Collider[] _embarkOverlaps=new Collider[96];
         private readonly RaycastHit[] _hits=new RaycastHit[20];
 
         internal static bool Capture(out AdminBodyShoreAnchor anchor)
         {
             anchor=null;var cc=Refs.charController;var motor=Refs.ovrController;
-            if(cc==null||motor==null||!cc.enabled||!motor.enabled||!cc.detectCollisions||!cc.isGrounded||!CoordSpace.Ready||
+            // PlayerClimb.Start deliberately disables incoming collider contacts. Unity's
+            // CharacterController.Move still resolves scene collision with detectCollisions=false.
+            if(cc==null||motor==null||!cc.enabled||!motor.enabled||!cc.isGrounded||!CoordSpace.Ready||
                 GameState.currentBoat!=null||cc.transform!=motor.transform||Vector3.Angle(cc.transform.up,Vector3.up)>1||
                 !InputScopePatches.CanObserveWithoutReleasingHands())return false;
             var a=new AdminBodyShoreAnchor{Body=cc,Motor=motor,Rotation=cc.transform.rotation,Scene=cc.gameObject.scene.handle};
@@ -62,7 +76,12 @@ namespace SailwindCoop.Runtime
             a.Embark=UnityEngine.Object.FindObjectOfType<PlayerEmbarkerNew>();
             if(a.Embark==null||Refs.observerMirror==null)return false;
             a._observer=a.Embark.playerObserver;a._shoreFrame=a.Embark.shiftingWorld;
-            if(!a.SameShoreFrame)return false;
+            a._embarkShadow=AdminBodyNative.BoatShadow(a.Embark);
+            a._observerProbe=UnityEngine.Object.FindObjectOfType<PlayerEmbarkerNewObserverCol>();
+            if(a._observerProbe==null)return false;
+            a._observerTrigger=a._observerProbe.GetComponent<Collider>();
+            if(!a.SameShoreFrame||Vector3.Distance(cc.transform.position,a._observer.position)>.1f||
+                Vector3.Distance(a._observer.position,a._observerProbe.transform.position)>.15f)return false;
             var p=cc.transform.position;
             if(!a.TrySurface(p,out var safe,out var floor)||Vector3.Distance(p,safe)>.45f)return false;
             a.RootReal=CoordSpace.LocalToReal(p);a.Floor=floor;a.FloorLocal=floor.transform.InverseTransformPoint(p);
@@ -72,10 +91,12 @@ namespace SailwindCoop.Runtime
         // Native embark first assigns an EmbarkBoat/walkCol, then changes GameState.currentBoat.
         // On shore BOTH controller and observer must still belong to the same original shifting world.
         internal bool SameShoreFrame=>_shoreFrame!=null&&_observer!=null&&Embark!=null&&Body!=null&&
+            _observerProbe!=null&&_observerTrigger!=null&&_observerTrigger.enabled&&_observerTrigger.isTrigger&&
+            _observerProbe.embarker==Embark&&_observerProbe.observer==_observer&&
             Embark.shiftingWorld==_shoreFrame&&Refs.shiftingWorld==_shoreFrame&&Refs.observerMirror!=null&&
             Refs.observerMirror.transform==_observer&&Embark.playerObserver==_observer&&Embark.playerController==Body.transform&&
             Body.transform.parent!=null&&_observer.parent!=null&&AdminBodyRecoveryGate.BothOnOriginalShore(_shoreFrame.GetInstanceID(),
-                Body.transform.parent.GetInstanceID(),_observer.parent.GetInstanceID())&&GameState.currentBoat==null&&AdminBodyNative.IsClearShore(Embark);
+                Body.transform.parent.GetInstanceID(),_observer.parent.GetInstanceID())&&GameState.currentBoat==null&&AdminBodyNative.IsClearShore(Embark,_embarkShadow);
         internal bool SameBody => SameShoreFrame && Body!=null && Motor!=null && Body==Refs.charController && Motor==Refs.ovrController &&
             Body.gameObject.scene.handle==Scene && Body.gameObject.activeInHierarchy;
         internal bool Restore()
@@ -125,8 +146,43 @@ namespace SailwindCoop.Runtime
             n=Physics.OverlapCapsuleNonAlloc(center-axis,center+axis,Mathf.Max(.035f,radius-inset),_overlap,mask,QueryTriggerInteraction.Ignore);
             if(n>=_overlap.Length)return false;
             for(int i=0;i<n;i++)if(_overlap[i]!=null&&!Self(_overlap[i]))return false;
+            // A proposed grounding correction must not conceal overlap at the
+            // actual departure point. Both the raw root and safe root are probed.
+            Vector3 rawCenter=root+centerOffset;
+            if(!NoEmbarkVolume(root,rawCenter-axis,rawCenter+axis,radius)||
+                (safe-root).sqrMagnitude>.0001f&&!NoEmbarkVolume(safe,center-axis,center+axis,radius))return false;
             floor=hit.collider;return true;
         }
-        private bool Self(Collider c)=>c==Body||c.transform.IsChildOf(Body.transform);
+        // Native embark triggers are on layer 2 (ignored by DefaultRaycastLayers).
+        // Query all layers and include the actual observer footprint, conservatively
+        // enlarged for the observer trigger shell. This query is entry/landing only.
+        private bool NoEmbarkVolume(Vector3 root,Vector3 bottom,Vector3 top,float radius)
+        {
+            int n=Physics.OverlapCapsuleNonAlloc(bottom-Vector3.up*.15f,top+Vector3.up*.15f,radius+.18f,
+                _embarkOverlaps,Physics.AllLayers,QueryTriggerInteraction.Collide);
+            if(!NoEmbarkHits(n))return false;
+            // The real native observer probe can be larger than the motor capsule,
+            // can be offset, and follows the observer in LateUpdate. Use its current
+            // bounding sphere about its own transform (conservative for any rotation)
+            // at the proposed body/observer root, not its old airborne position.
+            var bounds=_observerTrigger.bounds;
+            float shell=Vector3.Distance(bounds.center,_observerProbe.transform.position)+bounds.extents.magnitude;
+            if(float.IsNaN(shell)||float.IsInfinity(shell)||shell<.05f||shell>4f)return false;
+            n=Physics.OverlapSphereNonAlloc(root,shell+.16f,_embarkOverlaps,Physics.AllLayers,QueryTriggerInteraction.Collide);
+            return NoEmbarkHits(n);
+        }
+        private bool NoEmbarkHits(int n)
+        {
+            if(n>=_embarkOverlaps.Length)return false;
+            for(int i=0;i<n;i++)
+            {
+                var c=_embarkOverlaps[i];
+                if(c!=null&&!Self(c)&&(c.CompareTag("EmbarkCol")||c.CompareTag("EmbarkColPlayer")))return false;
+            }
+            return true;
+        }
+        private bool Self(Collider c)=>c==Body||c.transform.IsChildOf(Body.transform)||
+            _observer!=null&&c.transform.IsChildOf(_observer)||Embark!=null&&c.transform.IsChildOf(Embark.transform)||
+            _observerProbe!=null&&c.transform.IsChildOf(_observerProbe.transform);
     }
 }

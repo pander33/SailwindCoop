@@ -10,6 +10,11 @@ internal static partial class Program
     private static void TestAdminBodyFlightLease()
     {
         var a=new Vector3(12,5,13);
+        var zeroEpoch=new AdminBodyFlightLease(10,11,12,Guid.NewGuid(),3,7,0,19,a,false,1000);
+        Assert(zeroEpoch.SameScope(10,11,12,zeroEpoch.Player,3,7,0,19)&&
+            !zeroEpoch.SameScope(10,11,12,zeroEpoch.Player,3,7,1,19),"fresh native pose epoch zero valid; relocation revokes");
+        Assert(AdminBodyFlightWire.IsRelease(AdminBodyFlightWire.End(zeroEpoch.Token,10,0).Payload,zeroEpoch.Token,10,0)&&
+            !AdminBodyFlightWire.IsRelease(AdminBodyFlightWire.End(zeroEpoch.Token,10,0).Payload,zeroEpoch.Token,10,1),"zero-epoch exact cleanup witness");
         var f=new AdminBodyFlightLease(10,11,12,Guid.NewGuid(),3,7,9,19,a,false,1000);
         Assert(!f.NoClip && f.ExpiresAt==1000+AdminBodyFlightWire.DurationMs,"flight bounded; collision on by default");
         Assert(f.SameScope(10,11,12,f.Player,3,7,9,19),"exact link/run/pose scope");

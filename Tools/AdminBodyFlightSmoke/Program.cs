@@ -27,11 +27,32 @@ internal static class Program
             !SailwindCoop.Runtime.AdminBodyRecoveryGate.BothOnOriginalShore(shore,21,21),"walkCol or observer reparent, including both moving together, rejects captured shore");
         using(var game=AssemblyDefinition.ReadAssembly(Path.Combine(args[0],"Assembly-CSharp.dll")))
         {
+            var climb=M(game.MainModule.GetType("PlayerClimb"),"Start").Body.Instructions;
+            Check(climb.Any(i=>i.Operand is MethodReference r && r.Name=="set_detectCollisions" && r.DeclaringType.Name=="CharacterController" &&
+                i.Previous.OpCode.Code==Mono.Cecil.Cil.Code.Ldc_I4_0),"real Sailwind initializes native controller incoming collisions=false");
             var embark=game.MainModule.GetType("PlayerEmbarkerNew");
             Check(new[]{"ObserverTriggerEnter","OnTriggerEnter"}.All(n=>M(embark,n).Parameters.Single().ParameterType.FullName=="UnityEngine.Collider")&&
                 embark.Fields.Any(f=>f.Name=="embarked"&&f.FieldType.MetadataType==MetadataType.Boolean)&&embark.Fields.Any(f=>f.Name=="currentBoat"&&!f.FieldType.IsValueType),
                 "native own embark triggers and pre-GameState staged boat fields verified");
+            Check(!M(embark,"PlayerDisembark").Body.Instructions.Any(i=>i.OpCode.Code==Mono.Cecil.Cil.Code.Stfld&&
+                i.Operand is FieldReference f&&f.Name=="currentBoat")&&
+                M(embark,"LateUpdate").Body.Instructions.Any(i=>i.Operand is MethodReference r&&r.Name=="SyncToWalkCol"),
+                "native disembark can retain an old EmbarkBoat shadow frame");
         }
+        foreach(bool oldFlag in new[]{false,true})
+        {
+            var collision = new SailwindCoop.Runtime.AdminBodyCollisionLease();
+            Check(!collision.Begin(false,oldFlag)&&!collision.TryRestore(out _),"solid Move preserves native incoming collision policy "+oldFlag);
+            Check(collision.Begin(true,oldFlag)&&collision.TryRestore(out var restored)&&restored==oldFlag&&
+                !collision.TryRestore(out _),"noclip restores exact captured incoming collision policy "+oldFlag);
+        }
+        object residualBoat=new object();
+        Check(SailwindCoop.Runtime.AdminBodyRecoveryGate.PassiveShoreFrame(residualBoat,residualBoat,false,false,0)&&
+            !SailwindCoop.Runtime.AdminBodyRecoveryGate.PassiveShoreFrame(residualBoat,new object(),false,false,0)&&
+            !SailwindCoop.Runtime.AdminBodyRecoveryGate.PassiveShoreFrame(residualBoat,residualBoat,true,false,0)&&
+            !SailwindCoop.Runtime.AdminBodyRecoveryGate.PassiveShoreFrame(residualBoat,residualBoat,false,true,0)&&
+            !SailwindCoop.Runtime.AdminBodyRecoveryGate.PassiveShoreFrame(residualBoat,residualBoat,false,false,1),
+            "unchanged residual shadow allowed only with unembarked, no small trigger and settled native transition");
         var ackGate=new SailwindCoop.Runtime.AdminBodyRecoveryGate();
         Check(!ackGate.RequiresReleaseAck,"no attempted Apply needs no release receipt");
         foreach(string outcome in new[]{"Unknown","Pending","Partial","Failed","Denied","Conflict","lost reply","send threw after queuing"})
@@ -57,12 +78,21 @@ internal static class Program
             var coop=types.Single(t=>t.Name=="CoopBehaviour");var ps=types.Single(t=>t.Name=="PlayerSync");var ui=types.Single(t=>t.Name=="GameMenuUI");
             Check(Calls(M(body,"Tick"),"CharacterController","Move"),"collision flight physically moves only the character");
             Check(Calls(M(body,"Tick"),"Transform","set_position"),"noclip moves owned body rather than a detached camera");
-            Check(Calls(M(body,"Tick"),"CharacterController","set_detectCollisions")&&Calls(M(body,"RestoreCollision"),"CharacterController","set_detectCollisions"),"owned collision flag restored");
+            Check(!Calls(M(anchor,"Capture"),"CharacterController","get_detectCollisions")&&
+                Calls(M(anchor,"Capture"),"CharacterController","get_isGrounded")&&Calls(M(anchor,"Capture"),"AdminBodyShoreAnchor","TrySurface"),
+                "native false is allowed but actual grounded and free-shore capsule remain mandatory");
+            Check(Calls(M(body,"Tick"),"AdminBodyCollisionLease","Begin")&&Calls(M(body,"RestoreCollision"),"AdminBodyCollisionLease","TryRestore")&&
+                Calls(M(body,"Tick"),"CharacterController","set_detectCollisions")&&Calls(M(body,"RestoreCollision"),"CharacterController","set_detectCollisions"),
+                "only noclip owns incoming collision flag and restores exact captured value");
             Check(Calls(M(anchor,"TrySurface"),"Physics","RaycastNonAlloc")&&Calls(M(anchor,"TrySurface"),"Physics","OverlapCapsuleNonAlloc"),"landing requires current floor and empty capsule");
             Check(Calls(M(body,"get_NativeContext"),"CoopBehaviour","get_AdminObservationInputBlocked")&&Calls(M(body,"get_NativeContext"),"VesselRelocationRunner","get_IsRelocating"),"observation, handover/landing excluded");
             Check(Calls(M(ui,"get_AdminPages"),"GameMenuUI","RegisterAdminBodyPages"),"native ESC Admin page registered");
             Check(Calls(M(body,"TryReturn"),"AdminBodyRecoveryGate","CanRelease")&&Calls(M(body,"Teardown"),"AdminBodyRecoveryGate","CanRelease")&&
                 Calls(M(coop,"EvacuateAdminBody"),"CoopBehaviour","LeaveTerminatedBorrowedWorld"),"obstructed runtime and teardown paths share gated real borrowed-world exit");
+            Check(Calls(M(anchor,"TrySurface"),"AdminBodyShoreAnchor","NoEmbarkVolume")&&Calls(M(anchor,"NoEmbarkVolume"),"Physics","OverlapCapsuleNonAlloc")&&
+                Calls(M(anchor,"NoEmbarkVolume"),"Physics","OverlapSphereNonAlloc")&&Calls(M(anchor,"NoEmbarkVolume"),"Collider","get_bounds")&&
+                Calls(M(anchor,"Self"),"Transform","IsChildOf")&&Calls(M(anchor,"get_SameShoreFrame"),"AdminBodyNative","IsClearShore"),
+                "actual ground entry/landing rejects embark volumes and captured shadow scope changes; ignores exact own observer capsule");
             Check(Calls(M(anchor,"get_SameBody"),"AdminBodyShoreAnchor","get_SameShoreFrame")&&Calls(M(anchor,"Restore"),"AdminBodyShoreAnchor","get_SameBody"),"changed observer/controller parent cannot return to old shore");
             Check(Calls(M(body,"TryReturn"),"AdminBodyController","WaitForRelease"),"controls stay held past safe touchdown until exact actor release acknowledgment");
             Check(Calls(M(body,"Tick"),"AdminBodyRecoveryGate","ApplyAttempted")&&Calls(M(body,"ConfirmControl"),"AdminBodyRecoveryGate","AcceptReleaseAck")&&
