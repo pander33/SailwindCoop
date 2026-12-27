@@ -22,6 +22,7 @@ namespace SailwindCoop.WorldServer
         private string _panelWorkbenchWorld;
         private ulong _panelWorkbenchEpoch;
         private long _panelWorkbenchBudgetAt;
+        private long _panelWorkbenchNoticePruneAt;
         private int _panelWorkbenchBudget;
         private readonly Dictionary<Guid, PanelWorkbenchOperation> _panelWorkbenchOperations = new Dictionary<Guid, PanelWorkbenchOperation>();
         private readonly Queue<Row> _panelWorkbenchAudit = new Queue<Row>();
@@ -154,21 +155,28 @@ namespace SailwindCoop.WorldServer
                 (!request.ContainsKey("limit") || PanelInt(request, "limit", 1, 50, out limit));
         }
 
+        // Called from the ordinary dedicated tick, as well as local RPC.
+        // Expiry is real monotonic time even when the game clock is paused
+        // or adjusted. Only the existing bounded technical ledger is visited.
+        private void TickPanelWorkbenchNotices(long realNow)
+        {
+            if(_panelWorkbenchOperations.Count==0||realNow<_panelWorkbenchNoticePruneAt)return;
+            _panelWorkbenchNoticePruneAt=realNow+1000;
+            foreach(var entry in _panelWorkbenchOperations.Values)
+                if(entry.Action=="notice"&&realNow>=entry.ExpiresAt)
+                { entry.PreparedState=null;entry.Preview=null; }
+        }
+
         private Row RunPanelWorkbench(Row request)
         {
             if (!PanelWorkbenchAvailable) return AdminError("busy");
             EnsurePanelWorkbenchRun();
             long now = ClockMs;
+            TickPanelWorkbenchNotices(now);
             if (now - _panelWorkbenchBudgetAt >= 1000)
             {
                 _panelWorkbenchBudgetAt = now;
                 _panelWorkbenchBudget = 0;
-                // Keep only transient unexpired notice preview text/state.
-                // Bounded cleanup piggybacks on the existing local RPC budget
-                // window, not a world tick or a new operation history.
-                foreach(var entry in _panelWorkbenchOperations.Values)
-                    if(entry.Action=="notice"&&now>=entry.ExpiresAt)
-                    { entry.PreparedState=null;entry.Preview=null; }
             }
             if (_panelWorkbenchBudget++ >= 12) return PanelWorkbenchError("busy");
             if (!PanelText(request, "mode", out string mode)) return PanelWorkbenchError("invalid");
@@ -240,11 +248,11 @@ namespace SailwindCoop.WorldServer
             return result;
         }
 
-        private static Row PanelMapRow(string kind, string id, string name, Vector3 pos, bool live, uint bubbleId, uint epoch)
+        private static Row PanelMapRow(string kind, string id, string name, Vector3 pos, string source, uint bubbleId, uint epoch)
             => new Row
             {
                 ["kind"] = kind, ["id"] = id, ["name"] = AdminObservationWire.BoundName(name ?? ""),
-                ["x"] = pos.x, ["y"] = pos.y, ["z"] = pos.z, ["source"] = live ? "live" : "lastKnown",
+                ["x"] = pos.x, ["y"] = pos.y, ["z"] = pos.z, ["source"] = source,
                 ["bubbleId"] = bubbleId, ["epoch"] = epoch
             };
 
@@ -262,9 +270,16 @@ namespace SailwindCoop.WorldServer
                     {
                         if (s.Stage != PeerJoinStage.Playing || s.NetId <= 1 || s.PlayerId == Guid.Empty || !IsReasonablePos(s.Routing.RealPos)) continue;
                         if (!InPage()) continue;
+                        // A hull-local player sample or a derived routing pose is
+                        // not a fresh real-world receipt. Require the exact scope
+                        // and the uncomposed position; otherwise remain LastKnown.
                         bool live = s.HasMirrorPose && s.MirrorPoseAt <= now && now - s.MirrorPoseAt <= 5000 &&
-                            s.MirrorPoseBubble == s.Routing.BubbleId && s.MirrorPoseEpoch == s.Routing.BubbleEpoch && s.Routing.BubbleId != 0;
-                        Row row = PanelMapRow(kind, s.PlayerId.ToString("N"), s.PlayerName, s.Routing.RealPos, live, s.Routing.BubbleId, s.Routing.BubbleEpoch);
+                            s.MirrorPoseVessel==Guid.Empty && s.AboardBoatIndex==0 && s.MirrorPose.Equals(s.Routing.RealPos) &&
+                            Database.Players.TryGetValue(s.PlayerId,out var support) && support.SupportKind!=SupportAnchorKind.Vessel &&
+                            s.MirrorPoseBubble == s.Routing.BubbleId && s.MirrorPoseEpoch == s.Routing.BubbleEpoch &&
+                            s.Routing.BubbleId != 0 && Clusterer.CurrentBubbles.TryGetValue(s.Routing.BubbleId,out var current) &&
+                            current.BubbleEpoch==s.Routing.BubbleEpoch && current.MemberNetIds.Contains(s.NetId);
+                        Row row = PanelMapRow(kind, s.PlayerId.ToString("N"), s.PlayerName, s.Routing.RealPos, live?"live":"lastKnown", s.Routing.BubbleId, s.Routing.BubbleEpoch);
                         row["netId"] = s.NetId;
                         if(inspect)AddPanelTarget(row,PanelPlayerTarget(inspectWorld,s));
                         rows.Add(row);
@@ -274,12 +289,14 @@ namespace SailwindCoop.WorldServer
                     foreach (var vessel in Database.Vessels.Values.Where(ValidObservationVessel).OrderBy(x => x.BoatIndex))
                     {
                         if (!InPage()) continue;
-                        uint epoch = 0;
-                        bool live = Clusterer.CurrentBubbles.TryGetValue(vessel.AssignedBubbleId, out ActiveBubble bubble) &&
-                            bubble.SimulatedBoatIndices.Contains(vessel.BoatIndex);
-                        if (live) epoch = bubble.BubbleEpoch;
+                        uint epoch = Clusterer.CurrentBubbles.TryGetValue(vessel.AssignedBubbleId, out ActiveBubble bubble)?
+                            bubble.BubbleEpoch:0;
+                        // As in the inspector, the server's vessel pose is
+                        // LastKnown. Simulated membership is not proof of motion
+                        // from the current holder, and a source tick is only an
+                        // estimate (especially across handover), not receipt age.
                         Row row = PanelMapRow(kind, vessel.VesselId.ToString("N"), string.IsNullOrEmpty(vessel.CustomName) ?
-                            "Vessel #" + vessel.BoatIndex : vessel.CustomName, vessel.RealPos, live, vessel.AssignedBubbleId, epoch);
+                            "Vessel #" + vessel.BoatIndex : vessel.CustomName, vessel.RealPos, "lastKnown", vessel.AssignedBubbleId, epoch);
                         row["boat"] = vessel.BoatIndex;
                         row["generation"] = vessel.Generation;
                         if(inspect)AddPanelTarget(row,PanelVesselTarget(inspectWorld,vessel));
@@ -292,7 +309,8 @@ namespace SailwindCoop.WorldServer
                         if (bubble.BubbleId == 0 || bubble.BubbleEpoch == 0 || !IsReasonablePos(bubble.Centroid)) continue;
                         if (!InPage()) continue;
                         Row row = PanelMapRow(kind, bubble.BubbleId.ToString(CultureInfo.InvariantCulture), "Bubble #" + bubble.BubbleId,
-                            bubble.Centroid, true, bubble.BubbleId, bubble.BubbleEpoch);
+                            bubble.Centroid, "metadata", bubble.BubbleId, bubble.BubbleEpoch);
+                        row["ageBasis"]="metadata";
                         row["leader"] = bubble.LeaderNetId;
                         row["count"] = bubble.MemberNetIds.Count;
                         if(inspect)AddPanelTarget(row,PanelBubbleTarget(inspectWorld,bubble));

@@ -161,4 +161,112 @@ internal static partial class Program
             host.Database.LastOperationId==before&&host.Database.DomainRevision==domain,
             "notice records only technical in-run receipt, no audit/history, log or gameplay WAL");
     }
+
+    private static void TestPanelWorkbenchV2ExpiredNoticeTick(string root)
+    {
+        Guid world=Guid.NewGuid();
+        var cfg=new ServerConfig{WorldId=world.ToString("N"),Port=0,UseRealStarterWorld=false,ShareMods=false};
+        var a=IdentityCrypto.GenerateIdentity();
+        var tx=new ModApiSmokeTransport();
+        using var host=new WorldServerHost(Path.Combine(root,cfg.WorldId),tx,cfg);
+        Assert(AuthenticateModClient(host,tx,91,a,"Alice",Array.Empty<ModRegistrationRecord>(),out bool reject,
+            coreFeatures:HelloExtClientFeatures.CargoStorageAge,configureSignedHello:(hello,ack)=>hello.AdminWorkbenchV1=ack.AdminWorkbenchV1)>1&&!reject,
+            "signed recipient");
+        SendModWireMsg(host,91,AdminSupportWire.Hello());
+        host.ExecuteAdminCommand("pause on");
+        var status=host.RunPanelRpc(new Row{["version"]=1,["entity"]="workbench",["mode"]="status"});
+        Guid op=Guid.NewGuid();
+        var preview=host.RunPanelRpc(new Row{["version"]=1,["entity"]="workbench",["mode"]="preview",["action"]="notice",
+            ["runId"]=status["runId"],["operationId"]=op.ToString("N"),["all"]=false,["warning"]=false,["text"]="Expired unsent body",
+            ["targetId"]=a.PlayerId.ToString("N")});
+        Assert(preview.ContainsKey("fingerprint"),"technical preview exists");
+        var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+        var ledger=(System.Collections.IDictionary)typeof(WorldServerHost).GetField("_panelWorkbenchOperations",flags).GetValue(host);
+        object retained=ledger[op];var fields=retained.GetType();
+        var body=fields.GetField("Preview",flags); var state=fields.GetField("PreparedState",flags);
+        Assert(body.GetValue(retained)!=null&&state.GetValue(retained)!=null,"notice body and audience temporarily needed for confirmation");
+        // Advancing adjustable logical clock cannot expire a real-time preview.
+        // No subsequent local panel RPC is made until the expired memory is checked.
+        host.Tick(host.ClockMs+62000);
+        Assert(body.GetValue(retained)!=null&&state.GetValue(retained)!=null,"logical time is not preview expiry");
+        // Use the real monotonic expiry boundary without a 60-second wall-clock
+        // test: place the deadline just behind ClockMs, wait one cleanup interval
+        // and run the actual server tick, not Status or a private cleanup helper.
+        fields.GetField("ExpiresAt",flags).SetValue(retained,host.ClockMs-1);
+        ulong before=host.Database.LastOperationId;
+        tx.Sent.Clear();
+        System.Threading.Thread.Sleep(1050);
+        host.Tick(host.ClockMs+63000);
+        Assert(body.GetValue(retained)==null&&state.GetValue(retained)==null,"expired preview body and peer references released by Tick alone");
+        Assert(((byte[])fields.GetField("Payload",flags).GetValue(retained)).Length==32&&
+            host.Database.LastOperationId==before&&!tx.Sent.Select(p=>p.Msg).OfType<WorldAdminEnvelopeMsg>()
+                .Any(m=>AdminSupportWire.TryRead(m,out var f)&&(f.Type==AdminSupportWire.Kind.Notice||f.Type==AdminSupportWire.Kind.Warning)),
+            "expiry retains only technical digest and never sends or changes WAL");
+        var receipt=host.RunPanelRpc(new Row{["version"]=1,["entity"]="workbench",["mode"]="operation",["runId"]=status["runId"],["operationId"]=op.ToString("N")});
+        Assert(SimpleJson.GetString(receipt,"error","")=="expired","expired operation remains a technical status, never a message archive");
+    }
+
+    private static void TestPanelWorkbenchV2MapFreshness(string root)
+    {
+        Guid world=Guid.NewGuid();
+        var cfg=new ServerConfig{WorldId=world.ToString("N"),Port=0,UseRealStarterWorld=true,ShareMods=false};
+        var tx=new ModApiSmokeTransport();
+        using var host=new WorldServerHost(Path.Combine(root,cfg.WorldId),tx,cfg);
+        uint first=AuthenticateModClient(host,tx,91,IdentityCrypto.GenerateIdentity(),"First",null,out bool reject);
+        Assert(!reject,"first signed local target");
+        uint second=AuthenticateModClient(host,tx,92,IdentityCrypto.GenerateIdentity(),"Second",null,out reject);
+        Assert(!reject,"second signed local target");
+        var shore=host.Database.DefaultSpawnPos;
+        SendModWireMsg(host,91,new PlayerStateMsg{NetId=first,Frame=CoordFrame.World,Pos=shore,Rot=Quaternion.identity});
+        SendModWireMsg(host,92,new PlayerStateMsg{NetId=second,Frame=CoordFrame.World,Pos=shore,Rot=Quaternion.identity});
+        host.Tick(host.ClockMs+8000);
+        var bubble=host.Clusterer.CurrentBubbles.Values.Single(x=>x.MemberNetIds.Contains(first)&&x.MemberNetIds.Contains(second));
+        var vessel=host.Database.Vessels.Values.First(v=>bubble.SimulatedBoatIndices.Contains(v.BoatIndex));
+        uint leaderSession=host.Sessions.ByNetId[bubble.LeaderNetId].SessionId;
+        uint other=bubble.LeaderNetId==first?second:first;
+        Row MapVessel()
+        {
+            var res=host.RunPanelRpc(new Row{["version"]=1,["entity"]="workbench",["mode"]="list",["action"]="map",["kind"]="vessel",["offset"]=0,["limit"]=50});
+            return ((List<Row>)res["rows"]).Single(x=>(string)x["id"]==vessel.VesselId.ToString("N"));
+        }
+        Assert(SimpleJson.GetString(MapVessel(),"source","")=="lastKnown","simulated membership without a motion sample is not live");
+        // Current direct shore receipt may remain live, but a hull-relative or
+        // derived world projection must not inherit that receipt's freshness.
+        SendModWireMsg(host,91,new PlayerStateMsg{NetId=first,Frame=CoordFrame.World,Pos=shore,Rot=Quaternion.identity,Tick=host.CurrentLogicMsExternal()});
+        var peer=host.Sessions.ByNetId[first];
+        Row MapPlayer()
+        {
+            var res=host.RunPanelRpc(new Row{["version"]=1,["entity"]="workbench",["mode"]="list",["action"]="map",["kind"]="player"});
+            return ((List<Row>)res["rows"]).Single(x=>Convert.ToUInt32(x["netId"])==first);
+        }
+        Assert(peer.HasMirrorPose&&peer.MirrorPoseVessel==Guid.Empty&&
+            SimpleJson.GetString(MapPlayer(),"source","")=="live","exact recent uncomposed shore pose is live");
+        peer.MirrorPoseVessel=vessel.VesselId; // the same receipt is now hull-relative
+        Assert(SimpleJson.GetString(MapPlayer(),"source","")=="lastKnown","composed real projection does not inherit local pose freshness");
+        peer.MirrorPoseVessel=Guid.Empty;
+        var support=host.Database.Players[peer.PlayerId];
+        var oldSupport=support.SupportKind; support.SupportKind=SupportAnchorKind.Vessel;
+        Assert(SimpleJson.GetString(MapPlayer(),"source","")=="lastKnown","durable vessel support independently prevents false direct receipt");
+        support.SupportKind=oldSupport;
+        void Far(long tick,float offset)
+        {
+            var msg=new FarBoatStateMsg{BoatIndex=vessel.BoatIndex,Generation=vessel.Generation,Tick=tick,
+                RealPos=vessel.RealPos+new Vector3(offset,0,0),Rot=Quaternion.identity,RealVel=Vector3.zero};
+            var writer=new LiteNetLib.Utils.NetDataWriter();msg.Serialize(writer);
+            var expected=msg.RealPos;
+            host.OnPacketReceived(leaderSession,PeerExt.ChannelFor(msg.Type),LiteNetLib.DeliveryMethod.Unreliable,msg.Type,
+                new ArraySegment<byte>(writer.CopyData()));
+            Assert(vessel.RealPos==expected,"actual accepted motion witness");
+        }
+        Far(1,1);
+        Assert(SimpleJson.GetString(MapVessel(),"source","")=="lastKnown","stale accepted source tick is not live");
+        Far(host.CurrentLogicMsExternal(),1);
+        host.Handovers.BeginHandover(vessel.BoatIndex,vessel.VesselId,bubble.BubbleId,bubble.BubbleEpoch,bubble.LeaderNetId,other,host.ClockMs);
+        Assert(host.Handovers.HasActiveHandover(vessel.BoatIndex),"handover fixture active");
+        Assert(SimpleJson.GetString(MapVessel(),"source","")=="lastKnown","fresh sample during handover cannot be called live");
+        var bubbles=host.RunPanelRpc(new Row{["version"]=1,["entity"]="workbench",["mode"]="list",["action"]="map",["kind"]="bubble"});
+        var centroid=((List<Row>)bubbles["rows"]).Single(r=>Convert.ToUInt32(r["bubbleId"])==bubble.BubbleId);
+        Assert(SimpleJson.GetString(centroid,"source","")=="metadata"&&SimpleJson.GetString(centroid,"ageBasis","")=="metadata",
+            "centroid is current grouping metadata, never a sample of physical motion");
+    }
 }
