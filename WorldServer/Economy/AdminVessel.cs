@@ -127,19 +127,21 @@ namespace SailwindCoop.WorldServer
             foreach (byte value in data)
                 if (value > 127) return false;
             string[] lines = Encoding.ASCII.GetString(data).Split('\n');
-            var seen = new HashSet<Guid>();
+            // Legacy RPC keys are case-sensitive N-format strings, not parsed GUID equality.
+            // Its long-standing producer even accepted the all-zero N-format key.
+            var seen = new HashSet<string>(StringComparer.Ordinal);
             for (int i=0;i<lines.Length-1;i++)
             {
                 string line=lines[i];
                 if (line.Length < 34 || line.Length > 142 || line[32]!=':') return false;
                 string op=line.Substring(0,32);
-                if (!Guid.TryParseExact(op,"N",out var operation)||operation==Guid.Empty||
-                    operation.ToString("N")!=op||!seen.Add(operation)) return false;
+                if (!Guid.TryParseExact(op,"N",out var operation)||!seen.Add(op)) return false;
                 string receipt=line.Substring(33);
                 if (receipt.StartsWith("spawn/",StringComparison.Ordinal))
                 {
                     var fields=receipt.Split('/');
-                    if (fields.Length!=4||fields[1].Length!=64||
+                    // The native spawn producer has a separate, strictly canonical UUID key.
+                    if (operation==Guid.Empty||operation.ToString("N")!=op||fields.Length!=4||fields[1].Length!=64||
                         !Guid.TryParseExact(fields[2],"N",out var vessel)||vessel==Guid.Empty||
                         vessel.ToString("N")!=fields[2]||
                         !ushort.TryParse(fields[3],NumberStyles.None,CultureInfo.InvariantCulture,out var boat)||

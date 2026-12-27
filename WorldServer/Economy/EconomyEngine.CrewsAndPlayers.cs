@@ -914,6 +914,11 @@ namespace SailwindCoop.WorldServer
                     return false;
                 }
 
+                if (AdminQuarantineVault.Active(_db))
+                {
+                    error = AdminQuarantineVault.ResetPlayerBlock;
+                    return false;
+                }
                 if (HostCrewRecord.Read(_db)?.OwnerPlayerId == playerId)
                 {
                     error = "The original owner cannot be reset while this host world exists.";

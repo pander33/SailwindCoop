@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using SailwindCoop.Net;
@@ -39,6 +40,8 @@ internal static partial class Program
         Assert(host.Economy.CommitAdminQuarantine(actor,run,AdminWorkbenchWire.NewOperationId(run),q,124,out _,out _,out why),"hide deck item: "+why);
         bool ClearBlock(AdminRosterPrepared p)=>p.Preview.Blocked.Any(s=>s.Contains("quarantined")&&s.Contains("1")&&s.Contains("Restore"));
         Assert(!host.AdminRosterApply(staleRepair).Applied&&v.Generation==vgen&&Hidden(),"A4 Apply reused pre-hide preview and stranded deck vault");
+        Assert(!host.Economy.ResetPlayer(actor,124,out _,out var resetError)&&resetError==AdminQuarantineVault.ResetPlayerBlock&&
+            db.Vessels.ContainsKey(v.VesselId)&&db.Players.ContainsKey(actor)&&Hidden(), "economy reset may not delete a vault origin");
         int port=host.Ports.GetAllPorts().First(p=>host.Ports.HasSurveyedAnchorage(p.PortIndex)).PortIndex;
         foreach(var p in new[]{
             Prepare("vessels.repair",v),Prepare("vessels.drain",v),Prepare("vessels.level",v),
@@ -94,8 +97,9 @@ internal static partial class Program
             Encoding.UTF8.GetBytes(operation+":"+digest+"\n"+operation+":"+digest+"\n"),
             Encoding.UTF8.GetBytes(operation+":item/"+id+"\n"),
             Encoding.UTF8.GetBytes(operation+":spawn/"+hex+"/"+vessel+"/1\n"),
+            Encoding.UTF8.GetBytes(Guid.Empty.ToString("N")+":spawn/"+hex+"/"+vessel+"/1000\n"),
             Encoding.UTF8.GetBytes(operation+":spawn/"+hex+"/"+vessel+"/1000/"+id+"\n"),
-            Encoding.UTF8.GetBytes(Guid.Empty.ToString("N")+":"+digest+"\n"),
+            Encoding.UTF8.GetBytes("not-a-guid".PadRight(32,'0')+":"+digest+"\n"),
             Encoding.UTF8.GetBytes(operation+":"+digest+"\n\n"),
             new byte[]{255,0,10},new byte[200000]
         })
@@ -107,6 +111,26 @@ internal static partial class Program
         db.Sidecars["third-party.item.references"]=Encoding.UTF8.GetBytes(operation+":"+digest+"\n");
         Assert(!AdminQuarantineVault.TryPlan(db,actor,id,false,out _,out _),"unknown sidecar remains opaque");
         db.Sidecars.Remove("third-party.item.references");
-        Assert(AdminQuarantineVault.TryPlan(db,actor,id,false,out _,out _),"valid known receipt recovers eligibility");
+        Assert(AdminQuarantineVault.TryPlan(db,actor,id,false,out var q,out why),"valid known receipt recovers eligibility");
+        Assert(host.Economy.CommitAdminQuarantine(actor,run,AdminWorkbenchWire.NewOperationId(run),q,124,out _,out _,out why),"hide prior to legacy admin: "+why);
+        var other=db.Vessels.Values.First();
+        string lower="abcdefabcdefabcdefabcdefabcdefab";
+        // Legacy public admin RPC uses the original N-format string as its receipt key.
+        // Case variants are distinct for that producer, and all-zero N was accepted.
+        foreach (string op in new[]{lower.ToUpperInvariant(),lower,Guid.Empty.ToString("N")})
+        {
+            uint generation=other.Generation;
+            var req=new Dictionary<string,object>{["mode"]="preview",["action"]="repair",
+                ["id"]=other.VesselId.ToString("N"),["operationId"]=op};
+            req["fingerprint"]=host.RunVesselAdmin(req)["fingerprint"];
+            req["mode"]="apply";
+            Assert(host.RunVesselAdmin(req).ContainsKey("applied")&&other.Generation==generation+1&&
+                EconomyEngine.FindAdminReceipt(db,op)!=null,"actual legacy RPC accepted each distinct operation key");
+            Assert(AdminQuarantineVault.Contains(db,id),"legacy repair affected hidden reservation");
+        }
+        Assert(AdminQuarantineVault.TryPlan(db,actor,id,true,out q,out why),"legacy valid uppercase and empty receipt keys must not strand restore: "+why);
+        Assert(host.Economy.CommitAdminQuarantine(actor,run,AdminWorkbenchWire.NewOperationId(run),q,125,out _,out _,out why)&&
+            !AdminQuarantineVault.Contains(db,id)&&db.Items[id].ItemRevision==3&&db.Items[id].OwnerPlayerId==actor,
+            "restore same legacy-compatible vault ID after maintenance: "+why);
     }
 }

@@ -90,6 +90,7 @@ namespace SailwindCoop.WorldServer
         internal static bool Contains(WorldDatabase db,uint id)=>db.Sidecars.ContainsKey(Key)&&Read(db).Active.ContainsKey(id);
         internal static bool TryReceipt(WorldDatabase db,Guid op,out Receipt receipt)=>Read(db).ByOp.TryGetValue(op,out receipt);
         internal static bool Active(WorldDatabase db)=>Read(db).Active.Count!=0;
+        internal const string ResetPlayerBlock = "Restore quarantined items before resetting a player.";
         internal static InvalidDataException Bad()=>new InvalidDataException("Invalid quarantine record. Preserve a complete stopped LAB backup.");
         private static bool Finite(float v)=>!float.IsNaN(v)&&!float.IsInfinity(v);
         private static bool SafeRot(Quaternion q)=>Finite(q.x)&&Finite(q.y)&&Finite(q.z)&&Finite(q.w)&&

@@ -730,6 +730,9 @@ namespace SailwindCoop.WorldServer
                          !IdentityStore.TryDerivePlayerIdFromHexKey(resolvedId, out targetPid)) ||
                         targetPid == Guid.Empty)
                         return "Could not resolve target PlayerId.";
+                    // A legacy reset can disband a crew and remove a cloned hull that
+                    // anchors the archived item. Refuse before any disconnect or pruning.
+                    if (AdminQuarantineVault.Active(Database)) return AdminQuarantineVault.ResetPlayerBlock;
 
                     var toKick = new List<uint>();
                     foreach (var sess in _sessionsById.Values)

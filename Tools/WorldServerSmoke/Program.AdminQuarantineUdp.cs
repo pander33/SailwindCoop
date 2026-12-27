@@ -184,6 +184,13 @@ internal static partial class Program
                 uint hiddenRevision=db.Items[id].ItemRevision;
                 Wait(()=>Projection(owner,id,true,hiddenRevision)&&Projection(guest,id,true,hiddenRevision),"both clients get live hide");
                 Assert(AdminQuarantineVault.Contains(db,id)&&AdminQuarantineVault.TryReceipt(db,hiddenOp,out var proofReceipt)&&proofReceipt.Actor==ownerId,"durable hidden item");
+                ulong resetCut=db.LastOperationId;
+                uint liveOwner=owner.AssignedNetId;
+                string reset=host.ExecuteAdminCommand("reset-player "+ownerId.ToString("N"));
+                Assert(reset.Contains("quarantined")&&reset.Contains("Restore")&&
+                    host.Sessions.ByNetId.ContainsKey(liveOwner)&&db.Players.ContainsKey(ownerId)&&
+                    db.LastOperationId==resetCut&&AdminQuarantineVault.Contains(db,id),
+                    "legacy reset must refuse before disconnect or mutation while the certified LAB vault is active: "+reset);
                 Mutate(owner,run,"vessels.drain",AdminRosterWire.EncodeTarget(unrelated.VesselId,unrelated.Generation),out _);
                 Assert(unrelated.Generation==oldGeneration+2&&AdminQuarantineVault.Contains(db,id),"A4 drain while A3 vault is active");
                 // An actually invited old 27-only guest cannot enter while a hidden projection exists.
