@@ -70,7 +70,8 @@ internal static partial class Program
             // A crash discards this uncommitted row; the later committed admin ID
             // must not be reconstructed from the older allocator watermark.
             transientId=db.AllocateItemId();
-            db.Items.Add(transientId,new ItemRecord{ItemId=transientId,PrefabIndex=80,Placement=ItemPlacementKind.WorldShore});
+            db.Items.Add(transientId,new ItemRecord{ItemId=transientId,PrefabIndex=80,Placement=ItemPlacementKind.WorldShore,UnpaidPurchase=true});
+            Assert(!db.CloneCommittedSnapshot().Items.ContainsKey(transientId),"unpaid item fixture must be absent from committed snapshot");
             failedId=db.NextItemId;
             host.Wal.AfterFrameFlushForTest=()=>throw new IOException("injected termination after durable admin spawn frame");
             ExpectWalFence(()=>host.Economy.CommitAdminSpawnBatch(actor,run,failedOp,changed,126,out _,out _,out _));
@@ -156,6 +157,35 @@ internal static partial class Program
         var req=Request("vanilla:oakum");
         var prepared=host.PrepareAdminItemSpawn(actor,req);
         Assert(prepared.Reply.Code==AdminWorkbenchCode.Prepared,"second preview failed: "+prepared.Reply.Message);
+        Assert(AdminSpawnWire.TryReadPreview(prepared.Reply.Payload,out var preview),"server preview payload");
+        // Protocol 152's live sale tombstone is not the final durable cut. The
+        // checkpoint can restore BeforeSale at this exact position, so both a
+        // fresh prepare and an already prepared Apply must reject overlap.
+        uint pendingSaleId=host.Database.AllocateItemId();
+        var beforeSale=new ItemRecord{ItemId=pendingSaleId,PrefabIndex=80,Placement=ItemPlacementKind.WorldShore,
+            LocalPos=preview.Positions[0],LastConfirmedPos=preview.Positions[0]};
+        var pendingSale=beforeSale.Clone();
+        pendingSale.Placement=ItemPlacementKind.Tombstone; pendingSale.BeforeSale=beforeSale;
+        host.Database.Items.Add(pendingSaleId,pendingSale);
+        var recovered=host.Database.CloneCommittedSnapshot();
+        Assert(recovered.Items[pendingSaleId].Placement==ItemPlacementKind.WorldShore,
+            "fixture must be a real recoverable sales preimage");
+        Assert(host.PrepareAdminItemSpawn(actor,Request("vanilla:oakum")).Reply.Code==AdminWorkbenchCode.Conflict,
+            "preview ignored a pending-sale preimage occupying the exact position");
+        Assert(host.ApplyAdminItemSpawn(actor,req,prepared.State).Code==AdminWorkbenchCode.Conflict&&
+            host.Database.Items.Count==count+1,"already prepared spawn ignored newly pending sale");
+        host.Database.Items.Remove(pendingSaleId); // fixture only
+        uint pendingPurchaseId=host.Database.AllocateItemId();
+        host.Database.Items.Add(pendingPurchaseId,new ItemRecord{
+            ItemId=pendingPurchaseId,PrefabIndex=80,Placement=ItemPlacementKind.WorldShore,
+            LocalPos=preview.Positions[0],UnpaidPurchase=true
+        });
+        Assert(!host.Database.CloneCommittedSnapshot().Items.ContainsKey(pendingPurchaseId)&&
+            host.PrepareAdminItemSpawn(actor,Request("vanilla:oakum")).Reply.Code==AdminWorkbenchCode.Conflict,
+            "live unpaid purchase still occupies placement until settlement");
+        host.Database.Items.Remove(pendingPurchaseId); // fixture only
+        req=Request("vanilla:oakum"); prepared=host.PrepareAdminItemSpawn(actor,req);
+        Assert(prepared.Reply.Code==AdminWorkbenchCode.Prepared,"clear space after pending trades");
         transport.Sent.Clear();
         var reply=host.ApplyAdminItemSpawn(actor,req,prepared.State);
         Assert(reply.Code==AdminWorkbenchCode.Applied&&AdminSpawnWire.TryReadIds(reply.Payload,out var ids)&&ids.Length==2&&

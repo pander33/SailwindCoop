@@ -224,14 +224,20 @@ namespace SailwindCoop.WorldServer
         private bool AdminSpawnSpaceClear(AdminSpawnPlan plan)
         {
             if(plan.Positions.Any(pos=>!EconomyEngine.ValidSpawnPosition(pos)))return false;
-            foreach(var item in Database.Items.Values)
+            // Both the live projection and a pending sale's recoverable preimage
+            // occupy placement. A checkpoint may omit an unpaid purchase or restore
+            // a sale; an admin must not create over either while trade is unsettled.
+            bool Occupies(ItemRecord item)
             {
                 if(item==null||item.Placement==ItemPlacementKind.Tombstone||item.VesselId!=plan.Vessel||
                     item.Placement!=ItemPlacementKind.WorldShore&&item.Placement!=ItemPlacementKind.VesselDeck&&item.Placement!=ItemPlacementKind.Fixture)
-                    continue;
+                    return false;
                 foreach(var pos in plan.Positions)
-                    if((item.LocalPos-pos).sqrMagnitude<.64f)return false;
+                    if((item.LocalPos-pos).sqrMagnitude<.64f)return true;
+                return false;
             }
+            foreach(var item in Database.Items.Values)
+                if(Occupies(item)||Occupies(item?.BeforeSale))return false;
             return true;
         }
     }
