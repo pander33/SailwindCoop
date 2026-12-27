@@ -51,6 +51,11 @@ namespace SailwindCoop.WorldServer
             public Vector3 LiveWind;
             public uint ProducerNetId;
             public long LastWindLogicMs, LastEnvironmentTick, LastPhasesLogicMs;
+            public uint AdminEnvEpoch, AdminEnvLink, AdminStormEpoch, AdminStormLink;
+            public bool AdminHasWaves, AdminHasCrest, AdminHasStorm;
+            public float AdminWavesMagnitude, AdminWavesInertia, AdminCrestMultiplier, AdminStormDistance;
+            public byte AdminStormCount, AdminActiveStorms;
+            public long AdminStormTick,AdminStormSampleLogicMs;
         }
 
         private struct AuthorizedRefitLease

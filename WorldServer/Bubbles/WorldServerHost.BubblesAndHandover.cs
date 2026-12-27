@@ -1344,6 +1344,13 @@ namespace SailwindCoop.WorldServer
                 state.LiveWind = env.Wind;
                 state.LastEnvironmentTick = env.Tick;
                 state.LastWindLogicMs = Math.Min(now, env.Tick);
+                state.AdminEnvEpoch = bubble.BubbleEpoch;
+                state.AdminEnvLink = _sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var producer) ? producer.SessionId : 0;
+                state.AdminHasWaves = env.HasWaves;
+                state.AdminWavesMagnitude = env.HasWaves ? env.WavesMagnitude : 0;
+                state.AdminWavesInertia = env.HasWaves ? env.WavesInertia : 0;
+                state.AdminHasCrest = env.HasCrest;
+                state.AdminCrestMultiplier = env.HasCrest ? env.CrestCurrentMult : 0;
 
                 // HasCrest=false is a current report that the renderer is absent;
                 // never combine the previous cycle with a newly captured wind.

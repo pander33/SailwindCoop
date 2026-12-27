@@ -173,8 +173,12 @@ namespace SailwindCoop.Sync
             return ForceStormAtLocalPosition(CoordSpace.RealToLocal(realPos));
         }
 
-        internal static bool ForceStormAtLocalPosition(Vector3 target)
+        internal static bool ForceStormAtLocalPosition(Vector3 target) =>
+            ForceStormAtLocalPosition(target, out _);
+
+        internal static bool ForceStormAtLocalPosition(Vector3 target, out WanderingStorm applied)
         {
+            applied = null;
             var storms = GetStorms();
             if (storms == null || storms.Length == 0) return false;
             WanderingStorm nearest = null;
@@ -189,6 +193,7 @@ namespace SailwindCoop.Sync
             if (nearest == null) return false;
             nearest.active = true;
             nearest.transform.position = target;
+            applied = nearest;
             return true;
         }
 

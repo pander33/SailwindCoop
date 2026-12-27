@@ -49,6 +49,19 @@ namespace SailwindCoop.Runtime
             }
             if(!_spawnReceiptScopeReady)_spawnReceipt=new AdminSpawnReceiptGuard();
             _spawnSearch="";_spawnOnly=false;_spawnPage=0;_spawnMenuPage=0;
+            var preset=_nextLabSpawnPreset;
+            _activeLabSpawnPreset=false;
+            if(preset!=null && session?.AdminWorkbench.Grant?.IsLab==true &&
+                _spawnReceiptScopeReady && !_spawnReceipt.Unresolved)
+            {
+                var input=AdminLabPresets.Input(preset);
+                if(input!=null)
+                {
+                    _activeLabSpawnPreset=true; _spawnSelected=preset; _spawnInput=input;
+                    PrepareAdminSpawn(); // Preview only; the normal confirmation and receipt path applies.
+                    return;
+                }
+            }
             QueryAdminSpawn();
         }
         private void ResetAdminSpawn()
@@ -57,14 +70,15 @@ namespace SailwindCoop.Runtime
             // previously submitted operation identity for explicit receipt recovery.
             _spawnStatus="";_spawnRows=Array.Empty<AdminSpawnCatalogEntry>();_spawnSelected=null;_spawnInput=null;
             _spawnPreview=null;_spawnPending=Guid.Empty;_spawnPreviewId=Guid.Empty;_spawnOp=Guid.Empty;
-            _spawnRun=Guid.Empty;_spawnResult=null;_spawnTotal=0;_spawnReceiptReview=false;
+            _spawnRun=Guid.Empty;_spawnResult=null;_spawnTotal=0;_spawnReceiptReview=false;_activeLabSpawnPreset=false;
         }
         private bool BackAdminSpawn()
         {
             if(_spawnSelected==null&&_spawnResult==null&&_spawnPreview==null)return false;
+            bool wasPreset=_activeLabSpawnPreset;
             _spawnPending=Guid.Empty;_spawnSelected=null;_spawnInput=null;_spawnPreview=null;_spawnResult=null;
-            _spawnPreviewId=Guid.Empty;_spawnOp=Guid.Empty;_spawnStatus="";
-            return true;
+            _spawnPreviewId=Guid.Empty;_spawnOp=Guid.Empty;_spawnStatus="";_activeLabSpawnPreset=false;
+            return !wasPreset; // native Back closes a preset leaf; explicit catalog button opens its listing.
         }
 
         private bool SendAdminSpawn(AdminWorkbenchPhase phase, string action, byte[] payload, Guid operation=default,
@@ -88,12 +102,14 @@ namespace SailwindCoop.Runtime
         private void PrepareAdminSpawn()
         {
             if(!_spawnReceiptScopeReady||_spawnReceipt.Unresolved||_spawnInput==null||_spawnSelected?.CanSpawn!=true)return;
+            if(_activeLabSpawnPreset && _coop.Dedicated.AdminWorkbench.Grant?.IsLab!=true)return;
             _spawnRun=_coop.Dedicated.AdminWorkbench.Grant.RunId;_spawnOp=AdminWorkbenchWire.NewOperationId(_spawnRun);
             SendAdminSpawn(AdminWorkbenchPhase.Prepare,AdminSpawnWire.Spawn,AdminSpawnWire.EncodeSpawn(_spawnInput),_spawnOp,run:_spawnRun);
         }
         private void ConfirmAdminSpawn()
         {
             if(!_spawnReceiptScopeReady||_spawnPreview==null||_spawnPreviewId==Guid.Empty||_spawnPending!=Guid.Empty)return;
+            if(_activeLabSpawnPreset && (_coop.Dedicated.AdminWorkbench.Grant?.IsLab!=true || !AdminLabPresets.MatchesShorePreview(_spawnPreview,_spawnInput)))return;
             if(!_spawnReceipt.Submit(_spawnOp,_spawnRun))return;
             if(!SendAdminSpawn(AdminWorkbenchPhase.Apply,AdminSpawnWire.Spawn,Array.Empty<byte>(),_spawnOp,_spawnPreviewId,_spawnRun))
                 _spawnStatus="Submission uncertain. Check the same operation.";
@@ -123,7 +139,11 @@ namespace SailwindCoop.Runtime
             else if(phase==AdminWorkbenchPhase.Prepare&&reply.Code==AdminWorkbenchCode.Prepared&&
                 reply.OperationId==_spawnOp&&reply.RunId==_spawnRun&&reply.PreviewId!=Guid.Empty&&
                 AdminSpawnWire.TryReadPreview(reply.Payload,out var preview)&&preview.Key==_spawnInput?.Key&&preview.Positions.Length==_spawnInput.Count)
-            {_spawnPreview=preview;_spawnPreviewId=reply.PreviewId;_spawnStatus="Nothing created yet.";}
+            {
+                if(_activeLabSpawnPreset && !AdminLabPresets.MatchesShorePreview(preview,_spawnInput))
+                {_spawnPreview=null;_spawnPreviewId=Guid.Empty;_spawnStatus="Shore setup only. Stand on clear shore; preview again.";}
+                else {_spawnPreview=preview;_spawnPreviewId=reply.PreviewId;_spawnStatus="Nothing created yet.";}
+            }
             else if((phase==AdminWorkbenchPhase.Apply||phase==AdminWorkbenchPhase.Status)&&reply.Code==AdminWorkbenchCode.Applied&&
                 AdminSpawnWire.TryReadIds(reply.Payload,out var ids))
             {_spawnResult=ids;_spawnStatus="Committed; check projection in world.";}
@@ -172,7 +192,12 @@ namespace SailwindCoop.Runtime
             if(_spawnSelected!=null)
             {
                 var e=_spawnSelected;
-                if(e.CanSpawn&&canWrite)
+                if(_activeLabSpawnPreset && e.CanSpawn&&canWrite)
+                {
+                    primary=AdminEntry("Preview 3 public items on shore",AdminSpawnWire.Spawn,PrepareAdminSpawn,!busy);
+                    rows.Add(AdminEntry("Back to catalog",AdminSpawnWire.List,()=>{BackAdminSpawn();QueryAdminSpawn();},!busy));
+                }
+                else if(e.CanSpawn&&canWrite)
                 {
                     rows.Add(AdminEntry("Count: "+_spawnInput.Count+" (change)",AdminSpawnWire.Spawn,()=>{
                         _spawnInput.Count=(byte)(_spawnInput.Count==1?3:_spawnInput.Count==3?5:_spawnInput.Count==5?10:1);Refresh();

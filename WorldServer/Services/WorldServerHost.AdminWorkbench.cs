@@ -22,7 +22,7 @@ namespace SailwindCoop.WorldServer
         {
             public string ActionId;
             public AdminWorkbenchRole MinRole;
-            public bool LabOnly;
+            public bool LabOnly, WaitForNativeAck;
             public Func<WorldClientSession, AdminWorkbenchRequest, AdminWorkbenchReply> Query, Status;
             public Func<WorldClientSession, AdminWorkbenchRequest, AdminWorkbenchPrepared> Prepare;
             public Func<WorldClientSession, AdminWorkbenchRequest, object, AdminWorkbenchReply> Apply;
@@ -31,23 +31,23 @@ namespace SailwindCoop.WorldServer
         internal readonly Dictionary<string, Entry> Entries = new Dictionary<string, Entry>(StringComparer.Ordinal);
 
         internal void AddRead(string actionId, Func<WorldClientSession, AdminWorkbenchRequest, AdminWorkbenchReply> query,
-            AdminWorkbenchRole minRole = AdminWorkbenchRole.Observer)
+            AdminWorkbenchRole minRole = AdminWorkbenchRole.Observer, bool labOnly = false)
         {
             if (query == null) throw new ArgumentNullException(nameof(query));
-            Add(new Entry { ActionId = actionId, Query = query, MinRole = minRole });
+            Add(new Entry { ActionId = actionId, Query = query, MinRole = minRole, LabOnly = labOnly });
         }
 
         internal void AddWrite(string actionId, bool labOnly,
             Func<WorldClientSession, AdminWorkbenchRequest, AdminWorkbenchPrepared> prepare,
             Func<WorldClientSession, AdminWorkbenchRequest, object, AdminWorkbenchReply> apply,
             Func<WorldClientSession, AdminWorkbenchRequest, AdminWorkbenchReply> status = null,
-            AdminWorkbenchRole minRole = AdminWorkbenchRole.Operator)
+            AdminWorkbenchRole minRole = AdminWorkbenchRole.Operator, bool waitForNativeAck = false)
         {
             if (prepare == null || apply == null) throw new ArgumentNullException("Admin write requires prepare and apply.");
             if (minRole < AdminWorkbenchRole.Operator && !(labOnly && minRole == AdminWorkbenchRole.Tester))
                 throw new ArgumentException("Admin write requires an operator or LAB tester.");
             Add(new Entry { ActionId = actionId, LabOnly = labOnly, MinRole = minRole,
-                Prepare = prepare, Apply = apply, Status = status });
+                Prepare = prepare, Apply = apply, Status = status, WaitForNativeAck = waitForNativeAck });
         }
 
         private void Add(Entry entry)
@@ -71,5 +71,10 @@ namespace SailwindCoop.WorldServer
         partial void RegisterAdminEnvironment(AdminWorkbenchRegistry registry);
         partial void RegisterAdminQuarantine(AdminWorkbenchRegistry registry);
         partial void RegisterAdminBodyFlight(AdminWorkbenchRegistry registry);
+        partial void RegisterAdminInspector(AdminWorkbenchRegistry registry);
+        partial void RegisterAdminObjectEdit(AdminWorkbenchRegistry registry);
+        partial void RegisterAdminPlayerSupport(AdminWorkbenchRegistry registry);
+        partial void RegisterAdminV2Environment(AdminWorkbenchRegistry registry);
+        partial void RegisterAdminLabPresets(AdminWorkbenchRegistry registry);
     }
 }

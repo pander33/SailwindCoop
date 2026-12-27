@@ -1955,8 +1955,9 @@ namespace SailwindCoop.Runtime
                 }
                 else
                 {
-                    body = "Connected to " + HostName() + CrewSummary() + (_window.ViewSharedWallet ? "\nShared crew wallet." : "");
+                    body = PlayerSupportCaption("Connected to " + HostName() + CrewSummary() + (_window.ViewSharedWallet ? "\nShared crew wallet." : ""));
                     var actions = new List<Entry>(6);
+                    AddPlayerSupportEntries(actions);
                     AddAdminToolsEntry(actions);
                     AddCrewEntries(actions);
                     actions.Add(new Entry("Invite via Steam", () => ShowSteamInvites(SteamInvitePicker.Open(_coop.Dedicated))));
@@ -1971,7 +1972,7 @@ namespace SailwindCoop.Runtime
             else body = JoinList(rows, out primary, _place == Place.World);
 
             if (!renderedAdmin) CloseAdminTools();
-            string message = renderedAdmin ? "" : _window.ViewMessage;
+            string message = renderedAdmin || body.StartsWith("Admin teleport invitation\n",StringComparison.Ordinal) ? "" : _window.ViewMessage;
 #if EMBEDDED_HOST
             if (_hostedSlot != null || _window.ViewHostThisGameConfirmation != null || _window.ViewHostThisGameBusy) message = "";
 #endif
@@ -2352,6 +2353,7 @@ namespace SailwindCoop.Runtime
             if (_crew.Open)
                 return BuildCrewSubPage(rows, out primary);
             var actions = new List<Entry>();
+            AddPlayerSupportEntries(actions);
             AddAdminToolsEntry(actions);
             AddCrewEntries(actions);
             bool canCopy = (_window.ViewBubbleSteamRelay && _window.ViewBubbleSteamId != 0UL) || _window.ViewHostAddress.Length > 0;
@@ -2369,8 +2371,8 @@ namespace SailwindCoop.Runtime
             string addrLine = _window.ViewBubbleSteamRelay && _window.ViewBubbleSteamId != 0UL
                 ? ("Steam: steam:" + _window.ViewBubbleSteamId)
                 : (_window.ViewHostAddress.Length > 0 ? "Address: " + _window.ViewHostAddress : _window.ViewBubbleHostSummary);
-            return "Multi-Ship Server on port " + _window.ViewBubbleHostPort +
-                   (_window.ViewBubbleAcceptingClients ? "." : " (locked).") + "\n" + addrLine;
+            return PlayerSupportCaption("Multi-Ship Server on port " + _window.ViewBubbleHostPort +
+                   (_window.ViewBubbleAcceptingClients ? "." : " (locked).") + "\n" + addrLine);
         }
 
         private string HostName()

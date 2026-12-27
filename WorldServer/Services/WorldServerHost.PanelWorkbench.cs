@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Security.Cryptography;
 using SailwindCoop.Net;
 using UnityEngine;
 using Row = System.Collections.Generic.Dictionary<string, object>;
@@ -21,6 +22,7 @@ namespace SailwindCoop.WorldServer
         private string _panelWorkbenchWorld;
         private ulong _panelWorkbenchEpoch;
         private long _panelWorkbenchBudgetAt;
+        private long _panelWorkbenchNoticePruneAt;
         private int _panelWorkbenchBudget;
         private readonly Dictionary<Guid, PanelWorkbenchOperation> _panelWorkbenchOperations = new Dictionary<Guid, PanelWorkbenchOperation>();
         private readonly Queue<Row> _panelWorkbenchAudit = new Queue<Row>();
@@ -62,6 +64,8 @@ namespace SailwindCoop.WorldServer
             caps.Add("workbench.map.v1");
             caps.Add("workbench.environment.v1");
             caps.Add("workbench.receipts.v1");
+            if(PanelInspectWorld(out _))caps.Add("workbench.inspect.v2");
+            caps.Add("workbench.notice.v2");
         }
 
         private void EnsurePanelWorkbenchRun()
@@ -151,11 +155,24 @@ namespace SailwindCoop.WorldServer
                 (!request.ContainsKey("limit") || PanelInt(request, "limit", 1, 50, out limit));
         }
 
+        // Called from the ordinary dedicated tick, as well as local RPC.
+        // Expiry is real monotonic time even when the game clock is paused
+        // or adjusted. Only the existing bounded technical ledger is visited.
+        private void TickPanelWorkbenchNotices(long realNow)
+        {
+            if(_panelWorkbenchOperations.Count==0||realNow<_panelWorkbenchNoticePruneAt)return;
+            _panelWorkbenchNoticePruneAt=realNow+1000;
+            foreach(var entry in _panelWorkbenchOperations.Values)
+                if(entry.Action=="notice"&&realNow>=entry.ExpiresAt)
+                { entry.PreparedState=null;entry.Preview=null; }
+        }
+
         private Row RunPanelWorkbench(Row request)
         {
             if (!PanelWorkbenchAvailable) return AdminError("busy");
             EnsurePanelWorkbenchRun();
             long now = ClockMs;
+            TickPanelWorkbenchNotices(now);
             if (now - _panelWorkbenchBudgetAt >= 1000)
             {
                 _panelWorkbenchBudgetAt = now;
@@ -176,6 +193,8 @@ namespace SailwindCoop.WorldServer
                     if (action == "map" && PanelFields(request, "action", "kind", "offset", "limit") && PanelText(request, "kind", out string kind))
                         lock (WalTx.SyncRoot) return PanelWorkbenchAvailable ? PanelWorkbenchMap(kind, offset, limit) : PanelWorkbenchError("busy");
                     return PanelWorkbenchError("invalid");
+                case "inspect":
+                    return RunPanelInspect(request);
                 case "preview":
                 case "apply":
                     return RunPanelWorkbenchMutation(request, mode == "preview", now);
@@ -229,11 +248,11 @@ namespace SailwindCoop.WorldServer
             return result;
         }
 
-        private static Row PanelMapRow(string kind, string id, string name, Vector3 pos, bool live, uint bubbleId, uint epoch)
+        private static Row PanelMapRow(string kind, string id, string name, Vector3 pos, string source, uint bubbleId, uint epoch)
             => new Row
             {
                 ["kind"] = kind, ["id"] = id, ["name"] = AdminObservationWire.BoundName(name ?? ""),
-                ["x"] = pos.x, ["y"] = pos.y, ["z"] = pos.z, ["source"] = live ? "live" : "lastKnown",
+                ["x"] = pos.x, ["y"] = pos.y, ["z"] = pos.z, ["source"] = source,
                 ["bubbleId"] = bubbleId, ["epoch"] = epoch
             };
 
@@ -242,6 +261,7 @@ namespace SailwindCoop.WorldServer
             var rows = new List<Row>(limit);
             int total = 0;
             long now = Math.Max(0, CurrentLogicMs());
+            bool inspect=PanelInspectWorld(out Guid inspectWorld);
             bool InPage() { int index = total++; return index >= offset && rows.Count < limit; }
             switch (kind)
             {
@@ -250,10 +270,18 @@ namespace SailwindCoop.WorldServer
                     {
                         if (s.Stage != PeerJoinStage.Playing || s.NetId <= 1 || s.PlayerId == Guid.Empty || !IsReasonablePos(s.Routing.RealPos)) continue;
                         if (!InPage()) continue;
+                        // A hull-local player sample or a derived routing pose is
+                        // not a fresh real-world receipt. Require the exact scope
+                        // and the uncomposed position; otherwise remain LastKnown.
                         bool live = s.HasMirrorPose && s.MirrorPoseAt <= now && now - s.MirrorPoseAt <= 5000 &&
-                            s.MirrorPoseBubble == s.Routing.BubbleId && s.MirrorPoseEpoch == s.Routing.BubbleEpoch && s.Routing.BubbleId != 0;
-                        Row row = PanelMapRow(kind, s.PlayerId.ToString("N"), s.PlayerName, s.Routing.RealPos, live, s.Routing.BubbleId, s.Routing.BubbleEpoch);
+                            s.MirrorPoseVessel==Guid.Empty && s.AboardBoatIndex==0 && s.MirrorPose.Equals(s.Routing.RealPos) &&
+                            Database.Players.TryGetValue(s.PlayerId,out var support) && support.SupportKind!=SupportAnchorKind.Vessel &&
+                            s.MirrorPoseBubble == s.Routing.BubbleId && s.MirrorPoseEpoch == s.Routing.BubbleEpoch &&
+                            s.Routing.BubbleId != 0 && Clusterer.CurrentBubbles.TryGetValue(s.Routing.BubbleId,out var current) &&
+                            current.BubbleEpoch==s.Routing.BubbleEpoch && current.MemberNetIds.Contains(s.NetId);
+                        Row row = PanelMapRow(kind, s.PlayerId.ToString("N"), s.PlayerName, s.Routing.RealPos, live?"live":"lastKnown", s.Routing.BubbleId, s.Routing.BubbleEpoch);
                         row["netId"] = s.NetId;
+                        if(inspect)AddPanelTarget(row,PanelPlayerTarget(inspectWorld,s));
                         rows.Add(row);
                     }
                     break;
@@ -261,14 +289,17 @@ namespace SailwindCoop.WorldServer
                     foreach (var vessel in Database.Vessels.Values.Where(ValidObservationVessel).OrderBy(x => x.BoatIndex))
                     {
                         if (!InPage()) continue;
-                        uint epoch = 0;
-                        bool live = Clusterer.CurrentBubbles.TryGetValue(vessel.AssignedBubbleId, out ActiveBubble bubble) &&
-                            bubble.SimulatedBoatIndices.Contains(vessel.BoatIndex);
-                        if (live) epoch = bubble.BubbleEpoch;
+                        uint epoch = Clusterer.CurrentBubbles.TryGetValue(vessel.AssignedBubbleId, out ActiveBubble bubble)?
+                            bubble.BubbleEpoch:0;
+                        // As in the inspector, the server's vessel pose is
+                        // LastKnown. Simulated membership is not proof of motion
+                        // from the current holder, and a source tick is only an
+                        // estimate (especially across handover), not receipt age.
                         Row row = PanelMapRow(kind, vessel.VesselId.ToString("N"), string.IsNullOrEmpty(vessel.CustomName) ?
-                            "Vessel #" + vessel.BoatIndex : vessel.CustomName, vessel.RealPos, live, vessel.AssignedBubbleId, epoch);
+                            "Vessel #" + vessel.BoatIndex : vessel.CustomName, vessel.RealPos, "lastKnown", vessel.AssignedBubbleId, epoch);
                         row["boat"] = vessel.BoatIndex;
                         row["generation"] = vessel.Generation;
+                        if(inspect)AddPanelTarget(row,PanelVesselTarget(inspectWorld,vessel));
                         rows.Add(row);
                     }
                     break;
@@ -278,9 +309,11 @@ namespace SailwindCoop.WorldServer
                         if (bubble.BubbleId == 0 || bubble.BubbleEpoch == 0 || !IsReasonablePos(bubble.Centroid)) continue;
                         if (!InPage()) continue;
                         Row row = PanelMapRow(kind, bubble.BubbleId.ToString(CultureInfo.InvariantCulture), "Bubble #" + bubble.BubbleId,
-                            bubble.Centroid, true, bubble.BubbleId, bubble.BubbleEpoch);
+                            bubble.Centroid, "metadata", bubble.BubbleId, bubble.BubbleEpoch);
+                        row["ageBasis"]="metadata";
                         row["leader"] = bubble.LeaderNetId;
                         row["count"] = bubble.MemberNetIds.Count;
+                        if(inspect)AddPanelTarget(row,PanelBubbleTarget(inspectWorld,bubble));
                         rows.Add(row);
                     }
                     break;
@@ -297,6 +330,9 @@ namespace SailwindCoop.WorldServer
             string[] keys;
             byte[] payload;
             string confirm;
+            Guid noticeTarget=Guid.Empty;
+            bool noticeAll=false,noticeWarning=false;
+            string noticeText=null;
             if (action == "pause" && request.TryGetValue("paused", out object desired) && desired is bool pause)
             {
                 keys = new[] { "action", "runId", "operationId", "paused" };
@@ -308,6 +344,20 @@ namespace SailwindCoop.WorldServer
                 keys = new[] { "action", "runId", "operationId", "day", "hour" };
                 payload = AdminEnvironmentWire.Calendar(day, hour);
                 confirm = "ADVANCE";
+            }
+            else if(action=="notice"&&request.TryGetValue("all",out var allRaw)&&allRaw is bool all&&
+                request.TryGetValue("warning",out var warningRaw)&&warningRaw is bool warning&&
+                PanelText(request,"text",out noticeText)&&!string.IsNullOrWhiteSpace(noticeText)&&noticeText.Length<=64&&
+                AdminSupportWire.ValidText(noticeText)&&
+                (all?!request.ContainsKey("targetId")&&!warning:PanelGuid(request,"targetId",out noticeTarget)))
+            {
+                noticeAll=all;noticeWarning=warning;
+                keys=all?new[]{"action","runId","operationId","all","warning","text"}:
+                    new[]{"action","runId","operationId","all","warning","text","targetId"};
+                // Hash canonical wire intent for replay matching. No raw notice
+                // remains in the technical receipt after submit or expiry.
+                payload=SHA256.HashData(AdminSupportWire.Notice(noticeTarget,noticeText,noticeAll,noticeWarning));
+                confirm="SEND";
             }
             else return PanelWorkbenchError("invalid");
             string fingerprint = null, providedConfirm = null;
@@ -329,6 +379,7 @@ namespace SailwindCoop.WorldServer
                 if (now >= existing.ExpiresAt)
                 {
                     existing.PreparedState = null;
+                    if(action=="notice")existing.Preview=null;
                     return PanelWorkbenchError("expired", "Preview expired; no action taken.");
                 }
                 if (preview) return new Row(existing.Preview);
@@ -340,17 +391,23 @@ namespace SailwindCoop.WorldServer
                     "Action outcome is unknown; inspect current state before issuing a new operation.");
                 try
                 {
-                    var typed = new AdminWorkbenchRequest { ActionId = "env." + action, Payload = existing.Payload, Phase = AdminWorkbenchPhase.Apply };
-                    var reply = action == "pause" ? AdminApplyPause(null, typed, existing.PreparedState) :
-                        AdminApplyCalendar(null, typed, existing.PreparedState);
+                    AdminWorkbenchReply reply;
+                    if(action=="notice")reply=SupportPanelApplyNotice(existing.PreparedState);
+                    else
+                    {
+                        var typed = new AdminWorkbenchRequest { ActionId = "env." + action, Payload = existing.Payload, Phase = AdminWorkbenchPhase.Apply };
+                        reply = action == "pause" ? AdminApplyPause(null, typed, existing.PreparedState) :
+                            AdminApplyCalendar(null, typed, existing.PreparedState);
+                    }
                     existing.Terminal = PanelMutationReply(operation, reply.Code, reply.Message);
                 }
                 catch (Exception ex)
                 {
-                    EmitLog("[PanelWorkbench] local-panel action " + action + " outcome unknown: " + ex.GetType().Name);
+                    if(action!="notice")EmitLog("[PanelWorkbench] local-panel action " + action + " outcome unknown: " + ex.GetType().Name);
                 }
                 existing.PreparedState = null;
-                RecordPanelWorkbenchMutation(operation, action, (string)existing.Terminal["code"]);
+                if(action=="notice")existing.Preview=null;
+                else RecordPanelWorkbenchMutation(operation, action, (string)existing.Terminal["code"]);
                 return new Row(existing.Terminal);
             }
             if (!preview) return PanelWorkbenchError("unknown", "Preview or receipt unavailable. Do not retry an uncertain action.");
@@ -369,14 +426,26 @@ namespace SailwindCoop.WorldServer
             bool beforePaused;
             int beforeDay;
             float beforeHour;
+            int noticeRecipients=0;
+            string noticeName=null;
             lock (WalTx.SyncRoot)
             {
                 if (!PanelWorkbenchAvailable) return PanelWorkbenchError("busy");
                 beforePaused = _paused;
                 beforeDay = Database.GameDay;
                 beforeHour = Database.TimeOfDay;
-                var typed = new AdminWorkbenchRequest { ActionId = "env." + action, Payload = payload, Phase = AdminWorkbenchPhase.Prepare };
-                prepared = action == "pause" ? AdminPreparePause(null, typed) : AdminPrepareCalendar(null, typed);
+                if(action=="notice")
+                {
+                    var reply=SupportPanelPrepareNotice(noticeTarget,noticeAll,noticeWarning,noticeText,out object state);
+                    prepared=new AdminWorkbenchPrepared(reply,state);
+                    if(reply.Code==AdminWorkbenchCode.Prepared&&!SupportPanelNoticeDetails(state,out noticeRecipients,out noticeName))
+                        return PanelMutationReply(operation,AdminWorkbenchCode.Conflict,"Recipient preview unavailable.");
+                }
+                else
+                {
+                    var typed = new AdminWorkbenchRequest { ActionId = "env." + action, Payload = payload, Phase = AdminWorkbenchPhase.Prepare };
+                    prepared = action == "pause" ? AdminPreparePause(null, typed) : AdminPrepareCalendar(null, typed);
+                }
             }
             if (prepared.Reply.Code != AdminWorkbenchCode.Prepared)
                 return PanelMutationReply(operation, prepared.Reply.Code, prepared.Reply.Message);
@@ -395,6 +464,12 @@ namespace SailwindCoop.WorldServer
             result["beforeDay"] = beforeDay;
             result["beforeHour"] = beforeHour;
             if (action == "pause") result["paused"] = payload[0] == 1;
+            else if(action=="notice")
+            {
+                result["all"]=noticeAll;result["warning"]=noticeWarning;result["text"]=noticeText;
+                result["recipientCount"]=noticeRecipients;result["targetName"]=noticeName;
+                if(!noticeAll)result["targetId"]=noticeTarget.ToString("N");
+            }
             else
             {
                 AdminEnvironmentWire.TryCalendar(payload, out int targetDay, out float targetHour);

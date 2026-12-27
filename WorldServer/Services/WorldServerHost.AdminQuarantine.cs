@@ -17,6 +17,7 @@ namespace SailwindCoop.WorldServer
         {
             internal AdminQuarantineVault.Plan Plan;
             internal uint Bubble,Epoch;
+            internal EditorSurfaceWitness Witness;
         }
         partial void RegisterAdminQuarantine(AdminWorkbenchRegistry registry)
         {
@@ -108,12 +109,21 @@ namespace SailwindCoop.WorldServer
             Scheduler.AssertServerThread(nameof(ApplyAdminQuarantine));
             if(!(state is AdminVaultPreview preview))return new AdminWorkbenchReply(AdminWorkbenchCode.Invalid,"Missing quarantine preview.");
             lock(WalTx.SyncRoot){
-                var p=preview.Plan;
+                string expected=preview.Witness!=null?AdminObjectEditWire.Move:preview.Plan?.Restore==true?AdminQuarantineWire.Restore:AdminQuarantineWire.Hide;
+                if(req.ActionId!=expected)return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Preview action changed.");
                 if(AdminQuarantineVault.TryReceipt(Database,req.OperationId,out var prior))return QuarantineReceipt(actor,req,prior);
+                // The editor witness owns the only archived-plan reference in a moved preview.
+                // A normal tick can release that state even when the AWB preview is never used.
+                var p=preview.Witness!=null?preview.Witness.Plan:preview.Plan;
+                if(p==null)return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Surface challenge expired. Preview again.");
                 if(actor.Routing.BubbleId!=preview.Bubble||actor.Routing.BubbleEpoch!=preview.Epoch)
                     return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Simulation scope changed. Inspect again.");
                 if(!EligibleQuarantineScope(actor,p,out var e))return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,e);
-                if(!AdminQuarantineVault.TryPlan(Database,actor.PlayerId,p.Item,p.Restore,out var live,out e)||!AdminQuarantineVault.Same(live,p))
+                if(p.Reposition&&(!EligibleEditorDestination(actor,p,out e)||!ConsumeEditorSurface(actor,preview,req)))
+                    return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,string.IsNullOrEmpty(e)?"A fresh one-use native surface witness is required.":e);
+                AdminQuarantineVault.Plan live;
+                if((p.Reposition ? !AdminQuarantineVault.TryMovePlan(Database,actor.PlayerId,p.Item,p.Destination,p.DestinationRot,out live,out e)
+                    : !AdminQuarantineVault.TryPlan(Database,actor.PlayerId,p.Item,p.Restore,out live,out e))||!AdminQuarantineVault.Same(live,p))
                     return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,string.IsNullOrEmpty(e)?"Target changed. Inspect again.":e);
                 if(!Wal.CanWriteDurableFeature(AdminQuarantineVault.Features))
                     Checkpoints.FenceOptionalFeature(Database,AdminQuarantineVault.Features);
@@ -141,7 +151,7 @@ namespace SailwindCoop.WorldServer
         }
         private static AdminWorkbenchReply QuarantineReceipt(WorldClientSession actor,AdminWorkbenchRequest req,AdminQuarantineVault.Receipt r)
         {
-            if(r.Actor!=actor.PlayerId||r.Run!=req.RunId||req.ActionId!=(r.Restore?AdminQuarantineWire.Restore:AdminQuarantineWire.Hide))
+            if(r.Actor!=actor.PlayerId||r.Run!=req.RunId||req.ActionId!=(r.Plan.Reposition?AdminObjectEditWire.Move:r.Restore?AdminQuarantineWire.Restore:AdminQuarantineWire.Hide))
                 return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Receipt identity or action mismatch.");
             return new AdminWorkbenchReply(AdminWorkbenchCode.Applied,(r.Restore?"Restored":"Quarantined")+" #"+r.Item+
                 " | rev "+r.Plan.Floor+". Durable receipt; inspect the world to verify projection.",

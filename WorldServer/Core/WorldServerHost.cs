@@ -720,6 +720,9 @@ namespace SailwindCoop.WorldServer
         {
             if (_disposed || RequiresStorageRecovery || _finalDrainPhase != FinalDrainPhase.NotStarted) return;
 #if HEADLESS_SERVER
+            // No local panel request is required to stop retaining an expired
+            // transient notice body/audience, including while world time is paused.
+            TickPanelWorkbenchNotices(ClockMs);
             if (AdminLabFence.IsLab(Database) && !AdminLabHealth(force: false))
             {
                 DrainLostAdminLab();
@@ -739,6 +742,8 @@ namespace SailwindCoop.WorldServer
             PumpTradePayments();
             if (RequiresStorageRecovery) return;
             TickAdminBodyFlights(clockNow);
+            TickAdminStormDirectives(clockNow);
+            TickAdminObjectEditor(clockNow);
             FlushScheduledDisconnects(logicNowMs);
             ExpireNativeLampTickets(logicNowMs);
             ExpireShelfHolds(logicNowMs);

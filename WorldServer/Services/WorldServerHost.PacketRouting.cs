@@ -701,6 +701,11 @@ namespace SailwindCoop.WorldServer
                             if (session.Routing.BubbleEpoch != stateBubble.BubbleEpoch ||
                                 !TryCacheLeaderWaveState(stateBubble, type, payload)) return;
                         }
+                        else if (type == MsgType.StormState && session.Routing.BubbleEpoch == stateBubble.BubbleEpoch)
+                        {
+                            // Admin read-only observation. Invalid/stale samples do not alter normal gameplay relay.
+                            CaptureAdminWeatherStorm(stateBubble, session, payload);
+                        }
                         else if (type == MsgType.RefitState)
                         {
                             if (Config.AtomicNativeShipyard) return;

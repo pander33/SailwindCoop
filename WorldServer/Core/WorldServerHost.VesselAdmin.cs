@@ -144,7 +144,14 @@ namespace SailwindCoop.WorldServer
             if (!string.IsNullOrEmpty(entity))
             {
                 if (IsBuiltInAdminEntity(entity))
-                    return DispatchBuiltInAdminRpc(Database, this, Config, request);
+                {
+                    var result=DispatchBuiltInAdminRpc(Database, this, Config, request);
+#if HEADLESS_SERVER
+                    return AddPanelEntityTargets(result,entity,mode);
+#else
+                    return result;
+#endif
+                }
                 return AdminError("unsupported");
             }
 

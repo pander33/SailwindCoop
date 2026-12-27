@@ -219,6 +219,7 @@ namespace SailwindCoop.Runtime
             }
             else
             {
+                AddPlayerSupportEntries(actions);
                 AddAdminToolsEntry(actions);
                 AddCrewEntries(actions);
                 actions.Add(new Entry("World controls...", () => { _hostControlsOpen = true; PlayUiSound(UISounds.buttonClick); Refresh(); }));
@@ -230,7 +231,7 @@ namespace SailwindCoop.Runtime
             _footerExit = Control("Save and stop...", HostPreviewCommand.ConfirmStop);
             primary = _hostControlsOpen ? new Entry("Done", Back) : new Entry("Resume", ResumeSession);
             return _hostControlsOpen && !string.IsNullOrEmpty(_window.PreviewInternetDetails)
-                ? _window.PreviewInternetDetails : _window.PreviewHostText;
+                ? _window.PreviewInternetDetails : PlayerSupportCaption(_window.PreviewHostText);
         }
     }
 }

@@ -162,16 +162,16 @@ namespace SailwindCoop.WorldServer
         {
             lock(WalTx.SyncRoot)
                 return AdminSpawnLedger.TryGet(Database,request.OperationId,out var receipt)
-                    ?SpawnReceiptReply(actor,request,receipt)
+                    ?SpawnReceiptReply(actor,request,receipt,factoryStatus:true)
                     :new AdminWorkbenchReply(AdminWorkbenchCode.Unknown,"No durable spawn receipt. Do not retry blindly.");
         }
 
         private static AdminWorkbenchReply SpawnReceiptReply(WorldClientSession actor,AdminWorkbenchRequest request,
-            AdminSpawnLedger.Receipt receipt)
+            AdminSpawnLedger.Receipt receipt,bool factoryStatus=false)
         {
             if(receipt.Actor!=actor.PlayerId||receipt.RunId!=request.RunId)
                 return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Operation identity conflict.");
-            return new AdminWorkbenchReply(AdminWorkbenchCode.Applied,"Committed. Projection/terrain still needs observation.",
+            return new AdminWorkbenchReply(AdminWorkbenchCode.Applied,factoryStatus?"Factory creation receipt retained. Initiating action is not recorded; inspect the returned IDs.":"Committed. Projection/terrain still needs observation.",
                 AdminSpawnWire.EncodeIds(receipt.Ids));
         }
 

@@ -30,6 +30,7 @@ namespace SailwindCoop.Runtime
         {
             public AdminWorkbenchReply Reply;
             public float Until;
+            public bool ReceivedFromServer;
         }
 
         internal AdminWorkbenchClient(Func<bool> ready, Func<long> joinTicket, Func<float> clock, Func<WorldAdminEnvelopeMsg,bool> send)
@@ -105,15 +106,19 @@ namespace SailwindCoop.Runtime
             catch (Exception) { return false; }
         }
 
-        internal bool TryTake(Guid requestId, out AdminWorkbenchReply reply)
+        internal bool TryTake(Guid requestId, out AdminWorkbenchReply reply) =>
+            TryTake(requestId,out reply,out _);
+
+        // A synthetic Unknown on lost reply/grant invalidation is not an authoritative
+        // server acknowledgement. Existing callers retain the original behavior.
+        internal bool TryTake(Guid requestId,out AdminWorkbenchReply reply,out bool receivedFromServer)
         {
-            reply = null;
-            if (!Ready()) return false;
+            reply=null;receivedFromServer=false;
+            if(!Ready())return false;
             Sweep(_clock());
-            if (!_replies.TryGetValue(requestId,out var result)) return false;
+            if(!_replies.TryGetValue(requestId,out var result))return false;
             _replies.Remove(requestId);
-            reply = result.Reply;
-            return true;
+            reply=result.Reply;receivedFromServer=result.ReceivedFromServer;return true;
         }
 
         internal void RefreshCapabilities()
@@ -161,7 +166,7 @@ namespace SailwindCoop.Runtime
                     InvalidateGrantRequests(now);
                     _replies[reply.RequestId] = pending.Phase == AdminWorkbenchPhase.Apply
                         ? UncertainMutation(reply.RequestId, pending.Run, pending.Op, pending.Preview, pending.Action, now)
-                        : new Result { Reply=reply, Until=now+ResultLifetime };
+                        : new Result { Reply=reply, Until=now+ResultLifetime, ReceivedFromServer=true };
                     return;
                 }
             }
@@ -188,7 +193,7 @@ namespace SailwindCoop.Runtime
                 _grant = null; _grantUntil=0;
                 InvalidateGrantRequests(now);
             }
-            _replies[reply.RequestId] = new Result { Reply=reply, Until=now+ResultLifetime };
+            _replies[reply.RequestId] = new Result { Reply=reply, Until=now+ResultLifetime, ReceivedFromServer=true };
         }
 
         // Capability refresh may race an outstanding apply. Drop stale reads and

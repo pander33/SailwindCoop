@@ -6,7 +6,7 @@ using UnityEngine;
 namespace SailwindCoop.Runtime
 {
     /// <summary>An opt-in local render camera. It never writes to body, source camera, native colliders, items or WorldServer poses.</summary>
-    internal sealed class AdminObservationController
+    internal sealed partial class AdminObservationController
     {
         private readonly CoopBehaviour _coop;
         private readonly AdminObservationState _state = new AdminObservationState();
@@ -140,7 +140,7 @@ namespace SailwindCoop.Runtime
                 if(Time.unscaledTime>=_nextRenew){_nextRenew=Time.unscaledTime+3;_coop.Dedicated.AdminWorkbench.RefreshCapabilities();}
                 _yaw=Mathf.Repeat(_yaw+Mathf.Clamp(Input.GetAxisRaw("Mouse X"),-20,20)*3f,360f);
                 _pitch=Mathf.Clamp(_pitch-Mathf.Clamp(Input.GetAxisRaw("Mouse Y"),-20,20)*3f,-85,85);
-                float scroll=Input.mouseScrollDelta.y;
+                TickInspection(); float scroll=Input.mouseScrollDelta.y;
                 if(_state.Mode==AdminObservationMode.Free)SetZoom(Zoom-scroll*4f);
                 else _distance=Mathf.Clamp(_distance-scroll*2,3,80);
                 if(_state.Mode==AdminObservationMode.Free)
@@ -193,7 +193,7 @@ namespace SailwindCoop.Runtime
         internal void Stop(string reason="Returned to character.", bool releaseInput=true, bool notify=true)
         {
             bool active=IsActive||_rig!=null;
-            var camera=_camera;var rig=_rig; _camera=null;_rig=null;_source=null;_body=null;_target=null;_state.Stop();
+            EndInspection(); var camera=_camera;var rig=_rig; _camera=null;_rig=null;_source=null;_body=null;_target=null;_state.Stop();
             try{if(!releaseInput)_release.Clear();else if(active)_release.Begin(SameInputContext,CameraKeysHeld());}catch{_release.Clear();}
             try{if(camera!=null)camera.enabled=false;}catch{}
             try{if(rig!=null)UnityEngine.Object.Destroy(rig);}catch{}
@@ -204,7 +204,7 @@ namespace SailwindCoop.Runtime
             if(!IsActive)return;
             float w=Mathf.Min(Screen.width-24,580);
             GUI.Box(new Rect((Screen.width-w)/2,12,w,54),"ADMIN CAMERA - "+Mode+" (body unchanged)\n"+
-                (Mode==AdminObservationMode.Free?"WASD / Space / Ctrl | Shift boost | Mouse | Wheel zoom":"Mouse orbit | Wheel distance")+" | Esc return");
+                (Mode==AdminObservationMode.Free?"WASD / Space / Ctrl | Shift boost | Mouse | Wheel zoom":"Mouse orbit | Wheel distance")+" | Esc return"); DrawInspection();
         }
     }
 }

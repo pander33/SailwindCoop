@@ -18,6 +18,7 @@ namespace SailwindCoop.WorldServer
         partial void RegisterAdminEnvironment(AdminWorkbenchRegistry registry)
         {
             registry.AddRead("env.status", AdminReadEnvironment);
+            RegisterAdminWeather(registry);
             registry.AddWrite("env.pause", false, AdminPreparePause, AdminApplyPause);
             registry.AddWrite("env.calendar", false, AdminPrepareCalendar, AdminApplyCalendar);
             registry.AddWrite("env.storm", false, AdminPrepareStorm, AdminApplyStorm, AdminStormStatus);
@@ -37,7 +38,7 @@ namespace SailwindCoop.WorldServer
         {
             if (!NoEnvironmentPayload(req)) return new AdminWorkbenchReply(AdminWorkbenchCode.Invalid, "No payload expected.");
             return EnvironmentReply(session, AdminWorkbenchCode.Ok,
-                "Pause stops world time; networking, timers for connections, and checkpoints continue. Wind/waves and single-step are not supported.");
+                "Pause is global; networking, timers for connections and checkpoints continue. See Weather for current observations. Sustained wind/wave changes and single-step are not supported.");
         }
 
         private AdminWorkbenchReply EnvironmentReply(WorldClientSession session, AdminWorkbenchCode code, string message)
