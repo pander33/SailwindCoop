@@ -151,7 +151,6 @@ namespace SailwindCoop.Sync
                 List<SaveablePrefab> prefabs = SaveLoadManager.instance.GetCurrentPrefabs();
                 if (prefabs != null && prefabs.Count > 0)
                 {
-
                     for (int i = 0; i < prefabs.Count; i++)
                     {
                         SaveablePrefab sp = prefabs[i];
@@ -163,7 +162,6 @@ namespace SailwindCoop.Sync
                         if (data != null && data.chartData != null)
                             overlay.RecordChartRead(sp.instanceId, data.prefabIndex, data.chartData);
                     }
-
                 }
             });
         }
@@ -256,8 +254,6 @@ namespace SailwindCoop.Sync
                     }
                 }
             });
-
-
 
             TrySafe(() =>
             {

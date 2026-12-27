@@ -21,6 +21,8 @@ namespace SailwindCoop.Runtime
         internal int Port, PlayerLimit = 4;
         internal bool AdvertiseLan = true;
         internal string Passcode = "";
+        internal EmbeddedHostController.EmbeddedLanBindConfig Lan => Audience == Audience.LanGuests || Audience == Audience.DirectAndSteamFriends
+            ? new EmbeddedHostController.EmbeddedLanBindConfig(Port, AdvertiseLan, PlayerLimit) : default;
         internal HostThisGameSelection Selection;
         internal bool LeavesEarlierGame; // the last hosted game of this save was never written back
     }
@@ -468,8 +470,7 @@ namespace SailwindCoop.Runtime
             internal SoloHostRun(CoopBehaviour coop, HostThisGameSelection scope, HostThisGameOptions options)
             {
                 _coop = coop; _scope = scope; _audience = options.Audience; _passcode = options.Passcode ?? "";
-                _lan = _audience == Audience.LanGuests || _audience == Audience.DirectAndSteamFriends
-                    ? new EmbeddedHostController.EmbeddedLanBindConfig(options.Port, options.AdvertiseLan, options.PlayerLimit) : default;
+                _lan = options.Lan;
                 _link = HostThisGameLink.ForSelection(scope);
             }
 

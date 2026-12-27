@@ -108,7 +108,7 @@ internal static partial class Program
             asked = Open();
             Assert(Of<bool>(asked, "CanContinue") && !Of<bool>(asked, "NeverPlayed") && !Of<bool>(asked, "Diverged") &&
                 Of<Guid>(asked, "World") == cut.World && Of<int>(asked, "HostedDay") == 9 && Of<int>(asked, "SoloDay") == 0, "a played world");
-            Assert(TextOf(asked, null) == "Your last hosted game was not written back to this save." &&
+            Assert(TextOf(asked, null) == "Your last hosted game was not written back to this save.\nContinuing opens it to LAN and Steam friends." &&
                 TextOf(asked, "PlayOld") == "Everyone's progress from that hosted game will be left out." &&
                 TextOf(asked, "Continue") == "The solo progress will be replaced when you save and stop. A backup is kept.", "exact texts");
 
@@ -119,7 +119,7 @@ internal static partial class Program
             using (var file = File.Create(f.Primary)) new BinaryFormatter().Serialize(file, solo);
             asked = Open();
             Assert(Of<bool>(asked, "Diverged") && Of<bool>(asked, "CanContinue") && Of<int>(asked, "SoloDay") == 14 && TextOf(asked, null) ==
-                "Your last hosted game was not written back to this save.\nThis save was also played alone since then: day 14 here, day 9 in the hosted game.",
+                "Your last hosted game was not written back to this save.\nThis save was also played alone since then: day 14 here, day 9 in the hosted game.\nContinuing opens it to LAN and Steam friends.",
                 "diverged text: " + TextOf(asked, null));
 
             // An answer which could not be stored must not let the game load.
@@ -155,6 +155,17 @@ internal static partial class Program
             Directory.Move(cut.Destination + "-away", cut.Destination);
             File.WriteAllText(linkFile, "{");
             Assert(Open() == null, "a damaged link loads as usual");
+        }));
+
+        Case("Host and Continue open to LAN and Steam friends", () => WithRuntimeAssembly(asm =>
+        {
+            var type = asm.GetType("SailwindCoop.Runtime.HostThisGameOptions", true);
+            object options = Activator.CreateInstance(type, true);
+            type.GetField("Port", AnyMember).SetValue(options, 7777);
+            object lan = type.GetProperty("Lan", AnyMember).GetValue(options);
+            object Lan(string name) => lan.GetType().GetField(name, AnyMember).GetValue(lan);
+            Assert(type.GetField("Audience", AnyMember).GetValue(options).ToString() == "DirectAndSteamFriends" &&
+                (int)Lan("ListenPort") == 7777 && (bool)Lan("AdvertiseLan") && (int)Lan("PlayerLimit") == 4, "access");
         }));
 
         Case("the owner's journal survives, refuses damage and is written only when it changed", () => WithVanillaSaveTypes((asm, save) =>
@@ -333,6 +344,10 @@ internal static partial class Program
             var page = UiMethods(menu).Where(m => m.Name.Contains("HostedSlotPage") || m.Name == "HostedSlotPage").ToArray();
             foreach (string label in new[] { "Play the old save", "Continue hosted game", "Cancel" })
                 Assert(page.Any(m => UiText(m, label)), "missing " + label);
+            var access = coop.NestedTypes.Where(t => t.Name.Contains("DisplayClass")).SelectMany(t => t.Methods)
+                .Where(m => m.Name.Contains("TryContinueHostedSlot") && m.HasBody).ToArray();
+            Assert(access.Any(m => UiCalls(m, "TryStartContinue") && UiCalls(m, "get_Lan") && UiField(m, "Audience", Code.Ldfld)),
+                "a continued game takes the access of an ordinary Host");
             var guard = UiMethod(coop, "OpenHostedSlotRestore");
             Assert(UiCalls(guard, "get_HostThisGameTransitionVisible") && UiField(guard, "_loadingDedicatedStagedWorld", Code.Ldfld),
                 "the co-op's own loads never ask");

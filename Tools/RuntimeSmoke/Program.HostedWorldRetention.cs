@@ -46,6 +46,15 @@ internal static partial class Program
             void Run() => type.GetMethod("Run", AnyMember).Invoke(null, new object[] { f.ConfigPath, slot, profile, worlds, f.Key });
             List<Guid> Known() => api.Field<List<Guid>>(api.Read(f.ConfigPath, slot, profile), "CreatedWorlds");
 
+            // Plays in a world the way the ordinary world list does: this slot's link does not hear of it.
+            void PlayFromList(Guid id)
+            {
+                object owned = f.Core("EmbeddedOwnedWorld").GetMethod("SelectCurrent", M5SoloStatic).Invoke(null, new object[] { worlds, id, f.Key });
+                object selection = f.Core("PlayableWorldSelection").GetMethod("ForOwnedWorld", M5SoloStatic).Invoke(null, new[] { owned });
+                object prepared = f.Core("PlayableWorldStartup").GetMethod("PrepareEmbedded", M5SoloStatic).Invoke(null, new[] { Folder(id), selection });
+                using (var host = M5SoloOpenOrdinaryOwner(f, prepared)) M5SoloFinalizeOwner(host);
+            }
+
             Run(); // no link yet
             var unrelated = NewWorld(); // from the ordinary world list
             var ids = Enumerable.Range(0, 5).Select(_ => NewWorld()).ToArray();
@@ -54,38 +63,43 @@ internal static partial class Program
                 Hosted(ids[i], writtenBack: i == 0); // only the first was ever written back
                 Run();
             }
-            Assert(ids.Select(id => Directory.Exists(Folder(id))).SequenceEqual(new[] { true, false, true, true, true }),
-                "the source of the friends and the newest three stay: " + string.Join(",", ids.Select(id => Directory.Exists(Folder(id)))));
-            Assert(File.Exists(Journal(ids[0])) && !File.Exists(Journal(ids[1])) && File.Exists(Journal(ids[4])), "journals follow their worlds");
-            Assert(Directory.Exists(Folder(unrelated)) && !Directory.Exists(Removing(ids[1])), "a world of the ordinary list is never touched");
-            Run();
-            Assert(Known().SequenceEqual(new[] { ids[0], ids[2], ids[3], ids[4] }), "a removed world is forgotten at the next stop");
+            Assert(ids.All(id => Directory.Exists(Folder(id)) && File.Exists(Journal(id))),
+                "the source of the friends and worlds which no save holds stay: " + string.Join(",", ids.Select(id => Directory.Exists(Folder(id)))));
 
-            // The next written-back game frees the old source. It is running, damaged, foreign, a link or half removed.
-            Guid next = NewWorld();
-            Hosted(next, writtenBack: true);
+            // The next written-back game frees the old source. It is running, damaged, open or half removed.
+            Guid played = NewWorld();
+            Hosted(played, writtenBack: true);
             using (File.Open(Path.Combine(Folder(ids[0]), "world.lock"), FileMode.Open, FileAccess.Read, FileShare.None)) Run();
-            Assert(Directory.Exists(Folder(ids[0])) && !Directory.Exists(Folder(ids[2])), "a running world stays, the other old one goes");
+            Assert(Directory.Exists(Folder(ids[0])), "a running world stays");
             string pointer = Path.Combine(Folder(ids[0]), "current.manifest");
             byte[] manifest = File.ReadAllBytes(pointer);
+            DateTime written = File.GetLastWriteTimeUtc(pointer);
             File.WriteAllText(pointer, "{}");
             Run();
             Assert(Directory.Exists(Folder(ids[0])), "a world which cannot be identified stays");
             File.WriteAllBytes(pointer, manifest);
+            File.SetLastWriteTimeUtc(pointer, written);
             using (File.Open(pointer, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) Run();
             Assert(Directory.Exists(Folder(ids[0])) && File.ReadAllBytes(pointer).SequenceEqual(manifest), "an open file stops the removal before anything is deleted");
             Directory.Move(Folder(ids[0]), Removing(ids[0]));
             File.Delete(Path.Combine(Removing(ids[0]), "current.manifest"));
             Run();
-            Assert(!Directory.Exists(Removing(ids[0])), "an interrupted removal is finished");
+            Assert(!Directory.Exists(Removing(ids[0])) && !File.Exists(Journal(ids[0])), "an interrupted removal is finished");
+            Run();
+            Assert(!Known().Contains(ids[0]) && Known().Contains(ids[1]), "a removed world is forgotten at the next stop");
 
+            // Three more games: a world played from the list and a foreign one stay, an untouched one goes.
+            PlayFromList(played);
             string foreignKey = Path.Combine(f.Root, "foreign.key");
             f.MakeIdentity(foreignKey);
-            Guid foreign = NewWorld(foreignKey);
-            Hosted(foreign, writtenBack: false);
-            foreach (Guid id in new[] { NewWorld(), NewWorld(), NewWorld() }) Hosted(id, writtenBack: true);
-            Run();
-            Assert(Directory.Exists(Folder(foreign)) && !Directory.Exists(Folder(next)), "a world of another owner stays");
+            Guid foreign = NewWorld(foreignKey), untouched = NewWorld();
+            foreach (Guid id in new[] { foreign, untouched, NewWorld(), NewWorld(), NewWorld() }) { Hosted(id, writtenBack: true); Run(); }
+            Assert(Directory.Exists(Folder(played)) && File.Exists(Journal(played)), "a world played from the ordinary list was removed");
+            Assert(Directory.Exists(Folder(foreign)), "a world of another owner stays");
+            Assert(!Directory.Exists(Folder(untouched)) && !File.Exists(Journal(untouched)) &&
+                Directory.GetFiles(Path.GetDirectoryName(Journal(untouched)), "*" + untouched.ToString("N") + "*").Length == 0, "an old world whose progress is in the save goes");
+            Assert(Known().Skip(Known().Count - 3).All(id => Directory.Exists(Folder(id))), "the newest three stay");
+            Assert(Directory.Exists(Folder(unrelated)), "a world of the ordinary list is never touched");
 
             object last = api.Read(f.ConfigPath, slot, profile);
             Guid needed = api.Field<Guid>(last, "WrittenBackWorldId");

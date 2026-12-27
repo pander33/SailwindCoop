@@ -15,6 +15,7 @@ namespace SailwindCoop.Runtime
     internal sealed class HostedSlotRestore
     {
         internal const string Question = "Your last hosted game was not written back to this save.";
+        internal const string AccessNote = "Continuing opens it to LAN and Steam friends.";
         internal const string PlayOldWarning = "Everyone's progress from that hosted game will be left out.";
         internal const string ReplaceWarning = "The solo progress will be replaced when you save and stop. A backup is kept.";
 
@@ -95,7 +96,7 @@ namespace SailwindCoop.Runtime
             if (Diverged && SoloDay > 0 && HostedDay > 0)
                 text += "\n" + string.Format(CultureInfo.InvariantCulture,
                     "This save was also played alone since then: day {0} here, day {1} in the hosted game.", SoloDay, HostedDay);
-            return text;
+            return CanContinue ? text + "\n" + AccessNote : text;
         }
 
         // The hosted world stays on disk; only the question goes away.
@@ -144,10 +145,6 @@ namespace SailwindCoop.Runtime
 
     public sealed partial class CoopBehaviour
     {
-        // Who can join after "Continue hosted game". Host itself opens the game to LAN and Steam friends.
-        private const EmbeddedHostController.StandardOwnerAudience ContinuedHostAudience =
-            EmbeddedHostController.StandardOwnerAudience.OwnerOnly;
-
         internal HostedSlotRestore OpenHostedSlotRestore(int backupIndex)
         {
             // A load which our own host or join started is not the player's choice of a slot.
@@ -170,11 +167,12 @@ namespace SailwindCoop.Runtime
             CancelHostThisGameForTitleAction();
             try
             {
+                var access = new HostThisGameOptions { Port = Plugin.Cfg.Port.Value }; // the same LAN and Steam friends as Host itself
                 SaveContainer personal = restore.ReadPersonal();
                 int quests = Quests.instance?.currentQuests?.Length ?? 0;
                 if (quests == 0) quests = personal.quests?.Length ?? 0;
                 if (!restore.OpenLink().StartLinked(restore.World, replaceDiverged, personal, quests,
-                        (source, count) => HostActions.TryStartContinue(restore.Summary, ContinuedHostAudience,
+                        (source, count) => HostActions.TryStartContinue(restore.Summary, access.Audience, access.Lan, access.Passcode,
                             ownerPersonalSource: source, nativeQuestCount: count), EmbeddedHost)) return false;
                 error = "";
                 return true;
