@@ -672,10 +672,9 @@ namespace SailwindCoop.Sync
             if (resetAnchorTransform && saveable.anchor != null)
             {
                 ConfigurableJoint anchorJoint = saveable.anchor.GetComponent<ConfigurableJoint>();
+                AnchorSync.PinHawseConnectedAnchor(saveable.anchor, anchorJoint);
                 Vector3 anchorOffset = anchorJoint != null ? anchorJoint.connectedAnchor : new Vector3(0f, 0.5f, 1.5f);
-                saveable.anchor.transform.SetPositionAndRotation(
-                    saveable.transform.TransformPoint(anchorOffset),
-                    rot);
+                AnchorSync.PlaceAnchorBody(saveable.anchor, saveable.transform.TransformPoint(anchorOffset), rot);
             }
             else if (!resetAnchorTransform && saveable.anchor != null)
             {
@@ -683,10 +682,9 @@ namespace SailwindCoop.Sync
                 if (anchorDelta.sqrMagnitude > 180f * 180f)
                 {
                     ConfigurableJoint anchorJoint = saveable.anchor.GetComponent<ConfigurableJoint>();
+                    AnchorSync.PinHawseConnectedAnchor(saveable.anchor, anchorJoint);
                     Vector3 anchorOffset = anchorJoint != null ? anchorJoint.connectedAnchor : new Vector3(0f, 0.5f, 1.5f);
-                    saveable.anchor.transform.SetPositionAndRotation(
-                        saveable.transform.TransformPoint(anchorOffset) - Vector3.up * 4f,
-                        rot);
+                    AnchorSync.PlaceAnchorBody(saveable.anchor, saveable.transform.TransformPoint(anchorOffset) - Vector3.up * 4f, rot);
                 }
             }
         }

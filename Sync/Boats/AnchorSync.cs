@@ -24,6 +24,8 @@ namespace SailwindCoop.Sync
         private AnchorStateGate _gate = new AnchorStateGate();
         private static readonly FieldInfo SetField = typeof(Anchor).GetField("set", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo GroundedField = typeof(Anchor).GetField("groundedCols", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo InitialParentField = typeof(Anchor).GetField("initialParent", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo InitialBoatLocalPosField = typeof(Anchor).GetField("initialBoatLocalPos", BindingFlags.Instance | BindingFlags.NonPublic);
         private uint _holder, _revision;
         private static uint _nextRequest; // Do not reuse a pending id after a hull rebind.
         private float _sendTimer;
@@ -73,6 +75,13 @@ namespace SailwindCoop.Sync
             _anchor = _rope != null && _rope.joint != null ? _rope.joint.GetComponent<Anchor>() : null;
             _body = _anchor != null ? _anchor.GetComponent<Rigidbody>() : null;
             _collider = _anchor != null ? _anchor.GetComponent<CapsuleCollider>() : null;
+            if (PinHawseConnectedAnchor(_anchor, _rope != null ? _rope.joint : null) &&
+                _anchor != null && _rope != null && !Staging && !LocalHeld && !_anchor.IsSet() &&
+                !HooksHangMoreCompat.IsAttached(_anchor) && SessionGateway.SimulatesBoat(id))
+            {
+                float maxLen = _rope.maxLength > 0.1f ? _rope.maxLength : 50f;
+                PlaceUnsetAnchorWithinReach(_boat, _anchor, _rope, _rope.joint, Mathf.Clamp01(_rope.currentLength), maxLen);
+            }
             _layoutHash = BoatLayout.Hash(boat, boat.GetComponentsInChildren<RopeControllerAnchor>(true));
             Plugin.Logger.LogInfo("[AnchorSync] boat=" + id + " anchor=" + (_anchor != null) + " (rope joint)");
         }
@@ -303,6 +312,7 @@ namespace SailwindCoop.Sync
             ConfigurableJoint joint = rope != null && rope.joint != null
                 ? rope.joint
                 : (anchor != null ? anchor.GetComponent<ConfigurableJoint>() : null);
+            PinHawseConnectedAnchor(anchor, joint);
             float maxLen = rope != null && rope.maxLength > 0.1f ? rope.maxLength : 50f;
             if (set && maxLen > 9f)
             {
@@ -346,7 +356,66 @@ namespace SailwindCoop.Sync
                 ApplyHandoverAnchorState(anchor, set, forceKinematic: staged);
         }
 
-        private static bool TryComputeHawseWorldPos(Transform boat, RopeControllerAnchor rope, ConfigurableJoint joint, Quaternion anchorRot, out Vector3 hawseWorld)
+        /// <summary>
+        /// Stock Sailwind anchor joints ship with <c>autoConfigureConnectedAnchor = true</c>.
+        /// Whenever the anchor GameObject is disabled and re-enabled while away from the hawse
+        /// (for example via <c>RopeControllerAnchor.OnDisable/OnEnable</c>, clone activation,
+        /// hull hide/unhide, or relocation), Unity recalculates <c>connectedAnchor</c> from the
+        /// anchor's current offset, permanently shifting the hawsehole off the bow so the anchor
+        /// can never be raised back to the boat. Pin <c>connectedAnchor</c> to the boat's initial
+        /// hawse position and disable auto-reconfiguration.
+        /// </summary>
+        internal static bool PinHawseConnectedAnchor(Anchor anchor, ConfigurableJoint joint)
+        {
+            if (anchor == null) return false;
+            if (joint == null) joint = anchor.GetComponent<ConfigurableJoint>();
+            if (joint == null || joint.connectedBody == null) return false;
+
+            try
+            {
+                Transform initialParent = InitialParentField?.GetValue(anchor) as Transform;
+                if (initialParent != null && InitialBoatLocalPosField != null && joint.anchor.sqrMagnitude <= 1e-6f)
+                {
+                    Vector3 initialBoatLocalPos = (Vector3)InitialBoatLocalPosField.GetValue(anchor);
+                    Vector3 expectedWorld = initialParent.TransformPoint(initialBoatLocalPos);
+                    Vector3 expectedConnectedAnchor = joint.connectedBody.transform.InverseTransformPoint(expectedWorld);
+                    if (IsFinite(expectedConnectedAnchor))
+                    {
+                        bool invalid = !IsFinite(joint.connectedAnchor);
+                        float drift = invalid ? float.PositiveInfinity : Vector3.Distance(joint.connectedAnchor, expectedConnectedAnchor);
+                        if (joint.autoConfigureConnectedAnchor || invalid || drift > 1e-2f)
+                        {
+                            joint.autoConfigureConnectedAnchor = false;
+                            joint.connectedAnchor = expectedConnectedAnchor;
+                            if (invalid || drift > 0.05f)
+                            {
+                                Plugin.Logger?.LogWarning(
+                                    $"[AnchorSync] Restored drifted connectedAnchor on '{joint.connectedBody.name}' (drift={(invalid ? "NaN" : drift.ToString("F2") + "m")} -> {expectedConnectedAnchor})");
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                }
+
+                if (joint.autoConfigureConnectedAnchor)
+                {
+                    Vector3 current = joint.connectedAnchor;
+                    if (IsFinite(current) && current.sqrMagnitude > 1e-6f)
+                    {
+                        joint.autoConfigureConnectedAnchor = false;
+                        joint.connectedAnchor = current;
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger?.LogWarning("[AnchorSync] PinHawseConnectedAnchor failed: " + e.Message);
+            }
+            return false;
+        }
+
+        internal static bool TryComputeHawseWorldPos(Transform boat, RopeControllerAnchor rope, ConfigurableJoint joint, Quaternion anchorRot, out Vector3 hawseWorld)
         {
             if (joint != null && joint.connectedBody != null)
             {
@@ -424,7 +493,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static void PlaceAnchorBody(Anchor anchor, Vector3 targetPos, Quaternion targetRot)
+        internal static void PlaceAnchorBody(Anchor anchor, Vector3 targetPos, Quaternion targetRot)
         {
             Rigidbody body = anchor.GetComponent<Rigidbody>();
             if (body != null)

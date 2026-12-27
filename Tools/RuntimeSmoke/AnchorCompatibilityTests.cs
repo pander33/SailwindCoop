@@ -220,8 +220,20 @@ internal static partial class Program
                        (i.OpCode == OpCodes.Ldsfld || i.OpCode == OpCodes.Ldsflda)),
                 "guard observes the native yard, attached body, and authority without modifying global simulation state");
             Assert(Calls(patches.Methods.Single(m => m.Name == "PrePhysics"), "SuppressPhysics") &&
-                   Calls(patches.Methods.Single(m => m.Name == "GuardShipyardResetBranch"), "AddGate"),
-                "the exact branch matcher is used; existing remote/carried physics remains separate");
+                   Calls(patches.Methods.Single(m => m.Name == "GuardShipyardResetBranch"), "AddGate") &&
+                   Calls(patches.Methods.Single(m => m.Name == "PostAwake"), "PinHawseConnectedAnchor") &&
+                   Calls(patches.Methods.Single(m => m.Name == "PreRopeEnable"), "PinHawseConnectedAnchor"),
+                "the exact branch matcher is used; PostAwake and PreRopeEnable pin the hawse connectedAnchor; existing remote/carried physics remains separate");
+            var anchorSync = plugin.MainModule.Types.Single(t => t.Name == "AnchorSync");
+            var pinHawse = anchorSync.Methods.Single(m => m.Name == "PinHawseConnectedAnchor");
+            Assert(Calls(pinHawse, "set_autoConfigureConnectedAnchor") && Calls(pinHawse, "set_connectedAnchor"),
+                "PinHawseConnectedAnchor disables autoConfigureConnectedAnchor and writes back connectedAnchor");
+            var boatSync = plugin.MainModule.Types.Single(t => t.Name == "BoatSync");
+            Assert(Calls(boatSync.Methods.Single(m => m.Name == "SnapDetachedAnchorIfStretched"), "PinHawseConnectedAnchor") &&
+                   Calls(builder.Methods.Single(m => m.Name == "ApplyVesselPoseAndAnchor"), "PinHawseConnectedAnchor") &&
+                   Calls(builder.Methods.Single(m => m.Name == "EnsurePrototypeCaptured"), "PinHawseConnectedAnchor") &&
+                   Calls(builder.Methods.Single(m => m.Name == "CloneTemplateCore"), "PinHawseConnectedAnchor"),
+                "prototype capture, template clone, pose reset, and stretch snap pin connectedAnchor before reading it");
         }
     }
 

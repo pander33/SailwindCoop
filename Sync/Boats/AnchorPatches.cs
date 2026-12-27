@@ -60,7 +60,11 @@ namespace SailwindCoop.Sync
                 postfix: new HarmonyMethod(typeof(AnchorPatches), nameof(PostDrop))); patched++; }, Report);
             PatchGuard.Run(() => { harmony.Patch(AccessTools.Method(typeof(Anchor), "ExtraFixedUpdate"),
                 prefix: new HarmonyMethod(typeof(AnchorPatches), nameof(PrePhysics))); patched++; }, Report);
-            int expected = 3;
+            PatchGuard.Run(() => { harmony.Patch(AccessTools.Method(typeof(Anchor), "Awake"),
+                postfix: new HarmonyMethod(typeof(AnchorPatches), nameof(PostAwake))); patched++; }, Report);
+            PatchGuard.Run(() => { harmony.Patch(AccessTools.Method(typeof(RopeControllerAnchor), "OnEnable"),
+                prefix: new HarmonyMethod(typeof(AnchorPatches), nameof(PreRopeEnable))); patched++; }, Report);
+            int expected = 5;
             PatchGuard.Run(() =>
             {
                 MethodInfo reset = AccessTools.DeclaredMethod(typeof(Anchor), "ResetAnchor", Type.EmptyTypes);
@@ -189,6 +193,23 @@ namespace SailwindCoop.Sync
         {
             try { return !(AnchorSync.Instance?.SuppressPhysics(__instance) ?? false); }
             catch (Exception e) { PatchGuard.Fail(Report, e); return true; }
+        }
+        private static void PostAwake(Anchor __instance)
+        {
+            try { AnchorSync.PinHawseConnectedAnchor(__instance, null); }
+            catch (Exception e) { PatchGuard.Fail(Report, e); }
+        }
+        // Runs before RopeControllerAnchor.OnEnable() calls joint.gameObject.SetActive(true),
+        // preventing Unity from recomputing connectedAnchor if autoConfigureConnectedAnchor was still true.
+        private static void PreRopeEnable(RopeControllerAnchor __instance)
+        {
+            try
+            {
+                ConfigurableJoint joint = __instance != null ? __instance.joint : null;
+                if (joint != null)
+                    AnchorSync.PinHawseConnectedAnchor(joint.GetComponent<Anchor>(), joint);
+            }
+            catch (Exception e) { PatchGuard.Fail(Report, e); }
         }
     }
 }

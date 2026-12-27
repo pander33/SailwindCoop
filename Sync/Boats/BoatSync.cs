@@ -937,17 +937,32 @@ namespace SailwindCoop.Sync
             RopeControllerAnchor anchorCtrl = hull.GetComponentInChildren<RopeControllerAnchor>(true);
             if (anchorCtrl == null || anchorCtrl.joint == null) return;
             Transform anchorTr = anchorCtrl.joint.transform;
-            Vector3 refPos = anchorCtrl.transform.position;
+            Anchor anchor = anchorCtrl.joint.GetComponent<Anchor>();
+            AnchorSync.PinHawseConnectedAnchor(anchor, anchorCtrl.joint);
+            Vector3 refPos = AnchorSync.TryComputeHawseWorldPos(hull, anchorCtrl, anchorCtrl.joint, anchorTr.rotation, out Vector3 hawseWorld)
+                ? hawseWorld
+                : anchorCtrl.transform.position;
             float maxReach = Mathf.Max(75f, anchorCtrl.maxLength + 25f);
             Vector3 anchorBasis = body != null ? body.position : hull.position;
             if ((anchorTr.position - anchorBasis).sqrMagnitude > maxReach * maxReach)
             {
-                anchorTr.position = refPos;
-                Rigidbody anchorRb = anchorCtrl.joint.GetComponent<Rigidbody>();
-                if (anchorRb != null && !anchorRb.isKinematic)
+                if (anchor != null)
                 {
-                    anchorRb.velocity = Vector3.zero;
-                    anchorRb.angularVelocity = Vector3.zero;
+                    AnchorSync.PlaceAnchorBody(anchor, refPos, anchorTr.rotation);
+                }
+                else
+                {
+                    anchorTr.position = refPos;
+                    Rigidbody anchorRb = anchorCtrl.joint.GetComponent<Rigidbody>();
+                    if (anchorRb != null)
+                    {
+                        if (!anchorRb.isKinematic)
+                        {
+                            anchorRb.velocity = Vector3.zero;
+                            anchorRb.angularVelocity = Vector3.zero;
+                        }
+                        anchorRb.position = refPos;
+                    }
                 }
             }
         }

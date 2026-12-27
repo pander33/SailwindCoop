@@ -209,6 +209,7 @@ namespace SailwindCoop.Sync
                 int anchorChildIdx = -1;
                 if (templateAnchor != null && protoHullRb != null)
                 {
+                    AnchorSync.PinHawseConnectedAnchor(templateAnchor, null);
                     protoAnchorObj = UnityEngine.Object.Instantiate(templateAnchor.gameObject, container.transform);
                     protoAnchorObj.name = templateAnchor.name;
                     anchorChildIdx = protoAnchorObj.transform.GetSiblingIndex();

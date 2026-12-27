@@ -532,6 +532,7 @@ namespace SailwindCoop.Sync
                 Rigidbody clonedBodyRbForAnchor = clonedBody.GetComponent<Rigidbody>();
                 if (templateAnchor != null)
                 {
+                    AnchorSync.PinHawseConnectedAnchor(templateAnchor, null);
                     Transform anchorSupport = CreateClonedAnchorSupport(clonedBodyRbForAnchor);
                     clonedAnchorObj = UnityEngine.Object.Instantiate(templateAnchor.gameObject, anchorSupport);
                     clonedAnchorObj.name = templateAnchor.name + "_CoopClone_" + cloneSceneIndex;
