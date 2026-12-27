@@ -111,12 +111,14 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("The previous hosted world belongs to another player.");
             old.Players.TryGetValue(owner, out var oldOwner);
             HostCrewMoney.Settle(old);
-            if (!HostLeftBehind.TryRead(old, out Guid[] vessels, out uint[] items))
+            Guid oldHostCrew = host.CrewId != Guid.Empty ? host.CrewId : oldOwner?.CrewId ?? Guid.Empty;
+            if (!HostLeftBehind.TryReadAll(old, out Guid[] vessels, out uint[] items, out Guid[] savedVessels, out uint nextItem))
                 throw new InvalidDataException("The previous hosted world has no readable list of what was left in it.");
             // The world can be played from the ordinary world list after its write-back. What was used up, sold or removed there
             // since then is no reason to leave everything else behind.
             vessels = Array.FindAll(vessels, id => old.Vessels.TryGetValue(id, out var vessel) && vessel != null);
             items = Array.FindAll(items, id => old.Items.TryGetValue(id, out var item) && item != null && item.Placement != ItemPlacementKind.Tombstone);
+            if (savedVessels != null) AddLater(old, owner, oldHostCrew, savedVessels, nextItem, ref vessels, ref items);
             foreach (var crew in old.Crews.Values)
                 if (crew.IsGlobalSingleCrew)
                     throw new InvalidDataException("The previous hosted world uses one crew for everyone.");
@@ -126,10 +128,60 @@ namespace SailwindCoop.WorldServer
             return new Work
             {
                 Fresh = fresh, Old = old, Owner = owner, OldOwner = oldOwner,
-                OldHostCrew = host.CrewId != Guid.Empty ? host.CrewId : oldOwner?.CrewId ?? Guid.Empty,
+                OldHostCrew = oldHostCrew,
                 Escrow = VanillaOwnerImport.PendingAssetCrew(fresh),
                 LeftVessels = vessels, LeftItems = items, Pending = VanillaOwnerImport.PendingMissions(fresh),
             };
+        }
+
+        // What the guests got when the world was played again from the world list. The save has none of it, but their money comes as
+        // it is now. The owner's own later boats, things and missions stay behind: for the owner the save counts. Goods of the host
+        // crew come whoever paid, because an item does not record its buyer.
+        private static void AddLater(WorldDatabase old, Guid owner, Guid hostCrew, Guid[] savedVessels, uint nextItem,
+            ref Guid[] vessels, ref uint[] items)
+        {
+            var known = new HashSet<Guid>(savedVessels);
+            known.UnionWith(vessels);
+            var coming = new HashSet<Guid>(vessels);
+            var boats = new List<Guid>();
+            foreach (var boat in old.Vessels.Values)
+            {
+                if (boat == null || known.Contains(boat.VesselId) || boat.OriginalOwnerPlayerId == owner) continue;
+                if (!old.Players.ContainsKey(boat.OriginalOwnerPlayerId) &&
+                    (boat.OwnerCrewId == hostCrew || !old.Crews.ContainsKey(boat.OwnerCrewId))) continue;
+                boats.Add(boat.VesselId);
+                coming.Add(boat.VesselId);
+            }
+
+            Guid CrewOf(ItemRecord item) => item.OwnerPlayerId != Guid.Empty && old.Players.TryGetValue(item.OwnerPlayerId, out var person)
+                ? person.CrewId : item.OwnerCrewId;
+            bool OfHostCrew(ItemRecord item) => CrewOf(item) == Guid.Empty || CrewOf(item) == hostCrew;
+            bool OfGuest(ItemRecord item) => item.OwnerPlayerId != Guid.Empty ? item.OwnerPlayerId != owner : !OfHostCrew(item);
+            bool Comes(ItemRecord item)
+            {
+                if (item.OwnerPlayerId == owner || item.MissionIndex >= 0 && OfHostCrew(item)) return false;
+                var root = RootOf(old, item);
+                if (OfGuest(item) || OfGuest(root)) return true;
+                if (root.Placement == ItemPlacementKind.PlayerBelt || root.Placement == ItemPlacementKind.PlayerHand)
+                    return root.HolderPlayerId != owner;
+                if (coming.Contains(root.VesselId)) return true;
+                // Goods of the host crew: on a boat from the save or ashore, but not the gear of a boat that stays behind.
+                return CrewOf(item) == hostCrew && hostCrew != Guid.Empty && (root.VesselId == Guid.Empty || known.Contains(root.VesselId));
+            }
+            var things = new List<uint>();
+            foreach (var item in old.Items.Values)
+                if (item != null && item.ItemId >= nextItem && item.ItemId <= int.MaxValue &&
+                    item.Placement != ItemPlacementKind.Tombstone && Comes(item)) things.Add(item.ItemId);
+            vessels = Joined(vessels, boats);
+            items = Joined(items, things);
+        }
+
+        private static T[] Joined<T>(T[] first, List<T> second)
+        {
+            var all = new T[first.Length + second.Count];
+            first.CopyTo(all, 0);
+            second.CopyTo(all, first.Length);
+            return all;
         }
 
         private static void RequireRoom(WorldDatabase fresh, WorldDatabase old)

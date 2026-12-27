@@ -5,6 +5,7 @@ using System.Linq;
 using LiteNetLib;
 using SailwindCoop.Net;
 using SailwindCoop.WorldServer;
+using UnityEngine;
 
 internal static partial class Program
 {
@@ -16,6 +17,7 @@ internal static partial class Program
         Test("HostThisGame T12: services see the guests and they are durable before the socket", () => TestCarryStart(Path.Combine(root, "cs-start")));
         Test("HostThisGame T12: a failed or interrupted start writes nothing", () => TestCarryStartFails(Path.Combine(root, "cs-fail")));
         Test("HostThisGame T12: three hosted games in a row keep everyone's things", () => TestCarryFullCircle(Path.Combine(root, "cs-circle")));
+        Test("HostThisGame T12: purchases in a world opened again from the world list", () => TestCarryLaterPurchase(Path.Combine(root, "cs-later")));
         Test("HostThisGame T12: a large world", () => TestCarryLarge(Path.Combine(root, "cs-large")));
     }
 
@@ -239,6 +241,38 @@ internal static partial class Program
             Assert(Things(world) == expected, "round " + round + ":\n" + Things(world) + "\nexpected\n" + expected);
             previous = id;
         }
+    }
+
+    private static void TestCarryLaterPurchase(string root)
+    {
+        var disk = new CarryDisk(root);
+        var c = CreateCarryWorld(disk.Owner);
+        c.First.Currencies[3] = 5000;
+        var fresh = NextCarryGenesis(disk.Owner, c.Old);
+        Guid old = disk.Write(c.Old), next = disk.Write(fresh), first = c.First.PlayerId, boat;
+        using (var host = disk.Open(old, null)) // from the ordinary world list
+        {
+            Assert(host.Economy.PurchaseCloneVessel(first, 20, 1500, 3000, new VesselSpawnPlan(new Vector3(700f, 0f, 700f), Quaternion.identity, true, 10f, false,
+                false, -1, default), 1000L, out var bought, out string error), "purchase: " + error);
+            boat = bought.VesselId;
+            var item = AddTestItem(host.Database, host.Database.AllocateItemId(), 222, ItemPlacementKind.VesselDeck, vesselId: c.Slot.VesselId);
+            host.Economy.AssignPurchase(item, first, false);
+            Assert(host.TryFinalizeShutdown(out error), "stop: " + error);
+        }
+        using (var host = disk.Open(next, disk.Read(old)))
+        {
+            Assert(host.Database.Players[first].Currencies[3] == 2000, "the money was spent");
+            Assert(host.Database.Vessels.TryGetValue(boat, out var carried) && carried.OriginalOwnerPlayerId == first, "the bought boat was lost");
+            Assert(host.Database.Items.Values.Count(i => i.PrefabIndex == 222) == 1, "the bought thing was lost");
+            JoinCarryOwner(host.Economy, host.Database, c.Owner.PlayerId);
+            RequireNoDanglingReferences(host.Database);
+            Assert(host.TryFinalizeShutdown(out string error), "stop: " + error);
+        }
+        // The next ordinary Save and stop knows both, so they come exactly once again.
+        var world = disk.Load(next);
+        var third = NextCarryGenesis(disk.Owner, world);
+        HostedGuestCarryover.Apply(third, world, 2, c.Owner.PlayerId);
+        Assert(third.Vessels.ContainsKey(boat) && third.Items.Values.Count(i => i.PrefabIndex == 222) == 1, "third world");
     }
 
     private static void TestCarryLarge(string root)

@@ -1112,13 +1112,14 @@ namespace SailwindCoop.WorldServer
 
     /// <summary>
     /// Encodes and reads the "host_left_behind" sidecar holding the vessel and item ids
-    /// left behind in the hosted world when exporting the owner's vanilla save.
+    /// left behind in the hosted world when exporting the owner's vanilla save. It also says what the save got, so
+    /// that things which appear in the world afterwards can be told from both.
     /// </summary>
     internal static class HostLeftBehind
     {
         internal const string SidecarKey = "host_left_behind";
         private const uint Magic = 0x424C4853u; // "SHLB"
-        private const byte Version = 1;
+        private const byte Version = 2; // 1 had no part about the save
         private const int MaxVessels = 65536;
         private const int MaxItems = 1000000;
         private const int MinPayloadBytes = 4 + 1 + 4 + 4 + 4; // magic + version + vesselCount + itemCount + crc32
@@ -1133,7 +1134,14 @@ namespace SailwindCoop.WorldServer
             if (vessels.Count > MaxVessels || items.Count > MaxItems)
                 throw new InvalidDataException("Left-behind id list exceeds bounds.");
 
-            int bodyLen = 4 + 1 + 4 + vessels.Count * 16 + 4 + items.Count * 4;
+            var saved = new List<Guid>(view.Database.Vessels.Keys);
+            saved.Sort();
+            uint nextItem = view.Database.NextItemId;
+            foreach (uint id in items) nextItem = After(nextItem, id);
+            foreach (uint id in view.Database.Items.Keys) nextItem = After(nextItem, id);
+            if (saved.Count > MaxVessels) throw new InvalidDataException("Left-behind id list exceeds bounds.");
+
+            int bodyLen = 4 + 1 + 4 + vessels.Count * 16 + 4 + items.Count * 4 + 4 + saved.Count * 16 + 4;
             byte[] buffer = new byte[bodyLen + 4];
             using (var ms = new MemoryStream(buffer, writable: true))
             using (var bw = new BinaryWriter(ms))
@@ -1156,16 +1164,30 @@ namespace SailwindCoop.WorldServer
                         throw new InvalidDataException("Left-behind item id must not be zero.");
                     bw.Write(iid);
                 }
+                bw.Write(saved.Count);
+                foreach (Guid id in saved) bw.Write(id.ToByteArray());
+                bw.Write(nextItem);
                 uint crc = Crc32.Compute(buffer, 0, bodyLen);
                 bw.Write(crc);
             }
             db.Sidecars[SidecarKey] = buffer;
         }
 
-        internal static bool TryRead(WorldDatabase db, out Guid[] vessels, out uint[] items)
+        private static uint After(uint next, uint id) => id >= next && id <= int.MaxValue ? id + 1u : next;
+
+        internal static bool TryRead(WorldDatabase db, out Guid[] vessels, out uint[] items) =>
+            TryReadAll(db, out vessels, out items, out _, out _);
+
+        /// <summary>
+        /// Also the boats that the save got and the first item number not in use at that time. savedVessels is null
+        /// for a list of an earlier build, which does not know them.
+        /// </summary>
+        internal static bool TryReadAll(WorldDatabase db, out Guid[] vessels, out uint[] items, out Guid[] savedVessels, out uint nextItem)
         {
             vessels = Array.Empty<Guid>();
             items = Array.Empty<uint>();
+            savedVessels = null;
+            nextItem = 0u;
             if (db == null || !db.Sidecars.TryGetValue(SidecarKey, out byte[] bytes) ||
                 bytes == null || bytes.Length < MinPayloadBytes)
                 return false;
@@ -1183,8 +1205,9 @@ namespace SailwindCoop.WorldServer
                 using (var ms = new MemoryStream(bytes, 0, bodyLen, writable: false))
                 using (var br = new BinaryReader(ms))
                 {
-                    if (br.ReadUInt32() != Magic || br.ReadByte() != Version)
-                        return false;
+                    if (br.ReadUInt32() != Magic) return false;
+                    byte version = br.ReadByte();
+                    if (version != 1 && version != Version) return false;
 
                     int vCount = br.ReadInt32();
                     if (vCount < 0 || vCount > MaxVessels || (long)vCount * 16 + 4 > bodyLen - ms.Position)
@@ -1203,7 +1226,8 @@ namespace SailwindCoop.WorldServer
                     }
 
                     int iCount = br.ReadInt32();
-                    if (iCount < 0 || iCount > MaxItems || ms.Position + (long)iCount * 4 != bodyLen)
+                    long afterItems = ms.Position + (long)iCount * 4;
+                    if (iCount < 0 || iCount > MaxItems || (version == 1 ? afterItems != bodyLen : afterItems + 8 > bodyLen))
                         return false;
 
                     var iOut = iCount == 0 ? Array.Empty<uint>() : new uint[iCount];
@@ -1214,6 +1238,23 @@ namespace SailwindCoop.WorldServer
                         if (iid == 0u || !seenItems.Add(iid))
                             return false;
                         iOut[i] = iid;
+                    }
+
+                    if (version != 1)
+                    {
+                        int sCount = br.ReadInt32();
+                        if (sCount < 0 || sCount > MaxVessels || ms.Position + (long)sCount * 16 + 4 != bodyLen)
+                            return false;
+                        var sOut = new Guid[sCount];
+                        for (int i = 0; i < sCount; i++)
+                        {
+                            sOut[i] = new Guid(br.ReadBytes(16));
+                            if (sOut[i] == Guid.Empty || !seenVessels.Add(sOut[i])) return false;
+                        }
+                        uint next = br.ReadUInt32();
+                        if (next == 0u) return false;
+                        savedVessels = sOut;
+                        nextItem = next;
                     }
 
                     vessels = vOut;

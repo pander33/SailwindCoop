@@ -19,6 +19,8 @@ internal static partial class Program
         Test("HostThisGame T11: rule 7 items, parents, belts and hands", TestCarryoverItems);
         Test("HostThisGame T11: rule 7 things from a boat the owner no longer has", TestCarryoverLostBoat);
         Test("HostThisGame T11: things used up, sold or removed since the write-back are skipped", TestCarryoverUsedUpThings);
+        Test("HostThisGame T11: boats and things bought after the write-back come too", TestCarryoverLaterPurchases);
+        Test("HostThisGame T11: a list from an earlier build is used as before", TestCarryoverOldList);
         Test("HostThisGame T11: rules 8-10 houses, missions and positions", TestCarryoverHousesMissionsPlaces);
         Test("HostThisGame T11: conservation, references and equal results", TestCarryoverConservation);
         Test("HostThisGame T11: sidecar rows with item ids", TestCarryoverItemSidecars);
@@ -444,6 +446,84 @@ internal static partial class Program
         var stranded = fresh.Items.Values.Single(i => i.PrefabIndex == 11);
         Assert(stranded.VesselId == Guid.Empty && stranded.Placement == ItemPlacementKind.WorldShore && stranded.ParentItemId == 0u,
             "a thing from a removed boat is ashore");
+    }
+
+    private static void TestCarryoverLaterPurchases()
+    {
+        var c = CreateCarryWorld();
+        var old = c.Old;
+        var fresh = NextCarryGenesis(c.OwnerKey, old);
+        HostLeftBehind.TryRead(old, out Guid[] boats, out uint[] items);
+        int before = fresh.Items.Count;
+        Guid host = c.HostCrew.CrewId, owner = c.Owner.PlayerId, first = c.First.PlayerId, slot = c.Slot.VesselId;
+
+        // The world is opened from the world list afterwards, and everybody buys something.
+        var friendBoat = AddTestVessel(old, 30, 20, host, first);
+        friendBoat.RealPos = new Vector3(900f, 0f, 900f);
+        var ownerBoat = AddTestVessel(old, 1030, 20, host, owner);
+        ownerBoat.RealPos = new Vector3(1200f, 0f, 900f);
+        uint next = old.NextItemId;
+        ItemRecord Later(int prefab, ItemPlacementKind where, ItemAccessMode access, Guid player = default, Guid crew = default, Guid vessel = default,
+            uint parent = 0, Guid holder = default, byte slotKey = 0, int mission = -1) =>
+            AddTestItem(old, next++, prefab, where, access, player, crew, vessel, parent, holder, slotKey, mission);
+        Later(201, ItemPlacementKind.VesselDeck, ItemAccessMode.Crew, crew: host, vessel: friendBoat.VesselId); // gear of the new boat
+        Later(202, ItemPlacementKind.VesselDeck, ItemAccessMode.Crew, crew: host, vessel: slot); // bought for the host crew
+        var crate = Later(203, ItemPlacementKind.VesselDeck, ItemAccessMode.Personal, first, vessel: slot);
+        Later(204, ItemPlacementKind.Container, ItemAccessMode.Personal, first, vessel: slot, parent: crate.ItemId);
+        var belt = Later(205, ItemPlacementKind.PlayerBelt, ItemAccessMode.Crew, crew: host, holder: c.Second.PlayerId, slotKey: 3);
+        c.Second.BeltItemIds[3] = belt.ItemId;
+        Later(206, ItemPlacementKind.VesselDeck, ItemAccessMode.Crew, crew: c.SoloCrew.CrewId, vessel: c.SoloBoat.VesselId);
+        Later(207, ItemPlacementKind.VesselDeck, ItemAccessMode.Personal, first, vessel: ownerBoat.VesselId);
+        Later(208, ItemPlacementKind.Container, ItemAccessMode.Public, vessel: slot, parent: crate.ItemId);
+        // The slot says what the owner has. Their later things and missions stay in the old world.
+        Later(301, ItemPlacementKind.VesselDeck, ItemAccessMode.Crew, crew: host, vessel: ownerBoat.VesselId);
+        Later(302, ItemPlacementKind.VesselDeck, ItemAccessMode.Personal, owner, vessel: slot);
+        Later(303, ItemPlacementKind.PlayerBelt, ItemAccessMode.Crew, crew: host, holder: owner, slotKey: 4);
+        Later(304, ItemPlacementKind.VesselDeck, ItemAccessMode.Public, vessel: slot);
+        c.HostCrew.SavedMissions.Add(CarryMission(3, 305, 1, 7));
+        Later(305, ItemPlacementKind.VesselDeck, ItemAccessMode.Crew, crew: host, vessel: slot, mission: 3);
+        old.NextItemId = next;
+        // Things of the slot change hands in the old world. The slot has them already.
+        ItemAccessPolicyEngine.SetAccess(old.Items[1], ItemAccessMode.Personal, first);
+        c.Slot.OriginalOwnerPlayerId = first;
+
+        string source = CarryBytes(old);
+        var report = HostedGuestCarryover.Apply(fresh, old, 1, owner);
+        Assert(CarryBytes(old) == source, "the old world was changed");
+        int[] came = fresh.Items.Values.Select(i => i.PrefabIndex).Where(p => p > 200).OrderBy(p => p).ToArray();
+        Assert(came.SequenceEqual(new[] { 201, 202, 203, 204, 205, 206, 207, 208 }), "later things: " + string.Join(",", came));
+        Assert(report.Items == items.Length + 8 && fresh.Items.Count == before + items.Length + 8, "nothing of the slot came twice");
+        Assert(report.Vessels == boats.Length + 1 && fresh.Vessels.ContainsKey(friendBoat.VesselId) && !fresh.Vessels.ContainsKey(ownerBoat.VesselId) &&
+            !fresh.Vessels.ContainsKey(slot), "later boats: " + report.Vessels);
+        ItemRecord Now(int prefab) => fresh.Items.Values.Single(i => i.PrefabIndex == prefab);
+        Assert(fresh.Vessels[friendBoat.VesselId].OwnerCrewId == fresh.Players[first].CrewId && Now(201).VesselId == friendBoat.VesselId, "the boat with its gear");
+        Assert(Now(202).VesselId == fresh.VesselByBoatIndex[10] && Now(202).AccessMode == ItemAccessMode.Public, "a crew purchase lies on the owner's boat");
+        Assert(Now(204).ParentItemId == Now(203).ItemId && Now(203).OwnerPlayerId == first, "a crate with its contents");
+        Assert(fresh.Players[c.Second.PlayerId].BeltItemIds[3] == Now(205).ItemId, "belt");
+        Assert(Now(206).OwnerCrewId == c.SoloCrew.CrewId && Now(206).VesselId == c.SoloBoat.VesselId, "another crew");
+        Assert(Now(207).VesselId == Guid.Empty && Now(207).OwnerPlayerId == first, "a guest's thing from a boat that does not come");
+        RequireNoDanglingReferences(fresh);
+    }
+
+    private static void TestCarryoverOldList()
+    {
+        // A list from an earlier build does not say what the save got, so nothing beyond the list may come.
+        var c = CreateCarryWorld();
+        var fresh = NextCarryGenesis(c.OwnerKey, c.Old);
+        HostLeftBehind.TryRead(c.Old, out Guid[] boats, out uint[] items);
+        using (var stream = new MemoryStream())
+        using (var w = new BinaryWriter(stream))
+        {
+            w.Write(0x424C4853u); w.Write((byte)1);
+            w.Write(boats.Length); foreach (Guid id in boats) w.Write(id.ToByteArray());
+            w.Write(items.Length); foreach (uint id in items) w.Write(id);
+            w.Write(Crc32.Compute(stream.ToArray()));
+            c.Old.Sidecars["host_left_behind"] = stream.ToArray();
+        }
+        AddTestVessel(c.Old, 30, 20, c.HostCrew.CrewId, c.First.PlayerId);
+        AddTestItem(c.Old, c.Old.NextItemId++, 201, ItemPlacementKind.VesselDeck, ItemAccessMode.Personal, c.First.PlayerId, vesselId: c.Slot.VesselId);
+        var report = HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId);
+        Assert(report.Vessels == boats.Length && report.Items == items.Length, "old list: " + report.Vessels + " boats, " + report.Items + " items");
     }
 
     private static void TestCarryoverLostBoat()
