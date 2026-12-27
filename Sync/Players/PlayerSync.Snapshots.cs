@@ -336,7 +336,7 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>
-        /// The remote player the local camera looks at from close by: within
+        /// The remote player the local camera looks at from close by: any part of the body within
         /// <paramref name="maxDistance"/> metres and <paramref name="maxAngleDeg"/> of the view axis.
         /// </summary>
         public bool TryAimedRemote(float maxDistance, float maxAngleDeg, out uint netId)
@@ -344,29 +344,41 @@ namespace SailwindCoop.Sync
             netId = 0;
             Camera cam = PickRenderCamera();
             if (cam == null) return false;
-            Vector3 eye = cam.transform.position, look = cam.transform.forward;
-            float best = maxAngleDeg;
+            float best = 0f, bestDistance = 0f;
             foreach (var kv in _remotes)
             {
                 RemoteAvatar a = kv.Value;
                 if (a.Go == null) continue;
-                // Chest height: the root of an avatar is at its feet.
-                Vector3 to = a.Go.transform.position + a.Go.transform.up * 1.2f - eye;
-                if (to.magnitude > maxDistance) continue;
-                float angle = Vector3.Angle(look, to);
-                if (angle >= best) continue;
+                float angle = AimAngleToRemote(cam, a, out float distance);
+                if (distance > maxDistance || angle >= maxAngleDeg ||
+                    netId != 0 && !AvatarPoseMath.AimsBetter(angle, distance, best, bestDistance)) continue;
                 best = angle;
+                bestDistance = distance;
                 netId = kv.Key;
             }
             return netId != 0;
         }
 
-        /// <summary>Distance from the local camera to a remote player's chest, or -1 when it is not drawn.</summary>
+        // The avatar root is the network pose, about 0.6 m above the soles, so the drawn body is measured instead.
+        private static float AimAngleToRemote(Camera cam, RemoteAvatar a, out float distance)
+        {
+            Vector3 eye = cam.transform.position, look = cam.transform.forward;
+            Transform root = a.Go.transform;
+            Vector3 feet = (a.Body != null ? a.Body.position : root.position + root.up * AvatarVerticalOffset) - eye;
+            Vector3 head = (a.Head != null ? a.Head.position : root.position + root.up * 0.75f) - eye;
+            return AvatarPoseMath.AimAngleToBody(
+                new AvatarPoseMath.Vec3(look.x, look.y, look.z),
+                new AvatarPoseMath.Vec3(feet.x, feet.y, feet.z),
+                new AvatarPoseMath.Vec3(head.x, head.y, head.z), out distance);
+        }
+
+        /// <summary>Distance from the local camera to a remote player's body, or -1 when it is not drawn.</summary>
         public float DistanceToRemote(uint netId)
         {
             Camera cam = PickRenderCamera();
             if (cam == null || !_remotes.TryGetValue(netId, out RemoteAvatar a) || a.Go == null) return -1f;
-            return Vector3.Distance(cam.transform.position, a.Go.transform.position + a.Go.transform.up * 1.2f);
+            AimAngleToRemote(cam, a, out float distance);
+            return distance;
         }
 
         private static Material _coinMaterial;

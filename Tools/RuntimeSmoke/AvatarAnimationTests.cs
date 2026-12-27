@@ -30,6 +30,31 @@ namespace SailwindCoop.RuntimeSmoke
                     assert(AvatarActionOverlays.MatchesHeldAction(AvatarActionOverlays.KindRiggingClimb, role), "independent gesture");
                 }
             });
+            test("A player one metre away is aimed at from face to belt, not only at eye level", () =>
+            {
+                // Measured in game: soles 1.65 m below the eye, head joint level with it.
+                var feet = new AvatarPoseMath.Vec3(0f, -1.65f, 1f);
+                var head = new AvatarPoseMath.Vec3(0f, 0.02f, 1f);
+                float Aim(float pitchDown, float yaw, out float distance)
+                {
+                    double p = pitchDown * Math.PI / 180, y = yaw * Math.PI / 180;
+                    var look = new AvatarPoseMath.Vec3((float)(Math.Sin(y) * Math.Cos(p)), (float)-Math.Sin(p), (float)(Math.Cos(y) * Math.Cos(p)));
+                    return AvatarPoseMath.AimAngleToBody(look, feet, head, out distance);
+                }
+                foreach (float pitch in new[] { 0f, 16f, 31f, 45f })
+                    assert(Aim(pitch, 0f, out _) < 0.1f && Aim(pitch, 10f, out _) < 10.1f, "missed the body at pitch " + pitch);
+                assert(Aim(16f, 40f, out _) > 25f && Aim(0f, 180f, out _) > 25f && Aim(-40f, 0f, out _) > 25f, "aimed past the body");
+                Aim(31f, 0f, out float near);
+                assert(Math.Abs(near - 1f) < 1e-3f, "distance is not to the nearest part of the body: " + near);
+                var point = AvatarPoseMath.AimAngleToBody(new AvatarPoseMath.Vec3(0f, 0f, 1f), head, head, out _);
+                assert(point < 2f, "a zero length body broke the angle: " + point);
+            });
+            test("Of two players in line the nearer one is aimed at, not the one behind", () =>
+            {
+                assert(AvatarPoseMath.AimsBetter(5.7f, 1f, 2f, 2.8f) && !AvatarPoseMath.AimsBetter(2f, 2.8f, 5.7f, 1f), "the player behind won");
+                assert(AvatarPoseMath.AimsBetter(1f, 2.8f, 22f, 1f) && !AvatarPoseMath.AimsBetter(22f, 1f, 1f, 2.8f), "a look past the nearer player was ignored");
+                assert(AvatarPoseMath.AimsBetter(18f, 2f, 21f, 2f) && !AvatarPoseMath.AimsBetter(21f, 2f, 18f, 2f), "side by side the closer to the axis wins");
+            });
             test("Native cargo contacts widen with stock shape and remain bounded for sculpture and unknown cargo", () =>
             {
                 var small = AvatarPoseMath.CargoHalfGrip(1.056f / 2);

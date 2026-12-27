@@ -84,6 +84,56 @@ namespace SailwindCoop.Sync
             }
         }
 
+        /// <summary>
+        /// Smallest angle in degrees between a view axis and any point of a body line, with the distance to
+        /// its nearest point. Both ends are relative to the eye. A single aim point fails up close, where the
+        /// face and the belt of the same person are more than 40 degrees apart.
+        /// </summary>
+        public static float AimAngleToBody(in Vec3 look, in Vec3 feet, in Vec3 head, out float distance)
+        {
+            var line = new Vec3(head.X - feet.X, head.Y - feet.Y, head.Z - feet.Z);
+            float lineLook = Dot(line, look), lineLine = Dot(line, line);
+            float feetLook = Dot(feet, look), feetLine = Dot(feet, line);
+
+            Vec3 nearest = Vec3.Lerp(feet, head, lineLine > 1e-8f ? -feetLine / lineLine : 0f);
+            distance = (float)Math.Sqrt(Dot(nearest, nearest));
+
+            float angle = Math.Min(AngleDeg(look, feet), AngleDeg(look, head));
+            // The angle along a line has one stationary point.
+            float denominator = lineLook * feetLine - feetLook * lineLine;
+            if (Math.Abs(denominator) > 1e-8f)
+            {
+                float t = (feetLook * feetLine - lineLook * Dot(feet, feet)) / denominator;
+                angle = Math.Min(angle, AngleDeg(look, Vec3.Lerp(feet, head, t)));
+            }
+            return angle;
+        }
+
+        // Half the width of a body, for telling a look at someone from a look past them.
+        private const float BodyRadius = 0.25f;
+
+        /// <summary>
+        /// Whether a body at this angle and distance is a better aim than the best so far. The view passing
+        /// through several bodies takes the nearest one; otherwise the one the view misses least wins.
+        /// </summary>
+        public static bool AimsBetter(float angle, float distance, float bestAngle, float bestDistance)
+        {
+            float miss = MissDeg(angle, distance), bestMiss = MissDeg(bestAngle, bestDistance);
+            return miss < bestMiss || miss == bestMiss && distance < bestDistance;
+        }
+
+        private static float MissDeg(float angle, float distance) =>
+            Math.Max(0f, angle - (float)(Math.Atan2(BodyRadius, Math.Max(0f, distance)) * 180.0 / Math.PI));
+
+        private static float Dot(in Vec3 a, in Vec3 b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
+
+        private static float AngleDeg(in Vec3 a, in Vec3 b)
+        {
+            double lengths = Math.Sqrt((double)Dot(a, a) * Dot(b, b));
+            if (!(lengths > 1e-8)) return 180f;
+            return (float)(Math.Acos(Math.Max(-1.0, Math.Min(1.0, Dot(a, b) / lengths))) * 180.0 / Math.PI);
+        }
+
         public struct FullBodyPose
         {
             /// <summary>Pelvis/model offset in meters relative to upright standing soles-on-deck baseline.</summary>

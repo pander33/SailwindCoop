@@ -15,6 +15,7 @@ Target version **0.20.0**. Host a world from the game or join a Dedicated server
 - **Postal Expansion 1.1.4–1.1.9:** the shared mail board, letters and special mail work again. Express mail and letters keep their kind for crewmates, so a crewmate can deliver a letter. Region filters no longer hide offers from others, and urgent, golden and express mail can be handed in at the port.
 - **Kemy's Furniture 1.8.1:** shared sinks, bilge pumps and shop displays work as in 1.8.0.
 - **Economy Overhaul:** a crewmate can hand in cargo while a member of the same crew with the mod leads the area.
+- **Handing money over** works right next to the other player. With two players in line, the nearer one is chosen.
 - Distant boats park when they lose their simulator. Clients discard delayed hull updates from the previous leader. Mods no longer inherit a sold boat's data when another boat takes its index.
 - Sleep completion reports the elapsed time and sleeper count to mods. Deck charts above 4,096 marks open read-only and keep the original marks.
 - Joining requires an exclusive local profile. A window without a profile leaves the first profile's avatar, name and join settings alone. Use the profile arrows to select a newly available slot. A previous session cannot overwrite the new owner's co-op save or avatar.
