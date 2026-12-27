@@ -19,6 +19,9 @@ namespace SailwindCoop.WorldServer
         {
             internal ItemRecord Source;
             internal bool Restore;
+            internal bool Reposition;
+            internal Vector3 Destination;
+            internal Quaternion DestinationRot;
             internal Guid Origin, Actor;
             internal uint Generation;
             internal string World;
@@ -201,11 +204,32 @@ namespace SailwindCoop.WorldServer
             plan=new Plan{Source=source.Clone(),Origin=origin.OperationId,Actor=actor,World=db.WorldId,
                 Epoch=db.WorldEpoch,Generation=gen,Restore=restore};reason="";return true;
         }
+        // A reposition is deliberately a restore from the existing quarantine vault.
+        // All pre-hide connections still have to reconnect; the source identity and
+        // archived fields stay immutable. No second vault or undo log is introduced.
+        internal static bool TryMovePlan(WorldDatabase db,Guid actor,uint id,Vector3 position,Quaternion rotation,out Plan plan,out string reason)
+        {
+            if(!TryPlan(db,actor,id,true,out plan,out reason))return false;
+            if(!ValidDestination(plan,position,rotation)) { reason="Destination is outside the supported placement range.";plan=null;return false; }
+            // Live unpaid purchases and sale preimages both occupy the destination.
+            var source=plan.Source;
+            bool Occupies(ItemRecord x)=>x!=null&&x.ItemId!=id&&x.VesselId==source.VesselId&&
+                (x.Placement==ItemPlacementKind.WorldShore||x.Placement==ItemPlacementKind.VesselDeck||x.Placement==ItemPlacementKind.Fixture)&&
+                (x.LocalPos-position).sqrMagnitude<.64f;
+            if(db.Items.Values.Any(x=>Occupies(x)||Occupies(x?.BeforeSale))) { reason="Destination is occupied.";plan=null;return false; }
+            plan.Reposition=true;plan.Destination=position;plan.DestinationRot=rotation;return true;
+        }
+        private static bool ValidDestination(Plan p,Vector3 position,Quaternion rotation)=>p!=null&&p.Restore&&
+            EconomyEngine.ValidSpawnPosition(position)&&SafeRot(rotation)&&(position-p.Source.LocalPos).sqrMagnitude<=64f;
         internal static ItemRecord ResultRow(Plan p)
         {
             var row=p.Source.Clone();
             row.ItemRevision+=p.Restore?2u:1u;row.LifecycleRevision+=p.Restore?2u:1u;
             row.LastLoosePose=default;
+            if(p.Reposition){
+                row.LocalPos=row.LastConfirmedPos=p.Destination;
+                row.LocalRot=row.LastConfirmedRot=p.DestinationRot;
+            }
             if(!p.Restore){
                 row.Placement=ItemPlacementKind.Tombstone;row.TombstoneReason=Hidden;
                 row.VesselId=row.LastConfirmedVesselId=Guid.Empty;
@@ -221,7 +245,7 @@ namespace SailwindCoop.WorldServer
         internal static bool SameSource(ItemRecord a,ItemRecord b)=>RowBytes(a).SequenceEqual(RowBytes(b));
         internal static bool Same(Plan a,Plan b)
         {
-            if(a.Actor!=b.Actor||a.Origin!=b.Origin||a.World!=b.World||a.Epoch!=b.Epoch||a.Restore!=b.Restore||a.Generation!=b.Generation)return false;
+            if(a.Actor!=b.Actor||a.Origin!=b.Origin||a.World!=b.World||a.Epoch!=b.Epoch||a.Restore!=b.Restore||a.Generation!=b.Generation||a.Reposition!=b.Reposition||a.Reposition&&(!a.Destination.Equals(b.Destination)||!a.DestinationRot.Equals(b.DestinationRot)))return false;
             // LastTick is bookkeeping, not a new identity, owner or pose. It can change on every
             // identical resting sample; archive the newest under-lock row on actual commit.
             var lhs=a.Source.Clone();lhs.LastTickUtcMs=b.Source.LastTickUtcMs;
@@ -242,7 +266,9 @@ namespace SailwindCoop.WorldServer
         {
             var p=r.Plan;w.Write(r.Run.ToByteArray());w.Write(r.Op.ToByteArray());w.Write(p.Actor.ToByteArray());
             w.Write(p.Origin.ToByteArray());w.Write(p.World);w.Write(p.Epoch);w.Write(p.Generation);
-            w.Write((byte)(p.Restore?1:0));WorldDatabase.WriteItem(w,p.Source,7);
+            w.Write((byte)(p.Reposition?2:p.Restore?1:0));WorldDatabase.WriteItem(w,p.Source,7);
+            if(p.Reposition){w.Write(p.Destination.x);w.Write(p.Destination.y);w.Write(p.Destination.z);
+                w.Write(p.DestinationRot.x);w.Write(p.DestinationRot.y);w.Write(p.DestinationRot.z);w.Write(p.DestinationRot.w);}
         }
         internal static Receipt ReadReceipt(BinaryReader r)
         {
@@ -250,9 +276,16 @@ namespace SailwindCoop.WorldServer
             var actor=new Guid(r.ReadBytes(16));var origin=new Guid(r.ReadBytes(16));var world=r.ReadString();
             var epoch=r.ReadUInt64();var gen=r.ReadUInt32();var kind=r.ReadByte();var source=WorldDatabase.ReadItem(r,7);
             if(!AdminWorkbenchWire.IsOperationForRun(op,run)||origin==Guid.Empty||actor==Guid.Empty||world.Length==0||world.Length>128||
-                epoch==0||kind>1||!SupportedRow(source,actor)||(source.VesselId==Guid.Empty)!=(gen==0))throw Bad();
-            return new Receipt{Run=run,Op=op,Plan=new Plan{Source=source,World=world,Epoch=epoch,Actor=actor,Origin=origin,
-                Generation=gen,Restore=kind==1}};
+                epoch==0||kind>2||!SupportedRow(source,actor)||(source.VesselId==Guid.Empty)!=(gen==0))throw Bad();
+            var plan=new Plan{Source=source,World=world,Epoch=epoch,Actor=actor,Origin=origin,
+                Generation=gen,Restore=kind!=0,Reposition=kind==2};
+            if(plan.Reposition){
+                plan.Destination=new Vector3(r.ReadSingle(),r.ReadSingle(),r.ReadSingle());
+                plan.DestinationRot=new Quaternion(r.ReadSingle(),r.ReadSingle(),r.ReadSingle(),r.ReadSingle());
+                if(!ValidDestination(plan,plan.Destination,plan.DestinationRot))throw Bad();
+            }
+            return new Receipt{Run=run,Op=op,Plan=plan}; // both old and moved restores share the same identity reservation
+
         }
     }
 
@@ -272,7 +305,9 @@ namespace SailwindCoop.WorldServer
                     receipt=previous;error="";return true;
                 }
                 if(AdminSpawnLedger.TryGet(_db,op,out _)){error="Operation ID already in the spawn ledger.";return false;}
-                if(!AdminQuarantineVault.TryPlan(_db,actor,plan.Item,plan.Restore,out var current,out error))return false;
+                AdminQuarantineVault.Plan current;
+                if(plan.Reposition ? !AdminQuarantineVault.TryMovePlan(_db,actor,plan.Item,plan.Destination,plan.DestinationRot,out current,out error)
+                    : !AdminQuarantineVault.TryPlan(_db,actor,plan.Item,plan.Restore,out current,out error))return false;
                 if(!AdminQuarantineVault.Same(plan,current)){error="Target or revision changed. Inspect it again.";return false;}
                 var candidate=new AdminQuarantineVault.Receipt{Run=run,Op=op,Plan=current};
                 var blob=AdminQuarantineVault.Append(_db,state,candidate);

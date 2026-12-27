@@ -109,11 +109,16 @@ namespace SailwindCoop.WorldServer
             if(!(state is AdminVaultPreview preview))return new AdminWorkbenchReply(AdminWorkbenchCode.Invalid,"Missing quarantine preview.");
             lock(WalTx.SyncRoot){
                 var p=preview.Plan;
+                if(req.ActionId!=(p.Reposition?AdminObjectEditWire.Move:p.Restore?AdminQuarantineWire.Restore:AdminQuarantineWire.Hide))
+                    return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Preview action changed.");
                 if(AdminQuarantineVault.TryReceipt(Database,req.OperationId,out var prior))return QuarantineReceipt(actor,req,prior);
                 if(actor.Routing.BubbleId!=preview.Bubble||actor.Routing.BubbleEpoch!=preview.Epoch)
                     return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Simulation scope changed. Inspect again.");
                 if(!EligibleQuarantineScope(actor,p,out var e))return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,e);
-                if(!AdminQuarantineVault.TryPlan(Database,actor.PlayerId,p.Item,p.Restore,out var live,out e)||!AdminQuarantineVault.Same(live,p))
+                if(p.Reposition&&!EligibleEditorDestination(actor,p,out e))return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,e);
+                AdminQuarantineVault.Plan live;
+                if((p.Reposition ? !AdminQuarantineVault.TryMovePlan(Database,actor.PlayerId,p.Item,p.Destination,p.DestinationRot,out live,out e)
+                    : !AdminQuarantineVault.TryPlan(Database,actor.PlayerId,p.Item,p.Restore,out live,out e))||!AdminQuarantineVault.Same(live,p))
                     return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,string.IsNullOrEmpty(e)?"Target changed. Inspect again.":e);
                 if(!Wal.CanWriteDurableFeature(AdminQuarantineVault.Features))
                     Checkpoints.FenceOptionalFeature(Database,AdminQuarantineVault.Features);
@@ -141,7 +146,7 @@ namespace SailwindCoop.WorldServer
         }
         private static AdminWorkbenchReply QuarantineReceipt(WorldClientSession actor,AdminWorkbenchRequest req,AdminQuarantineVault.Receipt r)
         {
-            if(r.Actor!=actor.PlayerId||r.Run!=req.RunId||req.ActionId!=(r.Restore?AdminQuarantineWire.Restore:AdminQuarantineWire.Hide))
+            if(r.Actor!=actor.PlayerId||r.Run!=req.RunId||req.ActionId!=(r.Plan.Reposition?AdminObjectEditWire.Move:r.Restore?AdminQuarantineWire.Restore:AdminQuarantineWire.Hide))
                 return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Receipt identity or action mismatch.");
             return new AdminWorkbenchReply(AdminWorkbenchCode.Applied,(r.Restore?"Restored":"Quarantined")+" #"+r.Item+
                 " | rev "+r.Plan.Floor+". Durable receipt; inspect the world to verify projection.",
