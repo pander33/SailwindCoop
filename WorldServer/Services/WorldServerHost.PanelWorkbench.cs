@@ -62,6 +62,7 @@ namespace SailwindCoop.WorldServer
             caps.Add("workbench.map.v1");
             caps.Add("workbench.environment.v1");
             caps.Add("workbench.receipts.v1");
+            if(PanelInspectWorld(out _))caps.Add("workbench.inspect.v2");
         }
 
         private void EnsurePanelWorkbenchRun()
@@ -176,6 +177,8 @@ namespace SailwindCoop.WorldServer
                     if (action == "map" && PanelFields(request, "action", "kind", "offset", "limit") && PanelText(request, "kind", out string kind))
                         lock (WalTx.SyncRoot) return PanelWorkbenchAvailable ? PanelWorkbenchMap(kind, offset, limit) : PanelWorkbenchError("busy");
                     return PanelWorkbenchError("invalid");
+                case "inspect":
+                    return RunPanelInspect(request);
                 case "preview":
                 case "apply":
                     return RunPanelWorkbenchMutation(request, mode == "preview", now);
@@ -242,6 +245,7 @@ namespace SailwindCoop.WorldServer
             var rows = new List<Row>(limit);
             int total = 0;
             long now = Math.Max(0, CurrentLogicMs());
+            bool inspect=PanelInspectWorld(out Guid inspectWorld);
             bool InPage() { int index = total++; return index >= offset && rows.Count < limit; }
             switch (kind)
             {
@@ -254,6 +258,7 @@ namespace SailwindCoop.WorldServer
                             s.MirrorPoseBubble == s.Routing.BubbleId && s.MirrorPoseEpoch == s.Routing.BubbleEpoch && s.Routing.BubbleId != 0;
                         Row row = PanelMapRow(kind, s.PlayerId.ToString("N"), s.PlayerName, s.Routing.RealPos, live, s.Routing.BubbleId, s.Routing.BubbleEpoch);
                         row["netId"] = s.NetId;
+                        if(inspect)AddPanelTarget(row,PanelPlayerTarget(inspectWorld,s));
                         rows.Add(row);
                     }
                     break;
@@ -269,6 +274,7 @@ namespace SailwindCoop.WorldServer
                             "Vessel #" + vessel.BoatIndex : vessel.CustomName, vessel.RealPos, live, vessel.AssignedBubbleId, epoch);
                         row["boat"] = vessel.BoatIndex;
                         row["generation"] = vessel.Generation;
+                        if(inspect)AddPanelTarget(row,PanelVesselTarget(inspectWorld,vessel));
                         rows.Add(row);
                     }
                     break;
@@ -281,6 +287,7 @@ namespace SailwindCoop.WorldServer
                             bubble.Centroid, true, bubble.BubbleId, bubble.BubbleEpoch);
                         row["leader"] = bubble.LeaderNetId;
                         row["count"] = bubble.MemberNetIds.Count;
+                        if(inspect)AddPanelTarget(row,PanelBubbleTarget(inspectWorld,bubble));
                         rows.Add(row);
                     }
                     break;
