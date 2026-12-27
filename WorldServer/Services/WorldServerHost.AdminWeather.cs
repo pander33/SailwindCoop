@@ -158,7 +158,7 @@ namespace SailwindCoop.WorldServer
             return new AdminWorkbenchPrepared(new AdminWorkbenchReply(AdminWorkbenchCode.Prepared,
                 storm ? "Move the nearest existing native storm to your position (bubble #"+plan.Bubble+"). "+
                 "This is a one-off native storm request, not a rain preset or a reversible weather override." :
-                "Set initial east wind vector "+target.x+" in bubble #"+plan.Bubble+
+                "Set initial wind toward east (vector "+target.x+") in bubble #"+plan.Bubble+
                 ". Native weather will evolve immediately; this does not hold a steady breeze."),
                 new AdminStormDirectivePlan { Scope=plan, Kind=kind, Target=storm?plan.Position:target,
                     Action=storm?AdminWeatherWire.VerifiedStorm:AdminWeatherWire.WindSeed,

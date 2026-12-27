@@ -312,9 +312,9 @@ namespace SailwindCoop.Runtime
                     () => PrepareAdminEnvironment(AdminWeatherWire.VerifiedStorm), weather.VerifiedStormAvailable));
             if (_coop.Dedicated?.AdminWorkbench?.HasAction(AdminWeatherWire.WindSeed) == true)
             {
-                rows.Add(AdminEntry("Initial east wind 6 (LAB)", AdminWeatherWire.WindSeed,
+                rows.Add(AdminEntry("Initial wind toward east 6 (LAB)", AdminWeatherWire.WindSeed,
                     () => PrepareAdminEnvironment(AdminWeatherWire.WindSeed,new byte[]{1}),weather.VerifiedStormAvailable));
-                rows.Add(AdminEntry("Initial east wind 12 (LAB)", AdminWeatherWire.WindSeed,
+                rows.Add(AdminEntry("Initial wind toward east 12 (LAB)", AdminWeatherWire.WindSeed,
                     () => PrepareAdminEnvironment(AdminWeatherWire.WindSeed,new byte[]{2}),weather.VerifiedStormAvailable));
             }
             var text = new StringBuilder("Your bubble #").Append(weather.Bubble).Append(" / epoch ").Append(weather.Epoch)
