@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Collections.Generic;
 using SailwindCoop.Net;
 using UnityEngine;
 
@@ -17,8 +18,9 @@ namespace SailwindCoop.WorldServer
         partial void RegisterAdminObjectEdit(AdminWorkbenchRegistry registry)
         {
             registry.AddRead(AdminObjectEditWire.Inspect, InspectEditorTarget);
+            registry.AddRead(AdminObjectEditWire.Surface,SubmitEditorSurface,AdminWorkbenchRole.Tester,labOnly:true);
             registry.AddWrite(AdminObjectEditWire.Move,true,PrepareEditorMove,ApplyAdminQuarantine,StatusAdminQuarantine,AdminWorkbenchRole.Tester);
-            registry.AddWrite(AdminObjectEditWire.Duplicate,true,PrepareEditorDuplicate,ApplyEditorDuplicate,StatusAdminItemSpawn,AdminWorkbenchRole.Tester);
+            registry.AddWrite(AdminObjectEditWire.Duplicate,true,PrepareEditorDuplicate,ApplyEditorDuplicate,StatusEditorDuplicate,AdminWorkbenchRole.Tester);
         }
         private AdminTargetRef EditorTarget(WorldClientSession actor,AdminQuarantineVault.Plan p)
         {
@@ -28,7 +30,7 @@ namespace SailwindCoop.WorldServer
             return new AdminTargetRef(AdminTargetKind.Item,Guid.Parse(Database.WorldId),Database.WorldEpoch,
                 numericId:row.ItemId,prefabIndex:p.Source.PrefabIndex,boatIndex:vessel?.BoatIndex??0,
                 revision:row.ItemRevision,lifecycleRevision:row.LifecycleRevision,vesselId:p.Source.VesselId,generation:p.Generation,
-                bubbleId:actor.Routing.BubbleId,bubbleEpoch:actor.Routing.BubbleEpoch,leaderNetId:bubble?.LeaderNetId??0);
+                bubbleId:actor.Routing.BubbleId,bubbleEpoch:actor.Routing.BubbleEpoch,leaderNetId:bubble?.LeaderNetId??0,poseEpoch:actor.PlayerPoseEpoch);
         }
         private AdminWorkbenchReply InspectEditorTarget(WorldClientSession actor,AdminWorkbenchRequest req)
         {
@@ -60,6 +62,56 @@ namespace SailwindCoop.WorldServer
                 !TryAdminSpawnAnchor(actor,out _,out _,out var anchor,out _)||(anchor-p.Destination).sqrMagnitude>16f*16f)return false;
             e="";return true;
         }
+        private sealed class EditorSurfaceWitness
+        {
+            internal AdminObjectEditWire.Challenge Challenge;
+            internal WorldClientSession Actor;
+            internal uint Subscription,PoseEpoch;
+            internal ScopedJoinKey Join;
+            internal long Until,ProvenUntil;
+            internal bool Proved,Consumed;
+            internal AdminQuarantineVault.Plan Plan;
+        }
+        // Bounded transient validation only, never persisted or exposed as history.
+        private readonly Dictionary<Guid,EditorSurfaceWitness> _editorWitnesses=new Dictionary<Guid,EditorSurfaceWitness>();
+        private void SweepEditorWitnesses()
+        {
+            foreach(var pair in _editorWitnesses.Where(x=>x.Value.Consumed||ClockMs>x.Value.Until||
+                !_sessionsById.TryGetValue(x.Value.Actor.SessionId,out var now)||!ReferenceEquals(now,x.Value.Actor)).ToArray())_editorWitnesses.Remove(pair.Key);
+        }
+        private bool EditorWitnessCurrent(WorldClientSession actor,EditorSurfaceWitness w)
+        {
+            return w!=null&&!w.Consumed&&ClockMs<=w.Until&&ReferenceEquals(w.Actor,actor)&&actor.SubscriptionId==w.Subscription&&
+                actor.PlayerPoseEpoch==w.PoseEpoch&&actor.ScopedJoin.Equals(w.Join)&&EditorRefMatches(actor,w.Plan,w.Challenge.Pose.Target)&&
+                EligibleEditorDestination(actor,w.Plan,out _);
+        }
+        internal AdminWorkbenchReply SubmitEditorSurface(WorldClientSession actor,AdminWorkbenchRequest req)
+        {
+            if(!AdminObjectEditWire.ReadProof(req.Payload,out var proof)||proof.Challenge.Run!=req.RunId)
+                return new AdminWorkbenchReply(AdminWorkbenchCode.Invalid,"Invalid geometry witness.");
+            lock(WalTx.SyncRoot){
+                SweepEditorWitnesses();
+                if(!_editorWitnesses.TryGetValue(proof.Challenge.Nonce,out var w)||w.Proved||!EditorWitnessCurrent(actor,w)||
+                    !AdminObjectEditWire.EncodeChallenge(w.Challenge).SequenceEqual(AdminObjectEditWire.EncodeChallenge(proof.Challenge)))
+                    return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Geometry challenge expired or does not match the current leader and target.");
+                var p=w.Plan;
+                if(proof.Support!=(p.Source.VesselId==Guid.Empty?1:2)||!EconomyEngine.ValidSpawnPosition(proof.Hit)||
+                    (proof.Hit-p.Destination).sqrMagnitude>9f||proof.Normal.y<.7f||
+                    p.Source.VesselId==Guid.Empty&&(!WorldPortCatalog.FindNearestPort(proof.Hit,out _,out float d)||d>300f))
+                    return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Supporting surface does not match the destination frame.");
+                if(!AdminQuarantineVault.TryMovePlan(Database,actor.PlayerId,p.Item,p.Destination,p.DestinationRot,out var live,out _)||!AdminQuarantineVault.Same(live,p))
+                    return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Target or placement changed during the surface check.");
+                w.Proved=true;w.ProvenUntil=Math.Min(w.Until,ClockMs+2500);
+                return new AdminWorkbenchReply(AdminWorkbenchCode.Ok,"Current leader confirmed support and clearance.",AdminObjectEditWire.EncodeChallenge(w.Challenge));
+            }
+        }
+        private bool ConsumeEditorSurface(WorldClientSession actor,AdminVaultPreview preview,AdminWorkbenchRequest req)
+        {
+            var w=preview.Witness;
+            if(w==null||!w.Proved||ClockMs>w.ProvenUntil||w.Challenge.Run!=req.RunId||w.Challenge.Operation!=req.OperationId||
+                !_editorWitnesses.TryGetValue(w.Challenge.Nonce,out var registered)||!ReferenceEquals(registered,w)||!EditorWitnessCurrent(actor,w))return false;
+            w.Consumed=true;_editorWitnesses.Remove(w.Challenge.Nonce);return true;
+        }
         internal AdminWorkbenchPrepared PrepareEditorMove(WorldClientSession actor,AdminWorkbenchRequest req)
         {
             if(!AdminObjectEditWire.Read(req.Payload,out var input)||!input.Hidden||!input.Target.MatchesWorld(Database.WorldId,Database.WorldEpoch))
@@ -70,9 +122,14 @@ namespace SailwindCoop.WorldServer
                 if(!AdminQuarantineVault.TryMovePlan(Database,actor.PlayerId,input.Target.NumericId,input.Position,input.Rotation,out var p,out var e)||
                     !EditorRefMatches(actor,p,input.Target)||!EligibleEditorDestination(actor,p,out e))
                     return RejectSpawn(AdminWorkbenchCode.Conflict,string.IsNullOrEmpty(e)?"Target changed. Inspect again.":e);
+                SweepEditorWitnesses();if(_editorWitnesses.Count>=64)return RejectSpawn(AdminWorkbenchCode.Expired,"Too many open surface checks. Try again shortly.");
+                var challenge=new AdminObjectEditWire.Challenge(input,req.RunId,req.OperationId,Guid.NewGuid());
+                var witness=new EditorSurfaceWitness{Challenge=challenge,Actor=actor,Subscription=actor.SubscriptionId,Join=actor.ScopedJoin,
+                    PoseEpoch=actor.PlayerPoseEpoch,Plan=p,Until=ClockMs+15000};
+                _editorWitnesses.Add(challenge.Nonce,witness);
                 return new AdminWorkbenchPrepared(new AdminWorkbenchReply(AdminWorkbenchCode.Prepared,
-                    "Restore same ID at the selected pose. Canonical placement checked; inspect physical result.",req.Payload),
-                    new AdminVaultPreview{Plan=p,Bubble=actor.Routing.BubbleId,Epoch=actor.Routing.BubbleEpoch});
+                    "Restore same ID at the selected pose. Confirm the native surface within 15 seconds.",AdminObjectEditWire.EncodeChallenge(challenge)),
+                    new AdminVaultPreview{Plan=p,Bubble=actor.Routing.BubbleId,Epoch=actor.Routing.BubbleEpoch,Witness=witness});
             }
         }
         internal AdminWorkbenchPrepared PrepareEditorDuplicate(WorldClientSession actor,AdminWorkbenchRequest req)
@@ -90,7 +147,7 @@ namespace SailwindCoop.WorldServer
                 var prep=PrepareAdminItemSpawn(actor,spawnReq);
                 if(prep.Reply.Code!=AdminWorkbenchCode.Prepared)return prep;
                 return new AdminWorkbenchPrepared(new AdminWorkbenchReply(AdminWorkbenchCode.Prepared,
-                    "Create one fresh personal item with factory defaults near you. The source remains unchanged.",prep.Reply.Payload),
+                    "Create one fresh personal item with factory defaults near you. The source remains unchanged.",AdminObjectEditWire.EncodeDuplicatePreview(t,prep.Reply.Payload)),
                     new AdminDuplicatePreview{Source=source,SpawnRequest=spawnReq,SpawnState=prep.State,Target=t});
             }
         }
@@ -98,11 +155,23 @@ namespace SailwindCoop.WorldServer
         {
             if(!(state is AdminDuplicatePreview p))return new AdminWorkbenchReply(AdminWorkbenchCode.Invalid,"Missing duplicate preview.");
             lock(WalTx.SyncRoot){
-                if(AdminSpawnLedger.TryGet(Database,req.OperationId,out _))return StatusAdminItemSpawn(actor,req);
+                if(AdminSpawnLedger.TryGet(Database,req.OperationId,out _))return StatusEditorDuplicate(actor,req);
                 if(!AdminQuarantineVault.TryPlan(Database,actor.PlayerId,p.Source.Item,false,out var live,out var e)||
                     !AdminQuarantineVault.Same(live,p.Source)||!EditorRefMatches(actor,live,p.Target)||!EligibleQuarantineScope(actor,live,out e))
                     return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,string.IsNullOrEmpty(e)?"Source changed. Inspect again.":e);
                 return ApplyAdminItemSpawn(actor,p.SpawnRequest,p.SpawnState);
+            }
+        }
+        private AdminWorkbenchReply StatusEditorDuplicate(WorldClientSession actor,AdminWorkbenchRequest req)
+        {
+            lock(WalTx.SyncRoot){
+                if(!AdminSpawnLedger.TryGet(Database,req.OperationId,out var receipt))
+                    return new AdminWorkbenchReply(AdminWorkbenchCode.Unknown,"No durable factory receipt; do not retry blindly.");
+                if(receipt.Actor!=actor.PlayerId||receipt.RunId!=req.RunId)
+                    return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Operation identity conflict.");
+                // The old A2 durable receipt has no action discriminator. Never label
+                // it an Applied duplicate. Exact IDs identify only a factory transaction.
+                return new AdminWorkbenchReply(AdminWorkbenchCode.Unknown,"A factory receipt exists, but its original action is not recorded. Inspect the returned item ID.",AdminSpawnWire.EncodeIds(receipt.Ids));
             }
         }
     }

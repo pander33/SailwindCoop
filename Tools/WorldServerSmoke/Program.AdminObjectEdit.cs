@@ -37,11 +37,15 @@ internal static partial class Program
             SendModWireMsg(host,212,AdminWorkbenchWire.PackRequest(new AdminWorkbenchRequest{RequestId=Guid.NewGuid(),Phase=AdminWorkbenchPhase.Discover}));
             var envelope=transport.Sent.Select(x=>x.Msg).OfType<WorldAdminEnvelopeMsg>().Single(m=>m.SubType==AdminWorkbenchWire.ReplySubtype);
             Assert(AdminWorkbenchWire.TryReadReply(envelope,out var grant)&&grant.Actions.Contains(AdminObjectEditWire.Inspect)&&
-                !grant.Actions.Contains(AdminObjectEditWire.Move)&&!grant.Actions.Contains(AdminObjectEditWire.Duplicate),"ordinary world's Discover exposed LAB writes or omitted typed inspection");
+                !grant.Actions.Contains(AdminObjectEditWire.Move)&&!grant.Actions.Contains(AdminObjectEditWire.Duplicate)&&!grant.Actions.Contains(AdminObjectEditWire.Surface),"ordinary world's Discover exposed LAB writes or omitted typed inspection");
             var item=db.Items[id];var next=db.NextItemId;var count=db.Items.Count;
             var bubble=host.Clusterer.CurrentBubbles[actor.Routing.BubbleId];
             var reference=new AdminTargetRef(AdminTargetKind.Item,Guid.Parse(db.WorldId),db.WorldEpoch,numericId:id,prefabIndex:166,
+                revision:item.ItemRevision,lifecycleRevision:item.LifecycleRevision,bubbleId:actor.Routing.BubbleId,bubbleEpoch:actor.Routing.BubbleEpoch,leaderNetId:bubble.LeaderNetId,poseEpoch:actor.PlayerPoseEpoch);
+            var wrongItem=new AdminTargetRef(AdminTargetKind.Item,Guid.Parse(db.WorldId),db.WorldEpoch,numericId:id+1,prefabIndex:166,
                 revision:item.ItemRevision,lifecycleRevision:item.LifecycleRevision,bubbleId:actor.Routing.BubbleId,bubbleEpoch:actor.Routing.BubbleEpoch,leaderNetId:bubble.LeaderNetId);
+            Assert(AdminObjectEditWire.MatchesMoveInspection(reference,new AdminObjectEditWire.Pose(reference,source,rot,true))&&
+                !AdminObjectEditWire.MatchesMoveInspection(reference,new AdminObjectEditWire.Pose(wrongItem,source,rot,true)),"uncertain receipt may only be acknowledged after authoritative read of exact same item");
             AdminWorkbenchRequest Req(Vector3 p)=>new AdminWorkbenchRequest{ActionId=AdminObjectEditWire.Move,RunId=run,
                 OperationId=AdminWorkbenchWire.NewOperationId(run),Payload=AdminObjectEditWire.Encode(new AdminObjectEditWire.Pose(reference,p,rot,true))};
             var request=Req(dest);
@@ -50,11 +54,41 @@ internal static partial class Program
             var prepared=host.PrepareEditorMove(actor,request);
             Assert(prepared.Reply.Code==AdminWorkbenchCode.Prepared,"move preview: "+prepared.Reply.Message);
             Assert(db.NextItemId==next&&db.Items.Count==count&&AdminQuarantineVault.Contains(db,id),"preview mutated item");
+            Assert(host.ApplyAdminQuarantine(actor,request,prepared.State).Code==AdminWorkbenchCode.Conflict&&AdminQuarantineVault.Contains(db,id),"bare destination without a fresh native support witness was applied");
+            AdminObjectEditWire.Challenge ReadChallenge(AdminWorkbenchPrepared preview){
+                Assert(AdminObjectEditWire.ReadChallenge(preview.Reply.Payload,out var ch),"missing exact surface challenge: "+preview.Reply.Code+" / "+preview.Reply.Message);return ch;
+            }
+            AdminWorkbenchReply Prove(WorldClientSession current,AdminObjectEditWire.Challenge ch)=>host.SubmitEditorSurface(current,new AdminWorkbenchRequest{
+                ActionId=AdminObjectEditWire.Surface,RunId=ch.Run,Payload=AdminObjectEditWire.EncodeProof(new AdminObjectEditWire.SurfaceProof(ch,1,ch.Pose.Position-Vector3.up*.3f,Vector3.up))});
+            // A destination, nonce or actor pose epoch different from the prepared
+            // challenge must never authorize the commit.
+            var challenge=ReadChallenge(prepared);
+            Assert(AdminObjectEditWire.MatchesMovePreview(prepared.Reply.Payload,request.Payload,request.RunId,request.OperationId,out _)&&
+                !AdminObjectEditWire.MatchesMovePreview(prepared.Reply.Payload,Req(dest+Vector3.right).Payload,request.RunId,request.OperationId,out _)&&
+                !AdminObjectEditWire.MatchesMovePreview(prepared.Reply.Payload,request.Payload,request.RunId,Guid.NewGuid(),out _),"late or changed move preview accepted");
+            Assert(Prove(actor,new AdminObjectEditWire.Challenge(challenge.Pose,challenge.Run,challenge.Operation,Guid.NewGuid())).Code==AdminWorkbenchCode.Conflict,"forged nonce accepted");
+            Assert(Prove(actor,new AdminObjectEditWire.Challenge(new AdminObjectEditWire.Pose(challenge.Pose.Target,dest+Vector3.right,rot,true),challenge.Run,challenge.Operation,challenge.Nonce)).Code==AdminWorkbenchCode.Conflict,"wrong pose accepted");
+            uint actualLeader=bubble.LeaderNetId;bubble.LeaderNetId=actualLeader+1;
+            Assert(Prove(actor,challenge).Code==AdminWorkbenchCode.Conflict,"authenticated former leader proof accepted");bubble.LeaderNetId=actualLeader;
+            uint previousEpoch=actor.PlayerPoseEpoch;actor.PlayerPoseEpoch++;
+            Assert(Prove(actor,challenge).Code==AdminWorkbenchCode.Conflict,"stale pose epoch accepted");actor.PlayerPoseEpoch=previousEpoch; // restore fixture state, never production logic
+            reference=new AdminTargetRef(AdminTargetKind.Item,Guid.Parse(db.WorldId),db.WorldEpoch,numericId:id,prefabIndex:166,
+                revision:item.ItemRevision,lifecycleRevision:item.LifecycleRevision,bubbleId:actor.Routing.BubbleId,bubbleEpoch:actor.Routing.BubbleEpoch,leaderNetId:bubble.LeaderNetId,poseEpoch:actor.PlayerPoseEpoch);
+            request=Req(dest);prepared=host.PrepareEditorMove(actor,request);challenge=ReadChallenge(prepared);
+            Assert(Prove(actor,challenge).Code==AdminWorkbenchCode.Ok&&Prove(actor,challenge).Code==AdminWorkbenchCode.Conflict,"fresh proof must be accepted exactly once");
+            System.Threading.Thread.Sleep(2600); // real monotonic native-proof deadline, not simulation/game time
+            host.Tick(host.ClockMs+500L);SendModWireMsg(host,212,new PlayerStateMsg{NetId=net,Frame=CoordFrame.World,Pos=pos,Rot=Quaternion.identity});host.Tick(host.ClockMs+550L);
+            bubble=host.Clusterer.CurrentBubbles[actor.Routing.BubbleId];reference=new AdminTargetRef(AdminTargetKind.Item,Guid.Parse(db.WorldId),db.WorldEpoch,numericId:id,prefabIndex:166,revision:item.ItemRevision,lifecycleRevision:item.LifecycleRevision,bubbleId:actor.Routing.BubbleId,bubbleEpoch:actor.Routing.BubbleEpoch,leaderNetId:bubble.LeaderNetId,poseEpoch:actor.PlayerPoseEpoch);
+            Assert(host.ApplyAdminQuarantine(actor,request,prepared.State).Code==AdminWorkbenchCode.Conflict&&AdminQuarantineVault.Contains(db,id),"expired geometry proof applied");
+            request=Req(dest);prepared=host.PrepareEditorMove(actor,request);
+            Assert(Prove(actor,ReadChallenge(prepared)).Code==AdminWorkbenchCode.Ok,"renewed proof after expiry");
             var pending=new ItemRecord{ItemId=db.AllocateItemId(),PrefabIndex=80,Placement=ItemPlacementKind.WorldShore,LocalPos=dest};
             var pendingSale=pending.Clone();pendingSale.Placement=ItemPlacementKind.Tombstone;pendingSale.BeforeSale=pending;
             db.Items.Add(pendingSale.ItemId,pendingSale);transport.Sent.Clear();
             Assert(host.ApplyAdminQuarantine(actor,request,prepared.State).Code==AdminWorkbenchCode.Conflict&&AdminQuarantineVault.Contains(db,id)&&transport.Sent.Count==0,
                 "sale preimage intersected destination");db.Items.Remove(pendingSale.ItemId);
+            request=Req(dest);prepared=host.PrepareEditorMove(actor,request);
+            Assert(Prove(actor,ReadChallenge(prepared)).Code==AdminWorkbenchCode.Ok,"renewed proof");
             var result=host.ApplyAdminQuarantine(actor,request,prepared.State);
             Assert(result.Code==AdminWorkbenchCode.Applied,"restore move: "+result.Message);
             var after=db.Items[id];Assert(!AdminQuarantineVault.Contains(db,id)&&after.LocalPos.Equals(dest)&&after.LocalRot.Equals(rot)&&
@@ -69,7 +103,7 @@ internal static partial class Program
             // Duplicate never clones the source's remaining amount, and an unchanged
             // semantic revision does not let a stale source position pass Apply.
             var liveRef=new AdminTargetRef(AdminTargetKind.Item,Guid.Parse(db.WorldId),db.WorldEpoch,numericId:id,prefabIndex:166,
-                revision:after.ItemRevision,lifecycleRevision:after.LifecycleRevision,bubbleId:actor.Routing.BubbleId,bubbleEpoch:actor.Routing.BubbleEpoch,leaderNetId:bubble.LeaderNetId);
+                revision:after.ItemRevision,lifecycleRevision:after.LifecycleRevision,bubbleId:actor.Routing.BubbleId,bubbleEpoch:actor.Routing.BubbleEpoch,leaderNetId:bubble.LeaderNetId,poseEpoch:actor.PlayerPoseEpoch);
             AdminWorkbenchRequest Duplicate()=>new AdminWorkbenchRequest{ActionId=AdminObjectEditWire.Duplicate,RunId=run,
                 OperationId=AdminWorkbenchWire.NewOperationId(run),Payload=liveRef.Encode()};
             after.Amount=12;var dup=Duplicate();var dupPreview=host.PrepareEditorDuplicate(actor,dup);
@@ -78,10 +112,12 @@ internal static partial class Program
             Assert(host.ApplyEditorDuplicate(actor,dup,dupPreview.State).Code==AdminWorkbenchCode.Conflict&&db.Items.Count==count,"unchanged-revision pose drift duplicated source");
             after.LocalPos=dest;dup=Duplicate();dupPreview=host.PrepareEditorDuplicate(actor,dup);
             Assert(dupPreview.Reply.Code==AdminWorkbenchCode.Prepared,"fresh duplicate preview: "+dupPreview.Reply.Message);
+            Assert(AdminObjectEditWire.ReadDuplicatePreview(dupPreview.Reply.Payload,out var duplicateTarget,out var factoryPreview)&&duplicateTarget.Encode().SequenceEqual(dup.Payload)&&factoryPreview.Owner==AdminSpawnOwner.Personal,"duplicate preview must bind source, factory owner and exact frame");
+            Assert(AdminObjectEditWire.MatchesDuplicatePreview(dupPreview.Reply.Payload,dup.Payload,out _)&&!AdminObjectEditWire.MatchesDuplicatePreview(dupPreview.Reply.Payload,reference.Encode(),out _),"stale selected duplicate target accepted");
             var dupResult=host.ApplyEditorDuplicate(actor,dup,dupPreview.State);
             Assert(dupResult.Code==AdminWorkbenchCode.Applied&&AdminSpawnWire.TryReadIds(dupResult.Payload,out var ids)&&ids.Length==1&&ids[0]!=id&&
                 db.Items[ids[0]].Amount==200&&after.Amount==12&&db.Items.Count==count+1,"duplicate copied source state or ID");
-            Assert(host.ApplyEditorDuplicate(actor,dup,dupPreview.State).Code==AdminWorkbenchCode.Applied&&db.Items.Count==count+1,"duplicate applied twice");
+            Assert(host.ApplyEditorDuplicate(actor,dup,dupPreview.State).Code==AdminWorkbenchCode.Unknown&&db.Items.Count==count+1,"action-blind durable factory receipt mislabeled or duplicate applied twice");
             // Persist the test source's actual original value for the later WAL replay
             // assertion; the deliberate runtime-only scalar variation is discarded.
             after.Amount=200;
@@ -97,7 +133,7 @@ internal static partial class Program
             AdminWorkbenchRequest NewMove(WorldClientSession current){
                 var b=host.Clusterer.CurrentBubbles[current.Routing.BubbleId];
                 var target=new AdminTargetRef(AdminTargetKind.Item,Guid.Parse(db.WorldId),db.WorldEpoch,numericId:id,prefabIndex:166,
-                    revision:hidden.ItemRevision,lifecycleRevision:hidden.LifecycleRevision,bubbleId:current.Routing.BubbleId,bubbleEpoch:current.Routing.BubbleEpoch,leaderNetId:b.LeaderNetId);
+                    revision:hidden.ItemRevision,lifecycleRevision:hidden.LifecycleRevision,bubbleId:current.Routing.BubbleId,bubbleEpoch:current.Routing.BubbleEpoch,leaderNetId:b.LeaderNetId,poseEpoch:current.PlayerPoseEpoch);
                 return new AdminWorkbenchRequest{ActionId=AdminObjectEditWire.Move,RunId=run,OperationId=AdminWorkbenchWire.NewOperationId(run),
                     Payload=AdminObjectEditWire.Encode(new AdminObjectEditWire.Pose(target,movedAgain,rot,true))};
             }
@@ -110,6 +146,7 @@ internal static partial class Program
             SendModWireMsg(host,213,new PlayerStateMsg{NetId=net,Frame=CoordFrame.World,Pos=pos,Rot=Quaternion.identity});host.Tick(host.ClockMs+500L);
             var reqAgain=NewMove(actor);var previewAgain=host.PrepareEditorMove(actor,reqAgain);
             Assert(previewAgain.Reply.Code==AdminWorkbenchCode.Prepared,"restore after reconnect: "+previewAgain.Reply.Message);
+            Assert(Prove(actor,ReadChallenge(previewAgain)).Code==AdminWorkbenchCode.Ok,"new leader proof after reconnect");
             Assert(host.ApplyAdminQuarantine(actor,reqAgain,previewAgain.State).Code==AdminWorkbenchCode.Applied&&db.Items[id].LocalPos.Equals(movedAgain),"move after reconnect failed");
             dest=movedAgain;
             host.SimulateCrashDispose();

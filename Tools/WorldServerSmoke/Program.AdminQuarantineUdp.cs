@@ -229,6 +229,44 @@ internal static partial class Program
                 Assert(AdminLabFence.IsLab(required)&&(required&AdminQuarantineVault.Features)==AdminQuarantineVault.Features&&
                     DurableWorldLayout.Decode(CheckpointWriter.ReadVerifiedDurableCommandMarker(worldDir))==required,
                     "verified physical AWQ and LAB stamps coexist");
+                // Move has a separate scoped challenge. Test it through the real
+                // signed UDP path with two peers, not merely the headless reducer.
+                Assert(grant.Actions.Contains(AdminObjectEditWire.Move)&&grant.Actions.Contains(AdminObjectEditWire.Surface),"LAB editor capability");
+                Pose(owner);Mutate(owner,run,AdminQuarantineWire.Hide,Target(false),out _);
+                uint secondFloor=db.Items[id].ItemRevision;
+                Leave(guest);Leave(owner);owner=New(ownerIdentity);Join(owner,"Owner for moved restore");Pose(owner);
+                guest=New(guestIdentity);Join(guest,"Guest for moved restore");Pose(guest);Pose(owner);
+                CheckHiddenBootstrap(owner,id,secondFloor);CheckHiddenBootstrap(guest,id,secondFloor);
+                var inspection=Request(owner,new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Query,ActionId=AdminObjectEditWire.Inspect,RunId=run,Payload=BitConverter.GetBytes(id)});
+                Code(inspection,AdminWorkbenchCode.Ok,"typed editor selection");
+                Assert(AdminObjectEditWire.Read(inspection.Payload,out var selected)&&selected.Hidden&&selected.Target.LeaderNetId==owner.AssignedNetId,"editor must be current authority");
+                var moved=selected.Position+new Vector3(1.25f,0,0);
+                var newPose=new AdminObjectEditWire.Pose(selected.Target,moved,selected.Rotation,true);
+                AdminWorkbenchRequest Move()=>new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Prepare,ActionId=AdminObjectEditWire.Move,RunId=run,
+                    OperationId=AdminWorkbenchWire.NewOperationId(run),Payload=AdminObjectEditWire.Encode(newPose)};
+                var bare=Move();var barePreview=Request(owner,bare);Code(barePreview,AdminWorkbenchCode.Prepared,"bare move preview");
+                bare.Phase=AdminWorkbenchPhase.Apply;bare.PreviewId=barePreview.PreviewId;bare.Payload=Array.Empty<byte>();
+                Code(Request(owner,bare),AdminWorkbenchCode.Conflict,"bare signed Apply cannot move item");
+                Assert(AdminQuarantineVault.Contains(db,id),"bare move changed hidden item");
+                var move=Move();var movePreview=Request(owner,move);Code(movePreview,AdminWorkbenchCode.Prepared,"fresh move preview");
+                Assert(AdminObjectEditWire.ReadChallenge(movePreview.Payload,out var ch)&&ch.Operation==move.OperationId&&ch.Run==run&&AdminObjectEditWire.Encode(ch.Pose).SequenceEqual(move.Payload),"exact frozen move challenge");
+                AdminWorkbenchRequest Proof(AdminObjectEditWire.Challenge c)=>new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Query,ActionId=AdminObjectEditWire.Surface,RunId=run,
+                    Payload=AdminObjectEditWire.EncodeProof(new AdminObjectEditWire.SurfaceProof(c,1,moved-Vector3.up*.3f,Vector3.up))};
+                Code(Request(guest,Proof(ch)),AdminWorkbenchCode.Denied,"wrong signed peer cannot prove support");
+                Code(Request(owner,Proof(new AdminObjectEditWire.Challenge(newPose,run,move.OperationId,Guid.NewGuid()))),AdminWorkbenchCode.Conflict,"forged surface nonce");
+                Code(Request(owner,Proof(ch)),AdminWorkbenchCode.Ok,"current signed leader's support evidence");
+                Code(Request(owner,Proof(ch)),AdminWorkbenchCode.Conflict,"proof is one-use");
+                move.Phase=AdminWorkbenchPhase.Apply;move.PreviewId=movePreview.PreviewId;move.Payload=Array.Empty<byte>();
+                var movedReceipt=Request(owner,move);Code(movedReceipt,AdminWorkbenchCode.Applied,"restore same ID at witnessed pose");
+                Assert(db.Items[id].LocalPos.Equals(moved)&&db.Items[id].ItemRevision==secondFloor+1&&!AdminQuarantineVault.Contains(db,id),"canonical moved restore");
+                Wait(()=>new[]{owner,guest}.All(c=>Projection(c,id,false,secondFloor+1)&&c.ReceivedAll.OfType<SpawnObjectMsg>().Any(m=>m.InstanceId==id&&m.Revision==secondFloor+1&&m.IsBaselineItem&&m.Pos.Equals(moved))),"moved floor and pose on both peers");
+                Code(Request(owner,new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Status,RunId=run,OperationId=spawnOp,ActionId=AdminObjectEditWire.Duplicate}),AdminWorkbenchCode.Conflict,"ordinary spawn cannot become duplicate receipt");
+                Pose(owner);var liveSelection=Request(owner,new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Query,ActionId=AdminObjectEditWire.Inspect,RunId=run,Payload=BitConverter.GetBytes(id)});
+                Code(liveSelection,AdminWorkbenchCode.Ok,"live duplicate source inspection");
+                Assert(AdminObjectEditWire.Read(liveSelection.Payload,out var liveSource)&&!liveSource.Hidden,"duplicate source exact visible item");
+                var duplicate=Mutate(owner,run,AdminObjectEditWire.Duplicate,liveSource.Target.Encode(),out var duplicateOp);
+                Assert(AdminSpawnWire.TryReadIds(duplicate.Payload,out var freshIds)&&freshIds.Length==1&&freshIds[0]!=id&&db.Items[freshIds[0]].Amount==200,"signed duplicate uses fresh factory state");
+                Code(Request(owner,new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Status,RunId=run,OperationId=duplicateOp,ActionId=AdminObjectEditWire.Duplicate}),AdminWorkbenchCode.Applied,"same-run exact duplicate receipt");
                 // Kick is session-only and remains available to the certified owner.
                 uint kickedNet=guest.AssignedNetId;
                 Mutate(owner,run,"players.kick",AdminRosterWire.EncodeTarget(guestIdentity.PlayerId),out _);

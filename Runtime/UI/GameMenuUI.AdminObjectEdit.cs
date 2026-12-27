@@ -14,16 +14,29 @@ namespace SailwindCoop.Runtime
         private string _editAction="",_editText="",_editMessage="";
         private float _editDeadline;
         private int _editPage;
-        private bool _editReviewUnknown;
-        private uint _editUncertainTarget;
+
         private AdminObjectEditWire.Pose? _editSource;
         private Vector3 _editPosition;
         private Quaternion _editRotation;
         private GameObject _editGhost;
         private Material _editMaterial;
-        // A single outstanding technical receipt, not a history. Retain across page closes and rejoin.
-        private Guid _editUncertainOp,_editUncertainRun;
-        private string _editUncertainAction="",_editUncertainScope="";
+        private string _editPendingAction="";
+        private uint _editRequestedId;
+        private byte[] _editExpectedIntent;
+        private AdminObjectEditWire.Challenge? _editChallenge;
+        private AdminSpawnPreview _editDuplicatePreview;
+        private sealed class EditorPendingReceipt
+        {
+            internal Guid Run,Op;
+            internal string Action;
+            internal AdminTargetRef Target;
+            internal uint CheckedFactoryId;
+            internal string CheckedMove;
+        }
+        // Only unresolved technical receipts, bounded by authenticated world scope;
+        // successful operations disappear rather than forming an action history.
+        private readonly Dictionary<string,EditorPendingReceipt> _editReceipts=new Dictionary<string,EditorPendingReceipt>();
+        private EditorPendingReceipt EditorReceipt=>EditorScopeReady&&_editReceipts.TryGetValue(_coop.Dedicated.AdminReceiptScopeKey,out var r)?r:null;
         partial void RegisterAdminObjectEditPages(List<AdminPage> pages)=>
             pages.Add(new AdminPage("World editor",AdminObjectEditWire.Move,BuildObjectEditor,ResetObjectEditor,null,BackObjectEditor));
         partial void InspectOpenEditor(AdminTargetRef target)
@@ -36,35 +49,35 @@ namespace SailwindCoop.Runtime
         }
         private void ResetObjectEditor()
         {
-            ClearEditorGhost();_editSource=null;_editText=_editMessage=_editAction="";_editPage=0;_editReviewUnknown=false;
-            _editPending=_editPreview=_editOp=_editRun=Guid.Empty;
+            ClearEditorGhost();_editSource=null;_editText=_editMessage=_editAction="";_editPage=0;
+            _editPending=_editPreview=_editOp=_editRun=Guid.Empty;_editExpectedIntent=null;_editChallenge=null;_editDuplicatePreview=null;_editRequestedId=0;
         }
         private bool BackObjectEditor()
         {
             if(_editPreview==Guid.Empty)return false;
-            _editPreview=Guid.Empty;ClearEditorGhost();_editMessage="Cancelled. Item remains in its previous state.";return true;
+            _editPreview=Guid.Empty;_editChallenge=null;_editDuplicatePreview=null;ClearEditorGhost();_editMessage="Cancelled. Item remains in its previous state.";return true;
         }
-        private bool SendEditor(AdminWorkbenchPhase phase,string action,byte[] payload,Guid op=default,Guid preview=default,Guid run=default)
+        private bool SendEditor(AdminWorkbenchPhase phase,string action,byte[] payload,Guid op=default,Guid preview=default,Guid run=default,bool refresh=true)
         {
             if(_editPending!=Guid.Empty)return false;
             var c=_coop.Dedicated?.AdminWorkbench;if(c==null||!c.HasAction(action))return false;
             var q=new AdminWorkbenchRequest{RequestId=Guid.NewGuid(),RunId=run==Guid.Empty?c.Grant.RunId:run,OperationId=op,
                 PreviewId=preview,Phase=phase,ActionId=action,Payload=payload??Array.Empty<byte>()};
-            if(!c.Send(q)){_editMessage="Request not sent.";Refresh();return false;}
-            _editPending=q.RequestId;_editPhase=phase;_editDeadline=Time.realtimeSinceStartup+8f;
-            _editMessage="Waiting for server...";Refresh();return true;
+            if(!c.Send(q)){_editMessage="Request not sent.";if(refresh)Refresh();return false;}
+            _editPending=q.RequestId;_editPhase=phase;_editPendingAction=action;_editDeadline=Time.realtimeSinceStartup+8f;
+            _editMessage="Waiting for server...";if(refresh)Refresh();return true;
         }
         private void QueryEditor(uint id)
         {
             _editSource=null;_editPreview=Guid.Empty;_editPage=0;ClearEditorGhost();
             if(id==0||id>int.MaxValue){_editMessage="Invalid item ID.";Refresh();return;}
-            SendEditor(AdminWorkbenchPhase.Query,AdminObjectEditWire.Inspect,BitConverter.GetBytes(id));
+            _editRequestedId=id;SendEditor(AdminWorkbenchPhase.Query,AdminObjectEditWire.Inspect,BitConverter.GetBytes(id));
         }
         private bool EditorScopeReady=>!string.IsNullOrEmpty(_coop.Dedicated?.AdminReceiptScopeKey);
-        private bool EditorUncertain=>_editUncertainOp!=Guid.Empty&&_editUncertainScope==_coop.Dedicated?.AdminReceiptScopeKey;
+        private bool EditorUncertain=>EditorReceipt!=null;
         private void PrepareEditor(string action)
         {
-            if(!_editSource.HasValue||!EditorScopeReady||EditorUncertain)return;
+            if(!_editSource.HasValue||!EditorScopeReady||EditorUncertain||_editPending!=Guid.Empty||_editPreview!=Guid.Empty)return;
             var s=_editSource.Value;
             byte[] data;
             if(action==AdminObjectEditWire.Move)
@@ -74,55 +87,92 @@ namespace SailwindCoop.Runtime
             }
             else data=s.Target.Encode();
             if(action==AdminObjectEditWire.Move)ShowEditorGhost();
+            _editExpectedIntent=data;_editChallenge=null;_editDuplicatePreview=null;
             _editAction=action;_editRun=_coop.Dedicated.AdminWorkbench.Grant.RunId;
             _editOp=AdminWorkbenchWire.NewOperationId(_editRun);
             SendEditor(AdminWorkbenchPhase.Prepare,action,data,_editOp,run:_editRun);
         }
         private void ConfirmEditor()
         {
-            if(_editPreview==Guid.Empty||!EditorScopeReady||EditorUncertain||_editUncertainOp!=Guid.Empty)return;
-            if(_editAction==AdminObjectEditWire.Move&&(!_editSource.HasValue||!EditorSurfaceClear(_editSource.Value.Target,_editPosition)))
-            {_editPreview=Guid.Empty;ClearEditorGhost();_editMessage="Surface changed. Preview again.";Refresh();return;}
-            _editUncertainOp=_editOp;_editUncertainRun=_editRun;_editUncertainAction=_editAction;_editUncertainScope=_coop.Dedicated.AdminReceiptScopeKey;
-            _editUncertainTarget=_editSource?.Target.NumericId??0;
-            if(!SendEditor(AdminWorkbenchPhase.Apply,_editAction,Array.Empty<byte>(),_editOp,_editPreview,_editRun))
+            if(_editPreview==Guid.Empty||!EditorScopeReady||EditorUncertain||_editReceipts.Count>=16)return;
+            if(_editAction==AdminObjectEditWire.Move)
+            {
+                if(!_editChallenge.HasValue||!TryEditorSurface(_editChallenge.Value.Pose.Target,_editChallenge.Value.Pose.Position,_editChallenge.Value.Pose.Rotation,
+                    out byte support,out Vector3 hit,out Vector3 normal))
+                {_editPreview=Guid.Empty;ClearEditorGhost();_editMessage="Surface changed. Preview again.";Refresh();return;}
+                var proof=new AdminObjectEditWire.SurfaceProof(_editChallenge.Value,support,hit,normal);
+                SendEditor(AdminWorkbenchPhase.Query,AdminObjectEditWire.Surface,AdminObjectEditWire.EncodeProof(proof),run:_editRun);
+                return;
+            }
+            SubmitEditorApply(true);
+        }
+        private void SubmitEditorApply(bool refresh)
+        {
+            if(_editPreview==Guid.Empty||!_editSource.HasValue||!EditorScopeReady||EditorUncertain||_editReceipts.Count>=16)return;
+            _editReceipts.Add(_coop.Dedicated.AdminReceiptScopeKey,new EditorPendingReceipt{Op=_editOp,Run=_editRun,Action=_editAction,Target=_editSource.Value.Target});
+            if(!SendEditor(AdminWorkbenchPhase.Apply,_editAction,Array.Empty<byte>(),_editOp,_editPreview,_editRun,refresh:false))
                 _editMessage="Send outcome uncertain. Check the same receipt.";
-            _editPreview=Guid.Empty;ClearEditorGhost();Refresh();
+            _editPreview=Guid.Empty;ClearEditorGhost();if(refresh)Refresh();
         }
         private void PollEditor()
         {
             if(_editPending==Guid.Empty)return;
             if(!_coop.Dedicated.AdminWorkbench.TryTake(_editPending,out var reply)){
                 if(Time.realtimeSinceStartup<_editDeadline)return;
-                _editPending=Guid.Empty;_editPreview=Guid.Empty;ClearEditorGhost();
+                _editPending=Guid.Empty;_editPreview=Guid.Empty;_editChallenge=null;ClearEditorGhost();
                 _editMessage=EditorUncertain?"No receipt. Check the same operation.":"Request timed out. Inspect again.";return;
             }
-            var phase=_editPhase;_editPending=Guid.Empty;_editMessage=reply.Message;
-            if(phase==AdminWorkbenchPhase.Query&&reply.Code==AdminWorkbenchCode.Ok&&AdminObjectEditWire.Read(reply.Payload,out var s))
-            {_editSource=s;_editPosition=s.Position;_editRotation=s.Rotation;}
-            if(phase==AdminWorkbenchPhase.Prepare&&reply.Code==AdminWorkbenchCode.Prepared&&reply.OperationId==_editOp&&reply.RunId==_editRun&&reply.ActionId==_editAction)
-            {_editPreview=reply.PreviewId;}
-            if((phase==AdminWorkbenchPhase.Apply||phase==AdminWorkbenchPhase.Status)&&reply.OperationId==_editUncertainOp&&reply.ActionId==_editUncertainAction&&
-                (ConfirmedEditorReceipt(reply)||phase==AdminWorkbenchPhase.Apply&&(reply.Code==AdminWorkbenchCode.Conflict||reply.Code==AdminWorkbenchCode.Invalid||reply.Code==AdminWorkbenchCode.Expired||reply.Code==AdminWorkbenchCode.Denied)))
+            var phase=_editPhase;string action=_editPendingAction;_editPending=Guid.Empty;_editMessage=reply.Message;
+            if(phase==AdminWorkbenchPhase.Query&&action==AdminObjectEditWire.Inspect&&reply.Code==AdminWorkbenchCode.Ok&&
+                AdminObjectEditWire.Read(reply.Payload,out var s)&&s.Target.NumericId==_editRequestedId&&s.Target.MatchesWorld(_coop.Dedicated.WorldId,_coop.Dedicated.WorldEpoch))
             {
-                _editUncertainOp=_editUncertainRun=Guid.Empty;_editUncertainAction=_editUncertainScope="";
-                _editSource=null;ClearEditorGhost();
-                if(reply.Code==AdminWorkbenchCode.Applied&&reply.ActionId==AdminObjectEditWire.Duplicate&&AdminSpawnWire.TryReadIds(reply.Payload,out var ids))
-                    _editMessage+=" New ID #"+ids[0];
+                _editSource=s;_editPosition=s.Position;_editRotation=s.Rotation;
+                var unresolved=EditorReceipt;
+                if(unresolved?.Action==AdminObjectEditWire.Move&&AdminObjectEditWire.MatchesMoveInspection(unresolved.Target,s))
+                    unresolved.CheckedMove="Item #"+s.Target.NumericId+" rev "+s.Target.Revision+(s.Hidden?" remains quarantined":" is visible")+" at "+SpawnPositionText(s.Position);
+            }
+            if(phase==AdminWorkbenchPhase.Prepare&&reply.Code==AdminWorkbenchCode.Prepared&&reply.OperationId==_editOp&&reply.RunId==_editRun&&reply.ActionId==_editAction&&_editExpectedIntent!=null)
+            {
+                if(action==AdminObjectEditWire.Move&&AdminObjectEditWire.MatchesMovePreview(reply.Payload,_editExpectedIntent,_editRun,_editOp,out var c))
+                {_editChallenge=c;_editPreview=reply.PreviewId;}
+                else if(action==AdminObjectEditWire.Duplicate&&AdminObjectEditWire.MatchesDuplicatePreview(reply.Payload,_editExpectedIntent,out var sp))
+                {_editDuplicatePreview=sp;_editPreview=reply.PreviewId;}
+                else{_editPreview=Guid.Empty;_editMessage="Server preview did not match the selected intent.";ClearEditorGhost();}
+            }
+            if(phase==AdminWorkbenchPhase.Query&&action==AdminObjectEditWire.Surface)
+            {
+                if(reply.Code==AdminWorkbenchCode.Ok&&_editChallenge.HasValue&&_editPreview!=Guid.Empty&&
+                    reply.Payload.SequenceEqual(AdminObjectEditWire.EncodeChallenge(_editChallenge.Value))&&
+                    TryEditorSurface(_editChallenge.Value.Pose.Target,_editChallenge.Value.Pose.Position,_editChallenge.Value.Pose.Rotation,out _,out _,out _))
+                    SubmitEditorApply(false);
+                else{_editPreview=Guid.Empty;_editChallenge=null;ClearEditorGhost();_editMessage="Surface proof changed or expired. Preview again.";}
+            }
+            var receipt=EditorReceipt;
+            if(receipt!=null&&(phase==AdminWorkbenchPhase.Apply||phase==AdminWorkbenchPhase.Status)&&reply.OperationId==receipt.Op&&reply.ActionId==receipt.Action)
+            {
+                if(ConfirmedEditorReceipt(reply,receipt)||phase==AdminWorkbenchPhase.Apply&&(reply.Code==AdminWorkbenchCode.Conflict||reply.Code==AdminWorkbenchCode.Invalid||reply.Code==AdminWorkbenchCode.Expired||reply.Code==AdminWorkbenchCode.Denied))
+                {
+                    _editReceipts.Remove(_coop.Dedicated.AdminReceiptScopeKey);_editSource=null;ClearEditorGhost();
+                    if(reply.Code==AdminWorkbenchCode.Applied&&reply.ActionId==AdminObjectEditWire.Duplicate&&AdminSpawnWire.TryReadIds(reply.Payload,out var ids))_editMessage+=" New ID #"+ids[0];
+                }
+                else if(phase==AdminWorkbenchPhase.Status&&reply.Code==AdminWorkbenchCode.Unknown&&receipt.Action==AdminObjectEditWire.Duplicate&&
+                    AdminSpawnWire.TryReadIds(reply.Payload,out var generic)&&generic.Length==1)
+                    receipt.CheckedFactoryId=generic[0]; // authoritative same-operation read, not an Applied duplicate
             }
         }
-        private bool ConfirmedEditorReceipt(AdminWorkbenchReply reply)
+        private static bool ConfirmedEditorReceipt(AdminWorkbenchReply reply,EditorPendingReceipt receipt)
         {
             if(reply.Code!=AdminWorkbenchCode.Applied)return false;
             return reply.ActionId==AdminObjectEditWire.Duplicate?
                 AdminSpawnWire.TryReadIds(reply.Payload,out var ids)&&ids.Length==1:
-                reply.ActionId==AdminObjectEditWire.Move&&AdminQuarantineWire.ReadTarget(reply.Payload,out var t)&&t.Id==_editUncertainTarget&&!t.Hidden;
+                reply.ActionId==AdminObjectEditWire.Move&&AdminQuarantineWire.ReadTarget(reply.Payload,out var t)&&t.Id==receipt.Target.NumericId&&!t.Hidden&&
+                    t.Revision==receipt.Target.Revision+1&&t.Life==receipt.Target.LifecycleRevision+1;
         }
-        private void DismissEditorUnknown()
+        private void AcknowledgeCheckedEditorReceipt()
         {
-            _editUncertainOp=_editUncertainRun=Guid.Empty;_editUncertainAction=_editUncertainScope="";
-            _editUncertainTarget=0;_editReviewUnknown=false;_editSource=null;ClearEditorGhost();
-            _editMessage="Unknown outcome acknowledged; not confirmed or undone.";Refresh();
+            var r=EditorReceipt;if(r==null||r.CheckedFactoryId==0&&string.IsNullOrEmpty(r.CheckedMove))return;
+            _editReceipts.Remove(_coop.Dedicated.AdminReceiptScopeKey);_editSource=null;ClearEditorGhost();
+            _editMessage=(r.CheckedFactoryId!=0?"Factory record #"+r.CheckedFactoryId:r.CheckedMove)+" checked; original action not confirmed or undone.";Refresh();
         }
         private void OpenEditorVault(uint id)
         {
@@ -143,18 +193,24 @@ namespace SailwindCoop.Runtime
             primary=default;PollEditor();bool idle=_editPending==Guid.Empty;
             if(_editGhost!=null){ if(!_editSource.HasValue||!EditorWorldPose(_editSource.Value.Target,_editPosition,_editRotation,out var gp,out var gr,out _))ClearEditorGhost(); else{_editGhost.transform.position=gp;_editGhost.transform.rotation=gr;} }
             if(AdminTypedText!=null)return "Enter exact test item ID:\n"+AdminTypedText;
-            if(_editUncertainOp!=Guid.Empty)
+            if(EditorReceipt is EditorPendingReceipt receipt)
             {
-                rows.Add(AdminEntry(_editReviewUnknown?"Dismiss unknown result":"I have inspected; review unknown result",AdminObjectEditWire.Inspect,()=>{
-                    if(_editReviewUnknown)DismissEditorUnknown();else{_editReviewUnknown=true;Refresh();}},idle));
-                if(!EditorUncertain)return "An editor receipt is unresolved in another authenticated world. Dismiss only if that LAB has ended or you inspected it.";
-                primary=AdminEntry("Check same receipt",_editUncertainAction,()=>SendEditor(AdminWorkbenchPhase.Status,_editUncertainAction,Array.Empty<byte>(),_editUncertainOp,run:_editUncertainRun),idle);
-                return "Previous operation uncertain. Do not retry blindly.\n"+_editMessage;
+                if(receipt.Action==AdminObjectEditWire.Move)rows.Add(AdminEntry("Inspect exact item #"+receipt.Target.NumericId,AdminObjectEditWire.Inspect,()=>QueryEditor(receipt.Target.NumericId),idle));
+                if(receipt.CheckedFactoryId!=0||!string.IsNullOrEmpty(receipt.CheckedMove))rows.Add(AdminEntry("Acknowledge checked result",AdminObjectEditWire.Inspect,AcknowledgeCheckedEditorReceipt,idle));
+                primary=AdminEntry("Check same receipt",receipt.Action,()=>SendEditor(AdminWorkbenchPhase.Status,receipt.Action,Array.Empty<byte>(),receipt.Op,run:receipt.Run),idle);
+                return "Previous operation uncertain. Do not retry blindly.\n"+(receipt.CheckedMove??_editMessage)+(receipt.CheckedFactoryId!=0?"\nFactory record #"+receipt.CheckedFactoryId+" (action unknown).":"");
             }
+            if(_editReceipts.Count>=16)return "Too many unresolved receipts. Resolve an earlier authenticated-world receipt before editing.";
             if(_editPreview!=Guid.Empty){
                 primary=AdminEntry("Confirm",_editAction,ConfirmEditor,idle);
                 rows.Add(AdminEntry("Cancel",AdminObjectEditWire.Inspect,()=>{BackObjectEditor();Refresh();},idle));
-                return _editMessage;
+                string Frame(AdminTargetRef target)=>target.VesselId==Guid.Empty?"Real shore":"Deck #"+target.BoatIndex+" g"+target.Generation+" / "+target.VesselId.ToString("N").Substring(0,8);
+                if(_editChallenge.HasValue){var p=_editChallenge.Value.Pose;return "Restore #"+p.Target.NumericId+" / prefab "+p.Target.PrefabIndex+"\n"+Frame(p.Target)+" "+SpawnPositionText(p.Position)+
+                    "\nRotation "+SpawnPositionText(p.Rotation.eulerAngles)+"\n"+_editMessage;}
+                if(_editDuplicatePreview!=null&&_editSource.HasValue){var target=_editSource.Value.Target;var p=_editDuplicatePreview;return "Duplicate #"+target.NumericId+" / prefab "+target.PrefabIndex+
+                    "\n"+Frame(target)+" "+SpawnPositionText(p.Positions[0])+"\nOwner: "+p.Owner+" (you), factory defaults, identity rotation.\n"+_editMessage;}
+                return "Invalid preview.";
+
             }
             rows.Add(AdminEntry("Item ID: "+(_editText==""?"select":_editText),AdminObjectEditWire.Inspect,()=>BeginAdminTyping(_editText,v=>{
                 _editText=v;if(uint.TryParse(v,out uint id))QueryEditor(id);else{_editMessage="Invalid ID.";Refresh();}},10),idle));
@@ -217,10 +273,12 @@ namespace SailwindCoop.Runtime
             return any&&bounds.extents.x>0&&bounds.extents.y>0&&bounds.extents.z>0;
         }
         private static bool AdminFinite(float f)=>!float.IsNaN(f)&&!float.IsInfinity(f);
-        private bool EditorSurfaceClear(AdminTargetRef target,Vector3 p)
+        private bool EditorSurfaceClear(AdminTargetRef target,Vector3 p)=>TryEditorSurface(target,p,_editRotation,out _,out _,out _);
+        private bool TryEditorSurface(AdminTargetRef target,Vector3 p,Quaternion proposedRotation,out byte support,out Vector3 hitPoint,out Vector3 hitNormal)
         {
+            support=0;hitPoint=hitNormal=default;
             if(!SessionGateway.IsBubbleLeader()||!TryEditorTemplateBounds(target.PrefabIndex,out var box)||
-                !EditorWorldPose(target,p,_editRotation,out var point,out var rotation,out var hull))return false;
+                !EditorWorldPose(target,p,proposedRotation,out var point,out var rotation,out var hull))return false;
             var up=hull==null?Vector3.up:hull.up;
             var center=point+rotation*box.center;var half=box.extents+Vector3.one*.015f;
             float vertical=Mathf.Abs(Vector3.Dot(rotation*Vector3.right,up))*half.x+
@@ -228,8 +286,17 @@ namespace SailwindCoop.Runtime
             // Require a known supporting surface close below the entire bounding box.
             if(!Physics.Raycast(center-up*vertical+.15f*up,-up,out var hit,.65f,Physics.AllLayers,QueryTriggerInteraction.Ignore)||
                 hit.collider==null||hit.collider.GetComponentInParent<ShipItem>()!=null||Vector3.Dot(hit.normal,up)<.7f||hit.distance<.17f)return false;
-            if(hull!=null&&!hit.collider.transform.IsChildOf(hull))return false;
-            if(hull==null&&BoatLocator.FindAllBoats().Any(b=>b!=null&&hit.collider.transform.IsChildOf(b)))return false;
+            if(hit.collider.GetComponentInParent<NPCAnimations>()!=null||hit.collider.GetComponentInParent<NPCBoatController>()!=null||
+                hit.collider.GetComponentInParent<OVRPlayerController>()!=null)return false;
+            if(hull!=null){
+                var body=_coop.Boats.TryGetBoatBodyTransform(target.BoatIndex);
+                if(!hit.collider.transform.IsChildOf(hull)||body==null||hit.collider.attachedRigidbody==null||hit.collider.attachedRigidbody.transform!=body)return false;
+                support=2;hitPoint=hull.InverseTransformPoint(hit.point);hitNormal=hull.InverseTransformDirection(hit.normal).normalized;
+            }else{
+                if(hit.collider.attachedRigidbody!=null||!(hit.collider is TerrainCollider)&&!hit.collider.gameObject.isStatic||
+                    BoatLocator.FindAllBoats().Any(b=>b!=null&&hit.collider.transform.IsChildOf(b)))return false;
+                support=1;hitPoint=CoordSpace.LocalToReal(hit.point);hitNormal=hit.normal.normalized;
+            }
             return !Physics.CheckBox(center,half,rotation,Physics.AllLayers,QueryTriggerInteraction.Ignore);
         }
         private void ClearEditorGhost()
@@ -244,7 +311,7 @@ namespace SailwindCoop.Runtime
             var shader=Shader.Find("Sprites/Default");if(shader==null)return;
             _editGhost=new GameObject("Admin placement preview"){hideFlags=HideFlags.DontSave};
             _editGhost.transform.position=p;_editGhost.transform.rotation=q;
-            if(hull!=null)_editGhost.transform.SetParent(hull,true);
+            // Keep the visual outside the gameplay hull hierarchy.
             var line=_editGhost.AddComponent<LineRenderer>();line.useWorldSpace=false;line.widthMultiplier=.022f;
             _editMaterial=new Material(shader){color=EditorSurfaceClear(_editSource.Value.Target,_editPosition)?Color.green:Color.red,hideFlags=HideFlags.DontSave};line.material=_editMaterial;
             var lo=bounds.min;var hi=bounds.max;

@@ -17,6 +17,7 @@ namespace SailwindCoop.WorldServer
         {
             internal AdminQuarantineVault.Plan Plan;
             internal uint Bubble,Epoch;
+            internal EditorSurfaceWitness Witness;
         }
         partial void RegisterAdminQuarantine(AdminWorkbenchRegistry registry)
         {
@@ -115,7 +116,8 @@ namespace SailwindCoop.WorldServer
                 if(actor.Routing.BubbleId!=preview.Bubble||actor.Routing.BubbleEpoch!=preview.Epoch)
                     return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Simulation scope changed. Inspect again.");
                 if(!EligibleQuarantineScope(actor,p,out var e))return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,e);
-                if(p.Reposition&&!EligibleEditorDestination(actor,p,out e))return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,e);
+                if(p.Reposition&&(!EligibleEditorDestination(actor,p,out e)||!ConsumeEditorSurface(actor,preview,req)))
+                    return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,string.IsNullOrEmpty(e)?"A fresh one-use native surface witness is required.":e);
                 AdminQuarantineVault.Plan live;
                 if((p.Reposition ? !AdminQuarantineVault.TryMovePlan(Database,actor.PlayerId,p.Item,p.Destination,p.DestinationRot,out live,out e)
                     : !AdminQuarantineVault.TryPlan(Database,actor.PlayerId,p.Item,p.Restore,out live,out e))||!AdminQuarantineVault.Same(live,p))
