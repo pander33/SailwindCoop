@@ -872,6 +872,7 @@ internal static partial class Program
             Test("Vessel quarantine: personal containers, stale moorings and fallback WAL", () => TestAdminFallback(tempRoot));
             Test("Manual starter restore restarts idle period through WAL and restart", () => TestManualRestoreIdle(tempRoot));
             Test("Vessel admin regressions: moved crates, GetItems, ResetPlayer, shore fallback, maintenance", () => TestVesselAdminRegressions(tempRoot));
+            Test("Certified LAB UDP admin spawn quarantine restore and stopped-pack fence", () => TestAdminQuarantineLabUdp(tempRoot));
             Test("Admin quarantine live, negotiated clients, same-ID restoration, reconnect barrier", () => TestAdminQuarantineLive(tempRoot));
             Test("Admin quarantine UI retains uncertain operation and original run", TestAdminQuarantineUi);
             Test("Admin quarantine full WorldPack retains vault payload, ID, origin, receipt", () => TestAdminQuarantineFullPack(tempRoot));
@@ -2108,6 +2109,8 @@ internal static partial class Program
         public byte AuthRequestedMode = 1;
         public HelloExtClientFeatures PendingCoreFeatures;
         public bool PendingDeckCharts, PendingCompleteNativeConsumption;
+        public bool PendingAdminWorkbench, PendingAdminQuarantine;
+        public string PendingCaulkCatalogDigest = "";
         public bool SupportsNativeWaterReceiptV3 = true;
         public string PendingGameBuild = "1.0-beta";
         public NativeDomainContract PendingNativeDomains;
@@ -2251,6 +2254,9 @@ internal static partial class Program
                             CoreFeatures = PendingCoreFeatures,
                             AdminWorkbenchV1=PendingBodyWorkbench&&ack.AdminWorkbenchV1,
                             DeckCharts = ack.DeckCharts && PendingDeckCharts,
+                            AdminWorkbenchV1 = ack.AdminWorkbenchV1 && PendingAdminWorkbench,
+                            AdminQuarantineV1 = ack.AdminQuarantineV1 && PendingAdminWorkbench && PendingAdminQuarantine,
+                            NativeCaulkCatalogDigest = PendingCaulkCatalogDigest,
                             CompleteNativeConsumption = ack.CompleteNativeConsumption && PendingCompleteNativeConsumption,
                             NativeWaterReceiptV3 = ack.HasCurrentNativeWaterContract && SupportsNativeWaterReceiptV3,
                             NativeDomains = ack.NativeDomainContracts ? PendingNativeDomains : NativeDomainContract.None,
