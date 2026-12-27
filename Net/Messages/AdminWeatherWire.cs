@@ -98,7 +98,9 @@ namespace SailwindCoop.Net
             if(waves>1||crest>1||verified>1 || a.EnvironmentAgeMs < -1 || a.StormAgeMs < -1 ||
                 !Finite(a.Wind)||!Finite(a.WavesMagnitude)||!Finite(a.WavesInertia)||!Finite(a.CrestMultiplier)||
                 !Finite(a.StormDistance)||a.ActiveStorms>a.StormCount ||
-                a.Bubble==0 && (a.Epoch!=0 || a.Leader!=0 || a.EnvironmentAgeMs!=-1 || a.StormAgeMs!=-1 || verified!=0))
+                a.Bubble==0 && (a.Epoch!=0 || a.Leader!=0 || a.EnvironmentAgeMs!=-1 || a.StormAgeMs!=-1 || verified!=0) ||
+                a.Bubble!=0 && (a.Epoch==0 || a.Leader==0) ||
+                a.EnvironmentAgeMs==-1 && (waves!=0 || crest!=0))
                 return false;
             a.HasWaves=waves!=0; a.HasCrest=crest!=0; a.VerifiedStormAvailable=verified!=0;
             s=a;

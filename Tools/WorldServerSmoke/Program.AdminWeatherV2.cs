@@ -126,5 +126,19 @@ internal static partial class Program
             return ((System.Collections.IDictionary)f.GetValue(host)).Count==0;
         },"wind native command retired");
         Assert(Request(Wind(AdminWorkbenchPhase.Status)).Code==AdminWorkbenchCode.Unknown,"unobserved wind never declared applied");
+        windOp=AdminWorkbenchWire.NewOperationId(grant.RunId);
+        var timedPreview=Request(Wind(AdminWorkbenchPhase.Prepare,payload:new byte[]{1}));
+        Assert(timedPreview.Code==AdminWorkbenchCode.Prepared,"first seed is available");
+        Assert(Request(Wind(AdminWorkbenchPhase.Apply,timedPreview.PreviewId)).Code==AdminWorkbenchCode.Pending,"new seed sent, no auto retry");
+        Wait(()=>leader.ReceivedAll.OfType<WorldAdminEnvelopeMsg>().Count(m=>m.SubType==AdminWeatherWire.DirectiveSubtype)==3,"third native directive arrived");
+        Assert(AdminWeatherWire.TryDirective(Native().Payload,out Guid timedNonce,out _,out _,out _,out seed,out kind) &&
+            seed==new Vector3(6,0,0)&&kind==AdminWeatherWire.WindDirective,"first seed exactly bounded");
+        // Advance only the deadline check in this test, not the shared world clock.
+        typeof(WorldServerHost).GetMethod("TickAdminStormDirectives",
+            System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)
+            .Invoke(host,new object[]{host.ClockMs+AdminWeatherWire.TimeoutMs+1L});
+        leader.Send(AdminWeatherWire.Acknowledge(timedNonce,AdminWeatherWire.Observed));
+        Assert(Request(Wind(AdminWorkbenchPhase.Status)).Code==AdminWorkbenchCode.Unknown,
+            "timeout resolves existing receipt and a later ACK cannot claim success");
     }
 }

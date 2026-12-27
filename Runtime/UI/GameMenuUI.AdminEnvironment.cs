@@ -326,7 +326,8 @@ namespace SailwindCoop.Runtime
                 double age = weather.EnvironmentAgeMs / 1000d + ageOffset;
                 text.Append("\nWind ").Append(weather.Wind.x.ToString("0.0", CultureInfo.InvariantCulture)).Append(", ")
                     .Append(weather.Wind.y.ToString("0.0", CultureInfo.InvariantCulture)).Append(", ")
-                    .Append(weather.Wind.z.ToString("0.0", CultureInfo.InvariantCulture)).Append(" (").Append(age.ToString("0", CultureInfo.InvariantCulture)).Append("s old)");
+                    .Append(weather.Wind.z.ToString("0.0", CultureInfo.InvariantCulture)).Append(" (").Append(age.ToString("0", CultureInfo.InvariantCulture))
+                    .Append(age>AdminWeatherWire.FreshMs/1000d ? "s old; stale)" : "s old)");
                 if (weather.HasWaves) text.Append("\nNative wave magnitude ").Append(weather.WavesMagnitude.ToString("0.00", CultureInfo.InvariantCulture))
                     .Append(", inertia ").Append(weather.WavesInertia.ToString("0.00", CultureInfo.InvariantCulture)).Append(" (not metres)");
                 if (weather.HasCrest) text.Append("\nCrest multiplier ").Append(weather.CrestMultiplier.ToString("0.00", CultureInfo.InvariantCulture));

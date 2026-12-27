@@ -226,15 +226,18 @@ namespace SailwindCoop.WorldServer
         {
             _adminStormInFlight.Remove(p.Scope.Bubble);
             _adminWorkbench?.TryResolvePending(p.Run,p.Operation,p.Actor,p.Action,ClockMs,
+                ResolveWorkbenchRole(p.Actor),WorkbenchLabActive(),Identity.WorkbenchAclRevision,
                 new AdminWorkbenchReply(code,text));
         }
 
         private void TickAdminStormDirectives(long now)
         {
             if(_adminStormInFlight.Count==0)return;
-            var expired=new List<AdminStormDirectivePlan>();
+            List<AdminStormDirectivePlan> expired=null;
             foreach(var p in _adminStormInFlight.Values)
-                if(now>=p.Until || !StillOwnsStormPlan(p,false))expired.Add(p);
+                if(now>=p.Until || !StillOwnsStormPlan(p,false))
+                    (expired??=new List<AdminStormDirectivePlan>()).Add(p);
+            if(expired==null)return;
             foreach(var p in expired)
                 ResolveAdminStorm(p,AdminWorkbenchCode.Unknown,"Weather effect not confirmed before timeout or authority change. Inspect the world.");
         }
