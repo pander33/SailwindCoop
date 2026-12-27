@@ -11,6 +11,7 @@ internal static partial class Program
         Test("HostThisGame: private resume restores exact support and consumes once", () => TestHostExactResume(root));
         Test("HostThisGame: only the bound owner bypasses location choice on authentic join", () => TestHostExactResumeGate(root));
         RunOwnerExportViewTests(root);
+        RunHostedGuestCarryoverTests(root);
         RunLegacyCharacterImportTests(root);
         RunDirectGuestScope(root);
         Test("HostThisGame T17: bound freight over repeated leadership and beyond grace", () => TestLongBoundFreightHandoff(root));

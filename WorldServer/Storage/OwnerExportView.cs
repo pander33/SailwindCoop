@@ -876,7 +876,7 @@ namespace SailwindCoop.WorldServer
             return 0;
         }
 
-        private static void ResolveOwnerDockPose(
+        internal static void ResolveOwnerDockPose(
             WorldDatabase db,
             PlayerRecord ownerPlayer,
             out Vector3 pos,

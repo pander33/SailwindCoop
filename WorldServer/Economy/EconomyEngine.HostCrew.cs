@@ -37,6 +37,10 @@ namespace SailwindCoop.WorldServer
                 if (vessel.OwnerCrewId == crewId)
                     vessel.PrivateControls = false;
             HostCrewRecord.Record(_db, owner, crewId);
+            // Guests of the previous hosted world were in its host crew. Only saved facts are read, so replay is the same.
+            if (!HostedGuestCarryover.TryReadMark(_db, out var carried)) return;
+            foreach (Guid member in carried.HostCrewMembers)
+                if (crew.MemberPlayerIds.Count < CrewRosterStateMsg.MaxMembers) ApplyJoinCrew(member, crewId, true);
         }
 
         private Guid HostCrewPurchaseOwner(Guid crewId) =>

@@ -11,7 +11,7 @@ namespace SailwindCoop.WorldServer
     {
         // Old compat:pet / compat:tarps are never overwritten. Their numeric keys describe an extinct
         // routing graph, not an owner. New sidecars have their own format and byte/count bounds.
-        private const string StablePets = "compat:pet-vessel-v1", StableTarps = "compat:tarp-anchors-v1";
+        internal const string StablePets = "compat:pet-vessel-v1", StableTarps = "compat:tarp-anchors-v1";
         private const int MaxStableBytes = 8 * 1024 * 1024;
         private IReadOnlyDictionary<ushort,uint> _scopeBoats;
         private IReadOnlyList<ModCompatSenderContext> _scopePeers;

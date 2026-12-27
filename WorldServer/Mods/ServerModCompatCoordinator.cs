@@ -77,7 +77,7 @@ namespace SailwindCoop.WorldServer
         private const int MaxEntriesPerMap = 4096;
         private const int MaxActiveEntities = 256;
         private const int MaxStringChars = 512;
-        private const int MaxStoredPaintingImages = 64;
+        internal const int MaxStoredPaintingImages = 64;
         private const int MaxStoredPaintingTotalBytes = 16 * 1024 * 1024;
         private const int MaxConcurrentInboundPaintings = 8;
 
