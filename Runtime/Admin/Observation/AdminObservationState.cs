@@ -29,7 +29,9 @@ namespace SailwindCoop.Runtime
         internal readonly uint PoseEpoch, Bubble, BubbleEpoch;
         internal AdminObservationScope(Guid run, ulong session, ulong world, uint poseEpoch, uint bubble, uint bubbleEpoch, long joinTicket)
         { Run = run; Session = session; World = world; JoinTicket = joinTicket; PoseEpoch = poseEpoch; Bubble = bubble; BubbleEpoch = bubbleEpoch; }
-        internal bool IsValid => Run != Guid.Empty && Session != 0 && World != 0 && JoinTicket > 0 && PoseEpoch != 0 && Bubble != 0 && BubbleEpoch != 0;
+        // Initial native SpawnGrant has pose epoch zero; it is a valid serial until relocation.
+        // Scope.Matches still compares the exact epoch (including 0 -> 1) to revoke the camera.
+        internal bool IsValid => Run != Guid.Empty && Session != 0 && World != 0 && JoinTicket > 0 && Bubble != 0 && BubbleEpoch != 0;
         internal bool Matches(AdminObservationScope other) => IsValid && other.IsValid && Run == other.Run && Session == other.Session &&
             World == other.World && JoinTicket == other.JoinTicket && PoseEpoch == other.PoseEpoch && Bubble == other.Bubble && BubbleEpoch == other.BubbleEpoch;
     }

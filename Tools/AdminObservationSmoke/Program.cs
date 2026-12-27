@@ -28,6 +28,28 @@ internal static partial class Program
             Assert(!s.RemainsValid(scope, true, false));
             s.Stop(); s.Stop(); Assert(!s.IsActive);
         });
+        Test("observer accepts initial zero pose epoch but leaves on the first relocation", () => {
+            var s = new AdminObservationState();
+            // Live Unity 1.0.7 initial SpawnGrant uses epoch zero until a relocation.
+            var initial = new AdminObservationScope(run, 10, 11, 0, 13, 14, 1);
+            Assert(initial.IsValid);
+            Assert(!s.TryStart(AdminObservationMode.Free, default, initial, false));
+            Assert(s.TryStart(AdminObservationMode.Free, default, initial, true));
+            Assert(s.RemainsValid(initial, true, true));
+            Assert(!s.RemainsValid(new AdminObservationScope(run, 10, 11, 1, 13, 14, 1), true, true));
+            Assert(!s.RemainsValid(new AdminObservationScope(run, 10, 11, 0, 13, 15, 1), true, true));
+            Assert(!s.RemainsValid(new AdminObservationScope(run, 10, 11, 0, 13, 14, 2), true, true));
+            Assert(!s.RemainsValid(new AdminObservationScope(Guid.NewGuid(), 10, 11, 0, 13, 14, 1), true, true));
+            Assert(!s.RemainsValid(initial, false, true));
+            Assert(!s.RemainsValid(initial, true, false));
+            s.Stop();
+            Assert(!s.TryStart(AdminObservationMode.Free, default, new AdminObservationScope(run, 0, 11, 0, 13, 14, 1), true));
+            Assert(!s.TryStart(AdminObservationMode.Free, default, new AdminObservationScope(run, 10, 0, 0, 13, 14, 1), true));
+            Assert(!s.TryStart(AdminObservationMode.Free, default, new AdminObservationScope(run, 10, 11, 0, 0, 14, 1), true));
+            Assert(!s.TryStart(AdminObservationMode.Free, default, new AdminObservationScope(run, 10, 11, 0, 13, 0, 1), true));
+            Assert(!s.TryStart(AdminObservationMode.Free, default, new AdminObservationScope(run, 10, 11, 0, 13, 14, 0), true));
+            Assert(!s.TryStart(AdminObservationMode.Free, default, new AdminObservationScope(Guid.Empty, 10, 11, 0, 13, 14, 1), true));
+        });
         Test("target identity excludes ambiguous reused net or hull ids", () => {
             var s = new AdminObservationState();
             var t = AdminObservationTarget.Player(target, 5);
