@@ -12,13 +12,14 @@ namespace SailwindCoop.Runtime
 
         internal readonly struct Scope : IEquatable<Scope>
         {
-            internal readonly string World;
-            internal readonly Guid Player;
-            internal Scope(string world, Guid player) { World = world; Player = player; }
-            internal bool Valid => !string.IsNullOrEmpty(World) && Player != Guid.Empty;
-            public bool Equals(Scope other) => string.Equals(World, other.World, StringComparison.Ordinal) && Player == other.Player;
+            // This is the canonical authenticated server/world/epoch/actor key
+            // from DedicatedClientSession, never a display name or endpoint.
+            internal readonly string Key;
+            internal Scope(string authenticatedKey) { Key = authenticatedKey; }
+            internal bool Valid => !string.IsNullOrEmpty(Key);
+            public bool Equals(Scope other) => string.Equals(Key, other.Key, StringComparison.Ordinal);
             public override bool Equals(object obj) => obj is Scope other && Equals(other);
-            public override int GetHashCode() => unchecked((World == null ? 0 : StringComparer.Ordinal.GetHashCode(World)) * 397 ^ Player.GetHashCode());
+            public override int GetHashCode() => Key == null ? 0 : StringComparer.Ordinal.GetHashCode(Key);
         }
 
         internal sealed class Receipt

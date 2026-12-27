@@ -154,7 +154,7 @@ namespace SailwindCoop.WorldServer
             _adminLabNextCheckMs = now + 1000;
             if (!_disposed && AdminLabFence.IsLab(Database) && _transport is LiteNetLibWorldTransport transport &&
                 transport.IsBoundAdminLabLoopback && transport.BoundPort == proof.Port && transport.LanHostProvider == null &&
-                proof.Matches(_worldDir, Database.WorldId, proof.Owner) && proof.MatchesConfig(Config))
+                proof.Matches(_worldDir, Database.WorldId, proof.Owner) && proof.MatchesConfig(Config) && LabDiskLayoutMatches())
                 return true;
             // Do not fall back to LIVE. Refuse all subsequent admission and
             // admin effects; the normal host tick drains the private server.
@@ -164,6 +164,16 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
+        private bool LabDiskLayoutMatches()
+        {
+            try
+            {
+                var physical = DurableWorldLayout.Decode(CheckpointWriter.ReadVerifiedDurableCommandMarker(_worldDir));
+                return AdminLabFence.IsLab(physical) && DurableWorldLayout.MarkerCovers(physical, Database.RequiredDurableFeatures);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            { return false; }
+        }
         partial void CheckAdminWorkbenchLab(ref bool isolated) =>
             isolated = _adminLabProvision != null && AdminLabHealth(force: true);
     }

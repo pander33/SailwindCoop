@@ -207,6 +207,9 @@ internal static partial class Program
             "signed admission is bound to the original immutable set even if lower ACL methods are invoked");
         host.Config.WhitelistIds.Clear();
         Assert(!IsLab() && host.IsDraining, "changed access policy invalidates LAB rather than falling back to LIVE");
+        host.Config.WhitelistIds.Add(owner.ToString("N"));
+        host.Config.WhitelistIds.Add(guest.ToString("N"));
+        Assert(!IsLab(), "proof loss latches even after restoring the configuration");
         Assert(!Directory.Exists(Path.Combine(parent, "generations")) && !File.Exists(Path.Combine(parent, "current.manifest")),
             "no parent world is created or modified");
     }

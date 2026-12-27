@@ -35,7 +35,7 @@ namespace SailwindCoop.Runtime
         private AdminEnvironmentReceiptBook.Scope AdminEnvironmentScope()
         {
             var session = _coop.Dedicated;
-            return session == null ? default : new AdminEnvironmentReceiptBook.Scope(session.WorldId, session.PlayerId);
+            return session == null ? default : new AdminEnvironmentReceiptBook.Scope(session.AdminReceiptScopeKey);
         }
 
         private AdminEnvironmentReceiptBook.Receipt CurrentAdminEnvironmentReceipt() => _adminEnvReceipts.Get(AdminEnvironmentScope());
@@ -82,6 +82,8 @@ namespace SailwindCoop.Runtime
             if (req.Phase == AdminWorkbenchPhase.Status &&
                 (receipt == null || !receipt.Matches(req.RunId, req.OperationId, req.ActionId))) return false;
             if (req.RunId == Guid.Empty) req.RunId = grant.RunId;
+            if (req.Phase == AdminWorkbenchPhase.Prepare && req.OperationId == Guid.Empty)
+                req.OperationId = AdminWorkbenchWire.NewOperationId(req.RunId);
             if (req.Phase != AdminWorkbenchPhase.Status && req.RunId != grant.RunId) return false;
             if (req.Phase == AdminWorkbenchPhase.Apply && (req.RunId == Guid.Empty || req.OperationId == Guid.Empty ||
                 req.PreviewId == Guid.Empty || string.IsNullOrEmpty(req.ActionId))) return false;
@@ -119,7 +121,7 @@ namespace SailwindCoop.Runtime
             }
             _adminEnvPreview = null;
             SendAdminEnvironment(new AdminWorkbenchRequest { ActionId = action, Phase = AdminWorkbenchPhase.Prepare,
-                OperationId = Guid.NewGuid(), Payload = payload ?? Array.Empty<byte>() });
+                Payload = payload ?? Array.Empty<byte>() });
             Refresh();
         }
 
