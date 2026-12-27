@@ -16,8 +16,10 @@ internal static partial class Program
         Row delayed;
         using (var host = new WorldServerHost(world, new NullTransport(), cfg))
         {
+            int calls = 0;
             Row Call(string mode, params (string key, object value)[] fields)
             {
+                if (calls++ > 0 && calls % 10 == 0) System.Threading.Thread.Sleep(1050); // respect the local RPC budget
                 var req = new Row { ["version"] = 1, ["entity"] = "workbench", ["mode"] = mode };
                 foreach (var f in fields) req[f.key] = f.value;
                 return host.RunPanelRpc(SimpleJson.ParseObject(SimpleJson.SerializeObject(req)));
@@ -62,6 +64,33 @@ internal static partial class Program
                 ["action"] = "pause", ["runId"] = oldRun, ["operationId"] = delayedId, ["paused"] = initialPause,
                 ["fingerprint"] = prior["fingerprint"], ["confirm"] = prior["confirmText"] };
             Assert(Call("list", ("action", "audit"), ("offset", 0), ("limit", 10)).ContainsKey("rows"), "bounded redacted audit");
+            // Absolute calendar requires a real paused world and advances at most 365 days.
+            host.ExecuteAdminCommand("pause off");
+            var clock = Call("status");
+            int day = (int)clock["gameDay"];
+            float hour = (float)clock["timeOfDay"];
+            Row Calendar(string mode, string id, int targetDay, float targetHour, Row p = null)
+            {
+                var fields = new List<(string, object)> { ("action","calendar"), ("runId",oldRun), ("operationId",id),
+                    ("day",targetDay), ("hour",targetHour) };
+                if (p != null) { fields.Add(("fingerprint",p["fingerprint"])); fields.Add(("confirm","ADVANCE")); }
+                return Call(mode, fields.ToArray());
+            }
+            Assert(Calendar("preview", Guid.NewGuid().ToString("N"), day + 1, hour).ContainsKey("error"),
+                "unpaused calendar refused");
+            host.ExecuteAdminCommand("pause on");
+            Assert(Calendar("preview", Guid.NewGuid().ToString("N"), day, hour).ContainsKey("error"),
+                "calendar cannot rewind or no-op");
+            Assert(Calendar("preview", Guid.NewGuid().ToString("N"), day + 366, hour).ContainsKey("error"),
+                "calendar cannot jump over 365 days");
+            string calendarOp = Guid.NewGuid().ToString("N");
+            var calendarPreview = Calendar("preview", calendarOp, day + 1, hour);
+            Assert(calendarPreview.ContainsKey("fingerprint") && host.Database.GameDay == day, "calendar preview is read only");
+            var calendar = Calendar("apply", calendarOp, day + 1, hour, calendarPreview);
+            Assert(SimpleJson.GetBool(calendar,"applied",false) && host.Database.GameDay == day + 1 &&
+                host.Database.TimeOfDay == hour, "shared typed A5 calendar kernel advances exact clock");
+            Assert(SimpleJson.GetBool(Calendar("apply", calendarOp, day + 1, hour, calendarPreview),"applied",false) &&
+                host.Database.GameDay == day + 1, "duplicate calendar action never advances time a second time");
             // Real panel file entry point, local IPC. No identity in JSON.
             string config = Path.Combine(world, "server.config.json");
             string id = Guid.NewGuid().ToString("N");
@@ -82,5 +111,47 @@ internal static partial class Program
         }
         var offline = WorldServerHost.OfflineVesselAdmin(world, cfg, delayed);
         Assert(SimpleJson.GetString(offline, "error", "") == "unsupported", "offline process cannot execute live workbench actions");
+    }
+
+    private static void TestPanelWorkbenchRotation(string root)
+    {
+        string world = Path.Combine(root, "web-workbench-rotation");
+        using var host = new WorldServerHost(world, new NullTransport(), new ServerConfig { WorldId = "web-workbench-rotation", Port = 0, UseRealStarterWorld = false, ShareMods = false });
+        var status = host.RunPanelRpc(new Row { ["version"] = 1, ["entity"] = "workbench", ["mode"] = "status" });
+        string run = (string)status["runId"];
+        bool target = !(bool)status["paused"];
+        string first = Guid.NewGuid().ToString("N");
+        Row Request(string id, string epoch) => new Row
+        {
+            ["version"] = 1, ["entity"] = "workbench", ["mode"] = "preview", ["action"] = "pause",
+            ["runId"] = epoch, ["operationId"] = id, ["paused"] = target
+        };
+        // Same private dispatch and domain methods, a controlled monotonic clock:
+        // no 60-second wall-clock delay or production time override.
+        var invoke = typeof(WorldServerHost).GetMethod("RunPanelWorkbenchMutation",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Row Mutation(Row req, bool preview, long at) => (Row)invoke.Invoke(host, new object[] { req, preview, at });
+        var firstReceipt = Mutation(Request(first, run), true, 1);
+        Assert(firstReceipt.ContainsKey("fingerprint"), "first preview created");
+        for (int i = 1; i < 2048; i++)
+            Assert(Mutation(Request(Guid.NewGuid().ToString("N"), run), true, 1).ContainsKey("fingerprint"), "fill preview ledger");
+        Assert(SimpleJson.GetString(Mutation(Request(Guid.NewGuid().ToString("N"), run), true, 1), "error", "") == "busy",
+            "capacity protects active previews");
+        var oldApply = Request(first, run);
+        oldApply["mode"] = "apply"; oldApply["confirm"] = firstReceipt["confirmText"]; oldApply["fingerprint"] = firstReceipt["fingerprint"];
+        Assert(SimpleJson.GetString(Mutation(oldApply, false, 60001), "error", "") == "expired", "expired preview cannot apply");
+        var next = Mutation(Request(Guid.NewGuid().ToString("N"), run), true, 60001);
+        string nextRun = (string)next["runId"];
+        Assert(nextRun != run && SimpleJson.GetString(next, "error", "") == "conflict", "full terminal/expired ledger rotates with no lifetime lockout");
+        Assert(SimpleJson.GetString(Mutation(oldApply, false, 60001), "error", "") == "unknown", "captured old apply cannot execute");
+        oldApply["runId"] = nextRun;
+        Assert(SimpleJson.GetString(Mutation(oldApply, false, 60001), "error", "") == "unknown", "rewritten run without exact new preview denied");
+        var newPreview = Mutation(Request(first, nextRun), true, 60001);
+        Assert(newPreview.ContainsKey("fingerprint") && newPreview["fingerprint"].ToString() != oldApply["fingerprint"].ToString(), "new explicit preview binds fresh nonce");
+        Assert(SimpleJson.GetString(Mutation(oldApply, false, 60001), "error", "") == "conflict", "old token never matches new run preview");
+        oldApply["fingerprint"] = newPreview["fingerprint"];
+        Assert(SimpleJson.GetBool(Mutation(oldApply, false, 60001), "applied", false), "new confirmed action works after rotation");
+        Assert(SimpleJson.GetString(host.RunPanelRpc(new Row { ["version"] = 1, ["entity"] = "workbench", ["mode"] = "operation",
+            ["runId"] = run, ["operationId"] = first }), "error", "") == "unknown", "old-run receipt cannot alias identical operation in new run");
     }
 }

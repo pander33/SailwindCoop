@@ -886,6 +886,7 @@ internal static partial class Program
             Test("Admin workbench A4 players & vessels", () => TestAdminWorkbenchPlayersVessels(tempRoot));
             Test("World admin stages 3-5: A1-A6, item inspector/move/delete, clone purge, sweep, batch, houses, players, dice", () => TestWorldAdminStages3to5(tempRoot));
             Test("Panel Workbench typed local RPC, previews, receipts, restart and offline refusal", () => TestPanelWorkbench(tempRoot));
+            Test("Panel Workbench preview expiry, bounded rotation and old-run receipt isolation", () => TestPanelWorkbenchRotation(tempRoot));
             if (args.Contains("--vessel-admin-only")) return _failed == 0 ? 0 : 1;
             Test("Zero-Unity dependency audit and Crc32 / SteamJoinLink sanity", TestZeroUnityAndPrimitives);
             Test("IdentityStore secp256k1 Schnorr auth, tamper rejection, reload, and banlist", () => TestIdentity(tempRoot));

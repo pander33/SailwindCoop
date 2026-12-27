@@ -166,9 +166,9 @@ namespace SailwindCoop.WorldServer
                     if (!PanelFields(request, "runId", "operationId") || !PanelGuid(request, "runId", out Guid run) ||
                         !PanelGuid(request, "operationId", out Guid op)) return PanelWorkbenchError("invalid");
                     if (run != _panelWorkbenchRun || !_panelWorkbenchOperations.TryGetValue(op, out var prepared))
-                        return PanelWorkbenchError("unknown", "Session receipt unavailable; inspect the world. Do not retry an uncertain operation.");
+                        return PanelMutationReply(op, AdminWorkbenchCode.Unknown, "Session receipt unavailable; inspect the world. Do not retry an uncertain operation.");
                     if (prepared.Terminal != null) return new Row(prepared.Terminal);
-                    return PanelWorkbenchError(now >= prepared.ExpiresAt ? "expired" : "pending",
+                    return PanelMutationReply(op, now >= prepared.ExpiresAt ? AdminWorkbenchCode.Expired : AdminWorkbenchCode.Pending,
                         "Preview only; no action confirmed.");
                 default:
                     return PanelWorkbenchError("unsupported");
