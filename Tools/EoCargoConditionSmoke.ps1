@@ -14,6 +14,9 @@ namespace HarmonyLib {
     }
 }
 namespace SailwindCoop.Net {
+    // Only for the purchase wire form to compile. ProtocolSmoke runs it against LiteNetLib.
+    public class NetDataWriter { public void Put(int v){} public void Put(byte v){} public void Put(ushort v){} public void Put(float v){} }
+    public class NetDataReader { public int GetInt()=>0; public byte GetByte()=>0; public ushort GetUShort()=>0; public float GetFloat()=>0; }
     [Flags] public enum ModFeatures : ulong { EconomyOverhaul=1, EconomyCargoCondition124=1UL<<37 }
     public class CoopNet {
         public bool Leader;
@@ -44,6 +47,8 @@ namespace EconomyOverhaul {
         public int id=8, prefab=21, exposure, principal=120;
         public float health=100, impact;
         public bool opened, fragile, loan=true;
+        public int paid, paidCurrency, paidPort;
+        public float paidCut;
     }
     public class CargoCondition : Component {
         public CargoState state=new CargoState();
@@ -78,6 +83,7 @@ namespace SailwindCoop.Sync {
     }
     internal static partial class EconomyOverhaulCompat {
         private const string Guid="eo";
+        private static bool SupportedAdapter => true;
         private static readonly Assembly _assembly=typeof(EconomyOverhaulCompat).Assembly;
         private static Type T(string name)=>_assembly.GetType("EconomyOverhaul."+name);
         private static FieldInfo Field(string type,string name)=>T(type).GetField(name,
@@ -117,7 +123,28 @@ namespace SailwindCoop.Sync {
             ClearConditions();
             Check(row.Matches(CaptureCondition(item,8,21,null)) && EconomyOverhaul.World.Cargo.ContainsKey(8),
                 "server checkout did not acquire a sample through EO's native tracking");
+            Check(CaptureCondition(item,8,21,null).Length==EoCargoCondition.Length,"cargo without a purchase changed its row length");
+            // EO 1.3.3 caps a resale by what the buyer paid: buyer -> leader -> followers -> next leader.
+            var paid=new EoCargoPurchase(70001,2,7,0.05f);
+            var boughtItem=new ShipItem();
+            WritePurchase(boughtItem.Native.state,paid);
+            Check(ReadPurchase(boughtItem).Same(paid) && !ReadPurchase(item).Recorded,"buyer purchase");
+            SeedPurchase(item,ReadPurchase(boughtItem));
+            var published=CaptureCondition(item,8,21,null);
+            EoCargoCondition sent;
+            Check(EoCargoCondition.TryRead(published,out sent) && sent.Purchase.Same(paid) && sent.Health==61,"leader did not publish the purchase");
+            net.Leader=false;
+            EconomyOverhaul.World.Cargo.Clear();
+            ClearConditions();
+            var twin=new ShipItem();
+            ReceiveCondition(8,21,published,twin);
+            Check(ReadPurchase(twin).Same(paid) && twin.Native.state.principal==120,"follower purchase");
+            ReceiveCondition(8,21,new EoCargoCondition(50,14,30,0.8f).Append(null),twin);
+            Check(ReadPurchase(twin).Same(paid) && twin.Native.state.health==50,"a row without a purchase erased it");
+            net.Leader=true;
+            Check(EoCargoCondition.TryRead(CaptureCondition(twin,8,21,null),out sent) && sent.Purchase.Same(paid),"next leader lost the purchase");
             SessionGateway.IsDedicatedActive=false;
+            Check(!ReadPurchase(twin).Recorded,"purchase published outside a server session");
             Check(CaptureCondition(item,8,21,fields).Length==0 && BeforeConditionTick(c,item,c.save) && BeforeConditionHit(),
                 "a world outside a server session published or skipped its own cargo condition");
             ClearConditions();

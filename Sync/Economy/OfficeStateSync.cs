@@ -22,8 +22,13 @@ namespace SailwindCoop.Sync
             // A dedicated catch-up may promote us before EO has created its World.State.
             // Apply the accepted baseline first, never publish our empty local office over it.
             if (!ApplyPending()) return;
-            if (!SessionGateway.IsEconomyAuthority() || OfficeWagesPending || !EconomyOverhaulCompat.Present) return;
-            if (Time.unscaledTime < _checkAt) return;
+            if (OfficeWagesPending || !EconomyOverhaulCompat.Present || Time.unscaledTime < _checkAt) return;
+            if (!SessionGateway.IsEconomyAuthority())
+            {
+                _checkAt = Time.unscaledTime + CheckSeconds;
+                if (SessionGateway.IsDedicatedPlaying) EconomyOverhaulCompat.RefreshCouncil();
+                return;
+            }
             PublishOfficeState();
         }
 
@@ -66,7 +71,8 @@ namespace SailwindCoop.Sync
         {
             _sent = null;
             _checkAt = 0f;
-            if (!isAuthority) ClearWagePreview();
+            // The next authority runs what waited: EO counts the days since the last paid midnight.
+            if (!isAuthority) { ClearWagePreview(); ClearDeferred(); }
         }
 
         public void Clear() { _sent = _pending = null; _baselineRejected = false; _checkAt = 0; ClearWageReceipts(); }

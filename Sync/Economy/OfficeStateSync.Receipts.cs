@@ -12,7 +12,8 @@ namespace SailwindCoop.Sync
         private byte[] _wageBasis;
         private OfficeWagesRequest _wageRequestDebt, _wageStageDebt;
         private float _wageRetryAt;
-        private int? _officeMidnight;
+        private int? _officeMidnight, _councilMidnight;
+        private readonly System.Collections.Generic.HashSet<int> _owedRegions = new System.Collections.Generic.HashSet<int>();
 
         internal bool OfficeWagesPending => _wageTicket != Guid.Empty;
 
@@ -21,6 +22,40 @@ namespace SailwindCoop.Sync
             if (!OfficeWagesPending) return false;
             _officeMidnight = day;
             return true;
+        }
+
+        internal bool DeferCouncilMidnight(int day)
+        {
+            if (!OfficeWagesPending) return false;
+            _councilMidnight = day;
+            return true;
+        }
+
+        internal bool DeferPayOwed(int region)
+        {
+            if (!OfficeWagesPending) return false;
+            _owedRegions.Add(region);
+            return true;
+        }
+
+        private bool HasDeferred => _officeMidnight.HasValue || _councilMidnight.HasValue || _owedRegions.Count > 0;
+
+        // In EO's own order: income pays debts during the day, then the offices and the council at midnight.
+        private void ResumeDeferred()
+        {
+            int? office = _officeMidnight, council = _councilMidnight;
+            var owed = new int[_owedRegions.Count];
+            _owedRegions.CopyTo(owed);
+            ClearDeferred();
+            foreach (int region in owed) EconomyOverhaulCompat.ResumePayOwed(region);
+            if (office.HasValue) EconomyOverhaulCompat.ResumeOfficeMidnight(office.Value);
+            if (council.HasValue) EconomyOverhaulCompat.ResumeCouncilMidnight(council.Value);
+        }
+
+        private void ClearDeferred()
+        {
+            _officeMidnight = _councilMidnight = null;
+            _owedRegions.Clear();
         }
 
         private string RequestOfficeWageReceipt(OfficeWagesRequest debt)
@@ -44,14 +79,10 @@ namespace SailwindCoop.Sync
                 _wageRetryAt = Time.unscaledTime + 10f;
                 SessionGateway.SendOfficeWages(OfficeWagesReceipt.Request(_wageRequest, _wageRequestDebt));
             }
-            if (_wageTicket == Guid.Empty && _officeMidnight.HasValue &&
+            if (_wageTicket == Guid.Empty && HasDeferred &&
                 SessionGateway.IsEconomyAuthority() && GameState.playing && !GameState.currentlyLoading &&
                 ApplyPending())
-            {
-                int midnight = _officeMidnight.Value;
-                _officeMidnight = null;
-                EconomyOverhaulCompat.ResumeOfficeMidnight(midnight);
-            }
+                ResumeDeferred();
         }
 
         internal void ReceiveWagesReceipt(WorldAdminEnvelopeMsg msg, NetPeer peer)
@@ -67,12 +98,7 @@ namespace SailwindCoop.Sync
                     SessionGateway.SendOfficeWages(OfficeWagesReceipt.Proposal(ticket, null, null));
                     return;
                 }
-                if (_officeMidnight.HasValue)
-                {
-                    int pendingMidnight = _officeMidnight.Value;
-                    _officeMidnight = null;
-                    EconomyOverhaulCompat.ResumeOfficeMidnight(pendingMidnight);
-                }
+                if (HasDeferred) ResumeDeferred();
                 if (!EconomyOverhaulCompat.TryStageOfficeWages(debt, out var basis, out var after))
                 {
                     SessionGateway.SendOfficeWages(OfficeWagesReceipt.Proposal(ticket, null, null));
@@ -108,9 +134,8 @@ namespace SailwindCoop.Sync
             if (result != _wageTicket) return;
             var prior = _wageBasis;
             var wage = _wageStageDebt;
-            var midnight = _officeMidnight;
             ClearWagePreview();
-            if (!SessionGateway.IsEconomyAuthority()) return;
+            if (!SessionGateway.IsEconomyAuthority()) { ClearDeferred(); return; }
             if (status == OfficeWagesReceipt.Settled && state != null)
             {
                 _sent = state;
@@ -118,7 +143,7 @@ namespace SailwindCoop.Sync
                 // Keep those changes if the same fully funded native debt is still
                 // payable locally (e.g. another office earned money from a trader).
                 if (GameState.playing && !GameState.currentlyLoading &&
-                    !Same(prior, Read()) && EconomyOverhaulCompat.PayOfficeWages(wage))
+                    !Same(prior, Read()) && EconomyOverhaulCompat.PayOfficeWages(wage, settled: true))
                     PublishOfficeState();
                 else
                 {
@@ -126,20 +151,14 @@ namespace SailwindCoop.Sync
                     if (GameState.playing && !GameState.currentlyLoading) ApplyPending();
                 }
             }
-            if (midnight.HasValue)
-            {
-                if (GameState.playing && !GameState.currentlyLoading && ApplyPending())
-                    EconomyOverhaulCompat.ResumeOfficeMidnight(midnight.Value);
-                else
-                    _officeMidnight = midnight;
-            }
+            // Otherwise the next tick resumes them.
+            if (HasDeferred && GameState.playing && !GameState.currentlyLoading && ApplyPending()) ResumeDeferred();
         }
 
         private void ClearWagePreview()
         {
             _wageTicket = Guid.Empty;
             _wageBasis = null;
-            _officeMidnight = null;
         }
 
         private void ClearWageReceipts()
@@ -147,6 +166,7 @@ namespace SailwindCoop.Sync
             _wageRequest = Guid.Empty;
             _wageRetryAt = 0f;
             ClearWagePreview();
+            ClearDeferred();
         }
     }
 }

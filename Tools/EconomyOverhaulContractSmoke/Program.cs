@@ -8,6 +8,7 @@ using SailwindCoop.Sync;
 // Read managed metadata only: no Assembly.Load of the game/mod, Unity, Harmony or player files.
 const string pin = "77e199fbdc1f6c2c292d213bc62cf548fa330e27cbf841363d5a2649afcbb31f";
 const string gamePin = "218c096056c1838ac54bd9fa1a059b8bdd83549fa5ed3d5060739bcb134c6ec4";
+const string game107 = "87d95676a47e1f31361f7ef46d9e319f38a00dfef46e77ca9768260d2c96cde8";
 const string E = "EconomyOverhaul.", I = "System.Int32", D = "System.Double", B = "System.Boolean",
     V = "System.Void", F = "System.Single", S = "System.String", U = "UnityEngine.",
     ListOf = "System.Collections.Generic.List`1<", Map = "System.Collections.Generic.Dictionary`2<";
@@ -38,14 +39,16 @@ try
     string gameDigest = Convert.ToHexStringLower(SHA256.HashData(nativeStream));
     nativeStream.Position = 0;
     using var native = ModuleDefinition.ReadModule(nativeStream);
-    Check(digest == pin, "EO release DLL SHA-256");
-    Check(gameDigest == gamePin, "Sailwind DLL SHA-256 for the guarded native carrier payer");
-    Check(eo.Assembly.Name.Name == "EconomyOverhaul" && eo.Assembly.Name.Version == new Version(1, 2, 4, 0), "EO assembly");
+    bool modern = eo.Assembly.Name.Version == new Version(1, 3, 3, 0);
+    string expectedRelease = modern ? ModCatalog.EconomyOverhaul133Version : ModCatalog.EconomyOverhaul124Version;
+    Check(digest == (modern ? ModCatalog.EconomyOverhaul133Digest : pin), "EO release DLL SHA-256");
+    Check(gameDigest == game107 || (!modern && gameDigest == gamePin), "Sailwind DLL SHA-256 for adapter preflight");
+    Check(eo.Assembly.Name.Name == "EconomyOverhaul" && eo.Assembly.Name.Version == Version.Parse(expectedRelease + ".0"), "EO assembly");
     Check(native.Assembly.Name.Name == "Assembly-CSharp", "Sailwind assembly");
     var plugin = eo.GetType(E + "Plugin")?.CustomAttributes.SingleOrDefault(a => a.AttributeType.FullName == "BepInEx.BepInPlugin");
     Check(plugin?.ConstructorArguments.Count == 3 &&
         plugin.ConstructorArguments[0].Value as string == ModCatalog.EconomyOverhaulGuid &&
-        plugin.ConstructorArguments[2].Value as string == ModCatalog.EconomyOverhaul124Version, "BepInEx plugin GUID/version");
+        plugin.ConstructorArguments[2].Value as string == expectedRelease, "BepInEx plugin GUID/version");
 
     MethodDefinition Method(string owner, string name, string result, params string[] parameters)
     {
@@ -318,7 +321,46 @@ try
     Method("Office", "PayWages", S, I);
     Method("OfficeCrew", "Refusal", S, I, E + "OfficeCrew/Candidate");
     Method("OfficeFleet", "Refusal", S, I, I);
-    Method("OfficeFleet", "KindRefusal", S, I, I);
+    var kindRefusal = Method("OfficeFleet", "KindRefusal", S, I, I);
+    if (modern)
+    {
+        var route = Method("OfficeFleet", "KindRefusal", S, I, I, E + "TraderState");
+        var target = Method("OfficeFleet", "KindRefusal", S, E + "FleetSeat", I, E + "TraderState");
+        bool Calls(MethodDefinition source, MethodDefinition destination) =>
+            source?.Body?.Instructions.Any(ins => ins.OpCode.Code == Code.Call &&
+                ins.Operand is MethodReference call && call.FullName == destination?.FullName) == true;
+        Check(Calls(kindRefusal, route) && Calls(route, target), "OfficeFleet.KindRefusal overloads reach the guarded implementation");
+        Fields("OfficeState", I, "regionDay");
+        Fields("OfficeState", I + "[]", "regionShares regionWages regionClerk regionFrom regionCouncil");
+        EnumValue("Rules", "SumDays", 30);
+        EnumValue("OfficeRecords", "PerRegion", 40);
+        Method("Office", "DevelopRefusal", S, I, I);
+        Method("Office", "PayOwed", V, I);
+        Method("ClerkLook", "EditKeeper", S, I);
+        Method("FleetTraders", "Hire", S, I, I);
+        Method("FleetTraders", "Sign", S, I, I, I, F, D, I);
+        Method("OfficeFleet", "ChangeSign", S, I, I);
+        Method("OfficeFleet", "MoveSign", S, I, E + "StoredHull", I, F, D);
+        Method("OfficeFleet", "Give", S, I, I, I);
+        Method("Council", "Move", S, I, I, I);
+        Method("Council", "Fire", S, I, I);
+        Method("Council", "Swap", S, I, I, I, I, F, D, D);
+        Method("Council", "Give", S, I, I, I, I);
+        Method("Council", "Midnight", V, I);
+        // Mirrored inside the office snapshot (EconomyOverhaulCompat.Council.cs).
+        Method("Council", "Refresh", V, I);
+        Fields("OfficeState", E + "CouncilState[]", "council");
+        Fields("MarketState", I, "developed");
+        Fields("MarketState", F, "kept");
+        var copied = new[] { I, F, D, B, S, I + "[]", D + "[]" };
+        foreach (string name in new[] { "CouncilState", "TraderState" })
+            Check(eo.GetType(E + name)?.Fields.Where(f => f.IsPublic && !f.IsStatic).All(f =>
+                copied.Contains(f.FieldType.FullName) || name == "CouncilState" && f.FieldType.FullName == E + "TraderState[]") == true,
+                name + " has only mirrored field types");
+        // The purchase of one cargo, which caps its resale in the same port.
+        Fields("CargoState", I, "paid paidCurrency paidPort");
+        Fields("CargoState", F, "paidCut");
+    }
     Method("OfficeFleet", "Dismiss", V, I);
     Method("OfficeFleet", "Trade", V, E + "BoatState", I, D, B, I);
     Method("OfficeItems", "Buy", "ShipItem", I, E + "OfficeItems/Entry");
@@ -347,8 +389,9 @@ try
     // Bind uses adjacent ldstr section/key pairs. Match catalog entries against actual EO binding calls,
     // not just a set of strings in the DLL. No live configuration is read.
     var bind = Method("Settings", "Bind", V, "BepInEx.Configuration.ConfigFile");
-    var rules = ModCatalog.EconomyOverhaul124Settings;
-    Check(rules.Select(r => (r.Section, r.Key)).Distinct().Count() == 15 && rules.Length == 15, "EO 1.2.4 known configuration keys");
+    var rules = ModCatalog.SimulationSettings.Where(rule => rule.Guid == ModCatalog.EconomyOverhaulGuid &&
+        !ModCatalog.RemovedSetting(rule, eo.Assembly.Name.Version)).ToArray();
+    Check(rules.Select(r => (r.Section, r.Key)).Distinct().Count() == (modern ? 14 : 15), "EO known configuration keys");
     var bindings = new HashSet<(string section, string key)>();
     string section = null, key = null;
     if (bind?.HasBody == true)
@@ -370,7 +413,7 @@ try
         Check(exists && rule.Guid == ModCatalog.EconomyOverhaulGuid, $"Settings.Bind [{rule.Section}] {rule.Key}");
     }
 
-    Console.WriteLine(JsonSerializer.Serialize(new { expectedRelease = "1.2.4", digest, checks, failures,
+    Console.WriteLine(JsonSerializer.Serialize(new { expectedRelease, digest, gameDigest, checks, failures,
         passed = failures.Count == 0, liveGameTested = false }));
     return failures.Count == 0 ? 0 : 1;
 }

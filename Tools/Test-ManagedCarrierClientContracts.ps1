@@ -24,8 +24,7 @@ function Calls($method, [string]$pattern) {
     }).Count -gt 0
 }
 
-Need ((Get-FileHash -LiteralPath $vanilla -Algorithm SHA256).Hash -eq '218C096056C1838AC54BD9FA1A059B8BDD83549FA5ED3D5060739BCB134C6EC4') 'pinned Sailwind binary'
-Need ((Get-FileHash -LiteralPath $eo -Algorithm SHA256).Hash -eq '77E199FBDC1F6C2C292D213BC62CF548FA330E27CBF841363D5A2649AFCBB31F') 'pinned EO 1.2.4 binary'
+& "$PSScriptRoot/Assert-EoAdapterInputs.ps1" -GameDll $vanilla -EconomyDll $eo
 
 $v = [Mono.Cecil.ModuleDefinition]::ReadModule($vanilla)
 $e = [Mono.Cecil.ModuleDefinition]::ReadModule($eo)
@@ -43,8 +42,7 @@ try {
     $units = $e.GetType('EconomyOverhaul.TradeBatch').Fields | Where-Object Name -eq 'Units'
     $cart = $e.GetType('EconomyOverhaul.TradeBatch').Fields | Where-Object Name -eq 'Carrier'
     $cargo = $e.GetType('EconomyOverhaul.TradeUnit').Fields | Where-Object Name -eq 'Cargo'
-    Need ($e.Assembly.Name.Version -eq [version]'1.2.4.0' -and
-         $quote.ReturnType.FullName -eq 'EconomyOverhaul.TradeBatch' -and
+    Need ($quote.ReturnType.FullName -eq 'EconomyOverhaul.TradeBatch' -and
          $execute.ReturnType.FullName -eq 'System.Void' -and $quote.IsStatic -and $execute.IsStatic -and
          (($quote.Parameters.ParameterType.FullName -join ',') -eq 'EconomyUI,EconomyOverhaul.TradeAction,System.Int32') -and
          (($execute.Parameters.ParameterType.FullName -join ',') -eq 'EconomyUI,EconomyOverhaul.TradeAction,System.Int32') -and
@@ -56,6 +54,6 @@ try {
     Need ((Calls $quote 'TradeBatch::Carrier$') -and (Calls $quote 'TradeUnit::Cargo$') -and
           !(Calls $quote 'CartDelivery::Stage\(|CartDelivery::Detach\(') -and
           !@($quote.Body.Instructions | Where-Object { $_.OpCode.Name -match '^stelem' }).Count) 'the exact quote identifies cart paths without a native placement or wallet-array write'
-    Write-Output 'Verified installed native cart input, debit-free projection and exact EO 1.2.4 bulk cart bypass/quote shape.'
+    Write-Output 'Verified installed native cart input, debit-free projection and exact EO bulk cart bypass/quote shape.'
 }
 finally { $v.Dispose(); $e.Dispose() }

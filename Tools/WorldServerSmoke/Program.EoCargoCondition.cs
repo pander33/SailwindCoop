@@ -62,6 +62,32 @@ internal static partial class Program
             try { JoinBootstrapCodec.Decode(invalid); throw new Exception("accepted invalid JBOT extension"); }
             catch (InvalidDataException) { }
         }
+        // EO 1.3.3: the purchase survives a sender without it, a checkpoint and a join.
+        var bought = new EoCargoPurchase(70001, 2, 7, 0.05f);
+        var priced = new EoCargoCondition(81.25f, 19.5f, 30, 0.6f, bought);
+        var pricedValues = priced.Append(vanilla);
+        Assert(values.Length == 10 && pricedValues.Length == 15 && priced.Matches(pricedValues) && !row.Matches(pricedValues) &&
+            pricedValues.Take(5).SequenceEqual(vanilla), "EO purchase row");
+        Assert(new EoCargoCondition(1, 0, 0, 0, new EoCargoPurchase(int.MaxValue, 31, ushort.MaxValue, 1f)) is var most &&
+            most.Matches(most.Append(null)), "the largest purchase loses digits in float slots");
+        foreach (var bad in new (int, float)[] { (10, -1), (10, 32768), (11, 0.5f), (11, 65536), (12, 32), (13, 0), (14, 1.5f), (14, float.NaN) })
+        {
+            var broken = (float[])pricedValues.Clone();
+            broken[bad.Item1] = bad.Item2;
+            Assert(!Accept(broken), "invalid EO purchase accepted");
+        }
+        item.ExtraValues = pricedValues;
+        Assert(Accept(values, 7) && Accept(dry) && row.KeepPurchase(priced).Same(priced), "a repeat without the purchase was refused or erased it");
+        var pricedDb = WorldDatabase.CreateDefault("eo-purchases");
+        pricedDb.Items.Add(item.ItemId, item);
+        pricedDb.Items.Add(52, new ItemRecord { ItemId = 52, PrefabIndex = 42, ItemRevision = 1, ExtraValues = row.Append(vanilla) });
+        var pricedLoaded = new WorldDatabase();
+        pricedLoaded.LoadWorldState(pricedDb.SerializeWorldState());
+        var pricedJoin = JoinBootstrapCodec.Decode(pricedLoaded.BuildJoinBootstrapRaw(Guid.Empty, 99, true, true)).Items;
+        Assert(priced.Matches(pricedLoaded.Items[51].ExtraValues) && row.Matches(pricedLoaded.Items[52].ExtraValues) &&
+            priced.Matches(pricedJoin.Single(i => i.ItemId == 51).ExtraValues) && row.Matches(pricedJoin.Single(i => i.ItemId == 52).ExtraValues),
+            "checkpoint or join lost an EO purchase");
+
         restored.Items[51].Placement = ItemPlacementKind.Tombstone;
         db.LoadWorldState(restored.SerializeWorldState());
         Assert(!EoCargoCondition.Tagged(db.Items[51].ExtraValues), "retired EO condition resurrected");

@@ -373,7 +373,7 @@ namespace SailwindCoop.Sync
         internal string WorldSettingsProblem(bool scrambled, bool shuffled)
         {
             if (_clientSimulationProblem != null) return _clientSimulationProblem;
-            if (!_simulationChecked && (HasRequiredSimulation() || HasEconomyOverhaul124()))
+            if (!_simulationChecked && HasRequiredSimulation())
                 return "could not verify the required simulation mods on the host";
             if (scrambled)
             {
@@ -827,10 +827,11 @@ namespace SailwindCoop.Sync
         private const ModFeatures RequiredSimulationFeatures = ModFeatures.BetterFishing | ModFeatures.BetterStorm |
             ModFeatures.Climate | ModFeatures.ThrowingHooks | ModFeatures.MissionRework | ModFeatures.EconomicEvents |
             ModFeatures.BetterTradeBook | ModFeatures.CrystalIslesGaff | ModFeatures.BetterPorts | ModFeatures.VittlesSoup |
-            ModFeatures.Clothesline;
+            ModFeatures.Clothesline | ModFeatures.EconomyOverhaul;
 
         private static readonly string[] SimulationRequirements =
         {
+            EconomyOverhaulCompat.Guid,
             BetterFishingCompat.Guid,
             BetterStormCompat.Guid,
             ModCatalog.ClimateGuid,
@@ -851,11 +852,6 @@ namespace SailwindCoop.Sync
                     info?.Instance != null && info.Instance.enabled) return true;
             return false;
         }
-
-        private static bool HasEconomyOverhaul124() =>
-            BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(ModCatalog.EconomyOverhaulGuid, out var info) &&
-            info?.Instance != null && info.Instance.enabled &&
-            ModCatalog.IsEconomyOverhaul124(info.Metadata.Version?.ToString());
 
         private static ModFeatures LocalFeatures =>
             WorldContentCompat.Features |
@@ -928,7 +924,8 @@ namespace SailwindCoop.Sync
                 if (role == "Host" && rule.Guid == ModCatalog.ShipShuffleGuid) continue;
                 try
                 {
-                    if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(rule.Guid, out BepInEx.PluginInfo info)) continue;
+                    if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(rule.Guid, out BepInEx.PluginInfo info) ||
+                        ModCatalog.RemovedSetting(rule, info?.Metadata?.Version)) continue;
                     var config = info?.Instance != null ? info.Instance.Config : null;
                     var key = new BepInEx.Configuration.ConfigDefinition(rule.Section, rule.Key);
                     if (config == null || !config.ContainsKey(key))

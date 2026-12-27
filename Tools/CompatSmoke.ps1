@@ -134,6 +134,7 @@ namespace SailwindCoop.Sync {
   private bool OfficeWagesPending => false;
   private void TickWageReceipts() {}
   private void ClearWagePreview() {}
+  private void ClearDeferred() {}
   private void ClearWageReceipts() {}
  }
  internal static class CoordSpace { internal static bool Ready=true; public static Vector3 LocalToReal(Vector3 p)=>p; }
@@ -289,6 +290,7 @@ namespace SailwindCoop.Sync {
  public static bool OfficeWorldReady=>true;
  public static byte[] ReadOffice()=>Office;
  public static bool WriteOffice(byte[] data){Office=data;return true;}
+ public static void RefreshCouncil(){}
  public static int[] Loans=new int[0]; public static double[] Fx={1,2,3,4};
  public static bool LocalFinanced(ShipItem item)=>item.Save!=null && item.Save.instanceId==7;
  public sealed class LoanRecord { public bool loan; public int id; }

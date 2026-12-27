@@ -73,6 +73,8 @@ namespace SailwindCoop.Sync
         internal const string RegionsKey = "regions.json";
         internal const string EconomyOverhaulGuid = "DogEggz.EconomyOverhaul";
         internal const string EconomyOverhaul124Version = "1.2.4";
+        internal const string EconomyOverhaul133Version = "1.3.3";
+        internal const string EconomyOverhaul133Digest = "428aaf5168c69e8097678ecf25442588d716d767a96a65bcfa7bc127f1a69ec2";
         /// <summary>Files this mod writes into another mod's folder start with this; never listed.</summary>
         public const string MarkerPrefix = ".coop-";
 #if !THUNDERSTORE
@@ -557,7 +559,23 @@ namespace SailwindCoop.Sync
             // Scales the brig's anchor windlass.
             new ModSettingRule("Anchor Improvements", "com.nandbrew.anchorimprovements", "Options", "Resize brig anchor", "needs a reload"),
             // On: hides every game NPC boat (the ones the host streams) and sails its own traders.
-            new ModSettingRule("Economy Overhaul", "DogEggz.EconomyOverhaul", "Traders", "Visible traders", "takes effect at once"),
+            EconomySetting("Traders", "Visible traders"),
+            // The bubble leader wets, dries and breaks the cargo, repairs hulls and wears tarps for everyone,
+            // and any player may become the leader.
+            EconomySetting("Cargo", "Enable water damage"),
+            EconomySetting("Cargo", "Water damage speed"),
+            EconomySetting("Cargo", "Drying speed"),
+            EconomySetting("Cargo", "Lantern drying as % covered"),
+            EconomySetting("Cargo", "Enable fragile cargo"),
+            EconomySetting("Wood plank", "Hammering time"),
+            EconomySetting("Wood plank", "Planks needed"),
+            EconomySetting("Wood plank", "Hull repaired per plank"),
+            EconomySetting("Wood plank", "Plank weight"),
+            EconomySetting("Wood pole", "Pole weight"),
+            EconomySetting("Wood plank", EconomyJoinPlanksKey),
+            EconomySetting("Wood pallet", "Pallet must be nailed to snap cargo"),
+            EconomySetting("Wood pallet", "Cargo must be nailed to move with pallet"),
+            EconomySetting("Canvas", "Tarp wearing"),
             // Appends custom sail colors (indices 24-25) to Shipyard.availableSailColors.
             new ModSettingRule("Boat Colors", "com.nandbrew.boatcolors", "Sails", "Use Custom Sail Colors", "needs a restart"),
             new ModSettingRule("Boat Colors", "com.nandbrew.boatcolors", "Sails", "Custom Sail Color 1", "takes effect at once"),
@@ -678,38 +696,27 @@ namespace SailwindCoop.Sync
             diff.Rule.Mod + ": \"" + diff.Rule.Key + "\" host " + diff.Host + ", you " + diff.Local +
             " [" + diff.Rule.Section + "], " + diff.Rule.Note;
 
-        // EO 1.2.4 Settings.Bind (not cosmetic controls, hints, textures or colors).
-        internal static readonly ModSettingRule[] EconomyOverhaul124Settings =
-        {
-            EconomySetting("Traders", "Visible traders"),
-            EconomySetting("Cargo", "Enable water damage"),
-            EconomySetting("Cargo", "Water damage speed"),
-            EconomySetting("Cargo", "Drying speed"),
-            EconomySetting("Cargo", "Lantern drying as % covered"),
-            EconomySetting("Cargo", "Enable fragile cargo"),
-            EconomySetting("Wood plank", "Hammering time"),
-            EconomySetting("Wood plank", "Planks needed"),
-            EconomySetting("Wood plank", "Hull repaired per plank"),
-            EconomySetting("Wood plank", "Plank weight"),
-            EconomySetting("Wood pole", "Pole weight"),
-            EconomySetting("Wood plank", "Join side by side"),
-            EconomySetting("Wood pallet", "Pallet must be nailed to snap cargo"),
-            EconomySetting("Wood pallet", "Cargo must be nailed to move with pallet"),
-            EconomySetting("Canvas", "Tarp wearing"),
-        };
+        private const string EconomyJoinPlanksKey = "Join side by side";
+
+        /// <summary>EO removed this entry in 1.3; every other compared entry exists in both supported releases.</summary>
+        internal static bool RemovedSetting(ModSettingRule rule, Version installed) =>
+            rule.Guid == EconomyOverhaulGuid && rule.Key == EconomyJoinPlanksKey && installed >= new Version(1, 3);
 
         private static ModSettingRule EconomySetting(string section, string key) =>
-            new ModSettingRule("Economy Overhaul", EconomyOverhaulGuid, section, key, "restart and rejoin");
+            new ModSettingRule("Economy Overhaul", EconomyOverhaulGuid, section, key, "takes effect at once");
 
         internal static bool IsEconomyOverhaul124(string version) =>
-            Version.TryParse(version, out var parsed) && parsed.Major == 1 && parsed.Minor == 2 &&
-            parsed.Build == 4 && parsed.Revision <= 0;
+            version == EconomyOverhaul124Version || version == EconomyOverhaul124Version + ".0";
+
+        internal static bool IsEconomyOverhaul133(string version) =>
+            version == EconomyOverhaul133Version || version == EconomyOverhaul133Version + ".0";
+
+        internal static bool SupportsEconomyAdapter(string version) =>
+            IsEconomyOverhaul124(version) || IsEconomyOverhaul133(version);
 
         public static ModSettingRule FindRule(string guid, string section, string key)
         {
             foreach (ModSettingRule rule in SimulationSettings)
-                if (Same(rule.Guid, guid) && Same(rule.Section, section) && Same(rule.Key, key)) return rule;
-            foreach (ModSettingRule rule in EconomyOverhaul124Settings)
                 if (Same(rule.Guid, guid) && Same(rule.Section, section) && Same(rule.Key, key)) return rule;
             return null;
         }

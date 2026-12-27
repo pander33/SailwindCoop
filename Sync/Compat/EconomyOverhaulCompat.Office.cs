@@ -15,7 +15,8 @@ namespace SailwindCoop.Sync
     /// (<c>OfficeSites.Poll</c>); a received state also asks it to redraw at once.
     ///
     /// <para>The fields travel by name: arrays of int, float and string, plus the layout of the
-    /// treasury arrays. Left out: the trade fleet's
+    /// treasury arrays, and from EO 1.3.3 the councils and developed ports
+    /// (<c>EconomyOverhaulCompat.Council.cs</c>). Left out: the trade fleet's
     /// per-ship arrays (<c>fleet*</c>, indexed like the save's <c>playerFleet</c>, which is not
     /// mirrored) and <c>playerLook</c> (the local player's own look while Player Model edits a clerk).</para>
     /// </summary>
@@ -24,6 +25,7 @@ namespace SailwindCoop.Sync
         private const byte OfficeWireVersion = 1;
         private const byte KindInts = 1, KindFloats = 2, KindStrings = 3;
         private const string TreasuryRegionsField = "treasuryRegions";
+        private const string RegionDayField = "regionDay";
 
         private static bool _officeResolved;
         private static FieldInfo _officeField, _officeTreasuryRegions, _officeWorldReady, _normalizedOffice;
@@ -57,7 +59,8 @@ namespace SailwindCoop.Sync
                 foreach (var f in _officeType.GetFields(fields))
                 {
                     if (f.Name.StartsWith("fleet", StringComparison.Ordinal) || f.Name == "playerLook") continue;
-                    if (f.FieldType == typeof(int[]) || f.FieldType == typeof(float[]) || f.FieldType == typeof(string[])) list.Add(f);
+                    if (f.FieldType == typeof(int[]) || f.FieldType == typeof(float[]) || f.FieldType == typeof(string[]) ||
+                        (f.Name == RegionDayField && f.FieldType == typeof(int) && !f.IsInitOnly)) list.Add(f);
                 }
                 _officeFields = list.ToArray();
                 _officeByName = new Dictionary<string, FieldInfo>();
@@ -69,6 +72,7 @@ namespace SailwindCoop.Sync
                 _normalizedOffice = normalized?.FieldType == _officeType && !normalized.IsInitOnly ? normalized : null;
                 _officeRefresh = AccessTools.Method(T("OfficeSites"), "Refresh", new[] { typeof(int) });
                 _readOfficeHouses = ResolveOfficeHouses(office);
+                ResolveCouncil();
                 Plugin.Logger.LogInfo("[EconomyOverhaul] trade offices mirrored: " + _officeFields.Length + " fields");
                 return true;
             }
@@ -110,14 +114,22 @@ namespace SailwindCoop.Sync
                 if (office == null) return Array.Empty<byte>();
                 int treasuryRegions = _officeTreasuryRegions != null ? (int)_officeTreasuryRegions.GetValue(office) : -1;
                 var wagesRouting = ReadOfficeWageRouting(office, treasuryRegions);
+                int[] council = ReadCouncil(office), growth = ReadPortGrowth();
                 var w = new NetDataWriter();
                 w.Put(OfficeWireVersion);
-                w.Put(checked((byte)(_officeFields.Length + (treasuryRegions >= 0 ? 1 : 0) + (wagesRouting != null ? 1 : 0))));
+                w.Put(checked((byte)(_officeFields.Length + (treasuryRegions >= 0 ? 1 : 0) + (wagesRouting != null ? 1 : 0) +
+                    (council != null ? 1 : 0) + (growth != null ? 1 : 0))));
                 foreach (var f in _officeFields)
                 {
                     w.Put(f.Name);
                     var value = f.GetValue(office);
-                    if (f.FieldType == typeof(int[]))
+                    if (f.FieldType == typeof(int))
+                    {
+                        w.Put(KindInts);
+                        w.Put(1);
+                        w.Put((int)value);
+                    }
+                    else if (f.FieldType == typeof(int[]))
                     {
                         w.Put(KindInts);
                         var a = (int[])value; w.Put(a != null ? a.Length : -1);
@@ -138,20 +150,18 @@ namespace SailwindCoop.Sync
                 }
                 // V1 already skips unrecognized named arrays. Older Coop readers can
                 // continue to apply the other fields, and the server stores this blob unchanged.
-                if (treasuryRegions >= 0)
+                void Extra(string name, int[] extra)
                 {
-                    w.Put(TreasuryRegionsField);
+                    if (extra == null) return;
+                    w.Put(name);
                     w.Put(KindInts);
-                    w.Put(1);
-                    w.Put(treasuryRegions);
+                    w.Put(extra.Length);
+                    foreach (int value in extra) w.Put(value);
                 }
-                if (wagesRouting != null)
-                {
-                    w.Put(OfficeWagesReceipt.TreasuryRoutingField);
-                    w.Put(KindInts);
-                    w.Put(wagesRouting.Length);
-                    foreach (int value in wagesRouting) w.Put(value);
-                }
+                Extra(TreasuryRegionsField, treasuryRegions >= 0 ? new[] { treasuryRegions } : null);
+                Extra(OfficeWagesReceipt.TreasuryRoutingField, wagesRouting);
+                Extra(CouncilWireField, council);
+                Extra(GrowthWireField, growth);
                 return w.CopyData();
             }
             catch (Exception e) { Fault("read offices", e); return null; }
@@ -171,6 +181,8 @@ namespace SailwindCoop.Sync
                     _officeField.SetValue(state, null);
                     AccessTools.Method(T("OfficeSites"), "Clear")?.Invoke(null, null);
                     AccessTools.Method(T("OfficeCarts"), "Restore")?.Invoke(null, null);
+                    WritePortGrowth(Array.Empty<int>()); // ports are developed only through an office
+                    RefreshCouncil();
                     return true;
                 }
                 var r = new NetDataReader(data);
@@ -181,6 +193,9 @@ namespace SailwindCoop.Sync
                 var values = new List<KeyValuePair<FieldInfo, object>>(count);
                 var names = new HashSet<string>(StringComparer.Ordinal);
                 int? treasuryRegions = null;
+                bool hasCouncil = false;
+                Array council = null;
+                int[] growth = null;
                 for (int i = 0; i < count; i++)
                 {
                     string name = r.GetString();
@@ -209,10 +224,28 @@ namespace SailwindCoop.Sync
                         treasuryRegions = regions[0];
                         continue;
                     }
+                    if (_council != null && name == CouncilWireField)
+                    {
+                        council = DecodeCouncil(value as int[]);
+                        hasCouncil = true;
+                        continue;
+                    }
+                    if (_developed != null && name == GrowthWireField)
+                    {
+                        CheckPortGrowth(growth = value as int[]);
+                        continue;
+                    }
                     // Unknown names stay extensible. A mistyped known field must not
                     // leave the previous office balance in an apparently applied snapshot.
                     if (_officeByName.TryGetValue(name, out var field))
                     {
+                        if (field.FieldType == typeof(int))
+                        {
+                            if (!(value is int[] day) || day.Length != 1)
+                                throw new FormatException("Invalid office " + name);
+                            values.Add(new KeyValuePair<FieldInfo, object>(field, day[0]));
+                            continue;
+                        }
                         byte expected = field.FieldType == typeof(int[]) ? KindInts :
                             field.FieldType == typeof(float[]) ? KindFloats : KindStrings;
                         if (kind != expected) throw new FormatException("Wrong office field type for " + name);
@@ -235,12 +268,15 @@ namespace SailwindCoop.Sync
                 // Apply the sender's row count before publishing or refreshing the snapshot.
                 if (treasuryRegions.HasValue) _officeTreasuryRegions.SetValue(office, treasuryRegions.Value);
                 foreach (var pair in values) pair.Key.SetValue(office, pair.Value);
+                if (hasCouncil) _council.SetValue(office, council);
                 if (existing == null) _officeField.SetValue(state, office);
                 // EO 1.2.4 caches normalization by object identity. Replacing the arrays
                 // in-place must let Slots() merge the local house catalog again, even if
                 // the same OfficeState was normalized during the previous refresh.
                 else if (ReferenceEquals(_normalizedOffice?.GetValue(null), office))
                     _normalizedOffice.SetValue(null, null);
+                if (growth != null) WritePortGrowth(growth);
+                RefreshCouncil();
                 if (_officeRefresh != null && _readOfficeHouses != null)
                 {
                     var houses = _readOfficeHouses();

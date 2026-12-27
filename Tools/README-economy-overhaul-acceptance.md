@@ -7,7 +7,10 @@ existing server world or mix the independent pricing and lending modes.
 ## Offline CI or developer preflight
 
 On Windows, run from a clean SailwindCoop checkout with the verified game and
-Economy Overhaul 1.2.4 binaries available as **read-only inputs**:
+Economy Overhaul 1.2.4 or 1.3.3 binaries available as **read-only inputs**.
+On Sailwind 1.0.7 use the delegated market, not the experimental 1.0.2/EO 1.2.4
+price, credit or fleet profiles. For a fresh 1.3.3 Dedicated test world include
+`DogEggz.EconomyOverhaul@1.3.3` in `RequiredModGuids`. Run the following:
 
 ```powershell
 pwsh -File Tools/EoCarrierAcceptance.ps1 -GameDir 'D:\SteamLibrary\steamapps\common\Sailwind' -FullRuntime -EoAdapters

@@ -431,11 +431,15 @@ namespace SailwindCoop.WorldServer
             if (existing.PrefabIndex != prefab || existing.Placement == ItemPlacementKind.Tombstone ||
                 revision < existing.ItemRevision) return false;
             if (!EoCargoCondition.TryRead(existing.ExtraValues, out var previous)) return true;
+            next = next.KeepPurchase(previous);
             // Pose repeats must not rewrite a revision. Drying can heal water
             // damage, but it never unopens cargo or repairs a hull impact.
             return revision == existing.ItemRevision ? next.Matches(existing.ExtraValues) :
                 (!previous.Opened || next.Opened) && next.Impact >= previous.Impact;
         }
+
+        private static EoCargoCondition KeepCargoPurchase(EoCargoCondition next, float[] stored) =>
+            EoCargoCondition.TryRead(stored, out var previous) ? next.KeepPurchase(previous) : next;
 
         private bool HandleBubbleLeaderSpawnObject(ActiveBubble stateBubble, WorldClientSession leaderSess, SpawnObjectMsg sp, long wallNowMs, bool operatorDebugOnly = false)
         {
@@ -701,7 +705,7 @@ namespace SailwindCoop.WorldServer
                 rec.LastConfirmedPos = IsReasonablePos(support) ? support : Database.DefaultSpawnPos;
             }
             if (EoCargoCondition.TryRead(sp.Extras, out var spawnCondition))
-                rec.ExtraValues = spawnCondition.Append(rec.ExtraValues);
+                rec.ExtraValues = KeepCargoPurchase(spawnCondition, rec.ExtraValues).Append(rec.ExtraValues);
             else if (sp.Extras != null && sp.Extras.Length > 0 && AreFloatsFinite(sp.Extras))
             {
                 for (int i = 0; i < 5 && i < sp.Extras.Length; i++)
@@ -994,6 +998,7 @@ namespace SailwindCoop.WorldServer
                 if (IsFinite(st.Amount)) rec.Amount = st.Amount;
                 if (EoCargoCondition.TryRead(st.Extras, out var stateCondition))
                 {
+                    stateCondition = KeepCargoPurchase(stateCondition, rec.ExtraValues);
                     if (!stateCondition.Matches(rec.ExtraValues))
                         rec.ExtraValues = stateCondition.Append(rec.ExtraValues);
                 }

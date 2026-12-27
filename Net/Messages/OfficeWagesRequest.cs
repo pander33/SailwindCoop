@@ -14,8 +14,11 @@ namespace SailwindCoop.Net
             House = house; Day = day; Since = since; Amount = amount; Currency = currency;
         }
 
-        internal bool Valid => House != 0 && Day >= 0 && Since >= 0 && Since <= Day &&
+        // EO stores the first unpaid day plus one, so a debt made this midnight has Since = Day + 1.
+        internal bool Valid => House != 0 && Day >= 0 && Since >= 0 && Since - 1 <= Day &&
             Amount > 0 && Currency >= 0 && Currency < EconomyStateMsg.MaxClassicFeeAccounts;
+
+        internal OfficeWagesRequest OnDay(int day) => new OfficeWagesRequest(House, day, Since, Amount, Currency);
 
         internal bool CanPay(OfficeWagesRequest current, int treasury) =>
             Valid && House == current.House && Day == current.Day && Since == current.Since &&

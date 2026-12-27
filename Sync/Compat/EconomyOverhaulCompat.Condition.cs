@@ -18,6 +18,7 @@ namespace SailwindCoop.Sync
         {
             internal static FieldInfo Cargo, Id, Prefab, Health, Impact, Exposure, Fragile, Opened;
             internal static FieldInfo State, Wetting, Drying, Cover, Ready, Loading;
+            internal static FieldInfo Paid, PaidCurrency, PaidPort, PaidCut; // all four or none; EO 1.3.3
             internal static MethodInfo Track, ResetClock, Hint, Appearance;
             internal static readonly Dictionary<int, Sample> Samples = new Dictionary<int, Sample>();
 
@@ -31,7 +32,7 @@ namespace SailwindCoop.Sync
 
             internal static bool Bind()
             {
-                if (_assembly.GetName().Version != new Version(1, 2, 4, 0)) return false;
+                if (!SupportedAdapter) return false;
                 var type = T("CargoCondition");
                 if (type == null) return false;
                 Cargo = Field("World", "Cargo");
@@ -41,6 +42,7 @@ namespace SailwindCoop.Sync
                 Health = Field("CargoState", "health"); Impact = Field("CargoState", "impact");
                 Exposure = Field("CargoState", "exposure"); Fragile = Field("CargoState", "fragile");
                 Opened = Field("CargoState", "opened");
+                BindPurchase();
                 State = Field("CargoCondition", "state");
                 Wetting = Field("CargoCondition", "<Wetting>k__BackingField");
                 Drying = Field("CargoCondition", "<Drying>k__BackingField");
@@ -61,6 +63,68 @@ namespace SailwindCoop.Sync
                     Field("CargoCondition", "save")?.FieldType == typeof(SaveablePrefab) &&
                     Field("CargoCondition", "item")?.FieldType == typeof(ShipItem);
             }
+        }
+
+        // 1.2.4 has no paidCut and does not price a resale by the purchase. Its rows keep the old length,
+        // which released protocol 152 builds require.
+        private static void BindPurchase()
+        {
+            var paid = Field("CargoState", "paid"); var currency = Field("CargoState", "paidCurrency");
+            var port = Field("CargoState", "paidPort"); var cut = Field("CargoState", "paidCut");
+            if (paid?.FieldType != typeof(int) || currency?.FieldType != typeof(int) || port?.FieldType != typeof(int) ||
+                cut?.FieldType != typeof(float)) return;
+            Physical.Paid = paid; Physical.PaidCurrency = currency; Physical.PaidPort = port; Physical.PaidCut = cut;
+        }
+
+        private static EoCargoPurchase PurchaseOf(object native)
+        {
+            if (native == null || Physical.PaidCut == null) return default;
+            int port = (int)Physical.PaidPort.GetValue(native), currency = (int)Physical.PaidCurrency.GetValue(native);
+            if (port <= 0 || port > ushort.MaxValue || currency < 0 || currency > byte.MaxValue) return default;
+            var value = new EoCargoPurchase((int)Physical.Paid.GetValue(native), (byte)currency, (ushort)port,
+                (float)Physical.PaidCut.GetValue(native));
+            return value.Valid ? value : default;
+        }
+
+        private static void WritePurchase(object native, EoCargoPurchase value)
+        {
+            if (native == null || Physical.PaidCut == null || !value.Valid) return;
+            Physical.Paid.SetValue(native, value.Paid);
+            Physical.PaidCurrency.SetValue(native, (int)value.Currency);
+            Physical.PaidPort.SetValue(native, (int)value.Port);
+            Physical.PaidCut.SetValue(native, value.Cut);
+        }
+
+        /// <summary>Buyer: what EO recorded for cargo about to be authored by the bubble leader.</summary>
+        internal static EoCargoPurchase ReadPurchase(ShipItem item)
+        {
+            if (item == null || !ConditionSession || Physical.PaidCut == null) return default;
+            try
+            {
+                var component = item.GetComponent(Physical.State.DeclaringType);
+                return component != null ? PurchaseOf(Physical.State.GetValue(component)) : default;
+            }
+            catch (Exception ex) { Fault("read cargo purchase", ex); return default; }
+        }
+
+        /// <summary>Leader: the authored twin starts with the buyer's purchase, before it is published.</summary>
+        internal static void SeedPurchase(ShipItem item, EoCargoPurchase purchase)
+        {
+            if (item == null || !purchase.Valid || !ConditionSession || Physical.PaidCut == null) return;
+            try { WritePurchase(Physical.Track.Invoke(null, new object[] { item }), purchase); }
+            catch (Exception ex) { Fault("seed cargo purchase", ex); }
+        }
+
+        // The game or co-op can give live cargo a new instance id. EO then tracks a fresh record for
+        // that id; the component still holds the old one with the purchase.
+        private static object TrackKeepingPurchase(ShipItem item, object component)
+        {
+            var before = component != null ? Physical.State.GetValue(component) : null;
+            var native = Physical.Track.Invoke(null, new object[] { item });
+            if (before != null && native != null && !ReferenceEquals(before, native) && !PurchaseOf(native).Recorded &&
+                Equals(Physical.Prefab.GetValue(before), Physical.Prefab.GetValue(native)))
+                WritePurchase(native, PurchaseOf(before));
+            return native;
         }
 
         private static void ApplyPhysical(Harmony harmony, ref int ok, ref int total)
@@ -99,8 +163,10 @@ namespace SailwindCoop.Sync
                 !ConditionSession) return;
             if (!Physical.Samples.TryGetValue(id, out var sample))
                 Physical.Samples[id] = sample = new Physical.Sample();
-            if (sample.Prefab != prefab || !sample.Row.Matches(values)) sample.AppliedState = null;
-            sample.Prefab = prefab; sample.Row = row;
+            if (sample.Prefab == prefab) row = row.KeepPurchase(sample.Row);
+            if (sample.Prefab != prefab || !row.Same(sample.Row)) sample.AppliedState = null;
+            sample.Row = row;
+            sample.Prefab = prefab;
             if (item == null) return;
             try
             {
@@ -137,7 +203,7 @@ namespace SailwindCoop.Sync
         private static void ProjectCondition(ShipItem item, object component, int id, int prefab, Physical.Sample sample)
         {
             if (!(bool)Physical.Ready.GetValue(null) || (bool)Physical.Loading.GetValue(null)) return;
-            object native = Physical.Track.Invoke(null, new object[] { item });
+            object native = TrackKeepingPurchase(item, component);
             if (native == null || (int)Physical.Id.GetValue(native) != id || (int)Physical.Prefab.GetValue(native) != prefab ||
                 ReferenceEquals(sample.AppliedState, native)) return;
             var row = sample.Row;
@@ -149,6 +215,7 @@ namespace SailwindCoop.Sync
             Physical.Wetting.SetValue(component, row.Wetting);
             Physical.Drying.SetValue(component, row.Drying);
             Physical.Cover.SetValue(component, row.Cover);
+            WritePurchase(native, row.Purchase);
             Physical.ResetClock.Invoke(component, null);
             sample.AppliedState = native;
             Physical.Hint.Invoke(component, null);
@@ -163,16 +230,17 @@ namespace SailwindCoop.Sync
             {
                 if (!(Physical.Cargo.GetValue(null) is IDictionary cargo) ||
                     !(bool)Physical.Ready.GetValue(null) || (bool)Physical.Loading.GetValue(null)) return Array.Empty<float>();
+                var component = item.GetComponent(Physical.State.DeclaringType);
                 var native = cargo[id];
                 // A server-approved free-world spawn does not traverse EO's
                 // native trade checkout. Ask EO to register its Good when it
                 // has not seen this item yet, honoring its CargoGood filter and
                 // tombstones. Never invent pristine condition on the server.
                 if (native == null && item.sold && item.GetComponent<Good>() != null)
-                    native = Physical.Track.Invoke(null, new object[] { item });
+                    native = TrackKeepingPurchase(item, component);
                 if (native == null || (int)Physical.Id.GetValue(native) != id ||
                     (int)Physical.Prefab.GetValue(native) != prefab) return Array.Empty<float>();
-                var component = item.GetComponent(Physical.State.DeclaringType);
+                if (component == null) component = item.GetComponent(Physical.State.DeclaringType);
                 if (component == null) return Array.Empty<float>();
                 if (Physical.Samples.TryGetValue(id, out var pending) && pending.Prefab == prefab)
                 {
@@ -185,7 +253,7 @@ namespace SailwindCoop.Sync
                     ((bool)Physical.Opened.GetValue(native) ? 8 : 0) | ((bool)Physical.Wetting.GetValue(component) ? 16 : 0) |
                     ((bool)Physical.Drying.GetValue(component) ? 32 : 0));
                 var row = new EoCargoCondition((float)Physical.Health.GetValue(native), (float)Physical.Impact.GetValue(native),
-                    flags, (float)Physical.Cover.GetValue(component));
+                    flags, (float)Physical.Cover.GetValue(component), PurchaseOf(native));
                 if (row.Valid) return row.Matches(previous) ? previous : row.Append(null);
             }
             catch (Exception ex) { Fault("cargo capture", ex); }

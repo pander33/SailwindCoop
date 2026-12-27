@@ -5,11 +5,12 @@ using SailwindCoop.Net;
 
 namespace SailwindCoop.WorldServer
 {
-    // Exact EO 1.2.4 office adapter. A selected native authority chooses its real treasury
+    // A selected native authority chooses its real treasury
     // slot (region-to-currency mapping), but cannot use a wage receipt to change other fields.
     internal static class OfficeWagesSnapshot
     {
         private static readonly string[] Records = { "recDay", "recHouse", "recKind", "recCoin", "recAmount" };
+        private static readonly string[] RegionTotals = { "regionShares", "regionWages", "regionClerk", "regionCouncil", "regionFrom", "regionDay" };
 
         private sealed class Field
         {
@@ -17,13 +18,15 @@ namespace SailwindCoop.WorldServer
             internal int[] Integers;
         }
 
-        internal static bool IsPayment(byte[] before, byte[] after, OfficeWagesRequest debt)
+        internal static bool IsPayment(byte[] before, byte[] after, OfficeWagesRequest debt, double[] smooth = null)
         {
             if (!debt.Valid || !TryRead(before, out var a) || !TryRead(after, out var b) || a.Count != b.Count)
                 return false;
+            bool regional = a.ContainsKey("regionDay");
             foreach (var f in a)
             {
                 if (!b.TryGetValue(f.Key, out var next)) return false;
+                if (regional && Array.IndexOf(RegionTotals, f.Key) >= 0) continue;
                 if (f.Key == "treasury" || f.Key == "wages" || f.Key == "owedSince" || Array.IndexOf(Records, f.Key) >= 0)
                     continue;
                 if (!SameBytes(f.Value.Raw, next.Raw)) return false;
@@ -53,7 +56,48 @@ namespace SailwindCoop.WorldServer
                 }
                 else if (oldFunds[i] != newFunds[i]) return false;
             }
-            return UpdatedRecords(a, b, debt, houses, routing, region);
+            return UpdatedRecords(a, b, debt, houses, routing, region) &&
+                (!regional || UpdatedRegionTotals(a, b, debt, region, regions[0], smooth));
+        }
+
+        private static bool UpdatedRegionTotals(Dictionary<string, Field> before, Dictionary<string, Field> after,
+            OfficeWagesRequest debt, int region, int regions, double[] smooth)
+        {
+            const int days = 30;
+            var previous = Ints(before, "regionDay");
+            var current = Ints(after, "regionDay");
+            if (previous?.Length != 1 || current?.Length != 1 || previous[0] < 0 || previous[0] > debt.Day ||
+                current[0] != debt.Day || smooth == null || debt.Currency >= smooth.Length ||
+                !(smooth[debt.Currency] > 0) || double.IsInfinity(smooth[debt.Currency])) return false;
+            double debit = Math.Round(debt.Amount / smooth[debt.Currency]);
+            int elapsed = Math.Min(days, debt.Day - previous[0]);
+            foreach (string name in RegionTotals)
+            {
+                if (name == "regionDay") continue;
+                var next = Ints(after, name);
+                if (next == null || !before.TryGetValue(name, out var original) ||
+                    original.Raw.Array[original.Raw.Offset] != 1) return false;
+                var prior = original.Integers ?? Array.Empty<int>();
+                bool start = name == "regionFrom";
+                if (next.Length != Math.Max(prior.Length, regions * (start ? 1 : days))) return false;
+                for (int index = 0; index < next.Length; index++)
+                {
+                    int expected = index < prior.Length ? prior[index] : 0;
+                    if (start)
+                    {
+                        if (index == region && expected <= 0) expected = debt.Day + 1;
+                    }
+                    else
+                    {
+                        int age = (debt.Day % days + days - index % days) % days;
+                        if (age < elapsed) expected = 0;
+                        if (name == "regionClerk" && index / days == region && age == 0)
+                            expected = (int)Math.Max(int.MinValue, expected - debit);
+                    }
+                    if (next[index] != expected) return false;
+                }
+            }
+            return true;
         }
 
         private static bool SameBytes(ArraySegment<byte> a, ArraySegment<byte> b)

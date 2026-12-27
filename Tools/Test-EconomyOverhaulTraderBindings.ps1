@@ -7,7 +7,7 @@ $path = if ($EconomyOverhaulDll) { (Resolve-Path -LiteralPath $EconomyOverhaulDl
     else { Join-Path $base 'BepInEx/plugins/EconomyOverhaul/EconomyOverhaul.dll' }
 $asm = [Mono.Cecil.AssemblyDefinition]::ReadAssembly($path)
 try {
-    if ($asm.Name.Version -ne [version]'1.2.4.0') { throw 'Expected EO assembly version 1.2.4.0.' }
+    & "$PSScriptRoot/Assert-EoAdapterInputs.ps1" -GameDll (Join-Path $base 'Sailwind_Data/Managed/Assembly-CSharp.dll') -EconomyDll $path
     $types = $asm.MainModule.Types
     function TypeOf($name) {
         $row = $types | Where-Object FullName -CEQ "EconomyOverhaul.$name"
@@ -29,9 +29,7 @@ try {
     $visual = $traders.NestedTypes | Where-Object Name -CEQ 'Visual'
     $copy = TypeOf 'TraderCopy'
     $pool = TypeOf 'TraderPool'
-    if ((Get-FileHash -LiteralPath $path).Hash -ne '77e199fbdc1f6c2c292d213bc62cf548fa330e27cbf841363d5a2649afcbb31f') {
-        throw 'Logical fleet adapter requires the exact unmodified EO release.'
-    }
+    if ((TypeOf 'OfficeFleet').Fields.Where({ $_.Name -ceq 'FirstId' }).Constant -ne 100000) { throw 'Office fleet ID boundary changed.' }
     CheckMethod (TypeOf 'Fleet') 'Tick' 'Void' @('Double')
     CheckMethod $traders 'Clocked' 'Boolean' @('BoatState','Double')
     CheckMethod (TypeOf 'FleetDefinitions') 'KnownGroup' 'Boolean' @('String')

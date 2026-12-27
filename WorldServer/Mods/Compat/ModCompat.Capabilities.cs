@@ -6,6 +6,7 @@ using System.Text;
 using LiteNetLib;
 using LiteNetLib.Utils;
 using SailwindCoop.Net;
+using ModCatalog = SailwindCoop.Sync.ModCatalog;
 using UnityEngine;
 
 namespace SailwindCoop.WorldServer
@@ -469,6 +470,19 @@ namespace SailwindCoop.WorldServer
             return $"{label} ({rec.ModGuid}{ver}, schema {rec.SchemaVersion})";
         }
 
+        internal static bool RequiresEo133Condition(ServerConfig config)
+        {
+            if (config?.RequiredModGuids == null) return false;
+            foreach (string spec in config.RequiredModGuids)
+            {
+                if (string.IsNullOrWhiteSpace(spec)) continue;
+                ParseRequiredSpec(spec, out string guid, out string version);
+                if (string.Equals(guid, ModCatalog.EconomyOverhaulGuid, StringComparison.OrdinalIgnoreCase) &&
+                    ModCatalog.IsEconomyOverhaul133(version)) return true;
+            }
+            return false;
+        }
+
         internal bool RequiresEconomyOverhaulAdapter(ServerConfig config)
         {
             var cfg = config ?? _config;
@@ -515,22 +529,33 @@ namespace SailwindCoop.WorldServer
 
             if (cfg.OwnerBoundFinancedCargo &&
                 (!clientMap.TryGetValue(CargoPriceGridProvider.EconomyOverhaulGuid, out var finance) ||
-                 finance.Version != CargoPriceGridProvider.EconomyOverhaulVersion ||
+                 !ModCatalog.SupportsEconomyAdapter(finance.Version) ||
                  ((ModFeatures)finance.FeatureFlags & LoanFeatures) != LoanFeatures))
             {
                 reason = RejectReason.ModVersionMismatch;
-                detail = "This world requires Economy Overhaul 1.2.4 with shared markets and owner-bound cargo loans.";
+                detail = "This world requires Economy Overhaul 1.2.4 or 1.3.3 with shared markets and owner-bound cargo loans.";
                 pinnedMods = GetPinnedCapabilities();
                 return false;
             }
 
+            const ModFeatures legacyPilot = ModFeatures.EoTraderFleet124 | ModFeatures.EoMarketContinuation124 |
+                ModFeatures.AtomicCargoCredit124 | ModFeatures.EconomyNativeQuotes124 |
+                ModFeatures.EconomyNativeCredit124 | ModFeatures.EconomyCreditPayoff124;
             if (clientMap.TryGetValue(CargoPriceGridProvider.EconomyOverhaulGuid, out var physical) &&
-                (physical.FeatureFlags & (ulong)(ModFeatures.EconomyCargoCondition124 | ModFeatures.EoTraderVisual124 | ModFeatures.EoTraderFleet124)) != 0 &&
-                ((physical.FeatureFlags & (ulong)ModFeatures.EconomyOverhaul) == 0 ||
-                 (physical.Version != "1.2.4" && physical.Version != "1.2.4.0")))
+                ModCatalog.IsEconomyOverhaul133(physical.Version) && (physical.FeatureFlags & (ulong)legacyPilot) != 0)
             {
                 reason = RejectReason.ModVersionMismatch;
-                detail = "Cargo condition and trader synchronization require Economy Overhaul 1.2.4.";
+                detail = "Economy Overhaul 1.3.3 cannot use the 1.2.4 native market, fleet or credit profiles.";
+                pinnedMods = GetPinnedCapabilities();
+                return false;
+            }
+            if (physical != null &&
+                (physical.FeatureFlags & (ulong)(ModFeatures.EconomyCargoCondition124 | ModFeatures.EoTraderVisual124 | ModFeatures.EoTraderFleet124)) != 0 &&
+                ((physical.FeatureFlags & (ulong)ModFeatures.EconomyOverhaul) == 0 ||
+                 !ModCatalog.SupportsEconomyAdapter(physical.Version)))
+            {
+                reason = RejectReason.ModVersionMismatch;
+                detail = "Cargo condition and trader visuals require Economy Overhaul 1.2.4 or 1.3.3. Native fleet persistence requires 1.2.4.";
                 pinnedMods = GetPinnedCapabilities();
                 return false;
             }
@@ -608,6 +633,15 @@ namespace SailwindCoop.WorldServer
                     pinnedMods = GetPinnedCapabilities();
                     return false;
                 }
+            }
+
+            if (RequiresEo133Condition(cfg) &&
+                (physical == null || (physical.FeatureFlags & (ulong)ModFeatures.EconomyCargoCondition124) == 0))
+            {
+                reason = RejectReason.ModVersionMismatch;
+                detail = "This world requires the Economy Overhaul 1.3.3 cargo condition adapter. Update Sailwind Co-op and verify the EO release.";
+                pinnedMods = GetPinnedCapabilities();
+                return false;
             }
 
             if (!cfg.AllowUnsupportedDedicatedMods)
@@ -767,12 +801,10 @@ namespace SailwindCoop.WorldServer
                 bool isEconomyOverhaul = string.Equals(p.Guid, CargoPriceGridProvider.EconomyOverhaulGuid,
                     StringComparison.OrdinalIgnoreCase);
                 ulong allowedExtras = 0;
+                if (isEconomyOverhaul && ModCatalog.SupportsEconomyAdapter(p.Version))
+                    allowedExtras |= (ulong)(ModFeatures.DedicatedFinancedCargo124 | ModFeatures.EconomyCargoCondition124 | ModFeatures.EconomyOfficeActions124);
                 if (isEconomyOverhaul && p.Version == CargoPriceGridProvider.EconomyOverhaulVersion)
-                    allowedExtras |= (ulong)(ModFeatures.DedicatedFinancedCargo124 | ModFeatures.AtomicCargoCredit124);
-                if (isEconomyOverhaul && (p.Version == "1.2.4" || p.Version == "1.2.4.0"))
-                    allowedExtras |= (ulong)(ModFeatures.EconomyCargoCondition124 | ModFeatures.EconomyOfficeActions124);
-                if (isEconomyOverhaul && p.Version == CargoPriceGridProvider.EconomyOverhaulVersion)
-                    allowedExtras |= (ulong)(ModFeatures.EconomyNativeQuotes124 | ModFeatures.EoMarketContinuation124 | ModFeatures.EconomyNativeCredit124);
+                    allowedExtras |= (ulong)(ModFeatures.AtomicCargoCredit124 | ModFeatures.EconomyNativeQuotes124 | ModFeatures.EoMarketContinuation124 | ModFeatures.EconomyNativeCredit124);
                 // Negotiate these adapters per peer. Visuals are cosmetic; the wage
                 // receipt is a private optional route, not a requirement for older pins.
                 ulong optionalFeatures = isEconomyOverhaul ? (ulong)(ModFeatures.EoTraderVisual124 | ModFeatures.EoTraderFleet124) : 0;
@@ -780,7 +812,7 @@ namespace SailwindCoop.WorldServer
                     optionalFeatures |= (ulong)ModFeatures.ClimateWriterLease;
                 if (isEconomyOverhaul && p.Version == CargoPriceGridProvider.EconomyOverhaulVersion)
                     optionalFeatures |= (ulong)ModFeatures.EconomyCreditPayoff124;
-                if (isEconomyOverhaul && (p.Version == "1.2.4" || p.Version == "1.2.4.0"))
+                if (isEconomyOverhaul && ModCatalog.SupportsEconomyAdapter(p.Version))
                     optionalFeatures |= (ulong)OfficeWagesReceipt.Feature;
                 if (((c.FeatureFlags & p.FeatureFlags) | optionalFeatures) != (p.FeatureFlags | optionalFeatures) ||
                     ((c.FeatureFlags ^ p.FeatureFlags) & ~(allowedExtras | optionalFeatures)) != 0)

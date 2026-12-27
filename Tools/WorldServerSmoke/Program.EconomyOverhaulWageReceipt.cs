@@ -28,6 +28,15 @@ internal static partial class Program
         byte[] before = MakeOfficeWageSnapshot(false, 80);
         byte[] after = MakeOfficeWageSnapshot(true, 30);
         Assert(OfficeWagesSnapshot.IsPayment(before, after, debt), "EO 1.2.4 exact office payment delta");
+        var smooth = new[] { 1d, 2d };
+        var regionalBefore = MakeOfficeWageSnapshot(false, 80, regional: true);
+        var regionalAfter = MakeOfficeWageSnapshot(true, 30, regional: true);
+        Assert(OfficeWagesSnapshot.IsPayment(regionalBefore, regionalAfter, debt, smooth),
+            "EO 1.3.3 rolls the 30-day regional ledgers and records the converted clerk payment");
+        Assert(!OfficeWagesSnapshot.IsPayment(regionalBefore, regionalAfter, debt, new[] { 1d, 3d }) &&
+            !OfficeWagesSnapshot.IsPayment(regionalBefore, regionalAfter, debt) &&
+            !OfficeWagesSnapshot.IsPayment(regionalBefore, MakeOfficeWageSnapshot(true, 30, regional: true, foreignTotal: 7), debt, smooth),
+            "1.3.3 wage totals require the canonical exchange rate and cannot rewrite another region");
         Assert(!OfficeWagesSnapshot.IsPayment(before, MakeOfficeWageSnapshot(true, 31), debt),
             "Native proposer cannot change treasury by another amount");
         Assert(!OfficeWagesSnapshot.IsPayment(before, MakeOfficeWageSnapshot(true, 30, otherDebt: 42), debt),
@@ -211,10 +220,11 @@ internal static partial class Program
     }
 
     private static byte[] MakeOfficeWageSnapshot(bool paid, int funds, int otherDebt = 40, int kind = 3,
-        int foreignFunds = 80, bool routing = true, int targetRegion = 1, int[] history = null, int prune = -1)
+        int foreignFunds = 80, bool routing = true, int targetRegion = 1, int[] history = null, int prune = -1,
+        bool regional = false, int foreignTotal = 6)
     {
         var w = new NetDataWriter();
-        w.Put((byte)1); w.Put((byte)(routing ? 12 : 11));
+        w.Put((byte)1); w.Put((byte)((routing ? 12 : 11) + (regional ? 6 : 0)));
         void Ints(string name, params int[] values)
         {
             w.Put(name); w.Put((byte)1); w.Put(values.Length);
@@ -227,6 +237,19 @@ internal static partial class Program
         if (routing) Ints(OfficeWagesReceipt.TreasuryRoutingField, targetRegion, 1, 0, 1);
         Ints("wages", paid ? 0 : 50, otherDebt);
         Ints("owedSince", paid ? 0 : 12, 15);
+        if (regional)
+        {
+            Ints("regionDay", paid ? 18 : 17);
+            Ints("regionFrom", 7, paid ? 19 : 0);
+            foreach (string field in new[] { "regionShares", "regionWages", "regionCouncil", "regionClerk" })
+            {
+                var totals = new int[60];
+                totals[17] = foreignTotal;
+                totals[18] = paid ? 0 : 12;
+                totals[48] = paid && field == "regionClerk" ? -25 : 0;
+                Ints(field, totals);
+            }
+        }
         int[] oldHouses = (history ?? Array.Empty<int>()).Where((_, i) => i != prune).ToArray();
         int[] Append(int[] old, int value) => paid ? old.Append(value).ToArray() : old;
         Ints("recDay", Append(oldHouses.Select(_ => 15).ToArray(), 18));

@@ -107,7 +107,8 @@ internal static partial class Program
         string[] result = ((IEnumerable)build.Invoke(null, new object[]
         {
             V5Array(capType, Cap("com.smoke.symmetric", "1.2.0"), Cap("com.smoke.optional", "1.0.0"), Cap("com.smoke.critical", "2.0.0"),
-                Cap("com.raddude.climate", "3.0.0"), Cap("com.skeptic043.sailwind.voyagerecorder", "1.0.0"), Cap("com.smoke.unregistered", "1.0.0")),
+                Cap("com.raddude.climate", "3.0.0"), Cap("com.skeptic043.sailwind.voyagerecorder", "1.0.0"), Cap("com.smoke.unregistered", "1.0.0"),
+                Cap("DogEggz.EconomyOverhaul", "1.3.3")),
             V5Array(regType, Reg("com.smoke.symmetric", 1), Reg("com.smoke.optional", 0), Reg("com.smoke.critical", 2),
                 Reg("com.raddude.climate", 2), Reg("com.skeptic043.sailwind.voyagerecorder", 2), Reg("com.smoke.other-guid", 2)), true,
         })).Cast<string>().ToArray();
@@ -115,6 +116,7 @@ internal static partial class Program
         Assert(result.Contains("com.smoke.symmetric@1.2.0") && result.Contains("com.smoke.critical@2.0.0"),
             "Registered shared mods are required with the plugin version: " + string.Join(", ", result));
         Assert(result.Count(r => r.StartsWith("com.raddude.climate")) == 1, "A mod known both ways is listed once");
+        Assert(result.Contains("DogEggz.EconomyOverhaul@1.3.3"), "Embedded requires the host's exact EO build");
         Assert(result.Contains("com.smoke.other-guid@9.9.9"), "A registration that differs from the plugin GUID keeps its own version");
         Assert(!result.Any(r => r.Contains("optional") || r.Contains("voyagerecorder") || r.Contains("unregistered")),
             "Optional, purely local and unregistered mods are not required: " + string.Join(", ", result));

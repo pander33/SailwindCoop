@@ -8,6 +8,7 @@ internal static class OfficeWageTests
     internal static OfficeWagesRequest Current;
     internal static int Treasury;
     internal static int Payments, ResumedMidnight;
+    internal static readonly System.Collections.Generic.List<string> Resumed = new System.Collections.Generic.List<string>();
 
     internal static void Run()
     {
@@ -112,7 +113,61 @@ internal static class OfficeWageTests
         sync.ReceiveWagesReceipt(OfficeWagesReceipt.Result(token, OfficeWagesReceipt.Settled, candidate), null);
         if (sync.OfficeWagesPending || office.treasury[0] != 0)
             throw new Exception("Only the authenticated matching receipt applies the approved office state");
+        RunDeferred(sync, office);
         Console.WriteLine("Dedicated wage receipts: peer validation, staged treasury, matching result and deferred midnight passed");
+    }
+
+    // Everything of EO that spends the treasury waits for the receipt, then runs in EO's own order.
+    private static void RunDeferred(OfficeStateSync sync, NewOffice office)
+    {
+        void Stage(out Guid ticket, out byte[] candidate)
+        {
+            sync.Clear();
+            Resumed.Clear();
+            office.treasury[0] = 50;
+            Treasury = 50;
+            Current = new OfficeWagesRequest(110, 31, 32, 50, 1); // a debt made this midnight
+            if (!OfficeWagesRequest.TryRead(Current.Encode(), out _) ||
+                OfficeWagesRequest.TryRead(new OfficeWagesRequest(110, 31, 33, 50, 1).Encode(), out _))
+                throw new Exception("EO writes the first unpaid day plus one, and never more");
+            sync.Tick();
+            ticket = Guid.NewGuid();
+            sync.ReceiveWagesReceipt(OfficeWagesReceipt.Request(ticket, Current), null);
+            if (!sync.OfficeWagesPending ||
+                !OfficeWagesReceipt.TryProposal(SessionGateway.OfficeWageSent, out _, out _, out candidate))
+                throw new Exception("A debt made this midnight must be payable by receipt");
+        }
+
+        sync.Clear();
+        if (sync.DeferCouncilMidnight(32) || sync.DeferPayOwed(0)) throw new Exception("Nothing waits without a receipt");
+
+        Stage(out var token, out var paid);
+        if (!sync.DeferPayOwed(2) || !sync.DeferOfficeMidnight(32) || !sync.DeferCouncilMidnight(32) || !sync.DeferPayOwed(2))
+            throw new Exception("The council and debt payments must wait for the receipt");
+        if (Resumed.Count != 0) throw new Exception("Deferred work ran before the receipt");
+        // The day changed and another office earned money while the server was answering.
+        Current = Current.OnDay(32);
+        office.treasury[0] = Treasury = 90;
+        int payments = Payments;
+        sync.ReceiveWagesReceipt(OfficeWagesReceipt.Result(token, OfficeWagesReceipt.Settled, paid), null);
+        if (Payments != payments + 1 || office.treasury[0] != 40)
+            throw new Exception("A receipt settled over midnight must keep the income received meanwhile");
+        if (string.Join(", ", Resumed) != "owed 2, office 32, council 32")
+            throw new Exception("Deferred work must run once in EO's order: " + string.Join(", ", Resumed));
+
+        Stage(out token, out _);
+        sync.DeferCouncilMidnight(33);
+        sync.ReceiveWagesReceipt(OfficeWagesReceipt.Result(token, OfficeWagesReceipt.Refused), null);
+        if (string.Join(", ", Resumed) != "council 33") throw new Exception("A refusal must also resume the council");
+
+        Stage(out _, out _);
+        sync.DeferCouncilMidnight(34);
+        SessionGateway.Authority = false;
+        sync.OnEconomyAuthorityChanged(false);
+        SessionGateway.Authority = true;
+        sync.OnEconomyAuthorityChanged(true);
+        sync.Tick();
+        if (Resumed.Count != 0) throw new Exception("The next authority owns the midnight of a player who lost the role");
     }
 
     private static void QueueBaseline(OfficeStateSync sync, byte[] snapshot)
@@ -170,9 +225,9 @@ namespace SailwindCoop.Sync
             return house == debt.House && debt.Valid;
         }
 
-        internal static bool PayOfficeWages(OfficeWagesRequest request)
+        internal static bool PayOfficeWages(OfficeWagesRequest request, bool settled = false)
         {
-            if (!request.CanPay(OfficeWageTests.Current, OfficeWageTests.Treasury)) return false;
+            if (!(settled ? request.OnDay(OfficeWageTests.Current.Day) : request).CanPay(OfficeWageTests.Current, OfficeWageTests.Treasury)) return false;
             OfficeWageTests.Payments++;
             OfficeWageTests.Treasury -= request.Amount;
             NewWorld.State.office.treasury[0] -= request.Amount;
@@ -182,7 +237,13 @@ namespace SailwindCoop.Sync
 
         private static int[] ReadOfficeWageRouting(object office, int regions) => null;
 
-        internal static void ResumeOfficeMidnight(int day) => OfficeWageTests.ResumedMidnight = day;
+        internal static void ResumeOfficeMidnight(int day)
+        {
+            OfficeWageTests.ResumedMidnight = day;
+            OfficeWageTests.Resumed.Add("office " + day);
+        }
+        internal static void ResumeCouncilMidnight(int day) => OfficeWageTests.Resumed.Add("council " + day);
+        internal static void ResumePayOwed(int region) => OfficeWageTests.Resumed.Add("owed " + region);
 
         internal static bool TryStageOfficeWages(OfficeWagesRequest request, out byte[] basis, out byte[] candidate)
         {

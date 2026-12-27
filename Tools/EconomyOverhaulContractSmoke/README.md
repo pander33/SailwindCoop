@@ -1,11 +1,12 @@
-# Economy Overhaul 1.2.4 contract smoke
+# Economy Overhaul 1.2.4 and 1.3.3 contract smoke
 
-Run this preflight from the SailwindCoop root **before** a Classic or Dedicated playtest.
+Run this preflight from the SailwindCoop root **before** an Embedded or Dedicated playtest.
 It reads the real managed assemblies with Mono.Cecil from BepInEx. It does not start
 Sailwind, invoke EO code, install a plugin, read player settings, or touch saves.
 Requires the .NET 10 SDK or newer with .NET 10 runtime, a trusted BepInEx
-installation and the [EO 1.2.4 release](https://github.com/DogEggz01/EconomyOverhaul/releases/tag/1.2.4)
-(source revision `4cc06be`). No third-party game binaries are included.
+installation and the official [EO 1.3.3](https://github.com/DogEggz01/EconomyOverhaul/releases/tag/1.3.3)
+or [EO 1.2.4](https://github.com/DogEggz01/EconomyOverhaul/releases/tag/1.2.4)
+DLL with Sailwind 1.0.7. The legacy 1.0.2/1.2.4 pair is also recognized. No third-party game binaries are included.
 
 ```powershell
 $game = 'D:\SteamLibrary\steamapps\common\Sailwind'
@@ -19,15 +20,15 @@ and optionally the game assembly path. Exit codes: **0** contract matches,
 **1** mismatches (see the JSON failure list), **2** input/inspection failure.
 To exercise rejection, supply a different valid managed library as either input.
 
-The check pins the official EO DLL and the Sailwind DLL supported by the native
-cart fee guard. It checks assembly/plugin identity, named reflection targets,
+The check pins both DLLs and checks assembly/plugin identity, named reflection targets,
 types, Harmony argument names, trade enums and pole force call sites. It checks
 that ordinary cart use has one native selected-currency debit before physical
 placement, while EO bulk checkout directly stages cart membership without
-charging the vanilla cart and then debits its own aggregate cart fee separately. It compares all 15 Classic rules with EO's actual configuration
-bindings, then runs the production admission logic with synthetic values. For
-example, `Join side by side` belongs to `Wood plank`, even when used on poles.
-The hash pin is a test baseline, not a new network restriction.
+charging the vanilla cart and then debits its own aggregate cart fee separately.
+It checks 15 configuration bindings for 1.2.4 and 14 for 1.3.3, which removed
+`[Wood plank] Join side by side`. For 1.3.3 it also checks the delegation chain
+of the three `OfficeFleet.KindRefusal` overloads and the regional ledger fields.
+Passing the test does not enable a legacy pricing or native fleet profile.
 
 ## Combined offline carrier acceptance
 
@@ -51,7 +52,7 @@ for release scenarios and isolation requirements.
 
 ## What still needs behavioral checks
 
-- **Classic:** run `Tools/ProtocolSmoke` for serialized admission and mismatches.
+- **Embedded:** run `Tools/ProtocolSmoke` for serialized admission and mismatches.
   Run `Tools/CompatSmoke.ps1` for simulated market and finance flows and
   `Tools/OfficeCompatSmoke` for the office codec.
 - **Dedicated:** run `Tools/WorldServerSmoke` with `--dedicated-parity-only`

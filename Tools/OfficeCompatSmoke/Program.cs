@@ -22,7 +22,7 @@ internal static class Program
         var treasury = Enumerable.Range(1, 16).ToArray();
         var earned = Enumerable.Range(101, 16).ToArray();
         EconomyOverhaulCompat.UseWorld<NewWorld>(typeof(NewOffice));
-        NewWorld.State.office = new NewOffice { treasuryRegions = newerRegions, treasury = treasury, earned = earned };
+        NewWorld.State.office = new NewOffice { treasuryRegions = newerRegions, treasury = treasury, earned = earned, regionDay = 73 };
         byte[] snapshot = EconomyOverhaulCompat.ReadOffice();
 
         // This is the v1 envelope as seen by a pre-change Coop reader. It
@@ -37,7 +37,7 @@ internal static class Program
             NewWorld.State = new NewWorld();
             RegionsAtRefresh = -1;
             EconomyOverhaulCompat.WriteOffice(snapshot);
-            Check(NewWorld.State.office.treasuryRegions == newerRegions &&
+            Check(NewWorld.State.office.treasuryRegions == newerRegions && NewWorld.State.office.regionDay == 73 &&
                 NewWorld.State.office.earned.SequenceEqual(earned) &&
                 HouseAtRefresh == 117 && RegionsAtRefresh == newerRegions && TreasuryAtRefresh.SequenceEqual(treasury),
                 "First or late-joining follower must have the full treasury layout before refresh");
@@ -114,6 +114,7 @@ internal static class Program
         Console.WriteLine("Office compatibility: first creation, late join, mixed v1 readers, native layouts and validation passed");
         OfficeTimingTests.Run(snapshot);
         OfficeWageTests.Run();
+        CouncilTests.Run();
         MissionTests.Run();
         return 0;
     }
@@ -140,6 +141,7 @@ internal static class Program
 
 public sealed class NewOffice
 {
+    public int regionDay;
     public int treasuryRegions;
     public int[] treasury, earned;
 }
@@ -200,6 +202,7 @@ namespace SailwindCoop.Sync
         private static Type _fixtureType;
         private static bool _useLegacyHouseField;
         internal static bool Present => true;
+        private static bool AdapterOn => true;
 
         internal static void UseWorld<T>(Type office, bool useLegacyHouseField = false)
         {
@@ -208,14 +211,34 @@ namespace SailwindCoop.Sync
             _useLegacyHouseField = useLegacyHouseField;
             _officeResolved = false;
             _officeTreasuryRegions = null;
+            CouncilTests.On = false;
         }
+
+        internal static void UseCouncilWorld()
+        {
+            UseWorld<CouncilWorld>(typeof(CouncilOffice));
+            CouncilTests.On = true;
+            _worldMarkets = typeof(CouncilWorld).GetField("Markets");
+            _marketData = typeof(CouncilWorld).GetMethod("MarketData");
+            _bonus = typeof(MarketFixture).GetField("bonus");
+            _award = typeof(EconomyFixture).GetMethod("Award");
+        }
+
+        internal static void ReceiveBonus(int port, float bonus) => ApplyCapacity(CouncilWorld.MarketData(port), port, bonus);
+
+        private static FieldInfo _worldMarkets, _bonus;
+        private static MethodInfo _marketData, _award;
 
         private static void Fault(string site, Exception error) => Program.RejectedPacket = error;
 
         private static Type T(string name) =>
             name == "OfficeState" ? _fixtureType :
             name == "Office" ? (_useLegacyHouseField ? typeof(LegacyOffice) : typeof(Office)) :
-            name == "OfficeSites" ? typeof(OfficeSites) : null;
+            name == "OfficeSites" ? typeof(OfficeSites) :
+            !CouncilTests.On ? null :
+            name == "MarketState" ? typeof(MarketFixture) :
+            name == "TraderState" ? typeof(TraderFixture) :
+            name == "Council" ? typeof(CouncilFixture) : null;
 
         private static class Office
         {
@@ -233,7 +256,7 @@ namespace SailwindCoop.Sync
             private static void Refresh(int house)
             {
                 Program.HouseAtRefresh = house;
-                if (NewWorld.State.office != null)
+                if (!CouncilTests.On && NewWorld.State.office != null)
                 {
                     if (!_useLegacyHouseField && ReferenceEquals(Office.normalized, NewWorld.State.office))
                         throw new Exception("Stale Office.normalized cache during refresh");

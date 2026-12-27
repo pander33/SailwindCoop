@@ -24,8 +24,8 @@ namespace SailwindCoop.Sync
 
         private static void RegisterReleasedRentalGuards(Version version, string digest, Action<string, string> bind)
         {
-            if (version != new Version(1, 2, 4, 0) ||
-                !string.Equals(digest, WorldServer.CargoPriceGridProvider.ReleasedEoDigest, StringComparison.Ordinal)) return;
+            if (!(version == new Version(1, 2, 4, 0) && digest == WorldServer.CargoPriceGridProvider.ReleasedEoDigest) &&
+                !(version == new Version(1, 3, 3, 0) && digest == ModCatalog.EconomyOverhaul133Digest)) return;
             foreach (string action in new[] { "Rent", "Return" })
                 bind(action, nameof(GuardNativeRentalAction));
             foreach (string ending in new[] { "ForcedEnd", "Bankruptcy", "Sank", "SinkAndCharge", "TakenByLender", "EndForUninstall" })

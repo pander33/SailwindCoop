@@ -513,6 +513,7 @@ namespace SailwindCoop.Net
         public bool Purchased;
 
         public bool WalletTrade;
+        internal EoCargoPurchase CargoPurchase; // EO 1.3.3 trade: the leader's twin keeps the buyer's price
         public MsgType Type => MsgType.FishCatch;
 
         public void Serialize(NetDataWriter w)
@@ -529,7 +530,8 @@ namespace SailwindCoop.Net
             w.Put(Sold);
             w.Put(MissionIndex);
             // Old pending TradePurchase journal entries stored a single boolean here.
-            w.Put((byte)((Held ? 1 : 0) | (Purchased ? 2 : 0) | (WalletTrade ? 4 : 0)));
+            w.Put((byte)((Held ? 1 : 0) | (Purchased ? 2 : 0) | (WalletTrade ? 4 : 0) | (CargoPurchase.Valid ? 8 : 0)));
+            if (CargoPurchase.Valid) CargoPurchase.Write(w);
         }
 
         public void Deserialize(NetDataReader r)
@@ -549,6 +551,7 @@ namespace SailwindCoop.Net
             Held = (flags & 1) != 0;
             Purchased = (flags & 2) != 0;
             WalletTrade = (flags & 4) != 0;
+            CargoPurchase = (flags & 8) != 0 ? EoCargoPurchase.Read(r) : default;
         }
     }
 

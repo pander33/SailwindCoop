@@ -30,6 +30,9 @@ internal static partial class Program
             void Register(Version version, string digest) => bind.Invoke(null, new object[] { version, digest, record });
             Register(new Version(1, 2, 4, 0), new string('0', 64));
             Register(new Version(1, 2, 5, 0), released);
+            const string modern = "428aaf5168c69e8097678ecf25442588d716d767a96a65bcfa7bc127f1a69ec2";
+            Register(new Version(1, 3, 3, 0), released);
+            Register(new Version(1, 2, 4, 0), modern);
             Assert(registered.Count == 0, "an unknown EO binary must not be patched by guessed method names");
             Register(new Version(1, 2, 4, 0), released);
             Assert(registered.Count == 8 &&
@@ -37,6 +40,10 @@ internal static partial class Program
                 new[] { "ForcedEnd", "Bankruptcy", "Sank", "SinkAndCharge", "TakenByLender", "EndForUninstall" }
                     .All(s => registered[s] == "GuardNativeRentalChange"),
                 "all direct and involuntary mutators from the exact EO release need the correct guard");
+            registered.Clear();
+            Register(new Version(1, 3, 3, 0), modern);
+            Assert(registered.Count == 8 && registered["Rent"] == "GuardNativeRentalAction" &&
+                registered["Sank"] == "GuardNativeRentalChange", "1.3.3 has the same eight rental mutation boundaries");
 
             var coopType = assembly.GetType("SailwindCoop.Runtime.CoopBehaviour", true);
             var sessionType = assembly.GetType("SailwindCoop.Runtime.DedicatedClientSession", true);

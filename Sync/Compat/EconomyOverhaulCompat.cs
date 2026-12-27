@@ -33,6 +33,8 @@ namespace SailwindCoop.Sync
         // Cache successful discovery only: Awake can observe an incomplete Chainloader.
         private static bool _tradeSalesOn;
         private static Assembly _assembly;
+        private static bool _verified133;
+        private static bool SupportedAdapter => _verified133 || _assembly?.GetName().Version == new Version(1, 2, 4, 0);
         private static MethodInfo _boughtBack;
         private static CoopLog.Repeat _faults;
 
@@ -79,6 +81,17 @@ namespace SailwindCoop.Sync
         internal static void Apply(Harmony harmony)
         {
             if (!Resolve()) return;
+            if (_assembly.GetName().Version == new Version(1, 3, 3, 0))
+            {
+                try
+                {
+                    var info = BepInEx.Bootstrap.Chainloader.PluginInfos[Guid];
+                    _verified133 = ModCatalog.IsEconomyOverhaul133(info.Metadata.Version?.ToString()) &&
+                        info.Instance.GetType().Assembly == _assembly && Sha256File(info.Location) == ModCatalog.EconomyOverhaul133Digest;
+                }
+                catch (Exception error) { Fault("verify 1.3.3", error); }
+                if (!_verified133) Plugin.Logger.LogWarning("[EconomyOverhaul] Unrecognized 1.3.3 binary; release-specific adapters disabled.");
+            }
             int ok = 0, total = 0;
             void Prefix(string type, string method, string handler) { total++; if (Patch(harmony, type, method, prefix: handler)) ok++; }
 
@@ -114,7 +127,23 @@ namespace SailwindCoop.Sync
                 if (_officeWageHook) ok++;
                 Prefix("OfficeCrew", "Refusal", nameof(RefuseOffice));
                 Prefix("OfficeFleet", "Refusal", nameof(RefuseOffice));
-                Prefix("OfficeFleet", "KindRefusal", nameof(RefuseOffice));
+                total++;
+                var kindArgs = _verified133 ? new[] { T("FleetSeat"), typeof(int), T("TraderState") }
+                    : new[] { typeof(int), typeof(int) };
+                if (Patch(harmony, "OfficeFleet", "KindRefusal", prefix: nameof(RefuseOffice), parameters: kindArgs)) ok++;
+                if (_verified133)
+                {
+                    Prefix("Office", "DevelopRefusal", nameof(RefuseOffice));
+                    Prefix("Office", "PayOwed", nameof(GuardPayOwed));
+                    Prefix("ClerkLook", "EditKeeper", nameof(RefuseOffice));
+                    Prefix("FleetTraders", "Hire", nameof(RefuseOffice));
+                    Prefix("FleetTraders", "Sign", nameof(RefuseOffice));
+                    foreach (string action in new[] { "ChangeSign", "MoveSign", "Give" })
+                        Prefix("OfficeFleet", action, nameof(RefuseOffice));
+                    foreach (string action in new[] { "Move", "Fire", "Swap", "Give" })
+                        Prefix("Council", action, nameof(RefuseOffice));
+                    Prefix("Council", "Midnight", nameof(GuardCouncilMidnight));
+                }
                 Prefix("OfficeFleet", "Dismiss", nameof(RefuseOfficeVoid));
                 // The client's copy changes only through the host's mirror (OfficeStateSync). Its own
                 // visible traders still sail; with no trade recorded their arrival settles nothing
@@ -215,12 +244,12 @@ namespace SailwindCoop.Sync
         }
 
         private static bool Patch(Harmony harmony, string type, string method, string prefix = null, string postfix = null,
-                                  string finalizer = null, string transpiler = null)
+                                  string finalizer = null, string transpiler = null, Type[] parameters = null)
         {
             try
             {
                 var t = T(type);
-                var target = t != null ? AccessTools.Method(t, method) : null;
+                var target = t != null ? AccessTools.Method(t, method, parameters) : null;
                 if (target == null) { Plugin.Logger.LogWarning("[EconomyOverhaul] not found: " + type + "." + method); return false; }
                 harmony.Patch(target, prefix: Hook(prefix), postfix: Hook(postfix), transpiler: Hook(transpiler),
                               finalizer: Hook(finalizer), ilmanipulator: null);

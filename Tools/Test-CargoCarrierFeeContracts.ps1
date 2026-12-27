@@ -14,8 +14,7 @@ function Need($condition, [string]$detail) {
     if (!$condition) { throw "Unverified cargo native contract: $detail" }
 }
 
-Need ((Get-FileHash -LiteralPath $vanilla -Algorithm SHA256).Hash -eq '218C096056C1838AC54BD9FA1A059B8BDD83549FA5ED3D5060739BCB134C6EC4') 'Sailwind binary'
-Need ((Get-FileHash -LiteralPath $eo -Algorithm SHA256).Hash -eq '77E199FBDC1F6C2C292D213BC62CF548FA330E27CBF841363D5A2649AFCBB31F') 'EO binary'
+& "$PSScriptRoot/Assert-EoAdapterInputs.ps1" -GameDll $vanilla -EconomyDll $eo
 $v = [Mono.Cecil.ModuleDefinition]::ReadModule($vanilla)
 $u = [Mono.Cecil.ModuleDefinition]::ReadModule($core)
 $e = [Mono.Cecil.ModuleDefinition]::ReadModule($eo)
@@ -75,6 +74,6 @@ try {
         }
     })
     Need ($found.Count -gt 0) '50 native carrier slots'
-    Write-Output 'Verified installed native carrier fee and exact crate admission shape, 50 slots, four currencies and EO 1.2.4 smooth FX binding.'
+    Write-Output 'Verified native carrier fee and crate admission shape, 50 slots, four currencies and EO smooth FX binding.'
 }
 finally { $v.Dispose(); $u.Dispose(); $e.Dispose() }

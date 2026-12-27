@@ -21,7 +21,7 @@ namespace SailwindCoop.Sync
 
         private static void ResolveOfficeWages(Harmony harmony)
         {
-            if (_assembly?.GetName().Version != new Version(1, 2, 4, 0)) return;
+            if (!SupportedAdapter) return;
             try
             {
                 MethodInfo Bind(string name, Type returns, params Type[] args)
@@ -111,6 +111,34 @@ namespace SailwindCoop.Sync
         {
             try { _officeMidnight?.Invoke(null, new object[] { day }); }
             catch (Exception e) { Fault("resume office midnight", e); }
+        }
+
+        // EO 1.3.3 runs the council right after the offices. It spends the same treasury, so it waits for
+        // the same receipt and keeps its place after them.
+        private static bool GuardCouncilMidnight(int __0)
+        {
+            try { return !IsClient && OfficeStateSync.Instance?.DeferCouncilMidnight(__0) != true; }
+            catch (Exception e) { Fault("guard council midnight", e); return true; }
+        }
+
+        // Money coming into a treasury pays the clerk and the council at once. During a receipt that would
+        // settle the debt the server is already settling.
+        private static bool GuardPayOwed(int __0)
+        {
+            try { return !IsClient && OfficeStateSync.Instance?.DeferPayOwed(__0) != true; }
+            catch (Exception e) { Fault("guard owed wages", e); return true; }
+        }
+
+        internal static void ResumeCouncilMidnight(int day)
+        {
+            try { AccessTools.Method(T("Council"), "Midnight", new[] { typeof(int) })?.Invoke(null, new object[] { day }); }
+            catch (Exception e) { Fault("resume council midnight", e); }
+        }
+
+        internal static void ResumePayOwed(int region)
+        {
+            try { AccessTools.Method(T("Office"), "PayOwed", new[] { typeof(int) })?.Invoke(null, new object[] { region }); }
+            catch (Exception e) { Fault("resume owed wages", e); }
         }
 
         [ThreadStatic] private static bool _applyingVerifiedOfficeWages;
@@ -219,10 +247,12 @@ namespace SailwindCoop.Sync
             }
         }
 
-        internal static bool PayOfficeWages(OfficeWagesRequest request)
+        /// <param name="settled">The server has already accepted this payment. The game day may have changed
+        /// since then; the debt itself has not, because the midnights waited.</param>
+        internal static bool PayOfficeWages(OfficeWagesRequest request, bool settled = false)
         {
             if (IsClient || !TryOfficeDebt(request.House, out var current, out int funds) ||
-                !request.CanPay(current, funds)) return false;
+                !(settled ? request.OnDay(current.Day) : request).CanPay(current, funds)) return false;
             try
             {
                 // In EO 1.2.4 PayWages spends min(treasury, debt), then silently

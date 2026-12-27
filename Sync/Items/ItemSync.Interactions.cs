@@ -1279,6 +1279,7 @@ namespace SailwindCoop.Sync
                 MissionIndex = MissionIndexOf(item),
                 Purchased = ItemOwnership.Purchased(item),
                 WalletTrade = IsWalletTrade(item, false),
+                CargoPurchase = EconomyOverhaulCompat.ReadPurchase(item),
                 Held = held,
             };
         }
@@ -1564,6 +1565,7 @@ namespace SailwindCoop.Sync
                 }
                 if (boat != null)
                     EnsureBoatParentState(item, msg.BoatIndex);
+                EconomyOverhaulCompat.SeedPurchase(item, msg.CargoPurchase);
                 _pendingAuthored.Add(item, retained);
                 _authoringItem = null;
                 if (tradeAuthor != Guid.Empty)

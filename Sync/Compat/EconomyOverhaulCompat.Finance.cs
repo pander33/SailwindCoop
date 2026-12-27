@@ -10,13 +10,14 @@ namespace SailwindCoop.Sync
     {
         internal static bool FinanceReady { get => _financeReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _financeReady = value; }
         private static bool _financeReady;
+        internal static bool AtomicCreditReady => FinanceReady && !_verified133;
         private static FieldInfo _loanId, _principal, _interest, _lenderRegion, _financedPort, _reservation,
             _goldLoan, _worldReady, _saveBlocked;
 
         private static bool InstallFinanceGuards(Harmony harmony)
         {
-            if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) ||
-                info.Metadata.Version?.ToString() != "1.2.4") return false;
+            if (!SupportedAdapter || !BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) ||
+                !ModCatalog.SupportsEconomyAdapter(info.Metadata.Version?.ToString())) return false;
             bool Bind(out FieldInfo field, string name, Type expected, bool world = false)
             {
                 field = Field(world ? "World" : "CargoState", name);

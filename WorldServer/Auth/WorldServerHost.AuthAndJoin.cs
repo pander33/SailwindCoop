@@ -1168,7 +1168,8 @@ namespace SailwindCoop.WorldServer
             if (climateLease && (capsMask & ModFeatures.Climate)!=0) capsMask |= ModFeatures.ClimateWriterLease;
             // A strict grid requires the adapter independently of the general
             // mod pin. Its build/settings handshake has already checked the bit.
-            bool strictCargoCondition = _cargoTradeCatalog?.PriceGrid?.RequiresVerifiedCondition == true;
+            bool strictCargoCondition = _cargoTradeCatalog?.PriceGrid?.RequiresVerifiedCondition == true ||
+                ServerModCompatCoordinator.RequiresEo133Condition(Config);
             const ModFeatures conditionRequirements = ModFeatures.EconomyOverhaul | ModFeatures.EconomyCargoCondition124;
             if (strictCargoCondition) capsMask |= conditionRequirements;
             if (_cargoTradeCatalog?.PriceGrid?.NativeQuotes == true)

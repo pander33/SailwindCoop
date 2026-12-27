@@ -43,6 +43,29 @@ namespace ProtocolSmoke
                 "reserved flags do not grant an unknown package any economy functionality");
             Check(ModCatalog.IsEconomyOverhaul124("1.2.4.0") && !ModCatalog.IsEconomyOverhaul124("1.2.3") &&
                 !ModCatalog.IsEconomyOverhaul124("1.2.5"), "loaded 1.2.4 recognizes its CLR revision only");
+            Check(ModCatalog.SupportsEconomyAdapter("1.3.3") && ModCatalog.SupportsEconomyAdapter("1.3.3.0") &&
+                !ModCatalog.SupportsEconomyAdapter("1.3.3.1") && !ModCatalog.SupportsEconomyAdapter("1.3.2") &&
+                !ModCatalog.IsEconomyOverhaul124("1.3.3"), "1.3.3 adds no implicit support for adjacent builds");
+            // The leader repairs, wets and breaks cargo for everyone, so these settings are compared like Visible traders.
+            foreach (string key in new[] { "Visible traders", "Enable water damage", "Water damage speed", "Drying speed",
+                "Lantern drying as % covered", "Enable fragile cargo", "Planks needed", "Pole weight", "Tarp wearing" })
+                Check(ModCatalog.SimulationSettings.Count(r => r.Guid == ModCatalog.EconomyOverhaulGuid && r.Key == key) == 1, "compared once: " + key);
+            Check(ModCatalog.SimulationSettings.Where(r => ModCatalog.RemovedSetting(r, new System.Version(1, 3, 3))).Single().Key == "Join side by side" &&
+                !ModCatalog.SimulationSettings.Any(r => ModCatalog.RemovedSetting(r, new System.Version(1, 2, 4))), "only 1.3 lacks a setting");
+
+            FishCatchMsg Buy(EoCargoPurchase purchase, out byte[] bytes)
+            {
+                var w = new NetDataWriter();
+                new FishCatchMsg { RequestId = 5, PrefabIndex = 21, Purchased = true, CargoPurchase = purchase }.Serialize(w);
+                var copy = new FishCatchMsg();
+                var reader = new NetDataReader(bytes = w.CopyData());
+                copy.Deserialize(reader);
+                Check(reader.AvailableBytes == 0 && copy.Purchased && copy.PrefabIndex == 21, "cargo request length");
+                return copy;
+            }
+            var paid = new EoCargoPurchase(70001, 2, 7, 0.05f);
+            Check(Buy(paid, out var priced).CargoPurchase.Same(paid) && !Buy(default, out var plain).CargoPurchase.Recorded &&
+                priced.Length == plain.Length + EoCargoPurchase.WireBytes, "a cargo request carries the price only when there is one");
             var response = new ModSyncResultMsg { Decision = ModSyncDecision.Proceed, Features = live | retired };
             wire = new NetDataWriter();
             response.Serialize(wire);

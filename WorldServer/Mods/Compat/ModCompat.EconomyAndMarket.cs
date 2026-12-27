@@ -570,7 +570,7 @@ namespace SailwindCoop.WorldServer
             if (CargoPriceGridActive || basis == null || _officeData == null) return false;
             using var sha = SHA256.Create();
             return sha.ComputeHash(_officeData).SequenceEqual(basis) &&
-                OfficeWagesSnapshot.IsPayment(_officeData, result, debt);
+                OfficeWagesSnapshot.IsPayment(_officeData, result, debt, _marketHasFx ? _marketSmooth : null);
         }
 
         internal void CommitOfficeWages(byte[] result, IWorldServerTransport transport,

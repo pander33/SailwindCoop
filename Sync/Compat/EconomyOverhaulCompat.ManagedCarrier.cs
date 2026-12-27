@@ -16,7 +16,7 @@ namespace SailwindCoop.Sync
             total++;
             try
             {
-                if (_assembly.GetName().Version != new Version(1, 2, 4, 0) || _tradeQuote == null ||
+                if (!SupportedAdapter || _tradeQuote == null ||
                     _tradeUnits == null || _tradeCargo?.FieldType != typeof(Good)) return;
                 _managedBatchCarrier = Field("TradeBatch", "Carrier");
                 var action = T("TradeAction");

@@ -198,9 +198,7 @@ namespace SailwindCoop.Sync
             {
                 var state = _marketData.Invoke(null, new object[] { port });
                 if (state == null) return false;
-                _bonus.SetValue(state, bonus);
-                // Award with nothing: the mod's own way to apply a bonus to the market.
-                _award.Invoke(null, new object[] { port, 0f });
+                ApplyCapacity(state, port, bonus);
                 return true;
             }
             catch (Exception e) { Fault("write bonus", e); }

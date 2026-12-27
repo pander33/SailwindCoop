@@ -19,6 +19,36 @@ internal static partial class Program
         bool Admit() => server.EvaluateCapabilities(new HelloExtMsg { Capabilities = new[] { cap } },
             cfg, out _, out _, out _, false);
         Assert(Admit(), "negotiated 1.2.4 finance adapter");
+        cap.Version = "1.3.3";
+        cap.FeatureFlags = (ulong)(flags | ModFeatures.EconomyCargoCondition124 | ModFeatures.EoTraderVisual124 |
+            ModFeatures.EconomyOfficeActions124 | OfficeWagesReceipt.Feature | ModFeatures.EconomyTradeSales);
+        Assert(Admit(), "EO 1.3.3 delegated finance, offices, cargo and NPC visuals");
+        var required = new ServerConfig { PinFirstClientMods = false };
+        required.RequiredModGuids.Add("DogEggz.EconomyOverhaul@1.3.3");
+        bool Required() => server.EvaluateCapabilities(new HelloExtMsg { Capabilities = new[] { cap } },
+            required, out _, out _, out _, false);
+        Assert(ServerModCompatCoordinator.RequiresEo133Condition(required) && Required(),
+            "an exact 1.3.3 requirement enables condition sync without first-client pinning");
+        cap.FeatureFlags &= ~(ulong)ModFeatures.EconomyCargoCondition124;
+        Assert(!Required(), "a client without the physical adapter must not enter this world");
+        cap.FeatureFlags |= (ulong)ModFeatures.EconomyCargoCondition124;
+        foreach (var pilot in new[] { ModFeatures.EoTraderFleet124, ModFeatures.AtomicCargoCredit124,
+            ModFeatures.EconomyNativeQuotes124, ModFeatures.EoMarketContinuation124 })
+        {
+            cap.FeatureFlags |= (ulong)pilot;
+            Assert(!Admit(), "1.3.3 cannot claim " + pilot);
+            cap.FeatureFlags &= ~(ulong)pilot;
+        }
+        var modernConfig = new ServerConfig { PinFirstClientMods = true };
+        var modern = new ServerModCompatCoordinator(WorldDatabase.CreateStarterWorld("eo133"), modernConfig);
+        bool ModernPin() => modern.EvaluateCapabilities(new HelloExtMsg { Capabilities = new[] { cap } },
+            modernConfig, out _, out _, out _);
+        Assert(ModernPin() && ModernPin(), "1.3.3 peers can join the same pinned world");
+        cap.Version = "1.2.4";
+        Assert(!ModernPin(), "compatible versions must not mix in one pinned world");
+        cap.Version = "1.3.4";
+        Assert(!Admit(), "unverified future versions cannot claim the adapter");
+        cap.FeatureFlags = (ulong)flags;
         cap.Version = "1.2.3";
         Assert(!Admit(), "wrong version");
         cap.Version = "1.2.4";

@@ -49,7 +49,7 @@ namespace SailwindCoop.Sync
 
             internal static bool Bind()
             {
-                if (_assembly.GetName().Version != new Version(1, 2, 4, 0)) return false;
+                if (!SupportedAdapter) return false;
                 var visual = T("VisibleTraders")?.GetNestedType("Visual", BindingFlags.Public | BindingFlags.NonPublic);
                 var pool = T("TraderPool"); var copy = T("TraderCopy"); BoatType = T("BoatState");
                 if (visual == null || pool == null || copy == null || BoatType == null ||
