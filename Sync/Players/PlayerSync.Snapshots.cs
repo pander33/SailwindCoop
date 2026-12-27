@@ -348,7 +348,7 @@ namespace SailwindCoop.Sync
             foreach (var kv in _remotes)
             {
                 RemoteAvatar a = kv.Value;
-                if (a.Go == null) continue;
+                if (a.Go == null || a.WaitingForFirstPose || !a.Go.activeInHierarchy) continue;
                 float angle = AimAngleToRemote(cam, a, out float distance);
                 if (distance > maxDistance || angle >= maxAngleDeg ||
                     netId != 0 && !AvatarPoseMath.AimsBetter(angle, distance, best, bestDistance)) continue;
@@ -360,11 +360,18 @@ namespace SailwindCoop.Sync
         }
 
         // The avatar root is the network pose, about 0.6 m above the soles, so the drawn body is measured instead.
+        // While seated, Body is shifted ~0.7–0.8 m below the deck to plant Hips on the seat, so use Hips/deck height.
         private static float AimAngleToRemote(Camera cam, RemoteAvatar a, out float distance)
         {
             Vector3 eye = cam.transform.position, look = cam.transform.forward;
             Transform root = a.Go.transform;
-            Vector3 feet = (a.Body != null ? a.Body.position : root.position + root.up * AvatarVerticalOffset) - eye;
+            bool seated = (a.Hands & PlayerStateMsg.Lying) == 0 && a.Sitting && a.LeanMode == SitGeometry.LeanMode.None;
+            Transform hips = seated && a.NpcLoco != null && a.NpcLoco.RigMap != null && a.NpcLoco.RigMap.Hips.Valid
+                ? a.NpcLoco.RigMap.Hips.Transform
+                : null;
+            Vector3 feet = (hips != null ? hips.position
+                : !seated && a.Body != null ? a.Body.position
+                : root.position + root.up * AvatarVerticalOffset) - eye;
             Vector3 head = (a.Head != null ? a.Head.position : root.position + root.up * 0.75f) - eye;
             return AvatarPoseMath.AimAngleToBody(
                 new AvatarPoseMath.Vec3(look.x, look.y, look.z),
@@ -376,7 +383,8 @@ namespace SailwindCoop.Sync
         public float DistanceToRemote(uint netId)
         {
             Camera cam = PickRenderCamera();
-            if (cam == null || !_remotes.TryGetValue(netId, out RemoteAvatar a) || a.Go == null) return -1f;
+            if (cam == null || !_remotes.TryGetValue(netId, out RemoteAvatar a) ||
+                a.Go == null || a.WaitingForFirstPose || !a.Go.activeInHierarchy) return -1f;
             AimAngleToRemote(cam, a, out float distance);
             return distance;
         }

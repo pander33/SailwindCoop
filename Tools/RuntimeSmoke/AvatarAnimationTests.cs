@@ -48,6 +48,20 @@ namespace SailwindCoop.RuntimeSmoke
                 assert(Math.Abs(near - 1f) < 1e-3f, "distance is not to the nearest part of the body: " + near);
                 var point = AvatarPoseMath.AimAngleToBody(new AvatarPoseMath.Vec3(0f, 0f, 1f), head, head, out _);
                 assert(point < 2f, "a zero length body broke the angle: " + point);
+                // Horizontal (lying/swimming) body: interior stationary point hits the torso, looking away misses.
+                var lieFeet = new AvatarPoseMath.Vec3(-0.8f, -0.5f, 1f);
+                var lieHead = new AvatarPoseMath.Vec3(0.8f, -0.5f, 1f);
+                float lieHit = AvatarPoseMath.AimAngleToBody(new AvatarPoseMath.Vec3(0f, -0.5f, 1f), lieFeet, lieHead, out float lieDist);
+                float lieMiss = AvatarPoseMath.AimAngleToBody(new AvatarPoseMath.Vec3(0f, 1f, 0f), lieFeet, lieHead, out _);
+                assert(lieHit < 0.1f && Math.Abs(lieDist - (float)Math.Sqrt(1.25)) < 1e-3f && lieMiss > 90f,
+                    "horizontal body aim failed: hit=" + lieHit + " dist=" + lieDist + " miss=" + lieMiss);
+                // Eye directly on the body axis (overlapping players): finite, non-matching angle and zero distance.
+                float overlap = AvatarPoseMath.AimAngleToBody(
+                    new AvatarPoseMath.Vec3(0f, 0f, 1f),
+                    new AvatarPoseMath.Vec3(0f, -1.65f, 0f),
+                    new AvatarPoseMath.Vec3(0f, 0.02f, 0f), out float overlapDist);
+                assert(!float.IsNaN(overlap) && overlap > 89f && overlapDist < 1e-3f,
+                    "overlapping body broke aim: angle=" + overlap + " dist=" + overlapDist);
             });
             test("Of two players in line the nearer one is aimed at, not the one behind", () =>
             {
