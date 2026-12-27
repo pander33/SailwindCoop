@@ -41,6 +41,13 @@ internal static partial class Program
             sleeperRec.IsSleeping = true;
             sleeper.SleepPresenceFlags = interrupted ? (byte)0 :
                 (byte)(SleepPresenceMsg.InBed | (tavern ? SleepPresenceMsg.Tavern | SleepPresenceMsg.MorningWindow : 0));
+            if (rested)
+            {
+                Set("_warpSleptGameHours", 0.2);
+                check.Invoke(host, new object[] { 1000L, 6f, true, false, false });
+                Assert(events.Count == 0, "Rested crew must sleep for more than 0.2 game hours at sea");
+                Set("_warpSleptGameHours", hours);
+            }
             if (interrupted) update.Invoke(host, new object[] { 1000L, false, false, false, false, false });
             for (int i = 0; i < 2; i++)
                 check.Invoke(host, new object[] { 1000L, 6f, rested, tavern, false });
@@ -48,7 +55,7 @@ internal static partial class Program
                 "Exactly one sleep event with original duration/count and cleared player sleep state at " + hours);
         }
         Cycle(4.5);
-        Cycle(2, rested: true);
+        Cycle(0.21, rested: true);
         Cycle(7, tavern: true);
         Cycle(1, interrupted: true);
     }

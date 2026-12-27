@@ -815,6 +815,8 @@ internal static partial class Program
             }
             if (args.Contains("--worldserver-sleep-only"))
             {
+                Test("Vanilla world clock and shared sleep rates", () => TestVanillaWorldClockRate(tempRoot));
+                Test("Three sleepers at sea", () => TestThreeSleepersAtSea(tempRoot));
                 Test("Sleep completion events", () => TestSleepCompletionEvents(tempRoot));
                 Test("WorldServer owns sleep across awake joins, departures, and pending crew invitations", () => TestWorldServerSleepAdmission(tempRoot));
                 return _failed == 0 ? 0 : 1;
@@ -998,7 +1000,7 @@ internal static partial class Program
             RunNativeShipyardTests(tempRoot);
             Test("Pinned vessel and house prices, operator overrides and legacy #252 reservation", () => TestNativeVesselPrices(tempRoot));
             Test("Dedicated ships, StarterSet, 50% sell, shipyard refit WST3, exclusive houses, and PRO3 needs", () => TestDedicatedShipsHousesStarterSetAndRefit(tempRoot));
-            Test("Three unmoored sleepers join from AFK and keep 9x for at least two game hours",
+            Test("Three unmoored sleepers join from AFK and keep 16x until all are rested",
                 () => TestThreeSleepersAtSea(tempRoot));
             Test("Sleep/AFK non-blocking warp, WorldClockState, world_onsen, cross-bubble recovery, fleet/treasury WAL replay, and single_crew rename-boat",
                 () => TestSleepAfkClockOnsenRecoveryAndFleetManagement(tempRoot));
@@ -9405,11 +9407,11 @@ internal static partial class Program
         bob.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.InBed });
         charlie.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.Afk });
         PumpUntilAll(() => clients.All(c => c.ReceivedWorldClocks.Any(w => w.SleepingCount == 2 &&
-            w.AfkCount == 1 && w.WarpActive && w.TimeScale == 9f)), 5000, host, clients);
+            w.AfkCount == 1 && w.WarpActive && w.TimeScale == 16f)), 5000, host, clients);
         float warpStart = alice.ReceivedWorldClocks.First(w => w.WarpActive).GlobalTimeOfDay;
         charlie.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.InBed });
         PumpUntilAll(() => clients.All(c => c.ReceivedWorldClocks.Any(w => w.SleepingCount == 3 &&
-            w.EligibleCount == 3 && w.WarpActive && w.TimeScale == 9f)), 5000, host, clients);
+            w.EligibleCount == 3 && w.WarpActive && w.TimeScale == 16f)), 5000, host, clients);
 
         const byte sleeping = SleepPresenceMsg.InBed | SleepPresenceMsg.Wants;
         const byte rested = sleeping | SleepPresenceMsg.Rested;
@@ -9418,35 +9420,16 @@ internal static partial class Program
         charlie.Send(new SleepPresenceMsg { Flags = sleeping });
         float start = host.Database.TimeOfDay;
         PumpAllClients(host, clients, 4 * cfg.TicksPerSecond);
-        float expectedHours = 4f * 9f / WorldClockStateMsg.SecondsPerGameHour;
+        float expectedHours = 4f * 16f / WorldClockStateMsg.SecondsPerGameHour;
         Assert(Math.Abs((host.Database.TimeOfDay - start + 24f) % 24f - expectedHours) < 0.001f,
-            "An unfinished sleeper must keep the whole crew at 9x after four seconds of ticks");
+            "An unfinished sleeper must keep the whole crew at 16x after four seconds of ticks");
         Assert(clients.All(c => c.ReceivedWorldClocks.Last().WarpActive), "An early sleeper stopped the warp");
         charlie.Send(new SleepPresenceMsg { Flags = rested });
-        PumpAllClients(host, clients, 7 * cfg.TicksPerSecond);
-        Assert(clients.All(c => c.ReceivedWorldClocks.Last().WarpActive),
-            "A rested crew woke before the two-hour minimum at sea");
-        // The slow vanilla day requires more ticks than the old wall timeout allowed.
-        // Refresh ordinary presence as real clients do while waiting past the old bound.
-        var refresh = Stopwatch.StartNew();
-        int maxWakeTicks = (int)Math.Ceiling(2.1 * cfg.TicksPerSecond * WorldClockStateMsg.SecondsPerGameHour / 9);
-        bool CrewWoke() => clients.All(c => !c.ReceivedWorldClocks.Last().WarpActive &&
+        PumpUntilAll(() => clients.All(c => !c.ReceivedWorldClocks.Last().WarpActive &&
             c.ReceivedAll.OfType<GameplayNoticeMsg>().Any(n => n.Kind == GameplayNoticeKind.SleepEnded &&
-                n.Detail == "crew rested"));
-        for (int tick = 0; tick < maxWakeTicks && !CrewWoke(); tick++)
-        {
-            if (refresh.ElapsedMilliseconds >= 2000 &&
-                clients.Any(c => c.ReceivedWorldClocks.Last().WarpActive))
-            {
-                foreach (var client in clients)
-                    client.Send(new SleepPresenceMsg { Flags = rested });
-                refresh.Restart();
-            }
-            PumpAllClients(host, clients, 1);
-        }
-        Assert(CrewWoke(), "The rested crew must wake after the two-hour minimum");
+                n.Detail == "crew rested")), 5000, host, clients);
         float hours = (alice.ReceivedWorldClocks.Last().GlobalTimeOfDay - warpStart + 24f) % 24f;
-        Assert(hours >= 1.999f && hours < 2.05f, "Unexpected rested crew sleep duration: " + hours);
+        Assert(hours >= expectedHours && hours < 1f, "Unexpected rested crew sleep duration: " + hours);
     }
 
     private static void TestSleepAfkClockOnsenRecoveryAndFleetManagement(string tempRoot)
@@ -9529,14 +9512,14 @@ internal static partial class Program
                     cB.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.InBed | SleepPresenceMsg.Rested });
                     PumpUntilAll(() => BothSeeClock(2, 1f), 5000, host, cA, cB);
                     cB.Send(new SleepPresenceMsg { Flags = asleep });
-                    PumpUntilAll(() => BothSeeClock(2, 9f), 5000, host, cA, cB);
+                    PumpUntilAll(() => BothSeeClock(2, 16f), 5000, host, cA, cB);
                     cB.Send(new SleepPresenceMsg { Flags = moored });
-                    PumpUntilAll(() => BothSeeClock(2, 18f), 5000, host, cA, cB);
+                    PumpUntilAll(() => BothSeeClock(2, 144f), 5000, host, cA, cB);
                     float startHour = host.Database.TimeOfDay;
                     PumpAllClients(host, new[] { cA, cB }, cfg.TicksPerSecond);
                     float elapsedHours = (host.Database.TimeOfDay - startHour + 24f) % 24f;
-                    Assert(Math.Abs(elapsedHours - 18f / WorldClockStateMsg.SecondsPerGameHour) < 0.001f,
-                        "18x sleep must advance 18 times the vanilla rate per second of ticks");
+                    Assert(Math.Abs(elapsedHours - 144f / WorldClockStateMsg.SecondsPerGameHour) < 0.001f,
+                        "144x sleep must advance 144 times the vanilla rate per second of ticks");
                     cB.Send(new SleepPresenceMsg { Flags = 0 });
                     PumpUntilAll(() => BothSeeClock(1, 1f), 5000, host, cA, cB);
 
@@ -9546,7 +9529,7 @@ internal static partial class Program
 
                     cB.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.Afk });
                     PumpUntilAll(() => cA.ReceivedWorldClocks.Any(w =>
-                        w.WarpActive && w.SleepingCount == 1 && w.EligibleCount == 1 && w.AfkCount == 1 && w.TimeScale >= 9f),
+                        w.WarpActive && w.SleepingCount == 1 && w.EligibleCount == 1 && w.AfkCount == 1 && w.TimeScale == 16f),
                         5000, host, cA, cB);
                     Assert(host.PlayingCount == 2, "AFK player must remain connected during sleep warp");
 
@@ -11574,7 +11557,7 @@ internal static partial class Program
                 host.Database.TimeOfDay = 21.0f;
                 cA.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.InBed | SleepPresenceMsg.Wants | SleepPresenceMsg.Timeskip });
                 cB.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.Afk | SleepPresenceMsg.Timeskip });
-                PumpUntilAll(() => cA.ReceivedWorldClocks.Any(w => w.WarpActive && w.SleepingCount == 1 && w.TimeScale >= 15f),
+                PumpUntilAll(() => cA.ReceivedWorldClocks.Any(w => w.WarpActive && w.SleepingCount == 1 && w.TimeScale == 144f),
                     5000, host, cA, cB);
 
                 cA.ReceivedAll.Clear();
@@ -11585,7 +11568,7 @@ internal static partial class Program
                 // Server ticks advance game time. Step the separate presence/timeout clock
                 // only 2ms per simulated tick so even the long tavern case stays below its TTL.
                 int WarpTicks(double hours) =>
-                    (int)Math.Ceiling(hours * cfg.TicksPerSecond * WorldClockStateMsg.SecondsPerGameHour / 18d);
+                    (int)Math.Ceiling(hours * cfg.TicksPerSecond * WorldClockStateMsg.SecondsPerGameHour / 144d);
                 long simMs = host.ClockMs + 100L;
                 void TickWarpClock() => host.Tick(simMs += 2L);
                 // Beyond the 4.5h boat cutoff, the upgraded tavern mode should still be active.
@@ -11618,7 +11601,7 @@ internal static partial class Program
                 cB.ReceivedWorldClocks.Clear();
                 cA.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.InBed | SleepPresenceMsg.Wants | SleepPresenceMsg.Timeskip });
                 cB.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.Afk | SleepPresenceMsg.Timeskip });
-                PumpUntilAll(() => cA.ReceivedWorldClocks.Any(w => w.WarpActive && w.SleepingCount == 1 && w.TimeScale >= 15f),
+                PumpUntilAll(() => cA.ReceivedWorldClocks.Any(w => w.WarpActive && w.SleepingCount == 1 && w.TimeScale == 144f),
                     5000, host, cA, cB);
                 host.Database.TimeOfDay = 3.75f;
 
@@ -11672,7 +11655,7 @@ internal static partial class Program
                 cB.ReceivedWorldClocks.Clear();
                 cA.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.InBed | SleepPresenceMsg.Wants | SleepPresenceMsg.Timeskip });
                 cB.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.Afk | SleepPresenceMsg.Timeskip });
-                PumpUntilAll(() => cA.ReceivedWorldClocks.Any(w => w.WarpActive && w.SleepingCount == 1 && w.TimeScale >= 15f),
+                PumpUntilAll(() => cA.ReceivedWorldClocks.Any(w => w.WarpActive && w.SleepingCount == 1 && w.TimeScale == 144f),
                     5000, host, cA, cB);
                 host.Database.TimeOfDay = 21.0f;
 

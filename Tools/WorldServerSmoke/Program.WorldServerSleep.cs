@@ -35,13 +35,13 @@ internal static partial class Program
         Join(ScopedBegin(host, cfg, wire, a, Vector3.zero));
         Join(ScopedBegin(host, cfg, wire, b, new Vector3(6400, 0, 0)));
         Present(a, moored); Expect(1, 2, 1, "An awake sailor elsewhere blocks warp");
-        Present(b, sleeping); Expect(2, 2, 9, "Two occupied beds start ordinary rest");
-        Present(b, moored); Expect(2, 2, 18, "Time-skip beds advance the canonical clock faster");
+        Present(b, sleeping); Expect(2, 2, 16, "Two occupied beds start ordinary rest");
+        Present(b, moored); Expect(2, 2, 144, "Time-skip beds advance the canonical clock faster");
 
         var waiting = ScopedBegin(host, cfg, wire, c, new Vector3(20000, 0, 0), reuseIdentity: visitor);
         Present(c, moored);
         Assert(host.Sessions.ById[c].SleepPresenceFlags == 0, "A provisional client cannot mark a bed occupied");
-        Expect(2, 2, 18, "Bootstrap does not affect the current sleep");
+        Expect(2, 2, 144, "Bootstrap does not affect the current sleep");
         Join(waiting);
         Expect(2, 3, 1, "The newly admitted awake sailor ends the warp");
 
@@ -63,7 +63,7 @@ internal static partial class Program
         Expect(2, 3, 1, "The entrance acknowledgement does not change sleep eligibility");
 
         host.OnPeerDisconnected(c, "fixture returning awake");
-        Expect(2, 2, 18, "Departure removes the awake participant immediately");
+        Expect(2, 2, 144, "Departure removes the awake participant immediately");
         Join(ScopedBegin(host, cfg, wire, rejoin, new Vector3(20000, 0, 0), reuseIdentity: visitor));
         Expect(2, 3, 1, "Rejoining cannot replay earlier presence");
         Assert(Invite(rejoin) == crewInvite && wire.Sent.Any(p => p.SessionId == rejoin && p.Msg is SleepStateMsg x &&
@@ -72,9 +72,9 @@ internal static partial class Program
         Assert(host.Database.Players[visitor.PlayerId].CrewId == host.Database.Players[host.Sessions.ById[a].PlayerId].CrewId,
             "The same authenticated invitee can still accept while the world is awake");
         Present(rejoin, SleepPresenceMsg.Afk | SleepPresenceMsg.Timeskip);
-        Expect(2, 2, 18, "An AFK spectator does not acquire a bed or block the crew");
+        Expect(2, 2, 144, "An AFK spectator does not acquire a bed or block the crew");
         host.OnPeerDisconnected(b, "fixture sleeping disconnect");
-        Expect(1, 1, 18, "A departed sleeper is not counted in the remaining group");
+        Expect(1, 1, 144, "A departed sleeper is not counted in the remaining group");
         host.OnPeerDisconnected(a, "fixture last sleeper disconnect");
         Assert(!Clock(rejoin).WarpActive && Clock(rejoin).SleepingCount == 0,
             "The last sleeping departure cancels the shared warp instead of leaving the clock accelerated");

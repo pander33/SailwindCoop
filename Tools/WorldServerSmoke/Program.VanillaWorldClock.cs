@@ -64,8 +64,8 @@ internal static partial class Program
         }
 
         const byte asleep = SleepPresenceMsg.InBed | SleepPresenceMsg.Wants;
-        CheckWarp(asleep, 9f, 0.072f);
-        CheckWarp(asleep | SleepPresenceMsg.Timeskip, 18f, 0.144f);
+        CheckWarp(asleep, 16f, 0.128f);
+        CheckWarp(asleep | SleepPresenceMsg.Timeskip, 144f, 1.152f);
 
         host.EnvironmentService.SetPaused(true);
         float pausedHour = host.Database.TimeOfDay;
