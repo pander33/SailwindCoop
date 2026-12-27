@@ -45,7 +45,8 @@ namespace SailwindCoop.Runtime
             {
 #if EMBEDDED_HOST
                 var stage = HostThisGameStage;
-                return stage != HostThisGameStage.Idle && stage != HostThisGameStage.Failed;
+                // The question about the friends' progress is a title page, so the title stays usable for it.
+                return stage != HostThisGameStage.Idle && stage != HostThisGameStage.Failed && stage != HostThisGameStage.AskingCarryover;
 #else
                 return false;
 #endif
@@ -71,6 +72,9 @@ namespace SailwindCoop.Runtime
                 if (HostThisGameStage == HostThisGameStage.Failed) RequestNativeJoinPresentation();
                 else ClearNativeJoinPresentation();
             }
+            // Until it is answered the question comes back, also after its page was closed some other way.
+            if (HostThisGameStage == HostThisGameStage.AskingCarryover && _gameMenu?.Open != true && _menuUI?.Visible != true)
+                RequestNativeJoinPresentation();
         }
 
         // Leave the actual title and the game's own loading/fade visuals visible. A small
@@ -79,7 +83,7 @@ namespace SailwindCoop.Runtime
         private void DrawHostThisGameTransition()
         {
             var stage = HostThisGameStage;
-            if (stage == HostThisGameStage.Idle || stage == HostThisGameStage.Failed) return;
+            if (stage == HostThisGameStage.Idle || stage == HostThisGameStage.Failed || stage == HostThisGameStage.AskingCarryover) return;
             var color = GUI.color;
             var depth = GUI.depth;
             try

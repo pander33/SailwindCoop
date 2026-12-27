@@ -55,9 +55,9 @@ internal static partial class Program
         TotalPrice = 500, DueDay = 30, InsuranceLevel = 0f, Distance = 10f,
     };
 
-    private static CarryWorld CreateCarryWorld()
+    private static CarryWorld CreateCarryWorld(ClientIdentity key = null)
     {
-        var c = new CarryWorld { OwnerKey = IdentityCrypto.GenerateIdentity() };
+        var c = new CarryWorld { OwnerKey = key ?? IdentityCrypto.GenerateIdentity() };
         var db = c.Old = WorldDatabase.CreateStarterWorld(Guid.NewGuid().ToString("N"));
         db.IsNewWorld = false;
         db.Vessels.Clear();

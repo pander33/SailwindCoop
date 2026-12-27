@@ -12,6 +12,7 @@ internal static partial class Program
         Test("HostThisGame: only the bound owner bypasses location choice on authentic join", () => TestHostExactResumeGate(root));
         RunOwnerExportViewTests(root);
         RunHostedGuestCarryoverTests(root);
+        RunGuestCarryoverStartTests(root);
         RunLegacyCharacterImportTests(root);
         RunDirectGuestScope(root);
         Test("HostThisGame T17: bound freight over repeated leadership and beyond grace", () => TestLongBoundFreightHandoff(root));

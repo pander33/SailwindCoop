@@ -60,7 +60,9 @@ internal static partial class Program
         internal bool? OwnerReady = true;
         internal string OwnerFailure;
         internal string At, OtherDigest;
-        internal bool Existing, Recover, PrepareFirst = true;
+        internal bool Existing, Recover, PrepareFirst = true, Skipped;
+        internal bool? Friends = true;
+        internal int FriendPolls;
         internal Func<bool> Saved;
         internal Action Title;
         internal Action<string> Failed;
@@ -96,6 +98,14 @@ internal static partial class Program
         }
         public void Close() { Closed = true; }
         public void CheckNewWorld(Guid id) { Assert(id == World, "wrong world checked"); if (Existing) throw new InvalidDataException("existing world"); }
+        public bool? PrepareCarryover(Guid id, out string reason)
+        {
+            Assert(id == World && Closed && !Started, "friends are read after the import and before the start");
+            FriendPolls++; Fault("friends");
+            reason = Friends == false ? "The folder is damaged." : null;
+            return Friends;
+        }
+        public void SkipCarryover() { Fault("skip"); Skipped = true; }
         public bool Start(Guid id, string digest)
         {
             Assert(id == World && SourceSet && digest == HostThisGameFlow.Digest(Original), "wrong world, source or digest");
@@ -209,6 +219,49 @@ internal static partial class Program
             Assert(h.Flow.Stage == HostThisGameStage.Saving && h.Reads == 0, "earlier callbacks consumed the new run");
             h.GoTitle(); h.Pump(); Assert(h.Started && h.Reads == 1, "lost the new run");
         });
+        void ToFriends(FlowHarness h)
+        {
+            Assert(h.Flow.Begin(h, out _), "begin");
+            h.GoTitle();
+            for (int i = 0; i < 24 && h.FriendPolls < 2 && h.Flow.Running && h.Flow.Stage != HostThisGameStage.AskingCarryover; i++) h.Flow.Tick();
+        }
+        Test("HostThisGame T12: the start waits until the friends' progress is read", () =>
+        {
+            var h = new FlowHarness(root) { Friends = null };
+            ToFriends(h);
+            Assert(h.Flow.Stage == HostThisGameStage.Importing && h.FriendPolls == 2 && !h.Started, "did not wait");
+            h.Friends = true; h.Pump();
+            Assert(h.Started && !h.Skipped && h.Flow.Stage == HostThisGameStage.Idle, "did not start");
+        });
+        Test("HostThisGame T12: a failure asks, and only the player's answer goes on", () =>
+        {
+            var h = new FlowHarness(root) { Friends = false };
+            ToFriends(h);
+            Assert(h.Flow.Stage == HostThisGameStage.AskingCarryover && h.Flow.Running &&
+                h.Flow.Status == "Friends' progress from the last hosted game could not be loaded: The folder is damaged.", h.Flow.Status);
+            int polls = h.FriendPolls;
+            h.Pump();
+            Assert(h.Flow.Stage == HostThisGameStage.AskingCarryover && h.FriendPolls == polls && !h.Started, "went on without an answer");
+            h.Flow.AnswerCarryover(true);
+            h.Pump();
+            Assert(h.Skipped && h.Started && h.Flow.Stage == HostThisGameStage.Idle, "Host without it");
+            h.Flow.AnswerCarryover(false);
+            Assert(h.Flow.Stage == HostThisGameStage.Idle && h.Started, "a late answer did something");
+        });
+        foreach (string end in new[] { "Stop", "other title action", "profile changed", "profile changed while reading", "reading throws", "skip throws" })
+            Test("HostThisGame T12: " + end + " leaves the slot and starts nothing", () =>
+            {
+                var h = new FlowHarness(root) { Friends = end == "profile changed while reading" ? (bool?)null : false };
+                if (end == "reading throws") h.At = "friends";
+                if (end == "skip throws") h.At = "skip";
+                ToFriends(h);
+                if (end == "Stop") h.Flow.AnswerCarryover(false);
+                if (end == "other title action") h.Flow.Cancel("Another title action was selected.");
+                if (end.StartsWith("profile")) h.ProfileMatches = false;
+                if (end == "skip throws") h.Flow.AnswerCarryover(true);
+                h.Pump(); h.Intact();
+                Assert(h.Flow.Stage == HostThisGameStage.Failed && !h.Skipped && !string.IsNullOrEmpty(h.Flow.Status), "wrong end " + h.Flow.Stage);
+            });
         foreach (string fault in new[] { "save", "save unconfirmed", "exit", "read", "source", "open", "poll", "typed-error", "Inspect",
             "SetUpProfile", "Stage", "Deliver", "Activate", "link", "start", "refused" })
         {

@@ -24,6 +24,7 @@ namespace SailwindCoop.Runtime
             bool Current() => OwnsPublishedCut() && approved() && link.MatchesApproval(this) && OwnsPublishedCut();
             bool CanSample() => MenuStopStillOwned && Current() && MenuStopStillOwned;
             if (!Current()) return false;
+            var target = SlotTarget;
             var slot = BeginHostedSlotWrite(candidate);
             bool WriteStop(out string failure)
             {
@@ -42,8 +43,10 @@ namespace SailwindCoop.Runtime
                 }
                 return saved;
             }
-            return TryRunMenuStop(_startCandidates.GetMenuStopTarget(candidate), candidate.WorldDirectory, WriteStop,
+            bool stopped = TryRunMenuStop(_startCandidates.GetMenuStopTarget(candidate), candidate.WorldDirectory, WriteStop,
                 () => ReleaseCanonicalCandidate(candidate), out error);
+            if (stopped && target != null) HostedWorldRetention.Start(target.ConfigRoot, target.Slot, target.Profile);
+            return stopped;
         }
 
         // Both controller entries use the same reversible stop and exact release.

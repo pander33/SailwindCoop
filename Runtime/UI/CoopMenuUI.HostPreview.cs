@@ -434,6 +434,23 @@ namespace SailwindCoop.Runtime
             return "";
         }
 
+        // The fallback window, when the game's own menu is not available.
+        private bool _hostWithoutFriends;
+        private void DrawCarryoverQuestion()
+        {
+            GUILayout.Label(_hostWithoutFriends ? HostThisGameFlow.CarryoverWarning : _coop.HostThisGameStatus, _text);
+            if (GUILayout.Button("Host without it", _primaryButton))
+            {
+                if (_hostWithoutFriends) _coop.AnswerHostThisGameCarryover(hostWithout: true);
+                _hostWithoutFriends = !_hostWithoutFriends;
+            }
+            if (GUILayout.Button(_hostWithoutFriends ? "Cancel" : "Stop", _smallButton))
+            {
+                if (!_hostWithoutFriends) _coop.AnswerHostThisGameCarryover(hostWithout: false);
+                _hostWithoutFriends = false;
+            }
+        }
+
         private void DrawHostThisGameConfirmation(HostThisGameOptions shown)
         {
             GUILayout.Label(HostThisGamePrompt + HostThisGameNote(shown), _text);

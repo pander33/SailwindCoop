@@ -538,7 +538,7 @@ namespace SailwindCoop.WorldServer
             EmbeddedWorldOrigin.RecordNew(database, _owner.PlayerId, _owner.PublicKey);
         }
 
-        private static string ResolveDirectory(string root, Guid id, bool allowMissing)
+        internal static string ResolveDirectory(string root, Guid id, bool allowMissing)
         {
             if (string.IsNullOrWhiteSpace(root) || id == Guid.Empty)
                 throw new ArgumentException("Select an Embedded worlds root and non-empty world identifier.");

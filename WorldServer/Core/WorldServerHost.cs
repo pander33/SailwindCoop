@@ -357,6 +357,7 @@ namespace SailwindCoop.WorldServer
                 ulong checkpointOpId = 0UL;
                 bool needsCheckpointUpgrade = false;
                 GenerationManifest profileBaseline = null;
+                HostedGuestCarryoverReport carried = null;
                 if (productionWorld ? haveCheckpoint : Checkpoints.TryLoadLatestValid(out loadedDb, out checkpointReceipts, out loadedManifest))
                 {
                     if (!productionWorld) Checkpoints.VerifyCommandLayoutOnOpen(loadedDb, loadedManifest);
@@ -404,6 +405,8 @@ namespace SailwindCoop.WorldServer
                         WorldStorageService.BackupBeforeUpgrade(_worldDir, loadedManifest);
                     if (!ownedContinue) Checkpoints.LoadCheckpointTemplate(loadedManifest);
                     profileBaseline = loadedManifest;
+                    // Before anything uses the world, so every service sees the guests as if they came from disk.
+                    if (ownedContinue && !offlineMaintenanceMode) carried = CarryGuests(selection.Carryover, loadedDb);
                     Database = loadedDb;
                     Database.RestoreSpawnSidecar();
                     Database.RestoreHousesSidecar();
@@ -551,6 +554,8 @@ namespace SailwindCoop.WorldServer
                 // guessing from record kinds (or staging for unrelated records).
                 var walStartup = Wal.ScanForStartup(checkpointOpId, requireRegularPaths: ownedContinue,
                     requireSingleLinkHandle: ownedWorld?.IsSoloActivation == true);
+                if (carried != null && walStartup.Replay.Count > 0)
+                    throw new InvalidDataException("The new hosted world has operations from an earlier start, so guests cannot be added.");
                 if (Receipts.Count == 0)
                     WalTx.RestoreCoveredLegacyReceipts(walStartup.AllRecords, checkpointOpId);
                 ReplayedWalRecords = WalTx.ReplayAll(walStartup.Replay);
@@ -679,6 +684,10 @@ namespace SailwindCoop.WorldServer
                     if (WriteAndPruneCheckpoint() == null)
                         throw new IOException("Could not publish the new Embedded world's owner checkpoint.");
                 }
+                // The guests, what they own and the mark against a second run become durable together.
+                if (carried != null && WriteAndPruneCheckpoint(adminBaseline: true) == null)
+                    throw new IOException("Could not save the guests of the last hosted game in the new world.");
+                if (ownedContinue) ReadCarriedGuests();
                 if (_transport is LiteNetLibWorldTransport liteNet)
                 {
                     liteNet.PeerConnected += OnPeerConnected;

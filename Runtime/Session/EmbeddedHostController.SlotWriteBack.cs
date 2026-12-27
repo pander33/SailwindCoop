@@ -10,6 +10,7 @@ namespace SailwindCoop.Runtime
     internal sealed class HostedSlotTarget
     {
         internal int Slot { get; set; }
+        internal int Profile { get; set; }
         internal string Path { get; set; }
         internal string ConfigRoot { get; set; }
         internal string SourceDigest { get; set; }       // SHA-256 of the slot when hosting began

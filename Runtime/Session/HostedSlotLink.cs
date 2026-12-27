@@ -73,6 +73,14 @@ namespace SailwindCoop.Runtime
 
         internal void Abandon() => State = HostedSlotState.Abandoned;
 
+        internal void Forget(IEnumerable<Guid> removed)
+        {
+            var ids = new HashSet<Guid>(removed);
+            if (ids.Contains(WorldId) || ids.Contains(WrittenBackWorldId))
+                throw new InvalidOperationException("A hosted world which this slot still needs cannot be forgotten.");
+            CreatedWorlds.RemoveAll(ids.Contains);
+        }
+
         // Rollback a synchronous failed fresh launch only. Persist with the same
         // predecessor CAS as Begin; never forget the ID of either imported world.
         internal sealed class Unpublished

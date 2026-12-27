@@ -1407,7 +1407,7 @@ namespace SailwindCoop.Runtime
         private void Back()
         {
 #if EMBEDDED_HOST
-            if (BackFromHostedSlotPrompt()) return;
+            if (BackFromHostedSlotPrompt() || BackFromCarryoverQuestion()) return;
             if (_place == Place.Title && _coop.HostThisGameStage == HostThisGameStage.Failed)
                 _coop.DismissHostThisGameFailurePresentation();
 #endif
@@ -1819,6 +1819,10 @@ namespace SailwindCoop.Runtime
             if (_hostedSlot != null)
             {
                 body = HostedSlotPage(rows, out primary);
+            }
+            else if (AskingCarryover)
+            {
+                body = CarryoverPage(rows, out primary);
             }
             else if (_window.ViewHostThisGameConfirmation != null)
             {

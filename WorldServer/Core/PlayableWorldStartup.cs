@@ -13,6 +13,8 @@ namespace SailwindCoop.WorldServer
         private readonly long _generation;
         internal EmbeddedOwnedWorld OwnedWorld { get; }
         internal bool IsNew => OwnedWorld?.IsNew ?? _id == null;
+        // Host this game only: the guests of the slot's last hosted world join this one before it opens.
+        internal HostedCarryoverSource Carryover { get; set; }
 
         private PlayableWorldSelection(EmbeddedOwnedWorld owned) =>
             OwnedWorld = owned ?? throw new ArgumentNullException(nameof(owned));

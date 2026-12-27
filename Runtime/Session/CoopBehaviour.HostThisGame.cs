@@ -5,6 +5,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using BepInEx;
 using SailwindCoop.Sync;
 using SailwindCoop.ModApi;
@@ -147,6 +148,7 @@ namespace SailwindCoop.Runtime
         }
 
         internal bool HasUnfinishedGame => _link.CaptureUnpublished() != null;
+        internal Guid WrittenBackWorld => _link.WrittenBackWorldId; // the only source of friends, see T12
 
         internal void CheckNewWorld(Guid world)
         {
@@ -199,7 +201,7 @@ namespace SailwindCoop.Runtime
 
         private HostedSlotTarget Target(Guid world, string digest) => new HostedSlotTarget
         {
-            Slot = _slot, Path = _path, ConfigRoot = _config, SourceDigest = digest, Publishing = Publishing, Published = Published,
+            Slot = _slot, Profile = _profile, Path = _path, ConfigRoot = _config, SourceDigest = digest, Publishing = Publishing, Published = Published,
             Personal = new OwnerPersonalRecorder(OwnerPersonalJournal.PathFor(_config, _slot, _profile, world), world),
         };
 
@@ -384,10 +386,11 @@ namespace SailwindCoop.Runtime
         internal HostThisGameStage HostThisGameStage => _hostThisGame?.Stage ?? HostThisGameStage.Idle;
         // The flow owns this interval. Cancellation, failure, shutdown and post-verification start all leave it.
         internal bool RestoringHostThisGamePrefabs => HostThisGameStage == HostThisGameStage.ReturningToTitle ||
-            HostThisGameStage == HostThisGameStage.Importing ||
+            HostThisGameStage == HostThisGameStage.Importing || HostThisGameStage == HostThisGameStage.AskingCarryover ||
             (HostThisGameStage == HostThisGameStage.Starting && !_hostThisGamePrefabsRestored);
         internal string HostThisGameStatus => _hostThisGame?.Status ?? "";
         private void TickHostThisGame() => _hostThisGame?.Tick();
+        internal void AnswerHostThisGameCarryover(bool hostWithout) => _hostThisGame?.AnswerCarryover(hostWithout);
         internal bool TryCancelHostThisGamePresentation()
         {
             // Before the listener starts we can cancel the import; after accepting the
@@ -460,6 +463,7 @@ namespace SailwindCoop.Runtime
             private HostThisGameSourcePose.NativeFrame _beforeSaveFrame;
             private string _sourceDigest;
             private SharedPrefabRegistry.HostThisGamePrefabApproval _prefabApproval;
+            private Task<HostedCarryoverSource> _carryover;
 
             internal SoloHostRun(CoopBehaviour coop, HostThisGameSelection scope, HostThisGameOptions options)
             {
@@ -569,6 +573,37 @@ namespace SailwindCoop.Runtime
 
             public void CheckNewWorld(Guid world) => _link.CheckNewWorld(world);
 
+            public bool? PrepareCarryover(Guid world, out string reason)
+            {
+                reason = null;
+                Guid previous = _link.WrittenBackWorld;
+                if (previous == Guid.Empty) return true;
+                if (_carryover == null)
+                {
+                    string root = EmbeddedLocalProfilePaths.WorldsUnder(_scope.ConfigRoot);
+                    string key = Path.Combine(_scope.ConfigRoot, "SailwindCoop",
+                        EmbeddedLocalProfilePaths.FormatSlotFileName("coop_identity.key", _scope.Lease.Slot));
+                    _carryover = Task.Run(() => ReadCarryover(root, previous, world, key));
+                }
+                if (!_carryover.IsCompleted) return null;
+                if (_carryover.Status == TaskStatus.RanToCompletion) return true;
+                var error = _carryover.Exception?.GetBaseException();
+                Plugin.Logger?.LogWarning("[HostThisGame] Could not take the friends of the last hosted game: " + error);
+                reason = error?.Message;
+                return false;
+            }
+
+            private static HostedCarryoverSource ReadCarryover(string root, Guid previous, Guid world, string key)
+            {
+                var source = HostedCarryoverSource.Read(root, previous, key);
+                // The real run repeats this on the same two worlds, so an error shows up here, before anything is written.
+                if (source.Try(Path.Combine(root, world.ToString("N"))) == null)
+                    throw new InvalidDataException("The new hosted world does not accept them");
+                return source;
+            }
+
+            public void SkipCarryover() => _carryover = null;
+
             public bool Start(Guid world, string digest)
             {
                 if (!TitleIdle || !Current(false)) return false;
@@ -587,7 +622,11 @@ namespace SailwindCoop.Runtime
                     _scope.OwnerPin.RequireCurrent();
                     _coop._startingHostThisGameOwner = true;
                     _coop._startingHostThisGamePose = _sourcePose;
-                    try { return _coop.HostActions.TryStartContinue(selected, _audience, _lan, _passcode, source, count); }
+                    try
+                    {
+                        return _coop.HostActions.TryStartContinue(selected, _audience, _lan, _passcode, source, count,
+                            _carryover?.Status == TaskStatus.RanToCompletion ? _carryover.Result : null);
+                    }
                     finally { _coop._startingHostThisGamePose = null; _coop._startingHostThisGameOwner = false; }
                 }
                 if (!_link.StartOwner(world, digest, _personal, _scope.QuestCount, Continue, _coop.EmbeddedHost))

@@ -99,6 +99,47 @@ namespace SailwindCoop.Runtime
             Refresh();
         }
 
+        private bool _hostWithoutFriends;
+
+        private bool AskingCarryover => _place == Place.Title && _coop.HostThisGameStage == HostThisGameStage.AskingCarryover;
+
+        private bool BackFromCarryoverQuestion()
+        {
+            if (!AskingCarryover) { _hostWithoutFriends = false; return false; }
+            PlayUiSound(UISounds.buttonBack);
+            if (_hostWithoutFriends) _hostWithoutFriends = false;
+            else _coop.AnswerHostThisGameCarryover(hostWithout: false); // the page now shows that hosting was cancelled
+            Refresh();
+            return true;
+        }
+
+        private void HostWithoutFriends()
+        {
+            if (!AskingCarryover) return;
+            PlayUiSound(UISounds.buttonClick);
+            if (!_hostWithoutFriends) { _hostWithoutFriends = true; Refresh(); return; }
+            _hostWithoutFriends = false;
+            // The start needs the game's own title again, exactly as without the question.
+            ClosePage();
+            Invoke("EnableStartMenu");
+            _coop.AnswerHostThisGameCarryover(hostWithout: true);
+        }
+
+        private string CarryoverPage(List<Entry> rows, out Entry primary)
+        {
+            _heading = CoopMenuUI.HostThisGameLabel;
+            _legacyPromptLayout = true;
+            if (_hostWithoutFriends)
+            {
+                rows.Add(new Entry("Host without it", HostWithoutFriends));
+                primary = new Entry("Cancel", Back);
+                return HostThisGameFlow.CarryoverWarning;
+            }
+            rows.Add(new Entry("Host without it", HostWithoutFriends));
+            primary = new Entry("Stop", Back);
+            return _coop.HostThisGameStatus;
+        }
+
         private string HostedSlotPage(List<Entry> rows, out Entry primary)
         {
             var shown = _hostedSlot;
