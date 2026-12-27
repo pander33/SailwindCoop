@@ -46,7 +46,7 @@ internal static partial class Program
             "forged query without privileges cannot invoke handler");
         Assert(Run(a, AdminWorkbenchRole.Observer, Request(AdminWorkbenchPhase.Query,"observe.test")).Code == AdminWorkbenchCode.Ok && reads == 1,
             "read runs only when authorized");
-        Guid operation = Guid.NewGuid();
+        Guid operation = AdminWorkbenchWire.NewOperationId(grant.RunId);
         var preparedRequest = Request(AdminWorkbenchPhase.Prepare,"test.write",operation,data:new byte[]{42});
         var prepared = Run(a, AdminWorkbenchRole.Operator, preparedRequest);
         Assert(prepared.Code == AdminWorkbenchCode.Prepared && prepared.PreviewId != Guid.Empty && writes == 0, "prepare changes nothing");
@@ -62,17 +62,17 @@ internal static partial class Program
         Assert(Run(reconnect, AdminWorkbenchRole.Operator, Request(AdminWorkbenchPhase.Status,"test.write",operation)).Code == AdminWorkbenchCode.Applied &&
             writes == 1, "same actor can ask status after reconnect");
 
-        Guid revokeId = Guid.NewGuid();
+        Guid revokeId = AdminWorkbenchWire.NewOperationId(grant.RunId);
         var revoke = Run(a, AdminWorkbenchRole.Operator, Request(AdminWorkbenchPhase.Prepare,"test.write",revokeId,data:new byte[]{21}));
         var revokedApply = Request(AdminWorkbenchPhase.Apply,"test.write",revokeId,revoke.PreviewId);
         Assert(Run(a, AdminWorkbenchRole.None, revokedApply).Code == AdminWorkbenchCode.Denied && writes == 1, "revocation closes apply");
         Assert(Run(a, AdminWorkbenchRole.Operator, revokedApply, acl:3).Code == AdminWorkbenchCode.Conflict && writes == 1, "deop/reop cannot revive preview");
-        var scopedId = Guid.NewGuid();
+        var scopedId = AdminWorkbenchWire.NewOperationId(grant.RunId);
         var scoped = Run(a, AdminWorkbenchRole.Operator, Request(AdminWorkbenchPhase.Prepare,"test.write",scopedId,data:new byte[]{2}));
         a.SubscriptionId++;
         Assert(Run(a, AdminWorkbenchRole.Operator, Request(AdminWorkbenchPhase.Apply,"test.write",scopedId,scoped.PreviewId)).Code == AdminWorkbenchCode.Conflict && writes==1,
             "same session with replaced scope cannot reuse a preview");
-        var expireId = Guid.NewGuid();
+        var expireId = AdminWorkbenchWire.NewOperationId(grant.RunId);
         var expire = Run(a, AdminWorkbenchRole.Operator, Request(AdminWorkbenchPhase.Prepare,"test.write",expireId,data:new byte[]{8}));
         Assert(Run(a, AdminWorkbenchRole.Operator, Request(AdminWorkbenchPhase.Apply,"test.write",expireId,expire.PreviewId), now:120000).Code == AdminWorkbenchCode.Expired && writes == 1,
             "expired preview cannot apply");
@@ -89,7 +89,8 @@ internal static partial class Program
 
     private static void TestAdminWorkbenchWire()
     {
-        var req = new AdminWorkbenchRequest { RequestId = Guid.NewGuid(), OperationId = Guid.NewGuid(), RunId = Guid.NewGuid(),
+        var run = Guid.NewGuid();
+        var req = new AdminWorkbenchRequest { RequestId = Guid.NewGuid(), OperationId = AdminWorkbenchWire.NewOperationId(run), RunId = run,
             Phase = AdminWorkbenchPhase.Prepare, ActionId = "items.spawn", Payload = new byte[] {1,2,3} };
         var packet = AdminWorkbenchWire.PackRequest(req);
         Assert(AdminWorkbenchWire.TryReadRequest(packet, out var copy) && copy.ActionId == req.ActionId &&

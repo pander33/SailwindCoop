@@ -6,6 +6,22 @@ internal static partial class Program
 {
     private static void TestAdminWorkbenchClientLifecycle()
     {
+        Guid world=Guid.NewGuid(), owner=Guid.NewGuid();
+        var key=new byte[32]; key[0]=1;
+        string scope=AdminReceiptScope.Create(world.ToString("N"),1,owner,key);
+        Assert(scope!="" && scope==AdminReceiptScope.Create(world.ToString("D"),1,owner,(byte[])key.Clone()),
+            "same authenticated world generation reconnect resumes the same receipt scope");
+        var otherKey=(byte[])key.Clone();otherKey[0]=2;
+        Assert(scope!=AdminReceiptScope.Create(world.ToString("N"),2,owner,key) &&
+            scope!=AdminReceiptScope.Create(world.ToString("N"),1,owner,otherKey) &&
+            scope!=AdminReceiptScope.Create(world.ToString("N"),1,Guid.NewGuid(),key) &&
+            scope!=AdminReceiptScope.Create(Guid.NewGuid().ToString("N"),1,owner,key),
+            "different epoch, server identity, player or world never alias receipt guards");
+        Assert(AdminReceiptScope.Create(world.ToString("N"),0,owner,key)=="" &&
+            AdminReceiptScope.Create(world.ToString("N"),1,owner,null)=="" &&
+            AdminReceiptScope.Create(world.ToString("N"),1,owner,new byte[32])=="" &&
+            AdminReceiptScope.Create("not-a-world-id",1,owner,key)=="",
+            "unverified or zero world/host identity fails closed");
         bool live=true;
         long ticket=1;
         float now=0;
@@ -28,7 +44,7 @@ internal static partial class Program
         Reply(discover,AdminWorkbenchCode.Ok,AdminWorkbenchRole.Operator,new[]{"test.write"});
         Assert(client.CanOpen && client.HasAction("test.write"),"matching grant opens allowed actions");
         var apply=new AdminWorkbenchRequest { Phase=AdminWorkbenchPhase.Apply, ActionId="test.write",
-            OperationId=Guid.NewGuid(), PreviewId=Guid.NewGuid() };
+            OperationId=AdminWorkbenchWire.NewOperationId(run), PreviewId=Guid.NewGuid() };
         Assert(client.Send(apply) && queued.RunId==run && queued.RequestId==apply.RequestId,"apply is correlated and run-bound");
         Reply(apply,AdminWorkbenchCode.Applied,otherRun:Guid.NewGuid());
         Assert(!client.TryTake(apply.RequestId,out _),"reply from another run is dropped");
@@ -53,7 +69,7 @@ internal static partial class Program
         Reply(queued,AdminWorkbenchCode.Ok,AdminWorkbenchRole.Operator,new[]{"test.write"});
         Assert(client.CanOpen,"fresh grant recovered");
         var revocationRace = new AdminWorkbenchRequest { Phase=AdminWorkbenchPhase.Apply, ActionId="test.write",
-            OperationId=Guid.NewGuid(), PreviewId=Guid.NewGuid() };
+            OperationId=AdminWorkbenchWire.NewOperationId(run), PreviewId=Guid.NewGuid() };
         Assert(client.Send(revocationRace), "second mutation has a correlated operation ID");
         now=31.2f;
         client.RefreshCapabilities();
@@ -65,6 +81,30 @@ internal static partial class Program
         client.RefreshCapabilities();
         Reply(queued,AdminWorkbenchCode.Ok,AdminWorkbenchRole.Operator,new[]{"test.write"});
         Assert(client.CanOpen,"grant restored before testing reconnect");
+        var originalRun=run;
+        var rotationRace=new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Apply,ActionId="test.write",
+            RunId=originalRun,OperationId=AdminWorkbenchWire.NewOperationId(originalRun),PreviewId=Guid.NewGuid()};
+        Assert(client.Send(rotationRace),"apply sent under prior epoch");
+        var rotatedRun=Guid.NewGuid();
+        Reply(rotationRace,AdminWorkbenchCode.Conflict,otherRun:rotatedRun);
+        Assert(!client.CanOpen && client.TryTake(rotationRace.RequestId,out var rotatedUncertain) &&
+            rotatedUncertain.Code==AdminWorkbenchCode.Unknown && rotatedUncertain.RunId==originalRun &&
+            rotatedUncertain.OperationId==rotationRace.OperationId,"explicit rotation conflict clears stale grant but preserves original uncertain identity");
+        client.RefreshCapabilities();
+        run=rotatedRun;
+        Reply(queued,AdminWorkbenchCode.Ok,AdminWorkbenchRole.Operator,new[]{"test.write"});
+        Assert(client.CanOpen && client.Grant.RunId==rotatedRun,"fresh epoch grant acquired explicitly");
+        Assert(!client.Send(new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Prepare,ActionId="test.write",
+            RunId=rotatedRun,OperationId=rotationRace.OperationId}),"client refuses relabelled old operation ID");
+        var oldStatus=new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Status,ActionId="test.write",
+            RunId=originalRun,OperationId=rotationRace.OperationId};
+        Assert(client.Send(oldStatus)&&queued.RunId==originalRun,"old receipt query retains original epoch");
+        Reply(oldStatus,AdminWorkbenchCode.Applied);
+        Assert(client.TryTake(oldStatus.RequestId,out var reconciled)&&reconciled.Code==AdminWorkbenchCode.Applied,
+            "durable old-run status survives grant rotation");
+        var freshPrepare = new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Prepare,ActionId="test.write"};
+        Assert(client.Send(freshPrepare)&&AdminWorkbenchWire.IsOperationForRun(freshPrepare.OperationId,rotatedRun),
+            "fresh Prepare gets a run-bound ID without caller boilerplate");
         ticket++;
         Assert(!client.CanOpen,"reconnect generation clears grant");
         live=false;

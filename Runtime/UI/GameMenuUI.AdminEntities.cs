@@ -35,8 +35,7 @@ namespace SailwindCoop.Runtime
         private void BeginAdminSpawn()
         {
             var session=_coop.Dedicated;
-            string scope=string.IsNullOrEmpty(session?.WorldId)||session.PlayerId==Guid.Empty?"":session.WorldId+"|"+
-                session.PlayerId.ToString("N")+"|"+Convert.ToBase64String(session.ServerPublicKey??Array.Empty<byte>());
+            string scope=session?.AdminReceiptScopeKey??"";
             _spawnReceiptScopeReady=!string.IsNullOrEmpty(scope);
             if(_spawnReceiptScopeReady&&!_spawnReceipts.TryGetValue(scope,out _spawnReceipt))
             {
@@ -89,7 +88,7 @@ namespace SailwindCoop.Runtime
         private void PrepareAdminSpawn()
         {
             if(!_spawnReceiptScopeReady||_spawnReceipt.Unresolved||_spawnInput==null||_spawnSelected?.CanSpawn!=true)return;
-            _spawnOp=Guid.NewGuid();_spawnRun=_coop.Dedicated.AdminWorkbench.Grant.RunId;
+            _spawnRun=_coop.Dedicated.AdminWorkbench.Grant.RunId;_spawnOp=AdminWorkbenchWire.NewOperationId(_spawnRun);
             SendAdminSpawn(AdminWorkbenchPhase.Prepare,AdminSpawnWire.Spawn,AdminSpawnWire.EncodeSpawn(_spawnInput),_spawnOp,run:_spawnRun);
         }
         private void ConfirmAdminSpawn()

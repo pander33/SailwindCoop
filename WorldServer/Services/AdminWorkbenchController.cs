@@ -6,14 +6,14 @@ using SailwindCoop.Net;
 
 namespace SailwindCoop.WorldServer
 {
-    // Server-thread only. Operation IDs are never silently reused within a run;
-    // a domain adapter owns durable, actor-bound idempotency across process restarts.
+    // Server-thread only. Operation IDs are scoped to a bounded workbench epoch;
+    // a domain adapter owns durable, actor-bound idempotency across epoch rotation/restart.
     internal sealed class AdminWorkbenchController
     {
         internal const long PreviewLifetimeMs = 30_000, ReceiptLifetimeMs = 10*60_000;
         private const int MaxOperations = 2048, MaxActivePreviewsPerActor = 8, MaxActivePreviews = 64;
         private readonly AdminWorkbenchRegistry _registry;
-        private readonly Guid _run = Guid.NewGuid();
+        private Guid _run = Guid.NewGuid();
         private readonly Dictionary<Guid, Operation> _operations = new Dictionary<Guid, Operation>();
         private readonly Action<string> _audit;
 
@@ -63,6 +63,7 @@ namespace SailwindCoop.WorldServer
 
             if (r.Phase == AdminWorkbenchPhase.Discover)
             {
+                RotateWhenQuiescent(now);
                 var reply = Finish(new AdminWorkbenchReply(AdminWorkbenchCode.Ok));
                 reply.Role = role; reply.IsLab = lab;
                 reply.Actions = _registry.Entries.Values.Where(e => Allowed(e, role, lab))
@@ -75,7 +76,11 @@ namespace SailwindCoop.WorldServer
             if (!Allowed(entry, role, lab))
                 return Result(AdminWorkbenchCode.Denied, "Action is not permitted in this role or world.");
             if (r.Phase != AdminWorkbenchPhase.Status && r.RunId != _run)
-                return Result(AdminWorkbenchCode.Conflict, "World run changed; refresh capabilities.");
+                return Result(AdminWorkbenchCode.Conflict, "Workbench epoch changed; refresh capabilities and check older operation status.");
+            if ((r.Phase == AdminWorkbenchPhase.Prepare || r.Phase == AdminWorkbenchPhase.Apply ||
+                r.Phase == AdminWorkbenchPhase.Status && r.RunId == _run) &&
+                !AdminWorkbenchWire.IsOperationForRun(r.OperationId, _run))
+                return Result(AdminWorkbenchCode.Conflict, "Operation ID does not belong to this workbench epoch.");
 
             if (r.Phase == AdminWorkbenchPhase.Query)
             {
@@ -85,18 +90,7 @@ namespace SailwindCoop.WorldServer
             }
             if (entry.Prepare == null) return Result(AdminWorkbenchCode.Invalid, "Action is read only.");
 
-            // Expiration clears heavy snapshots and payloads, never the ID fence.
-            // No old operation can become a new operation after expiry.
-            foreach (var op in _operations.Values)
-            {
-                if (op.Terminal == null && now >= op.Expires) Expire(op);
-                if (op.Terminal != null && op.ReceiptExpires != 0 && now >= op.ReceiptExpires)
-                {
-                    op.Terminal = new AdminWorkbenchReply(AdminWorkbenchCode.Unknown, "Receipt expired. Inspect the world or check durable status.");
-                    op.ReceiptExpires = 0;
-                    op.Request.Payload = Array.Empty<byte>();
-                }
-            }
+            SweepExpired(now);
 
             _operations.TryGetValue(r.OperationId, out var previous);
             // Old run status deliberately goes straight to the durable adapter:
@@ -130,9 +124,18 @@ namespace SailwindCoop.WorldServer
                         return Result(AdminWorkbenchCode.Conflict, "Preview no longer belongs to this grant.");
                     return Finish(previous.PreviewReply, previous.Preview);
                 }
-                if (_operations.Count >= MaxOperations || _operations.Values.Count(o => o.Terminal == null) >= MaxActivePreviews ||
+                if (_operations.Count >= MaxOperations)
+                {
+                    // A saturated epoch cannot accept another intent. If no preview
+                    // remains live, retire its namespace atomically and require fresh
+                    // discovery/new operation ID, rather than silently recycling IDs.
+                    if (RotateWhenQuiescent(now))
+                        return Result(AdminWorkbenchCode.Conflict, "Workbench epoch changed; refresh capabilities before preparing a new operation.");
+                    return Result(AdminWorkbenchCode.Expired, "Waiting for existing previews to complete or expire. Refresh shortly.");
+                }
+                if (_operations.Values.Count(o => o.Terminal == null) >= MaxActivePreviews ||
                     _operations.Values.Count(o => o.Terminal == null && SameActor(o, session)) >= MaxActivePreviewsPerActor)
-                    return Result(AdminWorkbenchCode.Expired, "Workbench operation budget exhausted or too many open previews.");
+                    return Result(AdminWorkbenchCode.Expired, "Too many open previews; wait for completion or expiry.");
                 try
                 {
                     var frozen = CloneRequest(r);
@@ -190,6 +193,36 @@ namespace SailwindCoop.WorldServer
             if (entry.Status == null) return result(AdminWorkbenchCode.Unknown, "No retained receipt; inspect the world, do not repeat blindly.");
             try { return finish(entry.Status(session, CloneRequest(request)), Guid.Empty); }
             catch (Exception) { return result(AdminWorkbenchCode.Unknown, "Could not resolve durable status."); }
+        }
+
+        // Keep the entire bounded ID fence until no valid preview remains. The
+        // new namespace increments its eight-byte epoch, so no operation from
+        // an earlier in-process epoch can be reintroduced by changing RunId.
+        // Old Status is handled only by durable actor-bound adapters.
+        private bool RotateWhenQuiescent(long now)
+        {
+            if (_operations.Count < MaxOperations) return false;
+            SweepExpired(now);
+            if (_operations.Values.Any(o => o.Terminal == null)) return false;
+            byte[] next = _run.ToByteArray();
+            for (int i = 0; i < 8; i++) { next[i] = unchecked((byte)(next[i] + 1)); if (next[i] != 0) break; }
+            _run = new Guid(next);
+            _operations.Clear();
+            return true;
+        }
+
+        private void SweepExpired(long now)
+        {
+            foreach (var op in _operations.Values)
+            {
+                if (op.Terminal == null && now >= op.Expires) Expire(op);
+                if (op.Terminal != null && op.ReceiptExpires != 0 && now >= op.ReceiptExpires)
+                {
+                    op.Terminal = new AdminWorkbenchReply(AdminWorkbenchCode.Unknown, "Receipt expired. Inspect the world or check durable status.");
+                    op.ReceiptExpires = 0;
+                    op.Request.Payload = Array.Empty<byte>();
+                }
+            }
         }
 
         private static bool Allowed(AdminWorkbenchRegistry.Entry e, AdminWorkbenchRole role, bool lab) =>

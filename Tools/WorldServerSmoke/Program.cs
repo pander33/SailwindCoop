@@ -305,6 +305,7 @@ internal static partial class Program
         Test("Dedicated non-leader admin F8 debug spawn", () => TestNonLeaderAdminDebugSpawn(tempRoot));
         Test("Dedicated non-leader admin debug commands", () => TestNonLeaderAdminDebugCommands(tempRoot));
         Test("Admin workbench contract authority and replay", () => TestAdminWorkbenchContract(tempRoot));
+        Test("Admin workbench operation budget rotation", TestAdminWorkbenchOperationRotation);
         Test("Admin workbench strict inner wire", TestAdminWorkbenchWire);
         Test("Admin workbench negotiated packet authority", () => TestAdminWorkbenchPacketAuthority(tempRoot));
         Test("Admin workbench physical downgrade fence", () => TestAdminWorkbenchDurableFence(tempRoot));

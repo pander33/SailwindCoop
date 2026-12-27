@@ -86,7 +86,10 @@ namespace SailwindCoop.Runtime
                 if (request.RunId == Guid.Empty) request.RunId = grant.RunId;
                 if (request.RunId != grant.RunId && request.Phase != AdminWorkbenchPhase.Status) return false;
                 if (request.Phase == AdminWorkbenchPhase.Prepare && request.OperationId == Guid.Empty)
-                    request.OperationId = Guid.NewGuid();
+                    request.OperationId = AdminWorkbenchWire.NewOperationId(request.RunId);
+                if ((request.Phase == AdminWorkbenchPhase.Prepare || request.Phase == AdminWorkbenchPhase.Apply ||
+                    request.Phase == AdminWorkbenchPhase.Status && request.RunId == grant.RunId) &&
+                    !AdminWorkbenchWire.IsOperationForRun(request.OperationId, request.RunId)) return false;
             }
             if (request.RequestId == Guid.Empty) request.RequestId = Guid.NewGuid();
             if (_pending.ContainsKey(request.RequestId) || _replies.ContainsKey(request.RequestId)) return false;
@@ -135,9 +138,33 @@ namespace SailwindCoop.Runtime
                 (pending.Phase == AdminWorkbenchPhase.Apply && pending.Preview != reply.PreviewId &&
                     reply.Code != AdminWorkbenchCode.Denied && reply.Code != AdminWorkbenchCode.Conflict))
                 return;
-            if (pending.Phase != AdminWorkbenchPhase.Discover && pending.Phase != AdminWorkbenchPhase.Status &&
-                pending.Run != reply.RunId) return;
-            if (pending.Phase == AdminWorkbenchPhase.Status && _grant != null && reply.RunId != _grant.RunId) return;
+            // The authenticated server may rotate its workbench namespace. A
+            // correlated explicit conflict/denial is not a new grant. Retire our
+            // stale grant immediately and keep an outstanding Apply uncertain.
+            // A successful mismatched Apply/Query remains a rejected packet.
+            if (pending.Phase != AdminWorkbenchPhase.Discover)
+            {
+                if (reply.Role != AdminWorkbenchRole.None || reply.Actions.Length != 0 || reply.IsLab) return;
+                bool changed = pending.Phase == AdminWorkbenchPhase.Status
+                    ? _grant != null && reply.RunId != _grant.RunId
+                    : pending.Run != reply.RunId;
+                if (changed)
+                {
+                    if (pending.Phase != AdminWorkbenchPhase.Status &&
+                        reply.Code != AdminWorkbenchCode.Conflict && reply.Code != AdminWorkbenchCode.Denied) return;
+                    // If a status from an earlier epoch arrived after a newer
+                    // discovery, ignore it, never replace current capabilities.
+                    if (pending.Phase == AdminWorkbenchPhase.Status && reply.RunId == pending.Run &&
+                        _grant != null && _grant.RunId != pending.Run) return;
+                    _pending.Remove(reply.RequestId);
+                    _grant = null; _grantUntil = _nextDiscovery = 0;
+                    InvalidateGrantRequests(now);
+                    _replies[reply.RequestId] = pending.Phase == AdminWorkbenchPhase.Apply
+                        ? UncertainMutation(reply.RequestId, pending.Run, pending.Op, pending.Preview, pending.Action, now)
+                        : new Result { Reply=reply, Until=now+ResultLifetime };
+                    return;
+                }
+            }
             _pending.Remove(reply.RequestId);
             if (pending.Phase == AdminWorkbenchPhase.Discover)
             {

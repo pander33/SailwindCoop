@@ -142,7 +142,8 @@ internal static partial class Program
         SendModWireMsg(host,92,new PlayerStateMsg{NetId=net,Frame=CoordFrame.World,Pos=pos,Rot=Quaternion.identity});
         host.Tick(host.ClockMs+500L);
         var count=host.Database.Items.Count;var next=host.Database.NextItemId;
-        AdminWorkbenchRequest Request(string key)=>new AdminWorkbenchRequest{RunId=Guid.NewGuid(),OperationId=Guid.NewGuid(),
+        var workbenchRun=Guid.NewGuid();
+        AdminWorkbenchRequest Request(string key)=>new AdminWorkbenchRequest{RunId=workbenchRun,OperationId=AdminWorkbenchWire.NewOperationId(workbenchRun),
             Payload=AdminSpawnWire.EncodeSpawn(new AdminSpawnInput{Key=key,Count=2,Owner=AdminSpawnOwner.Personal})};
         Assert(host.PrepareAdminItemSpawn(actor,Request("166")).Reply.Code==AdminWorkbenchCode.Unsupported,"bare prefab accepted");
         var staleReq=Request("vanilla:oakum"); var stale=host.PrepareAdminItemSpawn(actor,staleReq);
