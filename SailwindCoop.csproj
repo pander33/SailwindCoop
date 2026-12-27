@@ -212,6 +212,9 @@
     <Reference Include="System.IO.Compression" Condition="'$(Edition)'!='Thunderstore'">
       <Private>false</Private>
     </Reference>
+    <Reference Include="System.Runtime.Serialization" Condition="'$(Edition)'!='Thunderstore'">
+      <Private>false</Private>
+    </Reference>
 
     <!-- Transport. Copied next to the plugin DLL (Private=true). -->
     <Reference Include="LiteNetLib">

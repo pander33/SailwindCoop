@@ -512,6 +512,12 @@ internal static partial class Program
         string path = Path.Combine(dir, "profile.dat");
         try
         {
+            if (args.Contains("--self-update-only"))
+            {
+                RunSelfUpdateTests(dir);
+                Console.WriteLine("Runtime updater: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 && _passed > 0 ? 0 : 1;
+            }
             if (args.Contains("--hosted-slot-only"))
             {
                 RunHostedSlotWriteBackTests(dir);

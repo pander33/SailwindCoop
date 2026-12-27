@@ -90,6 +90,21 @@ namespace SailwindCoop.Runtime
         private string HostSetup(List<Entry> rows, out Entry primary)
         {
             var setup = _window.PreviewSetup;
+            if (setup.ChoosingWorld)
+            {
+                _heading = "Choose world";
+                _rowsFromTop = true;
+                var choices = new List<Entry>(setup.ChoiceCount);
+                for (int i = 0; i < setup.ChoiceCount; i++)
+                {
+                    int index = i;
+                    choices.Add(new Entry(setup.WorldRow(index, RowWidth), () => Change(() => setup.SelectWorld(index))));
+                }
+                PaginateEntries(choices, rows, ref setup.WorldPage, delta => { setup.WorldPage += delta; Refresh(); });
+                primary = new Entry("Cancel", Back);
+                return "Selected: " + setup.WorldRow(setup.SelectedIndex, BodyWidth - 10);
+            }
+            _heading = "Host a world";
             if (setup.Import != null)
             {
                 var import = setup.Import;
@@ -146,7 +161,7 @@ namespace SailwindCoop.Runtime
         {
             return new[]
             {
-                new Entry("World: " + Clip(setup.Choice, RowWidth - 7), () => change(setup.NextWorld)),
+                new Entry("World: " + setup.WorldRow(setup.SelectedIndex, RowWidth - 7), () => change(() => setup.ChoosingWorld = true)),
                 new Entry("From Solo...", () => change(openImport)),
                 new Entry("Access: " + setup.Access, () => change(setup.NextAccess)),
                 new Entry("Passcode: " + code, () => change(editPasscode)),
@@ -179,7 +194,7 @@ namespace SailwindCoop.Runtime
             var actions = new List<Entry>(5);
             if (_hostControlsOpen)
             {
-                _heading = "Your world";
+                _heading = "World controls";
                 actions.Add(new Entry("Invite via Steam", () =>
                 {
                     if (_place != Place.World || _crew.Open) return;
@@ -206,13 +221,14 @@ namespace SailwindCoop.Runtime
             {
                 AddAdminToolsEntry(actions);
                 AddCrewEntries(actions);
-                actions.Add(new Entry("Invite, lock, save...", () => { _hostControlsOpen = true; PlayUiSound(UISounds.buttonClick); Refresh(); }));
+                actions.Add(new Entry("World controls...", () => { _hostControlsOpen = true; PlayUiSound(UISounds.buttonClick); Refresh(); }));
                 actions.Add(SettingsEntry());
                 actions.Add(HelpEntry());
             }
             _footerTeleport = TeleportEntry();
             PaginateEntries(actions, rows, ref _hostControlsPage, delta => { _hostControlsPage += delta; Refresh(); });
-            primary = Control("Save and stop...", HostPreviewCommand.ConfirmStop);
+            _footerExit = Control("Save and stop...", HostPreviewCommand.ConfirmStop);
+            primary = _hostControlsOpen ? new Entry("Done", Back) : new Entry("Resume", ResumeSession);
             return _hostControlsOpen && !string.IsNullOrEmpty(_window.PreviewInternetDetails)
                 ? _window.PreviewInternetDetails : _window.PreviewHostText;
         }

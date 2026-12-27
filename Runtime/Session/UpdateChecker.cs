@@ -12,7 +12,7 @@ namespace SailwindCoop.Runtime
     {
         private const string LatestReleaseApi = "https://api.github.com/repos/pander33/SailwindCoop/releases/latest";
         private const int RequestTimeoutMs = 5000;
-        private const int MaxResponseBytes = 65536;
+        private const int MaxResponseBytes = 256 * 1024;
 
         private static volatile bool _started;
         private static volatile bool _hasUpdate;

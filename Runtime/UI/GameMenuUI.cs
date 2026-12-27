@@ -115,6 +115,10 @@ namespace SailwindCoop.Runtime
 #endif
 
         private Row _teleportFooter;
+        private Row _exitFooter;
+        private Entry _footerExit;
+        private bool _titleActions;
+        private int _titleRowCount;
         private Entry _footerTeleport;
         private Transform _versionLabel;
 
@@ -577,6 +581,8 @@ namespace SailwindCoop.Runtime
             _lastPauseRowCount = -1;
             _settings?.Destroy();
             _teleportFooter = null;
+            _exitFooter = null;
+            _titleRowCount = 0;
 #if EMBEDDED_HOST
             _hostPrimary = null;
             _hostPrimaryEntry = default;
@@ -660,6 +666,10 @@ namespace SailwindCoop.Runtime
         {
             Material src = mr.sharedMaterial;
             if (src == null) return;
+            // Borrow the game's scroll texture. Never modify or destroy the shared asset.
+            if (_window.NativePaper == null && src.HasProperty("_MainTex") &&
+                src.mainTexture is Texture2D paper && paper.name == "mission ui paint Diffuse Color")
+                _window.NativePaper = paper;
             if (!_scrollBgMats.TryGetValue(src, out ScrollMatEntry entry) || entry.Copy == null)
             {
                 Material copy = new Material(src) { name = src.name + " (CoopScroll)" };
@@ -943,6 +953,14 @@ namespace SailwindCoop.Runtime
             _teleportFooter.Root.transform.localPosition = new Vector3(TeleportFooterX, BackY, FrontZ);
             SetWidth(_teleportFooter.Root.transform, TeleportFooterWidth);
             _teleportFooter.Root.SetActive(false);
+
+            _exitFooter = Copy(rowSource, page, () => Press(_exitFooter));
+            _exitFooter.Root.name = "button leave session";
+            _exitFooter.Root.transform.localScale = Vector3.one;
+            Arrange(_exitFooter.Root.transform, BackY, 0.18f, 0.0095f);
+            _exitFooter.Root.transform.localPosition = new Vector3(-0.61f, BackY, FrontZ);
+            SetWidth(_exitFooter.Root.transform, 0.58f);
+            _exitFooter.Root.SetActive(false);
 
             BuildPager(rowSource, page);
 
@@ -1385,6 +1403,13 @@ namespace SailwindCoop.Runtime
             if (CloseRelayJoinPreview()) { Refresh(); return; }
             if (_editingHost != null) { EndHostField(); Refresh(); return; }
             if (_lanOptions != null) { _lanOptions = null; Refresh(); return; }
+            if (_window.PreviewSetup?.ChoosingWorld == true)
+            {
+                _window.PreviewSetup.ChoosingWorld = false;
+                PlayUiSound(UISounds.buttonBack);
+                Refresh();
+                return;
+            }
             if (_window.CloseHostSetup()) { Refresh(); return; }
             if (_hostControlsOpen) { _hostControlsOpen = false; PlayUiSound(UISounds.buttonBack); Refresh(); return; }
 #endif
@@ -1437,6 +1462,14 @@ namespace SailwindCoop.Runtime
             if (_page != null) _page.SetActive(true);
             Refresh();
             if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
+        }
+
+        private void ResumeSession()
+        {
+            if (_place != Place.World || !GameState.playing) return;
+            ClosePage();
+            PlayUiSound(UISounds.buttonBack);
+            Invoke("SettingsToGame");
         }
 
         private void TeleportToBoat()
@@ -1901,7 +1934,8 @@ namespace SailwindCoop.Runtime
                     actions.Add(HelpEntry());
                     _footerTeleport = TeleportEntry();
                     PaginateEntries(actions, rows, ref _joinedPageIndex, delta => { _joinedPageIndex += delta; Refresh(); });
-                    primary = new Entry("Disconnect", () => RequestEndSessionConfirm(embedded: false));
+                    _footerExit = new Entry("Disconnect...", () => RequestEndSessionConfirm(embedded: false));
+                    primary = new Entry("Resume", ResumeSession);
                 }
             }
             else body = JoinList(rows, out primary, _place == Place.World);
@@ -2102,19 +2136,34 @@ namespace SailwindCoop.Runtime
 
             // Fixed places: an entry that appears later must not move the others under the pointer.
             string last = _window.ViewSavedTarget.Replace(" (dedicated)", "");
-            rows.Add(last.Length > 0 ? new Entry("Join again: " + last, _window.JoinSaved, canJoin) : default(Entry));
-            rows.Add(new Entry("Servers (" + available.Count + ")", OpenServersSubPage));
-            if (world) _footerTeleport = TeleportEntry();
+            var servers = new Entry("Find a server (" + available.Count + ")", OpenServersSubPage);
+            if (world)
+            {
+                rows.Add(last.Length > 0 ? new Entry("Join again: " + last, _window.JoinSaved, canJoin) : default(Entry));
+                rows.Add(servers);
+                rows.Add(SettingsEntry());
+                _footerTeleport = TeleportEntry();
+            }
 #if EMBEDDED_HOST
             else
             {
                 rows.Add(new Entry("Host a world", () => { CloseRelayJoinPreview(); _window.OpenHostSetup(); Refresh(); },
                     canJoin && _window.CanOfferHostPreview));
+                if (last.Length > 0) rows.Add(servers);
                 rows.Add(new Entry("Receive Steam invite...", OpenRelayJoinPreview, canJoin && CanUseRelayJoinPreview()));
             }
+#else
+            else if (last.Length > 0) rows.Add(servers);
 #endif
-            rows.Add(SettingsEntry());
-            string body = world ? "Choose a server to join." : "Join a server or host your own world.";
+            string body = "Choose a server to join.";
+            if (!world)
+            {
+                rows.Add(primary);
+                _titleActions = true;
+                // Keep the destination above the short native blue button, including long LAN names.
+                body = last.Length > 0 ? "Last server\n" + Clip(last, BodyWidth) : "Join a server or host your own world.";
+                primary = last.Length > 0 ? new Entry("Join again", _window.JoinSaved, canJoin) : servers;
+            }
 #if EMBEDDED_HOST
             if (world && _window.ViewHostThisGameVisible)
             {
@@ -2285,7 +2334,8 @@ namespace SailwindCoop.Runtime
             actions.Add(HelpEntry());
             _footerTeleport = TeleportEntry();
             PaginateEntries(actions, rows, ref _hostControlsPage, delta => { _hostControlsPage += delta; Refresh(); });
-            primary = new Entry("Stop server", () => RequestEndSessionConfirm(embedded: true));
+            _footerExit = new Entry("Stop server...", () => RequestEndSessionConfirm(embedded: true));
+            primary = new Entry("Resume", ResumeSession);
             string addrLine = _window.ViewBubbleSteamRelay && _window.ViewBubbleSteamId != 0UL
                 ? ("Steam: steam:" + _window.ViewBubbleSteamId)
                 : (_window.ViewHostAddress.Length > 0 ? "Address: " + _window.ViewHostAddress : _window.ViewBubbleHostSummary);
@@ -2318,13 +2368,20 @@ namespace SailwindCoop.Runtime
             GuardAdminEntries(rows, ref primary);
             if (_pageTitle != null) _pageTitle.text = _heading;
             // Explicitly restore the copied native layout when leaving Host setup, Help, or Legacy prompt.
-            bool topAnchor = _hostSetupLayout || _helpLayout || _legacyPromptLayout;
+            bool crowded = rows.Count >= Rows && !_hostSetupLayout && !_helpLayout && !_legacyPromptLayout;
+            bool topAnchor = _hostSetupLayout || _helpLayout || _legacyPromptLayout || crowded;
             _body.anchor = topAnchor ? TextAnchor.UpperCenter : _bodyAnchor;
             Transform bodyTransform = _body.transform;
             float bodyY = _helpLayout ? HelpBodyY : _legacyPromptLayout ? LegacyPromptBodyY : _hostSetupLayout ? HostSetupBodyY : BodyY;
             float bodyScale = _helpLayout ? HelpBodyScale : _legacyPromptLayout ? LegacyPromptBodyScale : _hostSetupLayout ? HostSetupBodyScale : BodyScale;
             int bodyLines = _helpLayout ? HelpBodyLines : _legacyPromptLayout ? LegacyPromptBodyLines : _hostSetupLayout ? HostSetupBodyLines : BodyLines;
             int bodyWidth = _legacyPromptLayout ? LegacyPromptBodyWidth : BodyWidth;
+            if (crowded)
+            {
+                // Four native lines below the ribbon must end above the first button.
+                bodyY = 1.43f;
+                bodyScale = HostSetupBodyScale;
+            }
             bodyTransform.localPosition = new Vector3(bodyTransform.localPosition.x, bodyY, LabelZ);
             bodyTransform.localScale = Vector3.one * bodyScale;
             _body.text = Wrap(WithPageNumber(body), bodyWidth, bodyLines);
@@ -2338,8 +2395,26 @@ namespace SailwindCoop.Runtime
                 if (teleport.Label == null) teleport = rows[teleportIndex];
                 rows.RemoveAt(teleportIndex);
             }
-            Fill(_teleportFooter, teleport);
-            LayoutVersionFooter(teleport.Label != null);
+            int titleCount = _titleActions ? rows.Count : 0;
+            if (_titleRowCount != titleCount)
+            {
+                _titleRowCount = titleCount;
+                _layoutChanged = true;
+                bool title = titleCount > 0;
+                // Distribute the title actions between the caption and native blue button.
+                for (int i = 0; i < Rows; i++)
+                {
+                    float y = title ? PrimaryY + (Rows - i) * (titleCount == 3 ? 0.334f : 0.278f)
+                        : FirstRowY - RowStep * i;
+                    Arrange(_rows[i].Root.transform, y, title ? 0.26f : 0.24f, title ? 0.015f : 0.0125f);
+                }
+                Arrange(_teleportFooter.Root.transform, BackY, title ? 0.22f : 0.18f, title ? 0.0125f : 0.0076f);
+                _teleportFooter.Root.transform.localPosition = new Vector3(title ? 0.59f : TeleportFooterX, BackY, FrontZ);
+                SetWidth(_teleportFooter.Root.transform, title ? 0.56f : TeleportFooterWidth);
+            }
+            Fill(_teleportFooter, _titleActions ? SettingsEntry() : teleport);
+            Fill(_exitFooter, _footerExit);
+            LayoutVersionFooter(teleport.Label != null || _footerExit.Label != null);
 
             // What is always offered stays at the bottom; an open list grows downwards instead.
             int first = _rowsFromTop ? 0 : Rows - Mathf.Min(rows.Count, Rows);

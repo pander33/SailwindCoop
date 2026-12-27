@@ -49,6 +49,7 @@ namespace SailwindCoop.Runtime
         private bool _logging;
 #if !THUNDERSTORE
         private bool _restartPending;
+        private bool _viewCanRestart;
         private string _restartMods = "";
 #endif
 
@@ -69,7 +70,10 @@ namespace SailwindCoop.Runtime
         // N's position in a group with only M controls".
         internal enum Mode { Offline, Connecting, Hosting, Joined }
         private Mode _mode;
-        private bool _settingsOpen;
+        internal Texture2D NativePaper;
+        private enum Panel { Session, Crew, Voice, Settings }
+        private Panel _panel, _viewPanel;
+        private bool _sessionRequired, _viewTeamsOpen;
         private bool _controlsOpen;
         private bool _technicalSettingsOpen;
         private bool _viewControlsOpen;
@@ -165,7 +169,6 @@ namespace SailwindCoop.Runtime
         private string _viewHostAddress = "";
         private int _lastHostAddrPort;
         private float _hostAddressAt;
-        private bool _viewSettings;
         private bool _viewVisible;
         private bool _viewAvatarOpen;
         private bool _viewModsPrompt;
@@ -382,12 +385,12 @@ namespace SailwindCoop.Runtime
                 _viewAvatarOpen = _coop.AvatarMenuOpen;
 #if !THUNDERSTORE
                 // Snapshot once per layout pass: the banner adds controls to the window.
-                SelfUpdateSnapshot su = SelfUpdater.GetSnapshot();
-                bool pending = _coop.Mods.RestartRequired || su.IsReadyToRestart;
+                _viewSelfUpdate = SelfUpdater.GetSnapshot();
+                bool pending = _coop.Mods.RestartRequired || _viewSelfUpdate.IsReadyToRestart;
                 if (pending && !_restartPending) _scroll = Vector2.zero; // the banner sits at the top
                 _restartPending = pending;
                 _restartMods = _coop.Mods.InstalledNames ?? "";
-                _restartSelfUpdateVersion = su.StagedVersion ?? "";
+                _restartSelfUpdateVersion = _viewSelfUpdate.StagedVersion ?? "";
 #endif
             }
 
@@ -418,7 +421,7 @@ namespace SailwindCoop.Runtime
         private void DrawRestartBanner()
         {
             GUILayout.BeginVertical(_alertBox);
-            GUILayout.Label("RESTART THE GAME TO JOIN", _alertTitle);
+            GUILayout.Label("RESTART TO APPLY UPDATES", _alertTitle);
             string summary;
             if (_restartSelfUpdateVersion.Length > 0 && _restartMods.Length > 0)
             {
@@ -432,8 +435,15 @@ namespace SailwindCoop.Runtime
             {
                 summary = "The host's mods were downloaded: " + _restartMods + ".\n";
             }
+            if (!_viewCanRestart)
+            {
+                GUILayout.Label(summary + (_viewSelfUpdate.IsBusy
+                    ? "Wait for the current update to finish before restarting."
+                    : "Save and return to the title screen before restarting."), _alertText);
+                GUILayout.EndVertical();
+                return;
+            }
             GUILayout.Label(summary +
-                            "You are NOT connected yet - updates apply only when the game restarts.\n\n" +
                             "Press Restart game now, or quit and start Sailwind again, then open this menu (" +
                             _viewMenuKeyLabel + ") and press Join.", _alertText);
             GUILayout.Space(4f);
@@ -459,7 +469,7 @@ namespace SailwindCoop.Runtime
             float w = Mathf.Min(560f, Screen.width - 20f);
             var rect = new Rect((Screen.width - w) * 0.5f, 18f, w, 58f);
             GUI.Box(rect, GUIContent.none, _alertBox);
-            GUI.Label(new Rect(rect.x + 10f, rect.y + 6f, rect.width - 20f, 24f), "RESTART THE GAME TO JOIN", _alertTitle);
+            GUI.Label(new Rect(rect.x + 10f, rect.y + 6f, rect.width - 20f, 24f), "RESTART TO APPLY UPDATES", _alertTitle);
             string reminderText = _restartSelfUpdateVersion.Length > 0
                 ? "SailwindCoop v" + _restartSelfUpdateVersion + " is ready. Restart the game (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + " for details)."
                 : "Mods from the host are installed. Quit and start the game again (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + " for details).";
@@ -493,7 +503,7 @@ namespace SailwindCoop.Runtime
         {
             if (IsolatedUnityQa.FixtureBuild) return;
             string pluginDir = "";
-            try { pluginDir = System.IO.Path.GetDirectoryName(typeof(Plugin).Assembly.Location) ?? ""; }
+            try { pluginDir = System.IO.Path.GetDirectoryName(Plugin.Instance.Info.Location) ?? ""; }
             catch { pluginDir = ""; }
             System.Collections.Generic.List<LoadedPlugin> loadedPlugins = null;
             try { loadedPlugins = ModSync.LoadedPlugins(); }
@@ -692,7 +702,6 @@ namespace SailwindCoop.Runtime
             _steamInvites = _visible && dedicatedPlaying && _mode == Mode.Joined
                 ? _steamInvites?.Sync(_coop.Dedicated) : null;
             _viewSteamInvites = _steamInvites;
-            _viewSettings = _settingsOpen;
             bool dedicatedCheckingMods = dedicatedActive && !dedicatedPlaying &&
                 _coop.Dedicated != null && _coop.Dedicated.State == DedicatedClientState.CheckingMods;
             // A joining player has to answer the mod question and watch the download: that part of
@@ -702,6 +711,9 @@ namespace SailwindCoop.Runtime
                  (dedicatedCheckingMods && (_modView.Deciding || !string.IsNullOrEmpty(_modView.Text))) ||
                  (dedicatedPlaying && _modView.HasDedicatedLocalMods));
             _viewError = _viewDedicatedFailed ? (_coop.Dedicated.LastError ?? "") : "";
+#if EMBEDDED_HOST
+            if (_mode == Mode.Hosting && _status == StartingWorldMessage) _status = "";
+#endif
             _viewStatus = _status ?? "";
             // Shown even with logging switched off — this is the only surface for an actionable failure.
             _viewNotice = CoopBehaviour.LastNotice ?? "";
@@ -833,7 +845,7 @@ namespace SailwindCoop.Runtime
             _viewPttKeyLabel = CoopKeybinds.FormatKey(Plugin.Cfg.PushToTalkKey.Value);
             _viewShoutKeyLabel = CoopKeybinds.FormatKey(Plugin.Cfg.VoiceShoutKey.Value);
             VoiceSync vs = _coop.Voice;
-            _viewVoiceDevices = _viewSettings && vs != null ? vs.GetInputDevices() : Array.Empty<string>();
+            _viewVoiceDevices = _panel == Panel.Voice && vs != null ? vs.GetInputDevices() : Array.Empty<string>();
             _viewMicTestActive = vs != null && vs.MicTestActive;
             _viewVoiceLevel = vs != null ? vs.LocalInputLevel : 0f;
             _viewVoiceVadProb = vs != null ? vs.LocalVadProb : 0f;
@@ -847,7 +859,7 @@ namespace SailwindCoop.Runtime
             _viewMenuKeyLabel = CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value);
             KeyCode emoteKey = Plugin.Cfg.EmoteKey.Value;
             _viewEmoteKeyLabel = emoteKey != KeyCode.None ? CoopKeybinds.FormatKey(emoteKey) : "";
-            _viewControlsOpen = _viewSettings && _controlsOpen;
+            _viewControlsOpen = _panel == Panel.Settings && _controlsOpen;
             if (_viewControlsOpen)
             {
                 CoopKeybindEntry[] keyEntries = CoopKeybinds.Entries;
@@ -875,7 +887,8 @@ namespace SailwindCoop.Runtime
 #if !THUNDERSTORE
             _viewUpdateVersion = UpdateChecker.HasUpdate ? (UpdateChecker.LatestVersion ?? "") : "";
             _viewUpdateUrl = UpdateChecker.ReleaseUrl ?? "";
-            _viewSelfUpdate = SelfUpdater.GetSnapshot();
+            _viewCanRestart = !_viewSelfUpdate.IsBusy && !_viewIsDedicated && !_viewIsBubbleHosting &&
+                !_viewSavingBeforeJoin && !_viewLeavingWorld && !GameState.playing && !GameState.currentlyLoading;
 #endif
             RefreshHostAddresses();
             _viewInWorld = GameState.playing && !GameState.currentlyLoading;
@@ -899,6 +912,36 @@ namespace SailwindCoop.Runtime
             _viewResetClientConfirm = rtNow < _resetClientConfirmUntil;
         }
 
+        private void SelectPanel(Panel next)
+        {
+            if (_panel == next) return;
+            if (_panel == Panel.Voice) _coop.Voice?.SetMicTest(false);
+            if (_panel == Panel.Settings)
+                CoopKeybinds.CancelCapture(KeyCaptureSource.CoopWindow, playSound: false);
+            _teamMenu.Cancel();
+            _teamsOpen = false;
+            _steamInvites = null;
+            _panel = next;
+            _scroll = Vector2.zero;
+            GUIUtility.keyboardControl = 0;
+        }
+
+        private void DrawTab(Panel tab, string label)
+        {
+            bool enabled = GUI.enabled;
+            GUI.enabled = enabled && (!_sessionRequired || tab == Panel.Session) &&
+                (tab != Panel.Crew || _viewDedicatedPlaying);
+            if (GUILayout.Button(label, _navTab, GUILayout.Height(30f), GUILayout.ExpandWidth(true)))
+                SelectPanel(tab);
+            if (tab == _viewPanel && Event.current.type == EventType.Repaint)
+            {
+                Rect r = GUILayoutUtility.GetLastRect();
+                GUI.DrawTexture(new Rect(r.x, r.yMax - 3f, r.width, 3f), _primaryButton.normal.background);
+            }
+            GUI.enabled = enabled;
+        }
+
+        private const float HeaderHeight = 82f;
         private void DrawWindow()
         {
             if (CoopKeybinds.IsCaptureSuppressing &&
@@ -918,13 +961,23 @@ namespace SailwindCoop.Runtime
             float maxHeight = Mathf.Max(200f, Screen.height - 80f);
             if (Event.current.type == EventType.Layout)
             {
+                Mode previous = _mode;
                 Snapshot();
+                _sessionRequired = _mode == Mode.Connecting || _viewConfirmWorldJoin ||
+                    _viewNeedsPasscode || _viewServerKeyChanged || _viewReconnectActive || _modView.Deciding;
+#if EMBEDDED_HOST
+                _sessionRequired |= ViewHostThisGameConfirmation != null || RecoveryScope != null || PreviewStopping;
+#endif
+                if (_sessionRequired || previous != _mode || (_panel == Panel.Crew && !_viewDedicatedPlaying))
+                    SelectPanel(Panel.Session);
+                _viewPanel = _panel;
+                _viewTeamsOpen = _teamsOpen;
                 // The window is as tall as what it shows; the scroll bar takes its strip only when
                 // the content does not fit the screen.
-                bool scrolls = _contentHeight + 26f > maxHeight;
+                bool scrolls = _contentHeight + HeaderHeight + 26f > maxHeight;
                 _contentWidth = w - 28f - (scrolls ? 16f : 0f);
             }
-            float h = Mathf.Min(_contentHeight + 26f, maxHeight);
+            float h = Mathf.Min(_contentHeight + HeaderHeight + 26f, maxHeight);
             float x = Mathf.Max(10f, Screen.width - w - 18f);
             float y = 60f;
             var rect = new Rect(x, y, w, h);
@@ -933,29 +986,49 @@ namespace SailwindCoop.Runtime
             GUI.DrawTexture(new Rect(rect.x + 6f, rect.y + 6f, rect.width, rect.height), _shadowTex, ScaleMode.StretchToFill);
             GUI.DrawTexture(new Rect(rect.x - 1f, rect.y - 1f, rect.width + 2f, rect.height + 2f), _borderTex, ScaleMode.StretchToFill);
             GUI.DrawTexture(rect, _windowTex, ScaleMode.StretchToFill);
-            GUILayout.BeginArea(new Rect(x + 14f, y + 12f, w - 28f, h - 24f));
+            if (NativePaper != null)
+            {
+                Color saved = GUI.color;
+                // Only the centre-left sheet of the mission UI atlas, never the decorative strips.
+                GUI.color = new Color(0.24f, 0.21f, 0.18f, 0.66f);
+                GUI.DrawTextureWithTexCoords(rect, NativePaper, new Rect(0.28f, 0.34f, 0.175f, 0.245f));
+                GUI.color = saved;
+            }
+            GUILayout.BeginArea(new Rect(x + 14f, y + 12f, w - 28f, HeaderHeight));
+            DrawHeader();
+            GUILayout.BeginHorizontal();
+            DrawTab(Panel.Session, "Session");
+            DrawTab(Panel.Crew, "Crew");
+            DrawTab(Panel.Voice, "Voice");
+            DrawTab(Panel.Settings, "Settings");
+            GUILayout.EndHorizontal();
+            GUILayout.EndArea();
+            GUILayout.BeginArea(new Rect(x + 14f, y + 12f + HeaderHeight, w - 28f, h - 24f - HeaderHeight));
             _scroll = GUILayout.BeginScrollView(_scroll);
             GUILayout.BeginVertical(GUILayout.Width(_contentWidth));
 
-            DrawHeader();
+            if (_viewPanel == Panel.Session)
+            {
 #if !THUNDERSTORE
-            if (_restartPending)
-            {
-                DrawRestartBanner();
-                GUILayout.Space(8f);
-            }
-            if (_viewUpdateVersion.Length > 0 &&
-                !string.Equals(_restartSelfUpdateVersion, _viewUpdateVersion, StringComparison.OrdinalIgnoreCase))
-            {
-                DrawUpdateBanner();
-                GUILayout.Space(6f);
-            }
+                if (_restartPending)
+                {
+                    DrawRestartBanner();
+                    GUILayout.Space(8f);
+                }
+                if (_viewUpdateVersion.Length > 0 &&
+                    !string.Equals(_restartSelfUpdateVersion, _viewUpdateVersion, StringComparison.OrdinalIgnoreCase))
+                {
+                    DrawUpdateBanner();
+                    GUILayout.Space(6f);
+                }
 #endif
-            DrawSession();
-            if (_viewModsPrompt) DrawModsPrompt();
-            DrawCrew();
-            DrawTeleport();
-            DrawSettings();
+                DrawSession();
+                if (_viewModsPrompt) DrawModsPrompt();
+                if (_viewTeleportAvailable || _viewDedicatedPlaying) DrawTeleport();
+            }
+            else if (_viewPanel == Panel.Crew) DrawCrew();
+            else if (_viewPanel == Panel.Voice) DrawVoiceSettings();
+            else DrawSettings();
             DrawMessages();
 
             GUILayout.EndVertical();
@@ -1081,7 +1154,7 @@ namespace SailwindCoop.Runtime
 #endif
 
             GUILayout.BeginHorizontal();
-            GUILayout.Label("CO-OP", _caption);
+            GUILayout.Label("CONNECTION", _caption, GUILayout.Width(110f));
             GUILayout.FlexibleSpace();
             if (GUILayout.Button("LAN", _viewSteamMode ? _tab : _tabOn, GUILayout.Width(70f), GUILayout.Height(22f))) SetSteamMode(false);
             if (GUILayout.Button("Steam friends", _viewSteamMode ? _tabOn : _tab, GUILayout.Width(106f), GUILayout.Height(22f))) SetSteamMode(true);
@@ -1203,7 +1276,7 @@ namespace SailwindCoop.Runtime
             DrawTechnicalSettings();
         }
 
-        private const float LanCrewColumn = 54f, LanAddressColumn = 124f, LanJoinColumn = 86f, LanRowHeight = 30f;
+        private const float LanCrewColumn = 58f, LanJoinColumn = 86f, LanRowHeight = 36f;
 
         /// <summary>
         /// The games that answered on the local network, each with its own Join. The list fills and
@@ -1212,7 +1285,7 @@ namespace SailwindCoop.Runtime
         /// </summary>
         private void DrawLanHosts(bool canJoin)
         {
-            GUILayout.Label("GAMES ON THIS NETWORK", _caption);
+            GUILayout.Label("AVAILABLE SERVERS", _caption);
             if (_viewLanHosts.Length == 0)
             {
                 GUILayout.Label("Looking for games... none found yet.", _muted);
@@ -1226,13 +1299,14 @@ namespace SailwindCoop.Runtime
                 bool full = host.Players >= host.MaxPlayers;
                 GUILayout.BeginHorizontal(_lanRow);
                 string displayName = string.IsNullOrEmpty(host.HostName) ? "Host" : host.HostName;
-                if (host.IsDedicated) displayName += " [Server]";
-                GUILayout.Label(displayName, _lanName, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true), GUILayout.Height(LanRowHeight));
+                GUILayout.BeginVertical(GUILayout.Width(Mathf.Max(40f, CardInner - LanCrewColumn - LanJoinColumn - 24f)));
+                GUILayout.Label(displayName, _lanName, GUILayout.Height(22f));
+                GUILayout.Label(host.Address, _cell, GUILayout.Height(20f));
+                GUILayout.EndVertical();
                 GUILayout.Label(host.Players + "/" + host.MaxPlayers, full ? _lanCellWarn : _lanCell, GUILayout.Width(LanCrewColumn), GUILayout.Height(LanRowHeight));
-                GUILayout.Label(host.Address, _lanCell, GUILayout.Width(LanAddressColumn), GUILayout.Height(LanRowHeight));
                 bool open = sameProtocol && host.Accepting && !full;
                 GUI.enabled = canJoin && open;
-                if (GUILayout.Button(!host.Accepting ? "Locked" : full ? "Full" : "Join", open ? _primaryButton : _button,
+                if (GUILayout.Button(!sameProtocol ? "Version" : !host.Accepting ? "Locked" : full ? "Full" : "Join", open ? _primaryButton : _button,
                                      GUILayout.Width(LanJoinColumn), GUILayout.Height(LanRowHeight)))
                     JoinLanHost(host);
                 GUI.enabled = true;
@@ -1541,9 +1615,7 @@ namespace SailwindCoop.Runtime
         private void DrawSessionJoined()
         {
             GUILayout.Label("SESSION", _caption);
-            GUILayout.Label("Connected to dedicated server " + _viewJoinDestination, _text);
-            GUILayout.Label("Joined", _muted);
-            GUILayout.Label("Dedicated WorldServer (Bubble Authority)", _muted);
+            GUILayout.Label("Connected to " + _viewJoinDestination, _text);
             if (_sharedWallet) GUILayout.Label("The server uses a shared crew wallet.", _muted);
             if (_viewDedicatedSummary.Length > 0)
                 GUILayout.Label(_viewDedicatedSummary, _muted);
@@ -1886,7 +1958,7 @@ namespace SailwindCoop.Runtime
 
         private string HeaderStateText()
         {
-            if (_viewIsBubbleHosting) return "BUBBLE HOST";
+            if (_viewIsBubbleHosting) return "HOSTING";
             if (_viewDedicatedPlaying) return "DEDICATED";
             if (_viewDedicatedActive) return "CONNECTING";
             return _viewDedicatedFailed ? "FAILED" : "OFFLINE";
@@ -1913,6 +1985,10 @@ namespace SailwindCoop.Runtime
 #endif
             if (visible)
             {
+                _panel = Panel.Session;
+                _teamsOpen = false;
+                _teamMenu.Cancel();
+                _scroll = Vector2.zero;
                 CoopKeybinds.CancelCapture(KeyCaptureSource.GameMenu, playSound: false);
                 // Transient mod cursor overlays yield back to the underlying game state before
                 // we snapshot it, so closing F8 restores gameplay instead of their cursor state.
@@ -2030,6 +2106,7 @@ namespace SailwindCoop.Runtime
             return t;
         }
 
+        private GUIStyle _navTab;
         private void EnsureStyles()
         {
             if (_stylesReady && _backdropTex != null && _windowTex != null) return;
@@ -2075,6 +2152,8 @@ namespace SailwindCoop.Runtime
                 wordWrap = true,
                 normal = { textColor = cream }
             };
+            _crewHeading = new GUIStyle(_text) { fontSize = 17, fontStyle = FontStyle.Bold, normal = { textColor = gold } };
+            _crewName = new GUIStyle(_text) { fontSize = 15, fontStyle = FontStyle.Bold };
             _muted = new GUIStyle(GUI.skin.label)
             {
                 fontSize = 12,
@@ -2121,6 +2200,7 @@ namespace SailwindCoop.Runtime
                 active = { background = warm, textColor = cream }
             };
             _tab = new GUIStyle(_ghostButton);
+            _navTab = new GUIStyle(_tab) { fontSize = 14, normal = { textColor = cream, background = null } };
             _tabOn = new GUIStyle(_primaryButton) { fontSize = 12 };
 
             _textField = new GUIStyle(GUI.skin.textField)

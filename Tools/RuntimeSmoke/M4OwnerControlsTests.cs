@@ -341,7 +341,18 @@ internal static class M4OwnerControlsTests
                 next.Invoke(setup, null);
             }
             Assert(lanOpens == 2 && Read("Access").Equals(modes[0]), "only the two LAN-enabled modes can open LAN settings");
-            setupType.GetMethod("NextWorld", inst).Invoke(setup, null);
+            var chooser = setupType.GetField("ChoosingWorld", inst);
+            var passcode = setupType.GetField("Passcode", inst);
+            passcode.SetValue(setup, "private");
+            var buttons = (Array)rowsMethod.Invoke(null, new object[] { setup, "None", change, noop, noop, noop });
+            var worldButton = buttons.GetValue(0);
+            ((Action)worldButton.GetType().GetField("Action", inst).GetValue(worldButton))();
+            Assert((bool)chooser.GetValue(setup) && (int)Read("ChoiceCount") == 2 && Read("Choice").Equals("New world") &&
+                passcode.GetValue(setup).Equals("private"), "opening the list must not change the world or its passcode");
+            setupType.GetMethod("SelectWorld", inst).Invoke(setup, new object[] { 1 });
+            Assert(!(bool)chooser.GetValue(setup) && passcode.GetValue(setup).Equals("") &&
+                Read("Choice").Equals(setupType.GetMethod("WorldLabel", inst).Invoke(setup, new object[] { 1 })),
+                "selecting another world returns to setup without carrying the previous passcode");
             Assert(!Valid() && Text(false) == refusal && Wrap(refusal).Replace('\n', ' ') == refusal,
                 "the selected world's refusal gets the caption, not truncated network details");
         });

@@ -195,6 +195,8 @@ namespace SailwindCoop.Runtime
             _helpLayout = false;
             _legacyPromptLayout = false;
             _footerTeleport = default(Entry);
+            _footerExit = default;
+            _titleActions = false;
             SetPager(0, 1, null);
         }
 

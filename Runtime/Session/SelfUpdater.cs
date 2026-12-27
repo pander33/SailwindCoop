@@ -88,23 +88,26 @@ namespace SailwindCoop.Runtime
             IList<LoadedPlugin> loadedPlugins = null,
             Action<string> log = null)
         {
-            if (!ModVersions.IsPlainReleaseVersion(targetVersion))
-            {
-                SetFailed(targetVersion ?? "", "Invalid target version.");
-                return false;
-            }
-            if (string.IsNullOrWhiteSpace(pluginsRoot) || string.IsNullOrWhiteSpace(currentPluginDir) || string.IsNullOrWhiteSpace(pendingRoot))
-            {
-                SetFailed(targetVersion, "Could not resolve SailwindCoop plugin directory.");
-                return false;
-            }
-
-            // Copy loaded plugin snapshot on caller thread before handing off to background Task.
-            List<LoadedPlugin> pluginSnapshot = CopyPlugins(loadedPlugins);
-
+            List<LoadedPlugin> pluginSnapshot;
             lock (SyncLock)
             {
                 if (_state == SelfUpdateState.Downloading) return false;
+                if (!ModVersions.IsPlainReleaseVersion(targetVersion))
+                {
+                    SetFailed(targetVersion ?? "", "Invalid target version.");
+                    return false;
+                }
+                if (string.IsNullOrWhiteSpace(pluginsRoot) || string.IsNullOrWhiteSpace(currentPluginDir) || string.IsNullOrWhiteSpace(pendingRoot))
+                {
+                    SetFailed(targetVersion, "Could not resolve SailwindCoop plugin directory.");
+                    return false;
+                }
+                pluginSnapshot = CopyPlugins(loadedPlugins);
+                if (pluginSnapshot == null || !pluginSnapshot.Exists(p => string.Equals(p.Guid, SelfPluginGuid, StringComparison.OrdinalIgnoreCase)))
+                {
+                    SetFailed(targetVersion, "Could not verify the installed plugins. Update manually.");
+                    return false;
+                }
                 _state = SelfUpdateState.Downloading;
                 _activeVersion = targetVersion;
                 _statusText = "Looking up SailwindCoop v" + targetVersion + " on GitHub...";
@@ -135,10 +138,11 @@ namespace SailwindCoop.Runtime
                 byte[] jsonBytes = DownloadBytesPinned(apiUrl, userAgent, MaxJsonBytes, "application/vnd.github+json", null);
                 string json = Encoding.UTF8.GetString(jsonBytes);
 
-                if (!UpdateVersionCheck.TryParseReleaseArchive(json, targetVersion, out string archiveUrl, out string checksumUrl, out bool isExactChecksum))
+                if (!UpdateVersionCheck.TryParseReleaseArchive(json, targetVersion, out string archiveUrl,
+                    out string checksumUrl, out bool isExactChecksum, out string digest))
                 {
                     throw new InvalidDataException(
-                        "Official GitHub release v" + targetVersion + " does not contain SailwindCoop-" + targetVersion + ".zip.");
+                        "Could not verify the Full archive metadata for GitHub release v" + targetVersion + ".");
                 }
 
                 Directory.CreateDirectory(tempDir);
@@ -149,23 +153,14 @@ namespace SailwindCoop.Runtime
                     SetProgress("Downloading SailwindCoop v" + targetVersion + "... " + (int)(pct * 100f) + "%", scaled);
                 });
 
+                string shaText = null;
                 if (!string.IsNullOrEmpty(checksumUrl))
                 {
                     SetProgress("Verifying SHA-256 checksum...", 0.88f);
                     byte[] shaBytes = DownloadBytesPinned(checksumUrl, userAgent, MaxJsonBytes, "*/*", null);
-                    string shaText = Encoding.UTF8.GetString(shaBytes);
-                    string expectedFile = "SailwindCoop-" + targetVersion + ".zip";
-                    if (UpdateVersionCheck.TryExtractExpectedSha256(shaText, expectedFile, out string expectedHex))
-                    {
-                        string actualHex = ComputeFileSha256(zipPath);
-                        if (!string.Equals(actualHex, expectedHex, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidDataException("SHA-256 checksum mismatch for " + expectedFile + ".");
-                    }
-                    else if (isExactChecksum)
-                    {
-                        throw new InvalidDataException("GitHub release checksum file for " + expectedFile + " is invalid.");
-                    }
+                    shaText = Encoding.UTF8.GetString(shaBytes);
                 }
+                VerifyArchiveChecksum(zipPath, targetVersion, digest, shaText, isExactChecksum);
 
                 SetProgress("Staging SailwindCoop v" + targetVersion + "...", 0.92f);
                 StageFromZip(zipPath, targetVersion, pluginsRoot, currentPluginDir, pendingRoot, loadedPlugins);
@@ -197,6 +192,21 @@ namespace SailwindCoop.Runtime
                 TryDeleteQuiet(zipPath);
                 TryDeleteEmptyDirQuiet(tempDir);
             }
+        }
+
+        internal static void VerifyArchiveChecksum(string path, string version, string digest, string sums, bool exact)
+        {
+            string name = "SailwindCoop-" + version + ".zip";
+            bool found = UpdateVersionCheck.TryExtractExpectedSha256(sums, name, out string expected);
+            // Older releases may have only a server SHA256SUMS file. A published client
+            // checksum must always be valid and agree with any digest from the asset itself.
+            if (!found && (exact || (sums != null && sums.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0)))
+                throw new InvalidDataException("Invalid checksum entry for " + name + ".");
+            if (!found && string.IsNullOrEmpty(digest)) return;
+            string actual = ComputeFileSha256(path);
+            if ((found && !string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrEmpty(digest) && !string.Equals(actual, digest, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("SHA-256 checksum mismatch for " + name + ".");
         }
 
         /// <summary>
@@ -257,8 +267,6 @@ namespace SailwindCoop.Runtime
 
             string stagedRoot = Path.Combine(pendingRoot, "staged");
             string stagedDir = Path.Combine(stagedRoot, "selfupdate-" + targetVersion + "-" + Guid.NewGuid().ToString("N"));
-            string stagedDirFull = Path.GetFullPath(stagedDir)
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
             bool success = false;
             try
@@ -292,9 +300,7 @@ namespace SailwindCoop.Runtime
                         if (fileCount > MaxExtractedFiles)
                             throw new InvalidDataException("Archive contains too many plugin files.");
 
-                        string destPath = Path.GetFullPath(Path.Combine(stagedDir, rel.Replace('/', Path.DirectorySeparatorChar)));
-                        if (!destPath.StartsWith(stagedDirFull, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidDataException("Archive entry escapes staging directory: " + entry.FullName);
+                        string destPath = ModPathRules.Resolve(stagedDir, rel);
 
                         string destParent = Path.GetDirectoryName(destPath);
                         if (!string.IsNullOrEmpty(destParent))
@@ -333,11 +339,22 @@ namespace SailwindCoop.Runtime
                         ") does not match requested v" + targetVersion + ".");
                 }
 
+                ValidatePlugin(dllPath, targetVersion);
+                // This is a whole-directory replacement. Dependencies cannot be inherited
+                // from the running copy. Keep the runtime files in sync with Tools/pack.ps1.
+                foreach (string required in new[] { "LiteNetLib.dll", "Facepunch.Steamworks.Win64.dll",
+                    "steam_api64.dll", "native/sailwind_opus.dll", "native/sailwind_rnnoise.dll", "sounds/landho.wav" })
+                {
+                    var file = new FileInfo(Path.Combine(stagedDir, required));
+                    if (!file.Exists || file.Length == 0)
+                        throw new InvalidDataException("Release archive is missing " + required + ".");
+                }
                 ModPendingUpdates.WritePending(pendingRoot, new List<ModPendingOp>
                 {
                     new ModPendingOp
                     {
                         IsFolder = true,
+                        IsSelfUpdate = true,
                         StagedPath = stagedDir,
                         TargetPath = targetFull,
                         ReplacePath = targetFull,
@@ -349,6 +366,28 @@ namespace SailwindCoop.Runtime
             finally
             {
                 if (!success) TryDeleteDirQuiet(stagedDir);
+            }
+        }
+
+        private static void ValidatePlugin(string path, string version)
+        {
+            // Read constants from metadata without loading code from the archive into Unity.
+            using (var assembly = Mono.Cecil.AssemblyDefinition.ReadAssembly(path))
+            {
+                var plugin = assembly.MainModule.GetType("SailwindCoop.Plugin");
+                string guid = null, build = null, edition = null;
+                if (plugin != null)
+                {
+                    foreach (var field in plugin.Fields)
+                    {
+                        if (!field.IsLiteral) continue;
+                        if (field.Name == "Guid") guid = field.Constant as string;
+                        if (field.Name == "Version") build = field.Constant as string;
+                        if (field.Name == "Edition") edition = field.Constant as string;
+                    }
+                }
+                if (guid != SelfPluginGuid || build != version || edition != "Full")
+                    throw new InvalidDataException("Expected SailwindCoop Full v" + version + " in the release archive.");
             }
         }
 

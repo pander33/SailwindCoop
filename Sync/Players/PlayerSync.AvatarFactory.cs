@@ -135,6 +135,16 @@ namespace SailwindCoop.Sync
             return peers;
         }
 
+        internal bool ShowCrewPortrait(uint netId, NpcPreviewStudio studio)
+        {
+            var peers = CollectSessionAvatarPeers();
+            if (!peers.TryGetValue(netId, out string key)) return false;
+            NpcAppearance.ResolvePeerAppearance(netId, key, peers, out var appearance, out bool legacy,
+                out uint tint, out string signature);
+            return legacy ? studio.ShowLegacyKey(key, tint, signature)
+                : appearance != null && studio.ShowAppearance(appearance, signature);
+        }
+
         private bool ResolveRemoteNpcAppearance(
             uint netId,
             string key,

@@ -25,8 +25,7 @@ namespace SailwindCoop.Runtime
         internal int Limit = 4;
         internal EmbeddedOwnedWorldSummary World => _index == 0 ? null : _worlds[_index - 1];
         internal string Access => Lan && Steam ? "LAN + Steam friends" : Lan ? "LAN / VPN" : Steam ? "Steam friends" : Audience == Audience.LocalGuests ? "This PC" : "Owner only";
-        internal string Choice => World == null ? "New world" :
-            World.WorldName + " · Day " + World.GameDay + " · " + World.WorldId.Substring(0, 8);
+        internal string Choice => WorldLabel(_index);
         internal string StartLabel => World == null ? "Host new world" : "Continue";
         internal string Details => World?.CanContinue == false ? World.RefusalReason :
             Lan && Steam ? "Join by IP or by Steam invitation. World access rules still apply." :
@@ -58,11 +57,35 @@ namespace SailwindCoop.Runtime
         internal bool IsCurrent(CoopBehaviour coop) =>
             _revision == coop.ClientProfileRevision && LocalInstanceSlot.IsActiveOwnerLease(_lease);
 
-        internal void NextWorld()
+        internal bool ChoosingWorld;
+        internal int WorldPage;
+        internal int ChoiceCount => _worlds.Length + 1;
+        internal int SelectedIndex => _index;
+        internal string WorldRow(int index, int width)
         {
-            _index = (_index + 1) % (_worlds.Length + 1);
+            if (index == 0) return "New world";
+            var world = _worlds[index - 1];
+            string suffix = " · Day " + world.GameDay + " · " + world.WorldId.Substring(0, 6);
+            int space = Math.Max(4, width - suffix.Length);
+            string name = world.WorldName ?? "";
+            return (name.Length > space ? name.Substring(0, space - 3) + "..." : name) + suffix;
+        }
+        internal string WorldLabel(int index)
+        {
+            if (index == 0) return "New world";
+            var world = _worlds[index - 1];
+            return world.WorldName + " · Day " + world.GameDay + " · " + world.WorldId.Substring(0, 8);
+        }
+
+        internal void SelectWorld(int index)
+        {
+            ChoosingWorld = false;
+            if (index == _index) return;
+            _index = index;
             Passcode = "";
         }
+
+        internal void NextWorld() => SelectWorld((_index + 1) % ChoiceCount);
 
         internal bool SelectImported(Guid id)
         {
@@ -147,12 +170,21 @@ namespace SailwindCoop.Runtime
         internal HostPreviewCommand PreviewInternetCommand => PreviewInternetState == InternetAccess.Open ||
             PreviewInternetState == InternetAccess.OpenManually ? HostPreviewCommand.CloseInternet : HostPreviewCommand.OpenInternet;
         internal string PreviewInternetDetails { get; private set; }
+        private const string StartingWorldMessage = "Connecting to your world...";
         internal string PreviewHostText
         {
             get
             {
                 string steam = _coop.EmbeddedHost?.SteamRelayNote;
-                return string.IsNullOrEmpty(steam) ? _previewStatus.SummaryText : _previewStatus.SummaryText + "\n" + steam;
+                string summary = _previewStatus.SummaryText;
+                if (_previewStatus.Stage == EmbeddedHostStage.Running)
+                {
+                    summary = (_previewStatus.Paused ? "World paused" : "Hosting your world") +
+                        (_previewStatus.Locked ? " · Locked" : "") + " · " + _previewStatus.Playing +
+                        (_previewStatus.Playing == 1 ? " sailor" : " sailors");
+                    if (!_previewStatus.LoopbackOnly) summary += "\nUDP port " + _previewStatus.UdpPort;
+                }
+                return string.IsNullOrEmpty(steam) ? summary : summary + "\n" + steam;
             }
         }
         internal MainMenuExitApproval PreviewScope => _previewScope;
@@ -308,7 +340,7 @@ namespace SailwindCoop.Runtime
                 bool started = setup.World == null
                     ? gateway.TryStartNew(setup.Audience, config, passcode)
                     : gateway.TryStartContinue(setup.World, setup.Audience, config, passcode);
-                _status = started ? "Connecting to your world..." :
+                _status = started ? StartingWorldMessage :
                     setup.Steam && !setup.Lan ? "Could not start this world. Check that Steam is running and signed in, then reopen Host." :
                     "Could not start this world. Check the profile, saved world and port, then reopen Host.";
             }
