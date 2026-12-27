@@ -75,9 +75,10 @@ namespace SailwindCoop.Runtime
         private bool BackAdminSpawn()
         {
             if(_spawnSelected==null&&_spawnResult==null&&_spawnPreview==null)return false;
+            bool wasPreset=_activeLabSpawnPreset;
             _spawnPending=Guid.Empty;_spawnSelected=null;_spawnInput=null;_spawnPreview=null;_spawnResult=null;
             _spawnPreviewId=Guid.Empty;_spawnOp=Guid.Empty;_spawnStatus="";_activeLabSpawnPreset=false;
-            return true;
+            return !wasPreset; // native Back closes a preset leaf; explicit catalog button opens its listing.
         }
 
         private bool SendAdminSpawn(AdminWorkbenchPhase phase, string action, byte[] payload, Guid operation=default,
