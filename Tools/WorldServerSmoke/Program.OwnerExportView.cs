@@ -620,6 +620,17 @@ internal static partial class Program
         damagedCases.Add(BuildWithCrc(bw => { bw.Write(0x424C4853u); bw.Write((byte)1); bw.Write(0); bw.Write(int.MaxValue); }));
         damagedCases.Add(BuildWithCrc(bw => { bw.Write(0x424C4853u); bw.Write((byte)1); bw.Write(0); bw.Write(1000001); }));
 
+        // Version 2 also says what the save got.
+        Assert(HostLeftBehind.TryReadAll(db, out _, out _, out Guid[] saved, out uint nextItem) &&
+            saved.OrderBy(id => id).SequenceEqual(view.Database.Vessels.Keys.OrderBy(id => id)) && nextItem == Math.Max(db.NextItemId, 5003u),
+            "boats of the save and the next item number");
+        damagedCases.Add(BuildWithCrc(bw => { bw.Write(0x424C4853u); bw.Write((byte)2); bw.Write(0); bw.Write(0); }));
+        damagedCases.Add(BuildWithCrc(bw => { bw.Write(0x424C4853u); bw.Write((byte)2); bw.Write(0); bw.Write(0); bw.Write(1); bw.Write(7u); }));
+        damagedCases.Add(BuildWithCrc(bw => { bw.Write(0x424C4853u); bw.Write((byte)2); bw.Write(0); bw.Write(0); bw.Write(int.MaxValue); bw.Write(7u); }));
+        damagedCases.Add(BuildWithCrc(bw => { bw.Write(0x424C4853u); bw.Write((byte)2); bw.Write(0); bw.Write(0); bw.Write(0); bw.Write(0u); }));
+        damagedCases.Add(BuildWithCrc(bw => { bw.Write(0x424C4853u); bw.Write((byte)2); bw.Write(1); bw.Write(dupGuid.ToByteArray()); bw.Write(0);
+            bw.Write(1); bw.Write(dupGuid.ToByteArray()); bw.Write(7u); }));
+
         for (int i = 0; i < damagedCases.Count; i++)
         {
             db.Sidecars["host_left_behind"] = damagedCases[i];
