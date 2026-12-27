@@ -173,6 +173,9 @@ namespace SailwindCoop.WorldServer
             Action<string> publishStartupConfig = null, bool qualifyStagedPaidVesselLayoutForTests = false,
             bool qualifyAtomicBoundMissionForTests = false, int atomicBoundMissionClaimLimitForTests = MaximumAtomicMissionClaims,
             bool qualifyPaidVesselWireForTests = false, PlayableWorldSelection selection = null, RawSaveWorldImport saveImport = null
+#if HEADLESS_SERVER
+            , AdminLabProvision adminLab = null
+#endif
 #if EMBEDDED_OWNER_UNITY_QA
             , SailwindCoop.Runtime.EmbeddedUnityQaOwnerPin privateOwner = null
 #endif
@@ -201,6 +204,16 @@ namespace SailwindCoop.WorldServer
                     publishStartupConfig == null))
                     throw new InvalidOperationException("The selected Embedded world requires the common playable-world factory.");
                 _transport = transport ?? throw new ArgumentNullException(nameof(transport));
+#if HEADLESS_SERVER
+                if (adminLab != null)
+                {
+                    if (selection != null || saveImport != null || prelockedCheckpoints != null)
+                        throw new InvalidDataException("LAB cannot reuse an imported or prepared world.");
+                    SetFreshAdminLabProof(adminLab, _worldDir, overrideConfig, productionWorld);
+                }
+                else
+#endif
+                    AdminLabFence.RequireOrdinary(_worldDir);
                 if (qualifyPaidVesselWireForTests && (!_qualifiedPaidVesselWire || !IsPrivatePaidVesselTransport(_transport) ||
                     !string.Equals(overrideConfig?.BindAddress, "127.0.0.1", StringComparison.Ordinal) || overrideConfig.MaxClients != 2))
                     throw new InvalidDataException("Staged paid vessel evidence requires its own bound loopback test transport.");
@@ -310,6 +323,11 @@ namespace SailwindCoop.WorldServer
                         EmbeddedWorldOrigin.RequireExisting(loadedDb, privateOwner.PlayerId, privateOwner.PublicKey);
 #endif
                     Config.RevalidateStartupConfig?.Invoke();
+#if HEADLESS_SERVER
+                    if (adminLab != null && (haveCheckpoint || !adminLab.Matches(_worldDir, Config.WorldId, adminLab.Owner) ||
+                        !adminLab.MatchesConfig(Config) || CheckpointWriter.HasDurableCommandLayoutIn(_worldDir)))
+                        throw new InvalidDataException("LAB proof or fresh destination changed under the world lock.");
+#endif
                     if (!haveCheckpoint)
                     {
                         // If a fresh config is unwritable, do not leave a
@@ -327,7 +345,11 @@ namespace SailwindCoop.WorldServer
                 Wal.BindDurableCommandGate(() => DurableLayoutOpen() && !_disposed && !IsDraining,
                     () => Database.RequiredDurableFeatures, DurableLayoutOpen);
 
-                Identity = new IdentityStore(Config, steamResolver);
+                Identity = new IdentityStore(Config, steamResolver
+#if HEADLESS_SERVER
+                    , adminLab?.AllowedPlayers
+#endif
+                    );
                 Clusterer = new BubbleClusterer();
                 Handovers = new HandoverCoordinator();
                 Router = new RelayRouter(_transport);
@@ -452,6 +474,9 @@ namespace SailwindCoop.WorldServer
                         {
                             DedicatedWorldProfile.RequireWorldId(Config.WorldId);
                             required = DedicatedWorldProfile.RequiredFeatures;
+#if HEADLESS_SERVER
+                            if (adminLab != null) required |= DurableWorldFeatures.AdminLabV1;
+#endif
                         }
                         else
                         {
@@ -685,6 +710,13 @@ namespace SailwindCoop.WorldServer
         public void Tick(long nowMs)
         {
             if (_disposed || RequiresStorageRecovery || _finalDrainPhase != FinalDrainPhase.NotStarted) return;
+#if HEADLESS_SERVER
+            if (AdminLabFence.IsLab(Database) && !AdminLabHealth(force: false))
+            {
+                DrainAndSave();
+                return;
+            }
+#endif
             long clockNow = ClockMs;
             if (nowMs > clockNow + _logicOffsetMs)
                 _logicOffsetMs = nowMs - clockNow;

@@ -27,7 +27,7 @@ namespace SailwindCoop.Server
             _host = host;
             _info = info;
             _error = error;
-            _intervalMs = Math.Max(0, host.Config.BackupIntervalMinutes) * 60000L;
+            _intervalMs = AdminLabFence.IsLab(host.Database) ? 0 : Math.Max(0, host.Config.BackupIntervalMinutes) * 60000L;
             _nextMs = _intervalMs;
         }
 
@@ -48,6 +48,7 @@ namespace SailwindCoop.Server
 
         private void RequestLocked()
         {
+            if (AdminLabFence.IsLab(_host.Database)) { _error(AdminLabFence.Refusal); return; }
             if (!_worker.IsCompleted)
             {
                 _info("Backup already in progress.");

@@ -110,7 +110,9 @@ namespace SailwindCoop.WorldServer
 
             // Mutation and publication happen on the existing server-thread path.
             // There is no secondary world authority or legacy raw command dispatch.
-            var result = AdminWorkbenchController().Handle(session, role, role != AdminWorkbenchRole.None && WorkbenchLabActive(),
+            bool lab = WorkbenchLabActive();
+            if (AdminLabFence.IsLab(Database) && !lab) return; // A LAB must never fall back to LIVE.
+            var result = AdminWorkbenchController().Handle(session, role, lab,
                 Identity.WorkbenchAclRevision, now, request);
             if (_sessionsById.TryGetValue(session.SessionId,out var current) && ReferenceEquals(current,session))
                 _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,

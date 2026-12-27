@@ -95,6 +95,7 @@ namespace SailwindCoop.Server
             var manifest = GenerationManifest.FromJson(Encoding.UTF8.GetString(pointerBytes));
             if (manifest == null || manifest.Generation <= 0 || string.IsNullOrWhiteSpace(manifest.WorldId))
                 throw new InvalidDataException("Invalid backup checkpoint identity.");
+            AdminLabFence.RequireOrdinary(manifest.RequiredDurableFeatures);
             // Legacy checkpoint loading permits optional hashes for old worlds. This
             // restore format is produced only by the current backup writer; do not
             // silently discard packed sidecars or skip verification of any payload.

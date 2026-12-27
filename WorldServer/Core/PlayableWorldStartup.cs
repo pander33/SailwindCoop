@@ -181,7 +181,11 @@ namespace SailwindCoop.WorldServer
             WorldServerHost.RequireUnstagedRecoveryLayout(directory, candidate);
         }
 
-        internal WorldServerHost Open(IWorldServerTransport transport)
+        internal WorldServerHost Open(IWorldServerTransport transport
+#if HEADLESS_SERVER
+            , AdminLabProvision adminLab = null
+#endif
+            )
         {
             if (transport == null) throw new ArgumentNullException(nameof(transport));
             if (Interlocked.Exchange(ref _opened, 1) != 0)
@@ -198,6 +202,9 @@ namespace SailwindCoop.WorldServer
             return new WorldServerHost(WorldDirectory, transport, Config, prelockedCheckpoints: null,
                 deferModSharingScan: _selection != null, standardStandaloneWorlds: true,
                 publishStartupConfig: _publish, selection: _selection, saveImport: _import
+#if HEADLESS_SERVER
+                , adminLab: adminLab
+#endif
 #if EMBEDDED_OWNER_UNITY_QA
                 , privateOwner: PrivateOwner
 #endif

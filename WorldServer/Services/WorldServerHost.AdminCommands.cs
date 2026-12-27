@@ -421,6 +421,10 @@ namespace SailwindCoop.WorldServer
         private string ExecuteCommittedAdminCommand(string commandLine, uint? callerSessionId, out Action postReplyAction)
         {
             postReplyAction = null;
+#if HEADLESS_SERVER
+            if (AdminLabFence.IsLab(Database) && !AdminLabHealth(force: true))
+                return "LAB proof changed; shutting down the disposable world.";
+#endif
             if (string.IsNullOrWhiteSpace(commandLine)) return "Empty command.";
             string[] parts = commandLine.Trim().Split(new[] { ' ' }, 2, StringSplitOptions.RemoveEmptyEntries);
             string cmd = parts[0].ToLowerInvariant();

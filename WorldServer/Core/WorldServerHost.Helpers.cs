@@ -187,6 +187,11 @@ namespace SailwindCoop.WorldServer
 
             changed = false;
             note = "";
+            if (AdminLabFence.IsLab(Database))
+            {
+                note = "LAB admission is immutable. Create a fresh LAB with the desired identities.";
+                return false;
+            }
             var next = new List<string>(Select(Config) ?? new List<string>());
             bool runtimeChanged = UpdateAccessList(next, id, add);
             try

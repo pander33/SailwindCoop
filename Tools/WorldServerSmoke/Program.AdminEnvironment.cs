@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -19,6 +20,7 @@ internal static partial class Program
         Test("Admin workbench environment/LAB proof creates only a fresh private destination", () => TestAdminLabProof(root));
         Test("Admin workbench environment/LAB recipe stops on failure and reports partial", () => TestAdminLabRecipe(root));
         Test("Admin workbench environment/LAB launch binds private transport, ordinary host fails closed", () => TestAdminLabLaunch(root));
+        Test("Admin workbench environment/LAB durable provenance refuses backup restore and exports without loose marker", () => TestAdminLabExportFences(root));
     }
 
     private static AdminWorkbenchRegistry EnvRegistry(WorldServerHost host)
@@ -166,7 +168,8 @@ internal static partial class Program
         int port;
         using (var socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
             port = ((IPEndPoint)socket.Client.LocalEndPoint).Port;
-        var owner = Guid.NewGuid(); var guest = Guid.NewGuid();
+        var ownerIdentity = IdentityCrypto.GenerateIdentity(); var guestIdentity = IdentityCrypto.GenerateIdentity(); var outsider = IdentityCrypto.GenerateIdentity();
+        var owner = ownerIdentity.PlayerId; var guest = guestIdentity.PlayerId;
         var proof = AdminLabProvision.CreateFresh(parent, owner, port, new[] { guest });
         var ordinary = new ServerCliOptions { WorldArg = proof.Directory, BaseDir = parent };
         bool denied = false;
@@ -179,15 +182,95 @@ internal static partial class Program
         var startup = PlayableWorldStartup.PrepareDedicated(config, configDir, worldDir, true, null);
         using var tx = new LiteNetLibWorldTransport(10, 10000);
         Assert(tx.StartAdminLabLoopback(port, 2), "bind actual loopback-only transport");
-        using var host = startup.Open(tx);
+        using var host = startup.Open(tx, proof);
         bool IsLab() => (bool)typeof(WorldServerHost).GetMethod("WorkbenchLabActive", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(host, null);
-        Assert(!IsLab(), "ordinary host is not LAB before explicit proof");
-        Assert(host.EnableAdminLab(proof) && IsLab(), "actual fresh world plus exact transport enables LAB, only for this process");
-        Assert(!host.EnableAdminLab(proof), "one-launch witness cannot be installed twice");
+        Assert(IsLab() && AdminLabFence.IsLab(host.Database), "verified genesis proof and durable LAB layout enable only this process");
+        bool SignedAdmission(ClientIdentity identity)
+        {
+            byte[] challenge = Enumerable.Repeat((byte)19, 32).ToArray();
+            var hello = new HelloExtMsg { ProtocolVersion = Protocol.Version, WorldId = proof.WorldId, IdentityPubKey = identity.PublicKey,
+                AuthSignature = IdentityCrypto.Sign(identity.PrivateKey, IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, proof.WorldId, identity.PublicKey, challenge)) };
+            return host.Identity.AuthorizeJoin(hello, proof.WorldId, Protocol.Version, challenge, out _, out _, out _);
+        }
+        Assert(SignedAdmission(ownerIdentity) && SignedAdmission(guestIdentity) && !SignedAdmission(outsider), "exact signed owner and guest only");
+        host.ExecuteAdminCommand("whitelist add " + outsider.PlayerId.ToString("N"));
+        host.ExecuteAdminCommand("op " + outsider.PlayerId.ToString("N"));
+        Assert(!SignedAdmission(outsider) && host.Config.AdminIds.Count == 1 && host.Config.WhitelistIds.Count == 2,
+            "legacy ACL edits cannot broaden a private LAB");
+        var errors = new System.Collections.Generic.List<string>();
+        using (var backup = new WorldBackupService(host, _ => { }, errors.Add)) backup.Request();
+        Assert(errors.Count > 0 && !Directory.Exists(Path.Combine(proof.Directory, "backups")), "LAB backup refused before any archive/checkpoint output");
+        host.Identity.RemoveWhitelist(owner.ToString("N"));
+        host.Identity.RemoveWhitelist(guest.ToString("N"));
+        host.Identity.GrantAdmin(outsider.PlayerId.ToString("N"));
+        Assert(!SignedAdmission(outsider) && SignedAdmission(ownerIdentity) && SignedAdmission(guestIdentity),
+            "signed admission is bound to the original immutable set even if lower ACL methods are invoked");
         host.Config.WhitelistIds.Clear();
-        Assert(!IsLab(), "changed access policy invalidates LAB");
+        Assert(!IsLab() && host.IsDraining, "changed access policy invalidates LAB rather than falling back to LIVE");
         Assert(!Directory.Exists(Path.Combine(parent, "generations")) && !File.Exists(Path.Combine(parent, "current.manifest")),
             "no parent world is created or modified");
+    }
+    private static void TestAdminLabExportFences(string root)
+    {
+        string parent = Path.Combine(root, "lab-export");
+        Directory.CreateDirectory(parent);
+        string ownerKey = M4LocalOwner(parent, out Guid owner);
+        int port;
+        using (var socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+            port = ((IPEndPoint)socket.Client.LocalEndPoint).Port;
+        var proof = AdminLabProvision.CreateFresh(parent, owner, port);
+        var cfg = DedicatedServerApp.ResolveStartupConfig(new ServerCliOptions { WorldArg = proof.Directory, BaseDir = parent, LabProvision = proof },
+            out var config, out var configDir, out var worldDir, out _);
+        var startup = PlayableWorldStartup.PrepareDedicated(config, configDir, worldDir, true, null);
+        using (var tx = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(tx.StartAdminLabLoopback(port, 1), "LAB private transport");
+            using var host = startup.Open(tx, proof);
+            Assert(AdminLabFence.IsLab(host.Database) && AdminLabFence.IsLab(DurableWorldLayout.Decode(
+                CheckpointWriter.ReadVerifiedDurableCommandMarker(worldDir))), "genesis carries physical and checkpoint layout fence");
+            Assert(!DedicatedWorldProfile.IsPlayableLayout(host.Database.RequiredDurableFeatures), "normal playable layout may never accept LAB");
+        }
+        // Simulate accidental loss of the operational witness after clean stop.
+        File.Delete(Path.Combine(worldDir, AdminLabProvision.MarkerName));
+        Assert(!AdminLabProvision.HasMarker(worldDir), "loose marker absent");
+        Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(worldDir, out var db, out _, out var manifest) &&
+            AdminLabFence.IsLab(db) && AdminLabFence.IsLab(manifest.RequiredDurableFeatures), "verified checkpoint retains LAB bit");
+        Assert(DurableWorldLayout.Decode(DurableWorldLayout.Encode(manifest.RequiredDurableFeatures)) == manifest.RequiredDurableFeatures,
+            "genesis-only marker round trip");
+        var before = M4FileSnapshot(worldDir);
+        Assert(ServerCliOptions.TryParse(new[] { "--world", worldDir, "--smoke-boot", "--no-pause" }, out var normal, out _) &&
+            DedicatedServerApp.Run(normal, "0.20.0") != 0, "ordinary CLI startup refuses stopped LAB with missing loose marker");
+        string transfer = Path.Combine(parent, "portable.json");
+        Assert(PortableWorldTransferCli.Run(new ServerCliOptions { WorldArg = worldDir, ExportTransferPath = transfer,
+            TransferWorldOnly = true }) != 0 && !File.Exists(transfer), "official portable CLI refuses LAB");
+        string packParent = Path.Combine(parent, "pack-output");
+        Directory.CreateDirectory(packParent);
+        using (var output = new StringWriter())
+        using (var errors = new StringWriter())
+            Assert(StoppedWorldPackCli.Run(new[] { "--world-pack", "plan-dedicated", "--source", worldDir,
+                "--under", packParent, "--owner-key", ownerKey }, output, errors) != 0 &&
+                !Directory.EnumerateFileSystemEntries(packParent).Any(), "official stopped WorldPack planning refuses LAB");
+        // Construct a correctly shaped checkpoint ZIP from the actual lab cut,
+        // as if an old backup tool had archived it without the loose marker.
+        string archive = Path.Combine(parent, "lab-cut.zip");
+        string generation = "generations/" + manifest.Generation.ToString("D6", System.Globalization.CultureInfo.InvariantCulture) + "/";
+        string template = Path.GetFileName(CheckpointWriter.TemplatePath(worldDir));
+        using (var zip = ZipFile.Open(archive, ZipArchiveMode.Create))
+            foreach (string file in new[] { "current.manifest", CheckpointWriter.DurableCommandArchiveMarker, template,
+                generation + "manifest.json", generation + "world-state.bin", generation + "profiles.bin",
+                generation + "markets.bin", generation + "sidecars/sidecars.pack" })
+                zip.CreateEntryFromFile(Path.Combine(worldDir, file), file);
+        string restored = Path.Combine(parent, "restored");
+        bool refused = false;
+        try { WorldBackupRestoreCli.Restore(archive, restored); } catch (InvalidDataException e) { refused = e.Message == AdminLabFence.Refusal; }
+        Assert(refused && !Directory.Exists(restored), "backup restore rejects actual LAB manifest before creating destination");
+        string baseline = Environment.GetEnvironmentVariable("SAILWIND_LAB_BASELINE_DLL");
+        if (!string.IsNullOrEmpty(baseline))
+            Assert(RunOldServer(baseline, out var output, "--world", worldDir, "--smoke-boot", "--no-pause") != 0,
+                "pre-LAB admin-capable binary must refuse the unknown physical layout: " + output);
+        var after = M4FileSnapshot(worldDir);
+        Assert(before.Count == after.Count && before.All(row => after.TryGetValue(row.Key, out var digest) && digest == row.Value),
+            "refused startup/export/restore leaves the source untouched");
     }
     private static void TestAdminLabProof(string root)
     {

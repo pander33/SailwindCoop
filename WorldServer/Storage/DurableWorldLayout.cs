@@ -32,6 +32,7 @@ namespace SailwindCoop.WorldServer
         SealCrateV1 = 262144,
         AdminWorkbenchV1 = 524288,
         AdminQuarantineV1 = 1048576,
+        AdminLabV1 = 2097152, // genesis-only; never promotable into an ordinary world.
     }
 
     /// <summary>
@@ -79,6 +80,7 @@ namespace SailwindCoop.WorldServer
             new FeatureStamp(DurableWorldFeatures.SealCrateV1, "BF-SEAL-1\n"),
             new FeatureStamp(DurableWorldFeatures.AdminWorkbenchV1, "ADMIN-WORKBENCH-1\n"),
             new FeatureStamp(DurableWorldFeatures.AdminQuarantineV1, "AWQ1\n"),
+            new FeatureStamp(DurableWorldFeatures.AdminLabV1, "LAB-1\n"),
         };
 
         // Features that may first be elected on an already playable world, in any order. The disk downgrade

@@ -47,6 +47,7 @@ namespace SailwindCoop.WorldServer
             Require((RequiredFeatures & DurableWorldFeatures.SealCrateV1) == 0, "Portable JSON cannot preserve atomic seal receipts; use a full WorldPack.");
             Require((RequiredFeatures & DurableWorldFeatures.AdminWorkbenchV1) == 0,
                 "Portable JSON cannot preserve admin workbench receipts and provenance; use a full WorldPack.");
+            Require(!AdminLabFence.IsLab(RequiredFeatures), AdminLabFence.Refusal);
             Next("world"); ReadPayload(true);
             bool durable = Bootstrap.SchemaVersion == WorldDatabase.DurableCommandSchemaVersion;
             Require(durable || RequiredFeatures == DurableWorldFeatures.None, "Unexpected required world features.");

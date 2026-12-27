@@ -30,8 +30,10 @@ namespace SailwindCoop.WorldServer
             bool includeCatalogEvidence, string expectedManifestFingerprint = null, bool requireRegularWalPaths = false)
         {
             string worldDir = stopped.RequireStoppedWorldLease();
+            AdminLabFence.RequireOrdinary(worldDir);
             if (!CheckpointWriter.TryLoadCurrentValidReadOnly(worldDir, out var db, out var savedReceipts, out var manifest))
                 throw new InvalidDataException("Cannot verify current world checkpoint and its catalog dependencies. Recover the stopped world explicitly before exporting.");
+            AdminLabFence.RequireOrdinary(db.RequiredDurableFeatures);
             if (expectedManifestFingerprint != null && manifest.DurableFingerprint() != expectedManifestFingerprint)
                 throw new InvalidDataException("The selected closed checkpoint manifest or operation cut has changed.");
             if (string.IsNullOrEmpty(db.WorldId) || !string.Equals(db.WorldId, manifest.WorldId, StringComparison.Ordinal) ||

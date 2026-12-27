@@ -14,13 +14,14 @@ namespace SailwindCoop.WorldServer
     // accepted by CreateFresh; even a prior LAB must remain closed.
     internal sealed class AdminLabProvision
     {
-        internal const string MarkerName = "admin-lab-session.v1";
+        internal const string MarkerName = AdminLabFence.MarkerName;
         internal const int MaxPlayers = 8;
         internal readonly string Directory, WorldId;
         internal readonly Guid Owner;
         internal readonly int Port;
         private readonly byte[] _marker;
         private readonly Guid[] _guests;
+        internal Guid[] AllowedPlayers => new[] { Owner }.Concat(_guests).ToArray();
 
         private AdminLabProvision(string directory, string worldId, Guid owner, int port, Guid[] guests, byte[] marker)
         { Directory = directory; WorldId = worldId; Owner = owner; Port = port; _guests = guests; _marker = marker; }
@@ -71,13 +72,7 @@ namespace SailwindCoop.WorldServer
             file.Flush(true);
         }
 
-        internal static bool HasMarker(string directory)
-        {
-            string path = Path.Combine(directory, MarkerName);
-            try { File.GetAttributes(path); return true; }
-            catch (FileNotFoundException) { return false; }
-            catch (DirectoryNotFoundException) { return false; }
-        }
+        internal static bool HasMarker(string directory) => AdminLabFence.HasLooseMarker(directory);
 
         internal bool Matches(string directory, string worldId, Guid owner)
         {
@@ -102,9 +97,9 @@ namespace SailwindCoop.WorldServer
         {
             if (cfg == null || cfg.WorldId != WorldId || cfg.BindAddress != "127.0.0.1" || cfg.Port != Port ||
                 !string.IsNullOrEmpty(cfg.PublicEndpoint) || cfg.AllowSteamFriendJoin || cfg.EnableServerPlugins || cfg.ShareMods ||
-                !string.IsNullOrEmpty(cfg.AdminToken) || !string.IsNullOrEmpty(cfg.ImportSave) ||
+                !string.IsNullOrEmpty(cfg.AdminToken) || !string.IsNullOrEmpty(cfg.Passcode) || cfg.RequireVerifiedSteamIdentity || !string.IsNullOrEmpty(cfg.ImportSave) ||
                 !string.IsNullOrEmpty(cfg.ImportSavePath) || cfg.MaxClients != _guests.Length + 1 ||
-                cfg.AdminIds == null || cfg.WhitelistIds == null || cfg.AdminWorkbenchObserverIds == null || cfg.AdminWorkbenchTesterIds == null ||
+                cfg.AdminIds == null || cfg.WhitelistIds == null || cfg.BlacklistIds == null || cfg.BlacklistIds.Count != 0 || cfg.AdminWorkbenchObserverIds == null || cfg.AdminWorkbenchTesterIds == null ||
                 cfg.AdminWorkbenchObserverIds.Count != 0 || cfg.AdminWorkbenchTesterIds.Count != 0 || cfg.AdminIds.Count != 1 || cfg.AdminIds[0] != Owner.ToString("N") ||
                 cfg.WhitelistIds.Count != _guests.Length + 1) return false;
             var expected = new HashSet<string>(_guests.Select(g => g.ToString("N")), StringComparer.Ordinal);
@@ -134,31 +129,43 @@ namespace SailwindCoop.WorldServer
     public sealed partial class WorldServerHost
     {
         private AdminLabProvision _adminLabProvision;
+        private bool _adminLabProofLost;
+        private long _adminLabNextCheckMs;
 
-        internal bool EnableAdminLab(AdminLabProvision proof)
+        private void SetFreshAdminLabProof(AdminLabProvision proof, string directory, ServerConfig config, bool productionWorld)
         {
-            if (_adminLabProvision != null || proof == null || _disposed || ConnectedPeerCount != 0 ||
+            if (proof == null) return;
+            if (!productionWorld || _adminLabProvision != null ||
                 !(_transport is LiteNetLibWorldTransport transport) || !transport.IsBoundAdminLabLoopback ||
                 transport.BoundPort != proof.Port || transport.LanHostProvider != null ||
-                !proof.Matches(_worldDir, Database.WorldId, proof.Owner) || !proof.MatchesConfig(Config))
-                return false;
+                !proof.Matches(directory, config?.WorldId, proof.Owner) || !proof.MatchesConfig(config) ||
+                DedicatedWorldProfile.IsInitializedOrIncomplete(directory) || CheckpointWriter.HasDurableCommandLayoutIn(directory))
+                throw new InvalidDataException("A LAB requires a fresh, private world and its exact loopback transport.");
             _adminLabProvision = proof;
-            return true;
         }
 
-        partial void CheckAdminWorkbenchLab(ref bool isolated) => isolated = IsIsolatedAdminLab;
-
-        private bool IsIsolatedAdminLab
+        private bool AdminLabHealth(bool force)
         {
-            get
-            {
-                var proof = _adminLabProvision;
-                return proof != null && !_disposed && _transport is LiteNetLibWorldTransport transport &&
-                    transport.IsBoundAdminLabLoopback && transport.BoundPort == proof.Port && transport.LanHostProvider == null &&
-                    proof.Matches(_worldDir, Database.WorldId, proof.Owner) && proof.MatchesConfig(Config);
-            }
+            var proof = _adminLabProvision;
+            if (proof == null) return !AdminLabFence.IsLab(Database);
+            if (_adminLabProofLost) return false;
+            long now = ClockMs;
+            if (!force && now < _adminLabNextCheckMs) return true;
+            _adminLabNextCheckMs = now + 1000;
+            if (!_disposed && AdminLabFence.IsLab(Database) && _transport is LiteNetLibWorldTransport transport &&
+                transport.IsBoundAdminLabLoopback && transport.BoundPort == proof.Port && transport.LanHostProvider == null &&
+                proof.Matches(_worldDir, Database.WorldId, proof.Owner) && proof.MatchesConfig(Config))
+                return true;
+            // Do not fall back to LIVE. Refuse all subsequent admission and
+            // admin effects; the normal host tick drains the private server.
+            _adminLabProofLost = true;
+            _draining = true;
+            EmitLog("[LAB] Isolation proof changed; shutting down the disposable world.");
+            return false;
         }
+
+        partial void CheckAdminWorkbenchLab(ref bool isolated) =>
+            isolated = _adminLabProvision != null && AdminLabHealth(force: true);
     }
 }
-
 #endif

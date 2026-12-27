@@ -289,9 +289,11 @@ This exclusive launch mode creates a unique child directory, a new world and
 a dedicated server identity. It binds **127.0.0.1 only**, disables discovery,
 Steam friend advertisement, server plugins and server mod sharing, and admits
 only the listed identities. It never imports a Solo slot, existing save or
-backup. Ordinary Dedicated startup refuses the LAB marker; make a fresh LAB
-for another run. A copied marker or a configuration flag cannot grant LAB
-rights. Stopping leaves the test directory for manual inspection; nothing is
+backup. LAB genesis carries a separate required durable layout feature. Ordinary Dedicated or
+Embedded startup, backup, restore, portable export and World Pack transfer refuse it,
+even if the loose marker disappears. Older readers cannot open the required feature.
+Make a fresh LAB for another run. A copied marker or a config flag cannot grant LAB rights.
+The original signed allowlist and operator are immutable; proof drift drains the private server. Stopping leaves the test directory for manual inspection; nothing is
 automatically deleted or copied back. Embedded currently has no verified LAB
 launcher; it retains only the normal LIVE actions.
 

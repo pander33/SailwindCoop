@@ -33,6 +33,7 @@ namespace SailwindCoop.WorldServer
 
         internal static OwnerExportView Create(WorldDatabase source, Guid owner)
         {
+            if (source != null) AdminLabFence.RequireOrdinary(source.RequiredDurableFeatures);
             if (source == null) throw new ArgumentNullException(nameof(source));
 
             if (AdminQuarantineVault.Active(source))

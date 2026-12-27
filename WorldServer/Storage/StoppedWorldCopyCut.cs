@@ -116,6 +116,7 @@ namespace SailwindCoop.WorldServer
         {
             string path = stopped.RequireStoppedWorldLease();
             EmbeddedOwnedWorld.RequireUnlinkedDirectory(path, allowMissing: false);
+            AdminLabFence.RequireOrdinary(path);
             if (soloOrigin != null)
             {
                 if (!soloOrigin.Matches(SoloActiveProof.ReadForStoppedTransfer(stopped, retirement)))

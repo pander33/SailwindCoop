@@ -622,6 +622,7 @@ namespace SailwindCoop.WorldServer
         private readonly HashSet<string> _blacklist;
         private readonly HashSet<string> _admins;
         private readonly HashSet<string> _workbenchObservers, _workbenchTesters;
+        private readonly HashSet<Guid> _labAllowed;
         internal ulong WorkbenchAclRevision { get; private set; } = 1;
         private readonly string _passcode;
         private readonly string _adminToken;
@@ -631,8 +632,9 @@ namespace SailwindCoop.WorldServer
 
         public IdentityStore(ServerConfig config) : this(config, steamResolver: null) { }
 
-        internal IdentityStore(ServerConfig config, IVerifiedSteamAccountResolver steamResolver)
+        internal IdentityStore(ServerConfig config, IVerifiedSteamAccountResolver steamResolver, IEnumerable<Guid> labAllowed = null)
         {
+            _labAllowed = labAllowed == null ? null : new HashSet<Guid>(labAllowed);
             _whitelist = BuildNormalizedSet(config?.WhitelistIds);
             _blacklist = BuildNormalizedSet(config?.BlacklistIds);
             _admins = BuildNormalizedSet(config?.AdminIds);
@@ -755,6 +757,7 @@ namespace SailwindCoop.WorldServer
 
         public void GrantAdmin(string playerOrPubKey)
         {
+            if (_labAllowed != null) return;
             bool changed = TryNormalizePersistentIdentifier(playerOrPubKey, out string normalized)
                 ? _admins.Add(normalized) : !string.IsNullOrWhiteSpace(playerOrPubKey) && _admins.Add(playerOrPubKey.Trim());
             if (changed) WorkbenchAclRevision++;
@@ -762,6 +765,7 @@ namespace SailwindCoop.WorldServer
 
         public bool RevokeAdmin(string playerOrPubKey)
         {
+            if (_labAllowed != null) return false;
             bool changed = RemoveFromSet(_admins, playerOrPubKey);
             if (changed) WorkbenchAclRevision++;
             return changed;
@@ -769,6 +773,7 @@ namespace SailwindCoop.WorldServer
 
         public void AddWhitelist(string playerOrPubKey)
         {
+            if (_labAllowed != null) return;
             if (TryNormalizePersistentIdentifier(playerOrPubKey, out string normalized))
                 _whitelist.Add(normalized);
             else if (!string.IsNullOrWhiteSpace(playerOrPubKey))
@@ -777,6 +782,7 @@ namespace SailwindCoop.WorldServer
 
         public bool RemoveWhitelist(string playerOrPubKey)
         {
+            if (_labAllowed != null) return false;
             return RemoveFromSet(_whitelist, playerOrPubKey);
         }
 
@@ -1039,6 +1045,12 @@ namespace SailwindCoop.WorldServer
 
             playerId = IdentityCrypto.DerivePlayerId(hello.IdentityPubKey);
             string pubHex = IdentityCrypto.ToHex(hello.IdentityPubKey);
+            if (_labAllowed != null && !_labAllowed.Contains(playerId))
+            {
+                rejectReason = RejectReason.SessionLocked;
+                detail = "Player is not on the immutable LAB allowlist.";
+                return false;
+            }
 
             if (IsBanned(playerId, pubHex))
             {

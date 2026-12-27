@@ -124,12 +124,11 @@ namespace SailwindCoop.Server
                     {
                         var serverUptime = Stopwatch.StartNew();
                         using (var pluginLoader = new ServerPluginLoader())
-                        using (var host = startup.Open(transport))
+                        using (var host = startup.Open(transport, opt.LabProvision))
                         {
                             if (createdNewConfig)
                                 logger.Info("Created default server.config.json at \"" + configPath + "\"");
-                            if (opt.LabProvision != null && !host.EnableAdminLab(opt.LabProvision))
-                                throw new InvalidDataException("LAB proof could not be bound to this private world and loopback transport.");
+
                             host.LogSink = logger.Info;
                             if (host.Checkpoints.StoppedProfileBackup != null)
                                 logger.Info("[Save] Verified stopped-world PRO6 rollback image: " + host.Checkpoints.StoppedProfileBackup +

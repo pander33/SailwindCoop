@@ -25,6 +25,13 @@ namespace SailwindCoop.WorldServer
 
         public void OnPeerConnected(uint sessionId, string endpoint)
         {
+#if HEADLESS_SERVER
+            if (AdminLabFence.IsLab(Database) && !AdminLabHealth(force: true))
+            {
+                DisconnectJoinPeer(sessionId, RejectReason.SessionLocked, "LAB isolation proof changed.");
+                return;
+            }
+#endif
             if (_embeddedGuestAdmission != null && _sessionsById.ContainsKey(sessionId)) return;
             long transportConnectedTimestamp = Storage.Performance.ConnectionTimestamp();
             if (IsDraining || PreparingStop)
@@ -481,6 +488,13 @@ namespace SailwindCoop.WorldServer
             RejectReason rejectReason = RejectReason.SessionLocked;
             string authDetail = JoinAttemptLimiter.BlockedText;
             bool authorized = !_passcodeFailures.IsBlocked(session.Endpoint, logicNowMs);
+#if HEADLESS_SERVER
+            if (authorized && AdminLabFence.IsLab(Database) && !AdminLabHealth(force: true))
+            {
+                authorized = false;
+                authDetail = "LAB isolation proof changed.";
+            }
+#endif
             if (authorized)
             {
                 bool acceptedPasscode = Identity.AcceptsPasscode(hello.Passcode);
@@ -739,6 +753,14 @@ namespace SailwindCoop.WorldServer
             if (session == null || session.Stage != PeerJoinStage.CheckingMods || msg == null)
                 return;
 
+#if HEADLESS_SERVER
+            if (AdminLabFence.IsLab(Database) && !AdminLabHealth(force: true))
+            {
+                DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked, "LAB isolation proof changed.");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+#endif
             HelloExtMsg hello = session.PendingAuthHello;
             Guid playerId = session.PendingAuthPlayerId;
 #if EMBEDDED_OWNER_UNITY_QA
