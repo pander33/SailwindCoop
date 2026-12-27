@@ -42,7 +42,8 @@ namespace SailwindCoop.WorldServer
                         "\nIn your vault: "+(active==""?"none":active)+".");
                 }
                 if(!Database.Items.TryGetValue(target.Id,out var i)||i==null||!AdminSpawnLedger.TryGetProvenance(Database,target.Id,out var origin)||
-                    origin.Actor!=actor.PlayerId)return new AdminWorkbenchReply(AdminWorkbenchCode.Unsupported,"Not an item spawned by you in this LAB.");
+                    origin.Actor!=actor.PlayerId)return new AdminWorkbenchReply(AdminWorkbenchCode.Unsupported,"No matching test item for this identity in this LAB.",
+                        AdminQuarantineWire.TargetBytes(new AdminQuarantineWire.Target(target.Id,0,0,false)));
                 bool hidden=AdminQuarantineVault.Contains(Database,target.Id);
                 var value=new AdminQuarantineWire.Target(target.Id,i.ItemRevision,i.LifecycleRevision,hidden);
                 bool ok=AdminQuarantineVault.TryPlan(Database,actor.PlayerId,target.Id,hidden,out var plan,out var why);

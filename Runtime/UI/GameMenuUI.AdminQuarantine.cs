@@ -23,8 +23,8 @@ namespace SailwindCoop.Runtime
         private void OpenVaultPage()
         {
             var s=_coop.Dedicated;ResetVaultPage();
-            if(s==null||s.PlayerId==Guid.Empty||string.IsNullOrEmpty(s.WorldId))return;
-            string scope=s.WorldId+"|"+s.PlayerId.ToString("N")+"|"+Convert.ToBase64String(s.ServerPublicKey??Array.Empty<byte>());
+            string scope=s?.AdminReceiptScopeKey??"";
+            if(string.IsNullOrEmpty(scope)){_qStatus="Authenticated world identity required for receipt recovery.";return;}
             if(!_qScopes.TryGetValue(scope,out _qGate)){
                 if(_qScopes.Count>=16){
                     var old=_qScopes.FirstOrDefault(e=>!e.Value.Unresolved);
@@ -84,7 +84,8 @@ namespace SailwindCoop.Runtime
             if(phase==AdminWorkbenchPhase.Query){
                 bool valid=AdminQuarantineWire.ReadTarget(reply.Payload,out var t)&&t.Id==_qQuery&&t.Id>0&&t.Revision>0&&t.Life>0;
                 _qInspected=valid;_qTarget=valid?t:default;_qCanPrepare=valid&&reply.Code==AdminWorkbenchCode.Ok;
-                if(_qGate?.Unresolved==true&&valid&&_qGate.Target.Id==t.Id)_qReviewed=true;
+                bool absent=reply.Code==AdminWorkbenchCode.Unsupported&&t.Id==_qQuery&&t.Id!=0&&t.Revision==0&&t.Life==0;
+                if(_qGate?.Unresolved==true&&(valid||absent)&&_qGate.Target.Id==t.Id)_qReviewed=true;
             }
             if(phase==AdminWorkbenchPhase.Prepare){
                 bool exact=AdminQuarantineWire.ReadTarget(reply.Payload,out var t)&&t.Id==_qTarget.Id&&t.Hidden==_qTarget.Hidden&&

@@ -58,6 +58,10 @@ internal static partial class Program
             return new AdminWorkbenchRequest{ActionId=restore?AdminQuarantineWire.Restore:AdminQuarantineWire.Hide,
                 RunId=run,OperationId=AdminWorkbenchWire.NewOperationId(run),Payload=AdminQuarantineWire.TargetBytes(new AdminQuarantineWire.Target(id,i.ItemRevision,i.LifecycleRevision,restore))};
         }
+        // A server->client lifecycle notification is not an alternate client mutation route.
+        transport.Sent.Clear();SendModWireMsg(host,212,AdminQuarantineWire.Project(id,3,false));
+        Assert(AdminQuarantineVault.Contains(db2,id)&&!transport.Sent.Any(p=>p.Msg is WorldAdminEnvelopeMsg m&&m.SubType==AdminQuarantineWire.ProjectionSubtype),
+            "client presentation packet reached canonical mutation or relay");
         var r=Req(true);var ready=host.PrepareAdminQuarantine(actor,r);
         Assert(ready.Reply.Code==AdminWorkbenchCode.Prepared,"restore preview: "+ready.Reply.Message+" / "+string.Join(",",db2.Sidecars.Keys));
         transport.Sent.Clear();
@@ -109,6 +113,7 @@ internal static partial class Program
     {
         Guid actor=Guid.NewGuid(),run=Guid.NewGuid(),spawn=Guid.NewGuid(),op=AdminWorkbenchWire.NewOperationId(run);
         uint id=0;
+        // Test the generic storage format on an unmarked synthetic fixture only: A5 separately refuses exporting a certified LAB.
         var f=new M5OwnedPackFixture(root,pending:false,beforeStop:host=>{
             var db=host.Database;var p=db.GetOrCreatePlayer(actor,"LAB fixture","");p.HasCompletedInitialSpawn=true;
             var pos=EconomyEngine.MerchantAnchor(0);

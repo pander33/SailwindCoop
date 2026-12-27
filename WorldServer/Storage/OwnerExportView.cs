@@ -36,7 +36,7 @@ namespace SailwindCoop.WorldServer
             if (source == null) throw new ArgumentNullException(nameof(source));
 
             if (AdminQuarantineVault.Active(source))
-                throw new InvalidDataException("Restore quarantined LAB items before Save and stop or Solo export. A full WorldPack retains the vault.");
+                throw new InvalidDataException("Restore quarantined items before Save and stop or Solo export. Keep the complete stopped LAB backup.");
             WorldDatabase db = source.CloneSnapshot();
 
             // Rule 1: settle host-crew money first; without host_crew, keep only owner's own Currencies + PersonalReserve.
