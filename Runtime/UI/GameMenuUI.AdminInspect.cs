@@ -35,7 +35,7 @@ namespace SailwindCoop.Runtime
         private void OpenInspect()
         {
             ResetInspect();
-            if(_coop.AdminObservation.TakeInspectionSelection(out var t)) SelectInspect(t);
+            if(_coop.AdminObservation.TakeInspectionSelection(out var t)) {_inspectTarget=t;_inspectDetail=true;}
         }
         private bool BackInspect()
         {
@@ -64,6 +64,7 @@ namespace SailwindCoop.Runtime
             if(!t.IsValid)return;
             var page=AdminPages.Find(p=>p.RequiredActionId=="inspect.target");
             if(page==null)return;
+            _coop.AdminObservation.TakeInspectionSelection(out _);
             OpenAdminLeaf(page);
             if(ReferenceEquals(_adminPage,page))SelectInspect(t);
         }

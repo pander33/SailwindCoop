@@ -149,8 +149,8 @@ namespace SailwindCoop.Runtime
                     var camera=_coop.AdminObservation;if(!camera.TryObserve(detail,true))_coop.NotifyAdminObservation(camera.Status);
                 })));
             }
-            if(_coop.Dedicated.AdminWorkbench.HasAction("inspect.target")) rows.Add(AdminEntry("Inspect state","inspect.target",()=>OpenInspectMapTarget(detail)));
-            primary=AdminEntry("Refresh target","observe.inspect",RequestObserveDetail,_observeRequest==Guid.Empty);
+            if(_coop.Dedicated.AdminWorkbench.HasAction("inspect.target")) primary=AdminEntry("Inspect state","inspect.target",()=>OpenInspectMapTarget(detail));
+            else primary=AdminEntry("Refresh target","observe.inspect",RequestObserveDetail,_observeRequest==Guid.Empty);
             string coordinates=string.Format(System.Globalization.CultureInfo.InvariantCulture,"X {0:0} Y {1:0} Z {2:0}",detail.X,detail.Y,detail.Z);
             string id=detail.Kind==AdminObservationKind.Bubble ? "Members "+detail.Count+" / leader #"+detail.NetId :
                 detail.Kind==AdminObservationKind.Vessel ? "Hull #"+detail.BoatIndex+" / generation "+detail.Generation : "Peer #"+detail.NetId;
