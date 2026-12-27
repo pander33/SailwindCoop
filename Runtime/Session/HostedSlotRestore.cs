@@ -191,14 +191,16 @@ namespace SailwindCoop.Runtime
         {
             var journal = EmbeddedHost?.SlotTarget?.Personal;
             if (journal == null || !EmbeddedOwnerPlaying || UnityEngine.Time.unscaledTime < journal.NextAt) return;
+            // Not in the first minute: until then the file of the last session, or the slot, is the better copy.
+            bool first = journal.NextAt == 0f;
             journal.NextAt = UnityEngine.Time.unscaledTime + OwnerPersonalRecorder.IntervalSeconds;
-            OfferOwnerPersonalJournal(journal, now: false);
+            if (!first) OfferOwnerPersonalJournal(journal, now: false);
         }
 
         private void FlushOwnerPersonalJournal()
         {
             var journal = EmbeddedHost?.SlotTarget?.Personal;
-            if (journal != null && EmbeddedOwnerPlaying) OfferOwnerPersonalJournal(journal, now: true);
+            if (journal != null && journal.NextAt != 0f && EmbeddedOwnerPlaying) OfferOwnerPersonalJournal(journal, now: true);
         }
 
         private static void OfferOwnerPersonalJournal(OwnerPersonalRecorder journal, bool now)

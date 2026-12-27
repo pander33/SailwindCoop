@@ -56,6 +56,7 @@ namespace SailwindCoop.Runtime
         // The page goes away for another reason. Leave the game's own menu as after its own Back.
         private void DropHostedSlotPrompt()
         {
+            _hostWithoutFriends = false;
             if (_hostedSlot == null) return;
             if (_menu != null) CloseHostedSlotPrompt(backToSlots: false);
             _hostedSlot = null;

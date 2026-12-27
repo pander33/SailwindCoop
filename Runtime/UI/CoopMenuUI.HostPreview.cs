@@ -224,6 +224,7 @@ namespace SailwindCoop.Runtime
         private void SnapshotHostPreview()
         {
             var stage = _coop.HostThisGameStage;
+            if (stage != HostThisGameStage.AskingCarryover) _hostWithoutFriends = false;
             ViewHostThisGameBusy = stage != HostThisGameStage.Idle && stage != HostThisGameStage.Failed;
             ViewHostThisGameStatus = stage == HostThisGameStage.Idle ? "" : _coop.HostThisGameStatus ?? "";
             ViewHostThisGameVisible = _coop.IsHostThisGameVisible && !ViewHostThisGameBusy;
