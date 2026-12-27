@@ -276,7 +276,9 @@ namespace SailwindCoop.Runtime
                     if(!p.IsProtected)
                     {
                         if(p.Online)Add("Kick player","players.kick");
-                        Add(p.Banned?"Unban player":"Ban player",p.Banned?"players.unban":"players.ban");
+                        if(_coop.Dedicated.AdminWorkbench.Grant?.IsLab==true)
+                            actions.Add(new Entry("LAB admission is fixed",null,false));
+                        else Add(p.Banned?"Unban player":"Ban player",p.Banned?"players.unban":"players.ban");
                     }
                     if(_coop.Dedicated.AdminWorkbench.HasAction("vessels.spawn"))
                     {

@@ -293,7 +293,10 @@ backup. LAB genesis carries a separate required durable layout feature. Ordinary
 Embedded startup, backup, restore, portable export and World Pack transfer refuse it,
 even if the loose marker disappears. Older readers cannot open the required feature.
 Make a fresh LAB for another run. A copied marker or a config flag cannot grant LAB rights.
-The original signed allowlist and operator are immutable; proof drift drains the private server. Stopping leaves the test directory for manual inspection; nothing is
+The original signed allowlist and operator are immutable; proof drift drains the private server.
+Ban/unban and other admission-list changes are refused in LAB, including in the console.
+Kick remains session-only: an invited player can rejoin. Create a fresh LAB to change admissions.
+Stopping leaves the test directory for manual inspection; nothing is
 automatically deleted or copied back. Embedded currently has no verified LAB
 launcher; it retains only the normal LIVE actions.
 

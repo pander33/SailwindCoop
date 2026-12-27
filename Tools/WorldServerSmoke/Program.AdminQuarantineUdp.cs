@@ -129,6 +129,33 @@ internal static partial class Program
                 var grant=Discover(owner);Code(grant,AdminWorkbenchCode.Ok,"owner discovery");
                 Assert(grant.IsLab&&grant.Actions.Contains(AdminSpawnWire.Spawn)&&grant.Actions.Contains(AdminQuarantineWire.Hide)&&grant.Actions.Contains(AdminQuarantineWire.Restore),"certified LAB grant");
                 Code(Discover(guest),AdminWorkbenchCode.Denied,"non-admin guest");
+                // LAB moderation must not offer a persistent ACL mutation incompatible
+                // with the signed one-launch admission proof, even for an invited guest.
+                var moderationTarget=AdminRosterWire.ReadTarget(AdminRosterWire.EncodeTarget(guestIdentity.PlayerId));
+                string aclPath=host.Config.ResolveSavePath(worldDir);
+                byte[] originalAcl=File.ReadAllBytes(aclPath);
+                foreach(string action in new[]{"players.ban","players.unban"})
+                {
+                    var direct=host.AdminRosterPrepare(action,moderationTarget,Guid.NewGuid());
+                    Assert(direct.Preview.Blocked.Any(x=>x.Contains("LAB admission is immutable")),
+                        "LAB "+action+" must refuse at preview, not offer an impossible Apply");
+                    // Even direct callers cannot apply a stale/nonblocked roster plan.
+                    direct.Preview.Blocked=Array.Empty<string>();
+                    var applied=host.AdminRosterApply(direct);
+                    Assert(!applied.Applied&&applied.Error.Contains("LAB admission is immutable"),"LAB apply also refuses "+action);
+                    Assert(!grant.Actions.Contains(action),"certified LAB must not advertise "+action);
+                    var forbidden=Request(owner,new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Prepare,
+                        ActionId=action,RunId=grant.RunId,OperationId=AdminWorkbenchWire.NewOperationId(grant.RunId),
+                        Payload=AdminRosterWire.EncodeTarget(guestIdentity.PlayerId)});
+                    Code(forbidden,AdminWorkbenchCode.Unsupported,"certified LAB typed "+action);
+                    Assert(host.ExecuteAdminCommand(action.Substring(8)+" "+guestIdentity.PlayerId.ToString("N"))
+                        .Contains("LAB admission is immutable"),"legacy LAB "+action+" cannot edit admission");
+                }
+                Assert(grant.Actions.Contains("players.kick")&&!host.IsDraining&&proof.MatchesConfig(host.Config)&&
+                    host.Config.BlacklistIds.Count==0&&!host.Identity.IsBanned(guestIdentity.PlayerId)&&
+                    File.ReadAllBytes(aclPath).SequenceEqual(originalAcl)&&host.Sessions.ByNetId.ContainsKey(guest.AssignedNetId),
+                    "blocked typed/legacy ACL requests preserve signed guest, config bytes and LAB health");
+                Assert(Discover(owner).IsLab,"still certified after refused moderation");
                 var run=grant.RunId;
                 var list=Request(owner,new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Query,RunId=run,ActionId=AdminSpawnWire.List,Payload=AdminSpawnWire.EncodeList("oakum",0,true)});
                 Code(list,AdminWorkbenchCode.Ok,"catalog");
@@ -183,6 +210,14 @@ internal static partial class Program
                 Assert(AdminLabFence.IsLab(required)&&(required&AdminQuarantineVault.Features)==AdminQuarantineVault.Features&&
                     DurableWorldLayout.Decode(CheckpointWriter.ReadVerifiedDurableCommandMarker(worldDir))==required,
                     "verified physical AWQ and LAB stamps coexist");
+                // Kick is session-only and remains available to the certified owner.
+                uint kickedNet=guest.AssignedNetId;
+                Mutate(owner,run,"players.kick",AdminRosterWire.EncodeTarget(guestIdentity.PlayerId),out _);
+                Wait(()=>guest.WasDisconnected&&!host.Sessions.ByNetId.ContainsKey(kickedNet),"LAB session-only kick");
+                Assert(!host.IsDraining&&proof.MatchesConfig(host.Config)&&!host.Identity.IsBanned(guestIdentity.PlayerId)&&
+                    File.ReadAllBytes(aclPath).SequenceEqual(originalAcl),"kick preserves immutable admission and config");
+                clients.Remove(guest);guest.Dispose();guest=New(guestIdentity);Join(guest,"Guest after kick");
+                Assert(Discover(owner).IsLab,"kicked invited identity may rejoin same certified LAB");
                 Leave(guest);Leave(owner);
             }
             finally { foreach(var client in clients.ToArray())client.Dispose(); clients.Clear(); }

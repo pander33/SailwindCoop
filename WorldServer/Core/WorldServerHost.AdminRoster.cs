@@ -139,6 +139,12 @@ namespace SailwindCoop.WorldServer
         private static readonly HashSet<string> RosterModerationActions = new HashSet<string>(StringComparer.Ordinal)
         { "players.kick","players.ban","players.unban" };
 
+        // A certified LAB has a fixed signed admission set. Kick is session-only;
+        // its roster must not offer a persistent ban/unban that can never commit.
+        private const string RosterLabAdmissionRefusal = "LAB admission is immutable. Create a fresh LAB with the desired identities.";
+        private bool RosterLabBanUnavailable(string action) =>
+            (action=="players.ban" || action=="players.unban") && AdminLabFence.IsLab(Database);
+
         private string RosterSessionFence(Guid id) =>
             string.Join(";", RosterSessions(id).Select(s => s.MirrorSessionStamp + "/" + s.Stage + "/" +
                 s.PlayerPoseEpoch + "/" + s.AboardBoatIndex + "/" + s.Routing.BubbleId + "/" + s.Routing.BubbleEpoch));
@@ -192,6 +198,7 @@ namespace SailwindCoop.WorldServer
                 input.CrewId,input.OwnerId,input.Reason,input.ConfirmLast));
             var t=p.Target;
             if (RequiresStorageRecovery || IsDraining) return RosterBlock(p,"world unavailable");
+            if (RosterLabBanUnavailable(action)) return RosterBlock(p,RosterLabAdmissionRefusal);
             if (RosterVesselActions.Contains(action))
             {
                 if (!Database.Vessels.TryGetValue(t.Id,out var v) || t.Generation==0 || t.Generation!=v.Generation)
@@ -277,7 +284,9 @@ namespace SailwindCoop.WorldServer
         internal AdminRosterResult AdminRosterApply(AdminRosterPrepared p)
         {
             AdminRosterResult Fail(string reason)=>new AdminRosterResult{Error=reason};
-            if (p==null || p.Preview.Blocked.Length!=0) return Fail("blocked preview");
+            if (p==null) return Fail("blocked preview");
+            if (RosterLabBanUnavailable(p.Action)) return Fail(RosterLabAdmissionRefusal);
+            if (p.Preview.Blocked.Length!=0) return Fail("blocked preview");
             if (RequiresStorageRecovery || IsDraining) return Fail("world unavailable");
             var t=p.Target;
             if (t==null) return Fail("invalid target");
@@ -368,6 +377,8 @@ namespace SailwindCoop.WorldServer
             }));
             foreach(string action in RosterVesselActions.Concat(RosterModerationActions).Concat(new[]{"players.evacuate"}))
             {
+                // LAB is genesis-only; registration is scoped to the current world and epoch.
+                if (RosterLabBanUnavailable(action)) continue;
                 bool moderation=RosterModerationActions.Contains(action);
                 registry.AddWrite(action,labOnly:false,(s,r)=>
                 {
