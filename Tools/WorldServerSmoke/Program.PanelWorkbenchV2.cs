@@ -125,7 +125,7 @@ internal static partial class Program
         var intent=Request(false,true,message,b.PlayerId);
         var preview=Call(intent);
         Assert(preview.ContainsKey("fingerprint")&&Convert.ToInt32(preview["recipientCount"])==1&&
-            (string)preview["targetName"]=="Bob"&&(string)preview["text"]==message&&
+            (string)preview["targetName"]=="Bob #"+bn&&(string)preview["text"]==message&&
             (string)preview["confirmText"]=="SEND"&&Frames(91).Length==0&&Frames(92).Length==0,"private preview exact recipient and message, no send");
         var apply=Confirm(intent,preview);
         var tampered=new Row(apply){["text"]="tampered"};
