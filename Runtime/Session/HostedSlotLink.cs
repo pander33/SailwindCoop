@@ -95,6 +95,26 @@ namespace SailwindCoop.Runtime
             _canRetryPublication = false;
         }
 
+        // The solo game went on after the hosted one stopped. The same world continues over the present slot.
+        // The result puts everything back when the start does not happen.
+        internal Unpublished Rebase(string currentSlotDigest)
+        {
+            if (!IsDigest(currentSlotDigest)) throw new ArgumentException("Invalid source digest.", nameof(currentSlotDigest));
+            var prior = CaptureUnpublished() ?? throw new InvalidOperationException("No unfinished hosted game belongs to this slot.");
+            SourceDigest = currentSlotDigest;
+            PublishedDigest = "";
+            State = HostedSlotState.Open;
+            _canRetryPublication = false;
+            return prior;
+        }
+
+        internal void Rebase(Unpublished prior)
+        {
+            if (prior == null || prior.World != WorldId) throw new InvalidOperationException("Invalid prior hosted slot link.");
+            State = prior.State; SourceDigest = prior.Source; PublishedDigest = prior.Published;
+            _canRetryPublication = false;
+        }
+
         private static bool IsDigest(string value) =>
             value != null && value.Length == 64 && value.All(Uri.IsHexDigit);
 

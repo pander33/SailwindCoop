@@ -21,6 +21,7 @@ namespace SailwindCoop.Runtime
         internal bool AdvertiseLan = true;
         internal string Passcode = "";
         internal HostThisGameSelection Selection;
+        internal bool LeavesEarlierGame; // the last hosted game of this save was never written back
     }
 
     // The selected co-op identity is separate from the UI/dice player-identity GUID.
@@ -123,7 +124,7 @@ namespace SailwindCoop.Runtime
     internal sealed class HostThisGameLink
     {
         private readonly string _config, _path;
-        private readonly int _slot;
+        private readonly int _slot, _profile;
         private readonly HostedSlotLink _link;
         private bool _reopenIdentical;
 
@@ -132,7 +133,7 @@ namespace SailwindCoop.Runtime
 
         internal HostThisGameLink(string config, int slot, int profile, string path)
         {
-            _config = config; _path = path; _slot = slot;
+            _config = config; _path = path; _slot = slot; _profile = profile;
             _link = HostedSlotLink.Read(config, slot, profile) ?? new HostedSlotLink(slot, profile);
         }
 
@@ -144,6 +145,8 @@ namespace SailwindCoop.Runtime
             if (_link.State == HostedSlotState.Publishing && _link.CompleteIfPublished(CurrentDigest()))
                 _link.Write(_config);
         }
+
+        internal bool HasUnfinishedGame => _link.CaptureUnpublished() != null;
 
         internal void CheckNewWorld(Guid world)
         {
@@ -187,11 +190,49 @@ namespace SailwindCoop.Runtime
         {
             if (source == null || nativeQuestCount < 0 || (source.quests?.Length > 0 && nativeQuestCount == 0) ||
                 continueWorld == null || host == null || host.RetainsHostedWorld || host.RecoveryRequired) return false;
-            var target = new HostedSlotTarget { Slot = _slot, Path = _path, ConfigRoot = _config,
-                SourceDigest = digest, Publishing = Publishing, Published = Published };
+            var target = Target(world, digest);
             if (!StartFresh(world, digest, () => continueWorld(source, nativeQuestCount),
                 () => host.RetainsHostedWorld || host.RecoveryRequired)) return false;
             host.SlotTarget = target;
+            return true;
+        }
+
+        private HostedSlotTarget Target(Guid world, string digest) => new HostedSlotTarget
+        {
+            Slot = _slot, Path = _path, ConfigRoot = _config, SourceDigest = digest, Publishing = Publishing, Published = Published,
+            Personal = new OwnerPersonalRecorder(OwnerPersonalJournal.PathFor(_config, _slot, _profile, world), world),
+        };
+
+        // Continue the world which this slot was already hosted in. Unlike a fresh start the world exists and holds the newest progress.
+        internal bool StartLinked(Guid world, bool replaceDiverged, SaveContainer personal, int nativeQuestCount,
+            Func<SaveContainer, int, bool> continueWorld, EmbeddedHostController host)
+        {
+            if (personal == null || nativeQuestCount < 0 || (personal.quests?.Length > 0 && nativeQuestCount == 0) ||
+                continueWorld == null || host == null || host.RetainsHostedWorld || host.RecoveryRequired) return false;
+            using var primary = PreparedSoloWorldImport.OpenPrimary(_path);
+            string digest = PreparedSoloWorldImport.ReadSourceDigest(primary);
+            var decision = _link.WorldId == world ? _link.Decide(digest) : HostedSlotDecision.None;
+            if (decision == HostedSlotDecision.None)
+                throw new InvalidOperationException("The last hosted game of this save changed. Open Continue again.");
+            HostedSlotLink.Unpublished prior = null;
+            if (decision == HostedSlotDecision.OfferRestoreDiverged)
+            {
+                if (!replaceDiverged) throw new InvalidDataException("This save changed. Open Continue again.");
+                prior = _link.Rebase(digest);
+                _link.Write(_config); // before the start, like Begin
+            }
+            bool Retained() => host.RetainsHostedWorld || host.RecoveryRequired;
+            void Restore()
+            {
+                if (prior == null || Retained()) return;
+                _link.Rebase(prior);
+                _link.Write(_config);
+            }
+            bool started;
+            try { started = continueWorld(personal, nativeQuestCount); }
+            catch { Restore(); throw; }
+            if (!started) { Restore(); return false; }
+            host.SlotTarget = Target(world, digest);
             return true;
         }
 
@@ -315,8 +356,9 @@ namespace SailwindCoop.Runtime
                 if (SlotCharacterReset.HasPendingMarker(lease.LockPath)) throw new InvalidOperationException("Finish local profile recovery first.");
                 var selected = new HostThisGameSelection(this, state.Slot, state.QuestCount, lease);
                 HostPreviewSoloImport.RequireNoPending(selected);
-                HostThisGameLink.ForSelection(selected).CheckNoPendingLink();
-                return new HostThisGameOptions { Port = Plugin.Cfg.Port.Value, Selection = selected };
+                var link = HostThisGameLink.ForSelection(selected);
+                link.CheckNoPendingLink();
+                return new HostThisGameOptions { Port = Plugin.Cfg.Port.Value, Selection = selected, LeavesEarlierGame = link.HasUnfinishedGame };
             }
             catch (Exception ex) { error = ex.Message; return null; }
         }

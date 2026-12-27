@@ -17,6 +17,8 @@ namespace SailwindCoop.WorldServer
         internal bool CanContinue { get; }
         internal string Fingerprint { get; }
         internal string RefusalReason { get; }
+        // False only when the world was read and nobody has entered it since its import.
+        internal bool OwnerHasPlayed { get; set; } = true;
 
         internal EmbeddedOwnedWorldSummary(Guid worldGuid, string worldId, string worldName,
             long generation, int gameDay, float timeOfDay,
@@ -225,6 +227,18 @@ namespace SailwindCoop.WorldServer
             return results.ToArray();
         }
 
+        // One known world, with the same checks as in the list.
+        internal static EmbeddedOwnedWorldSummary InspectOne(string privateRoot, Guid world, string selectedLocalIdentityPath)
+        {
+            string directory = ResolveDirectory(privateRoot, world, allowMissing: true);
+            string id = world.ToString("N"), key = Path.GetFullPath(selectedLocalIdentityPath);
+            if (!Directory.Exists(directory))
+                return new EmbeddedOwnedWorldSummary(world, id, null, 0L, 0, 0f, false, false, canContinue: false,
+                    refusalReason: "The hosted world is no longer on this computer.");
+            RequireBrowsableIdentityEntries(key);
+            return InspectSummary(directory, world, id, key, EmbeddedLocalOwnerPin.ReadExisting(key));
+        }
+
         internal static void RequireBrowsableIdentityEntries(string fullKey)
         {
             RequireRegularIdentityFileIfPresent(fullKey);
@@ -307,7 +321,14 @@ namespace SailwindCoop.WorldServer
 
                 return new EmbeddedOwnedWorldSummary(worldGuid, worldId, worldName,
                     generation, gameDay, timeOfDay, isSolo, isTransfer, canContinue: true, refusalReason: "",
-                    fingerprint: current.DurableFingerprint());
+                    fingerprint: current.DurableFingerprint())
+                {
+                    // The checkpoint may be older than the last minutes, so any later operation counts as played.
+                    // A world which was never opened has no operation directory yet.
+                    OwnerHasPlayed = !VanillaOwnerImport.HasPending(db) ||
+                        Directory.Exists(Path.Combine(candidateDir, "operations")) &&
+                        WalJournal.ScanReadOnlyForTransfer(candidateDir, current.LastOperationId).Count != 0,
+                };
             }
             catch (Exception e) when (e is IOException || e is InvalidDataException ||
                 e is UnauthorizedAccessException || e is ArgumentException ||

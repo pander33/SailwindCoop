@@ -129,6 +129,8 @@ namespace SailwindCoop.Runtime
 
         internal const string HostThisGameLabel = "Host this game";
         internal const string HostThisGamePrompt = "Your game will be saved and reloaded, then opened to LAN and Steam friends. Save and stop writes the progress back to this save; the old one is kept as a backup.";
+        internal const string HostThisGameLeavesEarlier = "An earlier hosted game from this save was not written back. It will be left out.";
+        internal static string HostThisGameNote(HostThisGameOptions shown) => shown?.LeavesEarlierGame == true ? "\n" + HostThisGameLeavesEarlier : "";
         private HostThisGameOptions _hostThisGameConfirmation;
         internal HostThisGameOptions ViewHostThisGameConfirmation { get; private set; }
         internal bool ViewHostThisGameVisible { get; private set; }
@@ -434,7 +436,7 @@ namespace SailwindCoop.Runtime
 
         private void DrawHostThisGameConfirmation(HostThisGameOptions shown)
         {
-            GUILayout.Label(HostThisGamePrompt, _text);
+            GUILayout.Label(HostThisGamePrompt + HostThisGameNote(shown), _text);
             if (GUILayout.Button(HostThisGameLabel, _primaryButton)) ConfirmHostThisGame(shown);
             if (GUILayout.Button("Cancel", _smallButton)) CloseHostThisGameConfirmation();
         }

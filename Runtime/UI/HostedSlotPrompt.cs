@@ -1,0 +1,135 @@
+#if EMBEDDED_HOST
+using System;
+using System.Collections.Generic;
+
+namespace SailwindCoop.Runtime
+{
+    // Shown instead of the game's slot list, which stays as it is underneath and comes back on Cancel.
+    internal sealed partial class GameMenuUI
+    {
+        private HostedSlotRestore _hostedSlot;
+        private HostedSlotAnswer? _hostedSlotConfirming;
+        private string _hostedSlotError = "";
+
+        // True: the page now asks, and the game must not load the slot yet.
+        private bool AskBeforeNativeLoad(int backupIndex)
+        {
+            if (_hostedSlot != null) return true; // a second click while the page is open
+            if (_broken || _menu == null || _page == null || Field(_menu, "saveSlotUI") == null) return false;
+            var restore = _coop.OpenHostedSlotRestore(backupIndex);
+            if (restore == null) return false;
+            try
+            {
+                if (_window.Visible) _window.Visible = false;
+                _hostedSlot = restore;
+                _hostedSlotConfirming = null;
+                _hostedSlotError = "";
+                SetSlotList(false);
+                ShowPage(Place.Title);
+                return true;
+            }
+            catch
+            {
+                CloseHostedSlotPrompt(backToSlots: true);
+                throw;
+            }
+        }
+
+        private void SetSlotList(bool visible)
+        {
+            var list = _menu == null ? null : Field(_menu, "saveSlotUI");
+            if (list != null) list.SetActive(visible);
+        }
+
+        private void CloseHostedSlotPrompt(bool backToSlots)
+        {
+            if (_hostedSlot == null) return;
+            _hostedSlot = null;
+            _hostedSlotConfirming = null;
+            _hostedSlotError = "";
+            SetSlotList(true);
+            // The game slides its list in and out by a fixed distance, so it has to close it itself.
+            if (backToSlots) ClosePage();
+            else Invoke("DisableSlotMenu");
+        }
+
+        // The page goes away for another reason. Leave the game's own menu as after its own Back.
+        private void DropHostedSlotPrompt()
+        {
+            if (_hostedSlot == null) return;
+            if (_menu != null) CloseHostedSlotPrompt(backToSlots: false);
+            _hostedSlot = null;
+        }
+
+        private bool BackFromHostedSlotPrompt()
+        {
+            if (_hostedSlot == null) return false;
+            PlayUiSound(UISounds.buttonBack);
+            _hostedSlotError = "";
+            if (_hostedSlotConfirming != null) { _hostedSlotConfirming = null; Refresh(); }
+            else CloseHostedSlotPrompt(backToSlots: true);
+            return true;
+        }
+
+        private void TickHostedSlotPrompt()
+        {
+            // The start failed before anybody played. There is nothing to ask about.
+            if (_hostedSlot?.NeverPlayed == true && _hostedSlotError.Length == 0) PlayOldHostedSlot();
+        }
+
+        private void PlayOldHostedSlot()
+        {
+            var restore = _hostedSlot;
+            if (restore == null) return;
+            if (!restore.TryAbandon(out _hostedSlotError)) { _hostedSlotConfirming = null; Refresh(); return; }
+            CloseHostedSlotPrompt(backToSlots: true);
+            SaveSlots.currentSlot = restore.NativeSlot;
+            // The closed link does not ask again, so this is the ordinary load.
+            LoadNativeSlot?.Invoke(_menu, new object[] { 0 });
+        }
+
+        private void ContinueHostedSlot(bool replace)
+        {
+            var restore = _hostedSlot;
+            if (restore == null) return;
+            if (restore.Diverged && !replace) { _hostedSlotConfirming = HostedSlotAnswer.Continue; Refresh(); return; }
+            bool started = _coop.TryContinueHostedSlot(restore, replace, out _hostedSlotError);
+            _hostedSlotConfirming = null;
+            if (started) CloseHostedSlotPrompt(backToSlots: false);
+            Refresh();
+        }
+
+        private string HostedSlotPage(List<Entry> rows, out Entry primary)
+        {
+            var shown = _hostedSlot;
+            _heading = "Continue";
+            _legacyPromptLayout = true;
+            Entry Row(string label, Action action, bool enabled = true) => new Entry(label, () =>
+            {
+                if (!ReferenceEquals(shown, _hostedSlot)) return;
+                PlayUiSound(UISounds.buttonClick);
+                action();
+            }, enabled);
+            string text = shown.Text(_hostedSlotConfirming);
+            if (_hostedSlotError.Length != 0) text += "\n" + _hostedSlotError;
+            if (_hostedSlotConfirming == HostedSlotAnswer.PlayOld)
+            {
+                rows.Add(Row("Play the old save", PlayOldHostedSlot));
+                primary = new Entry("Cancel", Back);
+                return text;
+            }
+            if (_hostedSlotConfirming == HostedSlotAnswer.Continue)
+            {
+                rows.Add(new Entry("Cancel", Back));
+                primary = Row("Continue hosted game", () => ContinueHostedSlot(replace: true));
+                return text;
+            }
+            rows.Add(Row("Play the old save", () => { _hostedSlotConfirming = HostedSlotAnswer.PlayOld; _hostedSlotError = ""; Refresh(); }));
+            if (shown.Unavailable != null) { primary = new Entry("Cancel", Back); return text; }
+            rows.Add(new Entry("Cancel", Back));
+            primary = Row("Continue hosted game", () => ContinueHostedSlot(replace: false), shown.CanContinue);
+            return text;
+        }
+    }
+}
+#endif

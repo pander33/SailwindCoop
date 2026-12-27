@@ -16,6 +16,7 @@ namespace SailwindCoop.Runtime
         internal Action<string> Publishing { get; set; } // new digest, immediately before the replacement
         internal Action Published { get; set; }          // after it
         internal string BackupPath { get; set; }         // made by this session, reused when a stop is tried again
+        internal OwnerPersonalRecorder Personal { get; set; } // the owner's journal, kept until the slot is written
     }
 
     public sealed partial class EmbeddedHostController
@@ -133,6 +134,8 @@ namespace SailwindCoop.Runtime
         {
             try { target.Published?.Invoke(); }
             catch (Exception e) { LogHostedSlot("The save was written, but its hosting record was not updated: " + e.Message); }
+            try { target.Personal?.Delete(); }
+            catch (Exception e) { LogHostedSlot("The copy of the owner's journal was not removed: " + e.Message); }
             try { HostedSlotBackup.Prune(target.ConfigRoot, target.Slot); }
             catch (Exception e) { LogHostedSlot("Old save backups were not removed: " + e.Message); }
         }

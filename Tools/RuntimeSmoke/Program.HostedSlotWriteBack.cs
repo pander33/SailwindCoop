@@ -324,6 +324,7 @@ internal static partial class Program
         internal Exception BuildFailure;
         internal uint Corrupt;
         internal bool UseTarget = true;
+        internal object Personal;
         private readonly Assembly _plugin;
         private readonly Type _save;
         private readonly object _host, _transport, _controller;
@@ -387,6 +388,7 @@ internal static partial class Program
                 Set(target, "SourceDigest", SourceDigest);
                 Set(target, "Publishing", (Action<string>)(d => Publishing?.Invoke(d)));
                 Set(target, "Published", (Action)(() => AfterPublish?.Invoke()));
+                if (Personal != null) Set(target, "Personal", Personal);
                 Set(_controller, "SlotTarget", target);
             }
             Type controller = _controller.GetType();
