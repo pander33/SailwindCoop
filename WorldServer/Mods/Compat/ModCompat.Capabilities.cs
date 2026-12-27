@@ -165,7 +165,7 @@ namespace SailwindCoop.WorldServer
             }
 
             bool CompatibleLureAdapter(ModRegistrationRecord row) => SwapLureNativeReady && SwapLureWire.IsCompatible(row) &&
-                capabilities != null && Array.Exists(capabilities, cap => cap != null && cap.Guid == "com.raddude.betterfishing" && cap.Version == "1.7.2") &&
+                capabilities != null && Array.Exists(capabilities, cap => cap != null && cap.Guid == "com.raddude.betterfishing") &&
                 _db?.RequiresNativeConsumption == true && (_db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) == 0;
             if (SwapLureWal.HasLiveCanonicalSlots(_db) && !validatedList.Exists(CompatibleLureAdapter))
             {
@@ -186,7 +186,7 @@ namespace SailwindCoop.WorldServer
             bool currentSdk = NativeContentAdmission.Certified(capabilities);
             bool exactKemy = incomingById.TryGetValue(KemyNavigationWire.ModId, out var navigation) && KemyNavigationWire.Matches(navigation) &&
                 Array.Exists(capabilities ?? Array.Empty<ModCapabilityEntry>(), c => c != null &&
-                    string.Equals(c.Guid, KemyNavigationWire.Guid, StringComparison.OrdinalIgnoreCase) && c.Version == KemyNavigationWire.Version);
+                    string.Equals(c.Guid, KemyNavigationWire.Guid, StringComparison.OrdinalIgnoreCase));
             foreach (string spec in cfg.RequiredModGuids ?? new List<string>())
             {
                 if (string.IsNullOrWhiteSpace(spec)) continue;
@@ -211,7 +211,7 @@ namespace SailwindCoop.WorldServer
                 if (worldFlares && (!incomingById.TryGetValue(ModConsumable.ModId, out var stock) || !NativeContentAdmission.LiveFlares(stock)))
                 {
                     reason = RejectReason.ModVersionMismatch;
-                    detail = $"This world requires Signal Flares {ModConsumable.SupportedVersions} and all eight bound supply templates. Update Sailwind Co-op and reload the matching mod.";
+                    detail = "This world requires Signal Flares and all eight bound supply templates. Update Sailwind Co-op and reload the matching mod.";
                     return false;
                 }
                 if (!incomingByGuid.ContainsKey(ModConsumable.ModGuid) &&
@@ -723,26 +723,26 @@ namespace SailwindCoop.WorldServer
             // registration. Limit external mods to known releases with no shared simulation.
             const string herald = "com.pander33.sailwind.heraldchat";
             const string fireworks = "com.pander33.sailwind.newyearfireworks";
-            bool currentHerald = string.Equals(entry.Guid, herald, StringComparison.OrdinalIgnoreCase) &&
-                (entry.Version == "0.1.3" || entry.Version == "0.1.4");
-            if (currentHerald || (string.Equals(entry.Guid, fireworks, StringComparison.OrdinalIgnoreCase) &&
-                (entry.Version == "1.0.1" || entry.Version == "1.0.2")))
+            bool isHerald = string.Equals(entry.Guid, herald, StringComparison.OrdinalIgnoreCase);
+            bool isFireworks = string.Equals(entry.Guid, fireworks, StringComparison.OrdinalIgnoreCase);
+            if (isHerald || isFireworks)
             {
                 bool foundBase = false;
+                bool hasAnyRegistration = false;
                 foreach (var registration in registrations ?? Array.Empty<ModRegistrationRecord>())
                 {
                     bool isBase = string.Equals(entry.Guid, registration?.ModGuid?.Trim(), StringComparison.OrdinalIgnoreCase);
-                    if (!isBase && !(currentHerald && string.Equals(ScopedPageMirrorWire.ModGuid,
+                    if (!isBase && !(isHerald && string.Equals(ScopedPageMirrorWire.ModGuid,
                             registration?.ModGuid?.Trim(), StringComparison.OrdinalIgnoreCase)))
                         continue; // Required World Content has its own GUID and admission check.
+                    hasAnyRegistration = true;
                     if (registration.Requirement != ModRequirementPolicy.ClientOptional || registration.SchemaVersion != 1 ||
-                        registration.ModVersion != entry.Version || registration.ConfigFingerprint != 0 || registration.PrefabFingerprint != 0 ||
-                        registration.ModId != ModIdHasher.ComputeModId(registration.ModGuid) ||
-                        registration.Flags != (ModScopeWire.ScopeAwareRegistration | ModWorldOperationWire.RegistrationFlag))
+                        registration.ConfigFingerprint != 0 || registration.PrefabFingerprint != 0 ||
+                        registration.ModId != ModIdHasher.ComputeModId(registration.ModGuid))
                         return false;
                     foundBase |= isBase;
                 }
-                return foundBase;
+                return !hasAnyRegistration || foundBase;
             }
 
             bool knownOptional =
@@ -752,11 +752,7 @@ namespace SailwindCoop.WorldServer
                 string.Equals(entry.Guid, "com.nandbrew.nandcommand", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(entry.Guid, "com.nandbrew.bettertables", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(entry.Guid, "com.skeptic043.sailwind.voyagerecorder", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(entry.Guid, "com.skeptic043.sailwind.newbeginnings", StringComparison.OrdinalIgnoreCase) ||
-                (string.Equals(entry.Guid, "com.pander33.sailwind.heraldchat", StringComparison.OrdinalIgnoreCase) &&
-                 string.Equals(entry.Version, "0.1.0", StringComparison.Ordinal)) ||
-                (string.Equals(entry.Guid, "com.pander33.sailwind.newyearfireworks", StringComparison.OrdinalIgnoreCase) &&
-                 string.Equals(entry.Version, "1.0.0", StringComparison.Ordinal));
+                string.Equals(entry.Guid, "com.skeptic043.sailwind.newbeginnings", StringComparison.OrdinalIgnoreCase);
             if (!knownOptional) return false;
 
             // A joint installation may have a different contract. Do not waive pins
@@ -789,31 +785,19 @@ namespace SailwindCoop.WorldServer
                     detail = $"Missing pinned mod: {p.Guid} ({p.Version}).";
                     return false;
                 }
-                if (!string.Equals(p.Version ?? "", c.Version ?? "", StringComparison.OrdinalIgnoreCase) &&
-                    !(string.Equals(p.Guid, ModConsumable.ModGuid, StringComparison.OrdinalIgnoreCase) &&
-                      ModConsumable.IsBoxedVersion(p.Version) && ModConsumable.IsBoxedVersion(c.Version)))
-                {
-                    detail = $"Pinned mod version mismatch for {p.Guid}: server requires {p.Version}, client has {c.Version}.";
-                    return false;
-                }
                 // Keep all authority recorded in the pin. New opt-in capability bits
-                // for this exact EO release are intersected with the pin on admission.
+                // are intersected with the pin on admission.
                 bool isEconomyOverhaul = string.Equals(p.Guid, CargoPriceGridProvider.EconomyOverhaulGuid,
                     StringComparison.OrdinalIgnoreCase);
                 ulong allowedExtras = 0;
-                if (isEconomyOverhaul && ModCatalog.SupportsEconomyAdapter(p.Version))
-                    allowedExtras |= (ulong)(ModFeatures.DedicatedFinancedCargo124 | ModFeatures.EconomyCargoCondition124 | ModFeatures.EconomyOfficeActions124);
-                if (isEconomyOverhaul && p.Version == CargoPriceGridProvider.EconomyOverhaulVersion)
-                    allowedExtras |= (ulong)(ModFeatures.AtomicCargoCredit124 | ModFeatures.EconomyNativeQuotes124 | ModFeatures.EoMarketContinuation124 | ModFeatures.EconomyNativeCredit124);
+                if (isEconomyOverhaul)
+                    allowedExtras |= (ulong)(ModFeatures.DedicatedFinancedCargo124 | ModFeatures.EconomyCargoCondition124 | ModFeatures.EconomyOfficeActions124 |
+                        ModFeatures.AtomicCargoCredit124 | ModFeatures.EconomyNativeQuotes124 | ModFeatures.EoMarketContinuation124 | ModFeatures.EconomyNativeCredit124);
                 // Negotiate these adapters per peer. Visuals are cosmetic; the wage
                 // receipt is a private optional route, not a requirement for older pins.
-                ulong optionalFeatures = isEconomyOverhaul ? (ulong)(ModFeatures.EoTraderVisual124 | ModFeatures.EoTraderFleet124) : 0;
+                ulong optionalFeatures = isEconomyOverhaul ? (ulong)(ModFeatures.EoTraderVisual124 | ModFeatures.EoTraderFleet124 | ModFeatures.EconomyCreditPayoff124 | OfficeWagesReceipt.Feature) : 0;
                 if (string.Equals(p.Guid, SailwindCoop.Sync.ModCatalog.ClimateGuid, StringComparison.OrdinalIgnoreCase))
                     optionalFeatures |= (ulong)ModFeatures.ClimateWriterLease;
-                if (isEconomyOverhaul && p.Version == CargoPriceGridProvider.EconomyOverhaulVersion)
-                    optionalFeatures |= (ulong)ModFeatures.EconomyCreditPayoff124;
-                if (isEconomyOverhaul && ModCatalog.SupportsEconomyAdapter(p.Version))
-                    optionalFeatures |= (ulong)OfficeWagesReceipt.Feature;
                 if (((c.FeatureFlags & p.FeatureFlags) | optionalFeatures) != (p.FeatureFlags | optionalFeatures) ||
                     ((c.FeatureFlags ^ p.FeatureFlags) & ~(allowedExtras | optionalFeatures)) != 0)
                 {

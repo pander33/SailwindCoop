@@ -23,7 +23,7 @@ namespace SailwindCoop.Net
         };
         internal static bool Matches(ModRegistrationRecord row) =>
             row != null && row.ModId == ModId && string.Equals(row.ModGuid, Guid, StringComparison.OrdinalIgnoreCase) &&
-            row.ModVersion == Version && row.SchemaVersion == Schema && row.Requirement == ModRequirementPolicy.ClientOptional &&
+            row.SchemaVersion == Schema && row.Requirement == ModRequirementPolicy.ClientOptional &&
             row.ConfigFingerprint == 0x3E9077E5u && row.PrefabFingerprint == 0x5BAEDBCEu && (row.Flags & Flag) != 0;
         internal static bool AllowsImport(NegotiatedModApiEntry[] entries) => entries != null &&
             Array.Exists(entries, row => row != null && row.ModId == ModId && row.SchemaVersion == Schema &&

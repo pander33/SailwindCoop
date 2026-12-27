@@ -90,7 +90,6 @@ namespace SailwindCoop.WorldServer
             if (Native) required |= ModFeatures.EconomyNativeCredit124;
             foreach (var cap in hello?.Capabilities ?? Array.Empty<ModCapabilityEntry>())
                 if (cap != null && string.Equals(cap.Guid, CargoPriceGridProvider.EconomyOverhaulGuid, StringComparison.OrdinalIgnoreCase) &&
-                    cap.Version == CargoPriceGridProvider.EconomyOverhaulVersion &&
                     (cap.FeatureFlags & (ulong)required) == (ulong)required)
                     return true;
             return false;

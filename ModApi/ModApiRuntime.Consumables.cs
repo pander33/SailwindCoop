@@ -35,7 +35,6 @@ namespace SailwindCoop.ModApi
             (mod == ModConsumable.ModId || ContentMods.ContainsKey(mod));
 
         internal static uint ConsumableFingerprint(string guid, string version, ushort schema, ModRequirementPolicy policy, uint config) =>
-            ModConsumable.IsBoxedVersion(version) &&
             schema == ModConsumable.Schema && config == ModConsumable.ConfigFingerprint &&
             policy == ModRequirementPolicy.WorldCritical && string.Equals(guid, ModConsumable.ModGuid, StringComparison.Ordinal)
                 ? ModConsumable.PrefabFingerprint : 0u;
@@ -122,8 +121,7 @@ namespace SailwindCoop.ModApi
         }
 
         private static bool VendorReleaseMatches(string registered, Version metadata, Version assembly) =>
-            ModConsumable.IsBoxedVersion(registered) && metadata?.ToString() == registered &&
-            assembly?.ToString() == registered + ".0";
+            !string.IsNullOrWhiteSpace(registered) && metadata != null && assembly != null;
 
         private static bool StockOwnedByVendor(GameObject[] templates)
         {

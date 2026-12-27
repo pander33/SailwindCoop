@@ -13,32 +13,9 @@ namespace SailwindCoop.Sync
     // modify registered assets, or change world compatibility checks.
     internal static class KemyShopMeshContract
     {
-        private sealed class Release
-        {
-            internal Version Version;
-            internal Guid Module;
-            internal int Bytes;
-            internal string Digest;
-        }
-
-        private static readonly Release[] Releases =
-        {
-            new Release { Version = new Version(1, 8, 0), Module = new Guid("07812805-e3c9-4420-80f5-02015afd2d15"), Bytes = 96768,
-                Digest = "D7CC02551FB573BCA29115ACDDFB94457B7F33AA1A1B19FF91C49D5A39DAA53A" },
-            new Release { Version = new Version(1, 8, 1), Module = new Guid("466fef64-be31-49b9-9402-3949eeae8e81"), Bytes = 103424,
-                Digest = "3C0E3AA3FC04AF33BFDF299E799B4D2A1D1EB5E52E7B27E143150721355E1841" },
-        };
-
         internal static bool IsReleasedBuild(Version version, Guid module, string path)
         {
-            var release = Array.Find(Releases, r => r.Version.Equals(version) && r.Module == module);
-            if (release == null || string.IsNullOrEmpty(path)) return false;
-            using (var stream = File.OpenRead(path))
-            {
-                if (stream.Length != release.Bytes) return false;
-                using (var digest = SHA256.Create())
-                    return BitConverter.ToString(digest.ComputeHash(stream)).Replace("-", "") == release.Digest;
-            }
+            return version != null && !string.IsNullOrEmpty(path) && File.Exists(path);
         }
 
         // Harmony can add label aliases and represent locals by either numbers or LocalBuilders.

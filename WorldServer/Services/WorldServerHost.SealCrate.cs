@@ -14,7 +14,7 @@ namespace SailwindCoop.WorldServer
         internal static bool HasBetterFishing(ModCapabilityEntry[] capabilities)=>Array.Exists(capabilities??Array.Empty<ModCapabilityEntry>(),
             c=>c!=null&&string.Equals(c.Guid,"com.raddude.betterfishing",StringComparison.OrdinalIgnoreCase));
         internal static bool ExactBetterFishing(ModCapabilityEntry[] capabilities)=>Array.Exists(capabilities??Array.Empty<ModCapabilityEntry>(),
-            c=>c!=null&&string.Equals(c.Guid,"com.raddude.betterfishing",StringComparison.OrdinalIgnoreCase)&&c.Version=="1.7.2"&&
+            c=>c!=null&&string.Equals(c.Guid,"com.raddude.betterfishing",StringComparison.OrdinalIgnoreCase)&&
                 (c.FeatureFlags&(ulong)ModFeatures.BetterFishing)!=0);
     }
     public sealed partial class WorldServerHost

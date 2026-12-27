@@ -14,7 +14,7 @@ namespace SailwindCoop.Net
         internal static readonly uint ModId = ModIdHasher.ComputeModId(ModGuid);
         internal const int HammerPrefab=159, NailsPrefab=802, EmptyCratePrefab=800, MaxFish=20;
         internal static bool IsCompatible(ModRegistrationRecord row) => row!=null && row.ModId==ModId && row.ModGuid==ModGuid &&
-            row.SchemaVersion==Schema && row.ModVersion=="1.7.2" && row.Requirement==ModRequirementPolicy.ClientOptional &&
+            row.SchemaVersion==Schema && row.Requirement==ModRequirementPolicy.ClientOptional &&
             (row.Flags&Flag)!=0 && row.PrefabFingerprint==0x21D1A590u;
         internal static bool TryRecipe(int fish,out int crate,out int count)
         {

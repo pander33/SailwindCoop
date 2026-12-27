@@ -17,7 +17,7 @@ namespace SailwindCoop.Net
         internal static bool ValidId(uint id) => id > 0 && id < int.MaxValue;
         internal static bool ValidScalar(float n) => !float.IsNaN(n) && !float.IsInfinity(n) && n >= 0f;
         internal static bool IsCompatible(ModRegistrationRecord row) => row != null && row.ModId == ModId &&
-            row.ModGuid == ModGuid && row.SchemaVersion == Schema && row.ModVersion == "1.7.2" &&
+            row.ModGuid == ModGuid && row.SchemaVersion == Schema &&
             row.Requirement == ModRequirementPolicy.ClientOptional && (row.Flags & Flag) != 0 &&
             row.PrefabFingerprint == 0x21D1A590u;
         // Network-only scope witness; stored WAL request bytes remain the original 44-byte terms.

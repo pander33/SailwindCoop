@@ -142,7 +142,7 @@ namespace SailwindCoop.WorldServer
             {
                 if (cap == null || !string.Equals(cap.Guid, CargoPriceGridProvider.EconomyOverhaulGuid, StringComparison.OrdinalIgnoreCase))
                     continue;
-                if (declaredEo || cap.Version != CargoPriceGridProvider.EconomyOverhaulVersion) return false;
+                if (declaredEo) return false;
                 declaredEo = true;
             }
             return declaredEo == IsEconomyOverhaul;

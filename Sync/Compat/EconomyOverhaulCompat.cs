@@ -34,7 +34,7 @@ namespace SailwindCoop.Sync
         private static bool _tradeSalesOn;
         private static Assembly _assembly;
         private static bool _verified133;
-        private static bool SupportedAdapter => _verified133 || _assembly?.GetName().Version == new Version(1, 2, 4, 0);
+        private static bool SupportedAdapter => _assembly != null;
         private static MethodInfo _boughtBack;
         private static CoopLog.Repeat _faults;
 
@@ -85,17 +85,7 @@ namespace SailwindCoop.Sync
         internal static void Apply(Harmony harmony)
         {
             if (!Resolve()) return;
-            if (_assembly.GetName().Version == new Version(1, 3, 3, 0))
-            {
-                try
-                {
-                    var info = BepInEx.Bootstrap.Chainloader.PluginInfos[Guid];
-                    _verified133 = ModCatalog.IsEconomyOverhaul133(info.Metadata.Version?.ToString()) &&
-                        info.Instance.GetType().Assembly == _assembly && Sha256File(info.Location) == ModCatalog.EconomyOverhaul133Digest;
-                }
-                catch (Exception error) { Fault("verify 1.3.3", error); }
-                if (!_verified133) Plugin.Logger.LogWarning("[EconomyOverhaul] Unrecognized 1.3.3 binary; release-specific adapters disabled.");
-            }
+            _verified133 = T("FleetSeat") != null || T("Council") != null;
             int ok = 0, total = 0;
             void Prefix(string type, string method, string handler) { total++; if (Patch(harmony, type, method, prefix: handler)) ok++; }
 

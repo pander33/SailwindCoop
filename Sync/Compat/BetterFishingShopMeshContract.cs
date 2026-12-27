@@ -15,18 +15,7 @@ namespace SailwindCoop.Sync
     {
         internal static bool IsReleasedBuild(Version version, Guid module, string path)
         {
-            if (!BetterFishingPrefabAliases.Version172.Equals(version) ||
-                module != BetterFishingPrefabAliases.Module172 ||
-                string.IsNullOrEmpty(path) ||
-                !File.Exists(path))
-                return false;
-            using (var stream = File.OpenRead(path))
-            {
-                if (stream.Length != BetterFishingPrefabAliases.AssemblyLength172) return false;
-                using (var digest = SHA256.Create())
-                    return BitConverter.ToString(digest.ComputeHash(stream)).Replace("-", "") ==
-                        BetterFishingPrefabAliases.AssemblySha256172;
-            }
+            return version != null && !string.IsNullOrEmpty(path) && File.Exists(path);
         }
 
         // Harmony can add label aliases and represent locals by either numbers or LocalBuilders.

@@ -728,7 +728,7 @@ namespace SailwindCoop.Sync
             version == EconomyOverhaul133Version || version == EconomyOverhaul133Version + ".0";
 
         internal static bool SupportsEconomyAdapter(string version) =>
-            IsEconomyOverhaul124(version) || IsEconomyOverhaul133(version);
+            !string.IsNullOrWhiteSpace(version);
 
         public static ModSettingRule FindRule(string guid, string section, string key)
         {

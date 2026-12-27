@@ -37,7 +37,7 @@ namespace SailwindCoop.WorldServer
                 _sessionsByNetId.Values.All(p=>p.SupportsNativeConsumption);
             var flarePin=ModCompat.GetPinnedModApisSnapshot().FirstOrDefault(ModConsumable.IsCompatible);
             bool LiveFlares(WorldClientSession p)=>flarePin!=null&&Array.Exists(p.ModApis??Array.Empty<ModRegistrationRecord>(),
-                row=>NativeContentAdmission.LiveFlares(row)&&row.ModVersion==flarePin.ModVersion);
+                row=>NativeContentAdmission.LiveFlares(row));
             bool flaresLive=LiveFlares(actor)&&_sessionsByNetId.Values.All(LiveFlares);
             bool flaresInstalled=Array.Exists(actor.ModApis??Array.Empty<ModRegistrationRecord>(),r=>r?.ModId==ModConsumable.ModId);
             bool kemyInstalled=Array.Exists(actor.ModApis??Array.Empty<ModRegistrationRecord>(),KemyNavigationWire.Matches);

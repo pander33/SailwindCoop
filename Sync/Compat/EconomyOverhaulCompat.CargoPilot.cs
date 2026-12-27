@@ -102,7 +102,7 @@ namespace SailwindCoop.Sync
             {
                 if (!Present ||
                     !BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) ||
-                    info?.Instance == null || info.Metadata.Version?.ToString() != "1.2.4")
+                    info?.Instance == null)
                     return false;
                 using (var sha = SHA256.Create())
                 {

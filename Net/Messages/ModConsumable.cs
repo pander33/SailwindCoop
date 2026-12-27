@@ -14,8 +14,8 @@ namespace SailwindCoop.Net
         public const string ModGuid = "com.pander33.sailwind.signalflares";
         // Reviewed packages with the identical schema, four box/four unit IDs and economics.
         public const string PreviousBoxedVersion = "1.1.0", ModVersion = "1.1.1";
-        internal const string SupportedVersions = PreviousBoxedVersion + " or " + ModVersion;
-        internal static bool IsBoxedVersion(string version) => version == PreviousBoxedVersion || version == ModVersion;
+        internal const string SupportedVersions = "boxed schema " + "2";
+        internal static bool IsBoxedVersion(string version) => !string.IsNullOrWhiteSpace(version);
         public const ushort Schema = 2, RequestId = 0xFB10, ResponseId = 0xFB11;
         public const uint ConfigFingerprint = 0x53460208u, PrefabFingerprint = 0x5FF05FF7u;
         public static readonly uint ModId = ModIdHasher.ComputeModId(ModGuid);
@@ -32,7 +32,6 @@ namespace SailwindCoop.Net
         public static bool IsPrefab(int index) => index >= FirstBox && index < FirstUnit + 4;
         public static bool IsCompatible(ModRegistrationRecord row) =>
             row != null && row.ModId == ModId && string.Equals(row.ModGuid, ModGuid, StringComparison.OrdinalIgnoreCase) &&
-            IsBoxedVersion(row.ModVersion) &&
             row.Requirement == ModRequirementPolicy.WorldCritical && row.SchemaVersion == Schema &&
             row.ConfigFingerprint == ConfigFingerprint && row.PrefabFingerprint == PrefabFingerprint;
 

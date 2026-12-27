@@ -73,9 +73,8 @@ namespace SailwindCoop.WorldServer
         internal static CargoPriceGridProvider Read(object descriptor)
         {
             if (!(descriptor is Dictionary<string, object> row) ||
-                !string.Equals(SimpleJson.GetString(row, "ModGuid", ""), EconomyOverhaulGuid, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(SimpleJson.GetString(row, "ModVersion", ""), EconomyOverhaulVersion, StringComparison.Ordinal))
-                throw new InvalidDataException("Unsupported cargo price provider or upstream version.");
+                !string.Equals(SimpleJson.GetString(row, "ModGuid", ""), EconomyOverhaulGuid, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Unsupported cargo price provider.");
             string kind = SimpleJson.GetString(row, "Kind", "");
             bool native = kind == NativeKind;
             string assembly = ReadDigest(row, "AssemblySha256");
@@ -105,7 +104,6 @@ namespace SailwindCoop.WorldServer
             if (NativeQuotes) required |= ModFeatures.EconomyNativeQuotes124;
             foreach (var row in hello.Capabilities ?? Array.Empty<ModCapabilityEntry>())
                 if (row != null && string.Equals(row.Guid, EconomyOverhaulGuid, StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(row.Version, EconomyOverhaulVersion, StringComparison.Ordinal) &&
                     (row.FeatureFlags & (ulong)required) == (ulong)required)
                     return true;
             return false;

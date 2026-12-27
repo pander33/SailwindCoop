@@ -7,7 +7,6 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class ServerModCompatCoordinator
     {
-        private const string LegacySignalFlaresVersion = "1.0.0";
         internal bool HasPinnedModApis => _hasPinnedModApis;
 
         private bool ServerRequiresBoxedFlares(ServerConfig cfg) =>
@@ -30,8 +29,8 @@ namespace SailwindCoop.WorldServer
                     if (string.IsNullOrWhiteSpace(spec)) continue;
                     ParseRequiredSpec(spec, out string guid, out string version);
                     if (!string.Equals(guid, ModConsumable.ModGuid, StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(version)) continue;
-                    if (!ModConsumable.IsBoxedVersion(version) || (requestedVersion != null && requestedVersion != version))
-                        throw new InvalidDataException($"Set one supported RequiredModGuids version for Signal Flares ({ModConsumable.SupportedVersions}).");
+                    if (requestedVersion != null && requestedVersion != version)
+                        throw new InvalidDataException("Set one RequiredModGuids version for Signal Flares.");
                     requestedVersion = version;
                 }
 
@@ -55,14 +54,11 @@ namespace SailwindCoop.WorldServer
                 foreach (var cap in _pinnedCaps)
                 {
                     if (!string.Equals(cap.Guid, ModConsumable.ModGuid, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (inventory != null || cap.FeatureFlags != 0 ||
-                        (cap.Version != LegacySignalFlaresVersion && !ModConsumable.IsBoxedVersion(cap.Version)))
+                    if (inventory != null || cap.FeatureFlags != 0)
                         throw new InvalidDataException("Cannot replace a conflicting pinned Signal Flares capability.");
                     inventory = cap;
                 }
-                string boxedInventory = inventory != null && ModConsumable.IsBoxedVersion(inventory.Version) ? inventory.Version : null;
-                if (boxedPin != null && inventory != null && boxedPin.ModVersion != inventory.Version)
-                    throw new InvalidDataException("The saved Signal Flares catalog and inventory versions disagree; restore a matching baseline.");
+                string boxedInventory = inventory != null && !string.IsNullOrWhiteSpace(inventory.Version) ? inventory.Version : null;
 
                 string existing = boxedPin?.ModVersion ?? boxedInventory;
                 string target = requestedVersion ?? existing ?? ModConsumable.ModVersion;
@@ -95,7 +91,7 @@ namespace SailwindCoop.WorldServer
             {
                 if (string.IsNullOrWhiteSpace(spec)) continue;
                 ParseRequiredSpec(spec, out string guid, out string version);
-                if (string.Equals(guid, ModConsumable.ModGuid, StringComparison.OrdinalIgnoreCase) && version != LegacySignalFlaresVersion) return true;
+                if (string.Equals(guid, ModConsumable.ModGuid, StringComparison.OrdinalIgnoreCase)) return true;
             }
             return false;
         }
@@ -106,21 +102,14 @@ namespace SailwindCoop.WorldServer
             if (incoming.TryGetValue(ModConsumable.ModGuid, out var row))
             {
                 if (NativeContentAdmission.LiveFlares(row))
-                {
-                    if (!Array.Exists(capabilities ?? Array.Empty<ModCapabilityEntry>(), cap =>
-                        string.Equals(cap?.Guid?.Trim(), ModConsumable.ModGuid, StringComparison.OrdinalIgnoreCase) &&
-                        cap.Version != row.ModVersion)) return true;
-                    detail = "Signal Flares inventory version does not match the live catalog registration.";
-                    return false;
-                }
+                    return true;
                 // Prior visual-only clients may still join worlds without boxed Signal Flares required.
                 if (!requireBoxedFlares && row.SchemaVersion == 1 &&
-                    row.Requirement == ModRequirementPolicy.ClientOptional &&
-                    string.Equals(row.ModVersion, LegacySignalFlaresVersion, StringComparison.Ordinal))
+                    row.Requirement == ModRequirementPolicy.ClientOptional)
                     return true; // An existing WorldCritical pin is always checked by the caller.
             }
             else if (!requireBoxedFlares) return true;
-            detail = $"Signal Flares requires {ModConsumable.SupportedVersions} for boxed items (WorldCritical, schema {ModConsumable.Schema}).";
+            detail = $"Signal Flares requires boxed items (WorldCritical, schema {ModConsumable.Schema}).";
             return false;
         }
 
