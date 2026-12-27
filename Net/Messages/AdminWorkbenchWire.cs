@@ -41,5 +41,23 @@ namespace SailwindCoop.Net
     {
         internal const ushort RequestSubtype = 0x6a90, ReplySubtype = 0x6a91;
         internal const int MaxPayloadBytes = 16 * 1024, MaxActions = 128, MaxMessageBytes = 1024, MaxActionIdBytes = 64;
+        // The first eight bytes are the server-issued workbench epoch namespace,
+        // the other eight are a fresh client nonce. A captured operation cannot
+        // be relabelled with another epoch to re-enter Prepare.
+        internal static Guid NewOperationId(Guid run)
+        {
+            if (run == Guid.Empty) throw new ArgumentException("Operation requires a workbench grant.", nameof(run));
+            byte[] id = Guid.NewGuid().ToByteArray();
+            Array.Copy(run.ToByteArray(), id, 8);
+            return new Guid(id);
+        }
+
+        internal static bool IsOperationForRun(Guid operation, Guid run)
+        {
+            if (operation == Guid.Empty || run == Guid.Empty) return false;
+            byte[] op = operation.ToByteArray(), epoch = run.ToByteArray();
+            for (int i = 0; i < 8; i++) if (op[i] != epoch[i]) return false;
+            return true;
+        }
     }
 }
