@@ -97,6 +97,10 @@ internal static partial class Program
             }
             AdminWorkbenchReply Request(TestUdpClient c,AdminWorkbenchRequest req)
             {
+                // Do not retry a write when the bounded workbench traffic budget is exhausted.
+                var session=host.Sessions.ByNetId[c.AssignedNetId];
+                if(session.AdminWorkbenchBudgetCount>=11)
+                    Wait(()=>host.ClockMs-session.AdminWorkbenchBudgetAtMs>=1000,"workbench traffic budget");
                 req.RequestId=Guid.NewGuid();
                 c.Send(AdminWorkbenchWire.PackRequest(req));
                 AdminWorkbenchReply reply=null;
@@ -169,11 +173,19 @@ internal static partial class Program
                 {
                     var r=db.Items[id];return AdminQuarantineWire.TargetBytes(new AdminQuarantineWire.Target(id,r.ItemRevision,r.LifecycleRevision,restore));
                 }
+                // A4's unrelated canonical receipt must not make an otherwise supported
+                // shore item impossible to hide, nor make a subsequent restore impossible.
+                var unrelated=db.Vessels.Values.First(v=>!v.IsStored&&v.ActiveYardVisitId==Guid.Empty);
+                uint oldGeneration=unrelated.Generation;
+                Mutate(owner,run,"vessels.repair",AdminRosterWire.EncodeTarget(unrelated.VesselId,oldGeneration),out _);
+                Assert(unrelated.Generation==oldGeneration+1&&db.Sidecars.ContainsKey("world_admin_receipts"),"A4 repair really committed an unrelated receipt");
                 Pose(owner);
                 Mutate(owner,run,AdminQuarantineWire.Hide,Target(false),out Guid hiddenOp);
                 uint hiddenRevision=db.Items[id].ItemRevision;
                 Wait(()=>Projection(owner,id,true,hiddenRevision)&&Projection(guest,id,true,hiddenRevision),"both clients get live hide");
                 Assert(AdminQuarantineVault.Contains(db,id)&&AdminQuarantineVault.TryReceipt(db,hiddenOp,out var proofReceipt)&&proofReceipt.Actor==ownerId,"durable hidden item");
+                Mutate(owner,run,"vessels.drain",AdminRosterWire.EncodeTarget(unrelated.VesselId,unrelated.Generation),out _);
+                Assert(unrelated.Generation==oldGeneration+2&&AdminQuarantineVault.Contains(db,id),"A4 drain while A3 vault is active");
                 // An actually invited old 27-only guest cannot enter while a hidden projection exists.
                 var old=New(legacyIdentity,false);Connect(old,"Legacy guest");
                 Wait(()=>old.WasDisconnected,"legacy rejected");

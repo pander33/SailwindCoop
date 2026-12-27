@@ -877,6 +877,8 @@ internal static partial class Program
             Test("Admin quarantine UI retains uncertain operation and original run", TestAdminQuarantineUi);
             Test("Admin quarantine full WorldPack retains vault payload, ID, origin, receipt", () => TestAdminQuarantineFullPack(tempRoot));
             Test("Admin quarantine vault, graph closure, restore, WAL replay and identity", () => TestAdminQuarantineVault(tempRoot));
+            Test("Admin quarantine cross-review with A4 deck generation and incoming moorings", () => TestAdminQuarantineDeckAdmin(tempRoot));
+            Test("Admin quarantine cross-review strict canonical A4 receipt shapes", () => TestAdminQuarantineReceiptShape(tempRoot));
             Test("Admin spawn catalog qualified batch and receipts", () => TestAdminSpawnCatalogAndBatch(tempRoot));
             Test("Admin spawn catalog provider admission and defaults", () => TestAdminSpawnCatalogQualifiedProviders(tempRoot));
             Test("Admin spawn native 1.0.7 measured defaults and exact identity", TestAdminSpawnNativeDefaults107);

@@ -116,6 +116,23 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        // Administrative mutations that would advance an archived deck generation
+        // would irreversibly invalidate exact restoration. Ordinary gameplay is not
+        // gated here. Moves/removals can also advance other hulls whose moorings
+        // target this vessel, so count those archives as affected too.
+        internal static string HullMutationBlock(WorldDatabase db,VesselRecord vessel,string action)
+        {
+            if (vessel==null||!db.Sidecars.ContainsKey(Key)) return "";
+            bool detachesIncoming=action=="recover"||action=="restore"||action=="quarantine"||action=="trash"||action=="purge";
+            var affected=new HashSet<Guid>{vessel.VesselId};
+            if (detachesIncoming)
+                foreach (var other in db.Vessels.Values)
+                    if (other?.Moorings!=null&&other.Moorings.Any(m=>m!=null&&m.IsVesselTarget&&m.TargetBoatIndex==vessel.BoatIndex))
+                        affected.Add(other.VesselId);
+            int count=Read(db).Active.Values.Count(r=>affected.Contains(r.Plan.Source.VesselId));
+            return count==0?"":"Restore "+count+" quarantined item(s) on affected deck(s) first.";
+        }
+
         // Initial LAB adapters cannot assert that an arbitrary sidecar has no references to
         // an item. Fail closed even for an apparently unrelated mod instead of erasing its data.
         internal static bool KnownSidecar(string k)=>k==Key||AdminSpawnLedger.IsReserved(k)||k==DurableWorldLayout.FeatureSidecar||
@@ -133,6 +150,7 @@ namespace SailwindCoop.WorldServer
             reason="Unknown item references in this world's private data.";
             foreach(var kv in db.Sidecars){
                 if(KnownSidecar(kv.Key))continue;
+                if(kv.Key==EconomyEngine.AdminReceiptHistoryKey&&EconomyEngine.IsCanonicalAdminReceiptHistory(kv.Value))continue;
                 if(kv.Key==EmbeddedWorldOrigin.SidecarKey&&EmbeddedWorldOrigin.TryDecode(kv.Value,out var owner)&&owner.WorldId.ToString("N")==db.WorldId&&owner.Epoch==db.WorldEpoch)continue;
                 if(kv.Key==ModStateStore.SidecarKey&&ModStateStore.QuarantineSafeSidecar(kv.Value))continue;
                 if(CoopGuideScrollPolicy.IsReservedSidecar(kv.Key)&&

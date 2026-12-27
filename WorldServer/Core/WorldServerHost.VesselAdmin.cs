@@ -385,6 +385,8 @@ namespace SailwindCoop.WorldServer
             }
 
             var blocked = new List<string>();
+            string quarantineBlock=AdminQuarantineVault.HullMutationBlock(db,vessel,action);
+            if(quarantineBlock.Length!=0) blocked.Add(quarantineBlock);
             if(host!=null && !host._offlineMaintenanceMode && PendingTradeTouchesVessel(db,id))
                 blocked.Add("pending_trade");
             var aboard = new List<string>();

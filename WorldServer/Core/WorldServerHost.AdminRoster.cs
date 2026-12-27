@@ -294,6 +294,8 @@ namespace SailwindCoop.WorldServer
             {
                 if (!Database.Vessels.TryGetValue(t.Id,out var v) || t.Generation!=v.Generation)
                     return Fail("vessel changed or missing");
+                string quarantineBlock=AdminQuarantineVault.HullMutationBlock(Database,v,p.Action.Substring(8));
+                if(quarantineBlock.Length!=0)return Fail(quarantineBlock);
             }
             else if (p.Action=="players.evacuate" || RosterModerationActions.Contains(p.Action))
             {

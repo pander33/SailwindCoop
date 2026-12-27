@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 using UnityEngine;
 
@@ -109,18 +111,69 @@ namespace SailwindCoop.WorldServer
             RecordAdminReceipt(_db, operation, fingerprint);
         }
 
+        internal const string AdminReceiptHistoryKey = "world_admin_receipts";
+        private const int AdminHistoryLimit = 131072;
+        // The largest canonical added row is UUID:spawn/<sha256>/<vessel UUID>/<ushort>\n.
+        private const int AdminHistoryMaxBytes = AdminHistoryLimit + 1 + 143;
+
+        // This legacy sidecar is safe to coexist with the item vault only in its
+        // actual bounded receipt format. Ordinary receipts contain an opaque SHA256;
+        // native spawn receipts name only a vessel UUID and a cloned BOAT index.
+        // Never treat arbitrary content under this reserved key as a harmless receipt.
+        internal static bool IsCanonicalAdminReceiptHistory(byte[] data)
+        {
+            if (data == null || data.Length == 0 || data.Length > AdminHistoryMaxBytes ||
+                data[data.Length-1] != (byte)'\n') return false;
+            foreach (byte value in data)
+                if (value > 127) return false;
+            string[] lines = Encoding.ASCII.GetString(data).Split('\n');
+            var seen = new HashSet<Guid>();
+            for (int i=0;i<lines.Length-1;i++)
+            {
+                string line=lines[i];
+                if (line.Length < 34 || line.Length > 142 || line[32]!=':') return false;
+                string op=line.Substring(0,32);
+                if (!Guid.TryParseExact(op,"N",out var operation)||operation==Guid.Empty||
+                    operation.ToString("N")!=op||!seen.Add(operation)) return false;
+                string receipt=line.Substring(33);
+                if (receipt.StartsWith("spawn/",StringComparison.Ordinal))
+                {
+                    var fields=receipt.Split('/');
+                    if (fields.Length!=4||fields[1].Length!=64||
+                        !Guid.TryParseExact(fields[2],"N",out var vessel)||vessel==Guid.Empty||
+                        vessel.ToString("N")!=fields[2]||
+                        !ushort.TryParse(fields[3],NumberStyles.None,CultureInfo.InvariantCulture,out var boat)||
+                        boat<WorldDatabase.FirstClonedBoatIndex||boat==ushort.MaxValue||
+                        boat.ToString(CultureInfo.InvariantCulture)!=fields[3]) return false;
+                    foreach (char c in fields[1])
+                        if (!(c>='0'&&c<='9'||c>='a'&&c<='f')) return false;
+                }
+                else
+                {
+                    if (receipt.Length!=44) return false;
+                    try
+                    {
+                        byte[] digest=Convert.FromBase64String(receipt);
+                        if (digest.Length!=32||Convert.ToBase64String(digest)!=receipt) return false;
+                    }
+                    catch (FormatException) { return false; }
+                }
+            }
+            return lines.Length>1;
+        }
+
         internal static void RecordAdminReceipt(WorldDatabase db, string operation, string fingerprint)
         {
             if (db == null || string.IsNullOrEmpty(operation)) return;
             // Keep a bounded, checkpointed history even after journal rotation.
             string history = AdminHistory(db);
-            int cut = history.Length > 0 ? history.LastIndexOf('\n', Math.Min(history.Length - 1, 131072)) : -1;
-            db.Sidecars["world_admin_receipts"] = Encoding.UTF8.GetBytes(operation + ":" + (fingerprint ?? "") + "\n" +
+            int cut = history.Length > 0 ? history.LastIndexOf('\n', Math.Min(history.Length - 1, AdminHistoryLimit)) : -1;
+            db.Sidecars[AdminReceiptHistoryKey] = Encoding.UTF8.GetBytes(operation + ":" + (fingerprint ?? "") + "\n" +
                 (cut < 0 ? "" : history.Substring(0, cut + 1)));
         }
 
         private static string AdminHistory(WorldDatabase db) =>
-            db.Sidecars.TryGetValue("world_admin_receipts", out var data) ? Encoding.UTF8.GetString(data) : "";
+            db.Sidecars.TryGetValue(AdminReceiptHistoryKey, out var data) ? Encoding.UTF8.GetString(data) : "";
 
         internal static string FindAdminReceipt(WorldDatabase db, string id)
         {
