@@ -268,7 +268,9 @@ The Dedicated server controls world time and sleep.
 - World time advances on the server's clock.
 - Time is skipped only when **every eligible player lies down** (a paid tavern night counts):
   whoever lies, sleeps, rested or not. Then every screen goes dark and the server fast-forwards the
-  shared world clock: 9 times normal speed at sea, or 18 times when everyone permits a time skip.
+  shared world clock: 4 times normal speed at sea, or 144 times when everyone permits a time skip.
+  At sea the ship sails on at the same rate, so a night asleep covers the distance of a night awake.
+  A full sleep at sea takes about two and a half minutes.
   Everyone recovers, and everyone gets hungry and thirsty at the same rate. One rested player does
   not wake the others: at sea the sleep ends when the whole crew is rested, at a mooring or ashore
   it lasts the usual length. A crew that is already rested skips time only at a mooring or ashore.
@@ -280,7 +282,8 @@ The Dedicated server controls world time and sleep.
   does not get tired, hungry or thirsty, and still counts as asleep, so the shared sleep starts as
   soon as the rest of the crew lies down. Any key gets him up after the first 3 seconds; a player
   who collapsed outside a bed is woken by any key too.
-- A hit that damages his boat, or water coming over its side, wakes a player asleep by himself.
+- A hard hit, dragging over the bottom, or water coming over the side of his boat wakes a player
+  asleep by himself.
 - A tavern night taken alone restores the player but does not skip to the morning.
 - Once the screen is dark, press Escape or use the native bed controls (after about 3 real seconds)
   to leave a shared sleep. World time returns to normal, and the other players continue sleeping
