@@ -19,8 +19,7 @@ internal static partial class Program
         var admin=host.Database.GetOrCreatePlayer(adminIdentity.PlayerId,"Inspector","");
         var guest=host.Database.GetOrCreatePlayer(guestIdentity.PlayerId,"Other","");
         admin.SupportKind=guest.SupportKind=SupportAnchorKind.Shore;admin.SupportPos=guest.SupportPos=pos;
-        host.Database.AddStarterVessel(10,pos+new Vector3(3,0,0));
-        var boat=host.Database.Vessels.Values.First();
+        var boat=host.Database.AddStarterVessel(10,pos+new Vector3(3,0,0));
         var item=new ItemRecord {ItemId=9001,PrefabIndex=166,Placement=ItemPlacementKind.VesselDeck,
             VesselId=boat.VesselId,LocalPos=new Vector3(1,2,3),LifecycleRevision=2,ItemRevision=8,OwnerPlayerId=adminIdentity.PlayerId};
         host.Database.Items.Add(item.ItemId,item);
@@ -84,5 +83,59 @@ internal static partial class Program
         Assert(host.ReadInspectTarget(pk).Code==AdminWorkbenchCode.Ok,"non-player panel read uses same identity resolver");
         Assert(op==unchecked((long)host.Database.LastOperationId)&&rev==host.Database.DomainRevision&&item.ItemRevision==8&&item.LocalPos==new Vector3(1,2,3),
             "queries did not change world or append an operation");
+        // A fresh hull-local player packet is only one leg of a composed real-space pose.
+        // Regress the actual state handler, not a manually set snapshot field.
+        host.Database.Players[g.PlayerId].HasCompletedInitialSpawn=true;
+        host.Database.Players[a.PlayerId].HasCompletedInitialSpawn=true;
+        void Pose(WorldClientSession peer,CoordFrame frame,Vector3 position,ushort hull=0)
+        {
+            SendModWireMsg(host,peer.SessionId,new PlayerStateMsg { NetId=peer.NetId,Frame=frame,
+                BoatIndex=hull,Pos=position,Rot=Quaternion.identity,PoseEpoch=peer.PlayerPoseEpoch,
+                PoseSequence=peer.LastPlayerPoseSequence+1,Tick=host.ClockMs+100L });
+        }
+        Pose(a,CoordFrame.World,pos); Pose(g,CoordFrame.World,pos);
+        host.Tick(host.ClockMs+6500L);
+        Pose(g,CoordFrame.World,pos);
+        Assert(g.HasMirrorPose&&g.MirrorPoseVessel==Guid.Empty,"fresh shore pose accepted");
+        var shoreSnapshot=host.ReadInspectTarget(pk,a);
+        Assert(shoreSnapshot.Code==AdminWorkbenchCode.Ok&&AdminInspectWire.TryRead(shoreSnapshot.Payload,out var shore)&&
+            shore.AgeBasis==InspectAgeBasis.Receipt&&shore.Writer==gn&&shore.Producer==gn,
+            "direct shore pose retains the observed player receipt and writer");
+
+        Pose(g,CoordFrame.Boat,new Vector3(1,2,3),boat.BoatIndex);
+        Assert(g.HasMirrorPose&&g.MirrorPoseVessel==boat.VesselId&&g.AboardBoatIndex==boat.BoatIndex,
+            "fresh hull-local pose was accepted by real reducer: boat="+boat.BoatIndex+" actual="+g.AboardBoatIndex+" distance="+(boat.RealPos-g.Routing.RealPos).magnitude+" mirror="+g.MirrorPoseVessel+" stage="+g.Stage+" guard="+g.PendingTeleportGuardUntilMs);
+        void RequireComposed(string phase)
+        {
+            var answer=host.ReadInspectTarget(pk,a);
+            Assert(answer.Code==AdminWorkbenchCode.Ok&&AdminInspectWire.TryRead(answer.Payload,out var composed)&&
+                composed.Frame==InspectFrame.Real&&composed.Source==AdminObservationSource.LastKnown&&
+                composed.AgeMs==-1&&composed.AgeBasis==InspectAgeBasis.Unknown&&composed.Writer==0&&composed.Producer==0&&
+                composed.Target.VesselId==boat.VesselId&&composed.Target.Generation==boat.Generation&&composed.Target.BoatIndex==boat.BoatIndex,
+                phase+": fresh player receipt must not certify composed world pose/producer");
+        }
+        RequireComposed("missing vessel motion");
+        host.StepClustering(host.ClockMs+6500L,true);
+        var owner=host.Clusterer.CurrentBubbles.Values.Single(x=>x.SimulatedBoatIndices.Contains(boat.BoatIndex));
+        uint leader=host.Sessions.ByNetId[owner.LeaderNetId].SessionId;
+        Vector3 start=boat.RealPos;
+        void Far(long tick,Vector3 position)
+        {
+            SendModWireMsg(host,leader,new FarBoatStateMsg { BoatIndex=boat.BoatIndex,Generation=boat.Generation,
+                Tick=tick,RealPos=position,Rot=Quaternion.identity });
+            Assert(boat.RealPos==position,"real vessel motion accepted by reducer");
+        }
+        Far(1,start+new Vector3(1,0,0)); // deliberately old producer timestamp
+        Pose(g,CoordFrame.Boat,new Vector3(1,2,3),boat.BoatIndex);
+        RequireComposed("stale vessel motion");
+        Vector3 before=g.Routing.RealPos;
+        Far(host.ClockMs+6500L,start+new Vector3(2,0,0));
+        Assert(g.Routing.RealPos!=before,"fresh vessel motion recomposed routing without a new player packet");
+        RequireComposed("current vessel motion is still composed, without a shared receipt clock");
+        Pose(g,CoordFrame.World,pos);
+        var disembarked=host.ReadInspectTarget(pk,a);
+        Assert(disembarked.Code==AdminWorkbenchCode.Ok&&AdminInspectWire.TryRead(disembarked.Payload,out var direct)&&
+            direct.AgeBasis==InspectAgeBasis.Receipt&&direct.Writer==gn,"return to shore restores direct witness");
+
     }
 }

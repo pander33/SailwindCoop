@@ -35,14 +35,26 @@ namespace SailwindCoop.WorldServer
                     Clusterer.CurrentBubbles.TryGetValue(p.Routing.BubbleId,out bubble);
                     bool pose=p.HasMirrorPose && p.MirrorPoseAt<=stamp && p.MirrorPoseBubble==p.Routing.BubbleId &&
                         p.MirrorPoseEpoch==p.Routing.BubbleEpoch;
-                    if(pose) {s.AgeMs=stamp-p.MirrorPoseAt;s.AgeBasis=InspectAgeBasis.Receipt;s.Producer=p.NetId;}
-                    s.Writer=p.NetId; s.Name=AdminObservationWire.BoundName(p.PlayerName);
+                    // A player's deck-local input and the vessel body pose are separate
+                    // streams. Routing.RealPos is composed from both and may be updated
+                    // by a vessel packet without a new player packet. A player receipt
+                    // does not certify that composed world position, even on a live boat.
+                    bool composed=p.AboardBoatIndex!=0||p.MirrorPoseVessel!=Guid.Empty||
+                        Database.Players.TryGetValue(p.PlayerId,out var support)&&support.SupportKind==SupportAnchorKind.Vessel;
+                    VesselRecord supportVessel=null;
+                    if(composed&&pose&&p.MirrorPoseVessel!=Guid.Empty&&
+                        Database.Vessels.TryGetValue(p.MirrorPoseVessel,out var exactHull)&&!exactHull.IsStored&&
+                        exactHull.BoatIndex==p.AboardBoatIndex&&exactHull.Generation==p.MirrorPoseGeneration)
+                        supportVessel=exactHull;
+                    if(pose&&!composed) {s.AgeMs=stamp-p.MirrorPoseAt;s.AgeBasis=InspectAgeBasis.Receipt;s.Producer=p.NetId;}
+                    s.Writer=composed?0u:p.NetId; s.Name=AdminObservationWire.BoundName(p.PlayerName);
                     s.Frame=InspectFrame.Real; InspectPosition(s,p.Routing.RealPos);
                     s.PingMs=p.HasPingSample?p.PingMs:-1;
                     s.Target=new AdminTargetRef(target.Kind,target.WorldId,target.WorldEpoch,id:p.PlayerId,numericId:p.NetId,
-                        bubbleId:p.Routing.BubbleId,bubbleEpoch:p.Routing.BubbleEpoch,
+                        vesselId:supportVessel?.VesselId??Guid.Empty,boatIndex:supportVessel?.BoatIndex??0,
+                        generation:supportVessel?.Generation??0,bubbleId:p.Routing.BubbleId,bubbleEpoch:p.Routing.BubbleEpoch,
                         leaderNetId:bubble?.LeaderNetId??0,poseEpoch:p.PlayerPoseEpoch);
-                    if(pose&&s.AgeMs<=5000&&bubble!=null&&bubble.BubbleEpoch==p.Routing.BubbleEpoch)
+                    if(!composed&&pose&&s.AgeMs<=5000&&bubble!=null&&bubble.BubbleEpoch==p.Routing.BubbleEpoch)
                         s.Source=InspectSource(viewer,bubble);
                     break;
                 case AdminTargetKind.Vessel:

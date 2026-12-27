@@ -165,7 +165,7 @@ namespace SailwindCoop.Runtime
                 t.Kind==AdminTargetKind.Player?"Player #"+t.NumericId:"Bubble #"+t.BubbleId;
             string authority="Bubble "+t.BubbleId+"/"+t.BubbleEpoch+" leader "+t.LeaderNetId+
                 (d.Handover?" | handover":d.Writer!=0?" | writer "+d.Writer:" | writer unknown");
-            string frame=d.Frame==InspectFrame.None?"Position unavailable":d.Frame+" "+InspectXYZ(d.X,d.Y,d.Z);
+            string frame=d.Frame==InspectFrame.None?"Position unavailable":(t.Kind==AdminTargetKind.Player&&d.Writer==0?"Last known composed "+d.Frame:d.Frame.ToString())+" "+InspectXYZ(d.X,d.Y,d.Z);
             return (string.IsNullOrEmpty(d.Name)?identity:CleanObserveName(d.Name)+" / "+identity)+"\n"+authority+"\nServer "+frame+"\n"+
                 (d.AgeMs<0?"Pose age unavailable":(d.AgeBasis+" age "+(d.AgeMs/1000f).ToString("0.0",CultureInfo.InvariantCulture)+"s"+(d.AgeMs>5000?" stale":"")))+
                 "\n"+_inspectLocal+"\n"+(t.Kind==AdminTargetKind.Bubble?
@@ -236,7 +236,7 @@ namespace SailwindCoop.Runtime
                 "\nRevision "+t.Revision+" / lifecycle "+t.LifecycleRevision+" / pose epoch "+t.PoseEpoch+
                 "\nServer source "+s.Source+" / frame "+s.Frame+" / age ms "+s.AgeMs+" / "+s.AgeBasis+
                 "\nServer "+(s.Frame==InspectFrame.None?"unavailable":InspectXYZ(s.X,s.Y,s.Z))+
-                "\n"+local+"\nLeader writer current: "+(s.Writer!=0)+"; handover: "+s.Handover+
+                "\n"+local+"\n"+(t.Kind==AdminTargetKind.Player&&s.Writer==0?"Composed world pose: no shared receipt or single producer.":"Writer known: "+(s.Writer!=0))+"; handover: "+s.Handover+
                 "\nRemote leader independent pose: unavailable; server is last accepted record."+
                 "\nReader RTT "+rtt+"; timely probes checked "+probe.Checked+", unanswered "+probe.Unanswered+
                 " (not UDP loss). Server RTT "+(s.PingMs<0?"unavailable":s.PingMs+" ms")+
