@@ -882,6 +882,10 @@ internal static partial class Program
             Test("Admin quarantine vault, graph closure, restore, WAL replay and identity", () => TestAdminQuarantineVault(tempRoot));
             Test("Admin quarantine cross-review with A4 deck generation and incoming moorings", () => TestAdminQuarantineDeckAdmin(tempRoot));
             Test("Admin quarantine cross-review strict canonical A4 receipt shapes", () => TestAdminQuarantineReceiptShape(tempRoot));
+            Test("Admin LAB presets capability is private and read-only", () => TestAdminLabPresetsCapability(tempRoot));
+            Test("Admin LAB presets bounds and shore preview", TestAdminLabPresetsInputAndPreview);
+            Test("Admin LAB presets reset uses fresh private identities", () => TestAdminLabPresetsFreshRuns(tempRoot));
+            Test("Admin LAB presets canonical single-confirm spawn", () => TestAdminLabPresetsCanonicalSpawn(tempRoot));
             Test("Admin spawn catalog qualified batch and receipts", () => TestAdminSpawnCatalogAndBatch(tempRoot));
             Test("Admin spawn catalog provider admission and defaults", () => TestAdminSpawnCatalogQualifiedProviders(tempRoot));
             Test("Admin spawn native 1.0.7 measured defaults and exact identity", TestAdminSpawnNativeDefaults107);
