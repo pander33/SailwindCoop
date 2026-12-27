@@ -82,7 +82,8 @@ namespace SailwindCoop.Sync
             if (good == null || save == null || save.instanceId != id || save.prefabIndex != prefab) return false;
             int nativeSlot = good.GetMissionIndex();
             bool known = ItemOwnership.TryMissionAttribution(id, out int savedSlot, out bool local);
-            if (!_cargoProjection.CanPresentMission(id, prefab, nativeSlot, known, savedSlot, local,
+            bool publicCargo = ItemOwnership.IsExplicitPublicMissionCargo(id);
+            if (!_cargoProjection.CanPresentMission(id, prefab, nativeSlot, known, savedSlot, local, publicCargo,
                 ded.SupportsCanonicalMissionAcceptV1, _freightIds, _serverBase, out MissionEntry accepted)) return false;
 
             var missions = PlayerMissions.missions;

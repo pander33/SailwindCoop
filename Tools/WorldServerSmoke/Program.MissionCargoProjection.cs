@@ -92,14 +92,14 @@ internal static partial class Program
         var journal = new[] { accepted };
 
         bool Visible(int id, bool known = true, int saved = 1, bool local = true, int slot = 1,
-            int prefab = salt, bool canonical = true) => projection.CanPresentMission(id, prefab, slot, known, saved,
-                local, canonical, versions, journal, out _);
+            int prefab = salt, bool canonical = true, bool publicCargo = false) => projection.CanPresentMission(id, prefab, slot, known, saved,
+                local, publicCargo, canonical, versions, journal, out _);
 
         Assert(!Visible(own), "bound canonical cargo must wait for its exact membership");
         var items = new uint[5][];
         items[1] = new[] { (uint)own };
         projection.Update(new Guid[5], versions, items);
-        Assert(Visible(own) && projection.CanPresentMission(own, salt, 1, true, 1, true, true, versions, journal,
+        Assert(Visible(own) && projection.CanPresentMission(own, salt, 1, true, 1, true, false, true, versions, journal,
             out var row) && row.DestinationPort == 4 && row.DueDay == 8,
             "a known own instance gets only its current journal route and date");
         Assert(!Visible(own, known: false) && !Visible(own, local: false) && !Visible(own, saved: -1) &&
@@ -111,7 +111,7 @@ internal static partial class Program
         accepted.DeliveredGoods = 1;
         accepted.DueDay = 9;
         journal[0] = accepted;
-        Assert(Visible(own) && projection.CanPresentMission(own, salt, 1, true, 1, true, true, versions, journal,
+        Assert(Visible(own) && projection.CanPresentMission(own, salt, 1, true, 1, true, false, true, versions, journal,
             out var changed) && changed.DueDay == 9, "a partial delivery or date update uses the new journal");
         items = new uint[5][];
         items[1] = Array.Empty<uint>();
@@ -143,6 +143,22 @@ internal static partial class Program
         versions = new Guid[5];
         Assert(Visible(own) && !Visible(own, known: false),
             "explicit positively attributed unbound legacy cargo still uses its actual current journal");
+        // T10 carryover can retain a mission index while discarding its owner.
+        // Another crew may occupy the same numeric slot with the same prefab.
+        Assert(!Visible(own, publicCargo: true) && !Visible(own, publicCargo: true, canonical: false),
+            "ownerless Public cargo has no claim on either crew's unbound journal");
+        accepted.DestinationPort = 21;
+        journal[0] = accepted;
+        Assert(!Visible(own, publicCargo: true) && Visible(own),
+            "two crews with the same unbound slot cannot borrow a route from public cargo");
+        versions[1] = Guid.NewGuid();
+        Assert(!Visible(own, publicCargo: true), "canonical generation alone is insufficient without exact item proof");
+        items = new uint[5][];
+        items[1] = new[] { (uint)replacement };
+        projection.Update(new Guid[5], versions, items);
+        Assert(!Visible(own, publicCargo: true) && Visible(replacement, publicCargo: true) &&
+            !Visible(replacement, publicCargo: true, canonical: false),
+            "Public cargo needs the actual current canonical ID, not a local unbound slot or legacy hint");
     }
 
     private static void TestClosedLegacyMissionCargo(string root)

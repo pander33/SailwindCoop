@@ -36,6 +36,8 @@ internal static partial class Program
                 Calls(proof, "get_FreightProjectionPending") && Calls(proof, "IsTombstoned") && !Calls(proof, "RegisterToMission") &&
                 !Calls(proof, "Send") && !Calls(proof, "UpdateLookText"),
                 "formatting is read-only and uses authoritative item/crew/journal identity");
+            Assert(Calls(proof, "IsExplicitPublicMissionCargo"),
+                "ownerless public legacy cargo needs distinct proof before it can acquire this crew's route");
         }
     }
     private static void VerifySaltMissionTextFormatting()

@@ -47,12 +47,16 @@ namespace SailwindCoop.Sync
         // Presentation must use both a real local ownership row and the current
         // authenticated journal, not a serialized prefab slot or recycled slot.
         internal bool CanPresentMission(int itemId, int prefab, int nativeSlot, bool known, int savedSlot,
-            bool local, bool canonical, Guid[] generations, MissionEntry[] journal, out MissionEntry accepted)
+            bool local, bool publicCargo, bool canonical, Guid[] generations, MissionEntry[] journal, out MissionEntry accepted)
         {
             accepted = default;
             if (!known || !local || itemId <= 0 || nativeSlot < 0 || generations == null || nativeSlot >= generations.Length ||
                 nativeSlot != savedSlot || journal == null) return false;
             if (canonical && generations[nativeSlot] != Guid.Empty && !HasExactItems) return false;
+            // Imported ownerless Public cargo is not evidence that this crew owns
+            // a reused native journal slot. Only exact canonical membership can
+            // prove that relation; ordinary gameplay maintains its legacy policy.
+            if (publicCargo && (!canonical || generations[nativeSlot] == Guid.Empty || !HasExactItems)) return false;
             if (ResolveSlot(itemId, -1, known, savedSlot, local, false, generations) != nativeSlot) return false;
             foreach (var row in journal)
             {
