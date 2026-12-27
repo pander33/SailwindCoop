@@ -74,8 +74,7 @@ namespace SailwindCoop.WorldServer
                     string kind=productUnit ? "unit" : "product";
                     string reason = !pinned ? "World content is not pinned." :
                         admitted == null || !admitted(registration.ModId) ? "Exact provider registration is not admitted for every current peer." :
-                        product.StarterBelt ? "Starter entitlement cannot be bypassed." :
-                        !product.Mod.Offers.Values.Any(o=>o.Product==product) ? "No approved offer provides a qualified initial state." :
+                        !product.StarterBelt && !product.Mod.Offers.Values.Any(o=>o.Product==product) ? "No approved offer provides a qualified initial state." :
                         productUnit && product.Kind!=WorldContentCatalog.ProductKind.ConsumableBox ? "Unsupported secondary native template." :
                         product.Kind==WorldContentCatalog.ProductKind.SingleItem && product.Capacity!=1 ? "Single item state is not qualified." : "";
                     rows.Add(new AdminSpawnCatalogEntry {
