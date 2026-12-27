@@ -198,6 +198,11 @@ namespace SailwindCoop.WorldServer
                     actor.MirrorPoseGeneration!=vessel.Generation||vessel.AssignedBubbleId!=actor.Routing.BubbleId||
                     vessel.SimState!=VesselSimState.Simulated||Handovers.HasActiveHandover(vessel.BoatIndex)||
                     IsDeckAuthorityPending(vessel.BoatIndex))return false;
+                // MirrorPose and player.SupportPos above are hull-local. Every item
+                // position used by spawn, quarantine and restore is saveable-body-local.
+                reason="The vessel's item coordinate frame is not known.";
+                if(!WorldPortCatalog.ConvertHullLocalToBodyLocal(vessel.PrefabIndex,actor.MirrorPose,Quaternion.identity,
+                    out anchor,out _)||!EconomyEngine.ValidSpawnPosition(anchor))return false;
             }
             else
             {

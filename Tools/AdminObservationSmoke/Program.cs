@@ -124,6 +124,7 @@ internal static partial class Program
         if(args.Length==2){
             Test("native 1.0.7 hook signatures and controller field",()=>TestNativeSignatures(args[0]));
             Test("compiled observer isolated from gameplay authority and voice/pose source",()=>TestPluginBoundaries(args[1]));
+            Test("editor projects and attests the same saveable body frame",()=>TestEditorDeckFrame(args[1]));
         }
         Console.WriteLine("Passed: " + passed + ", Failed: " + failed); return failed==0 ? 0 : 1;
     }

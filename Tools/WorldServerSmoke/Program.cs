@@ -879,6 +879,7 @@ internal static partial class Program
             Test("Certified LAB UDP admin spawn quarantine restore and stopped-pack fence", () => TestAdminQuarantineLabUdp(tempRoot));
             Test("Admin quarantine live, negotiated clients, same-ID restoration, reconnect barrier", () => TestAdminQuarantineLive(tempRoot));
             Test("Admin object editor restore-at-position", () => TestAdminObjectEdit(tempRoot));
+            Test("Admin object editor nonidentity dhow deck frames", () => TestAdminEditorDeckFrames(tempRoot));
             Test("Admin quarantine UI retains uncertain operation and original run", TestAdminQuarantineUi);
             Test("Admin quarantine full WorldPack retains vault payload, ID, origin, receipt", () => TestAdminQuarantineFullPack(tempRoot));
             Test("Admin quarantine vault, graph closure, restore, WAL replay and identity", () => TestAdminQuarantineVault(tempRoot));

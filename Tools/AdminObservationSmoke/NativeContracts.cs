@@ -25,6 +25,35 @@ internal static partial class Program
             Assert(inputPointer.Fields.Any(f=>f.Name=="clickedButton")&&inputPointer.Fields.Any(f=>f.Name=="stickyClickedButton"));
         }
     }
+    // Do not require a second Sailwind process for this wiring contract. The
+    // headless nonidentity dhow test exercises the corresponding numeric frame.
+    private static void TestEditorDeckFrame(string dll)
+    {
+        using var plugin=AssemblyDefinition.ReadAssembly(dll);
+        var menu=plugin.MainModule.Types.Single(t=>t.Name=="GameMenuUI");
+        var pose=menu.Methods.Single(m=>m.Name=="EditorWorldPose");
+        var surface=menu.Methods.Single(m=>m.Name=="TryEditorSurface");
+        Mono.Cecil.Cil.Instruction Call(MethodDefinition m,string name)=>
+            m.Body.Instructions.Single(i=>i.Operand is MethodReference r&&r.Name==name);
+        // Trace the compiling C# body's receiver on these four transform calls;
+        // merely containing a rigidbody comparison does not fix a hull-space ray.
+        bool HasReceiver(Mono.Cecil.Cil.Instruction call,object expected)
+        {
+            for(var i=call.Previous;i!=null;i=i.Previous){
+                if(i.Operand is MethodReference r&&r.DeclaringType.Name!="RaycastHit")break;
+                if(i.Operand==expected)return true;
+                if(i.OpCode.FlowControl!=Mono.Cecil.Cil.FlowControl.Next&&i.OpCode.FlowControl!=Mono.Cecil.Cil.FlowControl.Call)break;
+            }
+            return false;
+        }
+        var bodyOut=pose.Parameters.Single(p=>p.Name=="body"&&p.IsOut);
+        Assert(Call(pose,"FindBody").Operand is MethodReference find&&find.DeclaringType.Name=="BoatSync");
+        Assert(HasReceiver(Call(pose,"TransformPoint"),bodyOut)&&HasReceiver(Call(pose,"get_rotation"),bodyOut));
+        var bodyLocal=Call(surface,"EditorWorldPose").Previous.Operand as Mono.Cecil.Cil.VariableDefinition;
+        Assert(bodyLocal!=null&&HasReceiver(Call(surface,"InverseTransformPoint"),bodyLocal)&&
+            HasReceiver(Call(surface,"InverseTransformDirection"),bodyLocal));
+    }
+
     private static void TestPluginBoundaries(string dll)
     {
         using(var plugin=AssemblyDefinition.ReadAssembly(dll))

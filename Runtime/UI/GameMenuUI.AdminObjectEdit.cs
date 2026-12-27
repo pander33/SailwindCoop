@@ -191,7 +191,7 @@ namespace SailwindCoop.Runtime
         private string BuildObjectEditor(List<Entry> rows,out Entry primary)
         {
             primary=default;PollEditor();bool idle=_editPending==Guid.Empty;
-            if(_editGhost!=null){ if(!_editSource.HasValue||!EditorWorldPose(_editSource.Value.Target,_editPosition,_editRotation,out var gp,out var gr,out _))ClearEditorGhost(); else{_editGhost.transform.position=gp;_editGhost.transform.rotation=gr;} }
+            if(_editGhost!=null){ if(!_editSource.HasValue||!EditorWorldPose(_editSource.Value.Target,_editPosition,_editRotation,out var gp,out var gr,out _,out _))ClearEditorGhost(); else{_editGhost.transform.position=gp;_editGhost.transform.rotation=gr;} }
             if(AdminTypedText!=null)return "Enter exact test item ID:\n"+AdminTypedText;
             if(EditorReceipt is EditorPendingReceipt receipt)
             {
@@ -235,14 +235,20 @@ namespace SailwindCoop.Runtime
             primary=AdminEntry("Preview restore at pose",AdminObjectEditWire.Move,()=>PrepareEditor(AdminObjectEditWire.Move),idle);
             return "Restore #"+id+" at "+SpawnPositionText(_editPosition)+". Same ID, no restart. Current leader only.\n"+_editMessage;
         }
-        private bool EditorWorldPose(AdminTargetRef t,Vector3 p,Quaternion q,out Vector3 position,out Quaternion rotation,out Transform hull)
+        private bool EditorWorldPose(AdminTargetRef t,Vector3 p,Quaternion q,out Vector3 position,out Quaternion rotation,out Transform hull,out Transform body)
         {
-            hull=null;position=p;rotation=q;
+            hull=null;body=null;position=p;rotation=q;
             if(!CoordSpace.Ready||CoordSpace.ShiftingThisFrame)return false;
             if(t.VesselId==Guid.Empty){position=CoordSpace.RealToLocal(p);return true;}
             if(!_coop.Dedicated.Bubbles.TryGetKnownVesselState(t.BoatIndex,out var v)||v==null||v.VesselId!=t.VesselId||v.Generation!=t.Generation)return false;
-            hull=BoatLocator.FindByIndex(t.BoatIndex);if(hull==null)return false;
-            position=hull.TransformPoint(p);rotation=hull.rotation*q;return true;
+            hull=BoatLocator.FindByIndex(t.BoatIndex);
+            if(hull==null)return false;
+            var rigidbody=BoatSync.FindBody(hull);
+            if(rigidbody==null)return false;
+            body=rigidbody.transform;
+            // Canonical ItemRecord and restore manifests are saveable-body-local,
+            // not hull-local like player support poses. Keep the two distinct.
+            position=body.TransformPoint(p);rotation=body.rotation*q;return true;
         }
         // Bound the actual qualified native template without instantiating it.
         // Include disabled non-trigger colliders conservatively, and decline unknown shapes.
@@ -278,8 +284,8 @@ namespace SailwindCoop.Runtime
         {
             support=0;hitPoint=hitNormal=default;
             if(!SessionGateway.IsBubbleLeader()||!TryEditorTemplateBounds(target.PrefabIndex,out var box)||
-                !EditorWorldPose(target,p,proposedRotation,out var point,out var rotation,out var hull))return false;
-            var up=hull==null?Vector3.up:hull.up;
+                !EditorWorldPose(target,p,proposedRotation,out var point,out var rotation,out var hull,out var body))return false;
+            var up=body==null?Vector3.up:body.up;
             var center=point+rotation*box.center;var half=box.extents+Vector3.one*.015f;
             float vertical=Mathf.Abs(Vector3.Dot(rotation*Vector3.right,up))*half.x+
                 Mathf.Abs(Vector3.Dot(rotation*Vector3.up,up))*half.y+Mathf.Abs(Vector3.Dot(rotation*Vector3.forward,up))*half.z;
@@ -289,9 +295,8 @@ namespace SailwindCoop.Runtime
             if(hit.collider.GetComponentInParent<NPCAnimations>()!=null||hit.collider.GetComponentInParent<NPCBoatController>()!=null||
                 hit.collider.GetComponentInParent<OVRPlayerController>()!=null)return false;
             if(hull!=null){
-                var body=_coop.Boats.TryGetBoatBodyTransform(target.BoatIndex);
                 if(!hit.collider.transform.IsChildOf(hull)||body==null||hit.collider.attachedRigidbody==null||hit.collider.attachedRigidbody.transform!=body)return false;
-                support=2;hitPoint=hull.InverseTransformPoint(hit.point);hitNormal=hull.InverseTransformDirection(hit.normal).normalized;
+                support=2;hitPoint=body.InverseTransformPoint(hit.point);hitNormal=body.InverseTransformDirection(hit.normal).normalized;
             }else{
                 if(hit.collider.attachedRigidbody!=null||!(hit.collider is TerrainCollider)&&!hit.collider.gameObject.isStatic||
                     BoatLocator.FindAllBoats().Any(b=>b!=null&&hit.collider.transform.IsChildOf(b)))return false;
@@ -307,7 +312,7 @@ namespace SailwindCoop.Runtime
         }
         private void ShowEditorGhost()
         {
-            ClearEditorGhost();if(!_editSource.HasValue||!TryEditorTemplateBounds(_editSource.Value.Target.PrefabIndex,out var bounds)||!EditorWorldPose(_editSource.Value.Target,_editPosition,_editRotation,out var p,out var q,out var hull))return;
+            ClearEditorGhost();if(!_editSource.HasValue||!TryEditorTemplateBounds(_editSource.Value.Target.PrefabIndex,out var bounds)||!EditorWorldPose(_editSource.Value.Target,_editPosition,_editRotation,out var p,out var q,out _,out _))return;
             var shader=Shader.Find("Sprites/Default");if(shader==null)return;
             _editGhost=new GameObject("Admin placement preview"){hideFlags=HideFlags.DontSave};
             _editGhost.transform.position=p;_editGhost.transform.rotation=q;
