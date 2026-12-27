@@ -12,6 +12,9 @@ namespace SailwindCoop.Runtime
         private AdminEnvironmentState _adminEnv;
         private AdminWeatherSnapshot _adminWeather;
         private float _adminWeatherAt;
+        private Guid _adminWeatherRun;
+        private AdminWeatherScope _adminWeatherQueryScope,_adminWeatherIntentScope;
+        private bool _adminWeatherScopeChanged;
         private AdminDiagnosticSnapshot _adminDiag;
         private AdminWorkbenchRequest _adminEnvPending;
         private AdminWorkbenchReply _adminEnvPreview;
@@ -51,6 +54,7 @@ namespace SailwindCoop.Runtime
             // outcome are retained in the process-local world/actor receipt book.
             _adminEnv = null; _adminWeather = null; _adminDiag = null; _adminEnvPending = null; _adminEnvPreview = null;
             _adminEnvPendingScope = default; _adminEnvReceiptReview = false;
+            _adminWeatherQueryScope=_adminWeatherIntentScope=default; _adminWeatherScopeChanged=false; _adminWeatherRun=Guid.Empty;
             _adminEnvMessage = ""; _adminDiagRun = Guid.Empty; _adminDiagPage = 0; _adminDiagMarkPage = 0; _adminDiagMarks = false; _adminDiagChooseMark = false;
         }
 
@@ -102,7 +106,11 @@ namespace SailwindCoop.Runtime
             // Opening a different A5 page must show an unresolved receipt first.
             if (CurrentAdminEnvironmentReceipt() != null && !_adminEnvReceiptReview) return;
             // In the review page, a failed refresh must not masquerade as a fresh sample.
-            if (action == AdminWeatherWire.Read) _adminWeather = null;
+            if (action == AdminWeatherWire.Read)
+            {
+                _adminWeather=null; _adminWeatherScopeChanged=false;
+                _adminWeatherQueryScope=CurrentWeatherScope();
+            }
             if (_adminEnvReceiptReview)
             {
                 if (action == "env.status") _adminEnv = null;
@@ -113,8 +121,38 @@ namespace SailwindCoop.Runtime
                 _adminEnvMessage = "Read unavailable. Inspect the world or check access.";
         }
 
+        private AdminWeatherScope CurrentWeatherScope()
+        {
+            var a=_coop.Authority; var s=_coop.Dedicated;
+            return s!=null && s.HasPublishedWorldSession && s.IsConnected && a?.HasBubbleAssignment==true ?
+                new AdminWeatherScope(a.ActiveBubbleId,a.ActiveBubbleEpoch,a.LeaderNetId) : default;
+        }
+
+        private bool WeatherScopeMatches(AdminWeatherScope scope) =>
+            scope.Valid && scope.Equals(CurrentWeatherScope());
+
+        private bool WeatherCanPrepare(AdminWeatherSnapshot report) =>
+            report!=null && ReferenceEquals(report,_adminWeather) && WeatherScopeMatches(report.Scope) &&
+            _adminWeatherRun==_coop.Dedicated?.AdminWorkbench.Grant?.RunId && report.VerifiedStormAvailable && AdminWeatherScope.Fresh(report.EnvironmentAgeMs,_adminWeatherAt,Time.unscaledTime);
+
+        private void PrepareAdminWeather(AdminWeatherSnapshot report,string action,byte preset=0)
+        {
+            // A native click can execute after the page was rendered. Recheck
+            // the actual grant as well as the report the operator saw.
+            if(!WeatherCanPrepare(report))
+            {
+                _adminWeatherScopeChanged=report!=null && !WeatherScopeMatches(report.Scope);
+                _adminEnvMessage=_adminWeatherScopeChanged?"Weather scope changed, refresh.":"Weather report no longer fresh; refresh.";
+                Refresh(); return;
+            }
+            _adminWeatherIntentScope=report.Scope;
+            PrepareAdminEnvironment(action,AdminWeatherWire.Intent(report.Scope,preset));
+        }
+
         private void PrepareAdminEnvironment(string action, byte[] payload = null)
         {
+            if(AdminWeatherWire.IsNativeAction(action) && !WeatherScopeMatches(_adminWeatherIntentScope))
+            { _adminEnvMessage="Weather scope changed, refresh."; Refresh(); return; }
             var scope = AdminEnvironmentScope();
             if (_adminEnvFenceBroken || !_adminEnvReceipts.CanSubmit(scope))
             {
@@ -136,13 +174,16 @@ namespace SailwindCoop.Runtime
             var scope = AdminEnvironmentScope();
             if (preview == null || _adminEnvFenceBroken || !_adminEnvReceipts.CanSubmit(scope)) return;
             _adminEnvPreview = null;
+            if(AdminWeatherWire.IsNativeAction(preview.ActionId) && !WeatherScopeMatches(_adminWeatherIntentScope))
+            { _adminEnvMessage="Weather scope changed, refresh."; Refresh(); return; }
             var req = new AdminWorkbenchRequest { ActionId = preview.ActionId, Phase = AdminWorkbenchPhase.Apply,
                 OperationId = preview.OperationId, RunId = preview.RunId, PreviewId = preview.PreviewId };
             if (SendAdminEnvironment(req))
             {
                 // Both calls occur on Unity's main thread with the same already validated scope.
                 // A failed receipt admission must fail closed even if Apply reached the wire.
-                if (!_adminEnvReceipts.RecordSent(scope, req.RunId, req.OperationId, req.ActionId))
+                if (!_adminEnvReceipts.RecordSent(scope, req.RunId, req.OperationId, req.ActionId,
+                    _adminWeatherIntentScope,req.PreviewId,_adminEnvSentAt))
                 {
                     _adminEnvFenceBroken = true;
                     _adminEnvMessage = "Submitted operation could not be tracked. Inspect the world before restarting.";
@@ -180,7 +221,7 @@ namespace SailwindCoop.Runtime
                     _adminEnvMessage = submitted
                         ? "Outcome unknown. Check original receipt; do not repeat." : "Request timed out. Nothing was confirmed.";
                     if (req.Phase == AdminWorkbenchPhase.Apply)
-                        _adminEnvReceipts.RecordOutcome(scope, req.RunId, req.OperationId, req.ActionId, _adminEnvMessage);
+                        _adminEnvReceipts.RecordOutcome(scope, req.RunId, req.OperationId, req.ActionId, _adminEnvMessage,reply);
                 }
                 return;
             }
@@ -192,16 +233,28 @@ namespace SailwindCoop.Runtime
                 reply.OperationId != req.OperationId)
             { _adminEnvMessage = "Mismatched reply. Inspect state before retrying."; return; }
             if (AdminEnvironmentWire.TryReadEnvironment(reply.Payload, out var env)) _adminEnv = env;
-            if (reply.ActionId == AdminWeatherWire.Read && AdminWeatherWire.TryDecode(reply.Payload, out var weather))
-            { _adminWeather = weather; _adminWeatherAt = Time.unscaledTime; }
+            if (reply.ActionId == AdminWeatherWire.Read)
+            {
+                _adminWeather=null;
+                if(reply.Code==AdminWorkbenchCode.Ok && AdminWeatherWire.TryDecode(reply.Payload,out var weather))
+                {
+                    if(weather.Scope.Equals(_adminWeatherQueryScope) && weather.Scope.Equals(CurrentWeatherScope()))
+                    { _adminWeather=weather; _adminWeatherAt=_adminEnvSentAt; _adminWeatherRun=reply.RunId; _adminWeatherScopeChanged=false; }
+                    else _adminWeatherScopeChanged=true;
+                }
+            }
             if (reply.ActionId == "diag.snapshot" && AdminEnvironmentWire.TryReadDiagnostic(reply.Payload, out var diag))
             { _adminDiag = diag; _adminDiagRun = reply.RunId; _adminDiagReceivedAt = Time.unscaledTime; }
             if (reply.Code == AdminWorkbenchCode.Prepared && req.Phase == AdminWorkbenchPhase.Prepare && reply.PreviewId != Guid.Empty)
-            { _adminEnvPreview = reply; return; }
+            {
+                if(AdminWeatherWire.IsNativeAction(req.ActionId) && !WeatherScopeMatches(_adminWeatherIntentScope))
+                { _adminEnvMessage="Weather scope changed, refresh."; _adminWeatherScopeChanged=true; return; }
+                _adminEnvPreview = reply; return;
+            }
             if (req.Phase != AdminWorkbenchPhase.Query || reply.Code != AdminWorkbenchCode.Ok)
                 _adminEnvMessage = reply.Code + ": " + reply.Message;
             if (req.Phase == AdminWorkbenchPhase.Apply || req.Phase == AdminWorkbenchPhase.Status)
-                _adminEnvReceipts.RecordOutcome(scope, req.RunId, req.OperationId, req.ActionId, _adminEnvMessage);
+                _adminEnvReceipts.RecordOutcome(scope, req.RunId, req.OperationId, req.ActionId, _adminEnvMessage,reply);
         }
 
         private void ReviewAdminEnvironmentReceipt(AdminEnvironmentReceiptBook.Receipt receipt)
@@ -217,9 +270,11 @@ namespace SailwindCoop.Runtime
         private void DismissAdminEnvironmentReceipt(AdminEnvironmentReceiptBook.Receipt receipt)
         {
             // This button exists only after the user enters the explicit review page.
-            if (!_adminEnvReceiptReview || !_adminEnvReceipts.Dismiss(AdminEnvironmentScope(), receipt, inspected: true)) return;
+            if (!_adminEnvReceiptReview || _adminEnvPending!=null ||
+                !_adminEnvReceipts.Dismiss(AdminEnvironmentScope(),receipt,inspected:true,_adminWeather?.Observation??default,
+                    CurrentWeatherScope(),_adminWeatherAt,Time.unscaledTime,_adminWeatherRun)) return;
             _adminEnvReceiptReview = false;
-            _adminEnv = null; _adminDiag = null; _adminEnvPreview = null;
+            _adminEnv = null; _adminWeather=null; _adminDiag = null; _adminEnvPreview = null;
             _adminEnvMessage = "Receipt dismissed after inspection. No world change was undone.";
             Refresh();
         }
@@ -228,12 +283,17 @@ namespace SailwindCoop.Runtime
         {
             primary = default;
             PollAdminEnvironment();
+            if(_adminWeather!=null && (!_adminWeather.Scope.Equals(CurrentWeatherScope()) ||
+                _adminWeatherRun!=_coop.Dedicated?.AdminWorkbench.Grant?.RunId))
+            { _adminWeather=null; _adminWeatherScopeChanged=true; }
             if (_adminEnvPending != null) return "Waiting for server...";
             var receipt = CurrentAdminEnvironmentReceipt();
             if (receipt != null)
             {
                 if (_adminEnvReceiptReview)
                 {
+                    if(AdminWeatherWire.IsNativeAction(receipt.ActionId))
+                        return ReviewNativeWeatherRows(rows,receipt,out primary);
                     rows.Add(AdminEntry("Read world conditions", "env.status", () => QueryAdminEnvironment("env.status")));
                     rows.Add(AdminEntry("Read weather", AdminWeatherWire.Read, () => QueryAdminEnvironment(AdminWeatherWire.Read)));
                     rows.Add(AdminEntry("Read diagnostic marks", "diag.snapshot", () => QueryAdminEnvironment("diag.snapshot")));
@@ -263,6 +323,12 @@ namespace SailwindCoop.Runtime
                 return "Environment writes disabled: a submitted receipt could not be tracked. Inspect before restarting.";
             if (_adminEnvPreview != null)
             {
+                if(AdminWeatherWire.IsNativeAction(_adminEnvPreview.ActionId) && !WeatherScopeMatches(_adminWeatherIntentScope))
+                {
+                    _adminEnvPreview=null; _adminWeatherScopeChanged=true;
+                    rows.Add(AdminEntry("Refresh weather",AdminWeatherWire.Read,()=>QueryAdminEnvironment(AdminWeatherWire.Read)));
+                    return "Weather scope changed, refresh.";
+                }
                 rows.Add(new Entry("Cancel", () => { _adminEnvPreview = null; Refresh(); }));
                 primary = AdminEntry("Confirm", _adminEnvPreview.ActionId, ApplyAdminEnvironment);
                 return _adminEnvPreview.Message;
@@ -299,23 +365,59 @@ namespace SailwindCoop.Runtime
                 "\nSee Weather for reports and qualified LAB actions.\nSingle-step unsupported.";
         }
 
+        private string ReviewNativeWeatherRows(List<Entry> rows,AdminEnvironmentReceiptBook.Receipt receipt,out Entry primary)
+        {
+            primary=default;
+            rows.Add(AdminEntry("Check original receipt",receipt.ActionId,CheckAdminEnvironmentReceipt));
+            rows.Add(AdminEntry("Read weather",AdminWeatherWire.Read,()=>QueryAdminEnvironment(AdminWeatherWire.Read)));
+            var current=CurrentWeatherScope();
+            var original=receipt.WeatherScope;
+            bool canDismiss=_adminEnvReceipts.CanDismiss(AdminEnvironmentScope(),receipt,_adminWeather?.Observation??default,
+                current,_adminWeatherAt,Time.unscaledTime,_adminWeatherRun);
+            if(canDismiss)primary=new Entry(receipt.DefinitiveWeatherOutcome?"Dismiss confirmed receipt":"Inspected: dismiss receipt",
+                ()=>DismissAdminEnvironmentReceipt(receipt));
+            string source="Original bubble #"+original.Bubble+" / epoch "+original.Epoch+" / leader #"+original.Leader;
+            string detail;
+            if(!original.Equals(current) || _adminWeather!=null && _adminWeatherRun!=receipt.RunId)
+                detail="Scope or workbench run changed. Check original receipt.";
+            else if(_adminWeather==null)detail=_adminWeatherScopeChanged?"Scope changed; refresh.":"No valid report; refresh.";
+            else
+            {
+                bool storm=receipt.ActionId==AdminWeatherWire.VerifiedStorm;
+                int age=storm?_adminWeather.StormAgeMs:_adminWeather.EnvironmentAgeMs;
+                double seconds=age/1000d+Math.Max(0,Time.unscaledTime-_adminWeatherAt);
+                detail=age<0?"No relevant sample; refresh.":(storm?
+                    "Storms active "+_adminWeather.ActiveStorms+"/"+_adminWeather.StormCount :
+                    "Wind "+_adminWeather.Wind.x.ToString("0.0",CultureInfo.InvariantCulture)+", "+
+                    _adminWeather.Wind.y.ToString("0.0",CultureInfo.InvariantCulture)+", "+
+                    _adminWeather.Wind.z.ToString("0.0",CultureInfo.InvariantCulture))+
+                    " ("+seconds.ToString("0.0",CultureInfo.InvariantCulture)+"s old)";
+                if(!canDismiss && age>=0)detail+="; stale or predates the operation.";
+            }
+            string instruction=receipt.DefinitiveWeatherOutcome?"Original operation has a definitive result.":
+                canDismiss?"Inspect the report, then acknowledge. This does not confirm success.":
+                    "Cannot dismiss without a fresh matching post-operation report.";
+            return source+"\n"+detail+"\n"+instruction+"\n"+Clip(receipt.Outcome,100)+
+                (string.IsNullOrEmpty(_adminEnvMessage)?"":"\n"+Clip(_adminEnvMessage,78));
+        }
+
         private string BuildAdminWeather(List<Entry> rows, out Entry primary)
         {
             string blocking = EnvironmentBlockingRows(rows, out primary);
             if (blocking != null) return blocking;
             rows.Add(AdminEntry("Refresh weather", AdminWeatherWire.Read, () => QueryAdminEnvironment(AdminWeatherWire.Read)));
             var weather = _adminWeather;
-            if (weather == null) return "Weather observation unavailable.";
+            if (weather == null) return _adminWeatherScopeChanged?"Weather scope changed, refresh.":"Weather observation unavailable.";
             if (weather.Bubble == 0) return "No current bubble leader.";
             if (_coop.Dedicated?.AdminWorkbench?.HasAction(AdminWeatherWire.VerifiedStorm) == true)
                 rows.Add(AdminEntry("Request native storm (LAB)", AdminWeatherWire.VerifiedStorm,
-                    () => PrepareAdminEnvironment(AdminWeatherWire.VerifiedStorm), weather.VerifiedStormAvailable));
+                    () => PrepareAdminWeather(weather,AdminWeatherWire.VerifiedStorm), WeatherCanPrepare(weather)));
             if (_coop.Dedicated?.AdminWorkbench?.HasAction(AdminWeatherWire.WindSeed) == true)
             {
                 rows.Add(AdminEntry("Initial wind toward east 6 (LAB)", AdminWeatherWire.WindSeed,
-                    () => PrepareAdminEnvironment(AdminWeatherWire.WindSeed,new byte[]{1}),weather.VerifiedStormAvailable));
+                    () => PrepareAdminWeather(weather,AdminWeatherWire.WindSeed,1),WeatherCanPrepare(weather)));
                 rows.Add(AdminEntry("Initial wind toward east 12 (LAB)", AdminWeatherWire.WindSeed,
-                    () => PrepareAdminEnvironment(AdminWeatherWire.WindSeed,new byte[]{2}),weather.VerifiedStormAvailable));
+                    () => PrepareAdminWeather(weather,AdminWeatherWire.WindSeed,2),WeatherCanPrepare(weather)));
             }
             var text = new StringBuilder("Your bubble #").Append(weather.Bubble).Append(" / epoch ").Append(weather.Epoch)
                 .Append(" / leader #").Append(weather.Leader);
@@ -334,7 +436,8 @@ namespace SailwindCoop.Runtime
             }
             if (weather.StormAgeMs < 0) text.Append("\nStorms: no report.");
             else text.Append("\nStorms active ").Append(weather.ActiveStorms).Append("/").Append(weather.StormCount)
-                .Append(" (").Append((weather.StormAgeMs / 1000d + ageOffset).ToString("0", CultureInfo.InvariantCulture)).Append("s old; last report)");
+                .Append(" (").Append((weather.StormAgeMs / 1000d + ageOffset).ToString("0", CultureInfo.InvariantCulture))
+                .Append(weather.StormAgeMs/1000d+ageOffset>AdminWeatherWire.FreshMs/1000d?"s old; stale)":"s old; last report)");
             text.Append("\nInitial wind evolves naturally. Sustained wind, wave changes, rain/fog and single-step not qualified.");
             return text.ToString();
         }

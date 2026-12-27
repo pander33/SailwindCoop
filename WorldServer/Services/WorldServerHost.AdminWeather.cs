@@ -136,22 +136,25 @@ namespace SailwindCoop.WorldServer
 
         private AdminWorkbenchPrepared PrepareVerifiedStorm(WorldClientSession actor,AdminWorkbenchRequest req)
         {
-            if(!NoEnvironmentPayload(req))return EnvironmentReject(AdminWorkbenchCode.Invalid,"Use your current position.");
-            return PrepareNativeWeather(actor,AdminWeatherWire.StormDirective,Vector3.zero);
+            if(!AdminWeatherWire.TryIntent(req.Payload,false,out var expected,out _))
+                return EnvironmentReject(AdminWorkbenchCode.Invalid,"Expected displayed weather scope.");
+            return PrepareNativeWeather(actor,AdminWeatherWire.StormDirective,Vector3.zero,expected);
         }
 
         private AdminWorkbenchPrepared PrepareWindSeed(WorldClientSession actor,AdminWorkbenchRequest req)
         {
-            if(!AdminWeatherWire.TryWindPreset(req.Payload,out var target))
-                return EnvironmentReject(AdminWorkbenchCode.Invalid,"Choose a supported initial wind seed.");
-            return PrepareNativeWeather(actor,AdminWeatherWire.WindDirective,target);
+            if(!AdminWeatherWire.TryIntent(req.Payload,true,out var expected,out var target))
+                return EnvironmentReject(AdminWorkbenchCode.Invalid,"Choose a supported initial wind seed in the displayed scope.");
+            return PrepareNativeWeather(actor,AdminWeatherWire.WindDirective,target,expected);
         }
 
-        private AdminWorkbenchPrepared PrepareNativeWeather(WorldClientSession actor,byte kind,Vector3 target)
+        private AdminWorkbenchPrepared PrepareNativeWeather(WorldClientSession actor,byte kind,Vector3 target,AdminWeatherScope expected)
         {
             if(!WorkbenchLabActive())return EnvironmentReject(AdminWorkbenchCode.Denied,"Requires a fresh private LAB.");
             if(!TryVerifiedStormScope(actor,out var plan,out var leader))
                 return EnvironmentReject(AdminWorkbenchCode.Conflict,"Resume the world and use a qualified vanilla 1.0.7 bubble leader.");
+            if(!expected.Equals(new AdminWeatherScope(plan.Bubble,plan.Epoch,plan.Leader)))
+                return EnvironmentReject(AdminWorkbenchCode.Conflict,"Weather scope changed; refresh the report.");
             if(_adminStormInFlight.ContainsKey(plan.Bubble))
                 return EnvironmentReject(AdminWorkbenchCode.Conflict,"A weather request is already in flight in this bubble.");
             bool storm=kind==AdminWeatherWire.StormDirective;

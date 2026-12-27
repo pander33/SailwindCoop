@@ -7,11 +7,11 @@ namespace SailwindCoop.Net
     // Additive AWB actions; Protocol 152 and old Env/StormState packets remain unchanged.
     internal static class AdminWeatherWire
     {
-        internal const string Read = "env.weather", VerifiedStorm = "env.storm.verified", WindSeed = "env.wind.seed";
+        internal const string Read = "env.weather", VerifiedStorm = AdminWeatherScope.VerifiedStorm, WindSeed = AdminWeatherScope.WindSeed;
         internal const string Peer = "env.peer", Ack = "env.peer.ack";
         internal static readonly Guid Family = new Guid("1b143e6f-cb8f-4451-b295-f154e25ec201");
         internal const ushort DirectiveSubtype = 0x6ab0;
-        internal const int TimeoutMs = 5000, FreshMs = 15000;
+        internal const int TimeoutMs = 5000, FreshMs = AdminWeatherScope.FreshMs;
         internal const byte NotApplied = 0, Observed = 1, Uncertain = 2;
         internal const byte StormDirective = 0, WindDirective = 1;
         internal static bool TryWindPreset(byte[] b,out Vector3 wind)
@@ -22,6 +22,25 @@ namespace SailwindCoop.Net
             return true;
         }
         internal static bool IsWindPreset(Vector3 wind) => wind.y==0f && wind.z==0f && (wind.x==6f || wind.x==12f);
+        internal static bool IsNativeAction(string action) => AdminWeatherScope.IsNativeAction(action);
+
+        // Freeze the displayed authority at Prepare. A newer server assignment
+        // may not silently turn a click from the old UI into a new target.
+        internal static byte[] Intent(AdminWeatherScope scope,byte preset=0)
+        {
+            using var m=new MemoryStream(13); using var w=new BinaryWriter(m);
+            w.Write(scope.Bubble); w.Write(scope.Epoch); w.Write(scope.Leader);
+            if(preset!=0)w.Write(preset);
+            return m.ToArray();
+        }
+        internal static bool TryIntent(byte[] payload,bool wind,out AdminWeatherScope scope,out Vector3 target)
+        {
+            scope=default; target=default;
+            if(payload?.Length!=(wind?13:12))return false;
+            using var r=new BinaryReader(new MemoryStream(payload,false));
+            scope=new AdminWeatherScope(r.ReadUInt32(),r.ReadUInt32(),r.ReadUInt32());
+            return scope.Valid && (!wind || TryWindPreset(new[]{r.ReadByte()},out target));
+        }
 
         internal static bool Finite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
         internal static bool Finite(Vector3 v) => Finite(v.x) && Finite(v.y) && Finite(v.z);
@@ -116,5 +135,7 @@ namespace SailwindCoop.Net
         internal bool HasWaves, HasCrest, VerifiedStormAvailable;
         internal float WavesMagnitude,WavesInertia,CrestMultiplier,StormDistance;
         internal byte StormCount,ActiveStorms;
+        internal AdminWeatherScope Scope=>new AdminWeatherScope(Bubble,Epoch,Leader);
+        internal AdminWeatherObservation Observation=>new AdminWeatherObservation(Scope,EnvironmentAgeMs,StormAgeMs);
     }
 }

@@ -135,7 +135,8 @@ internal static partial class Program
         Assert(!AdminWeatherWire.TryDirective(directive.Payload.Take(43).ToArray(),out _,out _,out _,out _,out _),
             "truncated directive rejected");
         var verified=EnvRegistry(host).Entries[AdminWeatherWire.VerifiedStorm];
-        Assert(verified.LabOnly && verified.Prepare(admin,EnvReq(AdminWeatherWire.VerifiedStorm)).Reply.Code==AdminWorkbenchCode.Denied,
+        Assert(verified.LabOnly && verified.Prepare(admin,EnvReq(AdminWeatherWire.VerifiedStorm,
+            AdminWeatherWire.Intent(new AdminWeatherScope(admin.Routing.BubbleId,admin.Routing.BubbleEpoch,admin.NetId)))).Reply.Code==AdminWorkbenchCode.Denied,
             "even direct handler refuses ordinary worlds");
     }
     private static void TestAdminStorm(string root)

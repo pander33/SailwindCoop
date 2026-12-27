@@ -61,8 +61,10 @@ internal static partial class Program
         }
         var grant=Request(new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Discover});
         Assert(grant.IsLab&&grant.Actions.Contains(AdminWeatherWire.VerifiedStorm),"verified storm only discovered in LAB");
-        AdminWorkbenchRequest Intent(AdminWorkbenchPhase phase,Guid op,Guid preview=default)=>
-            new AdminWorkbenchRequest{Phase=phase,RunId=grant.RunId,OperationId=op,PreviewId=preview,ActionId=AdminWeatherWire.VerifiedStorm};
+        var currentScope=new AdminWeatherScope(a.Routing.BubbleId,a.Routing.BubbleEpoch,b.NetId);
+        AdminWorkbenchRequest Intent(AdminWorkbenchPhase phase,Guid op,Guid preview=default,AdminWeatherScope expected=default)=>
+            new AdminWorkbenchRequest{Phase=phase,RunId=grant.RunId,OperationId=op,PreviewId=preview,ActionId=AdminWeatherWire.VerifiedStorm,
+                Payload=phase==AdminWorkbenchPhase.Prepare?AdminWeatherWire.Intent(expected.Valid?expected:currentScope):Array.Empty<byte>()};
         Guid denied=AdminWorkbenchWire.NewOperationId(grant.RunId);
         Assert(Request(Intent(AdminWorkbenchPhase.Prepare,denied)).Code!=AdminWorkbenchCode.Prepared,"old leader cannot get a new directive");
         leader.Send(AdminWeatherWire.Hello()); pilot.Send(AdminWeatherWire.Hello());
@@ -72,6 +74,11 @@ internal static partial class Program
         Assert(Request(Intent(AdminWorkbenchPhase.Prepare,AdminWorkbenchWire.NewOperationId(grant.RunId))).Code!=AdminWorkbenchCode.Prepared,
             "known climate writer cannot receive vanilla test storm");
         b.ModFeatures=old & ~(ModFeatures.BetterStorm|ModFeatures.RandomEncounters|ModFeatures.Climate);
+        var oldScope=new AdminWeatherScope(currentScope.Bubble,currentScope.Epoch+1,currentScope.Leader);
+        Assert(Request(Intent(AdminWorkbenchPhase.Prepare,AdminWorkbenchWire.NewOperationId(grant.RunId),expected:oldScope)).Code==AdminWorkbenchCode.Conflict,
+            "a stale displayed scope cannot silently prepare a storm in the current bubble");
+        Assert(!leader.ReceivedAll.OfType<WorldAdminEnvelopeMsg>().Any(m=>m.SubType==AdminWeatherWire.DirectiveSubtype),
+            "stale scope prepare caused no native request");
         Guid op=AdminWorkbenchWire.NewOperationId(grant.RunId);
         var pr=Request(Intent(AdminWorkbenchPhase.Prepare,op));
         Assert(pr.Code==AdminWorkbenchCode.Prepared,"qualified leader preview: "+pr.Message);
@@ -106,7 +113,8 @@ internal static partial class Program
         Guid windOp=AdminWorkbenchWire.NewOperationId(grant.RunId);
         AdminWorkbenchRequest Wind(AdminWorkbenchPhase phase,Guid preview=default,byte[] payload=null) =>
             new AdminWorkbenchRequest{Phase=phase,RunId=grant.RunId,OperationId=windOp,PreviewId=preview,
-                ActionId=AdminWeatherWire.WindSeed,Payload=payload??Array.Empty<byte>()};
+                ActionId=AdminWeatherWire.WindSeed,Payload=phase==AdminWorkbenchPhase.Prepare?
+                    AdminWeatherWire.Intent(currentScope,payload?[0]??0):Array.Empty<byte>()};
         Assert(Request(Wind(AdminWorkbenchPhase.Prepare,payload:new byte[]{3})).Code==AdminWorkbenchCode.Invalid,
             "arbitrary wind preset rejected before any native work");
         var windPreview=Request(Wind(AdminWorkbenchPhase.Prepare,payload:new byte[]{2}));
