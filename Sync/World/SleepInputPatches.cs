@@ -151,14 +151,13 @@ namespace SailwindCoop.Sync
         }
 
         // The game also wakes its sleeper when the hull strikes hard or drags over the bottom, neither of
-        // which has to do damage. Both methods react only to the boat the local player is aboard.
+        // which has to do damage. It ignores hits of a hull the local player is not aboard; the leader must not.
         private static void PostStrongImpact(BoatImpactSounds __instance, Collision __0, float ___strongImpactTreshold)
         {
             try
             {
-                Transform body = __instance.transform.parent;
-                if (Active && __0 != null && GameState.lastBoat == body && __0.relativeVelocity.magnitude >= ___strongImpactTreshold)
-                    SleepSync.Instance.HullAlarm(body);
+                if (Active && __0 != null && __0.relativeVelocity.magnitude >= ___strongImpactTreshold)
+                    SleepSync.Instance.ImpactAlarm(__instance.transform.parent);
             }
             catch (Exception error) { Warn(nameof(PostStrongImpact), error); }
         }
@@ -169,7 +168,9 @@ namespace SailwindCoop.Sync
             try
             {
                 if ((object)__result == null || !Active || ___boat == null) return;
-                if (___boat.velocity.sqrMagnitude > ScrapeSpeed * ScrapeSpeed) SleepSync.Instance.HullAlarm(___boat.transform);
+                // A follower's hull shows the leader's speed per real second.
+                float speed = ScrapeSpeed * (___boat.isKinematic ? CoopBehaviour.Instance?.Env?.LeaderPhysicsRate ?? 1f : 1f);
+                if (___boat.velocity.sqrMagnitude > speed * speed) SleepSync.Instance.GroundingAlarm(___boat.transform);
             }
             catch (Exception error) { Warn(nameof(PostScrape), error); }
         }

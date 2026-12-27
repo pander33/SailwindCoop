@@ -355,7 +355,7 @@ namespace SailwindCoop.Sync
         {
             if (_damage == null) return;
 
-            float timerDt = Runtime.CoopBehaviour.Instance?.Pause?.Settling == true ? Time.unscaledDeltaTime : dt;
+            float timerDt = Runtime.CoopBehaviour.Instance?.Pause?.Settling == true || (SleepPhysics.Active && dt > 0f) ? Time.unscaledDeltaTime : dt;
             _refreshTimer += timerDt;
             float interval = 1f / Mathf.Max(0.5f, SnapshotHz);
             _sendTimer += timerDt;

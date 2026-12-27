@@ -717,8 +717,9 @@ namespace SailwindCoop.Runtime
         // While the host's world stands still after a teleport or a recovery, the streams whose
         // host tick only counts time to the next send keep counting, so their state goes out
         // inside the hold. Damage is not one of them: its tick also animates the pumps.
-        // Send timers also keep real time while a sleeping leader simulates faster.
-        private float SendDt => Pause.Settling || (SleepPhysics.Active && _dt > 0f) ? Time.unscaledDeltaTime : _dt;
+        private float SendDt => Pause.Settling ? Time.unscaledDeltaTime : TimerDt;
+        // A sleeping leader simulates faster but must not send more often.
+        private float TimerDt => SleepPhysics.Active && _dt > 0f ? Time.unscaledDeltaTime : _dt;
 
         private void TickHostPause()
         {
@@ -817,7 +818,7 @@ namespace SailwindCoop.Runtime
             steps.Add(new SyncStep("Mooring.Tick", () => Mooring.Tick(SendDt)));
             steps.Add(new SyncStep("Damage.Tick", () => Damage.Tick(_dt)));
             steps.Add(new SyncStep("Lights.Tick", () => Lights.Tick(_dt)));
-            steps.Add(new SyncStep("Items.Tick", () => Items.Tick(_dt)));
+            steps.Add(new SyncStep("Items.Tick", () => Items.Tick(TimerDt)));
             steps.Add(new SyncStep("Items.ApplyRemote", () => Items.ApplyRemote()));
             steps.Add(new SyncStep("Items.ApplyRemoteInstruments", () => Items.ApplyRemoteInstruments()));
             if (includeOptionalMods && CrewMusic.SyncEnabled) steps.Add(new SyncStep("CrewMusic.Tick", CrewMusic.Tick));
@@ -837,13 +838,13 @@ namespace SailwindCoop.Runtime
             if (includeOptionalMods && CustomPaintingsCompat.Ready) steps.Add(new SyncStep("CustomPaintings.Tick", CustomPaintingsCompat.Tick));
             if (includeOptionalMods && NewBeginningsCompat.Ready) steps.Add(new SyncStep("NewBeginnings.Tick", NewBeginningsCompat.Tick));
             if (includeOptionalMods && PlayerHomeCompat.SyncEnabled) steps.Add(new SyncStep("PlayerHome.Tick", PlayerHomeCompat.Tick));
-            if (includeOptionalMods && BetterNpcBoatsCompat.SyncEnabled) steps.Add(new SyncStep("BetterNpcBoats.Tick", () => BetterNpcBoatsCompat.Tick(_dt)));
+            if (includeOptionalMods && BetterNpcBoatsCompat.SyncEnabled) steps.Add(new SyncStep("BetterNpcBoats.Tick", () => BetterNpcBoatsCompat.Tick(TimerDt)));
             if (includeOptionalMods && RandomEncountersCompat.SyncEnabled) steps.Add(new SyncStep("RandomEncounters.Tick", RandomEncountersCompat.Tick));
             if (includeOptionalMods && SeaLifeCompat.Enabled) steps.Add(new SyncStep("SeaLife.Tick", SeaLifeCompat.Tick));
             steps.Add(new SyncStep("ModApi.Tick", () => SailwindCoop.ModApi.ModApiRuntime.Tick(_dt)));
             steps.Add(new SyncStep("Charts.Tick", () => Charts.Tick(_dt)));
             steps.Add(new SyncStep("Dirt.Tick", () => Dirt.Tick(_dt)));
-            steps.Add(new SyncStep("WindTotem.Tick", () => WindTotem.Tick(_dt)));
+            steps.Add(new SyncStep("WindTotem.Tick", () => WindTotem.Tick(TimerDt)));
             steps.Add(new SyncStep("HouseDoors.Tick", () => HouseDoors.Tick(_dt)));
             steps.Add(new SyncStep("Interactions.Tick", () => Interactions.Tick(_dt)));
             // Teleport and knockdown settle before the local pose is sent in LateUpdate.
@@ -1126,7 +1127,7 @@ namespace SailwindCoop.Runtime
 
             if (ClientAwaitingWorldSync)
             {
-                SleepPhysics.Clear();
+                SleepPhysics.Release();
                 Mods?.Tick();
                 Pause?.Tick();
                 try { Voice?.TickIdlePreview(AllowVoiceKeybinds()); }

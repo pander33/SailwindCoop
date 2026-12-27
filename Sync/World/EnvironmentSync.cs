@@ -54,6 +54,12 @@ namespace SailwindCoop.Sync
         internal bool HasDedicatedWorldClock => _hasDedicatedWorldClock;
         private float _worldClockStamp = float.NegativeInfinity;
         internal float SecondsSinceWorldClock => Time.unscaledTime - _worldClockStamp;
+        /// <summary>Above 1 only while the crew sleeps at sea: how fast the bubble leader sails.</summary>
+        internal float SeaSleepRate => SleepPhysicsPolicy.Scale(DedicatedWarpActive, DedicatedClockTimeScale,
+            leader: true, ready: true, SecondsSinceWorldClock);
+        /// <summary>Client: streamed hull velocities are per real second. Divide by this to get the body's own
+        /// velocity. An older leader reports normal speed and does not sail faster.</summary>
+        internal float LeaderPhysicsRate => HostTimeScale > 1f ? SeaSleepRate : 1f;
         internal float SecondsSinceHostState => Time.unscaledTime - _receivedStamp;
         // The slowest supported snapshot interval is two seconds. Allow one missed sample.
         internal bool HasRecentHostState => SecondsSinceHostState < 5f;

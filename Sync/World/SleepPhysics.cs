@@ -30,10 +30,13 @@ namespace SailwindCoop.Sync
                 SessionGateway.IsHostOrBubbleLeader(), ready, env.SecondsSinceWorldClock));
         }
 
-        /// <summary>The session or its steps end: nothing would lower the rate afterwards.</summary>
-        internal static void Clear() => Apply(1f);
+        /// <summary>The steps do not run while a client rejoins. Called every frame until they do.</summary>
+        internal static void Release() => Apply(1f);
 
-        private static void Apply(float next)
+        /// <summary>The session ends: nothing would lower the rate afterwards.</summary>
+        internal static void Clear() => Apply(1f, final: true);
+
+        private static void Apply(float next, bool final = false)
         {
             float engine = Time.timeScale;
             // Also restores the rate if other code reset it during the sleep.
@@ -42,7 +45,8 @@ namespace SailwindCoop.Sync
             var coop = CoopBehaviour.Instance;
             if (coop?.Pause?.Active == true) coop.Pause.SetResumeTimeScale(next);
             else if (engine > 0f) Time.timeScale = next;
-            else if (next > 1f) return; // somebody else stopped the clock; start when it runs again
+            // Somebody else stopped the clock and may bring back the rate it saved: change it when it runs again.
+            else if (!final) return;
 
             if (next == Scale) return;
             if (Active)

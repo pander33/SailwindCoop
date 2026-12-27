@@ -74,7 +74,7 @@ internal static partial class Program
             "teardown must release physics before the pause restores its rate");
         var update = Find("CoopBehaviour", "Update");
         int awaiting = IndexOf(update, "CoopBehaviour", "get_ClientAwaitingWorldSync");
-        Assert(awaiting >= 0 && IndexOf(update, "SleepPhysics", "Clear", awaiting) > awaiting,
+        Assert(awaiting >= 0 && IndexOf(update, "SleepPhysics", "Release", awaiting) > awaiting,
             "a rejoining client skips the steps and must not keep a raised rate");
         Assert(IndexOf(Find("SleepPhysics", "Apply"), "JoinPause", "SetResumeTimeScale") >= 0 &&
             IndexOf(Find("SleepPhysics", "Apply"), "EnvironmentSync", "ApplySunRate") >= 0,
@@ -87,11 +87,17 @@ internal static partial class Program
         Assert(IndexOf(Find("SleepSync", "AdjustNeeds"), "SleepPhysics", "get_SimulatedUnscaledDelta") >= 0 &&
             IndexOf(Find("NeedsFrameRatePatches", "FoodDebtStep"), "SleepPhysics", "get_SimulatedUnscaledDelta") >= 0,
             "needs read the divided Sun rate and must use simulated time");
-        Assert(IndexOf(Find("CoopBehaviour", "get_SendDt"), "SleepPhysics", "get_Active") >= 0,
+        Assert(IndexOf(Find("CoopBehaviour", "get_TimerDt"), "SleepPhysics", "get_Active") >= 0 &&
+            IndexOf(Find("BoatDamageSync", "SendSnapshot"), "SleepPhysics", "get_Active") >= 0,
             "a leader must not send poses four times as often");
         Assert(IndexOf(Find("CrestWaterSync", "PreUpdaterUpdate"), "SleepPhysics", "get_Active") >= 0 &&
             IndexOf(Find("CrestWaterSync", "Capture"), "SleepPhysics", "get_Active") >= 0,
             "a sleeping crew must sail on the game's calmer waves on every machine");
+
+        // Streamed velocities are per real second; a body that starts simulating must not keep the sleep rate.
+        foreach (string member in new[] { "BoatSync.RestoreClientBoat", "BoatSync.TryGetSimulatedBodyPose", "NpcBoatSync.ReleaseSlavedBoat" })
+            Assert(Find(member.Split('.')[0], member.Split('.')[1]).Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "MotionRate"),
+                member + " would release a hull at four times its speed");
 
         // With these flags the game freezes other players' boats and lets its own WakeUp take the clock.
         Assert(!Type("SleepPhysics").Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
@@ -110,11 +116,20 @@ internal static partial class Program
             .Where(i => i.OpCode == OpCodes.Ldstr).Select(i => (string)i.Operand).ToList();
         Assert(applied.Contains("IsScraping") && applied.Contains("PostScrape") && applied.Contains("PostStrongImpact"),
             "the hull hooks must be installed");
-        foreach (string hook in new[] { "PostScrape", "PostStrongImpact" })
-            Assert(Find("SleepPatches", hook).Body.HasExceptionHandlers && Calls(Find("SleepPatches", hook), "HullAlarm"),
-                hook + " must reach the alarm and swallow its own exceptions");
-        Assert(Calls(Find("SleepSync", "HullAlarm"), "BoatAlarm") && Calls(Find("SleepSync", "HullAlarm"), "WakeFromHull"),
-            "a leader wakes the whole hull, and another player aboard wakes himself");
+        foreach (string[] hook in new[] { new[] { "PostScrape", "GroundingAlarm" }, new[] { "PostStrongImpact", "ImpactAlarm" } })
+        {
+            Assert(Find("SleepPatches", hook[0]).Body.HasExceptionHandlers && Calls(Find("SleepPatches", hook[0]), hook[1]),
+                hook[0] + " must reach the alarm and swallow its own exceptions");
+            Assert(Calls(Find("SleepSync", hook[1]), "SailsAsleep") && Calls(Find("SleepSync", hook[1]), "BoatAlarm"),
+                hook[1] + " must ring only for a hull that sails while its crew sleeps");
+        }
+        Assert(Calls(Find("SleepSync", "SailsAsleep"), "get_SeaSleepRate") && Calls(Find("SleepSync", "SailsAsleep"), "Moored"),
+            "a hull rubbing the quay must not end a time skip");
+        Assert(Calls(Find("SleepSync", "GroundingAlarm"), "WakeFromHull"), "a crew without the leader aboard must notice the bottom");
+        Assert(!Find("SleepPatches", "PostStrongImpact").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "lastBoat"),
+            "the leader must report hits of hulls it is not aboard");
+        Assert(Calls(Find("SleepPatches", "PostScrape"), "get_LeaderPhysicsRate"),
+            "a follower must not take streamed sleep speed for dragging");
 
         string game = GameAssemblyPath();
         VerifyAssemblyMembers(game, "Assembly-CSharp",
