@@ -138,10 +138,10 @@ namespace SailwindCoop.Runtime
                 if(AdminInspectSelection.HasValue&&AdminWorldSession() is DedicatedClientSession live)
                     GUIUtility.systemCopyBuffer=FormatInspectReport(_inspectSnapshot,live,DescribeInspectLocal(_inspectSnapshot,live,out _));
             }));
-            if(t.Kind==AdminTargetKind.Item && _coop.Dedicated.AdminWorkbench.HasAction("objects.edit-pose")&&
+            if(t.Kind==AdminTargetKind.Item && _coop.Dedicated.AdminWorkbench.HasAction("objects.edit.pose")&&
                 (t.PrefabIndex==166||t.PrefabIndex>=115&&t.PrefabIndex<=119)&&d.Frame!=InspectFrame.None&&
                 t.LifecycleRevision!=0 && _inspectLocalRevisionMatches && _inspectLocal.StartsWith("My item visual",StringComparison.Ordinal))
-                rows.Add(AdminEntry("World editor","objects.edit-pose",()=>{
+                rows.Add(AdminEntry("World editor","objects.edit.pose",()=>{
                     var selection=AdminInspectSelection;
                     if(selection.HasValue) InspectOpenEditor(selection.Value);
                 }));
