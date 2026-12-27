@@ -181,7 +181,12 @@ namespace SailwindCoop.WorldServer
             }
             previous.Terminal = CloneReply(outcome);
             if (entry.WaitForNativeAck && outcome.Code == AdminWorkbenchCode.Pending)
+            {
+                // Keep the exact originating connection only during the short
+                // native ACK window, not for the retained receipt lifetime.
+                previous.Session = session;
                 previous.NativeDeadline = now + PreviewLifetimeMs;
+            }
             previous.Request.Payload = Array.Empty<byte>();
             // Deliberately omit payloads, names, arbitrary handler text and transport addresses.
             try { _audit?.Invoke("Workbench " + r.ActionId + " actor=" + session.PlayerId.ToString("N") +
@@ -199,7 +204,7 @@ namespace SailwindCoop.WorldServer
                 !_operations.TryGetValue(operation, out var op) || op.NativeDeadline == 0 ||
                 now >= op.NativeDeadline || now >= op.ReceiptExpires ||
                 op.Terminal?.Code != AdminWorkbenchCode.Pending || op.Request.ActionId != actionId ||
-                !SameActor(op, actor) || op.SessionId != actor.SessionId ||
+                !SameActor(op, actor) || !ReferenceEquals(op.Session, actor) || op.SessionId != actor.SessionId ||
                 op.Subscription != actor.SubscriptionId || !op.Join.Equals(actor.ScopedJoin))
                 return false;
             switch (result.Code)
@@ -221,6 +226,7 @@ namespace SailwindCoop.WorldServer
             terminal.ActionId = actionId;
             if (!Fits(terminal)) return false;
             op.Terminal = terminal;
+            op.Session = null;
             op.NativeDeadline = 0;
             return true;
         }
@@ -258,6 +264,7 @@ namespace SailwindCoop.WorldServer
                 if (op.NativeDeadline != 0 && now >= op.NativeDeadline)
                 {
                     op.NativeDeadline = 0;
+                    op.Session = null;
                     op.Terminal = new AdminWorkbenchReply(AdminWorkbenchCode.Unknown,
                         "Native application was not confirmed. Inspect the world; do not retry blindly.");
                 }

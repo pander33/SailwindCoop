@@ -61,6 +61,8 @@ internal static partial class Program
         Assert(Do(apply).Code==AdminWorkbenchCode.Pending && Do(Request(AdminWorkbenchPhase.Status)).Code==AdminWorkbenchCode.Pending, "in-flight native result known as pending");
         var receipt=new AdminWorkbenchReply(AdminWorkbenchCode.Applied,"Confirmed",new byte[]{7});
         Assert(!c.TryResolvePending(grant.RunId,operation,other,"test.native",2,receipt), "old connection cannot resolve receipt");
+        other.SessionId = actor.SessionId;
+        Assert(!c.TryResolvePending(grant.RunId,operation,other,"test.native",2,receipt), "reused numeric session ID cannot resolve receipt");
         Assert(!c.TryResolvePending(grant.RunId,operation,actor,"other.action",2,receipt),"different action cannot resolve receipt");
         actor.SubscriptionId++;
         Assert(!c.TryResolvePending(grant.RunId,operation,actor,"test.native",2,receipt),"changed route cannot resolve receipt");
