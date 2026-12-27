@@ -16,7 +16,11 @@ namespace SailwindCoop.Runtime
         private AdminSpawnInput _spawnInput;
         private AdminSpawnPreview _spawnPreview;
         private Guid _spawnPending, _spawnPreviewId, _spawnOp, _spawnRun;
-        private Guid _spawnLastOp, _spawnLastRun;
+        private readonly Dictionary<string, AdminSpawnReceiptGuard> _spawnReceipts =
+            new Dictionary<string, AdminSpawnReceiptGuard>(StringComparer.Ordinal);
+        private AdminSpawnReceiptGuard _spawnReceipt = new AdminSpawnReceiptGuard();
+        private bool _spawnReceiptScopeReady;
+        private bool _spawnReceiptReview;
         private AdminWorkbenchPhase _spawnPendingPhase;
         private float _spawnTimeout;
         private uint[] _spawnResult;
@@ -30,6 +34,21 @@ namespace SailwindCoop.Runtime
 
         private void BeginAdminSpawn()
         {
+            var session=_coop.Dedicated;
+            string scope=string.IsNullOrEmpty(session?.WorldId)||session.PlayerId==Guid.Empty?"":session.WorldId+"|"+
+                session.PlayerId.ToString("N")+"|"+Convert.ToBase64String(session.ServerPublicKey??Array.Empty<byte>());
+            _spawnReceiptScopeReady=!string.IsNullOrEmpty(scope);
+            if(_spawnReceiptScopeReady&&!_spawnReceipts.TryGetValue(scope,out _spawnReceipt))
+            {
+                if(_spawnReceipts.Count>=16)
+                {
+                    var discard=_spawnReceipts.FirstOrDefault(e=>!e.Value.Unresolved);
+                    if(discard.Key!=null)_spawnReceipts.Remove(discard.Key);
+                }
+                if(_spawnReceipts.Count>=16)_spawnReceiptScopeReady=false;
+                else _spawnReceipts.Add(scope,_spawnReceipt=new AdminSpawnReceiptGuard());
+            }
+            if(!_spawnReceiptScopeReady)_spawnReceipt=new AdminSpawnReceiptGuard();
             _spawnSearch="";_spawnOnly=false;_spawnPage=0;_spawnMenuPage=0;
             QueryAdminSpawn();
         }
@@ -39,7 +58,7 @@ namespace SailwindCoop.Runtime
             // previously submitted operation identity for explicit receipt recovery.
             _spawnStatus="";_spawnRows=Array.Empty<AdminSpawnCatalogEntry>();_spawnSelected=null;_spawnInput=null;
             _spawnPreview=null;_spawnPending=Guid.Empty;_spawnPreviewId=Guid.Empty;_spawnOp=Guid.Empty;
-            _spawnRun=Guid.Empty;_spawnResult=null;_spawnTotal=0;
+            _spawnRun=Guid.Empty;_spawnResult=null;_spawnTotal=0;_spawnReceiptReview=false;
         }
         private bool BackAdminSpawn()
         {
@@ -69,23 +88,22 @@ namespace SailwindCoop.Runtime
 
         private void PrepareAdminSpawn()
         {
-            if(_spawnInput==null||_spawnSelected?.CanSpawn!=true)return;
+            if(!_spawnReceiptScopeReady||_spawnReceipt.Unresolved||_spawnInput==null||_spawnSelected?.CanSpawn!=true)return;
             _spawnOp=Guid.NewGuid();_spawnRun=_coop.Dedicated.AdminWorkbench.Grant.RunId;
             SendAdminSpawn(AdminWorkbenchPhase.Prepare,AdminSpawnWire.Spawn,AdminSpawnWire.EncodeSpawn(_spawnInput),_spawnOp,run:_spawnRun);
         }
         private void ConfirmAdminSpawn()
         {
-            if(_spawnPreview==null||_spawnPreviewId==Guid.Empty||_spawnPending!=Guid.Empty)return;
-            if(SendAdminSpawn(AdminWorkbenchPhase.Apply,AdminSpawnWire.Spawn,Array.Empty<byte>(),_spawnOp,_spawnPreviewId,_spawnRun))
-            {
-                _spawnLastOp=_spawnOp;_spawnLastRun=_spawnRun;
-                _spawnPreview=null;_spawnPreviewId=Guid.Empty;
-            }
+            if(!_spawnReceiptScopeReady||_spawnPreview==null||_spawnPreviewId==Guid.Empty||_spawnPending!=Guid.Empty)return;
+            if(!_spawnReceipt.Submit(_spawnOp,_spawnRun))return;
+            if(!SendAdminSpawn(AdminWorkbenchPhase.Apply,AdminSpawnWire.Spawn,Array.Empty<byte>(),_spawnOp,_spawnPreviewId,_spawnRun))
+                _spawnStatus="Submission uncertain. Check the same operation.";
+            _spawnPreview=null;_spawnPreviewId=Guid.Empty;Refresh();
         }
         private void CheckAdminSpawnReceipt()
         {
-            if(_spawnLastOp==Guid.Empty)return;
-            SendAdminSpawn(AdminWorkbenchPhase.Status,AdminSpawnWire.Spawn,Array.Empty<byte>(),_spawnLastOp,run:_spawnLastRun);
+            if(_spawnReceipt.Operation==Guid.Empty)return;
+            SendAdminSpawn(AdminWorkbenchPhase.Status,AdminSpawnWire.Spawn,Array.Empty<byte>(),_spawnReceipt.Operation,run:_spawnReceipt.Run);
         }
         private void PollAdminSpawn()
         {
@@ -99,6 +117,7 @@ namespace SailwindCoop.Runtime
                 return;
             }
             var phase=_spawnPendingPhase;_spawnPending=Guid.Empty;_spawnStatus=reply.Message;
+            _spawnReceipt.Observe(phase,reply);
             if(phase==AdminWorkbenchPhase.Query&&reply.Code==AdminWorkbenchCode.Ok&&
                 AdminSpawnWire.TryReadListReply(reply.Payload,out _spawnTotal,out var rows))
                 _spawnRows=rows;
@@ -116,15 +135,31 @@ namespace SailwindCoop.Runtime
         {
             primary=default;PollAdminSpawn();
             var client=_coop.Dedicated.AdminWorkbench;
-            bool busy=_spawnPending!=Guid.Empty, canWrite=client.HasAction(AdminSpawnWire.Spawn);
+            bool busy=_spawnPending!=Guid.Empty, canWrite=_spawnReceiptScopeReady&&client.HasAction(AdminSpawnWire.Spawn);
             if(AdminTypedText!=null)return "Enter item/provider/ID search:\n"+AdminTypedText;
+            if(_spawnReceipt.Unresolved)
+            {
+                if(_spawnReceiptReview)
+                {
+                    rows.Add(AdminEntry("Keep unresolved",AdminSpawnWire.List,()=>{_spawnReceiptReview=false;Refresh();}));
+                    primary=AdminEntry("I checked; dismiss unknown",AdminSpawnWire.Spawn,()=>{
+                        _spawnReceipt.DismissReviewed();_spawnReceiptReview=false;_spawnSelected=null;
+                        _spawnInput=null;_spawnStatus="Prior outcome acknowledged, not confirmed.";Refresh();
+                    },!busy);
+                    return "Inspect the world first. Dismiss does not undo or prove the old spawn.\n"+_spawnStatus;
+                }
+                rows.Add(AdminEntry("Check same receipt",AdminSpawnWire.Spawn,CheckAdminSpawnReceipt,!busy));
+                rows.Add(AdminEntry("Copy operation ID",AdminSpawnWire.List,()=>GUIUtility.systemCopyBuffer=_spawnReceipt.Operation.ToString("N")));
+                primary=AdminEntry("Acknowledge after inspection",AdminSpawnWire.Spawn,()=>{_spawnReceiptReview=true;Refresh();},!busy);
+                return "Previous spawn outcome is unresolved.\nDo not repeat it blindly.\n"+_spawnStatus;
+            }
             if(_spawnResult!=null)
             {
                 rows.Add(AdminEntry("Check receipt again",AdminSpawnWire.Spawn,CheckAdminSpawnReceipt,!busy));
                 rows.Add(AdminEntry("Back to catalog",AdminSpawnWire.List,()=>{BackAdminSpawn();QueryAdminSpawn();}));
                 primary=AdminEntry("Copy exact IDs",AdminSpawnWire.Spawn,()=>GUIUtility.systemCopyBuffer=string.Join(", ",_spawnResult.Select(id=>id.ToString()).ToArray()));
                 return "Committed "+_spawnResult.Length+" item(s). IDs: "+_spawnResult[0]+
-                    (_spawnResult.Length>1?" … "+_spawnResult[_spawnResult.Length-1]:"")+"\n"+_spawnStatus;
+                    (_spawnResult.Length>1?" ... "+_spawnResult[_spawnResult.Length-1]:"")+"\n"+_spawnStatus;
             }
             if(_spawnPreview!=null)
             {
@@ -132,7 +167,7 @@ namespace SailwindCoop.Runtime
                 var frame=preview.VesselId==Guid.Empty?"Real shore":"Local vessel "+preview.VesselId.ToString("N").Substring(0,8)+" g"+preview.Generation;
                 rows.Add(AdminEntry("Cancel preview",AdminSpawnWire.List,()=>{_spawnPreview=null;_spawnPreviewId=Guid.Empty;_spawnStatus="Cancelled.";Refresh();}));
                 primary=AdminEntry("Create "+preview.Positions.Length+" item(s)",AdminSpawnWire.Spawn,ConfirmAdminSpawn,!busy);
-                return preview.Key+"\n"+frame+" | "+preview.Owner+"\n"+SpawnPositionText(first)+" → "+SpawnPositionText(last)+
+                return preview.Key+"\n"+frame+" | "+preview.Owner+"\n"+SpawnPositionText(first)+" to "+SpawnPositionText(last)+
                     "\nCanonical spacing checked, not terrain.\n"+_spawnStatus;
             }
             if(_spawnSelected!=null)
@@ -159,7 +194,7 @@ namespace SailwindCoop.Runtime
             entries.Add(AdminEntry(_spawnOnly?"Show all":"Qualified only",AdminSpawnWire.List,()=>{
                 _spawnOnly=!_spawnOnly;_spawnPage=0;QueryAdminSpawn();
             },!busy));
-            if(_spawnLastOp!=Guid.Empty&&canWrite)
+            if(_spawnReceipt.Operation!=Guid.Empty&&canWrite)
                 entries.Add(AdminEntry("Last spawn receipt",AdminSpawnWire.Spawn,CheckAdminSpawnReceipt,!busy));
             foreach(var row in _spawnRows)
             {
@@ -175,7 +210,7 @@ namespace SailwindCoop.Runtime
                 entries.Add(AdminEntry("Next catalog page",AdminSpawnWire.List,()=>{++_spawnPage;QueryAdminSpawn();},!busy));
             entries.Add(AdminEntry("Refresh catalog",AdminSpawnWire.List,QueryAdminSpawn,!busy));
             PaginateEntries(entries,rows,ref _spawnMenuPage,delta=>{_spawnMenuPage+=delta;Refresh();});
-            return _spawnTotal+" catalog entries. Page "+(_spawnPage+1)+"\n"+_spawnStatus;
+            return _spawnTotal+" catalog entries. Page "+(_spawnPage+1)+"\n"+(_spawnReceiptScopeReady?_spawnStatus:"Read-only: receipt scope unavailable.");
         }
 
         private static string SpawnPositionText(Vector3 p)=>string.Format(System.Globalization.CultureInfo.InvariantCulture,

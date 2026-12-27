@@ -35,6 +35,37 @@ namespace SailwindCoop.Net
         internal AdminSpawnOwner Owner;
     }
 
+    // One submitted operation can be unresolved across menu closes and reconnects.
+    // Unknown/timeout is not permission to allocate a fresh operation ID.
+    internal sealed class AdminSpawnReceiptGuard
+    {
+        internal Guid Operation { get; private set; }
+        internal Guid Run { get; private set; }
+        internal bool Unresolved { get; private set; }
+
+        internal bool Submit(Guid operation,Guid run)
+        {
+            if(Unresolved||operation==Guid.Empty||run==Guid.Empty)return false;
+            Operation=operation;Run=run;Unresolved=true;return true;
+        }
+
+        internal void Observe(AdminWorkbenchPhase phase,AdminWorkbenchReply reply)
+        {
+            if(reply==null||reply.OperationId!=Operation||
+                phase!=AdminWorkbenchPhase.Apply&&phase!=AdminWorkbenchPhase.Status||
+                phase==AdminWorkbenchPhase.Apply&&reply.RunId!=Run)return;
+            if(reply.Code==AdminWorkbenchCode.Applied&&AdminSpawnWire.TryReadIds(reply.Payload,out _))
+                Unresolved=false;
+            else if(phase==AdminWorkbenchPhase.Apply&&(reply.Code==AdminWorkbenchCode.Conflict||
+                reply.Code==AdminWorkbenchCode.Invalid||reply.Code==AdminWorkbenchCode.Expired||reply.Code==AdminWorkbenchCode.Denied))
+                Unresolved=false;
+        }
+
+        // Explicit acknowledgement after inspecting the world. The old ID is
+        // still accessible, but the client may start a deliberate new operation.
+        internal void DismissReviewed()=>Unresolved=false;
+    }
+
     internal static class AdminSpawnWire
     {
         internal const string List = "catalog.list", Spawn = "catalog.spawn";

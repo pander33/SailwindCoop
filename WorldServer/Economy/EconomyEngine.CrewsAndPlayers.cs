@@ -1178,7 +1178,7 @@ namespace SailwindCoop.WorldServer
         }
 
 
-        private void ReplayCrewMutation(BinaryReader br, Stream stream, ulong opId)
+        private void ReplayCrewMutation(BinaryReader br, Stream stream, ulong opId, Guid walActor, long utcMs)
         {
             var subOp = (CrewMutationSubOp)br.ReadByte();
             if (!Enum.IsDefined(typeof(CrewMutationSubOp), subOp))
@@ -1732,7 +1732,7 @@ namespace SailwindCoop.WorldServer
                     ApplyAdminVesselTransfer(br);
                     break;
                 case CrewMutationSubOp.AdminSpawnBatch:
-                    ApplyAdminSpawnBatch(br);
+                    ApplyAdminSpawnBatch(br,walActor,utcMs);
                     break;
                 case CrewMutationSubOp.AdminReceipt:
                     ApplyAdminReceipt(br);

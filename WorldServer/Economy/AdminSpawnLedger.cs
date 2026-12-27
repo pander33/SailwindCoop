@@ -11,7 +11,7 @@ namespace SailwindCoop.WorldServer
 {
     internal sealed class AdminSpawnPlan
     {
-        internal readonly string Key, Proof;
+        internal readonly string Key, Proof, Version;
         internal readonly int Prefab;
         internal readonly float Health, Amount;
         internal readonly bool Qualified;
@@ -24,7 +24,7 @@ namespace SailwindCoop.WorldServer
         internal AdminSpawnPlan(AdminSpawnCatalogEntry entry, ItemPlacementKind placement, Guid vessel,
             uint generation, Guid ownerPlayer, Guid ownerCrew, ItemAccessMode access, Vector3[] positions)
         {
-            Key=entry.Key; Proof=entry.Proof; Prefab=entry.NativeId; Health=entry.Health; Amount=entry.Amount;
+            Key=entry.Key; Proof=entry.Proof; Version=entry.Version; Prefab=entry.NativeId; Health=entry.Health; Amount=entry.Amount;
             Qualified=entry.CanSpawn && entry.Kind==AdminSpawnKind.Item;
             Placement=placement; Vessel=vessel; Generation=generation; OwnerPlayer=ownerPlayer; OwnerCrew=ownerCrew;
             Access=access; Positions=(Vector3[])positions.Clone();
@@ -34,7 +34,7 @@ namespace SailwindCoop.WorldServer
             using var stream=new MemoryStream();
             using (var w=new BinaryWriter(stream,Encoding.UTF8,true))
             {
-                w.Write(Key??""); w.Write(Proof??""); w.Write(Prefab); w.Write(Health); w.Write(Amount);
+                w.Write(Key??""); w.Write(Proof??""); w.Write(Version??""); w.Write(Prefab); w.Write(Health); w.Write(Amount);
                 w.Write((byte)Placement); w.Write(Vessel.ToByteArray()); w.Write(Generation);
                 w.Write(OwnerPlayer.ToByteArray()); w.Write(OwnerCrew.ToByteArray()); w.Write((byte)Access);
                 w.Write(Positions.Length);
@@ -73,7 +73,7 @@ namespace SailwindCoop.WorldServer
         {
             var result=new List<Receipt>();
             if(!db.Sidecars.TryGetValue(Key,out byte[] raw))return result;
-            if(raw==null||raw.Length<5||raw.Length>MaxBytes)throw Bad();
+            if((db.RequiredDurableFeatures&DurableWorldFeatures.AdminWorkbenchV1)==0||raw==null||raw.Length<5||raw.Length>MaxBytes)throw Bad();
             using var r=new BinaryReader(new MemoryStream(raw,false));
             if(r.ReadByte()!=1)throw Bad();
             int n=r.ReadInt32();if(n<0||n>MaxBatches)throw Bad();
@@ -206,10 +206,11 @@ namespace SailwindCoop.WorldServer
             _db.NextItemId=receipt.Ids[receipt.Ids.Length-1]+1u;
             _db.Sidecars[AdminSpawnLedger.Key]=blob;
         }
-        private void ApplyAdminSpawnBatch(BinaryReader r)
+        private void ApplyAdminSpawnBatch(BinaryReader r,Guid walActor,long utcMs)
         {
             if(!_db.IsDurableCommandWorld||(_db.RequiredDurableFeatures&DurableWorldFeatures.AtomicIntentV1)!=0)throw AdminSpawnLedger.Bad();
             var receipt=AdminSpawnLedger.ReadReceipt(r); var items=new ItemRecord[receipt.Ids.Length];
+            if(receipt.Actor!=walActor||utcMs<=0||!_db.Players.TryGetValue(walActor,out var actor)||actor==null)throw AdminSpawnLedger.Bad();
             for(int i=0;i<items.Length;i++)items[i]=WorldDatabase.ReadItem(r,7);
             var history=AdminSpawnLedger.Read(_db);
             // Replay validates the stored facts; no today's catalog or client
@@ -226,7 +227,16 @@ namespace SailwindCoop.WorldServer
                     !IsFiniteVec3(new Vector3(item.Amount,item.Health,0))||!ValidSpawnPosition(item.LocalPos)||
                     item.Placement!=ItemPlacementKind.WorldShore&&item.Placement!=ItemPlacementKind.VesselDeck||
                     (item.Placement==ItemPlacementKind.WorldShore)!=(item.VesselId==Guid.Empty)||
-                    item.AccessMode==ItemAccessMode.Personal&&item.OwnerPlayerId!=receipt.Actor)
+                    item.AccessMode==ItemAccessMode.Personal&&item.OwnerPlayerId!=receipt.Actor||
+                    item.AccessMode==ItemAccessMode.Crew&&(item.OwnerCrewId==Guid.Empty||item.OwnerCrewId!=actor.CrewId||
+                        !_db.Crews.TryGetValue(item.OwnerCrewId,out var ownCrew)||ownCrew==null||!ownCrew.MemberPlayerIds.Contains(walActor))||
+                    item.VesselId!=Guid.Empty&&(!_db.Vessels.TryGetValue(item.VesselId,out var target)||target==null||target.IsStored)||
+                    item.SlotKey!=0||item.DaysInStorage!=0||item.LastTickUtcMs!=utcMs||
+                    !string.IsNullOrEmpty(item.TombstoneReason)||!string.IsNullOrEmpty(item.SceneKey)||!string.IsNullOrEmpty(item.LastConfirmedSceneKey)||
+                    item.LastConfirmedKind!=(item.VesselId==Guid.Empty?SupportAnchorKind.Shore:SupportAnchorKind.Vessel)||
+                    item.LastConfirmedVesselId!=item.VesselId||!item.LastConfirmedPos.Equals(item.LocalPos)||
+                    !item.LastConfirmedRot.Equals(Quaternion.identity)||!item.LocalRot.Equals(Quaternion.identity)||
+                    item.ExtraValues.Any(v=>v!=0f))
                     throw AdminSpawnLedger.Bad();
             }
             byte[] updated=AdminSpawnLedger.Append(history,receipt);

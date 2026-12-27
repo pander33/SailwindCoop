@@ -28,6 +28,13 @@ internal static partial class Program
             var list = AdminSpawnCatalog.Build(host.ItemCatalog, db, null, true, true);
             var entry = list.Single(e => e.Key == "vanilla:oakum");
             Assert(entry.CanSpawn && entry.NativeId == NativeCaulkCatalog.OakumPrefab, "qualified native row unavailable");
+            var guard=new AdminSpawnReceiptGuard();
+            Assert(guard.Submit(op,run)&&!guard.Submit(Guid.NewGuid(),run),"unresolved spawn was repeatable");
+            guard.Observe(AdminWorkbenchPhase.Apply,new AdminWorkbenchReply(AdminWorkbenchCode.Unknown){OperationId=op,RunId=run});
+            guard.Observe(AdminWorkbenchPhase.Status,new AdminWorkbenchReply(AdminWorkbenchCode.Conflict){OperationId=op,RunId=Guid.NewGuid()});
+            Assert(guard.Unresolved,"unknown or mismatched status cleared unresolved operation");
+            guard.Observe(AdminWorkbenchPhase.Status,new AdminWorkbenchReply(AdminWorkbenchCode.Applied,"",AdminSpawnWire.EncodeIds(new[]{5u})){OperationId=op,RunId=Guid.NewGuid()});
+            Assert(!guard.Unresolved,"durable status did not resolve operation");
             var input = new AdminSpawnInput { Key = entry.Key, Count = 2, Owner = AdminSpawnOwner.Personal };
             Assert(AdminSpawnWire.TryReadSpawn(AdminSpawnWire.EncodeSpawn(input), out var decoded) &&
                 decoded.Key == input.Key && decoded.Count == input.Count, "spawn DTO round trip");
@@ -53,6 +60,11 @@ internal static partial class Program
                 "changed operation payload accepted");
             Assert(AdminSpawnLedger.TryGetProvenance(db, ids[0], out var batch) && batch.Actor == actor && batch.OperationId == op,
                 "spawn provenance not persisted");
+            var copied=new WorldDatabase();
+            copied.LoadWorldState(db.CloneSnapshot().SerializeWorldState());
+            Assert(AdminSpawnLedger.TryGetProvenance(copied,ids[0],out var copiedReceipt)&&
+                copiedReceipt.Ids.SequenceEqual(ids)&&copiedReceipt.Actor==actor&&copied.Items.ContainsKey(ids[1]),
+                "full world state snapshot lost provenance");
             failedId=db.NextItemId;
             host.Wal.AfterFrameFlushForTest=()=>throw new IOException("injected termination after durable admin spawn frame");
             ExpectWalFence(()=>host.Economy.CommitAdminSpawnBatch(actor,run,failedOp,changed,126,out _,out _,out _));

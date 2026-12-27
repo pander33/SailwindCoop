@@ -314,7 +314,7 @@ namespace SailwindCoop.WorldServer
                             // New workbench facts may not ride a legacy operation kind.
                             if(record.Facts.Length >= 2 && record.Facts[1] >= 60 && record.Facts[1] <= 62 && record.OpKind != (ushort)WalOpKind.CrewMutation)
                                 throw new InvalidDataException("Invalid admin workbench WAL operation kind.");
-                            ReplayCrewMutation(br, ms, record.OperationId);
+                            ReplayCrewMutation(br, ms, record.OperationId,record.PlayerId,record.UtcMs);
                             break;
                         }
                         case ManagedCarrierWalTag:

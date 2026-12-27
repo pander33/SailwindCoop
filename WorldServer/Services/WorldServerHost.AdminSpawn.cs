@@ -180,14 +180,15 @@ namespace SailwindCoop.WorldServer
         {
             player=null;vessel=null;anchor=default;reason="A current accepted playing pose is required.";
             if(IsPaused||actor==null||actor.Stage!=PeerJoinStage.Playing||!actor.HasMirrorPose||
-                CurrentLogicMs()-actor.MirrorPoseAt>2500||
+                CurrentLogicMs()<actor.MirrorPoseAt||CurrentLogicMs()-actor.MirrorPoseAt>2500||
                 actor.MirrorPoseBubble!=actor.Routing.BubbleId||actor.MirrorPoseEpoch!=actor.Routing.BubbleEpoch||
                 !Database.Players.TryGetValue(actor.PlayerId,out player)||player==null||
                 !player.HasCompletedInitialSpawn||actor.PendingTeleportVesselId!=Guid.Empty||
                 actor.Routing.BubbleId==0||!Clusterer.CurrentBubbles.TryGetValue(actor.Routing.BubbleId,out var bubble)||
-                bubble==null||bubble.LeaderNetId==0||bubble.BubbleEpoch!=actor.Routing.BubbleEpoch) return false;
-            anchor=player.SupportPos;
-            if(!EconomyEngine.ValidSpawnPosition(anchor))return false;
+                bubble==null||bubble.LeaderNetId==0||bubble.BubbleEpoch!=actor.Routing.BubbleEpoch||!bubble.MemberNetIds.Contains(actor.NetId)) return false;
+            anchor=actor.MirrorPose;
+            if(!EconomyEngine.ValidSpawnPosition(anchor)||!EconomyEngine.ValidSpawnPosition(player.SupportPos)||
+                (anchor-player.SupportPos).sqrMagnitude>0.001f)return false;
             if(player.SupportKind==SupportAnchorKind.Vessel)
             {
                 reason="The current vessel is not in stable deck authority.";
@@ -222,16 +223,14 @@ namespace SailwindCoop.WorldServer
 
         private bool AdminSpawnSpaceClear(AdminSpawnPlan plan)
         {
-            foreach(var pos in plan.Positions)
+            if(plan.Positions.Any(pos=>!EconomyEngine.ValidSpawnPosition(pos)))return false;
+            foreach(var item in Database.Items.Values)
             {
-                if(!EconomyEngine.ValidSpawnPosition(pos))return false;
-                foreach(var item in Database.Items.Values)
-                {
-                    if(item==null||item.Placement==ItemPlacementKind.Tombstone||item.VesselId!=plan.Vessel||
-                        item.Placement!=ItemPlacementKind.WorldShore&&item.Placement!=ItemPlacementKind.VesselDeck&&item.Placement!=ItemPlacementKind.Fixture)
-                        continue;
+                if(item==null||item.Placement==ItemPlacementKind.Tombstone||item.VesselId!=plan.Vessel||
+                    item.Placement!=ItemPlacementKind.WorldShore&&item.Placement!=ItemPlacementKind.VesselDeck&&item.Placement!=ItemPlacementKind.Fixture)
+                    continue;
+                foreach(var pos in plan.Positions)
                     if((item.LocalPos-pos).sqrMagnitude<.64f)return false;
-                }
             }
             return true;
         }
