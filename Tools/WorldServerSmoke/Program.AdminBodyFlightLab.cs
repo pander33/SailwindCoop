@@ -32,7 +32,9 @@ internal static partial class Program
         }
         foreach(var c in clients)
         {
-            c.PendingBodyWorkbench=true;
+            // This final integrated LAB negotiates the combined CAP1/28 witness;
+            // it must enable the existing AWB1 route as well as quarantine.
+            c.PendingAdminWorkbench=c.PendingAdminQuarantine=true;
             var p=host.Database.GetOrCreatePlayer(c.Identity.PlayerId,"Shore","npc:auto|scoped");p.SupportKind=SupportAnchorKind.Shore;p.SupportPos=shore;p.HasCompletedInitialSpawn=true;
             c.Connect(port,proof.WorldId,"Shore");Wait(()=>c.Peer?.ConnectionState==ConnectionState.Connected,"connected");
             c.SendHello(proof.WorldId,"Shore",host.Checkpoints.TemplateSha256);
@@ -46,6 +48,7 @@ internal static partial class Program
             Wait(()=>Event(ScopedAuthorityOp.LiveGranted)!=null,"live accepted");
             c.Send(AdminBodyFlightWire.PeerHello());var s=host.Sessions.ByNetId[c.AssignedNetId];
             Wait(()=>s.AdminBodyFlightReceiver,"typed presentation registered");
+            Assert(s.SupportsAdminWorkbenchV1&&s.SupportsAdminQuarantine,"CAP1/28 implies common AWB1 in real LAB");
             var standing=new PlayerStateMsg{NetId=s.NetId,Frame=CoordFrame.World,BoatIndex=ushort.MaxValue,Pos=shore,Rot=Quaternion.identity,HeadRot=Quaternion.identity,PoseEpoch=s.PlayerPoseEpoch,PoseSequence=15};
             Assert(host.UpdatePlayerPoseFromStateExternal(s,standing)==WorldServerHost.PoseResult.Accepted,"stationary synthetic shore sample");
         }

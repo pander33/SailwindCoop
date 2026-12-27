@@ -2114,7 +2114,6 @@ internal static partial class Program
         public bool SupportsNativeWaterReceiptV3 = true;
         public string PendingGameBuild = "1.0-beta";
         public NativeDomainContract PendingNativeDomains;
-        public bool PendingBodyWorkbench;
         public bool SupportsInteractiveSpawn;
         public bool WasDisconnected;
         public bool ReceivedFinalServerDrain;
@@ -2252,7 +2251,6 @@ internal static partial class Program
                             ProtocolVersion = Protocol.Version,
                             RequestedMode = AuthRequestedMode,
                             CoreFeatures = PendingCoreFeatures,
-                            AdminWorkbenchV1=PendingBodyWorkbench&&ack.AdminWorkbenchV1,
                             DeckCharts = ack.DeckCharts && PendingDeckCharts,
                             AdminWorkbenchV1 = ack.AdminWorkbenchV1 && PendingAdminWorkbench,
                             AdminQuarantineV1 = ack.AdminQuarantineV1 && PendingAdminWorkbench && PendingAdminQuarantine,
