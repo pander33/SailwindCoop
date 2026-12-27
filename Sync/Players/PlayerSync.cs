@@ -523,6 +523,7 @@ namespace SailwindCoop.Sync
 
         public bool TryGetLocalSpeakerOrigin(out Vector3 worldPos)
         {
+            if (CoopBehaviour.Instance?.AdminObservationActive == true) return TryGetObservationBodyOrigin(out worldPos);
             if (!BoatCamera.on && !FreeCamCompat.IsFreeCameraOn && !FreeCamCompat.IsPhotoModeOpen)
             {
                 Camera cam = PickRenderCamera();
@@ -569,6 +570,7 @@ namespace SailwindCoop.Sync
 
         public bool TryGetLocalListenerOrigin(out Vector3 worldPos)
         {
+            if (CoopBehaviour.Instance?.AdminObservationActive == true) return TryGetObservationBodyOrigin(out worldPos);
             AudioListener ears = PickAudioListener();
             if (ears != null)
             {
@@ -705,6 +707,7 @@ namespace SailwindCoop.Sync
         /// <summary>The highest-depth enabled camera — usually the one drawing the main view.</summary>
         internal Camera PickRenderCamera()
         {
+            if (CoopBehaviour.Instance?.AdminObservationActive == true) return CoopBehaviour.Instance.AdminObservation.NativeCamera;
             float now = Time.unscaledTime;
             if (_renderCam != null && _renderCam.isActiveAndEnabled && now < _renderCamAt) return _renderCam;
             Camera main = Camera.main;

@@ -58,6 +58,7 @@ namespace SailwindCoop.Sync
             __state = default(InteractionContext.Scope);
             try { __state = InteractionContext.Begin(InteractionSource.LocalInput); }
             catch (Exception e) { Report(e); }
+            if (AdminObservationController.BlocksGameplayInput) return false;
             // A release edge could otherwise be lost during the hold. StartMenu uses its own
             // MouseButtonPointer and remains clickable.
             if (CoopBehaviour.Instance?.HostPause?.Frozen == true)
@@ -116,6 +117,25 @@ namespace SailwindCoop.Sync
                 return !DedicatedBoatAccess.CanUseBoat(btn, allowUnowned: btn is GPButtonTrapdoor);
             }
             return false;
+        }
+
+        internal static bool CanObserveWithoutReleasingHands()
+        {
+            // Fail closed on missing native fields; entering observation must never drop an item
+            // or cancel an ongoing wheel/rope click. Scan only once at explicit entry.
+            if (ClickedButton == null || StickyClickedButton == null) return false;
+            try
+            {
+                foreach (var pointer in UnityEngine.Object.FindObjectsOfType<GoPointer>())
+                {
+                    if (pointer == null) continue;
+                    if (pointer.GetHeldItem() != null ||
+                        (ClickedButtonRef != null ? ClickedButtonRef(pointer) : ClickedButton.GetValue(pointer) as GoPointerButton) != null ||
+                        (StickyClickedButtonRef != null ? StickyClickedButtonRef(pointer) : StickyClickedButton.GetValue(pointer) as GoPointerButton) != null) return false;
+                }
+                return true;
+            }
+            catch (Exception e) { Report(e); return false; }
         }
 
         internal static void ReleaseClick(GoPointer pointer)

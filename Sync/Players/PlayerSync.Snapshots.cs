@@ -83,7 +83,7 @@ namespace SailwindCoop.Sync
             Quaternion rot;
             Quaternion headRot;
             bool detachedCam = false;
-            try { detachedCam = BoatCamera.on || FreeCamCompat.IsFreeCameraOn || FreeCamCompat.IsPhotoModeOpen; }
+            try { detachedCam = CoopBehaviour.Instance?.AdminObservationActive == true || BoatCamera.on || FreeCamCompat.IsFreeCameraOn || FreeCamCompat.IsPhotoModeOpen; }
             catch { }
             Camera renderCamera = detachedCam ? null : PickRenderCamera();
             Quaternion bodyWorldRot = sitting && PlayerSit.Instance.TryGetBodyWorldRotation(embarkedBoat, out Quaternion sitWorldRot)

@@ -201,10 +201,11 @@ namespace SailwindCoop.Sync
             Transform body = LocalPlayerBody;
             bool boatCamOn = false;
             bool freeCamOrPhotoOn = false;
+            bool adminObserver = CoopBehaviour.Instance?.AdminObservationActive == true;
             try
             {
                 boatCamOn = BoatCamera.on;
-                freeCamOrPhotoOn = FreeCamCompat.IsFreeCameraOn || FreeCamCompat.IsPhotoModeOpen;
+                freeCamOrPhotoOn = adminObserver || FreeCamCompat.IsFreeCameraOn || FreeCamCompat.IsPhotoModeOpen;
             }
             catch { }
 
@@ -220,7 +221,7 @@ namespace SailwindCoop.Sync
             }
             else if (!boatCamOn && freeCamOrPhotoOn && body != null)
             {
-                Camera cam = PickRenderCamera();
+                Camera cam = adminObserver ? CoopBehaviour.Instance.AdminObservation.RenderCamera : PickRenderCamera();
                 if (cam != null)
                 {
                     Vector3 headPos = body.position + body.up * LocalHeadOffset();

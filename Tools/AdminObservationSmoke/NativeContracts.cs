@@ -1,0 +1,45 @@
+using System;
+using System.IO;
+using System.Linq;
+using Mono.Cecil;
+
+internal static partial class Program
+{
+    private static void TestNativeSignatures(string managed)
+    {
+        using(var core=AssemblyDefinition.ReadAssembly(Path.Combine(managed,"Assembly-CSharp.dll")))
+        using(var oculus=AssemblyDefinition.ReadAssembly(Path.Combine(managed,"Oculus.VR.dll")))
+        {
+            var input=oculus.MainModule.Types.Single(t=>t.Name=="GameInput");
+            foreach(string method in new[]{"GetKey","GetKeyDown","GetKeyUp"})
+                Assert(input.Methods.Any(m=>m.Name==method&&m.IsStatic&&m.Parameters.Count==1&&m.Parameters[0].ParameterType.Name=="InputName"&&m.ReturnType.MetadataType==MetadataType.Boolean));
+            foreach(string method in new[]{"GetPrimaryVertical","GetPrimaryHorizontal","GetSecondaryVertical","GetSecondaryHorizontal"})
+                Assert(input.Methods.Any(m=>m.Name==method&&m.IsStatic&&m.Parameters.Count==0&&m.ReturnType.MetadataType==MetadataType.Single));
+            var look=core.MainModule.Types.Single(t=>t.Name=="MouseLook");
+            Assert(look.Methods.Any(m=>m.Name=="Update"&&m.Parameters.Count==0&&!m.IsStatic));
+            var movement=oculus.MainModule.Types.Single(t=>t.Name=="OVRPlayerController");
+            Assert(movement.Methods.Any(m=>m.Name=="UpdateMovement"&&m.Parameters.Count==0&&!m.IsStatic));
+            Assert(movement.Fields.Any(f=>f.Name=="MoveThrottle"&&f.FieldType.FullName=="UnityEngine.Vector3"));
+            var inputPointer=core.MainModule.Types.Single(t=>t.Name=="GoPointer");
+            Assert(inputPointer.Methods.Any(m=>m.Name=="LateUpdate"&&m.Parameters.Count==0));
+            Assert(inputPointer.Fields.Any(f=>f.Name=="clickedButton")&&inputPointer.Fields.Any(f=>f.Name=="stickyClickedButton"));
+        }
+    }
+    private static void TestPluginBoundaries(string dll)
+    {
+        using(var plugin=AssemblyDefinition.ReadAssembly(dll))
+        {
+            var types=plugin.MainModule.Types;
+            var ctrl=types.Single(t=>t.FullName=="SailwindCoop.Runtime.AdminObservationController");
+            var calls=ctrl.Methods.Where(m=>m.HasBody).SelectMany(m=>m.Body.Instructions).Select(i=>i.Operand).OfType<MethodReference>().ToArray();
+            Assert(!calls.Any(m=>m.Name=="SetPlayerControl"||m.Name=="IgnoreLayerCollision"||m.Name=="set_isKinematic"||m.Name=="set_useGravity"||m.Name=="SetParent"||m.DeclaringType.FullName.StartsWith("SailwindCoop.WorldServer.")));
+            Assert(calls.OfType<GenericInstanceMethod>().Any(m=>m.Name=="AddComponent"&&m.GenericArguments.Any(t=>t.FullName=="UnityEngine.Camera")));
+            Assert(!calls.OfType<GenericInstanceMethod>().Any(m=>m.Name=="AddComponent"&&m.GenericArguments.Any(t=>t.Name=="AudioListener"||t.Name=="Rigidbody"||t.Name=="CharacterController")));
+            var sync=types.Single(t=>t.FullName=="SailwindCoop.Sync.PlayerSync");
+            foreach(string name in new[]{"TryGetLocalSpeakerOrigin","TryGetLocalListenerOrigin"})
+                Assert(sync.Methods.Single(m=>m.Name==name).Body.Instructions.Any(i=>i.Operand is MethodReference mr&&mr.Name=="TryGetObservationBodyOrigin"));
+            Assert(sync.Methods.Single(m=>m.Name=="UpdateLocalAvatar").Body.Instructions.Any(i=>i.Operand is MethodReference mr&&mr.Name=="get_RenderCamera"));
+            Assert(sync.Methods.Single(m=>m.Name=="SendLocalPose").Body.Instructions.Any(i=>i.Operand is MethodReference mr&&mr.Name=="get_AdminObservationActive"));
+        }
+    }
+}
