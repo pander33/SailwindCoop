@@ -757,6 +757,9 @@ namespace SailwindCoop.Sync
             if (db == null)
                 throw new ArgumentNullException(nameof(db));
 
+            // Reject before resolving a default slot, allocating a staging file,
+            // or loading/overwriting the target's private bytes.
+            OwnerExportView.RequireSoloExportable(db);
             if ((db.RequiredDurableFeatures & DurableWorldFeatures.SwapLureV1) != 0)
                 throw new InvalidDataException("Native Solo export cannot preserve the atomic lure slot and receipt history; use a full WorldPack.");
             return AtomicSaveFile.PreparedSlot.Stage(ResolveTargetSavePath(targetSavePath),
@@ -811,6 +814,7 @@ namespace SailwindCoop.Sync
             byte[] preservePersonalBytes = null,
             LiveSceneExportOverlay liveOverlay = null)
         {
+            OwnerExportView.RequireSoloExportable(db);
             if ((db.RequiredDurableFeatures & DurableWorldFeatures.SealCrateV1) != 0)
                 throw new InvalidDataException("Native Solo export cannot preserve atomic seal receipts; use a full WorldPack.");
             Guid player = targetPlayerId;

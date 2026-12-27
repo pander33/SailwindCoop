@@ -31,13 +31,19 @@ namespace SailwindCoop.WorldServer
             LeftItems = Array.AsReadOnly(leftItems);
         }
 
-        internal static OwnerExportView Create(WorldDatabase source, Guid owner)
+        // All Solo export paths share these restrictions, including world-only
+        // readers that intentionally select no owner's filtered inventory.
+        internal static void RequireSoloExportable(WorldDatabase source)
         {
-            if (source != null) AdminLabFence.RequireOrdinary(source.RequiredDurableFeatures);
             if (source == null) throw new ArgumentNullException(nameof(source));
-
+            AdminLabFence.RequireOrdinary(source.RequiredDurableFeatures);
             if (AdminQuarantineVault.Active(source))
                 throw new InvalidDataException("Restore quarantined items before Save and stop or Solo export. Keep the complete stopped LAB backup.");
+        }
+
+        internal static OwnerExportView Create(WorldDatabase source, Guid owner)
+        {
+            RequireSoloExportable(source);
             WorldDatabase db = source.CloneSnapshot();
 
             // Rule 1: settle host-crew money first; without host_crew, keep only owner's own Currencies + PersonalReserve.

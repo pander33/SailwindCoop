@@ -104,6 +104,87 @@ internal static partial class Program
         finally { AppDomain.CurrentDomain.AssemblyResolve -= resolver; }
     }
 
+    private static void VerifyQuarantineNativeExportFence(Assembly plugin, object imported, byte[] template, string root)
+    {
+        const BindingFlags all = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+        Type World(string name) => plugin.GetType("SailwindCoop.WorldServer." + name, true);
+        object New(Type type) => Activator.CreateInstance(type, true);
+        void Set(object obj, string name, object value) => obj.GetType().GetField(name, all).SetValue(obj, value);
+        object Invoke(Type type, string name, object target, params object[] args) => type.GetMethod(name, all).Invoke(target, args);
+        var dbType = imported.GetType();
+        object db = dbType.GetMethod("CloneSnapshot", all).Invoke(imported, null);
+        Type vault = World("AdminQuarantineVault"), ledger = World("AdminSpawnLedger"), item = World("ItemRecord");
+        Type flags = World("DurableWorldFeatures");
+        object required = Enum.Parse(flags, "AdminWorkbenchV1, AdminQuarantineV1");
+        Invoke(dbType, "InitializeDurableCommandWorld", db, required);
+        Guid actor = Guid.NewGuid(), run = Guid.NewGuid(), origin = Guid.NewGuid(), missing = Guid.NewGuid();
+        var player = Invoke(dbType, "GetOrCreatePlayer", db, actor, "Admin fixture", "", false);
+        Set(player, "HasCompletedInitialSpawn", true);
+        uint id = (uint)Invoke(dbType, "AllocateItemId", db);
+        var sidecars = (Dictionary<string, byte[]>)dbType.GetField("Sidecars").GetValue(db);
+        var originReceipt = New(ledger.GetNestedType("Receipt", all));
+        Set(originReceipt, "Actor", actor); Set(originReceipt, "RunId", run); Set(originReceipt, "OperationId", origin);
+        Set(originReceipt, "Fingerprint", new byte[32]); Set(originReceipt, "Ids", new[]{id});
+        sidecars[(string)ledger.GetField("Key", all).GetValue(null)] = (byte[])Invoke(ledger, "Append", null, Invoke(ledger, "Read", null, db), originReceipt);
+        var source = New(item); Set(source, "ItemId", id); Set(source, "PrefabIndex", 166);
+        Set(source, "OwnerPlayerId", actor); Set(source, "AccessMode", Enum.Parse(World("ItemAccessMode"), "Personal"));
+        Set(source, "LastConfirmedKind", Enum.Parse(World("SupportAnchorKind"), "Shore"));
+        var plan = New(vault.GetNestedType("Plan", all));
+        Set(plan, "Source", source); Set(plan, "Actor", actor); Set(plan, "Origin", origin);
+        Set(plan, "World", dbType.GetField("WorldId").GetValue(db)); Set(plan, "Epoch", dbType.GetField("WorldEpoch").GetValue(db));
+        var receipt = New(vault.GetNestedType("Receipt", all));
+        Set(receipt, "Plan", plan); Set(receipt, "Run", run);
+        Set(receipt, "Op", Invoke(plugin.GetType("SailwindCoop.Net.AdminWorkbenchWire", true), "NewOperationId", null, run));
+        string key = (string)vault.GetField("Key", all).GetValue(null);
+        sidecars[key] = (byte[])Invoke(vault, "Append", null, db, Invoke(vault, "Read", null, db), receipt);
+        var items = (System.Collections.IDictionary)dbType.GetField("Items").GetValue(db);
+        items[id] = Invoke(vault, "ResultRow", null, plan);
+        Invoke(vault, "Validate", null, db);
+        Assert((bool)Invoke(vault, "Active", null, db), "valid active quarantine fixture");
+        byte[] archived = (byte[])sidecars[key].Clone();
+        object reserved = items[id];
+        Type pack = plugin.GetType("SailwindCoop.Sync.WorldPackExporter", true);
+
+        // Default and absent owner previously used the raw full-world projection instead
+        // of OwnerExportView. Both publicly usable export routes must refuse before staging.
+        string dir = Path.Combine(root, "vault-native-export");
+        Directory.CreateDirectory(dir);
+        string existing = Path.Combine(dir, "save");
+        File.WriteAllBytes(existing, template);
+        string fresh = Path.Combine(dir, "missing-save");
+        // A certified LAB cannot escape even if its vault is empty. Force the actual
+        // persisted feature marker on a detached fixture; no directory-only hint.
+        object lab = dbType.GetMethod("CloneSnapshot", all).Invoke(db, null);
+        var labSidecars = (Dictionary<string, byte[]>)dbType.GetField("Sidecars").GetValue(lab);
+        labSidecars.Remove(key);
+        labSidecars.Remove((string)ledger.GetField("Key", all).GetValue(null));
+        ((System.Collections.IDictionary)dbType.GetField("Items").GetValue(lab)).Remove(id);
+        var labRequired = World("DedicatedWorldProfile").GetField("RequiredFeatures", all).GetValue(null);
+        ulong bits = Convert.ToUInt64(labRequired) | Convert.ToUInt64(Enum.Parse(flags, "AdminLabV1"));
+        Invoke(dbType, "InitializeDurableCommandWorld", lab, Enum.ToObject(flags, bits));
+        Assert(!(bool)Invoke(vault, "Active", null, lab), "LAB with empty vault fixture");
+        foreach (var candidate in new[]{db, lab})
+        foreach (var owner in new[]{Guid.Empty, missing, actor})
+            foreach (var method in new[]{"ExportDatabaseToSave", "StageDatabaseToSave"})
+                foreach (var target in new[]{existing, fresh})
+                {
+                    bool blocked = false;
+                    try
+                    {
+                        object result = Invoke(pack, method, null, candidate, target, template, owner, true, null);
+                        (result as IDisposable)?.Dispose();
+                    }
+                    catch (TargetInvocationException ex) when (ex.InnerException is InvalidDataException failure &&
+                        (ReferenceEquals(candidate, db) ? failure.Message.Contains("quarantined items") : failure.Message.Contains("Disposable LAB worlds")))
+                    { blocked = true; }
+                    Assert(blocked, method + " bypassed " + (ReferenceEquals(candidate, db) ? "active quarantine" : "certified LAB") + " for " + owner + " / " + Path.GetFileName(target));
+                    Assert(File.ReadAllBytes(existing).SequenceEqual(template) && !File.Exists(fresh) &&
+                        Directory.GetFileSystemEntries(dir).SequenceEqual(new[]{existing}), "refused export changed the target or staging/backup files");
+                    Assert(sidecars[key].SequenceEqual(archived) && ReferenceEquals(items[id], reserved) &&
+                        (bool)Invoke(vault, "Active", null, db), "refused native export changed source vault");
+                }
+    }
+
     private static void VerifyVanillaWorldExportRoundTrip(string tempRoot)
     {
         WithVanillaSaveTypes((plugin, save) =>
@@ -204,6 +285,7 @@ internal static partial class Program
                 .GetMethod("TryImportToDatabase");
             var import = new object[] { bytes, "roundtrip", null, null, null };
             Assert((bool)importer.Invoke(null, import), "Headless NRBF import failed for a synthetic save");
+            VerifyQuarantineNativeExportFence(plugin, import[2], bytes, tempRoot);
             Type db = import[2].GetType();
             var exportState = plugin.GetType("SailwindCoop.WorldServer.VanillaExportState", true);
             var read = exportState.GetMethod("ReadModData", BindingFlags.Static | BindingFlags.NonPublic);
