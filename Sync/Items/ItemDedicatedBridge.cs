@@ -15,7 +15,7 @@ namespace SailwindCoop.Sync
         public static void SeedFromBootstrap(ClientItemLedger ledger, JoinBootstrapData bootstrap)
         {
             if (ledger == null || bootstrap == null) return;
-            ledger.Clear();
+            ledger.BeginBootstrap();
             var boatByVesselId = new Dictionary<Guid, ushort>();
             if (bootstrap.Vessels != null)
             {
@@ -33,6 +33,11 @@ namespace SailwindCoop.Sync
                 if (item == null || item.ItemId == 0u) continue;
                 if (item.Placement == ItemPlacementKind.Tombstone)
                 {
+                    if(item.TombstoneReason==AdminQuarantineVault.Hidden)
+                    {
+                        ledger.SetAdminProjection(item.ItemId,item.ItemRevision,true);
+                        if(!ledger.IsAdminHidden(item.ItemId))continue; // a newer release already arrived
+                    }
                     ledger.MarkTombstone(item.ItemId, item.ItemRevision);
                     continue;
                 }

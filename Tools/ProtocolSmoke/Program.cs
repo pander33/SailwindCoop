@@ -696,6 +696,7 @@ namespace ProtocolSmoke
             if (wireVersion != 152) failures.Add("the WorldServer protocol is 152");
             TestDeckFenceAndAnchorWire(failures);
             TestLegacyCharacterWire(failures);
+            TestAdminQuarantineProjection(failures);
             DedicatedProtocol143Tests.Run(failures);
             BaselineWireGoldens.Run(failures);
             Dedicated143WireGoldens.Run(failures);

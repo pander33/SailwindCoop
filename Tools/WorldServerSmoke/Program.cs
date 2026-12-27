@@ -865,6 +865,9 @@ internal static partial class Program
             Test("Vessel quarantine: personal containers, stale moorings and fallback WAL", () => TestAdminFallback(tempRoot));
             Test("Manual starter restore restarts idle period through WAL and restart", () => TestManualRestoreIdle(tempRoot));
             Test("Vessel admin regressions: moved crates, GetItems, ResetPlayer, shore fallback, maintenance", () => TestVesselAdminRegressions(tempRoot));
+            Test("Admin quarantine live, negotiated clients, same-ID restoration, reconnect barrier", () => TestAdminQuarantineLive(tempRoot));
+            Test("Admin quarantine UI retains uncertain operation and original run", TestAdminQuarantineUi);
+            Test("Admin quarantine full WorldPack retains vault payload, ID, origin, receipt", () => TestAdminQuarantineFullPack(tempRoot));
             Test("Admin quarantine vault, graph closure, restore, WAL replay and identity", () => TestAdminQuarantineVault(tempRoot));
             Test("Admin spawn catalog qualified batch and receipts", () => TestAdminSpawnCatalogAndBatch(tempRoot));
             Test("Admin spawn catalog provider admission and defaults", () => TestAdminSpawnCatalogQualifiedProviders(tempRoot));

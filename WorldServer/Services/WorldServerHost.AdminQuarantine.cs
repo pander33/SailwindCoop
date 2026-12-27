@@ -21,8 +21,8 @@ namespace SailwindCoop.WorldServer
         partial void RegisterAdminQuarantine(AdminWorkbenchRegistry registry)
         {
             registry.AddRead(AdminQuarantineWire.Inspect, InspectAdminItem);
-            registry.AddWrite(AdminQuarantineWire.Hide,true,PrepareAdminQuarantine,ApplyAdminQuarantine,StatusAdminQuarantine,AdminWorkbenchRole.Operator);
-            registry.AddWrite(AdminQuarantineWire.Restore,true,PrepareAdminQuarantine,ApplyAdminQuarantine,StatusAdminQuarantine,AdminWorkbenchRole.Operator);
+            registry.AddWrite(AdminQuarantineWire.Hide,true,PrepareAdminQuarantine,ApplyAdminQuarantine,StatusAdminQuarantine,AdminWorkbenchRole.Tester);
+            registry.AddWrite(AdminQuarantineWire.Restore,true,PrepareAdminQuarantine,ApplyAdminQuarantine,StatusAdminQuarantine,AdminWorkbenchRole.Tester);
         }
         private void RegisterQuarantinePeer(WorldClientSession s)
         {
@@ -63,7 +63,7 @@ namespace SailwindCoop.WorldServer
             error="An active mission, credit, plugin or unresolved item dependency blocks this target.";
             if(_liveMissionCargoItemIds.Contains(plan.Item)||Economy.IsBoundFreightItem(plan.Source)||
                 Economy.IsCargoCreditCollateral(plan.Item)||IsDeckAuthorityPending(itemId:plan.Item)||
-                ModApi?.HasOpaqueQuarantineRefs==true||ModCompat?.TryGetCompatItemDetails(plan.Item,out _,out _)==true)return false;
+                ModCompat?.HasKnownQuarantinePins()!=true||ModApi?.HasOpaqueQuarantineRefs==true||ModCompat?.TryGetCompatItemDetails(plan.Item,out _,out _)==true)return false;
             var expected=CurrentAdminSpawnCatalog(actor).Where(e=>e.Provider=="vanilla"&&e.NativeId==plan.Source.PrefabIndex&&e.CanSpawn).Take(2).ToArray();
             if(expected.Length!=1){error="The original native item adapter is not qualified for every connected client.";return false;}
             if(!TryAdminSpawnAnchor(actor,out _,out var vessel,out var anchor,out error))return false;
@@ -138,7 +138,9 @@ namespace SailwindCoop.WorldServer
             if(r.Actor!=actor.PlayerId||r.Run!=req.RunId||req.ActionId!=(r.Restore?AdminQuarantineWire.Restore:AdminQuarantineWire.Hide))
                 return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Receipt identity or action mismatch.");
             return new AdminWorkbenchReply(AdminWorkbenchCode.Applied,(r.Restore?"Restored":"Quarantined")+" #"+r.Item+
-                " | rev "+r.Plan.Floor+". Durable receipt; inspect the world to verify projection.");
+                " | rev "+r.Plan.Floor+". Durable receipt; inspect the world to verify projection.",
+                AdminQuarantineWire.TargetBytes(new AdminQuarantineWire.Target(r.Item,r.Plan.Floor,
+                    r.Plan.Source.LifecycleRevision+(r.Restore?2u:1u),!r.Restore)));
         }
     }
 }

@@ -298,8 +298,13 @@ namespace SailwindCoop.Sync
             return ids;
         }
 
+        internal bool HasPendingQuarantineCustody(int id)=>_localClaimed.Contains(id) ||
+            _byInstanceId.TryGetValue(id,out var e) && e.Item!=null && (LocalHand(e.Item)||InPersonalInventory(e.Item));
+        private static bool QuarantineBlocks(int id,uint revision)=>id>0 &&
+            Runtime.CoopBehaviour.Instance?.Dedicated?.ItemLedger.BlocksAdminProjection((uint)id,revision)==true;
         public void OnSpawnObject(SpawnObjectMsg msg, LiteNetLib.NetPeer fromPeer)
         {
+            if(QuarantineBlocks(msg.InstanceId,msg.Revision))return;
             if (OlderThanManagedCarrier(msg.InstanceId, msg.Revision) || BlocksNativeLampLegacyItem(msg.InstanceId) ||
                 BlocksNativeLampLegacyItem(msg.CrateId)) return;
             if (TryApplyNearbyShoreSnapshot(msg, fromPeer)) return;

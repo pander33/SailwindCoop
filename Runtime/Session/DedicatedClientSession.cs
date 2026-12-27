@@ -1092,6 +1092,12 @@ namespace SailwindCoop.Runtime
                     !IsModWorldOperationReceiptLane(channelNumber, deliveryMethod)) return;
                 if (msg is OperationReceiptMsg opReceipt && opReceipt.ClientRequestGuid != Guid.Empty)
                     Telemetry.CompleteOperation(opReceipt.ClientRequestGuid, opReceipt.Status);
+                if(msg is WorldAdminEnvelopeMsg vault && vault.SubType==AdminQuarantineWire.ProjectionSubtype)
+                {
+                    if(SupportsAdminQuarantine && reader.EndOfData && channelNumber==PeerExt.InteractiveChannel &&
+                        deliveryMethod==DeliveryMethod.ReliableOrdered) ReceiveAdminQuarantineProjection(vault,peer);
+                    return;
+                }
                 if (msg is WorldAdminEnvelopeMsg workbench && AdminWorkbenchWire.IsSubtype(workbench.SubType))
                 {
                     if (workbench.SubType == AdminWorkbenchWire.ReplySubtype && reader.EndOfData &&

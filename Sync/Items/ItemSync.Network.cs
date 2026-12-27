@@ -1048,6 +1048,7 @@ namespace SailwindCoop.Sync
 
         public void OnItemState(ItemStateMsg msg, LiteNetLib.NetPeer fromPeer)
         {
+            if(QuarantineBlocks(msg.InstanceId,msg.Revision))return;
             if (OlderThanManagedCarrier(msg.InstanceId, msg.Revision)) return;
             if (TryApplyItemState(msg) != ItemApplyStatus.Applied) QueueState(msg);
         }

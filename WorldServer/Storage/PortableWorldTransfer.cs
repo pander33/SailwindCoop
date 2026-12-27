@@ -62,6 +62,7 @@ namespace SailwindCoop.WorldServer
             var receipts = new ReceiptCache(cfg.ReceiptRetentionCount, cfg.ReceiptRetentionHours);
             foreach (var receipt in savedReceipts) receipts.Add(receipt);
             var economy = new EconomyEngine(db, receipts, cfg.IsSingleCrewMode, readOnlyMode: true);
+            AdminQuarantineVault.Validate(db);
             economy.ValidateDiceStorage(); // Validate the source cut before replay has a chance to replace its sections.
             var modApi = new ModStateStore(db, economy, null, receipts, cfg, null);
             var transaction = WalTransactionService.CreateStandardReplayRouter(db, null, receipts, economy, modApi, readOnlyMode: true);
@@ -69,6 +70,7 @@ namespace SailwindCoop.WorldServer
             ulong through = replay.Count > 0 ? replay[replay.Count - 1].OperationId : manifest.LastOperationId;
             if (transaction.ReplayAll(replay) != replay.Count || db.LastOperationId != through)
                 throw new InvalidDataException("Operation replay did not reach the expected watermark.");
+            AdminQuarantineVault.Validate(db);
             economy.ValidateDiceStorage();
             if (economy.HasUnsettledDiceEscrow())
                 throw new InvalidDataException("Finish or refund outstanding dice stakes before preparing a transfer.");

@@ -491,6 +491,7 @@ namespace SailwindCoop.WorldServer
                     NativeSocketEndpointInFlight = BlocksPendingNativeLampEndpoint,
                     NativeSocketVesselInFlight = BlocksPendingNativeLampVessel,
                 };
+                AdminQuarantineVault.Validate(Database);
                 Economy.ValidateDiceStorage(); // A newer WAL record must not hide missing checkpoint history.
                 Dice = new ServerDiceEngine(Economy, deferRollAdvance: true);
                 PluginHost = new ServerPluginHost(EmitLog);
@@ -530,6 +531,7 @@ namespace SailwindCoop.WorldServer
                 ReplayedWalRecords = WalTx.ReplayAll(walStartup.Replay);
                 if (ReplayedWalRecords != walStartup.Replay.Count || Database.LastOperationId != Wal.LastOperationId)
                     throw new InvalidDataException("Operation replay did not reach the expected checkpoint watermark.");
+                AdminQuarantineVault.Validate(Database);
                 Economy.ValidateDiceStorage();
                 // A missing config may lose its publish race even after the
                 // locked recheck. Do not repair WAL or create rollback/fence

@@ -37,11 +37,13 @@ namespace SailwindCoop.WorldServer
         }
         internal sealed class State
         {
+            internal string World;internal ulong Epoch;
             internal readonly Dictionary<Guid,Receipt> ByOp=new Dictionary<Guid,Receipt>();
             internal readonly Dictionary<uint,Receipt> Active=new Dictionary<uint,Receipt>();
             internal void Add(Receipt r)
             {
-                if(ByOp.Count>=MaxOps||ByOp.ContainsKey(r.Op))throw Bad();
+                if(ByOp.Count==0){World=r.Plan.World;Epoch=r.Plan.Epoch;}
+                if(ByOp.Count>=MaxOps||r.Plan.World!=World||r.Plan.Epoch!=Epoch||ByOp.ContainsKey(r.Op))throw Bad();
                 if(r.Restore){
                     if(!Active.TryGetValue(r.Item,out var hidden)||r.Actor!=hidden.Actor||r.Origin!=hidden.Origin||
                         r.Plan.Generation!=hidden.Plan.Generation||!SameSource(r.Plan.Source,hidden.Plan.Source))throw Bad();
@@ -69,7 +71,21 @@ namespace SailwindCoop.WorldServer
                 for(int i=0;i<n;i++)result.Add(ReadReceipt(r));
                 if(r.BaseStream.Position!=value.Length)throw Bad();return result;
             });
+            if(state.World!=db.WorldId||state.Epoch!=db.WorldEpoch)throw Bad();
             return state;
+        }
+        // Validate both the checkpoint and the final replay cut. A later receipt
+        // is not permission to hide a missing archive or previous spawn origin.
+        internal static void Validate(WorldDatabase db)
+        {
+            if(!db.Sidecars.ContainsKey(Key)&&(db.RequiredDurableFeatures&DurableWorldFeatures.AdminQuarantineV1)==0)return;
+            var state=Read(db);var origins=AdminSpawnLedger.Read(db).ToDictionary(x=>x.OperationId);
+            foreach(var r in state.ByOp.Values)
+                if(!origins.TryGetValue(r.Origin,out var p)||p.Actor!=r.Actor||Array.IndexOf(p.Ids,r.Item)<0)throw Bad();
+            foreach(var h in state.Active.Values)
+                if(!db.Items.TryGetValue(h.Item,out var i)||i==null||!TradeSafe(i)||!SameSource(i,ResultRow(h.Plan)))throw Bad();
+            foreach(var i in db.Items.Values)
+                if(i!=null&&i.TombstoneReason==Hidden&&(!state.Active.ContainsKey(i.ItemId)||i.Placement!=ItemPlacementKind.Tombstone))throw Bad();
         }
         internal static bool Contains(WorldDatabase db,uint id)=>db.Sidecars.ContainsKey(Key)&&Read(db).Active.ContainsKey(id);
         internal static bool TryReceipt(WorldDatabase db,Guid op,out Receipt receipt)=>Read(db).ByOp.TryGetValue(op,out receipt);
@@ -103,16 +119,9 @@ namespace SailwindCoop.WorldServer
         // Initial LAB adapters cannot assert that an arbitrary sidecar has no references to
         // an item. Fail closed even for an apparently unrelated mod instead of erasing its data.
         internal static bool KnownSidecar(string k)=>k==Key||AdminSpawnLedger.IsReserved(k)||k==DurableWorldLayout.FeatureSidecar||
-            k=="world_spawn"||k=="world_houses"||k=="world_host_crew";
-        // Protocol 152 introduced speculative trade transitions. Integration must
-        // explicitly qualify those fields; unknown future trade schemas fail closed.
-        internal static bool TradeSafe(ItemRecord i)
-        {
-            bool supported=Protocol.Version<=151;
-            CheckTradeSchema(i,ref supported);
-            return supported;
-        }
-        static partial void CheckTradeSchema(ItemRecord i,ref bool supported);
+            k=="world_spawn"||k=="world_houses"||k==HostCrewRecord.Key||k==ServerModCompatCoordinator.SidecarPinnedCaps;
+        // A paid shelf transition can disappear or be reinstated by wallet resolution.
+        internal static bool TradeSafe(ItemRecord i)=>i!=null&&!i.UnpaidPurchase&&i.BeforeSale==null;
 
         internal static bool TryPlan(WorldDatabase db,Guid actor,uint id,bool restore,out Plan plan,out string reason)
         {
@@ -122,7 +131,15 @@ namespace SailwindCoop.WorldServer
                 !db.Items.TryGetValue(id,out var current)||current==null||
                 !AdminSpawnLedger.TryGetProvenance(db,id,out var origin)||origin.Actor!=actor)return false;
             reason="Unknown item references in this world's private data.";
-            if(db.Sidecars.Any(kv=>!KnownSidecar(kv.Key)&&(kv.Key!=ModStateStore.SidecarKey||!ModStateStore.QuarantineSafeSidecar(kv.Value))))return false;
+            foreach(var kv in db.Sidecars){
+                if(KnownSidecar(kv.Key))continue;
+                if(kv.Key==EmbeddedWorldOrigin.SidecarKey&&EmbeddedWorldOrigin.TryDecode(kv.Value,out var owner)&&owner.WorldId.ToString("N")==db.WorldId&&owner.Epoch==db.WorldEpoch)continue;
+                if(kv.Key==ModStateStore.SidecarKey&&ModStateStore.QuarantineSafeSidecar(kv.Value))continue;
+                if(CoopGuideScrollPolicy.IsReservedSidecar(kv.Key)&&
+                    Guid.TryParseExact(kv.Key.Substring(CoopGuideScrollPolicy.SidecarPrefix.Length),"N",out var guideOwner)&&guideOwner!=Guid.Empty&&
+                    kv.Value?.Length==4&&BitConverter.ToUInt32(kv.Value,0)!=0&&BitConverter.ToUInt32(kv.Value,0)!=id)continue;
+                return false;
+            }
             var state=Read(db);reason="Quarantine history is full. Preserve this LAB and use a new world.";
             // Reserve a future restore receipt for EVERY active entry; full history
             // can refuse new hides, never strand an item just because it is full.
@@ -131,7 +148,7 @@ namespace SailwindCoop.WorldServer
                     (db.Sidecars.ContainsKey(Key)?0:1)+(db.Sidecars.ContainsKey(DurableWorldLayout.FeatureSidecar)?0:1)))return false;
             reason="Held, equipped, traded, mission, attached or otherwise dependent item.";
             if(!TradeSafe(current)||db.IsNativeLampSocketEndpoint(id)||db.Players.Values.Any(p=>p?.BeltItemIds!=null&&Array.IndexOf(p.BeltItemIds,id)>=0)||
-                db.Items.Values.Any(x=>x!=null&&x.ItemId!=id&&x.ParentItemId==id&&x.Placement!=ItemPlacementKind.Tombstone)||
+                db.Items.Values.Any(x=>x!=null&&x.ItemId!=id&&(x.ParentItemId==id&&x.Placement!=ItemPlacementKind.Tombstone||x.BeforeSale?.ParentItemId==id))||
                 db.Contracts.Values.Any(c=>c?.CargoItemIds?.Contains(id)==true))return false;
             ItemRecord source;
             if(restore)
@@ -157,9 +174,10 @@ namespace SailwindCoop.WorldServer
             if(restore)
             {
                 reason="Another canonical item occupies the original position.";
-                if(db.Items.Values.Any(x=>x!=null&&x.ItemId!=id&&x.VesselId==source.VesselId&&
+                bool InSpace(ItemRecord x)=>x!=null&&x.ItemId!=id&&x.VesselId==source.VesselId&&
                     (x.Placement==ItemPlacementKind.WorldShore||x.Placement==ItemPlacementKind.VesselDeck||x.Placement==ItemPlacementKind.Fixture)&&
-                    (x.LocalPos-source.LocalPos).sqrMagnitude<.64f))return false;
+                    (x.LocalPos-source.LocalPos).sqrMagnitude<.64f;
+                if(db.Items.Values.Any(x=>InSpace(x)||InSpace(x?.BeforeSale)))return false;
             }
             plan=new Plan{Source=source.Clone(),Origin=origin.OperationId,Actor=actor,World=db.WorldId,
                 Epoch=db.WorldEpoch,Generation=gen,Restore=restore};reason="";return true;
@@ -182,8 +200,14 @@ namespace SailwindCoop.WorldServer
             WorldDatabase.WriteItem(w,i,7);return ms.ToArray();
         }
         internal static bool SameSource(ItemRecord a,ItemRecord b)=>RowBytes(a).SequenceEqual(RowBytes(b));
-        internal static bool Same(Plan a,Plan b)=>a.Actor==b.Actor&&a.Origin==b.Origin&&a.World==b.World&&a.Epoch==b.Epoch&&
-            a.Restore==b.Restore&&a.Generation==b.Generation&&SameSource(a.Source,b.Source);
+        internal static bool Same(Plan a,Plan b)
+        {
+            if(a.Actor!=b.Actor||a.Origin!=b.Origin||a.World!=b.World||a.Epoch!=b.Epoch||a.Restore!=b.Restore||a.Generation!=b.Generation)return false;
+            // LastTick is bookkeeping, not a new identity, owner or pose. It can change on every
+            // identical resting sample; archive the newest under-lock row on actual commit.
+            var lhs=a.Source.Clone();lhs.LastTickUtcMs=b.Source.LastTickUtcMs;
+            return SameSource(lhs,b.Source);
+        }
         internal static byte[] Append(WorldDatabase db,State state,Receipt receipt)
         {
             // An append-only binary history; dictionary iteration order is never relied on.
@@ -206,7 +230,7 @@ namespace SailwindCoop.WorldServer
             var run=new Guid(r.ReadBytes(16));var op=new Guid(r.ReadBytes(16));
             var actor=new Guid(r.ReadBytes(16));var origin=new Guid(r.ReadBytes(16));var world=r.ReadString();
             var epoch=r.ReadUInt64();var gen=r.ReadUInt32();var kind=r.ReadByte();var source=WorldDatabase.ReadItem(r,7);
-            if(run==Guid.Empty||op==Guid.Empty||origin==Guid.Empty||actor==Guid.Empty||world.Length==0||world.Length>128||
+            if(!AdminWorkbenchWire.IsOperationForRun(op,run)||origin==Guid.Empty||actor==Guid.Empty||world.Length==0||world.Length>128||
                 epoch==0||kind>1||!SupportedRow(source,actor)||(source.VesselId==Guid.Empty)!=(gen==0))throw Bad();
             return new Receipt{Run=run,Op=op,Plan=new Plan{Source=source,World=world,Epoch=epoch,Actor=actor,Origin=origin,
                 Generation=gen,Restore=kind==1}};
@@ -219,7 +243,7 @@ namespace SailwindCoop.WorldServer
             out AdminQuarantineVault.Receipt receipt,out bool created,out string error)
         {
             created=false;receipt=null;error="Invalid operation or durable format.";
-            if(actor==Guid.Empty||run==Guid.Empty||op==Guid.Empty||plan==null||plan.Actor!=actor||now<=0||
+            if(actor==Guid.Empty||!AdminWorkbenchWire.IsOperationForRun(op,run)||plan==null||plan.Actor!=actor||now<=0||
                 _wal?.CanWriteDurableFeature(AdminQuarantineVault.Features)!=true)return false;
             lock(_txLock){
                 var state=AdminQuarantineVault.Read(_db);

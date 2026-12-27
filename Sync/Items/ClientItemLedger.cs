@@ -25,7 +25,25 @@ namespace SailwindCoop.Sync
     {
         private readonly Dictionary<uint, ClientItemLedgerEntry> _entries = new Dictionary<uint, ClientItemLedgerEntry>();
 
+        private struct AdminFloor {internal uint floor;internal bool hidden;}
+        private readonly Dictionary<uint,AdminFloor> _adminProjection = new Dictionary<uint,AdminFloor>();
         public int Count => _entries.Count;
+        internal bool BlocksAdminProjection(uint id,uint revision) => _adminProjection.Count!=0 &&
+            _adminProjection.TryGetValue(id,out var p) && (p.hidden || revision<p.floor);
+        internal bool IsAdminHidden(uint id)=>_adminProjection.Count!=0 && _adminProjection.TryGetValue(id,out var p)&&p.hidden;
+        internal bool SetAdminProjection(uint id,uint floor,bool hidden)
+        {
+            if(id==0||id>int.MaxValue||floor<2||
+                _adminProjection.TryGetValue(id,out var old)&&floor<=old.floor)return false;
+            _adminProjection[id]=new AdminFloor{floor=floor,hidden=hidden};
+            // The authenticated server floor beats a speculative peer revision, but
+            // never a newer authenticated floor. The body still comes from scoped baseline.
+            if(_entries.TryGetValue(id,out var current)&&current.Revision>floor){current.Revision=floor;_entries[id]=current;}
+            if(hidden)MarkTombstone(id,floor);
+            return true;
+        }
+        // A refresh of this link cannot revoke a newer hidden floor already received on another lane.
+        internal void BeginBootstrap()=>_entries.Clear();
 
         public bool TryGet(uint itemId, out ClientItemLedgerEntry entry)
             => _entries.TryGetValue(itemId, out entry);
@@ -36,10 +54,10 @@ namespace SailwindCoop.Sync
                entry.BoatIndex == 0 && entry.ParentItemId == 0;
 
         public bool IsTombstoned(uint itemId)
-            => _entries.TryGetValue(itemId, out ClientItemLedgerEntry e) && e.IsTombstone;
+            => IsAdminHidden(itemId) || _entries.TryGetValue(itemId, out ClientItemLedgerEntry e) && e.IsTombstone;
 
         public bool IsLive(uint itemId)
-            => itemId != 0u && _entries.TryGetValue(itemId, out ClientItemLedgerEntry e) && !e.IsTombstone;
+            => itemId != 0u && !IsAdminHidden(itemId) && _entries.TryGetValue(itemId, out ClientItemLedgerEntry e) && !e.IsTombstone;
 
         /// <summary>
         /// Accepts an incoming item snapshot if its revision is newer (or equal on initial/explicit restore)
@@ -53,7 +71,7 @@ namespace SailwindCoop.Sync
             bool isBaseline,
             bool explicitRestore = false)
         {
-            if (itemId == 0u) return false;
+            if (itemId == 0u || BlocksAdminProjection(itemId,revision)) return false;
             if (_entries.TryGetValue(itemId, out ClientItemLedgerEntry cur))
             {
                 if (cur.IsTombstone && !explicitRestore)
@@ -109,7 +127,7 @@ namespace SailwindCoop.Sync
 
         public bool ClearTombstoneOnRestore(uint itemId, uint revision = 0u)
         {
-            if (itemId == 0u) return false;
+            if (itemId == 0u || BlocksAdminProjection(itemId,revision)) return false;
             if (!_entries.TryGetValue(itemId, out ClientItemLedgerEntry cur))
                 return false;
             if (!cur.IsTombstone)
@@ -139,7 +157,7 @@ namespace SailwindCoop.Sync
 
         public bool TryUpdateOwnership(uint itemId, Guid ownerId, byte accessMode)
         {
-            if (itemId == 0u) return false;
+            if (itemId == 0u || IsAdminHidden(itemId)) return false;
             if (!_entries.TryGetValue(itemId, out ClientItemLedgerEntry cur))
             {
                 _entries[itemId] = new ClientItemLedgerEntry
@@ -169,6 +187,6 @@ namespace SailwindCoop.Sync
             return n;
         }
 
-        public void Clear() => _entries.Clear();
+        public void Clear() { _entries.Clear(); _adminProjection.Clear(); }
     }
 }

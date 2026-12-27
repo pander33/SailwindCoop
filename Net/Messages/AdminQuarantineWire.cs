@@ -4,6 +4,28 @@ using System.Collections.Generic;
 
 namespace SailwindCoop.Net
 {
+    internal sealed class AdminQuarantineReceiptGate
+    {
+        internal Guid Operation,Run;
+        internal string Action;
+        internal AdminQuarantineWire.Target Target;
+        internal bool Unresolved {get;private set;}
+        internal bool Submit(Guid run,Guid op,string action,AdminQuarantineWire.Target target)
+        {
+            if(Unresolved||run==Guid.Empty||op==Guid.Empty||target.Id==0||action!=(target.Hidden?AdminQuarantineWire.Restore:AdminQuarantineWire.Hide))return false;
+            Operation=op;Run=run;Action=action;Target=target;Unresolved=true;return true;
+        }
+        internal void Observe(AdminWorkbenchPhase phase,AdminWorkbenchReply reply)
+        {
+            if(!Unresolved||reply==null||reply.OperationId!=Operation||reply.ActionId!=Action||
+                phase!=AdminWorkbenchPhase.Apply&&phase!=AdminWorkbenchPhase.Status||
+                phase==AdminWorkbenchPhase.Apply&&reply.RunId!=Run)return;
+            if(reply.Code==AdminWorkbenchCode.Applied&&AdminQuarantineWire.ReadTarget(reply.Payload,out var t)&&
+                t.Id==Target.Id&&t.Revision==Target.Revision+1&&t.Life==Target.Life+1&&t.Hidden!=Target.Hidden)Unresolved=false;
+            // Unknown, transport errors or conflicting durable identities do NOT permit resubmission.
+        }
+        internal void DismissAfterInspection(uint id){if(Unresolved&&id==Target.Id)Unresolved=false;}
+    }
     internal static class AdminQuarantineWire
     {
         internal const string Inspect="item.vault.inspect", Hide="item.vault.hide", Restore="item.vault.restore";

@@ -807,6 +807,8 @@ namespace SailwindCoop.WorldServer
 
         // SMC3 snapshot shared by checkpoint persistence and the explicit startup migration.
 
+        internal bool HasKnownQuarantinePins()=>!_db.Sidecars.TryGetValue(SidecarPinnedCaps,out var bytes)||EqualPinBytes(bytes,SerializePinnedCapabilities());
+
         private void SavePinnedCapabilities() => _db.Sidecars[SidecarPinnedCaps] = SerializePinnedCapabilities();
 
         private byte[] SerializePinnedCapabilities()
