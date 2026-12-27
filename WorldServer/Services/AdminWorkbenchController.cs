@@ -17,12 +17,14 @@ namespace SailwindCoop.WorldServer
         internal bool IsCurrentWorkbenchRun(Guid run)=>run!=Guid.Empty&&run==_run;
         private readonly Dictionary<Guid, Operation> _operations = new Dictionary<Guid, Operation>();
         private readonly Action<string> _audit;
+        private long _nextReadExpirySweepAt;
 
         private sealed class Operation
         {
             public Guid Actor, Preview;
             public string Key;
             public WorldClientSession Session;
+            public WeakReference<WorldClientSession> NativeSession;
             public uint SessionId, Subscription;
             public ScopedJoinKey Join;
             public AdminWorkbenchRequest Request;
@@ -61,6 +63,12 @@ namespace SailwindCoop.WorldServer
             if (!AdminWorkbenchWire.IsValidRequest(r)) return Result(AdminWorkbenchCode.Invalid, "Invalid request.");
             if (session == null || role == AdminWorkbenchRole.None || session.PlayerId == Guid.Empty || string.IsNullOrEmpty(session.IdentityPubKeyHex))
                 return Result(AdminWorkbenchCode.Denied, "Admin privileges required.");
+
+            // Bounded lazy cleanup for otherwise read-only workbench traffic.
+            // A native receipt never strongly roots its disconnected session,
+            // even if there are no subsequent requests of any kind.
+            if ((r.Phase == AdminWorkbenchPhase.Discover || r.Phase == AdminWorkbenchPhase.Query) &&
+                now >= _nextReadExpirySweepAt) SweepExpired(now);
 
             if (r.Phase == AdminWorkbenchPhase.Discover)
             {
@@ -182,9 +190,9 @@ namespace SailwindCoop.WorldServer
             previous.Terminal = CloneReply(outcome);
             if (entry.WaitForNativeAck && outcome.Code == AdminWorkbenchCode.Pending)
             {
-                // Keep the exact originating connection only during the short
-                // native ACK window, not for the retained receipt lifetime.
-                previous.Session = session;
+                // Verify exact connection identity without keeping a detached
+                // session or its object graph alive while waiting for the ACK.
+                previous.NativeSession = new WeakReference<WorldClientSession>(session);
                 previous.NativeDeadline = now + PreviewLifetimeMs;
             }
             previous.Request.Payload = Array.Empty<byte>();
@@ -198,15 +206,23 @@ namespace SailwindCoop.WorldServer
         // receipt; it cannot re-enter Apply or create an operation. The caller
         // must independently revalidate the native sender, actor grant and route.
         internal bool TryResolvePending(Guid run, Guid operation, WorldClientSession actor,
-            string actionId, long now, AdminWorkbenchReply result)
+            string actionId, long now, AdminWorkbenchRole role, bool lab, ulong acl, AdminWorkbenchReply result)
         {
             if (!IsCurrentWorkbenchRun(run) || actor == null || result == null ||
                 !_operations.TryGetValue(operation, out var op) || op.NativeDeadline == 0 ||
                 now >= op.NativeDeadline || now >= op.ReceiptExpires ||
                 op.Terminal?.Code != AdminWorkbenchCode.Pending || op.Request.ActionId != actionId ||
-                !SameActor(op, actor) || !ReferenceEquals(op.Session, actor) || op.SessionId != actor.SessionId ||
-                op.Subscription != actor.SubscriptionId || !op.Join.Equals(actor.ScopedJoin))
+                !SameActor(op, actor) || op.NativeSession == null ||
+                !op.NativeSession.TryGetTarget(out var original) || !ReferenceEquals(original, actor) ||
+                op.SessionId != actor.SessionId || op.Subscription != actor.SubscriptionId || !op.Join.Equals(actor.ScopedJoin))
                 return false;
+            // Exact previously frozen grant, not merely a currently authorized
+            // role. A revocation followed by regrant must never revive an ACK.
+            if (op.Role != role || op.Lab != lab || op.Acl != acl)
+            {
+                ExpireNativeAcknowledgement(op);
+                return false;
+            }
             switch (result.Code)
             {
                 case AdminWorkbenchCode.Applied:
@@ -226,7 +242,7 @@ namespace SailwindCoop.WorldServer
             terminal.ActionId = actionId;
             if (!Fits(terminal)) return false;
             op.Terminal = terminal;
-            op.Session = null;
+            op.NativeSession = null;
             op.NativeDeadline = 0;
             return true;
         }
@@ -256,18 +272,22 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        private static void ExpireNativeAcknowledgement(Operation op)
+        {
+            op.NativeDeadline = 0;
+            op.NativeSession = null;
+            op.Terminal = new AdminWorkbenchReply(AdminWorkbenchCode.Unknown,
+                "Native application was not confirmed. Inspect the world; do not retry blindly.");
+        }
+
         private void SweepExpired(long now)
         {
+            _nextReadExpirySweepAt = now + 1000;
             foreach (var op in _operations.Values)
             {
                 if (op.Terminal == null && now >= op.Expires) Expire(op);
                 if (op.NativeDeadline != 0 && now >= op.NativeDeadline)
-                {
-                    op.NativeDeadline = 0;
-                    op.Session = null;
-                    op.Terminal = new AdminWorkbenchReply(AdminWorkbenchCode.Unknown,
-                        "Native application was not confirmed. Inspect the world; do not retry blindly.");
-                }
+                    ExpireNativeAcknowledgement(op);
                 if (op.Terminal != null && op.ReceiptExpires != 0 && now >= op.ReceiptExpires)
                 {
                     op.Terminal = new AdminWorkbenchReply(AdminWorkbenchCode.Unknown, "Receipt expired. Inspect the world or check durable status.");
