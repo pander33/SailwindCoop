@@ -173,6 +173,12 @@ namespace SailwindCoop.WorldServer
             dispatcher.RegisterDecoded(MsgType.WorldAdminEnvelope, (in PacketDispatchContext ctx) =>
             {
                 var message = (WorldAdminEnvelopeMsg)ctx.Message;
+                if (message.SubType==AdminSupportWire.Subtype)
+                {
+                    if (ctx.Method==DeliveryMethod.ReliableOrdered && ctx.Channel==PeerExt.InteractiveChannel)
+                        _host.HandleAdminSupportPeer(ctx.Session,message);
+                    return;
+                }
                 if (message.SubType==AdminQuarantineWire.ProjectionSubtype) return; // Server-to-client only, never raw admin.
                 if(message.SubType==AdminBodyFlightWire.MarketFence||message.SubType==AdminBodyFlightWire.ReleaseRequest||message.SubType==AdminBodyFlightWire.Released||message.SubType==AdminBodyFlightWire.ReturnNotice)
                 {
