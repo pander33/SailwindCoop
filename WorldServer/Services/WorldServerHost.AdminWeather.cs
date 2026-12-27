@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using LiteNetLib;
-using LiteNetLib.Utils;
 using SailwindCoop.Net;
 using UnityEngine;
 
@@ -78,20 +77,10 @@ namespace SailwindCoop.WorldServer
         {
             try
             {
-                if(payload.Array==null || payload.Count<=0)return;
-                var r=new NetDataReader(payload.Array,payload.Offset,payload.Offset+payload.Count);
-                var msg=Protocol.ReadBody(MsgType.StormState,r) as StormStateMsg;
+                if(!AdminWeatherWire.TryReadStormObservation(payload,out var msg))return;
                 long receiveNow=CurrentLogicMs();
-                if(msg==null || !r.EndOfData || msg.Pos==null || msg.Active==null || msg.Pos.Length!=msg.Active.Length ||
-                    msg.Pos.Length>255 || !IsFinite(msg.Distance) || !IsFinite(msg.TotemAttraction) ||
-                    !NpcBoatRouting.IsRecentCaptureTick(msg.Tick,receiveNow,AdminWeatherWire.FreshMs,CrestCaptureMaxLeadMs))
+                if(!NpcBoatRouting.IsRecentCaptureTick(msg.Tick,receiveNow,AdminWeatherWire.FreshMs,CrestCaptureMaxLeadMs))
                     return;
-                int active=0;
-                for(int i=0;i<msg.Pos.Length;i++)
-                {
-                    if(!AdminWeatherWire.Reasonable(msg.Pos[i]))return;
-                    if(msg.Active[i])active++;
-                }
                 var state=GetOrCreateLeaderWaveState(bubble);
                 if(state.AdminHasStorm && state.AdminStormEpoch==bubble.BubbleEpoch && state.AdminStormLink==s.SessionId &&
                     msg.Tick<=state.AdminStormTick)return;
@@ -100,7 +89,7 @@ namespace SailwindCoop.WorldServer
                 // A tolerated future clock skew must not keep weather looking newly captured.
                 state.AdminStormTick=msg.Tick; state.AdminStormSampleLogicMs=Math.Min(receiveNow,msg.Tick);
                 state.AdminStormDistance=msg.Distance;
-                state.AdminStormCount=(byte)msg.Pos.Length; state.AdminActiveStorms=(byte)active;
+                state.AdminStormCount=msg.Count; state.AdminActiveStorms=msg.Active;
             }
             catch(Exception) { /* Observational decode cannot interfere with gameplay relay. */ }
         }

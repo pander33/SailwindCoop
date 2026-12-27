@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using LiteNetLib.Utils;
 using UnityEngine;
 
 namespace SailwindCoop.Net
@@ -23,6 +24,32 @@ namespace SailwindCoop.Net
         }
         internal static bool IsWindPreset(Vector3 wind) => wind.y==0f && wind.z==0f && (wind.x==6f || wind.x==12f);
         internal static bool IsNativeAction(string action) => AdminWeatherScope.IsNativeAction(action);
+
+        // Observation only: match StormStateMsg's existing wire layout without
+        // allocating its position/active arrays or changing the gameplay decoder.
+        // 1 count byte, count * (3 floats + one bool), 22-byte fixed tail.
+        internal static bool TryReadStormObservation(ArraySegment<byte> body,out AdminStormObservation sample)
+        {
+            sample=default;
+            if(body.Array==null || body.Count<23)return false;
+            var r=new NetDataReader(body.Array,body.Offset,body.Offset+body.Count);
+            byte count=r.GetByte();
+            if(r.AvailableBytes!=count*13+22)return false;
+            byte active=0;
+            for(int i=0;i<count;i++)
+            {
+                if(!Reasonable(r.GetVector3()))return false;
+                if(r.GetBool())active++;
+            }
+            float distance=r.GetFloat(),attraction=r.GetFloat();
+            if(!Finite(distance)||!Finite(attraction))return false;
+            r.GetUInt(); // attraction revision
+            long tick=r.GetLong();
+            r.GetUShort(); // BetterStorm enablement bits
+            if(!r.EndOfData)return false;
+            sample=new AdminStormObservation(count,active,distance,tick);
+            return true;
+        }
 
         // Freeze the displayed authority at Prepare. A newer server assignment
         // may not silently turn a click from the old UI into a new target.
@@ -125,6 +152,15 @@ namespace SailwindCoop.Net
             s=a;
             return true;
         }
+    }
+
+    internal readonly struct AdminStormObservation
+    {
+        internal readonly byte Count,Active;
+        internal readonly float Distance;
+        internal readonly long Tick;
+        internal AdminStormObservation(byte count,byte active,float distance,long tick)
+        { Count=count; Active=active; Distance=distance; Tick=tick; }
     }
 
     internal sealed class AdminWeatherSnapshot
