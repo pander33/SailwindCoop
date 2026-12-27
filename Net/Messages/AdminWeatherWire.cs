@@ -7,12 +7,21 @@ namespace SailwindCoop.Net
     // Additive AWB actions; Protocol 152 and old Env/StormState packets remain unchanged.
     internal static class AdminWeatherWire
     {
-        internal const string Read = "env.weather", VerifiedStorm = "env.storm.verified";
+        internal const string Read = "env.weather", VerifiedStorm = "env.storm.verified", WindSeed = "env.wind.seed";
         internal const string Peer = "env.peer", Ack = "env.peer.ack";
         internal static readonly Guid Family = new Guid("1b143e6f-cb8f-4451-b295-f154e25ec201");
         internal const ushort DirectiveSubtype = 0x6ab0;
         internal const int TimeoutMs = 5000, FreshMs = 15000;
         internal const byte NotApplied = 0, Observed = 1, Uncertain = 2;
+        internal const byte StormDirective = 0, WindDirective = 1;
+        internal static bool TryWindPreset(byte[] b,out Vector3 wind)
+        {
+            wind=default;
+            if(b?.Length!=1 || b[0]<1 || b[0]>2)return false;
+            wind=new Vector3(b[0]==1?6f:12f,0f,0f);
+            return true;
+        }
+        internal static bool IsWindPreset(Vector3 wind) => wind.y==0f && wind.z==0f && (wind.x==6f || wind.x==12f);
 
         internal static bool Finite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
         internal static bool Finite(Vector3 v) => Finite(v.x) && Finite(v.y) && Finite(v.z);
@@ -38,21 +47,25 @@ namespace SailwindCoop.Net
             return nonce != Guid.Empty && result <= Uncertain;
         }
 
-        internal static WorldAdminEnvelopeMsg Directive(Guid nonce,uint bubble,uint epoch,long deadline, Vector3 pos)
+        internal static WorldAdminEnvelopeMsg Directive(Guid nonce,uint bubble,uint epoch,long deadline, Vector3 pos,byte kind=StormDirective)
         {
-            using var m = new MemoryStream(44); using var w = new BinaryWriter(m);
+            using var m = new MemoryStream(45); using var w = new BinaryWriter(m);
             w.Write(nonce.ToByteArray()); w.Write(bubble); w.Write(epoch); w.Write(deadline);
-            w.Write(pos.x); w.Write(pos.y); w.Write(pos.z);
+            w.Write(pos.x); w.Write(pos.y); w.Write(pos.z); w.Write(kind);
             return new WorldAdminEnvelopeMsg { SubType=DirectiveSubtype, Payload=m.ToArray() };
         }
-        internal static bool TryDirective(byte[] b,out Guid nonce,out uint bubble,out uint epoch,out long deadline,out Vector3 pos)
+        internal static bool TryDirective(byte[] b,out Guid nonce,out uint bubble,out uint epoch,out long deadline,out Vector3 pos) =>
+            TryDirective(b,out nonce,out bubble,out epoch,out deadline,out pos,out _);
+        internal static bool TryDirective(byte[] b,out Guid nonce,out uint bubble,out uint epoch,out long deadline,out Vector3 pos,out byte kind)
         {
-            nonce=Guid.Empty; bubble=epoch=0; deadline=0; pos=default;
-            if(b?.Length != 44) return false;
+            nonce=Guid.Empty; bubble=epoch=0; deadline=0; pos=default; kind=byte.MaxValue;
+            if(b?.Length != 45) return false;
             using var r = new BinaryReader(new MemoryStream(b,false));
             nonce=new Guid(r.ReadBytes(16)); bubble=r.ReadUInt32(); epoch=r.ReadUInt32(); deadline=r.ReadInt64();
             pos=new Vector3(r.ReadSingle(),r.ReadSingle(),r.ReadSingle());
-            return nonce!=Guid.Empty && bubble!=0 && epoch!=0 && deadline>0 && Reasonable(pos);
+            kind=r.ReadByte();
+            return nonce!=Guid.Empty && bubble!=0 && epoch!=0 && deadline>0 &&
+                (kind==StormDirective && Reasonable(pos) || kind==WindDirective && IsWindPreset(pos));
         }
         internal static bool CanApply(uint bubble,uint epoch,long deadline,uint currentBubble,uint currentEpoch,
             bool leader,bool clockReady,long serverNow) => leader && clockReady && bubble!=0 && epoch!=0 &&

@@ -14,6 +14,8 @@ namespace SailwindCoop.WorldServer
             registry.AddRead(AdminWeatherWire.Read, ReadAdminWeather);
             registry.AddWrite(AdminWeatherWire.VerifiedStorm, true, PrepareVerifiedStorm, ApplyVerifiedStorm,
                 waitForNativeAck: true);
+            registry.AddWrite(AdminWeatherWire.WindSeed, true, PrepareWindSeed, ApplyVerifiedStorm,
+                waitForNativeAck: true);
         }
 
         // Exactly the same current playing-leader boundary as the existing relay,
@@ -66,7 +68,7 @@ namespace SailwindCoop.WorldServer
                     QualifiesWeatherLeader(leader) && !_adminStormInFlight.ContainsKey(bubble.BubbleId);
             }
             return new AdminWorkbenchReply(AdminWorkbenchCode.Ok,
-                "Last accepted report from your current bubble leader, not a local weather forecast. Wind/wave changes, rain/fog and physics steps are not qualified.",
+                "Last accepted report from your current bubble leader, not a local weather forecast. Sustained wind, wave changes, rain/fog and physics steps are not qualified.",
                 AdminWeatherWire.Encode(snapshot));
         }
 
@@ -110,13 +112,18 @@ namespace SailwindCoop.WorldServer
             internal ulong Acl;
             internal Guid Run,Operation,Nonce;
             internal long Until;
+            internal string Action;
+            internal byte Kind;
+            internal Vector3 Target;
         }
         private readonly Dictionary<uint,AdminStormDirectivePlan> _adminStormInFlight =
             new Dictionary<uint,AdminStormDirectivePlan>();
 
-        private static bool QualifiesWeatherLeader(WorldClientSession leader) => leader!=null &&
+        private const ModFeatures ConflictingWeather = ModFeatures.BetterStorm|ModFeatures.RandomEncounters|ModFeatures.Climate;
+        private bool QualifiesWeatherLeader(WorldClientSession leader) => leader!=null &&
             leader.SupportsAdminWorkbenchV1 && leader.AdminWeatherReceiver &&
-            (leader.ModFeatures & (ModFeatures.BetterStorm|ModFeatures.RandomEncounters|ModFeatures.Climate))==0;
+            (leader.ModFeatures & ConflictingWeather)==0 &&
+            ((ModCompat?.GetEffectiveModFeatures() ?? ModFeatures.None) & ConflictingWeather)==0;
 
         private bool TryVerifiedStormScope(WorldClientSession actor,out AdminStormPlan plan,out WorldClientSession leader)
         {
@@ -130,15 +137,32 @@ namespace SailwindCoop.WorldServer
         private AdminWorkbenchPrepared PrepareVerifiedStorm(WorldClientSession actor,AdminWorkbenchRequest req)
         {
             if(!NoEnvironmentPayload(req))return EnvironmentReject(AdminWorkbenchCode.Invalid,"Use your current position.");
+            return PrepareNativeWeather(actor,AdminWeatherWire.StormDirective,Vector3.zero);
+        }
+
+        private AdminWorkbenchPrepared PrepareWindSeed(WorldClientSession actor,AdminWorkbenchRequest req)
+        {
+            if(!AdminWeatherWire.TryWindPreset(req.Payload,out var target))
+                return EnvironmentReject(AdminWorkbenchCode.Invalid,"Choose a supported initial wind seed.");
+            return PrepareNativeWeather(actor,AdminWeatherWire.WindDirective,target);
+        }
+
+        private AdminWorkbenchPrepared PrepareNativeWeather(WorldClientSession actor,byte kind,Vector3 target)
+        {
             if(!WorkbenchLabActive())return EnvironmentReject(AdminWorkbenchCode.Denied,"Requires a fresh private LAB.");
             if(!TryVerifiedStormScope(actor,out var plan,out var leader))
                 return EnvironmentReject(AdminWorkbenchCode.Conflict,"Resume the world and use a qualified vanilla 1.0.7 bubble leader.");
             if(_adminStormInFlight.ContainsKey(plan.Bubble))
-                return EnvironmentReject(AdminWorkbenchCode.Conflict,"A storm request is already in flight in this bubble.");
+                return EnvironmentReject(AdminWorkbenchCode.Conflict,"A weather request is already in flight in this bubble.");
+            bool storm=kind==AdminWeatherWire.StormDirective;
             return new AdminWorkbenchPrepared(new AdminWorkbenchReply(AdminWorkbenchCode.Prepared,
-                "Move the nearest existing native storm to your position (bubble #"+plan.Bubble+"). "+
-                "This is a one-off native storm request, not a rain preset or a reversible weather override."),
-                new AdminStormDirectivePlan { Scope=plan, Actor=actor, Leader=leader, ActorSubscription=actor.SubscriptionId,
+                storm ? "Move the nearest existing native storm to your position (bubble #"+plan.Bubble+"). "+
+                "This is a one-off native storm request, not a rain preset or a reversible weather override." :
+                "Set initial east wind vector "+target.x+" in bubble #"+plan.Bubble+
+                ". Native weather will evolve immediately; this does not hold a steady breeze."),
+                new AdminStormDirectivePlan { Scope=plan, Kind=kind, Target=storm?plan.Position:target,
+                    Action=storm?AdminWeatherWire.VerifiedStorm:AdminWeatherWire.WindSeed,
+                    Actor=actor, Leader=leader, ActorSubscription=actor.SubscriptionId,
                     LeaderSubscription=leader.SubscriptionId, ActorJoin=actor.ScopedJoin, LeaderJoin=leader.ScopedJoin,
                     Acl=Identity.WorkbenchAclRevision });
         }
@@ -158,15 +182,15 @@ namespace SailwindCoop.WorldServer
 
         private AdminWorkbenchReply ApplyVerifiedStorm(WorldClientSession actor,AdminWorkbenchRequest req,object state)
         {
-            if(!(state is AdminStormDirectivePlan p)||!ReferenceEquals(actor,p.Actor)||!WorkbenchLabActive()||
-                !StillOwnsStormPlan(p,true)||_adminStormInFlight.ContainsKey(p.Scope.Bubble))
-                return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Storm target, leader or LAB grant changed. Refresh.");
+            if(!(state is AdminStormDirectivePlan p)||req.ActionId!=p.Action||!ReferenceEquals(actor,p.Actor)||!WorkbenchLabActive()||
+                !StillOwnsStormPlan(p,p.Kind==AdminWeatherWire.StormDirective)||_adminStormInFlight.ContainsKey(p.Scope.Bubble))
+                return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Weather target, leader or LAB grant changed. Refresh.");
             p.Run=req.RunId; p.Operation=req.OperationId; p.Nonce=Guid.NewGuid(); p.Until=ClockMs+AdminWeatherWire.TimeoutMs;
             _adminStormInFlight.Add(p.Scope.Bubble,p);
             _transport.SendToPeer(p.Scope.LeaderSession,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,
                 AdminWeatherWire.Directive(p.Nonce,p.Scope.Bubble,p.Scope.Epoch,
-                    CurrentLogicMs()+AdminWeatherWire.TimeoutMs,p.Scope.Position));
-            return new AdminWorkbenchReply(AdminWorkbenchCode.Pending,"Storm requested; waiting for a later native observation.");
+                    CurrentLogicMs()+AdminWeatherWire.TimeoutMs,p.Target,p.Kind));
+            return new AdminWorkbenchReply(AdminWorkbenchCode.Pending,"Weather requested; waiting for a later native observation.");
         }
 
         private bool ConsumeEnvironmentControl(WorldClientSession s,AdminWorkbenchRequest req)
@@ -186,9 +210,11 @@ namespace SailwindCoop.WorldServer
                 !_adminStormInFlight.TryGetValue(s.Routing.BubbleId,out var p) ||
                 p.Nonce!=nonce || !ReferenceEquals(p.Leader,s))return true;
             if(ClockMs>=p.Until || !StillOwnsStormPlan(p,false) || !WorkbenchLabActive())
-                ResolveAdminStorm(p,AdminWorkbenchCode.Unknown,"Storm effect not confirmed: the operation or authority expired.");
+                ResolveAdminStorm(p,AdminWorkbenchCode.Unknown,"Weather effect not confirmed: the operation or authority expired.");
             else if(result==AdminWeatherWire.Observed)
-                ResolveAdminStorm(p,AdminWorkbenchCode.Applied,"Native active storm was observed at the target by the current leader. Guest rendering is not independently confirmed.");
+                ResolveAdminStorm(p,AdminWorkbenchCode.Applied,p.Kind==AdminWeatherWire.StormDirective ?
+                    "Native active storm was observed at the target by the current leader. Guest rendering is not independently confirmed." :
+                    "Initial wind observed near the requested vector by the current leader. Native evolution continues; guest rendering is not independently confirmed.");
             else if(result==AdminWeatherWire.NotApplied)
                 ResolveAdminStorm(p,AdminWorkbenchCode.Failed,"The native leader could not apply the request.");
             else
@@ -199,7 +225,7 @@ namespace SailwindCoop.WorldServer
         private void ResolveAdminStorm(AdminStormDirectivePlan p,AdminWorkbenchCode code,string text)
         {
             _adminStormInFlight.Remove(p.Scope.Bubble);
-            _adminWorkbench?.TryResolvePending(p.Run,p.Operation,p.Actor,AdminWeatherWire.VerifiedStorm,ClockMs,
+            _adminWorkbench?.TryResolvePending(p.Run,p.Operation,p.Actor,p.Action,ClockMs,
                 new AdminWorkbenchReply(code,text));
         }
 
@@ -210,7 +236,7 @@ namespace SailwindCoop.WorldServer
             foreach(var p in _adminStormInFlight.Values)
                 if(now>=p.Until || !StillOwnsStormPlan(p,false))expired.Add(p);
             foreach(var p in expired)
-                ResolveAdminStorm(p,AdminWorkbenchCode.Unknown,"Storm effect not confirmed before timeout or authority change. Inspect the world.");
+                ResolveAdminStorm(p,AdminWorkbenchCode.Unknown,"Weather effect not confirmed before timeout or authority change. Inspect the world.");
         }
     }
 }

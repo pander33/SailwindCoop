@@ -208,8 +208,9 @@ namespace SailwindCoop.Runtime
         {
             if (!ReferenceEquals(receipt, CurrentAdminEnvironmentReceipt())) return;
             _adminEnvReceiptReview = true;
-            _adminEnv = null; _adminDiag = null; _adminEnvMessage = "";
-            QueryAdminEnvironment(receipt.ActionId.StartsWith("diag.", StringComparison.Ordinal) ? "diag.snapshot" : "env.status");
+            _adminEnv = null; _adminWeather = null; _adminDiag = null; _adminEnvMessage = "";
+            QueryAdminEnvironment(receipt.ActionId == AdminWeatherWire.VerifiedStorm || receipt.ActionId == AdminWeatherWire.WindSeed ?
+                AdminWeatherWire.Read : receipt.ActionId.StartsWith("diag.", StringComparison.Ordinal) ? "diag.snapshot" : "env.status");
             Refresh();
         }
 
@@ -241,8 +242,13 @@ namespace SailwindCoop.Runtime
                         _adminEnv.Hour.ToString("0.00", CultureInfo.InvariantCulture) + "h | " + (_adminEnv.Paused ? "Paused" : "Running");
                     string marks = _adminDiag == null ? "" : "\nMarks: " + _adminDiag.Marks.Count +
                         (_adminDiag.Marks.Count == 0 ? "" : ", last " + _adminDiag.Marks[_adminDiag.Marks.Count - 1].Kind);
-                    return "Inspect the actual world before unlocking.\nDismissal does not undo the operation." + condition + marks +
-                        (receipt.ActionId == "env.storm" ? "\nStorm effect must be checked visually." : "") +
+                    string weather = _adminWeather == null ? "" :
+                        (_adminWeather.StormAgeMs < 0 ? "" : "\nStorms last reported active: " + _adminWeather.ActiveStorms + "/" + _adminWeather.StormCount) +
+                        (_adminWeather.EnvironmentAgeMs < 0 ? "" : "\nLast reported wind: " + _adminWeather.Wind.x.ToString("0.0", CultureInfo.InvariantCulture) + ", " +
+                        _adminWeather.Wind.y.ToString("0.0", CultureInfo.InvariantCulture) + ", " + _adminWeather.Wind.z.ToString("0.0", CultureInfo.InvariantCulture));
+                    return "Inspect the actual world before unlocking.\nDismissal does not undo the operation." + condition + marks + weather +
+                        (receipt.ActionId == "env.storm" || receipt.ActionId == AdminWeatherWire.VerifiedStorm ?
+                            "\nCheck the actual storm visually." : "") +
                         (string.IsNullOrEmpty(_adminEnvMessage) ? "" : "\n" + Clip(_adminEnvMessage, 78));
                 }
                 rows.Add(AdminEntry("Check original receipt", receipt.ActionId, CheckAdminEnvironmentReceipt));
@@ -290,7 +296,7 @@ namespace SailwindCoop.Runtime
             return "Day " + state.Day + " | " + state.Hour.ToString("0.00", CultureInfo.InvariantCulture) + "h | " +
                 (state.Paused ? "Paused" : "Running") + "\n" +
                 (state.StormAvailable ? "Storm bubble #" + state.BubbleId : "No storm leader") +
-                "\nWind/waves & single-step unsupported.";
+                "\nSee Weather for reports and qualified LAB actions.\nSingle-step unsupported.";
         }
 
         private string BuildAdminWeather(List<Entry> rows, out Entry primary)
@@ -304,6 +310,13 @@ namespace SailwindCoop.Runtime
             if (_coop.Dedicated?.AdminWorkbench?.HasAction(AdminWeatherWire.VerifiedStorm) == true)
                 rows.Add(AdminEntry("Request native storm (LAB)", AdminWeatherWire.VerifiedStorm,
                     () => PrepareAdminEnvironment(AdminWeatherWire.VerifiedStorm), weather.VerifiedStormAvailable));
+            if (_coop.Dedicated?.AdminWorkbench?.HasAction(AdminWeatherWire.WindSeed) == true)
+            {
+                rows.Add(AdminEntry("Initial east wind 6 (LAB)", AdminWeatherWire.WindSeed,
+                    () => PrepareAdminEnvironment(AdminWeatherWire.WindSeed,new byte[]{1}),weather.VerifiedStormAvailable));
+                rows.Add(AdminEntry("Initial east wind 12 (LAB)", AdminWeatherWire.WindSeed,
+                    () => PrepareAdminEnvironment(AdminWeatherWire.WindSeed,new byte[]{2}),weather.VerifiedStormAvailable));
+            }
             var text = new StringBuilder("Your bubble #").Append(weather.Bubble).Append(" / epoch ").Append(weather.Epoch)
                 .Append(" / leader #").Append(weather.Leader);
             double ageOffset = Math.Max(0, Time.unscaledTime - _adminWeatherAt);
@@ -321,7 +334,7 @@ namespace SailwindCoop.Runtime
             if (weather.StormAgeMs < 0) text.Append("\nStorms: no report.");
             else text.Append("\nStorms active ").Append(weather.ActiveStorms).Append("/").Append(weather.StormCount)
                 .Append(" (").Append((weather.StormAgeMs / 1000d + ageOffset).ToString("0", CultureInfo.InvariantCulture)).Append("s old; last report)");
-            text.Append("\nRain/fog, wind/wave changes and single-step not qualified.");
+            text.Append("\nInitial wind evolves naturally. Sustained wind, wave changes, rain/fog and single-step not qualified.");
             return text.ToString();
         }
 

@@ -16,6 +16,7 @@ internal static partial class Program
     {
         Test("Admin workbench environment/calendar preview rejects invalid or stale clock", () => TestAdminCalendar(root));
         Test("Admin workbench environment/weather scoped current data", () => TestAdminWeatherV2(root));
+        Test("Admin workbench environment/weather native acknowledgement UDP", () => TestAdminWeatherAckUdp(root));
         Test("Admin workbench environment/storm remains pending and binds leader scope", () => TestAdminStorm(root));
         Test("Admin workbench environment/diagnostics snapshots and bounded redacted marks", () => TestAdminDiagnostics(root));
         Test("Admin workbench environment/LAB proof creates only a fresh private destination", () => TestAdminLabProof(root));
@@ -96,8 +97,46 @@ internal static partial class Program
         var transport = new ModApiSmokeTransport();
         using var host = EnvHost(root, "weather-v2", transport, out var admin);
         var weather = EnvRegistry(host).Entries["env.weather"];
-        Assert(weather.Query(admin, EnvReq("env.weather")).Code == AdminWorkbenchCode.Ok,
-            "current weather has a safe no-sample response");
+        Assert(AdminWeatherWire.TryDecode(weather.Query(admin,EnvReq("env.weather")).Payload,out var before) &&
+            before.EnvironmentAgeMs==-1 && before.StormAgeMs==-1 && !before.VerifiedStormAvailable,
+            "safe no-sample response; LIVE never offers the qualified storm write");
+        Assert(weather.Query(admin,EnvReq("env.weather",new byte[]{1})).Code==AdminWorkbenchCode.Invalid,
+            "no arbitrary observation payload");
+        var now=host.CurrentLogicMsExternal();
+        SendModWireMsg(host,91,new EnvStateMsg { Tick=now,Wind=new Vector3(3,0,4),BaseWind=new Vector3(3,0,4),
+            WindRot=Quaternion.identity,HasWaves=true,WavesRot=Quaternion.identity,WavesMagnitude=1.5f,WavesInertia=.6f,
+            HasCrest=true,CrestOceanTime=10,CrestCurrentMult=1.25f,HostTimeScale=1f });
+        SendModWireMsg(host,91,new StormStateMsg {Tick=now,Pos=new[]{new Vector3(1,0,2),new Vector3(2,0,3)},
+            Active=new[]{true,false},Distance=34f});
+        var reply=weather.Query(admin,EnvReq("env.weather"));
+        Assert(AdminWeatherWire.TryDecode(reply.Payload,out var live) && live.Bubble==admin.Routing.BubbleId &&
+            live.Epoch==admin.Routing.BubbleEpoch && live.Leader==admin.NetId && live.Wind==new Vector3(3,0,4) &&
+            live.EnvironmentAgeMs>=0 && live.HasWaves && live.WavesMagnitude==1.5f && live.WavesInertia==.6f &&
+            live.HasCrest && live.CrestMultiplier==1.25f && live.StormAgeMs>=0 &&
+            live.StormCount==2 && live.ActiveStorms==1 && live.StormDistance==34f,
+            "accepted packet data is represented in current leader report");
+        Assert(!AdminWeatherWire.TryDecode(reply.Payload.Take(53).ToArray(),out _),"weather reply rejects truncation");
+        SendModWireMsg(host,91,new StormStateMsg {Tick=now-1,Pos=new[]{Vector3.zero},Active=new[]{false},Distance=0});
+        Assert(AdminWeatherWire.TryDecode(weather.Query(admin,EnvReq("env.weather")).Payload,out live) &&
+            live.ActiveStorms==1,"out-of-order storm observation cannot replace newer state");
+        var bubble=host.Clusterer.CurrentBubbles[admin.Routing.BubbleId];
+        bubble.BubbleEpoch++;
+        Assert(AdminWeatherWire.TryDecode(weather.Query(admin,EnvReq("env.weather")).Payload,out live) &&
+            live.EnvironmentAgeMs==-1 && live.StormAgeMs==-1,"old epoch weather is not current");
+        var nonce=Guid.NewGuid();
+        var directive=AdminWeatherWire.Directive(nonce,2,3,2000,new Vector3(1,2,3));
+        Assert(AdminWeatherWire.TryDirective(directive.Payload,out var n,out uint b,out uint e,out long deadline,out var pos) &&
+            n==nonce && b==2 && e==3 && pos==new Vector3(1,2,3),"fixed-size storm directive round trip");
+        Assert(AdminWeatherWire.CanApply(b,e,deadline,2,3,true,true,1000) &&
+            !AdminWeatherWire.CanApply(b,e,deadline,2,4,true,true,1000) &&
+            !AdminWeatherWire.CanApply(b,e,deadline,2,3,false,true,1000) &&
+            !AdminWeatherWire.CanApply(b,e,deadline,2,3,true,true,2000) &&
+            !AdminWeatherWire.CanApply(b,e,deadline,2,3,true,false,1000),"native directive scope and time fences");
+        Assert(!AdminWeatherWire.TryDirective(directive.Payload.Take(43).ToArray(),out _,out _,out _,out _,out _),
+            "truncated directive rejected");
+        var verified=EnvRegistry(host).Entries[AdminWeatherWire.VerifiedStorm];
+        Assert(verified.LabOnly && verified.Prepare(admin,EnvReq(AdminWeatherWire.VerifiedStorm)).Reply.Code==AdminWorkbenchCode.Denied,
+            "even direct handler refuses ordinary worlds");
     }
     private static void TestAdminStorm(string root)
     {
