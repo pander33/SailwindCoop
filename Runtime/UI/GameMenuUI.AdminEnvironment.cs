@@ -10,6 +10,8 @@ namespace SailwindCoop.Runtime
     internal sealed partial class GameMenuUI
     {
         private AdminEnvironmentState _adminEnv;
+        private AdminWeatherSnapshot _adminWeather;
+        private float _adminWeatherAt;
         private AdminDiagnosticSnapshot _adminDiag;
         private AdminWorkbenchRequest _adminEnvPending;
         private AdminWorkbenchReply _adminEnvPreview;
@@ -27,6 +29,8 @@ namespace SailwindCoop.Runtime
         {
             pages.Add(new AdminPage("World conditions", "env.status", BuildAdminEnvironment,
                 ResetAdminEnvironment, () => QueryAdminEnvironment("env.status"), BackAdminEnvironment));
+            pages.Add(new AdminPage("Weather", AdminWeatherWire.Read, BuildAdminWeather,
+                ResetAdminEnvironment, () => QueryAdminEnvironment(AdminWeatherWire.Read), BackAdminEnvironment));
             pages.Add(new AdminPage("Diagnostics", "diag.snapshot", BuildAdminDiagnostics,
                 ResetAdminEnvironment, () => QueryAdminEnvironment("diag.snapshot"), BackAdminEnvironment));
             pages.Add(new AdminPage("LAB recipes", "diag.recipe", BuildAdminRecipes, ResetAdminEnvironment, back: BackAdminEnvironment));
@@ -45,7 +49,7 @@ namespace SailwindCoop.Runtime
             // The preview and pending transport request belong to this particular native UI visit.
             // A submitted Apply may already have changed the world; its opaque operation/run and
             // outcome are retained in the process-local world/actor receipt book.
-            _adminEnv = null; _adminDiag = null; _adminEnvPending = null; _adminEnvPreview = null;
+            _adminEnv = null; _adminWeather = null; _adminDiag = null; _adminEnvPending = null; _adminEnvPreview = null;
             _adminEnvPendingScope = default; _adminEnvReceiptReview = false;
             _adminEnvMessage = ""; _adminDiagRun = Guid.Empty; _adminDiagPage = 0; _adminDiagMarkPage = 0; _adminDiagMarks = false; _adminDiagChooseMark = false;
         }
@@ -98,6 +102,7 @@ namespace SailwindCoop.Runtime
             // Opening a different A5 page must show an unresolved receipt first.
             if (CurrentAdminEnvironmentReceipt() != null && !_adminEnvReceiptReview) return;
             // In the review page, a failed refresh must not masquerade as a fresh sample.
+            if (action == AdminWeatherWire.Read) _adminWeather = null;
             if (_adminEnvReceiptReview)
             {
                 if (action == "env.status") _adminEnv = null;
@@ -187,6 +192,8 @@ namespace SailwindCoop.Runtime
                 reply.OperationId != req.OperationId)
             { _adminEnvMessage = "Mismatched reply. Inspect state before retrying."; return; }
             if (AdminEnvironmentWire.TryReadEnvironment(reply.Payload, out var env)) _adminEnv = env;
+            if (reply.ActionId == AdminWeatherWire.Read && AdminWeatherWire.TryDecode(reply.Payload, out var weather))
+            { _adminWeather = weather; _adminWeatherAt = Time.unscaledTime; }
             if (reply.ActionId == "diag.snapshot" && AdminEnvironmentWire.TryReadDiagnostic(reply.Payload, out var diag))
             { _adminDiag = diag; _adminDiagRun = reply.RunId; _adminDiagReceivedAt = Time.unscaledTime; }
             if (reply.Code == AdminWorkbenchCode.Prepared && req.Phase == AdminWorkbenchPhase.Prepare && reply.PreviewId != Guid.Empty)
@@ -227,6 +234,7 @@ namespace SailwindCoop.Runtime
                 if (_adminEnvReceiptReview)
                 {
                     rows.Add(AdminEntry("Read world conditions", "env.status", () => QueryAdminEnvironment("env.status")));
+                    rows.Add(AdminEntry("Read weather", AdminWeatherWire.Read, () => QueryAdminEnvironment(AdminWeatherWire.Read)));
                     rows.Add(AdminEntry("Read diagnostic marks", "diag.snapshot", () => QueryAdminEnvironment("diag.snapshot")));
                     primary = new Entry("Verified: dismiss receipt", () => DismissAdminEnvironmentReceipt(receipt));
                     string condition = _adminEnv == null ? "" : "\nDay " + _adminEnv.Day + " | " +
@@ -283,6 +291,38 @@ namespace SailwindCoop.Runtime
                 (state.Paused ? "Paused" : "Running") + "\n" +
                 (state.StormAvailable ? "Storm bubble #" + state.BubbleId : "No storm leader") +
                 "\nWind/waves & single-step unsupported.";
+        }
+
+        private string BuildAdminWeather(List<Entry> rows, out Entry primary)
+        {
+            string blocking = EnvironmentBlockingRows(rows, out primary);
+            if (blocking != null) return blocking;
+            rows.Add(AdminEntry("Refresh weather", AdminWeatherWire.Read, () => QueryAdminEnvironment(AdminWeatherWire.Read)));
+            var weather = _adminWeather;
+            if (weather == null) return "Weather observation unavailable.";
+            if (weather.Bubble == 0) return "No current bubble leader.";
+            if (_coop.Dedicated?.AdminWorkbench?.HasAction(AdminWeatherWire.VerifiedStorm) == true)
+                rows.Add(AdminEntry("Request native storm (LAB)", AdminWeatherWire.VerifiedStorm,
+                    () => PrepareAdminEnvironment(AdminWeatherWire.VerifiedStorm), weather.VerifiedStormAvailable));
+            var text = new StringBuilder("Your bubble #").Append(weather.Bubble).Append(" / epoch ").Append(weather.Epoch)
+                .Append(" / leader #").Append(weather.Leader);
+            double ageOffset = Math.Max(0, Time.unscaledTime - _adminWeatherAt);
+            if (weather.EnvironmentAgeMs < 0) text.Append("\nWind / waves: no report.");
+            else
+            {
+                double age = weather.EnvironmentAgeMs / 1000d + ageOffset;
+                text.Append("\nWind ").Append(weather.Wind.x.ToString("0.0", CultureInfo.InvariantCulture)).Append(", ")
+                    .Append(weather.Wind.y.ToString("0.0", CultureInfo.InvariantCulture)).Append(", ")
+                    .Append(weather.Wind.z.ToString("0.0", CultureInfo.InvariantCulture)).Append(" (").Append(age.ToString("0", CultureInfo.InvariantCulture)).Append("s old)");
+                if (weather.HasWaves) text.Append("\nNative wave magnitude ").Append(weather.WavesMagnitude.ToString("0.00", CultureInfo.InvariantCulture))
+                    .Append(", inertia ").Append(weather.WavesInertia.ToString("0.00", CultureInfo.InvariantCulture)).Append(" (not metres)");
+                if (weather.HasCrest) text.Append("\nCrest multiplier ").Append(weather.CrestMultiplier.ToString("0.00", CultureInfo.InvariantCulture));
+            }
+            if (weather.StormAgeMs < 0) text.Append("\nStorms: no report.");
+            else text.Append("\nStorms active ").Append(weather.ActiveStorms).Append("/").Append(weather.StormCount)
+                .Append(" (").Append((weather.StormAgeMs / 1000d + ageOffset).ToString("0", CultureInfo.InvariantCulture)).Append("s old; last report)");
+            text.Append("\nRain/fog, wind/wave changes and single-step not qualified.");
+            return text.ToString();
         }
 
         private void EnterAdminCalendar(string value)

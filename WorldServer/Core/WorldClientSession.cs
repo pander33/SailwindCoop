@@ -22,6 +22,7 @@ namespace SailwindCoop.WorldServer
     {
         public uint SessionId;
         internal bool SupportsAdminWorkbenchV1;
+        internal bool AdminWeatherReceiver;
         internal bool OfferedAdminQuarantine, SupportsAdminQuarantine;
         internal ulong AdminProjectionSession;
         internal long AdminWorkbenchBudgetAtMs;

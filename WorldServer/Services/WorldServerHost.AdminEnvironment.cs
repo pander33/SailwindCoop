@@ -18,6 +18,7 @@ namespace SailwindCoop.WorldServer
         partial void RegisterAdminEnvironment(AdminWorkbenchRegistry registry)
         {
             registry.AddRead("env.status", AdminReadEnvironment);
+            RegisterAdminWeather(registry);
             registry.AddWrite("env.pause", false, AdminPreparePause, AdminApplyPause);
             registry.AddWrite("env.calendar", false, AdminPrepareCalendar, AdminApplyCalendar);
             registry.AddWrite("env.storm", false, AdminPrepareStorm, AdminApplyStorm, AdminStormStatus);

@@ -449,6 +449,7 @@ namespace SailwindCoop.Runtime
             }
             if(SupportsAdminWorkbenchV1 && HasPublishedWorldSession && _bodyPresentationTicket!=JoinTicket &&
                 SendWorkbenchEnvelope(AdminBodyFlightWire.PeerHello())) _bodyPresentationTicket=JoinTicket;
+            TickAdminWeather();
             TickSteamInvite();
             TickNativeRescue();
             TickHandTransfer();
@@ -1122,6 +1123,13 @@ namespace SailwindCoop.Runtime
                         SupportsAdminWorkbenchV1 && HasPublishedWorldSession)
                         AdminWorkbench.Receive(workbench);
                     return; // Separate typed lane, not the legacy F8 reply history or replay buffers.
+                }
+                if (msg is WorldAdminEnvelopeMsg weather && weather.SubType == AdminWeatherWire.DirectiveSubtype)
+                {
+                    if (reader.EndOfData && channelNumber == PeerExt.InteractiveChannel &&
+                        deliveryMethod == DeliveryMethod.ReliableOrdered)
+                        ReceiveAdminWeatherDirective(weather);
+                    return;
                 }
                 if (msg is WorldAdminEnvelopeMsg chartMsg && chartMsg.SubType == DeckChartWire.Subtype)
                 {

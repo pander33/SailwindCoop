@@ -15,6 +15,7 @@ internal static partial class Program
     private static void RunAdminEnvironmentTests(string root)
     {
         Test("Admin workbench environment/calendar preview rejects invalid or stale clock", () => TestAdminCalendar(root));
+        Test("Admin workbench environment/weather scoped current data", () => TestAdminWeatherV2(root));
         Test("Admin workbench environment/storm remains pending and binds leader scope", () => TestAdminStorm(root));
         Test("Admin workbench environment/diagnostics snapshots and bounded redacted marks", () => TestAdminDiagnostics(root));
         Test("Admin workbench environment/LAB proof creates only a fresh private destination", () => TestAdminLabProof(root));
@@ -90,6 +91,14 @@ internal static partial class Program
         Assert(clock.Apply(admin, target, preview.State).Code == AdminWorkbenchCode.Conflict, "stale apply can't repeat a jump");
     }
 
+    private static void TestAdminWeatherV2(string root)
+    {
+        var transport = new ModApiSmokeTransport();
+        using var host = EnvHost(root, "weather-v2", transport, out var admin);
+        var weather = EnvRegistry(host).Entries["env.weather"];
+        Assert(weather.Query(admin, EnvReq("env.weather")).Code == AdminWorkbenchCode.Ok,
+            "current weather has a safe no-sample response");
+    }
     private static void TestAdminStorm(string root)
     {
         var transport = new ModApiSmokeTransport();

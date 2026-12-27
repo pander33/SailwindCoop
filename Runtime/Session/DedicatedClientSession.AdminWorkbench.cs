@@ -26,6 +26,7 @@ namespace SailwindCoop.Runtime
         {
             SupportsAdminWorkbenchV1 = _offeredAdminWorkbenchV1 = SupportsAdminQuarantine = _offeredAdminQuarantine = false;
             _bodyPresentationTicket=long.MinValue;
+            ResetAdminWeather();
             _workbench?.Reset();
         }
 
