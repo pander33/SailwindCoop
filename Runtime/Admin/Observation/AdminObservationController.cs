@@ -80,6 +80,7 @@ namespace SailwindCoop.Runtime
         }
         private bool Granted=>_coop.Dedicated?.AdminWorkbench.HasAction("observe.camera")==true;
         private bool StableContext=>AdminObservationInputPatches.Ready&&SessionGateway.IsGameplayConnected()&&_coop.PlayingCoop&&
+            _coop.Dedicated!=null&&_coop.Dedicated.PendingPanelLanding==null&&!VesselRelocationRunner.IsRelocating&&
             !GameState.inCursorMenu&&!GameState.recovering&&!GameState.sleeping&&GameState.inBed==null&&
             !_coop.WorldGameplayPaused&&!_coop.ModalOverlayOpen&&!_coop.MenuTypingText&&!_coop.HostThisGameTransitionVisible&&
             _coop.GameMenu?.WorldMenuOpen!=true&&_coop.Knockdown?.Down!=true&&_coop.Sit?.Sitting!=true&&_coop.Teleport?.JoiningCrewVessel!=true&&

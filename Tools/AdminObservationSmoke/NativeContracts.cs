@@ -35,7 +35,16 @@ internal static partial class Program
             Assert(!calls.Any(m=>m.Name=="SetPlayerControl"||m.Name=="IgnoreLayerCollision"||m.Name=="set_isKinematic"||m.Name=="set_useGravity"||m.Name=="SetParent"||m.DeclaringType.FullName.StartsWith("SailwindCoop.WorldServer.")));
             Assert(calls.OfType<GenericInstanceMethod>().Any(m=>m.Name=="AddComponent"&&m.GenericArguments.Any(t=>t.FullName=="UnityEngine.Camera")));
             Assert(!calls.OfType<GenericInstanceMethod>().Any(m=>m.Name=="AddComponent"&&m.GenericArguments.Any(t=>t.Name=="AudioListener"||t.Name=="Rigidbody"||t.Name=="CharacterController")));
+            // Protocol 152 panel evacuation suspends pose publication until the
+            // destination scene has loaded. Observation cannot begin or remain
+            // active on that stale scene cut or while the relocation runner owns it.
+            var stable=ctrl.Methods.Single(m=>m.Name=="get_StableContext").Body.Instructions;
+            Assert(stable.Any(i=>i.Operand is FieldReference f&&f.Name=="PendingPanelLanding"));
+            Assert(stable.Any(i=>i.Operand is MethodReference mr&&mr.Name=="get_IsRelocating"&&mr.DeclaringType.Name=="VesselRelocationRunner"));
             var sync=types.Single(t=>t.FullName=="SailwindCoop.Sync.PlayerSync");
+            var outgoing=sync.Methods.Single(m=>m.Name=="SendLocalPose").Body.Instructions;
+            Assert(outgoing.Any(i=>i.Operand is FieldReference f&&f.Name=="PendingPanelLanding"));
+            Assert(outgoing.Any(i=>i.Operand is MethodReference mr&&mr.Name=="StartPlayerOnlyRelocation"));
             foreach(string name in new[]{"TryGetLocalSpeakerOrigin","TryGetLocalListenerOrigin"})
                 Assert(sync.Methods.Single(m=>m.Name==name).Body.Instructions.Any(i=>i.Operand is MethodReference mr&&mr.Name=="TryGetObservationBodyOrigin"));
             Assert(sync.Methods.Single(m=>m.Name=="UpdateLocalAvatar").Body.Instructions.Any(i=>i.Operand is MethodReference mr&&mr.Name=="get_RenderCamera"));
