@@ -117,6 +117,10 @@ namespace SailwindCoop.Net
         public byte PostalKind, PostalTab;
         public string PostalLetterId;
 
+        /// <summary>Urgent, golden or express mail: a parcel the game's own mission rules still describe.
+        /// A letter (kinds 3 and 4) pays gold and has no vanilla form.</summary>
+        internal bool IsMailParcel => PostalKind == 1 || PostalKind == 2 || PostalKind == 5;
+
         internal void WritePostal(NetDataWriter w)
         {
             w.Put(PostalKind); w.Put(PostalTab); w.Put(PostalLetterId ?? "");

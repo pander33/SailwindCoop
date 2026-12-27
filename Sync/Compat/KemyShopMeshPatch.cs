@@ -24,10 +24,10 @@ namespace SailwindCoop.Sync
             bool attemptedInstall = false;
             try
             {
-                var assembly = KemyFurnitureProtocol.Published180Assembly;
+                var assembly = KemyFurnitureProtocol.PublishedAssembly;
                 if (assembly == null || !ReferenceEquals(assembly, plugin.Instance?.GetType().Assembly))
                 {
-                    Warn("the loaded Furniture plugin is not the verified 1.8.0 build");
+                    Warn("the loaded Furniture plugin is not a verified release (1.8.0 or 1.8.1)");
                     return;
                 }
                 releasedAssembly = assembly;

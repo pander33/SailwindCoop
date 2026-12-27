@@ -17,6 +17,81 @@ internal static partial class Program
         CheckParallelBoundMissionDeliveries(root);
     }
 
+    private static void TestModMissionHandIn(string root)
+    {
+        CheckModMissionHandIn(root, ModFeatures.PostalExpansion | ModFeatures.EconomyOverhaul);
+        CheckModMissionHandIn(root, ModFeatures.PostalExpansion);
+        CheckModMissionHandIn(root, ModFeatures.EconomyOverhaul);
+        CheckModMissionHandIn(root, ModFeatures.None);
+    }
+
+    private static void CheckModMissionHandIn(string root, ModFeatures leaderMods)
+    {
+        const uint leader = 111, mate = 112, stranger = 113;
+        const int prefab = 221, crate = 640;
+        var config = new ServerConfig { WorldId = "mod-mission-hand-in-" + (ulong)leaderMods, Port = 0, UseRealStarterWorld = false,
+            CrewMode = ServerConfig.CrewModeSoloTeams, ShareMods = false };
+        var tx = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(root, config.WorldId), tx, config);
+        var position = WorldServerHost.GoldRockHandInCenter;
+        host.Database.AddStarterVessel(10, position);
+        PlayerRecord Join(uint sid)
+        {
+            var id = IdentityCrypto.GenerateIdentity();
+            var player = host.Database.GetOrCreatePlayer(id.PlayerId, "Postman " + sid, "");
+            player.SupportKind = SupportAnchorKind.Shore;
+            player.SupportPos = position;
+            uint netId = AuthenticateModClient(host, tx, sid, id, player.Name, null, out bool rejected,
+                gameVersion: "1.0.3", coreFeatures: HelloExtClientFeatures.MissionPortPolicy |
+                    HelloExtClientFeatures.PreparedMissionDelivery | HelloExtClientFeatures.CrewPreparedMissionDelivery);
+            Assert(!rejected && netId != 0, "fixture joins");
+            host.SessionsByIdInternal[sid].ModFeatures = sid == leader ? leaderMods : ModFeatures.PostalExpansion | ModFeatures.EconomyOverhaul;
+            SendModWireMsg(host, sid, new PlayerStateMsg { NetId = netId, Frame = CoordFrame.World,
+                Pos = position, Rot = Quaternion.identity });
+            return player;
+        }
+        var owner = Join(leader);
+        var a = Join(mate);
+        var other = Join(stranger);
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        Assert(host.Economy.CreateOrRenameCrew(owner.PlayerId, "Postmen", false, now, out string err), err);
+        Assert(host.Economy.JoinCrew(a.PlayerId, owner.CrewId, now, out err), err);
+        host.Tick(host.ClockMs + 2000L);
+        Assert(host.Clusterer.CurrentBubbles.Values.Single().LeaderNetId == host.SessionsByIdInternal[leader].NetId,
+            "fixture has a separate current leader");
+
+        void Check(uint sid, PlayerRecord actor, byte postalKind, byte modFlags, uint requestId, bool relayed, bool staged = false)
+        {
+            var crew = host.Database.Crews[actor.CrewId];
+            crew.SavedMissions.Clear();
+            crew.SavedMissions.Add(new MissionEntry { MissionIndex = 1, OriginPort = 9, DestinationPort = 0, GoodPrefabIndex = prefab,
+                GoodCount = 1, TotalPrice = 50, Distance = 2f, DueDay = host.Database.GameDay, PostalKind = postalKind, ModFlags = modFlags });
+            host.Database.Items[crate] = new ItemRecord { ItemId = crate, PrefabIndex = prefab, LocalPos = position,
+                MissionIndex = 1, AccessMode = ItemAccessMode.Crew, OwnerCrewId = crew.CrewId };
+            tx.Sent.Clear();
+            SendModWireMsg(host, sid, new MissionDeliverMsg { InstanceId = crate, PrefabIndex = prefab, PortIndex = 0, RequestId = requestId, StagedCargo = staged });
+            var forwarded = tx.Sent.Where(p => p.SessionId == leader).Select(p => p.Msg).OfType<RelayStampedEnvelopeMsg>()
+                .Where(e => e.InnerMsgType == MsgType.MissionDeliver).ToArray();
+            string label = "leader " + leaderMods + ", kind " + postalKind + ", flags " + modFlags + (staged ? ", staged" : "");
+            Assert(forwarded.Length == (relayed ? 1 : 0), label + ": wrong route");
+            bool refused = tx.Sent.Any(p => p.SessionId == sid && p.Msg is MissionDeliverResultMsg r && !r.Delivered);
+            Assert(refused != relayed, label + ": a refusal must be told, a relay must not be refused");
+            if (!relayed) return;
+            var wire = new MissionDeliverMsg();
+            wire.Deserialize(new NetDataReader(forwarded[0].InnerPayload));
+            Assert(!wire.PrepareOnly && crew.SavedMissions.Count == 1, label + ": the leader's game pays it, not the server");
+            // The leader's answer ends the route, so the next hand-in of this crate is a new one.
+            SendModWireMsg(host, leader, new MissionDeliverResultMsg { RequestId = wire.RequestId, Delivered = false, Text = "retry" });
+        }
+        bool postal = (leaderMods & ModFeatures.PostalExpansion) != 0, economy = (leaderMods & ModFeatures.EconomyOverhaul) != 0;
+        foreach (byte kind in new byte[] { 1, 2, 5 }) Check(mate, a, kind, 0, 0u, relayed: postal);
+        Check(mate, a, 0, 1, 0u, relayed: economy);
+        Check(mate, a, 5, 1, 0u, relayed: postal && economy);
+        Check(mate, a, 5, 0, 0u, relayed: postal, staged: true);
+        Check(stranger, other, 5, 0, 0x80000091u, relayed: false);
+        Check(stranger, other, 0, 1, 0x80000092u, relayed: false);
+    }
+
     private static void CheckParallelBoundMissionDeliveries(string root)
     {
         const uint leader = 91, first = 92, second = 93;

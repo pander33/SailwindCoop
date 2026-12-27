@@ -1106,13 +1106,13 @@ namespace SailwindCoop.WorldServer
 
         // Legacy journal messages carry a single region. For regular freight
         // recover the second region from the accepted *prior* journal entry.
-        // Never infer a route from a replacement slot or a postal/custom reward.
+        // Mail parcels pay both regions like freight. Never infer a route from a replacement slot or a letter.
         private int DeliveredOriginRegion(WorldClientSession session, CrewRecord crew, MissionEntry[] merged, int destination)
         {
             int region = -1;
             foreach (var before in crew.SavedMissions)
             {
-                if (before.PostalKind != 0 || before.DeliveredGoods >= before.GoodCount) continue;
+                if (before.PostalKind != 0 && !before.IsMailParcel || before.DeliveredGoods >= before.GoodCount) continue;
                 int index = Array.FindIndex(merged, m => m.MissionIndex == before.MissionIndex);
                 if (index < 0)
                 {
@@ -1121,7 +1121,7 @@ namespace SailwindCoop.WorldServer
                 else
                 {
                     var after = merged[index];
-                    if (after.DeliveredGoods != before.DeliveredGoods + 1 || after.PostalKind != 0 ||
+                    if (after.DeliveredGoods != before.DeliveredGoods + 1 || after.PostalKind != before.PostalKind ||
                         after.OriginPort != before.OriginPort || after.DestinationPort != before.DestinationPort ||
                         after.GoodPrefabIndex != before.GoodPrefabIndex || after.GoodCount != before.GoodCount ||
                         after.DueDay != before.DueDay || after.TotalPrice != before.TotalPrice) continue;

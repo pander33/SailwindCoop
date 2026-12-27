@@ -12,8 +12,8 @@ namespace SailwindCoop.Sync
     internal static class KemyFurnitureProtocol
     {
         private static Assembly _inspected;
-        internal static Assembly Published180Assembly { get; private set; }
-        internal static bool Published180ContentReady { get; private set; }
+        internal static Assembly PublishedAssembly { get; private set; }
+        internal static bool PublishedContentReady { get; private set; }
 
         internal static void Initialize()
         {
@@ -22,8 +22,8 @@ namespace SailwindCoop.Sync
             var assembly = info.Instance.GetType().Assembly;
             if (ReferenceEquals(_inspected, assembly)) return;
             _inspected = assembly;
-            Published180Assembly = null;
-            Published180ContentReady = false;
+            PublishedAssembly = null;
+            PublishedContentReady = false;
             try
             {
                 if (assembly.GetName().Name == "KemyFurniture" &&
@@ -33,10 +33,10 @@ namespace SailwindCoop.Sync
                     KemyShopMeshContract.IsReleasedBuild(info.Metadata.Version,
                         assembly.ManifestModule.ModuleVersionId, info.Location))
                 {
-                    Published180Assembly = assembly;
+                    PublishedAssembly = assembly;
                     bool publishedBundle = KemyPublishedContent.MatchesSiblingBundle(info.Location);
-                    Published180ContentReady = publishedBundle && HasLoadedNativeAssets(assembly);
-                    if (publishedBundle && !Published180ContentReady)
+                    PublishedContentReady = publishedBundle && HasLoadedNativeAssets(assembly);
+                    if (publishedBundle && !PublishedContentReady)
                         Plugin.Logger.LogWarning("[KemyFurnitureProtocol] Kemy's runtime did not load the expected sink and pump assets; optional sync stays off.");
                 }
             }
@@ -44,8 +44,8 @@ namespace SailwindCoop.Sync
             {
                 Plugin.Logger.LogWarning("[KemyFurnitureProtocol] Could not verify installed release files: " + e.Message);
             }
-            if (!Published180ContentReady)
-                Plugin.Logger.LogInfo("[KemyFurnitureProtocol] Optional interactions require the published Kemy 1.8.0 DLL and asset bundle.");
+            if (!PublishedContentReady)
+                Plugin.Logger.LogInfo("[KemyFurnitureProtocol] Optional interactions require the published Kemy 1.8.0 or 1.8.1 DLL and asset bundle.");
         }
 
         private static bool HasLoadedNativeAssets(Assembly assembly)
@@ -83,7 +83,7 @@ namespace SailwindCoop.Sync
         }
 
         internal static ModFeatures LocalFeature =>
-            KemyPublishedContent.CanAdvertise(Published180ContentReady, KemySinkCompat.Ready, KemyPortableBilgePump.Ready)
+            KemyPublishedContent.CanAdvertise(PublishedContentReady, KemySinkCompat.Ready, KemyPortableBilgePump.Ready)
                 ? ModFeatures.KemyFurnitureInteractions : ModFeatures.None;
 
         internal static bool CanExchange(ModFeatures peer) =>

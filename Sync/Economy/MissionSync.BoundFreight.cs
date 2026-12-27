@@ -28,6 +28,7 @@ namespace SailwindCoop.Sync
 
         private bool CanPrepareFreightRoute(Mission mission) =>
             mission?.originPort != null && mission.destinationPort != null && !WorldContentCompat.HasBetterPorts &&
+            !PostalExpansionCompat.IsSpecialMail(mission) &&
             Runtime.CoopBehaviour.Instance?.Dedicated?.CanPrepareMissionPorts(
                 mission.originPort.portIndex, mission.destinationPort.portIndex) == true;
 

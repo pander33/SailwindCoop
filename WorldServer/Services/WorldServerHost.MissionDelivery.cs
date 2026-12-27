@@ -48,6 +48,10 @@ namespace SailwindCoop.WorldServer
             staged ? ((source.ModFeatures | leader.ModFeatures) & ModFeatures.EconomyOverhaul) == 0
                 : VanillaMissionPeers(source, leader);
 
+        private static ModFeatures MissionMods(MissionEntry mission) =>
+            (mission.PostalKind != 0 ? ModFeatures.PostalExpansion : ModFeatures.None) |
+            (mission.ModFlags != 0 ? ModFeatures.EconomyOverhaul : ModFeatures.None);
+
         private void ForwardMissionDelivery(WorldClientSession source, PlayerRecord actor, ActiveBubble bubble,
             MissionDeliverMsg request, DeliveryRoute released = null)
         {
@@ -134,11 +138,33 @@ namespace SailwindCoop.WorldServer
                 Reply(request.RequestId, false, "Update the crew clients before delivering this cargo.");
                 return;
             }
-            if (source.SupportsMissionPortPolicy && !request.PrepareOnly && !request.PostalDropOff && !request.StagedCargo &&
-                (!journal.HasValue || journal.Value.PostalKind != 0 || journal.Value.ModFlags != 0))
+            if (source.SupportsMissionPortPolicy && !request.PrepareOnly && !request.PostalDropOff && !request.StagedCargo)
             {
-                Reply(request.RequestId, false, "The server could not verify an ordinary unbound delivery.");
-                return;
+                if (!journal.HasValue)
+                {
+                    Reply(request.RequestId, false, "The server could not verify an ordinary unbound delivery.");
+                    return;
+                }
+                // A mod prices this mission. A leader of the same crew has it in its own journal and settles it there.
+                if (foreignCrew && MissionMods(journal.Value) != ModFeatures.None)
+                {
+                    Reply(request.RequestId, false, "A member of your own crew needs to lead this area for this delivery.");
+                    return;
+                }
+            }
+            if (!request.PrepareOnly && !request.PostalDropOff && !foreignCrew)
+            {
+                MissionEntry? own = journal;
+                if (!own.HasValue && Database.Items.TryGetValue((uint)request.InstanceId, out var staged))
+                    foreach (var mission in crew.SavedMissions)
+                        if (mission.MissionIndex == staged.MissionIndex) own = mission;
+                ModFeatures needed = own.HasValue ? MissionMods(own.Value) : ModFeatures.None;
+                // Without the mod the leader has no such mission, or would pay it by the game's own rules.
+                if ((leader.ModFeatures & needed) != needed)
+                {
+                    Reply(request.RequestId, false, "The player leading this area does not have the mod this mission needs.");
+                    return;
+                }
             }
             bool self = source.SessionId == leader.SessionId;
             if (self && !request.PrepareOnly)

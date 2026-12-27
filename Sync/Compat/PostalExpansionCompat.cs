@@ -12,7 +12,7 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Synchronizes mission boards and letter deliveries for DogEggz's Postal Expansion (1.1.3).
+    /// Synchronizes mission boards and letter deliveries for DogEggz's Postal Expansion (1.1.3 to 1.1.9).
     /// Guests request offers from the host. A mission snapshot carries the mail kind and letter ID
     /// so the guest can restore the metadata Postal Expansion stores outside the Mission object.
     /// Init checks the reflected plugin API before enabling postal sync.
@@ -21,7 +21,7 @@ namespace SailwindCoop.Sync
     {
         public const string Guid = "com.DogEggz.postalexpansion";
 
-        public const byte KindNone = 0, KindUrgent = 1, KindGolden = 2, KindRegistered = 3, KindAnonymous = 4;
+        public const byte KindNone = 0, KindUrgent = 1, KindGolden = 2, KindRegistered = 3, KindAnonymous = 4, KindExpress = 5;
 
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get => _syncEnabled && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _syncEnabled = value; }
@@ -29,8 +29,9 @@ namespace SailwindCoop.Sync
         private static string _version = "";
 
         private static Type _tabType, _kindType;
-        private static MethodInfo _available, _currentTab, _boardPage, _updatePageCount, _updatePageText;
-        private static MethodInfo _isLetter, _isUrgent, _markUrgent, _isGolden, _markGolden;
+        private static MethodInfo _available, _currentTab, _draw;
+        private static MethodInfo _isLetter, _isExpress, _isUrgent, _markUrgent, _isGolden, _markGolden;
+        private static MethodInfo _expressPrefab, _letterPrefab, _goodJoining;
         private static MethodInfo _regTryGet, _anonTryGet, _letterTryGet, _letterDelivered, _isOpen;
         private static MethodInfo _getKind, _getDisplayName;
         private static Type _deliveryArea;
@@ -39,14 +40,14 @@ namespace SailwindCoop.Sync
         private static PropertyInfo _deliveryWindow;
         private static object _regSet, _anonSet;
         private static MethodInfo _regAttach, _anonAttach;
-        private static PropertyInfo _regAll, _anonAll;
+        private static PostalLetterLayout _letterLayout;
+        private static readonly List<PostalRegionChoice> _regionChoices = new List<PostalRegionChoice>();
         private static readonly List<string> _missing = new List<string>();
 
         public static void Init()
         {
             IsInstalled = false;
             _syncEnabled = false;
-            _missing.Clear();
             try
             {
                 if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info == null)
@@ -59,61 +60,8 @@ namespace SailwindCoop.Sync
                 var asm = info.Instance != null ? info.Instance.GetType().Assembly
                     : AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "PostalExpansion");
 
-                Type ui = T(asm, "PostalExpansion.PostalMissionUi"), mail = T(asm, "PostalExpansion.PostalMail");
-                Type urgent = T(asm, "PostalExpansion.UrgentExpressMail"), golden = T(asm, "PostalExpansion.GoldenDeliveryMissions");
-                Type reg = T(asm, "PostalExpansion.RegisteredLetterMissions"), anon = T(asm, "PostalExpansion.AnonymousLetterMissions");
-                Type regDef = T(asm, "PostalExpansion.RegisteredLetterMissionDefinition");
-                Type anonDef = T(asm, "PostalExpansion.AnonymousLetterMissionDefinition");
-                Type letterDef = T(asm, "PostalExpansion.LetterMissionDefinition");
-                _deliveryArea = T(asm, "PostalExpansion.LetterDeliveryArea");
-                Type dialogueArea = T(asm, "PostalExpansion.LetterDialoguePresenceArea");
-                Type letters = T(asm, "PostalExpansion.LetterMissions"), hours = T(asm, "PostalExpansion.LetterDeliveryHours");
-                Type window = T(asm, "PostalExpansion.LetterDeliveryWindow");
-                Type regRegistry = T(asm, "PostalExpansion.RegisteredLetterMissionRegistry");
-                Type anonRegistry = T(asm, "PostalExpansion.AnonymousLetterMissionRegistry");
-                Type display = T(asm, "PostalExpansion.SpecialMailDisplay");
-                _tabType = T(asm, "PostalExpansion.PostalMissionTab");
-                _kindType = T(asm, "PostalExpansion.SpecialMailKind");
-
-                if (_missing.Count == 0)
-                {
-                    _available = M(ui, "GetAvailableMissions", typeof(Port), _tabType);
-                    _currentTab = M(ui, "GetCurrentTab", typeof(MissionListUI));
-                    _boardPage = M(ui, "GetMissions", typeof(MissionListUI), typeof(int));
-                    _updatePageCount = M(ui, "UpdatePageCount", typeof(MissionListUI));
-                    _updatePageText = M(ui, "UpdatePageCountText", typeof(MissionListUI));
-                    _isLetter = M(mail, "IsRegisteredLetter", typeof(SaveablePrefab));
-                    _isUrgent = M(urgent, "IsUrgent", typeof(Mission));
-                    _markUrgent = M(urgent, "MarkRuntime", typeof(Mission));
-                    _isGolden = M(golden, "IsGolden", typeof(Mission));
-                    _markGolden = M(golden, "MarkRuntime", typeof(Mission));
-                    _regTryGet = M(reg, "TryGetDefinition", typeof(Mission), regDef.MakeByRefType());
-                    _anonTryGet = M(anon, "TryGetDefinition", typeof(Mission), anonDef.MakeByRefType());
-                    _letterTryGet = M(letters, "TryGetDefinition", typeof(Mission), letterDef.MakeByRefType());
-                    _letterDelivered = M(letters, "MissionDelivered", typeof(Mission));
-                    _isOpen = M(hours, "IsOpen", window);
-                    _matchingLetter = M(_deliveryArea, "TryGetMatchingMission", typeof(Good), typeof(Mission).MakeByRefType());
-                    _getDialogue = M(letterDef, "GetDeliveryDialogue", typeof(Mission));
-                    _showDialogue = M(dialogueArea, "ShowForDelivery", typeof(string));
-                    _deliveryWindow = AccessTools.Property(letterDef, "DeliveryWindow");
-                    _waitingLetter = AccessTools.Field(_deliveryArea, "waitingLetter");
-                    _closedNotice = AccessTools.Field(_deliveryArea, "closedNoticeShown");
-                    _dialogueArea = AccessTools.Field(_deliveryArea, "dialogueArea");
-                    if (_deliveryWindow == null || _waitingLetter == null || _closedNotice == null || _dialogueArea == null)
-                        _missing.Add("LetterDeliveryArea state");
-                    _getKind = M(display, "GetKind", typeof(Mission));
-                    _getDisplayName = M(display, "GetDisplayName", _kindType);
-                    _regSet = AccessTools.Field(reg, "Missions")?.GetValue(null);
-                    _anonSet = AccessTools.Field(anon, "Missions")?.GetValue(null);
-                    _regAttach = _regSet != null ? AccessTools.Method(_regSet.GetType(), "Attach", new[] { typeof(Mission), regDef }) : null;
-                    _anonAttach = _anonSet != null ? AccessTools.Method(_anonSet.GetType(), "Attach", new[] { typeof(Mission), anonDef }) : null;
-                    if (_regAttach == null) _missing.Add("RegisteredLetterMissions.Missions.Attach");
-                    if (_anonAttach == null) _missing.Add("AnonymousLetterMissions.Missions.Attach");
-                    _regAll = AccessTools.Property(regRegistry, "All");
-                    _anonAll = AccessTools.Property(anonRegistry, "All");
-                    if (_regAll == null || _anonAll == null) _missing.Add("LetterMissionRegistry.All");
-                }
-
+                Bind(asm);
+                AddRegionChoice(EconomyOverhaulCompat.BoardRegionChoice());
                 _syncEnabled = _missing.Count == 0;
                 if (_syncEnabled)
                     Plugin.Logger.LogInfo($"[PostalCompat] Postal Expansion v{_version} detected; the host's mail boards and letters are shared.");
@@ -127,6 +75,74 @@ namespace SailwindCoop.Sync
                 _syncEnabled = false;
                 Plugin.Logger.LogWarning("[PostalCompat] Detection threw. Postal sync disabled. " + e);
             }
+        }
+
+        /// <summary>Resolve every member the adapter uses; what is absent goes to _missing.</summary>
+        private static void Bind(Assembly asm)
+        {
+            _missing.Clear();
+            _regionChoices.Clear();
+            Type ui = T(asm, "PostalExpansion.PostalMissionUi"), mail = T(asm, "PostalExpansion.PostalMail");
+            Type urgent = T(asm, "PostalExpansion.UrgentExpressMail"), golden = T(asm, "PostalExpansion.GoldenDeliveryMissions");
+            Type reg = T(asm, "PostalExpansion.RegisteredLetterMissions"), anon = T(asm, "PostalExpansion.AnonymousLetterMissions");
+            Type letterDef = T(asm, "PostalExpansion.LetterMissionDefinition");
+            _deliveryArea = T(asm, "PostalExpansion.LetterDeliveryArea");
+            Type dialogueArea = T(asm, "PostalExpansion.LetterDialoguePresenceArea");
+            Type letters = T(asm, "PostalExpansion.LetterMissions"), hours = T(asm, "PostalExpansion.LetterDeliveryHours");
+            Type window = T(asm, "PostalExpansion.LetterDeliveryWindow");
+            _letterLayout = PostalLetterLayout.Resolve(name => asm?.GetType("PostalExpansion." + name), _missing);
+            Type display = T(asm, "PostalExpansion.SpecialMailDisplay");
+            _tabType = T(asm, "PostalExpansion.PostalMissionTab");
+            _kindType = T(asm, "PostalExpansion.SpecialMailKind");
+
+            if (_missing.Count == 0)
+            {
+                Type regDef = _letterLayout.RegisteredDefinition, anonDef = _letterLayout.AnonymousDefinition;
+                _available = M(ui, "GetAvailableMissions", typeof(Port), _tabType);
+                _currentTab = M(ui, "GetCurrentTab", typeof(MissionListUI));
+                // Optional: 1.1.9 shields the page it draws from other mods' DisplayMissions patches.
+                _draw = AccessTools.Method(ui, "Draw", new[] { typeof(MissionListUI), typeof(Mission[]) });
+                _isLetter = M(mail, "IsRegisteredLetter", typeof(SaveablePrefab));
+                _isExpress = M(mail, "IsExpressMail", typeof(SaveablePrefab));
+                _expressPrefab = M(T(asm, "PostalExpansion.PostalExpressMail"), "get_Prefab");
+                _letterPrefab = M(T(asm, "PostalExpansion.Letter"), "get_Prefab");
+                // Optional: since 1.1.4 all mail shares one item number, and joining a mission makes a parcel its kind.
+                Type kinds = asm.GetType("PostalExpansion.PostalItemKinds");
+                _goodJoining = kinds != null ? M(kinds, "GoodJoining", typeof(Mission), typeof(GameObject)) : null;
+                _isUrgent = M(urgent, "IsUrgent", typeof(Mission));
+                _markUrgent = M(urgent, "MarkRuntime", typeof(Mission));
+                _isGolden = M(golden, "IsGolden", typeof(Mission));
+                _markGolden = M(golden, "MarkRuntime", typeof(Mission));
+                _regTryGet = M(reg, "TryGetDefinition", typeof(Mission), regDef.MakeByRefType());
+                _anonTryGet = M(anon, "TryGetDefinition", typeof(Mission), anonDef.MakeByRefType());
+                _letterTryGet = M(letters, "TryGetDefinition", typeof(Mission), letterDef.MakeByRefType());
+                _letterDelivered = M(letters, "MissionDelivered", typeof(Mission));
+                _isOpen = M(hours, "IsOpen", window);
+                _matchingLetter = M(_deliveryArea, "TryGetMatchingMission", typeof(Good), typeof(Mission).MakeByRefType());
+                _getDialogue = M(letterDef, "GetDeliveryDialogue", typeof(Mission));
+                _showDialogue = M(dialogueArea, "ShowForDelivery", typeof(string));
+                _deliveryWindow = AccessTools.Property(letterDef, "DeliveryWindow");
+                _waitingLetter = AccessTools.Field(_deliveryArea, "waitingLetter");
+                _closedNotice = AccessTools.Field(_deliveryArea, "closedNoticeShown");
+                _dialogueArea = AccessTools.Field(_deliveryArea, "dialogueArea");
+                if (_deliveryWindow == null || _waitingLetter == null || _closedNotice == null || _dialogueArea == null)
+                    _missing.Add("LetterDeliveryArea state");
+                _getKind = M(display, "GetKind", typeof(Mission));
+                _getDisplayName = M(display, "GetDisplayName", _kindType);
+                _regSet = AccessTools.Field(reg, "Missions")?.GetValue(null);
+                _anonSet = AccessTools.Field(anon, "Missions")?.GetValue(null);
+                _regAttach = _regSet != null ? AccessTools.Method(_regSet.GetType(), "Attach", new[] { typeof(Mission), regDef }) : null;
+                _anonAttach = _anonSet != null ? AccessTools.Method(_anonSet.GetType(), "Attach", new[] { typeof(Mission), anonDef }) : null;
+                if (_regAttach == null) _missing.Add("RegisteredLetterMissions.Missions.Attach");
+                if (_anonAttach == null) _missing.Add("AnonymousLetterMissions.Missions.Attach");
+                // Optional: older releases have no region filter.
+                AddRegionChoice(PostalRegionChoice.Create(asm.GetType("PostalExpansion.PostalRegionFilter"), "region"));
+            }
+        }
+
+        private static void AddRegionChoice(PostalRegionChoice choice)
+        {
+            if (choice != null) _regionChoices.Add(choice);
         }
 
         internal static bool GuestBoard => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
@@ -154,6 +170,8 @@ namespace SailwindCoop.Sync
                 target => harmony.Patch(target, postfix: Callback(nameof(BoardChanged))));
             hooks.Install(typeof(MissionListUI), nameof(MissionListUI.ChangePage), new[] { typeof(int) },
                 target => harmony.Patch(target, postfix: Callback(nameof(BoardChanged))));
+            hooks.Install(typeof(MissionDetailsUI), nameof(MissionDetailsUI.ClickButton), Type.EmptyTypes,
+                target => harmony.Patch(target, postfix: Callback(nameof(OfferClicked))));
             hooks.Install(typeof(Good), nameof(Good.Deliver), Type.EmptyTypes,
                 target => harmony.Patch(target, prefix: Callback(nameof(BeforeLetterDelivery))));
             hooks.Install(_deliveryArea, "TryDeliver", Type.EmptyTypes,
@@ -164,6 +182,10 @@ namespace SailwindCoop.Sync
 
         private static HarmonyMethod Callback(string method)
             => new HarmonyMethod(typeof(PostalExpansionCompat), method) { after = new[] { Guid } };
+
+        // Taking an offer makes the mod redraw this machine's own list, which is not the simulator's.
+        // The journal asks again when the offer is accepted; this also covers a refusal.
+        private static void OfferClicked() => PatchGuard.Run(RefreshGuestBoard, Report);
 
         private static void BoardChanged(MissionListUI __instance)
         {
@@ -220,7 +242,15 @@ namespace SailwindCoop.Sync
             if (board.Field("currentPortDude").GetValue<PortDude>()?.GetPort()?.portIndex != request.Port ||
                 CurrentTab(ui.worldMissions) != request.Tab || board.Field("currentPage").GetValue<int>() != request.Page) return;
             _pendingBoard = null;
-            var missions = new Mission[5];
+            int pages = PageCount(message.Total);
+            if (request.Page >= pages)
+            {
+                // The offer taken was the only one on the last page.
+                board.Field("currentPage").SetValue(pages - 1);
+                RefreshGuestBoard();
+                return;
+            }
+            var missions = new Mission[PageSize];
             foreach (var e in message.Offers.Missions)
             {
                 if (e.MissionIndex >= missions.Length) continue;
@@ -234,11 +264,33 @@ namespace SailwindCoop.Sync
                 }
                 catch (Exception error) { Report(error); }
             }
-            int pages = Math.Max(1, (int)Math.Ceiling(message.Total / 5d));
+            ShowPage(ui, missions, request.Page, pages);
+        }
+
+        private const int PageSize = 5;
+
+        private static int PageCount(int offers) => Math.Max(1, (offers + PageSize - 1) / PageSize);
+
+        private static Mission[] PageOf(List<Mission> offers, int page)
+        {
+            var missions = new Mission[PageSize];
+            for (int i = 0; i < PageSize; i++)
+            {
+                long at = (long)page * PageSize + i;
+                missions[i] = at >= 0 && at < offers.Count ? offers[(int)at] : null;
+            }
+            return missions;
+        }
+
+        private static void ShowPage(MissionListUI ui, Mission[] missions, int page, int pages)
+        {
+            var board = Traverse.Create(ui);
+            board.Field("currentPage").SetValue(page);
             board.Field("currentPageCount").SetValue(pages);
             var label = board.Field("pageCountText").GetValue<TextMesh>();
-            if (label != null) label.text = (request.Page + 1) + " / " + pages;
-            ui.DisplayMissions(missions);
+            if (label != null) label.text = (page + 1) + " / " + pages;
+            if (_draw != null) _draw.Invoke(null, new object[] { ui, missions });
+            else ui.DisplayMissions(missions);
         }
 
         internal static void Reset()
@@ -370,11 +422,12 @@ namespace SailwindCoop.Sync
             try
             {
                 var args = new object[] { mission, null };
-                if ((bool)_anonTryGet.Invoke(null, args)) { kind = KindAnonymous; letterId = DefinitionId(args[1]); return; }
+                if ((bool)_anonTryGet.Invoke(null, args)) { kind = KindAnonymous; letterId = PostalLetterLayout.IdOf(args[1]); return; }
                 args = new object[] { mission, null };
-                if ((bool)_regTryGet.Invoke(null, args)) { kind = KindRegistered; letterId = DefinitionId(args[1]); return; }
+                if ((bool)_regTryGet.Invoke(null, args)) { kind = KindRegistered; letterId = PostalLetterLayout.IdOf(args[1]); return; }
                 if ((bool)_isGolden.Invoke(null, new object[] { mission })) { kind = KindGolden; return; }
                 if ((bool)_isUrgent.Invoke(null, new object[] { mission })) kind = KindUrgent;
+                else if (IsKind(mission.goodPrefab, _isExpress)) kind = KindExpress;
             }
             catch (Exception e)
             {
@@ -390,18 +443,26 @@ namespace SailwindCoop.Sync
             {
                 switch (kind)
                 {
-                    case KindUrgent: _markUrgent.Invoke(null, new object[] { mission }); break;
-                    case KindGolden: _markGolden.Invoke(null, new object[] { mission }); break;
+                    case KindExpress: UsePrefab(mission, _expressPrefab, _isExpress); break;
+                    case KindUrgent:
+                        UsePrefab(mission, _expressPrefab, _isExpress);
+                        _markUrgent.Invoke(null, new object[] { mission });
+                        break;
+                    case KindGolden:
+                        UsePrefab(mission, _expressPrefab, _isExpress);
+                        _markGolden.Invoke(null, new object[] { mission });
+                        break;
                     case KindRegistered:
                     case KindAnonymous:
                     {
                         bool anon = kind == KindAnonymous;
-                        var def = FindDefinition(anon ? _anonAll : _regAll, letterId);
+                        var def = _letterLayout.Find(anon, letterId);
                         if (def == null)
                         {
                             Plugin.Logger.LogWarning($"[PostalCompat] No letter '{letterId}' here; the host may run another Postal Expansion version.");
                             return;
                         }
+                        UsePrefab(mission, _letterPrefab, _isLetter);
                         // Attach restores the letter name, payout and route distance from its definition.
                         int price = mission.totalPrice, due = mission.dueDay;
                         float distance = mission.distance;
@@ -419,19 +480,47 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static object FindDefinition(PropertyInfo all, string id)
+        private static bool IsKind(GameObject item, MethodInfo test)
         {
-            if (all == null || string.IsNullOrEmpty(id)) return null;
-            if (!(all.GetValue(null, null) is IEnumerable list)) return null;
-            foreach (var def in list)
-                if (def != null && DefinitionId(def) == id) return def;
-            return null;
+            var prefab = item != null ? item.GetComponent<SaveablePrefab>() : null;
+            return prefab != null && (bool)test.Invoke(null, new object[] { prefab });
         }
 
-        private static string DefinitionId(object def)
+        // A mission built from an item number carries plain mail. The mod reads the kind from its own template.
+        private static void UsePrefab(Mission mission, MethodInfo template, MethodInfo test)
         {
-            if (def == null) return "";
-            return AccessTools.Property(def.GetType(), "Id")?.GetValue(def, null) as string ?? "";
+            if (IsKind(mission.goodPrefab, test) || mission.destinationPort == null) return;
+            var prefab = template.Invoke(null, null) as GameObject;
+            if (prefab == null) return;
+            mission.goodPrefab = prefab;
+            mission.missionName = prefab.GetComponent<ShipItem>().name + " to " + mission.destinationPort.GetPortName();
+        }
+
+        /// <summary>Mail with its own reward and deadline rules. Only a game that runs the mod can settle it.</summary>
+        internal static bool IsSpecialMail(Mission mission)
+        {
+            Describe(mission, out byte kind, out _);
+            return kind != KindNone;
+        }
+
+        /// <summary>Give a parcel created here the look and kind of its mission, as the mod does when the game itself
+        /// registers the good. Without it a letter stays plain mail and its addressee does not accept it.</summary>
+        internal static void DressParcel(Mission mission, ShipItem item)
+        {
+            if (!SyncEnabled || _goodJoining == null || mission == null || item == null) return;
+            try
+            {
+                string name = item.name;
+                _goodJoining.Invoke(null, new object[] { mission, item.gameObject });
+                if (item.name == name) return;
+                // The physics copy takes its collider once, soon after creation.
+                var proxy = item.GetItemRigidbody();
+                var body = proxy != null ? proxy.GetComponent<BoxCollider>() : null;
+                var box = item.GetComponent<BoxCollider>();
+                if (body != null && box != null) { body.center = box.center; body.size = box.size; }
+                item.UpdateLookText();
+            }
+            catch (Exception error) { Report(error); }
         }
 
         /// <summary>Resolve the special-mail label for the host's delivery notification. Ordinary missions return null.</summary>
@@ -467,11 +556,12 @@ namespace SailwindCoop.Sync
             return isWorld ? (byte)1 : (byte)0;
         }
 
-        private static List<Mission> Offers(Port port, byte tab)
-        {
-            var list = _available.Invoke(null, new[] { port, Enum.ToObject(_tabType, (int)tab) }) as List<Mission>;
-            return list ?? new List<Mission>();
-        }
+        // What this player's own board lists, region filter included.
+        private static List<Mission> OwnOffers(Port port, byte tab) =>
+            _available.Invoke(null, new[] { port, Enum.ToObject(_tabType, (int)tab) }) as List<Mission> ?? new List<Mission>();
+
+        private static List<Mission> Offers(Port port, byte tab) =>
+            PostalRegionChoice.Lifted(_regionChoices, () => OwnOffers(port, tab));
 
         /// <summary>Build the requested page from the host port's offers for this tab.</summary>
         public static bool TryBuildBoard(Port port, byte tab, int page, out Mission[] missions, out int total)
@@ -483,12 +573,7 @@ namespace SailwindCoop.Sync
             {
                 var list = Offers(port, tab);
                 total = list.Count;
-                missions = new Mission[5];
-                for (int i = 0; i < 5; i++)
-                {
-                    long at = (long)page * 5 + i;
-                    missions[i] = at >= 0 && at < list.Count ? list[(int)at] : null;
-                }
+                missions = PageOf(list, page);
                 return true;
             }
             catch (Exception e)
@@ -533,12 +618,14 @@ namespace SailwindCoop.Sync
             if (!SyncEnabled || ui == null) return false;
             try
             {
-                int page = Traverse.Create(ui).Field("currentPage").GetValue<int>();
-                var missions = _boardPage.Invoke(null, new object[] { ui, page }) as Mission[];
-                if (missions == null) return false;
-                _updatePageCount.Invoke(null, new object[] { ui });
-                _updatePageText.Invoke(null, new object[] { ui });
-                ui.DisplayMissions(missions);
+                var board = Traverse.Create(ui);
+                var port = board.Field("currentPortDude").GetValue<PortDude>()?.GetPort();
+                if (port == null) return false;
+                var offers = OwnOffers(port, CurrentTab(ui.worldMissions));
+                int pages = PageCount(offers.Count);
+                // The offer taken may have been the last one on the last page.
+                int page = Math.Max(0, Math.Min(board.Field("currentPage").GetValue<int>(), pages - 1));
+                ShowPage(ui, PageOf(offers, page), page, pages);
                 if (MissionDetailsUI.instance != null)
                     Traverse.Create(MissionDetailsUI.instance).Field("UI").GetValue<GameObject>()?.SetActive(false);
                 return true;

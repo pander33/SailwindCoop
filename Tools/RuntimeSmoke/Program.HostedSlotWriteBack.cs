@@ -263,6 +263,11 @@ internal static partial class Program
             void Mission(int price) { f.Set(mission, "TotalPrice", price); journal[0] = mission; } // a struct
             Differs("mission", () => Mission(251), () => Mission(250));
             Differs("mission", () => journal.Clear(), () => journal.Add(mission));
+            // Express mail is written like freight; without it the slot would lose the mission.
+            f.Set(mission, "PostalKind", (byte)5); journal[0] = mission;
+            Assert(f.Matches(f.Build(view), view, out string express), "express mail in the slot: " + express);
+            Differs("mission", () => Mission(251), () => Mission(250));
+            f.Set(mission, "PostalKind", (byte)0); journal[0] = mission;
             var items = (IDictionary)f.Get(db, "Items");
             object removed = items[703u];
             Differs("item 703", () => items.Remove(703u), () => items[703u] = removed);

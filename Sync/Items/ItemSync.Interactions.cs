@@ -1556,7 +1556,10 @@ namespace SailwindCoop.Sync
                 var missions = PlayerMissions.missions;
                 if (good != null && msg.MissionIndex >= 0 && missions != null && msg.MissionIndex < missions.Length &&
                     missions[msg.MissionIndex] != null && MissionNamesProduct(item, msg.MissionIndex))
+                {
                     good.RegisterToMission(msg.MissionIndex, missions[msg.MissionIndex].dueDay);
+                    PostalExpansionCompat.DressParcel(missions[msg.MissionIndex], item);
+                }
                 if (msg.Held)
                 {
                     _localHeld[item] = actor;

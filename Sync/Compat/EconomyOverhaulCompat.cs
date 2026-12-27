@@ -61,6 +61,10 @@ namespace SailwindCoop.Sync
 
         private static Type T(string name) => _assembly?.GetType("EconomyOverhaul." + name);
 
+        // EO filters every mission list, Postal Expansion's included, by the region picked on this board.
+        internal static PostalRegionChoice BoardRegionChoice() =>
+            Resolve() ? PostalRegionChoice.Create(T("Board"), "Region", "Changed") : null;
+
         /// <summary>True when this peer is NOT the global economy authority (markets, loans, offices, uninstall).</summary>
         private static bool IsClient => CargoPilotActive || AdapterOn &&
             (SessionGateway.IsGameplayConnected() && !SessionGateway.IsEconomyAuthority());

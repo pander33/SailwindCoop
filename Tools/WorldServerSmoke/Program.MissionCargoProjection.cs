@@ -83,7 +83,12 @@ internal static partial class Program
 
     private static void TestClosedLegacyMissionCargo(string root)
     {
-        var config = new ServerConfig { WorldId = "mission-legacy-fence", Port = 0, UseRealStarterWorld = false,
+        foreach (byte postalKind in new byte[] { 0, 5 }) CheckClosedLegacyMissionCargo(root, postalKind);
+    }
+
+    private static void CheckClosedLegacyMissionCargo(string root, byte postalKind)
+    {
+        var config = new ServerConfig { WorldId = "mission-legacy-fence-" + postalKind, Port = 0, UseRealStarterWorld = false,
             CrewMode = ServerConfig.CrewModeSoloTeams, ShareMods = false };
         string dir = Path.Combine(root, config.WorldId);
         Guid actor = Guid.NewGuid(), other = Guid.NewGuid(), crew;
@@ -91,7 +96,7 @@ internal static partial class Program
         const int prefab = 55;
         var position = WorldServerHost.GoldRockHandInCenter;
         var mission = new MissionEntry { MissionIndex = 2, OriginPort = 9, DestinationPort = 0,
-            GoodPrefabIndex = prefab, GoodCount = 1, TotalPrice = 37, DueDay = 7 };
+            GoodPrefabIndex = prefab, GoodCount = 1, TotalPrice = 37, DueDay = 7, PostalKind = postalKind };
         ItemRecord Crate(uint id, Guid owner, int product = prefab) => new ItemRecord
         {
             ItemId = id, Placement = ItemPlacementKind.WorldShore, PrefabIndex = product,

@@ -2207,6 +2207,7 @@ internal static partial class Program
             RunNativeTitleMenuTests();
             RunBetterFishingPrefabAliasTests();
             RunKemyDedicatedTests();
+            RunPostalKemyReleaseTests();
             Test("startup notice reports the real fault for compatible patch families", VerifyStartupTextForNativePatchFamily);
             Test("WorldOwned parity covers StoveHeat and MugHeat across all 4 comparison/copy paths", () => {
                 var host = new ItemDetails

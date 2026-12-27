@@ -31,11 +31,15 @@ internal static partial class Program
         CheckPreparedMissionNativeReward(root, originId: 0, destId: 24, originRegion: 0, currency: 1, gameVersion: "1.0.3");
         CheckNativeFallbackRegions(root, origin: 22, destination: 0, originRegion: 1, destinationRegion: 0);
         CheckNativeFallbackRegions(root, origin: 0, destination: 22, originRegion: 0, destinationRegion: 1);
+        foreach (byte parcel in new byte[] { 1, 2, 5 })
+            CheckNativeFallbackRegions(root, origin: 22, destination: 0, originRegion: 1, destinationRegion: 0, postalKind: parcel);
+        CheckNativeFallbackRegions(root, origin: 22, destination: 0, originRegion: -1, destinationRegion: 0, postalKind: 3);
     }
 
-    private static void CheckNativeFallbackRegions(string root, int origin, int destination, int originRegion, int destinationRegion)
+    private static void CheckNativeFallbackRegions(string root, int origin, int destination, int originRegion, int destinationRegion,
+        byte postalKind = 0)
     {
-        string world = "mission-native-fallback-region-" + origin + "-" + destination;
+        string world = "mission-native-fallback-region-" + origin + "-" + destination + "-" + postalKind;
         var cfg = new ServerConfig { WorldId = world, Port = 0, UseRealStarterWorld = false,
             CrewMode = ServerConfig.CrewModeSoloTeams, ShareMods = false };
         var tx = new ModApiSmokeTransport();
@@ -55,6 +59,7 @@ internal static partial class Program
         var bound = legacy;
         bound.MissionIndex = 0;
         Assert(host.Economy.AcceptFreight(actor, crew, bound, Guid.NewGuid(), host.ClockMs), "slot zero already has bound freight");
+        legacy.PostalKind = postalKind;
         crew.SavedMissions.Add(legacy);
         var after = legacy;
         after.DeliveredGoods++;

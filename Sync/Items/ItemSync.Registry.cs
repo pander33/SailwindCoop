@@ -1760,6 +1760,7 @@ namespace SailwindCoop.Sync
                 if (changed) ItemComponents.Set(good, "missionIndex", missionIndex);
                 ItemComponents.Set(good, "dueDay", mission.dueDay);
                 if (changed) item.UpdateLookText();
+                PostalExpansionCompat.DressParcel(mission, item);
             }
             catch (Exception ex)
             {

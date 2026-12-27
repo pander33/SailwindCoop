@@ -104,7 +104,7 @@ namespace SailwindCoop.WorldServer
         {
             // An occupied slot replaced by another legacy snapshot is not in
             // itself proof of cancellation; only close an explicitly removed slot.
-            var closed = crew.SavedMissions.Where(m => m.PostalKind == 0 && m.ModFlags == 0 &&
+            var closed = crew.SavedMissions.Where(m => m.ModFlags == 0 &&
                 m.GoodCount > 0 && FreightId(crew.CrewId, m.MissionIndex) == Guid.Empty &&
                 !remaining.Any(next => next.MissionIndex == m.MissionIndex)).ToArray();
             if (closed.Length == 0) return Array.Empty<uint>();

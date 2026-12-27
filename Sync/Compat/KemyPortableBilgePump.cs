@@ -27,8 +27,8 @@ namespace SailwindCoop.Sync
 
         private static bool ResolvePublishedType()
         {
-            var a = KemyFurnitureProtocol.Published180Assembly;
-            if (a == null || !KemyFurnitureProtocol.Published180ContentReady) return false;
+            var a = KemyFurnitureProtocol.PublishedAssembly;
+            if (a == null || !KemyFurnitureProtocol.PublishedContentReady) return false;
             if (_assembly != a)
             {
                 _assembly = a;
@@ -247,7 +247,7 @@ namespace SailwindCoop.Sync
                     }
                 }
                 if (tell)
-                    Notice(!Ready ? "Portable pumping needs the supported Kemy Furniture 1.8.0 release and Co-op adapter here."
+                    Notice(!Ready ? "Portable pumping needs a supported Kemy Furniture release (1.8.0 or 1.8.1) and Co-op adapter here."
                         : !SessionGateway.HasRemoteModFeature(ModFeatures.KemyFurnitureInteractions)
                             ? "This portable pump needs peers with updated Co-op and supported Kemy Furniture 1.8."
                             : "Wait for this portable pump to be nailed down and synced to its boat.");

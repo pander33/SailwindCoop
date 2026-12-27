@@ -8,7 +8,7 @@ namespace SailwindCoop.Sync
 {
     /// <summary>
     /// KemyFurnitureMod (com.kemy.kemyfurniture):
-    /// - Shared shop display mesh transpiler for published 1.8.0 (KemyShopMeshPatch);
+    /// - Shared shop display mesh transpiler for published 1.8.0 and 1.8.1 (KemyShopMeshPatch);
     /// - Guarded AutoLeveler.ExecuteLevel pose relay (refuses leveling while paused or unsynced);
     /// - SinkCabinet (KemySinkCompat) and Portable Bilge Pump (KemyPortableBilgePump) coordination.
     /// </summary>
@@ -77,7 +77,7 @@ namespace SailwindCoop.Sync
                 harmony.Patch(_executeLevel, prefix: hasPrefix ? null : new HarmonyMethod(prefix),
                     postfix: hasPostfix ? null : new HarmonyMethod(postfix));
                 Plugin.Logger.LogInfo(qualified
-                    ? "[KemyFurnitureCompat] Published KemyFurniture 1.8.0 detected; guarded AutoLeveler sync enabled."
+                    ? "[KemyFurnitureCompat] Published KemyFurniture release detected; guarded AutoLeveler sync enabled."
                     : "[KemyFurnitureCompat] Unverified KemyFurniture build; keeping baseline leveling relay.");
             }
             catch (Exception e)

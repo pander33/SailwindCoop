@@ -163,7 +163,7 @@ namespace SailwindCoop.Sync
                 foreach (MissionEntry m in crew.SavedMissions)
                 {
                     if (m.MissionIndex >= 5) continue;
-                    if (m.PostalKind != 0) postal.Add(m.MissionIndex); // another mod's mission has no vanilla form
+                    if (m.PostalKind != 0 && !m.IsMailParcel) postal.Add(m.MissionIndex); // a letter has no vanilla form
                     else expected[m.MissionIndex] = m;
                 }
             foreach (MissionEntry a in actual.SavedMissions)

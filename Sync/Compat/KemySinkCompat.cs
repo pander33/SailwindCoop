@@ -46,8 +46,8 @@ namespace SailwindCoop.Sync
             bool pollHook = poll?.IsStatic == true && TryPatch(harmony, poll, nameof(BeforeKettlePoll));
             Ready = vendorGuard && _bottleRoute && baseHook && pollHook && _heat != null &&
                 _pointedButton?.FieldType == typeof(GoPointerButton) &&
-                ReferenceEquals(assembly, KemyFurnitureProtocol.Published180Assembly) && KemyFurnitureProtocol.Published180ContentReady;
-            Plugin.Logger.LogInfo("[KemySink] " + (_adapterReady ? "Kemy 1.8.0 sink adapter ready." : "Sink adapter unavailable for this build."));
+                ReferenceEquals(assembly, KemyFurnitureProtocol.PublishedAssembly) && KemyFurnitureProtocol.PublishedContentReady;
+            Plugin.Logger.LogInfo("[KemySink] " + (_adapterReady ? "Kemy sink adapter ready." : "Sink adapter unavailable for this build."));
         }
 
         private static bool TryPatch(Harmony harmony, MethodInfo target, string prefix)

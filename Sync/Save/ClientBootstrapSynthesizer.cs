@@ -1517,9 +1517,9 @@ namespace SailwindCoop.Sync
                 foreach (MissionEntry m in crewJournal)
                 {
                     if (m.MissionIndex >= missions.Length) continue;
-                    if (m.PostalKind != 0)
+                    if (m.PostalKind != 0 && !m.IsMailParcel)
                     {
-                        // The journal cannot express a Postal Expansion mission; the owner's scene can.
+                        // The journal cannot express a Postal Expansion letter; the owner's scene can.
                         if (hostedOwner && liveOverlay?.SavedMissions?.Length > m.MissionIndex)
                             missions[m.MissionIndex] = liveOverlay.SavedMissions[m.MissionIndex];
                         continue;

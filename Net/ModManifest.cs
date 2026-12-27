@@ -293,7 +293,7 @@ namespace SailwindCoop.Net
         EconomyCreditPayoff124 = 1UL << 51, // per-peer, standalone repayment at the original lender
         EconomyNativeCredit124 = 1UL << 46, // opt-in pinned native market and canonical regional credit
         ClimateWriterLease = 1UL << 56, // optional per-connection Climate writer/calendar fence, never a world requirement
-        KemyFurnitureInteractions = 1UL << 55, // optional Kemy 1.8.0 sink + portable bilge pump
+        KemyFurnitureInteractions = 1UL << 55, // optional Kemy 1.8.0/1.8.1 sink + portable bilge pump
     }
 
     /// <summary>
