@@ -98,10 +98,29 @@ internal static partial class Program
             db.Items.Add(pendingSale.ItemId,pendingSale);transport.Sent.Clear();
             Assert(host.ApplyAdminQuarantine(actor,request,prepared.State).Code==AdminWorkbenchCode.Conflict&&AdminQuarantineVault.Contains(db,id)&&transport.Sent.Count==0,
                 "sale preimage intersected destination");db.Items.Remove(pendingSale.ItemId);
+            // The old spot can become occupied after the hide, even by a pending sale preimage.
+            // Restoring there is unsafe; moving the hidden target elsewhere does not use that spot.
+            pending.LocalPos=source;
+            db.Items.Add(pendingSale.ItemId,pendingSale);
+            Assert(!AdminQuarantineVault.TryPlan(db,actorId,id,true,out _,out var blockedReason)&&
+                blockedReason.Contains("original position"),"ordinary restore must reject occupied source");
+            transport.Sent.Clear();
+            var inspectId=Guid.NewGuid();
+            SendModWireMsg(host,212,AdminWorkbenchWire.PackRequest(new AdminWorkbenchRequest{
+                RequestId=inspectId,RunId=grant.RunId,Phase=AdminWorkbenchPhase.Query,
+                ActionId=AdminObjectEditWire.Inspect,Payload=BitConverter.GetBytes(id)}));
+            var inspected=transport.Sent.Select(x=>x.Msg).OfType<WorldAdminEnvelopeMsg>()
+                .Where(x=>x.SubType==AdminWorkbenchWire.ReplySubtype).Select(x=>AdminWorkbenchWire.TryReadReply(x,out var reply)?reply:null)
+                .Single(x=>x?.RequestId==inspectId);
+            Assert(inspected.Code==AdminWorkbenchCode.Ok&&AdminObjectEditWire.Read(inspected.Payload,out var shown)&&
+                shown.Hidden&&shown.Target.NumericId==id,"cannot inspect hidden target while old spot is occupied: "+inspected.Message);
             request=Req(dest);prepared=host.PrepareEditorMove(actor,request);
             Assert(Prove(actor,ReadChallenge(prepared)).Code==AdminWorkbenchCode.Ok,"renewed proof");
             var result=host.ApplyAdminQuarantine(actor,request,prepared.State);
             Assert(result.Code==AdminWorkbenchCode.Applied,"restore move: "+result.Message);
+            Assert(ReferenceEquals(db.Items[pendingSale.ItemId],pendingSale)&&pendingSale.Placement==ItemPlacementKind.Tombstone&&
+                ReferenceEquals(pendingSale.BeforeSale,pending)&&pending.LocalPos.Equals(source),"moving touched the pending sale at the old location");
+            db.Items.Remove(pendingSale.ItemId); // fixture only
             var after=db.Items[id];Assert(!AdminQuarantineVault.Contains(db,id)&&after.LocalPos.Equals(dest)&&after.LocalRot.Equals(rot)&&
                 after.LastConfirmedPos.Equals(dest)&&after.LastConfirmedRot.Equals(rot)&&after.Amount==200&&after.OwnerPlayerId==actorId&&
                 after.LifecycleRevision==item.LifecycleRevision+1&&after.ItemRevision==item.ItemRevision+1&&after.ItemId==id,"move lost identity or durable fields");

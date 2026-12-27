@@ -38,7 +38,7 @@ namespace SailwindCoop.WorldServer
             uint id=BitConverter.ToUInt32(req.Payload,0);
             lock(WalTx.SyncRoot){
                 if(id==0)return new AdminWorkbenchReply(AdminWorkbenchCode.Invalid,"Select a test item first.");
-                if(!AdminQuarantineVault.TryPlan(Database,actor.PlayerId,id,AdminQuarantineVault.Contains(Database,id),out var p,out var e))
+                if(!AdminQuarantineVault.TryInspectPlan(Database,actor.PlayerId,id,AdminQuarantineVault.Contains(Database,id),out var p,out var e))
                     return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,e);
                 var t=EditorTarget(actor,p);
                 if(!t.IsValid)return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Simulation scope unavailable.");

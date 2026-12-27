@@ -144,7 +144,18 @@ namespace SailwindCoop.WorldServer
         // A paid shelf transition can disappear or be reinstated by wallet resolution.
         internal static bool TradeSafe(ItemRecord i)=>i!=null&&!i.UnpaidPurchase&&i.BeforeSale==null;
 
+        // A hide or ordinary restore commits to the source position. Inspection only reads the
+        // archived identity; a moved restore checks its actual destination separately.
         internal static bool TryPlan(WorldDatabase db,Guid actor,uint id,bool restore,out Plan plan,out string reason)
+        {
+            if(!TryInspectPlan(db,actor,id,restore,out plan,out reason))return false;
+            if(restore&&SpaceOccupied(db,plan,plan.Source.LocalPos)){
+                reason="Another canonical item occupies the original position.";plan=null;return false;
+            }
+            return true;
+        }
+
+        internal static bool TryInspectPlan(WorldDatabase db,Guid actor,uint id,bool restore,out Plan plan,out string reason)
         {
             plan=null;reason="A test item you spawned in a durable LAB world is required.";
             if(db==null||!db.IsDurableCommandWorld||actor==Guid.Empty||!db.Players.ContainsKey(actor)||
@@ -193,14 +204,6 @@ namespace SailwindCoop.WorldServer
                 gen=v.Generation;
                 if(restore&&state.Active[id].Plan.Generation!=gen)return false;
             }
-            if(restore)
-            {
-                reason="Another canonical item occupies the original position.";
-                bool InSpace(ItemRecord x)=>x!=null&&x.ItemId!=id&&x.VesselId==source.VesselId&&
-                    (x.Placement==ItemPlacementKind.WorldShore||x.Placement==ItemPlacementKind.VesselDeck||x.Placement==ItemPlacementKind.Fixture)&&
-                    (x.LocalPos-source.LocalPos).sqrMagnitude<.64f;
-                if(db.Items.Values.Any(x=>InSpace(x)||InSpace(x?.BeforeSale)))return false;
-            }
             plan=new Plan{Source=source.Clone(),Origin=origin.OperationId,Actor=actor,World=db.WorldId,
                 Epoch=db.WorldEpoch,Generation=gen,Restore=restore};reason="";return true;
         }
@@ -209,15 +212,19 @@ namespace SailwindCoop.WorldServer
         // archived fields stay immutable. No second vault or undo log is introduced.
         internal static bool TryMovePlan(WorldDatabase db,Guid actor,uint id,Vector3 position,Quaternion rotation,out Plan plan,out string reason)
         {
-            if(!TryPlan(db,actor,id,true,out plan,out reason))return false;
+            if(!TryInspectPlan(db,actor,id,true,out plan,out reason))return false;
             if(!ValidDestination(plan,position,rotation)) { reason="Destination is outside the supported placement range.";plan=null;return false; }
-            // Live unpaid purchases and sale preimages both occupy the destination.
-            var source=plan.Source;
-            bool Occupies(ItemRecord x)=>x!=null&&x.ItemId!=id&&x.VesselId==source.VesselId&&
+            if(SpaceOccupied(db,plan,position)){reason="Destination is occupied.";plan=null;return false;}
+            plan.Reposition=true;plan.Destination=position;plan.DestinationRot=rotation;return true;
+        }
+
+        private static bool SpaceOccupied(WorldDatabase db,Plan plan,Vector3 position)
+        {
+            // Live unpaid purchases and recoverable sale preimages both occupy the proposed position.
+            bool Occupies(ItemRecord x)=>x!=null&&x.ItemId!=plan.Item&&x.VesselId==plan.Source.VesselId&&
                 (x.Placement==ItemPlacementKind.WorldShore||x.Placement==ItemPlacementKind.VesselDeck||x.Placement==ItemPlacementKind.Fixture)&&
                 (x.LocalPos-position).sqrMagnitude<.64f;
-            if(db.Items.Values.Any(x=>Occupies(x)||Occupies(x?.BeforeSale))) { reason="Destination is occupied.";plan=null;return false; }
-            plan.Reposition=true;plan.Destination=position;plan.DestinationRot=rotation;return true;
+            return db.Items.Values.Any(x=>Occupies(x)||Occupies(x?.BeforeSale));
         }
         private static bool ValidDestination(Plan p,Vector3 position,Quaternion rotation)=>p!=null&&p.Restore&&
             EconomyEngine.ValidSpawnPosition(position)&&SafeRot(rotation)&&(position-p.Source.LocalPos).sqrMagnitude<=64f;
