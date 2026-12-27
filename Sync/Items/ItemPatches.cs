@@ -188,28 +188,35 @@ namespace SailwindCoop.Sync
                         _fCrateButtonItem = typeof(CrateInventoryButton).GetField("currentItem", BindingFlags.Instance | BindingFlags.NonPublic);
                     target = _fCrateButtonItem?.GetValue(crateBtn) as ShipItem;
                 }
-                AppendOwnerLookText(__instance, target);
+                AppendCargoLookText(__instance, target);
             }
             catch (Exception e) { WarnPatch("[Ownership] LookUI.ShowLookText: " + e.Message); }
         }
 
         private static void PostShowHoldText(LookUI __instance, PickupableItem __0)
         {
-            try { AppendOwnerLookText(__instance, __0); }
+            try { AppendCargoLookText(__instance, __0); }
             catch (Exception e) { WarnPatch("[Ownership] LookUI.ShowHoldText: " + e.Message); }
         }
 
-        private static void AppendOwnerLookText(LookUI ui, Component target)
+        private static void AppendCargoLookText(LookUI ui, Component target)
         {
             if (ui == null || target == null) return;
             string label = ItemOwnership.FormatOwnerLabel(target);
-            if (string.IsNullOrEmpty(label)) return;
+            Mission mission = null;
+            var salt = target as ShipItemSalt;
+            if (salt != null) MissionSync.Instance?.TryGetSaltMission(salt, out mission);
+            if (string.IsNullOrEmpty(label) && mission == null) return;
             if (_fLookExtraText == null)
                 _fLookExtraText = typeof(LookUI).GetField("extraText", BindingFlags.Instance | BindingFlags.NonPublic);
             var extra = _fLookExtraText?.GetValue(ui) as TextMesh;
             if (extra == null) return;
             string current = extra.text;
-            extra.text = string.IsNullOrEmpty(current) ? label : current + "\n" + label;
+            if (mission != null)
+                current = MissionCargoLookText.Salt(current, salt.name, mission.destinationPort.GetPortName(), mission.GetDueText());
+            if (!string.IsNullOrEmpty(label))
+                current = string.IsNullOrEmpty(current) ? label : current + "\n" + label;
+            extra.text = current;
         }
 
         private static bool PrePickup(GoPointer __instance, PickupableItem item)

@@ -81,6 +81,70 @@ internal static partial class Program
             Slot(own, true, -1, true, true) == -1, "older server keeps its explicit ownership path without guesses");
     }
 
+    private static void TestSaltMissionCargoPresentation()
+    {
+        const int own = 8404, foreign = 8405, replacement = 8406, salt = 233;
+        Guid generation = Guid.NewGuid();
+        var versions = new[] { Guid.Empty, generation, Guid.Empty, Guid.Empty, Guid.Empty };
+        var projection = new MissionCargoProjection();
+        var accepted = new MissionEntry { MissionIndex = 1, GoodPrefabIndex = salt, GoodCount = 3,
+            OriginPort = 0, DestinationPort = 4, DueDay = 8 };
+        var journal = new[] { accepted };
+
+        bool Visible(int id, bool known = true, int saved = 1, bool local = true, int slot = 1,
+            int prefab = salt, bool canonical = true) => projection.CanPresentMission(id, prefab, slot, known, saved,
+                local, canonical, versions, journal, out _);
+
+        Assert(!Visible(own), "bound canonical cargo must wait for its exact membership");
+        var items = new uint[5][];
+        items[1] = new[] { (uint)own };
+        projection.Update(new Guid[5], versions, items);
+        Assert(Visible(own) && projection.CanPresentMission(own, salt, 1, true, 1, true, true, versions, journal,
+            out var row) && row.DestinationPort == 4 && row.DueDay == 8,
+            "a known own instance gets only its current journal route and date");
+        Assert(!Visible(own, known: false) && !Visible(own, local: false) && !Visible(own, saved: -1) &&
+            !Visible(own, slot: 0) && !Visible(own, prefab: 29) && !Visible(foreign),
+            "unknown, other crew, bought, wrong native slot, product or instance never inherits the label");
+
+        projection.Update(versions, versions, null);
+        Assert(Visible(own), "a missing optional tail cannot erase valid same-generation membership");
+        accepted.DeliveredGoods = 1;
+        accepted.DueDay = 9;
+        journal[0] = accepted;
+        Assert(Visible(own) && projection.CanPresentMission(own, salt, 1, true, 1, true, true, versions, journal,
+            out var changed) && changed.DueDay == 9, "a partial delivery or date update uses the new journal");
+        items = new uint[5][];
+        items[1] = Array.Empty<uint>();
+        projection.Update(versions, versions, items);
+        Assert(!Visible(own), "an item removed from the live freight list immediately loses its label");
+        items[1] = new[] { (uint)own };
+        projection.Update(versions, versions, items);
+
+        accepted.DeliveredGoods = accepted.GoodCount;
+        journal[0] = accepted;
+        Assert(!Visible(own), "closed contract stays unlabeled even with an old ownership row");
+        journal = Array.Empty<MissionEntry>();
+        Assert(!Visible(own), "abandon or removed journal slot stays unlabeled");
+        accepted.DeliveredGoods = 0;
+        journal = new[] { accepted };
+        var old = versions;
+        versions = (Guid[])versions.Clone();
+        versions[1] = Guid.NewGuid();
+        projection.Update(old, versions, null);
+        Assert(!Visible(own) && !Visible(replacement), "slot reuse waits for a new generation's proof");
+        items = new uint[5][];
+        items[1] = new[] { (uint)replacement };
+        projection.Update(versions, versions, items);
+        Assert(!Visible(own) && Visible(replacement), "same salt type and slot does not admit retired cargo");
+
+        projection.Clear();
+        Assert(!Visible(replacement) && Visible(replacement, canonical: false),
+            "rejoin drops cached exact membership while old servers keep explicit local ownership");
+        versions = new Guid[5];
+        Assert(Visible(own) && !Visible(own, known: false),
+            "explicit positively attributed unbound legacy cargo still uses its actual current journal");
+    }
+
     private static void TestClosedLegacyMissionCargo(string root)
     {
         foreach (byte postalKind in new byte[] { 0, 5 }) CheckClosedLegacyMissionCargo(root, postalKind);

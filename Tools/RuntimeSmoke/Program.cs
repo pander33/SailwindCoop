@@ -145,6 +145,8 @@ internal static partial class Program
     {
         Test("Native PortDude sends a negotiated leader hand-in without destroying the crate", VerifyPreparedCrewMissionTrigger);
         Test("Dedicated mission board, cold item registry and guarded journal wiring", VerifyMissionClientReview);
+        Test("Salt mission cargo displays route and deadline from the authenticated journal", VerifySaltMissionLookText);
+        Test("Salt mission cargo text preserves native amounts and replaces stale route pairs", VerifySaltMissionTextFormatting);
         Test("Mission Rework hands staged cargo in through the server", VerifyMissionReworkHandIn);
         RunLegacyBoatCargoTests();
         Test("Both native controls use the authorized Dedicated caulk action", VerifyDedicatedCaulkNativeEntries);

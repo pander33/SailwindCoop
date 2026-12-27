@@ -64,6 +64,41 @@ namespace SailwindCoop.Sync
             return resolved;
         }
 
+        // Only the salt subtype needs an augmented UI label. Never change its
+        // Good, save, scene, or journal to display information about a mission.
+        internal bool TryGetSaltMission(ShipItemSalt item, out Mission mission)
+        {
+            mission = null;
+            var ded = Runtime.CoopBehaviour.Instance?.Dedicated;
+            Guid crew = ded?.LatestCrewRoster?.CrewId ?? Guid.Empty;
+            if (!SessionGateway.IsDedicatedPlaying || ded == null || item == null || !item.sold ||
+                crew == Guid.Empty || crew != _journalCrew || ded.SessionId != _journalSession ||
+                ded.WorldEpoch != _journalWorldEpoch || FreightProjectionPending ||
+                ItemSync.Instance == null || !ItemSync.Instance.TrySharedIdentity(item, out int id, out int prefab) ||
+                ded.ItemLedger.IsTombstoned((uint)id)) return false;
+
+            var good = item.GetComponent<Good>();
+            var save = item.GetComponent<SaveablePrefab>();
+            if (good == null || save == null || save.instanceId != id || save.prefabIndex != prefab) return false;
+            int nativeSlot = good.GetMissionIndex();
+            bool known = ItemOwnership.TryMissionAttribution(id, out int savedSlot, out bool local);
+            if (!_cargoProjection.CanPresentMission(id, prefab, nativeSlot, known, savedSlot, local,
+                ded.SupportsCanonicalMissionAcceptV1, _freightIds, _serverBase, out MissionEntry accepted)) return false;
+
+            var missions = PlayerMissions.missions;
+            var candidate = missions != null && nativeSlot < missions.Length ? missions[nativeSlot] : null;
+            var expected = candidate?.goodPrefab != null ? candidate.goodPrefab.GetComponent<SaveablePrefab>() : null;
+            if (candidate == null || expected == null || expected.prefabIndex != prefab ||
+                candidate.missionIndex != nativeSlot || candidate.originPort == null || candidate.destinationPort == null ||
+                candidate.originPort.portIndex != accepted.OriginPort || candidate.destinationPort.portIndex != accepted.DestinationPort ||
+                candidate.dueDay != accepted.DueDay || candidate.goodCount != accepted.GoodCount ||
+                candidate.GetDeliveredCount() != accepted.DeliveredGoods)
+                return false;
+
+            mission = candidate;
+            return true;
+        }
+
         private bool TryClassifyFreightGood(Good good, out bool bound)
         {
             bound = false;
