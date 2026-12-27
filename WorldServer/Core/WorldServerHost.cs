@@ -718,18 +718,20 @@ namespace SailwindCoop.WorldServer
 
         public void Tick(long nowMs)
         {
-            if (_disposed || RequiresStorageRecovery || _finalDrainPhase != FinalDrainPhase.NotStarted) return;
+            if (_disposed) return;
+            long clockNow = ClockMs;
+            _adminWorkbench?.TickExpiry(clockNow);
+            if (RequiresStorageRecovery || _finalDrainPhase != FinalDrainPhase.NotStarted) return;
 #if HEADLESS_SERVER
             // No local panel request is required to stop retaining an expired
             // transient notice body/audience, including while world time is paused.
-            TickPanelWorkbenchNotices(ClockMs);
+            TickPanelWorkbenchNotices(clockNow);
             if (AdminLabFence.IsLab(Database) && !AdminLabHealth(force: false))
             {
                 DrainLostAdminLab();
                 return;
             }
 #endif
-            long clockNow = ClockMs;
             if (nowMs > clockNow + _logicOffsetMs)
                 _logicOffsetMs = nowMs - clockNow;
             long logicNowMs = Math.Max(1L, clockNow + _logicOffsetMs);

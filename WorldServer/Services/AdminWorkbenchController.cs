@@ -17,7 +17,8 @@ namespace SailwindCoop.WorldServer
         internal bool IsCurrentWorkbenchRun(Guid run)=>run!=Guid.Empty&&run==_run;
         private readonly Dictionary<Guid, Operation> _operations = new Dictionary<Guid, Operation>();
         private readonly Action<string> _audit;
-        private long _nextReadExpirySweepAt;
+        // No timer or collection scan on an idle world once transient data is released.
+        private long _nextExpiryAt = long.MaxValue;
 
         private sealed class Operation
         {
@@ -64,11 +65,8 @@ namespace SailwindCoop.WorldServer
             if (session == null || role == AdminWorkbenchRole.None || session.PlayerId == Guid.Empty || string.IsNullOrEmpty(session.IdentityPubKeyHex))
                 return Result(AdminWorkbenchCode.Denied, "Admin privileges required.");
 
-            // Bounded lazy cleanup for otherwise read-only workbench traffic.
-            // A native receipt never strongly roots its disconnected session,
-            // even if there are no subsequent requests of any kind.
-            if ((r.Phase == AdminWorkbenchPhase.Discover || r.Phase == AdminWorkbenchPhase.Query) &&
-                now >= _nextReadExpirySweepAt) SweepExpired(now);
+            // Handle can run between ordinary host ticks; never accept an expired preview.
+            TickExpiry(now);
 
             if (r.Phase == AdminWorkbenchPhase.Discover)
             {
@@ -98,8 +96,6 @@ namespace SailwindCoop.WorldServer
                 catch (Exception) { return Result(AdminWorkbenchCode.Failed, "Read failed."); }
             }
             if (entry.Prepare == null) return Result(AdminWorkbenchCode.Invalid, "Action is read only.");
-
-            SweepExpired(now);
 
             _operations.TryGetValue(r.OperationId, out var previous);
             // Old run status deliberately goes straight to the durable adapter:
@@ -158,6 +154,7 @@ namespace SailwindCoop.WorldServer
                         Fingerprint=Fingerprint(frozen.Payload), Preview=previewId, Role=role, Lab=lab, Acl=acl, Expires=now+PreviewLifetimeMs,
                         State=prepared.State, PreviewReply=CloneReply(prepared.Reply) };
                     _operations.Add(r.OperationId,op);
+                    _nextExpiryAt = Math.Min(_nextExpiryAt, op.Expires);
                     return preview;
                 }
                 catch (Exception) { return Result(AdminWorkbenchCode.Failed, "Preview failed."); }
@@ -175,6 +172,7 @@ namespace SailwindCoop.WorldServer
             previous.Session = null;
             previous.PreviewReply = null;
             previous.ReceiptExpires = now + ReceiptLifetimeMs;
+            _nextExpiryAt = Math.Min(_nextExpiryAt, previous.ReceiptExpires);
             previous.Terminal = new AdminWorkbenchReply(AdminWorkbenchCode.Unknown, "Authoritative outcome unknown; request status.");
             AdminWorkbenchReply outcome;
             try
@@ -194,6 +192,7 @@ namespace SailwindCoop.WorldServer
                 // session or its object graph alive while waiting for the ACK.
                 previous.NativeSession = new WeakReference<WorldClientSession>(session);
                 previous.NativeDeadline = now + PreviewLifetimeMs;
+                _nextExpiryAt = Math.Min(_nextExpiryAt, previous.NativeDeadline);
             }
             previous.Request.Payload = Array.Empty<byte>();
             // Deliberately omit payloads, names, arbitrary handler text and transport addresses.
@@ -263,12 +262,13 @@ namespace SailwindCoop.WorldServer
         private bool RotateWhenQuiescent(long now)
         {
             if (_operations.Count < MaxOperations) return false;
-            SweepExpired(now);
+            TickExpiry(now);
             if (_operations.Values.Any(o => o.Terminal == null || o.NativeDeadline != 0)) return false;
             byte[] next = _run.ToByteArray();
             for (int i = 0; i < 8; i++) { next[i] = unchecked((byte)(next[i] + 1)); if (next[i] != 0) break; }
             _run = new Guid(next);
             _operations.Clear();
+            _nextExpiryAt = long.MaxValue;
             return true;
         }
 
@@ -280,21 +280,34 @@ namespace SailwindCoop.WorldServer
                 "Native application was not confirmed. Inspect the world; do not retry blindly.");
         }
 
-        private void SweepExpired(long now)
+        // Real server time, including a paused world or a last preview abandoned
+        // by a disconnected peer. Keep only the existing dedup fence after expiry.
+        internal void TickExpiry(long now)
         {
-            _nextReadExpirySweepAt = now + 1000;
+            if (now < _nextExpiryAt) return;
+            long next = long.MaxValue;
             foreach (var op in _operations.Values)
             {
-                if (op.Terminal == null && now >= op.Expires) Expire(op);
-                if (op.NativeDeadline != 0 && now >= op.NativeDeadline)
-                    ExpireNativeAcknowledgement(op);
-                if (op.Terminal != null && op.ReceiptExpires != 0 && now >= op.ReceiptExpires)
+                if (op.Terminal == null)
+                {
+                    if (now >= op.Expires) Expire(op);
+                    else next = Math.Min(next,op.Expires);
+                }
+                if (op.NativeDeadline != 0)
+                {
+                    if (now >= op.NativeDeadline) ExpireNativeAcknowledgement(op);
+                    else next = Math.Min(next,op.NativeDeadline);
+                }
+                if (op.ReceiptExpires == 0) continue;
+                if (now < op.ReceiptExpires) next = Math.Min(next,op.ReceiptExpires);
+                else
                 {
                     op.Terminal = new AdminWorkbenchReply(AdminWorkbenchCode.Unknown, "Receipt expired. Inspect the world or check durable status.");
                     op.ReceiptExpires = 0;
                     op.Request.Payload = Array.Empty<byte>();
                 }
             }
+            _nextExpiryAt = next;
         }
 
         private static bool Allowed(AdminWorkbenchRegistry.Entry e, AdminWorkbenchRole role, bool lab) =>

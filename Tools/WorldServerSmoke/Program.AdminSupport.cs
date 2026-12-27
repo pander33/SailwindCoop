@@ -37,6 +37,59 @@ internal static partial class Program
         BadText(notice,18,ReadNotice);
     }
 
+
+    private static void TestAdminSupportIdleExpiry(string root)
+    {
+        var cfg=new ServerConfig{WorldId="admin-support-idle",Port=0,UseRealStarterWorld=false,ShareMods=false};
+        var a=IdentityCrypto.GenerateIdentity();var g=IdentityCrypto.GenerateIdentity();
+        cfg.AdminIds.Add(a.PlayerId.ToString("N"));
+        var tx=new ModApiSmokeTransport();
+        using var host=new WorldServerHost(Path.Combine(root,cfg.WorldId),tx,cfg);
+        uint adminId=AuthenticateModClient(host,tx,91,a,"Admin",Array.Empty<ModRegistrationRecord>(),out _,coreFeatures:HelloExtClientFeatures.CargoStorageAge,
+            configureSignedHello:(hello,offer)=>hello.AdminWorkbenchV1=offer.AdminWorkbenchV1);
+        uint guestId=AuthenticateModClient(host,tx,92,g,"Guest",Array.Empty<ModRegistrationRecord>(),out _,coreFeatures:HelloExtClientFeatures.CargoStorageAge,
+            configureSignedHello:(hello,offer)=>hello.AdminWorkbenchV1=offer.AdminWorkbenchV1);
+        Assert(adminId>1&&guestId>1,"signed peers");
+        SendModWireMsg(host,91,AdminSupportWire.Hello());SendModWireMsg(host,92,AdminSupportWire.Hello());
+        var admin=host.Sessions.ByNetId[adminId];
+        host.ExecuteAdminCommand("pause on");
+        var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+        var controller=(AdminWorkbenchController)typeof(WorldServerHost).GetMethod("AdminWorkbenchController",flags).Invoke(host,null);
+        // Model the previews already being 30 s and 15 s old at the next host tick.
+        // No wall-clock sleeps or dependency on the scheduler's private fields.
+        long now=host.ClockMs-AdminWorkbenchController.PreviewLifetimeMs;
+        ulong acl=host.Identity.WorkbenchAclRevision;
+        AdminWorkbenchReply Do(AdminWorkbenchRequest r,long at)=>controller.Handle(admin,AdminWorkbenchRole.Operator,false,acl,at,r);
+        Guid run=Do(new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Discover,RequestId=Guid.NewGuid()},now).RunId;
+        AdminWorkbenchRequest Request(Guid op,AdminWorkbenchPhase phase,byte[] payload=null,Guid preview=default)=>
+            new AdminWorkbenchRequest{Phase=phase,RequestId=Guid.NewGuid(),OperationId=op,ActionId="support.notice",RunId=run,
+                Payload=payload??Array.Empty<byte>(),PreviewId=preview};
+        Guid old=AdminWorkbenchWire.NewOperationId(run),fresh=AdminWorkbenchWire.NewOperationId(run);
+        var abandonedIntent=AdminSupportWire.Notice(Guid.Empty,"Unsent announcement",true,false);
+        var abandoned=Do(Request(old,AdminWorkbenchPhase.Prepare,abandonedIntent),now);
+        var valid=Do(Request(fresh,AdminWorkbenchPhase.Prepare,AdminSupportWire.Notice(a.PlayerId,"Still current",false,false)),
+            now+AdminWorkbenchController.PreviewLifetimeMs/2);
+        Assert(abandoned.Code==AdminWorkbenchCode.Prepared&&valid.Code==AdminWorkbenchCode.Prepared,"genuine audience previews prepared");
+        var ops=(System.Collections.IDictionary)typeof(AdminWorkbenchController).GetField("_operations",flags).GetValue(controller);
+        object Field(Guid id,string field){var op=ops[id];return op.GetType().GetField(field).GetValue(op);}
+        Assert(Field(old,"State")!=null&&Field(old,"Session")!=null&&((AdminWorkbenchRequest)Field(old,"Request")).Payload.Length!=0,
+            "in-flight request retains information needed only for confirmation");
+        host.OnPeerDisconnected(92,"test-disconnect");
+        tx.Sent.Clear();
+        host.Tick(host.ClockMs+120000); // frozen game, simulated logical clock advances far beyond both TTLs
+        Assert(host.IsPaused&&Field(old,"State")==null&&Field(old,"Session")==null&&Field(old,"PreviewReply")==null&&
+            ((AdminWorkbenchRequest)Field(old,"Request")).Payload.Length==0,"paused idle tick must release expired game notice text and disconnected audience");
+        Assert(Field(fresh,"State")!=null&&Field(fresh,"Session")!=null,"real monotonic expiry must not use advanced simulation time");
+        int Notices()=>tx.Sent.Select(p=>p.Msg).OfType<WorldAdminEnvelopeMsg>().Count(p=>AdminSupportWire.TryRead(p,out var f)&&f.Type==AdminSupportWire.Kind.Notice);
+        Assert(Notices()==0&&Do(Request(old,AdminWorkbenchPhase.Status),host.ClockMs).Code==AdminWorkbenchCode.Expired&&
+            Do(Request(old,AdminWorkbenchPhase.Prepare,abandonedIntent),host.ClockMs).Code==AdminWorkbenchCode.Expired&&
+            Do(Request(old,AdminWorkbenchPhase.Apply,preview:abandoned.PreviewId),host.ClockMs).Code==AdminWorkbenchCode.Expired&&Notices()==0,
+            "expiry retains ID fence without replaying the abandoned notice");
+        var apply=Request(fresh,AdminWorkbenchPhase.Apply,preview:valid.PreviewId);
+        Assert(Do(apply,host.ClockMs).Code==AdminWorkbenchCode.Applied&&Do(apply,host.ClockMs).Code==AdminWorkbenchCode.Applied&&Notices()==1,
+            "live preview still delivers once across retry");
+    }
+
     private static void TestAdminSupportPeerAndNotice(string root)
     {
         var cfg = new ServerConfig { WorldId="admin-support", Port=0, ShareMods=false, UseRealStarterWorld=false };
