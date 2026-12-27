@@ -49,6 +49,7 @@ namespace SailwindCoop.Runtime
         private bool _logging;
 #if !THUNDERSTORE
         private bool _restartPending;
+        private bool _viewCanRestart;
         private string _restartMods = "";
 #endif
 
@@ -384,12 +385,12 @@ namespace SailwindCoop.Runtime
                 _viewAvatarOpen = _coop.AvatarMenuOpen;
 #if !THUNDERSTORE
                 // Snapshot once per layout pass: the banner adds controls to the window.
-                SelfUpdateSnapshot su = SelfUpdater.GetSnapshot();
-                bool pending = _coop.Mods.RestartRequired || su.IsReadyToRestart;
+                _viewSelfUpdate = SelfUpdater.GetSnapshot();
+                bool pending = _coop.Mods.RestartRequired || _viewSelfUpdate.IsReadyToRestart;
                 if (pending && !_restartPending) _scroll = Vector2.zero; // the banner sits at the top
                 _restartPending = pending;
                 _restartMods = _coop.Mods.InstalledNames ?? "";
-                _restartSelfUpdateVersion = su.StagedVersion ?? "";
+                _restartSelfUpdateVersion = _viewSelfUpdate.StagedVersion ?? "";
 #endif
             }
 
@@ -420,7 +421,7 @@ namespace SailwindCoop.Runtime
         private void DrawRestartBanner()
         {
             GUILayout.BeginVertical(_alertBox);
-            GUILayout.Label("RESTART THE GAME TO JOIN", _alertTitle);
+            GUILayout.Label("RESTART TO APPLY UPDATES", _alertTitle);
             string summary;
             if (_restartSelfUpdateVersion.Length > 0 && _restartMods.Length > 0)
             {
@@ -434,8 +435,15 @@ namespace SailwindCoop.Runtime
             {
                 summary = "The host's mods were downloaded: " + _restartMods + ".\n";
             }
+            if (!_viewCanRestart)
+            {
+                GUILayout.Label(summary + (_viewSelfUpdate.IsBusy
+                    ? "Wait for the current update to finish before restarting."
+                    : "Save and return to the title screen before restarting."), _alertText);
+                GUILayout.EndVertical();
+                return;
+            }
             GUILayout.Label(summary +
-                            "You are NOT connected yet - updates apply only when the game restarts.\n\n" +
                             "Press Restart game now, or quit and start Sailwind again, then open this menu (" +
                             _viewMenuKeyLabel + ") and press Join.", _alertText);
             GUILayout.Space(4f);
@@ -461,7 +469,7 @@ namespace SailwindCoop.Runtime
             float w = Mathf.Min(560f, Screen.width - 20f);
             var rect = new Rect((Screen.width - w) * 0.5f, 18f, w, 58f);
             GUI.Box(rect, GUIContent.none, _alertBox);
-            GUI.Label(new Rect(rect.x + 10f, rect.y + 6f, rect.width - 20f, 24f), "RESTART THE GAME TO JOIN", _alertTitle);
+            GUI.Label(new Rect(rect.x + 10f, rect.y + 6f, rect.width - 20f, 24f), "RESTART TO APPLY UPDATES", _alertTitle);
             string reminderText = _restartSelfUpdateVersion.Length > 0
                 ? "SailwindCoop v" + _restartSelfUpdateVersion + " is ready. Restart the game (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + " for details)."
                 : "Mods from the host are installed. Quit and start the game again (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + " for details).";
@@ -495,7 +503,7 @@ namespace SailwindCoop.Runtime
         {
             if (IsolatedUnityQa.FixtureBuild) return;
             string pluginDir = "";
-            try { pluginDir = System.IO.Path.GetDirectoryName(typeof(Plugin).Assembly.Location) ?? ""; }
+            try { pluginDir = System.IO.Path.GetDirectoryName(Plugin.Instance.Info.Location) ?? ""; }
             catch { pluginDir = ""; }
             System.Collections.Generic.List<LoadedPlugin> loadedPlugins = null;
             try { loadedPlugins = ModSync.LoadedPlugins(); }
@@ -879,7 +887,8 @@ namespace SailwindCoop.Runtime
 #if !THUNDERSTORE
             _viewUpdateVersion = UpdateChecker.HasUpdate ? (UpdateChecker.LatestVersion ?? "") : "";
             _viewUpdateUrl = UpdateChecker.ReleaseUrl ?? "";
-            _viewSelfUpdate = SelfUpdater.GetSnapshot();
+            _viewCanRestart = !_viewSelfUpdate.IsBusy && !_viewIsDedicated && !_viewIsBubbleHosting &&
+                !_viewSavingBeforeJoin && !_viewLeavingWorld && !GameState.playing && !GameState.currentlyLoading;
 #endif
             RefreshHostAddresses();
             _viewInWorld = GameState.playing && !GameState.currentlyLoading;

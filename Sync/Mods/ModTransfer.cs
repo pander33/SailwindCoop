@@ -764,6 +764,7 @@ namespace SailwindCoop.Sync
     public sealed class ModPendingOp
     {
         public bool IsFolder;
+        public bool IsSelfUpdate;
         public string StagedPath = "";
         public string TargetPath = "";
         public string ReplacePath = "";
@@ -824,7 +825,6 @@ if ([System.IO.File]::Exists($OpsFile)) {
     $pluginsFull = [System.IO.Path]::GetFullPath($PluginsRoot).TrimEnd('\', '/') + $sep
     $stagedFull = [System.IO.Path]::GetFullPath((Join-Path $PendingDir 'staged')).TrimEnd('\', '/') + $sep
     $lines = [System.IO.File]::ReadAllLines($OpsFile, [System.Text.Encoding]::UTF8)
-    $idx = 0
 
     foreach ($line in $lines) {
         if ([string]::IsNullOrWhiteSpace($line)) { continue }
@@ -834,7 +834,7 @@ if ([System.IO.File]::Exists($OpsFile)) {
         $staged = [System.IO.Path]::GetFullPath($parts[1]).TrimEnd('\', '/')
         $target = [System.IO.Path]::GetFullPath($parts[2]).TrimEnd('\', '/')
         $replace = [System.IO.Path]::GetFullPath($parts[3]).TrimEnd('\', '/')
-        $idx++
+        $selfUpdate = $isFolder -and $parts.Length -ge 5 -and $parts[4] -eq 'SELF'
 
         if ($target.Length -le $pluginsFull.Length -or -not $target.StartsWith($pluginsFull, [System.StringComparison]::OrdinalIgnoreCase) -or
             $replace.Length -le $pluginsFull.Length -or -not $replace.StartsWith($pluginsFull, [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -851,13 +851,20 @@ if ([System.IO.File]::Exists($OpsFile)) {
             continue
         }
 
-        $backup = Join-Path $PendingDir (""_backup_"" + $idx)
+        $backup = Join-Path $PendingDir (""_backup_"" + [Guid]::NewGuid().ToString('N'))
         $applied = $false
         for ($attempt = 0; $attempt -lt 12 -and -not $applied; $attempt++) {
             $movedOld = $false
             $oldWasDir = $false
             try {
-                Remove-PathSafe $backup
+                if ($selfUpdate -and [System.IO.Directory]::Exists($replace)) {
+                    # The main profile can still change after the download, up to OnApplicationQuit.
+                    foreach ($pattern in 'selected_avatar.txt', '*.bak') {
+                        foreach ($file in [System.IO.Directory]::GetFiles($replace, $pattern)) {
+                            [System.IO.File]::Copy($file, (Join-Path $staged ([System.IO.Path]::GetFileName($file))), $true)
+                        }
+                    }
+                }
                 if ([System.IO.Directory]::Exists($replace)) {
                     [System.IO.Directory]::Move($replace, $backup)
                     $movedOld = $true
@@ -887,6 +894,10 @@ if ([System.IO.File]::Exists($OpsFile)) {
                     if ($backupExists -and -not $replaceExists) {
                         try { Move-PathExact $backup $replace $oldWasDir } catch { }
                     }
+                    if ([System.IO.Directory]::Exists($backup) -or [System.IO.File]::Exists($backup)) {
+                        Write-Log ""Restore failed for $replace. Original kept at $backup.""
+                        break
+                    }
                 }
                 Write-Log ""Attempt $($attempt + 1) failed for $target : $($_.Exception.Message)""
                 Start-Sleep -Milliseconds 350
@@ -901,11 +912,6 @@ Remove-PathSafe (Join-Path $PendingDir '_selfupdate_tmp')
 if ($remaining.Count -eq 0) {
     Remove-PathSafe $OpsFile
     Remove-PathSafe (Join-Path $PendingDir 'staged')
-    try {
-        foreach ($entry in [System.IO.Directory]::GetFileSystemEntries($PendingDir, '_backup_*')) {
-            Remove-PathSafe $entry
-        }
-    } catch { }
     $relaunchFailed = $false
     if (-not [string]::IsNullOrWhiteSpace($RelaunchExe) -and [System.IO.File]::Exists($RelaunchExe)) {
         try {
@@ -921,10 +927,15 @@ if ($remaining.Count -eq 0) {
     if (-not $relaunchFailed) { Remove-PathSafe $logPath }
 }
 else {
+    $queueTemp = $OpsFile + '.' + [Guid]::NewGuid().ToString('N')
     try {
         $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-        [System.IO.File]::WriteAllLines($OpsFile, $remaining, $utf8NoBom)
-    } catch { }
+        [System.IO.File]::WriteAllLines($queueTemp, $remaining, $utf8NoBom)
+        [System.IO.File]::Replace($queueTemp, $OpsFile, $queueTemp + '.bak')
+        Remove-PathSafe ($queueTemp + '.bak')
+    } catch {
+        Write-Log ""Could not save remaining updates: $($_.Exception.Message)""
+    } finally { Remove-PathSafe $queueTemp }
 }
 ";
 
@@ -955,6 +966,7 @@ else {
                 }
 
                 var mergedLines = new List<string>();
+                var superseded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string opsPath = Path.Combine(pendingRoot, OpsFileName);
                 if (File.Exists(opsPath))
                 {
@@ -974,8 +986,7 @@ else {
                             if (oldStaged.Length > stagedRootFull.Length &&
                                 oldStaged.StartsWith(stagedRootFull, StringComparison.OrdinalIgnoreCase))
                             {
-                                bool oldFolder = string.Equals(parts[0], "FOLDER", StringComparison.OrdinalIgnoreCase);
-                                TryDeletePathSafe(oldFolder ? oldStaged : Path.GetDirectoryName(oldStaged));
+                                superseded.Add(oldStaged);
                             }
                             continue;
                         }
@@ -990,13 +1001,29 @@ else {
                         (op.IsFolder ? "FOLDER" : "FILE") + "\t" +
                         Path.GetFullPath(op.StagedPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + "\t" +
                         Path.GetFullPath(op.TargetPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + "\t" +
-                        Path.GetFullPath(op.ReplacePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                        Path.GetFullPath(op.ReplacePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) +
+                        (op.IsSelfUpdate ? "\tSELF" : ""));
                 }
 
-                File.WriteAllText(opsPath, string.Join("\n", mergedLines.ToArray()) + "\n", utf8);
+                // Publishing the queue is the commit point. Callers discard the new payload on failure.
                 File.WriteAllText(Path.Combine(pendingRoot, ScriptFileName), ApplyScriptBody, utf8);
+                PublishOperations(opsPath, mergedLines);
                 Interlocked.Exchange(ref _exitApplierLaunched, 0);
+                foreach (string line in mergedLines) superseded.Remove(line.Split('\t')[1]);
+                foreach (string oldStaged in superseded) TryDeletePathSafe(oldStaged);
             }
+        }
+
+        private static void PublishOperations(string path, List<string> lines)
+        {
+            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllLines(temp, lines, new UTF8Encoding(false));
+                if (File.Exists(path)) File.Replace(temp, path, null);
+                else File.Move(temp, path);
+            }
+            finally { TryDeletePathSafe(temp); }
         }
 
         /// <summary>Applies pending updates synchronously when files are unlocked (also used by RuntimeSmoke).</summary>
@@ -1047,6 +1074,12 @@ else {
                     bool oldWasDir = false;
                     try
                     {
+                        if (isFolder && parts.Length >= 5 && parts[4] == "SELF" && Directory.Exists(replace))
+                        {
+                            foreach (string pattern in new[] { "selected_avatar.txt", "*.bak" })
+                                foreach (string file in Directory.GetFiles(replace, pattern))
+                                    File.Copy(file, Path.Combine(staged, Path.GetFileName(file)), overwrite: true);
+                        }
                         if (Directory.Exists(replace)) { Directory.Move(replace, backup); movedOld = true; oldWasDir = true; }
                         else if (File.Exists(replace)) { File.Move(replace, backup); movedOld = true; oldWasDir = false; }
 
@@ -1072,7 +1105,10 @@ else {
                                 if (oldWasDir && Directory.Exists(backup) && !Directory.Exists(replace)) Directory.Move(backup, replace);
                                 else if (!oldWasDir && File.Exists(backup) && !File.Exists(replace)) File.Move(backup, replace);
                             }
-                            catch { }
+                            catch (Exception restoreError)
+                            {
+                                log?.Invoke("original retained at " + backup + ": " + restoreError.Message);
+                            }
                         }
                         log?.Invoke("pending mod update deferred (" + Path.GetFileName(target) + "): " + e.Message);
                         remaining.Add(line);
@@ -1085,16 +1121,10 @@ else {
                 {
                     TryDeletePathSafe(opsPath);
                     TryDeletePathSafe(Path.Combine(pendingRoot, "staged"));
-                    try
-                    {
-                        foreach (string entry in Directory.GetFileSystemEntries(pendingRoot, "_backup_*"))
-                            TryDeletePathSafe(entry);
-                    }
-                    catch { }
                 }
                 else
                 {
-                    File.WriteAllLines(opsPath, remaining.ToArray(), new UTF8Encoding(false));
+                    PublishOperations(opsPath, remaining);
                 }
 
                 return appliedAny;

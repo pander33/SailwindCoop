@@ -1,6 +1,9 @@
 #if !THUNDERSTORE
 using System;
-using System.Text.RegularExpressions;
+using System.IO;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
+using System.Text;
 using SailwindCoop.Net;
 
 namespace SailwindCoop.Runtime
@@ -8,168 +11,121 @@ namespace SailwindCoop.Runtime
     /// <summary>Parses and compares GitHub release metadata without Unity or network I/O.</summary>
     internal static class UpdateVersionCheck
     {
-        private static readonly Regex TagNameRegex = new Regex(
-            "\"tag_name\"\\s*:\\s*\"[vV]?(\\d+\\.\\d+\\.\\d+)\"",
-            RegexOptions.CultureInvariant);
+        private const string Releases = "https://github.com/pander33/SailwindCoop/releases/";
 
-        private static readonly Regex HtmlUrlRegex = new Regex(
-            "\"html_url\"\\s*:\\s*\"(https://github\\.com/pander33/SailwindCoop/releases/[^\"\\\\]+)\"",
-            RegexOptions.CultureInvariant);
-
-        private static readonly Regex DownloadUrlRegex = new Regex(
-            "\"browser_download_url\"\\s*:\\s*\"(https://github\\.com/pander33/SailwindCoop/releases/download/[^\"\\\\]+)\"",
-            RegexOptions.CultureInvariant);
-
-        private static readonly Regex ManifestVersionRegex = new Regex(
-            "\"version_number\"\\s*:\\s*\"([^\"]+)\"",
-            RegexOptions.CultureInvariant);
-
-        private static readonly string[] AllowedHosts =
+        [DataContract]
+        private sealed class Release
         {
-            "api.github.com",
-            "github.com",
-            "objects.githubusercontent.com",
-            "release-assets.githubusercontent.com",
-            "github-releases.githubusercontent.com",
-        };
+            [DataMember(Name = "tag_name")] public string Tag { get; set; }
+            [DataMember(Name = "html_url")] public string Page { get; set; }
+            [DataMember(Name = "assets")] public Asset[] Assets { get; set; }
+        }
+
+        [DataContract]
+        private sealed class Asset
+        {
+            [DataMember(Name = "browser_download_url")] public string Url { get; set; }
+            [DataMember(Name = "digest")] public string Digest { get; set; }
+        }
+
+        [DataContract]
+        private sealed class Manifest
+        {
+            [DataMember(Name = "version_number")] public string Version { get; set; }
+        }
+
+        private static T Parse<T>(string json) where T : class
+        {
+            if (string.IsNullOrWhiteSpace(json)) return null;
+            try
+            {
+                using (var stream = new MemoryStream(Encoding.UTF8.GetBytes(json.TrimStart('\uFEFF'))))
+                    return new DataContractJsonSerializer(typeof(T)).ReadObject(stream) as T;
+            }
+            catch (SerializationException) { return null; }
+            catch (System.Xml.XmlException) { return null; }
+        }
 
         public static bool IsAllowedGitHubUrl(string url)
         {
-            if (string.IsNullOrWhiteSpace(url)) return false;
-            if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out Uri uri)) return false;
-            if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
-            if (!string.IsNullOrEmpty(uri.UserInfo)) return false;
-
-            string host = uri.Host ?? "";
-            for (int i = 0; i < AllowedHosts.Length; i++)
+            if (!Uri.TryCreate(url, UriKind.Absolute, out Uri uri) || uri.Scheme != Uri.UriSchemeHttps ||
+                !uri.IsDefaultPort || !string.IsNullOrEmpty(uri.UserInfo)) return false;
+            switch (uri.Host.ToLowerInvariant())
             {
-                if (string.Equals(host, AllowedHosts[i], StringComparison.OrdinalIgnoreCase))
+                case "api.github.com":
+                case "github.com":
+                case "objects.githubusercontent.com":
+                case "release-assets.githubusercontent.com":
+                case "github-releases.githubusercontent.com":
                     return true;
+                default: return false;
             }
-            return false;
         }
 
         public static bool TryParseGitHubRelease(string json, out string version, out string url)
         {
             version = "";
             url = "";
-            if (string.IsNullOrWhiteSpace(json)) return false;
-
-            Match tagMatch = TagNameRegex.Match(json);
-            if (!tagMatch.Success) return false;
-
-            Match urlMatch = HtmlUrlRegex.Match(json);
-            if (!urlMatch.Success) return false;
-
-            string parsedVersion = tagMatch.Groups[1].Value;
-            string parsedUrl = urlMatch.Groups[1].Value;
-
-            if (!parsedUrl.StartsWith("https://github.com/pander33/SailwindCoop/releases/", StringComparison.Ordinal))
+            Release release = Parse<Release>(json);
+            if (string.IsNullOrEmpty(release?.Tag) || release.Page != Releases + "tag/" + release.Tag)
                 return false;
 
-            Version check;
-            if (!Version.TryParse(parsedVersion, out check))
-                return false;
-
-            version = parsedVersion;
-            url = parsedUrl;
+            string tag = release.Tag;
+            string candidate = tag[0] == 'v' || tag[0] == 'V' ? tag.Substring(1) : tag;
+            if (!ModVersions.IsPlainReleaseVersion(candidate)) return false;
+            version = candidate;
+            url = release.Page;
             return true;
         }
 
-        /// <summary>Finds the official Full-edition archive (<c>SailwindCoop-{version}.zip</c>) and optional
-        /// SHA-256 checksum asset in a GitHub release JSON payload.</summary>
+        // Match only the exact asset in the requested tag. A release can contain both editions
+        // and several server archives, each with a different GitHub digest.
         public static bool TryParseReleaseArchive(
-            string json,
-            string expectedVersion,
-            out string archiveUrl,
-            out string checksumUrl,
-            out bool isExactChecksum)
+            string json, string expectedVersion, out string archiveUrl, out string checksumUrl,
+            out bool isExactChecksum, out string digest)
         {
-            archiveUrl = "";
-            checksumUrl = "";
+            archiveUrl = checksumUrl = digest = "";
             isExactChecksum = false;
-            if (string.IsNullOrWhiteSpace(json) || !ModVersions.IsPlainReleaseVersion(expectedVersion))
-                return false;
+            if (!ModVersions.IsPlainReleaseVersion(expectedVersion)) return false;
+            Release release = Parse<Release>(json);
+            if (release?.Assets == null ||
+                (release.Tag != "v" + expectedVersion && release.Tag != expectedVersion)) return false;
 
-            Match tagMatch = TagNameRegex.Match(json);
-            if (tagMatch.Success &&
-                !string.Equals(tagMatch.Groups[1].Value, expectedVersion, StringComparison.OrdinalIgnoreCase))
+            string prefix = Releases + "download/" + release.Tag + "/";
+            string zip = prefix + "SailwindCoop-" + expectedVersion + ".zip";
+            foreach (Asset asset in release.Assets)
             {
-                return false;
-            }
-
-            string tagPrefixV = "/releases/download/v" + expectedVersion + "/";
-            string tagPrefixPlain = "/releases/download/" + expectedVersion + "/";
-            string expectedZipName = "SailwindCoop-" + expectedVersion + ".zip";
-            string expectedShaName = expectedZipName + ".sha256";
-            string fallbackChecksumUrl = "";
-
-            MatchCollection matches = DownloadUrlRegex.Matches(json);
-            for (int i = 0; i < matches.Count; i++)
-            {
-                string candidate = matches[i].Groups[1].Value;
-                if (!IsAllowedGitHubUrl(candidate)) continue;
-
-                string fileName = ExtractReleaseDownloadFileName(candidate, tagPrefixV, tagPrefixPlain);
-                if (fileName == null) continue;
-
-                if (archiveUrl.Length == 0 &&
-                    string.Equals(fileName, expectedZipName, StringComparison.OrdinalIgnoreCase))
+                if (string.IsNullOrEmpty(asset?.Url)) continue;
+                if (asset.Url == zip)
                 {
-                    archiveUrl = candidate;
-                    continue;
+                    if (archiveUrl.Length != 0) return false;
+                    archiveUrl = asset.Url;
+                    if (!string.IsNullOrEmpty(asset.Digest))
+                    {
+                        const string algo = "sha256:";
+                        if (!asset.Digest.StartsWith(algo, StringComparison.OrdinalIgnoreCase)) return false;
+                        digest = asset.Digest.Substring(algo.Length);
+                        if (!IsSha256Hex(digest)) return false;
+                    }
                 }
-
-                if (!isExactChecksum &&
-                    string.Equals(fileName, expectedShaName, StringComparison.OrdinalIgnoreCase))
+                else if (asset.Url == zip + ".sha256")
                 {
-                    checksumUrl = candidate;
+                    checksumUrl = asset.Url;
                     isExactChecksum = true;
-                    continue;
                 }
-
-                if (fallbackChecksumUrl.Length == 0 &&
-                    (string.Equals(fileName, "SHA256SUMS", StringComparison.OrdinalIgnoreCase) ||
-                     string.Equals(fileName, "SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase)))
+                else if (checksumUrl.Length == 0 &&
+                         (asset.Url == prefix + "SHA256SUMS" || asset.Url == prefix + "SHA256SUMS.txt"))
                 {
-                    fallbackChecksumUrl = candidate;
+                    checksumUrl = asset.Url;
                 }
             }
-
-            if (checksumUrl.Length == 0 && fallbackChecksumUrl.Length > 0)
-                checksumUrl = fallbackChecksumUrl;
-
             return archiveUrl.Length > 0;
         }
 
-        private static string ExtractReleaseDownloadFileName(string url, string tagPrefixV, string tagPrefixPlain)
-        {
-            int idx = url.IndexOf(tagPrefixV, StringComparison.OrdinalIgnoreCase);
-            int prefixLen = tagPrefixV.Length;
-            if (idx < 0)
-            {
-                idx = url.IndexOf(tagPrefixPlain, StringComparison.OrdinalIgnoreCase);
-                prefixLen = tagPrefixPlain.Length;
-            }
-            if (idx < 0) return null;
-
-            string remainder = url.Substring(idx + prefixLen);
-            if (remainder.Length == 0 || remainder.IndexOf('/') >= 0 || remainder.IndexOf('?') >= 0 || remainder.IndexOf('#') >= 0)
-                return null;
-            return remainder;
-        }
-
-        /// <summary>Extracts the validated 3-part <c>version_number</c> from a plugin <c>manifest.json</c>.</summary>
         public static bool TryParseManifestVersion(string manifestJson, out string version)
         {
-            version = "";
-            if (string.IsNullOrWhiteSpace(manifestJson)) return false;
-            Match m = ManifestVersionRegex.Match(manifestJson);
-            if (!m.Success) return false;
-            string candidate = m.Groups[1].Value.Trim();
-            if (!ModVersions.IsPlainReleaseVersion(candidate)) return false;
-            version = candidate;
-            return true;
+            version = Parse<Manifest>(manifestJson)?.Version ?? "";
+            return ModVersions.IsPlainReleaseVersion(version);
         }
 
         /// <summary>Extracts a 64-character lowercase SHA-256 hex digest for <paramref name="fileName"/>
