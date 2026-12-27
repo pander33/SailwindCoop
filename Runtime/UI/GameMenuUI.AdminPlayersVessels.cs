@@ -32,7 +32,8 @@ namespace SailwindCoop.Runtime
         private AdminWorkbenchPhase _rosterPendingPhase;
         private float _rosterPendingUntil;
         private string _rosterAction = "";
-        private AdminRosterPreview _rosterPreview;
+        private AdminRosterPreview _rosterPreview, _rosterReviewOwner;
+        private AdminRosterPreviewReview _rosterReview;
         private bool _rosterConfirmLast, _rosterTransferCrewInvalid, _rosterTransferOwnerInvalid;
         private int _rosterSpawnHullIndex;
 
@@ -46,7 +47,7 @@ namespace SailwindCoop.Runtime
             _rosterSearch=_rosterNotice=_rosterReason=_rosterAction="";
             _rosterPlayers=null; _rosterVessels=null; _rosterPlayer=null; _rosterVessel=null;
             _rosterPendingId=_rosterOperation=_rosterPreviewId=_rosterTransferCrew=_rosterTransferOwner=Guid.Empty;
-            _rosterPreview=null; _rosterConfirmLast=_rosterTransferCrewInvalid=_rosterTransferOwnerInvalid=false; _rosterPort=-1; _rosterSpawnHullIndex=0; _rosterChoosingPort=false; _rosterPorts=null; _rosterPortOffset=0; _rosterPortName="";
+            _rosterPreview=_rosterReviewOwner=null; _rosterReview=null; _rosterConfirmLast=_rosterTransferCrewInvalid=_rosterTransferOwnerInvalid=false; _rosterPort=-1; _rosterSpawnHullIndex=0; _rosterChoosingPort=false; _rosterPorts=null; _rosterPortOffset=0; _rosterPortName="";
         }
         private void BeginAdminPlayersVessels()
         {
@@ -200,24 +201,41 @@ namespace SailwindCoop.Runtime
                 var shownPreviewId=_rosterPreviewId;
                 var shownOperation=_rosterOperation;
                 string shownAction=_rosterAction;
-                string blockers=string.Join(", ",shown.Blocked);
-                bool SameShown()=>ReferenceEquals(shown,_rosterPreview) && shownPreviewId==_rosterPreviewId &&
-                    shownOperation==_rosterOperation && shownAction==_rosterAction;
-                if(shownPreviewId!=Guid.Empty)
+                if(!ReferenceEquals(_rosterReviewOwner,shown))
+                {
+                    string detail=shown.Impact;
+                    if(shown.Confirmation.Length!=0)
+                        detail+="\nLast active vessel #"+shown.Confirmation+
+                            (shownPreviewId==Guid.Empty?" requires consent.":" consent set.");
+                    if(shown.Blocked.Length!=0)detail+="\nBlocked: "+string.Join(", ",shown.Blocked);
+                    _rosterReview=new AdminRosterPreviewReview(detail);
+                    _rosterReviewOwner=shown;
+                }
+                var review=_rosterReview;
+                int shownPage=review.PageIndex;
+                bool SameShown()=>ReferenceEquals(shown,_rosterPreview) && ReferenceEquals(review,_rosterReview) &&
+                    shownPreviewId==_rosterPreviewId && shownOperation==_rosterOperation && shownAction==_rosterAction &&
+                    shownPage==review.PageIndex;
+                string caption=review.RenderPage();
+                SetPager(shownPage,review.PageCount,delta=>
+                {
+                    if(SameShown() && review.Move(shownPage,delta))Refresh();
+                });
+                if(shownPreviewId!=Guid.Empty && shown.Blocked.Length==0 && review.CanConfirm(shownPage))
                     primary=AdminEntry("Confirm & apply",shownAction,()=>
                     {
-                        if(!SameShown())return;
+                        if(!SameShown() || !review.CanConfirm(shownPage))return;
                         RosterSend(shownAction,AdminWorkbenchPhase.Apply,Array.Empty<byte>());
                     });
                 rows.Add(new Entry("Cancel preview",()=>
                 {
                     if(!SameShown())return;
-                    _rosterPreview=null;_rosterPreviewId=Guid.Empty;_rosterOperation=Guid.Empty;_rosterConfirmLast=false;Refresh();
+                    _rosterPreview=_rosterReviewOwner=null;_rosterReview=null;_rosterPreviewId=Guid.Empty;
+                    _rosterOperation=Guid.Empty;_rosterConfirmLast=false;Refresh();
                 }));
-                string detail=shown.Impact+(blockers.Length==0?"":"\nBlocked: "+blockers);
-                rows.Add(new Entry("Copy preview details",()=>GUIUtility.systemCopyBuffer=detail+
-                    (shown.Confirmation.Length==0?"":"\nLast active vessel confirmed #"+shown.Confirmation)));
-                return detail;
+                rows.Add(new Entry("Copy preview details",()=>
+                {if(SameShown())GUIUtility.systemCopyBuffer=review.FullText;}));
+                return caption+(shownPage<review.PageCount-1?"\nNext: review remaining effects.":"");
             }
             if(_rosterOperation!=Guid.Empty)
             {
