@@ -357,8 +357,9 @@ namespace SailwindCoop.WorldServer
 
             if (hello == null || hello.ProtocolVersion != Protocol.Version)
             {
-                string versionDetail = hello == null ? "Protocol mismatch."
-                    : "Dedicated protocol mismatch: server " + Protocol.Version + ", client " + hello.ProtocolVersion + ".";
+                string versionDetail = hello == null
+                    ? "Protocol mismatch."
+                    : ModVersions.DedicatedProtocolMismatch(Protocol.Version, hello.ProtocolVersion, Config?.ServerModVersion);
                 DisconnectJoinPeer(session.SessionId, RejectReason.ProtocolMismatch, versionDetail);
                 _sessionsById.Remove(session.SessionId);
                 return;

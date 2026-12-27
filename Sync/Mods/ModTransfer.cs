@@ -779,13 +779,15 @@ namespace SailwindCoop.Sync
         public const string OpsFileName = "ops.tsv";
         public const string ScriptFileName = "apply.ps1";
 
+        private static readonly object PendingLock = new object();
         private static int _exitApplierLaunched;
 
         private const string ApplyScriptBody = @"param(
     [int]$TargetPid,
     [string]$OpsFile,
     [string]$PluginsRoot,
-    [string]$PendingDir
+    [string]$PendingDir,
+    [string]$RelaunchExe = ''
 )
 $ErrorActionPreference = 'Stop'
 $logPath = Join-Path $PendingDir 'apply.log'
@@ -809,87 +811,93 @@ if ($TargetPid -gt 0) {
         if (-not $p) { break }
         Start-Sleep -Milliseconds 250
     }
+    if (Get-Process -Id $TargetPid -ErrorAction SilentlyContinue) {
+        Write-Log ""Timed out waiting for target process $TargetPid to exit.""
+        exit 1
+    }
     Start-Sleep -Milliseconds 300
 }
 
-if (-not [System.IO.File]::Exists($OpsFile)) { exit 0 }
-$sep = [System.IO.Path]::DirectorySeparatorChar
-$pluginsFull = [System.IO.Path]::GetFullPath($PluginsRoot).TrimEnd('\', '/') + $sep
-$stagedFull = [System.IO.Path]::GetFullPath((Join-Path $PendingDir 'staged')).TrimEnd('\', '/') + $sep
-$lines = [System.IO.File]::ReadAllLines($OpsFile, [System.Text.Encoding]::UTF8)
 $remaining = New-Object System.Collections.Generic.List[string]
-$idx = 0
+if ([System.IO.File]::Exists($OpsFile)) {
+    $sep = [System.IO.Path]::DirectorySeparatorChar
+    $pluginsFull = [System.IO.Path]::GetFullPath($PluginsRoot).TrimEnd('\', '/') + $sep
+    $stagedFull = [System.IO.Path]::GetFullPath((Join-Path $PendingDir 'staged')).TrimEnd('\', '/') + $sep
+    $lines = [System.IO.File]::ReadAllLines($OpsFile, [System.Text.Encoding]::UTF8)
+    $idx = 0
 
-foreach ($line in $lines) {
-    if ([string]::IsNullOrWhiteSpace($line)) { continue }
-    $parts = $line.Split([char]9)
-    if ($parts.Length -lt 4) { continue }
-    $isFolder = [string]::Equals($parts[0], 'FOLDER', [System.StringComparison]::OrdinalIgnoreCase)
-    $staged = [System.IO.Path]::GetFullPath($parts[1]).TrimEnd('\', '/')
-    $target = [System.IO.Path]::GetFullPath($parts[2]).TrimEnd('\', '/')
-    $replace = [System.IO.Path]::GetFullPath($parts[3]).TrimEnd('\', '/')
-    $idx++
+    foreach ($line in $lines) {
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        $parts = $line.Split([char]9)
+        if ($parts.Length -lt 4) { continue }
+        $isFolder = [string]::Equals($parts[0], 'FOLDER', [System.StringComparison]::OrdinalIgnoreCase)
+        $staged = [System.IO.Path]::GetFullPath($parts[1]).TrimEnd('\', '/')
+        $target = [System.IO.Path]::GetFullPath($parts[2]).TrimEnd('\', '/')
+        $replace = [System.IO.Path]::GetFullPath($parts[3]).TrimEnd('\', '/')
+        $idx++
 
-    if ($target.Length -le $pluginsFull.Length -or -not $target.StartsWith($pluginsFull, [System.StringComparison]::OrdinalIgnoreCase) -or
-        $replace.Length -le $pluginsFull.Length -or -not $replace.StartsWith($pluginsFull, [System.StringComparison]::OrdinalIgnoreCase)) {
-        Write-Log ""Refused out-of-root target: $target""
-        continue
-    }
-    if ($staged.Length -le $stagedFull.Length -or -not $staged.StartsWith($stagedFull, [System.StringComparison]::OrdinalIgnoreCase)) {
-        Write-Log ""Refused out-of-staging source: $staged""
-        continue
-    }
-    $stagedExists = if ($isFolder) { [System.IO.Directory]::Exists($staged) } else { [System.IO.File]::Exists($staged) }
-    if (-not $stagedExists) {
-        Write-Log ""Skipping already-applied or missing staged path: $staged""
-        continue
-    }
-
-    $backup = Join-Path $PendingDir (""_backup_"" + $idx)
-    $applied = $false
-    for ($attempt = 0; $attempt -lt 12 -and -not $applied; $attempt++) {
-        $movedOld = $false
-        $oldWasDir = $false
-        try {
-            Remove-PathSafe $backup
-            if ([System.IO.Directory]::Exists($replace)) {
-                [System.IO.Directory]::Move($replace, $backup)
-                $movedOld = $true
-                $oldWasDir = $true
-            }
-            elseif ([System.IO.File]::Exists($replace)) {
-                [System.IO.File]::Move($replace, $backup)
-                $movedOld = $true
-                $oldWasDir = $false
-            }
-            if (-not [string]::Equals($target, $replace, [System.StringComparison]::OrdinalIgnoreCase) -and
-                ([System.IO.Directory]::Exists($target) -or [System.IO.File]::Exists($target))) {
-                throw ""Target path already occupied: $target""
-            }
-            $parent = [System.IO.Path]::GetDirectoryName($target)
-            if (-not [string]::IsNullOrEmpty($parent)) {
-                [System.IO.Directory]::CreateDirectory($parent) | Out-Null
-            }
-            Move-PathExact $staged $target $isFolder
-            if ($movedOld) { Remove-PathSafe $backup }
-            $applied = $true
+        if ($target.Length -le $pluginsFull.Length -or -not $target.StartsWith($pluginsFull, [System.StringComparison]::OrdinalIgnoreCase) -or
+            $replace.Length -le $pluginsFull.Length -or -not $replace.StartsWith($pluginsFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+            Write-Log ""Refused out-of-root target: $target""
+            continue
         }
-        catch {
-            if ($movedOld) {
-                $backupExists = if ($oldWasDir) { [System.IO.Directory]::Exists($backup) } else { [System.IO.File]::Exists($backup) }
-                $replaceExists = [System.IO.Directory]::Exists($replace) -or [System.IO.File]::Exists($replace)
-                if ($backupExists -and -not $replaceExists) {
-                    try { Move-PathExact $backup $replace $oldWasDir } catch { }
+        if ($staged.Length -le $stagedFull.Length -or -not $staged.StartsWith($stagedFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+            Write-Log ""Refused out-of-staging source: $staged""
+            continue
+        }
+        $stagedExists = if ($isFolder) { [System.IO.Directory]::Exists($staged) } else { [System.IO.File]::Exists($staged) }
+        if (-not $stagedExists) {
+            Write-Log ""Skipping already-applied or missing staged path: $staged""
+            continue
+        }
+
+        $backup = Join-Path $PendingDir (""_backup_"" + $idx)
+        $applied = $false
+        for ($attempt = 0; $attempt -lt 12 -and -not $applied; $attempt++) {
+            $movedOld = $false
+            $oldWasDir = $false
+            try {
+                Remove-PathSafe $backup
+                if ([System.IO.Directory]::Exists($replace)) {
+                    [System.IO.Directory]::Move($replace, $backup)
+                    $movedOld = $true
+                    $oldWasDir = $true
                 }
+                elseif ([System.IO.File]::Exists($replace)) {
+                    [System.IO.File]::Move($replace, $backup)
+                    $movedOld = $true
+                    $oldWasDir = $false
+                }
+                if (-not [string]::Equals($target, $replace, [System.StringComparison]::OrdinalIgnoreCase) -and
+                    ([System.IO.Directory]::Exists($target) -or [System.IO.File]::Exists($target))) {
+                    throw ""Target path already occupied: $target""
+                }
+                $parent = [System.IO.Path]::GetDirectoryName($target)
+                if (-not [string]::IsNullOrEmpty($parent)) {
+                    [System.IO.Directory]::CreateDirectory($parent) | Out-Null
+                }
+                Move-PathExact $staged $target $isFolder
+                if ($movedOld) { Remove-PathSafe $backup }
+                $applied = $true
             }
-            Write-Log ""Attempt $($attempt + 1) failed for $target : $($_.Exception.Message)""
-            Start-Sleep -Milliseconds 350
+            catch {
+                if ($movedOld) {
+                    $backupExists = if ($oldWasDir) { [System.IO.Directory]::Exists($backup) } else { [System.IO.File]::Exists($backup) }
+                    $replaceExists = [System.IO.Directory]::Exists($replace) -or [System.IO.File]::Exists($replace)
+                    if ($backupExists -and -not $replaceExists) {
+                        try { Move-PathExact $backup $replace $oldWasDir } catch { }
+                    }
+                }
+                Write-Log ""Attempt $($attempt + 1) failed for $target : $($_.Exception.Message)""
+                Start-Sleep -Milliseconds 350
+            }
         }
+        if (-not $applied) { $remaining.Add($line) }
     }
-    if (-not $applied) { $remaining.Add($line) }
 }
 
 Remove-PathSafe (Join-Path $PendingDir '_trash')
+Remove-PathSafe (Join-Path $PendingDir '_selfupdate_tmp')
 if ($remaining.Count -eq 0) {
     Remove-PathSafe $OpsFile
     Remove-PathSafe (Join-Path $PendingDir 'staged')
@@ -898,7 +906,19 @@ if ($remaining.Count -eq 0) {
             Remove-PathSafe $entry
         }
     } catch { }
-    Remove-PathSafe $logPath
+    $relaunchFailed = $false
+    if (-not [string]::IsNullOrWhiteSpace($RelaunchExe) -and [System.IO.File]::Exists($RelaunchExe)) {
+        try {
+            $workDir = [System.IO.Path]::GetDirectoryName($RelaunchExe)
+            if ([string]::IsNullOrEmpty($workDir)) { Start-Process -FilePath $RelaunchExe }
+            else { Start-Process -FilePath $RelaunchExe -WorkingDirectory $workDir }
+        }
+        catch {
+            $relaunchFailed = $true
+            Write-Log ""Failed to relaunch $RelaunchExe : $($_.Exception.Message)""
+        }
+    }
+    if (-not $relaunchFailed) { Remove-PathSafe $logPath }
 }
 else {
     try {
@@ -914,213 +934,257 @@ else {
         public static void WritePending(string pendingRoot, IList<ModPendingOp> ops)
         {
             if (string.IsNullOrEmpty(pendingRoot) || ops == null || ops.Count == 0) return;
-            Directory.CreateDirectory(pendingRoot);
-            var utf8 = new UTF8Encoding(false);
-            string stagedRootFull = Path.GetFullPath(Path.Combine(pendingRoot, "staged"))
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-
-            var newPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < ops.Count; i++)
+            lock (PendingLock)
             {
-                newPaths.Add(Path.GetFullPath(ops[i].TargetPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-                newPaths.Add(Path.GetFullPath(ops[i].ReplacePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-            }
+                Directory.CreateDirectory(pendingRoot);
+                var utf8 = new UTF8Encoding(false);
+                string stagedRootFull = Path.GetFullPath(Path.Combine(pendingRoot, "staged"))
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
-            var mergedLines = new List<string>();
-            string opsPath = Path.Combine(pendingRoot, OpsFileName);
-            if (File.Exists(opsPath))
-            {
-                string[] existingLines = File.ReadAllLines(opsPath, Encoding.UTF8);
-                for (int i = 0; i < existingLines.Length; i++)
+                var newPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < ops.Count; i++)
                 {
-                    string line = existingLines[i];
-                    if (string.IsNullOrWhiteSpace(line)) continue;
-                    string[] parts = line.Split('\t');
-                    if (parts.Length < 4) continue;
-                    string oldStaged = Path.GetFullPath(parts[1]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                    string oldTarget = Path.GetFullPath(parts[2]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                    string oldReplace = Path.GetFullPath(parts[3]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                    if (newPaths.Contains(oldTarget) || newPaths.Contains(oldReplace))
+                    if (ContainsBadTsvChars(ops[i].StagedPath) ||
+                        ContainsBadTsvChars(ops[i].TargetPath) ||
+                        ContainsBadTsvChars(ops[i].ReplacePath))
                     {
-                        // Superseded by the newer pending update for the same mod path.
-                        if (oldStaged.Length > stagedRootFull.Length &&
-                            oldStaged.StartsWith(stagedRootFull, StringComparison.OrdinalIgnoreCase))
-                        {
-                            bool oldFolder = string.Equals(parts[0], "FOLDER", StringComparison.OrdinalIgnoreCase);
-                            TryDeletePathSafe(oldFolder ? oldStaged : Path.GetDirectoryName(oldStaged));
-                        }
-                        continue;
+                        throw new InvalidDataException("Pending update path contains unsupported control characters.");
                     }
-                    mergedLines.Add(line);
+                    newPaths.Add(Path.GetFullPath(ops[i].TargetPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                    newPaths.Add(Path.GetFullPath(ops[i].ReplacePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
                 }
-            }
 
-            for (int i = 0; i < ops.Count; i++)
-            {
-                ModPendingOp op = ops[i];
-                mergedLines.Add(
-                    (op.IsFolder ? "FOLDER" : "FILE") + "\t" +
-                    Path.GetFullPath(op.StagedPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + "\t" +
-                    Path.GetFullPath(op.TargetPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + "\t" +
-                    Path.GetFullPath(op.ReplacePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-            }
+                var mergedLines = new List<string>();
+                string opsPath = Path.Combine(pendingRoot, OpsFileName);
+                if (File.Exists(opsPath))
+                {
+                    string[] existingLines = File.ReadAllLines(opsPath, Encoding.UTF8);
+                    for (int i = 0; i < existingLines.Length; i++)
+                    {
+                        string line = existingLines[i];
+                        if (string.IsNullOrWhiteSpace(line)) continue;
+                        string[] parts = line.Split('\t');
+                        if (parts.Length < 4) continue;
+                        string oldStaged = Path.GetFullPath(parts[1]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                        string oldTarget = Path.GetFullPath(parts[2]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                        string oldReplace = Path.GetFullPath(parts[3]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                        if (newPaths.Contains(oldTarget) || newPaths.Contains(oldReplace))
+                        {
+                            // Superseded by the newer pending update for the same mod path.
+                            if (oldStaged.Length > stagedRootFull.Length &&
+                                oldStaged.StartsWith(stagedRootFull, StringComparison.OrdinalIgnoreCase))
+                            {
+                                bool oldFolder = string.Equals(parts[0], "FOLDER", StringComparison.OrdinalIgnoreCase);
+                                TryDeletePathSafe(oldFolder ? oldStaged : Path.GetDirectoryName(oldStaged));
+                            }
+                            continue;
+                        }
+                        mergedLines.Add(line);
+                    }
+                }
 
-            File.WriteAllText(opsPath, string.Join("\n", mergedLines.ToArray()) + "\n", utf8);
-            File.WriteAllText(Path.Combine(pendingRoot, ScriptFileName), ApplyScriptBody, utf8);
-            Interlocked.Exchange(ref _exitApplierLaunched, 0);
+                for (int i = 0; i < ops.Count; i++)
+                {
+                    ModPendingOp op = ops[i];
+                    mergedLines.Add(
+                        (op.IsFolder ? "FOLDER" : "FILE") + "\t" +
+                        Path.GetFullPath(op.StagedPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + "\t" +
+                        Path.GetFullPath(op.TargetPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + "\t" +
+                        Path.GetFullPath(op.ReplacePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                }
+
+                File.WriteAllText(opsPath, string.Join("\n", mergedLines.ToArray()) + "\n", utf8);
+                File.WriteAllText(Path.Combine(pendingRoot, ScriptFileName), ApplyScriptBody, utf8);
+                Interlocked.Exchange(ref _exitApplierLaunched, 0);
+            }
         }
 
         /// <summary>Applies pending updates synchronously when files are unlocked (also used by RuntimeSmoke).</summary>
         public static bool TryApplyPendingNow(string pendingRoot, string pluginsRoot, Action<string> log = null)
         {
-            if (!HasPending(pendingRoot) || string.IsNullOrEmpty(pluginsRoot))
-                return false;
-
-            string opsPath = Path.Combine(pendingRoot, OpsFileName);
-            string pluginsFull = Path.GetFullPath(pluginsRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) +
-                                 Path.DirectorySeparatorChar;
-            string stagedFull = Path.GetFullPath(Path.Combine(pendingRoot, "staged"))
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            string[] lines = File.ReadAllLines(opsPath, Encoding.UTF8);
-            var remaining = new List<string>();
-            bool appliedAny = false;
-
-            for (int i = 0; i < lines.Length; i++)
+            lock (PendingLock)
             {
-                string line = lines[i];
-                if (string.IsNullOrWhiteSpace(line)) continue;
-                string[] parts = line.Split('\t');
-                if (parts.Length < 4) continue;
+                if (!HasPending(pendingRoot) || string.IsNullOrEmpty(pluginsRoot))
+                    return false;
 
-                bool isFolder = string.Equals(parts[0], "FOLDER", StringComparison.OrdinalIgnoreCase);
-                string staged = Path.GetFullPath(parts[1]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                string target = Path.GetFullPath(parts[2]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                string replace = Path.GetFullPath(parts[3]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string opsPath = Path.Combine(pendingRoot, OpsFileName);
+                string pluginsFull = Path.GetFullPath(pluginsRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) +
+                                     Path.DirectorySeparatorChar;
+                string stagedFull = Path.GetFullPath(Path.Combine(pendingRoot, "staged"))
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                string[] lines = File.ReadAllLines(opsPath, Encoding.UTF8);
+                var remaining = new List<string>();
+                bool appliedAny = false;
 
-                if (target.Length <= pluginsFull.Length || !target.StartsWith(pluginsFull, StringComparison.OrdinalIgnoreCase) ||
-                    replace.Length <= pluginsFull.Length || !replace.StartsWith(pluginsFull, StringComparison.OrdinalIgnoreCase))
+                for (int i = 0; i < lines.Length; i++)
                 {
-                    log?.Invoke("refused out-of-root pending mod update: " + target);
-                    continue;
-                }
-                if (staged.Length <= stagedFull.Length || !staged.StartsWith(stagedFull, StringComparison.OrdinalIgnoreCase))
-                {
-                    log?.Invoke("refused out-of-staging pending mod source: " + staged);
-                    continue;
-                }
-                if ((isFolder && !Directory.Exists(staged)) || (!isFolder && !File.Exists(staged)))
-                    continue;
+                    string line = lines[i];
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    string[] parts = line.Split('\t');
+                    if (parts.Length < 4) continue;
 
-                string backup = Path.Combine(pendingRoot, "_backup_" + i + "_" + Guid.NewGuid().ToString("N"));
-                bool movedOld = false;
-                bool oldWasDir = false;
+                    bool isFolder = string.Equals(parts[0], "FOLDER", StringComparison.OrdinalIgnoreCase);
+                    string staged = Path.GetFullPath(parts[1]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    string target = Path.GetFullPath(parts[2]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    string replace = Path.GetFullPath(parts[3]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+                    if (target.Length <= pluginsFull.Length || !target.StartsWith(pluginsFull, StringComparison.OrdinalIgnoreCase) ||
+                        replace.Length <= pluginsFull.Length || !replace.StartsWith(pluginsFull, StringComparison.OrdinalIgnoreCase))
+                    {
+                        log?.Invoke("refused out-of-root pending mod update: " + target);
+                        continue;
+                    }
+                    if (staged.Length <= stagedFull.Length || !staged.StartsWith(stagedFull, StringComparison.OrdinalIgnoreCase))
+                    {
+                        log?.Invoke("refused out-of-staging pending mod source: " + staged);
+                        continue;
+                    }
+                    if ((isFolder && !Directory.Exists(staged)) || (!isFolder && !File.Exists(staged)))
+                        continue;
+
+                    string backup = Path.Combine(pendingRoot, "_backup_" + i + "_" + Guid.NewGuid().ToString("N"));
+                    bool movedOld = false;
+                    bool oldWasDir = false;
+                    try
+                    {
+                        if (Directory.Exists(replace)) { Directory.Move(replace, backup); movedOld = true; oldWasDir = true; }
+                        else if (File.Exists(replace)) { File.Move(replace, backup); movedOld = true; oldWasDir = false; }
+
+                        if (!string.Equals(target, replace, StringComparison.OrdinalIgnoreCase) &&
+                            (File.Exists(target) || Directory.Exists(target)))
+                            throw new IOException("target occupied: " + target);
+
+                        string parent = Path.GetDirectoryName(target);
+                        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+
+                        if (isFolder) Directory.Move(staged, target);
+                        else File.Move(staged, target);
+
+                        TryDeletePathSafe(backup);
+                        appliedAny = true;
+                    }
+                    catch (Exception e)
+                    {
+                        if (movedOld)
+                        {
+                            try
+                            {
+                                if (oldWasDir && Directory.Exists(backup) && !Directory.Exists(replace)) Directory.Move(backup, replace);
+                                else if (!oldWasDir && File.Exists(backup) && !File.Exists(replace)) File.Move(backup, replace);
+                            }
+                            catch { }
+                        }
+                        log?.Invoke("pending mod update deferred (" + Path.GetFileName(target) + "): " + e.Message);
+                        remaining.Add(line);
+                    }
+                }
+
+                TryDeletePathSafe(Path.Combine(pendingRoot, "_trash"));
+                TryDeletePathSafe(Path.Combine(pendingRoot, "_selfupdate_tmp"));
+                if (remaining.Count == 0)
+                {
+                    TryDeletePathSafe(opsPath);
+                    TryDeletePathSafe(Path.Combine(pendingRoot, "staged"));
+                    try
+                    {
+                        foreach (string entry in Directory.GetFileSystemEntries(pendingRoot, "_backup_*"))
+                            TryDeletePathSafe(entry);
+                    }
+                    catch { }
+                }
+                else
+                {
+                    File.WriteAllLines(opsPath, remaining.ToArray(), new UTF8Encoding(false));
+                }
+
+                return appliedAny;
+            }
+        }
+
+        /// <summary>Spawns the detached exit applier (and optional game relauncher) once when <c>Sailwind.exe</c> is shutting down.</summary>
+        public static void LaunchOnExit(
+            string pendingRoot,
+            string pluginsRoot,
+            Action<string> log = null,
+            string relaunchExe = null)
+        {
+            lock (PendingLock)
+            {
+                string cleanExe = null;
+                if (!string.IsNullOrWhiteSpace(relaunchExe))
+                {
+                    try
+                    {
+                        string candidate = Path.GetFullPath(relaunchExe);
+                        if (candidate.IndexOf('"') < 0 && candidate.IndexOf('\r') < 0 && candidate.IndexOf('\n') < 0 && File.Exists(candidate))
+                            cleanExe = candidate;
+                    }
+                    catch { cleanExe = null; }
+                }
+
+                bool hasPending = HasPending(pendingRoot);
+                bool wantsRelaunch = !string.IsNullOrEmpty(cleanExe);
+                if ((!hasPending && !wantsRelaunch) || string.IsNullOrEmpty(pendingRoot) || string.IsNullOrEmpty(pluginsRoot))
+                    return;
+                if (Interlocked.Exchange(ref _exitApplierLaunched, 1) != 0)
+                    return;
+
+                // On non-Windows OSes or unlocked files, apply immediately in-process first.
+                if (Environment.OSVersion.Platform != PlatformID.Win32NT)
+                {
+                    if (hasPending) TryApplyPendingNow(pendingRoot, pluginsRoot, log);
+                    return;
+                }
+
                 try
                 {
-                    if (Directory.Exists(replace)) { Directory.Move(replace, backup); movedOld = true; oldWasDir = true; }
-                    else if (File.Exists(replace)) { File.Move(replace, backup); movedOld = true; oldWasDir = false; }
+                    string cleanPending = Path.GetFullPath(pendingRoot).TrimEnd('\\', '/');
+                    string cleanPlugins = Path.GetFullPath(pluginsRoot).TrimEnd('\\', '/');
+                    string scriptPath = Path.Combine(cleanPending, ScriptFileName);
+                    string opsPath = Path.Combine(cleanPending, OpsFileName);
+                    if (cleanPending.IndexOf('"') >= 0 || cleanPlugins.IndexOf('"') >= 0)
+                        throw new InvalidDataException("unsupported quote character in path");
 
-                    if (!string.Equals(target, replace, StringComparison.OrdinalIgnoreCase) &&
-                        (File.Exists(target) || Directory.Exists(target)))
-                        throw new IOException("target occupied: " + target);
+                    Directory.CreateDirectory(cleanPending);
+                    File.WriteAllText(scriptPath, ApplyScriptBody, new UTF8Encoding(false));
 
-                    string parent = Path.GetDirectoryName(target);
-                    if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                    string psExe = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.System),
+                        @"WindowsPowerShell\v1.0\powershell.exe");
+                    if (!File.Exists(psExe)) psExe = "powershell.exe";
 
-                    if (isFolder) Directory.Move(staged, target);
-                    else File.Move(staged, target);
-
-                    TryDeletePathSafe(backup);
-                    appliedAny = true;
+                    int pid = Process.GetCurrentProcess().Id;
+                    string args = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" +
+                                  scriptPath + "\" -TargetPid " + pid +
+                                  " -OpsFile \"" + opsPath + "\"" +
+                                  " -PluginsRoot \"" + cleanPlugins + "\"" +
+                                  " -PendingDir \"" + cleanPending + "\"";
+                    if (wantsRelaunch)
+                        args += " -RelaunchExe \"" + cleanExe + "\"";
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = psExe,
+                        Arguments = args,
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                    };
+                    Process.Start(psi);
+                    log?.Invoke(!wantsRelaunch
+                        ? "scheduled pending mod updates to finish after Sailwind exits"
+                        : hasPending
+                            ? "scheduled pending mod updates and game relaunch after Sailwind exits"
+                            : "scheduled game relaunch after Sailwind exits");
                 }
                 catch (Exception e)
                 {
-                    if (movedOld)
-                    {
-                        try
-                        {
-                            if (oldWasDir && Directory.Exists(backup) && !Directory.Exists(replace)) Directory.Move(backup, replace);
-                            else if (!oldWasDir && File.Exists(backup) && !File.Exists(replace)) File.Move(backup, replace);
-                        }
-                        catch { }
-                    }
-                    log?.Invoke("pending mod update deferred (" + Path.GetFileName(target) + "): " + e.Message);
-                    remaining.Add(line);
+                    Interlocked.Exchange(ref _exitApplierLaunched, 0);
+                    log?.Invoke("failed to launch pending mod update applier: " + e.Message);
                 }
             }
-
-            TryDeletePathSafe(Path.Combine(pendingRoot, "_trash"));
-            if (remaining.Count == 0)
-            {
-                TryDeletePathSafe(opsPath);
-                TryDeletePathSafe(Path.Combine(pendingRoot, "staged"));
-                try
-                {
-                    foreach (string entry in Directory.GetFileSystemEntries(pendingRoot, "_backup_*"))
-                        TryDeletePathSafe(entry);
-                }
-                catch { }
-            }
-            else
-            {
-                File.WriteAllLines(opsPath, remaining.ToArray(), new UTF8Encoding(false));
-            }
-
-            return appliedAny;
         }
 
-        /// <summary>Spawns the detached exit applier once when <c>Sailwind.exe</c> is shutting down.</summary>
-        public static void LaunchOnExit(string pendingRoot, string pluginsRoot, Action<string> log = null)
-        {
-            if (!HasPending(pendingRoot) || string.IsNullOrEmpty(pluginsRoot))
-                return;
-            if (Interlocked.Exchange(ref _exitApplierLaunched, 1) != 0)
-                return;
-
-            // On non-Windows OSes or unlocked files, apply immediately in-process first.
-            if (Environment.OSVersion.Platform != PlatformID.Win32NT)
-            {
-                TryApplyPendingNow(pendingRoot, pluginsRoot, log);
-                return;
-            }
-
-            try
-            {
-                string cleanPending = Path.GetFullPath(pendingRoot).TrimEnd('\\', '/');
-                string cleanPlugins = Path.GetFullPath(pluginsRoot).TrimEnd('\\', '/');
-                string scriptPath = Path.Combine(cleanPending, ScriptFileName);
-                string opsPath = Path.Combine(cleanPending, OpsFileName);
-                if (cleanPending.IndexOf('"') >= 0 || cleanPlugins.IndexOf('"') >= 0)
-                    throw new InvalidDataException("unsupported quote character in path");
-
-                if (!File.Exists(scriptPath))
-                    File.WriteAllText(scriptPath, ApplyScriptBody, new UTF8Encoding(false));
-
-                string psExe = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.System),
-                    @"WindowsPowerShell\v1.0\powershell.exe");
-                if (!File.Exists(psExe)) psExe = "powershell.exe";
-
-                int pid = Process.GetCurrentProcess().Id;
-                var psi = new ProcessStartInfo
-                {
-                    FileName = psExe,
-                    Arguments = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" +
-                                scriptPath + "\" -TargetPid " + pid +
-                                " -OpsFile \"" + opsPath + "\"" +
-                                " -PluginsRoot \"" + cleanPlugins + "\"" +
-                                " -PendingDir \"" + cleanPending + "\"",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                };
-                Process.Start(psi);
-                log?.Invoke("scheduled pending mod updates to finish after Sailwind exits");
-            }
-            catch (Exception e)
-            {
-                Interlocked.Exchange(ref _exitApplierLaunched, 0);
-                log?.Invoke("failed to launch pending mod update applier: " + e.Message);
-            }
-        }
+        private static bool ContainsBadTsvChars(string s)
+            => string.IsNullOrEmpty(s) || s.IndexOf('\t') >= 0 || s.IndexOf('\r') >= 0 || s.IndexOf('\n') >= 0;
 
         private static void TryDeletePathSafe(string path)
         {
