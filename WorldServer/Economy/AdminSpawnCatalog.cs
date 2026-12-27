@@ -8,6 +8,20 @@ namespace SailwindCoop.WorldServer
 {
     internal static class AdminSpawnCatalog
     {
+        // Measured from the locally installed Sailwind 1.0.7 Steam build 27660374
+        // (Assembly-CSharp SHA-256 SailwindBuildProfile.Assembly107).
+        // Existing Tools/export-vanilla-cargo-catalog.py Assets + item_value_offset/str_end,
+        // UnityPy 1.25.4: level24 PrefabsDirectory pointer at 36+12*slot; one ShipItem*
+        // and one SaveablePrefab on its GameObject; SaveablePrefab ID at byte 32;
+        // Health/Amount float pair at str_end(payload,item_value_offset(payload)+4)+84.
+        // 89 normalized slot|save-id|component|health|amount facts, LF-delimited, in
+        // Tools/Fixtures/admin-native-spawn-defaults-27660374.txt. Native semantic survey
+        // Tools/survey-native-core-assets.py --data <installed Sailwind_Data> verified
+        // 33 domain/file records SHA256 44e7f68e52bd22300ed101de4f7b2949470a2d1b9118fc94a3435a04e8434053.
+        // This supplements, never replaces, the live native contract gate. Slot 59
+        // aliases saved prefab 56 and is intentionally not an exact spawn factory.
+        internal const string NativeDefaultsPin107="bc92ec3dff30494dbcd516ee8341c63f531fb94b6c3ddbb778a9aa01cfd7c2ec";
+
         // The native gameplay contracts cover these exact template directory
         // slots (Runtime/NativeGameplayAssets.v1.txt); the transfer-only 1.0.3
         // table and the economic labels are not used to authorize creation.
@@ -16,17 +30,17 @@ namespace SailwindCoop.WorldServer
         {
             var rows = new List<AdminSpawnCatalogEntry>();
             bool vanillaSource = string.IsNullOrEmpty(labels.OverrideDigestHex);
-            void Native(string key,string label,int prefab,string category,string proof,bool qualified,float health,float amount)
+            void Native(string key,string label,int prefab,string category,string proof,bool qualified,float health,float amount,string protectedReason=null)
             {
                 rows.Add(new AdminSpawnCatalogEntry {
                     Key=key, Label=label, Category=category, NativeId=prefab, Kind=AdminSpawnKind.Item, Provider="vanilla",
-                    Version="native-contract-v1", Proof=proof, Health=health, Amount=amount,
-                    BlockedReason=!vanillaSource ? "Catalog override requires a qualified spawn adapter." :
+                    Version="native-contract-v1", Proof=proof+":defaults27660374:"+NativeDefaultsPin107, Health=health, Amount=amount,
+                    BlockedReason=protectedReason??(!vanillaSource ? "Catalog override requires a qualified spawn adapter." :
                         !qualified ? "Native template contract is not active for this world and peers." :
-                        content != null && content.Prefabs.ContainsKey(prefab) ? "Native slot has a different pinned provider." : ""
+                        content != null && content.Prefabs.ContainsKey(prefab) ? "Native slot has a different pinned provider." : "")
                 });
             }
-            Native("vanilla:oakum","Oakum",NativeCaulkCatalog.OakumPrefab,"repair",NativeCaulkCatalog.ContractDigest,nativeCaulk,100f,10f);
+            Native("vanilla:oakum","Oakum (200 units)",NativeCaulkCatalog.OakumPrefab,"repair",NativeCaulkCatalog.ContractDigest,nativeCaulk,0f,200f);
             for (int id=115;id<=119;id++)
                 Native("vanilla:chart-"+id, "Native chart "+id,id,"navigation","native-domain:charts",nativeCharts,0f,0f);
             // Current native meals contracts independently bind all of these slots.
@@ -34,9 +48,10 @@ namespace SailwindCoop.WorldServer
             for(int id=0;id<=384;id++)
             {
                 if(NativeConsumptionRules.TryFood(id,out _))
-                    Native("vanilla:raw-food-"+id,"Raw native food "+id,id,"food","native-domain:meals",nativeMeals,100f,0f);
+                    Native("vanilla:raw-food-"+id,"Raw native food "+id,id,"food","native-domain:meals",nativeMeals,3f,0f);
                 else if(NativeConsumptionRules.IsBottle(id))
-                    Native("vanilla:empty-bottle-"+id,"Empty native bottle "+id,id,"drink","native-domain:meals",nativeMeals,0f,0f);
+                    Native("vanilla:empty-bottle-"+id,"Empty native bottle "+id,id,"drink","native-domain:meals",nativeMeals,0f,0f,
+                        id==59?"Directory slot 59 aliases saved prefab 56; this identity is read-only.":null);
             }
             var known = new HashSet<int>(rows.Select(e=>e.NativeId));
             foreach(int id in labels.GetKnownPrefabIndices().OrderBy(i=>i))

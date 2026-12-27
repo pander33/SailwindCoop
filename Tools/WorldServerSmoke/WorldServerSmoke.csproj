@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="..\Fixtures\vanilla-recovery-ports-27456040.csv" LogicalName="SailwindCoop.Smoke.VanillaRecoveryPorts" />
+    <EmbeddedResource Include="..\Fixtures\admin-native-spawn-defaults-27660374.txt" LogicalName="SailwindCoop.Smoke.AdminNativeSpawnDefaults107" />
     <Compile Include="..\AtomicCatalogSmoke\AtomicCatalogCases.cs" Link="AtomicCatalogCases.cs" />
     <!-- Slot-journal/authority acceptance uses the real private client, without a Unity player or network route. -->
     <Compile Include="..\..\Runtime\Session\AtomicCheckoutClient.cs" Link="Runtime\AtomicCheckoutClient.cs" />

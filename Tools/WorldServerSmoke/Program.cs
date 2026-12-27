@@ -867,6 +867,7 @@ internal static partial class Program
             Test("Vessel admin regressions: moved crates, GetItems, ResetPlayer, shore fallback, maintenance", () => TestVesselAdminRegressions(tempRoot));
             Test("Admin spawn catalog qualified batch and receipts", () => TestAdminSpawnCatalogAndBatch(tempRoot));
             Test("Admin spawn catalog provider admission and defaults", () => TestAdminSpawnCatalogQualifiedProviders(tempRoot));
+            Test("Admin spawn native 1.0.7 measured defaults and exact identity", TestAdminSpawnNativeDefaults107);
             Test("Admin spawn host preview, stale support and scoped publication", () => TestAdminSpawnHostPreview(tempRoot));
             Test("World admin stages 3-5: A1-A6, item inspector/move/delete, clone purge, sweep, batch, houses, players, dice", () => TestWorldAdminStages3to5(tempRoot));
             if (args.Contains("--vessel-admin-only")) return _failed == 0 ? 0 : 1;

@@ -190,7 +190,8 @@ internal static partial class Program
         transport.Sent.Clear();
         var reply=host.ApplyAdminItemSpawn(actor,req,prepared.State);
         Assert(reply.Code==AdminWorkbenchCode.Applied&&AdminSpawnWire.TryReadIds(reply.Payload,out var ids)&&ids.Length==2&&
-            host.Database.Items.Count==count+2&&ids.All(id=>transport.Sent.Any(s=>s.Msg is SpawnObjectMsg sp&&(uint)sp.InstanceId==id)),
+            host.Database.Items.Count==count+2&&ids.All(id=>host.Database.Items[id].Health==0f&&host.Database.Items[id].Amount==200f&&
+                transport.Sent.Any(s=>s.Msg is SpawnObjectMsg sp&&(uint)sp.InstanceId==id&&sp.Health==0f&&sp.Amount==200f)),
             "committed batch not projected: "+reply.Message);
         transport.Sent.Clear();
         var retry=host.ApplyAdminItemSpawn(actor,req,prepared.State);
@@ -198,4 +199,74 @@ internal static partial class Program
             !transport.Sent.Any(s=>s.Msg is SpawnObjectMsg),"same receipt republished/duplicated item");
     }
 
+    private static void TestAdminSpawnNativeDefaults107()
+    {
+        // Numeric facts surveyed from Steam build 27660374 (1.0.7).
+        // Existing Assets/item_value_offset/str_end parser; each row is:
+        // PrefabsDirectory slot | SaveablePrefab native ID | ShipItem type | raw Health | raw Amount.
+        const string expectedDigest="bc92ec3dff30494dbcd516ee8341c63f531fb94b6c3ddbb778a9aa01cfd7c2ec";
+        using var factsStream=typeof(Program).Assembly.GetManifestResourceStream("SailwindCoop.Smoke.AdminNativeSpawnDefaults107");
+        Assert(factsStream!=null,"missing independent native defaults fixture");
+        using var reader=new StreamReader(factsStream,System.Text.Encoding.ASCII);
+        string facts=reader.ReadToEnd().Replace("\r\n","\n");
+        using var sha=System.Security.Cryptography.SHA256.Create();
+        Assert(IdentityCrypto.ToHex(sha.ComputeHash(System.Text.Encoding.ASCII.GetBytes(facts)))==expectedDigest,
+            "native spawn facts fixture digest");
+        var db=WorldDatabase.CreateDefault("admin-native-defaults-107");
+        var native=AdminSpawnCatalog.Build(new ItemCatalogService(),db,null,true,true,nativeMeals:true)
+            .Where(e=>e.Provider=="vanilla").ToDictionary(e=>e.NativeId);
+        var lines=facts.Split(new[]{'\n'},StringSplitOptions.RemoveEmptyEntries);
+        Assert(native.Count==89&&lines.Length==89,"qualified native scope differs from measured slots");
+        int food=0,bottle=0,chart=0,oakum=0,alias=0;
+        var seen=new System.Collections.Generic.HashSet<int>();
+        foreach(string line in lines)
+        {
+            string[] columns=line.Split('|');
+            Assert(columns.Length==5,"bad native facts row");
+            int slot=int.Parse(columns[0],System.Globalization.CultureInfo.InvariantCulture);
+            int saveId=int.Parse(columns[1],System.Globalization.CultureInfo.InvariantCulture);
+            Assert(seen.Add(slot)&&native.ContainsKey(slot),"missing measured native directory slot "+slot);
+            var row=native[slot];
+            float h=float.Parse(columns[3],System.Globalization.CultureInfo.InvariantCulture);
+            float a=float.Parse(columns[4],System.Globalization.CultureInfo.InvariantCulture);
+            switch(columns[2])
+            {
+                case "ShipItemFood": food++;break;
+                case "ShipItemBottle":
+                    bottle++;
+                    // This intentionally creates EMPTY bottles; never promise the
+                    // native filled variant or mint a requested arbitrary liquid.
+                    h=a=0f;
+                    Assert(row.Label.StartsWith("Empty native bottle",StringComparison.Ordinal),"empty bottle variant must be explicit");
+                    break;
+                case "ShipItemFoldable":chart++;break;
+                case "ShipItemOakum":oakum++;break;
+                default:throw new InvalidDataException("Unknown surveyed item type.");
+            }
+            if(slot!=saveId)
+            {
+                alias++;
+                Assert(slot==59&&saveId==56&&!row.CanSpawn&&!string.IsNullOrEmpty(row.BlockedReason),
+                    "slot "+slot+" aliases native save ID "+saveId+" and must be read-only");
+                continue;
+            }
+            Assert(row.CanSpawn,"measured exact native slot unavailable "+slot);
+            Assert(row.Health==h&&row.Amount==a,
+                "native slot "+slot+" expected Health="+h+" Amount="+a+
+                ", got Health="+row.Health+" Amount="+row.Amount);
+        }
+        Assert(food==66&&bottle==17&&chart==5&&oakum==1&&alias==1&&native.Values.Count(e=>e.CanSpawn)==88,
+            "native defaults coverage counts");
+        var ordered=native.Values.OrderBy(e=>e.NativeId).ToArray();
+        for(int start=0;start<ordered.Length;start+=AdminSpawnWire.PageSize)
+        {
+            var page=ordered.Skip(start).Take(AdminSpawnWire.PageSize).ToArray();
+            Assert(AdminSpawnWire.TryReadListReply(AdminSpawnWire.EncodeListReply(ordered.Length,page),out int total,out var decoded)&&
+                total==ordered.Length&&decoded.Select(e=>e.Proof).SequenceEqual(page.Select(e=>e.Proof))&&
+                decoded.Select(e=>e.CanSpawn).SequenceEqual(page.Select(e=>e.CanSpawn)),
+                "native measured proof and alias availability must survive catalog paging");
+        }
+        Assert(native.Values.All(e=>e.Proof.Contains(expectedDigest)),
+            "catalog row must carry verified defaults evidence pin");
+    }
 }
