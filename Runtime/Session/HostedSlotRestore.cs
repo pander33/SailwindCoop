@@ -119,15 +119,15 @@ namespace SailwindCoop.Runtime
         internal HostThisGameLink OpenLink() =>
             new HostThisGameLink(_config, HostThisGameFlow.NumberedSlot(NativeSlot), Profile, _slotPath);
 
-        // An accepted new vanilla game takes the slot over.
+        // An accepted new vanilla game takes the slot over, also after an ordinary Save and stop.
         internal static void AbandonForNewGame(string configRoot, int nativeSlot, int profile)
         {
             if (!HostThisGameFlow.IsNativeSoloSlot(nativeSlot)) return;
             try
             {
                 var link = HostedSlotLink.Read(configRoot, HostThisGameFlow.NumberedSlot(nativeSlot), profile);
-                if (link?.CaptureUnpublished() == null) return;
-                link.Abandon();
+                if (link == null) return;
+                link.StartOver();
                 link.Write(configRoot);
             }
             catch (Exception e) { Warn("Could not close the last hosted game of this save: " + e.Message); }
