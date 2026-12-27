@@ -12,12 +12,14 @@ namespace SailwindCoop.Runtime
         {
             if (_viewIsDedicated && _viewDedicatedPlaying && _viewCrewRoster != null)
             {
-                if (GUILayout.Button(_teamsOpen ? "Back from Teams" : "Teams", _tab))
+                if (!_viewTeamsOpen) DrawCrewOverview(_viewCrewRoster);
+                if (GUILayout.Button(_viewTeamsOpen ? "Back to crew" : "Manage teams and fleet", _tab, GUILayout.Height(ButtonHeight)))
                 {
                     _teamsOpen = !_teamsOpen;
+                    _scroll = Vector2.zero;
                     _teamMenu.Cancel();
                 }
-                if (_teamsOpen) DrawDedicatedCrewSection(_viewCrewRoster);
+                if (_viewTeamsOpen) DrawDedicatedCrewSection(_viewCrewRoster);
                 return;
             }
 
@@ -26,6 +28,67 @@ namespace SailwindCoop.Runtime
             GUILayout.Label(_viewCrewEmptyText, _muted);
             GUILayout.EndVertical();
         }
+
+        private void DrawCrewOverview(CrewRosterStateMsg roster)
+        {
+            RefreshRosterIfDue();
+            var members = roster.Members ?? Array.Empty<CrewMemberDto>();
+            int online = 0;
+            foreach (var member in members) if (member?.Online == true) online++;
+            GUILayout.BeginVertical(_card);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(roster.CrewMode == 1 ? "Server crew" : roster.IsSoloCrew ? "Solo" : roster.CrewName, _crewHeading);
+            GUILayout.Label(online + " / " + members.Length + " online", _muted, GUILayout.Width(96f));
+            GUILayout.EndHorizontal();
+            for (int i = 0; i < members.Length; i++)
+            {
+                var member = members[i];
+                if (member == null) continue;
+                bool speaking = _viewDedMemberSpeaking[i];
+                string where = member.AboardBoatIndex > 0 ? "Boat #" + member.AboardBoatIndex : "On shore";
+                foreach (var boat in _viewOwnedBoats)
+                    if (member.AboardBoatIndex > 0 && boat.BoatIndex == member.AboardBoatIndex &&
+                        !string.IsNullOrWhiteSpace(boat.VesselName)) { where = "Aboard " + boat.VesselName; break; }
+                GUILayout.BeginHorizontal(i % 2 == 0 ? _rowAlt : _row);
+                Rect portrait = GUILayoutUtility.GetRect(64f, 64f);
+                if (member.Online && _portraits.TryGetValue(member.PlayerId, out var face) && face != null)
+                    GUI.DrawTexture(portrait, face, ScaleMode.ScaleToFit);
+                GUILayout.BeginVertical();
+                GUILayout.Space(8f);
+                GUILayout.Label(member.Name + (member.PlayerId == roster.LocalPlayerId ? " (you)" : ""), _crewName);
+                GUILayout.Label(member.Online ? where : "Offline", _muted);
+                GUILayout.EndVertical();
+                string status = _viewDedMemberMuted[i] ? "Muted" : speaking ? "Speaking" :
+                    member.IsLeader && !roster.IsSoloCrew ? "Leader" : "";
+                GUILayout.Label(status, speaking ? _cellGood : _caption, GUILayout.Width(80f));
+                GUILayout.EndHorizontal();
+            }
+            GUILayout.Space(6f);
+            bool shared = roster.UseSharedTreasury && (roster.CrewMode == 1 || !roster.IsSoloCrew || members.Length > 1);
+            DrawCrewStat(shared ? "Shared treasury" : "Personal wallet",
+                FormatCurrencySummary(shared ? roster.Treasury : roster.PersonalCurrencies));
+            DrawCrewStat("Crew fleet", _viewOwnedBoats.Length + (_viewOwnedBoats.Length == 1 ? " boat" : " boats"));
+            GUILayout.EndVertical();
+            if (_mode == Mode.Joined) DrawSteamInvites();
+#if EMBEDDED_HOST
+            else if (ViewPreviewRelayInvites != null) DrawPreviewRelayInvites(ViewPreviewRelayInvites);
+            else if (ViewCanOpenPreviewRelayInvites && GUILayout.Button("Invite via Steam", _primaryButton, GUILayout.Height(ButtonHeight)))
+                OpenPreviewRelayInvites(PreviewScope);
+#endif
+        }
+
+        private GUIStyle _crewHeading, _crewName;
+
+        private void DrawCrewStat(string label, string value)
+        {
+            GUILayout.Space(6f);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(label, _text, GUILayout.Width(128f));
+            GUILayout.FlexibleSpace();
+            GUILayout.Label(value, _cell, GUILayout.Width(Mathf.Min(CardInner - 146f, _cell.CalcSize(new GUIContent(value)).x + 2f)));
+            GUILayout.EndHorizontal();
+        }
+
         private void DrawTeleport()
         {
             GUI.enabled = _viewTeleportAvailable;
@@ -48,17 +111,6 @@ namespace SailwindCoop.Runtime
 
         private void DrawSettings()
         {
-            if (GUILayout.Button(_viewSettings ? "Settings   (hide)" : "Settings   (show)", _ghostButton, GUILayout.Height(26f)))
-            {
-                _settingsOpen = !_settingsOpen;
-                if (!_settingsOpen)
-                {
-                    _coop.Voice?.SetMicTest(false);
-                    CoopKeybinds.CancelCapture(KeyCaptureSource.CoopWindow, playSound: false);
-                }
-            }
-            if (!_viewSettings) return;
-
             GUILayout.Space(4f);
             float half = Split(2);
 
@@ -110,7 +162,6 @@ namespace SailwindCoop.Runtime
             GUILayout.Space(3f);
             GUILayout.EndVertical();
 
-            DrawVoiceSettings();
             DrawControlsSettings();
 
             GUILayout.BeginVertical(_card);
@@ -545,13 +596,18 @@ namespace SailwindCoop.Runtime
         private static string RosterPing(ushort pingMs)
             => pingMs == OnlinePlayerEntryDto.UnknownPing ? "Ping: —" : pingMs + " ms";
 
-        private void DrawDedicatedCrewSection(CrewRosterStateMsg roster)
+        private void RefreshRosterIfDue()
         {
             if (Time.unscaledTime >= _nextOnlineRosterRefreshAt)
             {
                 _nextOnlineRosterRefreshAt = Time.unscaledTime + 10f;
                 _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg { Action = CrewActionKind.RefreshOnlineRoster });
             }
+        }
+
+        private void DrawDedicatedCrewSection(CrewRosterStateMsg roster)
+        {
+            RefreshRosterIfDue();
             CrewMemberDto[] members = roster.Members ?? Array.Empty<CrewMemberDto>();
             CrewInviteDto[] invites = roster.PendingInvites ?? Array.Empty<CrewInviteDto>();
             OnlinePlayerEntryDto[] onlinePlayers = roster.OnlinePlayers ?? Array.Empty<OnlinePlayerEntryDto>();

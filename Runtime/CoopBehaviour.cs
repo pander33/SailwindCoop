@@ -1258,6 +1258,7 @@ namespace SailwindCoop.Runtime
 
         private void LateUpdate()
         {
+            _menuUI?.TickCrewPortraits();
             try { _avatarUI?.TickLate(Time.unscaledTime); }
             catch (System.Exception e)
             {
@@ -1281,6 +1282,7 @@ namespace SailwindCoop.Runtime
             CoopGuideScrollRenderer.Dispose();
             AvatarCatalog.FlushPending();
             _avatarUI?.Dispose();
+            _menuUI?.ClearCrewPortraits();
             TeardownSession("destroy");
             RadioCompat.Shutdown();
             EmbeddedHost?.Dispose();
