@@ -35,6 +35,12 @@ namespace SailwindCoop.Runtime
         partial void RegisterAdminPlayerVesselPages(List<AdminPage> pages);
         partial void RegisterAdminEnvironmentPages(List<AdminPage> pages);
         partial void RegisterAdminBodyPages(List<AdminPage> pages);
+        partial void RegisterAdminInspectorPages(List<AdminPage> pages);
+        partial void RegisterAdminObjectEditPages(List<AdminPage> pages);
+        partial void RegisterAdminPlayerSupportPages(List<AdminPage> pages);
+        partial void RegisterAdminV2EnvironmentPages(List<AdminPage> pages);
+        partial void RegisterAdminLabPresetPages(List<AdminPage> pages);
+        partial void InspectOpenEditor(AdminTargetRef target);
 
         private List<AdminPage> _adminPages;
         private AdminMenuScope _adminScope;
@@ -58,6 +64,11 @@ namespace SailwindCoop.Runtime
                 RegisterAdminPlayerVesselPages(pages);
                 RegisterAdminEnvironmentPages(pages);
                 RegisterAdminBodyPages(pages);
+                RegisterAdminInspectorPages(pages);
+                RegisterAdminObjectEditPages(pages);
+                RegisterAdminPlayerSupportPages(pages);
+                RegisterAdminV2EnvironmentPages(pages);
+                RegisterAdminLabPresetPages(pages);
                 pages.Add(new AdminPage("Activity log", AdminAuditAction, BuildAdminAudit, ResetAdminAudit, RequestAdminAudit));
                 _adminPages = pages;
                 return pages;

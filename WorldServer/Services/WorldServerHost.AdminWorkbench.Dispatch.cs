@@ -51,6 +51,11 @@ namespace SailwindCoop.WorldServer
             RegisterAdminEnvironment(registry);
             RegisterAdminQuarantine(registry);
             RegisterAdminBodyFlight(registry);
+            RegisterAdminInspector(registry);
+            RegisterAdminObjectEdit(registry);
+            RegisterAdminPlayerSupport(registry);
+            RegisterAdminV2Environment(registry);
+            RegisterAdminLabPresets(registry);
             _adminWorkbench = new AdminWorkbenchController(registry, RecordWorkbenchAudit);
             return _adminWorkbench;
         }

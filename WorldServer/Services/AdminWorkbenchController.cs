@@ -23,14 +23,14 @@ namespace SailwindCoop.WorldServer
             public Guid Actor, Preview;
             public string Key;
             public WorldClientSession Session;
-            public uint Subscription;
+            public uint SessionId, Subscription;
             public ScopedJoinKey Join;
             public AdminWorkbenchRequest Request;
             public byte[] Fingerprint;
             public AdminWorkbenchRole Role;
             public bool Lab;
             public ulong Acl;
-            public long Expires, ReceiptExpires;
+            public long Expires, ReceiptExpires, NativeDeadline;
             public object State;
             public AdminWorkbenchReply PreviewReply, Terminal;
         }
@@ -103,8 +103,8 @@ namespace SailwindCoop.WorldServer
 
             if (r.Phase == AdminWorkbenchPhase.Status)
             {
-                if (previous?.Terminal != null && previous.Terminal.Code != AdminWorkbenchCode.Pending &&
-                    previous.Terminal.Code != AdminWorkbenchCode.Unknown)
+                if (previous?.Terminal != null && (entry.WaitForNativeAck ||
+                    previous.Terminal.Code != AdminWorkbenchCode.Pending && previous.Terminal.Code != AdminWorkbenchCode.Unknown))
                     return Finish(previous.Terminal, previous.Preview);
                 if (previous != null && previous.Terminal == null)
                 {
@@ -146,7 +146,7 @@ namespace SailwindCoop.WorldServer
                     var preview = Finish(prepared.Reply, previewId);
                     if (preview.Code != AdminWorkbenchCode.Prepared) { preview.PreviewId = Guid.Empty; return preview; }
                     var op = new Operation { Actor=session.PlayerId, Key=session.IdentityPubKeyHex, Session=session,
-                        Request=frozen, Subscription=session.SubscriptionId, Join=session.ScopedJoin,
+                        Request=frozen, SessionId=session.SessionId, Subscription=session.SubscriptionId, Join=session.ScopedJoin,
                         Fingerprint=Fingerprint(frozen.Payload), Preview=previewId, Role=role, Lab=lab, Acl=acl, Expires=now+PreviewLifetimeMs,
                         State=prepared.State, PreviewReply=CloneReply(prepared.Reply) };
                     _operations.Add(r.OperationId,op);
@@ -180,11 +180,49 @@ namespace SailwindCoop.WorldServer
                 outcome = Finish(previous.Terminal, previous.Preview);
             }
             previous.Terminal = CloneReply(outcome);
+            if (entry.WaitForNativeAck && outcome.Code == AdminWorkbenchCode.Pending)
+                previous.NativeDeadline = now + PreviewLifetimeMs;
             previous.Request.Payload = Array.Empty<byte>();
             // Deliberately omit payloads, names, arbitrary handler text and transport addresses.
             try { _audit?.Invoke("Workbench " + r.ActionId + " actor=" + session.PlayerId.ToString("N") +
                 " operation=" + r.OperationId.ToString("N") + " result=" + outcome.Code); } catch { }
             return outcome;
+        }
+
+        // A domain's authenticated native ACK may finalize an existing temporary
+        // receipt; it cannot re-enter Apply or create an operation. The caller
+        // must independently revalidate the native sender, actor grant and route.
+        internal bool TryResolvePending(Guid run, Guid operation, WorldClientSession actor,
+            string actionId, long now, AdminWorkbenchReply result)
+        {
+            if (!IsCurrentWorkbenchRun(run) || actor == null || result == null ||
+                !_operations.TryGetValue(operation, out var op) || op.NativeDeadline == 0 ||
+                now >= op.NativeDeadline || now >= op.ReceiptExpires ||
+                op.Terminal?.Code != AdminWorkbenchCode.Pending || op.Request.ActionId != actionId ||
+                !SameActor(op, actor) || op.SessionId != actor.SessionId ||
+                op.Subscription != actor.SubscriptionId || !op.Join.Equals(actor.ScopedJoin))
+                return false;
+            switch (result.Code)
+            {
+                case AdminWorkbenchCode.Applied:
+                case AdminWorkbenchCode.Partial:
+                case AdminWorkbenchCode.Failed:
+                case AdminWorkbenchCode.Conflict:
+                case AdminWorkbenchCode.Denied:
+                case AdminWorkbenchCode.Unknown:
+                    break;
+                default: return false;
+            }
+            var terminal = CloneReply(result);
+            terminal.RequestId = op.Request.RequestId;
+            terminal.RunId = _run;
+            terminal.OperationId = operation;
+            terminal.PreviewId = op.Preview;
+            terminal.ActionId = actionId;
+            if (!Fits(terminal)) return false;
+            op.Terminal = terminal;
+            op.NativeDeadline = 0;
+            return true;
         }
 
         private static AdminWorkbenchReply DurableStatus(AdminWorkbenchRegistry.Entry entry, WorldClientSession session,
@@ -204,7 +242,7 @@ namespace SailwindCoop.WorldServer
         {
             if (_operations.Count < MaxOperations) return false;
             SweepExpired(now);
-            if (_operations.Values.Any(o => o.Terminal == null)) return false;
+            if (_operations.Values.Any(o => o.Terminal == null || o.NativeDeadline != 0)) return false;
             byte[] next = _run.ToByteArray();
             for (int i = 0; i < 8; i++) { next[i] = unchecked((byte)(next[i] + 1)); if (next[i] != 0) break; }
             _run = new Guid(next);
@@ -217,6 +255,12 @@ namespace SailwindCoop.WorldServer
             foreach (var op in _operations.Values)
             {
                 if (op.Terminal == null && now >= op.Expires) Expire(op);
+                if (op.NativeDeadline != 0 && now >= op.NativeDeadline)
+                {
+                    op.NativeDeadline = 0;
+                    op.Terminal = new AdminWorkbenchReply(AdminWorkbenchCode.Unknown,
+                        "Native application was not confirmed. Inspect the world; do not retry blindly.");
+                }
                 if (op.Terminal != null && op.ReceiptExpires != 0 && now >= op.ReceiptExpires)
                 {
                     op.Terminal = new AdminWorkbenchReply(AdminWorkbenchCode.Unknown, "Receipt expired. Inspect the world or check durable status.");
