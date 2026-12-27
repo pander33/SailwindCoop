@@ -31,7 +31,7 @@ namespace SailwindCoop.Runtime
         private float _deadline,_recoverAt;private bool _noclip,_land,_changedCollision;
         private string _status;
         private AdminWorkbenchRequest _deferredApply;
-        private bool _marketDrained,_appliedSent,_serverRefused,_releaseAck,_quitRequested;
+        private bool _marketDrained,_quitRequested;
         private float _nextRelease,_releaseUntil;
         private readonly AdminBodyRecoveryGate _returnGate=new AdminBodyRecoveryGate();
         private readonly AdminObservationReleaseFence _release=new AdminObservationReleaseFence();
@@ -78,7 +78,7 @@ namespace SailwindCoop.Runtime
             if(!Active||!SameLink||!ReferenceEquals(s,_session))return;
             if(m.SubType==AdminBodyFlightWire.MarketFence&&m.Payload?.Length==16&&new Guid(m.Payload)==_operation)_marketDrained=true;
             if(_land&&m.SubType==AdminBodyFlightWire.Released&&AdminBodyFlightWire.IsRelease(m.Payload,_operation,(uint)s.SessionId,_normalEpoch))
-                _releaseAck=true;
+                _returnGate.AcceptReleaseAck();
         }
         internal void Project(PlayerStateMsg p)
         {
@@ -107,15 +107,17 @@ namespace SailwindCoop.Runtime
                 if(_deferredApply!=null)
                 {
                     if(!_marketDrained)return;
-                    if(_session.HasUnsettledBodyFlightWork||!_anchor.SameBody||!_session.AdminWorkbench.Send(_deferredApply))
+                    if(_session.HasUnsettledBodyFlightWork||!_anchor.SameBody)
                     {RequestReturn("A previous transaction or placement has not finished.");return;}
-                    _appliedSent=true;_request=_deferredApply.RequestId;_deferredApply=null;_status="Waiting for flight clearance.";return;
+                    _returnGate.ApplyAttempted();
+                    if(!_session.AdminWorkbench.Send(_deferredApply))
+                    {RequestReturn("Flight clearance was not confirmed.");return;}
+                    _request=_deferredApply.RequestId;_deferredApply=null;_status="Waiting for flight clearance.";return;
                 }
                 if(_request!=Guid.Empty)
                 {
                     if(!_session.AdminWorkbench.TryTake(_request,out var reply))return;
                     _request=Guid.Empty;
-                    if(reply.Code!=AdminWorkbenchCode.Applied)_serverRefused=true;
                     if(reply.Code!=AdminWorkbenchCode.Applied||!AdminBodyFlightWire.TryGrant(reply.Payload,out var id,out var serial,out var a,out var mode)||
                         id!=_operation||mode!=_noclip||(a-_anchor.RootReal).sqrMagnitude>2.25f)
                     {RequestReturn(reply.Message.Length==0?"Flight clearance changed.":reply.Message);return;}
@@ -159,7 +161,7 @@ namespace SailwindCoop.Runtime
         }
         private bool WaitForRelease(float now)
         {
-            if(!_appliedSent||_serverRefused||_releaseAck)return true;
+            if(!_returnGate.RequiresReleaseAck)return true;
             _anchor.HoldNativeMotor();_status="Shore reached. Waiting for the server to release flight controls.";
             if(_releaseUntil==0)_releaseUntil=now+6f;
             if(!SameLink||now>=_releaseUntil){Evacuate();return false;}
@@ -180,7 +182,7 @@ namespace SailwindCoop.Runtime
             if(!Active)return;
             var a=_anchor;RequestReturn("Returning from the LAB.");
             bool superseded=SameLink&&_session.PlayerPoseEpoch!=_normalEpoch;
-            bool needAck=_appliedSent&&!_serverRefused&&!_releaseAck;
+            bool needAck=_returnGate.RequiresReleaseAck;
             if(a.OldBodyGone||!needAck&&_returnGate.CanRelease(_serial==0&&!superseded,false,()=>!superseded&&a.Restore(),a.HoldNativeMotor,false,()=>{}))
             {RestoreCollision();a.ReleaseHeldMotor();End(null);return;}
             a.HoldNativeMotor();
@@ -195,7 +197,7 @@ namespace SailwindCoop.Runtime
             finally{Clear();if(!string.IsNullOrEmpty(text))_coop.NotifyAdminObservation(text);}
         }
         private void Clear()
-        {_anchor=null;_session=null;_request=_run=_operation=Guid.Empty;_serial=0;_deferredApply=null;_land=_changedCollision=_marketDrained=_appliedSent=_serverRefused=_releaseAck=_quitRequested=false;_nextRelease=_releaseUntil=0;_status=null;}
+        {_anchor=null;_session=null;_request=_run=_operation=Guid.Empty;_serial=0;_deferredApply=null;_land=_changedCollision=_marketDrained=_quitRequested=false;_nextRelease=_releaseUntil=0;_status=null;}
         internal void Draw()
         {
             if(Active)GUI.Label(new Rect(16,54,680,38),_status??("LAB body flight | "+(_noclip?"NOCLIP":"collisions on")+" | "+

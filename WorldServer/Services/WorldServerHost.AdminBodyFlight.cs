@@ -64,7 +64,15 @@ namespace SailwindCoop.WorldServer
                 new WorldAdminEnvelopeMsg{SubType=AdminBodyFlightWire.Released,Payload=msg.Payload});
         }
 
-        private string BodyScope(WorldClientSession s,bool yield,bool noclip,out Vector3 anchor)
+        private bool HasUnsettledBodyHand(Guid actor)
+        {
+            // Canonical records, not the native pointer, peer's PlayerState or a late local
+            // Drop receipt. Only admission and slow lease validation enumerate them.
+            foreach(var item in Database.Items.Values)
+                if(item!=null&&item.Placement==ItemPlacementKind.PlayerHand&&item.HolderPlayerId==actor)return true;
+            return false;
+        }
+        private string BodyScope(WorldClientSession s,bool yield,bool noclip,out Vector3 anchor,bool checkCustody=true)
         {
             anchor=default;
             if(_disposed||PreparingStop||IsDraining||IsPaused||RequiresStorageRecovery||s==null||s.Stage!=PeerJoinStage.Playing||
@@ -74,6 +82,8 @@ namespace SailwindCoop.WorldServer
             if(s.PendingWalletDeltas.Count!=0||s.DrainingWallet||s.PendingCaulkOperation!=0||s.StagedLeaderFreightHand.Item!=0||
                 s.PreparedNativeShelfQuote!=null&&s.PreparedNativeShelfQuote.ExpiresAtLogicMs>=CurrentLogicMs())
                 return "Wait for the pending purchase, wallet update, placement or repair to finish.";
+            if(checkCustody&&HasUnsettledBodyHand(s.PlayerId))
+                return "Wait for the leader to confirm that your hand is free.";
             if(!s.AdminBodyFlightReceiver||!s.SupportsAdminWorkbenchV1||!Database.Players.TryGetValue(s.PlayerId,out var p)||
                 p.SupportKind!=SupportAnchorKind.Shore ||s.AboardBoatIndex!=0||!s.HasPlayerPoseSequence||
                 !IsReasonablePos(p.SupportPos)||(p.SupportPos-s.Routing.RealPos).sqrMagnitude>4f)
@@ -140,10 +150,10 @@ namespace SailwindCoop.WorldServer
             f.Token=req.OperationId; // reliable cancellation is possible even if the apply reply was lost.
             return new AdminWorkbenchReply(AdminWorkbenchCode.Applied,"LAB flight authorized.",AdminBodyFlightWire.Grant(f.Token,serial,anchor,noclip));
         }
-        private bool BodyStillScoped(WorldClientSession s,AdminBodyFlightLease f)
+        private bool BodyStillScoped(WorldClientSession s,AdminBodyFlightLease f,bool checkCustody=true)
         {
             return AdminWorkbenchController().IsCurrentWorkbenchRun(f.WorkbenchRun)&&f.Join.Equals(s.ScopedJoin)&&f.Subscription==s.SubscriptionId&&f.Acl==Identity.WorkbenchAclRevision&&f.SameScope(s.SessionId,s.NetId,Database.WorldEpoch,s.PlayerId,s.Routing.BubbleId,s.Routing.BubbleEpoch,s.PlayerPoseEpoch,f.Serial)
-                && BodyScope(s,false,f.NoClip,out var anchor)==null&&(anchor-f.Anchor).sqrMagnitude<0.25f;
+                && BodyScope(s,false,f.NoClip,out var anchor,checkCustody)==null&&(anchor-f.Anchor).sqrMagnitude<0.25f;
         }
         private void ReturnAdminBodyFlight(WorldClientSession s,AdminBodyFlightLease f,long now)
         {
@@ -180,7 +190,7 @@ namespace SailwindCoop.WorldServer
         private PoseResult BodyProjection(WorldClientSession s,PlayerStateMsg msg)
         {
             var f=s.AdminBodyFlight;
-            if(f==null||!AdminBodyFlightWire.Projected(msg)||!BodyStillScoped(s,f)||msg.Hands!=0||msg.UnsoldHeldPrefab!=0||
+            if(f==null||!AdminBodyFlightWire.Projected(msg)||!BodyStillScoped(s,f,checkCustody:false)||msg.Hands!=0||msg.UnsoldHeldPrefab!=0||
                 !f.AcceptProjection(ClockMs,msg.PoseEpoch,msg.PoseSequence,msg.Pos))return PoseResult.Rejected;
             // Do not call TryObserveNativeRescuePose / BoatAuthority / lamp / mirror / normal support reducer.
             if(s.NativeRescue!=null)s.NativeRescue.PoseSequence=msg.PoseSequence;

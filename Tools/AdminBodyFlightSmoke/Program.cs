@@ -32,6 +32,15 @@ internal static class Program
                 embark.Fields.Any(f=>f.Name=="embarked"&&f.FieldType.MetadataType==MetadataType.Boolean)&&embark.Fields.Any(f=>f.Name=="currentBoat"&&!f.FieldType.IsValueType),
                 "native own embark triggers and pre-GameState staged boat fields verified");
         }
+        var ackGate=new SailwindCoop.Runtime.AdminBodyRecoveryGate();
+        Check(!ackGate.RequiresReleaseAck,"no attempted Apply needs no release receipt");
+        foreach(string outcome in new[]{"Unknown","Pending","Partial","Failed","Denied","Conflict","lost reply","send threw after queuing"})
+        {
+            ackGate.Reset();ackGate.ApplyAttempted();
+            Check(ackGate.RequiresReleaseAck,outcome+" cannot prove the server did not commit flight");
+            ackGate.AcceptReleaseAck();
+            Check(!ackGate.RequiresReleaseAck,"exact release acknowledgment after "+outcome);
+        }
         foreach(string edge in new[]{"Home","revoke","disconnect","scene teardown"})
         {
             var g=new SailwindCoop.Runtime.AdminBodyRecoveryGate();int holds=0,exits=0;bool oldGone=false;
@@ -56,6 +65,11 @@ internal static class Program
                 Calls(M(coop,"EvacuateAdminBody"),"CoopBehaviour","LeaveTerminatedBorrowedWorld"),"obstructed runtime and teardown paths share gated real borrowed-world exit");
             Check(Calls(M(anchor,"get_SameBody"),"AdminBodyShoreAnchor","get_SameShoreFrame")&&Calls(M(anchor,"Restore"),"AdminBodyShoreAnchor","get_SameBody"),"changed observer/controller parent cannot return to old shore");
             Check(Calls(M(body,"TryReturn"),"AdminBodyController","WaitForRelease"),"controls stay held past safe touchdown until exact actor release acknowledgment");
+            Check(Calls(M(body,"Tick"),"AdminBodyRecoveryGate","ApplyAttempted")&&Calls(M(body,"ConfirmControl"),"AdminBodyRecoveryGate","AcceptReleaseAck")&&
+                Calls(M(body,"WaitForRelease"),"AdminBodyRecoveryGate","get_RequiresReleaseAck")&&Calls(M(body,"Teardown"),"AdminBodyRecoveryGate","get_RequiresReleaseAck"),"failed or ambiguous Apply always retains exact release fence in runtime and teardown");
+            var item=types.Single(t=>t.Name=="ItemSync");var pending=M(item,"get_HasUnsettledAdminBodyFlight");
+            Check(Calls(pending,"ItemEntry","get_PendingDrop")&&pending.Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="PendingInteraction")&&
+                Calls(pending,"ItemEntry","get_HolderNetId"),"native pointer release cannot hide pending item drop/placement or local hand");
             Check(Calls(M(anchor,"HoldNativeMotor"),"Behaviour","set_enabled"),"native motor fence survives Harmony/plugin teardown until old scene removal");
             Check(Calls(M(coop,"Update"),"AdminBodyController","Tick")&&Calls(M(coop,"OnGUI"),"AdminBodyController","Draw"),"mode serviced & visibly labelled");
             foreach(string m in new[]{"OnDestroy","OnApplicationQuit","TeardownSession"})

@@ -71,7 +71,39 @@ internal static partial class Program
         Assert(Preview(pilot,AdminBodyFlightWire.Fly).Reply.Code==AdminWorkbenchCode.Conflict,"in-flight repair excludes flight");pilot.PendingCaulkOperation=0;
         pilot.PendingWalletDeltas.Enqueue(default);
         Assert(Preview(pilot,AdminBodyFlightWire.Fly).Reply.Code==AdminWorkbenchCode.Conflict&&pilot.PendingWalletDeltas.Count==1,"unsettled wallet receipt neither lost nor bypassed");pilot.PendingWalletDeltas.Clear();
-        var pplan=Preview(pilot,AdminBodyFlightWire.Fly);Assert(pplan.Reply.Code==AdminWorkbenchCode.Prepared,"nonleader flight prepared: "+pplan.Reply.Message);
+        // The signed guest locally drops a loose item now, but the canonical leader
+        // response is deliberately withheld until after both Preview and Apply.
+        int itemId=(int)host.Database.AllocateItemId();
+        SendModWireMsg(host,leader.SessionId,new SpawnObjectMsg{Kind=(byte)NetObjKind.Item,InstanceId=itemId,PrefabIndex=53,
+            Frame=CoordFrame.World,BoatIndex=ushort.MaxValue,Pos=shore,Rot=Quaternion.identity,Sold=true,Amount=1,Health=100,
+            MissionIndex=-1,CargoPort=-1,InventorySlot=-1});
+        var loose=host.Database.Items[(uint)itemId];
+        ItemStateMsg Held(uint holder,uint rev,long tick)=>new ItemStateMsg{InstanceId=itemId,PrefabIndex=53,Frame=CoordFrame.World,
+            BoatIndex=ushort.MaxValue,Pos=shore,Rot=Quaternion.identity,Tick=tick,Revision=rev,Sold=true,Amount=1,Health=100,
+            HolderNetId=holder,CargoPort=-1,InventorySlot=-1};
+        var preDrop=Preview(pilot,AdminBodyFlightWire.Fly);
+        host.AuthorizeBodyControl(pilot,new WorldAdminEnvelopeMsg{SubType=AdminBodyFlightWire.MarketFence,Payload=preparedOp.ToByteArray()});
+        SendModWireMsg(host,leader.SessionId,Held(pilot.NetId,1,100));
+        Assert(loose.Placement==ItemPlacementKind.PlayerHand&&loose.HolderPlayerId==pilot.PlayerId,"signed leader commits guest hand custody");
+        SendModWireMsg(host,pilot.SessionId,new ItemRequestMsg{Action=ItemAction.Drop,IsInteraction=true,RequestId=1,KnownRevision=loose.ItemRevision,
+            InstanceId=itemId,PrefabIndex=53,Frame=CoordFrame.World,BoatIndex=ushort.MaxValue,Rot=Quaternion.identity,Pos=shore,
+            Sold=true,Amount=1,Health=100,CargoPort=-1,InventorySlot=-1});
+        Assert(loose.Placement==ItemPlacementKind.PlayerHand,"delayed leader result leaves canonical hand occupied, despite native Drop");
+        var attemptedOp=preparedOp;
+        Assert(Apply(pilot,AdminBodyFlightWire.Fly,preDrop).Code==AdminWorkbenchCode.Conflict&&pilot.AdminBodyFlight==null,
+            "canonical unfinished drop cannot be overtaken by Apply after Market fence");
+        // Even an apparent failed reply is not a proof for the client. This may race a
+        // response loss/retry. The same exact release works whether Apply committed or refused.
+        pilot.AdminBodyControlNext=0;t.Sent.Clear();
+        SendModWireMsg(host,pilot.SessionId,AdminBodyFlightWire.End(attemptedOp,pilot.SessionId,pilot.PlayerPoseEpoch));
+        Assert(t.Sent.Any(p=>p.Msg is WorldAdminEnvelopeMsg ack&&ack.SubType==AdminBodyFlightWire.Released&&AdminBodyFlightWire.IsRelease(ack.Payload,attemptedOp,pilot.SessionId,pilot.PlayerPoseEpoch)),
+            "uncertain failed Apply gets explicit no-lease closure witness");
+        Assert(Preview(pilot,AdminBodyFlightWire.Fly).Reply.Code==AdminWorkbenchCode.Conflict,"canonical outstanding hand also refuses Prepare");
+        var terminal=Held(0,2,101);terminal.RequestId=1;terminal.Requester=pilot.NetId;
+        SendModWireMsg(host,leader.SessionId,terminal);
+        Assert(loose.Placement==ItemPlacementKind.WorldShore&&loose.HolderPlayerId==Guid.Empty,"terminal leader drop restores canonical loose placement");
+        var pplan=Preview(pilot,AdminBodyFlightWire.Fly);Assert(pplan.Reply.Code==AdminWorkbenchCode.Prepared,"flight can prepare only after terminal Drop: "+pplan.Reply.Message);
+        pilot.AdminBodyControlNext=0; // elapsed separate per-link fence cooldown between confirmed previews
         host.AuthorizeBodyControl(pilot,new WorldAdminEnvelopeMsg{SubType=AdminBodyFlightWire.MarketFence,Payload=preparedOp.ToByteArray()});
         var ok=Apply(pilot,AdminBodyFlightWire.Fly,pplan);Assert(ok.Code==AdminWorkbenchCode.Applied,"flight applied: "+ok.Message);
         var saved=host.Database.Players[pilot.PlayerId];var anchor=saved.SupportPos;ulong wal=host.Wal.LastOperationId;

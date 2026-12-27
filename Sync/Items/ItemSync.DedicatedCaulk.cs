@@ -17,7 +17,22 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<ushort, AwaitingCaulk> _caulkAwaiting = new Dictionary<ushort, AwaitingCaulk>();
         private readonly List<ItemOperationResultMsg> _caulkProjectionRetries = new List<ItemOperationResultMsg>();
 
-        internal bool HasUnsettledAdminBodyFlight=>_caulkAwaiting.Count!=0||_caulkProjectionRetries.Count!=0;
+        // A native drop/placement may clear the pointer immediately, while canonical
+        // custody remains held until the simulation leader has accepted and projected it.
+        // Read-only, used only for admin entry; no wait/retry/ordinary gameplay change.
+        internal bool HasUnsettledAdminBodyFlight
+        {
+            get
+            {
+                if(_caulkAwaiting.Count!=0||_caulkProjectionRetries.Count!=0||
+                    _pendingPickupReassert.Count!=0||_deferredRejectedDrops.Count!=0)return true;
+                uint actor=SessionGateway.LocalNetId();
+                foreach(var e in _items)
+                    if(e!=null&&(e.PendingInteraction!=null||e.PendingDrop||e.PendingDropHandover||
+                        actor!=0&&e.HolderNetId==actor&&e.InventorySlot<0))return true;
+                return false;
+            }
+        }
         internal bool AwaitingCaulkProjection(ushort boat)
         {
             if (!_caulkAwaiting.TryGetValue(boat, out var pending)) return false;
