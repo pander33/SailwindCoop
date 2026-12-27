@@ -65,6 +65,11 @@ namespace SailwindCoop.WorldServer
             if(_liveMissionCargoItemIds.Contains(plan.Item)||Economy.IsBoundFreightItem(plan.Source)||
                 Economy.IsCargoCreditCollateral(plan.Item)||IsDeckAuthorityPending(itemId:plan.Item)||
                 ModCompat?.HasKnownQuarantinePins()!=true||ModApi?.HasOpaqueQuarantineRefs==true||ModCompat?.TryGetCompatItemDetails(plan.Item,out _,out _)==true)return false;
+            // The vault archives a canonical row, not a held caulking reply or the leader's partial chart seed.
+            // Revalidate at Apply as those can start after preview without advancing an item's durable revision.
+            error="Finish the pending native action or chart synchronization before changing this item.";
+            if(_caulkStacks.ContainsKey(plan.Item)||_sessionsById.Values.Any(s=>s.PendingCaulkOperation!=0&&s.PendingCaulkTarget.Item==(int)plan.Item)||
+                _oversizedCharts.ContainsKey(plan.Item)||_deckSeeds.Values.Any(x=>x.Header.Item==plan.Item&&x.Until>CurrentLogicMs()))return false;
             var expected=CurrentAdminSpawnCatalog(actor).Where(e=>e.Provider=="vanilla"&&e.NativeId==plan.Source.PrefabIndex&&e.CanSpawn).Take(2).ToArray();
             if(expected.Length!=1){error="The original native item adapter is not qualified for every connected client.";return false;}
             if(!TryAdminSpawnAnchor(actor,out _,out var vessel,out var anchor,out error))return false;

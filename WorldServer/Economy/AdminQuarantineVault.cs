@@ -105,7 +105,7 @@ namespace SailwindCoop.WorldServer
                 i.LastConfirmedKind!=(i.VesselId==Guid.Empty?SupportAnchorKind.Shore:SupportAnchorKind.Vessel)||
                 i.MissionIndex!=-1||!i.IsSold||i.DaysInStorage!=0||i.CargoStorageLastCountedDay!=0||i.CargoStorageStayRevision!=0||
                 i.ParentItemId!=0||i.HolderPlayerId!=Guid.Empty||i.SlotKey!=0||i.Nailed||
-                i.NativeSocket!=NativeSocketKind.None||i.NativeWall!=null||i.NativeSocketReleaseRevision!=0||
+                i.NativeSocket!=NativeSocketKind.None||i.NativeWall!=null||i.NativeSocketReleaseRevision!=0||i.NativeConsumeRevision!=0||
                 i.AtomicMissionFenceLifecycle!=0||i.AtomicMissionFenceRevision!=0||i.AtomicMissionRecoveryFence||
                 !string.IsNullOrEmpty(i.SceneKey)||!string.IsNullOrEmpty(i.LastConfirmedSceneKey)||!string.IsNullOrEmpty(i.TombstoneReason)||
                 !EconomyEngine.ValidSpawnPosition(i.LocalPos)||!EconomyEngine.ValidSpawnPosition(i.LastConfirmedPos)||

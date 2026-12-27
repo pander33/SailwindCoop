@@ -76,6 +76,10 @@ internal static partial class Program
         actor.SupportsAdminQuarantine=false;Assert(host.ApplyAdminQuarantine(actor,next,preview.State).Code==AdminWorkbenchCode.Conflict&&
             db2.Items[id].Placement==ItemPlacementKind.WorldShore&&transport.Sent.Count==0,"negotiation lost before commit");
         actor.SupportsAdminQuarantine=true;
+        actor.PendingCaulkOperation=42;actor.PendingCaulkTarget=new CaulkIntent(db2.WorldEpoch,1,1,1,1,1,(int)id,db2.Items[id].PrefabIndex);
+        Assert(host.ApplyAdminQuarantine(actor,next,preview.State).Code==AdminWorkbenchCode.Conflict&&
+            db2.Items[id].Placement==ItemPlacementKind.WorldShore&&transport.Sent.Count==0,"quarantined oakum with unresolved native action");
+        actor.PendingCaulkOperation=0;actor.PendingCaulkTarget=default;
         Assert(host.ApplyAdminQuarantine(actor,next,preview.State).Code==AdminWorkbenchCode.Applied,"second hide");
         Assert(transport.Sent.Any(p=>p.Msg is WorldAdminEnvelopeMsg env&&AdminQuarantineWire.ReadProjection(env,out var t)&&t.Hidden&&t.Revision==4),"no live revisioned hide");
         Assert(host.PrepareAdminQuarantine(actor,Req(true)).Reply.Message.Contains("rejoin"),"pre-hide epoch could restore against unstamped stale events");
@@ -152,6 +156,7 @@ internal static partial class Program
             host.Checkpoints.FenceOptionalFeature(db,DurableWorldFeatures.AdminQuarantineV1);
             id=batch.Ids.Single();
             var it=db.Items[id];var old=it.Clone();
+            it.NativeConsumeRevision=it.ItemRevision;Assert(!AdminQuarantineVault.TryPlan(db,actor,id,false,out _,out _),"runtime-only native scalar fence accepted");it.NativeConsumeRevision=0;
             it.UnpaidPurchase=true;Assert(!AdminQuarantineVault.TryPlan(db,actor,id,false,out _,out _),"pending purchase accepted");it.UnpaidPurchase=false;
             it.BeforeSale=old.Clone();Assert(!AdminQuarantineVault.TryPlan(db,actor,id,false,out _,out _),"pending paid sale accepted");it.BeforeSale=null;
             Assert(!AdminQuarantineVault.TryPlan(db,Guid.NewGuid(),id,false,out _,out _),"foreign origin accepted");
