@@ -59,7 +59,7 @@ namespace SailwindCoop.WorldServer
                 s.AdminProjectionSession==0)||!actor.SupportsAdminQuarantine)return false;
             if(plan.Restore&&_adminHiddenThrough.TryGetValue(plan.Item,out var floor)&&
                 _sessionsById.Values.Any(s=>s.AdminProjectionSession<=floor)){
-                error="All players who saw this item before quarantine must rejoin once before restore. A LAB restart also works.";return false;
+                error="Keep this LAB running. Everyone connected when the item was quarantined must leave or rejoin before you restore it.";return false;
             }
             error="An active mission, credit, plugin or unresolved item dependency blocks this target.";
             if(_liveMissionCargoItemIds.Contains(plan.Item)||Economy.IsBoundFreightItem(plan.Source)||

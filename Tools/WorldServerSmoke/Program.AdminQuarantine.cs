@@ -82,7 +82,9 @@ internal static partial class Program
         actor.PendingCaulkOperation=0;actor.PendingCaulkTarget=default;
         Assert(host.ApplyAdminQuarantine(actor,next,preview.State).Code==AdminWorkbenchCode.Applied,"second hide");
         Assert(transport.Sent.Any(p=>p.Msg is WorldAdminEnvelopeMsg env&&AdminQuarantineWire.ReadProjection(env,out var t)&&t.Hidden&&t.Revision==4),"no live revisioned hide");
-        Assert(host.PrepareAdminQuarantine(actor,Req(true)).Reply.Message.Contains("rejoin"),"pre-hide epoch could restore against unstamped stale events");
+        var barrier=host.PrepareAdminQuarantine(actor,Req(true)).Reply;
+        Assert(barrier.Code==AdminWorkbenchCode.Conflict&&barrier.Message.Contains("rejoin")&&!barrier.Message.Contains("restart"),
+            "restore barrier must advise reconnect on this running one-launch LAB without suggesting a server restart");
         ulong epoch=actor.AdminProjectionSession;
         host.OnPeerDisconnected(212,"reconnect fixture");
         net=AuthenticateModClient(host,transport,213,identity,"Tester",Array.Empty<ModRegistrationRecord>(),out bad,
