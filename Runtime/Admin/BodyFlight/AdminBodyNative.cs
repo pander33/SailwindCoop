@@ -13,12 +13,53 @@ namespace SailwindCoop.Runtime
             var hooks=new PatchHookCatalog();
             hooks.Install(typeof(OVRPlayerController),"UpdateController",Type.EmptyTypes,m=>h.Patch(m,
                 prefix:new HarmonyMethod(typeof(AdminBodyNative),nameof(RunNativeController))));
+            hooks.Install(typeof(PlayerClimb),"Update",Type.EmptyTypes,m=>h.Patch(m,
+                prefix:new HarmonyMethod(typeof(AdminBodyNative),nameof(RunNativeClimb))));
+            hooks.Install(typeof(PlayerSwimming),"LateUpdate",Type.EmptyTypes,m=>h.Patch(m,
+                prefix:new HarmonyMethod(typeof(AdminBodyNative),nameof(RunNativeSwim))));
             foreach(string name in new[]{"ObserverTriggerEnter","OnTriggerEnter"})
                 hooks.Install(typeof(PlayerEmbarkerNew),name,new[]{typeof(Collider)},m=>h.Patch(m,
                     prefix:new HarmonyMethod(typeof(AdminBodyNative),nameof(RunNativeEmbark))));
-            Ready=hooks.Installed==hooks.Total&&BoatField!=null&&Embarked!=null&&SmallCol!=null&&FrameDelay!=null;
+            Ready=hooks.Installed==hooks.Total&&BoatField!=null&&Embarked!=null&&SmallCol!=null&&FrameDelay!=null&&
+                ClimbBody?.FieldType==typeof(CharacterController)&&SwimBody?.FieldType==typeof(CharacterController)&&
+                ClimbMotor?.FieldType==typeof(OVRPlayerController)&&FallMomentum?.FieldType==typeof(float)&&
+                Jumping?.FieldType==typeof(bool)&&JumpDuration?.FieldType==typeof(float);
             if(!Ready)throw new InvalidOperationException(hooks.Detail);
         }
+        private static readonly System.Reflection.FieldInfo ClimbBody=AccessTools.Field(typeof(PlayerClimb),"controller");
+        private static readonly System.Reflection.FieldInfo ClimbMotor=AccessTools.Field(typeof(PlayerClimb),"ovrController");
+        private static readonly System.Reflection.FieldInfo FallMomentum=AccessTools.Field(typeof(PlayerClimb),"fallMomentum");
+        private static readonly System.Reflection.FieldInfo Jumping=AccessTools.Field(typeof(PlayerClimb),"jumping");
+        private static readonly System.Reflection.FieldInfo JumpDuration=AccessTools.Field(typeof(PlayerClimb),"jumpDuration");
+        private static readonly System.Reflection.FieldInfo SwimBody=AccessTools.Field(typeof(PlayerSwimming),"charController");
+        internal static bool OwnClimb(PlayerClimb climb,CharacterController cc,OVRPlayerController motor)=>
+            climb!=null&&cc!=null&&motor!=null&&ClimbBody.GetValue(climb) as CharacterController==cc&&ClimbMotor.GetValue(climb) as OVRPlayerController==motor;
+        internal static bool OwnSwim(PlayerSwimming swim,CharacterController cc)=>
+            swim!=null&&cc!=null&&SwimBody.GetValue(swim) as CharacterController==cc;
+        internal static bool SettledClimb(PlayerClimb climb)=>climb!=null&&Jumping.GetValue(climb) is false&&
+            FallMomentum.GetValue(climb) is float momentum&&Mathf.Abs(momentum)<.05f;
+        internal static void ResetClimbMomentum(PlayerClimb climb,OVRPlayerController motor)
+        {
+            if(climb==null||motor==null)return;
+            FallMomentum.SetValue(climb,0f);Jumping.SetValue(climb,false);JumpDuration.SetValue(climb,0f);motor.jumping=false;
+        }
+        // Native PlayerClimb.Update otherwise applies a *second* gravity/jump Move
+        // after OVR.UpdateController is suppressed. All other climb work is own
+        // locomotion tuning, except the camera mirror which must remain live.
+        private static bool RunNativeClimb(PlayerClimb __instance,CharacterController ___controller)
+        {
+            if(CoopBehaviour.Instance?.BodySecondaryMovementLeased(___controller)!=true)return true;
+            if(__instance.camRotMirror!=null&&Refs.ovrCameraRig!=null)
+            {
+                __instance.camRotMirror.localPosition=Refs.ovrCameraRig.localPosition;
+                __instance.camRotMirror.localRotation=Refs.ovrCameraRig.localRotation;
+            }
+            return false;
+        }
+        // Dry-shore flight leases must not simultaneously run the native swimmer's
+        // buoyancy/dive/jump Moves. It resumes untouched on a proven dry landing.
+        private static bool RunNativeSwim(CharacterController ___charController)=>
+            CoopBehaviour.Instance?.BodySecondaryMovementLeased(___charController)!=true;
         private static readonly System.Reflection.FieldInfo BoatField=AccessTools.Field(typeof(PlayerEmbarkerNew),"currentBoat");
         private static readonly System.Reflection.FieldInfo Embarked=AccessTools.Field(typeof(PlayerEmbarkerNew),"embarked");
         private static readonly System.Reflection.FieldInfo SmallCol=AccessTools.Field(typeof(PlayerEmbarkerNew),"currentSmallCol");
@@ -41,6 +82,8 @@ namespace SailwindCoop.Runtime
     {
         internal CharacterController Body;
         internal OVRPlayerController Motor;
+        internal PlayerClimb Climb;
+        internal PlayerSwimming Swim;
         internal Collider Floor;
         internal PlayerEmbarkerNew Embark;
         private PlayerEmbarkerNewObserverCol _observerProbe;
@@ -50,15 +93,37 @@ namespace SailwindCoop.Runtime
         internal Vector3 RootReal, FloorLocal;
         internal Quaternion Rotation;
         internal int Scene;
-        private UnityEngine.SceneManagement.Scene _playScene, _bodyScene; private bool _heldMotor;
+        private UnityEngine.SceneManagement.Scene _playScene, _bodyScene;
+        private OVRPlayerController _heldMotor;
+        private PlayerClimb _heldClimb;
+        private PlayerSwimming _heldSwim;
+        internal bool MoversEnabled=>Climb!=null&&Climb.enabled&&Swim!=null&&Swim.enabled;
         internal bool OldBodyGone => Body==null || !_bodyScene.IsValid() || !_bodyScene.isLoaded || !_playScene.IsValid() || !_playScene.isLoaded;
         internal void HoldNativeMotor()
         {
             if(OldBodyGone)return;
             if(Motor==null&&Refs.ovrController!=null&&Refs.ovrController.transform==Body.transform)Motor=Refs.ovrController;
-            if(Motor!=null&&Motor.enabled){Motor.enabled=false;_heldMotor=true;}
+            if(Motor!=null&&Motor.enabled){Motor.enabled=false;_heldMotor=Motor;}
+            // On a blocked return even plugin destruction/unpatch must not allow
+            // native secondary gravity or swim movement back into the old avatar.
+            var climb=Climb!=null?Climb:Body.GetComponent<PlayerClimb>();
+            if(!AdminBodyNative.OwnClimb(climb,Body,Motor))
+                foreach(var c in UnityEngine.Object.FindObjectsOfType<PlayerClimb>())
+                    if(AdminBodyNative.OwnClimb(c,Body,Motor)){climb=c;break;}
+            if(AdminBodyNative.OwnClimb(climb,Body,Motor)&&climb.enabled){climb.enabled=false;_heldClimb=climb;}
+            var swim=Swim;
+            if(!AdminBodyNative.OwnSwim(swim,Body))
+                foreach(var s in UnityEngine.Object.FindObjectsOfType<PlayerSwimming>())
+                    if(AdminBodyNative.OwnSwim(s,Body)){swim=s;break;}
+            if(AdminBodyNative.OwnSwim(swim,Body)&&swim.enabled){swim.enabled=false;_heldSwim=swim;}
         }
-        internal void ReleaseHeldMotor(){if(_heldMotor&&Motor!=null&&!Motor.enabled)Motor.enabled=true;_heldMotor=false;}
+        internal void ReleaseHeldMotor()
+        {
+            if(_heldMotor!=null&&!_heldMotor.enabled)_heldMotor.enabled=true;
+            if(_heldClimb!=null&&!_heldClimb.enabled)_heldClimb.enabled=true;
+            if(_heldSwim!=null&&!_heldSwim.enabled)_heldSwim.enabled=true;
+            _heldMotor=null;_heldClimb=null;_heldSwim=null;
+        }
         private readonly Collider[] _overlap=new Collider[32];
         private readonly Collider[] _embarkOverlaps=new Collider[96];
         private readonly RaycastHit[] _hits=new RaycastHit[20];
@@ -72,6 +137,12 @@ namespace SailwindCoop.Runtime
                 GameState.currentBoat!=null||cc.transform!=motor.transform||Vector3.Angle(cc.transform.up,Vector3.up)>1||
                 !InputScopePatches.CanObserveWithoutReleasingHands())return false;
             var a=new AdminBodyShoreAnchor{Body=cc,Motor=motor,Rotation=cc.transform.rotation,Scene=cc.gameObject.scene.handle};
+            foreach(var climb in UnityEngine.Object.FindObjectsOfType<PlayerClimb>())
+                if(AdminBodyNative.OwnClimb(climb,cc,motor)){if(a.Climb!=null)return false;a.Climb=climb;}
+            foreach(var swim in UnityEngine.Object.FindObjectsOfType<PlayerSwimming>())
+                if(AdminBodyNative.OwnSwim(swim,cc)){if(a.Swim!=null)return false;a.Swim=swim;}
+            if(!a.MoversEnabled||!AdminBodyNative.SettledClimb(a.Climb)||PlayerSwimming.swimming||
+                PlayerSwimming.observerSwimming||PlayerSwimming.inShallowWater)return false;
             a._playScene=UnityEngine.SceneManagement.SceneManager.GetActiveScene();a._bodyScene=cc.gameObject.scene;
             a.Embark=UnityEngine.Object.FindObjectOfType<PlayerEmbarkerNew>();
             if(a.Embark==null||Refs.observerMirror==null)return false;
@@ -98,7 +169,8 @@ namespace SailwindCoop.Runtime
             Body.transform.parent!=null&&_observer.parent!=null&&AdminBodyRecoveryGate.BothOnOriginalShore(_shoreFrame.GetInstanceID(),
                 Body.transform.parent.GetInstanceID(),_observer.parent.GetInstanceID())&&GameState.currentBoat==null&&AdminBodyNative.IsClearShore(Embark,_embarkShadow);
         internal bool SameBody => SameShoreFrame && Body!=null && Motor!=null && Body==Refs.charController && Motor==Refs.ovrController &&
-            Body.gameObject.scene.handle==Scene && Body.gameObject.activeInHierarchy;
+            Body.gameObject.scene.handle==Scene && Body.gameObject.activeInHierarchy&&
+            AdminBodyNative.OwnClimb(Climb,Body,Motor)&&AdminBodyNative.OwnSwim(Swim,Body);
         internal bool Restore()
         {
             if(!SameBody||!CoordSpace.Ready)return false;
@@ -111,6 +183,7 @@ namespace SailwindCoop.Runtime
             {
                 Body.transform.SetPositionAndRotation(safe,Rotation);
                 Physics.SyncTransforms(); // only our transform was edited
+                AdminBodyNative.ResetClimbMomentum(Climb,Motor);
                 if(Body.enabled&&Motor.enabled)Motor.Stop();
                 return true;
             }

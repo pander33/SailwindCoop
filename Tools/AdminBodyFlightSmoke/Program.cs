@@ -30,6 +30,14 @@ internal static class Program
             var climb=M(game.MainModule.GetType("PlayerClimb"),"Start").Body.Instructions;
             Check(climb.Any(i=>i.Operand is MethodReference r && r.Name=="set_detectCollisions" && r.DeclaringType.Name=="CharacterController" &&
                 i.Previous.OpCode.Code==Mono.Cecil.Cil.Code.Ldc_I4_0),"real Sailwind initializes native controller incoming collisions=false");
+            var climbType=game.MainModule.GetType("PlayerClimb");var climbMove=M(climbType,"Update");
+            var swimType=game.MainModule.GetType("PlayerSwimming");var swimMove=M(swimType,"LateUpdate");
+            Check(Calls(climbMove,"CharacterController","Move")&&Calls(climbMove,"Vector3","get_down")&&
+                climbMove.Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="fallMomentum"),
+                "native climb applies additional falling motion independently of OVR.UpdateController");
+            Check(climbType.Fields.Any(f=>f.Name=="controller"&&f.FieldType.Name=="CharacterController")&&
+                swimType.Fields.Any(f=>f.Name=="charController"&&f.FieldType.Name=="CharacterController")&&Calls(swimMove,"CharacterController","Move"),
+                "native swim motion has a separate exact local controller binding");
             var embark=game.MainModule.GetType("PlayerEmbarkerNew");
             Check(new[]{"ObserverTriggerEnter","OnTriggerEnter"}.All(n=>M(embark,n).Parameters.Single().ParameterType.FullName=="UnityEngine.Collider")&&
                 embark.Fields.Any(f=>f.Name=="embarked"&&f.FieldType.MetadataType==MetadataType.Boolean)&&embark.Fields.Any(f=>f.Name=="currentBoat"&&!f.FieldType.IsValueType),
@@ -53,6 +61,11 @@ internal static class Program
             !SailwindCoop.Runtime.AdminBodyRecoveryGate.PassiveShoreFrame(residualBoat,residualBoat,false,true,0)&&
             !SailwindCoop.Runtime.AdminBodyRecoveryGate.PassiveShoreFrame(residualBoat,residualBoat,false,false,1),
             "unchanged residual shadow allowed only with unembarked, no small trigger and settled native transition");
+        int bodyLease=23,otherBody=24;
+        Check(SailwindCoop.Runtime.AdminBodyRecoveryGate.NativeMoverOwned(true,bodyLease,bodyLease)&&
+            !SailwindCoop.Runtime.AdminBodyRecoveryGate.NativeMoverOwned(false,bodyLease,bodyLease)&&
+            !SailwindCoop.Runtime.AdminBodyRecoveryGate.NativeMoverOwned(true,bodyLease,otherBody)&&
+            !SailwindCoop.Runtime.AdminBodyRecoveryGate.NativeMoverOwned(true,0,0),"only exact leased avatar suppresses native secondary movement");
         var ackGate=new SailwindCoop.Runtime.AdminBodyRecoveryGate();
         Check(!ackGate.RequiresReleaseAck,"no attempted Apply needs no release receipt");
         foreach(string outcome in new[]{"Unknown","Pending","Partial","Failed","Denied","Conflict","lost reply","send threw after queuing"})
@@ -77,6 +90,14 @@ internal static class Program
             var types=a.MainModule.Types;var body=types.Single(t=>t.Name=="AdminBodyController");var anchor=types.Single(t=>t.Name=="AdminBodyShoreAnchor");
             var coop=types.Single(t=>t.Name=="CoopBehaviour");var ps=types.Single(t=>t.Name=="PlayerSync");var ui=types.Single(t=>t.Name=="GameMenuUI");
             Check(Calls(M(body,"Tick"),"CharacterController","Move"),"collision flight physically moves only the character");
+            var native=types.Single(t=>t.Name=="AdminBodyNative");
+            Check(Calls(M(native,"RunNativeClimb"),"CoopBehaviour","BodySecondaryMovementLeased")&&
+                Calls(M(native,"RunNativeSwim"),"CoopBehaviour","BodySecondaryMovementLeased")&&
+                Calls(M(native,"RunNativeClimb"),"Transform","set_localRotation")&&Calls(M(native,"RunNativeClimb"),"Transform","set_localPosition"),
+                "exact native secondary mover fence preserves the local camera mirror");
+            Check(Calls(M(body,"Tick"),"AdminBodyNative","ResetClimbMomentum")&&Calls(M(anchor,"Restore"),"AdminBodyNative","ResetClimbMomentum")&&
+                Calls(M(anchor,"HoldNativeMotor"),"Behaviour","set_enabled")&&Calls(M(anchor,"ReleaseHeldMotor"),"Behaviour","set_enabled"),
+                "lease entry/safe landing reset private native momentum; blocked teardown holds every native mover");
             Check(Calls(M(body,"Tick"),"Transform","set_position"),"noclip moves owned body rather than a detached camera");
             Check(!Calls(M(anchor,"Capture"),"CharacterController","get_detectCollisions")&&
                 Calls(M(anchor,"Capture"),"CharacterController","get_isGrounded")&&Calls(M(anchor,"Capture"),"AdminBodyShoreAnchor","TrySurface"),

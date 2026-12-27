@@ -28,6 +28,8 @@ namespace SailwindCoop.Runtime
         // Set this BEFORE attempting the send; only the exact authenticated cleanup ACK retires it.
         internal void ApplyAttempted()=>_applyAttempted=true;
         internal void AcceptReleaseAck()=>_releaseAcknowledged=true;
+        internal static bool NativeMoverOwned(bool leased,int captured,int callback)=>
+            leased&&captured!=0&&captured==callback;
         internal static bool PassiveShoreFrame(object capturedBoat,object observedBoat,bool embarked,bool smallTrigger,int frameDelay)=>
             ReferenceEquals(capturedBoat,observedBoat)&&!embarked&&!smallTrigger&&frameDelay<=0;
         internal static bool BothOnOriginalShore(int shore,int controllerParent,int observerParent)=>shore!=0&&controllerParent==shore&&observerParent==shore;
