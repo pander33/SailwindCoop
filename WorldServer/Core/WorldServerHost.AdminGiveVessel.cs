@@ -95,7 +95,7 @@ namespace SailwindCoop.WorldServer
                 return receipt!=null&&receipt.StartsWith("spawn/",StringComparison.Ordinal)?
                     new AdminWorkbenchReply(AdminWorkbenchCode.Applied,SpawnReceiptMessage(receipt)):
                     new AdminWorkbenchReply(AdminWorkbenchCode.Unknown,"No retained receipt. Do not retry blindly.");
-            },minRole:AdminWorkbenchRole.Operator);
+            },minRole:AdminWorkbenchRole.Operator,receiptOnly:true);
         }
     }
 }

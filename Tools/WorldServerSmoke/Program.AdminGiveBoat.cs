@@ -16,9 +16,48 @@ internal static partial class Program
         var admin=IdentityCrypto.GenerateIdentity();var compatible=IdentityCrypto.GenerateIdentity();var recipient=IdentityCrypto.GenerateIdentity();
         cfg.AdminIds.Add(admin.PlayerId.ToString("N"));
         var wire=new ModApiSmokeTransport();
-        Guid given=Guid.Empty, panelGiven=Guid.Empty, panelRun=Guid.Empty,panelOp=Guid.Empty;
+        Guid given=Guid.Empty, panelGiven=Guid.Empty, panelRun=Guid.Empty,panelOp=Guid.Empty,gameRun=Guid.Empty,gameOp=Guid.Empty;
         int expectedCount=0;
+        var logs=new List<string>();
         var host=new WorldServerHost(world,wire,cfg,prelockedCheckpoints:null,standardStandaloneWorlds:true);
+        host.LogSink=logs.Add;
+        WorldClientSession Join(uint sid,ClientIdentity who)
+        {
+            var db=host.Database;
+            if(!db.Players.TryGetValue(who.PlayerId,out var p))p=host.Economy.EnsurePlayerCreated(who.PlayerId,"Sailor","",1000L);
+            p.HasCompletedInitialSpawn=true;p.SupportKind=SupportAnchorKind.Shore;
+            if(p.PlayerId!=recipient.PlayerId)p.SupportPos=new Vector3(15,9,6);
+            void Finish()
+            {
+                BubbleControlEnvelopeMsg Received(ScopedAuthorityOp op)=>wire.Sent.Where(x=>x.SessionId==sid).Select(x=>x.Msg)
+                    .OfType<BubbleControlEnvelopeMsg>().Last(e=>e.SubType==(ushort)op);
+                Assert(ScopedAuthorityWire.TryKey(Received(ScopedAuthorityOp.JoinBegin),out var join),"signed gift join baseline");
+                ScopedSceneReady(host,join);
+                Assert(ScopedAuthorityWire.TryFence(Received(ScopedAuthorityOp.JoinFence),out var fence),"signed gift join fence");
+                ScopedSend(host,sid,ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied,fence));
+            }
+            AuthenticateModClient(host,wire,sid,who,"Sailor",Array.Empty<ModRegistrationRecord>(),out var denied,
+                gameVersion:"1.0.7",coreFeatures:ScopedTestFeatures|HelloExtClientFeatures.DedicatedCaulkV1|
+                HelloExtClientFeatures.NativeConsumptionV1|HelloExtClientFeatures.AtomicNativeWaterV1|
+                HelloExtClientFeatures.ExactMoneyOffers|HelloExtClientFeatures.HandTransfersV1|HelloExtClientFeatures.ScopedItemStreamsV1,
+                nativeCaulkCatalog:NativeCaulkCatalog.ContractDigest,nativeDomains:NativeDomainContract.All,
+                configureSignedHello:(h,o)=>{h.AdminWorkbenchV1=o.AdminWorkbenchV1;h.SupportsInteractiveSpawn=true;
+                    h.CompleteNativeConsumption=o.CompleteNativeConsumption;h.DeckCharts=o.DeckCharts;h.NativeWaterReceiptV3=o.NativeWaterReceiptV3;h.StampedBoatState=o.StampedBoatState;},
+                finishScopedBootstrap:Finish);
+            Assert(!denied,"signed gift fixture accepted "+sid+" / "+string.Join(";",wire.Disconnects.Where(d=>d.SessionId==sid).Select(d=>d.Reason+": "+d.Detail)));
+            var s=host.SessionsByIdInternal[sid];
+            Assert(s.Stage==PeerJoinStage.Playing&&s.ScopedGrantSent,"signed gift peer live");
+            return s;
+        }
+        AdminWorkbenchReply Request(WorldClientSession s,AdminWorkbenchRequest req)
+        {
+            req.RequestId=Guid.NewGuid();wire.Sent.Clear();s.AdminWorkbenchBudgetCount=0;
+            SendModWireMsg(host,s.SessionId,AdminWorkbenchWire.PackRequest(req));
+            foreach(var m in wire.Sent.Select(x=>x.Msg).OfType<WorldAdminEnvelopeMsg>())
+                if(AdminWorkbenchWire.TryReadReply(m,out var r)&&r.RequestId==req.RequestId)return r;
+            throw new Exception("No reply: "+req.Phase+" "+req.ActionId);
+        }
+
         try
         {
             var db=host.Database;
@@ -28,41 +67,6 @@ internal static partial class Program
             var crew=db.Crews[target.CrewId];var balance=(int[])target.Currencies.Clone();var treasury=(int[])crew.Treasury.Clone();
             var oldBoats=db.Vessels.Values.Select(v=>(v.VesselId,v.BoatIndex,v.PrefabIndex,v.RealPos,v.Generation,v.OwnerCrewId,v.OriginalOwnerPlayerId)).ToArray();
             int port=host.Ports.GetAllPorts().First(p=>host.Ports.HasSurveyedAnchorage(p.PortIndex)).PortIndex;
-            WorldClientSession Join(uint sid,ClientIdentity who)
-            {
-                if(!db.Players.TryGetValue(who.PlayerId,out var p))p=host.Economy.EnsurePlayerCreated(who.PlayerId,"Sailor","",1000L);
-                p.HasCompletedInitialSpawn=true;p.SupportKind=SupportAnchorKind.Shore;
-                if(p.PlayerId!=recipient.PlayerId)p.SupportPos=new Vector3(15,9,6);
-                void Finish()
-                {
-                    BubbleControlEnvelopeMsg Received(ScopedAuthorityOp op)=>wire.Sent.Where(x=>x.SessionId==sid).Select(x=>x.Msg)
-                        .OfType<BubbleControlEnvelopeMsg>().Last(e=>e.SubType==(ushort)op);
-                    Assert(ScopedAuthorityWire.TryKey(Received(ScopedAuthorityOp.JoinBegin),out var join),"signed gift join baseline");
-                    ScopedSceneReady(host,join);
-                    Assert(ScopedAuthorityWire.TryFence(Received(ScopedAuthorityOp.JoinFence),out var fence),"signed gift join fence");
-                    ScopedSend(host,sid,ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied,fence));
-                }
-                AuthenticateModClient(host,wire,sid,who,"Sailor",Array.Empty<ModRegistrationRecord>(),out var denied,
-                    gameVersion:"1.0.7",coreFeatures:ScopedTestFeatures|HelloExtClientFeatures.DedicatedCaulkV1|
-                    HelloExtClientFeatures.NativeConsumptionV1|HelloExtClientFeatures.AtomicNativeWaterV1|
-                    HelloExtClientFeatures.ExactMoneyOffers|HelloExtClientFeatures.HandTransfersV1|HelloExtClientFeatures.ScopedItemStreamsV1,
-                    nativeCaulkCatalog:NativeCaulkCatalog.ContractDigest,nativeDomains:NativeDomainContract.All,
-                    configureSignedHello:(h,o)=>{h.AdminWorkbenchV1=o.AdminWorkbenchV1;h.SupportsInteractiveSpawn=true;
-                        h.CompleteNativeConsumption=o.CompleteNativeConsumption;h.DeckCharts=o.DeckCharts;h.NativeWaterReceiptV3=o.NativeWaterReceiptV3;h.StampedBoatState=o.StampedBoatState;},
-                    finishScopedBootstrap:Finish);
-                Assert(!denied,"signed gift fixture accepted "+sid+" / "+string.Join(";",wire.Disconnects.Where(d=>d.SessionId==sid).Select(d=>d.Reason+": "+d.Detail)));
-                var s=host.SessionsByIdInternal[sid];
-                Assert(s.Stage==PeerJoinStage.Playing&&s.ScopedGrantSent,"signed gift peer live");
-                return s;
-            }
-            AdminWorkbenchReply Request(WorldClientSession s,AdminWorkbenchRequest req)
-            {
-                req.RequestId=Guid.NewGuid();wire.Sent.Clear();s.AdminWorkbenchBudgetCount=0;
-                SendModWireMsg(host,s.SessionId,AdminWorkbenchWire.PackRequest(req));
-                foreach(var m in wire.Sent.Select(x=>x.Msg).OfType<WorldAdminEnvelopeMsg>())
-                    if(AdminWorkbenchWire.TryReadReply(m,out var r)&&r.RequestId==req.RequestId)return r;
-                throw new Exception("No reply: "+req.Phase+" "+req.ActionId);
-            }
             var owner=Join(51,admin);var witness=Join(52,compatible);
             var grant=Request(owner,new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Discover});
             Assert(grant.Role==AdminWorkbenchRole.Operator&&!grant.IsLab&&grant.Actions.Contains(AdminGiveVesselWire.GiveAction)
@@ -98,13 +102,18 @@ internal static partial class Program
             Assert(!Catalog().Single(x=>x.PrefabIndex==10).CanGive,"changed stock pin refused");
             host.VesselCatalog.RegisterOrOverride(stock);
             int before=db.Vessels.Count;ulong last=db.LastOperationId;
+            string Audit()=>Request(owner,new AdminWorkbenchRequest{RunId=grant.RunId,Phase=AdminWorkbenchPhase.Query,ActionId="workbench.audit"}).Message;
+            string auditBefore=Audit();var auditLogsBefore=logs.Where(l=>l.Contains("Workbench ")).ToArray();
             var preview=Prepare(NewOp(),target.PlayerId,crew.CrewId,10,port);
             var concurrent=Prepare(NewOp(),target.PlayerId,crew.CrewId,10,port);
+            gameRun=grant.RunId;gameOp=preview.OperationId;
             Assert(preview.Code==AdminWorkbenchCode.Prepared&&concurrent.Code==AdminWorkbenchCode.Prepared&&db.Vessels.Count==before&&db.LastOperationId==last,
                 "selected recipient and port preview has no side effects");
             Assert(Apply(preview).Code==AdminWorkbenchCode.Applied&&db.Vessels.Count==before+1,"gift commits one new hull");
             Assert(Apply(preview).Code==AdminWorkbenchCode.Applied&&db.Vessels.Count==before+1,"duplicate Apply returns same receipt");
             Assert(Apply(concurrent).Code==AdminWorkbenchCode.Conflict&&db.Vessels.Count==before+1,"another preview cannot steal now occupied berth");
+            Assert(Audit()==auditBefore&&logs.Where(l=>l.Contains("Workbench ")).SequenceEqual(auditLogsBefore),"gift must not append workbench operation history or duplicate it into normal logs");
+            Assert(Request(owner,new AdminWorkbenchRequest{RunId=gameRun,OperationId=gameOp,ActionId=AdminGiveVesselWire.GiveAction,Phase=AdminWorkbenchPhase.Status}).Code==AdminWorkbenchCode.Applied,"native gift operation status retains technical receipt");
             var newBoat=db.Vessels.Values.Single(v=>!oldBoats.Any(old=>old.VesselId==v.VesselId));given=newBoat.VesselId;
             Assert(newBoat.OriginalOwnerPlayerId==target.PlayerId&&newBoat.OwnerCrewId==crew.CrewId&&newBoat.PrefabIndex==10&&
                 newBoat.BoatIndex>=WorldDatabase.FirstClonedBoatIndex&&newBoat.AnchorSet,"exact new anchored gift assigned to selected crew");
@@ -160,10 +169,15 @@ internal static partial class Program
             expectedCount=db.Vessels.Count;
         }
         finally{host.SimulateCrashDispose();}
-        using(var reopened=new WorldServerHost(world,new NullTransport(),cfg,prelockedCheckpoints:null,standardStandaloneWorlds:true))
+        wire=new ModApiSmokeTransport();
+        using(var reopened=new WorldServerHost(world,wire,cfg,prelockedCheckpoints:null,standardStandaloneWorlds:true))
         {
             Assert(reopened.Database.Vessels.Count==expectedCount&&reopened.Database.Vessels[given].OriginalOwnerPlayerId==recipient.PlayerId&&
                 reopened.Database.Vessels[panelGiven].OriginalOwnerPlayerId==recipient.PlayerId,"restart retains exactly both gifted hulls");
+            host=reopened;var rejoined=Join(54,admin);
+            var newGrant=Request(rejoined,new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Discover});
+            var gameStatus=Request(rejoined,new AdminWorkbenchRequest{RunId=gameRun,OperationId=gameOp,ActionId=AdminGiveVesselWire.GiveAction,Phase=AdminWorkbenchPhase.Status});
+            Assert(newGrant.RunId!=gameRun&&gameStatus.RunId==newGrant.RunId&&gameStatus.Code==AdminWorkbenchCode.Applied,"signed game lost ACK status resolves exact durable prior-run gift after restart");
             var status=reopened.RunPanelRpc(new Row{["version"]=1,["entity"]="workbench",["mode"]="operation",
                 ["runId"]=panelRun.ToString("N"),["operationId"]=panelOp.ToString("N")});
             Assert((string)status["code"]=="applied"&&(string)status["runId"]==panelRun.ToString("N")&&
