@@ -532,6 +532,7 @@ namespace SailwindCoop.WorldServer
                 ModApi.ScopeAuthority = ModAuthorityFor;
                 Economy.FenceModOperations = Checkpoints.FenceModWorldOperations;
                 Economy.FenceDiceMatches = Checkpoints.FenceDiceMatches;
+                Economy.FenceAdminWallet = db => Checkpoints.FenceOptionalFeature(db, DurableWorldFeatures.AdminWalletV1);
                 Economy.DiceLog = EmitLog;
                 ModRouter = new ModApiRouter(_transport, PluginHost)
                 {

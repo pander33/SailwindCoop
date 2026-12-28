@@ -1678,7 +1678,14 @@ namespace SailwindCoop.WorldServer
                     ApplyAdminPlayerEvacuate(br);
                     break;
                 case CrewMutationSubOp.AdminWallet:
+                    // Keep the released unmarked 64 reducer readable.
                     ApplyAdminWallet(br);
+                    break;
+                case CrewMutationSubOp.AdminWalletFenced:
+                    if(!_db.IsDurableCommandWorld||(_db.RequiredDurableFeatures&DurableWorldFeatures.AtomicIntentV1)!=0)
+                        throw new InvalidDataException("Invalid fenced admin wallet world.");
+                    ApplyAdminWallet(br);
+                    _db.Sidecars[DurableWorldLayout.FeatureSidecar]=DurableWorldLayout.Encode(_db.RequiredDurableFeatures|DurableWorldFeatures.AdminWalletV1);
                     break;
                 case CrewMutationSubOp.AdminPlayerPurge:
                     ApplyAdminPlayerPurge(br);

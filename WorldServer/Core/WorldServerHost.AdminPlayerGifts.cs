@@ -107,8 +107,6 @@ namespace SailwindCoop.WorldServer
                     return Refuse(AdminWorkbenchCode.Conflict,"Player no longer exists.");
                 if(Database.RequiresNativeLampSockets)
                     return Refuse(AdminWorkbenchCode.Conflict,"Native lamp layout: existing admin mutation unavailable.");
-                if(action=="wallet"&&!RosterReceiptRoom())
-                    return Refuse(AdminWorkbenchCode.Conflict,"Technical receipt capacity exhausted.");
                 // Derive the durable operation from the authenticated OPERATOR.
                 // The spawn ledger's historical Actor field denotes the beneficiary.
                 // This preserves the existing replay schema and separates the two identities.
