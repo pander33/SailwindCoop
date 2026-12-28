@@ -568,7 +568,7 @@ By default (or when `--config <file>` is passed), `server.config.json`, `logs/` 
 
 Inside `WorldDirectory`:
 
-- `world.lock` — single-process lock (`FileShare.Read`, writing `pid=<pid>;utc=<timestamp>`) preventing two server instances from corrupting the same world while remaining readable for diagnostics.
+- `world.lock` — single-process lock (writing `pid=<pid>;utc=<timestamp>`) preventing two server instances from corrupting the same world. On Windows it stays readable for diagnostics; on Linux and macOS other .NET programs, including the web panel, see only that the world is in use.
 - `template.save` (or `template.pro6.save` after the profile-format upgrade): neutral or imported world template sent on client cache miss. Never rename or copy one over the other.
 - `operations/*.journal` — binary write-ahead log for durable economy/world operations.
 - `current.manifest` / `previous.manifest` — atomic checkpoint manifest pointers.

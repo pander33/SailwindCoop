@@ -137,7 +137,7 @@ footer{margin-bottom:0}
 <path d="M91 23Q68 48 69 76Q81 71 91 80Z M100 22Q122 41 125 71Q108 71 100 80Z M135 39L154 75Q141 71 135 76Z M78 41L49 78L63 75Z" fill="#f1ddb0" stroke-width="1.6"/>
 <path d="M87 31Q73 52 72 71M103 29Q119 51 121 68M104 35Q115 53 118 65M89 66L73 72M89 69L78 72M89 72L84 73M102 71L116 66M102 74L119 68M138 51L149 72M57 74L66 62M25 42q6-2 10 3 2-6 10-7M154 24q5 0 7 4 3-5 10-4"/>
 <path d="M5 95l29-1 8-2 17 4h81l14-4 14 2h27M20 99h56m7 1h34m9-1h52M54 103h38m7 1h45M27 89h13m121 0h19"/></svg><h1 id="sailwind-co-op-player-guide">Sailwind Co-op <span>Player Guide</span></h1>
-<p>This guide is for the 0.20.0 Dedicated development build. It explains what changes when you sail with other players.</p>
+<p>This guide is for SailwindCoop 0.20.0. It explains what changes when you sail with other players.</p>
 <p>A Dedicated server, or the game of the player who hosts, runs the world and keeps your character
 progress. Use Sailwind <strong>1.0.7</strong> and matching SailwindCoop client and server
 builds. Update the server, host and all guests together. Previous Open World profiles are not migrated. Keep their files
@@ -145,7 +145,7 @@ separately and start in a new directory, or restore a compatible Dedicated backu
 </section>
 <section><h2 id="start-here"><span>Chapter I</span>Start Here<i class="ornament"><svg viewBox="0 0 70 26" aria-hidden="true" fill="currentColor"><path d="M35 0l2 9 10 3-10 2-2 10-2-10-10-2 10-3z"/><path stroke="currentColor" fill="none" d="M1 11q5-4 10 0t10 0M1 15q5-4 10 0t10 0M49 11q5-4 10 0t10 0M49 15q5-4 10 0t10 0"/></svg></i></h2>
 <ol>
-<li>Get the matching build from the server operator, plus the address and passcode if the server is
+<li>Get the same version as the server or host, plus the address and passcode if the server is
 not listed on the <strong>Co-op</strong> page.
 The client and server need matching SailwindCoop <strong>0.20.0</strong> builds, Sailwind <strong>1.0.7</strong>
 and a matching world profile.</li>
@@ -160,6 +160,9 @@ choose <strong>Co-op -&gt; Disconnect</strong>. Rejoin with the same client iden
 in a free belt slot (if your belt is full on join, free a slot and rejoin, or read the same pages
 under <strong>Escape -&gt; Co-op -&gt; Help</strong>). Scroll the mouse wheel to turn pages, right-click to roll or
 unroll the scroll, and middle-click while open to open this full guide in your browser.</p>
+<p>If you lose your <strong>HeraldChat</strong> scroll, free a belt slot and choose <strong>Escape -&gt; Co-op -&gt; Recover Herald Scroll</strong>.
+This option appears in worlds that support recovery and issue the scroll as a starter item.
+You can request a replacement only when you have no Herald Scroll in your hand or on your belt.</p>
 <p><strong>Before joining another team:</strong> finish any solo deliveries you want to keep. Joining another team
 cancels your solo missions and removes their mission cargo.</p>
 </section>
@@ -182,7 +185,7 @@ cancels your solo missions and removes their mission cargo.</p>
 </tr>
 </tbody>
 </table>
-<p>Classic 0.14.x clients cannot join this Dedicated build. Keep old Classic saves separate.
+<p>Classic 0.14.x clients cannot join 0.20.0 worlds. Keep old Classic saves separate.
 You can use your group's own server or a public one from the <strong>Co-op</strong> page. A public server is run
 by its operator: it may be offline, require a passcode or run a different build.</p>
 </section>
@@ -207,6 +210,9 @@ repository; only those that answer are shown. To turn the list off, set
 <code>Network.PublicServers = false</code> in <code>BepInEx/config/com.sailwind.coop.cfg</code>.</li>
 <li>Select <strong>Settings</strong> on the Co-op page to open <strong>Co-op Settings</strong> (<strong>General</strong>, <strong>Audio</strong>,
 <strong>Voice</strong>, <strong>Controls</strong>). These settings are also available in the pause menu under <strong>Co-op -&gt; Settings</strong>.</li>
+<li><strong>Player names</strong> on the <strong>General</strong> tab shows the names of other players over their heads, also
+through walls and decks. Names are fully visible up to 40 m and fade out by 500 m. It is off by
+default and changes only your own screen (<code>Coop.ShowPlayerNames</code>).</li>
 <li>The Co-op page keeps your last server on top as <strong>Join again</strong>; all other servers and friends are
 under <strong>Servers</strong>. Turn the pages of a long list with <strong>&lt; Prev</strong> / <strong>Next &gt;</strong> or the mouse wheel.</li>
 <li>Press <strong>F8</strong> (the <strong>Co-op menu</strong> key) to open the <strong>Sailwind Co-op</strong> window for joining again,
@@ -705,6 +711,13 @@ a dishonest server.</p>
 <ul>
 <li>Missing mods and safely updatable differing mods can be downloaded; a differing mod that cannot
 be updated in place is reported as <code>(update it yourself)</code>.</li>
+<li>With <strong>Dizzy Mod Synchronizer</strong>, versions downloaded from a server survive the next <strong>Play</strong>. The
+synchronizer first puts its own version back, then the mod restores the server's one while the
+game starts. To go back to your own version, pick another version of that mod in the
+synchronizer, or delete <code>BepInEx/cache/SailwindCoop/modsync-overrides</code> in the pack.</li>
+<li>When a mod pack lives outside the game folder, the co-op profile (player identity, avatar, known
+servers and hosted worlds) is kept in <code>BepInEx/config</code> of the game folder and shared by all such
+packs. A pack that already had its own profile keeps using it.</li>
 <li>A downloaded folder contains <code>.coop-installed.json</code>, which lists what was installed and from
 which server. Delete the folder to remove the mod.</li>
 <li><code>ModSyncExclude</code> does not override server requirements. It lists optional plugins to skip when comparing mods or

@@ -2,9 +2,9 @@
 
 All notable user-facing changes are documented in this file.
 
-## [Unreleased]
+## [0.20.0] - 2026-12-28
 
-Target version **0.20.0**. Host a world from the game or join a Dedicated server. Use Sailwind **1.0.7** and matching client and server builds (protocol **156**). Update the server, host and all guests together. New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.
+**Everyone must update:** the server, the host and all players. Host a world from the game or join a Dedicated server. Use Sailwind **1.0.7** and matching client and server builds (protocol **156**). Clients of `v0.20.0-beta.1` cannot join and show the same version number, so install this release over them by hand. New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.
 
 - Modded boats can use free native save slots through 9999, including 300–322. Extra embark hulls no longer overwrite the primary hull. New multiplayer clones start at 10000. When an older world is opened, its existing clones move to 10000 and above, so ship mods can use the freed slots. A copy of the world is made first (`<world>.before-clone-slots-…`). Settings that a third-party mod saves by ship number outside the co-op world may need to be set again for a moved ship.
 - **Ships from mods** can be bought on a server at the price their seller shows. **Host this game**, **From Solo...** and the world pack accept a save with modded ships, launch boats, moored lines and anchors. An object that nothing identifies is left out and named in the log; it no longer stops the import. Not checked in the game yet.

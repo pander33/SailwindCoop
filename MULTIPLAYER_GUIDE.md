@@ -1,6 +1,6 @@
 # Sailwind Co-op Player Guide
 
-This guide is for the 0.20.0 Dedicated development build. It explains what changes when you sail with other players.
+This guide is for SailwindCoop 0.20.0. It explains what changes when you sail with other players.
 
 A Dedicated server, or the game of the player who hosts, runs the world and keeps your character
 progress. Use Sailwind **1.0.7** and matching SailwindCoop client and server
@@ -9,7 +9,7 @@ separately and start in a new directory, or restore a compatible Dedicated backu
 
 ## Start Here
 
-1. Get the matching build from the server operator, plus the address and passcode if the server is
+1. Get the same version as the server or host, plus the address and passcode if the server is
    not listed on the **Co-op** page.
    The client and server need matching SailwindCoop **0.20.0** builds (protocol **156**), Sailwind **1.0.7**
    and a matching world profile.
@@ -39,7 +39,7 @@ cancels your solo missions and removes their mission cargo.
 | **Dedicated (available)** | A separate server keeps the world running and saves shared state and character progress. You join it from the game. The server operator supplies a reachable address and the matching build. |
 | **Host from the game (new, still being tested)** | The same world runs inside the owner's game, and only while that game is open. Friends join over LAN, VPN or Steam. See [Hosting From The Game](#hosting-from-the-game). |
 
-Classic 0.14.x clients cannot join this Dedicated build. Keep old Classic saves separate.
+Classic 0.14.x clients cannot join 0.20.0 worlds. Keep old Classic saves separate.
 You can use your group's own server or a public one from the **Co-op** page. A public server is run
 by its operator: it may be offline, require a passcode or run a different build.
 
