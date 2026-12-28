@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.Linq;
 using SailwindCoop.Net;
 
 namespace SailwindCoop.WorldServer
@@ -30,6 +32,31 @@ namespace SailwindCoop.WorldServer
                 session.NextItemTemplatePart = part + 1;
                 session.ItemTemplateParts = parts;
             }
+        }
+
+        /// <summary>Every item some playing client reported. The reason is empty when all of them have the same one.</summary>
+        internal List<(ItemTemplate Item, string BlockedReason)> SharedModItems()
+        {
+            var result = new List<(ItemTemplate Item, string BlockedReason)>();
+            var players = _sessionsByNetId.Values.Where(s => s.Stage == PeerJoinStage.Playing)
+                .OrderBy(s => s.PlayerName, StringComparer.OrdinalIgnoreCase).ThenBy(s => s.NetId).ToArray();
+            var waiting = players.FirstOrDefault(s => s.ItemTemplates == null);
+            foreach (var group in players.Where(s => s.ItemTemplates != null).SelectMany(s => s.ItemTemplates.Values)
+                .GroupBy(item => item.Prefab).OrderBy(g => g.Key))
+            {
+                var item = group.First();
+                // Clients leave out what they have exactly as in the unmodified game.
+                bool vanilla = VanillaItemCatalog.Items.ContainsKey(item.Prefab);
+                var missing = vanilla ? null : players.FirstOrDefault(s => s.ItemTemplates?.ContainsKey(item.Prefab) == false);
+                bool same = group.All(item.SameAs) && (!vanilla || group.Count() == players.Length);
+                result.Add((item,
+                    waiting != null ? "Waiting for " + waiting.PlayerName + "'s item list." :
+                    missing != null ? missing.PlayerName + " does not have this item." :
+                    !same ? "Players have different versions of this item." :
+                    item.SavedId != item.Prefab ? "Saved identity differs from the directory slot." :
+                    item.HasExtras ? "Start state is not known." : ""));
+            }
+            return result;
         }
     }
 }

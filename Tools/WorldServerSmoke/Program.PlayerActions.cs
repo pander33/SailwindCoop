@@ -345,4 +345,74 @@ internal static partial class Program
         SendItemPart(host, 71, ItemTemplateWire.Encode(Array.Empty<ItemTemplate>())[0]);
         Assert(session.ItemTemplates.Count == 0, "a player without mod items reports an empty list");
     }
+
+    private static void TestSharedModItems(string tempRoot)
+    {
+        var cfg = new ServerConfig { WorldId = "player-card-mods", Port = 0, DurableCommandWorld = true, UseRealStarterWorld = false };
+        var transport = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(tempRoot, cfg.WorldId), transport, cfg);
+        var ivan = JoinPlaying(host, transport, 81, "Ivan", out _);
+        var maria = JoinPlaying(host, transport, 82, "Maria", out _);
+        void Report(uint sid, params ItemTemplate[] items) { foreach (byte[] part in ItemTemplateWire.Encode(items)) SendItemPart(host, sid, part); }
+        AdminSpawnCatalogEntry[] Rows() => host.CurrentAdminSpawnCatalog(ivan);
+        AdminSpawnCatalogEntry Find(string key) => Rows().SingleOrDefault(r => r.Key == key);
+        string Reason(int prefab) => Find("mod:item-" + prefab).BlockedReason;
+
+        Report(81, ModItem(25000)); Report(82, ModItem(25000));
+        var row = Find("mod:item-25000");
+        Assert(row.CanSpawn && row.Health == 1f && row.Amount == 2f && row.Category == "mod" && row.Label == "Mod lamp" &&
+            row.Provider == "reported" && row.Proof.StartsWith("reported:") && row.Proof.Length == 41 && row.MaxCount == 10, "an item both players have can be given");
+        string proof = row.Proof;
+        Report(81, ModItem(25000, amount: 5f)); Report(82, ModItem(25000, amount: 5f));
+        Assert(Find("mod:item-25000").Amount == 5f && Find("mod:item-25000").Proof != proof, "new values change the proof");
+
+        Report(82, ModItem(25000, amount: 3f));
+        Assert(Reason(25000) == "Players have different versions of this item.", "different values are blocked");
+        Report(82);
+        Assert(Reason(25000) == "Maria does not have this item.", "a missing item names the player");
+        Report(81, ModItem(25000), ModItem(25001));
+        SendItemPart(host, 82, ItemTemplateWire.Encode(Enumerable.Range(25000, 70).Select(i => ModItem(i)).ToList())[0]);
+        Assert(Reason(25000) == "Waiting for Maria's item list." && Reason(25001) == "Waiting for Maria's item list.", "an incomplete report blocks every reported item");
+
+        var alias = ModItem(25002); alias.SavedId = 7;
+        var extras = ModItem(25003); extras.HasExtras = true;
+        // One item of every kind the server already knows.
+        var hammer = VanillaItemCatalog.Items.Values.First(i => i.Component == "ShipItemHammer");
+        var pipe = VanillaItemCatalog.Items.Values.First(i => i.Component == "ShipItemPipe");
+        var changed = new[]
+        {
+            alias, extras, ModItem(hammer.Prefab, 9f, 8f, "Better hammer"), ModItem(NativeCaulkCatalog.OakumPrefab, 9f, 8f), ModItem(10, 9f, 8f), ModItem(31, 9f, 8f),
+            ModItem(ModConsumable.FirstBox), ModItem(KemyNavigationWire.FirstPrefab, 1f, 0f, "Sextant"),
+        };
+        var before = Rows();
+        Report(81, changed); Report(82, changed);
+        Assert(Reason(25002) == "Saved identity differs from the directory slot." && Reason(25003) == "Start state is not known.", "items that would not be saved the same are blocked");
+        var better = Find("vanilla:item-" + hammer.Prefab);
+        Assert(better.CanSpawn && better.Health == 9f && better.Amount == 8f && better.Label == "Better hammer" && better.Proof.StartsWith("reported:"), "a mod changed a game item for everybody");
+        foreach (int id in new[] { NativeCaulkCatalog.OakumPrefab, 10, 31, ModConsumable.FirstBox })
+            Assert(Rows().Where(r => r.NativeId == id).Select(r => r.Key + r.Health + r.Amount + r.BlockedReason)
+                .SequenceEqual(before.Where(r => r.NativeId == id).Select(r => r.Key + r.Health + r.Amount + r.BlockedReason)), "the server's own rules decide for prefab " + id);
+        Assert(Find("mod:item-" + KemyNavigationWire.FirstPrefab).CanSpawn, "a tool without its adapter is an ordinary mod item");
+        ivan.ModApis = new[] { KemyNavigationWire.ProvenRegistration() };
+        var tool = Find(KemyNavigationWire.Guid + ":native-" + KemyNavigationWire.FirstPrefab);
+        Assert(tool.CanSpawn && tool.Kind == AdminSpawnKind.Item && tool.Label == "Sextant" && Rows().Count(r => r.NativeId == KemyNavigationWire.FirstPrefab) == 1,
+            "the Kemy row takes the reported values");
+        Report(82, changed.Where(i => i.Prefab != KemyNavigationWire.FirstPrefab).ToArray());
+        Assert(!Find(KemyNavigationWire.Guid + ":native-" + KemyNavigationWire.FirstPrefab).CanSpawn, "the Kemy row is blocked when a player lacks it");
+        Report(82);
+        Assert(Find("vanilla:item-" + hammer.Prefab).BlockedReason == "Players have different versions of this item." &&
+            Find("vanilla:item-" + pipe.Prefab).CanSpawn, "a game item only one player has changed is blocked, others are not");
+
+        var content = new WorldContentCatalog { Digest = new byte[32] };
+        content.Prefabs.Add(25000, new WorldContentCatalog.Product { Key = "x", Box = 25000, Unit = 25000, Mod = new WorldContentCatalog.ModPackage {
+            Registration = new ModRegistrationRecord { ModId = 5, ModGuid = "org.test", ModVersion = "1" } } });
+        Report(81, ModItem(25000)); Report(82, ModItem(25000));
+        Assert(!AdminSpawnCatalog.Build(new ItemCatalogService(), host.Database, content, false, false, reported: host.SharedModItems()).Any(r => r.Key == "mod:item-25000"),
+            "a product of a content pack keeps its own row");
+
+        Report(82);
+        host.OnPeerDisconnected(82, "test");
+        Assert(Find("mod:item-25000").CanSpawn, "a player who left no longer counts");
+        Assert(Rows().Select(r => r.Key).Distinct().Count() == Rows().Length, "keys stay unique");
+    }
 }

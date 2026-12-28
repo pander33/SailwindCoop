@@ -27,7 +27,8 @@ namespace SailwindCoop.WorldServer
         // table and the economic labels are not used to authorize creation.
         internal static AdminSpawnCatalogEntry[] Build(ItemCatalogService labels, WorldDatabase db,
             WorldContentCatalog content, bool nativeCaulk, bool nativeCharts, Func<uint,bool> admitted = null, bool nativeMeals = false, ModRegistrationRecord flarePin = null, bool flaresLive = false, bool flaresInstalled = false, bool kemyInstalled = false,
-            IReadOnlyDictionary<int, ItemTemplate> vanilla = null)
+            IReadOnlyDictionary<int, ItemTemplate> vanilla = null,
+            IReadOnlyList<(ItemTemplate Item, string BlockedReason)> reported = null)
         {
             var rows = new List<AdminSpawnCatalogEntry>();
             bool vanillaSource = string.IsNullOrEmpty(labels.OverrideDigestHex);
@@ -113,6 +114,7 @@ namespace SailwindCoop.WorldServer
                         NativeId=id,Kind=AdminSpawnKind.Unsupported,
                         BlockedReason="Exact native map is not an initial-state factory; adapter not yet qualified."
                     });
+            if (reported != null) AddReportedItems(rows, reported, content, vanillaSource);
             rows.Add(new AdminSpawnCatalogEntry { Key="unsupported:scene", Label="Scenery, NPCs and static port objects",
                 Category="scene", Provider="native scene", Version="", Proof="", NativeId=-1, Kind=AdminSpawnKind.Unsupported,
                 BlockedReason="No canonical persistent creation lifecycle; inspection only." });
@@ -149,6 +151,35 @@ namespace SailwindCoop.WorldServer
                         item.HasExtras ? "Start state is not known." :
                         bottle && !nativeMeals ? "Native template contract is not active for this world and peers." : ""
                 });
+            }
+        }
+        // Items the connected clients have and the unmodified game does not, or has with other values.
+        private static void AddReportedItems(List<AdminSpawnCatalogEntry> rows,
+            IReadOnlyList<(ItemTemplate Item, string BlockedReason)> reported, WorldContentCatalog content, bool vanillaSource)
+        {
+            foreach (var (item, reason) in reported)
+            {
+                // The server's own catalogs and native rules know these slots better than a client's prefab.
+                if (content != null && content.Prefabs.ContainsKey(item.Prefab) || ModConsumable.IsPrefab(item.Prefab) ||
+                    rows.Any(r => r.NativeId == item.Prefab && r.Provider == "vanilla")) continue;
+                var row = rows.FirstOrDefault(r => r.NativeId == item.Prefab && (r.Provider == "game" || r.Provider == KemyNavigationWire.Guid));
+                if (row != null && row.Provider == "game" && !vanillaSource) continue;
+                if (row == null)
+                {
+                    rows.RemoveAll(r => r.NativeId == item.Prefab && r.Kind == AdminSpawnKind.Unsupported);
+                    row = new AdminSpawnCatalogEntry
+                    { Key = "mod:item-" + item.Prefab, Category = "mod", Provider = "reported", Version = "", NativeId = item.Prefab };
+                    rows.Add(row);
+                }
+                string name = ShortText(item.Name, 120);
+                row.Label = name.Length > 0 ? name : "Item " + item.Prefab;
+                row.Kind = AdminSpawnKind.Item;
+                row.Health = item.Health;
+                row.Amount = item.Amount;
+                row.Footprint = item.Footprint;
+                row.BlockedReason = reason;
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                    row.Proof = "reported:" + IdentityCrypto.ToHex(sha.ComputeHash(ItemTemplateWire.RowBytes(item))).Substring(0, 32);
             }
         }
         private static string ShortText(string value,int max)

@@ -25,7 +25,7 @@ namespace SailwindCoop.WorldServer
                 AdminWorkbenchRole.Tester);
         }
 
-        private AdminSpawnCatalogEntry[] CurrentAdminSpawnCatalog(WorldClientSession actor)
+        internal AdminSpawnCatalogEntry[] CurrentAdminSpawnCatalog(WorldClientSession actor)
         {
             bool vanillaSource=CatalogOverrides==null||!CatalogOverrides.HasAnyOverride;
             // Do not infer native admission from a client-supplied prefab index or claim in the spawn request.
@@ -42,7 +42,7 @@ namespace SailwindCoop.WorldServer
             bool flaresInstalled=Array.Exists(actor.ModApis??Array.Empty<ModRegistrationRecord>(),r=>r?.ModId==ModConsumable.ModId);
             bool kemyInstalled=Array.Exists(actor.ModApis??Array.Empty<ModRegistrationRecord>(),KemyNavigationWire.Matches);
             var rows=AdminSpawnCatalog.Build(ItemCatalog,Database,_worldContent,caulk,charts,
-                id=>UsesWorldContentCatalog(actor,id)&&_sessionsByNetId.Values.All(p=>UsesWorldContentCatalog(p,id)),meals,flarePin,flaresLive,flaresInstalled,kemyInstalled,VanillaItemCatalog.Items);
+                id=>UsesWorldContentCatalog(actor,id)&&_sessionsByNetId.Values.All(p=>UsesWorldContentCatalog(p,id)),meals,flarePin,flaresLive,flaresInstalled,kemyInstalled,VanillaItemCatalog.Items,SharedModItems());
             // Server plugins may declare another projection source. Never authorize creation of
             // an ID whose ownership collides with that source, even if its display label matches.
             var installed=CapturePluginAtomicRegistry();
