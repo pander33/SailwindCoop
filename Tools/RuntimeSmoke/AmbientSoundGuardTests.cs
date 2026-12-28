@@ -28,10 +28,22 @@ namespace SailwindCoop.RuntimeSmoke
                        AmbientSoundGuardMath.ShouldSkipTimedAudioStep(1f, float.NaN) &&
                        !AmbientSoundGuardMath.ShouldSkipTimedAudioStep(1f, 0.016f), "timed audio step gate");
 
-                assert(AmbientSoundGuardMath.ShouldSkipWinchUpdate(0f) &&
-                       AmbientSoundGuardMath.ShouldSkipWinchUpdate(-0.01f) &&
-                       AmbientSoundGuardMath.ShouldSkipWinchUpdate(float.NaN) &&
-                       !AmbientSoundGuardMath.ShouldSkipWinchUpdate(0.016f), "winch update dt gate");
+                assert(AmbientSoundGuardMath.ShouldSkipWinchUpdate(true, 0f) &&
+                       AmbientSoundGuardMath.ShouldSkipWinchUpdate(true, -0.01f) &&
+                       AmbientSoundGuardMath.ShouldSkipWinchUpdate(true, float.NaN) &&
+                       !AmbientSoundGuardMath.ShouldSkipWinchUpdate(true, 0.016f) &&
+                       !AmbientSoundGuardMath.ShouldSkipWinchUpdate(false, 0f) &&
+                       !AmbientSoundGuardMath.ShouldSkipWinchUpdate(false, float.NaN),
+                    "winch update dt gate must only skip sticky-click divide-by-zero");
+
+                assert(AmbientSoundGuardMath.FadeWaveVolumeInCalmWind(0f, 0.05f, 0.016f, 1f) == 0f,
+                    "calm-wind fade must not unmute fog-muted wave audio below minVolume");
+                float calmStep = AmbientSoundGuardMath.FadeWaveVolumeInCalmWind(0.8f, 0.05f, 0.1f, 2f);
+                assert(calmStep < 0.8f && calmStep > 0.05f, "calm-wind fade decays active wave volume toward minVolume");
+                assert(Math.Abs(AmbientSoundGuardMath.FadeWaveVolumeInCalmWind(0.8f, 0.05f, 5f, 2f) - 0.05f) < 1e-6f,
+                    "calm-wind fade clamps cleanly at minVolume");
+                assert(Math.Abs(AmbientSoundGuardMath.FadeWaveVolumeInCalmWind(float.NaN, 0.05f, 0.016f, 1f) - 0.05f) < 1e-6f,
+                    "calm-wind fade heals NaN volume");
 
                 assert(!AmbientSoundGuardMath.IsWindSpeedSafeForWaveSound(0f, 0f, 0f), "zero wind must be guarded");
                 assert(!AmbientSoundGuardMath.IsWindSpeedSafeForWaveSound(0.001f, 0f, 0f), "near-zero wind must be guarded");
@@ -107,9 +119,11 @@ namespace SailwindCoop.RuntimeSmoke
             {
                 bool sawSleep = false;
 
-                // Normal awake gameplay: never restores.
+                // Normal awake gameplay: never restores, even if another mod disables OutlineEffect.
                 assert(!AmbientSoundGuardMath.ShouldRestoreSleepAudioAfterUpdate(false, false, true, true, ref sawSleep),
                     "awake gameplay should not trigger recovery");
+                assert(!AmbientSoundGuardMath.ShouldRestoreSleepAudioAfterUpdate(false, false, true, false, ref sawSleep),
+                    "third-party OutlineEffect disable outside sleep must not trigger sleep audio recovery");
 
                 // Normal sleep -> vanilla wakes up and re-enables outline: do not override vanilla's 10s fade.
                 assert(!AmbientSoundGuardMath.ShouldRestoreSleepAudioAfterUpdate(true, false, true, false, ref sawSleep),
@@ -177,11 +191,10 @@ namespace SailwindCoop.RuntimeSmoke
                         "EnvironmentSync.OnEnvState must validate and snap poisoned wind snapshots");
 
                     var evacuate = Find("SailwindCoop.Sync.DynamicBoatCloneManager", "EvacuateVesselCore");
-                    var destroyClone = Find("SailwindCoop.Sync.DynamicBoatCloneManager", "DestroyCloneEntry");
                     assert(Calls(evacuate, "ResetAudioMixersIfIdle"),
                         "EvacuateVesselCore must reset audio mixers when clearing sleep/indoors");
-                    assert(Calls(destroyClone, "ReleaseWinchAudioUnder"),
-                        "DestroyCloneEntry must release WinchAudioPlayer slots before destroying a clone");
+                    assert(Calls(evacuate, "ReleaseWinchAudioUnder"),
+                        "EvacuateVesselCore must release WinchAudioPlayer slots for hidden or destroyed vessels");
                 }
             });
         }

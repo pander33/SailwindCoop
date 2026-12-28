@@ -27,8 +27,21 @@ namespace SailwindCoop.Sync
         internal static bool ShouldSkipTimedAudioStep(float timeScale, float deltaTime)
             => !IsFinite(timeScale) || timeScale <= 0f || !IsFinite(deltaTime) || deltaTime <= 0f;
 
-        internal static bool ShouldSkipWinchUpdate(float deltaTime)
-            => !IsFinite(deltaTime) || deltaTime <= 0f;
+        internal static bool ShouldSkipWinchUpdate(bool hasStickyClick, float deltaTime)
+            => hasStickyClick && (!IsFinite(deltaTime) || deltaTime <= 0f);
+
+        internal static float FadeWaveVolumeInCalmWind(
+            float currentVolume, float minVolume, float deltaTime, float volumeDeltaTimeMult)
+        {
+            if (!IsFinite(currentVolume)) return minVolume;
+            if (currentVolume <= minVolume) return currentVolume;
+            float rate = IsFinite(volumeDeltaTimeMult) && volumeDeltaTimeMult > 0f ? volumeDeltaTimeMult : 1f;
+            float t = IsFinite(deltaTime) && deltaTime > 0f ? deltaTime * rate : 0f;
+            if (!IsFinite(t) || t < 0f) t = 0f;
+            else if (t > 1f) t = 1f;
+            float next = currentVolume + (minVolume - currentVolume) * t;
+            return next < minVolume ? minVolume : next;
+        }
 
         internal static bool IsWindSpeedSafeForWaveSound(
             float wx, float wy, float wz,
@@ -120,7 +133,7 @@ namespace SailwindCoop.Sync
                 return false;
             }
 
-            bool needRestore = hasOutline ? !outlineEnabled : sawSleepOrRecovery;
+            bool needRestore = sawSleepOrRecovery && (!hasOutline || !outlineEnabled);
             sawSleepOrRecovery = false;
             return needRestore;
         }

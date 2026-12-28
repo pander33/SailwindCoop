@@ -480,6 +480,8 @@ namespace SailwindCoop.Sync
             bool resetAudioMixers = false;
             if (body != null || walkCol != null)
             {
+                WindSoundPatches.ReleaseWinchAudioUnder(body);
+                WindSoundPatches.ReleaseWinchAudioUnder(walkCol);
                 EvacuateItemsUnderTransform(body, worldParent);
                 EvacuateItemsUnderTransform(walkCol, worldParent);
                 if (GameState.inBed != null && (IsUnderTransform(GameState.inBed, body) || IsUnderTransform(GameState.inBed, walkCol)))
@@ -653,13 +655,11 @@ namespace SailwindCoop.Sync
             }
             if (entry.WalkCol != null)
             {
-                WindSoundPatches.ReleaseWinchAudioUnder(entry.WalkCol.transform);
                 entry.WalkCol.SetActive(false);
                 UnityEngine.Object.Destroy(entry.WalkCol);
             }
             if (entry.Body != null)
             {
-                WindSoundPatches.ReleaseWinchAudioUnder(entry.Body.transform);
                 entry.Body.SetActive(false);
                 UnityEngine.Object.Destroy(entry.Body);
             }

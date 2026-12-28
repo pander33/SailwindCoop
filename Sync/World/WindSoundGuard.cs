@@ -47,6 +47,7 @@ namespace SailwindCoop.Sync
         private static AccessTools.FieldRef<SwimEffects, AudioSource> _swimAudioRef;
         private static AccessTools.FieldRef<GPButtonRopeWinch, AudioSource> _winchAudioRef;
         private static AccessTools.FieldRef<MooringRopeLengthAdjuster, AudioSource> _mooringAudioRef;
+        private static AccessTools.FieldRef<GoPointerButton, GoPointer> _stickyClickedByRef;
 
         public static void Apply(Harmony harmony)
         {
@@ -231,6 +232,7 @@ namespace SailwindCoop.Sync
             try { _swimAudioRef = AccessTools.FieldRefAccess<SwimEffects, AudioSource>("swimAudio"); } catch { _swimAudioRef = null; }
             try { _winchAudioRef = AccessTools.FieldRefAccess<GPButtonRopeWinch, AudioSource>("currentAudio"); } catch { _winchAudioRef = null; }
             try { _mooringAudioRef = AccessTools.FieldRefAccess<MooringRopeLengthAdjuster, AudioSource>("currentAudio"); } catch { _mooringAudioRef = null; }
+            try { _stickyClickedByRef = AccessTools.FieldRefAccess<GoPointerButton, GoPointer>("stickyClickedBy"); } catch { _stickyClickedByRef = null; }
         }
 
         private static void OnAudioConfigurationChanged(bool deviceWasChanged)
@@ -398,10 +400,8 @@ namespace SailwindCoop.Sync
                     ___verticalSpeed = 0f;
                     if (___audio != null)
                     {
-                        float rate = AmbientSoundGuardMath.IsFinite(__instance.volumeDeltaTimeMult)
-                            ? Mathf.Max(0f, __instance.volumeDeltaTimeMult)
-                            : 1f;
-                        ___audio.volume = Mathf.Max(minVol, Mathf.Lerp(___audio.volume, minVol, Mathf.Clamp01(Time.deltaTime * rate)));
+                        ___audio.volume = AmbientSoundGuardMath.FadeWaveVolumeInCalmWind(
+                            ___audio.volume, minVol, Time.deltaTime, __instance.volumeDeltaTimeMult);
                     }
                     return false;
                 }
@@ -464,7 +464,10 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static bool PreWinchUpdate(ref float ___currentInput, ref AudioSource ___currentAudio)
+        private static bool PreWinchUpdate(
+            GPButtonRopeWinch __instance,
+            ref float ___currentInput,
+            ref AudioSource ___currentAudio)
         {
             try
             {
@@ -481,7 +484,8 @@ namespace SailwindCoop.Sync
                     LogWinchBrokenOnce("non-finite winch AudioSource state");
                 }
 
-                if (AmbientSoundGuardMath.ShouldSkipWinchUpdate(Time.deltaTime))
+                bool hasStickyClick = _stickyClickedByRef == null || _stickyClickedByRef(__instance) != null;
+                if (AmbientSoundGuardMath.ShouldSkipWinchUpdate(hasStickyClick, Time.deltaTime))
                     return false;
             }
             catch (Exception error)
@@ -614,28 +618,25 @@ namespace SailwindCoop.Sync
                     }
                 }
 
+                if (_winchAudioRef == null || _mooringAudioRef == null)
+                    return;
+
                 var inUse = new HashSet<AudioSource>();
-                if (_winchAudioRef != null)
+                var winches = UnityEngine.Object.FindObjectsOfType<GPButtonRopeWinch>();
+                for (int i = 0; i < winches.Length; i++)
                 {
-                    var winches = UnityEngine.Object.FindObjectsOfType<GPButtonRopeWinch>();
-                    for (int i = 0; i < winches.Length; i++)
-                    {
-                        var winch = winches[i];
-                        if (winch == null) continue;
-                        var owned = _winchAudioRef(winch);
-                        if (owned != null) inUse.Add(owned);
-                    }
+                    var winch = winches[i];
+                    if (winch == null) continue;
+                    var owned = _winchAudioRef(winch);
+                    if (owned != null) inUse.Add(owned);
                 }
-                if (_mooringAudioRef != null)
+                var adjusters = UnityEngine.Object.FindObjectsOfType<MooringRopeLengthAdjuster>();
+                for (int i = 0; i < adjusters.Length; i++)
                 {
-                    var adjusters = UnityEngine.Object.FindObjectsOfType<MooringRopeLengthAdjuster>();
-                    for (int i = 0; i < adjusters.Length; i++)
-                    {
-                        var adj = adjusters[i];
-                        if (adj == null) continue;
-                        var owned = _mooringAudioRef(adj);
-                        if (owned != null) inUse.Add(owned);
-                    }
+                    var adj = adjusters[i];
+                    if (adj == null) continue;
+                    var owned = _mooringAudioRef(adj);
+                    if (owned != null) inUse.Add(owned);
                 }
 
                 for (int i = 0; i < audios.Length; i++)
