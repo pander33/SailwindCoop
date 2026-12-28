@@ -914,12 +914,21 @@ namespace SailwindCoop.WorldServer
                 string prior = EconomyEngine.FindAdminReceipt(db, op);
                 if (prior != null)
                     return prior == expected ? new Row { ["applied"] = true, ["operationId"] = op, ["world"] = db.WorldId } : AdminError("conflict");
+                Row given = FindGrant(db, op, Field(req, "id"), expected);
+                if (given != null) return given;
             }
 
             var onlinePlayers = BuildOnlinePlayerSet(host);
             bool IsPlayerOnline(Guid pid) => onlinePlayers != null && onlinePlayers.Contains(pid);
 
             Row BuildPlayerRow(PlayerRecord p) => PlayerRow(db, host, p, IsPlayerOnline(p.PlayerId));
+
+            if (mode == "list" && action == "catalog")
+            {
+                if (host == null || isOffline) return AdminError("onlineOnly");
+                return Guid.TryParse(Field(req, "id"), out Guid recipient) && db.Players.TryGetValue(recipient, out PlayerRecord to) && to != null
+                    ? host.PlayerItemCatalog(req, to) : AdminError("invalid");
+            }
 
             if (mode == "list")
             {
@@ -958,6 +967,7 @@ namespace SailwindCoop.WorldServer
                 return AdminError("invalid");
 
             if (action == "wallet") return PlayerWallet(db, host, req, player, mode);
+            if (action == "grant") return isOffline ? AdminError("onlineOnly") : host.PlayerGrant(req, player, mode);
             if (action != "evacuate" && action != "purge") return AdminError("invalid");
             if (action == "purge" && !isOffline) return AdminError("offlineOnly");
 

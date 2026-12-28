@@ -148,13 +148,7 @@ namespace SailwindCoop.WorldServer
                 {
                     // After WAL success, the existing projection queues deliver item IDs to the
                     // proper bubble and joining peers. A receipt means committed, not materialized.
-                    foreach(uint id in receipt.Ids)
-                    {
-                        var item=Database.Items[id];
-                        var spawn=BuildDirectItemSpawnMsg(item,vessel);
-                        spawn.Tick=Database.ServerTick;
-                        PublishScopedPluginItemSpawn(item,vessel,spawn);
-                    }
+                    PublishSpawnedItems(receipt.Ids,vessel);
                 }
                 return SpawnReceiptReply(actor,request,receipt);
             }
@@ -176,6 +170,8 @@ namespace SailwindCoop.WorldServer
             return new AdminWorkbenchReply(AdminWorkbenchCode.Applied,factoryStatus?"Factory creation receipt retained. Initiating action is not recorded; inspect the returned IDs.":"Committed. Projection/terrain still needs observation.",
                 AdminSpawnWire.EncodeIds(receipt.Ids));
         }
+
+        private const string ShoreSpawnReason="Shore spawn requires a supported pose near a known port. Terrain still needs observation.";
 
         private bool TryAdminSpawnAnchor(WorldClientSession actor,out PlayerRecord player,out VesselRecord vessel,
             out Vector3 anchor,out string reason)
@@ -208,7 +204,7 @@ namespace SailwindCoop.WorldServer
             }
             else
             {
-                reason="Shore spawn requires a supported pose near a known port. Terrain still needs observation.";
+                reason=ShoreSpawnReason;
                 if(player.SupportKind!=SupportAnchorKind.Shore||player.SupportVesselId!=Guid.Empty||
                     actor.MirrorPoseVessel!=Guid.Empty||actor.AboardBoatIndex!=0||
                     !WorldPortCatalog.FindNearestPort(anchor,out _,out float distance)||distance>300f||
@@ -228,24 +224,31 @@ namespace SailwindCoop.WorldServer
             crew=record.CrewId;mode=ItemAccessMode.Crew;return true;
         }
 
-        private bool AdminSpawnSpaceClear(AdminSpawnPlan plan)
+        private void PublishSpawnedItems(uint[] ids,VesselRecord vessel)
         {
-            if(plan.Positions.Any(pos=>!EconomyEngine.ValidSpawnPosition(pos)))return false;
+            foreach(uint id in ids)
+            {
+                var item=Database.Items[id];
+                var spawn=BuildDirectItemSpawnMsg(item,vessel);
+                spawn.Tick=Database.ServerTick;
+                PublishScopedPluginItemSpawn(item,vessel,spawn);
+            }
+        }
+
+        private bool AdminSpawnSpaceClear(AdminSpawnPlan plan)
+            =>plan.Positions.All(pos=>EconomyEngine.ValidSpawnPosition(pos)&&!SpawnSlotTaken(plan.Vessel,pos));
+
+        private bool SpawnSlotTaken(Guid vessel,Vector3 pos)
+        {
             // Both the live projection and a pending sale's recoverable preimage
             // occupy placement. A checkpoint may omit an unpaid purchase or restore
             // a sale; an admin must not create over either while trade is unsettled.
-            bool Occupies(ItemRecord item)
-            {
-                if(item==null||item.Placement==ItemPlacementKind.Tombstone||item.VesselId!=plan.Vessel||
-                    item.Placement!=ItemPlacementKind.WorldShore&&item.Placement!=ItemPlacementKind.VesselDeck&&item.Placement!=ItemPlacementKind.Fixture)
-                    return false;
-                foreach(var pos in plan.Positions)
-                    if((item.LocalPos-pos).sqrMagnitude<.64f)return true;
-                return false;
-            }
+            bool Occupies(ItemRecord item)=>item!=null&&item.VesselId==vessel&&
+                (item.Placement==ItemPlacementKind.WorldShore||item.Placement==ItemPlacementKind.VesselDeck||item.Placement==ItemPlacementKind.Fixture)&&
+                (item.LocalPos-pos).sqrMagnitude<.64f;
             foreach(var item in Database.Items.Values)
-                if(Occupies(item)||Occupies(item?.BeforeSale))return false;
-            return true;
+                if(Occupies(item)||Occupies(item?.BeforeSale))return true;
+            return false;
         }
     }
 }

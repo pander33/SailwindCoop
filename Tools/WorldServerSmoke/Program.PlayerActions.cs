@@ -415,4 +415,209 @@ internal static partial class Program
         Assert(Find("mod:item-25000").CanSpawn, "a player who left no longer counts");
         Assert(Rows().Select(r => r.Key).Distinct().Count() == Rows().Length, "keys stay unique");
     }
+
+    private static void TestAdminSpawnLayout()
+    {
+        var at = new Vector3(3, 1.5f, -2);
+        float Flat(Vector3 a, Vector3 b) => new Vector3(a.x - b.x, 0, a.z - b.z).magnitude;
+        bool Apart(Vector3[] all) => all.Select((p, i) => all.Take(i).All(q => (p - q).magnitude >= 0.8f)).All(ok => ok);
+        var deck = AdminSpawnLayout.Find(at, true, 10, 0.4f, _ => false);
+        Assert(deck.Length == 10 && deck.All(p => Flat(p, at) < 1f && p.y > at.y) && Apart(deck), "ten items stay beside the player on a small deck");
+        var first = AdminSpawnLayout.Find(at, true, 4, 0.4f, _ => false);
+        var second = AdminSpawnLayout.Find(at, true, 4, 0.4f, p => first.Any(q => (p - q).magnitude < 0.8f));
+        Assert(second.Length == 4 && Apart(first.Concat(second).ToArray()) && second.All(p => Flat(p, at) < 1f), "a second grant finds other places");
+        Assert(AdminSpawnLayout.Find(at, true, 9, 0.4f, p => first.Contains(p)) == null && AdminSpawnLayout.Find(at, false, 1, 0.4f, _ => true) == null, "no room gives no places");
+        Assert(Flat(AdminSpawnLayout.Find(at, true, 1, 5f, _ => false)[0], at) < 1f, "one large item does not land outside the deck");
+        var shore = AdminSpawnLayout.Find(at, false, 10, 2.5f, _ => false);
+        Assert(shore.Length == 10 && Apart(shore) && shore.All(p => Flat(p, at) >= 1.2f), "ashore the items lie around the player");
+        Assert(AdminSpawnLayout.Find(at, false, 10, 0.4f, _ => false).All(p => Flat(p, at) < 4f), "small items stay close ashore");
+    }
+
+    private sealed class GrantFixture : IDisposable
+    {
+        internal WorldServerHost Host;
+        internal ModApiSmokeTransport Transport = new ModApiSmokeTransport();
+        internal WorldClientSession Session;
+        internal PlayerRecord Player;
+        internal Vector3 Shore = EconomyEngine.MerchantAnchor(0);
+        internal string Folder;
+        internal ServerConfig Config;
+
+        internal GrantFixture(string root, string name, uint sid = 91)
+        {
+            Config = new ServerConfig { WorldId = name, Port = 0, DurableCommandWorld = true, UseRealStarterWorld = false };
+            Folder = Path.Combine(root, name);
+            Host = new WorldServerHost(Folder, Transport, Config);
+            Session = JoinPlaying(Host, Transport, sid, "Ivan", out Player);
+            SendItemPart(Host, sid, ItemTemplateWire.Encode(new[] { ModItem(25000, 0.5f, 7f) })[0]);
+            Stand(Shore);
+        }
+
+        internal void Stand(Vector3 pos)
+        {
+            SendModWireMsg(Host, Session.SessionId, new PlayerStateMsg { NetId = Session.NetId, Frame = CoordFrame.World, Pos = pos, Rot = Quaternion.identity });
+            Host.Tick(Host.ClockMs + 500L);
+        }
+
+        internal VesselRecord Board(Vector3 hull)
+        {
+            var vessel = Host.Database.Vessels.Values.First();
+            var bubble = Host.Clusterer.CurrentBubbles[Session.Routing.BubbleId];
+            vessel.PrefabIndex = 10; vessel.AssignedBubbleId = bubble.BubbleId; vessel.SimState = VesselSimState.Simulated;
+            Session.AboardBoatIndex = vessel.BoatIndex; Session.MirrorPoseVessel = vessel.VesselId; Session.MirrorPoseGeneration = vessel.Generation;
+            Player.SupportKind = SupportAnchorKind.Vessel; Player.SupportVesselId = vessel.VesselId;
+            Session.MirrorPose = Player.SupportPos = hull;
+            return vessel;
+        }
+
+        internal Row Preview(string key, int count = 2, string owner = "personal") => PanelCall(Host, "preview", "grant", Player.PlayerId, Item(key, count, owner));
+        internal Row Apply(Row preview, string op, string key, int count = 2, string owner = "personal")
+            => PanelCall(Host, "apply", "grant", Player.PlayerId, Item(key, count, owner), op, (string)preview["fingerprint"]);
+        internal static Row Item(string key, int count, string owner) => new Row { ["key"] = key, ["count"] = count, ["owner"] = owner };
+        public void Dispose() => Host.Dispose();
+    }
+
+    private static readonly string HammerKey = "vanilla:item-" + VanillaItemCatalog.Items.Values.First(i => i.Component == "ShipItemHammer").Prefab;
+
+    private static uint[] ItemIds(Row reply)
+        => ((System.Collections.IEnumerable)reply["itemIds"]).Cast<object>().Select(Convert.ToUInt32).ToArray();
+
+    private static void TestPlayerGrant(string tempRoot)
+    {
+        using var f = new GrantFixture(tempRoot, "player-card-grant");
+        var db = f.Host.Database;
+        int count = db.Items.Count; uint next = db.NextItemId;
+        var preview = f.Preview(HammerKey);
+        Assert(IsClear(preview) && (string)preview["place"] == "shore" && (string)preview["label"] == "hammer" && Convert.ToInt32(preview["count"]) == 2 &&
+            (string)((Row)preview["player"])["id"] == f.Player.PlayerId.ToString("N") && (string)preview["world"] == db.WorldId, "the preview says what will happen");
+        Assert(db.Items.Count == count && db.NextItemId == next, "the preview changes nothing");
+
+        // The player walks on before the operator confirms.
+        var there = f.Shore + new Vector3(5, 0, 0);
+        f.Stand(there);
+        f.Transport.Sent.Clear();
+        string op = NewOp();
+        var reply = f.Apply(preview, op, HammerKey);
+        Assert(Applied(reply) && Convert.ToInt32(reply["items"]) == 2 && (string)reply["world"] == db.WorldId, "applied: " + ErrorOf(reply));
+        uint[] ids = ItemIds(reply);
+        var hammer = VanillaItemCatalog.Items.Values.First(i => i.Component == "ShipItemHammer");
+        Assert(ids.Length == 2 && db.Items.Count == count + 2 && ids.All(id => db.Items[id] is ItemRecord item && item.PrefabIndex == hammer.Prefab &&
+            item.Health == hammer.Health && item.Amount == hammer.Amount && item.MissionIndex == -1 && item.IsSold && item.OwnerPlayerId == f.Player.PlayerId &&
+            item.Placement == ItemPlacementKind.WorldShore && (item.LocalPos - there).magnitude < 4f), "the items lie beside the player and belong to them");
+        Assert(ids.All(id => f.Transport.Sent.Any(s => s.Msg is SpawnObjectMsg spawn && (uint)spawn.InstanceId == id)), "the items are sent to the players");
+
+        Assert(ErrorOf(PanelCall(f.Host, "apply", "grant", f.Player.PlayerId, GrantFixture.Item(HammerKey, 2, "personal"), op, (string)f.Preview(HammerKey, 3)["fingerprint"])) == "conflict",
+            "one operation cannot stand for another grant");
+        var changed = f.Preview(HammerKey);
+        Assert(ErrorOf(f.Apply(changed, NewOp(), HammerKey, 3)) == "conflict", "the number cannot change after the preview");
+        Assert(ErrorOf(f.Apply(changed, NewOp(), HammerKey, 2, "public")) == "conflict", "the owner cannot change after the preview");
+
+        var mod = f.Preview("mod:item-25000", 1);
+        reply = f.Apply(mod, NewOp(), "mod:item-25000", 1);
+        Assert(Applied(reply) && db.Items[ItemIds(reply)[0]] is ItemRecord lamp && lamp.PrefabIndex == 25000 && lamp.Health == 0.5f && lamp.Amount == 7f, "a mod item has its reported values");
+        reply = f.Apply(f.Preview(HammerKey, 1, "public"), NewOp(), HammerKey, 1, "public");
+        Assert(Applied(reply) && db.Items[ItemIds(reply)[0]].AccessMode == ItemAccessMode.Public, "a public item belongs to nobody");
+
+        // The player leaves and the first reply was lost: the same answer, no second pair.
+        var before = db.Items.Count;
+        f.Host.OnPeerDisconnected(91, "test");
+        reply = f.Apply(preview, op, HammerKey);
+        Assert(Applied(reply) && ItemIds(reply).SequenceEqual(ids) && db.Items.Count == before, "the receipt answers a repeated request");
+        Assert(Applied(PanelCall(f.Host, "operation", "grant", f.Player.PlayerId, null, op)), "the operation can be looked up");
+    }
+
+    private static void TestPlayerGrantBlocked(string tempRoot)
+    {
+        using var f = new GrantFixture(tempRoot, "player-card-grant-blocked");
+        var db = f.Host.Database;
+        f.Player.CrewId = Guid.Empty;
+        Assert(Blocked(f.Preview(HammerKey, 1, "crew"), "noCrew"), "no crew");
+        Assert(ErrorOf(f.Preview(HammerKey, 0)) == "invalid" && ErrorOf(f.Preview(HammerKey, 11)) == "invalid" && ErrorOf(f.Preview(HammerKey, 1, "me")) == "invalid" &&
+            ErrorOf(f.Preview("", 1)) == "invalid", "broken input");
+        var bed = VanillaItemCatalog.Items.Values.First(i => i.Footprint > 1f && i.Footprint <= 2.5f);
+        Assert(Blocked(f.Preview("vanilla:item-" + bed.Prefab, 5), "tooMany") && !Blocked(f.Preview("vanilla:item-" + bed.Prefab, 4), "tooMany"), "large items");
+        var alias = f.Preview("vanilla:item-169", 1);
+        Assert(Blocked(alias, "item") && ((string)alias["reason"]).Contains("282") && Blocked(f.Preview("vanilla:item-9999", 1), "item"), "an item that cannot be given has a reason");
+
+        f.Stand(f.Shore + new Vector3(2000, 0, 0));
+        Assert(Blocked(f.Preview(HammerKey), "farFromPort"), "far from every port");
+        f.Stand(f.Shore);
+        f.Session.MirrorPoseAt -= 10000;
+        Assert(Blocked(f.Preview(HammerKey), "position"), "an old position");
+        f.Stand(f.Shore);
+        Assert(IsClear(f.Preview(HammerKey)), "free again");
+        f.Player.HasCompletedInitialSpawn = false;
+        Assert(Blocked(f.Preview(HammerKey), "position"), "not settled yet");
+        f.Player.HasCompletedInitialSpawn = true;
+
+        var ashore = f.Preview(HammerKey);
+        var vessel = f.Board(new Vector3(12, 0, 0));
+        Assert(ErrorOf(f.Apply(ashore, NewOp(), HammerKey)) == "conflict", "the player boarded a boat after the preview");
+        var deck = f.Preview(HammerKey, 10);
+        Assert(IsClear(deck) && (string)deck["place"] == "deck", "on deck: " + string.Join(",", ((System.Collections.IEnumerable)deck["blocked"]).Cast<object>()));
+        var body = new Vector3(0, 1.55f, 12); // The same point in the frame of the boat's items; see TestAdminEditorDeckFrames.
+        var reply = f.Apply(deck, NewOp(), HammerKey, 10);
+        Assert(Applied(reply) && ItemIds(reply).All(id => db.Items[id] is ItemRecord item && item.Placement == ItemPlacementKind.VesselDeck && item.VesselId == vessel.VesselId &&
+            new Vector3(item.LocalPos.x - body.x, 0, item.LocalPos.z - body.z).magnitude < 1f), "items on deck stay within a metre");
+        Assert(Applied(f.Apply(f.Preview(HammerKey, 2), NewOp(), HammerKey, 2)), "two more places are free");
+        Assert(Blocked(f.Preview(HammerKey, 1), "space"), "a full place is reported");
+
+        f.Host.EnvironmentService.SetPaused(true);
+        var paused = f.Preview(HammerKey);
+        Assert(Blocked(paused, "paused") && !Blocked(paused, "position"), "a paused world");
+        f.Host.EnvironmentService.SetPaused(false);
+        f.Session.AdminBodyFlight = (AdminBodyFlightLease)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(AdminBodyFlightLease));
+        Assert(Blocked(f.Preview(HammerKey), "returnFromAdminFlightFirst"), "the recipient flies as an operator");
+        f.Session.AdminBodyFlight = null;
+        AdminSpawnLedger.Receipt Old(int i) => new AdminSpawnLedger.Receipt { Actor = f.Player.PlayerId, RunId = Guid.NewGuid(), OperationId = Guid.NewGuid(),
+            Fingerprint = new byte[32], Ids = new[] { 1000000u + (uint)i } };
+        byte[] history = db.Sidecars[AdminSpawnLedger.Key];
+        db.Sidecars[AdminSpawnLedger.Key] = AdminSpawnLedger.Append(Enumerable.Range(1, AdminSpawnLedger.MaxBatches - 1).Select(Old).ToList(), Old(0));
+        Assert(Blocked(f.Preview(HammerKey), "history"), "a full history gives nothing more");
+        db.Sidecars[AdminSpawnLedger.Key] = history;
+        Assert(!Blocked(f.Preview(HammerKey), "history") && !Blocked(f.Preview(HammerKey), "world"), "free again after the checks");
+        f.Host.OnPeerDisconnected(91, "test");
+        Assert(Blocked(f.Preview(HammerKey), "offline"), "the player left");
+
+        var old = new ServerConfig { WorldId = "player-card-old-world", Port = 0, UseRealStarterWorld = false };
+        using var oldHost = new WorldServerHost(Path.Combine(tempRoot, old.WorldId), new NullTransport(), old);
+        var someone = AddShorePlayer(oldHost, "Petr", f.Shore);
+        Assert(Blocked(PanelCall(oldHost, "preview", "grant", someone.PlayerId, GrantFixture.Item(HammerKey, 1, "personal")), "world"), "a world without a journal for this");
+    }
+
+    private static void TestPlayerGrantRestart(string tempRoot)
+    {
+        var f = new GrantFixture(tempRoot, "player-card-grant-crash");
+        Assert(f.Host.WriteEmbeddedCheckpoint() != null, "checkpoint before the first grant");
+        string op = NewOp();
+        var preview = f.Preview(HammerKey);
+        var reply = f.Apply(preview, op, HammerKey);
+        Assert(Applied(reply), "applied: " + ErrorOf(reply));
+        uint[] ids = ItemIds(reply);
+        f.Host.SimulateCrashDispose();
+        using var host = new WorldServerHost(f.Folder, new NullTransport(), f.Config);
+        Assert(ids.All(id => host.Database.Items.ContainsKey(id)), "the items survive a crash");
+        reply = PanelCall(host, "apply", "grant", f.Player.PlayerId, GrantFixture.Item(HammerKey, 2, "personal"), op, (string)preview["fingerprint"]);
+        Assert(Applied(reply) && ItemIds(reply).SequenceEqual(ids), "so does the receipt");
+    }
+
+    private static void TestPlayerItemCatalog(string tempRoot)
+    {
+        using var f = new GrantFixture(tempRoot, "player-card-catalog");
+        Row List(params (string Key, object Value)[] fields) => PanelCall(f.Host, "list", "catalog", f.Player.PlayerId, null, null, null, fields);
+        System.Collections.Generic.List<Row> RowsOf(Row reply) => ((System.Collections.IEnumerable)reply["rows"]).Cast<Row>().ToList();
+        var all = List(("limit", 50));
+        Assert((string)all["world"] == f.Host.Database.WorldId && RowsOf(all).Count == 50 && Convert.ToInt32(all["total"]) > 200 && RowsOf(all).All(r => (bool)r["canGive"]), "the list has what can be given");
+        var categories = ((System.Collections.IEnumerable)all["categories"]).Cast<string>().ToArray();
+        Assert(categories.Distinct().Count() == categories.Length && categories.Contains("mod") && categories.Contains("toolsAndSupplies") && !categories.Contains("scene"), "categories");
+        Assert(RowsOf(List(("q", "hamm"))).Any(r => (string)r["key"] == HammerKey && Convert.ToInt32(r["maxCount"]) == 10), "search by name");
+        Assert(RowsOf(List(("q", "25000"))).Single()["key"].Equals("mod:item-25000"), "search by number");
+        Assert(RowsOf(List(("category", "mod"))).Single()["label"].Equals("Mod lamp"), "category");
+        Assert(RowsOf(List(("q", "169"))).All(r => (string)r["key"] != "vanilla:item-169") && RowsOf(List(("q", "169"), ("all", true))).Any(r =>
+            (string)r["key"] == "vanilla:item-169" && !(bool)r["canGive"] && ((string)r["reason"]).Length > 0), "blocked items are listed on request");
+        Assert(RowsOf(List(("offset", 50), ("limit", 50)))[0]["key"] != RowsOf(all)[0]["key"], "paging");
+        Assert(ErrorOf(List(("limit", 51))) == "invalid" && ErrorOf(PanelCall(f.Host, "list", "catalog", Guid.NewGuid(), null)) == "invalid", "broken requests");
+        f.Host.OnPeerDisconnected(91, "test");
+        Assert(RowsOf(List()).Count == 0 && Blocked(List(), "offline"), "nothing can be given to a player who left");
+    }
 }
