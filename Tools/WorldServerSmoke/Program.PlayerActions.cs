@@ -505,6 +505,8 @@ internal static partial class Program
             item.Health == hammer.Health && item.Amount == hammer.Amount && item.MissionIndex == -1 && item.IsSold && item.OwnerPlayerId == f.Player.PlayerId &&
             item.Placement == ItemPlacementKind.WorldShore && (item.LocalPos - there).magnitude < 4f), "the items lie beside the player and belong to them");
         Assert(ids.All(id => f.Transport.Sent.Any(s => s.Msg is SpawnObjectMsg spawn && (uint)spawn.InstanceId == id)), "the items are sent to the players");
+        Assert(f.Transport.Sent.Select(s => s.Msg).OfType<SpawnObjectMsg>().Where(s => ids.Contains((uint)s.InstanceId)).All(s => s.Given && !s.Attached),
+            "a given item is marked, so that a wall instrument falls instead of hanging in the air");
 
         Assert(ErrorOf(PanelCall(f.Host, "apply", "grant", f.Player.PlayerId, GrantFixture.Item(HammerKey, 2, "personal"), op, (string)f.Preview(HammerKey, 3)["fingerprint"])) == "conflict",
             "one operation cannot stand for another grant");

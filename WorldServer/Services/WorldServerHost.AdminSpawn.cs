@@ -230,6 +230,7 @@ namespace SailwindCoop.WorldServer
             {
                 var item=Database.Items[id];
                 var spawn=BuildDirectItemSpawnMsg(item,vessel);
+                spawn.Given=true;
                 spawn.Tick=Database.ServerTick;
                 PublishScopedPluginItemSpawn(item,vessel,spawn);
             }
