@@ -780,6 +780,39 @@ internal static partial class Program
             f.Session.AwaitingPanelLanding&&f.Session.PlayerPoseEpoch!=epoch,"a different explicit operation is allowed once landed");
     }
 
+    private static void TestPlayerGiftDeckWireFrame(string root)
+    {
+        using var f=new GrantFixture(root,"gift-wire-deck-frame");
+        // Captured grounded QAD pose on the actual Dhow10 in Unity QA c2d440ce,
+        // not an arbitrary point chosen for this assertion.
+        var hull=new Vector3(3.47623825f,0.7345581f,-0.864285469f);
+        var vessel=f.Board(hull);
+        Assert(WorldPortCatalog.ConvertHullLocalToBodyLocal(vessel.PrefabIndex,hull,Quaternion.identity,out var body,out _),
+            "surveyed native Dhow hull in body");
+        // This legacy transport fixture does not negotiate native food support;
+        // the qualified hammer uses the identical physical gift projection path.
+        var preview=f.Preview(HammerKey,1);
+        Assert(IsClear(preview)&&SimpleJson.GetString(preview,"place","")=="deck","actual supported deck gift: "+SimpleJson.SerializeObject(preview));
+        f.Transport.Sent.Clear();
+        var result=f.Apply(preview,NewOp(),HammerKey,1);
+        Assert(Applied(result),"gift commits one ID");
+        uint id=ItemIds(result).Single();
+        var item=f.Host.Database.Items[id];
+        var spawn=f.Transport.Sent.Where(s=>s.SessionId==f.Session.SessionId).Select(s=>s.Msg).OfType<SpawnObjectMsg>()
+            .Single(s=>unchecked((uint)s.InstanceId)==id&&s.Given);
+        Assert(item.Placement==ItemPlacementKind.VesselDeck&&item.VesselId==vessel.VesselId&&
+            WorldPortCatalog.ConvertBodyLocalToHullLocal(vessel.PrefabIndex,item.LocalPos,item.LocalRot,out _,out _),
+            "canonical item stays in saveable BODY-local frame");
+        WorldPortCatalog.ConvertBodyLocalToHullLocal(vessel.PrefabIndex,item.LocalPos,item.LocalRot,out var wirePos,out var wireRot);
+        Assert(spawn.Frame==CoordFrame.Boat&&spawn.BoatIndex==vessel.BoatIndex&&
+            (spawn.Pos-wirePos).sqrMagnitude<0.000001f&&spawn.Rot.Equals(wireRot),
+            "Given wire position AND rotation must be HULL-local, never the canonical BODY coordinates");
+        Assert((spawn.Pos-item.LocalPos).sqrMagnitude>1f&&
+            WorldPortCatalog.ConvertHullLocalToBodyLocal(vessel.PrefabIndex,spawn.Pos,spawn.Rot,out var roundtrip,out _)&&
+            (roundtrip-item.LocalPos).sqrMagnitude<0.000001f,
+            "exact published frame maps back to durable body position");
+    }
+
     private static void TestPlayerGrantBlocked(string tempRoot)
     {
         using var f = new GrantFixture(tempRoot, "player-card-grant-blocked");
