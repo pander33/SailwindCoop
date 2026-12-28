@@ -76,6 +76,8 @@ namespace SailwindCoop.Sync
             /// <summary>How many simulated seconds of the leader the two velocities above cover per second.
             /// Kept with them: a body that starts simulating here must not inherit the sleep rate.</summary>
             public float MotionRate = 1f;
+            /// <summary>The leader's rate when the newest pose arrived. A silent server ends the sleep rate, not the pose's speed.</summary>
+            public float StreamRate = 1f;
             public Quaternion LastBodyRot;
             public bool HaveLastRot;
             public Vector3 LastRecvPos;
@@ -420,6 +422,7 @@ namespace SailwindCoop.Sync
                 cb.LastRecvPos = msg.RealPos;
                 cb.LastRecvRot = msg.Rot;
                 cb.LastRecvTick = msg.Tick;
+                cb.StreamRate = Runtime.CoopBehaviour.Instance?.Env?.LeaderPhysicsRate ?? 1f;
                 cb.HaveRecvPose = true;
 
                 if (stationaryKeepalive)
@@ -563,7 +566,7 @@ namespace SailwindCoop.Sync
             // local game time. The host can warp its clock during shared sleep while ours stays normal.
             cb.Velocity = vel / Mathf.Max(Time.timeScale, 0.0001f);
             cb.AngularVelocity = AngularVelocity(cb, bodyRot);
-            cb.MotionRate = Runtime.CoopBehaviour.Instance?.Env?.LeaderPhysicsRate ?? 1f;
+            cb.MotionRate = cb.StreamRate;
             SetMotion(cb);
         }
 
@@ -1292,6 +1295,7 @@ namespace SailwindCoop.Sync
             cb.Velocity = linVel;
             cb.AngularVelocity = angVel;
             cb.MotionRate = 1f;
+            cb.StreamRate = Mathf.Max(1f, Time.timeScale);
             TryClaimBody(cb);
             cb.Engaged = true;
             if (scoped) PinScopedNearBody(cb);

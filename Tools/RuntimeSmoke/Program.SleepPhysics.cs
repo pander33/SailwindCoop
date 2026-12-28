@@ -95,6 +95,18 @@ internal static partial class Program
             "a sleeping crew must sail on the game's calmer waves on every machine");
 
         // Streamed velocities are per real second; a body that starts simulating must not keep the sleep rate.
+        // The rate comes with the pose: read live, it drops when the server falls silent and leaves the pose's speed behind.
+        foreach (string[] receive in new[] { new[] { "BoatSync", "OnBoatState", "Place" }, new[] { "NpcBoatSync", "OnNpcBoatState", "ApplyRemote" } })
+            Assert(IndexOf(Find(receive[0], receive[1]), "EnvironmentSync", "get_LeaderPhysicsRate") >= 0 &&
+                IndexOf(Find(receive[0], receive[2]), "EnvironmentSync", "get_LeaderPhysicsRate") < 0,
+                receive[0] + " must keep the rate each pose arrived with");
+        foreach (string far in new[] { "HorizonVisualProxy.Receive", "FarBoatRenderer.OnFarBoatState" })
+            Assert(IndexOf(Find(far.Split('.')[0], far.Split('.')[1]), "EnvironmentSync", "get_SeaSleepRate") >= 0,
+                far + " would show another crew's ship jumping between samples");
+        foreach (string reset in new[] { "Tick", "Clear" })
+            Assert(Find("EnvironmentSync", reset).Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld &&
+                i.Operand is FieldReference f && f.Name == "_rateRealStamp" && i.Previous.OpCode == OpCodes.Ldc_R4),
+                "a new leader must not report a rate measured since the game started");
         foreach (string member in new[] { "BoatSync.RestoreClientBoat", "BoatSync.TryGetSimulatedBodyPose", "NpcBoatSync.ReleaseSlavedBoat" })
             Assert(Find(member.Split('.')[0], member.Split('.')[1]).Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "MotionRate"),
                 member + " would release a hull at four times its speed");
@@ -123,8 +135,10 @@ internal static partial class Program
             Assert(Calls(Find("SleepSync", hook[1]), "SailsAsleep") && Calls(Find("SleepSync", hook[1]), "BoatAlarm"),
                 hook[1] + " must ring only for a hull that sails while its crew sleeps");
         }
-        Assert(Calls(Find("SleepSync", "SailsAsleep"), "get_SeaSleepRate") && Calls(Find("SleepSync", "SailsAsleep"), "Moored"),
+        Assert(Calls(Find("SleepSync", "SailedAsleep"), "get_SeaSleepRate") && Calls(Find("SleepSync", "SailsAsleep"), "SailedAsleep") && Calls(Find("SleepSync", "SailsAsleep"), "Moored"),
             "a hull rubbing the quay must not end a time skip");
+        Assert(Calls(Find("SleepSync", "Tick"), "SailedAsleep"),
+            "the rest of the crew must still notice the bottom just after the first one up ended the sleep");
         Assert(Calls(Find("SleepSync", "GroundingAlarm"), "WakeFromHull"), "a crew without the leader aboard must notice the bottom");
         Assert(!Find("SleepPatches", "PostStrongImpact").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "lastBoat"),
             "the leader must report hits of hulls it is not aboard");

@@ -107,7 +107,8 @@ namespace SailwindCoop.Sync
             entry.Tick = msg.Tick;
             entry.ReceiveTime = now;
             entry.RealPos = msg.RealPos;
-            entry.Velocity = Vector3.ClampMagnitude(msg.RealVel, 25f);
+            // The far stream carries the body's own velocity; a ship whose crew sleeps covers more per real second.
+            entry.Velocity = Vector3.ClampMagnitude(msg.RealVel, 25f) * (Runtime.CoopBehaviour.Instance?.Env?.SeaSleepRate ?? 1f);
             entry.Rotation = msg.Rot.normalized;
             entry.SimWaveY = BoatStateMsg.DecodeSimWaveY(msg.SimWaveYmm);
         }
