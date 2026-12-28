@@ -140,7 +140,7 @@ namespace SailwindCoop.ModApi
             public bool Aborted;
         }
 
-        internal sealed class ModHandle : ICoopModHandle
+        internal sealed class ModHandle : ICoopModHandle, IModVesselBodyEvents
         {
             public readonly ModRegistrationSpec Spec;
             public readonly ModFaultTracker Faults;
@@ -204,6 +204,9 @@ namespace SailwindCoop.ModApi
             public IModNetChannel Net => _netChannel;
             public IModStateClient State => _stateClient;
             public IModEntityService Entities => SharedEntityService;
+            public IDisposable WatchVesselBodies(Action<ushort, Guid, int, bool, Transform> onAttached,
+                Action<ushort, Guid> onDetached = null, int prefabIndex = 0)
+                => VesselBodyWatches.Subscribe(Faults, onAttached, onDetached, prefabIndex);
             public IModCoordService Coords => SharedCoordService;
             public IModBubbleService Bubbles => BubbleService;
             public IModStreamService Streams => _streamService;

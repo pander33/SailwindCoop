@@ -42,6 +42,8 @@ internal static partial class ScopeBridgeSmoke
         if (mode == "before-discovery")
         {
             var client = new B(Id, "Discovery fallback", "1.0.0");
+            Check(!B.HasVesselBodyEvents && client.WatchVesselBodies((s, v, p, c, t) => {}) == null,
+                "older runtime provides no body callbacks and still registers normally");
             Guid player;
             int prefab;
             bool clone;
@@ -177,12 +179,21 @@ internal static partial class ScopeBridgeSmoke
         bool clone;
         ushort index;
         call("OnSessionTeardown", new object[] { "ship test" });
+        int attached = 0, detached = 0;
+        // Identity token only. No Unity constructors, scene access or native Transform methods.
+        var root = (UnityEngine.Transform)System.Runtime.Serialization.FormatterServices
+            .GetUninitializedObject(typeof(UnityEngine.Transform));
+        var watch = mod.WatchVesselBodies((s, v, p, c, t) => {
+            if (s == 10000 && v == b && p == 300 && c && object.ReferenceEquals(root, t)) attached++;
+        }, (s, v) => { if (s == 10000 && v == b) detached++; }, 300);
+        Check(B.HasVesselBodyEvents && watch != null, "optional body watch binds to the real runtime");
         spawn(10010, a, 300);
         spawn(1309, native, 1309);
         Check(B.HasVesselDiscovery && mod.GetVesselBoatIndices().Length == 0 &&
             !mod.TryGetVesselInfo(10010, out id, out prefab, out clone) && !mod.TryGetVesselBoatIndex(a, out index),
             "pending ship manifests stay hidden");
         call("OnDedicatedCatchUpComplete", new object[] { "ships", 2u, Guid.NewGuid(), null });
+        runtime.GetMethod("Tick", BindingFlags.Static | BindingFlags.Public).Invoke(null, new object[] { 0.016f });
         spawn(10000, b, 300);
         ushort[] slots = mod.GetVesselBoatIndices(300);
         Check(slots.Length == 2 && slots[0] == 10000 && slots[1] == 10010 &&
@@ -201,7 +212,20 @@ internal static partial class ScopeBridgeSmoke
         Check(!mod.TryGetVesselBoatIndex(a, out index) && index == ushort.MaxValue &&
             mod.GetVesselBoatIndices(300).Length == 1 && mod.GetVesselBoatIndices(1309).Length == 2,
             "slot reuse does not transfer a hull template or UUID");
+        Check(attached == 0, "a manifest alone must never act as a Unity body");
+        object watches = runtime.GetField("VesselBodyWatches", flags).GetValue(null);
+        var visible = (IDictionary)runtime.GetField("VisibleVessels", flags).GetValue(null);
+        Type bodyType = visible.GetType().GetGenericArguments()[1];
+        visible.Add((ushort)10000, Activator.CreateInstance(bodyType, BindingFlags.NonPublic | BindingFlags.Instance,
+            null, new object[] { b, 300, true, root }, null));
+        watches.GetType().GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance)
+            .Invoke(watches, new object[] { visible });
+        visible.Clear();
+        Check(attached == 1 && detached == 0, "the bridge forwards body, UUID, clone flag and template");
         call("OnSessionTeardown", new object[] { "end ship test" });
+        watch.Dispose();
+        watch.Dispose();
+        Check(detached == 1, "session teardown and repeated disposal release a body exactly once");
         Check(mod.GetVesselBoatIndices().Length == 0 && !mod.TryGetVesselBoatIndex(b, out index),
             "vessel discovery clears on session end");
     }

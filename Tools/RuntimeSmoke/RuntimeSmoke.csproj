@@ -198,6 +198,7 @@
     <Compile Include="..\..\ModApi\InboundDataCallbackBudget.cs" Link="ModApi\InboundDataCallbackBudget.cs" />
     <Compile Include="..\..\ModApi\PendingModTransactions.cs" Link="ModApi\PendingModTransactions.cs" />
     <Compile Include="..\..\ModApi\ModFaultTracker.cs" Link="ModApi\ModFaultTracker.cs" />
+    <Compile Include="..\..\ModApi\ModVesselBodyWatches.cs" Link="ModApi\ModVesselBodyWatches.cs" />
     <Compile Include="..\..\Sync\Boats\Clones\BoatClonePolicy.cs" Link="Sync\Boats\Clones\BoatClonePolicy.cs" />
     <Compile Include="..\..\Sync\Items\ClientItemLedger.cs" Link="Sync\Items\ClientItemLedger.cs" />
     <Reference Include="LiteNetLib"><HintPath>..\..\libs\LiteNetLib.dll</HintPath></Reference>

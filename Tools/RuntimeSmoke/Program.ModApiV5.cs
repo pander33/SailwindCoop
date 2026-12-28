@@ -26,6 +26,8 @@ internal static partial class Program
         Test("Mod compatibility SDK: teardown inside Tick cancels undispatched RPC work", VerifySdkRpcTickClose);
         Test("Mod API: stale bubble assignments cannot roll back peer membership", VerifyBubblePeerEpoch);
         Test("Mod API: discovery resolves remote player identity without an avatar until directory removal", VerifyModEntityDiscovery);
+        Test("Mod API: body watches track copies, template changes, moves and local reloads", VerifyVesselBodyChanges);
+        Test("Mod API: body watches isolate faults, self-disposal and teardown inside callbacks", VerifyVesselBodyCallbacks);
         RunModApiV5WorldOperationsClientTests();
     }
 

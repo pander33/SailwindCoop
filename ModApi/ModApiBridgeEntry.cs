@@ -555,6 +555,11 @@ namespace SailwindCoop.ModApi
         public static ushort[] GetVesselBoatIndices(string modGuid, int prefabIndex)
             => Discovery(modGuid)?.GetVesselBoatIndices(prefabIndex) ?? Array.Empty<ushort>();
 
+        public static IDisposable WatchVesselBodies(string modGuid, Action<ushort, Guid, int, bool, Transform> onAttached,
+            Action<ushort, Guid> onDetached, int prefabIndex)
+            => CoopModApi.TryGetModHandle(modGuid, out var handle) && handle is IModVesselBodyEvents events
+                ? events.WatchVesselBodies(onAttached, onDetached, prefabIndex) : null;
+
         public static bool TryGetVesselInfo(string modGuid, ushort boatIndex, out Guid vesselId, out int prefabIndex, out bool isClone)
         {
             vesselId = Guid.Empty;

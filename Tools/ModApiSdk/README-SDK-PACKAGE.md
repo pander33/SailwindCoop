@@ -46,28 +46,36 @@ state because an item is absent from a snapshot. Avoid scanning every frame.
 
 ### Supporting multiple copies of a custom ship
 
-Check `CoopModBridge.HasVesselDiscovery`. On older clients keep ship-specific actions disabled
-if they require a confirmed template. A purchased copy has its own slot and vessel GUID.
+A purchased copy has its own slot and vessel GUID. If your mod needs a local object,
+subscribe once after registering your bridge. No per-frame search or mod version list is needed.
 
 ```csharp
-// Example inside SessionStarted. Use the root template index of your ship.
-if (CoopModBridge.HasVesselDiscovery)
+private System.IDisposable _watch;
+private readonly System.Collections.Generic.Dictionary<System.Guid, UnityEngine.Transform> _bodies =
+    new System.Collections.Generic.Dictionary<System.Guid, UnityEngine.Transform>();
+
+private void ObserveShips(CoopModBridge bridge)
 {
-    foreach (ushort slot in bridge.GetVesselBoatIndices(300))
-    {
-        System.Guid vessel;
-        int template;
-        bool clone;
-        if (!bridge.TryGetVesselInfo(slot, out vessel, out template, out clone)) continue;
-        UnityEngine.Transform body;
-        if (!bridge.TryGetBoatBody(slot, out body)) continue;
-        // Attach visuals once per body. Keep game state keyed by vessel.
-    }
+    _watch = bridge.WatchVesselBodies(
+        (slot, vessel, template, clone, body) => _bodies[vessel] = body,
+        (slot, vessel) => _bodies.Remove(vessel));
+}
+
+private void OnDestroy()
+{
+    if (_watch != null) _watch.Dispose();
 }
 ```
 
-The directory covers known manifests, including distant ships. A body can load later.
-Check again on prewarm, simulation acquisition or when your own component appears.
+The default matches every hull. Pass your ship's root template index as the optional third
+argument to watch just that design. The first update includes existing active bodies.
+The watch releases old bindings before attaching their replacements and survives reconnects.
+Register and dispose on the Unity thread. On earlier runtimes `HasVesselBodyEvents` is false
+and registration returns null. A detach can mean a distant ship was hidden. Keep its saved state.
+
+For a one-time list, check `CoopModBridge.HasVesselDiscovery`, then use
+`bridge.GetVesselBoatIndices()` and `TryGetVesselInfo(slot, out vessel, out template, out clone)`.
+That directory also covers distant ships without a local body.
 Use `TryGetVesselBoatIndex(vessel, out slot)` before acting on a saved GUID.
 For an incoming command, verify that the slot still belongs to that GUID and call
 `SimulatesBoat(slot)` before applying physics. Keep each copy's interpolation separate.

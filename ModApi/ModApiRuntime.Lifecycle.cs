@@ -333,6 +333,7 @@ namespace SailwindCoop.ModApi
                 }
             }
             EntityBridge.RegisterVessel(boatIndex, vesselId, retirePrevious, prefabIndex);
+            VesselBodyWatches.NeedsSnapshot = true;
         }
 
         internal static void OnDedicatedVesselRemoved(ushort boatIndex, Guid vesselId)
@@ -349,6 +350,7 @@ namespace SailwindCoop.ModApi
                 else if (vesselId != Guid.Empty && boatIndex != 0 && EntityBridge.ResolveBoatIndex(vesselId, boatIndex) != boatIndex)
                     return;
                 EntityBridge.RemoveVessel(boatIndex, vesselId);
+                VesselBodyWatches.NeedsSnapshot = true;
                 ForgetVesselState(boatIndex, vesselId);
             }
         }
@@ -557,6 +559,7 @@ namespace SailwindCoop.ModApi
                 for (int i = 0; i < abortedStreams.Count; i++)
                     try { abortedStreams[i].Dispose(); } catch { }
 
+                VesselBodyWatches.EndSession();
                 ModSyncOwnership.Reset();
                 ForEachScope(scope => scope.Reset());
                 ClearConsumableSession();
@@ -648,6 +651,11 @@ namespace SailwindCoop.ModApi
                 }
             }
 
+            if (_sessionStartedEmitted && VesselBodyWatches.HasSubscribers)
+            {
+                TickVesselBodies(nowRt);
+                if (!_sessionStartedEmitted) return; // A mod closed the session from a body callback.
+            }
             TickStateBindings();
 
             for (int i = 0; i < flushAcquired.Length; i++)

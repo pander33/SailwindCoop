@@ -55,6 +55,10 @@ namespace SailwindCoop.Sync
 
         internal static bool IsExpectedClone(int slot) => ExpectedClones.Contains(slot);
 
+        internal static bool IsLoadedTemplate(int slot, int prefab) =>
+            _clones.TryGetValue(slot, out var clone) && clone.PrefabIndex == prefab &&
+            OwnsRoot(slot, RegisteredObject(slot));
+
         // SaveLoadManager.GetObject indexes the native array without checking its length.
         internal static SaveableObject RegisteredObject(int slot)
         {

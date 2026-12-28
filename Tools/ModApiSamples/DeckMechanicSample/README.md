@@ -21,7 +21,10 @@ ScopeVessel addresses the current slot. The 20-byte value contains the vessel UU
 followed by the Int32 counter. Purchased copies of one hull have separate UUIDs.
 The session cache follows the UUID across slots. Legacy four-byte values and mismatched
 records are ignored. Anonymous deletions cannot safely clear a network vessel.
-Each slot has its own boat-local interpolator, replaced when its UUID changes.
+Each slot has its own boat-local interpolator. On clients with `WatchVesselBodies` the
+sample also drops the interpolator when the body unloads or changes under the same UUID.
+It recreates the buffer on the next pose for the active body. A visual unload leaves
+the vessel counter intact. Earlier clients use the UUID check alone.
 
 Network operations use `TryGetVesselInfo` when available and otherwise wait for
 `TryGetVesselId` to resolve a nonempty UUID. When simulation returns to this client,

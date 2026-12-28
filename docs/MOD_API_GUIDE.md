@@ -10,7 +10,15 @@ New dynamic clones use blocks of ten starting at **10000**. A world created befo
 
 If `CoopModBridge.HasVesselDiscovery` is true, call `bridge.GetVesselBoatIndices(templateIndex)` to find every known copy of your hull, including a native instance if present. `TryGetVesselInfo(slot, out vesselId, out prefabIndex, out isClone)` reads the original template and the persistent identity from the server manifest. Use `TryGetVesselBoatIndex(vesselId, out slot)` after a move. A template can match many ships. A slot can be reused by a different ship. Save the GUID and verify it again before applying a delayed command.
 
-Discovery does not load a ship or grant simulation rights. Resolve the body with `TryGetBoatBody` and check `SimulatesBoat` for physics. Recheck on prewarm or acquisition. See the [source bridge example](../Tools/ModApiSdk/README-SDK-PACKAGE.md#supporting-multiple-copies-of-a-custom-ship).
+Discovery does not load a ship or grant simulation rights. Resolve the body with `TryGetBoatBody` and check `SimulatesBoat` for physics.
+
+### Following local ship bodies
+
+Use `bridge.WatchVesselBodies(onAttached, onDetached)` to install visuals or bind custom components as ships appear. The default covers every ship. An optional third argument filters by root template. The same mod can watch several copies with separate GUIDs without looking up object names. See the [source bridge example](../Tools/ModApiSdk/README-SDK-PACKAGE.md#supporting-multiple-copies-of-a-custom-ship).
+
+The watch lasts until you dispose it. It reports the first active set after session startup, then changes to the local bodies. Hiding a distant hull, changing its slot or replacing its body releases the previous binding. Save progress by GUID independently of these notifications. A crew handover can change simulation authority while leaving the body intact. Continue using the simulation events for that transition.
+
+On earlier clients `CoopModBridge.HasVesselBodyEvents` is false and the method returns null. Typed callers can use [IModVesselBodyEvents](mod-api/03-ENTITIES-COORDINATES-AND-CLIENT-SDK.md#local-vessel-body-events) on the mod handle.
 
 `SailwindCoop.ModApi` lets mods synchronize their own mechanics in **Embedded** and **Dedicated** worlds. Both use WorldServer. Check session capabilities before enabling gameplay or falling back to Solo. See [SDK and wire versions](mod-api/VERSIONS.md) and the [migration quickstart](../Tools/ModApiSdk/README-SDK-PACKAGE.md#migrating-an-existing-mod-to-dedicated).
 
@@ -130,6 +138,7 @@ In `CoopBehaviour`:
 1. `Dedicated.PollAndTick()` decodes incoming messages inside the receive batch and queues mod packets and state changes for dispatch.
 2. Inside `BuildSteps()` right at `SyncStep("ModApi.Tick")`:
    - Queued callbacks (`SessionStarted`, inbound packets, `StateChanged`, `VesselPrewarmed`, `VesselSimulationAcquired`, `VesselSimulationReleased`) drain in order.
+   - Subscribed mods receive local vessel body changes before state bindings tick. An acquisition callback may precede the local body's arrival.
    - Then `NetworkTick(dt)` fires after `Boats`, `Env`, `Players`, `Items`, and built-in compat adapters have already updated all vessel and item transforms for the frame (runs whenever the active session loop steps, including during reconnect waits).
 3. In `AvatarSnapshotSender.LateUpdate()`:
    - `NetworkLateTick(dt)` runs after `playerObserver` mirroring completes, and **only** executes while `IsMultiplayerConnected && !ClientAwaitingWorldSync` (unlike `NetworkTick`).

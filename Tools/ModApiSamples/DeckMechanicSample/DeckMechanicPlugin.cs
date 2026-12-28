@@ -23,6 +23,8 @@ namespace DeckMechanicSample
         private const ushort RpcToggleWinch = 101;
 
         private CoopModBridge _bridge;
+        private IDisposable _bodyWatch;
+        private readonly Dictionary<ushort, Guid> _loaded = new Dictionary<ushort, Guid>();
         private readonly Dictionary<Guid, int> _vesselCounters = new Dictionary<Guid, int>();
         private sealed class BoatVisual
         {
@@ -57,10 +59,12 @@ namespace DeckMechanicSample
             _bridge.VesselSimulationAcquired += OnVesselAcquired;
             _bridge.StateChanged += OnStateChanged;
             _bridge.RegisterRpcHandler(RpcToggleWinch, HandleToggleWinchRpc);
+            _bodyWatch = _bridge.WatchVesselBodies(AttachBody, DetachBody);
         }
 
         private void OnDestroy()
         {
+            if (_bodyWatch != null) _bodyWatch.Dispose();
             ClearSession();
             if (_bridge != null)
             {
@@ -90,8 +94,24 @@ namespace DeckMechanicSample
                 Logger.LogInfo("Bubble authority changed: bubble=" + bubbleId + " leader=" + isLeader + " (" + reason + ")");
         }
 
+        private void AttachBody(ushort slot, Guid vesselId, int template, bool clone, Transform body)
+        {
+            // Install ship-specific visuals under body here. Never search by a global object name.
+            _loaded[slot] = vesselId;
+        }
+
+        private void DetachBody(ushort slot, Guid vesselId)
+        {
+            _loaded.Remove(slot);
+            BoatVisual visual;
+            if (!_visuals.TryGetValue(slot, out visual) || visual.VesselId != vesselId) return;
+            _visuals.Remove(slot);
+            CoopModBridge.DisposeInterpolator(visual.Handle);
+        }
+
         private void ClearSession()
         {
+            _loaded.Clear();
             _vesselCounters.Clear();
             foreach (BoatVisual visual in _visuals.Values)
                 CoopModBridge.DisposeInterpolator(visual.Handle);
@@ -219,6 +239,8 @@ namespace DeckMechanicSample
             Guid id;
             long tickMs;
             if (!TryResolve(boatIndex, out id) || !CoopModBridge.TryGetNetworkTimeMs(out tickMs)) return;
+            Guid loadedId;
+            if (_bodyWatch != null && (!_loaded.TryGetValue(boatIndex, out loadedId) || loadedId != id)) return;
             BoatVisual visual;
             if (!_visuals.TryGetValue(boatIndex, out visual) || visual.VesselId != id)
             {

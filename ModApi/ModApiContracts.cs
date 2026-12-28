@@ -664,6 +664,18 @@ namespace SailwindCoop.ModApi
         bool TryGetVesselBoatIndex(Guid vesselId, out ushort boatIndex);
     }
 
+    /// <summary>Optional on ICoopModHandle. Register and dispose on the Unity thread.</summary>
+    public interface IModVesselBodyEvents
+    {
+        /// <summary>
+        /// Observe active local bodies of known vessels, including those present at first dispatch.
+        /// Zero matches all templates. Unloading, replacement, session end and disposal release bindings.
+        /// The subscription survives reconnects. Neither callback conveys simulation authority.
+        /// </summary>
+        IDisposable WatchVesselBodies(Action<ushort, Guid, int, bool, Transform> onAttached,
+            Action<ushort, Guid> onDetached = null, int prefabIndex = 0);
+    }
+
     public interface IModEntityService
     {
         bool TryGetBoatIndex(Transform boatOrChild, out ushort boatIndex);

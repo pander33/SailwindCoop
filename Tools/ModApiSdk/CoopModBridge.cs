@@ -158,6 +158,8 @@ namespace SailwindCoop.ModBridge
         private delegate void AbortStreamDel(string modGuid, uint streamId);
         private delegate bool TryGetVesselIdDel(string modGuid, ushort boatIndex, out Guid vesselId);
         private delegate ushort[] GetVesselBoatIndicesDel(string modGuid, int prefabIndex);
+        private delegate IDisposable WatchVesselBodiesDel(string modGuid, Action<ushort, Guid, int, bool, Transform> onAttached,
+            Action<ushort, Guid> onDetached, int prefabIndex);
         private delegate bool TryGetVesselInfoDel(string modGuid, ushort boatIndex, out Guid vesselId, out int prefabIndex, out bool isClone);
         private delegate bool TryGetVesselBoatIndexDel(string modGuid, Guid vesselId, out ushort boatIndex);
         private delegate ushort GetItemSupportBoatDel(string modGuid, uint itemId);
@@ -311,6 +313,7 @@ namespace SailwindCoop.ModBridge
         private static AbortStreamDel _abortStream;
         private static TryGetVesselIdDel _tryGetVesselId;
         private static GetVesselBoatIndicesDel _getVesselBoatIndices;
+        private static WatchVesselBodiesDel _watchVesselBodies;
         private static TryGetVesselInfoDel _tryGetVesselInfo;
         private static TryGetVesselBoatIndexDel _tryGetVesselBoatIndex;
         private static GetItemSupportBoatDel _getItemSupportBoat;
@@ -1477,6 +1480,16 @@ namespace SailwindCoop.ModBridge
             get { return EnsureBound() && _getVesselBoatIndices != null && _tryGetVesselInfo != null && _tryGetVesselBoatIndex != null; }
         }
 
+        public static bool HasVesselBodyEvents { get { return EnsureBound() && _watchVesselBodies != null; } }
+
+        // Register once on the Unity thread. The subscription survives reconnects. Dispose on unload.
+        // onAttached(slot, vesselId, template, isClone, body) and onDetached(slot, vesselId).
+        public IDisposable WatchVesselBodies(Action<ushort, Guid, int, bool, Transform> onAttached,
+            Action<ushort, Guid> onDetached = null, int prefabIndex = 0)
+        {
+            return HasVesselBodyEvents ? _watchVesselBodies(ModGuid, onAttached, onDetached, prefabIndex) : null;
+        }
+
         // The hull template can have multiple instances. A listed vessel need not have a loaded body.
         public ushort[] GetVesselBoatIndices(int prefabIndex = 0)
         {
@@ -2214,6 +2227,7 @@ namespace SailwindCoop.ModBridge
                     _abortStream = TryBindOptional<AbortStreamDel>(entryType, "AbortStream");
                     _tryGetVesselId = TryBindOptional<TryGetVesselIdDel>(entryType, "TryGetVesselId");
                     _getVesselBoatIndices = TryBindOptional<GetVesselBoatIndicesDel>(entryType, "GetVesselBoatIndices");
+                    _watchVesselBodies = TryBindOptional<WatchVesselBodiesDel>(entryType, "WatchVesselBodies");
                     _tryGetVesselInfo = TryBindOptional<TryGetVesselInfoDel>(entryType, "TryGetVesselInfo");
                     _tryGetVesselBoatIndex = TryBindOptional<TryGetVesselBoatIndexDel>(entryType, "TryGetVesselBoatIndex");
                     _getItemSupportBoat = TryBindOptional<GetItemSupportBoatDel>(entryType, "GetItemSupportBoat");

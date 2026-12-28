@@ -211,6 +211,22 @@ Read from the main thread after catch-up. Arrays are sorted copies. The bubble l
 
 Ship discovery requires a positive hull template in a server manifest. A state delta alone cannot identify a ship. A failed reverse lookup returns `ushort.MaxValue`. Use the reported clone flag even for old worlds where clone slots can overlap the range now used by native hulls. See [purchased copies](../MOD_API_GUIDE.md#recognizing-purchased-copies).
 
+### Local vessel body events
+
+Use `handle as IModVesselBodyEvents`. The subscription belongs to the calling mod and uses its callback error handling.
+
+```csharp
+public interface IModVesselBodyEvents
+{
+    IDisposable WatchVesselBodies(Action<ushort, Guid, int, bool, Transform> onAttached,
+        Action<ushort, Guid> onDetached = null, int prefabIndex = 0);
+}
+```
+
+Attach receives slot, vessel GUID, template index, clone flag and body. Detach receives the previous slot and GUID. Call on the Unity thread and retain the returned subscription. Dispose it when your plugin unloads. A missing attach callback or negative template returns null. Zero covers all templates.
+
+The first snapshot includes active local bodies with a manifest. Multiple embark frames of one hull produce one binding. Changes are sampled on the Mod API tick after directory or boat set changes and otherwise about twice a second. Short transitions between samples can coalesce. Release old bindings before processing replacements. Session end releases all bindings before `SessionEnded` and keeps subscriptions for the next join. Disposal releases the remaining bindings and stops further notifications. Neither event implies a change of ownership or a persistent deletion.
+
 ### 2.2. Dual `ShipItem` Transform & Prefab Registration (`IModEntityService`)
 Every Sailwind `ShipItem` pairs a visual `ShipItem.transform` (under `currentActualBoat`) with a physics proxy `ItemRigidbody.transform` (under `currentWalkCol`). Moving only the visual transform is overwritten by physics on the very next frame.
 
