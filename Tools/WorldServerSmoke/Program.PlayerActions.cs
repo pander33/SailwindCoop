@@ -571,15 +571,19 @@ internal static partial class Program
         var at = new Vector3(3, 1.5f, -2);
         float Flat(Vector3 a, Vector3 b) => new Vector3(a.x - b.x, 0, a.z - b.z).magnitude;
         bool Apart(Vector3[] all) => all.Select((p, i) => all.Take(i).All(q => (p - q).magnitude >= 0.8f)).All(ok => ok);
-        var deck = AdminSpawnLayout.Find(at, true, 10, 0.4f, _ => false);
-        Assert(deck.Length == 10 && deck.All(p => Flat(p, at) < 1f && p.y > at.y) && Apart(deck), "ten items stay beside the player on a small deck");
-        var first = AdminSpawnLayout.Find(at, true, 4, 0.4f, _ => false);
-        var second = AdminSpawnLayout.Find(at, true, 4, 0.4f, p => first.Any(q => (p - q).magnitude < 0.8f));
-        Assert(second.Length == 4 && Apart(first.Concat(second).ToArray()) && second.All(p => Flat(p, at) < 1f), "a second grant finds other places");
-        Assert(AdminSpawnLayout.Find(at, true, 9, 0.4f, p => first.Contains(p)) == null && AdminSpawnLayout.Find(at, false, 1, 0.4f, _ => true) == null, "no room gives no places");
-        Assert(Flat(AdminSpawnLayout.Find(at, true, 1, 5f, _ => false)[0], at) < 1f, "one large item does not land outside the deck");
-        var beds = AdminSpawnLayout.Find(at, true, 4, 2.06f, _ => false);
-        Assert(beds != null && beds.Length == 4 && beds.All(p => Flat(p, at) < 1f && p.y > at.y) && Apart(beds), "medium furniture stays inboard on a small deck");
+        var deck = AdminSpawnLayout.Find(at,true,3,0.4f,_=>false);
+        Assert(deck.Length==3&&deck.All(p=>Flat(p,at)==0&&p.y>at.y&&p.y<=at.y+2.301f)&&Apart(deck),
+            "deck gift candidates only use the accepted support column and low height envelope");
+        var first=AdminSpawnLayout.Find(at,true,1,0.4f,_=>false);
+        var second=AdminSpawnLayout.Find(at,true,2,0.4f,p=>first.Any(q=>(p-q).magnitude<0.8f));
+        Assert(second.Length==2&&Apart(first.Concat(second).ToArray())&&second.All(p=>Flat(p,at)==0),"second gift uses only remaining supported column slots");
+        Assert(AdminSpawnLayout.Find(at,true,4,0.4f,_=>false)==null&&
+            AdminSpawnLayout.Find(at,true,1,0.4f,p=>deck.Any(q=>(p-q).magnitude<0.8f))==null&&
+            AdminSpawnLayout.Find(at,false,1,0.4f,_=>true)==null,
+            "refuse insufficient deck room instead of an off-hull corner or high stack");
+        Assert(Flat(AdminSpawnLayout.Find(at,true,1,5f,_=>false)[0],at)==0,"a single large item uses the exact support column");
+        var beds=AdminSpawnLayout.Find(at,true,3,2.06f,_=>false);
+        Assert(beds!=null&&beds.Length==3&&beds.All(p=>Flat(p,at)==0&&p.y>at.y)&&Apart(beds),"medium furniture uses the same bounded deck column");
         var shore = AdminSpawnLayout.Find(at, false, 10, 2.5f, _ => false);
         Assert(shore.Length == 10 && Apart(shore) && shore.All(p => Flat(p, at) >= 1.2f), "ashore the items lie around the player");
         Assert(AdminSpawnLayout.Find(at, false, 10, 0.4f, _ => false).All(p => Flat(p, at) < 4f), "small items stay close ashore");
@@ -811,6 +815,12 @@ internal static partial class Program
             WorldPortCatalog.ConvertHullLocalToBodyLocal(vessel.PrefabIndex,spawn.Pos,spawn.Rot,out var roundtrip,out _)&&
             (roundtrip-item.LocalPos).sqrMagnitude<0.000001f,
             "exact published frame maps back to durable body position");
+        // The native ray survey on the same live Dhow confirmed this vertical
+        // column has a real walk/physical hit, whereas the old first corner
+        // (4.101,1.035,-1.489) misses both. Do not invent lateral floor geometry.
+        Assert(Math.Abs(spawn.Pos.x-hull.x)<0.001f&&Math.Abs(spawn.Pos.z-hull.z)<0.001f&&
+            Math.Abs(spawn.Pos.y-hull.y-0.3f)<0.001f,
+            "first unoccupied gift uses exact measured support column, not an unsurveyed horizontal corner");
     }
 
     private static void TestPlayerGrantBlocked(string tempRoot)
@@ -838,16 +848,21 @@ internal static partial class Program
         f.Player.HasCompletedInitialSpawn = true;
 
         var ashore = f.Preview(HammerKey);
-        var vessel = f.Board(new Vector3(12, 0, 0));
+        var testedHull=new Vector3(3.47623825f,0.7345581f,-0.864285469f);
+        var vessel = f.Board(testedHull);
         Assert(ErrorOf(f.Apply(ashore, NewOp(), HammerKey)) == "conflict", "the player boarded a boat after the preview");
-        var deck = f.Preview(HammerKey, 10);
+        int beforeDeck=db.Items.Count;
+        var tooManyPlaces=f.Preview(HammerKey,4);
+        Assert(Blocked(tooManyPlaces,"space")&&!Applied(f.Apply(tooManyPlaces,NewOp(),HammerKey,4))&&db.Items.Count==beforeDeck,
+            "a batch wider than the qualified support column is refused before allocation");
+        var deck = f.Preview(HammerKey, 1);
         Assert(IsClear(deck) && (string)deck["place"] == "deck", "on deck: " + string.Join(",", ((System.Collections.IEnumerable)deck["blocked"]).Cast<object>()));
-        var body = new Vector3(0, 1.55f, 12); // The same point in the frame of the boat's items; see TestAdminEditorDeckFrames.
-        var reply = f.Apply(deck, NewOp(), HammerKey, 10);
+        Assert(WorldPortCatalog.ConvertHullLocalToBodyLocal(vessel.PrefabIndex,testedHull,Quaternion.identity,out var body,out _),"actual support column body coordinates");
+        var reply = f.Apply(deck, NewOp(), HammerKey, 1);
         Assert(Applied(reply) && ItemIds(reply).All(id => db.Items[id] is ItemRecord item && item.Placement == ItemPlacementKind.VesselDeck && item.VesselId == vessel.VesselId &&
-            new Vector3(item.LocalPos.x - body.x, 0, item.LocalPos.z - body.z).magnitude < 1f), "items on deck stay within a metre");
-        Assert(Applied(f.Apply(f.Preview(HammerKey, 2), NewOp(), HammerKey, 2)), "two more places are free");
-        Assert(Blocked(f.Preview(HammerKey, 1), "space"), "a full place is reported");
+            new Vector3(item.LocalPos.x - body.x, 0, item.LocalPos.z - body.z).sqrMagnitude<0.000001f), "items on deck stay in the exact support column");
+        Assert(Applied(f.Apply(f.Preview(HammerKey, 2), NewOp(), HammerKey, 2)), "two more low column slots are free");
+        Assert(Blocked(f.Preview(HammerKey, 1), "space"), "a full support column is reported");
 
         f.Host.EnvironmentService.SetPaused(true);
         var paused = f.Preview(HammerKey);
