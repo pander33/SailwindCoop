@@ -108,8 +108,9 @@ internal static partial class Program
         Assert(CallIndex(finalSample, "get_SessionId") >= 0 &&
             CallIndex(finalSample, "get_SessionId") < CallIndex(finalSample, "TryCaptureEmbeddedOwnerCheckpoint") &&
             CallIndex(finalSample, "TryCaptureEmbeddedOwnerCheckpoint") < direct &&
-            apply?.Parameters.Count == 5 && apply.Parameters[3].ParameterType.FullName == "System.UInt64" &&
+            apply?.Parameters.Count == 6 && apply.Parameters[3].ParameterType.FullName == "System.UInt64" &&
             apply.Parameters[4].ParameterType.FullName == "SailwindCoop.WorldServer.EmbeddedWallDeckRetention[]" &&
+            apply.Parameters[5].ParameterType.FullName == "SailwindCoop.WorldServer.EmbeddedFreeFlightPose" &&
             direct + 1 < sampleIl.Count && sampleIl[direct + 1].OpCode.FlowControl == Mono.Cecil.Cil.FlowControl.Cond_Branch &&
             !Calls(finalSample, "FlushToServerNow") && !Calls(finalSample, "GetEmbeddedClientFlushCounters"),
             "the exact captured state and bound session require a successful direct result, not a resubmitted UDP packet or any heartbeat");

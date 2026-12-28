@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Reflection.Emit;
 using HarmonyLib;
 using SailwindCoop.Sync;
 using UnityEngine;
@@ -16,7 +18,8 @@ namespace SailwindCoop.Runtime
             hooks.Install(typeof(PlayerClimb),"Update",Type.EmptyTypes,m=>h.Patch(m,
                 prefix:new HarmonyMethod(typeof(AdminBodyNative),nameof(RunNativeClimb))));
             hooks.Install(typeof(PlayerSwimming),"LateUpdate",Type.EmptyTypes,m=>h.Patch(m,
-                prefix:new HarmonyMethod(typeof(AdminBodyNative),nameof(RunNativeSwim))));
+                prefix:new HarmonyMethod(typeof(AdminBodyNative),nameof(RunNativeSwim)),
+                transpiler:new HarmonyMethod(typeof(AdminBodyNative),nameof(GuardSwimMovement))));
             foreach(string name in new[]{"ObserverTriggerEnter","OnTriggerEnter"})
                 hooks.Install(typeof(PlayerEmbarkerNew),name,new[]{typeof(Collider)},m=>h.Patch(m,
                     prefix:new HarmonyMethod(typeof(AdminBodyNative),nameof(RunNativeEmbark))));
@@ -59,7 +62,56 @@ namespace SailwindCoop.Runtime
         // Dry-shore flight leases must not simultaneously run the native swimmer's
         // buoyancy/dive/jump Moves. It resumes untouched on a proven dry landing.
         private static bool RunNativeSwim(CharacterController ___charController)=>
+            CoopBehaviour.Instance?.FreeBodySecondaryMovementLeased(___charController)==true||
             CoopBehaviour.Instance?.BodySecondaryMovementLeased(___charController)!=true;
+
+        // Leave the native swimmer's state, water tests and camera updates
+        // live in unrestricted flight. Suppress only its own Move calls.
+        private static IEnumerable<CodeInstruction> GuardSwimMovement(IEnumerable<CodeInstruction> codes)
+        {
+            var move=AccessTools.Method(typeof(CharacterController),"Move",new[]{typeof(Vector3)});
+            var wrapper=AccessTools.Method(typeof(AdminBodyNative),nameof(MoveSwimmer));
+            int replaced=0;
+            foreach(var instruction in codes)
+            {
+                if(instruction.Calls(move))
+                {instruction.opcode=OpCodes.Call;instruction.operand=wrapper;replaced++;}
+                yield return instruction;
+            }
+            if(replaced==0)throw new InvalidOperationException("Native swimmer movement signature changed.");
+        }
+        private static CollisionFlags MoveSwimmer(CharacterController c,Vector3 movement)=>
+            CoopBehaviour.Instance?.FreeBodySecondaryMovementLeased(c)==true?CollisionFlags.None:c.Move(movement);
+
+        private static readonly System.Reflection.MethodInfo Disembark=AccessTools.Method(typeof(PlayerEmbarkerNew),"PlayerDisembark",Type.EmptyTypes);
+        internal static bool DetachForFreeFlight(PlayerEmbarkerNew embark,CharacterController body)
+        {
+            if(embark==null||body==null||embark.playerController!=body.transform||embark.playerObserver==null||
+                embark.shiftingWorld==null||Disembark==null)return false;
+            var observer=embark.playerObserver;
+            var realPosition=observer.position;var realRotation=observer.rotation;
+            bool needDetach=GameState.currentBoat!=null||body.transform.parent!=embark.shiftingWorld||
+                observer.parent!=embark.shiftingWorld||Embarked.GetValue(embark) is true;
+            if(needDetach)
+            {
+                if(GameState.currentBoat!=null||Embarked.GetValue(embark) is true)
+                    Disembark.Invoke(embark,null);
+                PlayerEmbarkGuard.SyncAfterScriptedDisembark(embark,clearCurrentBoat:true);
+                if(GameState.currentBoat!=null||body.transform.parent!=embark.shiftingWorld||observer.parent!=embark.shiftingWorld)return false;
+                bool enabled=body.enabled;body.enabled=false;
+                try
+                {
+                    body.transform.SetPositionAndRotation(realPosition,realRotation);
+                    observer.SetPositionAndRotation(realPosition,realRotation);
+                    Physics.SyncTransforms();
+                }
+                finally{body.enabled=enabled;}
+            }
+            else PlayerEmbarkGuard.SyncAfterScriptedDisembark(embark,clearCurrentBoat:BoatShadow(embark)!=null);
+            if(GameState.currentBoat!=null||body.transform.parent!=embark.shiftingWorld||observer.parent!=embark.shiftingWorld)return false;
+            FrameDelay.SetValue(embark,0);
+            return true;
+        }
         private static readonly System.Reflection.FieldInfo BoatField=AccessTools.Field(typeof(PlayerEmbarkerNew),"currentBoat");
         private static readonly System.Reflection.FieldInfo Embarked=AccessTools.Field(typeof(PlayerEmbarkerNew),"embarked");
         private static readonly System.Reflection.FieldInfo SmallCol=AccessTools.Field(typeof(PlayerEmbarkerNew),"currentSmallCol");

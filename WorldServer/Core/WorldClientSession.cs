@@ -198,6 +198,8 @@ namespace SailwindCoop.WorldServer
         internal bool CanAcceptLivePanelEvacuation => Stage == PeerJoinStage.Playing || Stage == PeerJoinStage.WaitingCatchUpAck;
         internal bool AdminBodyFlightReceiver;
         internal AdminBodyFlightLease AdminBodyFlight;
+        internal AdminFreeBodyFlightLease AdminFreeBodyFlight;
+        internal bool AdminFreeBodyUsed;
         internal uint AdminBodyFlightSerial, AdminBodyReleasedEpoch;
         internal Guid AdminBodyPreviewOp,AdminBodyDrainedMarketOp,AdminBodyReleasedOp;
         internal long AdminBodyPreviewUntil,AdminBodyControlNext;

@@ -1806,7 +1806,7 @@ namespace SailwindCoop.WorldServer
                 !_embeddedGuestAdmission.TryGetPublishedOwnerForGuest(session, out var owner) ||
                 owner.AdminDeckTravelFence || owner.PendingTeleportVesselId != Guid.Empty || owner.PendingTeleportGuardUntilMs > logicNowMs ||
                 !Database.Players.TryGetValue(owner.PlayerId, out var ownerProfile) ||
-                owner.AboardBoatIndex != ownerProfile.SupportBoatIndex)
+                (owner.AboardBoatIndex != ownerProfile.SupportBoatIndex&&!FreeBodySupportHeld(owner)))
             {
                 RefuseDirectedGuestSpawn(session, "The host's current position is not available. Wait for the host and reconnect.");
                 return;
@@ -1820,8 +1820,20 @@ namespace SailwindCoop.WorldServer
             }
             int region = WorldPortCatalog.FindNearestPort(owner.Routing.RealPos, out var nearest, out _)
                 ? nearest.Region : DirectedEmbeddedOfferRegion;
+            Vector3? flightFallback=null;
+            if(FreeBodySupportHeld(owner))
+            {
+                // A first guest cannot spawn on an airborne visual point.
+                // Keep the owner's last valid support if eligible; otherwise
+                // use the ordinary surveyed pier/default spawn, without changing owner.
+                if(NativeRecoveryCatalog.TryFind(Ports,-1,owner.Routing.RealPos,out var safe))flightFallback=safe.RealPos;
+                else if(IsReasonablePos(Database.DefaultSpawnPos)&&Database.DefaultSpawnPos!=Vector3.zero)
+                    flightFallback=Database.DefaultSpawnPos;
+            }
             if (!CompletePlayerSpawnAndNotify(session, 0, region, Guid.Empty, logicNowMs, wallNowMs,
-                automatic: true, legacyCharacter: legacy, directedEmbeddedOwner: owner.PlayerId)) return;
+                automatic: true, legacyCharacter: legacy, directedEmbeddedOwner: owner.PlayerId,
+                directedEmbeddedFlightFallback:flightFallback,
+                directedEmbeddedFlightSupport:FreeBodySupportHeld(owner)?owner.AdminFreeBodyFlight.GuestSupport:(AdminFlightGuestSupport?)null)) return;
             BeginBootstrapForSession(session, logicNowMs);
         }
 
@@ -2123,7 +2135,8 @@ namespace SailwindCoop.WorldServer
             bool preserveExistingWorldSpawn = false,
             bool automatic = false,
             LegacyCharacterImportDto legacyCharacter = null,
-            Guid directedEmbeddedOwner = default)
+            Guid directedEmbeddedOwner = default,
+            Vector3? directedEmbeddedFlightFallback = null, AdminFlightGuestSupport? directedEmbeddedFlightSupport = null)
         {
             if (!ContinueEmbeddedReadyJoin(session)) return false;
             // Even older peers may have prepared a partial legacy payload from the offer.
@@ -2156,7 +2169,8 @@ namespace SailwindCoop.WorldServer
                 itemCatalog: ItemCatalog,
                 isExtraKnownPrefab: prefab => KemyNavigationWire.IsPrefab(prefab) ? KemyNavigationWire.AllowsImport(session.EffectiveModApis) :
                     IsWorldContentPrefab(prefab) || IsManagedConsumablePrefab(session, prefab),
-                directedEmbeddedOwner: directedEmbeddedOwner))
+                directedEmbeddedOwner: directedEmbeddedOwner,directedEmbeddedFlightFallback:directedEmbeddedFlightFallback,
+                directedEmbeddedFlightSupport:directedEmbeddedFlightSupport))
             {
                 if (!automatic && session.Stage == PeerJoinStage.WaitingSpawnChoice &&
                     Database.Players.TryGetValue(session.PlayerId, out PlayerRecord retry))

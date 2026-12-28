@@ -35,18 +35,49 @@ namespace SailwindCoop.WorldServer
         }
     }
 
+    // Exact current native player pose from the in-process published owner.
+    // Not a wire operation, not a save format change, not a synthetic position.
+    internal sealed class EmbeddedFreeFlightPose
+    {
+        internal readonly PlayerStateMsg Pose;
+        internal readonly uint NativeSequence;
+        internal readonly ulong NativeOperation;
+        internal EmbeddedFreeFlightPose(PlayerStateMsg pose,uint nativeSequence,ulong nativeOperation)
+        {Pose=pose;NativeSequence=nativeSequence;NativeOperation=nativeOperation;}
+    }
+
     public sealed partial class WorldServerHost
     {
+        private bool ApplyEmbeddedFlightPose(WorldClientSession peer,EmbeddedFreeFlightPose sample)
+        {
+            if(sample==null)return !peer.AdminFreeBodyUsed;
+            var pose=sample.Pose;
+            if(pose==null||pose.NetId!=peer.NetId||AdminBodyFlightWire.Projected(pose)||pose.PoseEpoch!=peer.PlayerPoseEpoch||
+                !IsFinite(pose.Pos)||!IsFinite(pose.Rot)||!IsFinite(pose.Vel)||
+                peer.HasPlayerPoseSequence&&unchecked((int)(pose.PoseSequence-peer.LastPlayerPoseSequence))<=0&&peer.NativeRescue==null)return false;
+            var rescue=peer.NativeRescue;
+            if(rescue==null)
+            {
+                if(sample.NativeSequence!=0||sample.NativeOperation!=0)return false;
+                return UpdatePlayerPoseFromState(peer,pose)==PoseResult.Accepted;
+            }
+            if(!TryGetNativeRescueActor(peer,Database.WorldEpoch,out _)||rescue.WaitingForShore||rescue.HoldingWallet||
+                sample.NativeOperation!=rescue.AppliedOperation||!IsNewRescueSample(sample.NativeSequence,rescue.PoseSequence))return false;
+            pose.PoseSequence=sample.NativeSequence;
+            rescue.PendingPoseSequence=sample.NativeSequence;
+            try{return UpdatePlayerPoseFromState(peer,pose)==PoseResult.Accepted;}
+            finally{rescue.PendingPoseSequence=0;}
+        }
         // The controller pins its local owner/attempt before capture; this side pins
         // the ordinary Playing peer, epoch and current leases again at the actual cut.
         // Never send this capture as a heartbeat, or acknowledge it by counters.
         internal bool ApplyDirectEmbeddedClientFlush(Guid playerId, BubbleCheckpointMsg checkpoint,
-            PlayerCharacterStateMsg character, ulong expectedSession, EmbeddedWallDeckRetention[] retainedWalls = null)
-            => TryApplyEmbeddedClientFlush(playerId, checkpoint, character, expectedSession, retainedWalls, out _);
+            PlayerCharacterStateMsg character, ulong expectedSession, EmbeddedWallDeckRetention[] retainedWalls = null,EmbeddedFreeFlightPose flightPose=null)
+            => TryApplyEmbeddedClientFlush(playerId, checkpoint, character, expectedSession, retainedWalls, out _,flightPose:flightPose);
 
         internal bool TryApplyEmbeddedClientFlush(Guid playerId, BubbleCheckpointMsg checkpoint,
             PlayerCharacterStateMsg character, ulong expectedSession, EmbeddedWallDeckRetention[] retainedWalls,
-            out EmbeddedOwnerSaveRefusal refusal, EmbeddedWorldOrigin ownerOrigin = null, ScopedJoinKey ownerScope = default)
+            out EmbeddedOwnerSaveRefusal refusal, EmbeddedWorldOrigin ownerOrigin = null, ScopedJoinKey ownerScope = default,EmbeddedFreeFlightPose flightPose=null)
         {
             bool retainingWalls = retainedWalls?.Length > 0;
             refusal = EmbeddedOwnerSaveRefusal.WorldState;
@@ -76,6 +107,8 @@ namespace SailwindCoop.WorldServer
                     bubble.BubbleEpoch != peer.Routing.BubbleEpoch || !bubble.MemberNetIds.Contains(peer.NetId) ||
                     peer.Routing.IsBubbleLeader != (bubble.LeaderNetId == peer.NetId)) return false;
 
+                refusal=EmbeddedOwnerSaveRefusal.CharacterSession;
+                if(!ApplyEmbeddedFlightPose(peer,flightPose))return false;
                 bool owesVessels = peer.Routing.IsBubbleLeader && bubble.SimulatedBoatIndices.Count != 0;
                 refusal = EmbeddedOwnerSaveRefusal.CheckpointPresence;
                 if (owesVessels != (checkpoint != null)) return false;

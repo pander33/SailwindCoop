@@ -44,8 +44,9 @@ namespace SailwindCoop.Runtime
         // This is a capture, not a send. Both Embedded callers present this exact pair
         // once to the authenticated WorldServer session. Normal Dedicated traffic is unchanged.
         internal bool TryCaptureEmbeddedOwnerCheckpoint(out BubbleCheckpointMsg vessels, out PlayerCharacterStateMsg character,
-            out EmbeddedWallDeckRetention[] retainedWalls)
+            out EmbeddedWallDeckRetention[] retainedWalls,out EmbeddedFreeFlightPose flightPose)
         {
+            flightPose=null;
             vessels = null;
             character = null;
             retainedWalls = null;
@@ -63,7 +64,8 @@ namespace SailwindCoop.Runtime
                 _authority.HasBubbleAssignment && bubble == _authority.ActiveBubbleId && epoch == _authority.ActiveBubbleEpoch &&
                 rescued == _appliedNativeRescueOperation && consumed == _consumeOperation && dose == _mushroomOperation;
 
-            if (!Current() || Bubbles == null || !CanCaptureEmbeddedOwnerCharacter()) return false;
+            if (!Current() || Bubbles == null || !CanCaptureEmbeddedOwnerCharacter()||
+                CoopBehaviour.Instance?.PrepareAdminFreeBodySave()==false) return false;
             var checkpoint = Bubbles.CaptureEmbeddedOwnerCheckpoint(_clock?.ServerTick ?? ServerTick, out var walls);
             if (!Current() || !Bubbles.HasCompleteOwnerCheckpoint(checkpoint) ||
                 (checkpoint != null && !TryStampCurrentCheckpoint(checkpoint)) || !CanCaptureEmbeddedOwnerCharacter())
@@ -74,6 +76,18 @@ namespace SailwindCoop.Runtime
             var sample = CaptureCharacterState(force: true, departing: true);
             if (sample == null || !Current() || !CanCaptureEmbeddedOwnerCharacter()) return false;
             if (SupportsNativeRescueV2) StampNativeRescueCharacter(sample);
+            if(CoopBehaviour.Instance?.NeedsAdminFlightOwnerPose(this)==true)
+            {
+                if(!CoopBehaviour.Instance.Players.TryCaptureOwnerFlightPose(out var actual)||!Current())return false;
+                uint nativeSequence=0;ulong nativeOperation=0;
+                if(SupportsNativeRescueV2)
+                {
+                    if(!NativeRescueCanProject||_nativeRecoveryHeld)return false;
+                    nativeSequence=NextNativeRescueSequence(ref _nativePoseSequence);
+                    nativeOperation=_appliedNativeRescueOperation;
+                }
+                flightPose=new EmbeddedFreeFlightPose(actual,nativeSequence,nativeOperation);
+            }
             vessels = checkpoint;
             character = sample;
             retainedWalls = walls;

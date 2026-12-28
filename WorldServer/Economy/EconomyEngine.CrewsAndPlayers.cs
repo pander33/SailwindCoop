@@ -163,7 +163,8 @@ namespace SailwindCoop.WorldServer
             LegacyCharacterImportDto legacyCharacter = null,
             ItemCatalogService itemCatalog = null,
             Func<int, bool> isExtraKnownPrefab = null,
-            Guid directedEmbeddedOwner = default)
+            Guid directedEmbeddedOwner = default,
+            Vector3? directedEmbeddedFlightFallback = null, AdminFlightGuestSupport? directedEmbeddedFlightSupport = null)
         {
             createdNewVessel = false;
             affectedVessel = null;
@@ -265,26 +266,42 @@ namespace SailwindCoop.WorldServer
                         host.OwnerPlayerId == playerId || host.CrewId == Guid.Empty ||
                         !_db.Players.TryGetValue(directedEmbeddedOwner, out var hostPlayer) ||
                         !hostPlayer.HasCompletedInitialSpawn || hostPlayer.CrewId != host.CrewId ||
-                        !_db.Crews.ContainsKey(host.CrewId) || !WorldServerHost.IsReasonablePos(hostPlayer.SupportPos) ||
-                        hostPlayer.SupportPos == Vector3.zero)
-                        return false;
-                    spawnPos = hostPlayer.SupportPos;
+                        !_db.Crews.ContainsKey(host.CrewId))return false;
+                    var anchor=directedEmbeddedFlightSupport??new AdminFlightGuestSupport(hostPlayer);
+                    spawnPos=anchor.Pos;
                     // Start upright in the chosen native frame rather than copying the host's live facing.
                     spawnRot = Quaternion.identity;
-                    if (hostPlayer.SupportKind == SupportAnchorKind.Vessel)
+                    bool valid=WorldServerHost.IsReasonablePos(spawnPos)&&spawnPos!=Vector3.zero;
+                    if(valid&&anchor.Kind==SupportAnchorKind.Vessel&&spawnPos.sqrMagnitude<10000f&&
+                        anchor.Vessel!=Guid.Empty&&_db.Vessels.TryGetValue(anchor.Vessel,out var support)&&
+                        !support.IsStored&&support.BoatIndex==anchor.Boat&&support.OwnerCrewId==host.CrewId)
                     {
-                        if (hostPlayer.SupportPos.sqrMagnitude >= 10000f || hostPlayer.SupportVesselId == Guid.Empty ||
-                            !_db.Vessels.TryGetValue(hostPlayer.SupportVesselId, out var support) || support.IsStored ||
-                            support.BoatIndex != hostPlayer.SupportBoatIndex || support.OwnerCrewId != host.CrewId)
-                            return false;
-                        spawnAboardVessel = true;
-                        spawnVesselId = support.VesselId;
-                        spawnBoatIdx = support.BoatIndex;
-                        affectedVessel = support;
+                        spawnAboardVessel=true;spawnVesselId=support.VesselId;spawnBoatIdx=support.BoatIndex;affectedVessel=support;
                     }
-                    else if (hostPlayer.SupportKind != SupportAnchorKind.Shore ||
-                        hostPlayer.SupportVesselId != Guid.Empty || hostPlayer.SupportBoatIndex != 0)
-                        return false;
+                    else if(!valid||anchor.Kind!=SupportAnchorKind.Shore||
+                        anchor.Vessel!=Guid.Empty||anchor.Boat!=0)
+                    {
+                        // Only the verified current airborne owner admission path
+                        // supplies a server-selected fallback. Ordinary joins are unchanged.
+                        if(!directedEmbeddedFlightFallback.HasValue||
+                            !WorldServerHost.IsReasonablePos(directedEmbeddedFlightFallback.Value)||
+                            directedEmbeddedFlightFallback.Value==Vector3.zero)return false;
+                        spawnPos=directedEmbeddedFlightFallback.Value;
+                    }
+                    if(directedEmbeddedFlightSupport.HasValue)
+                    {
+                        Vector3 resolved=spawnPos;
+                        if(spawnAboardVessel)
+                            WorldPortCatalog.ConvertHullLocalToWorldPose(affectedVessel.PrefabIndex,affectedVessel.RealPos,affectedVessel.Rot,
+                                spawnPos,Quaternion.identity,out resolved,out _);
+                        if(WorldPortCatalog.FindNearestPort(resolved,out var spawnPort,out _))
+                        {
+                            clampedRegion=Math.Max(0,Math.Min(2,spawnPort.Region));
+                            WorldDatabase.GetRegionStarterSpec(clampedRegion,out _,out _,out _,out _,out _,out starterCurrency,
+                                out sceneKey,out _,out _,out _);
+                            chosenCurrency=(int[])starterCurrency.Clone();
+                        }
+                    }
                     claimPrivateImport = false;
                     grantStarterBoat = true;
                 }

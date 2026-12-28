@@ -555,6 +555,11 @@ namespace SailwindCoop.WorldServer
             session.MirrorPoseGeneration = allowBoatAttach && vr != null ? vr.Generation : 0;
             session.MirrorPose = allowBoatAttach && vr != null ? state.Pos : realPos;
             if(session.AwaitingAdminDirectLanding){session.AwaitingAdminDirectLanding=false;session.AdminDirectLandingAnchor=default;session.AdminDirectLandingUntil=0;}
+            if(FreeBodySupportHeld(session))
+            {
+                session.AdminFreeBodyFlight.Remember(session);
+                TryCommitFreeBodySupport(session);
+            }
             return PoseResult.Accepted;
         }
 

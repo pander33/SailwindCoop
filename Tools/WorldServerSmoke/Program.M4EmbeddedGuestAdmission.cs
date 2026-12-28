@@ -957,6 +957,7 @@ internal static partial class Program
         internal readonly M4EmbeddedGuestTransport Transport = new M4EmbeddedGuestTransport();
         internal readonly object Lease = new object();
         internal readonly ClientIdentity A = IdentityCrypto.GenerateIdentity(), B = IdentityCrypto.GenerateIdentity();
+        internal bool OfferAdminWorkbench;
         private const string Passcode = "synthetic-m4-fixture-passcode";
 
         internal M4EmbeddedGuestHarness(string parent, string leaf, int maximum)
@@ -1025,6 +1026,7 @@ internal static partial class Program
                 CachedTemplateSha256 = Host.Checkpoints.TemplateSha256, GameBuild = "1.0.5",
                 NativeDomains = NativeDomainContract.All, DeckCharts = true, CompleteNativeConsumption = true,
                 NativeWaterReceiptV3 = challenge.HasCurrentNativeWaterContract, SupportsInteractiveSpawn = true,
+                AdminWorkbenchV1=OfferAdminWorkbench&&challenge.AdminWorkbenchV1,
                 CoreFeatures = ScopedTestFeatures | HelloExtClientFeatures.NativeConsumptionV1 |
                     HelloExtClientFeatures.AtomicNativeWaterV1 | HelloExtClientFeatures.ExactMoneyOffers |
                     HelloExtClientFeatures.HandTransfersV1 | HelloExtClientFeatures.ScopedItemStreamsV1 |

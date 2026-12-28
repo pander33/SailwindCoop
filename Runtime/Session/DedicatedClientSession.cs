@@ -1129,7 +1129,7 @@ namespace SailwindCoop.Runtime
                     if(IsServerPeer(peer)&&reader.EndOfData&&deliveryMethod==DeliveryMethod.ReliableOrdered&&SupportsAdminWorkbenchV1&&HasPublishedWorldSession&&
                         (edge.SubType==AdminBodyFlightWire.MarketFence&&channelNumber==PeerExt.MarketChannel||
                         edge.SubType==AdminBodyFlightWire.Released&&channelNumber==PeerExt.InteractiveChannel))
-                        CoopBehaviour.Instance?.BodyAdmin.ConfirmControl(this,edge);
+                        CoopBehaviour.Instance?.ConfirmAdminBodyControl(this,edge);
                     return;
                 }
                 if(msg is WorldAdminEnvelopeMsg bodyReturn && bodyReturn.SubType==AdminBodyFlightWire.ReturnNotice)

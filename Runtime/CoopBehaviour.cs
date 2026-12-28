@@ -865,6 +865,7 @@ namespace SailwindCoop.Runtime
         private void Update()
         {
             _adminBody?.Tick();
+            _adminFreeBody?.Tick();
             _adminObservation?.Tick();
             BetterFishingCompat.Tick();
             WindSoundPatches.Tick();
@@ -1203,6 +1204,7 @@ namespace SailwindCoop.Runtime
                 }
                 _adminObservation?.Draw();
                 _adminBody?.Draw();
+                _adminFreeBody?.Draw();
                 _debugPanel.Draw();
                 if (_avatarUI != null) _avatarUI.Draw();
 #if EMBEDDED_HOST
@@ -1296,6 +1298,7 @@ namespace SailwindCoop.Runtime
             CancelHostThisGameOnShutdown();
             FlushOwnerPersonalJournal();
 #endif
+            _adminFreeBody?.Teardown();
             _adminBody?.Teardown();
             _adminObservation?.Stop(releaseInput:false,notify:false);
             CoopKeybinds.Changed -= OnCoopGuideSettingsChanged;
@@ -1329,6 +1332,7 @@ namespace SailwindCoop.Runtime
             CancelHostThisGameOnShutdown();
             FlushOwnerPersonalJournal();
 #endif
+            _adminFreeBody?.Teardown();
             _adminBody?.Teardown();
             _adminObservation?.Stop(releaseInput:false,notify:false);
             AvatarCatalog.FlushPending();

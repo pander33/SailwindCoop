@@ -665,8 +665,13 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>The boat the local player is currently standing on, or null.</summary>
+        internal void ForgetLocalBoatForAdminFlight()
+        {
+            _lastLocalBoat=null;_lastLocalBoatIndex=BoatLocator.NoBoat;_lastLocalBoatEpoch=-1;_boatSurfaceValidUntil=0f;
+        }
         private Transform CurrentBoat()
         {
+            if(CoopBehaviour.Instance?.AdminFreeBodyDetached==true){ForgetLocalBoatForAdminFlight();return null;}
             // Embarked: the observer is a child of that hull and moves rigidly with it, so the pose is
             // boat-local whatever a ray finds under the feet (rigging and a jump included) and
             // whatever debugOutCurrentBoat names. A world-frame pose from a moving deck lags the
