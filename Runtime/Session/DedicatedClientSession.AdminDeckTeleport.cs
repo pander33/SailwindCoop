@@ -109,7 +109,9 @@ namespace SailwindCoop.Runtime
             _deckBodyScene=_deckBody.gameObject.scene.handle;
             _deckPlayScene=UnityEngine.SceneManagement.SceneManager.GetActiveScene().handle;
             if(d.SourceVessel==Guid.Empty){
-                if(!AdminBodyShoreAnchor.Capture(out _deckShore)||(_deckShore.RootReal-d.Source).sqrMagnitude>2.25f||!_deckShore.CanReturnDeckSource())return false;
+                if(!AdminBodyShoreAnchor.Capture(out _deckShore)){Plugin.Logger?.LogWarning("[AdminDeckTeleport] native shore capture refused.");return false;}
+                if((_deckShore.RootReal-d.Source).sqrMagnitude>2.25f){Plugin.Logger?.LogWarning("[AdminDeckTeleport] captured shore differed from server source.");return false;}
+                if(!_deckShore.CanReturnDeckSource()){Plugin.Logger?.LogWarning("[AdminDeckTeleport] exact raw shore return witness refused.");return false;}
                 _deckShore.HoldNativeMotor();_deckHeldShore=true;return true;
             }
             if(!DeckFrame(d.SourceBoat,d.SourceVessel,d.SourceGeneration,out _deckSourceHull,out _deckSourceWalk)||
@@ -342,9 +344,8 @@ namespace SailwindCoop.Runtime
             ForgetExpectedDeckTeleport(d.Operation);
             _deckProjection=d;_deckDeadline=Time.realtimeSinceStartup+(d.Remote?25f:7f);
             try{
-                if(!DeckLocalContext(d)||!CaptureDeckSource(d)){
-                    RefuseDeckNative();return;
-                }
+                if(!DeckLocalContext(d)){RefuseDeckNative("native source context unavailable");return;}
+                if(!CaptureDeckSource(d)){RefuseDeckNative("native source support unavailable");return;}
                 _deckCandidateIndex=0;
                 if(d.Remote&&!SendDeckDrain(d.Token)){RefuseDeckNative();return;}
             }catch(Exception e){RefuseDeckNative("native projection exception: "+e.GetType().Name);}

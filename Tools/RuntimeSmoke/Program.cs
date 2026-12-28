@@ -203,6 +203,17 @@ internal static partial class Program
                 !SailwindCoop.Runtime.AdminDeckReleaseGate.ExactSource(float.NaN,true),
                 "return only to captured support, never an approximate neighbouring floor");
         });
+        Test("Admin deck raw grounded shore source preserves exact loaded root and same static floor",()=>{
+            const float actualLoadedCorrection=.4051938f;
+            bool Qualify(bool grounded=true,bool floor=true,bool raw=true,bool corrected=true,float shift=actualLoadedCorrection,float drift=0f)=>
+                SailwindCoop.Runtime.AdminDeckReleaseGate.RawShoreSource(grounded,floor,raw,corrected,shift*shift,drift*drift);
+            Assert(Qualify()&&Qualify(shift:.162738f)&&Qualify(shift:.197785f),
+                "real native Neverdin loaded and ordinarily walked grounded roots valid without moving to floor correction");
+            Assert(!Qualify(grounded:false)&&!Qualify(floor:false)&&!Qualify(raw:false)&&!Qualify(corrected:false),
+                "no native grounded witness, wrong floor, raw or corrected obstacle refused");
+            Assert(!Qualify(shift:.451f)&&!Qualify(drift:.151f)&&!Qualify(shift:float.NaN)&&!Qualify(drift:float.PositiveInfinity),
+                "outside original native floor proof or moved floor anchor refuses, not an arbitrary source");
+        });
         Test("Admin deck releases every exact native component before adopting an epoch", ()=>{
             for(int fail=0;fail<4;fail++){
                 int calls=0,broken=fail;

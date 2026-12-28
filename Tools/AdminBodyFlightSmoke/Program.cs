@@ -124,14 +124,19 @@ internal static class Program
                 Calls(M(client,"FinishDeckRefused"),"AdminDeckReleaseGate","RefusalComplete"),
                 "native refusal returns only exact uncommitted source, verifies actual next fixed frame before ACK and exact rejection before thaw");
             Check(Calls(M(anchor,"TryReturnFromDeck"),"AdminBodyNative","DetachForFreeFlight")&&
-                Calls(M(anchor,"TryReturnFromDeck"),"AdminDeckReleaseGate","ExactSource")&&
-                Calls(M(anchor,"ReturnedFromDeck"),"AdminBodyShoreAnchor","TrySurface"),
+                Calls(M(anchor,"TryReturnFromDeck"),"AdminBodyShoreAnchor","TryDeckRawSource")&&
+                Calls(M(anchor,"ReturnedFromDeck"),"AdminBodyShoreAnchor","TryDeckRawSource"),
                 "rollback has no neighbouring shore offsets; actual same native source floor must still be free");
             Check(Calls(M(client,"CaptureDeckSource"),"AdminBodyShoreAnchor","CanReturnDeckSource")&&
                 Calls(M(client,"CaptureDeckSource"),"AdminDeckReleaseGate","ExactSource")&&
-                Calls(M(anchor,"CanReturnDeckSource"),"AdminDeckReleaseGate","ExactSource")&&
+                Calls(M(anchor,"CanReturnDeckSource"),"AdminBodyShoreAnchor","TryDeckRawSource")&&
                 Calls(deckReturn,"AdminDeckReleaseGate","RefusalResultDeadline"),
                 "only originally returnable source admitted; remote return waits full scoped cancellation allowance");
+            Check(Calls(M(anchor,"TryDeckRawSource"),"AdminBodyShoreAnchor","TrySurface")&&
+                Calls(M(anchor,"TryDeckRawSource"),"AdminBodyShoreAnchor","RawShoreCapsuleClear")&&
+                Calls(M(anchor,"TryDeckRawSource"),"AdminDeckReleaseGate","RawShoreSource")&&
+                Calls(M(anchor,"RawShoreCapsuleClear"),"Physics","OverlapCapsuleNonAlloc"),
+                "native grounded raw root and exact corrected static floor both independently proved without repositioning to correction");
             var deckReproof=M(client,"TickDeckCommitted");
             Check(Calls(deckReproof,"BoatTeleport","PlaceAdminDeckExactPose")&&Calls(deckReproof,"Time","get_fixedTime")&&
                 Calls(deckReproof,"DedicatedClientSession","CommittedDeckCurrent")&&

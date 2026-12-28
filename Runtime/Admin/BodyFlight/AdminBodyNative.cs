@@ -253,6 +253,8 @@ namespace SailwindCoop.Runtime
         // Deck projection rollback is narrower than LAB flight recovery. It may
         // disembark only this same captured body and restore only the original
         // positively checked floor. No neighbouring offset or new anchor.
+        private bool _deckRawWitness;
+        private Vector3 _deckFloorWitnessLocal,_deckFloorWitnessReal;
         private bool SameDeckRollbackIdentity(Transform attemptedWalk=null)=>!OldBodyGone&&Body!=null&&Body==Refs.charController&&
             Motor!=null&&Motor==Refs.ovrController&&Body.enabled&&Body.gameObject.activeInHierarchy&&
             (Body.gameObject.scene.handle==Scene||attemptedWalk!=null&&Body.transform.parent==attemptedWalk&&
@@ -261,37 +263,68 @@ namespace SailwindCoop.Runtime
             _observer!=null&&Refs.observerMirror!=null&&Refs.observerMirror.transform==_observer&&
             _shoreFrame!=null&&Embark.shiftingWorld==_shoreFrame&&Refs.shiftingWorld==_shoreFrame&&
             AdminBodyNative.OwnClimb(Climb,Body,Motor)&&AdminBodyNative.OwnSwim(Swim,Body);
+        // Native CharacterController may be genuinely grounded while its
+        // persisted root lies somewhat above the corrected ray floor (observed
+        // 0.163/0.198/0.405m on the installed 1.0.7 game). The rollback must not
+        // move that original character to a new height. Qualify BOTH the exact
+        // raw capsule and the original corrected static floor; pin the latter
+        // so an obstructed/moved floor cannot qualify later.
+        private bool RawShoreCapsuleClear(Vector3 root)
+        {
+            var scale=Body.transform.lossyScale;
+            if(scale.x<=0||Mathf.Abs(scale.x-scale.z)>.02f||scale.y<=0||
+                Vector3.Angle(Vector3.up,Rotation*Vector3.up)>2)return false;
+            float radius=Body.radius*scale.x,height=Mathf.Max(Body.height*scale.y,radius*2);
+            if(radius<.05f||radius>1.5f||height<.25f||height>4f)return false;
+            var center=root+Rotation*Vector3.Scale(Body.center,scale);
+            var axis=Vector3.up*(height*.5f-radius);
+            float inset=Mathf.Clamp(Body.skinWidth*.55f,.015f,.055f);
+            int n=Physics.OverlapCapsuleNonAlloc(center-axis,center+axis,Mathf.Max(.035f,radius-inset),_overlap,
+                Physics.DefaultRaycastLayers&~(1<<4),QueryTriggerInteraction.Ignore);
+            if(n>=_overlap.Length)return false;
+            for(int i=0;i<n;i++)if(_overlap[i]!=null&&!Self(_overlap[i]))return false;
+            return NoEmbarkVolume(root,center-axis,center+axis,radius);
+        }
+        private bool TryDeckRawSource(Vector3 raw,bool capture)
+        {
+            if(!TrySurface(raw,out var corrected,out var floor,Rotation)||floor==null||floor!=Floor)return false;
+            var localFloor=floor.transform.InverseTransformPoint(corrected);
+            var realFloor=CoordSpace.LocalToReal(corrected);
+            float drift=capture?0f:Mathf.Max((localFloor-_deckFloorWitnessLocal).sqrMagnitude,(realFloor-_deckFloorWitnessReal).sqrMagnitude);
+            bool grounded=capture?Body.isGrounded:_deckRawWitness;
+            if(!AdminDeckReleaseGate.RawShoreSource(grounded,floor==Floor,RawShoreCapsuleClear(raw),true,
+                (corrected-raw).sqrMagnitude,drift))return false;
+            if(capture){_deckRawWitness=true;_deckFloorWitnessLocal=localFloor;_deckFloorWitnessReal=realFloor;}
+            return true;
+        }
         internal bool CanReturnDeckSource()
         {
             if(!SameDeckRollbackIdentity()||!SameBody||!CoordSpace.Ready)return false;
-            var expected=CoordSpace.RealToLocal(RootReal);
-            return TrySurface(expected,out var safe,out var floor,Rotation)&&
-                AdminDeckReleaseGate.ExactSource((safe-expected).sqrMagnitude,floor==Floor);
+            return TryDeckRawSource(CoordSpace.RealToLocal(RootReal),capture:true);
         }
         internal bool TryReturnFromDeck(Transform attemptedWalk)
         {
-            if(!SameDeckRollbackIdentity(attemptedWalk)||!CoordSpace.Ready)return false;
+            if(!SameDeckRollbackIdentity(attemptedWalk)||!CoordSpace.Ready||!_deckRawWitness)return false;
             var expected=CoordSpace.RealToLocal(RootReal);
-            if(!TrySurface(expected,out var safe,out var floor,Rotation)||
-                !AdminDeckReleaseGate.ExactSource((safe-expected).sqrMagnitude,floor==Floor))return false;
+            if(!TryDeckRawSource(expected,capture:false))return false;
             if(!AdminBodyNative.DetachForFreeFlight(Embark,Body)||!AdminBodyNative.IsClearShore(Embark,null))return false;
             _embarkShadow=null; // native disembark clears the passive old shadow
             if(!SameBody)return false;
-            Body.transform.SetPositionAndRotation(safe,Rotation);
-            _observer.SetPositionAndRotation(safe,Rotation);
-            Embark.transform.SetPositionAndRotation(safe,Rotation);
+            Body.transform.SetPositionAndRotation(expected,Rotation);
+            _observer.SetPositionAndRotation(expected,Rotation);
+            Embark.transform.SetPositionAndRotation(expected,Rotation);
             AdminBodyNative.ResetClimbMomentum(Climb,Motor);
             Physics.SyncTransforms();
             return SameBody;
         }
         internal bool ReturnedFromDeck()
         {
-            if(!SameDeckRollbackIdentity()||!SameBody||!CoordSpace.Ready||_observerProbe==null)return false;
+            if(!SameDeckRollbackIdentity()||!SameBody||!CoordSpace.Ready||_observerProbe==null||!_deckRawWitness)return false;
             var actual=Body.transform.position;var expected=CoordSpace.RealToLocal(RootReal);
             return AdminDeckReleaseGate.ExactSource((actual-expected).sqrMagnitude,true)&&
                 (_observer.position-actual).sqrMagnitude<=.01f&&(_observerProbe.transform.position-actual).sqrMagnitude<=.0225f&&
                 Quaternion.Angle(Body.transform.rotation,Rotation)<=5f&&Quaternion.Angle(_observer.rotation,Rotation)<=5f&&
-                TrySurface(actual,out var safe,out var floor)&&AdminDeckReleaseGate.ExactSource((safe-actual).sqrMagnitude,floor==Floor);
+                TryDeckRawSource(actual,capture:false);
         }
 
         // Reuse the native dry-shore recovery geometry for a separate, bounded
