@@ -296,8 +296,10 @@ internal static partial class Program
             host.Database.VesselByBoatIndex[cloneBoat2] = cloneId2;
             host.Database.Crews[targetCrew2].OwnedVesselIds.Add(cloneId2);
 
-            // Unclaimed surviving boat with PrivateControls = true -> must clear PrivateControls on reset!
-            var sceneBoat = host.Database.Vessels.Values.First(v => v.BoatIndex < WorldDatabase.FirstClonedBoatIndex);
+            // A transferred boat belongs to the new crew even if the historical buyer is reset.
+            var sceneBoat = host.Database.Vessels.Values.First(v => v.OwnerCrewId == Guid.Empty && !v.IsDynamicClone);
+            sceneBoat.OwnerCrewId = otherCrew;
+            host.Database.Crews[otherCrew].OwnedVesselIds.Add(sceneBoat.VesselId);
             sceneBoat.OriginalOwnerPlayerId = target.PlayerId;
             sceneBoat.PrivateControls = true;
 
@@ -359,7 +361,7 @@ internal static partial class Program
             Assert(!host.Database.Players.ContainsKey(target.PlayerId), "live reset-player succeeded: " + resetReply);
             Assert(!host.Database.Crews[otherCrew].PendingJoinRequests.Contains(target.PlayerId),
                 "reset-player must clear PendingJoinRequests");
-            Assert(!sceneBoat.PrivateControls && sceneBoat.OriginalOwnerPlayerId == Guid.Empty,
+            Assert(host.Database.Vessels.ContainsKey(sceneBoat.VesselId) && !sceneBoat.PrivateControls && sceneBoat.OriginalOwnerPlayerId == Guid.Empty,
                 "reset-player must clear PrivateControls on surviving vessel");
             Assert(host.Database.Items[shorePersonal].OwnerPlayerId == Guid.Empty &&
                 host.Database.Items[shorePersonal].AccessMode == ItemAccessMode.Public,

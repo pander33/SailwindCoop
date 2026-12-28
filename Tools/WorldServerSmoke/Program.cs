@@ -925,6 +925,7 @@ internal static partial class Program
             Test("Admin support expired idle game notice", () => TestAdminSupportIdleExpiry(tempRoot));
             Test("Admin support peer and notices", () => TestAdminSupportPeerAndNotice(tempRoot));
             Test("World admin stages 3-5: A1-A6, item inspector/move/delete, clone purge, sweep, batch, houses, players, dice", () => TestWorldAdminStages3to5(tempRoot));
+            Test("Panel Workbench reset-player deletes trashed Kakham, cargo and personal clone across restart", () => TestPanelResetPlayer(tempRoot));
             Test("Panel Workbench typed local RPC, previews, receipts, restart and offline refusal", () => TestPanelWorkbench(tempRoot));
             Test("Panel Workbench preview expiry, bounded rotation and old-run receipt isolation", () => TestPanelWorkbenchRotation(tempRoot));
             Test("Panel Workbench calendar explicit ABA fences offline freight deadline", () => TestPanelWorkbenchCalendarAba(tempRoot));
@@ -8724,7 +8725,7 @@ internal static partial class Program
                     "Expected Alice & Charlie together in Al'Ankh bubble (" + cA.BubbleId + ") and Bob in separate Emerald bubble (" + cB.BubbleId + ")");
 
                 // While Alice is still online in Al'Ankh, #10000 is simulated in Alice's active bubble:
-                // reset-player Charlie must unclaim #10000 instead of tearing a live simulated boat out of Alice's bubble.
+                // a nearby player does not own or occupy Charlie's boat.
                 uint beltIdC = host.Database.AllocateItemId();
                 host.Database.Items[beltIdC] = new ItemRecord
                 {
@@ -8735,13 +8736,12 @@ internal static partial class Program
                     SlotKey = 0,
                 };
                 string resetCharlieReply = host.ExecuteAdminCommand("reset-player \"Charlie\"");
-                Assert(resetCharlieReply.IndexOf("unclaimedBoats=1", StringComparison.Ordinal) >= 0,
-                    "Expected simulated cloned boat #10000 in Alice's bubble to be unclaimed rather than despawned, got: " + resetCharlieReply);
+                Assert(resetCharlieReply.IndexOf("removedClonedBoats=1", StringComparison.Ordinal) >= 0,
+                    "Expected simulated clone #10000 to be removed, got: " + resetCharlieReply);
                 PumpUntilAll(() => host.PlayingCount == 2 && cC.WasDisconnected, 5000, host, cA, cB, cC);
                 Assert(!host.Database.Players.ContainsKey(idCharlie.PlayerId), "Charlie record must be deleted");
                 Assert(!host.Database.Items.ContainsKey(beltIdC), "Charlie's belt item must be deleted");
-                Assert(host.Database.Vessels[host.Database.VesselByBoatIndex[10000]].OwnerCrewId == Guid.Empty,
-                    "Cloned boat #10000 must be unclaimed while simulated in Alice's bubble");
+                Assert(!host.Database.VesselByBoatIndex.ContainsKey(10000), "Simulated clone must be removed");
 
                 // Now let Dave join in Al'Ankh (gets cloned boat #10010), then Alice leaves Al'Ankh so #10010 parks on reset.
                 JoinInteractiveClient(host, port, cfg, cD, "Dave",
@@ -8839,15 +8839,15 @@ internal static partial class Program
                 Assert(host2.Database.Vessels[host2.Database.VesselByBoatIndex[10]].OwnerCrewId == teamCrewId,
                     "Expected #10 to stay owned by team crew while Bob remains");
 
-                // Reset Bob (now sole member owning scene vessels #10 and #90) -> boats unclaimed, NOT deleted.
+                // Reset Bob (now sole member owning scene vessels #10 and #90) -> both boats deleted.
                 string bobReply = host2.ExecuteAdminCommand("reset-player \"Bob\"");
-                Assert(bobReply.IndexOf("unclaimedBoats=2", StringComparison.Ordinal) >= 0,
-                    "Expected primary scene boats unclaimed on sole member reset, got: " + bobReply);
+                Assert(bobReply.IndexOf("removedBoats=2", StringComparison.Ordinal) >= 0,
+                    "Expected primary scene boats removed on sole member reset, got: " + bobReply);
                 PumpUntilAll(() => host2.PlayingCount == 1 && cB2.WasDisconnected, 5000, host2, cB2, cC2);
                 Assert(!host2.Database.Crews.ContainsKey(teamCrewId), "Empty team crew must be deleted");
-                Assert(host2.Database.Vessels[host2.Database.VesselByBoatIndex[10]].OwnerCrewId == Guid.Empty &&
-                       host2.Database.Vessels[host2.Database.VesselByBoatIndex[90]].OwnerCrewId == Guid.Empty,
-                    "Expected primary scene boats #10 and #90 retained as unowned");
+                Assert(!host2.Database.VesselByBoatIndex.ContainsKey(10) &&
+                       !host2.Database.VesselByBoatIndex.ContainsKey(90),
+                    "Expected primary scene boats #10 and #90 removed");
             }
         }
     }
@@ -8982,7 +8982,7 @@ internal static partial class Program
                         "Expected ModStateDeltaFlags.Deleted broadcast for Public Player mod entry");
 
                     // Now give FarObserver nested container child inside PlayerBelt, a PlayerHand item, and personal contract cargo,
-                    // while owning ONLY primary scene boat #90 -> reset-player has removeVessels.Count == 0!
+                    // while owning a primary scene boat.
                     uint beltBag = host.Database.AllocateItemId();
                     uint beltCoin = host.Database.AllocateItemId();
                     uint handItem = host.Database.AllocateItemId();
@@ -9027,18 +9027,17 @@ internal static partial class Program
                     Assert(boat10.OwnerCrewId == pairCrewId && boat10.OriginalOwnerPlayerId == Guid.Empty,
                         "Resetting multi-member crew owner must keep #10 in team AND clear OriginalOwnerPlayerId");
 
-                    // Reset FarObserver (now sole member of TempPair owning #10 and #80 -> removeVessels==0, unclaimedBoats==2):
-                    // must still delete beltBag + nested beltCoin + personal ContractRecord + contractCargo, and release handItem!
+                    // Reset FarObserver (now sole member of TempPair owning two scene boats):
+                    // must still delete beltBag + nested beltCoin + personal ContractRecord + contractCargo, and clear handItem returned to the deck.
                     string obsReply = host.ExecuteAdminCommand("reset-player \"FarObserver\"");
                     Assert(obsReply.IndexOf("removedClonedBoats=0", StringComparison.Ordinal) >= 0,
-                        "Expected removeVessels=0 on primary boats reset: " + obsReply);
+                        "Expected no clones on primary boats reset: " + obsReply);
                     Assert(!host.Database.Items.ContainsKey(beltBag) && !host.Database.Items.ContainsKey(beltCoin),
-                        "Nested container child inside PlayerBelt must be removed even when removeVessels.Count == 0");
+                        "Nested container child inside PlayerBelt must be removed on scene boat reset");
                     Assert(!host.Database.Contracts.ContainsKey(contractId) && !host.Database.Items.ContainsKey(contractCargo),
                         "Reset player's personal ContractRecord and CargoItemIds must be cleaned up");
-                    Assert(host.Database.Items.TryGetValue(handItem, out ItemRecord releasedHand) &&
-                           releasedHand.Placement != ItemPlacementKind.PlayerHand && releasedHand.HolderPlayerId == Guid.Empty,
-                        "PlayerHand item must be released back to vessel/shore on reset-player");
+                    Assert(!host.Database.Items.ContainsKey(handItem),
+                        "A hand item returned to the deleted deck must be removed with the boat");
                 }
 
                 // Reconnect idModVictim BEFORE crash WITHOUT writing new mod state so WAL replay covers ModStateTransaction -> ResetPlayer -> PlayerCreate.
