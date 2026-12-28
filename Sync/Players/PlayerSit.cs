@@ -130,6 +130,7 @@ namespace SailwindCoop.Sync
                    !GameState.recovering &&
                    !PlayerSwimming.swimming &&
                    coop?.Knockdown?.Down != true &&
+                   coop?.Dedicated?.DirectTeleportPoseBlocked!=true &&
                    coop?.HostPause?.Frozen != true &&
                    Refs.charController != null &&
                    ((allowFromPose && Sitting) || (Refs.charController.enabled && Refs.charController.isGrounded));
@@ -802,6 +803,7 @@ namespace SailwindCoop.Sync
         {
             var coop = CoopBehaviour.Instance;
             return coop != null &&
+                   coop.Dedicated?.DirectTeleportPoseBlocked!=true &&
                    coop.PlayingCoop &&
                    GameState.playing &&
                    !GameState.currentlyLoading &&

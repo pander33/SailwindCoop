@@ -46,17 +46,25 @@ namespace SailwindCoop.Runtime
             }catch{return false;}
         }
 
-        private bool DirectLocalContext(AdminPlayerTeleportWire.Directive d)
+        private bool DirectActorLocalContext(AdminPlayerTeleportWire.Directive d)
         {
             var coop=CoopBehaviour.Instance;
             return d!=null&&coop!=null&&ReferenceEquals(coop.Dedicated,this)&&HasPublishedWorldSession&&IsConnected&&
+                AdminBodyNative.Ready&&AdminObservationInputPatches.Ready&&Refs.charController!=null&&Refs.charController.enabled&&
                 d.WorldEpoch==WorldEpoch&&d.OldPoseEpoch==PlayerPoseEpoch&&GameState.playing&&!GameState.currentlyLoading&&
                 GameState.loadingScenes==0&&!GameState.recovering&&!GameState.sleeping&&!GameState.inBed&&PlayerSit.Instance?.Sitting!=true&&
-                !coop.WorldGameplayPaused&&!coop.ModalOverlayOpen&&!coop.LeavingWorld&&!coop.HostThisGameTransitionVisible&&
+                !coop.WorldGameplayPaused&&!coop.ModalOverlayOpen&&!coop.MenuTypingText&&!coop.LeavingWorld&&!coop.HostThisGameTransitionVisible&&
+                coop.Knockdown?.Down!=true&&coop.Sit?.Sitting!=true&&coop.Dice?.Input?.BlocksDirectTeleport!=true&&
+                coop.Teleport?.JoiningCrewVessel!=true&&!HoldsNativeRescueWallet&&
                 !BoatCamera.on&&!FreeCamCompat.IsFreeCameraOn&&!FreeCamCompat.IsPhotoModeOpen&&!Settings.VRLookEnabled&&Application.isFocused&&
                 !coop.AdminObservationActive&&!coop.AdminBodyFlightActive&&!coop.AdminBodyInputBlocked&&!coop.AdminObservationInputBlocked&&
-                GameState.currentBoat==null&&PendingPanelLanding==null&&!VesselRelocationRunner.IsRelocating&&CoordSpace.Ready&&
-                !HasUnsettledBodyFlightWork&&coop.Players!=null&&coop.Players.TryGetObservationAvatar(d.TargetNetId,out Transform avatar)&&
+                GameState.currentBoat==null&&!PlayerSwimming.swimming&&!PlayerSwimming.observerSwimming&&!PlayerSwimming.inShallowWater&&
+                PendingPanelLanding==null&&!VesselRelocationRunner.IsRelocating&&CoordSpace.Ready&&!HasUnsettledBodyFlightWork;
+        }
+        private bool DirectLocalContext(AdminPlayerTeleportWire.Directive d)
+        {
+            var coop=CoopBehaviour.Instance;
+            return DirectActorLocalContext(d)&&coop.Players!=null&&coop.Players.TryGetObservationAvatar(d.TargetNetId,out Transform avatar)&&
                 (CoordSpace.LocalToReal(avatar.position)-d.Target).sqrMagnitude<=2.25f;
         }
 
@@ -105,7 +113,8 @@ namespace SailwindCoop.Runtime
             _directWater=null;return false;
         }
         private bool DirectLandingCurrent(){
-            try{return _directAnchor!=null&&_directAnchor.IsDirectTeleportLandingCurrent(_directCandidate)&&DirectAvatarClear(_directCandidate);}
+            try{return DirectActorLocalContext(_directProjection)&&_directAnchor!=null&&
+                _directAnchor.IsDirectTeleportLandingCurrent(_directCandidate)&&DirectAvatarClear(_directCandidate);}
             catch{return false;}
         }
 

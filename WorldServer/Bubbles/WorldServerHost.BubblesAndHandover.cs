@@ -374,8 +374,11 @@ namespace SailwindCoop.WorldServer
 
             if (!IsReasonablePos(realPos))
                 return PoseResult.Rejected;
-            if(session.AwaitingAdminDirectLanding&&(realPos-session.AdminDirectLandingAnchor).sqrMagnitude>36f)
-                return PoseResult.Rejected;
+            // The native ACK already proved the exact anchor. A short fence
+            // filters unexpected early staging but never wedges a legitimate
+            // new-epoch pose if the first unreliable snapshots were lost.
+            if(session.AwaitingAdminDirectLanding&&CurrentLogicMs()<session.AdminDirectLandingUntil&&
+                (realPos-session.AdminDirectLandingAnchor).sqrMagnitude>36f)return PoseResult.Rejected;
             // Scene streaming can outlast the ordinary teleport guard.
             if (session.AwaitingPanelLanding)
             {
@@ -487,7 +490,7 @@ namespace SailwindCoop.WorldServer
             session.MirrorPoseVessel = allowBoatAttach && vr != null ? vr.VesselId : Guid.Empty;
             session.MirrorPoseGeneration = allowBoatAttach && vr != null ? vr.Generation : 0;
             session.MirrorPose = allowBoatAttach && vr != null ? state.Pos : realPos;
-            if(session.AwaitingAdminDirectLanding){session.AwaitingAdminDirectLanding=false;session.AdminDirectLandingAnchor=default;}
+            if(session.AwaitingAdminDirectLanding){session.AwaitingAdminDirectLanding=false;session.AdminDirectLandingAnchor=default;session.AdminDirectLandingUntil=0;}
             return PoseResult.Accepted;
         }
 

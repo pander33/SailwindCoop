@@ -274,7 +274,7 @@ namespace SailwindCoop.Sync
 
         private static bool CanFall(CoopBehaviour coop)
         {
-            if (Refs.charController == null) return false;
+            if (Refs.charController == null||coop.Dedicated?.DirectTeleportPoseBlocked==true) return false;
             // Control off: a shop, the map table, a bed, the host's pause. The game holds the player.
             if (!Refs.charController.enabled) return false;
             if (GameState.inBed != null || GameState.sleeping || GameState.inCursorMenu || BoatCamera.on) return false;

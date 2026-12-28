@@ -993,7 +993,7 @@ namespace SailwindCoop.Runtime
 
             try
             {
-                bool guideInputAllowed = !AdminBodyInputBlocked && !AdminObservationInputBlocked && !CoopMenuOpen && !_emoteWheel.IsOpen && !_moneyHand.IsOffering;
+                bool guideInputAllowed = !AdminBodyInputBlocked && !AdminObservationInputBlocked && Dedicated?.DirectTeleportPoseBlocked!=true && !CoopMenuOpen && !_emoteWheel.IsOpen && !_moneyHand.IsOffering;
                 CoopGuideScrollPatches.TickHeldGuideInput(guideInputAllowed);
             }
             catch (System.Exception e)
@@ -1160,7 +1160,7 @@ namespace SailwindCoop.Runtime
         /// </summary>
         private bool EmoteWheelAllowed()
         {
-            if (AdminBodyInputBlocked || AdminObservationInputBlocked || CoopKeybinds.SuppressGameplayInput || MenuTypingText) return false;
+            if (AdminBodyInputBlocked || AdminObservationInputBlocked || Dedicated?.DirectTeleportPoseBlocked==true || CoopKeybinds.SuppressGameplayInput || MenuTypingText) return false;
             if (!PlayingCoop || Players == null || GameState.inBed != null) return false;
             if (_menuUI != null && _menuUI.Visible) return false;
             return _emoteWheel.IsOpen || !GameState.inCursorMenu;
