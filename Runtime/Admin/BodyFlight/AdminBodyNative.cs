@@ -191,20 +191,19 @@ namespace SailwindCoop.Runtime
         }
         // Reuse the native dry-shore recovery geometry for a separate, bounded
         // direct-player teleport. Neither this probe nor the search moves a body.
-        internal bool TryFindDirectTeleportSurface(Vector3 targetReal,out Vector3 result)
+        internal bool TryDirectTeleportCandidate(Vector3 targetReal,Vector3 offset,out Vector3 result)
         {
             result=default;
-            if(!SameBody||!CoordSpace.Ready)return false;
-            Vector3 local=CoordSpace.RealToLocal(targetReal);
-            foreach(var off in new[]{Vector3.right*2f,Vector3.left*2f,Vector3.forward*2f,Vector3.back*2f,
-                new Vector3(1.6f,0,1.6f),new Vector3(-1.6f,0,1.6f),new Vector3(1.6f,0,-1.6f),new Vector3(-1.6f,0,-1.6f)})
-            {
-                if(!TrySurface(local+off,out var safe,out _))continue;
-                Vector3 real=CoordSpace.LocalToReal(safe);
-                if(!Net.AdminPlayerTeleportWire.Bounded(targetReal,real))continue;
-                result=real;return true;
-            }
-            return false;
+            if(!SameBody||!CoordSpace.Ready||!TrySurface(CoordSpace.RealToLocal(targetReal)+offset,out var safe,out _))return false;
+            Vector3 real=CoordSpace.LocalToReal(safe);
+            if(!Net.AdminPlayerTeleportWire.Bounded(targetReal,real))return false;
+            result=real;return true;
+        }
+        internal bool IsDirectTeleportLandingCurrent(Vector3 candidate)
+        {
+            return !OldBodyGone&&SameBody&&UnityEngine.SceneManagement.SceneManager.GetActiveScene()==_playScene&&
+                CoordSpace.Ready&&(CoordSpace.LocalToReal(Body.transform.position)-candidate).sqrMagnitude<=.01f&&
+                TryDirectTeleportFloor(candidate,out _);
         }
         internal bool TryDirectTeleportFloor(Vector3 candidate,out float floorY)
         {

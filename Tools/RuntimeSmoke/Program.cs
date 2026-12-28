@@ -175,6 +175,7 @@ internal static partial class Program
         Test("Admin roster preview native pagination", TestAdminRosterPreviewNativePaging);
         Test("Admin workbench client lifecycle and lost ACK", TestAdminWorkbenchClientLifecycle);
         Test("Admin support client exact consent and reviewed receipt discard", TestAdminSupportPresentation);
+        Test("Admin direct teleport dry landing search reaches later safe candidate", TestAdminDirectLandingSearch);
         Test("Profile availability and save-transfer reset do not require a Classic transport", VerifyM2ProfileSaveRoute);
         Test("Mod API exposes only a sampled published WorldServer clock", VerifyModNetworkTime);
         Test("Mod API permissions distinguish Solo and retained WorldServer without Classic", VerifyM2ModApiContext);

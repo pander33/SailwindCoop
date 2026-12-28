@@ -374,6 +374,8 @@ namespace SailwindCoop.WorldServer
 
             if (!IsReasonablePos(realPos))
                 return PoseResult.Rejected;
+            if(session.AwaitingAdminDirectLanding&&(realPos-session.AdminDirectLandingAnchor).sqrMagnitude>36f)
+                return PoseResult.Rejected;
             // Scene streaming can outlast the ordinary teleport guard.
             if (session.AwaitingPanelLanding)
             {
@@ -485,6 +487,7 @@ namespace SailwindCoop.WorldServer
             session.MirrorPoseVessel = allowBoatAttach && vr != null ? vr.VesselId : Guid.Empty;
             session.MirrorPoseGeneration = allowBoatAttach && vr != null ? vr.Generation : 0;
             session.MirrorPose = allowBoatAttach && vr != null ? state.Pos : realPos;
+            if(session.AwaitingAdminDirectLanding){session.AwaitingAdminDirectLanding=false;session.AdminDirectLandingAnchor=default;}
             return PoseResult.Accepted;
         }
 

@@ -37,17 +37,17 @@ namespace SailwindCoop.WorldServer
 
         private bool DirectTarget(WorldClientSession s)
         {
-            return SupportLive(s)&&!s.AdminDirectTeleportPending&&s.AdminBodyFlight==null&&!s.IsRelocating&&
+            return SupportTargetLive(s)&&!s.AdminDirectTeleportPending&&s.AdminBodyFlight==null&&!s.IsRelocating&&
                 s.PendingTeleportGuardUntilMs<=CurrentLogicMs()&&s.AboardBoatIndex==0&&s.MirrorPoseVessel==Guid.Empty&&SupportFreshPose(s)&&
                 Database.Players.TryGetValue(s.PlayerId,out var p)&&p.SupportKind==SupportAnchorKind.Shore&&
                 p.HasCompletedInitialSpawn&&!p.IsSleeping&&IsReasonablePos(p.SupportPos)&&(p.SupportPos-s.Routing.RealPos).sqrMagnitude<=4f;
         }
-        private bool DirectPair(WorldClientSession a,WorldClientSession b)
+        private bool DirectPair(WorldClientSession a,WorldClientSession b,bool checkWork=true)
         {
-            if(!SupportOperator(a)||!SupportShore(a,allowDirectPending:true)||a==b||!DirectTarget(b))return false;
-            var pa=Database.Players[a.PlayerId];var pb=Database.Players[b.PlayerId];
+            if(!SupportOperator(a)||!SupportShore(a,allowDirectPending:true,checkWork:checkWork)||a==b||!DirectTarget(b))return false;
+            // SupportSceneKey is a saved join hint, not a current scene witness.
+            // Current shared bubble and native loaded geometry prove this short move.
             return a.Routing.BubbleId==b.Routing.BubbleId&&a.Routing.BubbleEpoch==b.Routing.BubbleEpoch&&
-                pa.SupportSceneKey==pb.SupportSceneKey&&
                 (a.Routing.RealPos-b.Routing.RealPos).sqrMagnitude<=AdminPlayerTeleportWire.MaxRange*AdminPlayerTeleportWire.MaxRange;
         }
         private AdminWorkbenchPrepared PrepareDirectTeleport(WorldClientSession s,AdminWorkbenchRequest r)
@@ -64,11 +64,11 @@ namespace SailwindCoop.WorldServer
             return new AdminWorkbenchPrepared(new AdminWorkbenchReply(AdminWorkbenchCode.Prepared,
                 "Teleport yourself near:\n"+SupportIdentity(target)+"\nA free, dry native surface 1–4 m from this player must be confirmed. No target, ship or crew changes."),p);
         }
-        private bool DirectTeleportCurrent(DirectTeleportPlan p)
+        private bool DirectTeleportCurrent(DirectTeleportPlan p,bool checkWork=true)
         {
             if(p==null||p.Until<=ClockMs||p.Projection.WorldEpoch!=Database.WorldEpoch||p.Acl!=Identity.WorkbenchAclRevision||
                 p.Role!=ResolveWorkbenchRole(p.Actor)||p.Lab!=WorkbenchLabActive()||p.Subscription!=p.Actor.SubscriptionId||
-                !p.Join.Equals(p.Actor.ScopedJoin)||_adminWorkbench?.IsCurrentWorkbenchRun(p.Projection.Run)!=true||!DirectPair(p.Actor,p.Target)||
+                !p.Join.Equals(p.Actor.ScopedJoin)||_adminWorkbench?.IsCurrentWorkbenchRun(p.Projection.Run)!=true||!DirectPair(p.Actor,p.Target,checkWork)||
                 p.ActorFence!=SupportFence(p.Actor)||p.TargetFence!=SupportFence(p.Target)||p.Projection.OldPoseEpoch!=p.Actor.PlayerPoseEpoch||
                 p.Projection.TargetNetId!=p.Target.NetId||p.Scene!=Database.Players[p.Actor.PlayerId].SupportSceneKey)return false;
             float drift=AdminPlayerTeleportWire.TargetDrift;
@@ -93,17 +93,29 @@ namespace SailwindCoop.WorldServer
             }
             return new AdminWorkbenchReply(AdminWorkbenchCode.Pending,"Waiting for a verified native landing.");
         }
+        private bool DirectLandingClear(WorldClientSession actor,Vector3 position)
+        {
+            // Remote player avatars have no native colliders. Check the current
+            // canonical positions as well, including a just-committed concurrent
+            // teleport whose new mirror pose has not yet arrived.
+            foreach(var peer in _sessionsById.Values)
+                if(peer!=actor&&peer.Stage==PeerJoinStage.Playing&&peer.Routing.IsPlaying&&
+                    peer.Routing.BubbleId==actor.Routing.BubbleId&&IsReasonablePos(peer.Routing.RealPos)&&
+                    AdminPlayerTeleportWire.Occupied(position,peer.Routing.RealPos))return false;
+            return true;
+        }
+
         internal void HandleDirectTeleportAck(WorldClientSession s,WorldAdminEnvelopeMsg packet)
         {
             if(s==null||!_directTeleports.TryGetValue(s,out var p)||!AdminPlayerTeleportWire.ReadAck(packet,out var token,out bool ok,out var pos)||
                 token!=p.Projection.Token||!ReferenceEquals(RosterPlayingPeer(s.PlayerId),s))return;
             if(!ok||!DirectTeleportCurrent(p)||!IsReasonablePos(pos)||
                 !AdminPlayerTeleportWire.Bounded(p.Projection.Target,pos)||!AdminPlayerTeleportWire.Bounded(p.Target.Routing.RealPos,pos)||
-                Database.RequiresNativeLampSockets||!RosterReceiptRoom()){
+                !DirectLandingClear(s,pos)||Database.RequiresNativeLampSockets||!RosterReceiptRoom()){
                 FinishDirectTeleport(p,AdminWorkbenchCode.Conflict,"No safe current landing; no teleport committed.",0);return;
             }
             try{
-                if(WriteAndPruneCheckpoint(adminBaseline:true)==null||RequiresStorageRecovery||IsDraining||!DirectTeleportCurrent(p)){
+                if(WriteAndPruneCheckpoint(adminBaseline:true)==null||RequiresStorageRecovery||IsDraining||!DirectTeleportCurrent(p)||!DirectLandingClear(s,pos)){
                     FinishDirectTeleport(p,AdminWorkbenchCode.Conflict,"Storage or player changed; no teleport committed.",0);return;
                 }
                 string facts=p.Actor.PlayerId.ToString("N")+"/"+p.Target.PlayerId.ToString("N")+"/"+
@@ -114,7 +126,7 @@ namespace SailwindCoop.WorldServer
                 // path. Port -1 preserves the original last-visited port.
                 Economy.CommitAdminPlayerEvacuate(p.DurableOperation.ToString("N"),fingerprint,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),s.PlayerId,-1,p.Scene,pos);
                 s.AdvancePlayerPoseEpoch();s.Routing.RealPos=pos;s.AboardBoatIndex=0;s.HasMirrorPose=false;
-                s.PendingTeleportTargetPos=pos;s.PendingTeleportTargetBoatIndex=0;s.PendingTeleportGuardUntilMs=CurrentLogicMs()+2500;
+                s.AwaitingAdminDirectLanding=true;s.AdminDirectLandingAnchor=pos;
                 Clusterer.ResetPlayerBubbleAffinity(s.NetId);
                 FinishDirectTeleport(p,AdminWorkbenchCode.Applied,"Direct self relocation committed.",1);
             }catch(Exception){
@@ -137,7 +149,7 @@ namespace SailwindCoop.WorldServer
         {
             if(_directTeleports.Count==0)return;
             foreach(var p in _directTeleports.Values.ToArray())
-                if(now>=p.Until||!DirectTeleportCurrent(p))
+                if(now>=p.Until||!DirectTeleportCurrent(p,checkWork:false))
                     FinishDirectTeleport(p,AdminWorkbenchCode.Conflict,"Target or landing permission expired; no teleport committed.",0);
         }
         private void RetireAdminDirectTeleport(WorldClientSession s)

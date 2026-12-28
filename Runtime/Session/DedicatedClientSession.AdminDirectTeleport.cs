@@ -15,7 +15,8 @@ namespace SailwindCoop.Runtime
         private AdminBodyShoreAnchor _directAnchor;
         private SampleHeightHelper _directWater;
         private Vector3 _directCandidate,_directSampleLocal;
-        private float _directProbeUntil,_directResultUntil;
+        private AdminDirectLandingSearch _directSearch;
+        private float _directResultUntil,_directMovedFixedTime;
         private bool _directMoved,_directAckSent;
         internal bool DirectTeleportPoseBlocked => _directProjection!=null;
 
@@ -65,8 +66,9 @@ namespace SailwindCoop.Runtime
                 if(!AdminPlayerTeleportWire.ReadResult(packet,out var token,out byte result,out uint epoch)||_directProjection==null||
                     token!=_directProjection.Token)return;
                 uint expected=_directProjection.OldPoseEpoch==uint.MaxValue?1u:_directProjection.OldPoseEpoch+1u;
-                if(result==1&&_directMoved&&_directAckSent&&epoch==expected&&PlayerPoseEpoch==_directProjection.OldPoseEpoch){
-                    PlayerPoseEpoch=epoch;ReleaseDirectTeleport(false);CoopBehaviour.Instance?.ShowToast("Teleported near selected player.",5f);return;
+                if(result==1&&_directMoved&&_directAckSent&&epoch==expected&&PlayerPoseEpoch==_directProjection.OldPoseEpoch&&DirectLandingCurrent()){
+                    if(!ReleaseDirectTeleport(false)){DirectTeleportUncertain();return;}
+                    PlayerPoseEpoch=epoch;CoopBehaviour.Instance?.ShowToast("Teleported near selected player.",5f);return;
                 }
                 if(result==0&&PlayerPoseEpoch==_directProjection.OldPoseEpoch&&ReleaseDirectTeleport(true)){
                     CoopBehaviour.Instance?.ShowToast("Teleport cancelled; original position restored.",5f);return;
@@ -79,15 +81,32 @@ namespace SailwindCoop.Runtime
             _directProjection=d;_directResultUntil=Time.realtimeSinceStartup+8f;
             try{
                 if(!DirectLocalContext(d)||!AdminBodyShoreAnchor.Capture(out _directAnchor)||
-                    (_directAnchor.RootReal-d.Source).sqrMagnitude>2.25f||
-                    !_directAnchor.TryFindDirectTeleportSurface(d.Target,out _directCandidate)){
+                    (_directAnchor.RootReal-d.Source).sqrMagnitude>2.25f){
                     FailDirectNative("No proven dry shore near the selected player.");return;
                 }
                 _directAnchor.HoldNativeMotor();
-                _directWater=new SampleHeightHelper();
-                _directSampleLocal=CoordSpace.RealToLocal(_directCandidate);
-                _directProbeUntil=Time.realtimeSinceStartup+1.5f;
+                _directSearch=new AdminDirectLandingSearch(Time.realtimeSinceStartup);
+                if(!NextDirectCandidate())FailDirectNative("No proven dry shore near the selected player.");
             }catch(Exception){FailDirectNative("Native teleport preparation unavailable.");}
+        }
+
+        private bool DirectAvatarClear(Vector3 real)=>CoopBehaviour.Instance?.Players?.DirectTeleportAvatarClear(real)==true;
+
+        private bool NextDirectCandidate()
+        {
+            // Every candidate gets a separate Crest query owner, so a delayed
+            // previous height sample cannot validate this candidate.
+            while(_directSearch.TryNext(Time.realtimeSinceStartup,out float x,out float z)){
+                if(!_directAnchor.TryDirectTeleportCandidate(_directProjection.Target,new Vector3(x,0,z),out _directCandidate)||
+                    !DirectAvatarClear(_directCandidate))continue;
+                _directWater=new SampleHeightHelper();_directSampleLocal=CoordSpace.RealToLocal(_directCandidate);
+                return true;
+            }
+            _directWater=null;return false;
+        }
+        private bool DirectLandingCurrent(){
+            try{return _directAnchor!=null&&_directAnchor.IsDirectTeleportLandingCurrent(_directCandidate)&&DirectAvatarClear(_directCandidate);}
+            catch{return false;}
         }
 
         private void FailDirectNative(string detail)
@@ -118,27 +137,33 @@ namespace SailwindCoop.Runtime
             if(_directAckSent)return;
             try{
                 var d=_directProjection;
-                if(!DirectLocalContext(d)||_directAnchor==null||!_directAnchor.SameBody||_directWater==null||
-                    Time.realtimeSinceStartup>=_directProbeUntil||
-                    !_directAnchor.TryDirectTeleportFloor(_directCandidate,out float floorY)){
+                if(!DirectLocalContext(d)||_directAnchor==null||!_directAnchor.SameBody||_directWater==null){
                     FailDirectNative("The selected shore point changed or is not ready.");return;
+                }
+                // A transform write is not a native physics witness. Wait for
+                // the next fixed step, then verify the exact body, scene, root
+                // and support again before sending the ACK.
+                if(_directMoved){
+                    if(Time.fixedTime<=_directMovedFixedTime)return;
+                    if(!DirectLandingCurrent()){FailDirectNative("Native landing changed after placement.");return;}
+                    _directAckSent=true;
+                    if(!SendDirectAck(d.Token,true,_directCandidate))DirectTeleportUncertain();
+                    return;
                 }
                 Vector3 local=CoordSpace.RealToLocal(_directCandidate);
                 if((local-_directSampleLocal).sqrMagnitude>.01f){FailDirectNative("Floating origin changed before landing.");return;}
                 if(OceanRenderer.Instance==null){FailDirectNative("Water height cannot be verified.");return;}
-                _directWater.Init(local,.2f);
-                if(!_directWater.Sample(out float waterY))return;
-                if(float.IsNaN(waterY)||float.IsInfinity(waterY)||floorY<=waterY+.5f){
-                    FailDirectNative("Landing is not safely above the water.");return;
+                bool geometry=_directAnchor.TryDirectTeleportFloor(_directCandidate,out float floorY)&&DirectAvatarClear(_directCandidate);
+                float waterY=0;bool gotWater=false;
+                if(geometry){_directWater.Init(local,.2f);gotWater=_directWater.Sample(out waterY);}
+                var decision=_directSearch.Check(Time.realtimeSinceStartup,geometry,gotWater,floorY,waterY);
+                if(decision==AdminDirectLandingSearch.Decision.Wait)return;
+                if(decision==AdminDirectLandingSearch.Decision.Next){
+                    if(!NextDirectCandidate())FailDirectNative("No free landing safely above the water.");return;
                 }
-                // Place only after a fresh static floor, free capsule and dry
-                // water sample. Hold pose/locomotion until the server confirms.
                 _directMoved=true; // rollback even if a native move throws midway
-                if(!_directAnchor.TryPlaceDirectTeleport(_directCandidate)){
-                    FailDirectNative("Native landing refused.");return;
-                }
-                _directAckSent=true;
-                if(!SendDirectAck(d.Token,true,_directCandidate))DirectTeleportUncertain();
+                _directMovedFixedTime=Time.fixedTime;
+                if(!_directAnchor.TryPlaceDirectTeleport(_directCandidate))FailDirectNative("Native landing refused.");
             }catch(Exception){
                 if(_directMoved&&_directAckSent)DirectTeleportUncertain();
                 else FailDirectNative("Native landing could not be confirmed.");
@@ -156,7 +181,7 @@ namespace SailwindCoop.Runtime
                     if(anchor!=null&&anchor.Motor!=null&&anchor.Motor.enabled)anchor.Motor.Stop();
                 }catch{restored=false;}
                 finally{
-                    _directAnchor=null;_directWater=null;_directProjection=null;
+                    _directAnchor=null;_directWater=null;_directSearch=null;_directProjection=null;
                     _directMoved=_directAckSent=false;_directExpectedOperation=_directExpectedRun=Guid.Empty;_directExpectUntil=0;
                 }
             }

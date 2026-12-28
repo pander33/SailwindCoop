@@ -36,6 +36,11 @@ internal static partial class Program
         }
         var grant=Request(91,AdminWorkbenchPhase.Discover);run=grant.RunId;
         Assert(grant.Actions.Contains(AdminPlayerTeleportWire.Action),"actual operator discovers direct self-teleport");
+        var listed=Request(91,AdminWorkbenchPhase.Query,"support.players",payload:AdminRosterWire.EncodeQuery(0,4));
+        Assert(AdminRosterWire.ReadPlayers(listed.Payload).Rows.Any(row=>row.Id==c.PlayerId),"old negotiated peer listed as passive target");
+        Assert(Request(91,AdminWorkbenchPhase.Prepare,"support.notice",AdminWorkbenchWire.NewOperationId(run),
+            payload:AdminSupportWire.Notice(c.PlayerId,"Test",false,false)).Code==AdminWorkbenchCode.Conflict,
+            "old passive target has not gained support messaging capability");
         Assert(Request(92,AdminWorkbenchPhase.Prepare,AdminPlayerTeleportWire.Action,AdminWorkbenchWire.NewOperationId(run),payload:a.PlayerId.ToByteArray()).Code==AdminWorkbenchCode.Denied,"ordinary guest cannot request direct teleport");
         (Guid op,AdminWorkbenchReply prep) Prepare(Guid id){
             Guid op=AdminWorkbenchWire.NewOperationId(run);return (op,Request(91,AdminWorkbenchPhase.Prepare,AdminPlayerTeleportWire.Action,op,payload:id.ToByteArray()));
@@ -89,6 +94,34 @@ internal static partial class Program
         SendModWireMsg(host,91,AdminPlayerTeleportWire.Ack(timeout.move.Token,true,near));
         Assert(admin.Routing.RealPos==ap&&!admin.AdminDirectTeleportPending,"timeout abandons actor move, no late commit");
         Pose(admin,ap);Pose(target,bp);Pose(third,cp);host.StepClustering(host.ClockMs+6000,true);Pose(admin,ap);Pose(target,bp);Pose(third,cp);
+        var occupied=Start();
+        Pose(third,near);
+        SendModWireMsg(host,91,AdminPlayerTeleportWire.Ack(occupied.move.Token,true,near));
+        Assert(admin.Routing.RealPos==ap&&!admin.AdminDirectTeleportPending,"fresh third avatar occupies otherwise valid landing");
+        Pose(third,cp);
+        // Both independently authorized operators nominate the same currently
+        // clear point near an old passive target. First commits; second sees
+        // committed routing even before the first publishes fresh mirror pose.
+        host.Identity.GrantAdmin(b.PlayerId.ToString("N"));
+        run=Request(91,AdminWorkbenchPhase.Discover).RunId;
+        host.Database.Players[third.PlayerId].SupportSceneKey="Aestrin"; // stale join hint, native witness is current
+        var pa=Prepare(third.PlayerId);
+        Assert(pa.prep.Code==AdminWorkbenchCode.Prepared,"old player and stale saved region are valid passive target");
+        var ob=AdminWorkbenchWire.NewOperationId(run);
+        var pb= Request(94,AdminWorkbenchPhase.Prepare,AdminPlayerTeleportWire.Action,ob,payload:c.PlayerId.ToByteArray());
+        Assert(pb.Code==AdminWorkbenchCode.Prepared,"other admin independently previewed same target");
+        Assert(Request(91,AdminWorkbenchPhase.Apply,AdminPlayerTeleportWire.Action,pa.op,pa.prep.PreviewId).Code==AdminWorkbenchCode.Pending,"first native stage waiting");
+        var da=tx.Sent.Where(x=>x.SessionId==91).Select(x=>x.Msg).OfType<WorldAdminEnvelopeMsg>().Single(m=>m.SubType==AdminPlayerTeleportWire.DirectiveSubtype);
+        Assert(AdminPlayerTeleportWire.ReadDirective(da,out var ma),"first exact directive");
+        Assert(Request(94,AdminWorkbenchPhase.Apply,AdminPlayerTeleportWire.Action,ob,pb.PreviewId).Code==AdminWorkbenchCode.Pending,"second native stage waiting");
+        var db=tx.Sent.Where(x=>x.SessionId==94).Select(x=>x.Msg).OfType<WorldAdminEnvelopeMsg>().Single(m=>m.SubType==AdminPlayerTeleportWire.DirectiveSubtype);
+        Assert(AdminPlayerTeleportWire.ReadDirective(db,out var mb),"second exact directive");
+        Vector3 common=cp+new Vector3(2,0,0);
+        SendModWireMsg(host,94,AdminPlayerTeleportWire.Ack(mb.Token,true,common));
+        Assert(target.Routing.RealPos==common&&!target.HasMirrorPose,"first arrival committed before pose broadcast");
+        SendModWireMsg(host,91,AdminPlayerTeleportWire.Ack(ma.Token,true,common));
+        Assert(admin.Routing.RealPos==ap,"second simultaneous landing does not overlap first");
+        Pose(target,common);Pose(target,bp);
         var layoutBefore=host.Database.RequiredDurableFeatures;
         var actorRecord=host.Database.Players[admin.PlayerId];
         actorRecord.LastVisitedPort=7;
@@ -118,6 +151,22 @@ internal static partial class Program
         Assert(target.Routing.RealPos==bp&&target.PlayerPoseEpoch==te&&third.Routing.RealPos==cp&&third.PlayerPoseEpoch==ce,"target and unrelated peer unchanged");
         Assert(actorRecord.LastVisitedPort==7&&actorRecord.Currencies.SequenceEqual(wallet)&&actorRecord.BeltItemIds.SequenceEqual(belt)&&
             actorRecord.Food==food&&actorRecord.Water==water&&actorRecord.Sleep==sleep,"direct teleport is support-only, not paid recovery or inventory mutation");
+        // The native ACK already proves the landing. The first NEW epoch
+        // close pose must publish immediately, not become RoutingOnly for 2.5s.
+        tx.Sent.Clear();
+        SendModWireMsg(host,91,new PlayerStateMsg{NetId=an,Frame=CoordFrame.World,Pos=ap,Rot=Quaternion.identity,Tick=admin.MirrorPoseTick+1,PoseSequence=admin.LastPlayerPoseSequence+1,PoseEpoch=epoch});
+        Assert(admin.Routing.RealPos==near&&!tx.Sent.Any(p=>p.Msg is PlayerStateMsg),"old epoch still refused after native confirmation");
+        Pose(admin,near+new Vector3(30,0,0));
+        Assert(admin.Routing.RealPos==near&&!tx.Sent.Any(p=>p.Msg is PlayerStateMsg),"unrelated first new-epoch pose does not overwrite the proven landing");
+        tx.Sent.Clear();Pose(admin,near);
+        Assert(admin.HasMirrorPose&&tx.Sent.Any(p=>p.SessionId==93&&p.Msg is PlayerStateMsg pose&&pose.NetId==an&&pose.Pos==near),
+            "first close new-epoch pose is published to ordinary observer");
+        var boat=new VesselRecord{VesselId=Guid.NewGuid(),BoatIndex=1555,PrefabIndex=90,RealPos=near,Rot=Quaternion.identity,Generation=1};
+        host.Database.Vessels[boat.VesselId]=boat;host.Database.VesselByBoatIndex[boat.BoatIndex]=boat.VesselId;
+        SendModWireMsg(host,91,new PlayerStateMsg{NetId=an,Frame=CoordFrame.Boat,BoatIndex=boat.BoatIndex,Pos=Vector3.zero,Rot=Quaternion.identity,Tick=admin.MirrorPoseTick+1,PoseSequence=admin.LastPlayerPoseSequence+1,PoseEpoch=admin.PlayerPoseEpoch});
+        Assert(admin.AboardBoatIndex==boat.BoatIndex&&actorRecord.SupportKind==SupportAnchorKind.Vessel,
+            "ordinary immediate nearby embark is no longer blocked by shore recovery timer");
+        Pose(admin,near);
         var committed=admin.PlayerPoseEpoch;SendModWireMsg(host,91,AdminPlayerTeleportWire.Ack(thirdMove.move.Token,true,near));
         Assert(admin.PlayerPoseEpoch==committed,"duplicate ack not a second move");
         Assert(Request(91,AdminWorkbenchPhase.Status,AdminPlayerTeleportWire.Action,thirdMove.op).Code==AdminWorkbenchCode.Applied,"technical receipt confirmed");
