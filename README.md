@@ -1,6 +1,6 @@
 # ⚓ SailwindCoop — Open World & Co-op Mod
 
-[![Release 0.20.0](https://img.shields.io/badge/release-0.20.0-blue)](https://github.com/pander33/SailwindCoop/releases/tag/v0.20.0)
+[![Release 0.20.1](https://img.shields.io/badge/release-0.20.1-blue)](https://github.com/pander33/SailwindCoop/releases/tag/v0.20.1)
 [![Game](https://img.shields.io/badge/game-Sailwind%201.0.7-1b2838?logo=steam&logoColor=white)](https://store.steampowered.com/app/1764530/)
 [![BepInEx](https://img.shields.io/badge/BepInEx-5.x-orange)](https://github.com/BepInEx/BepInEx/releases)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -8,7 +8,7 @@
 An Open World co-op mod for Sailwind by **pander33**. Sail one ship together or captain
 separate ships across different archipelagos, in a world hosted from your game or on a Dedicated server.
 
-- **Current version:** 0.20.0
+- **Current version:** 0.20.1
 - **Requirements:** Sailwind 1.0.7, BepInEx 5.x, and matching client and Dedicated server builds (protocol 156).
 - **Hosting:** Choose **Co-op → Host a world** in the game, or run `SailwindCoop.Server` on Windows, Linux, or Docker.
 - **Project site:** <https://sailwind-mp.online/>
@@ -17,11 +17,14 @@ separate ships across different archipelagos, in a world hosted from your game o
 
 Expect occasional bugs. Development focuses on the vanilla Open World and the Co-op core.
 
-Update the server, host and all guests together. The public beta `v0.20.0-beta.1` shows the same version number but uses an older protocol, so beta testers have to install this release by hand.
+Update the server, host and all guests together. Players of 0.20.0 can join 0.20.1 and the other way round. The public beta `v0.20.0-beta.1` cannot join and has to be updated.
+<!--full-->
+The full edition of the beta offers this update in the F8 menu and when a 0.20.1 server refuses it.
+<!--/full-->
 
 ## Start here
 
-1. Get SailwindCoop **0.20.0** (see [Installation](#installation)). Ask the host or server operator for the address and passcode if the server is not listed in the game. Use Sailwind **1.0.7**, BepInEx **5.x**, and matching client and server builds (protocol **156**, including the matching world profile).
+1. Get SailwindCoop **0.20.1** (see [Installation](#installation)). Ask the host or server operator for the address and passcode if the server is not listed in the game. Use Sailwind **1.0.7**, BepInEx **5.x**, and matching client and server builds (protocol **156**, including the matching world profile).
 2. Start Sailwind, choose **Co-op** and select a public or discovered server or a bookmark, or choose **Join by address**.
 3. Choose a starting location if asked. Leave with **Co-op → Disconnect**. Return with the same client identity to keep your character progress.
 
@@ -29,7 +32,7 @@ Update the server, host and all guests together. The public beta `v0.20.0-beta.1
 
 **Choose where progress goes.** **From Solo...** under **Host a world** creates a separate co-op copy. To keep playing in your original save, load it and choose **Host this game** from the Co-op menu. The game saves and reloads. **Save and stop** writes progress back to that slot and keeps the previous save as a backup.
 
-**Older Classic releases are separate.** A Classic 0.14.x client or a Classic world is not compatible with 0.20.0. Keep those saves separate. If a server runs another version, the join screen says which one.
+**Older Classic releases are separate.** A Classic 0.14.x client or a Classic world is not compatible with 0.20.1. Keep those saves separate. If a server runs another version, the join screen says which one.
 
 ## Features
 
@@ -59,7 +62,7 @@ Update the server, host and all guests together. The public beta `v0.20.0-beta.1
 ### Voice Chat, Avatars & Deck Life
 - **3D proximity voice chat:** talk to nearby players on the same server using push-to-talk (**V**) or open mic
   with Opus 48 kHz audio, optional RNNoise noise filtering (**Noise filter** in **Co-op Settings ->
-  Voice** or **F8 -> Settings (show) -> VOICE CHAT**), extended shout range, underwater muffling,
+  Voice** or **F8 -> Voice**), extended shout range, underwater muffling,
   structural hull/cabin/building sound occlusion,
   per-crewmate mute/volume controls and optional speaking visuals on avatars.
 - **Modular native NPC sailors:** customizable sailors built from native game NPC parts with a live
@@ -103,8 +106,8 @@ The Dedicated server saves character progress, including needs, belt and money.
 The mod comes in two editions that play together. The **Thunderstore edition** installs through
 a mod manager: <https://thunderstore.io/c/sailwind/p/pander33/SailwindCoop/>. The **full
 edition** (GitHub) can also download missing or updatable mods the server has. The title of the
-status overlay (**F8 -> Settings (show) -> DIAGNOSTICS -> Show Status**) shows the edition, for example
-`Sailwind Co-op 0.20.0 (Thunderstore)`.
+status overlay (**F8 -> Settings -> DIAGNOSTICS -> Show Status**) shows the edition, for example
+`Sailwind Co-op 0.20.1 (Thunderstore)`.
 
 Manual install of the full edition:
 
@@ -161,9 +164,9 @@ before leaving.
 **Leave:** **Escape** -> **Co-op** -> **Disconnect** -> **Yes, disconnect**, or **F8** ->
 **Disconnect**.
 
-The **Teams** page (**Co-op -> Teams**, or **F8 -> Teams**) shows each crew member's state, ping
+The **Teams** page (**Co-op -> Teams**, or **F8 -> Crew**) shows each crew member's state, ping
 and boat (`Boat #n` or `Shore`). A team leader can promote or kick team members; server operators
-can kick or ban players in **F8 -> SERVER ADMIN**. **Teleport to boat** (**Escape -> Co-op**, or
+can kick or ban players in **F8 -> Session -> SERVER ADMIN**. **Teleport to boat** (**Escape -> Co-op**, or
 **F8**) puts you back on deck if you fell overboard.
 
 LAN servers are discovered automatically, and public servers that answer are listed from
@@ -185,11 +188,11 @@ in the file. The ones most often changed:
 | `Audio.CrewSoundsVolume` | 0.7 | Volume for other players' footsteps, splashes and work sounds |
 | `Audio.SoundOcclusion` | true | Muffle crew actions, footsteps, ship gear and voice through decks, cabin walls and buildings |
 | `Voice.VoiceEnabled` | true | Enable 3D spatial proximity voice chat |
-| `Voice.VoiceNoiseSuppression` | false | Optional RNNoise neural noise filter (**Noise filter** in **Co-op Settings -> Voice** or **F8 -> VOICE CHAT**) |
+| `Voice.VoiceNoiseSuppression` | false | Optional RNNoise neural noise filter (**Noise filter** in **Co-op Settings -> Voice** or **F8 -> Voice**) |
 | `Voice.PushToTalkKey` | V | Hold key to talk in push-to-talk voice mode |
 | `Network.AutoReconnect` | true | Automatically try to reconnect after an unexpected drop |
 | `Steam.UseSteam` | false | The **F8 Sailwind Co-op** window opens on **Steam friends** instead of **LAN** |
-| `UI.MenuKey` / `UI.EmoteKey` / `UI.GiveKey` | F8 / G / H | **Sailwind Co-op** window, gesture wheel, handing money (also editable in **Co-op -> Settings -> Controls** or **F8 -> Settings (show) -> Controls**) |
+| `UI.MenuKey` / `UI.EmoteKey` / `UI.GiveKey` | F8 / G / H | **Sailwind Co-op** window, gesture wheel, handing money (also editable in **Co-op -> Settings -> Controls** or **F8 -> Settings -> Controls**) |
 
 ## Troubleshooting
 
@@ -203,7 +206,7 @@ in the file. The ones most often changed:
   from the game's shared NPC template once the world finishes loading, and retry every few seconds
   if the template was not ready yet.
 - **Lag:** prefer a wired connection; the server machine and its connection matter most.
-- **Reporting a bug:** press **F8 -> Settings (show) -> DIAGNOSTICS -> Logging: off** to switch
+- **Reporting a bug:** press **F8 -> Settings -> DIAGNOSTICS -> Logging: off** to switch
   full diagnostics on before reproducing the problem, then attach `BepInEx/LogOutput.log` (or
   use **Export report** in the same card) and say which version each machine runs. Send reports to
   [GitHub Issues](https://github.com/pander33/SailwindCoop/issues) or message **pander33** on

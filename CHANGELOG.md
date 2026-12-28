@@ -2,6 +2,15 @@
 
 All notable user-facing changes are documented in this file.
 
+## [0.20.1] - 2026-12-28
+
+The same mod as 0.20.0 under a new number. The protocol is still **156**: players, hosts and servers on 0.20.0 and 0.20.1 can play together.
+
+- Players of the public beta `v0.20.0-beta.1` could not see that a new release was out, because 0.20.0 has the same number as the beta. They have to update to join.
+<!--full-->
+- The full edition of the beta now offers this update in the F8 menu and when a 0.20.1 server refuses the join.
+<!--/full-->
+
 ## [0.20.0] - 2026-12-28
 
 **Everyone must update:** the server, the host and all players. Host a world from the game or join a Dedicated server. Use Sailwind **1.0.7** and matching client and server builds (protocol **156**). Clients of `v0.20.0-beta.1` cannot join and show the same version number, so install this release over them by hand. New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.

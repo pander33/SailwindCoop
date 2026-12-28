@@ -1,6 +1,6 @@
 # Sailwind Co-op Player Guide
 
-This guide is for SailwindCoop 0.20.0. It explains what changes when you sail with other players.
+This guide is for SailwindCoop 0.20.1. It explains what changes when you sail with other players.
 
 A Dedicated server, or the game of the player who hosts, runs the world and keeps your character
 progress. Use Sailwind **1.0.7** and matching SailwindCoop client and server
@@ -11,7 +11,7 @@ separately and start in a new directory, or restore a compatible Dedicated backu
 
 1. Get the same version as the server or host, plus the address and passcode if the server is
    not listed on the **Co-op** page.
-   The client and server need matching SailwindCoop **0.20.0** builds (protocol **156**), Sailwind **1.0.7**
+   The client and server need matching SailwindCoop **0.20.1** builds (protocol **156**), Sailwind **1.0.7**
    and a matching world profile.
 2. Install SailwindCoop as described in the README or use the server's download link, then start
    Sailwind.
@@ -39,7 +39,7 @@ cancels your solo missions and removes their mission cargo.
 | **Dedicated (available)** | A separate server keeps the world running and saves shared state and character progress. You join it from the game. The server operator supplies a reachable address and the matching build. |
 | **Host from the game (new, still being tested)** | The same world runs inside the owner's game, and only while that game is open. Friends join over LAN, VPN or Steam. See [Hosting From The Game](#hosting-from-the-game). |
 
-Classic 0.14.x clients cannot join 0.20.0 worlds. Keep old Classic saves separate.
+Classic 0.14.x clients cannot join 0.20.1 worlds. Keep old Classic saves separate.
 You can use your group's own server or a public one from the **Co-op** page. A public server is run
 by its operator: it may be offline, require a passcode or run a different build.
 
@@ -50,7 +50,7 @@ The mod comes in two editions that use the same protocol and can play together. 
 edition** (<https://thunderstore.io/c/sailwind/p/pander33/SailwindCoop/>) joins servers and compares
 your mods with the server when connecting. The **full edition** adds downloading missing or
 updatable mods from the server. The title of the status overlay shows the edition, for example
-`Sailwind Co-op 0.20.0 (Thunderstore)`. Sections below that apply to one edition say so.
+`Sailwind Co-op 0.20.1 (Thunderstore)`. Sections below that apply to one edition say so.
 
 <!--/full-->
 
@@ -73,9 +73,15 @@ updatable mods from the server. The title of the status overlay shows the editio
   default and changes only your own screen (`Coop.ShowPlayerNames`).
 - The Co-op page keeps your last server on top as **Join again**; all other servers and friends are
   under **Servers**. Turn the pages of a long list with **< Prev** / **Next >** or the mouse wheel.
-- Press **F8** (the **Co-op menu** key) to open the **Sailwind Co-op** window for joining again,
-  the **Teams** page, **Teleport to boat**, settings and diagnostics. The Co-op page shows
-  **More (F8)** for the same window.
+- Press **F8** (the **Co-op menu** key) to open the **Sailwind Co-op** window. Its tabs are
+  **Session** (joining again, **Teleport to boat**), **Crew** (portraits and teams), **Voice** and
+  **Settings** (with diagnostics). The Co-op page shows **More (F8)** for the same window.
+<!--full-->
+- **Updates:** when a newer release is on GitHub, or a server runs another SailwindCoop version, the
+  full edition offers to download it and then **Restart game now**. It takes only the official
+  releases of this repository.
+<!--/full-->
+<!--thunderstore: - **Updates:** switch to the version of the server in your mod manager and restart the game.-->
 - Joining from a loaded personal world asks for confirmation and saves that world first. The
   received template loads into the hidden Co-op slot, `slot6.save`. Ordinary save slots stay
   untouched.
@@ -325,7 +331,7 @@ every machine.
 - The sea stops while the world is paused, and resumes with it.
 
 If the water ever looks different on one machine, press **Dump water state** (**F8 -> Settings
-(show) -> DIAGNOSTICS -> Dump water state**) on both machines at the same moment and compare the
+-> DIAGNOSTICS -> Dump water state**) on both machines at the same moment and compare the
 two `debug/water-*.txt` files - they are plain `key = value` text meant to be diffed.
 
 ## Shipyard And Boat Purchases
@@ -353,7 +359,7 @@ Player position is synchronized in either boat-local or world-real coordinates.
 
 ## Avatars And Skins
 
-- Open **Co-op -> Settings -> General -> Avatar**, or **F8 -> Settings (show) -> PLAYER -> Avatar**,
+- Open **Co-op -> Settings -> General -> Avatar**, or **F8 -> Settings -> PLAYER -> Avatar**,
   to launch the live 3D Character Studio (`Customize`, `Outfits`, and `World NPCs`).
 - By default (`npc:auto`), Sailwind Co-op builds modular NPC sailors strictly from the game's own
   native Synty character parts without external `avatar.bundle` assets, so every player sees the
@@ -392,7 +398,7 @@ Player position is synchronized in either boat-local or world-real coordinates.
   Settings -> Audio**), pipe smoke and glowing embers, wet drips after climbing out of the water,
   drunk sway, and cold-weather breath vapor.
 - Walking or pressing `Space` ends a gesture, sit or lean. Keys can be remapped in **Co-op ->
-  Settings -> Controls**, or under **F8 -> Settings (show) -> Controls** and in
+  Settings -> Controls**, or under **F8 -> Settings -> Controls** and in
   `com.sailwind.coop.cfg`.
 
 ## Proximity Voice Chat
@@ -403,18 +409,17 @@ Spatial voice travels with your Co-op session. You do not need a separate Steam 
   voice activity detection (`Voice.VoiceOpenMic`), or **Mic Off**. Switch modes, pick a
   microphone, toggle the optional **Noise filter** (RNNoise neural noise suppression,
   `Voice.VoiceNoiseSuppression`, off by default), adjust **Mic gain** and **Open-mic gate**, or
-  verify your input locally with **Test Mic** under **F8 -> Settings (show) -> VOICE CHAT**. The
+  verify your input locally with **Test Mic** under **F8 -> Voice**. The
   same is in **Co-op -> Settings -> Voice**, where the test is **Test microphone**; the keys are in
   **Controls**.
 - **3D range & acoustics:** normal voice carries up to ~55 m; holding the optional **Shout** key
   (`Voice.VoiceShoutKey`) extends range up to ~120 m with a focused shout tone and a free-hand
   cupping gesture. Diving underwater muffles speech on both the speaker and listener sides. With
   **Sound occlusion** enabled (`Audio.SoundOcclusion = true` by default, toggleable under
-  **Co-op -> Settings -> Audio** and **F8 -> Settings (show)**), crew actions, footsteps, ship
+  **Co-op -> Settings -> Audio** and **F8 -> Settings**), crew actions, footsteps, ship
   gear, and voice chat are muffled smoothly through ship decks, cabin walls, closed hatches/doors,
   and island buildings.
-- **Per-crewmate controls:** mute or scale any crewmate from `0%` to `200%` in the **CREW** list
-  under **F8 -> Teams**, or choose any player in **Co-op -> Players** and use **Mute** and **Voice
+- **Per-crewmate controls:** mute or scale any crewmate from `0%` to `200%` under **F8 -> Crew**, or choose any player in **Co-op -> Players** and use **Mute** and **Voice
   volume** (`50%` to `200%`); preferences persist in
   `BepInEx/config/SailwindCoop/voice_peers.txt`.
 - **Speaking visuals:** speaking crewmates show subtle head micro-nods, cold-weather speech vapor,
@@ -521,7 +526,7 @@ Keep its files in a separate directory and do not overwrite them.
 ## Teams And Item Ownership
 
 Dedicated worlds let you play solo or in a team. Open **Teams** in the 3D Co-op page or
-press **F8 -> Teams** to browse teams. Join an open team, apply for approval or accept an
+press **F8 -> Crew** to browse teams. Join an open team, apply for approval or accept an
 invitation. The leader can change the join policy (**Access: Open**, **Invite only**, or by
 request) and review requests with **Approve** / **Decline**. **Joining cancels all current solo
 missions and removes their cargo**, including missions taken while an application was pending.
@@ -553,7 +558,7 @@ or kick team members, and leave the crew.
 ## Server Operators
 
 Dedicated server operators manage the live server from the server console, from remote admin
-commands, or in-game from **F8 -> SESSION -> SERVER ADMIN**. Listed operators see the controls
+commands, or in-game from **F8 -> Session -> SERVER ADMIN**. Listed operators see the controls
 immediately; if you use a token instead, select **Admin token...** to reveal them. In-game controls
 include **Status**, **Save**, **Pause / Resume**, **Drain**, **Kick**, **Ban** and a command
 field. Ordinary players do not need these controls. Setup, configuration, backups and the full
@@ -620,6 +625,13 @@ Details:
   authors allow redistribution.
 <!--/full-->
 
+- **Unknown mods:** a mod that is not in [MOD_COMPATIBILITY.md](MOD_COMPATIBILITY.md), does not use
+  the Mod API and is not required, shared or approved by the server is reported as **not verified
+  for co-op**. By default the player still joins with a warning. Operators can have the game ask the
+  player to confirm, or refuse the join (`UnknownModPolicy`: `Allow`, `Ask`, `Refuse`), and list mods
+  they have checked in `ApprovedModGuids`. The server log, the `players` command and the web panel
+  name these mods next to each online player.
+
 ### Settings Of Other Mods
 
 A few settings of other mods change the shared world, so the server and the joining player should
@@ -660,13 +672,12 @@ Known behaviour with other mods:
   dedicated co-op integration; see [MOD_COMPATIBILITY.md](MOD_COMPATIBILITY.md) for exact scope and
   required install folders.
 - A mod that fails while the game starts is not listed by the loader, so it is missing from the mod
-  comparison. **Export report** (**F8 -> Settings (show) -> DIAGNOSTICS -> Export report**) lists
+  comparison. **Export report** (**F8 -> Settings -> DIAGNOSTICS -> Export report**) lists
   such DLLs as `plugin.notLoaded`.
 
 ### Economy Overhaul
 
-Economy Overhaul (1.2.4 is required for negotiated shared markets, finance, cargo condition and
-NPC traders) keeps one economy and one set of loans and trade offices for the server:
+Economy Overhaul (1.2.4 and 1.3.3) keeps one economy and one set of loans and trade offices for the server:
 
 - The server owns durable wallets, markets and office state. One compatible player is elected
   automatically as the **economy authority** to run Economy Overhaul's native simulation. Loans
@@ -685,21 +696,22 @@ NPC traders) keeps one economy and one set of loans and trade offices for the se
 - A completed shop sale removes the item for the crew. Buying from a shelf shares the purchased
   item and clears its place. A buyback clears the seizure from the server's world.
 - **Still local:** distant-port price reports in the trade book stay local estimates. With
-  Economy Overhaul 1.2.4 and a negotiated server, NPC traders and cargo condition replicate through
-  the server; otherwise trader visibility or crate condition may differ between players.
+  Economy Overhaul 1.2.4 or 1.3.3 and a negotiated server, NPC traders and cargo condition replicate
+  through the server. 1.3.3 also syncs the council, port development and the price paid for a cargo,
+  and compares the cargo, plank, pole, pallet and tarp settings at join. Otherwise trader visibility or crate condition may differ between players.
 - Install the same Economy Overhaul version on every player.
 
 ## Crew Status And Session Access
 
-- The **Teams** page (**Co-op -> Teams**, or **F8 -> Teams**) lists crew members with their online
+- The **Teams** page (**Co-op -> Teams**, or **F8 -> Crew**) lists crew members with their online
   state, ping and location (`Boat #n` or `Shore`).
 - A team leader can promote or kick team members; removing a member asks for confirmation.
-- Server operators can stop new joins with **Drain** in **F8 -> SERVER ADMIN** or the console
+- Server operators can stop new joins with **Drain** in **F8 -> Session -> SERVER ADMIN** or the console
   `drain on`. Players already connected stay connected.
-- Server operators can **Kick** or **Ban** players in **F8 -> SERVER ADMIN**.
+- Server operators can **Kick** or **Ban** players in **F8 -> Session -> SERVER ADMIN**.
 - **Fast in-place reconnect** resumes the same Dedicated world within five minutes if the server
   still recognizes the character and loaded world. Otherwise the game starts a full join.
-- **Export report** (**F8 -> Settings (show) -> DIAGNOSTICS -> Export report**) creates a single
+- **Export report** (**F8 -> Settings -> DIAGNOSTICS -> Export report**) creates a single
   diagnostic text file that can be attached to a bug report. It holds the session state, your
   character's needs, the installed plugins and the last few hundred lines the mod would have
   logged, even if logging was off. Press it on every machine right after the problem, before
@@ -719,7 +731,7 @@ Then confirm the server is running and ask the operator about any required mods 
 ## Reporting A Problem
 
 Routine logging is off by default; serious errors still use a limited log budget. Press **F8 ->
-Settings (show) -> DIAGNOSTICS -> Logging: off** to switch full diagnostics on, reproduce the
+Settings -> DIAGNOSTICS -> Logging: off** to switch full diagnostics on, reproduce the
 problem, then attach `BepInEx/LogOutput.log` (or use **Export report** in the same card) and say
 which mod version each machine was running. Review reports and logs before posting them: they may
 include player names, local addresses and Steam IDs. Turning logging on afterwards does not help -

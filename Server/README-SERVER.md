@@ -456,7 +456,7 @@ Signal Flares works through `RequiredModGuids` (and `ShareMods` when `AutoRequir
 
 ## Logs, Console & Remote Admin Commands
 
-The in-game **F8 -> Settings (show) -> DIAGNOSTICS -> Debug** panel requires an operator identity in `AdminIds` and `[Debug] EnableDebugPanel = true` in that player's BepInEx config. `op` and `deop` update this access during play. A shared `AdminToken` only authorizes the supported remote commands below.
+The in-game **F8 -> Settings -> DIAGNOSTICS -> Debug** panel requires an operator identity in `AdminIds` and `[Debug] EnableDebugPanel = true` in that player's BepInEx config. `op` and `deop` update this access during play. A shared `AdminToken` only authorizes the supported remote commands below.
 
 Live server events (authentication, player joins/leaves with `NetId`/`Bubble`/`Online`, rejected connections, and remote admin calls) are printed with timestamps to both stdout and `logs/server.log` (the previous run's log is rotated to `logs/server.prev.log`). The server also writes periodic atomic JSON telemetry snapshots to `logs/server.status.json` (configurable via `--status-file`).
 
@@ -482,7 +482,7 @@ When running interactively in a terminal (`!Console.IsInputRedirected`), type an
 - `drain [on|off]` — blocks new client connections (`on`, default) or cancels drain (`off`); while draining, standalone `SailwindCoop.Server` automatically writes a final checkpoint and exits cleanly once 0 peers remain connected.
 - `stop` / `quit` / `exit` — drains connections, writes a final checkpoint, and exits cleanly (`Ctrl+C` / `SIGINT`, `SIGTERM`, and `SIGHUP` trigger the same graceful shutdown).
 
-Authorized operators can invoke `status`, `players`/`list`, `save`, `pause`, `kick`, `reset-player`, `ban`, `unban`, `whitelist`, `modapi`, `reload-mods`, `plugins`, `drain`, and `stop` (which enables drain mode remotely) via `WorldAdminEnvelope` (`MsgType 255`) — including through the in-game **F8 -> SESSION -> SERVER ADMIN** section (shown directly for identities in `AdminIds`; select **Admin token...** for token access) — using either an operator keypair in `AdminIds` or `AdminToken`; privilege-escalating `op`, `deop`, and owner promotion (`ImportOwner`) require an operator identity in `AdminIds` (or the local server console), never `AdminToken` alone.
+Authorized operators can invoke `status`, `players`/`list`, `save`, `pause`, `kick`, `reset-player`, `ban`, `unban`, `whitelist`, `modapi`, `reload-mods`, `plugins`, `drain`, and `stop` (which enables drain mode remotely) via `WorldAdminEnvelope` (`MsgType 255`) — including through the in-game **F8 -> Session -> SERVER ADMIN** section (shown directly for identities in `AdminIds`; select **Admin token...** for token access) — using either an operator keypair in `AdminIds` or `AdminToken`; privilege-escalating `op`, `deop`, and owner promotion (`ImportOwner`) require an operator identity in `AdminIds` (or the local server console), never `AdminToken` alone.
 
 ## Server Plugins (.NET 10)
 
@@ -527,7 +527,7 @@ Not carried over: hull dirt and paint textures, and the port prices the player h
 
 The same world can also be prepared in the game:
 
-1. Load a trusted local copy of the vanilla save in Sailwind with SailwindCoop installed. Press **F8 -> Settings (show) -> DIAGNOSTICS -> Export World Pack**.
+1. Load a trusted local copy of the vanilla save in Sailwind with SailwindCoop installed. Press **F8 -> Settings -> DIAGNOSTICS -> Export World Pack**.
 2. Use the exact path reported by F8. The first export normally uses `BepInEx/WorldServerPack`; if that name already exists, the verified export uses a new `WorldServerPack-<timestamp>-<suffix>` directory without replacing the old pack. It contains `server.config.json`, `template.save`, and generation 1.
 3. Keep the pack private. Transfer it as a unit into a new, empty server world directory while the server is stopped. Do not copy it over an existing directory or merge checkpoint pointers, generations, or the operation log. Start with `--world <new-directory>` (or point `WorldDirectory` in the selected config at the new directory), after reviewing `PublicEndpoint`, `Port`, `Passcode`, and `AdminIds`.
 4. To restore the imported owner's private profile, wallet and belt, set `ImportOwnerPlayerId` in `server.config.json` to that player's verified UUID before the owner first joins. A trusted operator can obtain it from `players` / `list` while the intended owner is connected with the same client profile; it is the `PlayerId` column, not a Steam ID or display name. If it is unset, a new pack follows the same order as above: the first operator, or the first player if there are no operators. Packs exported by older versions wait until it is set. Personal balances are not credited to a shared crew treasury. Conflicting mission slots are not overwritten.
