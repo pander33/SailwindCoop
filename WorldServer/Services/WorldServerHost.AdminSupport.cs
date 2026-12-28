@@ -37,10 +37,13 @@ namespace SailwindCoop.WorldServer
         // remains immediate, consent has an independent limit, and no alert history is kept.
         private readonly Dictionary<Guid,long> _nextSupportHelpByPlayer=new Dictionary<Guid,long>();
         private long _nextSupportAlertAt;
-        private bool SupportLive(WorldClientSession s) =>
+        // A passive exact teleport target needs only an authenticated current
+        // playing session. Do not grant the old peer support messaging/control.
+        private bool SupportLive(WorldClientSession s) => SupportTargetLive(s)&&s.SupportsAdminWorkbenchV1;
+        private bool SupportTargetLive(WorldClientSession s) =>
             s!=null && !_disposed && !IsDraining && !PreparingStop && !_offlineMaintenanceMode &&
             !RequiresStorageRecovery && (!AdminLabFence.IsLab(Database)||WorkbenchLabActive()) &&
-            s.SupportsAdminWorkbenchV1 && s.Stage==PeerJoinStage.Playing && s.Routing.IsPlaying &&
+            s.Stage==PeerJoinStage.Playing && s.Routing.IsPlaying &&
             s.PlayerId!=Guid.Empty && s.IdentityPubKeyHex?.Length==64 && ReferenceEquals(RosterPlayingPeer(s.PlayerId),s) &&
             (!RequiresScopedAuthorityV1||s.ScopedGrantSent&&!s.ScopedResnapshotSent&&VerifyScopedJoinScope(s)) &&
             !Identity.IsBanned(s.PlayerId,s.IdentityPubKeyHex);
@@ -76,7 +79,7 @@ namespace SailwindCoop.WorldServer
 
         internal void HandleAdminSupportPeer(WorldClientSession s,WorldAdminEnvelopeMsg packet)
         {
-            if(!SupportPeer(s)||s.AdminBodyFlight!=null||!AdminSupportWire.TryRead(packet,out var frame)||frame.Text.Length!=0)return;
+            if(!SupportPeer(s)||s.AdminBodyFlight!=null||s.AdminDirectTeleportPending||!AdminSupportWire.TryRead(packet,out var frame)||frame.Text.Length!=0)return;
             long now=ClockMs;
             if(frame.Type==K.Help&&frame.Token==Guid.Empty){
                 if(now<s.NextAdminSupportControlAt)return;
@@ -128,6 +131,8 @@ namespace SailwindCoop.WorldServer
 
         private void RetireSupportPeer(WorldClientSession s)
         {
+            RetireAdminDirectTeleport(s);
+            RetireAdminDeckTeleport(s);
             s.AdminSupportReady=s.AdminSupportHelp=false;
             _supportReturn.Remove(s);
             _supportInvites.Remove(s);
@@ -147,6 +152,8 @@ namespace SailwindCoop.WorldServer
 
         partial void RegisterAdminPlayerSupport(AdminWorkbenchRegistry registry)
         {
+            RegisterAdminDirectTeleport(registry);
+            RegisterAdminDeckTeleport(registry);
             registry.AddRead("support.players",(s,r)=>SupportList(r,false),AdminWorkbenchRole.Operator);
             registry.AddRead("support.help",(s,r)=>SupportList(r,true),AdminWorkbenchRole.Operator);
             registry.AddWrite("support.notice",false,PrepareSupportNotice,ApplySupportNotice,receiptOnly:true);
@@ -161,7 +168,7 @@ namespace SailwindCoop.WorldServer
         {
             try {
                 var q=AdminRosterWire.ReadQuery(r.Payload);
-                var list=_sessionsById.Values.Where(s=>SupportPeer(s)&&(!helpOnly||s.AdminSupportHelp))
+                var list=_sessionsById.Values.Where(s=>helpOnly?SupportPeer(s)&&s.AdminSupportHelp:SupportTargetLive(s))
                     .Select(s=>Database.Players.TryGetValue(s.PlayerId,out var p)?p:null).Where(p=>p!=null)
                     .Where(p=>RosterMatches(q.Query,p.Name,p.PlayerId.ToString("N")))
                     .OrderBy(p=>p.Name,StringComparer.OrdinalIgnoreCase).ThenBy(p=>p.PlayerId).ToArray();
@@ -250,15 +257,15 @@ namespace SailwindCoop.WorldServer
             return new AdminWorkbenchReply(AdminWorkbenchCode.Applied,"Sent by server; reading not confirmed.");
         }
 
-        private bool SupportShore(WorldClientSession s)
+        private bool SupportShore(WorldClientSession s,bool allowDirectPending=false,bool checkWork=true)
         {
-            return SupportPeer(s)&&s.AdminBodyFlight==null&&!s.IsRelocating&&!IsPaused&&s.PendingTeleportGuardUntilMs<=CurrentLogicMs()&&
+            return SupportPeer(s)&&(allowDirectPending||!s.AdminDirectTeleportPending)&&s.AdminBodyFlight==null&&!FreeBodySupportHeld(s)&&!s.IsRelocating&&!IsPaused&&s.PendingTeleportGuardUntilMs<=CurrentLogicMs()&&
                 s.NativeRescue?.HoldingWallet!=true&&s.NativeRescue?.WaitingForShore!=true&&s.AboardBoatIndex==0&&
                 s.BeltWithdrawal==null&&s.PendingWalletDeltas.Count==0&&!s.DrainingWallet&&s.PendingCaulkOperation==0&&
                 s.StagedLeaderFreightHand.Item==0&&(s.PreparedNativeShelfQuote==null||s.PreparedNativeShelfQuote.ExpiresAtLogicMs<CurrentLogicMs())&&
-                !HasUnsettledBodyHand(s.PlayerId)&&SupportFreshPose(s)&&s.MirrorPoseVessel==Guid.Empty&&
+                (!checkWork||!HasUnsettledBodyHand(s.PlayerId))&&SupportFreshPose(s)&&s.MirrorPoseVessel==Guid.Empty&&
                 Database.Players.TryGetValue(s.PlayerId,out var p)&&p.SupportKind==SupportAnchorKind.Shore&&p.HasCompletedInitialSpawn&&
-                !p.IsSleeping&&IsReasonablePos(p.SupportPos)&&(p.SupportPos-s.Routing.RealPos).sqrMagnitude<=4f&&!PendingTradeTouchesPlayer(s.PlayerId);
+                !p.IsSleeping&&IsReasonablePos(p.SupportPos)&&(p.SupportPos-s.Routing.RealPos).sqrMagnitude<=4f&&(!checkWork||!PendingTradeTouchesPlayer(s.PlayerId));
         }
         private bool SupportStableBubble(WorldClientSession s)
         {

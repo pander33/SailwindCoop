@@ -19,6 +19,11 @@ namespace SailwindCoop.WorldServer
         }
         partial void RegisterAdminBodyFlight(AdminWorkbenchRegistry registry)
         {
+            if(!AdminLabFence.IsLab(Database))
+            {
+                registry.AddWrite(AdminFreeBodyFlightWire.Fly,false,PrepareFreeBodyFlight,ApplyFreeBodyFlight,minRole:AdminWorkbenchRole.Operator,receiptOnly:true);
+                registry.AddWrite(AdminFreeBodyFlightWire.Noclip,false,PrepareFreeBodyFlight,ApplyFreeBodyFlight,minRole:AdminWorkbenchRole.Operator,receiptOnly:true);
+            }
             registry.AddWrite(AdminBodyFlightWire.Fly,true,PrepareBodyFlight,ApplyBodyFlight,minRole:AdminWorkbenchRole.Tester);
             registry.AddWrite(AdminBodyFlightWire.Yield,true,PrepareBodyFlight,ApplyBodyFlight,minRole:AdminWorkbenchRole.Operator);
             if(AdminLabNoclipOwner!=Guid.Empty)
@@ -76,7 +81,7 @@ namespace SailwindCoop.WorldServer
         {
             anchor=default;
             if(_disposed||PreparingStop||IsDraining||IsPaused||RequiresStorageRecovery||s==null||s.Stage!=PeerJoinStage.Playing||
-                !s.Routing.IsPlaying||s.IsRelocating||s.PendingTeleportGuardUntilMs>CurrentLogicMs()||s.BeltWithdrawal!=null||
+                !s.Routing.IsPlaying||s.AdminDirectTeleportPending||s.IsRelocating||s.PendingTeleportGuardUntilMs>CurrentLogicMs()||s.BeltWithdrawal!=null||
                 s.NativeRescue?.HoldingWallet==true||s.NativeRescue?.WaitingForShore==true)
                 return "World, player or relocation not ready.";
             if(s.PendingWalletDeltas.Count!=0||s.DrainingWallet||s.PendingCaulkOperation!=0||s.StagedLeaderFreightHand.Item!=0||
@@ -164,6 +169,7 @@ namespace SailwindCoop.WorldServer
         }
         private void TickAdminBodyFlights(long now)
         {
+            TickFreeBodyFlights();
             if(_flyingAdminBodies.Count==0)return;
             _flyingAdminBodies.RemoveWhere(s=>s.AdminBodyFlight==null||!_sessionsById.TryGetValue(s.SessionId,out var live)||!ReferenceEquals(s,live));
             List<uint> expired=null;

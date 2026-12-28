@@ -18,6 +18,8 @@ internal static partial class Program
             () => M3OwnerLoopbackRestart(root));
         Test("M4 physical loopback admits guests only after owner publication and saves from that exact owner",
             () => M4EmbeddedGuestLoopback(root));
+        Test("Admin free body flight LIVE Embedded exact published owner terminal pose",()=>M4EmbeddedGuestLoopback(root,true));
+        Test("Admin free body flight LIVE Embedded exact terminal pose after same-link relocation",()=>M4EmbeddedGuestLoopback(root,true,true));
         foreach (bool menuStop in new[] { true, false })
             Test("M6 signed guests join through the Relay listener; a full world keeps the owner's seat, mod-stage revocation holds and " +
                 (menuStop ? "Save and stop" : "a stop without the owner") + " says goodbye", () => M6RelayGuestsLoopback(root, menuStop));
@@ -184,7 +186,7 @@ internal static partial class Program
         return scope;
     }
 
-    private static void M4EmbeddedGuestLoopback(string root)
+    private static void M4EmbeddedGuestLoopback(string root,bool flight=false,bool relocated=false)
     {
         const string modId = "com.test.sailwindcoop.loopback-catalog";
         string aKey = M4LocalOwner(root, out Guid playerA), bKey = M4LocalOwner(root, out Guid playerB);
@@ -273,6 +275,7 @@ internal static partial class Program
             ScopedJoinKey Join(TestUdpClient client, string label) => M4SignedLoopbackJoin(client, worldId, modId, label, Wait);
 
             using var a = LocalClient(aIdentity);
+            a.PendingAdminWorkbench=flight;
             Open(a);
             var ownedLink = new object();
             int aPort = a.Net.LocalPort;
@@ -328,6 +331,36 @@ internal static partial class Program
                     granted.Equals(lease));
             }, "owner scope grants the vessel");
 
+            if(flight)
+            {
+                AdminWorkbenchReply Request(AdminWorkbenchRequest req)
+                {
+                    req.RequestId=Guid.NewGuid();a.Send(AdminWorkbenchWire.PackRequest(req));AdminWorkbenchReply result=null;
+                    Wait(a,()=>a.ReceivedAll.OfType<WorldAdminEnvelopeMsg>().Any(m=>AdminWorkbenchWire.TryReadReply(m,out result)&&result.RequestId==req.RequestId),"exact flight "+req.Phase);
+                    return result;
+                }
+                var grant=Request(new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Discover});
+                Assert(grant.Role==AdminWorkbenchRole.Owner&&grant.Actions.Contains(AdminFreeBodyFlightWire.Fly),"real loopback owner free grant");
+                var op=AdminWorkbenchWire.NewOperationId(grant.RunId);
+                var preview=Request(new AdminWorkbenchRequest{RunId=grant.RunId,OperationId=op,ActionId=AdminFreeBodyFlightWire.Fly,Phase=AdminWorkbenchPhase.Prepare});
+                Assert(Request(new AdminWorkbenchRequest{RunId=grant.RunId,OperationId=op,PreviewId=preview.PreviewId,
+                    ActionId=AdminFreeBodyFlightWire.Fly,Phase=AdminWorkbenchPhase.Apply}).Code==AdminWorkbenchCode.Applied,"actual owner starts authorized flight before stop");
+            }
+            uint poseSequence=100,poseEpoch=0;
+            if(relocated)
+            {
+                var current=(WorldServerHost)typeof(EmbeddedStartCandidates).GetField("_host",
+                    System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).GetValue(candidate);
+                var session=current.Sessions.ById[aScope.Session];
+                // An ordinary native relocation advances this same admitted
+                // actor's epoch without replacing the connection or join scope.
+                poseEpoch=session.AdvancePlayerPoseEpoch();
+                Assert(session.AdminFreeBodyUsed&&session.SessionId==aScope.Session,"same-link exact final pose requirement survived relocation");
+            }
+            var chosenFlightPos=deckBoat.RealPos+new Vector3(15,100,20);
+            EmbeddedFreeFlightPose TerminalPose()=>flight?new EmbeddedFreeFlightPose(new PlayerStateMsg{NetId=a.AssignedNetId,
+                Frame=CoordFrame.World,BoatIndex=ushort.MaxValue,Pos=chosenFlightPos,Rot=Quaternion.identity,HeadRot=Quaternion.identity,
+                PoseEpoch=poseEpoch,PoseSequence=++poseSequence},0,0):null;
             var checkpoint = new BubbleCheckpointMsg
             {
                 BubbleId = lease.Bubble, BubbleEpoch = lease.Epoch, Tick = lease.SampleTick + 1,
@@ -349,10 +382,30 @@ internal static partial class Program
                 foreign == EmbeddedOwnerSaveRefusal.OwnerSession && !stop.HasConfirmedDrain,
                 "a Playing guest on the same bound listener cannot present the selected owner's retained map");
             stop.Cancel();
-            Assert(stop.TryPrepare() && !candidate.TrySaveOwner(ticket, aScope, checkpoint, character, null, out _, out var missing) &&
+            Assert(stop.TryPrepare() && !candidate.TrySaveOwner(ticket, aScope, checkpoint, character, null, out _, out var missing,flightPose:TerminalPose()) &&
                 missing == EmbeddedOwnerSaveRefusal.DeckCoverage && !stop.HasConfirmedDrain,
                 "the selected owner cannot save without accounting for the canonical map");
             stop.Cancel();
+            if(flight)
+            {
+                var current=(WorldServerHost)typeof(EmbeddedStartCandidates).GetField("_host",
+                    System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).GetValue(candidate);
+                var session=current.Sessions.ById[aScope.Session];
+                // Model the exact server lease during an explicit admin teleport.
+                // No speculative terminal pose may be committed while it owns native motion.
+                session.AdminDirectTeleportPending=true;
+                var before=current.Database.Players[playerA].SupportPos;
+                try{
+                    Assert(stop.TryPrepare()&&!candidate.TrySaveOwner(ticket,aScope,checkpoint,character,retained,out _,out var moving,flightPose:TerminalPose())&&
+                        moving==EmbeddedOwnerSaveRefusal.PlayingPeer&&!stop.HasConfirmedDrain&&current.Database.Players[playerA].SupportPos==before,
+                        "terminal save waits for the pending admin relocation to settle");
+                    stop.Cancel();
+                }finally{session.AdminDirectTeleportPending=false;}
+                Assert(stop.TryPrepare()&&!candidate.TrySaveOwner(ticket,aScope,checkpoint,character,retained,out _,out var missingPose)&&
+                    missingPose==EmbeddedOwnerSaveRefusal.CharacterSession&&!stop.HasConfirmedDrain,
+                    "cannot claim successful stop/export from a stale position after free flight");
+                stop.Cancel();
+            }
             Assert(!candidate.TryCaptureOwnerExport(ticket, out _), "a running game is not captured for the owner's slot");
             Assert(stop.TryPrepare(), "prepare a stop that also writes the owner's slot");
             OwnerExportSource captured = null;
@@ -362,15 +415,22 @@ internal static partial class Program
                     {
                         Assert(candidate.TryCaptureOwnerExport(ticket, out captured), "capture after the owner's state was applied");
                         throw new IOException("injected slot failure");
-                    }, _ => recorded = true) &&
+                    }, _ => recorded = true,TerminalPose()) &&
                 slotError.Contains("injected slot failure") && slotRefusal == EmbeddedOwnerSaveRefusal.None && !recorded &&
                 captured.Owner == playerA && captured.World.Players.ContainsKey(playerB) && captured.World.Players[playerA].Food == 74f &&
+                (!flight||captured.World.Players[playerA].SupportPos==chosenFlightPos)&&
                 !stop.HasConfirmedDrain && !stop.RequiresRecovery(prepared: true) && PublishedRoute() && !b.WasDisconnected,
                 "a slot that cannot be written leaves the owner and the guest playing: " + slotRefusal + " / " + slotError);
             stop.Cancel();
+            if(flight&&!relocated)
+            {
+                a.Net.PollEvents();
+                Assert(!a.ReceivedAll.OfType<WorldAdminEnvelopeMsg>().Any(m=>m.SubType==AdminBodyFlightWire.ReturnNotice),
+                    "reversible failed slot save does not recall live flight");
+            }
             character.ConsumeSequence++; // the client numbers every capture anew
             Assert(stop.TryPrepare(), "prepare the still-current owned stop");
-            Assert(candidate.TrySaveOwner(ticket, aScope, checkpoint, character, retained, out var error, out var refusal) &&
+            Assert(candidate.TrySaveOwner(ticket, aScope, checkpoint, character, retained, out var error, out var refusal,flightPose:TerminalPose()) &&
                 stop.HasConfirmedDrain, "canonical scoped owner retained the stationary map: " + refusal + " / " + error);
             Assert(candidate.TryCancel(ticket) && !candidate.HasCandidate, "release the exact saved writer and listener once");
             var drainClock = Stopwatch.StartNew();
@@ -384,6 +444,7 @@ internal static partial class Program
                 "after persisted stop both signed Playing peers receive the exact final drain from that listener");
             Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(directory, out var saved, out _, out var cut) &&
                 cut.Generation > owned.Generation && saved.Players[playerA].Food == 74f &&
+                (!flight||saved.Players[playerA].SupportPos==chosenFlightPos)&&
                 saved.Items[map.ItemId].LocalPos.Equals(map.LocalPos) && saved.Items[map.ItemId].LocalRot.Equals(map.LocalRot) &&
                 saved.Items[map.ItemId].ItemRevision == map.ItemRevision,
                 "confirmed stop persisted the exact actor and unchanged map in a new checkpoint");

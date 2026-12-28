@@ -38,7 +38,7 @@ namespace SailwindCoop.Runtime
         private readonly Dictionary<string,EditorPendingReceipt> _editReceipts=new Dictionary<string,EditorPendingReceipt>();
         private EditorPendingReceipt EditorReceipt=>EditorScopeReady&&_editReceipts.TryGetValue(_coop.Dedicated.AdminReceiptScopeKey,out var r)?r:null;
         partial void RegisterAdminObjectEditPages(List<AdminPage> pages)=>
-            pages.Add(new AdminPage("World editor",AdminObjectEditWire.Move,BuildObjectEditor,ResetObjectEditor,null,BackObjectEditor));
+            pages.Add(new AdminPage("World editor",AdminObjectEditWire.Move,BuildObjectEditor,ResetObjectEditor,null,BackObjectEditor,AdminWindowSection.Objects));
         partial void InspectOpenEditor(AdminTargetRef target)
         {
             if(target.Kind!=AdminTargetKind.Item||!CheckAdminScope())return;

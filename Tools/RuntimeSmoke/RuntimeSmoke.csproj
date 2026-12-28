@@ -9,6 +9,8 @@
   <ItemGroup>
     <EmbeddedResource Include="..\ProtocolSmoke\RoutingMatrix.csv" LogicalName="DedicatedDirectionMatrix.csv" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <Compile Include="..\..\Sync\Boats\AdminDeckGeometryPolicy.cs" Link="Sync\Boats\AdminDeckGeometryPolicy.cs" />
+    <Compile Include="..\..\Runtime\Session\AdminDeckReleaseGate.cs" Link="Runtime\Session\AdminDeckReleaseGate.cs" />
     <Compile Include="..\..\Net\Messages\BoatSlots.cs" Link="Net\Messages\BoatSlots.cs" />
     <Compile Include="..\..\Sync\Boats\BoatHullIds.cs" Link="Sync\Boats\BoatHullIds.cs" />
     <Compile Include="..\..\Net\WorldContentSlotPolicy.cs" Link="Net\WorldContentSlotPolicy.cs" />
@@ -25,7 +27,9 @@
     <Compile Include="..\..\Net\Messages\AdminWorkbenchWire*.cs" Link="Net\Messages\%(Filename)%(Extension)" />
     <Compile Include="..\..\Net\Messages\AdminSupportWire.cs" Link="Net\Messages\AdminSupportWire.cs" />
     <Compile Include="..\..\Runtime\Session\AdminSupportPresentation.cs" Link="Runtime\Session\AdminSupportPresentation.cs" />
+    <Compile Include="..\..\Runtime\Admin\BodyFlight\AdminDirectLandingSearch.cs" Link="Runtime\Admin\BodyFlight\AdminDirectLandingSearch.cs" />
     <Compile Include="..\..\Runtime\Session\AdminWorkbenchClient.cs" Link="Runtime\Session\AdminWorkbenchClient.cs" />
+    <Compile Include="..\..\Runtime\Admin\BodyFlight\AdminFreeFlightAttempt.cs" Link="Runtime\Admin\BodyFlight\AdminFreeFlightAttempt.cs" />
     <Compile Include="..\..\Runtime\Session\AtomicMissionHandInControls.cs" Link="Runtime\Session\AtomicMissionHandInControls.cs" />
     <Compile Include="..\..\Runtime\Session\AtomicCheckoutClient.cs" Link="Runtime\Session\AtomicCheckoutClient.cs" />
     <Compile Include="..\..\Sync\Save\AtomicOperationPendingJournal.cs" Link="Sync\Save\AtomicOperationPendingJournal.cs" />
@@ -117,6 +121,7 @@
     <Compile Include="..\..\Sync\Boats\BoatPauseSnapshot.cs" Link="BoatPauseSnapshot.cs" />
     <Compile Include="..\..\Runtime\Session\DedicatedAdminReplyHistory.cs" Link="DedicatedAdminReplyHistory.cs" />
     <Compile Include="..\..\Runtime\UI\AdminMenuScope.cs" Link="Runtime\UI\AdminMenuScope.cs" />
+    <Compile Include="..\..\Runtime\UI\AdminWindowLayout.cs" Link="Runtime\UI\AdminWindowLayout.cs" />
     <Compile Include="..\..\Runtime\UI\AdminRosterPreviewReview.cs" Link="Runtime\UI\AdminRosterPreviewReview.cs" />
     <Compile Include="..\..\Runtime\UI\AdminAuditText.cs" Link="Runtime\UI\AdminAuditText.cs" />
     <Compile Include="..\..\Net\WorldPauseReason.cs" Link="Net\WorldPauseReason.cs" />

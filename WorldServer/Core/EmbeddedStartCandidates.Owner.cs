@@ -115,14 +115,14 @@ namespace SailwindCoop.WorldServer
         internal bool TrySaveOwner(Ticket ticket, ScopedJoinKey scope, BubbleCheckpointMsg vessels,
             PlayerCharacterStateMsg character, EmbeddedWallDeckRetention[] retainedWalls, out string error,
             out EmbeddedOwnerSaveRefusal refusal, Func<AtomicSaveFile.PreparedSlot> stageVanilla = null,
-            Action<WorldDatabase> recordStop = null)
+            Action<WorldDatabase> recordStop = null,EmbeddedFreeFlightPose flightPose=null)
         {
             refusal = EmbeddedOwnerSaveRefusal.Candidate;
             error = "The Embedded server is not ready to save.";
             if (!OwnsCandidate(ticket) || _transport?.IsBoundEmbeddedOwnerLoopback != true ||
                 !_host.PreparingStop || !_host.CanPumpEmbeddedWorld || !scope.IsValid) return false;
             return _host.TrySaveEmbeddedOwner(_transport.RequiredLoopbackOwner, scope, vessels, character, retainedWalls,
-                out error, out refusal, stageVanilla, recordStop);
+                out error, out refusal, stageVanilla, recordStop,flightPose);
         }
 
         // Only during the prepared stop of this exact world, for its recorded owner.
@@ -216,7 +216,7 @@ namespace SailwindCoop.WorldServer
         internal bool TrySaveEmbeddedOwner(EmbeddedWorldOrigin origin, ScopedJoinKey scope,
             BubbleCheckpointMsg vessels, PlayerCharacterStateMsg character, EmbeddedWallDeckRetention[] retainedWalls,
             out string error, out EmbeddedOwnerSaveRefusal refusal, Func<AtomicSaveFile.PreparedSlot> stageVanilla = null,
-            Action<WorldDatabase> recordStop = null)
+            Action<WorldDatabase> recordStop = null,EmbeddedFreeFlightPose flightPose=null)
         {
             refusal = EmbeddedOwnerSaveRefusal.Origin;
             error = "The final owner state could not be applied. Wait for synchronization and try again.";
@@ -229,7 +229,7 @@ namespace SailwindCoop.WorldServer
             EmbeddedWorldOrigin.RequireExisting(Database, origin.OwnerPlayerId, origin.OwnerPublicKey);
             Wal.EnsureCheckpointable();
             if (!TryApplyEmbeddedClientFlush(origin.OwnerPlayerId, vessels, character, scope.Session, retainedWalls,
-                out refusal, origin, scope)) return false;
+                out refusal, origin, scope,flightPose)) return false;
             long generation = Checkpoints.CurrentGeneration;
             if (!TrySaveRecordAndDrain(hasOwner: true, stageVanilla, recordStop, out error)) return false;
             if (Checkpoints.CurrentGeneration <= generation)

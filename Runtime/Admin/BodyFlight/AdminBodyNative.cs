@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Reflection.Emit;
 using HarmonyLib;
 using SailwindCoop.Sync;
 using UnityEngine;
@@ -16,7 +18,8 @@ namespace SailwindCoop.Runtime
             hooks.Install(typeof(PlayerClimb),"Update",Type.EmptyTypes,m=>h.Patch(m,
                 prefix:new HarmonyMethod(typeof(AdminBodyNative),nameof(RunNativeClimb))));
             hooks.Install(typeof(PlayerSwimming),"LateUpdate",Type.EmptyTypes,m=>h.Patch(m,
-                prefix:new HarmonyMethod(typeof(AdminBodyNative),nameof(RunNativeSwim))));
+                prefix:new HarmonyMethod(typeof(AdminBodyNative),nameof(RunNativeSwim)),
+                transpiler:new HarmonyMethod(typeof(AdminBodyNative),nameof(GuardSwimMovement))));
             foreach(string name in new[]{"ObserverTriggerEnter","OnTriggerEnter"})
                 hooks.Install(typeof(PlayerEmbarkerNew),name,new[]{typeof(Collider)},m=>h.Patch(m,
                     prefix:new HarmonyMethod(typeof(AdminBodyNative),nameof(RunNativeEmbark))));
@@ -59,7 +62,56 @@ namespace SailwindCoop.Runtime
         // Dry-shore flight leases must not simultaneously run the native swimmer's
         // buoyancy/dive/jump Moves. It resumes untouched on a proven dry landing.
         private static bool RunNativeSwim(CharacterController ___charController)=>
+            CoopBehaviour.Instance?.FreeBodySecondaryMovementLeased(___charController)==true||
             CoopBehaviour.Instance?.BodySecondaryMovementLeased(___charController)!=true;
+
+        // Leave the native swimmer's state, water tests and camera updates
+        // live in unrestricted flight. Suppress only its own Move calls.
+        private static IEnumerable<CodeInstruction> GuardSwimMovement(IEnumerable<CodeInstruction> codes)
+        {
+            var move=AccessTools.Method(typeof(CharacterController),"Move",new[]{typeof(Vector3)});
+            var wrapper=AccessTools.Method(typeof(AdminBodyNative),nameof(MoveSwimmer));
+            int replaced=0;
+            foreach(var instruction in codes)
+            {
+                if(instruction.Calls(move))
+                {instruction.opcode=OpCodes.Call;instruction.operand=wrapper;replaced++;}
+                yield return instruction;
+            }
+            if(replaced==0)throw new InvalidOperationException("Native swimmer movement signature changed.");
+        }
+        private static CollisionFlags MoveSwimmer(CharacterController c,Vector3 movement)=>
+            CoopBehaviour.Instance?.FreeBodySecondaryMovementLeased(c)==true?CollisionFlags.None:c.Move(movement);
+
+        private static readonly System.Reflection.MethodInfo Disembark=AccessTools.Method(typeof(PlayerEmbarkerNew),"PlayerDisembark",Type.EmptyTypes);
+        internal static bool DetachForFreeFlight(PlayerEmbarkerNew embark,CharacterController body)
+        {
+            if(embark==null||body==null||embark.playerController!=body.transform||embark.playerObserver==null||
+                embark.shiftingWorld==null||Disembark==null)return false;
+            var observer=embark.playerObserver;
+            var realPosition=observer.position;var realRotation=observer.rotation;
+            bool needDetach=GameState.currentBoat!=null||body.transform.parent!=embark.shiftingWorld||
+                observer.parent!=embark.shiftingWorld||Embarked.GetValue(embark) is true;
+            if(needDetach)
+            {
+                if(GameState.currentBoat!=null||Embarked.GetValue(embark) is true)
+                    Disembark.Invoke(embark,null);
+                PlayerEmbarkGuard.SyncAfterScriptedDisembark(embark,clearCurrentBoat:true);
+                if(GameState.currentBoat!=null||body.transform.parent!=embark.shiftingWorld||observer.parent!=embark.shiftingWorld)return false;
+                bool enabled=body.enabled;body.enabled=false;
+                try
+                {
+                    body.transform.SetPositionAndRotation(realPosition,realRotation);
+                    observer.SetPositionAndRotation(realPosition,realRotation);
+                    Physics.SyncTransforms();
+                }
+                finally{body.enabled=enabled;}
+            }
+            else PlayerEmbarkGuard.SyncAfterScriptedDisembark(embark,clearCurrentBoat:BoatShadow(embark)!=null);
+            if(GameState.currentBoat!=null||body.transform.parent!=embark.shiftingWorld||observer.parent!=embark.shiftingWorld)return false;
+            FrameDelay.SetValue(embark,0);
+            return true;
+        }
         private static readonly System.Reflection.FieldInfo BoatField=AccessTools.Field(typeof(PlayerEmbarkerNew),"currentBoat");
         private static readonly System.Reflection.FieldInfo Embarked=AccessTools.Field(typeof(PlayerEmbarkerNew),"embarked");
         private static readonly System.Reflection.FieldInfo SmallCol=AccessTools.Field(typeof(PlayerEmbarkerNew),"currentSmallCol");
@@ -123,6 +175,15 @@ namespace SailwindCoop.Runtime
             if(_heldClimb!=null&&!_heldClimb.enabled)_heldClimb.enabled=true;
             if(_heldSwim!=null&&!_heldSwim.enabled)_heldSwim.enabled=true;
             _heldMotor=null;_heldClimb=null;_heldSwim=null;
+        }
+        internal bool TryReleaseHeldMotorForDeck()
+        {
+            try{
+                return AdminDeckReleaseGate.TryAll(
+                    ()=>{if(!ReferenceEquals(_heldMotor,null)){if(_heldMotor==null)throw new InvalidOperationException("Motor disappeared.");_heldMotor.enabled=true;}},
+                    ()=>{if(!ReferenceEquals(_heldClimb,null)){if(_heldClimb==null)throw new InvalidOperationException("Climb disappeared.");_heldClimb.enabled=true;}},
+                    ()=>{if(!ReferenceEquals(_heldSwim,null)){if(_heldSwim==null)throw new InvalidOperationException("Swimmer disappeared.");_heldSwim.enabled=true;}});
+            }finally{_heldMotor=null;_heldClimb=null;_heldSwim=null;}
         }
         private readonly Collider[] _overlap=new Collider[32];
         private readonly Collider[] _embarkOverlaps=new Collider[96];
@@ -189,17 +250,129 @@ namespace SailwindCoop.Runtime
             }
             return false;
         }
+        // Deck projection rollback is narrower than LAB flight recovery. It may
+        // disembark only this same captured body and restore only the original
+        // positively checked floor. No neighbouring offset or new anchor.
+        private bool _deckRawWitness;
+        private Vector3 _deckFloorWitnessLocal,_deckFloorWitnessReal;
+        private bool SameDeckRollbackIdentity(Transform attemptedWalk=null)=>!OldBodyGone&&Body!=null&&Body==Refs.charController&&
+            Motor!=null&&Motor==Refs.ovrController&&Body.enabled&&Body.gameObject.activeInHierarchy&&
+            (Body.gameObject.scene.handle==Scene||attemptedWalk!=null&&Body.transform.parent==attemptedWalk&&
+                Body.gameObject.scene==attemptedWalk.gameObject.scene)&&UnityEngine.SceneManagement.SceneManager.GetActiveScene()==_playScene&&
+            Embark!=null&&Embark.playerController==Body.transform&&Embark.playerObserver==_observer&&
+            _observer!=null&&Refs.observerMirror!=null&&Refs.observerMirror.transform==_observer&&
+            _shoreFrame!=null&&Embark.shiftingWorld==_shoreFrame&&Refs.shiftingWorld==_shoreFrame&&
+            AdminBodyNative.OwnClimb(Climb,Body,Motor)&&AdminBodyNative.OwnSwim(Swim,Body);
+        // Native CharacterController may be genuinely grounded while its
+        // persisted root lies somewhat above the corrected ray floor (observed
+        // 0.163/0.198/0.405m on the installed 1.0.7 game). The rollback must not
+        // move that original character to a new height. Qualify BOTH the exact
+        // raw capsule and the original corrected static floor; pin the latter
+        // so an obstructed/moved floor cannot qualify later.
+        private bool RawShoreCapsuleClear(Vector3 root)
+        {
+            var scale=Body.transform.lossyScale;
+            if(scale.x<=0||Mathf.Abs(scale.x-scale.z)>.02f||scale.y<=0||
+                Vector3.Angle(Vector3.up,Rotation*Vector3.up)>2)return false;
+            float radius=Body.radius*scale.x,height=Mathf.Max(Body.height*scale.y,radius*2);
+            if(radius<.05f||radius>1.5f||height<.25f||height>4f)return false;
+            var center=root+Rotation*Vector3.Scale(Body.center,scale);
+            var axis=Vector3.up*(height*.5f-radius);
+            float inset=Mathf.Clamp(Body.skinWidth*.55f,.015f,.055f);
+            int n=Physics.OverlapCapsuleNonAlloc(center-axis,center+axis,Mathf.Max(.035f,radius-inset),_overlap,
+                Physics.DefaultRaycastLayers&~(1<<4),QueryTriggerInteraction.Ignore);
+            if(n>=_overlap.Length)return false;
+            for(int i=0;i<n;i++)if(_overlap[i]!=null&&!Self(_overlap[i]))return false;
+            return NoEmbarkVolume(root,center-axis,center+axis,radius);
+        }
+        private bool TryDeckRawSource(Vector3 raw,bool capture)
+        {
+            if(!TrySurface(raw,out var corrected,out var floor,Rotation)||floor==null||floor!=Floor)return false;
+            var localFloor=floor.transform.InverseTransformPoint(corrected);
+            var realFloor=CoordSpace.LocalToReal(corrected);
+            float drift=capture?0f:Mathf.Max((localFloor-_deckFloorWitnessLocal).sqrMagnitude,(realFloor-_deckFloorWitnessReal).sqrMagnitude);
+            bool grounded=capture?Body.isGrounded:_deckRawWitness;
+            if(!AdminDeckReleaseGate.RawShoreSource(grounded,floor==Floor,RawShoreCapsuleClear(raw),true,
+                (corrected-raw).sqrMagnitude,drift))return false;
+            if(capture){_deckRawWitness=true;_deckFloorWitnessLocal=localFloor;_deckFloorWitnessReal=realFloor;}
+            return true;
+        }
+        internal bool CanReturnDeckSource()
+        {
+            if(!SameDeckRollbackIdentity()||!SameBody||!CoordSpace.Ready)return false;
+            return TryDeckRawSource(CoordSpace.RealToLocal(RootReal),capture:true);
+        }
+        internal bool TryReturnFromDeck(Transform attemptedWalk)
+        {
+            if(!SameDeckRollbackIdentity(attemptedWalk)||!CoordSpace.Ready||!_deckRawWitness)return false;
+            var expected=CoordSpace.RealToLocal(RootReal);
+            if(!TryDeckRawSource(expected,capture:false))return false;
+            if(!AdminBodyNative.DetachForFreeFlight(Embark,Body)||!AdminBodyNative.IsClearShore(Embark,null))return false;
+            _embarkShadow=null; // native disembark clears the passive old shadow
+            if(!SameBody)return false;
+            Body.transform.SetPositionAndRotation(expected,Rotation);
+            _observer.SetPositionAndRotation(expected,Rotation);
+            Embark.transform.SetPositionAndRotation(expected,Rotation);
+            AdminBodyNative.ResetClimbMomentum(Climb,Motor);
+            Physics.SyncTransforms();
+            return SameBody;
+        }
+        internal bool ReturnedFromDeck()
+        {
+            if(!SameDeckRollbackIdentity()||!SameBody||!CoordSpace.Ready||_observerProbe==null||!_deckRawWitness)return false;
+            var actual=Body.transform.position;var expected=CoordSpace.RealToLocal(RootReal);
+            return AdminDeckReleaseGate.ExactSource((actual-expected).sqrMagnitude,true)&&
+                (_observer.position-actual).sqrMagnitude<=.01f&&(_observerProbe.transform.position-actual).sqrMagnitude<=.0225f&&
+                Quaternion.Angle(Body.transform.rotation,Rotation)<=5f&&Quaternion.Angle(_observer.rotation,Rotation)<=5f&&
+                TryDeckRawSource(actual,capture:false);
+        }
+
+        // Reuse the native dry-shore recovery geometry for a separate, bounded
+        // direct-player teleport. Neither this probe nor the search moves a body.
+        internal bool TryDirectTeleportCandidate(Vector3 targetReal,Vector3 offset,out Vector3 result)
+        {
+            result=default;
+            if(!SameBody||!CoordSpace.Ready||!TrySurface(CoordSpace.RealToLocal(targetReal)+offset,out var safe,out _))return false;
+            Vector3 real=CoordSpace.LocalToReal(safe);
+            if(!Net.AdminPlayerTeleportWire.Bounded(targetReal,real))return false;
+            result=real;return true;
+        }
+        internal bool IsDirectTeleportLandingCurrent(Vector3 candidate)
+        {
+            return !OldBodyGone&&SameBody&&Body.enabled&&UnityEngine.SceneManagement.SceneManager.GetActiveScene()==_playScene&&
+                CoordSpace.Ready&&(CoordSpace.LocalToReal(Body.transform.position)-candidate).sqrMagnitude<=.01f&&
+                TryDirectTeleportFloor(candidate,out _);
+        }
+        internal bool TryDirectTeleportFloor(Vector3 candidate,out float floorY)
+        {
+            floorY=0;if(!SameBody||!CoordSpace.Ready)return false;
+            Vector3 requested=CoordSpace.RealToLocal(candidate);
+            if(!TrySurface(requested,out var safe,out _)||(safe-requested).sqrMagnitude>.01f)return false;
+            var t=Body.transform;Vector3 scale=t.lossyScale;
+            float radius=Body.radius*scale.x,height=Mathf.Max(Body.height*scale.y,radius*2);
+            floorY=(safe+t.TransformVector(Body.center)-Vector3.up*(height*.5f)).y;
+            return !float.IsNaN(floorY)&&!float.IsInfinity(floorY);
+        }
+        internal bool TryPlaceDirectTeleport(Vector3 candidate)
+        {
+            if(!TryDirectTeleportFloor(candidate,out _))return false;
+            Body.transform.SetPositionAndRotation(CoordSpace.RealToLocal(candidate),Rotation);
+            Physics.SyncTransforms();
+            AdminBodyNative.ResetClimbMomentum(Climb,Motor);
+            return SameBody&&(CoordSpace.LocalToReal(Body.transform.position)-candidate).sqrMagnitude<=.01f;
+        }
+
         private static readonly Vector3[] Offsets={Vector3.zero,Vector3.right*.8f,Vector3.left*.8f,Vector3.forward*.8f,
             Vector3.back*.8f,Vector3.right*1.6f,Vector3.left*1.6f,Vector3.forward*1.6f,Vector3.back*1.6f,
             new Vector3(1,0,1),new Vector3(-1,0,1),new Vector3(1,0,-1),new Vector3(-1,0,-1)};
-        private bool TrySurface(Vector3 root,out Vector3 safe,out Collider floor)
+        private bool TrySurface(Vector3 root,out Vector3 safe,out Collider floor,Quaternion? capturedRotation=null)
         {
             safe=default;floor=null;var t=Body.transform;
             Vector3 scale=t.lossyScale;
-            if(scale.x<=0||Mathf.Abs(scale.x-scale.z)>.02f||scale.y<=0||Vector3.Angle(Vector3.up,t.up)>2)return false;
+            if(scale.x<=0||Mathf.Abs(scale.x-scale.z)>.02f||scale.y<=0||Vector3.Angle(Vector3.up,capturedRotation.HasValue?capturedRotation.Value*Vector3.up:t.up)>2)return false;
             float radius=Body.radius*scale.x,height=Mathf.Max(Body.height*scale.y,radius*2);
             if(radius<.05f||height<.25f||radius>1.5f||height>4)return false;
-            Vector3 centerOffset=t.TransformVector(Body.center);
+            Vector3 centerOffset=capturedRotation.HasValue?capturedRotation.Value*Vector3.Scale(Body.center,scale):t.TransformVector(Body.center);
             Vector3 basePoint=root+centerOffset-Vector3.up*(height*.5f);
             int mask=Physics.DefaultRaycastLayers & ~(1<<4); // no water
             int n=Physics.RaycastNonAlloc(basePoint+Vector3.up*.7f,Vector3.down,_hits,1.35f,mask,QueryTriggerInteraction.Ignore);

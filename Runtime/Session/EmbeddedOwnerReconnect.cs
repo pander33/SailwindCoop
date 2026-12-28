@@ -17,7 +17,7 @@ namespace SailwindCoop.Runtime
                 !ReferenceEquals(Dedicated, link.Owner.Client) || Dedicated.JoinTicket != link.Ticket ||
                 !IsOwnerTarget(_sessionJoinTarget) || !_clientCoopWorldLoaded || !_sessionIsDedicated ||
                 _activeJoinTarget != null || _leavingWorld || _returningToMainMenu || _waitingForOwnSave ||
-                _discardDedicatedWorldOnLoadEnd || host?.TryBeginOwnerReconnectWindow(link) != true)
+                _discardDedicatedWorldOnLoadEnd || !PrepareAdminFreeBodyReconnect() || host?.TryBeginOwnerReconnectWindow(link) != true)
                 return false;
 
             MarkHostWorldDisconnected();

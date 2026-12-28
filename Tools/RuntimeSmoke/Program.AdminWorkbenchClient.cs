@@ -4,6 +4,64 @@ using SailwindCoop.Runtime;
 
 internal static partial class Program
 {
+    private static void TestAdminFreeFlightRejectedApply()
+    {
+        var connection=new object();long ticket=1;float now=0;
+        var run=Guid.NewGuid();const string action="body.live.free";
+        AdminWorkbenchRequest queued=null;
+        var client=new AdminWorkbenchClient(()=>true,()=>ticket,()=>now,p=>AdminWorkbenchWire.TryReadRequest(p,out queued));
+        client.RefreshCapabilities();
+        client.Receive(AdminWorkbenchWire.PackReply(new AdminWorkbenchReply(AdminWorkbenchCode.Ok){
+            RequestId=queued.RequestId,RunId=run,Role=AdminWorkbenchRole.Owner,Actions=new[]{action}}));
+        var op=AdminWorkbenchWire.NewOperationId(run);
+        var apply=new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Apply,RunId=run,ActionId=action,OperationId=op,PreviewId=Guid.NewGuid()};
+        Assert(client.Send(apply),"real correlated Apply attempt");
+        var first=new AdminFreeFlightAttempt<object>();
+        client.Receive(AdminWorkbenchWire.PackReply(new AdminWorkbenchReply(AdminWorkbenchCode.Expired){
+            RequestId=apply.RequestId,OperationId=op,ActionId=action,RunId=run,PreviewId=apply.PreviewId}));
+        Assert(client.TryTake(apply.RequestId,out var reply,out bool server)&&first.TryRejected(reply,server,op,action,out var cleared)&&
+            cleared.SettlingSession==null&&cleared.UsedSession==null,"expired first-ever attempt has no touchdown/teleport block or exact save requirement");
+        var priorToken=Guid.NewGuid();
+        var previous=new AdminFreeFlightAttempt<object>{SettlingSession=connection,UsedSession=connection,
+            SettlingToken=priorToken,UsedJoin=ticket,Join=ticket,World=123,Epoch=3,Action=action,Noclip=true,Recalled=true};
+        // A second Apply is queued while the previous grant is still
+        // settling; Stop/Home comes before the exact expired response.
+        var restart=new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Apply,RunId=run,ActionId=action,
+            OperationId=AdminWorkbenchWire.NewOperationId(run),PreviewId=Guid.NewGuid()};
+        Assert(client.Send(restart),"new correlated restart while previous lease settles");
+        previous.RequestCancel();
+        client.Receive(AdminWorkbenchWire.PackReply(new AdminWorkbenchReply(AdminWorkbenchCode.Expired){
+            RequestId=restart.RequestId,OperationId=restart.OperationId,ActionId=action,RunId=run,PreviewId=restart.PreviewId}));
+        Assert(client.TryTake(restart.RequestId,out reply,out server),"cancel preserves late exact server reply");
+        op=restart.OperationId;
+        Assert(previous.TryRejected(reply,server,op,action,out var restored)&&ReferenceEquals(restored.SettlingSession,connection)&&
+            ReferenceEquals(restored.UsedSession,connection)&&restored.SettlingToken==priorToken&&restored.UsedJoin==ticket&&restored.Epoch==3&&restored.Recalled,
+            "canceled rejected restart retains previous exact landing and same-owner final-pose obligation");
+        var accepted=new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Apply,RunId=run,ActionId=action,
+            OperationId=AdminWorkbenchWire.NewOperationId(run),PreviewId=Guid.NewGuid()};
+        Assert(client.Send(accepted),"new correlated Apply");
+        var canceled=new AdminFreeFlightAttempt<object>();
+        canceled.RequestCancel();
+        client.Receive(AdminWorkbenchWire.PackReply(new AdminWorkbenchReply(AdminWorkbenchCode.Applied,"",accepted.OperationId.ToByteArray()){
+            RequestId=accepted.RequestId,OperationId=accepted.OperationId,ActionId=action,RunId=run,PreviewId=accepted.PreviewId}));
+        Assert(client.TryTake(accepted.RequestId,out var appliedReply,out var appliedFromServer)&&
+            canceled.TryApplied(appliedReply,appliedFromServer,accepted.OperationId,action,out bool capture)&&!capture&&
+            !canceled.TryRejected(appliedReply,appliedFromServer,accepted.OperationId,action,out _),
+            "successful late Apply after Stop retains its new token for ordinary touchdown, never native capture");
+        Assert(new AdminFreeFlightAttempt<object>().TryApplied(appliedReply,appliedFromServer,accepted.OperationId,action,out capture)&&capture,
+            "a normal confirmed uncanceled flight still starts");
+        Assert(!canceled.TryApplied(appliedReply,false,accepted.OperationId,action,out capture)&&!capture,
+            "unknown/unverified late success never starts native movement");
+        foreach(var code in new[]{AdminWorkbenchCode.Unknown,AdminWorkbenchCode.Pending,AdminWorkbenchCode.Partial,AdminWorkbenchCode.Applied,AdminWorkbenchCode.Failed})
+        {
+            reply.Code=code;
+            Assert(!previous.TryRejected(reply,true,op,action,out _),"ambiguous or successful result cannot retire the new token "+code);
+        }
+        reply.Code=AdminWorkbenchCode.Expired;
+        Assert(!previous.TryRejected(reply,false,op,action,out _)&&!previous.TryRejected(reply,true,Guid.NewGuid(),action,out _)&&
+            !previous.TryRejected(reply,true,op,"different.action",out _),"synthetic or wrong exact receipt cannot clear flight state");
+    }
+
     private static void TestAdminWorkbenchClientLifecycle()
     {
         Guid world=Guid.NewGuid(), owner=Guid.NewGuid();

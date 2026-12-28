@@ -106,6 +106,17 @@ namespace SailwindCoop.WorldServer
                     return PanelWorkbenchError("conflict","Current inspection identity unavailable.");
                 var row=PanelWorkbenchScope();
                 row["code"]="ok";row["target"]=PanelTargetRow(s.Target);
+                // Optional, current-only state. Older panels can ignore it; offline
+                // records and stale targets must never look like an idle character.
+                if (s.Target.Kind == AdminTargetKind.Player && Database.Players.TryGetValue(s.Target.Id, out var player) &&
+                    PlayingSession(player) is WorldClientSession peer && peer.NetId == s.Target.NumericId && peer.PlayerPoseEpoch == s.Target.PoseEpoch)
+                    row["adminMovement"] = PanelPlacementBlock(peer) switch
+                    {
+                        "waitForAdminTeleportFirst" => "teleporting",
+                        "waitForAdminLandingFirst" => "flightOrLanding",
+                        "returnFromAdminFlightFirst" => "projectedFlight",
+                        _ => "none",
+                    };
                 row["name"]=s.Name;row["provider"]=s.Provider;row["source"]=PanelEnum(s.Source);
                 row["frame"]=PanelEnum(s.Frame);row["ageMs"]=s.AgeMs;row["ageBasis"]=PanelEnum(s.AgeBasis);
                 row["x"]=s.Frame==InspectFrame.None?null:(object)s.X;

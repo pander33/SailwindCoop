@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using SailwindCoop.WorldServer;
+using SailwindCoop.Net;
 using SailwindCoop.Server;
 using Row = System.Collections.Generic.Dictionary<string, object>;
 
@@ -216,6 +217,95 @@ internal static partial class Program
             ["runId"] = run, ["operationId"] = first }), "error", "") == "unknown", "old-run receipt cannot alias identical operation in new run");
     }
 
+    private static void TestPanelGameCalendarSharedPreview(string root)
+    {
+        // The game-side action traverses the actual signed, negotiated player RPC,
+        // not a call to the shared kernel or a privileged console test shortcut.
+        var cfg = new ServerConfig { WorldId=Guid.NewGuid().ToString("N"), Port=0, UseRealStarterWorld=false, ShareMods=false };
+        var identity = IdentityCrypto.GenerateIdentity();
+        cfg.AdminIds.Add(identity.PlayerId.ToString("N"));
+        var wire = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(root,cfg.WorldId),wire,cfg);
+        uint net = AuthenticateModClient(host,wire,91,identity,"Operator",Array.Empty<ModRegistrationRecord>(),
+            out bool denied,coreFeatures:HelloExtClientFeatures.CargoStorageAge,
+            configureSignedHello:(hello,offer)=>hello.AdminWorkbenchV1=offer.AdminWorkbenchV1);
+        Assert(!denied && net>1 && host.Sessions.ByNetId[net].SupportsAdminWorkbenchV1 &&
+            host.Sessions.ByNetId[net].Stage==PeerJoinStage.Playing,"signed real game operator with negotiated workbench");
+        SendModWireMsg(host,91,AdminSupportWire.Hello());
+        Guid run=Guid.Empty;
+        AdminWorkbenchReply Game(AdminWorkbenchPhase phase,string action="",Guid op=default,
+            Guid preview=default,byte[] payload=null)
+        {
+            wire.Sent.Clear();
+            var peer=host.Sessions.ByNetId[net];
+            peer.AdminWorkbenchBudgetCount=0; // the existing fixture tests ingress throttling separately
+            var request=new AdminWorkbenchRequest{RequestId=Guid.NewGuid(),Phase=phase,ActionId=action,RunId=run,
+                OperationId=op,PreviewId=preview,Payload=payload??Array.Empty<byte>()};
+            SendModWireMsg(host,91,AdminWorkbenchWire.PackRequest(request));
+            foreach(var m in wire.Sent.Where(x=>x.SessionId==91).Select(x=>x.Msg).OfType<WorldAdminEnvelopeMsg>())
+                if(AdminWorkbenchWire.TryReadReply(m,out var r)&&r.RequestId==request.RequestId)return r;
+            throw new Exception("No matching signed game reply for " + phase + " / " + action);
+        }
+        var discover=Game(AdminWorkbenchPhase.Discover);run=discover.RunId;
+        Assert(discover.Actions.Contains("env.pause")&&discover.Actions.Contains("env.calendar"),"actual operator calendar capabilities");
+        var pauseOp=AdminWorkbenchWire.NewOperationId(run);
+        var pause=Game(AdminWorkbenchPhase.Prepare,"env.pause",pauseOp,payload:new byte[]{1});
+        Assert(pause.Code==AdminWorkbenchCode.Prepared&&
+            Game(AdminWorkbenchPhase.Apply,"env.pause",pauseOp,pause.PreviewId).Code==AdminWorkbenchCode.Applied,
+            "game pauses using actual operator request");
+
+        int calls=0;
+        Row Panel(string mode,params (string key,object value)[] fields)
+        {
+            if(calls++>0 && calls%10==0)System.Threading.Thread.Sleep(1050);
+            var req=new Row { ["version"]=1,["entity"]="workbench",["mode"]=mode };
+            foreach(var pair in fields)req[pair.key]=pair.value;
+            return host.RunPanelRpc(SimpleJson.ParseObject(SimpleJson.SerializeObject(req)));
+        }
+        var status=Panel("status");string panelRun=(string)status["runId"];
+        int day=host.Database.GameDay;float hour=host.Database.TimeOfDay;
+        Assert((bool)status["paused"],"panel observes the game pause");
+        Row Browser(string mode,string op,int targetDay,Row preview=null)
+        {
+            var fields=new List<(string,object)>{("action","calendar"),("runId",panelRun),("operationId",op),("day",targetDay),("hour",hour)};
+            if(preview!=null){fields.Add(("fingerprint",preview["fingerprint"]));fields.Add(("confirm","ADVANCE"));}
+            return Panel(mode,fields.ToArray());
+        }
+        Guid GameOp()=>AdminWorkbenchWire.NewOperationId(run);
+        AdminWorkbenchReply GamePrepare(Guid op,int targetDay)=>
+            Game(AdminWorkbenchPhase.Prepare,"env.calendar",op,
+                payload:AdminEnvironmentWire.Calendar(targetDay,hour));
+        void State(int expected)
+        {
+            var browser=Panel("status");var game=Game(AdminWorkbenchPhase.Query,"env.status");
+            Assert(AdminEnvironmentWire.TryReadEnvironment(game.Payload,out var live)&&live.Paused&&
+                live.Day==expected&&live.Hour==hour&&Convert.ToInt32(browser["gameDay"])==expected&&Convert.ToSingle(browser["timeOfDay"])==hour&&
+                host.Database.GameDay==expected&&host.Database.TimeOfDay==hour,"both independently refreshed surfaces see the exact committed clock");
+        }
+
+        string staleBrowserOp=Guid.NewGuid().ToString("N");
+        var staleBrowser=Browser("preview",staleBrowserOp,day+2);
+        Assert(staleBrowser.ContainsKey("fingerprint"),"browser typed preview starts at day D");
+        Guid gameOp=GameOp();var gamePreview=GamePrepare(gameOp,day+1);
+        Assert(gamePreview.Code==AdminWorkbenchCode.Prepared&&
+            Game(AdminWorkbenchPhase.Apply,"env.calendar",gameOp,gamePreview.PreviewId).Code==AdminWorkbenchCode.Applied,
+            "actual game action wins the shared basis");
+        var staleResult=Browser("apply",staleBrowserOp,day+2,staleBrowser);
+        Assert(SimpleJson.GetString(staleResult,"error","")=="conflict"&&!SimpleJson.GetBool(staleResult,"applied",false),
+            "stale browser preview is explicitly refused, not retargeted to D+2");
+        State(day+1);
+
+        Guid staleGameOp=GameOp();var staleGame=GamePrepare(staleGameOp,day+3);
+        Assert(staleGame.Code==AdminWorkbenchCode.Prepared,"new game preview at D+1");
+        string browserOp=Guid.NewGuid().ToString("N");var browser=Browser("preview",browserOp,day+2);
+        Assert(SimpleJson.GetBool(Browser("apply",browserOp,day+2,browser),"applied",false),"browser action wins the reverse basis");
+        Assert(Game(AdminWorkbenchPhase.Apply,"env.calendar",staleGameOp,staleGame.PreviewId).Code==AdminWorkbenchCode.Conflict,
+            "stale game preview also receives conflict without advancing");
+        Assert(SimpleJson.GetBool(Browser("apply",browserOp,day+2,browser),"applied",false),
+            "browser retry obtains the same technical receipt rather than executing again");
+        State(day+2);
+    }
+
     private static void TestPanelWorkbenchCalendarAba(string root)
     {
         string world = Path.Combine(root, "web-workbench-calendar-aba");
@@ -223,7 +313,7 @@ internal static partial class Program
             MissionTimerMode = ServerConfig.CrewOnlineTime, ShareMods = false };
         using var host = new WorldServerHost(world, new NullTransport(), cfg);
         var crew = host.Database.Crews[host.Database.GetOrCreatePlayer(Guid.NewGuid(), "Offline crew", "").CrewId];
-        crew.SavedMissions.Add(new SailwindCoop.Net.MissionEntry { GoodCount = 1, GoodPrefabIndex = 55, DueDay = 5 });
+        crew.SavedMissions.Add(new MissionEntry { GoodCount = 1, GoodPrefabIndex = 55, DueDay = 5 });
         host.ExecuteAdminCommand("pause on");
         var status = host.RunPanelRpc(new Row { ["version"] = 1, ["entity"] = "workbench", ["mode"] = "status" });
         string run = (string)status["runId"];
@@ -286,13 +376,13 @@ internal static partial class Program
             Assert(tx.StartAdminLabLoopback(port, 1), "real private LAB loopback");
             using var host = startup.Open(tx, proof);
             var challenge = Enumerable.Repeat((byte)19, 32).ToArray();
-            var hello = new SailwindCoop.Net.HelloExtMsg
+            var hello = new HelloExtMsg
             {
-                ProtocolVersion = SailwindCoop.Net.Protocol.Version, WorldId = proof.WorldId, IdentityPubKey = owner.PublicKey,
+                ProtocolVersion = Protocol.Version, WorldId = proof.WorldId, IdentityPubKey = owner.PublicKey,
                 AuthSignature = IdentityCrypto.Sign(owner.PrivateKey,
-                    IdentityCrypto.BuildHelloSignaturePayload(SailwindCoop.Net.Protocol.Version, proof.WorldId, owner.PublicKey, challenge))
+                    IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, proof.WorldId, owner.PublicKey, challenge))
             };
-            Assert(host.Identity.AuthorizeJoin(hello, proof.WorldId, SailwindCoop.Net.Protocol.Version, challenge, out _, out _, out _),
+            Assert(host.Identity.AuthorizeJoin(hello, proof.WorldId, Protocol.Version, challenge, out _, out _, out _),
                 "signed owner admitted to certified fresh LAB");
             var status = host.RunPanelRpc(new Row { ["version"] = 1, ["entity"] = "workbench", ["mode"] = "status" });
             Assert(!status.ContainsKey("error"), "healthy LAB workbench");

@@ -21,6 +21,10 @@ internal static class Program
             Check(Calls(update,"CharacterController","Move"),"hook owns the native capsule movement rather than camera projection");
             Check(M(c,"Stop").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="FallSpeed"),"native Stop resets accumulated descent");
         }
+        Check(SailwindCoop.Runtime.AdminBodyRecoveryGate.NearbyFreeCollisionCorrection(20f*20f)&&
+            !SailwindCoop.Runtime.AdminBodyRecoveryGate.NearbyFreeCollisionCorrection(241f*241f)&&
+            !SailwindCoop.Runtime.AdminBodyRecoveryGate.NearbyFreeCollisionCorrection(float.PositiveInfinity),
+            "exceptional collision restore cannot raw-jump to a distant last-clear pose");
         var shore=17;
         Check(SailwindCoop.Runtime.AdminBodyRecoveryGate.BothOnOriginalShore(shore,17,17)&&
             !SailwindCoop.Runtime.AdminBodyRecoveryGate.BothOnOriginalShore(shore,21,17)&&!SailwindCoop.Runtime.AdminBodyRecoveryGate.BothOnOriginalShore(shore,17,21)&&
@@ -89,8 +93,110 @@ internal static class Program
         {
             var types=a.MainModule.Types;var body=types.Single(t=>t.Name=="AdminBodyController");var anchor=types.Single(t=>t.Name=="AdminBodyShoreAnchor");
             var coop=types.Single(t=>t.Name=="CoopBehaviour");var ps=types.Single(t=>t.Name=="PlayerSync");var ui=types.Single(t=>t.Name=="GameMenuUI");
+            var deck=types.Single(t=>t.Name=="BoatTeleport");
+            var deckSurface=M(deck,"TryAdminDeckFloorWitness");var envelope=M(deck,"IsNativeHullPhysicsEnvelope");
+            Check(deckSurface.Body.Instructions.Count(i=>i.Operand is MethodReference r&&r.DeclaringType.Name=="Physics"&&r.Name=="OverlapCapsuleNonAlloc")==2&&
+                deckSurface.Body.Instructions.Count(i=>i.Operand is MethodReference r&&r.Name=="IsNativeHullPhysicsEnvelope")==1&&
+                Calls(deckSurface,"PlayerEmbarkGuard","ProvesAdminDeckPoint"),
+                "both real hull and walk-copy capsule preserved; physical root exemption only once, exact native embark proof");
+            Check(Calls(envelope,"Transform","get_parent")&&Calls(envelope,"Collider","get_attachedRigidbody")&&
+                Calls(envelope,"Physics","GetIgnoreLayerCollision")&&Calls(envelope,"LayerMask","NameToLayer")&&
+                Calls(envelope,"Component","CompareTag")&&envelope.Body.Instructions.Any(i=>i.Operand is TypeReference r&&r.Name=="CapsuleCollider")&&
+                Calls(envelope,"AdminDeckGeometryPolicy","NativePhysicsEnvelope"),
+                "actual direct parent BoatCapsule/Rigidbody/tag/ignored layer only; no child or broad layer exclusion");
+            var fallback=M(deck,"NativeAdminDeckSupport");
+            Check(fallback.Body.Instructions.Count(i=>i.Operand is MethodReference r&&r.Name=="TryAdminDeckFloorWitness")==2&&
+                Calls(fallback,"AdminDeckGeometryPolicy","NativeSupportedDeck")&&Calls(fallback,"Vector3","Dot"),
+                "unavailable wave fallback independently validates target standing and candidate on same native support plane");
+            var client=types.Single(t=>t.Name=="DedicatedClientSession");
+            var deckTick=M(client,"TickAdminDeckTeleport");
+            Check(Calls(deckTick,"SampleHeightHelper","Sample")&&Calls(deckTick,"AdminDeckGeometryPolicy","DryBySample")&&
+                Calls(deckTick,"DedicatedClientSession","ProvesNativeDeckWithoutSample")&&Calls(deckTick,"BoatTeleport","AdminDeckWaterPoint"),
+                "live deck landing checks actual wave result and exact physical floor, never guessed water on no-sample");
+            var noWave=M(client,"ProvesNativeDeckWithoutSample");
+            Check(Calls(noWave,"PlayerSync","AdminDeckStandingTarget")&&Calls(noWave,"BoatTeleport","NativeAdminDeckSupport")&&
+                Calls(M(ps,"AdminDeckStandingTarget"),"AdminDeckGeometryPolicy","TargetGrounded"),
+                "no-wave fallback needs fresh native dry grounded standing target, not extrapolated avatar");
+            var deckReturn=M(client,"TickDeckReturn");
+            Check(Calls(M(client,"BeginDeckReturn"),"AdminDeckReleaseGate","CanReturnSource")&&
+                Calls(deckReturn,"DedicatedClientSession","RestoreDeckSource")&&Calls(deckReturn,"DedicatedClientSession","DeckSourceRestored")&&
+                Calls(deckReturn,"Time","get_fixedTime")&&Calls(deckReturn,"DedicatedClientSession","SendDeckAck")&&
+                Calls(M(client,"FinishDeckRefused"),"AdminDeckReleaseGate","RefusalComplete"),
+                "native refusal returns only exact uncommitted source, verifies actual next fixed frame before ACK and exact rejection before thaw");
+            Check(Calls(M(anchor,"TryReturnFromDeck"),"AdminBodyNative","DetachForFreeFlight")&&
+                Calls(M(anchor,"TryReturnFromDeck"),"AdminBodyShoreAnchor","TryDeckRawSource")&&
+                Calls(M(anchor,"ReturnedFromDeck"),"AdminBodyShoreAnchor","TryDeckRawSource"),
+                "rollback has no neighbouring shore offsets; actual same native source floor must still be free");
+            Check(Calls(M(client,"CaptureDeckSource"),"AdminBodyShoreAnchor","CanReturnDeckSource")&&
+                Calls(M(client,"CaptureDeckSource"),"AdminDeckReleaseGate","ExactSource")&&
+                Calls(M(anchor,"CanReturnDeckSource"),"AdminBodyShoreAnchor","TryDeckRawSource")&&
+                Calls(deckReturn,"AdminDeckReleaseGate","RefusalResultDeadline"),
+                "only originally returnable source admitted; remote return waits full scoped cancellation allowance");
+            Check(Calls(M(anchor,"TryDeckRawSource"),"AdminBodyShoreAnchor","TrySurface")&&
+                Calls(M(anchor,"TryDeckRawSource"),"AdminBodyShoreAnchor","RawShoreCapsuleClear")&&
+                Calls(M(anchor,"TryDeckRawSource"),"AdminDeckReleaseGate","RawShoreSource")&&
+                Calls(M(anchor,"RawShoreCapsuleClear"),"Physics","OverlapCapsuleNonAlloc"),
+                "native grounded raw root and exact corrected static floor both independently proved without repositioning to correction");
+            var deckReproof=M(client,"TickDeckCommitted");
+            Check(Calls(deckReproof,"BoatTeleport","PlaceAdminDeckExactPose")&&Calls(deckReproof,"Time","get_fixedTime")&&
+                Calls(deckReproof,"DedicatedClientSession","CommittedDeckCurrent")&&
+                !Calls(deckReproof,"DedicatedClientSession","RestoreDeckSource"),
+                "confirmed positive result gets bounded reproof of exact committed destination, never source rollback");
+            Check(Calls(M(client,"CommittedDeckCurrent"),"DedicatedClientSession","DeckSettlementContext")&&
+                Calls(deckReproof,"DedicatedClientSession","DeckSettlementContext")&&
+                Calls(M(client,"RestoreDeckSource"),"DedicatedClientSession","DeckSettlementContext")&&
+                Calls(M(client,"DeckSourceRestored"),"DedicatedClientSession","DeckSettlementContext")&&
+                Calls(M(client,"DeckSettlementContext"),"AdminDeckReleaseGate","CanSettle"),
+                "immediate and delayed settlement recheck own exact actor, playing scene, recovery and competing relocation gates");
+            var embarkGuard=types.Single(t=>t.Name=="PlayerEmbarkGuard");
+            Check(Calls(M(embarkGuard,"ProvesAdminDeckPoint"),"PlayerEmbarkGuard","GetCurrentSmallCol")&&
+                Calls(M(embarkGuard,"ProvesAdminDeckPoint"),"PlayerEmbarkGuard","ColliderContainsPoint")&&
+                Calls(M(embarkGuard,"ProvesAdminDeckPoint"),"PlayerEmbarkGuard","IsTriggerAlive"),
+                "actual overlapping inner native embark trigger needs exact current strict containment, not arbitrary enumeration first");
             Check(Calls(M(body,"Tick"),"CharacterController","Move"),"collision flight physically moves only the character");
+            var free=types.Single(t=>t.Name=="AdminFreeBodyController");
+            Check(Calls(M(free,"Tick"),"AdminFreeBodyController","RollbackRejectedApply")&&
+                free.Methods.Any(m=>m.Name=="RollbackRejectedApply"&&m.HasBody&&Calls(m,"AdminFreeFlightAttempt`1","TryRejected")),
+                "authoritative rejected LIVE Apply retires an unstarted request, while uncertain outcomes remain fenced");
+            Check(Calls(M(free,"Stop"),"AdminFreeFlightAttempt`1","RequestCancel")&&
+                Calls(M(free,"Tick"),"AdminFreeFlightAttempt`1","TryApplied"),
+                "Stop during pending LIVE Apply keeps receipt rollback and cannot start native movement after late success");
+            Check(!M(free,"Teardown").Body.Instructions.Any(i=>i.Operand is FieldReference f&&
+                (f.Name=="_usedSession"||f.Name=="_usedJoin"))&&Calls(M(free,"NeedsOwnerPose"),"DedicatedClientSession","get_JoinTicket"),
+                "same connection relocation teardown retains exact owner final pose requirement");
+            Check(M(free,"Recall").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="_recalled"&&
+                i.OpCode.Code==Mono.Cecil.Cil.Code.Stfld)&&M(free,"get_Authorized").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="_recalled"),
+                "exact authoritative recall invalidates cached permission even during blocked noclip");
+            Check(Calls(M(free,"Tick"),"CharacterController","Move")&&Calls(M(free,"Tick"),"Transform","set_position"),
+                "LIVE solid and noclip move the actual native controller");
+            Check(Calls(M(free,"ReleaseCollision"),"AdminBodyRecoveryGate","NearbyFreeCollisionCorrection"),
+                "native collision restore enforces nearby correction without limiting flight");
+            Check(!Calls(M(free,"Tick"),"AdminBodyShoreAnchor","Restore")&&
+                !M(free,"Tick").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="_deadline"),
+                "LIVE movement has no anchored return or deadline");
+            Check(Calls(M(free,"CaptureAndDetach"),"AdminBodyNative","DetachForFreeFlight")&&
+                Calls(M(free,"CaptureAndDetach"),"PlayerSync","ForgetLocalBoatForAdminFlight")&&
+                Calls(M(ps,"CurrentBoat"),"CoopBehaviour","get_AdminFreeBodyDetached"),
+                "takeoff native deck detachment clears stale support and ordinary hull latch");
+            Check(Calls(M(ps,"SendLocalPose"),"CoopBehaviour","ObserveFreeBodyPose")&&
+                Calls(M(free,"ObservePose"),"AdminFreeBodyFlightWire","Support"),
+                "safe support reports use the actual ordinary emitted player pose");
+            Check(Calls(M(coop,"Update"),"AdminFreeBodyController","Tick")&&
+                Calls(M(coop,"OnGUI"),"AdminFreeBodyController","Draw"),
+                "LIVE flight driven and visible through native client frame");
+            Check(Calls(M(ui,"ConfirmBody"),"AdminFreeBodyFlightWire","IsAction")&&
+                Calls(M(ui,"BuildObserve"),"GameMenuUI","BuildBodyPage"),
+                "native Observe & fly Character mode invokes the new LIVE entitlement");
+            Check(Calls(M(coop,"get_AdminBodyFlightActive"),"AdminFreeBodyController","get_Active")&&
+                !Calls(M(coop,"get_AdminBodyInputBlocked"),"AdminFreeBodyController","get_Active"),
+                "camera exclusion without globally blocking LIVE gameplay input");
             var native=types.Single(t=>t.Name=="AdminBodyNative");
+            Check(Calls(M(native,"MoveSwimmer"),"CoopBehaviour","FreeBodySecondaryMovementLeased")&&
+                Calls(M(native,"MoveSwimmer"),"CharacterController","Move"),
+                "only exact LIVE mover's buoyancy Move is skipped; native swim status remains live");
+            Check(Calls(M(native,"DetachForFreeFlight"),"PlayerEmbarkGuard","SyncAfterScriptedDisembark")&&
+                Calls(M(native,"DetachForFreeFlight"),"Transform","SetPositionAndRotation"),
+                "native disembark clears shadow and preserves actual observer/controller world point");
             Check(Calls(M(native,"RunNativeClimb"),"CoopBehaviour","BodySecondaryMovementLeased")&&
                 Calls(M(native,"RunNativeSwim"),"CoopBehaviour","BodySecondaryMovementLeased")&&
                 Calls(M(native,"RunNativeClimb"),"Transform","set_localRotation")&&Calls(M(native,"RunNativeClimb"),"Transform","set_localPosition"),

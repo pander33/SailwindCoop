@@ -405,6 +405,7 @@ namespace SailwindCoop.WorldServer
 
         private PoseResult UpdatePlayerPoseFromState(WorldClientSession session, PlayerStateMsg state)
         {
+            if (session.AdminDirectTeleportPending) return PoseResult.Rejected;
             if (session.AdminBodyFlight != null || AdminBodyFlightWire.Projected(state)) return BodyProjection(session,state);
             // The grant is reliable but poses can cross it in either direction.
             // Native rescue already checked its own sequence before dispatch.
@@ -437,6 +438,11 @@ namespace SailwindCoop.WorldServer
 
             if (!IsReasonablePos(realPos))
                 return PoseResult.Rejected;
+            // The native ACK already proved the exact anchor. A short fence
+            // filters unexpected early staging but never wedges a legitimate
+            // new-epoch pose if the first unreliable snapshots were lost.
+            if(session.AwaitingAdminDirectLanding&&CurrentLogicMs()<session.AdminDirectLandingUntil&&
+                (realPos-session.AdminDirectLandingAnchor).sqrMagnitude>36f)return PoseResult.Rejected;
             // Scene streaming can outlast the ordinary teleport guard.
             if (session.AwaitingPanelLanding)
             {
@@ -548,6 +554,12 @@ namespace SailwindCoop.WorldServer
             session.MirrorPoseVessel = allowBoatAttach && vr != null ? vr.VesselId : Guid.Empty;
             session.MirrorPoseGeneration = allowBoatAttach && vr != null ? vr.Generation : 0;
             session.MirrorPose = allowBoatAttach && vr != null ? state.Pos : realPos;
+            if(session.AwaitingAdminDirectLanding){session.AwaitingAdminDirectLanding=false;session.AdminDirectLandingAnchor=default;session.AdminDirectLandingUntil=0;}
+            if(FreeBodySupportHeld(session))
+            {
+                session.AdminFreeBodyFlight.Remember(session);
+                TryCommitFreeBodySupport(session);
+            }
             return PoseResult.Accepted;
         }
 
@@ -617,16 +629,17 @@ namespace SailwindCoop.WorldServer
                     NetId = s.NetId,
                     PlayerId = s.PlayerId,
                     CrewId = crewId,
-                    RealPos = s.Routing.RealPos,
+                    RealPos = s.AdminDeckTravelBoatIndex!=0?s.AdminDeckTravelRoutePos:s.Routing.RealPos,
                     RealVel = default(Vector3),
-                    AboardBoatIndex = s.PendingTeleportVesselId != Guid.Empty ? s.PendingTeleportTargetBoatIndex : s.AboardBoatIndex,
+                    AboardBoatIndex = s.AdminDeckTravelBoatIndex!=0?s.AdminDeckTravelBoatIndex:
+                        s.PendingTeleportVesselId != Guid.Empty ? s.PendingTeleportTargetBoatIndex : s.AboardBoatIndex,
                     RttP95Ms = p95,
                     JitterMs = s.JitterMs,
                     LossRate = s.LossRate,
                     IsLoadingOrTeleporting = s.Stage != PeerJoinStage.Playing || s.IsRelocating,
                     VolunteerYield = s.AdminBodyYieldUntil > ClockMs,
                     CanReceiveBodyHandover = s.AdminBodyFlightReceiver && s.Stage==PeerJoinStage.Playing && !s.ScopedResnapshotSent,
-                    CannotLead = s.AdminBodyFlight != null || (RequiresScopedAuthorityV1 && (!s.ScopedGrantSent ||
+                    CannotLead = s.AdminBodyFlight != null || s.AdminDeckTravelBoatIndex!=0 || (RequiresScopedAuthorityV1 && (!s.ScopedGrantSent ||
                         s.Stage != PeerJoinStage.Playing || nowMs < s.ScopedLeaseBackoffUntilMs)) ||
                         s.AwaitingPanelLanding,
                     DegradedHost = s.DegradedHost,

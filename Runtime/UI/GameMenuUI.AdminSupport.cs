@@ -52,9 +52,18 @@ namespace SailwindCoop.Runtime
         private AdminRosterPage<AdminPlayerCard> _supportPlayers;
         private AdminPlayerCard _supportPlayer;
         private AdminRosterPreviewReview _supportReview;
+        private sealed class DetachedSupportTeleport
+        {
+            internal DedicatedClientSession Session;
+            internal string Scope;
+            internal long JoinTicket;
+            internal AdminWorkbenchRequest Request;
+            internal float Until;
+        }
+        private DetachedSupportTeleport _supportTeleportPending;
 
         partial void RegisterAdminPlayerSupportPages(List<AdminPage> pages) =>
-            pages.Add(new AdminPage("Player support","support.players",BuildAdminSupport,ResetAdminSupportPage,BeginAdminSupportPage,BackAdminSupport));
+            pages.Add(new AdminPage("Player support","support.players",BuildAdminSupport,ResetAdminSupportPage,BeginAdminSupportPage,BackAdminSupport,AdminWindowSection.Players));
 
         private void ResetAdminSupportPage(){
             _supportRequest=_supportOp=_supportPreview=Guid.Empty;_supportAction=_supportStatus="";
@@ -65,9 +74,18 @@ namespace SailwindCoop.Runtime
             if(_supportSubmitted.TryGetValue(SupportScope,out var sub)){_supportAction=sub.Action;_supportOp=sub.Operation;_supportStatus="Previous outcome unknown. Check status.";}
             else SupportQuery();
         }
+        private void OpenRosterPlayerSupport(AdminPlayerCard player, Action<AdminPlayerCard> action)
+        {
+            var page=AdminPages.Find(p=>p.RequiredActionId=="support.players");
+            if(page==null||player==null||!player.Online||player.Stage!="Playing")return;
+            OpenAdminLeaf(page,()=>{
+                if(_supportSubmitted.ContainsKey(SupportScope)){BeginAdminSupportPage();return;}
+                _supportPlayer=player;_supportStatus="";action?.Invoke(player);
+            });
+        }
         private void SupportQuery(){
             _supportReview=null;_supportPlayer=null;_supportPlayers=null;_supportMenuIndex=0;
-            SupportRequest(_supportHelpOnly?"support.help":"support.players",AdminWorkbenchPhase.Query,AdminRosterWire.EncodeQuery(_supportOffset,4));
+            SupportRequest(_supportHelpOnly?"support.help":"support.players",AdminWorkbenchPhase.Query,AdminRosterWire.EncodeQuery(_supportOffset,AdminRosterWire.MaxRows));
         }
         private void SupportRequest(string action,AdminWorkbenchPhase phase,byte[] payload=null)
         {
@@ -83,10 +101,72 @@ namespace SailwindCoop.Runtime
                 RequestId=Guid.NewGuid(),RunId=phase==AdminWorkbenchPhase.Status&&sub!=null?sub.Run:grant.RunId,
                 OperationId=phase==AdminWorkbenchPhase.Query?Guid.Empty:_supportOp,
                 PreviewId=phase==AdminWorkbenchPhase.Apply?_supportPreview:Guid.Empty};
+            bool deck=phase==AdminWorkbenchPhase.Apply&&action==AdminDeckTeleportWire.Action;
+            bool direct=phase==AdminWorkbenchPhase.Apply&&action==AdminPlayerTeleportWire.Action;
+            if(deck||direct)
+            {
+                // CloseAdminMenuToGame checks the original grant and native cursor close.
+                // ResetAdminSupportPage clears fields, so capture the exact confirmed request now.
+                var session=_coop.Dedicated;
+                CloseAdminMenuToGame(()=>DispatchSupportTeleportAfterClose(session,scope,req,deck));
+                return;
+            }
             if(!c.Send(req)){_supportStatus="Request not sent.";return;}
             if(phase==AdminWorkbenchPhase.Apply)_supportSubmitted[scope]=new AdminSupportSubmission(req.OperationId,req.RunId,req.PreviewId,action);
             if(phase==AdminWorkbenchPhase.Status&&sub!=null){sub.BeginStatus();_supportDismissReview=false;}
             _supportRequest=req.RequestId;_supportPhase=phase;_supportTimeout=Time.unscaledTime+15f;_supportStatus="Waiting for server...";
+        }
+        private void DispatchSupportTeleportAfterClose(DedicatedClientSession session,string scope,AdminWorkbenchRequest req,bool deck)
+        {
+            var client=session?.AdminWorkbench;
+            string action=deck?AdminDeckTeleportWire.Action:AdminPlayerTeleportWire.Action;
+            bool ready=ReferenceEquals(_coop.Dedicated,session)&&session!=null&&scope.Length!=0&&scope==session.AdminReceiptScopeKey&&
+                client?.Grant?.RunId==req.RunId&&client.HasAction(action)&&_supportTeleportPending==null&&
+                !_supportSubmitted.ContainsKey(scope)&&_supportSubmitted.Count<16&&!GameState.inCursorMenu&&
+                !_coop.ModalOverlayOpen&&!_coop.MenuTypingText&&!CoopKeybinds.SuppressGameplayInput;
+            var outcome=AdminTeleportHandoff.Dispatch(req,action,ready,
+                (op,run)=>deck?session.ExpectDeckTeleport(op,run):session.ExpectDirectTeleport(op,run),
+                sub=>_supportSubmitted.Add(scope,sub),r=>client.Send(r),
+                op=>{if(deck)session.ForgetExpectedDeckTeleport(op);else session.ForgetExpectedDirectTeleport(op);});
+            switch(outcome)
+            {
+                case AdminTeleportHandoffResult.Sent:
+                    _supportTeleportPending=new DetachedSupportTeleport{Session=session,Scope=scope,JoinTicket=session.JoinTicket,Request=req,Until=Time.unscaledTime+15f};
+                    _coop.NotifyAdminObservation("Teleport requested. Waiting for the server."); break;
+                case AdminTeleportHandoffResult.Uncertain:
+                    _coop.NotifyAdminObservation("Teleport outcome unknown. Check status in Player support before retrying."); break;
+                case AdminTeleportHandoffResult.NativeNotReady:
+                    _coop.NotifyAdminObservation("Teleport not sent. Return to your settled character and reopen Admin tools."); break;
+                default:
+                    _coop.NotifyAdminObservation("Teleport not sent. Admin access or menu context changed."); break;
+            }
+        }
+        private void TickDetachedSupportTeleport()
+        {
+            var pending=_supportTeleportPending;if(pending==null)return;
+            var session=pending.Session;
+            if(!ReferenceEquals(_coop.Dedicated,session)||session.JoinTicket!=pending.JoinTicket||session.AdminReceiptScopeKey!=pending.Scope)
+            { _supportTeleportPending=null;return; }
+            var request=pending.Request;
+            if(session.AdminWorkbench.TryTake(request.RequestId,out var reply,out bool fromServer))
+            {
+                _supportTeleportPending=null;
+                if(_supportSubmitted.TryGetValue(pending.Scope,out var sub)&&sub.Operation==request.OperationId&&sub.Run==request.RunId&&
+                    sub.Preview==request.PreviewId&&sub.Action==request.ActionId&&sub.Observe(AdminWorkbenchPhase.Apply,reply.Code,fromServer,reply.PreviewId))
+                {
+                    session.ForgetExpectedDirectTeleport(sub.Operation);session.ForgetExpectedDeckTeleport(sub.Operation);
+                    _supportSubmitted.Remove(pending.Scope);
+                    if(_supportOp==sub.Operation)_supportOp=Guid.Empty;
+                }
+                _supportStatus=reply.Message;
+                _coop.NotifyAdminObservation(string.IsNullOrEmpty(reply.Message)?"Teleport: "+reply.Code:reply.Message);
+                if(_adminWindowOpen)Refresh();
+            }
+            else if(Time.unscaledTime>=pending.Until)
+            {
+                _supportTeleportPending=null;
+                _coop.NotifyAdminObservation("Teleport outcome unknown. Check status in Player support before retrying.");
+            }
         }
         private void SupportPoll(){
             if(_supportRequest==Guid.Empty)return;
@@ -102,6 +182,11 @@ namespace SailwindCoop.Runtime
                         _supportReview=null;_supportPreview=Guid.Empty;_supportDismissReview=false;
                         if(_supportSubmitted.TryGetValue(SupportScope,out var sub)&&
                             sub.Observe(_supportPhase,answer.Code,receivedFromServer,answer.PreviewId)){
+                            // Known terminal receipt retires the unstarted expectation
+                            // immediately; an already-projected native lease still owns
+                            // motion up to its own Result, never this UI reply.
+                            _coop.Dedicated.ForgetExpectedDirectTeleport(sub.Operation);
+                            _coop.Dedicated.ForgetExpectedDeckTeleport(sub.Operation);
                             _supportSubmitted.Remove(SupportScope);_supportOp=Guid.Empty;
                         }else if(!receivedFromServer||answer.Code!=AdminWorkbenchCode.Unknown&&answer.Code!=AdminWorkbenchCode.Pending)
                             _supportStatus+="\nOriginal outcome unresolved. Check status again.";
@@ -113,6 +198,10 @@ namespace SailwindCoop.Runtime
             }
         }
         private void PrepareSupport(string action,byte[] data){
+            if((action==AdminPlayerTeleportWire.Action||action==AdminDeckTeleportWire.Action||action=="support.visit")&&_coop.AdminFreeBodyRelocationBlocked){
+                _supportStatus="Stop Character flight, land at your chosen position and wait for confirmation before teleporting.";
+                Refresh();return;
+            }
             if(_supportSubmitted.ContainsKey(SupportScope))return;
             var grant=_coop.Dedicated?.AdminWorkbench.Grant;if(grant==null)return;
             _supportAction=action;_supportOp=AdminWorkbenchWire.NewOperationId(grant.RunId);_supportPreview=Guid.Empty;
@@ -140,6 +229,8 @@ namespace SailwindCoop.Runtime
             string scope=SupportScope;
             if(_supportSubmitted.TryGetValue(scope,out var submission)){
                 bool SameSubmission()=>scope==SupportScope&&_supportSubmitted.TryGetValue(scope,out var current)&&ReferenceEquals(current,submission);
+                if(_supportTeleportPending?.Scope==scope&&_supportTeleportPending.Request.OperationId==submission.Operation)
+                    return "Waiting for the existing teleport request. No second command was sent.";
                 if(_supportDismissReview&&submission.MayDismiss){
                     rows.Add(AdminEntry("Discard local receipt",submission.Action,()=>{
                         if(_supportDismissReview&&SameSubmission()&&submission.MayDismiss){
@@ -160,10 +251,11 @@ namespace SailwindCoop.Runtime
                 string caption=review.RenderPage();
                 SetPager(page,review.PageCount,delta=>{if(_supportReview==review)review.Move(page,delta);Refresh();});
                 if(preview!=Guid.Empty&&review.CanConfirm(page))
-                    rows.Add(AdminEntry("Confirm",action,()=>{
+                    primary=AdminEntry("Confirm & apply",action,()=>{
                         if(_supportReview==review&&review.CanConfirm(page)&&preview==_supportPreview&&op==_supportOp&&action==_supportAction)
                             SupportRequest(action,AdminWorkbenchPhase.Apply);
-                    }));
+                    });
+                rows.Add(new Entry("Cancel preview",()=>{if(_supportReview==review){_supportReview=null;_supportPreview=Guid.Empty;_supportOp=Guid.Empty;Refresh();}}));
                 return caption;
             }
             var entries=new List<Entry>();
@@ -171,6 +263,14 @@ namespace SailwindCoop.Runtime
                 var p=_supportPlayer;
                 entries.Add(AdminEntry("Send message","support.notice",()=>TypeSupportNotice(p.Id,false,false)));
                 entries.Add(AdminEntry("Warn player","support.notice",()=>TypeSupportNotice(p.Id,false,true)));
+                if(_coop.AdminFreeBodyDetached)
+                    entries.Add(AdminEntry("Stop Character flight",AdminFreeBodyFlightWire.Fly,()=>{
+                        _coop.FreeBodyAdmin.Stop("Character flight disabled.");
+                        _supportStatus="Land at your chosen position before teleporting.";
+                        Refresh();
+                    }));
+                entries.Add(AdminEntry("Teleport me to player",AdminPlayerTeleportWire.Action,()=>PrepareSupport(AdminPlayerTeleportWire.Action,p.Id.ToByteArray())));
+                entries.Add(AdminEntry("Teleport me onto player deck",AdminDeckTeleportWire.Action,()=>PrepareSupport(AdminDeckTeleportWire.Action,p.Id.ToByteArray())));
                 entries.Add(AdminEntry("Visit at nearby pier","support.visit",()=>PrepareSupport("support.visit",p.Id.ToByteArray())));
                 entries.Add(AdminEntry("Invite to my pier","support.bring",()=>PrepareSupport("support.bring",p.Id.ToByteArray())));
                 PaginateEntries(entries,rows,ref _supportMenuIndex,delta=>{_supportMenuIndex+=delta;Refresh();});
@@ -182,9 +282,9 @@ namespace SailwindCoop.Runtime
             entries.Add(AdminEntry("Announce to everyone","support.notice",()=>TypeSupportNotice(Guid.Empty,true,false)));
             entries.Add(AdminEntry("Return to previous pier","support.return",()=>PrepareSupport("support.return",Guid.Empty.ToByteArray())));
             if(_supportPlayers!=null){
-                foreach(var p in _supportPlayers.Rows){var target=p;entries.Add(new Entry(target.Name+" #"+target.NetId,()=>{_supportPlayer=target;_supportMenuIndex=0;_supportStatus="";Refresh();}));}
-                if(_supportOffset>0)entries.Add(new Entry("Previous players",()=>{_supportOffset=Math.Max(0,_supportOffset-4);SupportQuery();}));
-                if(_supportOffset+_supportPlayers.Rows.Length<_supportPlayers.Total)entries.Add(new Entry("Next players",()=>{_supportOffset+=4;SupportQuery();}));
+                foreach(var p in _supportPlayers.Rows){var target=p;entries.Add(AdminWindowRecord(new Entry(target.Name+" #"+target.NetId,()=>{_supportPlayer=target;_supportMenuIndex=0;_supportStatus="";Refresh();}),target.Stage+" | "+target.CrewName));}
+                if(_supportOffset>0)entries.Add(new Entry("Previous players",()=>{_supportOffset=Math.Max(0,_supportOffset-AdminRosterWire.MaxRows);SupportQuery();}));
+                if(_supportOffset+_supportPlayers.Rows.Length<_supportPlayers.Total)entries.Add(new Entry("Next players",()=>{_supportOffset+=AdminRosterWire.MaxRows;SupportQuery();}));
             }
             PaginateEntries(entries,rows,ref _supportMenuIndex,delta=>{_supportMenuIndex+=delta;Refresh();});
             return (_supportHelpOnly?"Open help requests":"Connected players")+"\n"+_supportStatus;

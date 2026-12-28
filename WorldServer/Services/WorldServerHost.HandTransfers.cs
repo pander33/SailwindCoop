@@ -39,7 +39,7 @@ namespace SailwindCoop.WorldServer
         }
 
         private bool CanHandTransfer(WorldClientSession s) =>
-            s != null && s.SupportsHandTransfers && s.Stage == PeerJoinStage.Playing &&
+            s != null && !s.AdminDeckTravelFence && s.SupportsHandTransfers && s.Stage == PeerJoinStage.Playing &&
             s.NativeRescue?.HoldingWallet != true && (!RequiresScopedAuthorityV1 || s.ScopedGrantSent) &&
             _sessionsByNetId.TryGetValue(s.NetId, out var current) && ReferenceEquals(s, current);
 

@@ -318,6 +318,7 @@ namespace SailwindCoop.Sync
 
         private static bool PreObserverTriggerEnter(PlayerEmbarkerNew __instance, Collider other)
         {
+            if(CoopBehaviour.Instance?.FreeBodyEmbarkLeased(__instance)==true)return false;
             try
             {
                 if (_suppressHookDepth > 0 || !InCoop || __instance == null || other == null || !CanUseEmbarkerReflection)
@@ -389,6 +390,7 @@ namespace SailwindCoop.Sync
         private static bool PreObserverTriggerExit(PlayerEmbarkerNew __instance, Collider other, out Transform __state)
         {
             __state = null;
+            if(CoopBehaviour.Instance?.FreeBodyEmbarkLeased(__instance)==true)return false;
             try
             {
                 if (_suppressHookDepth > 0 || !InCoop || __instance == null || other == null || !CanUseEmbarkerReflection)
@@ -553,6 +555,7 @@ namespace SailwindCoop.Sync
 
         private static void PostLateUpdate(PlayerEmbarkerNew __instance)
         {
+            if(CoopBehaviour.Instance?.FreeBodyEmbarkLeased(__instance)==true)return;
             try
             {
                 if (_suppressHookDepth > 0 || !InCoop || __instance == null || !CanUseEmbarkerReflection)
@@ -981,6 +984,23 @@ namespace SailwindCoop.Sync
         /// separates the outer <c>EmbarkColPlayer</c> (<paramref name="bigCol"/>) from the inner
         /// <c>EmbarkCol</c> (<paramref name="smallCol"/>).
         /// </summary>
+        internal static bool ProvesAdminDeckPoint(Transform hull,Transform walk,Vector3 position,PlayerEmbarkerNew actual=null)
+        {
+            if(!CanUseEmbarkerReflection||hull==null||walk==null)return false;
+            FindContainingCollidersOnHull(hull,position,strictSmall:true,exclude:null,out var big,out var small);
+            if(big==null||small==null||!big.isTrigger||!small.isTrigger||
+                big.GetComponent<BoatEmbarkCollider>()?.walkCollider!=walk||small.GetComponent<BoatEmbarkCollider>()?.walkCollider!=walk)
+                return false;
+            if(actual==null)return true;
+            var frame=GetCurrentBoat(actual);
+            var nativeSmall=GetCurrentSmallCol(actual);
+            // Multiple strict overlapping inner triggers can be valid. Native
+            // trigger processing owns the actual selection, not our enumeration order.
+            return frame!=null&&frame.worldBoat==hull&&frame.walkCol==walk&&LocalEmbark.Hull()==hull&&
+                nativeSmall!=null&&nativeSmall.transform.parent==hull&&nativeSmall.isTrigger&&IsTriggerAlive(nativeSmall,hull)&&
+                nativeSmall.CompareTag("EmbarkCol")&&nativeSmall.GetComponent<BoatEmbarkCollider>()?.walkCollider==walk&&
+                ColliderContainsPoint(nativeSmall,position,strictSmall:true);
+        }
         private static void FindContainingCollidersOnHull(
             Transform hull,
             Vector3 worldPos,

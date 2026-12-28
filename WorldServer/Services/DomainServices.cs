@@ -173,6 +173,19 @@ namespace SailwindCoop.WorldServer
             dispatcher.RegisterDecoded(MsgType.WorldAdminEnvelope, (in PacketDispatchContext ctx) =>
             {
                 var message = (WorldAdminEnvelopeMsg)ctx.Message;
+                if(AdminDeckTeleportWire.IsSubtype(message.SubType)){
+                    if(message.SubType==AdminDeckTeleportWire.DrainSubtype&&ctx.Method==DeliveryMethod.ReliableOrdered&&
+                        (ctx.Channel==PeerExt.InteractiveChannel||ctx.Channel==PeerExt.MarketChannel))
+                        _host.HandleDeckTeleportDrain(ctx.Session,message,ctx.Channel);
+                    if(message.SubType==AdminDeckTeleportWire.AckSubtype&&ctx.Method==DeliveryMethod.ReliableOrdered&&ctx.Channel==PeerExt.InteractiveChannel)
+                        _host.HandleDeckTeleportAck(ctx.Session,message);
+                    return;
+                }
+                if(AdminPlayerTeleportWire.IsSubtype(message.SubType)){
+                    if(message.SubType==AdminPlayerTeleportWire.AckSubtype&&ctx.Method==DeliveryMethod.ReliableOrdered&&ctx.Channel==PeerExt.InteractiveChannel)
+                        _host.HandleDirectTeleportAck(ctx.Session,message);
+                    return;
+                }
                 if (message.SubType==AdminSupportWire.Subtype)
                 {
                     if (ctx.Method==DeliveryMethod.ReliableOrdered && ctx.Channel==PeerExt.InteractiveChannel)
@@ -180,6 +193,12 @@ namespace SailwindCoop.WorldServer
                     return;
                 }
                 if (message.SubType==AdminQuarantineWire.ProjectionSubtype) return; // Server-to-client only, never raw admin.
+                if(message.SubType==AdminFreeBodyFlightWire.SupportSubtype)
+                {
+                    if(ctx.Method==DeliveryMethod.ReliableOrdered&&ctx.Channel==PeerExt.InteractiveChannel)
+                        _host.AuthorizeFreeBodySupport(ctx.Session,message);
+                    return;
+                }
                 if(message.SubType==AdminBodyFlightWire.MarketFence||message.SubType==AdminBodyFlightWire.ReleaseRequest||message.SubType==AdminBodyFlightWire.Released||message.SubType==AdminBodyFlightWire.ReturnNotice)
                 {
                     if(ctx.Method==DeliveryMethod.ReliableOrdered&&(message.SubType==AdminBodyFlightWire.MarketFence&&ctx.Channel==PeerExt.MarketChannel||

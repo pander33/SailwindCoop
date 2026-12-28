@@ -172,9 +172,96 @@ internal static partial class Program
         Test("Portable owner copy: loaded DTO roundtrip; unverified live scene authoring refused", () =>
             WithVanillaSaveTypes((plugin, save) => VerifyPortableOwnerCopy(plugin, save, dir)));
         Test("F8 admin reply history and native Dedicated menus", TestDedicatedAdminMenuParity);
+        Test("Admin window native entry and isolated rendering", TestAdminWindowSurface);
         Test("Admin roster preview native pagination", TestAdminRosterPreviewNativePaging);
         Test("Admin workbench client lifecycle and lost ACK", TestAdminWorkbenchClientLifecycle);
+        Test("Admin free flight rejected Apply rollback", TestAdminFreeFlightRejectedApply);
         Test("Admin support client exact consent and reviewed receipt discard", TestAdminSupportPresentation);
+        Test("Admin deck arrival preserves known source on refusal and never guesses after positive ACK",()=>{
+            for(int facts=0;facts<16;facts++){
+                bool F(int b)=>(facts&(1<<b))!=0;
+                Assert(SailwindCoop.Runtime.AdminDeckReleaseGate.CanReturnSource(F(0),F(1),F(2),F(3))==(F(0)&&!F(3)&&(!F(1)||F(2))),
+                    "native source rollback must be known uncommitted, mask="+facts);
+            }
+            Assert(!SailwindCoop.Runtime.AdminDeckReleaseGate.RefusalComplete(true,false,true)&&
+                !SailwindCoop.Runtime.AdminDeckReleaseGate.RefusalComplete(true,true,false)&&
+                SailwindCoop.Runtime.AdminDeckReleaseGate.RefusalComplete(true,true,true)&&
+                SailwindCoop.Runtime.AdminDeckReleaseGate.RefusalComplete(false,false,true),
+                "release needs exact negative result and verified return if physically moved");
+            for(int facts=0;facts<128;facts++){
+                bool F(int b)=>(facts&(1<<b))!=0;
+                Assert(SailwindCoop.Runtime.AdminDeckReleaseGate.CanSettle(F(0),F(1),F(2),F(3),F(4),F(5),F(6))==
+                    (F(0)&&F(1)&&F(2)&&F(3)&&F(4)&&(!F(5)||F(6))),"exact current link/world/play-state/body and no competing native lock; only committed path requires dry");
+            }
+            Assert(SailwindCoop.Runtime.AdminDeckReleaseGate.RefusalResultDeadline(100f,101f,true)==108f&&
+                SailwindCoop.Runtime.AdminDeckReleaseGate.RefusalResultDeadline(100f,125f,true)==125f&&
+                SailwindCoop.Runtime.AdminDeckReleaseGate.RefusalResultDeadline(100f,101f,false)==105f,
+                "remote staged scope return preserves old bound and allows server six seconds plus transport slack");
+            Assert(SailwindCoop.Runtime.AdminDeckReleaseGate.ExactSource(.015f,true)&&
+                !SailwindCoop.Runtime.AdminDeckReleaseGate.ExactSource(.015f,false)&&
+                !SailwindCoop.Runtime.AdminDeckReleaseGate.ExactSource(1f,true)&&
+                !SailwindCoop.Runtime.AdminDeckReleaseGate.ExactSource(float.NaN,true),
+                "return only to captured support, never an approximate neighbouring floor");
+        });
+        Test("Admin deck raw grounded shore source preserves exact loaded root and same static floor",()=>{
+            const float actualLoadedCorrection=.4051938f;
+            bool Qualify(bool grounded=true,bool floor=true,bool raw=true,bool corrected=true,float shift=actualLoadedCorrection,float drift=0f)=>
+                SailwindCoop.Runtime.AdminDeckReleaseGate.RawShoreSource(grounded,floor,raw,corrected,shift*shift,drift*drift);
+            Assert(Qualify()&&Qualify(shift:.162738f)&&Qualify(shift:.197785f),
+                "real native Neverdin loaded and ordinarily walked grounded roots valid without moving to floor correction");
+            Assert(!Qualify(grounded:false)&&!Qualify(floor:false)&&!Qualify(raw:false)&&!Qualify(corrected:false),
+                "no native grounded witness, wrong floor, raw or corrected obstacle refused");
+            Assert(!Qualify(shift:.451f)&&!Qualify(drift:.151f)&&!Qualify(shift:float.NaN)&&!Qualify(drift:float.PositiveInfinity),
+                "outside original native floor proof or moved floor anchor refuses, not an arbitrary source");
+        });
+        Test("Admin deck releases every exact native component before adopting an epoch", ()=>{
+            for(int fail=0;fail<4;fail++){
+                int calls=0,broken=fail;
+                var actions=Enumerable.Range(0,4).Select<int,Action>(i=>()=>{calls++;if(i==broken)throw new InvalidOperationException();}).ToArray();
+                Assert(!SailwindCoop.Runtime.AdminDeckReleaseGate.TryAll(actions)&&calls==4,"a failed release never skips remaining native components");
+            }
+            Assert(SailwindCoop.Runtime.AdminDeckReleaseGate.TryAll(()=>{},()=>{}),"successful restoration");
+        });
+        Test("Admin deck geometry accepts only exact native physical hull envelope",()=>{
+            for(int facts=0;facts<64;facts++){
+                bool Fact(int bit)=>(facts&(1<<bit))!=0;
+                Assert(SailwindCoop.Sync.AdminDeckGeometryPolicy.NativePhysicsEnvelope(Fact(0),Fact(1),Fact(2),Fact(3),Fact(4),Fact(5))==(facts==63),
+                    "all six independently necessary structural identity/shape/layer facts, mask="+facts);
+            }
+        });
+        Test("Admin deck geometry preserves genuinely dry low-freeboard deck and rejects submerged feet",()=>{
+            Assert(SailwindCoop.Sync.AdminDeckGeometryPolicy.DryBySample(.393f,0f),"proved low native dhow floor is above actual sampled wave");
+            Assert(SailwindCoop.Sync.AdminDeckGeometryPolicy.DryBySample(.522f,.3f),"dry physical deck with low freeboard");
+            Assert(!SailwindCoop.Sync.AdminDeckGeometryPolicy.DryBySample(.4f,.4f)&&
+                !SailwindCoop.Sync.AdminDeckGeometryPolicy.DryBySample(.4f,.45f)&&
+                !SailwindCoop.Sync.AdminDeckGeometryPolicy.DryBySample(.4f,.36f),"equal, submerged and marginal floor refused");
+            Assert(!SailwindCoop.Sync.AdminDeckGeometryPolicy.DryBySample(float.NaN,0f)&&
+                !SailwindCoop.Sync.AdminDeckGeometryPolicy.DryBySample(.4f,float.PositiveInfinity),"invalid sample never proves dry deck");
+        });
+        Test("Admin deck no-sample target uses fresh exact upright dry native step evidence",()=>{
+            byte wood=StepSignal.Pack(StepGround.Wood,false);
+            bool Qualify(byte hands,bool frame=true,bool close=true,double age=100,bool upright=true)=>
+                SailwindCoop.Sync.AdminDeckGeometryPolicy.TargetGrounded(hands,frame,close,age,upright);
+            Assert(Qualify(wood),"fresh actual same-hull native dry footstep");
+            Assert(!Qualify(0)&&!Qualify(StepSignal.Pack(StepGround.Wet,false))&&
+                !Qualify(StepSignal.Pack(StepGround.Wood,true))&&!Qualify(StepSignal.PackKnockdown(false)),
+                "unknown, airborne, wet, swimming and knocked-down target cannot prove missing waves");
+            Assert(!Qualify(wood,frame:false)&&!Qualify(wood,close:false)&&!Qualify(wood,age:1501)&&
+                !Qualify(wood,age:double.NaN)&&!Qualify(wood,age:-151)&&!Qualify(wood,upright:false),
+                "foreign frame, interpolated stale root, invalid or stale clock, lying or sitting target refused");
+        });
+        Test("Admin deck geometry no-sample fallback requires exact same positive native support",()=>{
+            bool Proof(bool wave,bool standing,bool floor,bool normals,float plane,float rise)=>
+                SailwindCoop.Sync.AdminDeckGeometryPolicy.NativeSupportedDeck(wave,standing,floor,normals,plane,rise);
+            Assert(Proof(false,true,true,true,.01f,.02f),"unavailable wave sample permits proof of same actually supported walk plane, not guessed water");
+            Assert(!Proof(true,true,true,true,.01f,.02f),"never fall back over a current measured wave result");
+            Assert(!Proof(false,false,true,true,.01f,.02f)&&!Proof(false,true,false,true,.01f,.02f)&&!Proof(false,true,true,false,.01f,.02f),
+                "airborne target, mismatched collider, or different normal refused");
+            Assert(!Proof(false,true,true,true,.2f,.02f)&&!Proof(false,true,true,true,.01f,-.2f)&&
+                !Proof(false,true,true,true,float.NaN,.02f)&&!Proof(false,true,true,true,.01f,float.PositiveInfinity),
+                "another plane, candidate below target's support or invalid geometry refused");
+        });
+        Test("Admin direct teleport dry landing search reaches later safe candidate", TestAdminDirectLandingSearch);
         Test("Profile availability and save-transfer reset do not require a Classic transport", VerifyM2ProfileSaveRoute);
         Test("Mod API exposes only a sampled published WorldServer clock", VerifyModNetworkTime);
         Test("Mod API permissions distinguish Solo and retained WorldServer without Classic", VerifyM2ModApiContext);

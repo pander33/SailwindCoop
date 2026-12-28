@@ -18,7 +18,7 @@ namespace SailwindCoop.WorldServer
         {
             public Guid VesselId;
             public uint Generation, Producer;
-            public long MotionTick, DetailsTick;
+            public long MotionTick, DetailsTick, MotionReceivedAt;
             public bool HasMotion, HasAngularAtMotionTick, HasDetails;
 
             // Older clients may emit 0 (unstamped). Preserve best-effort
@@ -73,6 +73,7 @@ namespace SailwindCoop.WorldServer
             {
                 head.MotionTick = tick;
                 head.HasMotion = true;
+                head.MotionReceivedAt=ClockMs;
                 head.HasAngularAtMotionTick = angularVelocity.HasValue;
                 vessel.RealPos = position;
                 vessel.Rot = rotation;

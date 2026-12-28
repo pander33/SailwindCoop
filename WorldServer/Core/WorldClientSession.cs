@@ -27,7 +27,7 @@ namespace SailwindCoop.WorldServer
         internal ulong AdminProjectionSession;
         internal long AdminWorkbenchBudgetAtMs;
         internal int AdminWorkbenchBudgetCount;
-        internal bool AdminSupportReady, AdminSupportHelp;
+        internal bool AdminSupportReady, AdminSupportHelp, AdminDirectTeleportPending;
         internal long NextAdminSupportConsentAt, NextAdminSupportControlAt;
         // Items of this client that differ from the unmodified game; null until its whole report has arrived.
         internal Dictionary<int, ItemTemplate> ItemTemplates, PendingItemTemplates;
@@ -191,10 +191,18 @@ namespace SailwindCoop.WorldServer
         public Vector3 PendingTeleportTargetPos;
         internal uint PendingTeleportGeneration;
         internal bool AwaitingPanelLanding;
-        internal bool IsRelocating => PendingTeleportVesselId != Guid.Empty || AwaitingPanelLanding;
+        // Exact self-teleport landing is natively proven before the new epoch.
+        // Its first accepted nearby pose must be published (not RoutingOnly).
+        internal bool AwaitingAdminDirectLanding;
+        internal Vector3 AdminDirectLandingAnchor;
+        internal long AdminDirectLandingUntil;
+        internal ushort AdminDeckTravelBoatIndex; internal Vector3 AdminDeckTravelRoutePos; internal bool AdminDeckTravelFence;
+        internal bool IsRelocating => PendingTeleportVesselId != Guid.Empty || AwaitingPanelLanding || AdminDeckTravelFence;
         internal bool CanAcceptLivePanelEvacuation => Stage == PeerJoinStage.Playing || Stage == PeerJoinStage.WaitingCatchUpAck;
         internal bool AdminBodyFlightReceiver;
         internal AdminBodyFlightLease AdminBodyFlight;
+        internal AdminFreeBodyFlightLease AdminFreeBodyFlight;
+        internal bool AdminFreeBodyUsed;
         internal uint AdminBodyFlightSerial, AdminBodyReleasedEpoch;
         internal Guid AdminBodyPreviewOp,AdminBodyDrainedMarketOp,AdminBodyReleasedOp;
         internal long AdminBodyPreviewUntil,AdminBodyControlNext;
@@ -207,7 +215,9 @@ namespace SailwindCoop.WorldServer
         internal void ClearRelocationState()
         {
             AwaitingPanelLanding = false;
+            AwaitingAdminDirectLanding = false;AdminDirectLandingAnchor=default;AdminDirectLandingUntil=0;
             PendingTeleportVesselId = Guid.Empty;
+            AdminDeckTravelBoatIndex=0;AdminDeckTravelRoutePos=default;AdminDeckTravelFence=false;
             PendingTeleportTargetBoatIndex = 0;
             PendingTeleportGuardUntilMs = 0L;
             PendingTeleportGeneration = 0u;
@@ -218,6 +228,7 @@ namespace SailwindCoop.WorldServer
         {
             // Zero on a recovery broadcast means that this recipient did not teleport.
             AwaitingPanelLanding = false;
+            AwaitingAdminDirectLanding = false;AdminDirectLandingAnchor=default;AdminDirectLandingUntil=0;
             PlayerPoseEpoch = PlayerPoseEpoch == uint.MaxValue ? 1u : PlayerPoseEpoch + 1u;
             HasMirrorPose = false;
             NativeLampPoseVessel = Guid.Empty;

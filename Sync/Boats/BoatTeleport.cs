@@ -18,7 +18,7 @@ namespace SailwindCoop.Sync
     /// (<c>PlayerControllerMirror</c> copies its local position to the observer every frame), and on
     /// board it lives under that walk copy, so a deck spot is the same local point in both.</para>
     /// </summary>
-    public sealed class BoatTeleport
+    public sealed partial class BoatTeleport
     {
         private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 

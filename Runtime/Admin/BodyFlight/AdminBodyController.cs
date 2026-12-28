@@ -9,12 +9,29 @@ namespace SailwindCoop.Runtime
     {
         private AdminBodyController _adminBody;
         internal AdminBodyController BodyAdmin => _adminBody??(_adminBody=new AdminBodyController(this));
-        internal bool AdminBodyFlightActive => _adminBody?.Active==true;
+        private AdminFreeBodyController _adminFreeBody;
+        internal AdminFreeBodyController FreeBodyAdmin=>_adminFreeBody??(_adminFreeBody=new AdminFreeBodyController(this));
+        internal bool ProjectedAdminBodyActive=>_adminBody?.Active==true;
+        internal bool AdminBodyFlightActive => ProjectedAdminBodyActive||_adminFreeBody?.Active==true;
+        internal bool AdminFreeBodyDetached=>_adminFreeBody?.Detached==true;
+        internal bool AdminFreeBodyRelocationBlocked=>_adminFreeBody?.RelocationBlocked==true;
+        internal bool AdminFreeBodyNeedsColdScene=>_adminFreeBody?.NeedsColdScene==true;
+        internal bool PrepareAdminFreeBodySave()=>_adminFreeBody?.PrepareSaveAtCurrentBody()!=false;
+        internal void EvacuateFreeBodyObstruction()=>LeaveTerminatedBorrowedWorld("admin-flight-obstruction",
+            "The character is obstructed. Reload the scene before continuing.",reportError:true);
+        internal bool PrepareAdminFreeBodyReconnect()=>_adminFreeBody?.PrepareReconnect()!=false;
+        internal bool NeedsAdminFlightOwnerPose(DedicatedClientSession s)=>_adminFreeBody?.NeedsOwnerPose(s)==true;
+        internal bool FreeBodySecondaryMovementLeased(CharacterController body)=>_adminFreeBody?.OwnsSecondary(body)==true;
+        internal bool FreeBodyEmbarkLeased(PlayerEmbarkerNew e)=>_adminFreeBody?.OwnsEmbark(e)==true;
+        internal void ObserveFreeBodyPose(DedicatedClientSession s,PlayerStateMsg p,uint sentSequence)=>_adminFreeBody?.ObservePose(s,p,sentSequence);
         internal bool AdminBodyInputBlocked => _adminBody?.InputBlocked==true;
-        internal bool BodyMovementLeased(OVRPlayerController v)=>_adminBody?.Owns(v)==true;
-        internal bool BodySecondaryMovementLeased(CharacterController body)=>_adminBody?.OwnsSecondary(body)==true;
-        internal bool BodyEmbarkLeased(PlayerEmbarkerNew e)=>_adminBody?.OwnsEmbark(e)==true;
-        internal void ReturnAdminBodyFlight(DedicatedClientSession s,Guid id)=>_adminBody?.ReturnNotice(s,id);
+        internal bool BodyMovementLeased(OVRPlayerController v)=>_adminBody?.Owns(v)==true||_adminFreeBody?.Owns(v)==true;
+        internal bool BodySecondaryMovementLeased(CharacterController body)=>_adminBody?.OwnsSecondary(body)==true||FreeBodySecondaryMovementLeased(body);
+        internal bool BodyEmbarkLeased(PlayerEmbarkerNew e)=>_adminBody?.OwnsEmbark(e)==true||_adminFreeBody?.OwnsEmbark(e)==true;
+        internal void ReturnAdminBodyFlight(DedicatedClientSession s,Guid id)
+        {_adminBody?.ReturnNotice(s,id);_adminFreeBody?.Recall(s,id);}
+        internal void ConfirmAdminBodyControl(DedicatedClientSession s,WorldAdminEnvelopeMsg msg)
+        {_adminBody?.ConfirmControl(s,msg);_adminFreeBody?.ConfirmControl(s,msg);}
         internal void ProjectAdminBody(PlayerStateMsg p)=>_adminBody?.Project(p);
         internal void EvacuateAdminBody()=>LeaveTerminatedBorrowedWorld("admin-flight-restore","No clear landing. Returning to the title; reconnect from your shore anchor.",reportError:true);
         internal void ArmBodySceneDiscard(){_discardDedicatedWorldOnLoadEnd=true;_fastReconnectFallbackPending=false;Reconnect?.Cancel();}
@@ -46,7 +63,7 @@ namespace SailwindCoop.Runtime
         internal bool OwnsSecondary(CharacterController cc)=>cc!=null&&_anchor?.Body!=null&&
             AdminBodyRecoveryGate.NativeMoverOwned(Active,_anchor.Body.GetInstanceID(),cc.GetInstanceID());
         private bool NativeContext=>AdminBodyNative.Ready&&AdminObservationInputPatches.Ready&&SessionGateway.IsGameplayConnected()&&
-            _coop.PlayingCoop&&!_coop.AdminObservationInputBlocked&&GameState.playing&&!GameState.currentlyLoading&&GameState.loadingScenes==0&&
+            _coop.PlayingCoop&&!_coop.AdminObservationInputBlocked&&_coop.Dedicated?.AdminTeleportInFlight!=true&&GameState.playing&&!GameState.currentlyLoading&&GameState.loadingScenes==0&&
             !GameState.recovering&&!GameState.sleeping&&GameState.inBed==null&&!GameState.inCursorMenu&&
             !_coop.WorldGameplayPaused&&!_coop.ModalOverlayOpen&&!_coop.MenuTypingText&&!_coop.HostThisGameTransitionVisible&&
             _coop.Knockdown?.Down!=true&&_coop.Sit?.Sitting!=true&&_coop.Teleport?.JoiningCrewVessel!=true&&

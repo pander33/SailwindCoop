@@ -183,6 +183,32 @@ internal static partial class Program
                 "returning character skips both choices and retains its persisted point");
         }
 
+        using (var f = new M4EmbeddedGuestHarness(parent, "embedded-directed-staged-admin", maximum: 3))
+        {
+            var ownerSession=f.PublishFirstOwner(out _);
+            var owner=f.Host.Database.Players[f.A.PlayerId];var source=owner.SupportPos;
+            var ownerWallet=(int[])owner.Currencies.Clone();
+            var guest=f.Hello(2,f.B);
+            f.Send(guest,new ModSyncResultMsg{Decision=ModSyncDecision.Proceed});
+            f.Send(guest,new TemplateRequestMsg{TemplateSha256=f.Host.Checkpoints.TemplateSha256,ResumeChunkIndex=-1});
+            var opt=f.Sent<SpawnOptionsMsg>(2).Single().Options.Single();
+            var guestRecord=f.Host.Database.Players[f.B.PlayerId];var guestWallet=(int[])guestRecord.Currencies.Clone();
+            ownerSession.AdminDeckTravelFence=true;
+            ownerSession.AdminDeckTravelBoatIndex=101;
+            ownerSession.AdminDeckTravelRoutePos=source+new Vector3(10000,0,10000);
+            f.Send(guest,new SpawnSelectMsg{OptionId=opt.OptionId,Kind=opt.Kind,Region=opt.Region});
+            Assert(!guestRecord.HasCompletedInitialSpawn&&guestRecord.Currencies.SequenceEqual(guestWallet)&&
+                owner.SupportPos==source&&owner.Currencies.SequenceEqual(ownerWallet),"guest spawn cannot consume selected region or currency while host scope is staged");
+            ownerSession.AdminDeckTravelFence=false;ownerSession.AdminDeckTravelBoatIndex=0;
+            ownerSession.AdminDeckTravelRoutePos=default;
+            var retry=f.Hello(3,f.B);
+            f.Send(retry,new ModSyncResultMsg{Decision=ModSyncDecision.Proceed});
+            f.Send(retry,new TemplateRequestMsg{TemplateSha256=f.Host.Checkpoints.TemplateSha256,ResumeChunkIndex=-1});
+            var second=f.Sent<SpawnOptionsMsg>(3).Single().Options.Single();
+            f.Send(retry,new SpawnSelectMsg{OptionId=second.OptionId,Kind=second.Kind,Region=second.Region});
+            Assert(guestRecord.HasCompletedInitialSpawn&&guestRecord.SupportPos==source&&guestRecord.SupportSceneKey==owner.SupportSceneKey&&
+                owner.SupportPos==source&&owner.Currencies.SequenceEqual(ownerWallet),"after cancellation guest joins current canonical owner source");
+        }
         using (var f = new M4EmbeddedGuestHarness(parent, "embedded-directed-forged", maximum: 3))
         {
             var a = f.PublishFirstOwner(out _);
@@ -959,6 +985,7 @@ internal static partial class Program
         internal readonly M4EmbeddedGuestTransport Transport = new M4EmbeddedGuestTransport();
         internal readonly object Lease = new object();
         internal readonly ClientIdentity A = IdentityCrypto.GenerateIdentity(), B = IdentityCrypto.GenerateIdentity();
+        internal bool OfferAdminWorkbench;
         private const string Passcode = "synthetic-m4-fixture-passcode";
 
         internal M4EmbeddedGuestHarness(string parent, string leaf, int maximum)
@@ -1027,6 +1054,7 @@ internal static partial class Program
                 CachedTemplateSha256 = Host.Checkpoints.TemplateSha256, GameBuild = "1.0.5",
                 NativeDomains = NativeDomainContract.All, DeckCharts = true, CompleteNativeConsumption = true,
                 NativeWaterReceiptV3 = challenge.HasCurrentNativeWaterContract, SupportsInteractiveSpawn = true,
+                AdminWorkbenchV1=OfferAdminWorkbench&&challenge.AdminWorkbenchV1,
                 CoreFeatures = ScopedTestFeatures | HelloExtClientFeatures.NativeConsumptionV1 |
                     HelloExtClientFeatures.AtomicNativeWaterV1 | HelloExtClientFeatures.ExactMoneyOffers |
                     HelloExtClientFeatures.HandTransfersV1 | HelloExtClientFeatures.ScopedItemStreamsV1 |

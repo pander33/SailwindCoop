@@ -244,9 +244,10 @@ namespace SailwindCoop.Runtime
 
         private void PaginateEntries(List<Entry> all, List<Entry> rows, ref int pageIndex, Action<int> stepPage)
         {
-            int count = Math.Max(1, (all.Count + Rows - 1) / Rows);
+            int size = _adminWindowOpen ? Math.Max(1, all.Count) : Rows;
+            int count = Math.Max(1, (all.Count + size - 1) / size);
             pageIndex = Math.Max(0, Math.Min(pageIndex, count - 1));
-            for (int i = pageIndex * Rows; i < Math.Min(all.Count, (pageIndex + 1) * Rows); i++) rows.Add(all[i]);
+            for (int i = pageIndex * size; i < Math.Min(all.Count, (pageIndex + 1) * size); i++) rows.Add(all[i]);
             // From the top on a list of several pages, so a short last page does not sink.
             if (count > 1) _rowsFromTop = true;
             SetPager(pageIndex, count, stepPage);

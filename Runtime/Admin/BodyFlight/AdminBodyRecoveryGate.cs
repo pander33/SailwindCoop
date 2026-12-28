@@ -28,6 +28,10 @@ namespace SailwindCoop.Runtime
         // Set this BEFORE attempting the send; only the exact authenticated cleanup ACK retires it.
         internal void ApplyAttempted()=>_applyAttempted=true;
         internal void AcceptReleaseAck()=>_releaseAcknowledged=true;
+        // A collision-only correction is not a flight range limit. Never
+        // raw-jump farther than ordinary NativeRescue pose continuity can accept.
+        internal static bool NearbyFreeCollisionCorrection(float squaredDistance)=>
+            !float.IsNaN(squaredDistance)&&!float.IsInfinity(squaredDistance)&&squaredDistance>=0f&&squaredDistance<=400f;
         internal static bool NativeMoverOwned(bool leased,int captured,int callback)=>
             leased&&captured!=0&&captured==callback;
         internal static bool PassiveShoreFrame(object capturedBoat,object observedBoat,bool embarked,bool smallTrigger,int frameDelay)=>

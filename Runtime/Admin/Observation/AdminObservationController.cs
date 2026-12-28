@@ -20,7 +20,8 @@ namespace SailwindCoop.Runtime
         private readonly string _scopeUnavailable="Observation requires a playing session, a stable player and a current admin grant.";
         private CoopLog.Repeat _errors;
         internal AdminObservationController(CoopBehaviour coop) { _coop=coop; }
-        internal static bool BlocksGameplayInput => CoopBehaviour.Instance?.AdminObservationInputBlocked == true || CoopBehaviour.Instance?.AdminBodyInputBlocked == true;
+        internal static bool BlocksGameplayInput => CoopBehaviour.Instance?.AdminObservationInputBlocked == true || CoopBehaviour.Instance?.AdminBodyInputBlocked == true ||
+            CoopBehaviour.Instance?.Dedicated?.DirectTeleportPoseBlocked == true;
         internal bool IsActive=>_state.IsActive;
         internal bool InputBlocked => IsActive || (_release.Blocking && SameInputContext);
         internal AdminObservationMode Mode=>_state.Mode;
@@ -79,7 +80,7 @@ namespace SailwindCoop.Runtime
             return new AdminObservationScope(grant.RunId,ded.SessionId,ded.WorldEpoch,ded.PlayerPoseEpoch,auth.ActiveBubbleId,auth.ActiveBubbleEpoch,ded.JoinTicket);
         }
         private bool Granted=>_coop.Dedicated?.AdminWorkbench.HasAction("observe.camera")==true;
-        private bool StableContext=>!_coop.AdminBodyFlightActive&&AdminObservationInputPatches.Ready&&SessionGateway.IsGameplayConnected()&&_coop.PlayingCoop&&
+        private bool StableContext=>!_coop.AdminBodyFlightActive&&_coop.Dedicated?.AdminTeleportInFlight!=true&&AdminObservationInputPatches.Ready&&SessionGateway.IsGameplayConnected()&&_coop.PlayingCoop&&
             _coop.Dedicated!=null&&_coop.Dedicated.PendingPanelLanding==null&&!VesselRelocationRunner.IsRelocating&&
             !GameState.inCursorMenu&&!GameState.recovering&&!GameState.sleeping&&GameState.inBed==null&&
             !_coop.WorldGameplayPaused&&!_coop.ModalOverlayOpen&&!_coop.MenuTypingText&&!_coop.HostThisGameTransitionVisible&&

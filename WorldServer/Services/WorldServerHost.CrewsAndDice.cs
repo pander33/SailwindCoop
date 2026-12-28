@@ -259,7 +259,7 @@ namespace SailwindCoop.WorldServer
 
         private void HandleCrewActionRequest(WorldClientSession session, CrewActionRequestMsg req, long logicNowMs, long wallNowMs)
         {
-            if (session.Stage != PeerJoinStage.Playing || req == null)
+            if (session.Stage != PeerJoinStage.Playing || req == null || session.AdminDirectTeleportPending && req.Action == CrewActionKind.TeleportToCrewVessel)
                 return;
             if (!Database.Players.TryGetValue(session.PlayerId, out PlayerRecord actor))
                 return;

@@ -773,6 +773,8 @@ namespace SailwindCoop.WorldServer
             if (RequiresStorageRecovery) return;
             TickAdminBodyFlights(clockNow);
             TickAdminStormDirectives(clockNow);
+            TickAdminDirectTeleports(clockNow);
+            TickAdminDeckTeleports(clockNow);
             TickAdminObjectEditor(clockNow);
             TickCrewRoster();
             FlushScheduledDisconnects(logicNowMs);
