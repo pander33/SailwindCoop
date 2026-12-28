@@ -341,11 +341,13 @@ namespace SailwindCoop.Runtime
             {
                 Report(e);
                 if (GameState.inCursorMenu) RestorePauseAfterSettingsFault();
+                if (afterClose != null) _coop.NotifyAdminObservation("Could not close the native menu; action was not started.");
                 return;
             }
             // The caller should capture the chosen ID before closing. A page reset or changed
             // session invalidates cached previews, not the already selected local camera mode.
             if (MatchesAdminScope(scope, requireMenu: false)) afterClose?.Invoke();
+            else if (afterClose != null) _coop.NotifyAdminObservation("Admin access changed before the action could start.");
         }
 
         private void BeginAdminTyping(string initial, Action<string> onSubmit, int maxLength = 64)

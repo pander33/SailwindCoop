@@ -1,4 +1,6 @@
+using System;
 using System.Linq;
+using SailwindCoop.Net;
 using Mono.Cecil;
 using SailwindCoop.Runtime;
 
@@ -15,6 +17,27 @@ internal static partial class Program
                 "minimum useful logical scroll extent at "+size[0]+"x"+size[1]);
             Assert(layout.Width>=size[0]*.5f && layout.Height>=size[1]*.57f,"window should be large at "+size[0]+"x"+size[1]);
             if(size[0]<=800)Assert(layout.Compact,"small screens need stacked panes");
+        }
+        // Both actual action IDs must follow the same released-menu, exact-intent and one-receipt dispatch.
+        foreach(string action in new[]{ "support.teleport", "support.teleport.deck" })
+        {
+            Guid run=Guid.NewGuid();var req=new AdminWorkbenchRequest{ActionId=action,Phase=AdminWorkbenchPhase.Apply,
+                RequestId=Guid.NewGuid(),RunId=run,OperationId=AdminWorkbenchWire.NewOperationId(run),PreviewId=Guid.NewGuid()};
+            int expects=0,sends=0,forgets=0;bool nativeReady=true,transportOk=true;
+            AdminSupportSubmission receipt=null;
+            bool Expect(Guid op,Guid r){expects++;Assert(op==req.OperationId&&r==req.RunId,"expect exact prepared operation/run");return nativeReady;}
+            void Remember(AdminSupportSubmission s){Assert(receipt==null,"only one submitted receipt");receipt=s;}
+            bool Send(AdminWorkbenchRequest r){sends++;Assert(ReferenceEquals(r,req)&&receipt!=null&&receipt.Operation==r.OperationId&&receipt.Run==r.RunId&&
+                receipt.Preview==r.PreviewId&&receipt.Action==r.ActionId,"unchanged reviewed request, receipt before transport");return transportOk;}
+            void Forget(Guid op){forgets++;Assert(op==req.OperationId,"only exact expected operation is cancelled");}
+            AdminTeleportHandoffResult Dispatch(bool menuClosed,bool sameScope=true)=>AdminTeleportHandoff.Dispatch(req,action,menuClosed&&sameScope&&receipt==null,Expect,Remember,Send,Forget);
+            Assert(Dispatch(false)==AdminTeleportHandoffResult.Unavailable&&expects==0&&sends==0,"open modal never registers or applies "+action);
+            Assert(Dispatch(true,false)==AdminTeleportHandoffResult.Unavailable&&expects==0,"changed grant or scope blocks post-close dispatch "+action);
+            nativeReady=false;Assert(Dispatch(true)==AdminTeleportHandoffResult.NativeNotReady&&expects==1&&sends==0&&receipt==null,"native readiness rejection sends nothing");
+            nativeReady=true;Assert(Dispatch(true)==AdminTeleportHandoffResult.Sent&&expects==2&&sends==1&&receipt!=null,"same granted request after successful close sends exactly once");
+            Assert(Dispatch(true)==AdminTeleportHandoffResult.Unavailable&&expects==2&&sends==1,"receipt prevents second apply");
+            receipt=null;transportOk=false;Assert(Dispatch(true)==AdminTeleportHandoffResult.Uncertain&&forgets==1&&receipt!=null&&sends==2,"uncertain send keeps original receipt and releases unstarted expectation");
+            Assert(Dispatch(true)==AdminTeleportHandoffResult.Unavailable&&sends==2,"uncertain handoff cannot repeat with fresh request");
         }
         using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
         {
@@ -37,6 +60,11 @@ internal static partial class Program
             Assert(Calls(Find("GameMenuUI","BuildBodyPage"),"GameMenuUI","ConfirmBody") &&
                 Calls(Find("GameMenuUI","BuildBodyPage"),"GameMenuUI","CheckAdminScope"),"only correlated explicit live flight intent can continue through native close");
             Assert(Calls(Find("GameMenuUI","OpenRosterPlayerSupport"),"GameMenuUI","OpenAdminLeaf"),"player card uses the same server-backed support presenter rather than creating duplicate action logic");
+            Assert(Calls(Find("GameMenuUI","SupportRequest"),"GameMenuUI","CloseAdminMenuToGame"),"self direct/deck teleport must close the modal before registering its native expectation");
+            Assert(Calls(Find("GameMenuUI","DispatchSupportTeleportAfterClose"),"AdminTeleportHandoff","Dispatch") &&
+                Calls(Find("GameMenuUI","DispatchSupportTeleportAfterClose"),"CoopBehaviour","get_ModalOverlayOpen") &&
+                Calls(Find("GameMenuUI","Tick"),"GameMenuUI","TickDetachedSupportTeleport"),"both actual self-teleports use native post-close readiness and recover the same receipt when the window is closed");
+            Assert(Calls(Find("GameMenuUI","ConfirmBody"),"GameMenuUI","CloseAdminMenuToGame"),"one-click Character flight must use the same native close and original-grant gate");
         }
     }
 }

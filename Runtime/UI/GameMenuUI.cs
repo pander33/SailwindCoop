@@ -516,6 +516,7 @@ namespace SailwindCoop.Runtime
             if (_broken) { TickJoinPresentation(); return; }
             try
             {
+                TickDetachedSupportTeleport();
                 Bind();
                 if (_menu == null) { Forget(); TickJoinPresentation(); return; }
                 if (!_coop.HostThisGameTransitionVisible) _settings?.Tick();
