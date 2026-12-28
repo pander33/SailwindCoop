@@ -50,6 +50,126 @@ namespace SailwindCoop.Sync
             return poses.ToArray();
         }
 
+        // Combined admin relocation requires complete canonical coverage,
+        // unlike sparse ordinary handover. A restored native chart may be
+        // attached/kinematic and intentionally excluded from loose physics.
+        // Observe its exact existing attachment; never puppet or re-author it.
+        private bool TryObserveAdminBoundChart(ItemEntry entry, Transform boat, Transform walk, Transform body,
+            out AdminPlayerMoveControl.BoundChart witness)
+        {
+            witness=null;
+            if(entry==null||entry.InstanceId<=0||!DeckChartWire.Native(entry.PrefabIndex)||
+                !(entry.Item is ShipItemFoldable item)||item==null||item.mapChart==null||!item.sold||
+                item.currentActualBoat!=boat||item.currentWalkCol!=walk||
+                item.transform.parent!=boat||!item.gameObject.activeInHierarchy||!item.wallAttachment||item.nailed||
+                item.held!=null||LocalHand(item)||(MapTableCamera.instance!=null&&MapTableCamera.instance.currentMap==item)||
+                !IsCurrentItemEntry(entry))return false;
+            var saveable=item.GetComponent<SaveablePrefab>();
+            var session=NativeLampSession;
+            if(!HasStableIdentity(item,saveable)||saveable.instanceId!=entry.InstanceId||
+                session==null||session.GuardsNativeLampPlacement((uint)entry.InstanceId)||
+                !HasResolvedSharedDeckPlacement(item,entry.InstanceId)||
+                _tombstones.Contains(entry.InstanceId)||_destroyingItems.Contains(item)||
+                !_seededServerRevisions.TryGetValue(entry.InstanceId,out uint revision)||revision==0||
+                revision!=GetTrackedRevision(entry.InstanceId)||
+                !session.ItemLedger.TryGet((uint)entry.InstanceId,out var row)||row.IsTombstone||row.Revision!=revision||
+                row.BoatIndex!=BoatLocator.IndexOf(boat)||row.ParentItemId!=0||
+                entry.HolderNetId!=0||entry.InventorySlot>=0||entry.NativeContainerReplica||
+                entry.PendingDrop||entry.PendingDropHandover||entry.Gate.CaptureSnapshot().Pending!=0||
+                entry.LastLocalRequest!=entry.AppliedLocalRequest||_localHeld.ContainsKey(item)||
+                _hiddenVisuals.ContainsKey(item)||IsOperationCreated(item)||InPersonalInventory(item)||
+                CrateIdOf(entry)!=0||CargoPortOf(item)>=0||ItemComponents.HasPendingBinding(item))return false;
+            var proxy=item.itemRigidbodyC;var rb=proxy!=null?proxy.GetBody():null;
+            if(proxy==null||rb==null||!rb.isKinematic||!proxy.attached||proxy.inStove||
+                !proxy.transform.IsChildOf(walk)||proxy.GetCurrentInventorySlot()!=null||proxy.GetCurrentBox()!=null||
+                ItemComponents.InStove(item)||IsHanging(item)||HooksHangMoreCompat.IsAttached(item))return false;
+            // Accept verified native wall contact OR the existing retained
+            // canonical restored-wall observation, never mere attached=true.
+            if(!CanPublishRestoredWallPose(item,entry.InstanceId,boat)&&
+                (!TryObserveRetainedEmbeddedWall(item,saveable,boat,out var retained)||retained!=revision))return false;
+            // Retained native map roots can fail a passive wall ray/alignment
+            // even while the visual exactly matches its saved canonical row.
+            // Use the same native save witness as the final Embedded cut;
+            // it is an observation, never permission to author a replacement.
+            var data=saveable.PrepareSaveData();
+            if(data==null||data.instanceId!=entry.InstanceId||data.prefabIndex!=entry.PrefabIndex||
+                data.itemParentObject<=0||data.itemParentObject!=BoatLocator.SceneIndexOf(BoatLocator.IndexOf(boat))||
+                data.inventorySlot>=0||data.crateId!=0||data.isNailed||
+                float.IsNaN(data.itemHealth)||float.IsInfinity(data.itemHealth)||
+                float.IsNaN(data.itemAmount)||float.IsInfinity(data.itemAmount))return false;
+            witness=new AdminPlayerMoveControl.BoundChart{ItemId=(uint)entry.InstanceId,PrefabIndex=entry.PrefabIndex,
+                Revision=revision,LocalPos=body.InverseTransformPoint(item.transform.position),
+                LocalRot=WorldPortCatalog.NormalizeOrIdentity(Quaternion.Inverse(body.rotation)*item.transform.rotation),
+                Health=data.itemHealth,Amount=data.itemAmount};
+            return AdminPlayerTeleportWire.Finite(witness.LocalPos)&&AdminDeckTeleportWire.Rotation(witness.LocalRot);
+        }
+
+        internal AdminPlayerMoveControl.BoundChart[] CaptureAdminMoveBoundCharts(Transform boat,Transform walk)
+        {
+            var body=BoatSync.ResolveSaveableBody(boat);
+            if(body==null||walk==null)return Array.Empty<AdminPlayerMoveControl.BoundChart>();
+            var result=new List<AdminPlayerMoveControl.BoundChart>();
+            foreach(var entry in _items)
+            {
+                if(entry?.Item==null||entry.Item.currentActualBoat!=boat||!DeckChartWire.Native(entry.PrefabIndex)||
+                    IsLooseHandoverItem(entry,boat))continue;
+                if(TryObserveAdminBoundChart(entry,boat,walk,body,out var witness))
+                {
+                    if(result.Count>=VesselHandoverSnapshotMsg.MaxLiveItems)break;
+                    result.Add(witness);
+                }
+                else
+                {
+                    var item=entry.Item;var proxy=item.itemRigidbodyC;
+                    Plugin.Logger?.LogInfo("[Admin move] native chart not qualified: #"+entry.InstanceId+
+                        " attached="+(proxy!=null&&proxy.attached)+" exactHull="+(item.transform.parent==boat)+
+                        " exactWalk="+(item.currentWalkCol==walk)+" proxyBody="+(proxy!=null&&proxy.GetBody()!=null)+
+                        " kinematic="+(proxy!=null&&proxy.GetBody()!=null&&proxy.GetBody().isKinematic)+
+                        " wall="+item.wallAttachment);
+                }
+            }
+            return result.ToArray();
+        }
+
+        internal bool AdminMoveBoundChartsStillCurrent(Transform boat,Transform walk,AdminPlayerMoveControl.BoundChart[] captured)
+        {
+            if(captured==null||captured.Length==0)return true;
+            var body=BoatSync.ResolveSaveableBody(boat);
+            if(body==null||walk==null)return false;
+            foreach(var old in captured)
+                if(old==null||!_byInstanceId.TryGetValue((int)old.ItemId,out var entry)||
+                    !TryObserveAdminBoundChart(entry,boat,walk,body,out var current)||
+                    current.ItemId!=old.ItemId||current.PrefabIndex!=old.PrefabIndex||current.Revision!=old.Revision||
+                    !current.Health.Equals(old.Health)||!current.Amount.Equals(old.Amount)||
+                    (current.LocalPos-old.LocalPos).sqrMagnitude>.001f*.001f||
+                    Math.Abs(Quaternion.Dot(current.LocalRot,old.LocalRot))<.999999f)return false;
+            return true;
+        }
+
+        // Unlike a normal leader takeover, this operation only puppeted its
+        // explicitly captured loose rows. Do not thaw unrelated static
+        // attachments (especially the separate bound-chart witnesses).
+        internal void ReleaseAdminMoveDeckItems(Transform boat,DeckItemPoseDto[] poses)
+        {
+            if(boat==null||poses==null)return;
+            foreach(var pose in poses)
+            {
+                if(pose==null||pose.ItemId==0||pose.ItemId>int.MaxValue||
+                    !_byInstanceId.TryGetValue((int)pose.ItemId,out var entry))continue;
+                var item=entry.Item;
+                if(item==null||entry.PrefabIndex!=pose.PrefabIndex||item.currentActualBoat!=boat||
+                    LocalHand(item)||entry.HolderNetId!=0||PreserveStoredItemOnPromotion(entry))continue;
+                ReleaseNativeContainerReplica(entry);
+                entry.HasHostSentPose=false;
+                var proxy=SafeItemRigidbody(item);
+                if(ShouldSkipPromotionPhysics(item,proxy))continue;
+                SetPuppet(item,false,releaseToVanilla:true);
+            }
+            ApplyHandoverDeckItems(boat,poses,restoreVelocity:true);
+            QueueDeferredManifest();
+            InvalidateLooseCache();
+        }
+
         private uint ConfirmedHandoverRevision(int id)
         {
             // Previous local authoring and peer manifests can advance the visual

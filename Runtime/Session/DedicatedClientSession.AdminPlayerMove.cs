@@ -24,6 +24,7 @@ namespace SailwindCoop.Runtime
         private Quaternion _moveSourceRot;
         private float _moveDeadline,_moveFixed,_moveProofAt=-1f,_moveNextProjectionProbe;
         private VesselHandoverSnapshotMsg _moveFinal;
+        private AdminPlayerMoveControl.BoundChart[] _moveBoundCharts;
         internal bool PlayerMoveInputBlocked=>_moveDirective!=null&&(_moveDirective.Roles&(AdminPlayerMoveControl.Rider|AdminPlayerMoveControl.Ashore))!=0;
         internal bool PlayerMoveHoldsBoat(ushort boat)=>_moveFrozen&&_moveDirective?.Boat==boat;
 
@@ -95,6 +96,7 @@ namespace SailwindCoop.Runtime
             if(!c.Boats.FreezeForHandover(d.Boat,out var pos,out var rot,out var lin,out var ang)||!_moveBoatBody.isKinematic)return false;
             BubbleClientController.CaptureBoatSubsystems(hull,out var ropes,out var rudder,out var wheel,out var anchor,out var damage,true);
             var items=c.Items.CaptureHandoverDeckItems(hull);
+            _moveBoundCharts=c.Items.CaptureAdminMoveBoundCharts(hull,walk);
             // Store exact source rows and velocity BEFORE any partially
             // successful native puppet/pose apply; refusal can restore them.
             _moveFinal=new VesselHandoverSnapshotMsg{HandoverId=0,NewEpoch=0,BoatIndex=d.Boat,Generation=d.Generation,
@@ -162,7 +164,8 @@ namespace SailwindCoop.Runtime
             if(d==null||!MoveNativeContext()||d.PoseEpoch!=PlayerPoseEpoch)return false;
             if(_moveFrozen&&(!MoveKnownHull(d,d.Generation,out var h,out var w)||h!=_moveHull||w!=_moveWalk||
                 !c.Authority.SimulatesBoat(d.Boat)||_moveBoatBody==null||!_moveBoatBody.isKinematic||
-                BoatSync.ResolveSaveableBody(h)?.GetComponent<Rigidbody>()!=_moveBoatBody))return false;
+                BoatSync.ResolveSaveableBody(h)?.GetComponent<Rigidbody>()!=_moveBoatBody||
+                !c.Items.AdminMoveBoundChartsStillCurrent(h,w,_moveBoundCharts)))return false;
             if((d.Roles&(AdminPlayerMoveControl.Rider|AdminPlayerMoveControl.Ashore))==0)return true;
             if(!MoveBodyCurrent(_moveWalk))return false;
             var body=c.Players.ResolveLocalPlayerBodyNow();if(body==null||body!=_moveObserver)return false;
@@ -237,7 +240,7 @@ namespace SailwindCoop.Runtime
                         !SendMovePacket(AdminPlayerMoveControl.Drained(d.Token)))
                     {RefusePlayerMove();return;}
                     _moveReady=true;
-                    _movePreparedOk=SendMovePacket(AdminPlayerMoveControl.ReadyAt(d.Token,true,_moveSource,_moveSourceRot,_moveFinal));if(!_movePreparedOk)RefusePlayerMove();
+                    _movePreparedOk=SendMovePacket(AdminPlayerMoveControl.ReadyAt(d.Token,true,_moveSource,_moveSourceRot,_moveFinal,_moveBoundCharts));if(!_movePreparedOk)RefusePlayerMove();
                 }
                 catch{RefusePlayerMove();}
             }
@@ -347,7 +350,7 @@ namespace SailwindCoop.Runtime
             if(ownsSource)
             {
                 if(frozen){try{c.Boats?.DisengageSlave(d.Boat);}catch{ok=false;_moveFrozen=true;}}
-                Release(ref _moveCargoHeld,()=>c.Items?.ReleaseHandoverDeckItems(_moveHull,_moveFinal?.LiveItems));
+                Release(ref _moveCargoHeld,()=>c.Items?.ReleaseAdminMoveDeckItems(_moveHull,_moveFinal?.LiveItems));
             }
             else _moveCargoHeld=false; // ordinary scope handover owns a replacement hold
             return ok;
@@ -356,7 +359,7 @@ namespace SailwindCoop.Runtime
         {
             if(_moveDirective==null)return;
             ReleaseMoveHolds();_moveDirective=null;_moveHull=_moveWalk=_moveObserver=null;_moveBody=null;_moveMotor=null;_moveClimb=null;_moveSwim=null;
-            _moveFinal=null;_moveBoatBody=null;_moveShoreProof=null;_moveCargoHeld=false;_moveRetryAttempted=false;_moveProbeAttempts=0;
+            _moveFinal=null;_moveBoundCharts=null;_moveBoatBody=null;_moveShoreProof=null;_moveCargoHeld=false;_moveRetryAttempted=false;_moveProbeAttempts=0;
             _moveReady=_moveCommitted=_movePreparedOk=false;_moveEpoch=_moveGeneration=0;
         }
     }

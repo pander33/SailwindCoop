@@ -76,6 +76,17 @@ internal static partial class Program
         var cargo=new ItemRecord{ItemId=8994,PrefabIndex=1,Placement=ItemPlacementKind.VesselDeck,VesselId=boat.VesselId,
             OwnerPlayerId=guestRecord.PlayerId,LocalPos=new Vector3(3,1,1)};
         host.Database.Items.Add(cargo.ItemId,cargo);
+        var chart=new ItemRecord{ItemId=8996,PrefabIndex=116,Placement=ItemPlacementKind.VesselDeck,VesselId=boat.VesselId,
+            OwnerPlayerId=guestRecord.PlayerId,AccessMode=ItemAccessMode.Public,LocalPos=new Vector3(.77595f,1.698f,-3.64267f),LocalRot=Quaternion.identity,Health=98f,Amount=0f};
+        host.Database.Items.Add(chart.ItemId,chart);
+        var chartMark=new ChartMark{Id=91,Order=1,Point=true,X=2,Y=-4};
+        var chartWitness=new DurableChartSnapshot.Witness(Guid.Parse(host.Database.WorldId),host.Database.WorldEpoch,chart.ItemId,
+            chart.PrefabIndex,chart.LifecycleRevision,boat.VesselId,boat.Generation);
+        Assert(DurableChartCheckpoint.TryRecordCommitted(host.Database,chartWitness,chart.PrefabIndex,5,new[]{chartMark}),"actual public chart marks committed");
+        var chartBytes=(byte[])host.Database.Sidecars[DurableChartCheckpoint.Sidecar].Clone();
+        AdminPlayerMoveControl.BoundChart ChartWitness(uint rev=0,Vector3? pos=null)=>new AdminPlayerMoveControl.BoundChart{
+            ItemId=chart.ItemId,PrefabIndex=chart.PrefabIndex,Revision=rev==0?chart.ItemRevision:rev,
+            LocalPos=pos??chart.LocalPos,LocalRot=chart.LocalRot,Health=chart.Health,Amount=chart.Amount};
         var sourceCargo=new ItemRecord{ItemId=8995,PrefabIndex=1,Placement=ItemPlacementKind.VesselDeck,VesselId=sentinel.VesselId,
             OwnerPlayerId=observer.PlayerId,LocalPos=new Vector3(1,1,1)};host.Database.Items.Add(sourceCargo.ItemId,sourceCargo);
         long tick=10000;
@@ -146,11 +157,48 @@ internal static partial class Program
         ScopedSend(host,leader.SessionId,AdminPlayerMoveControl.ReadyAt(missing,true,local,Quaternion.identity,new VesselHandoverSnapshotMsg{BoatIndex=boat.BoatIndex,Generation=gen,Tick=++tick,RealPos=boat.RealPos,Rot=boat.Rot}));
         ScopedSend(host,passenger.SessionId,AdminPlayerMoveControl.ReadyAt(missing,true,local2,Quaternion.identity,null));Pump();
         Assert(boat.Generation==gen&&boat.RealPos==source&&leader.AdminPlayerMoveToken==Guid.Empty,"missing actual cargo source cut cannot move ship");
+        var chartCodec=AdminPlayerMoveControl.ReadyAt(Guid.NewGuid(),true,local,Quaternion.identity,
+            new VesselHandoverSnapshotMsg(),new[]{ChartWitness()});
+        Assert(AdminPlayerMoveControl.ReadReady(chartCodec,out _,out bool codecOk,out _,out _,out _,out var decodedCharts)&&
+            codecOk&&decodedCharts.Single().ItemId==chart.ItemId,"typed bound chart witness round-trip");
+        var badCodec=new WorldAdminEnvelopeMsg{SubType=chartCodec.SubType,Payload=chartCodec.Payload.Take(chartCodec.Payload.Length-1).ToArray()};
+        Assert(!AdminPlayerMoveControl.ReadReady(badCodec,out _,out _,out _,out _,out _,out _),"truncated chart witness refused");
+        badCodec.Payload=chartCodec.Payload.Concat(new byte[]{0}).ToArray();
+        Assert(!AdminPlayerMoveControl.ReadReady(badCodec,out _,out _,out _,out _,out _,out _),"trailing chart witness data refused");
+        var duplicateCodec=AdminPlayerMoveControl.ReadyAt(Guid.NewGuid(),true,local,Quaternion.identity,
+            new VesselHandoverSnapshotMsg(),new[]{ChartWitness(),ChartWitness()});
+        Assert(!AdminPlayerMoveControl.ReadReady(duplicateCodec,out _,out _,out _,out _,out _,out _),"duplicate bound chart witness refused");
+        Guid chartMissing=Start();Drain(leader,chartMissing);Drain(passenger,chartMissing);
+        VesselHandoverSnapshotMsg Final()=>new VesselHandoverSnapshotMsg{BoatIndex=boat.BoatIndex,Generation=gen,Tick=++tick,RealPos=boat.RealPos,Rot=boat.Rot,
+            Damage=new BoatDamageDto{HullDamage=.4f,WaterLevel=.2f},LiveItems=new[]{new DeckItemPoseDto{ItemId=cargo.ItemId,
+                PrefabIndex=cargo.PrefabIndex,ItemRevision=cargo.ItemRevision,LocalPos=cargo.LocalPos,LocalRot=cargo.LocalRot}}};
+        ScopedSend(host,leader.SessionId,AdminPlayerMoveControl.ReadyAt(chartMissing,true,local,Quaternion.identity,Final()));
+        ScopedSend(host,passenger.SessionId,AdminPlayerMoveControl.ReadyAt(chartMissing,true,local2,Quaternion.identity,null));Pump();
+        Assert(boat.Generation==gen&&boat.RealPos==source&&leader.AdminPlayerMoveToken==Guid.Empty,"omitted bound chart refuses entire source cut");
+        Guid chartStale=Start();Drain(leader,chartStale);Drain(passenger,chartStale);
+        ScopedSend(host,leader.SessionId,AdminPlayerMoveControl.ReadyAt(chartStale,true,local,Quaternion.identity,Final(),new[]{ChartWitness(chart.ItemRevision+1)}));
+        ScopedSend(host,passenger.SessionId,AdminPlayerMoveControl.ReadyAt(chartStale,true,local2,Quaternion.identity,null));Pump();
+        Assert(boat.Generation==gen&&boat.RealPos==source&&leader.AdminPlayerMoveToken==Guid.Empty,"stale bound chart revision refuses entire source cut");
+        Guid chartForeign=Start();Drain(leader,chartForeign);Drain(passenger,chartForeign);
+        ScopedSend(host,leader.SessionId,AdminPlayerMoveControl.ReadyAt(chartForeign,true,local,Quaternion.identity,Final(),new[]{ChartWitness(pos:chart.LocalPos+Vector3.right*.08f)}));
+        ScopedSend(host,passenger.SessionId,AdminPlayerMoveControl.ReadyAt(chartForeign,true,local2,Quaternion.identity,null));Pump();
+        Assert(boat.Generation==gen&&boat.RealPos==source&&leader.AdminPlayerMoveToken==Guid.Empty,"wrong chart-local pose refuses entire source cut");
+        Guid chartChanged=Start();Drain(leader,chartChanged);Drain(passenger,chartChanged);
+        var changedChart=ChartWitness();changedChart.Amount=1f;
+        ScopedSend(host,leader.SessionId,AdminPlayerMoveControl.ReadyAt(chartChanged,true,local,Quaternion.identity,Final(),new[]{changedChart}));
+        ScopedSend(host,passenger.SessionId,AdminPlayerMoveControl.ReadyAt(chartChanged,true,local2,Quaternion.identity,null));Pump();
+        Assert(boat.Generation==gen&&boat.RealPos==source&&leader.AdminPlayerMoveToken==Guid.Empty,"changed chart fold/amount refuses entire source cut");
+        Guid chartDuplicate=Start();Drain(leader,chartDuplicate);Drain(passenger,chartDuplicate);
+        var duplicateFinal=Final();duplicateFinal.LiveItems=duplicateFinal.LiveItems.Concat(new[]{new DeckItemPoseDto{ItemId=chart.ItemId,
+            PrefabIndex=chart.PrefabIndex,ItemRevision=chart.ItemRevision,LocalPos=chart.LocalPos,LocalRot=chart.LocalRot}}).ToArray();
+        ScopedSend(host,leader.SessionId,AdminPlayerMoveControl.ReadyAt(chartDuplicate,true,local,Quaternion.identity,duplicateFinal,new[]{ChartWitness()}));
+        ScopedSend(host,passenger.SessionId,AdminPlayerMoveControl.ReadyAt(chartDuplicate,true,local2,Quaternion.identity,null));Pump();
+        Assert(boat.Generation==gen&&boat.RealPos==source&&leader.AdminPlayerMoveToken==Guid.Empty,"chart cannot appear in both native stationary witness and loose overlay");
         Guid token=Start();Drain(leader,token);
         var final=new VesselHandoverSnapshotMsg{BoatIndex=boat.BoatIndex,Generation=gen,Tick=++tick,RealPos=boat.RealPos,Rot=boat.Rot,
             Damage=new BoatDamageDto{HullDamage=.4f,WaterLevel=.2f},LiveItems=new[]{new DeckItemPoseDto{ItemId=cargo.ItemId,
                 PrefabIndex=cargo.PrefabIndex,ItemRevision=cargo.ItemRevision,LocalPos=cargo.LocalPos,LocalRot=cargo.LocalRot}}};
-        ScopedSend(host,leader.SessionId,AdminPlayerMoveControl.ReadyAt(token,true,local,Quaternion.identity,final));Pump();
+        ScopedSend(host,leader.SessionId,AdminPlayerMoveControl.ReadyAt(token,true,local,Quaternion.identity,final,new[]{ChartWitness(pos:chart.LocalPos+Vector3.right*.000012f)}));Pump();
         Assert(boat.Generation==gen,"leader alone cannot commit");
         Drain(passenger,token);
         var previousEpoch=leader.PlayerPoseEpoch;var previousGuestEpoch=passenger.PlayerPoseEpoch;transport.FailDecisionPeer=leader.SessionId;
@@ -160,6 +208,15 @@ internal static partial class Program
         Assert(captainRecord.SupportPos==local&&guestRecord.SupportPos==local2&&captainRecord.SupportVesselId==boat.VesselId&&
             guestRecord.SupportVesselId==boat.VesselId&&cargo.LocalPos==new Vector3(3,1,1)&&cargo.OwnerPlayerId==guestRecord.PlayerId,
             "local anchors and foreign cargo preserved");
+        Assert(chart.OwnerPlayerId==guestRecord.PlayerId&&chart.LocalPos==new Vector3(.77595f,1.698f,-3.64267f)&&
+            chart.ItemRevision==chartWitness.Lifecycle&&chart.Health==98f&&chart.Amount==0f&&chartBytes.SequenceEqual(host.Database.Sidecars[DurableChartCheckpoint.Sidecar]),
+            "bound chart remains same native deck identity, owner, local pose and exact marks bytes");
+        var rebound=new DurableChartSnapshot.Witness(Guid.Parse(host.Database.WorldId),host.Database.WorldEpoch,chart.ItemId,
+            chart.PrefabIndex,chart.LifecycleRevision,boat.VesselId,boat.Generation);
+        Assert(DurableChartCheckpoint.TryRebind(host.Database,rebound,out var reboundBytes),"ordinary chart service can rebind after moved generation");
+        host.Database.Sidecars[DurableChartCheckpoint.Sidecar]=reboundBytes;
+        Assert(DurableChartCheckpoint.Read(host.Database,chart.ItemId,chart.PrefabIndex,out var markRev,out var marks)==DurableChartCheckpoint.ReadStatus.Available&&
+            markRev==6&&marks.Single().Id==91&&marks.Single().Y==-4,"same committed marks follow exact chart, no new seed");
         Assert(observer.Routing.RealPos==origin+Vector3.right*50&&leader.Routing.BubbleId!=observer.Routing.BubbleId,"shore observer remains at source");
         Assert(transport.FailureCount==1&&leader.PlayerPoseEpoch!=previousEpoch&&passenger.PlayerPoseEpoch!=previousGuestEpoch&&leader.AdminPlayerMoveLanding&&passenger.AdminPlayerMoveLanding,
             "first failed projection cannot skip ANY rider's committed epoch/fence");

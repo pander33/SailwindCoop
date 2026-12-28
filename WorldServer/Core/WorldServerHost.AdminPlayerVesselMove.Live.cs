@@ -25,6 +25,7 @@ namespace SailwindCoop.WorldServer
             internal AdminWorkbenchRole Role;
             internal bool Lab,Committed,VesselArrived;
             internal VesselHandoverSnapshotMsg Final;
+            internal AdminPlayerMoveControl.BoundChart[] BoundCharts=Array.Empty<AdminPlayerMoveControl.BoundChart>();
             internal Dictionary<WorldClientSession,PlayerMovePeer> Peers=new Dictionary<WorldClientSession,PlayerMovePeer>();
         }
         private readonly Dictionary<Guid,LivePlayerMove> _livePlayerMoves=new Dictionary<Guid,LivePlayerMove>();
@@ -94,7 +95,7 @@ namespace SailwindCoop.WorldServer
                 if(channel==PeerExt.MarketChannel)peer.Market=true;
             }
             else if(msg.SubType==AdminPlayerMoveControl.Ready&&!p.Committed&&channel==PeerExt.InteractiveChannel&&
-                AdminPlayerMoveControl.ReadReady(msg,out var ready,out var ok,out var pos,out var rot,out var final)&&ready==p.Token)
+                AdminPlayerMoveControl.ReadReady(msg,out var ready,out var ok,out var pos,out var rot,out var final,out var charts)&&ready==p.Token)
             {
                 if(!ok){FinishMove(p,AdminWorkbenchCode.Conflict,"Native source not ready; nothing moved.");return;}
                 if(peer.Ready||!peer.Interactive)return;
@@ -107,7 +108,7 @@ namespace SailwindCoop.WorldServer
                     if(final.BoatIndex!=peer.Directive.Boat||final.Generation!=peer.Directive.Generation||
                         final.HandoverId!=0||!CanPublishScopedVesselOrLegacy(s,peer.Directive.Boat))
                     {FinishMove(p,AdminWorkbenchCode.Conflict,"Current ship producer changed.");return;}
-                    p.Final=final;
+                    p.Final=final;p.BoundCharts=charts;
                 }
                 peer.Ready=true;peer.Local=pos;peer.Rotation=rot;
             }
@@ -143,7 +144,22 @@ namespace SailwindCoop.WorldServer
                     !Database.Vessels.TryGetValue(f.Vessel,out var vessel)||!CanUseFinalVesselPose(vessel,producer.NetId,p.Final))return false;
                 var expected=new HashSet<uint>(Database.Items.Values.Where(i=>HandoverCoordinator.IsLooseDeckItem(i,vessel)).Select(i=>i.ItemId));
                 var actual=p.Final.LiveItems??Array.Empty<DeckItemPoseDto>();
-                if(actual.Length!=actual.Select(i=>i.ItemId).Distinct().Count()||!expected.SetEquals(actual.Select(i=>i.ItemId)))return false;
+                // Native bound charts retain their stationary attachment. The
+                // source cut must still attest every exact canonical deck root,
+                // and the disjoint witness can never enter the dynamic overlay.
+                var covered=new HashSet<uint>();
+                foreach(var item in actual)if(item==null||!covered.Add(item.ItemId))return false;
+                foreach(var chart in p.BoundCharts)
+                {
+                    if(chart==null||!covered.Add(chart.ItemId)||!DeckChartWire.Native(chart.PrefabIndex)||
+                        !Database.Items.TryGetValue(chart.ItemId,out var row)||!HandoverCoordinator.IsLooseDeckItem(row,vessel)||
+                        OtherSubsystemOwnsEmbeddedPlacement(row)||
+                        !MatchesRetainedEmbeddedWall(row,new EmbeddedWallDeckRetention(chart.ItemId,chart.PrefabIndex,
+                            vessel.VesselId,chart.Revision,chart.LocalPos,chart.LocalRot,chart.Health,chart.Amount))||
+                        row.LastLoosePose.Matches(producer.Routing.BubbleId,producer.Routing.BubbleEpoch,producer.NetId,chart.Revision)&&
+                            row.LastLoosePose.SampleTick>p.Final.Tick)return false;
+                }
+                if(!expected.SetEquals(covered))return false;
                 foreach(var item in actual)
                     if(!Database.Items.TryGetValue(item.ItemId,out var record)||item.PrefabIndex!=record.PrefabIndex||
                         item.ItemRevision<record.ItemRevision||!IsFinite(item.LocalPos)||!IsFinite(item.LocalRot)||

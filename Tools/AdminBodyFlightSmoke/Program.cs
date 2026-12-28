@@ -50,6 +50,14 @@ internal static class Program
                 i.Operand is FieldReference f&&f.Name=="currentBoat")&&
                 M(embark,"LateUpdate").Body.Instructions.Any(i=>i.Operand is MethodReference r&&r.Name=="SyncToWalkCol"),
                 "native disembark can retain an old EmbarkBoat shadow frame");
+            var nativeItem=game.MainModule.GetType("ShipItem");var nativeProxy=game.MainModule.GetType("ItemRigidbody");
+            Check(Calls(M(nativeItem,"EnterBoat"),"ItemRigidbody","EnterBoat")&&
+                M(nativeItem,"EnterBoat").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="currentActualBoat")&&
+                M(nativeProxy,"EnterBoat").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="currentWalkCol")&&
+                M(nativeItem,"ExtraFixedUpdate").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="attached")&&
+                M(nativeProxy,"FixedUpdate").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="attached")&&
+                Calls(M(nativeProxy,"FixedUpdate"),"Rigidbody","set_isKinematic"),
+                "native attached item retains boat parent, exact walk proxy and kinematic physics rather than loose dynamic body");
         }
         foreach(bool oldFlag in new[]{false,true})
         {
@@ -121,6 +129,19 @@ internal static class Program
             Check(Calls(moveFrame,"CoopSessionContext","IsServerBoatFenced")&&Calls(moveFrame,"CoopSessionContext","SimulatesBoat")&&
                 Calls(moveFrame,"CoopSessionContext","DrivesRemoteBoat")&&Calls(moveFrame,"BoatTeleport","TryAdminDeckFrame"),
                 "combined movement requires an unfenced active native simulator or remote driver, not generation alone");
+            var itemSync=types.Single(t=>t.Name=="ItemSync");var boundChart=M(itemSync,"TryObserveAdminBoundChart");
+            Check(Calls(boundChart,"DeckChartWire","Native")&&Calls(boundChart,"ItemSync","TryObserveRetainedEmbeddedWall")&&
+                Calls(boundChart,"ItemSync","CanPublishRestoredWallPose")&&Calls(boundChart,"ClientItemLedger","TryGet")&&
+                Calls(boundChart,"ItemRigidbody","GetBody")&&Calls(boundChart,"SaveablePrefab","PrepareSaveData")&&
+                boundChart.Body.Instructions.Any(i=>i.Operand is TypeReference r&&r.Name=="ShipItemFoldable")&&
+                !Calls(boundChart,"ItemSync","SetPuppet")&&!Calls(boundChart,"Transform","SetPositionAndRotation"),
+                "bound chart cut requires native exact canonical static witness, never fake dynamic pose or puppet");
+            Check(Calls(M(client,"MoveSourceProved"),"ItemSync","AdminMoveBoundChartsStillCurrent")&&
+                Calls(M(client,"HoldMoveProducer"),"ItemSync","CaptureAdminMoveBoundCharts")&&
+                Calls(M(itemSync,"AdminMoveBoundChartsStillCurrent"),"ItemSync","TryObserveAdminBoundChart")&&
+                Calls(M(itemSync,"ReleaseAdminMoveDeckItems"),"ItemSync","ApplyHandoverDeckItems")&&
+                !M(itemSync,"ReleaseAdminMoveDeckItems").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="_items"),
+                "bound chart proof repeated on fixed frame, only explicitly held dynamic cargo released");
             var moveHold=M(client,"HoldMoveProducer");
             var finalAt=moveHold.Body.Instructions.ToList().FindIndex(i=>i.Operand is FieldReference f&&f.Name=="_moveFinal"&&i.OpCode.Code==Mono.Cecil.Cil.Code.Stfld);
             var applyAt=moveHold.Body.Instructions.ToList().FindIndex(i=>i.Operand is MethodReference r&&r.Name=="ApplyHandoverDeckItems");
