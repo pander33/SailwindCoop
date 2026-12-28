@@ -88,7 +88,8 @@ namespace SailwindCoop.Sync
         private void SmoothWind(float dt)
         {
             if (!_haveWindTarget) return;
-            _windT = Mathf.Min(1f, _windT + dt * Mathf.Max(1f, EnvHz));
+            float safeDt = AmbientSoundGuardMath.IsFinite(dt) && dt > 0f ? dt : 0f;
+            _windT = Mathf.Min(1f, _windT + safeDt * Mathf.Max(1f, EnvHz));
             global::Wind.currentWind = Vector3.Lerp(_windFrom, _windTo, _windT);
             global::Wind.currentBaseWind = Vector3.Lerp(_baseFrom, _baseTo, _windT);
             global::Wind.windRotation = Quaternion.Slerp(_rotFrom, _rotTo, _windT);
@@ -236,23 +237,36 @@ namespace SailwindCoop.Sync
             _snapshotTick = msg.Tick;
 
             // Wind: take over from the local simulation so it stops fighting us.
-            var wind = global::Wind.instance;
-            if (wind != null && wind.enabled)
+            if (AmbientSoundGuardMath.IsEnvWindSnapshotValid(
+                    msg.Wind.x, msg.Wind.y, msg.Wind.z,
+                    msg.BaseWind.x, msg.BaseWind.y, msg.BaseWind.z,
+                    msg.WindRot.x, msg.WindRot.y, msg.WindRot.z, msg.WindRot.w))
             {
-                wind.enabled = false;
-                _windDisabled = true;
+                var wind = global::Wind.instance;
+                if (wind != null && wind.enabled)
+                {
+                    wind.enabled = false;
+                    _windDisabled = true;
+                }
+                // The snapshot is a target reached over one snapshot interval (SmoothWind): set at once,
+                // the wind stepped four times a second, seen in the cloth, the flags and the sound.
+                // The first snapshot and a large turn (a load, a storm front) are taken at once.
+                Vector3 curWind = global::Wind.currentWind;
+                Vector3 curBase = global::Wind.currentBaseWind;
+                Quaternion curRot = global::Wind.windRotation;
+                bool curWindOk = AmbientSoundGuardMath.IsFinite3(curWind.x, curWind.y, curWind.z);
+                bool curBaseOk = AmbientSoundGuardMath.IsFinite3(curBase.x, curBase.y, curBase.z);
+                bool curRotOk = AmbientSoundGuardMath.IsFiniteQuat(curRot.x, curRot.y, curRot.z, curRot.w);
+                float angle = curWindOk ? Vector3.Angle(curWind, msg.Wind) : float.NaN;
+                bool snap = AmbientSoundGuardMath.ShouldSnapWind(
+                    _haveWindTarget, angle, WindSnapDegrees, curWindOk, curBaseOk, curRotOk);
+                _windFrom = curWindOk ? curWind : msg.Wind; _windTo = msg.Wind;
+                _baseFrom = curBaseOk ? curBase : msg.BaseWind; _baseTo = msg.BaseWind;
+                _rotFrom = curRotOk ? curRot : msg.WindRot; _rotTo = msg.WindRot;
+                _windT = snap ? 1f : 0f;
+                _haveWindTarget = true;
+                if (snap) SmoothWind(0f);
             }
-            // The snapshot is a target reached over one snapshot interval (SmoothWind): set at once,
-            // the wind stepped four times a second, seen in the cloth, the flags and the sound.
-            // The first snapshot and a large turn (a load, a storm front) are taken at once.
-            bool snap = !_haveWindTarget ||
-                        Vector3.Angle(global::Wind.currentWind, msg.Wind) > WindSnapDegrees;
-            _windFrom = global::Wind.currentWind; _windTo = msg.Wind;
-            _baseFrom = global::Wind.currentBaseWind; _baseTo = msg.BaseWind;
-            _rotFrom = global::Wind.windRotation; _rotTo = msg.WindRot;
-            _windT = snap ? 1f : 0f;
-            _haveWindTarget = true;
-            if (snap) SmoothWind(0f);
 
             // Time / sun: re-anchor until the first WorldClockState; after it the server owns sun time and day.
             if (!_hasDedicatedWorldClock)

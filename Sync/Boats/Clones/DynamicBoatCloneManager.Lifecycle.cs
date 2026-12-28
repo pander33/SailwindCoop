@@ -477,6 +477,7 @@ namespace SailwindCoop.Sync
             if (dropHeld) DropHeldItemsForVessel(body, walkCol, forceDisembarkAll, notifyNetwork);
 
             Transform worldParent = Refs.shiftingWorld;
+            bool resetAudioMixers = false;
             if (body != null || walkCol != null)
             {
                 EvacuateItemsUnderTransform(body, worldParent);
@@ -485,6 +486,7 @@ namespace SailwindCoop.Sync
                 {
                     GameState.inBed = null;
                     GameState.sleeping = false;
+                    resetAudioMixers = true;
                 }
                 if (body != null)
                 {
@@ -496,6 +498,7 @@ namespace SailwindCoop.Sync
             {
                 GameState.inBed = null;
                 GameState.sleeping = false;
+                resetAudioMixers = true;
             }
 
             CharacterController cc = Refs.charController != null
@@ -535,6 +538,11 @@ namespace SailwindCoop.Sync
                     }
                     PlayerEmbarkGuard.SyncAfterScriptedDisembark(emb);
                     GameState.currentBoat = null;
+                    if (GameState.indoors)
+                    {
+                        GameState.indoors = false;
+                        resetAudioMixers = true;
+                    }
                     if (obsTr != null && obsTr.parent != worldParent)
                         obsTr.SetParent(worldParent, true);
                     if (ccTr != null && ccTr.parent != worldParent)
@@ -566,6 +574,9 @@ namespace SailwindCoop.Sync
                 // references pointing at the removed vessel without disembarking them.
                 PlayerEmbarkGuard.OnVesselRemoved(emb, body, walkCol);
             }
+
+            if (resetAudioMixers)
+                WindSoundPatches.ResetAudioMixersIfIdle();
         }
 
         private static void EvacuateItemsUnderTransform(Transform root, Transform worldParent)
@@ -642,11 +653,13 @@ namespace SailwindCoop.Sync
             }
             if (entry.WalkCol != null)
             {
+                WindSoundPatches.ReleaseWinchAudioUnder(entry.WalkCol.transform);
                 entry.WalkCol.SetActive(false);
                 UnityEngine.Object.Destroy(entry.WalkCol);
             }
             if (entry.Body != null)
             {
+                WindSoundPatches.ReleaseWinchAudioUnder(entry.Body.transform);
                 entry.Body.SetActive(false);
                 UnityEngine.Object.Destroy(entry.Body);
             }

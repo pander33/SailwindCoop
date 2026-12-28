@@ -136,6 +136,7 @@
     <Compile Include="..\..\Sync\Players\AvatarEmoteMath.cs" Link="AvatarEmoteMath.cs" />
     <Compile Include="..\..\Sync\Players\AvatarActionOverlays.cs" Link="AvatarActionOverlays.cs" />
     <Compile Include="..\..\Sync\World\AudioOcclusionMath.cs" Link="AudioOcclusionMath.cs" />
+    <Compile Include="..\..\Sync\World\AmbientSoundGuardMath.cs" Link="AmbientSoundGuardMath.cs" />
     <Compile Include="..\..\Sync\Items\ItemCatchGeometry.cs" Link="ItemCatchGeometry.cs" />
     <Compile Include="..\..\Sync\Items\ItemStreamPolicy.cs" Link="ItemStreamPolicy.cs" />
     <Compile Include="..\..\Sync\Boats\ControlStreamPolicy.cs" Link="ControlStreamPolicy.cs" />

@@ -1890,6 +1890,7 @@ namespace SailwindCoop.Runtime
             GameState.sleeping = GameState.eyesFullyClosed = GameState.justWokeUp = GameState.sleepingInTavern = GameState.waitingForShift = false;
             GameState.currentBoat = GameState.lastBoat = GameState.lastOwnedBoat = null;
             GameState.indoors = GameState.onRatlines = GameState.clickedRatlines = GameState.holdingSunCompass = false;
+            WindSoundPatches.ResetAudioMixersIfIdle();
             GameState.currentShipyard = null; GameState.shipyardUpdatingOrder = false;
             GameState.lastVisitedPort = null; GameState.currentHouse = null;
             GameState.inPortMissionList = GameState.wasInSettingsMenu = false;

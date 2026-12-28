@@ -860,6 +860,7 @@ namespace SailwindCoop.Runtime
             _adminBody?.Tick();
             _adminObservation?.Tick();
             BetterFishingCompat.Tick();
+            WindSoundPatches.Tick();
             // Both of these can fail every single frame (a null _menuUI after a failed Awake), so
             // they are throttled like every other repeating site — an unthrottled per-frame stack trace
             // is the sustained disk I/O this containment exists to avoid.
@@ -1304,6 +1305,7 @@ namespace SailwindCoop.Runtime
 #endif
             SteamLink.Shutdown();
             FurstMateCompat.Unpatch();
+            WindSoundPatches.Shutdown();
             _harmony?.UnpatchSelf();
 #if !THUNDERSTORE
             ModSync.FlushPendingUpdatesOnExit();
