@@ -117,6 +117,10 @@ internal static class Program
                 Calls(moveRetry,"DedicatedClientSession","MoveSettlementContext")&&
                 Calls(M(client,"MoveArrivalProved"),"DedicatedClientSession","MoveSettlementContext"),
                 "late combined move reproof cannot relocate an already sailing hull and keeps exact current settlement context");
+            var moveFrame=M(client,"MoveKnownHull");
+            Check(Calls(moveFrame,"CoopSessionContext","IsServerBoatFenced")&&Calls(moveFrame,"CoopSessionContext","SimulatesBoat")&&
+                Calls(moveFrame,"CoopSessionContext","DrivesRemoteBoat")&&Calls(moveFrame,"BoatTeleport","TryAdminDeckFrame"),
+                "combined movement requires an unfenced active native simulator or remote driver, not generation alone");
             var moveHold=M(client,"HoldMoveProducer");
             var finalAt=moveHold.Body.Instructions.ToList().FindIndex(i=>i.Operand is FieldReference f&&f.Name=="_moveFinal"&&i.OpCode.Code==Mono.Cecil.Cil.Code.Stfld);
             var applyAt=moveHold.Body.Instructions.ToList().FindIndex(i=>i.Operand is MethodReference r&&r.Name=="ApplyHandoverDeckItems");
