@@ -632,6 +632,18 @@ namespace SailwindCoop.WorldServer
                                             targetNode.Anomalies.Contains("depth_overflow") ||
                                             targetNode.Anomalies.Contains("missing_vessel");
                 if (anyMission && !(forceMission && hasStructuralAnomaly)) blocked.Add("mission");
+                for (int i = 0; i < subtree.Count; i++)
+                {
+                    uint tid = subtree[i];
+                    if (db.IsNativeLampSocketEndpoint(tid) ||
+                        (host != null && host.BlocksPendingNativeLampEndpoint(tid)) ||
+                        (db.Items.TryGetValue(tid, out var ti) && ti != null &&
+                         (ti.NativeWall.HasValue || ti.NativeSocket != NativeSocketKind.None)))
+                    {
+                        blocked.Add("nativeFixture");
+                        break;
+                    }
+                }
                 if (hasCycle || depthOverflow)
                 {
                     bool hasRepairableBroken = targetNode.Anomalies.Contains("missing_parent") ||

@@ -338,6 +338,8 @@ internal static partial class Program
         Test("Herald scroll presentation: mixed capabilities and handover", () => TestHeraldScrollPresentation(tempRoot, true));
         Test("Dedicated World Content starter belt issuance/replay/capacity", () => TestWorldContentStarterBelt(tempRoot));
         Test("Dedicated built-in Co-op Guide belt grant, replay and full-belt retry", () => TestCoopGuideBeltGrant(tempRoot));
+        Test("Admin reset-player reissues the Co-op Guide and starter scrolls", () => TestResetPlayerReissuesStarterScrolls(tempRoot));
+        Test("Player reset and AdminPlayerPurge cleanup parity (scrolls, rental, fixtures, freight, credit, compat)", () => TestPlayerResetAndPurgeCleanupParity(tempRoot));
         Test("Dedicated vessel item fixture, authoritative scope and restart", () => TestVesselItemFixture(tempRoot));
         Test("Dedicated cargo quote, settlement and durable restart receipt", () => TestCargoCheckoutRoute(tempRoot));
         Test("Dedicated Gold Rock cart withdrawal reaches both nearby observers", () => TestCargoCarrierWithdrawalFanout(tempRoot));

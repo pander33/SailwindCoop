@@ -27,6 +27,9 @@ namespace SailwindCoop.WorldServer
                 !bubble.MemberNetIds.Contains(sender.NetId) ||
                 (!worldContent && !Array.Exists(ModCompat.GetPinnedModApisSnapshot(), ModConsumable.IsCompatible)))
                 result = new ModConsumable.Reply { Id = request.Id, Reason = "World or item catalog is not ready." };
+            else if (worldContent && request.Op == ModConsumable.RecoverHeraldScroll)
+                result = Economy.RecoverHeraldScroll(sender.PlayerId, _worldContent, modId, request,
+                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             else if (request.Op == 2 && Database.Items.TryGetValue(request.SourceId, out var item) &&
                 !IsItemInBubbleScope(item, bubble))
                 result = new ModConsumable.Reply { Id = request.Id, Reason = "The box is outside your area." };
@@ -43,7 +46,15 @@ namespace SailwindCoop.WorldServer
                 new ModPacketReliableMsg { RoutingTarget = ModRoutingTarget.ToSpecificPlayer, PeerNetId = 1u,
                     ModId = modId, MessageId = ModConsumable.ResponseId,
                     Payload = ModConsumable.Encode(result) });
-            if (!applied || !result.Success) return;
+            if (!result.Success) return;
+            if (request.Op == ModConsumable.RecoverHeraldScroll)
+            {
+                // Private belt items are only published to the bubble on withdrawal.
+                _transport.SendToPeer(sender.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                    BuildOwnershipMessage(Database.Items[result.GrantedId]));
+                return;
+            }
+            if (!applied) return;
 
             if (request.Op == 1) BroadcastWalletStateToCrew(sender.PlayerId);
             ItemRecord grant = result.GrantedId != 0 ? Database.Items[result.GrantedId] : null;

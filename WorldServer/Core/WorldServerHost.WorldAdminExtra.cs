@@ -1055,6 +1055,8 @@ namespace SailwindCoop.WorldServer
             {
                 disbandsCrew = crew.MemberPlayerIds.All(m => m == playerId);
             }
+            if (RentalWal.HasActiveLease(db, playerId, disbandsCrew && crew != null ? crew.CrewId : Guid.Empty))
+                blocked.Add("activeRental");
 
             var purgeVessels = new List<Guid>();
             var unclaimVessels = new List<Guid>();
@@ -1229,10 +1231,10 @@ namespace SailwindCoop.WorldServer
             if (string.IsNullOrWhiteSpace(Field(req, "backupId"))) return AdminError("backupRequired");
             if (host == null) return new Row { ["ready"] = true };
 
-            var purgedBoats = new List<ushort>();
+            var purgedVesselRefs = new List<KeyValuePair<Guid, ushort>>();
             for (int i = 0; i < purgeVessels.Count; i++)
                 if (db.Vessels.TryGetValue(purgeVessels[i], out VesselRecord pv) && pv != null)
-                    purgedBoats.Add(pv.BoatIndex);
+                    purgedVesselRefs.Add(new KeyValuePair<Guid, ushort>(pv.VesselId, pv.BoatIndex));
 
             long purgeNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             host.Economy.CommitAdminPlayerPurge(op, purgeFp, purgeNowMs, playerId, purgeVessels, unclaimVessels, tombstoneList);
@@ -1240,14 +1242,18 @@ namespace SailwindCoop.WorldServer
             host.ModApi?.PruneOrphanedState(db);
             if (host.ModCompat != null)
             {
-                if (purgedBoats.Count > 0)
+                if (purgedVesselRefs.Count > 0)
                 {
-                    for (int i = 0; i < purgedBoats.Count; i++)
-                        host.ModCompat.PruneDeletedEntities(purgedBoats[i], i == 0 ? tombstoneList : null);
+                    for (int i = 0; i < purgedVesselRefs.Count; i++)
+                        host.ModCompat.PruneDeletedEntities(
+                            purgedVesselRefs[i].Value,
+                            i == 0 ? tombstoneList : null,
+                            purgedVesselRefs[i].Key,
+                            i == 0 ? playerId : Guid.Empty);
                 }
-                else if (tombstoneList.Count > 0)
+                else
                 {
-                    host.ModCompat.PruneDeletedEntities(0, tombstoneList);
+                    host.ModCompat.PruneDeletedEntities(0, tombstoneList, Guid.Empty, playerId);
                 }
             }
 

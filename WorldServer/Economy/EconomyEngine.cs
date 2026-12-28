@@ -539,6 +539,7 @@ namespace SailwindCoop.WorldServer
             AdminSpawnBatch = 60,
             AdminNativeVesselSpawn = 61,
             AdminQuarantine = 62,
+            ReplaceHeraldScroll = 63,
         }
 
         private void AdvanceOp(ulong opId)

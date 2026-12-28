@@ -78,6 +78,45 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        private void PurgeCreditLedgerForReset(Guid playerId, HashSet<uint> removedItemIds)
+        {
+            if (!_db.Sidecars.ContainsKey(CreditLedgerKey)) return;
+            var current = ReadCreditLedger();
+            if (current.Count == 0) return;
+            SortedDictionary<uint, CargoCreditDebt> kept = null;
+            foreach (var kv in current)
+            {
+                bool drop = (playerId != Guid.Empty && kv.Value.Owner == playerId) ||
+                            (removedItemIds != null && removedItemIds.Contains(kv.Key));
+                if (drop)
+                {
+                    if (kept == null)
+                    {
+                        kept = new SortedDictionary<uint, CargoCreditDebt>();
+                        foreach (var prior in current)
+                        {
+                            if (prior.Key == kv.Key) break;
+                            kept.Add(prior.Key, prior.Value);
+                        }
+                    }
+                    continue;
+                }
+                kept?.Add(kv.Key, kv.Value);
+            }
+            if (kept == null) return;
+            if (kept.Count == 0)
+            {
+                _db.Sidecars.Remove(CreditLedgerKey);
+                _creditCacheBlob = null;
+                _creditCache = null;
+                return;
+            }
+            byte[] encoded = EncodeCreditLedger(kept);
+            _db.Sidecars[CreditLedgerKey] = encoded;
+            _creditCacheBlob = encoded;
+            _creditCache = kept;
+        }
+
         private static bool TryBorrow(CargoTradeCatalog catalog, CargoPlan plan, PlayerRecord player,
             SortedDictionary<uint, CargoCreditDebt> loans, int price, out string detail)
         {

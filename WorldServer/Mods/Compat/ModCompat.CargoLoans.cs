@@ -93,11 +93,25 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        private int PruneLoanBook(HashSet<int> ids)
+        private int PruneLoanBook(HashSet<int> ids, Guid ownerPlayerId = default(Guid))
         {
             int removed = 0;
-            if (ids == null || _loanRevision == ulong.MaxValue) return removed;
-            foreach (int id in ids) if (_loans.Remove(id)) removed++;
+            if (_loanRevision == ulong.MaxValue || ((ids == null || ids.Count == 0) && ownerPlayerId == Guid.Empty)) return removed;
+            if (ids != null)
+                foreach (int id in ids)
+                    if (_loans.Remove(id)) removed++;
+            if (ownerPlayerId != Guid.Empty)
+            {
+                List<int> ownedIds = null;
+                foreach (var kv in _loans)
+                    if (kv.Value.Owner == ownerPlayerId)
+                        (ownedIds ?? (ownedIds = new List<int>())).Add(kv.Key);
+                if (ownedIds != null)
+                {
+                    for (int i = 0; i < ownedIds.Count; i++)
+                        if (_loans.Remove(ownedIds[i])) removed++;
+                }
+            }
             if (removed > 0) { _loanRevision++; SaveLoanBook(); }
             return removed;
         }

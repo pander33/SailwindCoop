@@ -645,6 +645,32 @@ namespace SailwindCoop.WorldServer
                     IsWorldHost = id => id != Guid.Empty && id == EmbeddedOwnerPlayerId,
                 };
                 ModApi.MatchesActiveSchema = ModCompat.MatchesActiveSchema;
+                if (Economy.ReplayedEntityPrunes.Count > 0)
+                {
+                    for (int i = 0; i < Economy.ReplayedEntityPrunes.Count; i++)
+                    {
+                        var prune = Economy.ReplayedEntityPrunes[i];
+                        int vesselCount = Math.Max(prune.BoatIndices?.Count ?? 0, prune.VesselIds?.Count ?? 0);
+                        if (vesselCount > 0)
+                        {
+                            for (int vi = 0; vi < vesselCount; vi++)
+                            {
+                                ushort boatIdx = prune.BoatIndices != null && vi < prune.BoatIndices.Count ? prune.BoatIndices[vi] : (ushort)0;
+                                Guid vesselId = prune.VesselIds != null && vi < prune.VesselIds.Count ? prune.VesselIds[vi] : Guid.Empty;
+                                ModCompat.PruneDeletedEntities(
+                                    boatIdx,
+                                    vi == 0 ? prune.ItemIds : null,
+                                    vesselId,
+                                    vi == 0 ? prune.PlayerId : Guid.Empty);
+                            }
+                        }
+                        else
+                        {
+                            ModCompat.PruneDeletedEntities(0, prune.ItemIds, Guid.Empty, prune.PlayerId);
+                        }
+                    }
+                    Economy.ReplayedEntityPrunes.Clear();
+                }
                 ModCompat.ReportStableScopeWarnings();
                 if (!offlineMaintenanceMode && Config.AtomicNativeShipyard &&
                     (!ModCompat.SupportsVanillaWarehouseStockFence || Config.AuthoritativeCargoTrade || Config.OwnerBoundFinancedCargo))

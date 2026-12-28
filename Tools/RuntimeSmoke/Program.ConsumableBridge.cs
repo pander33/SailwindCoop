@@ -430,10 +430,14 @@ internal static partial class Program
                        Calls(route, "HandleConsumablePacket", "ModConsumable", "TryReadWorldContent") &&
                        Calls("ItemSync", "IsConsumableItem", route, "IsWorldContentItem"),
                     "world content needs an authorized layout, per-mod negotiation and a real item projection");
-                Assert(Calls(route, "TryRequestConsumable", "DedicatedClientSession", "Send") &&
+                Assert(Calls(route, "TryRequestConsumable", route, "SendConsumableRequest") &&
+                       Calls(route, "SendConsumableRequest", "DedicatedClientSession", "Send") &&
                        Calls(route, "FinishConsumable", "ItemSync", "ApplyConsumableReceipt") &&
                        Calls(route, "TryBindConsumable", "ItemSync", "TryBindConsumable"),
                     "missing server request or client receipt integration");
+                Assert(Calls(route, "TryRecoverHeraldScroll", route, "SendConsumableRequest") &&
+                       Calls("ItemSync", "QueueHeraldBeltGrant", "ItemSync", "RepairColdBootstrapBelt"),
+                    "Herald recovery needs a server request and native belt projection");
                 Assert(Calls("ItemSync", "ApplyConsumableReceipt", "ItemSync", "RemoveConsumedProjection") &&
                        Calls("ItemSync", "TryBindConsumable", "ItemSync", "TrackConsumable"),
                     "native grant/consume path is disconnected");
