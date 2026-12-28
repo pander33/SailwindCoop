@@ -176,10 +176,40 @@ namespace SailwindCoop.ModApi
             return coop != null && coop.Items != null && coop.Items.TryBindConsumable(granted, item, _bindPrefab);
         }
 
+        internal static bool CanRecoverHeraldScroll(out int prefab)
+        {
+            prefab = 0;
+            if (!IsWorldContentReady(ModConsumable.HeraldContentGuid)) return false;
+            foreach (var pair in ContentSlots)
+            {
+                var slot = pair.Value;
+                if (slot.Owner.CanRecoverHerald && slot.IsBox && slot.Unit == pair.Key && slot.Capacity == 1 &&
+                    WorldContentSlotPolicy.IsHeraldGroundScrollProduct(slot.Owner.Handle.ModGuid, slot.ProductKey))
+                {
+                    prefab = pair.Key;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        internal static bool TryRecoverHeraldScroll(Action<string> notify)
+        {
+            if (!CanRecoverHeraldScroll(out int prefab)) return false;
+            var request = new ModConsumable.Request { Id = Guid.NewGuid(), Op = ModConsumable.RecoverHeraldScroll,
+                PrefabIndex = prefab, ExpectedAmount = 1 };
+            return SendConsumableRequest(ContentSlots[prefab].Owner.Handle.ModId, request, prefab,
+                (success, id, slot, reason) =>
+                {
+                    if (!success) notify(reason);
+                    else CoopBehaviour.Instance?.Items?.QueueHeraldBeltGrant(id, prefab, slot, notify);
+                });
+        }
+
         internal static bool TryRequestConsumable(string guid, string requestId, byte op, uint sourceId,
             int prefab, int amount, string offer, Action<bool, uint, int, string> callback)
         {
-            if (callback == null || _consumable != null || _bindGrant != 0 || !IsConsumableSessionReady(guid) ||
+            if (callback == null || !IsConsumableSessionReady(guid) ||
                 !Guid.TryParse(requestId, out Guid id) || SubmittedSupplyActions.Contains(id)) return false;
             var request = new ModConsumable.Request { Id = id, Op = op, SourceId = sourceId,
                 PrefabIndex = prefab, ExpectedAmount = amount, OfferKey = offer ?? "" };
@@ -191,18 +221,24 @@ namespace SailwindCoop.ModApi
                 grantPrefab = op == 2 ? prefab + ModConsumable.FirstUnit - ModConsumable.FirstBox : prefab;
             }
             else if (!ResolveWorldContent(owner.ModId, request, out grantPrefab)) return false;
+            return SendConsumableRequest(owner.ModId, request, grantPrefab, callback);
+        }
+
+        private static bool SendConsumableRequest(uint modId, ModConsumable.Request request, int grantPrefab,
+            Action<bool, uint, int, string> callback)
+        {
             var coop = CoopBehaviour.Instance;
-            if (coop == null || coop.WorldGameplayPaused) return false;
-            var action = new ConsumableAction { Request = request, ModId = owner.ModId, GrantPrefab = grantPrefab,
+            if (coop == null || coop.WorldGameplayPaused || _consumable != null || _bindGrant != 0) return false;
+            var action = new ConsumableAction { Request = request, ModId = modId, GrantPrefab = grantPrefab,
                 Completed = callback, Deadline = SafeRealtime() + 15f };
             var envelope = new ModPacketReliableMsg
             {
-                ModId = owner.ModId, MessageId = ModConsumable.RequestId, PeerNetId = CurrentLocalNetId(),
+                ModId = modId, MessageId = ModConsumable.RequestId, PeerNetId = CurrentLocalNetId(),
                 RoutingTarget = ModRoutingTarget.ToWorldServer, Payload = ModConsumable.Encode(request)
             };
 
             _consumable = action;
-            SubmittedSupplyActions.Add(id);
+            SubmittedSupplyActions.Add(request.Id);
             try
             {
                 coop.Dedicated.Send(envelope, DeliveryMethod.ReliableOrdered);
@@ -228,6 +264,14 @@ namespace SailwindCoop.ModApi
             var pending = _consumable;
             if (pending == null || pending.ModId != modId || reply == null || pending.Request.Id != reply.Id) return;
             var request = pending.Request;
+            if (request.Op == ModConsumable.RecoverHeraldScroll)
+            {
+                if (reply.Success && (reply.GrantedId == 0 || reply.Remaining >= 5)) return;
+                _consumable = null;
+                // A belt grant is projected by ItemSync, never handed to a mod for hand binding.
+                pending.Completed(reply.Success, reply.GrantedId, reply.Remaining, reply.Reason);
+                return;
+            }
             if (reply.Success && ((request.Op == 3) != (reply.GrantedId == 0) ||
                 reply.Remaining != (request.Op == 1 ? request.ExpectedAmount : request.ExpectedAmount - 1))) return;
             _consumable = null;

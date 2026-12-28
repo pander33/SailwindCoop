@@ -1385,7 +1385,8 @@ namespace SailwindCoop.WorldServer
                     break;
                 }
                 case CrewMutationSubOp.WorldContentStarterBelt:
-                    ReplayWorldContentStarterBelt(br);
+                case CrewMutationSubOp.ReplaceHeraldScroll:
+                    ReplayWorldContentStarterBelt(br, subOp == CrewMutationSubOp.ReplaceHeraldScroll);
                     break;
                 case CrewMutationSubOp.GrantCoopGuideBelt:
                     ReplayGrantCoopGuideBelt(br);

@@ -25,6 +25,10 @@ in a free belt slot (if your belt is full on join, free a slot and rejoin, or re
 under **Escape -> Co-op -> Help**). Scroll the mouse wheel to turn pages, right-click to roll or
 unroll the scroll, and middle-click while open to open this full guide in your browser.
 
+If you lose your **HeraldChat** scroll, free a belt slot and choose **Escape -> Co-op -> Recover Herald Scroll**.
+This option appears in worlds that support recovery and issue the scroll as a starter item.
+You can request a replacement only when you have no Herald Scroll in your hand or on your belt.
+
 **Before joining another team:** finish any solo deliveries you want to keep. Joining another team
 cancels your solo missions and removes their mission cargo.
 
