@@ -56,6 +56,32 @@ internal static partial class Program
             Assert(admin.Routing.RealPos==ap&&target.Routing.RealPos==bp&&third.Routing.RealPos==cp,"preview and apply do not move anyone");
             return (p.op,d);
         }
+        // Combined flight/teleport handoff: a normal chosen landing survives,
+        // pending flight and native relocation cannot own the body concurrently.
+        (Guid op,AdminWorkbenchReply prep) FlightPreview(){
+            Guid op=AdminWorkbenchWire.NewOperationId(run);
+            return(op,Request(91,AdminWorkbenchPhase.Prepare,AdminFreeBodyFlightWire.Fly,op,payload:AdminBodyFlightWire.Point(admin.Routing.RealPos)));
+        }
+        var flight=FlightPreview();
+        var staleTravel=Prepare(target.PlayerId);
+        Assert(flight.prep.Code==AdminWorkbenchCode.Prepared&&staleTravel.prep.Code==AdminWorkbenchCode.Prepared,"independent previews do not acquire native control");
+        Assert(Request(91,AdminWorkbenchPhase.Apply,AdminFreeBodyFlightWire.Fly,flight.op,flight.prep.PreviewId).Code==AdminWorkbenchCode.Applied,"flight acquired");
+        Assert(Prepare(target.PlayerId).prep.Code==AdminWorkbenchCode.Conflict&&
+            Request(91,AdminWorkbenchPhase.Apply,AdminPlayerTeleportWire.Action,staleTravel.op,staleTravel.prep.PreviewId).Code==AdminWorkbenchCode.Conflict,
+            "active or settling character flight blocks direct teleport, including stale travel preview");
+        var chosen=ap+Vector3.right;Pose(admin,chosen);
+        SendModWireMsg(host,91,AdminFreeBodyFlightWire.Support(flight.op,admin.SessionId,admin.PlayerPoseEpoch,admin.LastPlayerPoseSequence,0,true));
+        Assert(admin.AdminFreeBodyFlight==null&&admin.Routing.RealPos==chosen&&host.Database.Players[admin.PlayerId].SupportPos==chosen,
+            "Home settles at chosen support, not departure");
+        ap=chosen;
+        var staleFlight=FlightPreview();Assert(staleFlight.prep.Code==AdminWorkbenchCode.Prepared,"flight preview after touchdown");
+        var travelWhileBlockingFlight=Start();
+        Assert(FlightPreview().prep.Code==AdminWorkbenchCode.Conflict&&
+            Request(91,AdminWorkbenchPhase.Apply,AdminFreeBodyFlightWire.Fly,staleFlight.op,staleFlight.prep.PreviewId).Code==AdminWorkbenchCode.Conflict,
+            "native travel phase rejects new or previously previewed flight");
+        SendModWireMsg(host,91,AdminPlayerTeleportWire.Ack(travelWhileBlockingFlight.move.Token,false,Vector3.zero));
+        Assert(!admin.AdminDirectTeleportPending&&FlightPreview().prep.Code==AdminWorkbenchCode.Prepared&&admin.Routing.RealPos==chosen,
+            "native refusal returns chosen support and releases flight interlock");
         // Explicit direct action has no automatic pier fallback, does not
         // change normal vessel join eligibility and cannot name an unloaded pose.
         Pose(target,bp+new Vector3(100,0,0));

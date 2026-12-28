@@ -69,7 +69,24 @@ internal static partial class Program
         vessel.PrivateControls=false;
         var record=host.Database.Players[admin.PlayerId];
         Vector3 near=local+Vector3.right*2f;
+        Guid flightOp=AdminWorkbenchWire.NewOperationId(run);
+        var flightPreview=Request(91,AdminWorkbenchPhase.Prepare,AdminFreeBodyFlightWire.Fly,flightOp,payload:AdminBodyFlightWire.Point(admin.Routing.RealPos));
+        Assert(flightPreview.Code==AdminWorkbenchCode.Prepared,"flight preview before deck travel");
+        var deckPreview=Prepare();Assert(deckPreview.prep.Code==AdminWorkbenchCode.Prepared,"deck preview before flight");
+        Assert(Request(91,AdminWorkbenchPhase.Apply,AdminFreeBodyFlightWire.Fly,flightOp,flightPreview.PreviewId).Code==AdminWorkbenchCode.Applied,"flight starts");
+        Assert(Prepare().prep.Code==AdminWorkbenchCode.Conflict&&
+            Request(91,AdminWorkbenchPhase.Apply,AdminDeckTeleportWire.Action,deckPreview.op,deckPreview.prep.PreviewId).Code==AdminWorkbenchCode.Conflict,
+            "flight owns native body until chosen landing proof; deck prepare/stale apply blocked");
+        Pose(admin,ap);
+        SendModWireMsg(host,91,AdminFreeBodyFlightWire.Support(flightOp,admin.SessionId,admin.PlayerPoseEpoch,admin.LastPlayerPoseSequence,0,true));
+        Assert(admin.AdminFreeBodyFlight==null&&record.SupportPos==ap,"actual chosen landing releases flight protection");
+        flightOp=AdminWorkbenchWire.NewOperationId(run);
+        flightPreview=Request(91,AdminWorkbenchPhase.Prepare,AdminFreeBodyFlightWire.Fly,flightOp,payload:AdminBodyFlightWire.Point(ap));
+        Assert(flightPreview.Code==AdminWorkbenchCode.Prepared,"ready to fly after landing");
         var refused=Start();
+        Assert(Request(91,AdminWorkbenchPhase.Prepare,AdminFreeBodyFlightWire.Noclip,AdminWorkbenchWire.NewOperationId(run)).Code==AdminWorkbenchCode.Conflict&&
+            Request(91,AdminWorkbenchPhase.Apply,AdminFreeBodyFlightWire.Fly,flightOp,flightPreview.PreviewId).Code==AdminWorkbenchCode.Conflict,
+            "pending deck teleport blocks both new noclip preview and stale flight apply");
         var wire=AdminDeckTeleportWire.PackDirective(refused.move);
         for(int i=0;i<wire.Payload.Length;i++)Assert(!AdminDeckTeleportWire.ReadDirective(new WorldAdminEnvelopeMsg{SubType=wire.SubType,Payload=wire.Payload.Take(i).ToArray()},out _),"truncated directive "+i);
         var ack=AdminDeckTeleportWire.Ack(refused.move.Token,true,near,Quaternion.identity);
