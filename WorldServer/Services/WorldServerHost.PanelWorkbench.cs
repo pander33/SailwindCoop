@@ -67,6 +67,7 @@ namespace SailwindCoop.WorldServer
             caps.Add("workbench.receipts.v1");
             if(PanelInspectWorld(out _))caps.Add("workbench.inspect.v2");
             caps.Add("workbench.notice.v2");
+            caps.Add("workbench.give-boat.v1");
         }
 
         private void EnsurePanelWorkbenchRun()
@@ -208,6 +209,7 @@ namespace SailwindCoop.WorldServer
                     if (!PanelFields(request)) return PanelWorkbenchError("invalid");
                     lock (WalTx.SyncRoot) return PanelWorkbenchAvailable ? PanelWorkbenchStatus() : PanelWorkbenchError("busy");
                 case "list":
+                    if (PanelText(request, "action", out string giftCatalogAction) && giftCatalogAction == "give-boat-catalog") return PanelGiftCatalog(request);
                     if (!PanelText(request, "action", out string action) || !PanelPage(request, out int offset, out int limit))
                         return PanelWorkbenchError("invalid");
                     if (action == "audit" && PanelFields(request, "action", "offset", "limit"))
@@ -224,8 +226,8 @@ namespace SailwindCoop.WorldServer
                     if (!PanelFields(request, "runId", "operationId") || !PanelGuid(request, "runId", out Guid run) ||
                         !PanelGuid(request, "operationId", out Guid op)) return PanelWorkbenchError("invalid");
                     if (run != _panelWorkbenchRun || !_panelWorkbenchOperations.TryGetValue(op, out var prepared))
-                        return PanelMutationReply(op, AdminWorkbenchCode.Unknown, "Session receipt unavailable; inspect the world. Do not retry an uncertain operation.");
-                    if (prepared.Terminal != null) return new Row(prepared.Terminal);
+                        return PanelGiftReceipt(run,op) ?? PanelMutationReply(op, AdminWorkbenchCode.Unknown, "Session receipt unavailable; inspect the world. Do not retry an uncertain operation.");
+                    if (prepared.Terminal != null) return prepared.Action=="give-boat" ? PanelGiftReceipt(run,op) ?? new Row(prepared.Terminal) : new Row(prepared.Terminal);
                     return PanelMutationReply(op, now >= prepared.ExpiresAt ? AdminWorkbenchCode.Expired : AdminWorkbenchCode.Pending,
                         "Preview only; no action confirmed.");
                 default:
@@ -349,6 +351,7 @@ namespace SailwindCoop.WorldServer
             if (!PanelGuid(request, "runId", out Guid run) || !PanelGuid(request, "operationId", out Guid operation) ||
                 !PanelText(request, "action", out string action)) return PanelWorkbenchError("invalid");
             if (run != _panelWorkbenchRun) return PanelWorkbenchError(preview ? "conflict" : "unknown", "The world workbench run changed.");
+            if(action=="give-boat")return RunPanelGiftMutation(request,preview,now,run,operation);
             string[] keys;
             byte[] payload;
             string confirm;

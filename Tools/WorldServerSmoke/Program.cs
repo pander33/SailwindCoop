@@ -960,6 +960,7 @@ internal static partial class Program
             Test("Admin workbench A4 pending trade and fallback", () => TestAdminRosterPendingTradeAndFallback(tempRoot));
             Test("Admin workbench A4 native vessel WorldPack", () => TestAdminWorkbenchNativeSpawnWorldPack(tempRoot));
             Test("Admin workbench A4 players & vessels", () => TestAdminWorkbenchPlayersVessels(tempRoot));
+            Test("Admin Give boat signed recipient, panel and durable receipt", () => TestAdminGiveBoat(tempRoot));
             Test("Admin support malformed codec rejects all bad text and truncation", TestAdminSupportMalformedCodec);
             Test("Admin support technical receipt without new audit history", () => TestAdminSupportReceiptWithoutAudit(tempRoot));
             Test("Admin support expired idle game notice", () => TestAdminSupportIdleExpiry(tempRoot));

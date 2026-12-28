@@ -33,6 +33,7 @@ namespace SailwindCoop.Runtime
             ResetAdminDirectTeleport();
             ResetAdminDeckTeleport();
             ResetItemTemplates();
+            ResetGiveVesselWitness();
         }
 
         internal bool SendWorkbenchEnvelope(WorldAdminEnvelopeMsg msg)
