@@ -177,6 +177,23 @@ internal static partial class Program
         Test("Admin workbench client lifecycle and lost ACK", TestAdminWorkbenchClientLifecycle);
         Test("Admin free flight rejected Apply rollback", TestAdminFreeFlightRejectedApply);
         Test("Admin support client exact consent and reviewed receipt discard", TestAdminSupportPresentation);
+        Test("Admin deck arrival preserves known source on refusal and never guesses after positive ACK",()=>{
+            for(int facts=0;facts<16;facts++){
+                bool F(int b)=>(facts&(1<<b))!=0;
+                Assert(SailwindCoop.Runtime.AdminDeckReleaseGate.CanReturnSource(F(0),F(1),F(2),F(3))==(F(0)&&!F(3)&&(!F(1)||F(2))),
+                    "native source rollback must be known uncommitted, mask="+facts);
+            }
+            Assert(!SailwindCoop.Runtime.AdminDeckReleaseGate.RefusalComplete(true,false,true)&&
+                !SailwindCoop.Runtime.AdminDeckReleaseGate.RefusalComplete(true,true,false)&&
+                SailwindCoop.Runtime.AdminDeckReleaseGate.RefusalComplete(true,true,true)&&
+                SailwindCoop.Runtime.AdminDeckReleaseGate.RefusalComplete(false,false,true),
+                "release needs exact negative result and verified return if physically moved");
+            Assert(SailwindCoop.Runtime.AdminDeckReleaseGate.ExactSource(.015f,true)&&
+                !SailwindCoop.Runtime.AdminDeckReleaseGate.ExactSource(.015f,false)&&
+                !SailwindCoop.Runtime.AdminDeckReleaseGate.ExactSource(1f,true)&&
+                !SailwindCoop.Runtime.AdminDeckReleaseGate.ExactSource(float.NaN,true),
+                "return only to captured support, never an approximate neighbouring floor");
+        });
         Test("Admin deck releases every exact native component before adopting an epoch", ()=>{
             for(int fail=0;fail<4;fail++){
                 int calls=0,broken=fail;

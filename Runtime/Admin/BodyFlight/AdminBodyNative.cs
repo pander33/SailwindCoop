@@ -250,6 +250,43 @@ namespace SailwindCoop.Runtime
             }
             return false;
         }
+        // Deck projection rollback is narrower than LAB flight recovery. It may
+        // disembark only this same captured body and restore only the original
+        // positively checked floor. No neighbouring offset or new anchor.
+        private bool SameDeckRollbackIdentity(Transform attemptedWalk=null)=>!OldBodyGone&&Body!=null&&Body==Refs.charController&&
+            Motor!=null&&Motor==Refs.ovrController&&Body.enabled&&Body.gameObject.activeInHierarchy&&
+            (Body.gameObject.scene.handle==Scene||attemptedWalk!=null&&Body.transform.parent==attemptedWalk&&
+                Body.gameObject.scene==attemptedWalk.gameObject.scene)&&UnityEngine.SceneManagement.SceneManager.GetActiveScene()==_playScene&&
+            Embark!=null&&Embark.playerController==Body.transform&&Embark.playerObserver==_observer&&
+            _observer!=null&&Refs.observerMirror!=null&&Refs.observerMirror.transform==_observer&&
+            _shoreFrame!=null&&Embark.shiftingWorld==_shoreFrame&&Refs.shiftingWorld==_shoreFrame&&
+            AdminBodyNative.OwnClimb(Climb,Body,Motor)&&AdminBodyNative.OwnSwim(Swim,Body);
+        internal bool TryReturnFromDeck(Transform attemptedWalk)
+        {
+            if(!SameDeckRollbackIdentity(attemptedWalk)||!CoordSpace.Ready)return false;
+            var expected=CoordSpace.RealToLocal(RootReal);
+            if(!TrySurface(expected,out var safe,out var floor,Rotation)||
+                !AdminDeckReleaseGate.ExactSource((safe-expected).sqrMagnitude,floor==Floor))return false;
+            if(!AdminBodyNative.DetachForFreeFlight(Embark,Body)||!AdminBodyNative.IsClearShore(Embark,null))return false;
+            _embarkShadow=null; // native disembark clears the passive old shadow
+            if(!SameBody)return false;
+            Body.transform.SetPositionAndRotation(safe,Rotation);
+            _observer.SetPositionAndRotation(safe,Rotation);
+            Embark.transform.SetPositionAndRotation(safe,Rotation);
+            AdminBodyNative.ResetClimbMomentum(Climb,Motor);
+            Physics.SyncTransforms();
+            return SameBody;
+        }
+        internal bool ReturnedFromDeck()
+        {
+            if(!SameDeckRollbackIdentity()||!SameBody||!CoordSpace.Ready||_observerProbe==null)return false;
+            var actual=Body.transform.position;var expected=CoordSpace.RealToLocal(RootReal);
+            return AdminDeckReleaseGate.ExactSource((actual-expected).sqrMagnitude,true)&&
+                (_observer.position-actual).sqrMagnitude<=.01f&&(_observerProbe.transform.position-actual).sqrMagnitude<=.0225f&&
+                Quaternion.Angle(Body.transform.rotation,Rotation)<=5f&&Quaternion.Angle(_observer.rotation,Rotation)<=5f&&
+                TrySurface(actual,out var safe,out var floor)&&AdminDeckReleaseGate.ExactSource((safe-actual).sqrMagnitude,floor==Floor);
+        }
+
         // Reuse the native dry-shore recovery geometry for a separate, bounded
         // direct-player teleport. Neither this probe nor the search moves a body.
         internal bool TryDirectTeleportCandidate(Vector3 targetReal,Vector3 offset,out Vector3 result)
@@ -288,14 +325,14 @@ namespace SailwindCoop.Runtime
         private static readonly Vector3[] Offsets={Vector3.zero,Vector3.right*.8f,Vector3.left*.8f,Vector3.forward*.8f,
             Vector3.back*.8f,Vector3.right*1.6f,Vector3.left*1.6f,Vector3.forward*1.6f,Vector3.back*1.6f,
             new Vector3(1,0,1),new Vector3(-1,0,1),new Vector3(1,0,-1),new Vector3(-1,0,-1)};
-        private bool TrySurface(Vector3 root,out Vector3 safe,out Collider floor)
+        private bool TrySurface(Vector3 root,out Vector3 safe,out Collider floor,Quaternion? capturedRotation=null)
         {
             safe=default;floor=null;var t=Body.transform;
             Vector3 scale=t.lossyScale;
-            if(scale.x<=0||Mathf.Abs(scale.x-scale.z)>.02f||scale.y<=0||Vector3.Angle(Vector3.up,t.up)>2)return false;
+            if(scale.x<=0||Mathf.Abs(scale.x-scale.z)>.02f||scale.y<=0||Vector3.Angle(Vector3.up,capturedRotation.HasValue?capturedRotation.Value*Vector3.up:t.up)>2)return false;
             float radius=Body.radius*scale.x,height=Mathf.Max(Body.height*scale.y,radius*2);
             if(radius<.05f||height<.25f||radius>1.5f||height>4)return false;
-            Vector3 centerOffset=t.TransformVector(Body.center);
+            Vector3 centerOffset=capturedRotation.HasValue?capturedRotation.Value*Vector3.Scale(Body.center,scale):t.TransformVector(Body.center);
             Vector3 basePoint=root+centerOffset-Vector3.up*(height*.5f);
             int mask=Physics.DefaultRaycastLayers & ~(1<<4); // no water
             int n=Physics.RaycastNonAlloc(basePoint+Vector3.up*.7f,Vector3.down,_hits,1.35f,mask,QueryTriggerInteraction.Ignore);

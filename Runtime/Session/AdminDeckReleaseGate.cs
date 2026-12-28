@@ -6,6 +6,9 @@ namespace SailwindCoop.Runtime
     // exact captured components. False means no new pose epoch may be adopted.
     internal static class AdminDeckReleaseGate
     {
+        internal static bool CanReturnSource(bool moved,bool positiveAttempted,bool rejected,bool committed) => moved&&!committed&&(!positiveAttempted||rejected);
+        internal static bool RefusalComplete(bool moved,bool restored,bool rejected) => rejected&&(!moved||restored);
+        internal static bool ExactSource(float correctionSquared,bool sameFloor) => sameFloor&&correctionSquared>=0f&&correctionSquared<=.15f*.15f;
         internal static bool TryAll(params Action[] releases)
         {
             bool restored=true;

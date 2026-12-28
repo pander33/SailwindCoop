@@ -105,6 +105,15 @@ namespace SailwindCoop.Sync
             var emb=Embarker();
             return emb!=null&&PlayerEmbarkGuard.ProvesAdminDeckPoint(hull,walk,bodyWorld,emb);
         }
+        internal bool PlaceAdminDeckExactPose(Transform hull,Transform walk,Vector3 local,Quaternion rotation,CharacterController cc)
+        {
+            if(!AdminDeckTeleportWire.Rotation(rotation)||!PlaceAdminDeck(hull,walk,local,cc))return false;
+            var emb=Embarker();
+            if(emb==null||emb.playerObserver==null||!LocalEmbark.TryGetFrame(out var actualHull,out var actualWalk)||actualHull!=hull||actualWalk!=walk)return false;
+            cc.transform.localRotation=rotation;emb.playerObserver.localRotation=rotation;
+            Physics.SyncTransforms();
+            return true;
+        }
         internal bool PlaceAdminDeck(Transform hull,Transform walk,Vector3 local,CharacterController cc)
         {
             var emb=Embarker();

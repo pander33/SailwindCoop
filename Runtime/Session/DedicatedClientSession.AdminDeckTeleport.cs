@@ -20,7 +20,11 @@ namespace SailwindCoop.Runtime
         private AdminBodyShoreAnchor _deckShore;
         private bool _deckHeldMotor,_deckHeldClimb,_deckHeldSwim,_deckHeldShore,_deckMoved,_deckAckSent,_deckNativeSupportFallback;
         private Vector3 _deckCandidate,_deckLanding;
-        private Quaternion _deckRotation;
+        private Quaternion _deckRotation,_deckSourceRotation;
+        private Vector3 _deckSourceLocal;
+        private bool _deckPositiveAttempted,_deckReturning,_deckReturnPlaced,_deckReturned,_deckRejected,_deckCommitReproof,_deckCommitReplaced,_deckReturnRechecked,_deckSettleExceptionLogged;
+        private uint _deckCommitEpoch;
+        private float _deckSettleUntil,_deckSettleFixed;
         private int _deckCandidateIndex,_deckBodyScene,_deckPlayScene; private float _deckPlacedFixed;
         private SampleHeightHelper _deckWater;
         private Vector3 _deckWaterPoint; private float _deckCandidateUntil;
@@ -90,6 +94,10 @@ namespace SailwindCoop.Runtime
             if(body==null||(hull.InverseTransformPoint(body.position)-d.Source).sqrMagnitude>2.25f||
                 !CoopBehaviour.Instance.Teleport.TryAdminDeckFloor(hull,walk,_deckBody,_deckBody.transform.localPosition,out var floor)||
                 (floor-_deckBody.transform.localPosition).sqrMagnitude>.16f)return false;
+            _deckSourceLocal=hull.InverseTransformPoint(body.position);
+            _deckSourceRotation=Quaternion.Inverse(hull.rotation)*body.rotation;
+            if(!AdminDeckReleaseGate.ExactSource((_deckBody.transform.localPosition-_deckSourceLocal).sqrMagnitude,true)||
+                !AdminDeckTeleportWire.Rotation(_deckSourceRotation))return false;
             foreach(var climb in UnityEngine.Object.FindObjectsOfType<PlayerClimb>())
                 if(AdminBodyNative.OwnClimb(climb,_deckBody,_deckMotor)){if(_deckClimb!=null)return false;_deckClimb=climb;}
             foreach(var swim in UnityEngine.Object.FindObjectsOfType<PlayerSwimming>())
@@ -101,7 +109,9 @@ namespace SailwindCoop.Runtime
             return true;
         }
         private bool SameDeckBody()=>_deckBody!=null&&_deckBody==Refs.charController&&_deckMotor!=null&&_deckMotor==Refs.ovrController&&
-            _deckBody.enabled&&_deckBody.gameObject.activeInHierarchy&&_deckBody.gameObject.scene.handle==_deckBodyScene&&
+            _deckBody.enabled&&_deckBody.gameObject.activeInHierarchy&&
+            (_deckBody.gameObject.scene.handle==_deckBodyScene||_deckMoved&&_deckWalk!=null&&_deckBody.transform.parent==_deckWalk&&
+                _deckBody.gameObject.scene==_deckWalk.gameObject.scene)&&
             UnityEngine.SceneManagement.SceneManager.GetActiveScene().handle==_deckPlayScene;
         private bool SourceStillPresent(AdminDeckTeleportWire.Directive d)
         {
@@ -131,36 +141,164 @@ namespace SailwindCoop.Runtime
             return !sampleAvailable&&c.Players.AdminDeckStandingTarget(d.TargetNetId,_deckHull,d.Boat,renderedTarget,out var rooted)&&
                 c.Teleport.NativeAdminDeckSupport(_deckHull,_deckWalk,_deckBody,candidate,rooted,sampleAvailable);
         }
-        private bool DeckLanded(AdminDeckTeleportWire.Directive d,out Vector3 pos,out Quaternion rot)
+        private bool DeckLanded(AdminDeckTeleportWire.Directive d,out Vector3 pos,out Quaternion rot,out string reason)
         {
-            pos=default;rot=Quaternion.identity;
-            if(!SameDeckBody()||!DeckFrame(d.Boat,d.Vessel,d.Generation,out var hull,out var walk)||hull!=_deckHull||walk!=_deckWalk||
-                !LocalEmbark.TryGetFrame(out var actualHull,out var actualWalk)||actualHull!=hull||actualWalk!=walk)return false;
+            pos=default;rot=Quaternion.identity;reason="body or scene changed";
+            if(!SameDeckBody())return false;
+            reason="vessel authority or generation changed";
+            if(!DeckFrame(d.Boat,d.Vessel,d.Generation,out var hull,out var walk)||hull!=_deckHull||walk!=_deckWalk)return false;
+            reason="native embark frame mismatch";
+            if(!LocalEmbark.TryGetFrame(out var actualHull,out var actualWalk)||actualHull!=hull||actualWalk!=walk)return false;
             var body=CoopBehaviour.Instance?.Players?.ResolveLocalPlayerBodyNow();
             if(body==null)return false;
             pos=hull.InverseTransformPoint(body.position);rot=Quaternion.Inverse(hull.rotation)*body.rotation;
             var c=CoopBehaviour.Instance;
-            return c.Teleport.ProvesAdminDeckLanding(hull,walk,body.position)&&
-                c.Teleport.TryAdminDeckFloor(hull,walk,_deckBody,pos,out var floor)&&(floor-pos).sqrMagnitude<=.16f&&
-                c.Players.AdminDeckClear(hull,d.Boat,pos)&&
-                AdminDeckTeleportWire.Rotation(rot)&&AdminPlayerTeleportWire.Finite(pos)&&
-                (pos-_deckCandidate).sqrMagnitude<=.25f&&(_deckBody.transform.localPosition-pos).sqrMagnitude<=.25f;
+            reason="native embark volume or current small trigger does not contain actual observer";
+            if(!c.Teleport.ProvesAdminDeckLanding(hull,walk,body.position))return false;
+            reason="actual walk floor or capsule changed";
+            if(!c.Teleport.TryAdminDeckFloor(hull,walk,_deckBody,pos,out var floor)||(floor-pos).sqrMagnitude>.16f)return false;
+            reason="another current player occupies arrival";
+            if(!c.Players.AdminDeckClear(hull,d.Boat,pos))return false;
+            reason="actual body or observer moved away from candidate";
+            if(!AdminDeckTeleportWire.Rotation(rot)||!AdminPlayerTeleportWire.Finite(pos)||
+                (pos-_deckCandidate).sqrMagnitude>.25f||(_deckBody.transform.localPosition-pos).sqrMagnitude>.25f)return false;
+            reason=null;return true;
         }
+
+        // Keep the native movers held until the original exact source support
+        // is physically proved on a later fixed frame and the server rejected
+        // this exact operation. An attempted positive ACK is not reversible
+        // without such a result.
+        private bool RestoreDeckSource(AdminDeckTeleportWire.Directive d)
+        {
+            if(!SameDeckBody()||PlayerPoseEpoch!=d.OldPoseEpoch||!CoordSpace.Ready)return false;
+            if(d.SourceVessel==Guid.Empty)return _deckShore!=null&&
+                CoopBehaviour.Instance?.Players?.DirectTeleportAvatarClear(_deckShore.RootReal)==true&&_deckShore.TryReturnFromDeck(_deckWalk);
+            var c=CoopBehaviour.Instance;
+            if(!DeckFrame(d.SourceBoat,d.SourceVessel,d.SourceGeneration,out var hull,out var walk)||hull!=_deckSourceHull||walk!=_deckSourceWalk||
+                !c.Teleport.TryAdminDeckFloor(hull,walk,_deckBody,_deckSourceLocal,out var safe)||
+                !AdminDeckReleaseGate.ExactSource((safe-_deckSourceLocal).sqrMagnitude,true)||
+                !c.Players.AdminDeckClear(hull,d.SourceBoat,safe))return false;
+            return c.Teleport.PlaceAdminDeckExactPose(hull,walk,safe,_deckSourceRotation,_deckBody);
+        }
+        private bool DeckSourceRestored(AdminDeckTeleportWire.Directive d)
+        {
+            if(!SameDeckBody()||PlayerPoseEpoch!=d.OldPoseEpoch)return false;
+            if(d.SourceVessel==Guid.Empty)return _deckShore!=null&&_deckShore.ReturnedFromDeck()&&
+                CoopBehaviour.Instance?.Players?.DirectTeleportAvatarClear(_deckShore.RootReal)==true;
+            var c=CoopBehaviour.Instance;
+            if(!DeckFrame(d.SourceBoat,d.SourceVessel,d.SourceGeneration,out var hull,out var walk)||hull!=_deckSourceHull||walk!=_deckSourceWalk||
+                !LocalEmbark.TryGetFrame(out var actualHull,out var actualWalk)||actualHull!=hull||actualWalk!=walk)return false;
+            var observer=c.Players.ResolveLocalPlayerBodyNow();if(observer==null)return false;
+            var pos=hull.InverseTransformPoint(observer.position);
+            return AdminDeckReleaseGate.ExactSource((pos-_deckSourceLocal).sqrMagnitude,true)&&
+                AdminDeckReleaseGate.ExactSource((_deckBody.transform.localPosition-pos).sqrMagnitude,true)&&
+                Quaternion.Angle(Quaternion.Inverse(hull.rotation)*observer.rotation,_deckSourceRotation)<=5f&&
+                Quaternion.Angle(_deckBody.transform.localRotation,_deckSourceRotation)<=5f&&
+                c.Teleport.ProvesAdminDeckLanding(hull,walk,observer.position)&&
+                c.Teleport.TryAdminDeckFloor(hull,walk,_deckBody,pos,out var floor)&&
+                AdminDeckReleaseGate.ExactSource((floor-pos).sqrMagnitude,true)&&c.Players.AdminDeckClear(hull,d.SourceBoat,pos);
+        }
+        private void BeginDeckReturn()
+        {
+            if(_deckReturning||_deckReturned)return;
+            if(!AdminDeckReleaseGate.CanReturnSource(_deckMoved,_deckPositiveAttempted,_deckRejected,_deckCommitReproof)){
+                DeckTeleportUncertain("cannot return after uncertain positive ACK");return;
+            }
+            _deckReturning=true;_deckSettleExceptionLogged=false;_deckSettleUntil=Time.realtimeSinceStartup+2f;
+        }
+        private void FinishDeckRefused()
+        {
+            if(!AdminDeckReleaseGate.RefusalComplete(_deckMoved,_deckReturned,_deckRejected))return;
+            // A staged remote return may have restored its source roster only
+            // with this exact Result. Recheck source occupancy and support now,
+            // not merely against the preceding temporary destination roster.
+            bool sourceCurrent=!_deckMoved;
+            try{if(_deckMoved)sourceCurrent=DeckSourceRestored(_deckProjection);}
+            catch(Exception e){Plugin.Logger?.LogWarning("[AdminDeckTeleport] source recheck: "+e.GetType().Name);}
+            if(!sourceCurrent){
+                if(_deckReturnRechecked){DeckTeleportUncertain("source changed after exact rejection");return;}
+                _deckReturnRechecked=true;_deckReturned=_deckReturnPlaced=_deckReturning=false;BeginDeckReturn();return;
+            }
+            if(!ReleaseDeckTeleport()){DeckTeleportUncertain("restore native movers after refusal");return;}
+            CoopBehaviour.Instance?.ShowToast("Deck teleport cancelled; original position restored.",5f);
+        }
+        private void TickDeckReturn(AdminDeckTeleportWire.Directive d)
+        {
+            if(Time.realtimeSinceStartup>=_deckSettleUntil){DeckTeleportUncertain("exact original source could not be restored");return;}
+            try{
+                if(!_deckReturnPlaced){
+                    if(!RestoreDeckSource(d))return;
+                    _deckReturnPlaced=true;_deckSettleFixed=Time.fixedTime;return;
+                }
+                if(Time.fixedTime<=_deckSettleFixed||!DeckSourceRestored(d))return;
+                _deckReturned=true;_deckReturning=false;
+                Plugin.Logger?.LogInfo("[AdminDeckTeleport] exact original support restored.");
+                if(_deckRejected){FinishDeckRefused();return;}
+                _deckAckSent=true;_deckDeadline=Time.realtimeSinceStartup+5f;
+                SendDeckAck(false);
+            }catch(Exception e){
+                if(!_deckSettleExceptionLogged){_deckSettleExceptionLogged=true;Plugin.Logger?.LogWarning("[AdminDeckTeleport] source restoration: "+e.GetType().Name);}
+            }
+        }
+        private bool CommittedDeckCurrent(AdminDeckTeleportWire.Directive d,out string reason)
+        {
+            reason="assignment changed after commit";
+            if(!DeckAssignment(d))return false;
+            if(!DeckLanded(d,out var pos,out var rot,out reason))return false;
+            reason="committed landing point changed";
+            return (pos-_deckLanding).sqrMagnitude<=.25f&&Quaternion.Angle(rot,_deckRotation)<=5f;
+        }
+        private void FinishDeckCommitted(uint epoch)
+        {
+            if(!ReleaseDeckTeleport()){DeckTeleportUncertain("restore native movers after commit");return;}
+            PlayerPoseEpoch=epoch;CoopBehaviour.Instance?.ShowToast("Arrived on deck. Position is saved normally.",5f);
+        }
+        private void TickDeckCommitted(AdminDeckTeleportWire.Directive d)
+        {
+            if(Time.realtimeSinceStartup>=_deckSettleUntil){DeckTeleportUncertain("committed native destination could not be reproved");return;}
+            try{
+                if(PlayerPoseEpoch!=d.OldPoseEpoch){DeckTeleportUncertain("competing relocation after commit");return;}
+                if(_deckCommitReplaced&&Time.fixedTime<=_deckSettleFixed)return;
+                if(CommittedDeckCurrent(d,out _)){FinishDeckCommitted(_deckCommitEpoch);return;}
+                if(_deckCommitReplaced||!SameDeckBody()||!DeckAssignment(d)||!DeckFrame(d.Boat,d.Vessel,d.Generation,out var hull,out var walk)||
+                    hull!=_deckHull||walk!=_deckWalk)return;
+                var c=CoopBehaviour.Instance;
+                // At most once reapply the exact accepted local support, and
+                // only while its current native floor/capsule still proves it.
+                if(!c.Teleport.TryAdminDeckFloor(hull,walk,_deckBody,_deckLanding,out var safe)||
+                    !AdminDeckReleaseGate.ExactSource((safe-_deckLanding).sqrMagnitude,true)||
+                    !c.Players.AdminDeckClear(hull,d.Boat,_deckLanding))return;
+                _deckCommitReplaced=true;
+                if(!c.Teleport.PlaceAdminDeckExactPose(hull,walk,_deckLanding,_deckRotation,_deckBody))return;
+                _deckSettleFixed=Time.fixedTime;
+            }catch(Exception e){
+                if(!_deckSettleExceptionLogged){_deckSettleExceptionLogged=true;Plugin.Logger?.LogWarning("[AdminDeckTeleport] committed native reproof: "+e.GetType().Name);}
+            }
+        }
+
         private void ReceiveDeckTeleport(WorldAdminEnvelopeMsg packet)
         {
             if(packet.SubType==AdminDeckTeleportWire.ResultSubtype){
                 if(!AdminDeckTeleportWire.ReadResult(packet,out var token,out var code,out var epoch)||_deckProjection==null||
                     token!=_deckProjection.Token)return;
                 uint old=_deckProjection.OldPoseEpoch,expected=old==uint.MaxValue?1u:old+1u;
-                if(code==1&&_deckMoved&&_deckAckSent&&epoch==expected&&PlayerPoseEpoch==old&&
-                    DeckLocalContext(_deckProjection)&&DeckAssignment(_deckProjection)&&DeckLanded(_deckProjection,out var pos,out var rot)&&(pos-_deckLanding).sqrMagnitude<=.25f&&Quaternion.Angle(rot,_deckRotation)<=5f){
-                    if(!ReleaseDeckTeleport()){DeckTeleportUncertain();return;}PlayerPoseEpoch=epoch;
-                    CoopBehaviour.Instance?.ShowToast("Arrived on deck. Position is saved normally.",5f);return;
+                if(_deckCommitReproof&&code==1&&epoch==_deckCommitEpoch&&PlayerPoseEpoch==old)return;
+                if(code==1&&_deckMoved&&_deckPositiveAttempted&&!_deckReturning&&!_deckReturned&&epoch==expected&&PlayerPoseEpoch==old){
+                    bool current=false;string reason;
+                    try{current=CommittedDeckCurrent(_deckProjection,out reason);}
+                    catch(Exception e){reason="native proof exception: "+e.GetType().Name;}
+                    if(current){FinishDeckCommitted(epoch);return;}
+                    Plugin.Logger?.LogWarning("[AdminDeckTeleport] committed landing needs reproof: "+reason);
+                    _deckCommitReproof=true;_deckCommitEpoch=epoch;_deckSettleExceptionLogged=false;_deckSettleUntil=Time.realtimeSinceStartup+2f;
+                    return;
                 }
-                if(code==0&&!_deckMoved&&epoch==old&&PlayerPoseEpoch==old){
-                    if(!ReleaseDeckTeleport()){DeckTeleportUncertain();return;}CoopBehaviour.Instance?.ShowToast("Deck teleport cancelled.",5f);return;
+                if(code==0&&epoch==old&&PlayerPoseEpoch==old&&!_deckCommitReproof){
+                    _deckRejected=true;
+                    if(_deckMoved&&!_deckReturned){BeginDeckReturn();return;}
+                    FinishDeckRefused();return;
                 }
-                DeckTeleportUncertain();return;
+                DeckTeleportUncertain("unexpected result or pose epoch");return;
             }
             if(!AdminDeckTeleportWire.ReadDirective(packet,out var d))return;
             if(_deckProjection!=null&&_deckProjection.Remote&&_deckProjection.Phase==1&&d.Remote&&d.Phase==2){
@@ -182,7 +320,7 @@ namespace SailwindCoop.Runtime
                 }
                 _deckCandidateIndex=0;
                 if(d.Remote&&!SendDeckDrain(d.Token)){RefuseDeckNative();return;}
-            }catch{RefuseDeckNative();}
+            }catch(Exception e){RefuseDeckNative("native projection exception: "+e.GetType().Name);}
         }
         private bool SendDeckDrain(Guid token)
         {
@@ -203,44 +341,51 @@ namespace SailwindCoop.Runtime
             try{_serverPeer.Send(Protocol.WriteShared(msg),PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered);NetTrafficStats.RecordSend(msg.Type,msg.Payload.Length+7);return true;}
             catch{return false;}
         }
-        private void RefuseDeckNative()
+        private void RefuseDeckNative(string reason="native landing refused")
         {
             if(_deckProjection==null)return;
-            _deckAckSent=true;SendDeckAck(false);
-            if(_deckMoved)DeckTeleportUncertain();
-            else{
-                _deckWater=null;
-                // Keep the captured motor held until authority has returned
-                // the source assignment. An early refusal never thaws movement.
-                CoopBehaviour.Instance?.ShowToast("No proven safe native deck landing.",5f);
-            }
+            Plugin.Logger?.LogWarning("[AdminDeckTeleport] "+reason);
+            _deckWater=null;
+            if(_deckMoved&&!_deckReturned){BeginDeckReturn();return;}
+            if(_deckRejected){FinishDeckRefused();return;}
+            if(!_deckAckSent){_deckAckSent=true;SendDeckAck(false);}
+            // Keep the motor held through the exact result; never thaw movement
+            // merely because the native search refused.
+            CoopBehaviour.Instance?.ShowToast("No proven safe native deck landing.",5f);
         }
         private void TickAdminDeckTeleport()
         {
             var d=_deckProjection;
             if(d==null){if(_deckExpectedOperation!=Guid.Empty&&Time.realtimeSinceStartup>=_deckExpectUntil)ForgetExpectedDeckTeleport(_deckExpectedOperation);return;}
-            if(Time.realtimeSinceStartup>=_deckDeadline){if(_deckMoved||d.Remote||!ReleaseDeckTeleport())DeckTeleportUncertain();return;}
+            if(_deckReturning){TickDeckReturn(d);return;}
+            if(_deckCommitReproof){TickDeckCommitted(d);return;}
+            if(Time.realtimeSinceStartup>=_deckDeadline){
+                if(_deckMoved&&!_deckPositiveAttempted&&!_deckReturned){BeginDeckReturn();return;}
+                if(_deckMoved||d.Remote||!ReleaseDeckTeleport())DeckTeleportUncertain("exact result timed out");
+                return;
+            }
             if(_deckAckSent)return;
             try{
-                if(!DeckLocalContext(d)||!_deckMoved&&!SourceStillPresent(d)){RefuseDeckNative();return;}
-                if(d.Phase==1)return; if(!DeckAssignment(d)){if(_deckMoved||!d.Remote){RefuseDeckNative();}return;}
+                if(!DeckLocalContext(d)){RefuseDeckNative("native context changed");return;} if(!_deckMoved&&!SourceStillPresent(d)){RefuseDeckNative("captured source changed");return;}
+                if(d.Phase==1)return; if(!DeckAssignment(d)){if(_deckMoved||!d.Remote){RefuseDeckNative("destination assignment changed");}return;}
                 if(_deckHull==null||_deckWalk==null){
                     if(!DeckFrame(d.Boat,d.Vessel,d.Generation,out _deckHull,out _deckWalk)){
                         _deckHull=_deckWalk=null;
-                        if(!d.Remote)RefuseDeckNative();
+                        if(!d.Remote)RefuseDeckNative("destination native hull or walk frame unavailable");
                         return;
                     }
                 }
                 if(!CurrentDeck(d,out var target)){
-                    if(_deckMoved||!d.Remote)RefuseDeckNative();
+                    if(_deckMoved||!d.Remote)RefuseDeckNative("current target avatar changed");
                     return;
                 }
                 if(_deckMoved){
                     if(Time.fixedTime<=_deckPlacedFixed)return;
-                    if(!InputScopePatches.CanObserveWithoutReleasingHands()||!DeckLanded(d,out _deckLanding,out _deckRotation)||
-                        !DeckCandidate(d,_deckLanding,target,out _)){RefuseDeckNative();return;}
+                    if(!InputScopePatches.CanObserveWithoutReleasingHands()){RefuseDeckNative("hands changed after native placement");return;}
+                    if(!DeckLanded(d,out _deckLanding,out _deckRotation,out var reason)){RefuseDeckNative("post-placement: "+reason);return;}
+                    if(!DeckCandidate(d,_deckLanding,target,out _)){RefuseDeckNative("post-placement: candidate or current target changed");return;}
                     if(_deckNativeSupportFallback){
-                        if(OceanRenderer.Instance==null){RefuseDeckNative();return;}
+                        if(OceanRenderer.Instance==null){RefuseDeckNative("wave state unavailable after placement");return;}
                         var point=BoatTeleport.AdminDeckWaterPoint(_deckHull,_deckBody,_deckLanding);
                         if(Vector3.ProjectOnPlane(point-_deckWaterPoint,Vector3.up).sqrMagnitude>.25f){
                             _deckWater=new SampleHeightHelper();_deckWaterPoint=point;
@@ -249,10 +394,12 @@ namespace SailwindCoop.Runtime
                         bool sample=_deckWater.Sample(out float wave);
                         if(sample?!AdminDeckGeometryPolicy.DryBySample(point.y,wave):
                             !ProvesNativeDeckWithoutSample(d,_deckLanding,target,sample)){
-                            RefuseDeckNative();return;
+                            RefuseDeckNative("post-placement support or water changed");return;
                         }
                     }
-                    _deckAckSent=true;if(!SendDeckAck(true))DeckTeleportUncertain();return;
+                    _deckPositiveAttempted=true;_deckAckSent=true;Plugin.Logger?.LogInfo("[AdminDeckTeleport] positive native fixed-frame proof; awaiting authoritative result.");
+                    if(!SendDeckAck(true))Plugin.Logger?.LogWarning("[AdminDeckTeleport] positive ACK delivery uncertain; waiting for exact result.");
+                    return;
                 }
                 if(_deckHull.position.sqrMagnitude>AdminDeckTeleportWire.MaxRemoteRange*AdminDeckTeleportWire.MaxRemoteRange){RefuseDeckNative();return;}
                 if(_deckWater==null){
@@ -263,7 +410,7 @@ namespace SailwindCoop.Runtime
                             _deckWater.Init(_deckWaterPoint,.2f);break;
                         }
                     }
-                    if(_deckWater==null){RefuseDeckNative();return;}
+                    if(_deckWater==null){RefuseDeckNative("no current safe candidate");return;}
                 }
                 if(!DeckCandidate(d,_deckCandidate,target,out var corrected)||
                     (corrected-_deckCandidate).sqrMagnitude>.04f||OceanRenderer.Instance==null){_deckWater=null;return;}
@@ -285,8 +432,9 @@ namespace SailwindCoop.Runtime
                     _deckWater=null;_deckNativeSupportFallback=false;return;
                 }
                 _deckMoved=true;_deckPlacedFixed=Time.fixedTime;
-                if(!CoopBehaviour.Instance.Teleport.PlaceAdminDeck(_deckHull,_deckWalk,_deckCandidate,_deckBody)){RefuseDeckNative();return;}
-            }catch{RefuseDeckNative();}
+                if(!CoopBehaviour.Instance.Teleport.PlaceAdminDeck(_deckHull,_deckWalk,_deckCandidate,_deckBody)){RefuseDeckNative("native boarding call did not establish exact frame");return;}
+                Plugin.Logger?.LogInfo("[AdminDeckTeleport] native boarding established; waiting for fixed-frame proof.");
+            }catch(Exception e){RefuseDeckNative("native projection exception: "+e.GetType().Name);}
         }
         private bool ReleaseDeckMotor()
         {
@@ -306,17 +454,19 @@ namespace SailwindCoop.Runtime
             catch{return false;}
             finally{
                 _deckProjection=null;_deckMoved=_deckAckSent=_deckNativeSupportFallback=false;_deckWater=null;_deckShore=null;
+                _deckPositiveAttempted=_deckReturning=_deckReturnPlaced=_deckReturned=_deckRejected=_deckCommitReproof=_deckCommitReplaced=_deckReturnRechecked=_deckSettleExceptionLogged=false;
+                _deckCommitEpoch=0;_deckSettleUntil=_deckSettleFixed=0;
                 _deckBody=null;_deckMotor=null;_deckClimb=null;_deckSwim=null;_deckHull=_deckWalk=_deckSourceHull=_deckSourceWalk=null;
                 _deckExpectedOperation=_deckExpectedRun=Guid.Empty;_deckExpectUntil=0;
             }
         }
-        private void DeckTeleportUncertain()
+        private void DeckTeleportUncertain(string reason)
         {
             // Native boarding has no fully verified reverse when a scene/hull
             // disappears. Never resume stale local support or guess a shore.
             // Reconnect reloads the still-current actor anchor (source if not
             // accepted, destination if accepted); old operation IDs never replay.
-            CoopBehaviour.Instance?.InvalidateLoadedHostWorld();
+            Plugin.Logger?.LogWarning("[AdminDeckTeleport] uncertain: "+reason); CoopBehaviour.Instance?.InvalidateLoadedHostWorld();
             try{ReleaseDeckTeleport();}
             finally{EndLink("admin-deck-teleport-uncertain","Deck arrival uncertain. Reconnect to restore the authoritative character position.");}
         }
@@ -326,7 +476,7 @@ namespace SailwindCoop.Runtime
                 _deckExpectedOperation=_deckExpectedRun=Guid.Empty;_deckExpectUntil=0;
                 return;
             }
-            bool uncertain=_deckMoved||_deckProjection.Remote;
+            bool uncertain=(_deckMoved&&!_deckReturned)||_deckProjection.Remote;
             if(!ReleaseDeckTeleport()||uncertain)CoopBehaviour.Instance?.InvalidateLoadedHostWorld();
         }
     }

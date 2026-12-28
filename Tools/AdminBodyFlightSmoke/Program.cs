@@ -117,6 +117,26 @@ internal static class Program
             Check(Calls(noWave,"PlayerSync","AdminDeckStandingTarget")&&Calls(noWave,"BoatTeleport","NativeAdminDeckSupport")&&
                 Calls(M(ps,"AdminDeckStandingTarget"),"AdminDeckGeometryPolicy","TargetGrounded"),
                 "no-wave fallback needs fresh native dry grounded standing target, not extrapolated avatar");
+            var deckReturn=M(client,"TickDeckReturn");
+            Check(Calls(M(client,"BeginDeckReturn"),"AdminDeckReleaseGate","CanReturnSource")&&
+                Calls(deckReturn,"DedicatedClientSession","RestoreDeckSource")&&Calls(deckReturn,"DedicatedClientSession","DeckSourceRestored")&&
+                Calls(deckReturn,"Time","get_fixedTime")&&Calls(deckReturn,"DedicatedClientSession","SendDeckAck")&&
+                Calls(M(client,"FinishDeckRefused"),"AdminDeckReleaseGate","RefusalComplete"),
+                "native refusal returns only exact uncommitted source, verifies actual next fixed frame before ACK and exact rejection before thaw");
+            Check(Calls(M(anchor,"TryReturnFromDeck"),"AdminBodyNative","DetachForFreeFlight")&&
+                Calls(M(anchor,"TryReturnFromDeck"),"AdminDeckReleaseGate","ExactSource")&&
+                Calls(M(anchor,"ReturnedFromDeck"),"AdminBodyShoreAnchor","TrySurface"),
+                "rollback has no neighbouring shore offsets; actual same native source floor must still be free");
+            var deckReproof=M(client,"TickDeckCommitted");
+            Check(Calls(deckReproof,"BoatTeleport","PlaceAdminDeckExactPose")&&Calls(deckReproof,"Time","get_fixedTime")&&
+                Calls(deckReproof,"DedicatedClientSession","CommittedDeckCurrent")&&
+                !Calls(deckReproof,"DedicatedClientSession","RestoreDeckSource"),
+                "confirmed positive result gets bounded reproof of exact committed destination, never source rollback");
+            var embarkGuard=types.Single(t=>t.Name=="PlayerEmbarkGuard");
+            Check(Calls(M(embarkGuard,"ProvesAdminDeckPoint"),"PlayerEmbarkGuard","GetCurrentSmallCol")&&
+                Calls(M(embarkGuard,"ProvesAdminDeckPoint"),"PlayerEmbarkGuard","ColliderContainsPoint")&&
+                Calls(M(embarkGuard,"ProvesAdminDeckPoint"),"PlayerEmbarkGuard","IsTriggerAlive"),
+                "actual overlapping inner native embark trigger needs exact current strict containment, not arbitrary enumeration first");
             Check(Calls(M(body,"Tick"),"CharacterController","Move"),"collision flight physically moves only the character");
             var free=types.Single(t=>t.Name=="AdminFreeBodyController");
             Check(Calls(M(free,"Tick"),"AdminFreeBodyController","RollbackRejectedApply")&&

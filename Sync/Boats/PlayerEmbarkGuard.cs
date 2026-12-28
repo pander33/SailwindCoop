@@ -993,8 +993,13 @@ namespace SailwindCoop.Sync
                 return false;
             if(actual==null)return true;
             var frame=GetCurrentBoat(actual);
-            return frame!=null&&frame.worldBoat==hull&&frame.walkCol==walk&&GetCurrentSmallCol(actual)==small&&
-                LocalEmbark.Hull()==hull;
+            var nativeSmall=GetCurrentSmallCol(actual);
+            // Multiple strict overlapping inner triggers can be valid. Native
+            // trigger processing owns the actual selection, not our enumeration order.
+            return frame!=null&&frame.worldBoat==hull&&frame.walkCol==walk&&LocalEmbark.Hull()==hull&&
+                nativeSmall!=null&&nativeSmall.transform.parent==hull&&nativeSmall.isTrigger&&IsTriggerAlive(nativeSmall,hull)&&
+                nativeSmall.CompareTag("EmbarkCol")&&nativeSmall.GetComponent<BoatEmbarkCollider>()?.walkCollider==walk&&
+                ColliderContainsPoint(nativeSmall,position,strictSmall:true);
         }
         private static void FindContainingCollidersOnHull(
             Transform hull,
