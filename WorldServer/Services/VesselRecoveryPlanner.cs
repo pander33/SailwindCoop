@@ -14,6 +14,11 @@ namespace SailwindCoop.WorldServer
         internal RecoveryShorePlacement(PortCatalogEntry port)
             : this(port, new Vector3(port.X, 1.5f, port.Z)) { }
 
+        internal RecoveryShorePlacement(short portIndex,string sceneKey,Vector3 realPos)
+        {
+            PortIndex=portIndex;SceneKey=sceneKey;RealPos=realPos;
+        }
+
         internal RecoveryShorePlacement(PortCatalogEntry port, Vector3 realPos)
         {
             RealPos = realPos;

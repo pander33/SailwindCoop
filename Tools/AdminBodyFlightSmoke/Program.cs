@@ -109,6 +109,18 @@ internal static class Program
                 Calls(fallback,"AdminDeckGeometryPolicy","NativeSupportedDeck")&&Calls(fallback,"Vector3","Dot"),
                 "unavailable wave fallback independently validates target standing and candidate on same native support plane");
             var client=types.Single(t=>t.Name=="DedicatedClientSession");
+            var moveTick=M(client,"TickAdminPlayerMoveCore");
+            Check(Calls(moveTick,"AdminPlayerMoveControl","QueryDecision")&&Calls(moveTick,"DedicatedClientSession","MoveUncertain")&&
+                Calls(moveTick,"DedicatedClientSession","TryReprojectCommittedMove"),"combined move has bounded exact decision/reproof and enters authoritative reconnect on uncertainty");
+            var moveHold=M(client,"HoldMoveProducer");
+            var finalAt=moveHold.Body.Instructions.ToList().FindIndex(i=>i.Operand is FieldReference f&&f.Name=="_moveFinal"&&i.OpCode.Code==Mono.Cecil.Cil.Code.Stfld);
+            var applyAt=moveHold.Body.Instructions.ToList().FindIndex(i=>i.Operand is MethodReference r&&r.Name=="ApplyHandoverDeckItems");
+            Check(finalAt>=0&&applyAt>finalAt,"source cargo facts captured before any partial native puppet apply");
+            Check(Calls(M(anchor,"TrySettleMovedShore"),"CharacterController","Move")&&Calls(M(anchor,"TrySettleMovedShore"),"AdminBodyShoreAnchor","TrySurface")&&
+                Calls(M(client,"MoveArrivalProved"),"AdminBodyShoreAnchor","MovedShoreStillGrounded"),"actual bounded native shore grounding and later fixed proof");
+            var bubbleClient=types.Single(t=>t.Name=="BubbleClientController");
+            Check(Calls(M(bubbleClient,"SendFarBoatStatesNow"),"DedicatedClientSession","PlayerMoveHoldsBoat")&&
+                Calls(M(bubbleClient,"CaptureCheckpoint"),"DedicatedClientSession","PlayerMoveHoldsBoat"),"held selected hull alone is skipped by far pose and periodic checkpoint capture");
             var deckTick=M(client,"TickAdminDeckTeleport");
             Check(Calls(deckTick,"SampleHeightHelper","Sample")&&Calls(deckTick,"AdminDeckGeometryPolicy","DryBySample")&&
                 Calls(deckTick,"DedicatedClientSession","ProvesNativeDeckWithoutSample")&&Calls(deckTick,"BoatTeleport","AdminDeckWaterPoint"),

@@ -175,6 +175,7 @@ namespace SailwindCoop.WorldServer
             var current=PrepareAdminPlayerMove(p.Target,p.Operation);
             if(current.Facts?.Fingerprint!=p.Facts.Fingerprint)return Fail("Player, passengers or vessel changed.");
             if(current.Participants.Count!=0&&!staged)return StartAdminPlayerMove(p,current);
+            Guid[] linked=Database.Vessels.Values.Where(v=>v.VesselId!=p.Facts.Vessel&&v.Moorings.Any(m=>VesselRecoveryPlanner.IsIncomingMooring(m,p.Facts.Boat))).Select(v=>v.VesselId).ToArray();
             lock(Economy.TxSyncRoot)
             {
                 if(WriteAndPruneCheckpoint(adminBaseline:true)==null)return Fail("checkpoint failed");
@@ -186,40 +187,61 @@ namespace SailwindCoop.WorldServer
                     return Fail("Durable relocation unavailable.");
             }
             var f=current.Facts;var vessel=Database.Vessels[f.Vessel];
-            // Project only committed facts; an uncertain result is never replayed as a new move.
-            try
+            // Install ALL committed runtime epochs and actor landing fences before
+            // any transport fanout. A failed observer send cannot skip a rider.
+            var peers=_sessionsById.Values.ToArray();
+            if(p.LiveToken!=Guid.Empty&&_livePlayerMoves.TryGetValue(p.LiveToken,out var stage))
+            {stage.Committed=true;stage.Until=ClockMs+45000;}
+            long now=CurrentLogicMs();
+            var placement=new RecoveryShorePlacement(f.Port,f.Scene,f.Shore);
+            foreach(var s in peers)
             {
-                if(Ports.TryGetPort(f.Port,out var port))
+                if(s.Stage!=PeerJoinStage.Playing&&s.Stage!=PeerJoinStage.WaitingCatchUpAck)continue;
+                bool rider=f.Riders.Contains(s.PlayerId),shore=!rider&&s.PlayerId==f.Selected;
+                if(rider)ApplyPlayerAboardVesselTeleport(Database.Players[s.PlayerId],s,vessel,placement,vessel.RealPos,now);
+                else if(shore)
                 {
-                    var placement=new RecoveryShorePlacement(port,f.Shore);
-                    long now=CurrentLogicMs();
-                    var manifest=BuildVesselManifest(vessel);
-                    InvalidateRecoveredVesselRuntime(vessel,now);
-                    foreach(var s in _sessionsById.Values.ToArray())
-                    {
-                        if(s.Stage!=PeerJoinStage.Playing&&s.Stage!=PeerJoinStage.WaitingCatchUpAck)continue;
-                        bool rider=f.Riders.Contains(s.PlayerId);
-                        if(rider)ApplyPlayerAboardVesselTeleport(Database.Players[s.PlayerId],s,vessel,placement,vessel.RealPos,now);
-                        bool shore=!rider&&s.PlayerId==f.Selected;
-                        if(shore)
-                        {
-                            ApplyPlayerShoreRecovery(Database.Players[s.PlayerId],s,port,f.Shore,now);s.AwaitingPanelLanding=true;
-                            SendMoveCommittedDecision(p,s,f);
-                            _transport.SendToPeer(s.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,
-                                new VesselLifecycleStateMsg{Kind=VesselLifecycleStateMsg.KindRecoveredVesselTeleport,Succeeded=true,
-                                    PoseEpoch=s.PlayerPoseEpoch,DestinationPortIndex=f.Port,RealPos=f.Shore});
-                        }
-                        if(!shore)SendMoveCommittedDecision(p,s,f);
-                        _transport.SendToPeer(s.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,
-                            new VesselLifecycleStateMsg{Kind=VesselLifecycleStateMsg.KindRecoveredVesselTeleport,Succeeded=true,
-                                PoseEpoch=rider?s.PlayerPoseEpoch:0,RecoveryFlags=rider?VesselLifecycleStateMsg.RecoveryFlagStayAboard:(byte)0,
-                                DestinationPortIndex=f.Port,BoatIndex=vessel.BoatIndex,VesselId=vessel.VesselId,RealPos=vessel.RealPos,
-                                Rot=vessel.Rot,OwnerCrewId=vessel.OwnerCrewId,Manifest=manifest});
-                    }
-                    StepClustering(now,true);BroadcastCrewRosterToAllPlaying();PublishVesselLifecycleEvent("recovered",vessel);
+                    ApplyPlayerShoreRecovery(Database.Players[s.PlayerId],s,placement,now);s.AwaitingPanelLanding=true;
                 }
+                InstallMoveCommittedDecision(p,s,f);
             }
-            catch(Exception e){EmitLog("[Admin move] Committed relocation needs projection recovery: "+e.Message);}
+            // All affected actors now reject an old pose even if a manifest
+            // or send below fails. Each recipient is independent.
+            try{InvalidateRecoveredVesselRuntime(vessel,now);}
+            catch(Exception e){EmitLog("[Admin move] lease invalidation: "+e.Message);}
+            foreach(var s in peers)
+            {
+                try
+                {
+                    if(s.Stage==PeerJoinStage.LoadingBootstrap)
+                    {
+                        EnqueueCatchUp(s,PeerExt.InteractiveChannel,MoveVesselProjection(f,vessel,0,false));
+                        continue;
+                    }
+                    if(s.Stage!=PeerJoinStage.Playing&&s.Stage!=PeerJoinStage.WaitingCatchUpAck)continue;
+                    bool rider=f.Riders.Contains(s.PlayerId),shore=!rider&&s.PlayerId==f.Selected;
+                    if(s.AdminPlayerMoveDecisionToken==p.LiveToken&&p.LiveToken!=Guid.Empty)
+                    {
+
+                        SendStoredMoveProjection(s);
+                    }
+                    else
+                    {
+                        if(shore)_transport.SendToPeer(s.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,MoveShoreProjection(f,s.PlayerPoseEpoch));
+                        _transport.SendToPeer(s.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,MoveVesselProjection(f,vessel,rider?s.PlayerPoseEpoch:0,rider));
+                    }
+                }
+                catch(Exception e){EmitLog("[Admin move] committed peer projection requires verification: "+e.Message);}
+            }
+            foreach(var id in linked)try
+            {
+                if(Database.Vessels.TryGetValue(id,out var other)&&!other.IsStored)
+                    PublishItemUpdate(new VesselLifecycleStateMsg{Kind=VesselLifecycleStateMsg.KindSpawnedPurchasedClone,Succeeded=true,
+                        ErrorReason="admin-moorings",BoatIndex=other.BoatIndex,VesselId=other.VesselId,OwnerCrewId=other.OwnerCrewId,Manifest=BuildVesselManifest(other)});
+            }
+            catch(Exception e){EmitLog("[Admin move] linked hull projection: "+e.Message);}
+            try{StepClustering(now,true);BroadcastCrewRosterToAllPlaying();PublishVesselLifecycleEvent("recovered",vessel);}
+            catch(Exception e){EmitLog("[Admin move] committed route projection requires verification: "+e.Message);}
             return new AdminRosterResult{Applied=true,Message="Committed; runtime arrival follows."};
         }
 

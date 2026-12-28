@@ -78,4 +78,33 @@ internal static partial class Program
         state["fingerprint"]=Convert.ToBase64String(new byte[32]);
         Assert(reopened.RunPanelRpc(state).ContainsKey("error"),"wrong web fingerprint cannot match receipt");
     }
+
+    private static void TestAdminPlayerVesselMoveCrash(string root)
+    {
+        string world=Path.Combine(root,"admin-player-vessel-move-crash");
+        var cfg=new ServerConfig{WorldId=Guid.NewGuid().ToString("N"),Port=0,CrewMode="solo_teams"};
+        Guid id=Guid.NewGuid(),op=Guid.NewGuid(),hull=Guid.Empty;uint generation=0;Vector3 berth=default;
+        var local=new Vector3(1,1,1);
+        var host=new WorldServerHost(world,new NullTransport(),cfg,prelockedCheckpoints:null,standardStandaloneWorlds:true);
+        try
+        {
+            var player=host.Database.GetOrCreatePlayer(id,"Crash owner","");
+            var vessel=host.Database.AddStarterVessel(101,new Vector3(1500,0,1500));vessel.PrefabIndex=10;
+            vessel.OwnerCrewId=player.CrewId;vessel.OriginalOwnerPlayerId=id;hull=vessel.VesselId;generation=vessel.Generation;
+            player.HasCompletedInitialSpawn=true;player.SupportKind=SupportAnchorKind.Vessel;player.SupportVesselId=hull;
+            player.SupportBoatIndex=vessel.BoatIndex;player.SupportPos=local;player.SupportRot=Quaternion.identity;
+            int port=host.Ports.GetAllPorts().First(p=>host.Ports.HasSurveyedAnchorage(p.PortIndex)).PortIndex;
+            var plan=host.PrepareAdminPlayerMove(new AdminPlayerMoveTarget{PlayerId=id,VesselId=hull,Generation=generation,Port=port},op);
+            Assert(plan.Preview.Blocked.Length==0,"crash fixture preview");berth=plan.Facts.Berth;
+            host.Wal.AfterFrameFlushForTest=()=>throw new IOException("injected crash after exact WAL flush");
+            bool failed=false;try{host.ApplyAdminPlayerMove(plan);}catch{failed=true;}
+            Assert(failed&&host.RequiresStorageRecovery&&vessel.Generation==generation&&
+                EconomyEngine.FindAdminReceipt(host.Database,op.ToString("N"))==null,"no partial world before reducer on uncertain flush");
+        }
+        finally{host.SimulateCrashDispose();}
+        using var recovered=new WorldServerHost(world,new NullTransport(),cfg,prelockedCheckpoints:null,standardStandaloneWorlds:true);
+        Assert(recovered.Database.Vessels[hull].Generation==generation+1&&recovered.Database.Vessels[hull].RealPos==berth&&
+            recovered.Database.Players[id].SupportVesselId==hull&&recovered.Database.Players[id].SupportPos==local&&
+            EconomyEngine.FindAdminReceipt(recovered.Database,op.ToString("N"))!=null,"one complete atomic move replayed after flush-before-reducer");
+    }
 }

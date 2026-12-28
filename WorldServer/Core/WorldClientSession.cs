@@ -29,7 +29,10 @@ namespace SailwindCoop.WorldServer
         internal int AdminWorkbenchBudgetCount;
         internal bool AdminSupportReady, AdminSupportHelp, AdminDirectTeleportPending;
         internal bool AdminPlayerMoveReady, AdminPlayerMoveLanding;
-        internal Guid AdminPlayerMoveToken;
+        internal Guid AdminPlayerMoveToken,AdminPlayerMoveDecisionToken;
+        internal long AdminPlayerMoveDecisionUntil;
+        internal WorldAdminEnvelopeMsg AdminPlayerMoveDecision;
+        internal VesselLifecycleStateMsg AdminPlayerMoveProjection,AdminPlayerMoveShoreProjection;
         internal ushort AdminPlayerMoveLandingBoat;
         internal uint AdminPlayerMoveLandingGeneration;
         internal Vector3 AdminPlayerMoveLandingPos;

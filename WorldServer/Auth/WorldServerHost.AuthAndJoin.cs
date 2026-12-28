@@ -1805,7 +1805,7 @@ namespace SailwindCoop.WorldServer
             if (!ContinueEmbeddedReadyJoin(session)) return;
             if (_embeddedGuestAdmission == null ||
                 !_embeddedGuestAdmission.TryGetPublishedOwnerForGuest(session, out var owner) ||
-                owner.AdminDeckTravelFence || owner.PendingTeleportVesselId != Guid.Empty || owner.PendingTeleportGuardUntilMs > logicNowMs ||
+                owner.AdminDeckTravelFence || owner.AdminPlayerMoveToken!=Guid.Empty || owner.AdminPlayerMoveLanding || owner.PendingTeleportVesselId != Guid.Empty || owner.PendingTeleportGuardUntilMs > logicNowMs ||
                 !Database.Players.TryGetValue(owner.PlayerId, out var ownerProfile) ||
                 (owner.AboardBoatIndex != ownerProfile.SupportBoatIndex&&!FreeBodySupportHeld(owner)))
             {

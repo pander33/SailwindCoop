@@ -28,6 +28,7 @@ namespace SailwindCoop.WorldServer
             internal Dictionary<WorldClientSession,PlayerMovePeer> Peers=new Dictionary<WorldClientSession,PlayerMovePeer>();
         }
         private readonly Dictionary<Guid,LivePlayerMove> _livePlayerMoves=new Dictionary<Guid,LivePlayerMove>();
+        private readonly HashSet<WorldClientSession> _moveDecisionPeers=new HashSet<WorldClientSession>();
 
         private bool ConsumePlayerMoveHello(WorldClientSession s,AdminWorkbenchRequest r)
         {
@@ -82,6 +83,9 @@ namespace SailwindCoop.WorldServer
 
         internal void HandleAdminPlayerMoveControl(WorldClientSession s,WorldAdminEnvelopeMsg msg,byte channel)
         {
+            if(s!=null&&channel==PeerExt.InteractiveChannel&&AdminPlayerMoveControl.ReadProbe(msg,out var probe)&&
+                probe==s.AdminPlayerMoveDecisionToken&&ClockMs<=s.AdminPlayerMoveDecisionUntil)
+            {try{SendStoredMoveProjection(s);}catch(Exception e){EmitLog("[Admin move] decision replay: "+e.Message);}return;}
             if(s==null||s.AdminPlayerMoveToken==Guid.Empty||!_livePlayerMoves.TryGetValue(s.AdminPlayerMoveToken,out var p)||
                 !p.Peers.TryGetValue(s,out var peer)||!ReferenceEquals(RosterPlayingPeer(s.PlayerId),s))return;
             if(msg.SubType==AdminPlayerMoveControl.Drain&&!p.Committed&&AdminPlayerMoveControl.ReadDrain(msg,out var token)&&token==p.Token)
@@ -111,6 +115,7 @@ namespace SailwindCoop.WorldServer
                 AdminPlayerMoveControl.ReadArrival(msg,out var arrival,out var epoch,out var arrived,out var local)&&arrival==p.Token)
             {
                 if(epoch!=s.PlayerPoseEpoch)return;
+                if(!arrived){try{SendStoredMoveProjection(s);}catch(Exception e){EmitLog("[Admin move] arrival reproof: "+e.Message);}return;}
                 var f=p.Plan.Facts;
                 if((peer.Directive.Roles&AdminPlayerMoveControl.Rider)!=0&&
                     (!arrived||(local-Database.Players[s.PlayerId].SupportPos).sqrMagnitude>.25f))
@@ -159,6 +164,7 @@ namespace SailwindCoop.WorldServer
 
         private void TickAdminPlayerMoves(long now)
         {
+            if(_moveDecisionPeers.Count!=0)foreach(var s in _moveDecisionPeers.Where(x=>now>x.AdminPlayerMoveDecisionUntil).ToArray())ClearMoveDecision(s);
             if(_livePlayerMoves.Count==0)return;
             foreach(var p in _livePlayerMoves.Values.ToArray())
             {
@@ -178,11 +184,11 @@ namespace SailwindCoop.WorldServer
                         result=new AdminRosterResult{Applied=true};
                     }
                     if(!result.Applied){FinishMove(p,AdminWorkbenchCode.Conflict,result.Error);continue;}
-                    p.Committed=true;p.Until=now+21000;
+                    p.Committed=true;p.Until=Math.Max(p.Until,now+80000);
                 }
                 if(p.Committed)
                 {
-                    bool riders=p.Peers.Values.All(x=>(x.Directive.Roles&(AdminPlayerMoveControl.Rider|AdminPlayerMoveControl.Ashore))==0||x.Arrived);
+                    bool riders=p.Peers.Values.All(x=>x.Arrived);
                     bool vesselReady=false;
                     if(Database.Vessels.TryGetValue(p.Plan.Facts.Vessel,out var v))
                     {
@@ -191,18 +197,61 @@ namespace SailwindCoop.WorldServer
                             _sessionsByNetId.TryGetValue(bubble.LeaderNetId,out var leader)&&CanPublishScopedVesselOrLegacy(leader,v.BoatIndex)&&FreshDeckMotion(v,leader)&&(v.RealPos-p.Plan.Facts.Berth).sqrMagnitude<625f)vesselReady=true;
                     }
                     if(riders&&vesselReady)FinishMove(p,AdminWorkbenchCode.Applied,"Committed and native arrivals confirmed.");
-                    else if(now>=p.Until)FinishMove(p,AdminWorkbenchCode.Applied,"Committed; some native arrivals require verification.");
+                                        else if(now>=p.Until)
+                    {
+                        // Allow the native 40s arrival proof plus its one
+                        // bounded 30s exact re-projection. After that, no
+                        // affected body may remain live behind a permanent
+                        // landing fence. Persisted destination is authoritative.
+                        var unsettled=p.Peers.Values.Where(x=>!x.Arrived&&x.Session.AdminPlayerMoveLanding).Select(x=>x.Session).ToArray();
+                        FinishMove(p,AdminWorkbenchCode.Applied,"Committed; some native arrivals require verification.");
+                        foreach(var s in unsettled)
+                        {
+                            if(!ReferenceEquals(RosterPlayingPeer(s.PlayerId),s))continue;
+                            try{DisconnectJoinPeer(s.SessionId,RejectReason.SessionLocked,"Reconnect to load your authoritative relocated support.");}
+                            finally{OnPeerDisconnected(s.SessionId,"admin-player-move-arrival");}
+                        }
+                    }
                 }
             }
         }
-        private void SendMoveCommittedDecision(AdminPlayerMovePrepared p,WorldClientSession s,AdminPlayerVesselMoveFacts f)
+        private VesselLifecycleStateMsg MoveVesselProjection(AdminPlayerVesselMoveFacts f,VesselRecord vessel,uint epoch,bool rider,bool includeManifest=true)=>
+            new VesselLifecycleStateMsg{Kind=VesselLifecycleStateMsg.KindRecoveredVesselTeleport,Succeeded=true,
+                PoseEpoch=epoch,RecoveryFlags=rider?VesselLifecycleStateMsg.RecoveryFlagStayAboard:(byte)0,
+                DestinationPortIndex=f.Port,BoatIndex=vessel.BoatIndex,VesselId=vessel.VesselId,RealPos=f.Berth,
+                Rot=f.Rotation,OwnerCrewId=vessel.OwnerCrewId,Manifest=includeManifest?BuildVesselManifest(vessel):null};
+        private static VesselLifecycleStateMsg MoveShoreProjection(AdminPlayerVesselMoveFacts f,uint epoch)=>
+            new VesselLifecycleStateMsg{Kind=VesselLifecycleStateMsg.KindRecoveredVesselTeleport,Succeeded=true,
+                PoseEpoch=epoch,DestinationPortIndex=f.Port,RealPos=f.Shore};
+
+        private void InstallMoveCommittedDecision(AdminPlayerMovePrepared p,WorldClientSession s,AdminPlayerVesselMoveFacts f)
         {
             if(p.LiveToken==Guid.Empty||!_livePlayerMoves.TryGetValue(p.LiveToken,out var stage)||!stage.Peers.TryGetValue(s,out var peer))return;
-            s.AdminPlayerMoveLanding=(peer.Directive.Roles&(AdminPlayerMoveControl.Rider|AdminPlayerMoveControl.Ashore))!=0;
-            s.AdminPlayerMoveLandingBoat=(peer.Directive.Roles&AdminPlayerMoveControl.Rider)!=0?f.Boat:(ushort)0;
+            bool rider=(peer.Directive.Roles&AdminPlayerMoveControl.Rider)!=0,shore=(peer.Directive.Roles&AdminPlayerMoveControl.Ashore)!=0;
+            s.AdminPlayerMoveLanding=rider||shore;
+            s.AdminPlayerMoveLandingBoat=rider?f.Boat:(ushort)0;
             s.AdminPlayerMoveLandingGeneration=f.Generation+1;
-            s.AdminPlayerMoveLandingPos=s.AdminPlayerMoveLandingBoat!=0?Database.Players[s.PlayerId].SupportPos:f.Shore;
-            SendMoveControl(s,AdminPlayerMoveControl.Decision(stage.Token,true,f.Generation+1,s.PlayerPoseEpoch,(peer.Directive.Roles&AdminPlayerMoveControl.Rider)!=0?Database.Players[s.PlayerId].SupportPos:f.Shore,f.Berth));
+            s.AdminPlayerMoveLandingPos=rider?Database.Players[s.PlayerId].SupportPos:f.Shore;
+            s.AdminPlayerMoveDecisionToken=stage.Token;s.AdminPlayerMoveDecisionUntil=ClockMs+90000;_moveDecisionPeers.Add(s);
+            s.AdminPlayerMoveDecision=AdminPlayerMoveControl.Decision(stage.Token,true,f.Generation+1,s.PlayerPoseEpoch,s.AdminPlayerMoveLandingPos,f.Berth);
+            // Capture the complete per-peer projection identity before network
+            // writes. The manifest may be rebuilt only from this exact new hull.
+            s.AdminPlayerMoveProjection=MoveVesselProjection(f,Database.Vessels[f.Vessel],rider?s.PlayerPoseEpoch:0,rider,includeManifest:false);
+            s.AdminPlayerMoveShoreProjection=shore?MoveShoreProjection(f,s.PlayerPoseEpoch):null;
+        }
+        private void SendStoredMoveProjection(WorldClientSession s)
+        {
+            if(s.AdminPlayerMoveDecision==null)return;
+            SendMoveControl(s,s.AdminPlayerMoveDecision);
+            if(s.AdminPlayerMoveShoreProjection!=null)
+                _transport.SendToPeer(s.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,s.AdminPlayerMoveShoreProjection);
+            var msg=s.AdminPlayerMoveProjection;if(msg==null)return;
+            if(msg.Manifest==null)
+            {
+                if(!Database.Vessels.TryGetValue(msg.VesselId,out var v)||v.Generation!=s.AdminPlayerMoveLandingGeneration)return;
+                msg.Manifest=BuildVesselManifest(v);
+            }
+            _transport.SendToPeer(s.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,msg);
         }
 
         // Only a participant's own physical relocation is fenced. A precommit
@@ -251,14 +300,38 @@ namespace SailwindCoop.WorldServer
             }
             return true;
         }
+
+        private void ClearMoveDecision(WorldClientSession s)
+        {
+            _moveDecisionPeers.Remove(s);s.AdminPlayerMoveDecisionToken=Guid.Empty;s.AdminPlayerMoveDecisionUntil=0;
+            s.AdminPlayerMoveDecision=null;s.AdminPlayerMoveProjection=s.AdminPlayerMoveShoreProjection=null;
+        }
+
+        private void RetireAdminPlayerMove(WorldClientSession s)
+        {
+            ClearMoveDecision(s);
+            foreach(var p in _livePlayerMoves.Values.ToArray())
+            {
+                if(p.Committed)continue;
+                if(p.Peers.ContainsKey(s)||ReferenceEquals(p.Plan.Actor,s))
+                    FinishMove(p,AdminWorkbenchCode.Conflict,"Participant disconnected before commit; nothing moved.");
+            }
+        }
         private void FinishMove(LivePlayerMove p,AdminWorkbenchCode code,string text)
         {
             if(!_livePlayerMoves.Remove(p.Token))return;
             foreach(var peer in p.Peers.Values)
             {
-                if(!p.Committed)SendMoveControl(peer.Session,AdminPlayerMoveControl.Decision(p.Token,false,0));
+                if(!p.Committed&&code!=AdminWorkbenchCode.Unknown)
+                {
+                    var s=peer.Session;s.AdminPlayerMoveDecisionToken=p.Token;s.AdminPlayerMoveDecisionUntil=ClockMs+90000;_moveDecisionPeers.Add(s);
+                    s.AdminPlayerMoveDecision=AdminPlayerMoveControl.Decision(p.Token,false,0);
+                    s.AdminPlayerMoveProjection=s.AdminPlayerMoveShoreProjection=null;
+                    try{SendStoredMoveProjection(s);}catch(Exception e){EmitLog("[Admin move] refusal projection: "+e.Message);}
+                }
                 if(peer.Session.AdminPlayerMoveToken==p.Token)
                 {peer.Session.AdminPlayerMoveToken=Guid.Empty;if(!p.Committed)peer.Session.AdminPlayerMoveLanding=false;}
+                if(p.Committed&&peer.Arrived)ClearMoveDecision(peer.Session);
             }
             if(p.Plan.Actor!=null)
                 _adminWorkbench?.TryResolvePending(p.Plan.Run,p.Plan.RequestOperation,p.Plan.Actor,AdminPlayerMoveWire.Action,ClockMs,

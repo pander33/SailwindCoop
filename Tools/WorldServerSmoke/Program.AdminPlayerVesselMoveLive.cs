@@ -1,23 +1,46 @@
 using System;
 using System.IO;
 using System.Linq;
+using LiteNetLib;
 using SailwindCoop.Net;
 using SailwindCoop.WorldServer;
 using UnityEngine;
 
 internal static partial class Program
 {
+
+    private sealed class MoveFaultTransport:IWorldServerTransport
+    {
+        internal readonly CapturingTransport Inner=new CapturingTransport();
+        internal uint FailDecisionPeer;
+        internal int FailureCount;
+        public void SendToPeer(uint sid,byte channel,DeliveryMethod method,INetMessage msg)
+        {
+            if(FailDecisionPeer==sid&&msg is WorldAdminEnvelopeMsg e&&e.SubType==AdminPlayerMoveControl.Result&&
+                AdminPlayerMoveControl.ReadDecision(e,out _,out bool committed,out _,out _,out _,out _)&&committed)
+            {FailDecisionPeer=0;FailureCount++;throw new IOException("injected first committed peer decision failure");}
+            Inner.SendToPeer(sid,channel,method,msg);
+        }
+        public void SendRawEnvelope(uint sid,byte channel,DeliveryMethod method,uint bubble,uint epoch,uint sender,MsgType inner,ArraySegment<byte> body)
+            =>Inner.SendRawEnvelope(sid,channel,method,bubble,epoch,sender,inner,body);
+        public void SendRawDirect(uint sid,byte channel,DeliveryMethod method,MsgType type,ArraySegment<byte> body)
+            =>Inner.SendRawDirect(sid,channel,method,type,body);
+        public void DisconnectPeer(uint sid,RejectReason reason,string detail)=>Inner.DisconnectPeer(sid,reason,detail);
+    }
     private static void TestAdminPlayerVesselMoveLive(string root)
     {
         var cfg=new ServerConfig{WorldId=Guid.NewGuid().ToString("N"),Port=0,RequireScopedAuthorityV1=true,
             UseRealStarterWorld=false,ShareMods=false,CheckpointIntervalSeconds=3600};
         var a=IdentityCrypto.GenerateIdentity();var captain=IdentityCrypto.GenerateIdentity();var guest=IdentityCrypto.GenerateIdentity();
         var witness=IdentityCrypto.GenerateIdentity();cfg.AdminIds.Add(a.PlayerId.ToString("N"));
-        var wire=new CapturingTransport();
-        using var host=new WorldServerHost(Path.Combine(root,cfg.WorldId),wire,cfg,prelockedCheckpoints:null,standardStandaloneWorlds:true);
+        var transport=new MoveFaultTransport();var wire=transport.Inner;
+        using var host=new WorldServerHost(Path.Combine(root,cfg.WorldId),transport,cfg,prelockedCheckpoints:null,standardStandaloneWorlds:true);
         var port=host.Ports.GetAllPorts().First(p=>host.Ports.HasSurveyedAnchorage(p.PortIndex));
         var origin=new Vector3(1500,8,1500);var destination=new Vector3(port.X,3,port.Z);
         var boat=host.Database.AddStarterVessel(101,origin);boat.PrefabIndex=90;
+        var sentinel=host.Database.AddStarterVessel(102,origin+Vector3.right*100);sentinel.PrefabIndex=90;
+        sentinel.Moorings.Add(new MooringLinkDto{MooringIndex=0,IsVesselTarget=true,TargetBoatIndex=boat.BoatIndex,IsActive=true,SpringLength=20});
+        var sentinelSource=sentinel.RealPos;uint sentinelGen=sentinel.Generation;
         var local=new Vector3(2,1,2);var local2=new Vector3(-2,1,2);
         WorldClientSession Join(uint sid,ClientIdentity id,Vector3 position,VesselRecord vessel=null)
         {
@@ -40,6 +63,7 @@ internal static partial class Program
             return player;
         }
         var leader=Join(90,captain,local,boat);var lease=AcquireScopedLease(host,wire,90,boat.BoatIndex);
+        var sentinelLease=AcquireScopedLease(host,wire,90,sentinel.BoatIndex);
         var passenger=Join(91,guest,local2,boat);
         var observer=Join(93,witness,origin+Vector3.right*50);
         var actor=Join(92,a,destination);
@@ -50,6 +74,8 @@ internal static partial class Program
         var cargo=new ItemRecord{ItemId=8994,PrefabIndex=1,Placement=ItemPlacementKind.VesselDeck,VesselId=boat.VesselId,
             OwnerPlayerId=guestRecord.PlayerId,LocalPos=new Vector3(3,1,1)};
         host.Database.Items.Add(cargo.ItemId,cargo);
+        var sourceCargo=new ItemRecord{ItemId=8995,PrefabIndex=1,Placement=ItemPlacementKind.VesselDeck,VesselId=sentinel.VesselId,
+            OwnerPlayerId=observer.PlayerId,LocalPos=new Vector3(1,1,1)};host.Database.Items.Add(sourceCargo.ItemId,sourceCargo);
         long tick=10000;
         void Pose(WorldClientSession s,Vector3 pos,VesselRecord vessel=null)
         {
@@ -57,14 +83,15 @@ internal static partial class Program
                 BoatIndex=vessel?.BoatIndex??0,Pos=pos,Rot=Quaternion.identity,HeadRot=Quaternion.identity,Tick=++tick,
                 PoseSequence=s.LastPlayerPoseSequence+1,PoseEpoch=s.PlayerPoseEpoch});
         }
-        void Motion(WorldClientSession s,ScopedLease l)
+        void Motion(WorldClientSession s,ScopedLease l,VesselRecord moving=null)
         {
-            ScopedSend(host,s.SessionId,new BoatStateMsg{BoatIndex=boat.BoatIndex,Tick=++tick,RealPos=boat.RealPos,Rot=boat.Rot},
+            var v=moving??boat;
+            ScopedSend(host,s.SessionId,new BoatStateMsg{BoatIndex=v.BoatIndex,Tick=++tick,RealPos=v.RealPos,Rot=v.Rot},
                 stamps:new[]{new ScopedPoseStamp(l)});
-            ScopedSend(host,s.SessionId,new FarBoatStateMsg{BoatIndex=boat.BoatIndex,Generation=boat.Generation,
-                Tick=++tick,RealPos=boat.RealPos,Rot=boat.Rot,RealVel=boat.LinearVel},stamps:new[]{new ScopedPoseStamp(l)});
+            ScopedSend(host,s.SessionId,new FarBoatStateMsg{BoatIndex=v.BoatIndex,Generation=v.Generation,
+                Tick=++tick,RealPos=v.RealPos,Rot=v.Rot,RealVel=v.LinearVel},stamps:new[]{new ScopedPoseStamp(l)});
         }
-        void Refresh(){Pose(leader,local,boat);Pose(passenger,local2,boat);Pose(observer,origin+Vector3.right*50);Pose(actor,destination);Motion(leader,lease);}
+        void Refresh(){Pose(leader,local,boat);Pose(passenger,local2,boat);Pose(observer,origin+Vector3.right*50);Pose(actor,destination);Motion(leader,lease);Motion(leader,sentinelLease,sentinel);}
         host.StepClustering(host.ClockMs+500,true);Refresh();
         var source=boat.RealPos;uint gen=boat.Generation;
         Guid run=Guid.Empty;
@@ -101,8 +128,15 @@ internal static partial class Program
             ScopedSend(host,s.SessionId,AdminPlayerMoveControl.Drained(t),PeerExt.MarketChannel);
             ScopedSend(host,s.SessionId,AdminPlayerMoveControl.Drained(t));
         }
-        void Pump()=>typeof(WorldServerHost).GetMethod("TickAdminPlayerMoves",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)
-            .Invoke(host,new object[]{host.ClockMs});
+        void Pump(long? now=null)=>typeof(WorldServerHost).GetMethod("TickAdminPlayerMoves",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)
+            .Invoke(host,new object[]{now??host.ClockMs});
+        Guid expired=Start();Drain(leader,expired);Pump(host.ClockMs+9000);
+        Assert(boat.Generation==gen&&boat.RealPos==source&&leader.AdminPlayerMoveToken==Guid.Empty&&passenger.AdminPlayerMoveToken==Guid.Empty,
+            "bounded preparation expires without relocating either rider");
+        int cancelledReplay=wire.Sent.Count;ScopedSend(host,passenger.SessionId,AdminPlayerMoveControl.QueryDecision(expired));
+        Assert(wire.Sent.Skip(cancelledReplay).Any(q=>q.SessionId==passenger.SessionId&&q.Msg is WorldAdminEnvelopeMsg e&&e.SubType==AdminPlayerMoveControl.Result&&
+            AdminPlayerMoveControl.ReadDecision(e,out _,out bool committed,out _,out _,out _,out _)&&!committed),
+            "lost refusal reply replayed for exact operation");
         Guid cancel=Start();Drain(leader,cancel);
         ScopedSend(host,passenger.SessionId,AdminPlayerMoveControl.ReadyAt(cancel,false,Vector3.zero,Quaternion.identity,null));Pump();
         Assert(boat.Generation==gen&&boat.RealPos==source&&leader.AdminPlayerMoveToken==Guid.Empty,"native refusal leaves original ship and riders");
@@ -117,6 +151,7 @@ internal static partial class Program
         ScopedSend(host,leader.SessionId,AdminPlayerMoveControl.ReadyAt(token,true,local,Quaternion.identity,final));Pump();
         Assert(boat.Generation==gen,"leader alone cannot commit");
         Drain(passenger,token);
+        var previousEpoch=leader.PlayerPoseEpoch;var previousGuestEpoch=passenger.PlayerPoseEpoch;transport.FailDecisionPeer=leader.SessionId;
         ScopedSend(host,passenger.SessionId,AdminPlayerMoveControl.ReadyAt(token,true,local2,Quaternion.identity,null));Pump();
         Assert(boat.Generation==gen+1&&boat.RealPos!=source&&boat.HullDamage==.4f&&boat.WaterLevel==.2f,
             "exact streamed source cut commits once");
@@ -124,9 +159,22 @@ internal static partial class Program
             guestRecord.SupportVesselId==boat.VesselId&&cargo.LocalPos==new Vector3(3,1,1)&&cargo.OwnerPlayerId==guestRecord.PlayerId,
             "local anchors and foreign cargo preserved");
         Assert(observer.Routing.RealPos==origin+Vector3.right*50&&leader.Routing.BubbleId!=observer.Routing.BubbleId,"shore observer remains at source");
-        Assert(leader.AdminPlayerMoveLanding&&passenger.AdminPlayerMoveLanding,"native arrival fences retained");
+        Assert(transport.FailureCount==1&&leader.PlayerPoseEpoch!=previousEpoch&&passenger.PlayerPoseEpoch!=previousGuestEpoch&&leader.AdminPlayerMoveLanding&&passenger.AdminPlayerMoveLanding,
+            "first failed projection cannot skip ANY rider's committed epoch/fence");
+        Assert(sentinel.RealPos==sentinelSource&&sentinel.Generation==sentinelGen+1&&sentinel.Moorings.Count==0&&sourceCargo.VesselId==sentinel.VesselId&&sourceCargo.LocalPos==new Vector3(1,1,1),
+            "incoming mooring detached; unrelated source hull and cargo unchanged");
+        Assert(wire.Sent.Any(q=>q.SessionId==observer.SessionId&&q.Msg is VesselLifecycleStateMsg m&&m.VesselId==sentinel.VesselId&&m.Manifest?.Generation==sentinel.Generation&&m.ErrorReason=="admin-moorings"),
+            "source observer receives fresh linked hull manifest");
+        int replayStart=wire.Sent.Count;ScopedSend(host,leader.SessionId,AdminPlayerMoveControl.QueryDecision(token));
+        Assert(wire.Sent.Skip(replayStart).Any(q=>q.SessionId==leader.SessionId&&q.Msg is WorldAdminEnvelopeMsg e&&e.SubType==AdminPlayerMoveControl.Result)&&
+            wire.Sent.Skip(replayStart).Any(q=>q.SessionId==leader.SessionId&&q.Msg is VesselLifecycleStateMsg m&&m.PoseEpoch==leader.PlayerPoseEpoch&&m.StayAboard),
+            "exact probe replays committed decision and per-rider lifecycle without second mutation");
+        Assert(host.UpdatePlayerPoseFromStateExternal(passenger,new PlayerStateMsg{NetId=passenger.NetId,Frame=CoordFrame.World,Pos=source,Rot=Quaternion.identity,PoseEpoch=previousGuestEpoch,PoseSequence=passenger.LastPlayerPoseSequence+1})==WorldServerHost.PoseResult.WrongEpoch&&guestRecord.SupportVesselId==boat.VesselId,
+            "old source pose cannot undo the committed rider anchor");
         ScopedSend(host,leader.SessionId,AdminPlayerMoveControl.Arrival(token,leader.PlayerPoseEpoch,true,local+new Vector3(4,0,0)));
         Assert(leader.AdminPlayerMoveLanding,"wrong destination native proof refused");
+        Pump(host.ClockMs+50000);
+        Assert(leader.AdminPlayerMoveToken==token&&leader.AdminPlayerMoveLanding,"bounded native destination reproof remains authorized beyond 45 seconds");
         ScopedSend(host,leader.SessionId,AdminPlayerMoveControl.Arrival(token,leader.PlayerPoseEpoch,true,local));
         ScopedSend(host,passenger.SessionId,AdminPlayerMoveControl.Arrival(token,passenger.PlayerPoseEpoch,true,local2));
         Assert(!leader.AdminPlayerMoveLanding&&!passenger.AdminPlayerMoveLanding,"exact native arrivals accepted");

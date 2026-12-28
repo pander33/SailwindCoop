@@ -7,7 +7,7 @@ namespace SailwindCoop.Net
 {
     internal static class AdminPlayerMoveControl
     {
-        internal const ushort Prepare=0x6ab8, Drain=0x6ab9, Ready=0x6aba, Result=0x6abb, Arrived=0x6abc;
+        internal const ushort Prepare=0x6ab8, Drain=0x6ab9, Ready=0x6aba, Result=0x6abb, Arrived=0x6abc, Probe=0x6abd;
         internal const byte Rider=1, Producer=2, Ashore=4;
         internal const string Peer="players.move.peer";
         internal static readonly Guid Family=new Guid("a7526242-d90a-4f34-bd6d-066895114001");
@@ -16,7 +16,7 @@ namespace SailwindCoop.Net
             internal Guid Token,Vessel;internal ulong World;internal uint Generation,PoseEpoch;internal ushort Boat;
             internal byte Roles;internal Vector3 Local;internal Quaternion Rotation;
         }
-        internal static bool IsSubtype(ushort t)=>t>=Prepare&&t<=Arrived;
+        internal static bool IsSubtype(ushort t)=>t>=Prepare&&t<=Probe;
         internal static WorldAdminEnvelopeMsg Hello()=>AdminWorkbenchWire.PackRequest(new AdminWorkbenchRequest{
             Phase=AdminWorkbenchPhase.Query,RequestId=Guid.NewGuid(),RunId=Family,ActionId=Peer,Payload=Array.Empty<byte>()});
         private static WorldAdminEnvelopeMsg Pack(ushort type,Action<BinaryWriter> payload)
@@ -44,6 +44,9 @@ namespace SailwindCoop.Net
                 !AdminPlayerTeleportWire.Finite(q.Local)||!AdminDeckTeleportWire.Rotation(q.Rotation))return false;
             d=q;return true;
         }
+        internal static WorldAdminEnvelopeMsg QueryDecision(Guid token)=>new WorldAdminEnvelopeMsg{SubType=Probe,Payload=token.ToByteArray()};
+        internal static bool ReadProbe(WorldAdminEnvelopeMsg p,out Guid token)
+        {token=Guid.Empty;if(p?.SubType!=Probe||p.Payload?.Length!=16)return false;token=new Guid(p.Payload);return token!=Guid.Empty;}
         internal static WorldAdminEnvelopeMsg Drained(Guid token)=>new WorldAdminEnvelopeMsg{SubType=Drain,Payload=token.ToByteArray()};
         internal static bool ReadDrain(WorldAdminEnvelopeMsg p,out Guid token)
         {token=Guid.Empty;if(p?.SubType!=Drain||p.Payload?.Length!=16)return false;token=new Guid(p.Payload);return token!=Guid.Empty;}

@@ -10,13 +10,15 @@ namespace SailwindCoop.Runtime
     {
         private long _moveHelloTicket=long.MinValue;
         private AdminPlayerMoveControl.Directive _moveDirective;
-        private Transform _moveHull,_moveWalk;
+        private Transform _moveHull,_moveWalk,_moveObserver;
+        private int _moveBodyScene,_movePlayScene,_moveProbeAttempts;
         private Rigidbody _moveBoatBody;
         private CharacterController _moveBody;
         private OVRPlayerController _moveMotor;
         private PlayerClimb _moveClimb;
         private PlayerSwimming _moveSwim;
-        private bool _moveHoldMotor,_moveHoldClimb,_moveHoldSwim,_moveFrozen,_moveReady,_moveCommitted,_movePreparedOk;
+        private AdminBodyShoreAnchor _moveShoreProof;
+        private bool _moveHoldMotor,_moveHoldClimb,_moveHoldSwim,_moveFrozen,_moveCargoHeld,_moveReady,_moveCommitted,_movePreparedOk,_moveRetryAttempted;
         private uint _moveEpoch,_moveGeneration;
         private Vector3 _moveDestination,_moveSource,_moveHullDestination;
         private Quaternion _moveSourceRot;
@@ -52,6 +54,7 @@ namespace SailwindCoop.Runtime
                 c.Knockdown?.Down==true||c.Sit?.Sitting==true||PlayerSit.Instance?.Sitting==true||
                 c.Dice?.Input?.BlocksDirectTeleport==true||!InputScopePatches.CanObserveWithoutReleasingHands())return false;
             var observer=c.Players.ResolveLocalPlayerBodyNow();if(observer==null)return false;
+            _moveObserver=observer;_moveBodyScene=_moveBody.gameObject.scene.handle;_movePlayScene=UnityEngine.SceneManagement.SceneManager.GetActiveScene().handle;
             bool rider=(d.Roles&AdminPlayerMoveControl.Rider)!=0;
             if(rider)
             {
@@ -85,17 +88,20 @@ namespace SailwindCoop.Runtime
                 !c.Boats.TryGetSimulatedBodyPose(d.Boat,out _,out _,out _,out _))return false;
             // Do not change any other producer or bubble. The exact hull is
             // pinned using the existing handover physics hold.
-            if(!c.Boats.FreezeForHandover(d.Boat,out var pos,out var rot,out var lin,out var ang))return false;
-            _moveFrozen=true;_moveHull=hull;_moveWalk=walk;
-            _moveBoatBody=BoatSync.ResolveSaveableBody(hull)?.GetComponent<Rigidbody>();if(_moveBoatBody==null||!_moveBoatBody.isKinematic)return false;
+            _moveHull=hull;_moveWalk=walk;_moveBoatBody=BoatSync.ResolveSaveableBody(hull)?.GetComponent<Rigidbody>();
+            if(_moveBoatBody==null)return false;
+            _moveFrozen=true;
+            if(!c.Boats.FreezeForHandover(d.Boat,out var pos,out var rot,out var lin,out var ang)||!_moveBoatBody.isKinematic)return false;
             BubbleClientController.CaptureBoatSubsystems(hull,out var ropes,out var rudder,out var wheel,out var anchor,out var damage,true);
             var items=c.Items.CaptureHandoverDeckItems(hull);
-            if(!c.Items.ApplyHandoverDeckItems(hull,items,restoreVelocity:false))return false;
+            // Store exact source rows and velocity BEFORE any partially
+            // successful native puppet/pose apply; refusal can restore them.
             _moveFinal=new VesselHandoverSnapshotMsg{HandoverId=0,NewEpoch=0,BoatIndex=d.Boat,Generation=d.Generation,
                 Tick=CurrentStreamTick,RealPos=pos,Rot=rot,LinearVel=lin,AngularVel=ang,RopeLengths=ropes,RudderInput=rudder,
                 WheelLocked=wheel,Anchor=anchor,Moorings=BubbleClientController.CaptureBoatMoorings(d.Boat,hull),Damage=damage,LiveItems=items};
             BoatDamageSync.CaptureFlooding(hull,_moveFinal);
-            return true;
+            _moveCargoHeld=true;
+            return c.Items.ApplyHandoverDeckItems(hull,items,restoreVelocity:false);
         }
 
         private bool SendMovePacket(WorldAdminEnvelopeMsg msg,byte channel=PeerExt.InteractiveChannel)
@@ -124,34 +130,46 @@ namespace SailwindCoop.Runtime
             }
             if(!AdminPlayerMoveControl.ReadDecision(msg,out var token,out var committed,out var generation,out var epoch,out var dest,out var hullDest)||
                 _moveDirective==null||_moveDirective.Token!=token)return;
-            if(!committed){ResetAdminPlayerMove();return;}
-            if(generation!=_moveDirective.Generation+1||!_movePreparedOk)return;
-            // Native mover hold is separate from ongoing logical input fence.
+            if(!committed){if(!ReleaseMoveHolds())MoveUncertain("native refusal release");else ResetAdminPlayerMove();return;}
+            if(generation!=_moveDirective.Generation+1||!_movePreparedOk||_moveCommitted)return;
+            // Ship physics is handed to the ordinary relocation runner;
+            // the exact character motor remains held until destination proof.
             bool restored=ReleaseMoveHolds(releaseMotor:false);
             _moveCommitted=true;_moveEpoch=epoch;_moveGeneration=generation;_moveDestination=dest;_moveHullDestination=hullDest;_moveProofAt=-1f;
             _moveDeadline=Time.realtimeSinceStartup+40f;_moveFixed=Time.fixedTime;
-            if(!restored)Plugin.Logger?.LogWarning("[Admin move] native mover restoration requires verification.");
-            if((_moveDirective.Roles&(AdminPlayerMoveControl.Rider|AdminPlayerMoveControl.Ashore))==0)ResetAdminPlayerMove();
+            if(!restored)Plugin.Logger?.LogWarning("[Admin move] native hull restoration requires verification.");
+
         }
 
         private void RefusePlayerMove()
         {
             if(_moveDirective==null||_moveCommitted)return;
-            _moveReady=true;_movePreparedOk=false; // only send once; release after exact authoritative refusal
+            _moveReady=true;_movePreparedOk=false;
             SendMovePacket(AdminPlayerMoveControl.ReadyAt(_moveDirective.Token,false,Vector3.zero,Quaternion.identity,null));
         }
+        private bool MoveBodyCurrent(Transform currentWalk=null)=>
+            _moveBody!=null&&_moveBody==Refs.charController&&_moveMotor!=null&&_moveMotor==Refs.ovrController&&
+            _moveBody.enabled&&_moveBody.gameObject.activeInHierarchy&&
+            (_moveBody.gameObject.scene.handle==_moveBodyScene||currentWalk!=null&&
+                _moveBody.transform.parent==currentWalk&&_moveBody.gameObject.scene==currentWalk.gameObject.scene)&&
+            UnityEngine.SceneManagement.SceneManager.GetActiveScene().handle==_movePlayScene&&
+            CoopBehaviour.Instance?.Players?.ResolveLocalPlayerBodyNow()==_moveObserver;
+
         private bool MoveSourceProved()
         {
             var d=_moveDirective;var c=CoopBehaviour.Instance;
             if(d==null||!MoveNativeContext()||d.PoseEpoch!=PlayerPoseEpoch)return false;
             if(_moveFrozen&&(!MoveKnownHull(d,d.Generation,out var h,out var w)||h!=_moveHull||w!=_moveWalk||
-                !c.Authority.SimulatesBoat(d.Boat)||_moveBoatBody==null||!_moveBoatBody.isKinematic||BoatSync.ResolveSaveableBody(h)?.GetComponent<Rigidbody>()!=_moveBoatBody))return false;
+                !c.Authority.SimulatesBoat(d.Boat)||_moveBoatBody==null||!_moveBoatBody.isKinematic||
+                BoatSync.ResolveSaveableBody(h)?.GetComponent<Rigidbody>()!=_moveBoatBody))return false;
             if((d.Roles&(AdminPlayerMoveControl.Rider|AdminPlayerMoveControl.Ashore))==0)return true;
-            if(_moveBody==null||Refs.charController!=_moveBody||_moveMotor==null||Refs.ovrController!=_moveMotor)return false;
-            var body=c.Players.ResolveLocalPlayerBodyNow();if(body==null)return false;
+            if(!MoveBodyCurrent(_moveWalk))return false;
+            var body=c.Players.ResolveLocalPlayerBodyNow();if(body==null||body!=_moveObserver)return false;
             if((d.Roles&AdminPlayerMoveControl.Rider)!=0)
                 return LocalEmbark.TryGetFrame(out var hull,out var walk)&&hull==_moveHull&&walk==_moveWalk&&
-                    (hull.InverseTransformPoint(body.position)-_moveSource).sqrMagnitude<=.25f;
+                    (hull.InverseTransformPoint(body.position)-_moveSource).sqrMagnitude<=.25f&&
+                    (walk.InverseTransformPoint(_moveBody.transform.position)-_moveSource).sqrMagnitude<=.25f&&
+                    Quaternion.Angle(Quaternion.Inverse(hull.rotation)*body.rotation,_moveSourceRot)<=5f&&Quaternion.Angle(Quaternion.Inverse(walk.rotation)*_moveBody.transform.rotation,_moveSourceRot)<=5f;
             return !LocalEmbark.TryGetFrame(out _,out _)&&(CoordSpace.LocalToReal(body.position)-_moveSource).sqrMagnitude<=.25f;
         }
 
@@ -162,22 +180,38 @@ namespace SailwindCoop.Runtime
                 !GameState.playing||GameState.currentlyLoading||GameState.loadingScenes!=0||GameState.recovering||
                 PendingPanelLanding!=null||VesselRelocationRunner.IsRelocating||!CoordSpace.Ready||Refs.charController==null||
                 !Refs.charController.enabled||Time.fixedTime<=_moveFixed)return false;
-            var body=c.Players.ResolveLocalPlayerBodyNow();if(body==null)return false;
+            var body=c.Players.ResolveLocalPlayerBodyNow();if(body==null||body!=_moveObserver)return false;
             if((d.Roles&AdminPlayerMoveControl.Rider)!=0)
             {
                 if(!MoveKnownHull(d,_moveGeneration,out var hull,out var walk)||
-                    !LocalEmbark.TryGetFrame(out var h,out var w)||h!=hull||w!=walk||
+                    !LocalEmbark.TryGetFrame(out var h,out var w)||h!=hull||w!=walk||!MoveBodyCurrent(walk)||
                     !c.Teleport.ProvesAdminDeckLanding(hull,walk,body.position))return false;
                 var hullBody=BoatSync.ResolveSaveableBody(hull);if(hullBody==null)return false;
                 var actual=CoordSpace.LocalToReal(hullBody.position);var diff=actual-_moveHullDestination;
                 if(diff.x*diff.x+diff.z*diff.z>25f||Math.Abs(diff.y)>10f)return false;
-                local=hull.InverseTransformPoint(body.position);return (local-_moveDestination).sqrMagnitude<=.25f;
+                local=hull.InverseTransformPoint(body.position);return (local-_moveDestination).sqrMagnitude<=.25f&&
+                    (walk.InverseTransformPoint(_moveBody.transform.position)-local).sqrMagnitude<=.25f&&
+                    Quaternion.Angle(Quaternion.Inverse(hull.rotation)*body.rotation,_moveSourceRot)<=5f&&
+                    c.Teleport.TryAdminDeckFloor(hull,walk,_moveBody,local,out var floor)&&(floor-local).sqrMagnitude<=.16f;
             }
-            if(LocalEmbark.TryGetFrame(out _,out _)||PlayerSwimming.swimming||PlayerSwimming.observerSwimming||
-                !Refs.charController.isGrounded)return false;
+            if(!MoveBodyCurrent()||LocalEmbark.TryGetFrame(out _,out _))return false;
+            if(_moveShoreProof==null)
+            {
+                if(!AdminBodyShoreAnchor.TrySettleMovedShore(_moveBody,_moveMotor,_moveClimb,_moveSwim,_moveObserver,_moveDestination,out _moveShoreProof))return false;
+                // Refresh native water status on the newly proved static floor
+                // without releasing the main motor or climbing input.
+                if(_moveHoldSwim&&_moveSwim!=null){_moveSwim.enabled=true;_moveHoldSwim=false;}
+                return false;
+            }
+            if(!_moveShoreProof.MovedShoreStillGrounded(_moveDestination))return false;
             local=CoordSpace.LocalToReal(body.position);return (local-_moveDestination).sqrMagnitude<=4f;
         }
         private void TickAdminPlayerMove()
+        {
+            try{TickAdminPlayerMoveCore();}
+            catch(Exception e){if(_moveDirective!=null){if(_moveCommitted)MoveUncertain("native move exception: "+e.GetType().Name);else RefusePlayerMove();}}
+        }
+        private void TickAdminPlayerMoveCore()
         {
             if(SupportsAdminWorkbenchV1&&IsConnected&&HasPublishedWorldSession&&_moveHelloTicket!=JoinTicket)
             {
@@ -198,9 +232,21 @@ namespace SailwindCoop.Runtime
             }
             else if(_moveCommitted)
             {
-                // The old panel landing path runs from SendLocalPose, which is held
-                // until this exact combined operation settles. Start the selected
-                // surveyed shore point explicitly, never a different native recovery node.
+                if((d.Roles&(AdminPlayerMoveControl.Rider|AdminPlayerMoveControl.Ashore))==0)
+                {
+                    if(ReleaseMoveHolds()&&SendMovePacket(AdminPlayerMoveControl.Arrival(d.Token,_moveEpoch,true,Vector3.zero)))
+                    {ResetAdminPlayerMove();return;}
+                    if(Time.realtimeSinceStartup>=_moveDeadline)
+                    {
+                        // This participant's character did not move. Ordinary
+                        // scope handoff owns the retired hull; never stop their
+                        // unrelated scene solely for a missing producer receipt.
+                        ResetAdminPlayerMove();Plugin.Logger?.LogWarning("[Admin move] producer release requires verification.");
+                    }
+                    return;
+                }
+                // PendingPanelLanding ordinarily runs from SendLocalPose.
+                // This hold suppresses it, so start the exact surveyed point here.
                 var landing=PendingPanelLanding;
                 if((d.Roles&AdminPlayerMoveControl.Ashore)!=0&&landing!=null&&PlayerPoseEpoch==_moveEpoch&&
                     GameState.playing&&!GameState.currentlyLoading&&GameState.loadingScenes==0&&!VesselRelocationRunner.IsRelocating)
@@ -218,34 +264,92 @@ namespace SailwindCoop.Runtime
                 else _moveProofAt=-1f;
                 if(Time.realtimeSinceStartup>=_moveDeadline)
                 {
+                    if(!_moveRetryAttempted&&TryReprojectCommittedMove())
+                    {_moveRetryAttempted=true;_moveDeadline=Time.realtimeSinceStartup+30f;_moveProofAt=-1f;return;}
                     SendMovePacket(AdminPlayerMoveControl.Arrival(d.Token,_moveEpoch,false,Vector3.zero));
-                    ResetAdminPlayerMove();CoopBehaviour.Instance?.ShowToast("Relocation committed; verify your current position.",5f);
+                    MoveUncertain("committed native arrival could not be proved");
                 }
             }
-            // Before commit exact refusal or transport teardown releases holds;
-            // a delayed authoritative result must not race a local timeout.
+            if(!_moveCommitted&&Time.realtimeSinceStartup>=_moveDeadline)
+            {
+                if(_moveProbeAttempts++<3){SendMovePacket(AdminPlayerMoveControl.QueryDecision(d.Token));_moveDeadline=Time.realtimeSinceStartup+2f;}
+                else MoveUncertain("exact authoritative preparation result timed out");
+            }
+        }
+
+        private bool TryReprojectCommittedMove()
+        {
+            var d=_moveDirective;var c=CoopBehaviour.Instance;
+            if(d==null||c==null||!_moveCommitted||WorldEpoch!=d.World||PlayerPoseEpoch!=_moveEpoch||
+                !GameState.playing||GameState.currentlyLoading||GameState.loadingScenes!=0||GameState.recovering||
+                VesselRelocationRunner.IsRelocating||!CoordSpace.Ready)return false;
+            if((d.Roles&AdminPlayerMoveControl.Ashore)!=0)
+            {
+                if(!MoveBodyCurrent())return false;
+                _moveShoreProof=null;
+                VesselRelocationRunner.StartPlayerOnlyRelocation(c,null,null,_moveDestination-Vector3.up,destinationPortIndex:-1,
+                    onDone:(ok,_)=>{if(ok&&GameState.loadingScenes==0)PendingPanelLanding=null;});
+                return true;
+            }
+            if(!MoveKnownHull(d,_moveGeneration,out var hull,out var walk)||!MoveBodyCurrent(walk)||
+                !Bubbles.TryGetKnownVesselState(d.Boat,out var manifest)||manifest==null)return false;
+            var actualBody=BoatSync.ResolveSaveableBody(hull);if(actualBody==null)return false;
+            if((CoordSpace.LocalToReal(actualBody.position)-_moveHullDestination).sqrMagnitude>25f)
+            {
+                if(!LocalEmbark.TryGetFrame(out var actualHull,out var actualWalk)||actualHull!=hull||actualWalk!=walk)return false;
+                var projection=new VesselLifecycleStateMsg{Kind=VesselLifecycleStateMsg.KindRecoveredVesselTeleport,
+                    Succeeded=true,PoseEpoch=_moveEpoch,RecoveryFlags=VesselLifecycleStateMsg.RecoveryFlagStayAboard,Manifest=manifest};
+                VesselRelocationRunner.StartVesselRelocation(c,d.Boat,_moveHullDestination,Quaternion.identity,
+                    VesselRelocationPlan.FromServer(projection),false,-1,true,.35f);
+                return true;
+            }
+            if(!c.Teleport.TryAdminDeckFloor(hull,walk,_moveBody,_moveDestination,out var floor)||
+                (floor-_moveDestination).sqrMagnitude>.16f||!c.Players.AdminDeckClear(hull,d.Boat,_moveDestination))return false;
+            return c.Teleport.PlaceAdminDeckExactPose(hull,walk,_moveDestination,_moveSourceRot,_moveBody);
+        }
+
+        private void MoveUncertain(string reason)
+        {
+            Plugin.Logger?.LogWarning("[Admin move] "+reason);
+            CoopBehaviour.Instance?.InvalidateLoadedHostWorld();
+            try{ResetAdminPlayerMove();}
+            finally{EndLink("admin-player-vessel-move-uncertain","Relocation outcome needs verification. Reconnect to load the authoritative character position.");}
         }
 
         private bool ReleaseMoveHolds(bool releaseMotor=true)
         {
             var d=_moveDirective;var c=CoopBehaviour.Instance;
-            bool frozen=_moveFrozen;_moveFrozen=false;
-            bool restore=AdminDeckReleaseGate.TryAll(
-                ()=>{if(releaseMotor&&_moveHoldMotor&&_moveMotor!=null)_moveMotor.enabled=true;},
-                ()=>{if(releaseMotor&&_moveHoldClimb&&_moveClimb!=null)_moveClimb.enabled=true;},
-                ()=>{if(releaseMotor&&_moveHoldSwim&&_moveSwim!=null)_moveSwim.enabled=true;},
-                ()=>{
-                    if(frozen&&d!=null&&c?.Authority!=null&&c.Authority.SimulatesBoat(d.Boat)&&
-                        !c.Authority.IsScopedLeasePending(d.Boat)&&!BoatSync.IsHandoverAwaitingSnapshot(d.Boat))
-                    {c.Boats?.DisengageSlave(d.Boat);c.Items?.ReleaseHandoverDeckItems(_moveHull,_moveFinal?.LiveItems);}
-                });
-            if(releaseMotor)_moveHoldMotor=_moveHoldClimb=_moveHoldSwim=false;return restore;
+            bool ok=true;
+            void Release(ref bool held,Action exact)
+            {
+                if(!held)return;
+                try{exact();held=false;}catch{ok=false;}
+            }
+            if(releaseMotor)
+            {
+                Release(ref _moveHoldMotor,()=>{if(_moveMotor==null)throw new InvalidOperationException();_moveMotor.enabled=true;});
+                Release(ref _moveHoldClimb,()=>{if(_moveClimb==null)throw new InvalidOperationException();_moveClimb.enabled=true;});
+                Release(ref _moveHoldSwim,()=>{if(_moveSwim==null)throw new InvalidOperationException();_moveSwim.enabled=true;});
+            }
+            bool frozen=_moveFrozen;_moveFrozen=false; // exclude our own hold from ordinary handover check
+            bool ownsSource=d!=null&&c?.Authority!=null&&c.Authority.SimulatesBoat(d.Boat)&&
+                !c.Authority.IsScopedLeasePending(d.Boat)&&!BoatSync.IsHandoverAwaitingSnapshot(d.Boat)&&
+                BoatGenerationBook.Session.Get(d.Boat)==d.Generation&&_moveHull!=null&&
+                BoatSync.ResolveSaveableBody(_moveHull)?.GetComponent<Rigidbody>()==_moveBoatBody;
+            if(ownsSource)
+            {
+                if(frozen){try{c.Boats?.DisengageSlave(d.Boat);}catch{ok=false;_moveFrozen=true;}}
+                Release(ref _moveCargoHeld,()=>c.Items?.ReleaseHandoverDeckItems(_moveHull,_moveFinal?.LiveItems));
+            }
+            else _moveCargoHeld=false; // ordinary scope handover owns a replacement hold
+            return ok;
         }
         private void ResetAdminPlayerMove()
         {
             if(_moveDirective==null)return;
-            ReleaseMoveHolds();_moveDirective=null;_moveHull=_moveWalk=null;_moveBody=null;_moveMotor=null;_moveClimb=null;_moveSwim=null;
-            _moveFinal=null;_moveBoatBody=null;_moveReady=_moveCommitted=_movePreparedOk=false;_moveEpoch=_moveGeneration=0;
+            ReleaseMoveHolds();_moveDirective=null;_moveHull=_moveWalk=_moveObserver=null;_moveBody=null;_moveMotor=null;_moveClimb=null;_moveSwim=null;
+            _moveFinal=null;_moveBoatBody=null;_moveShoreProof=null;_moveCargoHeld=false;_moveRetryAttempted=false;_moveProbeAttempts=0;
+            _moveReady=_moveCommitted=_movePreparedOk=false;_moveEpoch=_moveGeneration=0;
         }
     }
 }

@@ -873,7 +873,7 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < _simulatedBoats.Count; i++)
             {
                 ushort idx = _simulatedBoats[i];
-                if (_pendingColdWakeupDeadlines.ContainsKey(idx) || ShipyardSync.Suspended(idx) ||
+                if (Runtime.CoopBehaviour.Instance?.Dedicated?.PlayerMoveHoldsBoat(idx)==true || _pendingColdWakeupDeadlines.ContainsKey(idx) || ShipyardSync.Suspended(idx) ||
                     _authority.IsScopedLeasePending(idx)) continue;
                 Transform boat = _boats != null ? _boats.GetBoatByIndex(idx) : BoatLocator.FindByIndex(idx);
                 if (boat == null) continue;
@@ -964,7 +964,7 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < _simulatedBoats.Count; i++)
             {
                 ushort idx = _simulatedBoats[i];
-                if (_pendingColdWakeupDeadlines.ContainsKey(idx) || ShipyardSync.Suspended(idx) ||
+                if (Runtime.CoopBehaviour.Instance?.Dedicated?.PlayerMoveHoldsBoat(idx)==true || _pendingColdWakeupDeadlines.ContainsKey(idx) || ShipyardSync.Suspended(idx) ||
                     _authority.IsScopedLeasePending(idx)) continue;
                 Transform boat = _boats != null ? _boats.GetBoatByIndex(idx) : BoatLocator.FindByIndex(idx);
                 if (boat == null) continue;
