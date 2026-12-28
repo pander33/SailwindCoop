@@ -111,8 +111,12 @@ internal static class Program
             var client=types.Single(t=>t.Name=="DedicatedClientSession");
             var deckTick=M(client,"TickAdminDeckTeleport");
             Check(Calls(deckTick,"SampleHeightHelper","Sample")&&Calls(deckTick,"AdminDeckGeometryPolicy","DryBySample")&&
-                Calls(deckTick,"BoatTeleport","NativeAdminDeckSupport")&&Calls(deckTick,"BoatTeleport","AdminDeckWaterPoint"),
+                Calls(deckTick,"DedicatedClientSession","ProvesNativeDeckWithoutSample")&&Calls(deckTick,"BoatTeleport","AdminDeckWaterPoint"),
                 "live deck landing checks actual wave result and exact physical floor, never guessed water on no-sample");
+            var noWave=M(client,"ProvesNativeDeckWithoutSample");
+            Check(Calls(noWave,"PlayerSync","AdminDeckStandingTarget")&&Calls(noWave,"BoatTeleport","NativeAdminDeckSupport")&&
+                Calls(M(ps,"AdminDeckStandingTarget"),"AdminDeckGeometryPolicy","TargetGrounded"),
+                "no-wave fallback needs fresh native dry grounded standing target, not extrapolated avatar");
             Check(Calls(M(body,"Tick"),"CharacterController","Move"),"collision flight physically moves only the character");
             var free=types.Single(t=>t.Name=="AdminFreeBodyController");
             Check(Calls(M(free,"Tick"),"AdminFreeBodyController","RollbackRejectedApply")&&

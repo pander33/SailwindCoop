@@ -144,6 +144,23 @@ namespace SailwindCoop.Sync
             local=hull.InverseTransformPoint(avatar.position);
             return AdminPlayerTeleportWire.Finite(local);
         }
+        // Standing/water/posture comes from the newest exact native wire
+        // witness, not the interpolated avatar (which may still be on deck
+        // after the sender jumped, sat or entered water). Ordinary old peers
+        // without these bits remain valid for a real positive water sample.
+        internal bool AdminDeckStandingTarget(uint id,Transform hull,ushort boat,Vector3 rendered,out Vector3 rooted)
+        {
+            rooted=default;
+            if(hull==null||!_remotes.TryGetValue(id,out var a)||!a.HasLastRecvSample||a.RenderedPose==null)return false;
+            var s=a.LastRecvSample;float receiveAge=Time.unscaledTime-a.StateAt;
+            if(receiveAge<0f||receiveAge>1.5f||!AdminPlayerTeleportWire.Finite(s.Pos))return false;
+            bool frame=s.Frame==CoordFrame.Boat&&s.BoatIndex==boat&&a.RenderedPose.Frame==CoordFrame.Boat&&
+                a.RenderedPose.BoatIndex==boat&&a.RenderedPose.Boat==hull;
+            bool close=(s.Pos-rendered).sqrMagnitude<=.25f;
+            bool upright=(s.Hands&(PlayerStateMsg.Lying|PlayerStateMsg.Sitting))==0;
+            if(!AdminDeckGeometryPolicy.TargetGrounded(s.Hands,frame,close,a.LastCaptureAge+receiveAge*1000.0,upright))return false;
+            rooted=s.Pos;return true;
+        }
         internal bool AdminDeckClear(Transform hull,ushort boat,Vector3 local)
         {
             foreach(var kv in _remotes){

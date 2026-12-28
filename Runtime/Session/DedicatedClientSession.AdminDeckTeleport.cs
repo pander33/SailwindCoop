@@ -125,6 +125,12 @@ namespace SailwindCoop.Runtime
                 AdminDeckTeleportWire.Bounded(d.Target,safe)&&AdminDeckTeleportWire.Bounded(target,safe)&&
                 c.Players.AdminDeckClear(_deckHull,d.Boat,safe);
         }
+        private bool ProvesNativeDeckWithoutSample(AdminDeckTeleportWire.Directive d,Vector3 candidate,Vector3 renderedTarget,bool sampleAvailable)
+        {
+            var c=CoopBehaviour.Instance;
+            return !sampleAvailable&&c.Players.AdminDeckStandingTarget(d.TargetNetId,_deckHull,d.Boat,renderedTarget,out var rooted)&&
+                c.Teleport.NativeAdminDeckSupport(_deckHull,_deckWalk,_deckBody,candidate,rooted,sampleAvailable);
+        }
         private bool DeckLanded(AdminDeckTeleportWire.Directive d,out Vector3 pos,out Quaternion rot)
         {
             pos=default;rot=Quaternion.identity;
@@ -242,7 +248,7 @@ namespace SailwindCoop.Runtime
                         _deckWater.Init(_deckWaterPoint,.2f);
                         bool sample=_deckWater.Sample(out float wave);
                         if(sample?!AdminDeckGeometryPolicy.DryBySample(point.y,wave):
-                            !CoopBehaviour.Instance.Teleport.NativeAdminDeckSupport(_deckHull,_deckWalk,_deckBody,_deckLanding,target,sample)){
+                            !ProvesNativeDeckWithoutSample(d,_deckLanding,target,sample)){
                             RefuseDeckNative();return;
                         }
                     }
@@ -275,7 +281,7 @@ namespace SailwindCoop.Runtime
                 float floorY=worldNow.y;
                 _deckNativeSupportFallback=!gotWater;
                 if(gotWater?!AdminDeckGeometryPolicy.DryBySample(floorY,waterY):
-                    !CoopBehaviour.Instance.Teleport.NativeAdminDeckSupport(_deckHull,_deckWalk,_deckBody,_deckCandidate,target,gotWater)){
+                    !ProvesNativeDeckWithoutSample(d,_deckCandidate,target,gotWater)){
                     _deckWater=null;_deckNativeSupportFallback=false;return;
                 }
                 _deckMoved=true;_deckPlacedFixed=Time.fixedTime;

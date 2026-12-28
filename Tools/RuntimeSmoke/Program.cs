@@ -201,6 +201,18 @@ internal static partial class Program
             Assert(!SailwindCoop.Sync.AdminDeckGeometryPolicy.DryBySample(float.NaN,0f)&&
                 !SailwindCoop.Sync.AdminDeckGeometryPolicy.DryBySample(.4f,float.PositiveInfinity),"invalid sample never proves dry deck");
         });
+        Test("Admin deck no-sample target uses fresh exact upright dry native step evidence",()=>{
+            byte wood=StepSignal.Pack(StepGround.Wood,false);
+            bool Qualify(byte hands,bool frame=true,bool close=true,double age=100,bool upright=true)=>
+                SailwindCoop.Sync.AdminDeckGeometryPolicy.TargetGrounded(hands,frame,close,age,upright);
+            Assert(Qualify(wood),"fresh actual same-hull native dry footstep");
+            Assert(!Qualify(0)&&!Qualify(StepSignal.Pack(StepGround.Wet,false))&&
+                !Qualify(StepSignal.Pack(StepGround.Wood,true))&&!Qualify(StepSignal.PackKnockdown(false)),
+                "unknown, airborne, wet, swimming and knocked-down target cannot prove missing waves");
+            Assert(!Qualify(wood,frame:false)&&!Qualify(wood,close:false)&&!Qualify(wood,age:1501)&&
+                !Qualify(wood,age:double.NaN)&&!Qualify(wood,age:-151)&&!Qualify(wood,upright:false),
+                "foreign frame, interpolated stale root, invalid or stale clock, lying or sitting target refused");
+        });
         Test("Admin deck geometry no-sample fallback requires exact same positive native support",()=>{
             bool Proof(bool wave,bool standing,bool floor,bool normals,float plane,float rise)=>
                 SailwindCoop.Sync.AdminDeckGeometryPolicy.NativeSupportedDeck(wave,standing,floor,normals,plane,rise);
