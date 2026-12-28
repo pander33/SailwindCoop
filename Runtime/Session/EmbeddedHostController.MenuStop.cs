@@ -30,12 +30,12 @@ namespace SailwindCoop.Runtime
             {
                 failure = notReady;
                 if (!CanSample() || !link.Poll(this) || !CanSample() ||
-                    !preparation.Client.TryCaptureEmbeddedOwnerCheckpoint(out var vessels, out var character, out var retainedWalls) ||
+                    !preparation.Client.TryCaptureEmbeddedOwnerCheckpoint(out var vessels, out var character, out var retainedWalls,out var flightPose) ||
                     !CanSample()) return false;
                 // The exact scoped update goes directly to the single writer.
                 // Neither a periodic acknowledgment nor a queued send is proof.
                 bool saved = _startCandidates.TrySaveOwner(candidate, scope, vessels, character, retainedWalls,
-                    out failure, out var refusal, slot?.Stage, slot?.RecordStop);
+                    out failure, out var refusal, slot?.Stage, slot?.RecordStop,flightPose);
                 if (!saved && refusal != EmbeddedOwnerSaveRefusal.None)
                 {
                     try { Plugin.Logger?.LogWarning("[EmbeddedHost] Final owner checkpoint rejected: " + refusal + "."); }

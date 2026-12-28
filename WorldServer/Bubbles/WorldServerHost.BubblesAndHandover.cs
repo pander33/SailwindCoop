@@ -517,7 +517,7 @@ namespace SailwindCoop.WorldServer
             {
                 session.AboardBoatIndex = state.BoatIndex;
                 ObserveNativeLampActorPose(session, vr, state.Pos, state.Tick);
-                if (!FreeBodySupportHeld(session) && Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr))
+                if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr))
                 {
                     pr.SupportKind = SupportAnchorKind.Vessel;
                     pr.SupportVesselId = vr.VesselId;
@@ -530,7 +530,7 @@ namespace SailwindCoop.WorldServer
             {
                 session.AboardBoatIndex = 0;
                 ObserveNativeLampActorPose(session, null, Vector3.zero, state.Tick);
-                if (!FreeBodySupportHeld(session) && Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr))
+                if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr))
                 {
                     pr.SupportKind = SupportAnchorKind.Shore;
                     pr.SupportVesselId = Guid.Empty;
@@ -550,8 +550,7 @@ namespace SailwindCoop.WorldServer
             session.MirrorPose = allowBoatAttach && vr != null ? state.Pos : realPos;
             if(FreeBodySupportHeld(session))
             {
-                session.AdminFreeBodyFlight.HasAcceptedPose=true;
-                session.AdminLastFreeBodyPoseRot=NormalizePlayerSupportRot(state.Rot);
+                session.AdminFreeBodyFlight.Remember(session);
                 TryCommitFreeBodySupport(session);
             }
             return PoseResult.Accepted;

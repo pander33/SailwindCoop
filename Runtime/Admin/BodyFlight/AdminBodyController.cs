@@ -14,9 +14,12 @@ namespace SailwindCoop.Runtime
         internal bool ProjectedAdminBodyActive=>_adminBody?.Active==true;
         internal bool AdminBodyFlightActive => ProjectedAdminBodyActive||_adminFreeBody?.Active==true;
         internal bool AdminFreeBodyDetached=>_adminFreeBody?.Detached==true;
+        internal bool AdminFreeBodyNeedsColdScene=>_adminFreeBody?.NeedsColdScene==true;
+        internal bool PrepareAdminFreeBodyReconnect()=>_adminFreeBody?.PrepareReconnect()!=false;
+        internal bool NeedsAdminFlightOwnerPose(DedicatedClientSession s)=>_adminFreeBody?.NeedsOwnerPose(s)==true;
         internal bool FreeBodySecondaryMovementLeased(CharacterController body)=>_adminFreeBody?.OwnsSecondary(body)==true;
         internal bool FreeBodyEmbarkLeased(PlayerEmbarkerNew e)=>_adminFreeBody?.OwnsEmbark(e)==true;
-        internal void ObserveFreeBodyPose(DedicatedClientSession s,PlayerStateMsg p)=>_adminFreeBody?.ObservePose(s,p);
+        internal void ObserveFreeBodyPose(DedicatedClientSession s,PlayerStateMsg p,uint sentSequence)=>_adminFreeBody?.ObservePose(s,p,sentSequence);
         internal bool AdminBodyInputBlocked => _adminBody?.InputBlocked==true;
         internal bool BodyMovementLeased(OVRPlayerController v)=>_adminBody?.Owns(v)==true||_adminFreeBody?.Owns(v)==true;
         internal bool BodySecondaryMovementLeased(CharacterController body)=>_adminBody?.OwnsSecondary(body)==true||FreeBodySecondaryMovementLeased(body);

@@ -8,9 +8,62 @@ using UnityEngine;
 
 internal static partial class Program
 {
-    private static void TestFreeFlightDirectedGuest(string root)
+    private static void TestFreeFlightNativeRescue(string root)
     {
-        using var f=new M4EmbeddedGuestHarness(root,"free-flight-directed-deck",maximum:3){OfferAdminWorkbench=true};
+        const string world="free-flight-native-rescue";
+        var dir=Path.Combine(root,world);var admin=IdentityCrypto.GenerateIdentity();
+        var cfg=new ServerConfig{WorldId=world,UseRealStarterWorld=false};
+        cfg.AdminIds.Add(admin.PlayerId.ToString("N"));
+        var features=DurableWorldFeatures.RescueV1|DurableWorldFeatures.RescueNativeEffectsV1;
+        var db=WorldDatabase.CreateDefault(world);db.InitializeDurableCommandWorld(features);
+        Assert(NativeRecoveryCatalog.TryKnown(0,out var port),"verified shore");
+        var p=db.GetOrCreatePlayer(admin.PlayerId,"Admin","npc:auto");p.SupportPos=port.RealPos;p.HasCompletedInitialSpawn=true;
+        using(var seed=new CheckpointWriter(dir))
+        {
+            seed.AcquireWorldLock();seed.CreateFreshDurableCommandLayout(features);
+            seed.WriteCheckpoint(db,Array.Empty<OperationReceiptRecord>());
+        }
+        var wire=new ModApiSmokeTransport();
+        using var host=new WorldServerHost(dir,wire,cfg,prelockedCheckpoints:null,qualifyStagedRescueLayoutForTests:true);
+        AuthenticateModClient(host,wire,52,admin,"Admin",Array.Empty<ModRegistrationRecord>(),out var denied,
+            gameVersion:NativeRecoveryCatalog.CompatibleGameVersion,coreFeatures:HelloExtClientFeatures.NativeRescueV2|HelloExtClientFeatures.MissionPortPolicy,
+            nativeRescueGame:NativeRecoveryCatalog.GameAssemblyDigest,nativeRescueScene:NativeRecoveryCatalog.GameSceneDigest,
+            configureSignedHello:(h,o)=>h.AdminWorkbenchV1=o.AdminWorkbenchV1);
+        Assert(!denied,"real negotiated native rescue actor");var s=host.Sessions.ById[52];
+        Assert(s.NativeRescue!=null,"native envelope active");
+        AdminWorkbenchReply Request(AdminWorkbenchRequest req)
+        {
+            req.RequestId=Guid.NewGuid();wire.Sent.Clear();
+            SendModWireMsg(host,s.SessionId,AdminWorkbenchWire.PackRequest(req));
+            foreach(var m in wire.Sent.Select(x=>x.Msg).OfType<WorldAdminEnvelopeMsg>())
+                if(AdminWorkbenchWire.TryReadReply(m,out var r)&&r.RequestId==req.RequestId)return r;
+            throw new Exception("No reply");
+        }
+        var grant=Request(new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Discover});
+        var op=AdminWorkbenchWire.NewOperationId(grant.RunId);string action=AdminFreeBodyFlightWire.Fly;
+        var preview=Request(new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Prepare,OperationId=op,RunId=grant.RunId,ActionId=action});
+        Assert(Request(new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Apply,OperationId=op,RunId=grant.RunId,ActionId=action,PreviewId=preview.PreviewId}).Code==AdminWorkbenchCode.Applied,"native stream admin");
+        var durable=host.Database.Players[s.PlayerId];
+        void Pose(uint seq,Vector3 position)
+        {
+            var body=new PlayerStateMsg{Frame=CoordFrame.World,BoatIndex=ushort.MaxValue,Pos=position,Rot=Quaternion.identity,HeadRot=Quaternion.identity,
+                PoseEpoch=s.PlayerPoseEpoch,PoseSequence=seq+1000}; // inner and outer counters deliberately differ
+            var wrapped=NativeRescueWire.Sample(host.Database.WorldEpoch,s.NativeRescue.AppliedOperation,seq,body);
+            var writer=new LiteNetLib.Utils.NetDataWriter();wrapped.Serialize(writer);
+            host.OnPacketReceived(s.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.Unreliable,wrapped.Type,new ArraySegment<byte>(writer.CopyData()));
+        }
+        var chosen=port.RealPos+new Vector3(3,5,0);
+        Pose(50,chosen);Pose(51,chosen+Vector3.right);
+        Assert(s.LastPlayerPoseSequence==51&&durable.SupportPos==chosen+Vector3.right,"ordinary native rescue envelope sequence and actual support");
+        SendModWireMsg(host,s.SessionId,AdminFreeBodyFlightWire.Support(op,s.SessionId,s.PlayerPoseEpoch,1050,0,true));
+        Assert(s.AdminFreeBodyFlight!=null,"wrong inner sequence never proves an accepted landing");
+        SendModWireMsg(host,s.SessionId,AdminFreeBodyFlightWire.Support(op,s.SessionId,s.PlayerPoseEpoch,50,0,true));
+        Assert(s.AdminFreeBodyFlight==null&&durable.SupportPos==chosen+Vector3.right,
+            "late reliable witness matches bounded exact outer sequence without replaying or rewriting player support");
+    }
+    private static void TestFreeFlightDirectedGuest(string root,bool foreignDeck)
+    {
+        using var f=new M4EmbeddedGuestHarness(root,"free-flight-directed-deck-"+foreignDeck,maximum:3){OfferAdminWorkbench=true};
         var a=f.PublishFirstOwner(out _);var owner=f.Host.Database.Players[f.A.PlayerId];
         var crew=f.Host.Database.Crews[owner.CrewId];
         var deck=new Vector3(2f,3f,-1.5f);
@@ -37,11 +90,17 @@ internal static partial class Program
         Assert(result.Code==AdminWorkbenchCode.Applied,"actual native deck entry authorization");
         pose.PoseSequence++;pose.Frame=CoordFrame.World;pose.BoatIndex=ushort.MaxValue;pose.Pos=vr.RealPos+Vector3.up*100;
         Assert(f.Host.UpdatePlayerPoseFromStateExternal(a,pose)==WorldServerHost.PoseResult.Accepted&&a.AboardBoatIndex==0&&
-            owner.SupportKind==SupportAnchorKind.Vessel&&owner.SupportPos==deck,"actual detached world pose and safe retained deck");
+            owner.SupportKind==SupportAnchorKind.Shore&&owner.SupportPos==pose.Pos&&a.AdminFreeBodyFlight.GuestSupport.Pos==deck,
+            "actual detached world pose persisted, separate transient guest-safe deck");
+        if(foreignDeck)vr.OwnerCrewId=Guid.Empty;
         var b=f.Hello(2,f.B);f.Apply(b,f.ReachFence(b));
         var guest=f.Host.Database.Players[f.B.PlayerId];
         Assert(b.Stage==PeerJoinStage.Playing&&a.AdminFreeBodyFlight?.Token==op&&a.Routing.RealPos==pose.Pos&&
-            guest.SupportBoatIndex==vr.BoatIndex&&guest.SupportPos==deck,"ordinary first-attempt guest spawn on last safe host deck, not in sky");
+            owner.SupportPos==pose.Pos&&owner.SupportBoatIndex==0,"ordinary first-attempt guest; unchanged actual airborne owner");
+        if(foreignDeck)
+            Assert(guest.SupportKind==SupportAnchorKind.Shore&&guest.SupportBoatIndex==0&&guest.SupportPos!=pose.Pos,
+                "ineligible old host deck uses safe server-selected shore, not airborne position");
+        else Assert(guest.SupportBoatIndex==vr.BoatIndex&&guest.SupportPos==deck,"valid retained deck, not in sky");
         Assert(!f.Sent<WorldAdminEnvelopeMsg>(a.SessionId).Any(x=>x.SubType==AdminBodyFlightWire.ReturnNotice),"guest does not recall owner");
     }
     private static void TestAdminFreeBodyFlight(string root,bool embedded)
@@ -95,13 +154,13 @@ internal static partial class Program
         Assert(applied.Code==AdminWorkbenchCode.Applied,"actual admin grant");
         var player=host.Database.Players[pilot.PlayerId];
         var pose=new PlayerStateMsg{NetId=pilot.NetId,Frame=CoordFrame.World,BoatIndex=ushort.MaxValue,Pos=shore+Vector3.up*100,Rot=Quaternion.identity,PoseEpoch=pilot.PlayerPoseEpoch,PoseSequence=200};
-        Assert(host.UpdatePlayerPoseFromStateExternal(pilot,pose)==WorldServerHost.PoseResult.Accepted&&pilot.Routing.RealPos==pose.Pos&&player.SupportPos==shore,
-            "ordinary accepted physical route, not a projected marker or airborne saved support");
+        Assert(host.UpdatePlayerPoseFromStateExternal(pilot,pose)==WorldServerHost.PoseResult.Accepted&&pilot.Routing.RealPos==pose.Pos&&player.SupportPos==pose.Pos,
+            "ordinary accepted physical route and durable actual position, not a projected marker");
         var other=Join(74,guest);
         var otherGrant=Request(other,new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Discover});
         Assert(!otherGrant.Actions.Contains(flight)&&!otherGrant.Actions.Contains(noclip),"ordinary guest never receives admin flight");
         pose.PoseSequence++;pose.Pos+=Vector3.up*100;
-        Assert(host.UpdatePlayerPoseFromStateExternal(pilot,pose)==WorldServerHost.PoseResult.Accepted&&pilot.Routing.RealPos==pose.Pos&&player.SupportPos==shore,
+        Assert(host.UpdatePlayerPoseFromStateExternal(pilot,pose)==WorldServerHost.PoseResult.Accepted&&pilot.Routing.RealPos==pose.Pos&&player.SupportPos==pose.Pos,
             "guest admission does not recall or interrupt body flight");
         var wallet=player.Currencies;wallet[0]=100;
         ScopedSend(host,pilot.SessionId,new WalletDeltaMsg{Seq=1,Delta=new[]{-3,0,0,0}},channel:PeerExt.MarketChannel);
@@ -110,12 +169,13 @@ internal static partial class Program
         // A forged guest witness or an unrelated operation cannot update safety support.
         SendModWireMsg(host,other.SessionId,AdminFreeBodyFlightWire.Support(op,pilot.SessionId,pilot.PlayerPoseEpoch,pose.PoseSequence,0,true));
         SendModWireMsg(host,pilot.SessionId,AdminFreeBodyFlightWire.Support(Guid.NewGuid(),pilot.SessionId,pilot.PlayerPoseEpoch,pose.PoseSequence,0,true));
-        Assert(pilot.AdminFreeBodyFlight?.Token==op&&player.SupportPos==shore,"another peer or stale token cannot settle");
+        Assert(pilot.AdminFreeBodyFlight?.Token==op&&player.SupportPos==pose.Pos,"another peer or stale token cannot settle");
         // Delivery order: reliable support witness first, then the ordinary pose
         // accepted by native pose validation. No client coordinates in control.
+        var beforeLanding=player.SupportPos;
         pose.Pos=shore+Vector3.right*90;pose.PoseSequence++;
         SendModWireMsg(host,pilot.SessionId,AdminFreeBodyFlightWire.Support(op,pilot.SessionId,pilot.PlayerPoseEpoch,pose.PoseSequence,0,true));
-        Assert(pilot.AdminFreeBodyFlight!=null&&player.SupportPos==shore,"future witness cannot settle until exact accepted pose");
+        Assert(pilot.AdminFreeBodyFlight!=null&&player.SupportPos==beforeLanding,"future witness cannot prematurely retire guest protection");
         Assert(host.UpdatePlayerPoseFromStateExternal(pilot,pose)==WorldServerHost.PoseResult.Accepted&&
             pilot.AdminFreeBodyFlight==null&&player.SupportPos==pose.Pos,"chosen landing, not original departure, persists and releases the grant");
         Assert(wire.Sent.Any(x=>x.SessionId==pilot.SessionId&&x.Msg is WorldAdminEnvelopeMsg ack&&
@@ -132,8 +192,8 @@ internal static partial class Program
         Assert(pilot.AdminFreeBodyFlight?.Token==op2,"old landing receipt cannot clear newer grant");
         var durable=player.SupportPos;
         pose.PoseSequence++;pose.Pos+=new Vector3(3300,100,0);
-        Assert(host.UpdatePlayerPoseFromStateExternal(pilot,pose)==WorldServerHost.PoseResult.Accepted&&player.SupportPos==durable,
-            "no departure radius for ordinary routing; last safe support retained");
+        Assert(host.UpdatePlayerPoseFromStateExternal(pilot,pose)==WorldServerHost.PoseResult.Accepted&&player.SupportPos==pose.Pos,
+            "no departure radius for ordinary routing/support");
         host.StepClustering(host.ClockMs+6000,true);
         Assert(pilot.AdminFreeBodyFlight?.Token==op2,"ordinary split/leader election leaves flight grant");
         host.Identity.RevokeAdmin(admin.PlayerId.ToString("N"));

@@ -549,10 +549,10 @@ namespace SailwindCoop.Runtime
             localClient.PollNetworkOnce();
             EnsureCurrent();
 
-            if (!localClient.TryCaptureEmbeddedOwnerCheckpoint(out var vessels, out var character, out var retainedWalls))
+            if (!localClient.TryCaptureEmbeddedOwnerCheckpoint(out var vessels, out var character, out var retainedWalls,out var flightPose))
                 throw new InvalidOperationException("The owner's final state is not ready. Wait for synchronization and try again.");
             EnsureCurrent();
-            if (!host.ApplyDirectEmbeddedClientFlush(owner, vessels, character, session, retainedWalls))
+            if (!host.ApplyDirectEmbeddedClientFlush(owner, vessels, character, session, retainedWalls,flightPose))
                 throw new InvalidOperationException("The final hosted state was not confirmed.");
             EnsureCurrent();
         }

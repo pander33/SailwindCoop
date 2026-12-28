@@ -12,7 +12,9 @@ namespace SailwindCoop.Runtime
     {
         private readonly CoopBehaviour _coop;
         internal AdminFreeBodyController(CoopBehaviour coop){_coop=coop;}
-        private DedicatedClientSession _session;
+        private DedicatedClientSession _session,_usedSession;
+        private long _usedJoin;
+        internal bool NeedsOwnerPose(DedicatedClientSession s)=>ReferenceEquals(s,_usedSession)&&s?.JoinTicket==_usedJoin;
         private Guid _token,_request;
         private uint _epoch;
         private long _join;
@@ -23,7 +25,12 @@ namespace SailwindCoop.Runtime
         private PlayerClimb _climb;
         private PlayerSwimming _swim;
         private PlayerEmbarkerNew _embark;
-        private bool _flying,_settling,_noclip,_hasClear;
+        private bool _flying,_settling,_noclip,_hasClear,_blockedScene,_exitRequested;
+        private bool _heldMotor,_heldClimb,_heldSwim;
+        private UnityEngine.SceneManagement.Scene _playScene;
+        private int _stopFrame;
+        private readonly RaycastHit[] _landingHits=new RaycastHit[24];
+        internal bool NeedsColdScene=>_blockedScene;
         private float _replyUntil,_nextGround;
         private Vector3 _lastClearReal;
         private readonly Collider[] _overlaps=new Collider[48];
@@ -59,23 +66,27 @@ namespace SailwindCoop.Runtime
             _session=s;_join=s.JoinTicket;_world=s.WorldEpoch;_epoch=s.PlayerPoseEpoch;
             _action=preview.ActionId;_token=preview.OperationId;_noclip=_action==AdminFreeBodyFlightWire.Noclip;
             var req=new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Apply,ActionId=_action,RunId=preview.RunId,OperationId=_token,PreviewId=preview.PreviewId};
-            _settling=true; // even a lost Apply reply may have installed support protection
+            _settling=true; // even a lost Apply reply may have installed guest protection
+            _usedSession=s;_usedJoin=s.JoinTicket;
             if(!s.AdminWorkbench.Send(req)){_coop.NotifyAdminObservation("Flight request was not confirmed.");return;}
             _request=req.RequestId;_replyUntil=Time.realtimeSinceStartup+13f;
         }
         private bool CaptureAndDetach()
         {
             _body=Refs.charController;_motor=Refs.ovrController;_climb=null;_swim=null;
+            _playScene=UnityEngine.SceneManagement.SceneManager.GetActiveScene();
             _embark=UnityEngine.Object.FindObjectOfType<PlayerEmbarkerNew>();
-            if(_body==null||_motor==null||!_body.enabled||!_motor.enabled||_embark==null||Refs.observerMirror==null)return false;
+            if(_body==null||_motor==null||!_body.enabled||_embark==null||Refs.observerMirror==null)return false;
             foreach(var c in UnityEngine.Object.FindObjectsOfType<PlayerClimb>())
                 if(AdminBodyNative.OwnClimb(c,_body,_motor)){if(_climb!=null)return false;_climb=c;}
             foreach(var s in UnityEngine.Object.FindObjectsOfType<PlayerSwimming>())
                 if(AdminBodyNative.OwnSwim(s,_body)){if(_swim!=null)return false;_swim=s;}
             if(!SameBody)return false;
             // Exit an actual sit/control, not a held inventory item.
+            bool leavingNativeControl=GameState.currentBoat!=null||_coop.Sit?.Sitting==true;
             if(_coop.Sit?.Sitting==true)_coop.Sit.StandUp(restorePosition:false);
-            foreach(var pointer in UnityEngine.Object.FindObjectsOfType<GoPointer>())InputScopePatches.ReleaseClick(pointer);
+            if(leavingNativeControl)
+                foreach(var pointer in UnityEngine.Object.FindObjectsOfType<GoPointer>())InputScopePatches.ReleaseClick(pointer);
             if(!AdminBodyNative.DetachForFreeFlight(_embark,_body))return false;
             _coop.Players?.ForgetLocalBoatForAdminFlight();
             _motor.Stop();AdminBodyNative.ResetClimbMomentum(_climb,_motor);
@@ -87,6 +98,17 @@ namespace SailwindCoop.Runtime
         }
         internal void Tick()
         {
+            if(_blockedScene)
+            {
+                if(_body==null||!_body.gameObject.scene.IsValid()||!_body.gameObject.scene.isLoaded||!_playScene.IsValid()||!_playScene.isLoaded)
+                {RestoreHeldMovers();Clear();_usedSession=null;return;}
+                if(!_exitRequested)
+                {
+                    _exitRequested=true;
+                    try{_coop.EvacuateAdminBody();}catch(Exception){_exitRequested=false;}
+                }
+                return;
+            }
             if(!Active&&!_settling)return;
             try
             {
@@ -104,7 +126,7 @@ namespace SailwindCoop.Runtime
                     _flying=true;_settling=false;
                 }
                 if(!_flying)return;
-                if(!Authorized||!NativeContext||!SameBody||!DetachedFrame||!_body.enabled||!_motor.enabled)
+                if(!Authorized||!NativeContext||!SameBody||!DetachedFrame||!_body.enabled)
                 {Stop("Character flight ended: session or native movement changed.");return;}
                 if(InputReady&&Input.GetKeyDown(KeyCode.Home)){Stop("Character flight disabled.");return;}
                 if(!InputReady)return;
@@ -128,9 +150,10 @@ namespace SailwindCoop.Runtime
         {
             if(_body==null)return false;
             var t=_body.transform;var scale=t.lossyScale;
-            float radius=Mathf.Max(.035f,_body.radius*Mathf.Max(scale.x,scale.z)-Mathf.Clamp(_body.skinWidth*.55f,.015f,.055f));
+            float fullRadius=_body.radius*Mathf.Max(scale.x,scale.z);
+            float radius=Mathf.Max(.035f,fullRadius-Mathf.Clamp(_body.skinWidth*.55f,.015f,.055f));
             var center=root+t.TransformVector(_body.center);
-            var axis=t.up*Mathf.Max(0,_body.height*scale.y*.5f-radius);
+            var axis=t.up*Mathf.Max(0,_body.height*scale.y*.5f-fullRadius);
             int n=Physics.OverlapCapsuleNonAlloc(center-axis,center+axis,radius,_overlaps,
                 Physics.DefaultRaycastLayers&~(1<<4),QueryTriggerInteraction.Ignore);
             if(n>=_overlaps.Length)return false;
@@ -146,7 +169,7 @@ namespace SailwindCoop.Runtime
         private bool ReleaseCollision()
         {
             if(_body==null){_collision.TryRestore(out _);return true;}
-            if(_noclip&&_flying&&SameBody&&CoordSpace.Ready&&!ClearAt(_body.transform.position))
+            if(_noclip&&_flying&&_body==Refs.charController&&CoordSpace.Ready&&!ClearAt(_body.transform.position))
             {
                 // Noclip may end inside solid geometry. Prefer the actual chosen
                 // point, then the closest clear capsule; never snap to departure.
@@ -176,15 +199,18 @@ namespace SailwindCoop.Runtime
             {
                 if(!ReleaseCollision())
                 {
-                    // Exceptional geometry failure only: never release a collider
-                    // inside a solid. Use the existing native scene recovery.
-                    _coop.ArmBodySceneDiscard();_coop.EvacuateAdminBody();
+                    // Stay in control if the administrator can still move out.
+                    // On revocation/disconnect we cannot keep noclip; hold only
+                    // this body until cold reconstruction actually removes it.
+                    if(Authorized&&NativeContext&&SameBody)
+                    {_coop.NotifyAdminObservation("Move clear of solid geometry before disabling noclip.");return;}
+                    HoldBlockedScene();
                     return;
                 }
                 if(_motor!=null){_motor.Stop();AdminBodyNative.ResetClimbMomentum(_climb,_motor);}
                 _flying=false;
                 _settling=SameLink;
-                _nextGround=0;
+                _nextGround=0;_stopFrame=Time.frameCount;
                 _coop.Players?.ForgetLocalBoatForAdminFlight();
             }
             if(!string.IsNullOrEmpty(reason))_coop.NotifyAdminObservation(reason);
@@ -193,17 +219,39 @@ namespace SailwindCoop.Runtime
         // Send a witness for exactly the ordinary pose just emitted, without
         // rewriting that pose or blocking the gameplay lanes. While descending
         // naturally after Home, keep the last safe support until native touchdown.
-        internal void ObservePose(DedicatedClientSession s,PlayerStateMsg p)
+        internal void ObservePose(DedicatedClientSession s,PlayerStateMsg p,uint sentSequence)
         {
-            if((!_flying&&!_settling)||!SameLink||!ReferenceEquals(s,_session)||_token==Guid.Empty||
-                _request!=Guid.Empty||Time.realtimeSinceStartup<_nextGround||Refs.charController==null)return;
-            bool grounded=Refs.charController.isGrounded;
-            bool nativeWater=PlayerSwimming.swimming||PlayerSwimming.observerSwimming||PlayerSwimming.inShallowWater;
-            if(!grounded&&!nativeWater||_flying&&_noclip)return;
-            if(p.Frame==CoordFrame.Boat&&!LocalEmbark.TryGetFrame(out _,out _))return;
+            if(_flying||!_settling||!SameLink||!ReferenceEquals(s,_session)||_token==Guid.Empty||Time.frameCount<=_stopFrame||
+                _request!=Guid.Empty||sentSequence==0||Time.realtimeSinceStartup<_nextGround||Refs.charController==null)return;
+            var cc=Refs.charController;
+            if(!NativeGuestLanding(cc,p.Frame))return;
             _nextGround=Time.realtimeSinceStartup+.25f;
-            _session.SendWorkbenchEnvelope(AdminFreeBodyFlightWire.Support(_token,(uint)s.SessionId,_epoch,p.PoseSequence,
+            _session.SendWorkbenchEnvelope(AdminFreeBodyFlightWire.Support(_token,(uint)s.SessionId,_epoch,sentSequence,
                 p.Frame==CoordFrame.Boat?p.BoatIndex:(ushort)0,!_flying));
+        }
+        private bool NativeGuestLanding(CharacterController cc,CoordFrame frame)
+        {
+            if(cc==null||!cc.enabled)return false;
+            if(frame==CoordFrame.Boat)return cc.isGrounded&&LocalEmbark.TryGetFrame(out _,out _);
+            // The native deck probe may still be catching up after detached
+            // flight. Never classify a moving deck as a static world shore.
+            if(GameState.currentBoat!=null||LocalEmbark.TryGetFrame(out _,out _))return false;
+            if(!cc.isGrounded)
+                return PlayerSwimming.swimming||PlayerSwimming.observerSwimming||PlayerSwimming.inShallowWater;
+            var t=cc.transform;var center=t.TransformPoint(cc.center);
+            var foot=center-t.up*cc.height*t.lossyScale.y*.5f;
+            int n=Physics.RaycastNonAlloc(foot+Vector3.up*.5f,Vector3.down,_landingHits,.9f,
+                Physics.DefaultRaycastLayers&~(1<<4),QueryTriggerInteraction.Ignore);
+            if(n>=_landingHits.Length)return false;
+            Collider ground=null;float best=float.MaxValue;
+            for(int i=0;i<n;i++)
+            {
+                var hit=_landingHits[i];var c=hit.collider;
+                if(c==null||c==cc||c.transform.IsChildOf(t)||hit.distance>=best)continue;
+                best=hit.distance;ground=c;
+            }
+            return ground!=null&&ground.attachedRigidbody==null&&ground.GetComponentInParent<BoatMooringRopes>()==null&&
+                ground.GetComponentInParent<SaveablePrefab>()==null;
         }
         internal void ConfirmControl(DedicatedClientSession s,WorldAdminEnvelopeMsg m)
         {
@@ -212,20 +260,38 @@ namespace SailwindCoop.Runtime
         }
         internal void Recall(DedicatedClientSession s,Guid id)
         {if(ReferenceEquals(s,_session)&&id==_token)Stop("Administrator flight permission changed.");}
+        private void HoldBlockedScene()
+        {
+            if(_blockedScene)return;
+            _blockedScene=true;
+            _heldMotor=_motor!=null&&_motor.enabled;_heldClimb=_climb!=null&&_climb.enabled;_heldSwim=_swim!=null&&_swim.enabled;
+            if(_heldMotor)_motor.enabled=false;if(_heldClimb)_climb.enabled=false;if(_heldSwim)_swim.enabled=false;
+            _coop.ArmBodySceneDiscard();
+        }
+        private void RestoreHeldMovers()
+        {
+            if(_collision.TryRestore(out bool original)&&_body!=null)_body.detectCollisions=original;
+            if(_heldMotor&&_motor!=null)_motor.enabled=true;if(_heldClimb&&_climb!=null)_climb.enabled=true;if(_heldSwim&&_swim!=null)_swim.enabled=true;
+            _heldMotor=_heldClimb=_heldSwim=false;
+        }
+        internal bool PrepareReconnect()
+        {
+            Teardown();return !_blockedScene;
+        }
         internal void Teardown()
         {
+            if(_blockedScene)return;
             if(_flying)
             {
-                // Never leave an altered local collider or mover flag behind.
-                try{ReleaseCollision();}catch(Exception){}
-                if(_collision.TryRestore(out bool original)&&_body!=null)_body.detectCollisions=original;
+                bool released=false;try{released=ReleaseCollision();}catch(Exception){}
+                if(!released){HoldBlockedScene();return;}
                 if(_motor!=null)AdminBodyNative.ResetClimbMomentum(_climb,_motor);
             }
-            Clear();
+            Clear();_usedSession=null;_usedJoin=0;
         }
         private void Clear()
         {
-            _request=_token=Guid.Empty;_flying=_settling=_noclip=_hasClear=false;
+            _request=_token=Guid.Empty;_flying=_settling=_noclip=_hasClear=_blockedScene=_exitRequested=false;
             _body=null;_motor=null;_climb=null;_swim=null;_embark=null;_session=null;_action=null;
         }
         internal void Draw()

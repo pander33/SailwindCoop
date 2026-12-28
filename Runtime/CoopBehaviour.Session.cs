@@ -456,7 +456,7 @@ namespace SailwindCoop.Runtime
 
         private bool CanFastReconnectTo(JoinTarget target)
         {
-            if (target == null || _sessionIsDedicated || IsDedicatedActive || IsBubbleHosting)
+            if (AdminFreeBodyNeedsColdScene || target == null || _sessionIsDedicated || IsDedicatedActive || IsBubbleHosting)
                 return false;
             double elapsedOfflineSec = _hasSessionLostRealtime
                 ? System.Math.Max(0.0, (double)Time.realtimeSinceStartup - _sessionLostRealtime)

@@ -11,6 +11,7 @@ namespace SailwindCoop.Runtime
         private bool _offeredAdminWorkbenchV1, _offeredAdminQuarantine;
         internal bool SupportsAdminQuarantine {get;private set;}
         internal bool SupportsAdminWorkbenchV1 { get; private set; }
+        internal uint AdminBodyNativePoseSequence=>_nativePoseSequence;
         internal bool HasUnsettledBodyFlightWork => _pendingShelf!=null||_approvedShelf!=null||_nativeShelfQuote!=null||_nativeShelfPending.Valid||
             _nativeShelfPurchasedPanel!=null||_pendingHandTicket!=System.Guid.Empty||_acceptedHandTerms.HasValue||_pendingExchange!=null||
             _pendingNativeOnsen.Id!=System.Guid.Empty||_awaitConsume.Id!=System.Guid.Empty||_soupFrames.HasFrames||

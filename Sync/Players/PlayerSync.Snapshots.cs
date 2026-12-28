@@ -9,7 +9,15 @@ namespace SailwindCoop.Sync
     {
         // Outbound: send my pose
 
-        internal void SendLocalPose(float unscaledDt)
+        internal bool TryCaptureOwnerFlightPose(out PlayerStateMsg pose)
+        {
+            PlayerStateMsg sample=null;
+            _poseSender.Suspend(); // exact current sample, independent of idle send cadence
+            SendLocalPose(0f,p=>sample=new PlayerStateMsg{NetId=p.NetId,Tick=p.Tick,Frame=p.Frame,BoatIndex=p.BoatIndex,
+                Pos=p.Pos,Rot=p.Rot,HeadRot=p.HeadRot,Vel=p.Vel,PoseEpoch=p.PoseEpoch,PoseSequence=p.PoseSequence});
+            pose=sample;return sample!=null;
+        }
+        internal void SendLocalPose(float unscaledDt,System.Action<PlayerStateMsg> captureOnly=null)
         {
             var ded = CoopBehaviour.Instance?.Dedicated;
             if (!CanSendLocalPose(ded)) return;
@@ -222,8 +230,11 @@ namespace SailwindCoop.Sync
             _lastSentEmote = msg.Emote;
             _lastSentEmoteTick = msg.EmoteTick;
 
+            if(captureOnly!=null){captureOnly(msg);return;}
+            uint previousNative=ded.AdminBodyNativePoseSequence;
             ded.Send(msg, LiteNetLib.DeliveryMethod.Unreliable);
-            CoopBehaviour.Instance?.ObserveFreeBodyPose(ded,msg);
+            uint sentSequence=ded.SupportsNativeRescueV2?(ded.AdminBodyNativePoseSequence!=previousNative?ded.AdminBodyNativePoseSequence:0):msg.PoseSequence;
+            CoopBehaviour.Instance?.ObserveFreeBodyPose(ded,msg,sentSequence);
         }
 
         /// <summary>

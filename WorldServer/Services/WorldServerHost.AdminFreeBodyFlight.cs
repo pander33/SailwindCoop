@@ -7,16 +7,58 @@ namespace SailwindCoop.WorldServer
 {
     // This entitlement only controls the administrator's local native mover. Ordinary
     // pose, gameplay, producer, clustering and vessel lease lanes remain unchanged.
+    public readonly struct AdminFlightGuestSupport
+    {
+        internal readonly SupportAnchorKind Kind;
+        internal readonly Guid Vessel;
+        internal readonly ushort Boat;
+        internal readonly UnityEngine.Vector3 Pos;
+        internal AdminFlightGuestSupport(PlayerRecord p)
+        {Kind=p.SupportKind;Vessel=p.SupportVesselId;Boat=p.SupportBoatIndex;Pos=p.SupportPos;}
+    }
+
     internal sealed class AdminFreeBodyFlightLease
     {
         internal readonly Guid Token,Player;
         internal readonly uint Link,PoseEpoch;
         internal readonly ulong World;
         internal readonly bool Noclip;
-        internal bool Recalled,HasAcceptedPose;
+        internal bool Recalled;
         internal AdminFreeFlightSupport? Pending;
-        internal AdminFreeBodyFlightLease(Guid token,WorldClientSession s,ulong world,bool noclip)
-        {Token=token;Player=s.PlayerId;Link=s.SessionId;PoseEpoch=s.PlayerPoseEpoch;World=world;Noclip=noclip;}
+        // Bounded transient packet rendezvous: only ordinal/support identity,
+        // never pose history/data. No allocation or work for ordinary sessions.
+        private readonly AcceptedSupport[] _accepted=new AcceptedSupport[64];
+        private int _next,_count;
+        private readonly struct AcceptedSupport
+        {
+            internal readonly uint Sequence,Generation;
+            internal readonly ushort Boat;
+            internal readonly Guid Vessel;
+            internal AcceptedSupport(WorldClientSession s)
+            {Sequence=s.LastPlayerPoseSequence;Boat=s.AboardBoatIndex;Vessel=s.MirrorPoseVessel;Generation=s.MirrorPoseGeneration;}
+        }
+        internal void Remember(WorldClientSession s)
+        {
+            _accepted[_next]=new AcceptedSupport(s);_next=(_next+1)%_accepted.Length;
+            if(_count<_accepted.Length)_count++;
+        }
+        internal bool Accepted(AdminFreeFlightSupport w,out Guid vessel,out uint generation)
+        {
+            vessel=Guid.Empty;generation=0;
+            for(int i=1;i<=_count;i++)
+            {
+                var a=_accepted[(_next-i+_accepted.Length)%_accepted.Length];
+                if(a.Sequence!=w.Sequence)continue;
+                if(a.Boat!=w.Boat)return false;
+                vessel=a.Vessel;generation=a.Generation;return true;
+            }
+            return false;
+        }
+        // Only a first joining guest may need the old safe point. The actor's
+        // real pose, gameplay support, checkpoint, and reconnect stay ordinary.
+        internal readonly AdminFlightGuestSupport GuestSupport;
+        internal AdminFreeBodyFlightLease(Guid token,WorldClientSession s,ulong world,bool noclip,AdminFlightGuestSupport guestSupport)
+        {Token=token;Player=s.PlayerId;Link=s.SessionId;PoseEpoch=s.PlayerPoseEpoch;World=world;Noclip=noclip;GuestSupport=guestSupport;}
         internal bool Matches(WorldClientSession s,ulong world)=>s.SessionId==Link&&s.PlayerId==Player&&s.PlayerPoseEpoch==PoseEpoch&&World==world;
     }
 
@@ -52,8 +94,12 @@ namespace SailwindCoop.WorldServer
                 return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"The session or native relocation changed.");
             // The new exact operation supersedes another grant on the same actor
             // (including a lost response). Old stop/landing messages cannot clear it.
+            if(!Database.Players.TryGetValue(s.PlayerId,out var pRecord))
+                return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Player record changed.");
+            var guestSupport=FreeBodySupportHeld(s)?s.AdminFreeBodyFlight.GuestSupport:new AdminFlightGuestSupport(pRecord);
             s.AdminFreeBodyFlight=new AdminFreeBodyFlightLease(req.OperationId,s,Database.WorldEpoch,
-                req.ActionId==AdminFreeBodyFlightWire.Noclip);
+                req.ActionId==AdminFreeBodyFlightWire.Noclip,guestSupport);
+            s.AdminFreeBodyUsed=true;
             _freeBodyPilots.Add(s);
             return new AdminWorkbenchReply(AdminWorkbenchCode.Applied,"Character flight authorized.",req.OperationId.ToByteArray());
         }
@@ -97,9 +143,11 @@ namespace SailwindCoop.WorldServer
                 return;
             }
             if(!f.Matches(s,Database.WorldEpoch)||witness.Token!=f.Token||witness.Link!=f.Link||witness.Epoch!=f.PoseEpoch)return;
-            if(s.HasPlayerPoseSequence&&unchecked((int)(witness.Sequence-s.LastPlayerPoseSequence))<0)return;
+            if(!witness.Stop)return; // Only actual native touchdown retires the guest fallback.
             // Pose is normally unreliable and may arrive on either side of this
             // reliable report. Retain at most one exact, newest support witness.
+            if(f.Accepted(witness,out _,out _)){CommitFreeBodySupport(s,f,witness);return;}
+            if(s.HasPlayerPoseSequence&&unchecked((int)(witness.Sequence-s.LastPlayerPoseSequence))<=0)return;
             if(f.Pending.HasValue&&unchecked((int)(witness.Sequence-f.Pending.Value.Sequence))<0)return;
             f.Pending=witness;
             TryCommitFreeBodySupport(s);
@@ -108,27 +156,21 @@ namespace SailwindCoop.WorldServer
         private void TryCommitFreeBodySupport(WorldClientSession s)
         {
             var f=s.AdminFreeBodyFlight;
-            if(f==null||!f.Matches(s,Database.WorldEpoch)||!f.HasAcceptedPose||!s.HasPlayerPoseSequence||!s.HasMirrorPose||!f.Pending.HasValue)return;
+            if(f==null||!f.Matches(s,Database.WorldEpoch)||!s.HasPlayerPoseSequence||!s.HasMirrorPose||!f.Pending.HasValue)return;
             var w=f.Pending.Value;
             int order=unchecked((int)(s.LastPlayerPoseSequence-w.Sequence));
             if(order<0)return;
             f.Pending=null;
-            // Reuse only an actually accepted ordinary pose, not coordinates
-            // supplied by the control, and never an old frame/route.
-            if(order!=0||w.Boat!=s.AboardBoatIndex||!Database.Players.TryGetValue(s.PlayerId,out var p))return;
-            if(w.Boat!=0)
-            {
-                if(!Database.TryGetVesselByBoatIndex(w.Boat,out var vessel)||vessel.IsStored||
-                    vessel.VesselId!=s.MirrorPoseVessel||vessel.Generation!=s.MirrorPoseGeneration)return;
-                p.SupportKind=SupportAnchorKind.Vessel;p.SupportVesselId=vessel.VesselId;p.SupportBoatIndex=w.Boat;
-            }
-            else
-            {
-                if(s.MirrorPoseVessel!=Guid.Empty)return;
-                p.SupportKind=SupportAnchorKind.Shore;p.SupportVesselId=Guid.Empty;p.SupportBoatIndex=0;
-            }
-            p.SupportPos=s.MirrorPose;p.SupportRot=s.AdminLastFreeBodyPoseRot;
-            if(!w.Stop)return;
+            CommitFreeBodySupport(s,f,w);
+        }
+        private void CommitFreeBodySupport(WorldClientSession s,AdminFreeBodyFlightLease f,AdminFreeFlightSupport w)
+        {
+            // Only match an exact accepted ordinary frame. A delayed reliable
+            // report may trail newer poses; this does not replay or write any pose.
+            if(!f.Accepted(w,out var vesselId,out var generation))return;
+            if(w.Boat!=0&&(!Database.TryGetVesselByBoatIndex(w.Boat,out var vessel)||vessel.IsStored||
+                vessel.VesselId!=vesselId||vessel.Generation!=generation))return;
+            if(w.Boat==0&&vesselId!=Guid.Empty)return;
             s.AdminFreeBodyFlight=null;_freeBodyPilots.Remove(s);
             s.AdminBodyReleasedOp=w.Token;s.AdminBodyReleasedEpoch=w.Epoch;
             SendFreeBodyReleased(s,w);
