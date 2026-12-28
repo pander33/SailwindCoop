@@ -57,6 +57,29 @@ namespace SailwindCoop.Runtime
         }
     }
 
+    // A native self-teleport starts only after the menu has released its input owner.
+    // The immutable Apply must be the one reviewed, with a receipt installed before sending.
+    internal enum AdminTeleportHandoffResult { Unavailable, NativeNotReady, Sent, Uncertain }
+    internal static class AdminTeleportHandoff
+    {
+        internal static AdminTeleportHandoffResult Dispatch(AdminWorkbenchRequest request,string expectedAction,bool contextReady,
+            Func<Guid,Guid,bool> expect,Action<AdminSupportSubmission> remember,Func<AdminWorkbenchRequest,bool> send,Action<Guid> forget)
+        {
+            if(!contextReady||request==null||request.Phase!=AdminWorkbenchPhase.Apply||request.ActionId!=expectedAction||
+                request.RequestId==Guid.Empty||request.PreviewId==Guid.Empty||request.Payload==null||request.Payload.Length!=0||
+                !AdminWorkbenchWire.IsOperationForRun(request.OperationId,request.RunId))return AdminTeleportHandoffResult.Unavailable;
+            try{if(!expect(request.OperationId,request.RunId))return AdminTeleportHandoffResult.NativeNotReady;}
+            catch{forget(request.OperationId);return AdminTeleportHandoffResult.NativeNotReady;}
+            // Register the existing technical receipt before transport; a thrown/uncertain Send
+            // never grants permission to repeat the operation with a fresh ID.
+            try{remember(new AdminSupportSubmission(request.OperationId,request.RunId,request.PreviewId,request.ActionId));}
+            catch{forget(request.OperationId);return AdminTeleportHandoffResult.Unavailable;}
+            try{if(send(request))return AdminTeleportHandoffResult.Sent;}
+            catch{ /* outcome unknown */ }
+            forget(request.OperationId);return AdminTeleportHandoffResult.Uncertain;
+        }
+    }
+
     // The existing AWB technical submission, not a local operation history.
     // Only an explicit Status=Unknown permits the user's subsequent reviewed local discard.
     internal sealed class AdminSupportSubmission

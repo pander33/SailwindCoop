@@ -37,9 +37,13 @@ namespace SailwindCoop.Runtime
         private bool _rosterConfirmLast, _rosterTransferCrewInvalid, _rosterTransferOwnerInvalid;
         private int _rosterSpawnHullIndex;
 
-        partial void RegisterAdminPlayerVesselPages(List<AdminPage> pages) =>
-            pages.Add(new AdminPage("Players & vessels","players.list",BuildAdminPlayersVessels,ResetAdminPlayersVessels,
-                BeginAdminPlayersVessels,BackAdminPlayersVessels));
+        partial void RegisterAdminPlayerVesselPages(List<AdminPage> pages)
+        {
+            pages.Add(new AdminPage("Players","players.list",BuildAdminPlayersVessels,ResetAdminPlayersVessels,
+                ()=>BeginAdminPlayersVessels(false),BackAdminPlayersVessels,AdminWindowSection.Players));
+            pages.Add(new AdminPage("Vessels","vessels.list",BuildAdminPlayersVessels,ResetAdminPlayersVessels,
+                ()=>BeginAdminPlayersVessels(true),BackAdminPlayersVessels,AdminWindowSection.Vessels));
+        }
 
         private void ResetAdminPlayersVessels()
         {
@@ -49,8 +53,9 @@ namespace SailwindCoop.Runtime
             _rosterPendingId=_rosterOperation=_rosterPreviewId=_rosterTransferCrew=_rosterTransferOwner=Guid.Empty;
             _rosterPreview=_rosterReviewOwner=null; _rosterReview=null; _rosterConfirmLast=_rosterTransferCrewInvalid=_rosterTransferOwnerInvalid=false; _rosterPort=-1; _rosterSpawnHullIndex=0; _rosterChoosingPort=false; _rosterPorts=null; _rosterPortOffset=0; _rosterPortName="";
         }
-        private void BeginAdminPlayersVessels()
+        private void BeginAdminPlayersVessels(bool boats)
         {
+            _rosterBoats=boats;
             if(_rosterSubmitted.TryGetValue(RosterReceiptKey,out var submitted))
             {
                 _rosterOperation=submitted.Operation; _rosterAction=submitted.Action;
@@ -63,7 +68,7 @@ namespace SailwindCoop.Runtime
         {
             if(_rosterSubmitted.ContainsKey(RosterReceiptKey))return;
             _rosterPreview=null; _rosterPlayer=null; _rosterVessel=null; _rosterMenuIndex=0; _rosterConfirmLast=false;
-            RosterSend(RosterListAction,AdminWorkbenchPhase.Query,AdminRosterWire.EncodeQuery(_rosterOffset,4,_rosterSearch));
+            RosterSend(RosterListAction,AdminWorkbenchPhase.Query,AdminRosterWire.EncodeQuery(_rosterOffset,AdminRosterWire.MaxRows,_rosterSearch));
         }
         private void RosterSend(string action,AdminWorkbenchPhase phase,byte[] payload)
         {
@@ -175,7 +180,7 @@ namespace SailwindCoop.Runtime
         {
             if(_rosterSubmitted.ContainsKey(RosterReceiptKey))return;
             _rosterChoosingPort=true; _rosterPortOffset=Math.Max(0,offset); _rosterMenuIndex=0;
-            RosterSend("vessels.ports",AdminWorkbenchPhase.Query,AdminRosterWire.EncodeQuery(_rosterPortOffset,6));
+            RosterSend("vessels.ports",AdminWorkbenchPhase.Query,AdminRosterWire.EncodeQuery(_rosterPortOffset,AdminRosterWire.MaxRows));
         }
         private bool BackAdminPlayersVessels()
         {
@@ -253,10 +258,10 @@ namespace SailwindCoop.Runtime
                 if(_rosterPorts!=null)
                 {
                     foreach(var port in _rosterPorts.Rows)
-                        actions.Add(AdminEntry(port.Name+(port.Surveyed?"":" (shore only)"),"vessels.ports",()=>
-                        { _rosterPort=port.Id; _rosterPortName=port.Name; _rosterChoosingPort=false; _rosterMenuIndex=0; Refresh(); }));
-                    if(_rosterPortOffset>0)actions.Add(new Entry("Previous ports",()=>RosterOpenPorts(_rosterPortOffset-6)));
-                    if(_rosterPortOffset+6<_rosterPorts.Total)actions.Add(new Entry("More ports",()=>RosterOpenPorts(_rosterPortOffset+6)));
+                        actions.Add(AdminWindowRecord(AdminEntry(port.Name,"vessels.ports",()=>
+                        { _rosterPort=port.Id; _rosterPortName=port.Name; _rosterChoosingPort=false; _rosterMenuIndex=0; Refresh(); }),port.Surveyed?"Surveyed port":"Shore only"));
+                    if(_rosterPortOffset>0)actions.Add(new Entry("Previous ports",()=>RosterOpenPorts(_rosterPortOffset-AdminRosterWire.MaxRows)));
+                    if(_rosterPortOffset+AdminRosterWire.MaxRows<_rosterPorts.Total)actions.Add(new Entry("More ports",()=>RosterOpenPorts(_rosterPortOffset+AdminRosterWire.MaxRows)));
                 }
                 actions.Add(new Entry("Refresh ports",()=>RosterOpenPorts(_rosterPortOffset)));
                 PaginateEntries(actions,rows,ref _rosterMenuIndex,delta=>{_rosterMenuIndex+=delta;Refresh();});
@@ -264,21 +269,35 @@ namespace SailwindCoop.Runtime
             }
             if(_rosterPlayer!=null || _rosterVessel!=null)
             {
-                void Add(string title,string action) => actions.Add(AdminEntry(title,action,()=>RosterPrepare(action)));
-                actions.Add(AdminEntry("Port: "+(_rosterPort<0?"not set":_rosterPortName),"vessels.ports",()=>RosterOpenPorts(0)));
-                actions.Add(new Entry("Reason (optional)",()=>BeginAdminTyping(_rosterReason,v=>{_rosterReason=v;Refresh();},64)));
+                void Add(string title,string action,string group="Maintenance") => actions.Add(AdminWindowGroup(AdminEntry(title,action,()=>RosterPrepare(action)),group));
+                actions.Add(AdminWindowGroup(AdminEntry("Port: "+(_rosterPort<0?"Select a port":_rosterPortName),"vessels.ports",()=>RosterOpenPorts(0)),"Destination"));
+                actions.Add(AdminWindowGroup(new Entry("Reason (optional): "+(string.IsNullOrEmpty(_rosterReason)?"none":_rosterReason),()=>BeginAdminTyping(_rosterReason,v=>{_rosterReason=v;Refresh();},64)),"Destination"));
                 if(_rosterPlayer!=null)
                 {
                     var p=_rosterPlayer;
                     actions.Add(new Entry("Copy player ID",()=>GUIUtility.systemCopyBuffer=p.Id.ToString("N")));
                     actions.Add(new Entry("Copy crew ID",()=>GUIUtility.systemCopyBuffer=p.CrewId.ToString("N")));
-                    Add("Evacuate to selected port","players.evacuate");
+                    if(p.Online && p.Stage=="Playing" && _coop.Dedicated.AdminWorkbench.HasAction("support.players"))
+                    {
+                        void Support(string title,string action,Action<AdminPlayerCard> open)
+                        {
+                            if(_coop.Dedicated.AdminWorkbench.HasAction(action))
+                                actions.Add(AdminWindowGroup(AdminEntry(title,action,()=>OpenRosterPlayerSupport(p,open)),"Support & travel"));
+                        }
+                        Support("Teleport me to player",AdminPlayerTeleportWire.Action,target=>PrepareSupport(AdminPlayerTeleportWire.Action,target.Id.ToByteArray()));
+                        Support("Teleport me onto player deck",AdminDeckTeleportWire.Action,target=>PrepareSupport(AdminDeckTeleportWire.Action,target.Id.ToByteArray()));
+                        Support("Send message","support.notice",target=>TypeSupportNotice(target.Id,false,false));
+                        Support("Warn player","support.notice",target=>TypeSupportNotice(target.Id,false,true));
+                        Support("Visit at nearby pier","support.visit",target=>PrepareSupport("support.visit",target.Id.ToByteArray()));
+                        Support("Invite to my pier","support.bring",target=>PrepareSupport("support.bring",target.Id.ToByteArray()));
+                    }
+                    Add("Move selected player to pier","players.evacuate","Move player");
                     if(!p.IsProtected)
                     {
-                        if(p.Online)Add("Kick player","players.kick");
+                        if(p.Online)Add("Kick player","players.kick","Moderation");
                         if(_coop.Dedicated.AdminWorkbench.Grant?.IsLab==true)
                             actions.Add(new Entry("LAB admission is fixed",null,false));
-                        else Add(p.Banned?"Unban player":"Ban player",p.Banned?"players.unban":"players.ban");
+                        else Add(p.Banned?"Unban player":"Ban player",p.Banned?"players.unban":"players.ban","Moderation");
                     }
                     if(_coop.Dedicated.AdminWorkbench.HasAction("vessels.spawn"))
                     {
@@ -289,8 +308,12 @@ namespace SailwindCoop.Runtime
                     else actions.Add(new Entry("Vessel spawn: LAB only",null,false));
                     actions.Add(new Entry("Refresh player",()=>RosterSelect(p)));
                     PaginateEntries(actions,rows,ref _rosterMenuIndex,delta=>{_rosterMenuIndex+=delta;Refresh();});
-                    return p.Name+" | "+p.Stage+" | "+p.CrewName+"\nBoat "+p.AboardBoatIndex+" / bubble "+p.BubbleId+
-                        (p.BubbleLeader?" (leader)":"")+"\nID "+p.Id.ToString("N");
+                    return p.Name+"\n"+p.Stage+"  |  "+(p.Online?"Online":"Offline")+(p.Banned?"  |  Banned":"")+(p.IsProtected?"  |  Protected":"")+
+                        "\nCrew: "+p.CrewName+"\nNet ID: "+p.NetId+"  |  Player ID: "+p.Id.ToString("N")+
+                        "\nCrew ID: "+p.CrewId.ToString("N")+"\nVessel: "+p.AboardBoatIndex+"  |  Bubble: "+p.BubbleId+
+                        (p.BubbleLeader?" (leader)":"")+"\nPing: "+p.PingMs+" ms  |  Last port ID: "+p.LastPort+
+                        "\n"+(p.HasPose?"Position snapshot: "+p.RealPos:"Position unavailable")+
+                        "\n\n"+_rosterNotice;
                 }
                 var v=_rosterVessel;
                 actions.Add(new Entry("Copy vessel ID",()=>GUIUtility.systemCopyBuffer=v.Id.ToString("N")));
@@ -299,8 +322,8 @@ namespace SailwindCoop.Runtime
                 if(v.StorageKind==0)
                 { Add("Repair hull","vessels.repair");Add("Drain water","vessels.drain");Add("Level hull","vessels.level");Add("Recover at selected port","vessels.recover"); }
                 else Add("Restore at selected port","vessels.restore");
-                if(v.StorageKind<=1)Add("Quarantine vessel","vessels.quarantine");
-                if(v.StorageKind!=3)Add("Archive in trash","vessels.trash");
+                if(v.StorageKind<=1)Add("Quarantine vessel","vessels.quarantine","Storage & ownership");
+                if(v.StorageKind!=3)Add("Move vessel to trash","vessels.trash","Storage & ownership");
                 actions.Add(new Entry("Last vessel consent: "+(_rosterConfirmLast?"yes":"no"),()=>{_rosterConfirmLast=!_rosterConfirmLast;Refresh();}));
                 if(v.StorageKind==0)
                 {
@@ -319,26 +342,32 @@ namespace SailwindCoop.Runtime
                 }
                 actions.Add(new Entry("Refresh vessel",()=>RosterSelect(v)));
                 PaginateEntries(actions,rows,ref _rosterMenuIndex,delta=>{_rosterMenuIndex+=delta;Refresh();});
-                return v.Hull+" #"+v.BoatIndex+" | "+v.SimState+"\nCrew "+v.CrewName+" | aboard "+v.Aboard+
-                    " | storage "+v.StorageKind+"\n"+(v.HasConditions?"Damage "+v.HullDamage.ToString("0.00")+" / water "+v.WaterLevel.ToString("0.00"):"Condition unavailable");
+                return (string.IsNullOrEmpty(v.Label)?v.Hull:v.Label)+"\n"+v.Hull+" #"+v.BoatIndex+"  |  "+v.SimState+"\nCrew: "+v.CrewName+
+                    "\nVessel ID: "+v.Id.ToString("N")+"  |  Generation: "+v.Generation+"\nOwner ID: "+v.OwnerId.ToString("N")+
+                    "\nCrew ID: "+v.CrewId.ToString("N")+"\nAboard: "+v.Aboard+"  |  Moorings: "+v.Moorings+
+                    "\nStorage: "+(v.StorageKind==0?"Active":v.StorageKind==1?"Stored":v.StorageKind==2?"Quarantine":v.StorageKind==3?"Trash":v.StorageKind.ToString())+
+                    "\nBubble: "+v.BubbleId+"  |  Leader: "+v.LeaderNetId+(v.ActiveYardVisit?"  |  In shipyard":"")+
+                    "\n"+(v.HasConditions?"Damage: "+v.HullDamage.ToString("0.00")+"  |  Water: "+v.WaterLevel.ToString("0.00"):"Condition unavailable")+
+                    "\n"+(v.HasPose?"Position snapshot: "+v.RealPos:"Position unavailable")+"\n\n"+_rosterNotice;
             }
-            actions.Add(AdminEntry(_rosterBoats?"Show players":"Show vessels",_rosterBoats?"players.list":"vessels.list",()=>
-                {_rosterBoats=!_rosterBoats;_rosterOffset=0;RosterQuery();}));
-            actions.Add(new Entry("Search...",()=>BeginAdminTyping(_rosterSearch,v=>{_rosterSearch=v;_rosterOffset=0;RosterQuery();},64)));
+
+            actions.Add(new Entry("Search: "+(string.IsNullOrEmpty(_rosterSearch)?"all":_rosterSearch),()=>BeginAdminTyping(_rosterSearch,v=>{_rosterSearch=v;_rosterOffset=0;RosterQuery();},64)));
             actions.Add(new Entry("Refresh list",RosterQuery));
             int total=0;
             if(_rosterBoats && _rosterVessels!=null)
             {
                 total=_rosterVessels.Total;
-                foreach(var v in _rosterVessels.Rows)actions.Add(AdminEntry(v.Hull+" #"+v.BoatIndex,"vessels.detail",()=>RosterSelect(v)));
+                foreach(var v in _rosterVessels.Rows)actions.Add(AdminWindowRecord(AdminEntry((string.IsNullOrWhiteSpace(v.Label)?v.Hull:v.Label)+" #"+v.BoatIndex,"vessels.detail",()=>RosterSelect(v)),
+                    v.Hull+" | "+v.CrewName+" | "+v.SimState+" | "+v.Aboard+" aboard"));
             }
             else if(!_rosterBoats && _rosterPlayers!=null)
             {
                 total=_rosterPlayers.Total;
-                foreach(var p in _rosterPlayers.Rows)actions.Add(AdminEntry(p.Name+" ("+p.Stage+")","players.detail",()=>RosterSelect(p)));
+                foreach(var p in _rosterPlayers.Rows)actions.Add(AdminWindowRecord(AdminEntry(p.Name,"players.detail",()=>RosterSelect(p)),
+                    p.Stage+" | "+p.CrewName+(p.Online?" | "+p.PingMs+" ms":" | Offline")+(p.Banned?" | Banned":"")));
             }
-            if(_rosterOffset>0)actions.Add(new Entry("Previous records",()=>{_rosterOffset=Math.Max(0,_rosterOffset-4);RosterQuery();}));
-            if(_rosterOffset+4<total)actions.Add(new Entry("More records",()=>{_rosterOffset+=4;RosterQuery();}));
+            if(_rosterOffset>0)actions.Add(new Entry("Previous records",()=>{_rosterOffset=Math.Max(0,_rosterOffset-AdminRosterWire.MaxRows);RosterQuery();}));
+            if(_rosterOffset+AdminRosterWire.MaxRows<total)actions.Add(new Entry("More records",()=>{_rosterOffset+=AdminRosterWire.MaxRows;RosterQuery();}));
             PaginateEntries(actions,rows,ref _rosterMenuIndex,delta=>{_rosterMenuIndex+=delta;Refresh();});
             return (_rosterBoats?"Vessels":"Players")+": "+total+" | offset "+_rosterOffset+"\n"+_rosterNotice;
         }

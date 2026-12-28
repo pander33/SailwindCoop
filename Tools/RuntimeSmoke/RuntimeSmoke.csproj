@@ -119,6 +119,7 @@
     <Compile Include="..\..\Sync\Boats\BoatPauseSnapshot.cs" Link="BoatPauseSnapshot.cs" />
     <Compile Include="..\..\Runtime\Session\DedicatedAdminReplyHistory.cs" Link="DedicatedAdminReplyHistory.cs" />
     <Compile Include="..\..\Runtime\UI\AdminMenuScope.cs" Link="Runtime\UI\AdminMenuScope.cs" />
+    <Compile Include="..\..\Runtime\UI\AdminWindowLayout.cs" Link="Runtime\UI\AdminWindowLayout.cs" />
     <Compile Include="..\..\Runtime\UI\AdminRosterPreviewReview.cs" Link="Runtime\UI\AdminRosterPreviewReview.cs" />
     <Compile Include="..\..\Runtime\UI\AdminAuditText.cs" Link="Runtime\UI\AdminAuditText.cs" />
     <Compile Include="..\..\Net\WorldPauseReason.cs" Link="Net\WorldPauseReason.cs" />

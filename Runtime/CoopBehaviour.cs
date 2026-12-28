@@ -239,7 +239,8 @@ namespace SailwindCoop.Runtime
         /// <summary>Is the F8 co-op window holding the cursor?</summary>
         public bool CoopMenuOpen => _menuUI != null && _menuUI.Visible;
         public bool AvatarMenuOpen => _avatarUI != null && _avatarUI.Visible;
-        public bool ModalOverlayOpen => CoopMenuOpen || AvatarMenuOpen;
+        internal bool AdminWindowOpen => _gameMenu?.AdminWindowOpen == true;
+        public bool ModalOverlayOpen => CoopMenuOpen || AvatarMenuOpen || AdminWindowOpen;
         internal bool AvatarConsumedEscapeThisFrame => _avatarEscapeFrame == Time.frameCount;
         public bool AvatarTypingText => _avatarUI != null && _avatarUI.IsTypingText;
         public bool DebugTypingText => CanUseDebugTools && _debugPanel != null && _debugPanel.IsTypingText;
@@ -875,7 +876,7 @@ namespace SailwindCoop.Runtime
             try
             {
                 CoopKeybinds.Tick();
-                bool allowMenuKey = !_returningToMainMenu && !HostThisGameTransitionVisible && !CoopKeybinds.IsCaptureSuppressing &&
+                bool allowMenuKey = !AdminWindowOpen && !_returningToMainMenu && !HostThisGameTransitionVisible && !CoopKeybinds.IsCaptureSuppressing &&
                     ((!CoopKeybinds.SuppressGameplayInput && !MenuTypingText) ||
                      IsFunctionKey(Plugin.Cfg.MenuKey.Value) ||
                      CoopMenuOpen);
@@ -1002,7 +1003,7 @@ namespace SailwindCoop.Runtime
 
             try
             {
-                bool guideInputAllowed = !AdminBodyInputBlocked && !AdminObservationInputBlocked && Dedicated?.DirectTeleportPoseBlocked!=true && !CoopMenuOpen && !_emoteWheel.IsOpen && !_moneyHand.IsOffering;
+                bool guideInputAllowed = !AdminBodyInputBlocked && !AdminObservationInputBlocked && Dedicated?.DirectTeleportPoseBlocked!=true && !CoopMenuOpen && !AdminWindowOpen && !_emoteWheel.IsOpen && !_moneyHand.IsOffering;
                 CoopGuideScrollPatches.TickHeldGuideInput(guideInputAllowed);
             }
             catch (System.Exception e)
@@ -1185,6 +1186,9 @@ namespace SailwindCoop.Runtime
             // stack unbalanced and cascades into unrelated "GUI Error" spam, so contain it here too.
             try
             {
+                _gameMenu?.DrawAdminWindow();
+                // The modal owns the entire IMGUI frame; no underlying HUD can receive its controls.
+                if (AdminWindowOpen) return;
                 if (HostPause?.Frozen == true) DrawWorldPausedBanner();
                 if (IsDedicatedPlaying && Env != null && Env.DedicatedSleepingCount > 0) DrawDedicatedSleepBanner();
                 if (_menuUI != null) _menuUI.Draw();
