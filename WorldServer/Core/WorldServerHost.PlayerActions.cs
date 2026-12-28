@@ -84,7 +84,9 @@ namespace SailwindCoop.WorldServer
                 if (!host.Economy.CommitAdminWallet(op, fingerprint, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                     player.PlayerId, currency, delta, out _))
                     return AdminError("conflict");
-                host.BroadcastWalletStateToCrew(player.PlayerId, excludeSessionId: 0u);
+                // The ordinary Crew menu reads a separate roster snapshot, not
+                // the native wallet. Refresh only those actually affected.
+                host.BroadcastWalletStateToCrew(player.PlayerId, excludeSessionId: 0u, refreshRoster: true);
                 return new Row
                 {
                     ["applied"] = true, ["operationId"] = op, ["world"] = db.WorldId, ["playerId"] = player.PlayerId.ToString("N"),

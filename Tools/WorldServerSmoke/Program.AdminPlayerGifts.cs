@@ -134,6 +134,9 @@ internal static partial class Program
             "preview exact beneficiary and money without mutation");
         Assert(Apply(wallet,walletOp,first).Code==AdminWorkbenchCode.Applied&&recipient.Currencies[1]==115&&admin.Currencies[1]==222,
             "selected real player, not the operator, gets money");
+        Assert(wire.Sent.Any(s=>s.SessionId==92&&s.Msg is CrewRosterStateMsg roster&&roster.LocalPlayerId==target.PlayerId&&roster.PersonalCurrencies[1]==115)&&
+            !wire.Sent.Any(s=>s.SessionId==91&&s.Msg is CrewRosterStateMsg),
+            "ordinary Crew UI receives updated recipient personal-wallet roster without broadcasting other personal balances");
         Assert(Apply(wallet,walletOp,first).Code==AdminWorkbenchCode.Applied&&Status(wallet,walletOp).Code==AdminWorkbenchCode.Applied&&
             recipient.Currencies[1]==115,"duplicate apply and lost receipt never grant twice");
         Assert(Status(wallet,walletOp,93).Code!=AdminWorkbenchCode.Applied,"same wire operation ID from another authenticated operator cannot recover beneficiary receipt");

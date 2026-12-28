@@ -184,6 +184,8 @@ internal static partial class Program
         Assert(Applied(PanelCall(host, "apply", "wallet", offline.PlayerId, Money(2, 40), NewOp(), (string)preview["fingerprint"])), "applied");
         Assert(crew.Treasury[2] == 50 && offline.Currencies[2] == 7, "only the treasury changes");
         Assert(transport.Sent.Any(s => s.SessionId == 92 && s.Msg is WalletStateMsg w && w.Shared && w.Currency[2] == 50), "the online crewmate sees the new balance");
+        Assert(transport.Sent.Any(s=>s.SessionId==92&&s.Msg is CrewRosterStateMsg roster&&roster.Treasury[2]==50),
+            "ordinary crew UI sees the updated treasury even if the selected recipient was offline");
 
         // Leaving the shared treasury between preview and confirmation is another wallet.
         preview = PanelCall(host, "preview", "wallet", offline.PlayerId, Money(2, 1));
