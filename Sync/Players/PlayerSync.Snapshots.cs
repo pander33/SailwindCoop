@@ -223,6 +223,7 @@ namespace SailwindCoop.Sync
             _lastSentEmoteTick = msg.EmoteTick;
 
             ded.Send(msg, LiteNetLib.DeliveryMethod.Unreliable);
+            CoopBehaviour.Instance?.ObserveFreeBodyPose(ded,msg);
         }
 
         /// <summary>

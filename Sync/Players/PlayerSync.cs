@@ -298,7 +298,7 @@ namespace SailwindCoop.Sync
         /// NON-boat one, so it survives inconclusive frames (mid-jump) while still going null the
         /// moment the player is seen standing on something that isn't the ship.
         /// </summary>
-        public Transform LocalBoat => _lastLocalBoat;
+        public Transform LocalBoat => CoopBehaviour.Instance?.AdminFreeBodyDetached==true?null:_lastLocalBoat;
 
         internal bool TryGetNearestCrewFeet(Transform frame, Vector3 near, float shoreRadius, Transform boat, out Vector3 feet)
         {

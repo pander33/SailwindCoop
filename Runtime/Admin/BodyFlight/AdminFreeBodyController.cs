@@ -1,0 +1,236 @@
+using System;
+using SailwindCoop.Net;
+using SailwindCoop.Sync;
+using UnityEngine;
+
+namespace SailwindCoop.Runtime
+{
+    // LIVE Character flight is native locomotion, not a second simulation or
+    // presentation-only pose. Normal movement, streaming, authority and input
+    // for other gameplay remain in their ordinary pipelines.
+    internal sealed class AdminFreeBodyController
+    {
+        private readonly CoopBehaviour _coop;
+        internal AdminFreeBodyController(CoopBehaviour coop){_coop=coop;}
+        private DedicatedClientSession _session;
+        private Guid _token,_request;
+        private uint _epoch;
+        private long _join;
+        private ulong _world;
+        private string _action;
+        private CharacterController _body;
+        private OVRPlayerController _motor;
+        private PlayerClimb _climb;
+        private PlayerSwimming _swim;
+        private PlayerEmbarkerNew _embark;
+        private bool _flying,_settling,_noclip,_hasClear;
+        private float _replyUntil,_nextGround;
+        private Vector3 _lastClearReal;
+        private readonly Collider[] _overlaps=new Collider[48];
+        private readonly AdminBodyCollisionLease _collision=new AdminBodyCollisionLease();
+        internal bool Active=>_flying||_request!=Guid.Empty;
+        internal bool Detached=>_flying;
+        internal bool Owns(OVRPlayerController m)=>_flying&&_motor==m;
+        internal bool OwnsSecondary(CharacterController b)=>_flying&&_body==b;
+        internal bool OwnsEmbark(PlayerEmbarkerNew e)=>_flying&&_embark==e;
+        private bool SameLink=>_session!=null&&ReferenceEquals(_session,_coop.Dedicated)&&_session.HasPublishedWorldSession&&
+            _session.IsConnected&&_session.JoinTicket==_join&&_session.WorldEpoch==_world&&_session.PlayerPoseEpoch==_epoch;
+        private bool Authorized=>SameLink&&_session.AdminWorkbench.Grant?.Role>=AdminWorkbenchRole.Operator&&
+            _session.AdminWorkbench.HasAction(_action);
+        private bool NativeContext=>AdminBodyNative.Ready&&_coop.PlayingCoop&&SessionGateway.IsGameplayConnected()&&
+            GameState.playing&&!GameState.currentlyLoading&&!GameState.recovering&&GameState.inBed==null&&
+            _coop.Dedicated?.PendingPanelLanding==null&&!VesselRelocationRunner.IsRelocating&&
+            _coop.Teleport?.JoiningCrewVessel!=true&&CoordSpace.Ready;
+        private bool InputReady=>Application.isFocused&&!GameState.inCursorMenu&&!_coop.ModalOverlayOpen&&
+            !_coop.MenuTypingText&&!_coop.WorldGameplayPaused&&!CoopKeybinds.SuppressGameplayInput;
+        private bool DetachedFrame=>_embark!=null&&_embark.shiftingWorld!=null&&_body!=null&&_embark.playerObserver!=null&&
+            GameState.currentBoat==null&&_body.transform.parent==_embark.shiftingWorld&&_embark.playerObserver.parent==_embark.shiftingWorld;
+        private bool SameBody=>_body!=null&&_motor!=null&&_body==Refs.charController&&_motor==Refs.ovrController&&
+            _body.transform==_motor.transform&&_body.gameObject.activeInHierarchy&&
+            AdminBodyNative.OwnClimb(_climb,_body,_motor)&&AdminBodyNative.OwnSwim(_swim,_body)&&
+            _embark!=null&&_embark.playerController==_body.transform&&_embark.playerObserver==Refs.observerMirror?.transform;
+        internal void Confirm(AdminWorkbenchReply preview)
+        {
+            if(Active||_coop.ProjectedAdminBodyActive||_coop.AdminObservationInputBlocked)return;
+            var s=_coop.Dedicated;
+            if(preview?.Code!=AdminWorkbenchCode.Prepared||!AdminFreeBodyFlightWire.IsAction(preview.ActionId)||
+                s?.AdminWorkbench.Grant?.Role<AdminWorkbenchRole.Operator||s?.AdminWorkbench.HasAction(preview.ActionId)!=true||!NativeContext)
+            {_coop.NotifyAdminObservation("Character flight unavailable.");return;}
+            _session=s;_join=s.JoinTicket;_world=s.WorldEpoch;_epoch=s.PlayerPoseEpoch;
+            _action=preview.ActionId;_token=preview.OperationId;_noclip=_action==AdminFreeBodyFlightWire.Noclip;
+            var req=new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Apply,ActionId=_action,RunId=preview.RunId,OperationId=_token,PreviewId=preview.PreviewId};
+            _settling=true; // even a lost Apply reply may have installed support protection
+            if(!s.AdminWorkbench.Send(req)){_coop.NotifyAdminObservation("Flight request was not confirmed.");return;}
+            _request=req.RequestId;_replyUntil=Time.realtimeSinceStartup+13f;
+        }
+        private bool CaptureAndDetach()
+        {
+            _body=Refs.charController;_motor=Refs.ovrController;_climb=null;_swim=null;
+            _embark=UnityEngine.Object.FindObjectOfType<PlayerEmbarkerNew>();
+            if(_body==null||_motor==null||!_body.enabled||!_motor.enabled||_embark==null||Refs.observerMirror==null)return false;
+            foreach(var c in UnityEngine.Object.FindObjectsOfType<PlayerClimb>())
+                if(AdminBodyNative.OwnClimb(c,_body,_motor)){if(_climb!=null)return false;_climb=c;}
+            foreach(var s in UnityEngine.Object.FindObjectsOfType<PlayerSwimming>())
+                if(AdminBodyNative.OwnSwim(s,_body)){if(_swim!=null)return false;_swim=s;}
+            if(!SameBody)return false;
+            // Exit an actual sit/control, not a held inventory item.
+            if(_coop.Sit?.Sitting==true)_coop.Sit.StandUp(restorePosition:false);
+            foreach(var pointer in UnityEngine.Object.FindObjectsOfType<GoPointer>())InputScopePatches.ReleaseClick(pointer);
+            if(!AdminBodyNative.DetachForFreeFlight(_embark,_body))return false;
+            _coop.Players?.ForgetLocalBoatForAdminFlight();
+            _motor.Stop();AdminBodyNative.ResetClimbMomentum(_climb,_motor);
+            _hasClear=false;
+            if(ClearAt(_body.transform.position))
+            {_lastClearReal=CoordSpace.LocalToReal(_body.transform.position);_hasClear=true;}
+            if(_collision.Begin(_noclip,_body.detectCollisions))_body.detectCollisions=false;
+            return true;
+        }
+        internal void Tick()
+        {
+            if(!Active&&!_settling)return;
+            try
+            {
+                if(!SameLink){Teardown();return;}
+                if(Active)_session.AdminWorkbench.RefreshCapabilities();
+                if(_request!=Guid.Empty)
+                {
+                    if(!Authorized||!NativeContext||Time.realtimeSinceStartup>=_replyUntil)
+                    {_request=Guid.Empty;_coop.NotifyAdminObservation("Flight authorization changed.");return;}
+                    if(!_session.AdminWorkbench.TryTake(_request,out var reply))return;
+                    _request=Guid.Empty;
+                    if(reply.Code!=AdminWorkbenchCode.Applied||reply.Payload?.Length!=16||new Guid(reply.Payload)!=_token)
+                    {_coop.NotifyAdminObservation(reply.Message);return;}
+                    if(!CaptureAndDetach()){_coop.NotifyAdminObservation("Native character is changing; retry when ready.");return;}
+                    _flying=true;_settling=false;
+                }
+                if(!_flying)return;
+                if(!Authorized||!NativeContext||!SameBody||!DetachedFrame||!_body.enabled||!_motor.enabled)
+                {Stop("Character flight ended: session or native movement changed.");return;}
+                if(InputReady&&Input.GetKeyDown(KeyCode.Home)){Stop("Character flight disabled.");return;}
+                if(!InputReady)return;
+                float speed=Input.GetKey(KeyCode.LeftShift)?(Input.GetKey(KeyCode.LeftAlt)?30:15):6;
+                Vector3 forward=Vector3.ProjectOnPlane(_body.transform.forward,Vector3.up).normalized;
+                Vector3 right=Vector3.Cross(Vector3.up,forward);
+                Vector3 direction=forward*(Key(KeyCode.W)-Key(KeyCode.S))+right*(Key(KeyCode.D)-Key(KeyCode.A))+
+                    Vector3.up*(Key(KeyCode.Space)-Key(KeyCode.LeftControl));
+                var step=Vector3.ClampMagnitude(direction,1)*speed*Mathf.Min(Time.unscaledDeltaTime,.075f);
+                if(_noclip)
+                {
+                    _body.transform.position+=step;
+                    if(ClearAt(_body.transform.position)){_lastClearReal=CoordSpace.LocalToReal(_body.transform.position);_hasClear=true;}
+                }
+                else _body.Move(step);
+            }
+            catch(Exception e){Plugin.Logger?.LogWarning("[Character flight] "+e.Message);Stop("Character flight ended: native movement changed.");}
+        }
+        private static int Key(KeyCode k)=>Input.GetKey(k)?1:0;
+        private bool ClearAt(Vector3 root)
+        {
+            if(_body==null)return false;
+            var t=_body.transform;var scale=t.lossyScale;
+            float radius=Mathf.Max(.035f,_body.radius*Mathf.Max(scale.x,scale.z)-Mathf.Clamp(_body.skinWidth*.55f,.015f,.055f));
+            var center=root+t.TransformVector(_body.center);
+            var axis=t.up*Mathf.Max(0,_body.height*scale.y*.5f-radius);
+            int n=Physics.OverlapCapsuleNonAlloc(center-axis,center+axis,radius,_overlaps,
+                Physics.DefaultRaycastLayers&~(1<<4),QueryTriggerInteraction.Ignore);
+            if(n>=_overlaps.Length)return false;
+            for(int i=0;i<n;i++)
+            {
+                var c=_overlaps[i];
+                if(c!=null&&c!=_body&&!c.transform.IsChildOf(t)&&
+                    (_embark==null||!c.transform.IsChildOf(_embark.transform))&&
+                    (_embark?.playerObserver==null||!c.transform.IsChildOf(_embark.playerObserver)))return false;
+            }
+            return true;
+        }
+        private bool ReleaseCollision()
+        {
+            if(_body==null){_collision.TryRestore(out _);return true;}
+            if(_noclip&&_flying&&SameBody&&CoordSpace.Ready&&!ClearAt(_body.transform.position))
+            {
+                // Noclip may end inside solid geometry. Prefer the actual chosen
+                // point, then the closest clear capsule; never snap to departure.
+                Vector3 pos=_body.transform.position;bool found=false;
+                for(float d=.25f;d<=8f&&!found;d*=2)
+                    foreach(var dir in new[]{Vector3.up,Vector3.right,Vector3.left,Vector3.forward,Vector3.back,Vector3.down})
+                    {
+                        var candidate=pos+dir*d;
+                        if(!ClearAt(candidate))continue;
+                        _body.transform.position=candidate;found=true;break;
+                    }
+                if(!found&&_hasClear)
+                {
+                    var candidate=CoordSpace.RealToLocal(_lastClearReal);
+                    if((candidate-pos).sqrMagnitude<=400f&&ClearAt(candidate)){_body.transform.position=candidate;found=true;}
+                }
+                if(!found)return false;
+                Physics.SyncTransforms();
+            }
+            if(_collision.TryRestore(out bool original))_body.detectCollisions=original;
+            return true;
+        }
+        internal void Stop(string reason)
+        {
+            _request=Guid.Empty;
+            if(_flying)
+            {
+                if(!ReleaseCollision())
+                {
+                    // Exceptional geometry failure only: never release a collider
+                    // inside a solid. Use the existing native scene recovery.
+                    _coop.ArmBodySceneDiscard();_coop.EvacuateAdminBody();
+                    return;
+                }
+                if(_motor!=null){_motor.Stop();AdminBodyNative.ResetClimbMomentum(_climb,_motor);}
+                _flying=false;
+                _settling=SameLink;
+                _nextGround=0;
+                _coop.Players?.ForgetLocalBoatForAdminFlight();
+            }
+            if(!string.IsNullOrEmpty(reason))_coop.NotifyAdminObservation(reason);
+        }
+
+        // Send a witness for exactly the ordinary pose just emitted, without
+        // rewriting that pose or blocking the gameplay lanes. While descending
+        // naturally after Home, keep the last safe support until native touchdown.
+        internal void ObservePose(DedicatedClientSession s,PlayerStateMsg p)
+        {
+            if((!_flying&&!_settling)||!SameLink||!ReferenceEquals(s,_session)||_token==Guid.Empty||
+                _request!=Guid.Empty||Time.realtimeSinceStartup<_nextGround||Refs.charController==null)return;
+            bool grounded=Refs.charController.isGrounded;
+            bool nativeWater=PlayerSwimming.swimming||PlayerSwimming.observerSwimming||PlayerSwimming.inShallowWater;
+            if(!grounded&&!nativeWater||_flying&&_noclip)return;
+            if(p.Frame==CoordFrame.Boat&&!LocalEmbark.TryGetFrame(out _,out _))return;
+            _nextGround=Time.realtimeSinceStartup+.25f;
+            _session.SendWorkbenchEnvelope(AdminFreeBodyFlightWire.Support(_token,(uint)s.SessionId,_epoch,p.PoseSequence,
+                p.Frame==CoordFrame.Boat?p.BoatIndex:(ushort)0,!_flying));
+        }
+        internal void ConfirmControl(DedicatedClientSession s,WorldAdminEnvelopeMsg m)
+        {
+            if(_settling&&SameLink&&ReferenceEquals(s,_session)&&m.SubType==AdminBodyFlightWire.Released&&
+                AdminBodyFlightWire.IsRelease(m.Payload,_token,(uint)s.SessionId,_epoch))Clear();
+        }
+        internal void Recall(DedicatedClientSession s,Guid id)
+        {if(ReferenceEquals(s,_session)&&id==_token)Stop("Administrator flight permission changed.");}
+        internal void Teardown()
+        {
+            if(_flying)
+            {
+                // Never leave an altered local collider or mover flag behind.
+                try{ReleaseCollision();}catch(Exception){}
+                if(_collision.TryRestore(out bool original)&&_body!=null)_body.detectCollisions=original;
+                if(_motor!=null)AdminBodyNative.ResetClimbMomentum(_climb,_motor);
+            }
+            Clear();
+        }
+        private void Clear()
+        {
+            _request=_token=Guid.Empty;_flying=_settling=_noclip=_hasClear=false;
+            _body=null;_motor=null;_climb=null;_swim=null;_embark=null;_session=null;_action=null;
+        }
+        internal void Draw()
+        {
+            if(_flying)GUI.Label(new Rect(16,54,680,38),"Character flight | "+(_noclip?"NOCLIP":"collisions on")+" | WASD, Space/Ctrl, Shift | Home: stop");
+        }
+    }
+}

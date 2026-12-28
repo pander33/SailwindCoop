@@ -9,6 +9,7 @@ namespace SailwindCoop.Runtime
     {
         private enum ObservePage : byte { Root, Map, Inspect }
         private ObservePage _observePage;
+        private bool _observeCharacter;
         private AdminObservationKind _observeKind;
         private ushort _observeServerPage;
         private int _observeListPage;
@@ -27,7 +28,7 @@ namespace SailwindCoop.Runtime
         private void ResetObserve()
         {
             _observePage=ObservePage.Root;_observeServerPage=0;_observeListPage=0;_observePending.Clear();
-            _observeMap=null;_observeSelected=null;_observeDetail=null;_observeStatus="";
+            _observeMap=null;_observeSelected=null;_observeDetail=null;_observeStatus="";ResetBodyPage();
         }
         private bool BackObserve()
         {
@@ -102,10 +103,24 @@ namespace SailwindCoop.Runtime
             TakeObserveReply();
             if(_observePage==ObservePage.Root)
             {
+                var c=_coop.Dedicated?.AdminWorkbench;
+                if(c?.HasAction(AdminFreeBodyFlightWire.Fly)==true)
+                {
+                    if(_coop.AdminFreeBodyDetached)_observeCharacter=true;
+                    Entry toggle=AdminEntry("Mode: "+(_observeCharacter?"Character":"Camera")+" (switch)","observe.camera",()=>{
+                        if(_coop.AdminBodyFlightActive)_coop.FreeBodyAdmin.Stop("Character flight disabled.");
+                        if(_coop.AdminBodyFlightActive||_coop.AdminObservationInputBlocked)return;
+                        ResetBodyPage();_observeCharacter=!_observeCharacter;Refresh();
+                    });
+                    if(_observeCharacter)
+                    {string info=BuildBodyPage(rows,out primary);primary=toggle;return info;}
+                    primary=toggle;
+                }
+                else _observeCharacter=false;
                 var camera=_coop.AdminObservation;
                 rows.Add(AdminEntry("Free camera", "observe.camera", ()=>CloseAdminMenuToGame(()=>{
                     if(!camera.TryStartFree())_coop.NotifyAdminObservation(camera.Status);
-                }), AdminObservationInputPatches.Ready));
+                }), AdminObservationInputPatches.Ready&&!_coop.AdminBodyFlightActive));
                 rows.Add(AdminEntry("Players", "observe.map", ()=>EnterObserveMap(AdminObservationKind.Player)));
                 rows.Add(AdminEntry("Vessels", "observe.map", ()=>EnterObserveMap(AdminObservationKind.Vessel)));
                 rows.Add(AdminEntry("Bubbles", "observe.map", ()=>EnterObserveMap(AdminObservationKind.Bubble)));

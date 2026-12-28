@@ -345,6 +345,9 @@ internal static partial class Program
         Test("Admin body flight scoped reducers and leadership", () => TestAdminBodyFlightReducers(tempRoot));
         Test("Admin body flight failed transfer preserves remaining candidate", () => TestAdminBodyFlightReducers(tempRoot,true));
         Test("Admin body flight negotiated projection and LIVE denial", () => TestAdminBodyFlightPeerRoute(tempRoot));
+        Test("Admin free body flight LIVE Dedicated", () => TestAdminFreeBodyFlight(tempRoot,false));
+        Test("Admin free body flight LIVE Embedded", () => TestAdminFreeBodyFlight(tempRoot,true));
+        Test("Admin free body flight LIVE Embedded directed first guest from deck", () => TestFreeFlightDirectedGuest(tempRoot));
         Test("Admin workbench negotiated packet authority", () => TestAdminWorkbenchPacketAuthority(tempRoot));
         Test("Admin workbench physical downgrade fence", () => TestAdminWorkbenchDurableFence(tempRoot));
         string oldWorkbenchReader = Environment.GetEnvironmentVariable("SAILWIND_ADMIN_BASELINE_DLL");

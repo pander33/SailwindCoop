@@ -1806,7 +1806,7 @@ namespace SailwindCoop.WorldServer
                 !_embeddedGuestAdmission.TryGetPublishedOwnerForGuest(session, out var owner) ||
                 owner.PendingTeleportVesselId != Guid.Empty || owner.PendingTeleportGuardUntilMs > logicNowMs ||
                 !Database.Players.TryGetValue(owner.PlayerId, out var ownerProfile) ||
-                owner.AboardBoatIndex != ownerProfile.SupportBoatIndex)
+                (owner.AboardBoatIndex != ownerProfile.SupportBoatIndex&&!FreeBodySupportHeld(owner)))
             {
                 RefuseDirectedGuestSpawn(session, "The host's current position is not available. Wait for the host and reconnect.");
                 return;

@@ -90,7 +90,35 @@ internal static class Program
             var types=a.MainModule.Types;var body=types.Single(t=>t.Name=="AdminBodyController");var anchor=types.Single(t=>t.Name=="AdminBodyShoreAnchor");
             var coop=types.Single(t=>t.Name=="CoopBehaviour");var ps=types.Single(t=>t.Name=="PlayerSync");var ui=types.Single(t=>t.Name=="GameMenuUI");
             Check(Calls(M(body,"Tick"),"CharacterController","Move"),"collision flight physically moves only the character");
+            var free=types.Single(t=>t.Name=="AdminFreeBodyController");
+            Check(Calls(M(free,"Tick"),"CharacterController","Move")&&Calls(M(free,"Tick"),"Transform","set_position"),
+                "LIVE solid and noclip move the actual native controller");
+            Check(!Calls(M(free,"Tick"),"AdminBodyShoreAnchor","Restore")&&
+                !M(free,"Tick").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="_deadline"),
+                "LIVE movement has no anchored return or deadline");
+            Check(Calls(M(free,"CaptureAndDetach"),"AdminBodyNative","DetachForFreeFlight")&&
+                Calls(M(free,"CaptureAndDetach"),"PlayerSync","ForgetLocalBoatForAdminFlight")&&
+                Calls(M(ps,"CurrentBoat"),"CoopBehaviour","get_AdminFreeBodyDetached"),
+                "takeoff native deck detachment clears stale support and ordinary hull latch");
+            Check(Calls(M(ps,"SendLocalPose"),"CoopBehaviour","ObserveFreeBodyPose")&&
+                Calls(M(free,"ObservePose"),"AdminFreeBodyFlightWire","Support"),
+                "safe support reports use the actual ordinary emitted player pose");
+            Check(Calls(M(coop,"Update"),"AdminFreeBodyController","Tick")&&
+                Calls(M(coop,"OnGUI"),"AdminFreeBodyController","Draw"),
+                "LIVE flight driven and visible through native client frame");
+            Check(Calls(M(ui,"ConfirmBody"),"AdminFreeBodyFlightWire","IsAction")&&
+                Calls(M(ui,"BuildObserve"),"GameMenuUI","BuildBodyPage"),
+                "native Observe & fly Character mode invokes the new LIVE entitlement");
+            Check(Calls(M(coop,"get_AdminBodyFlightActive"),"AdminFreeBodyController","get_Active")&&
+                !Calls(M(coop,"get_AdminBodyInputBlocked"),"AdminFreeBodyController","get_Active"),
+                "camera exclusion without globally blocking LIVE gameplay input");
             var native=types.Single(t=>t.Name=="AdminBodyNative");
+            Check(Calls(M(native,"MoveSwimmer"),"CoopBehaviour","FreeBodySecondaryMovementLeased")&&
+                Calls(M(native,"MoveSwimmer"),"CharacterController","Move"),
+                "only exact LIVE mover's buoyancy Move is skipped; native swim status remains live");
+            Check(Calls(M(native,"DetachForFreeFlight"),"PlayerEmbarkGuard","SyncAfterScriptedDisembark")&&
+                Calls(M(native,"DetachForFreeFlight"),"Transform","SetPositionAndRotation"),
+                "native disembark clears shadow and preserves actual observer/controller world point");
             Check(Calls(M(native,"RunNativeClimb"),"CoopBehaviour","BodySecondaryMovementLeased")&&
                 Calls(M(native,"RunNativeSwim"),"CoopBehaviour","BodySecondaryMovementLeased")&&
                 Calls(M(native,"RunNativeClimb"),"Transform","set_localRotation")&&Calls(M(native,"RunNativeClimb"),"Transform","set_localPosition"),
