@@ -102,6 +102,8 @@ namespace SailwindCoop.Sync
             public RigidbodyInterpolation PrevInterp;
             public bool Engaged;
             public Vector3 Velocity;
+            /// <summary>The leader's simulated seconds per real second behind <see cref="Velocity"/>.</summary>
+            public float MotionRate = 1f;
             public SlavedSail[] Sails;
             public Vector3 LastPos;
             public Quaternion LastRot;
@@ -647,6 +649,7 @@ namespace SailwindCoop.Sync
             double localNow = _clock.LocalTimeMs;
             double serverNow = localNow + _clock.OffsetMs;
             float invScale = 1f / Mathf.Max(Time.timeScale, 0.0001f);
+            float motionRate = Runtime.CoopBehaviour.Instance?.Env?.LeaderPhysicsRate ?? 1f;
             foreach (var cb in _client.Values)
             {
                 if (cb.Controller == null || !cb.Net.HasData) continue;
@@ -654,6 +657,7 @@ namespace SailwindCoop.Sync
                 if (!cb.Net.SampleAt(renderTick, out Vector3 pos, out Quaternion rot, out Vector3 vel, usePositionRecovery: true)) continue;
                 cb.Controller.transform.SetPositionAndRotation(pos, rot);
                 cb.Velocity = vel * invScale;
+                cb.MotionRate = motionRate;
                 if (cb.Rb != null && cb.Rb.isKinematic) cb.Rb.velocity = cb.Velocity;
             }
         }
@@ -697,7 +701,7 @@ namespace SailwindCoop.Sync
                 cb.Rb.isKinematic = cb.PrevKinematic;
                 cb.Rb.interpolation = cb.PrevInterp;
                 if (inheritVelocity && !cb.Rb.isKinematic && cb.Velocity.sqrMagnitude > 0f)
-                    cb.Rb.velocity = cb.Velocity;
+                    cb.Rb.velocity = cb.Velocity / cb.MotionRate;
             }
             catch { }
         }

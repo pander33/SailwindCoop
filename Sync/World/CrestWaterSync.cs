@@ -483,7 +483,7 @@ namespace SailwindCoop.Sync
                 var windWaves = GetWindWaves(updater);
                 msg.CrestWindWavesWeight = windWaves != null ? windWaves._weight : 0f;
                 msg.CrestDistanceToLand = GameState.distanceToLand;
-                msg.CrestEyesClosed = GameState.eyesFullyClosed;
+                msg.CrestEyesClosed = GameState.eyesFullyClosed || SleepPhysics.Active;
                 if (msg.CrestInputsFinite()) msg.HasCrest = true;
                 else msg.ResetCrestSample();
             }
@@ -937,7 +937,15 @@ namespace SailwindCoop.Sync
             __state = default(LocalInputs);
             try
             {
-                if (!_haveHostInputs) return;
+                if (!_haveHostInputs)
+                {
+                    // The game calms the inertia waves for a sleeping sailor. Only the updater sees closed eyes:
+                    // the flag itself would let the native WakeUp take over the clock.
+                    if (!SleepPhysics.Active) return;
+                    __state = new LocalInputs { Swapped = true, Distance = GameState.distanceToLand, Eyes = GameState.eyesFullyClosed };
+                    GameState.eyesFullyClosed = true;
+                    return;
+                }
                 __state = new LocalInputs { Swapped = true, Distance = GameState.distanceToLand, Eyes = GameState.eyesFullyClosed };
                 GameState.distanceToLand = _hostDistanceToLand;
                 GameState.eyesFullyClosed = _hostEyesClosed;

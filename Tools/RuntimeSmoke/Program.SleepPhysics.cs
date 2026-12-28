@@ -1,0 +1,139 @@
+using System;
+using System.Linq;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+using SailwindCoop.Net;
+using SailwindCoop.Sync;
+
+internal static partial class Program
+{
+    private static void RunSleepPhysicsTests()
+    {
+        Test("Only a sleeping crew's bubble leader speeds physics up, and only at the sea rate", TestSleepPhysicsScale);
+        Test("Sun rate times the physics rate always equals the server clock rate", TestSleepSunRate);
+        Test("Sleep physics is wired before pause, released on teardown and never sets native sleep flags", VerifySleepPhysicsWiring);
+        Test("Groundings and strong impacts wake a sleeping crew", VerifySleepHullAlarms);
+    }
+
+    private static void TestSleepPhysicsScale()
+    {
+        const float sea = WorldClockRates.SeaSleep, skip = WorldClockRates.TimeskipSleep;
+        void Expect(float expected, bool warp, float rate, bool leader, bool ready, float age, string why)
+        {
+            float actual = SleepPhysicsPolicy.Scale(warp, rate, leader, ready, age);
+            Assert(actual == expected, why + ": " + actual);
+        }
+        Expect(sea, true, sea, true, true, 0f, "a leader must sail at the clock rate");
+        Expect(sea, true, sea, true, true, 4.99f, "one or two late clock messages must not stop the ship");
+        Expect(1f, true, sea, true, true, 5f, "a silent server must release physics");
+        Expect(1f, false, sea, true, true, 0f, "no warp");
+        Expect(1f, true, sea, false, true, 0f, "a follower receives poses and stays at normal speed");
+        Expect(1f, true, sea, true, false, 0f, "loading, recovery and relocation run at normal speed");
+        Expect(1f, true, skip, true, true, 0f, "a time skip moves only the clock");
+        Expect(1f, true, 16f, true, true, 0f, "an older server's sea rate must not reach physics");
+        Expect(2f, true, 2f, true, true, 0f, "a plugin limit slows physics with the clock");
+        Expect(1f, true, 1f, true, true, 0f, "a warp limited to normal speed");
+        Expect(1f, true, 0f, true, true, 0f, "a zero rate must not stop physics");
+        Expect(1f, true, float.NaN, true, true, 0f, "a broken rate");
+        Expect(1f, true, sea, true, true, float.NaN, "a broken age");
+    }
+
+    private static void TestSleepSunRate()
+    {
+        foreach (float server in new[] { 1f, 2f, 4f, 16f, 144f })
+            foreach (float scale in new[] { 1f, 2f, 4f })
+            {
+                float hoursPerRealSecond = SleepPhysicsPolicy.SunRate(server, scale) * scale;
+                Assert(Math.Abs(hoursPerRealSecond - server / WorldClockRates.SecondsPerGameHour) < 1e-6f,
+                    "time would be counted twice at clock " + server + " and physics " + scale);
+            }
+    }
+
+    private static void VerifySleepPhysicsWiring()
+    {
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        TypeDefinition Type(string name) => plugin.MainModule.Types.Single(t => t.Name == name);
+        MethodDefinition Find(string type, string name) => Type(type).Methods.Single(m => m.Name == name);
+        int IndexOf(MethodDefinition m, string type, string method, int from = 0)
+        {
+            var body = m.Body.Instructions;
+            for (int i = from; i < body.Count; i++)
+                if (body[i].Operand is MethodReference r && r.DeclaringType.Name == type && r.Name == method) return i;
+            return -1;
+        }
+
+        var steps = Find("CoopBehaviour", "BuildSteps").Body.Instructions
+            .Where(i => i.OpCode == OpCodes.Ldstr).Select(i => (string)i.Operand).ToList();
+        int sleepStep = steps.IndexOf("SleepPhysics.Tick");
+        Assert(sleepStep >= 0 && sleepStep < steps.IndexOf("Pause.Tick") && sleepStep < steps.IndexOf("HostPause.Tick"),
+            "a pause must capture the rate after sleep has released it");
+
+        var teardown = Find("CoopBehaviour", "TeardownSession");
+        int cleared = IndexOf(teardown, "SleepPhysics", "Clear");
+        Assert(cleared >= 0 && cleared < IndexOf(teardown, "JoinPause", "Clear") && cleared < IndexOf(teardown, "EnvironmentSync", "Clear"),
+            "teardown must release physics before the pause restores its rate");
+        var update = Find("CoopBehaviour", "Update");
+        int awaiting = IndexOf(update, "CoopBehaviour", "get_ClientAwaitingWorldSync");
+        Assert(awaiting >= 0 && IndexOf(update, "SleepPhysics", "Release", awaiting) > awaiting,
+            "a rejoining client skips the steps and must not keep a raised rate");
+        Assert(IndexOf(Find("SleepPhysics", "Apply"), "JoinPause", "SetResumeTimeScale") >= 0 &&
+            IndexOf(Find("SleepPhysics", "Apply"), "EnvironmentSync", "ApplySunRate") >= 0,
+            "a rate change under a pause must reach its resume rate, and the Sun must follow at once");
+
+        Assert(IndexOf(Find("EnvironmentSync", "OnWorldClockState"), "EnvironmentSync", "ApplySunRate") >= 0 &&
+            IndexOf(Find("EnvironmentSync", "ApplySunRate"), "SleepPhysicsPolicy", "SunRate") >= 0 &&
+            IndexOf(Find("EnvironmentSync", "Tick"), "SharedSleepTiming", "EffectiveScale") >= 0,
+            "the clock must divide the Sun rate and advertise the measured physics rate");
+        Assert(IndexOf(Find("SleepSync", "AdjustNeeds"), "SleepPhysics", "get_SimulatedUnscaledDelta") >= 0 &&
+            IndexOf(Find("NeedsFrameRatePatches", "FoodDebtStep"), "SleepPhysics", "get_SimulatedUnscaledDelta") >= 0,
+            "needs read the divided Sun rate and must use simulated time");
+        Assert(IndexOf(Find("CoopBehaviour", "get_TimerDt"), "SleepPhysics", "get_Active") >= 0 &&
+            IndexOf(Find("BoatDamageSync", "SendSnapshot"), "SleepPhysics", "get_Active") >= 0,
+            "a leader must not send poses four times as often");
+        Assert(IndexOf(Find("CrestWaterSync", "PreUpdaterUpdate"), "SleepPhysics", "get_Active") >= 0 &&
+            IndexOf(Find("CrestWaterSync", "Capture"), "SleepPhysics", "get_Active") >= 0,
+            "a sleeping crew must sail on the game's calmer waves on every machine");
+
+        // Streamed velocities are per real second; a body that starts simulating must not keep the sleep rate.
+        foreach (string member in new[] { "BoatSync.RestoreClientBoat", "BoatSync.TryGetSimulatedBodyPose", "NpcBoatSync.ReleaseSlavedBoat" })
+            Assert(Find(member.Split('.')[0], member.Split('.')[1]).Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "MotionRate"),
+                member + " would release a hull at four times its speed");
+
+        // With these flags the game freezes other players' boats and lets its own WakeUp take the clock.
+        Assert(!Type("SleepPhysics").Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
+            .Any(i => i.OpCode == OpCodes.Stsfld && i.Operand is FieldReference f && f.DeclaringType.Name == "GameState"),
+            "sleep physics must not set native sleep flags");
+    }
+
+    private static void VerifySleepHullAlarms()
+    {
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        MethodDefinition Find(string type, string name) =>
+            plugin.MainModule.Types.Single(t => t.Name == type).Methods.Single(m => m.Name == name);
+        bool Calls(MethodDefinition m, string method) => m.Body.Instructions.Any(i =>
+            i.Operand is MethodReference r && r.Name == method);
+        var applied = Find("SleepPatches", "Apply").Body.Instructions
+            .Where(i => i.OpCode == OpCodes.Ldstr).Select(i => (string)i.Operand).ToList();
+        Assert(applied.Contains("IsScraping") && applied.Contains("PostScrape") && applied.Contains("PostStrongImpact"),
+            "the hull hooks must be installed");
+        foreach (string[] hook in new[] { new[] { "PostScrape", "GroundingAlarm" }, new[] { "PostStrongImpact", "ImpactAlarm" } })
+        {
+            Assert(Find("SleepPatches", hook[0]).Body.HasExceptionHandlers && Calls(Find("SleepPatches", hook[0]), hook[1]),
+                hook[0] + " must reach the alarm and swallow its own exceptions");
+            Assert(Calls(Find("SleepSync", hook[1]), "SailsAsleep") && Calls(Find("SleepSync", hook[1]), "BoatAlarm"),
+                hook[1] + " must ring only for a hull that sails while its crew sleeps");
+        }
+        Assert(Calls(Find("SleepSync", "SailsAsleep"), "get_SeaSleepRate") && Calls(Find("SleepSync", "SailsAsleep"), "Moored"),
+            "a hull rubbing the quay must not end a time skip");
+        Assert(Calls(Find("SleepSync", "GroundingAlarm"), "WakeFromHull"), "a crew without the leader aboard must notice the bottom");
+        Assert(!Find("SleepPatches", "PostStrongImpact").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "lastBoat"),
+            "the leader must report hits of hulls it is not aboard");
+        Assert(Calls(Find("SleepPatches", "PostScrape"), "get_LeaderPhysicsRate"),
+            "a follower must not take streamed sleep speed for dragging");
+
+        string game = GameAssemblyPath();
+        VerifyAssemblyMembers(game, "Assembly-CSharp",
+            new System.Collections.Generic.Dictionary<string, string[]> { { "BoatImpactSounds", new[] { "boat", "strongImpactTreshold" } } },
+            new System.Collections.Generic.Dictionary<string, string[]> { { "BoatImpactSounds", new[] { "Impact(Collision)", "IsScraping(Transform)" } } });
+    }
+}

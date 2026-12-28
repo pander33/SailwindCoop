@@ -199,9 +199,7 @@ namespace SailwindCoop.WorldServer
                                        sleepingCount > 0 &&
                                        sleepingCount >= eligibleCount;
 
-            // Native Sleep runs at 16x and Sun adds another 9x during a time skip.
-            const float sleepRate = 16f;
-            float maxAllowedWarpMult = allTimeskip ? sleepRate * 9f : sleepRate;
+            float maxAllowedWarpMult = allTimeskip ? WorldClockRates.TimeskipSleep : WorldClockRates.SeaSleep;
             if (eligibleAllSleeping && Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.SleepWarpValidatingEvent>())
             {
                 var warpEvt = new SailwindCoop.Server.Contracts.SleepWarpValidatingEvent

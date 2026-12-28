@@ -73,6 +73,9 @@ namespace SailwindCoop.Sync
             /// game reads it for the wake, foam, hull sounds and apparent wind.</summary>
             public Vector3 Velocity;
             public Vector3 AngularVelocity;
+            /// <summary>How many simulated seconds of the leader the two velocities above cover per second.
+            /// Kept with them: a body that starts simulating here must not inherit the sleep rate.</summary>
+            public float MotionRate = 1f;
             public Quaternion LastBodyRot;
             public bool HaveLastRot;
             public Vector3 LastRecvPos;
@@ -560,6 +563,7 @@ namespace SailwindCoop.Sync
             // local game time. The host can warp its clock during shared sleep while ours stays normal.
             cb.Velocity = vel / Mathf.Max(Time.timeScale, 0.0001f);
             cb.AngularVelocity = AngularVelocity(cb, bodyRot);
+            cb.MotionRate = Runtime.CoopBehaviour.Instance?.Env?.LeaderPhysicsRate ?? 1f;
             SetMotion(cb);
         }
 
@@ -1012,7 +1016,8 @@ namespace SailwindCoop.Sync
                 if (cb.Rb != null && cb.OwnsBody)
                 {
                     SnapDetachedAnchorIfStretched(cb.Boat, cb.Rb.transform);
-                    VesselBodyHoldTable.Instance.ReleaseToNative(cb.Rb, applyVelocity: true, cb.Velocity, cb.AngularVelocity);
+                    VesselBodyHoldTable.Instance.ReleaseToNative(cb.Rb, applyVelocity: true,
+                        cb.Velocity / cb.MotionRate, cb.AngularVelocity / cb.MotionRate);
                 }
                 cb.Engaged = false;
             }
@@ -1229,8 +1234,8 @@ namespace SailwindCoop.Sync
             if (rb != null && rb.isKinematic && _clientBoats.TryGetValue(boatIndex, out ClientBoat engagedCb) &&
                 engagedCb.Engaged && engagedCb.Rb == rb)
             {
-                linVel = engagedCb.Velocity;
-                angVel = engagedCb.AngularVelocity;
+                linVel = engagedCb.Velocity / engagedCb.MotionRate;
+                angVel = engagedCb.AngularVelocity / engagedCb.MotionRate;
             }
             else
             {
@@ -1286,6 +1291,7 @@ namespace SailwindCoop.Sync
             cb.HaveLastRot = false;
             cb.Velocity = linVel;
             cb.AngularVelocity = angVel;
+            cb.MotionRate = 1f;
             TryClaimBody(cb);
             cb.Engaged = true;
             if (scoped) PinScopedNearBody(cb);
