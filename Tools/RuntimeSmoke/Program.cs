@@ -199,6 +199,7 @@ internal static partial class Program
         Test("Known server keys", TestKnownServerKeys);
         Test("Server key prompt is wired in both menus", VerifyServerKeyPrompt);
         Test("Client lifecycle keeps exclusively Dedicated stages separate from Solo without a Classic object", TestWorldServerClientLifecycleWithoutClassic);
+        RunLeaderContinuityClientTests();
         Test("WorldServer sleep acknowledgement and pause locks ignore provisional routes", TestWorldServerSleepAndPause);
         RunSleepPhysicsTests();
         RunDedicatedSteamInviteTests();

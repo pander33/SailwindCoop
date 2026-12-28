@@ -61,9 +61,14 @@ namespace SailwindCoop.WorldServer
             session.NativeLampModeConfirmed && session.ScopedJoin.IsValid && session.PlayerId != Guid.Empty &&
             _onlineSessionByPlayerId.TryGetValue(session.PlayerId, out uint active) && active == session.SessionId;
 
-        private static bool HasAppliedNativeLampScope(WorldClientSession session) =>
+        private bool HasAppliedNativeLampScope(WorldClientSession session) =>
             session.NativeLampBaselineApplied && session.NativeLampSnapshotBubble == session.Routing.BubbleId &&
-            session.NativeLampSnapshotEpoch == session.Routing.BubbleEpoch;
+            session.NativeLampSnapshotEpoch == session.Routing.BubbleEpoch &&
+            session.NativeLampSnapshotBoatSet == CurrentBoatSetRevision(session.Routing.BubbleId);
+
+        private static bool NeedsNativeLampBaselineForTransition(WorldClientSession session, uint bubbleId, uint epoch, uint boatSet) =>
+            session.NativeLampSnapshotBubble != bubbleId || session.NativeLampSnapshotEpoch != epoch ||
+            session.NativeLampSnapshotBoatSet != boatSet;
 
         private bool IsLiveNativeLampPeer(WorldClientSession session) =>
             IsNativeLampPeerInPlay(session) && HasAppliedNativeLampScope(session);
@@ -100,8 +105,18 @@ namespace SailwindCoop.WorldServer
                 if (session.NativeLampModeConfirmed &&
                     (session.Stage == PeerJoinStage.WaitingCatchUpAck || session.Stage == PeerJoinStage.Playing) &&
                     session.NativeLampSnapshotBubble == bubble && session.NativeLampSnapshotEpoch == epoch &&
-                    session.NativeLampSnapshotCut == cut && session.Routing.BubbleId == bubble && session.Routing.BubbleEpoch == epoch)
-                    session.NativeLampBaselineApplied = true;
+                    session.NativeLampSnapshotCut == cut)
+                {
+                    if (session.NativeLampPendingBaselines > 0) session.NativeLampPendingBaselines--;
+                    if (session.NativeLampStaleBaselines > 0)
+                    {
+                        session.NativeLampStaleBaselines--;
+                        return;
+                    }
+                    if (session.NativeLampSnapshotBoatSet == CurrentBoatSetRevision(bubble) &&
+                        session.Routing.BubbleId == bubble && session.Routing.BubbleEpoch == epoch)
+                        session.NativeLampBaselineApplied = true;
+                }
                 return;
             }
             if (!IsLiveNativeLampPeer(session)) return;
@@ -302,8 +317,9 @@ namespace SailwindCoop.WorldServer
                 !Clusterer.CurrentBubbles.TryGetValue(bubbleId, out var bubble) || bubble.BubbleEpoch != epoch)
                 return false;
             ulong cut = Database.LastOperationId;
+            uint boatSet = bubble.BoatSetRevision;
             bool sameCut = recipient.NativeLampSnapshotBubble == bubbleId && recipient.NativeLampSnapshotEpoch == epoch &&
-                recipient.NativeLampSnapshotCut == cut;
+                recipient.NativeLampSnapshotBoatSet == boatSet && recipient.NativeLampSnapshotCut == cut;
             bool priorApplied = sameCut && recipient.NativeLampBaselineApplied;
             recipient.NativeLampBaselineApplied = false;
             var rows = new List<NativeLampSocketBinding>();
@@ -335,8 +351,21 @@ namespace SailwindCoop.WorldServer
                 List<BubbleControlEnvelopeMsg> seeds = null;
                 if (Database.RequiresNativeWalls &&
                     !TryBuildFittingSeeds(recipient.ScopedJoin, bubble, bubbleId, epoch, cut, out seeds)) return false;
+                bool sameWireKey = recipient.NativeLampSnapshotBubble == bubbleId &&
+                    recipient.NativeLampSnapshotEpoch == epoch && recipient.NativeLampSnapshotCut == cut;
+                if (sameWireKey)
+                {
+                    if (!sameCut) recipient.NativeLampStaleBaselines = recipient.NativeLampPendingBaselines;
+                    recipient.NativeLampPendingBaselines++;
+                }
+                else
+                {
+                    recipient.NativeLampPendingBaselines = 1;
+                    recipient.NativeLampStaleBaselines = 0;
+                }
                 recipient.NativeLampSnapshotBubble = bubbleId;
                 recipient.NativeLampSnapshotEpoch = epoch;
+                recipient.NativeLampSnapshotBoatSet = boatSet;
                 recipient.NativeLampSnapshotCut = cut;
                 if (seeds != null) foreach (var seed in seeds) SendNativeLampPacket(recipient, seed);
                 foreach (var frame in frames) SendNativeLampPacket(recipient, frame);
@@ -344,7 +373,8 @@ namespace SailwindCoop.WorldServer
             catch (Exception ex) when (ex is ArgumentException || ex is System.IO.IOException || ex is InvalidOperationException)
             {
                 EmitLog("[NativeLampSocket] Mandatory snapshot could not be sent: " + ex.GetType().Name);
-                recipient.NativeLampSnapshotBubble = recipient.NativeLampSnapshotEpoch = 0;
+                recipient.NativeLampSnapshotBubble = recipient.NativeLampSnapshotEpoch = recipient.NativeLampSnapshotBoatSet = 0;
+                recipient.NativeLampPendingBaselines = recipient.NativeLampStaleBaselines = 0;
                 recipient.NativeLampSnapshotCut = 0;
                 return false;
             }

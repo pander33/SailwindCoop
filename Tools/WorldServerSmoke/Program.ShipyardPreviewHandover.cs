@@ -462,7 +462,7 @@ internal static partial class Program
         }
         ScopedSend(host, 85, ShipyardPreviewWire.Encode(lease1.Bubble, lease1.Epoch, ship.BoatIndex), PeerExt.InteractiveChannel);
 
-        // 2. Crewmate joins the same bubble -> BubbleEpoch increments while LeaderNetId stays unchanged.
+        // 2. Crewmate joins the same bubble -> BubbleEpoch and vessel lease stay intact without freezing.
         var mateKey = ScopedBegin(host, cfg, wire, 86, ship.RealPos + new Vector3(6, 0, 0), ship);
         ScopedSceneReady(host, mateKey);
         ScopedSend(host, 86, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, ScopedFence(wire, mateKey)));
@@ -470,8 +470,16 @@ internal static partial class Program
         host.Tick(now);
 
         var bubble = host.Clusterer.CurrentBubbles.Values.Single();
+        Assert(bubble.LeaderNetId == leaderSess.NetId && bubble.BubbleEpoch == lease1.Epoch &&
+            host.CanPublishScopedVessel(leaderSess, ship.BoatIndex) &&
+            !wire.Sent.Any(p => p.SessionId == 85 && p.Msg is VesselHandoverFreezeMsg),
+            "crewmate join keeps BubbleEpoch and the leader's shipyard lease without freezing");
+
+        // 3. A real same-leader route turnover still self-freezes and preserves shipyard preview across re-lease.
+        ForceSameLeaderNewRoute(host, leaderSess);
+        bubble = host.Clusterer.CurrentBubbles.Values.Single();
         Assert(bubble.LeaderNetId == leaderSess.NetId && bubble.BubbleEpoch > lease1.Epoch,
-            "crewmate join must advance BubbleEpoch without replacing the leader");
+            "route turnover advances BubbleEpoch without replacing the leader");
         var selfFreeze = wire.Sent.Where(p => p.SessionId == 85).Select(p => p.Msg).OfType<VesselHandoverFreezeMsg>().Last();
         Assert(selfFreeze.NewLeaderNetId == leaderSess.NetId && selfFreeze.NewEpoch == bubble.BubbleEpoch,
             "scoped epoch turnover sends same-leader self-freeze");

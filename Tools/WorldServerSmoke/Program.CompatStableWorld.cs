@@ -537,7 +537,7 @@ internal static partial class Program
                 for(int i=0;i<peers.Length;i++)
                 {
                     var p=peers[i]; p.BubbleId=step.PlayerToBubbleId[p.NetId]; p.RealPos=positions[i];
-                    var b=step.Bubbles.Single(b=>b.BubbleId==p.BubbleId); p.IsBubbleLeader=b.LeaderNetId==p.NetId; p.BubbleEpoch=b.BubbleEpoch;
+                    var b=step.Bubbles.Single(b=>b.BubbleId==p.BubbleId); p.IsBubbleLeader=b.LeaderNetId==p.NetId; p.BubbleEpoch=b.BubbleEpoch; p.BoatSetRevision=b.BoatSetRevision;
                 }
                 c.OnActiveBubblesChanged(step.Bubbles.Select(b=>b.BubbleId).ToArray(),
                     step.Bubbles.ToDictionary(b=>b.BubbleId,b=>b.LeaderNetId),wire,peers,boatRoutes:step.BoatToBubbleId);

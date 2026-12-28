@@ -49,6 +49,7 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<ushort, PaidShipyardFinal> _paidShipyardFinals =
             new Dictionary<ushort, PaidShipyardFinal>();
         private readonly HashSet<ushort> _continuingPierPreviewBoats = new HashSet<ushort>();
+        private readonly Dictionary<ushort, float> _frozenAtByBoat = new Dictionary<ushort, float>();
 
         private readonly CoopSessionContext _authority;
         private readonly BoatSync _boats;
@@ -135,6 +136,8 @@ namespace SailwindCoop.Sync
                 Vector3 angVel = Vector3.zero;
                 if (_boats != null && !_boats.FreezeForHandover(boatIndex, out realPos, out rot, out linVel, out angVel))
                     continue;
+                if (!_frozenAtByBoat.ContainsKey(boatIndex))
+                    _frozenAtByBoat[boatIndex] = SafeUnscaledTime();
 
                 BubbleClientController.CaptureBoatSubsystems(
                     boat,
@@ -508,6 +511,7 @@ namespace SailwindCoop.Sync
         private void FinishDeckTakeover(int pendingIndex, VesselHandoverSnapshotMsg snapshot)
         {
             _continuingPierPreviewBoats.Remove(snapshot.BoatIndex);
+            _frozenAtByBoat.Remove(snapshot.BoatIndex);
             _pendingTakeovers.RemoveAt(pendingIndex);
             _bubbles?.NotifyHandoverPromoted(snapshot.BoatIndex);
             Transform boat = _boats != null ? _boats.GetBoatByIndex(snapshot.BoatIndex) :
@@ -549,6 +553,7 @@ namespace SailwindCoop.Sync
                 var snap = item.Snapshot;
                 if (_boats.TryPromoteScopedHandover(offer.Boat, boat, item.StagedScopedBody, snap, holdPierPreview: preservePierPreview))
                 {
+                    int heldMs = ComputeHeldMs(offer.Boat, item.WaitElapsed);
                     var activated = new LocalScopedVesselLease(offer.Vessel, offer.Boat,
                         offer.Generation, offer.Bubble, offer.Epoch, offer.Transfer, offer.SampleTick);
                     _authority.RecordActivatedScopedLease(activated);
@@ -557,7 +562,8 @@ namespace SailwindCoop.Sync
                     FinishDeckTakeover(pendingIndex, snap);
                     _bubbles?.Lifecycle.NotifyLeaseActivated(offer.Boat, offer.Bubble, offer.Epoch, _authority.LocalNetId);
                     Plugin.Logger?.LogInfo("[Handover] Activated scoped controls for boat #" + offer.Boat +
-                        " Transfer=" + offer.Transfer + " Epoch=" + offer.Epoch + " Generation=" + offer.Generation);
+                        " Transfer=" + offer.Transfer + " Epoch=" + offer.Epoch + " Generation=" + offer.Generation +
+                        " HeldMs=" + heldMs);
                     SailwindCoop.ModApi.ModApiRuntime.OnDedicatedScopedVesselActivated(_authority, activated);
                     return;
                 }
@@ -638,10 +644,33 @@ namespace SailwindCoop.Sync
             return false;
         }
 
+        private static float SafeUnscaledTime()
+        {
+            try { return Time.unscaledTime; }
+            catch { return 0f; }
+        }
+
+        private int ComputeHeldMs(ushort boat, float waitElapsed)
+        {
+            float heldSec = Math.Max(0f, waitElapsed);
+            float now = SafeUnscaledTime();
+            if (now > 0f)
+            {
+                if (_frozenAtByBoat.TryGetValue(boat, out float frozenAt) && frozenAt > 0f)
+                    heldSec = Math.Max(heldSec, now - frozenAt);
+                if (_bubbles != null && _bubbles.TryGetHandoverHoldStartedAt(boat, out float assignedAt) && assignedAt > 0f)
+                    heldSec = Math.Max(heldSec, now - assignedAt);
+            }
+            return (int)Math.Round(heldSec * 1000f);
+        }
+
+        internal void ClearFrozenTimestamp(ushort boatIndex) => _frozenAtByBoat.Remove(boatIndex);
+
         internal void CancelVessel(ushort boatIndex)
         {
             _paidShipyardFinals.Remove(boatIndex);
             _continuingPierPreviewBoats.Remove(boatIndex);
+            _frozenAtByBoat.Remove(boatIndex);
             _pendingTakeovers.RemoveAll(item => item.Snapshot.BoatIndex == boatIndex);
             _bubbles?.NotifyHandoverCommitted(boatIndex);
         }
@@ -650,6 +679,7 @@ namespace SailwindCoop.Sync
         {
             _paidShipyardFinals.Clear();
             _continuingPierPreviewBoats.Clear();
+            _frozenAtByBoat.Clear();
             _pendingTakeovers.Clear();
         }
     }

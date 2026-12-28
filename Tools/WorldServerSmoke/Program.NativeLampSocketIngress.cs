@@ -372,11 +372,21 @@ internal static partial class Program
         Assert(third == before + 3 && host.Database.Items[lamp.ItemId].NativeSocket == NativeSocketKind.VanillaLamp,
             "reattach the exact same item before a different player joins the vessel");
 
+        int leaderBaselinesBeforeJoin = transport.Sent.Where(p => p.SessionId == peer).Select(p => p.Msg)
+            .OfType<BubbleControlEnvelopeMsg>().Count(e => NativeLampSocketWire.TryDelivery(e, true,
+                actorKey, lease.Bubble, lease.Epoch, out _, out _, out _, out _));
+        int leaderFreezesBeforeJoin = transport.Sent.Where(p => p.SessionId == peer).Select(p => p.Msg)
+            .OfType<VesselHandoverFreezeMsg>().Count();
         var other = Join(71, out var otherKey);
         host.Tick(host.ClockMs + 100);
         var assignment = transport.Sent.Where(p => p.SessionId == peer).Select(p => p.Msg).OfType<BubbleAssignMsg>().Last();
-        Assert(assignment.BubbleId == actor.Routing.BubbleId && assignment.BubbleEpoch != lease.Epoch,
-            "late join causes an actual new authority scope on the same vessel");
+        Assert(assignment.BubbleId == actor.Routing.BubbleId && assignment.BubbleEpoch == lease.Epoch &&
+            host.CanPublishScopedVessel(actor, vessel.BoatIndex),
+            "late join keeps the current leader's authority scope and vessel lease");
+        Assert(transport.Sent.Where(p => p.SessionId == peer).Select(p => p.Msg).OfType<VesselHandoverFreezeMsg>().Count() == leaderFreezesBeforeJoin &&
+            transport.Sent.Where(p => p.SessionId == peer).Select(p => p.Msg).OfType<BubbleControlEnvelopeMsg>()
+                .Count(e => NativeLampSocketWire.TryDelivery(e, true, actorKey, lease.Bubble, lease.Epoch, out _, out _, out _, out _)) == leaderBaselinesBeforeJoin,
+            "late join neither freezes the leader nor resends its lamp baseline");
         var lateKnown = transport.Sent.Where(p => p.SessionId == 71).Select(p => p.Msg).OfType<BubbleControlEnvelopeMsg>()
             .Any(e => NativeLampSocketWire.TryDelivery(e, true, otherKey, other.Routing.BubbleId, other.Routing.BubbleEpoch,
                 out _, out _, out _, out var rows) && rows.Any(row => row.Item == lamp.ItemId && row.Hook == hook.ItemId));
@@ -390,6 +400,14 @@ internal static partial class Program
                         (wallHook ? NativeFittingKind.Wall : NativeFittingKind.DeckHook)) &&
                     rows.Any(row => row.Item == lamp.ItemId && row.Kind == NativeFittingKind.Occupant && row.Parent == hook.ItemId)),
                 "late scope seeds both ends even if neither object appeared in the initial radius");
+
+        // Now trigger a real leader failover to verify replacement producer handover and baseline gating.
+        actor.AwaitingPanelLanding = true;
+        host.StepClustering(host.CurrentLogicMsExternal() + 250L, forceRun: true);
+        actor.AwaitingPanelLanding = false;
+        assignment = transport.Sent.Where(p => p.SessionId == peer).Select(p => p.Msg).OfType<BubbleAssignMsg>().Last();
+        Assert(assignment.BubbleId == actor.Routing.BubbleId && assignment.BubbleEpoch != lease.Epoch &&
+            assignment.LeaderNetId == other.NetId, "leader failover produces a new authority scope on the same vessel");
         var laterFreeze = transport.Sent.Where(p => p.SessionId == peer).Select(p => p.Msg)
             .OfType<VesselHandoverFreezeMsg>().LastOrDefault(f => f.BoatIndices.Contains(vessel.BoatIndex));
         if (laterFreeze != null)

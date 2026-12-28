@@ -20,7 +20,7 @@ namespace SailwindCoop.WorldServer
                         RequestScopedResnapshot(s, "applied-cut");
                         return;
                     }
-                    if (s.Routing.BubbleId != applied.Bubble || s.Routing.BubbleEpoch != applied.Epoch)
+                    if (!ScopedFenceRouteUnchanged(s, applied))
                     {
                         RequestScopedResnapshot(s, "applied-route");
                         return;

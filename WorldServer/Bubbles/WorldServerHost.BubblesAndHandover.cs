@@ -849,7 +849,7 @@ namespace SailwindCoop.WorldServer
                     if (!_sessionsByNetId.TryGetValue(netId, out WorldClientSession sess)) continue;
                     if (NativeLampSocketRuntime && sess.Stage == PeerJoinStage.WaitingCatchUpAck &&
                         sess.ScopedFence is ScopedJoinFence joinFence &&
-                        (joinFence.Bubble != tr.BubbleId || joinFence.Epoch != tr.BubbleEpoch))
+                        !ScopedFenceRouteUnchanged(sess, joinFence))
                     {
                         // The client may never acknowledge the replaced native cut.
                         // Reopen the subscription rather than waiting for that ACK.
@@ -912,7 +912,8 @@ namespace SailwindCoop.WorldServer
                     else
                         _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, assign);
 
-                    if (sess.Stage == PeerJoinStage.Playing && NativeLampSocketRuntime)
+                    if (sess.Stage == PeerJoinStage.Playing && NativeLampSocketRuntime &&
+                        NeedsNativeLampBaselineForTransition(sess, tr.BubbleId, tr.BubbleEpoch, CurrentBoatSetRevision(tr.BubbleId)))
                         SendNativeLampBaseline(sess, tr.BubbleId, tr.BubbleEpoch);
 
                     if (sess.Stage == PeerJoinStage.Playing &&
@@ -1371,7 +1372,8 @@ namespace SailwindCoop.WorldServer
                         }
                     }
 
-                    SendCrestVisualIfCompatible(sess, bubble, currentWaveSrcBubbleId, logicNowMs, state);
+                    SendCrestVisualIfCompatible(sess, bubble, currentWaveSrcBubbleId, logicNowMs, state,
+                        forceReemit: bubbleHadTransition || becameLeader);
 
                     state.SentBoats.Clear();
                     foreach (ushort boatIdx in activePrewarmSet)

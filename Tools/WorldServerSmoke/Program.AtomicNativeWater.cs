@@ -121,6 +121,8 @@ internal static partial class Program
             var active = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(a.NetId) && x.MemberNetIds.Contains(b.NetId));
             var leader = a.NetId == active.LeaderNetId ? a : b;
             var observer = leader == a ? b : a;
+            // A live simulator answers its offers. Unanswered, they expire in the split variant's jump and it stops leading.
+            if (split) foreach (ushort boat in active.SimulatedBoatIndices) AcquireScopedLease(host, wire, leader.SessionId, boat);
             var actor = delayedPlacement || fastStow && !guestBelt ? leader : observer;
             var scope = new Scope(host.Database.WorldEpoch, active.BubbleId, active.BubbleEpoch, active.LeaderNetId);
             fromId = host.Database.AllocateItemId();

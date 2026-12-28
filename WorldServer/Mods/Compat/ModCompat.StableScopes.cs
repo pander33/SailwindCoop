@@ -23,7 +23,7 @@ namespace SailwindCoop.WorldServer
         private bool _petStoreBlocked, _tarpStoreBlocked;
         private sealed class LivePet
         {
-            internal uint Session, Epoch;
+            internal uint Session, Epoch, BoatSet;
             internal float X, Z;
             internal byte[] Frame;
         }
@@ -93,9 +93,10 @@ namespace SailwindCoop.WorldServer
         private bool SamePetSimulator(uint bubble, LivePet live)
         {
             var leader = FindBubbleLeader(_scopePeers, bubble);
-            if (leader == null || leader.SessionId != live.Session || live.Frame==null && live.Epoch!=leader.BubbleEpoch) return false;
-            // An opaque mixed scene has no safe projection after a scope generation changes.
-            // Members joining or leaving can bump the epoch. An anchorless EMPTY-animal
+            if (leader == null || leader.SessionId != live.Session || live.Frame==null &&
+                (live.Epoch!=leader.BubbleEpoch || live.BoatSet!=leader.BoatSetRevision)) return false;
+            // An opaque mixed scene has no safe projection once its leader or its set of vessels changes.
+            // An anchorless EMPTY-animal
             // baseline can still be recovered from the same live simulator at this spot.
             double dx=(double)leader.RealPos.x-live.X, dz=(double)leader.RealPos.z-live.Z;
             return dx*dx+dz*dz <= BubbleClusterer.MergeBaseMeters*BubbleClusterer.MergeBaseMeters;
@@ -193,7 +194,7 @@ namespace SailwindCoop.WorldServer
             else
             {
                 if(sender.BubbleId!=0) _livePets[sender.BubbleId]=new LivePet
-                    {Session=sender.SessionId,Epoch=sender.BubbleEpoch,X=sender.RealPos.x,Z=sender.RealPos.z,Frame=null};
+                    {Session=sender.SessionId,Epoch=sender.BubbleEpoch,BoatSet=sender.BoatSetRevision,X=sender.RealPos.x,Z=sender.RealPos.z,Frame=null};
                 ScopeWarning("pet-scope", "FurstMate snapshot has mixed or unrecognized pet/home anchors. Live relay only; earlier vessel snapshots remain intact.");
             }
         }

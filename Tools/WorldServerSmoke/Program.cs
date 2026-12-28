@@ -225,6 +225,15 @@ internal static partial class Program
         Test("WAL rejects complete corruption and gaps without truncation", () => TestJournalCorruption(tempRoot));
         Test("Leader choice uses live network and checkpoint measurements", TestLeaderLinkTelemetry);
         Test("Bubble leader changes only after a lasting link difference or a lost leader", TestSteadyBubbleLeader);
+        Test("Bubble epoch follows the leader, not members or boats", TestBubbleEpochFollowsLeader);
+        Test("A newcomer takes the lead only from a poor link", TestNewcomerDoesNotTakeLead);
+        Test("A join or departure leaves the leader's vessel lease alone", () => TestJoinKeepsScopedLease(tempRoot));
+        Test("A boat entering a bubble is handed over alone", () => TestEnteringBoatHandsOverAlone(tempRoot));
+        Test("A loading guest is restarted by a boat change, not by a member change", () => TestJoinFenceFollowsBoats(tempRoot));
+        Test("Native lamp baseline skips member joins but updates when a boat enters at the same cut",
+            () => TestLampBaselineSkipsMemberChangeButFollowsBoatEntry(tempRoot));
+        Test("Equal-epoch member join re-emits active CrestPrewarmVisual to prewarming leader",
+            () => TestCrestPrewarmVisualReemitsOnEqualEpochMemberChange(tempRoot));
         Test("Shipyard preview prevents false DegradedHost demotion and resumes checks on exit",
             () => TestShipyardPreviewPreventsDegradedHostHandover(tempRoot));
         Test("Shipyard preview preserves heartbeat hang failover and multi-boat checkpoint checks",

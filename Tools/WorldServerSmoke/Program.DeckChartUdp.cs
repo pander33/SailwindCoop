@@ -91,15 +91,10 @@ internal static partial class Program
             Wait(() => host.PlayingCount == 2 && a.LeaderNetId != 0 && a.LeaderNetId == b.LeaderNetId, "shared bubble");
             VesselHandoverFreezeMsg[] Freezes() => first.ReceivedAll.OfType<VesselHandoverFreezeMsg>()
                 .Where(f => f.HandoverId > original.Transfer && f.BoatIndices.Contains(v.BoatIndex)).ToArray();
-            Wait(() => Freezes().Length != 0, "source freeze after roster change");
-            var freeze = Freezes().Last();
-            var target = freeze.NewLeaderNetId == a.AssignedNetId ? a : b;
-            first.Send(new VesselHandoverSnapshotMsg
-            {
-                HandoverId = freeze.HandoverId, NewEpoch = freeze.NewEpoch, Generation = v.Generation,
-                BoatIndex = v.BoatIndex, Tick = 20000, RealPos = v.RealPos, Rot = v.Rot
-            });
-            var currentLease = Grant(target, original.Transfer);
+            PumpAllClients(host, new[] { a, b }, 6);
+            Assert(Freezes().Length == 0 && host.CanPublishScopedVessel(host.Sessions.ByNetId[first.AssignedNetId], v.BoatIndex),
+                "follower join keeps the leader's lease without freezing the vessel");
+            var currentLease = original;
             var bubble=host.Clusterer.CurrentBubbles.Values.Single(x=>x.SimulatedBoatIndices.Contains(v.BoatIndex));
             var leader=bubble.LeaderNetId==a.AssignedNetId?a:b;var peer=leader==a?b:a;
             var query=new Frame {Op=Kind.Query,World=host.Database.WorldEpoch,Bubble=bubble.BubbleId,Epoch=bubble.BubbleEpoch,Leader=bubble.LeaderNetId,Item=id,Prefab=116};

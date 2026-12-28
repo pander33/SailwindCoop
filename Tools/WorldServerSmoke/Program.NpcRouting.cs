@@ -121,12 +121,17 @@ internal static partial class Program
             NpcBoatRouting.ReadBody(new ArraySegment<byte>(ready.InnerPayload)).Tick == state.Tick,
             "actually ready late join gets ordered current-leader baseline without inventing capture time");
 
-        Assert(after.BubbleEpoch != packet.BubbleEpoch,
-            "a newly ready member changed the route epoch without changing the existing sender");
+        Assert(after.BubbleEpoch == packet.BubbleEpoch,
+            "a newly ready member keeps the current authority epoch");
+        ForceSameLeaderNewRoute(host, host.Sessions.ById[sessions[leader]]);
+        after = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(late));
+        Assert(after.BubbleId != packet.BubbleId || after.BubbleEpoch != packet.BubbleEpoch,
+            "a real route change advances the sender's route without changing the sender");
         transport.Sent.Clear();
         SendModWireMsg(host, sessions[leader], packet);
         Assert(!transport.Sent.Any(p => IsNpc(p.Msg)),
             "even the current leader cannot inject a frame captured under the previous assignment");
+        packet.BubbleId = after.BubbleId;
         packet.BubbleEpoch = after.BubbleEpoch;
         SendModWireMsg(host, sessions[leader], packet);
         Assert(transport.Sent.Any(p => p.SessionId == sessions[late] && IsNpc(p.Msg) &&

@@ -407,6 +407,9 @@ internal static partial class Program
         var beforeTurnover = Last(holder, lost.Id);
         Assert(beforeTurnover.Result == ShipyardOrderResult.Quote, "a second quote exists before losing the exact route");
         host.OnPeerDisconnected(buyer.SessionId, "lose a member");
+        Assert(!host.Handovers.HasActiveHandover(vessel.BoatIndex) && host.CanPublishScopedVessel(holder, vessel.BoatIndex),
+            "member departure keeps the live paid-generation source without freezing");
+        ForceSameLeaderNewRoute(host, holder);
         Assert(host.Handovers.TryGetActive(vessel.BoatIndex, out var changing) && changing.ScopedContinuingSource.HasValue &&
             changing.ScopedContinuingSource.Value.Equals(paidLease), "a later genuine route change freezes the live paid-generation source");
         int freeze = wire.Sent.FindIndex(x => x.SessionId == holder.SessionId && x.Channel == PeerExt.InteractiveChannel &&
