@@ -456,6 +456,7 @@ namespace SailwindCoop.Runtime
             TickAdminDeckTeleport();
             if(ticket!=JoinTicket||!IsActive)return;
             TickItemTemplates();
+            TickGiveVesselWitness();
             TickSteamInvite();
             TickNativeRescue();
             TickHandTransfer();

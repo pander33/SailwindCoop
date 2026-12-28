@@ -107,6 +107,7 @@ namespace SailwindCoop.WorldServer
             if (!AdminWorkbenchWire.TryReadRequest(packet, out var request)) return;
             if (ConsumeSupportHello(session,request)) return;
             if (ConsumeBodyControl(session,request)) return;
+            if (ConsumeGiveVesselWitness(session,request)) return;
             if (ConsumeEnvironmentControl(session, request)) return;
             if((session.AdminBodyFlight!=null||session.AdminDirectTeleportPending) && request.Phase!=AdminWorkbenchPhase.Discover && request.Phase!=AdminWorkbenchPhase.Status) return;
             var role = ResolveWorkbenchRole(session);
