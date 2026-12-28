@@ -22,7 +22,7 @@ namespace SailwindCoop.Runtime
         private uint _moveEpoch,_moveGeneration;
         private Vector3 _moveDestination,_moveSource,_moveHullDestination;
         private Quaternion _moveSourceRot;
-        private float _moveDeadline,_moveFixed,_moveProofAt=-1f;
+        private float _moveDeadline,_moveFixed,_moveProofAt=-1f,_moveNextProjectionProbe;
         private VesselHandoverSnapshotMsg _moveFinal;
         internal bool PlayerMoveInputBlocked=>_moveDirective!=null&&(_moveDirective.Roles&(AdminPlayerMoveControl.Rider|AdminPlayerMoveControl.Ashore))!=0;
         internal bool PlayerMoveHoldsBoat(ushort boat)=>_moveFrozen&&_moveDirective?.Boat==boat;
@@ -136,7 +136,7 @@ namespace SailwindCoop.Runtime
             // the exact character motor remains held until destination proof.
             bool restored=ReleaseMoveHolds(releaseMotor:false);
             _moveCommitted=true;_moveEpoch=epoch;_moveGeneration=generation;_moveDestination=dest;_moveHullDestination=hullDest;_moveProofAt=-1f;
-            _moveDeadline=Time.realtimeSinceStartup+40f;_moveFixed=Time.fixedTime;
+            _moveDeadline=Time.realtimeSinceStartup+40f;_moveFixed=Time.fixedTime;_moveNextProjectionProbe=Time.realtimeSinceStartup+1f;_moveProbeAttempts=0;
             if(!restored)Plugin.Logger?.LogWarning("[Admin move] native hull restoration requires verification.");
 
         }
@@ -173,11 +173,21 @@ namespace SailwindCoop.Runtime
             return !LocalEmbark.TryGetFrame(out _,out _)&&(CoordSpace.LocalToReal(body.position)-_moveSource).sqrMagnitude<=.25f;
         }
 
+        private bool MoveSettlementContext()
+        {
+            var c=CoopBehaviour.Instance;var d=_moveDirective;
+            return d!=null&&c!=null&&ReferenceEquals(c.Dedicated,this)&&HasPublishedWorldSession&&IsConnected&&
+                WorldEpoch==d.World&&PlayerPoseEpoch==_moveEpoch&&
+                GameState.playing&&!GameState.currentlyLoading&&GameState.loadingScenes==0&&!GameState.recovering&&
+                !GameState.sleeping&&!GameState.inBed&&!c.WorldGameplayPaused&&!c.LeavingWorld&&!c.HostThisGameTransitionVisible&&
+                !c.AdminBodyFlightActive&&!c.AdminFreeBodyRelocationBlocked&&!c.AdminObservationActive&&
+                !HasUnsettledBodyFlightWork&&CoordSpace.Ready&&c.Teleport!=null&&!c.Teleport.Busy&&c.Players!=null;
+        }
+
         private bool MoveArrivalProved(out Vector3 local)
         {
             local=default;var d=_moveDirective;var c=CoopBehaviour.Instance;
-            if(d==null||c==null||!HasPublishedWorldSession||!IsConnected||WorldEpoch!=d.World||PlayerPoseEpoch!=_moveEpoch||
-                !GameState.playing||GameState.currentlyLoading||GameState.loadingScenes!=0||GameState.recovering||
+            if(!MoveSettlementContext()||
                 PendingPanelLanding!=null||VesselRelocationRunner.IsRelocating||!CoordSpace.Ready||Refs.charController==null||
                 !Refs.charController.enabled||Time.fixedTime<=_moveFixed)return false;
             var body=c.Players.ResolveLocalPlayerBodyNow();if(body==null||body!=_moveObserver)return false;
@@ -248,13 +258,17 @@ namespace SailwindCoop.Runtime
                 // PendingPanelLanding ordinarily runs from SendLocalPose.
                 // This hold suppresses it, so start the exact surveyed point here.
                 var landing=PendingPanelLanding;
-                if((d.Roles&AdminPlayerMoveControl.Ashore)!=0&&landing!=null&&PlayerPoseEpoch==_moveEpoch&&
-                    GameState.playing&&!GameState.currentlyLoading&&GameState.loadingScenes==0&&!VesselRelocationRunner.IsRelocating)
+                if((d.Roles&AdminPlayerMoveControl.Ashore)!=0&&landing!=null&&MoveSettlementContext()&&!VesselRelocationRunner.IsRelocating)
                 {
                     VesselRelocationRunner.StartPlayerOnlyRelocation(CoopBehaviour.Instance,null,null,_moveDestination-Vector3.up,
                         destinationPortIndex:-1,onDone:(ok,_)=>{if(ok&&GameState.loadingScenes==0&&ReferenceEquals(PendingPanelLanding,landing))PendingPanelLanding=null;});
                     _moveProofAt=-1f;
                 }
+                // The exact decision and lifecycle are separate ordered frames.
+                // Promptly ask once the new actor epoch has not arrived; the
+                // server may replay only the still-current committed projection.
+                if(PlayerPoseEpoch!=_moveEpoch&&_moveProbeAttempts<3&&Time.realtimeSinceStartup>=_moveNextProjectionProbe)
+                {SendMovePacket(AdminPlayerMoveControl.QueryDecision(d.Token));_moveProbeAttempts++;_moveNextProjectionProbe=Time.realtimeSinceStartup+2f;}
                 if(MoveArrivalProved(out var pos))
                 {
                     if(_moveProofAt<0)_moveProofAt=Time.fixedTime;
@@ -280,9 +294,7 @@ namespace SailwindCoop.Runtime
         private bool TryReprojectCommittedMove()
         {
             var d=_moveDirective;var c=CoopBehaviour.Instance;
-            if(d==null||c==null||!_moveCommitted||WorldEpoch!=d.World||PlayerPoseEpoch!=_moveEpoch||
-                !GameState.playing||GameState.currentlyLoading||GameState.loadingScenes!=0||GameState.recovering||
-                VesselRelocationRunner.IsRelocating||!CoordSpace.Ready)return false;
+            if(!_moveCommitted||!MoveSettlementContext()||VesselRelocationRunner.IsRelocating)return false;
             if((d.Roles&AdminPlayerMoveControl.Ashore)!=0)
             {
                 if(!MoveBodyCurrent())return false;
@@ -294,15 +306,10 @@ namespace SailwindCoop.Runtime
             if(!MoveKnownHull(d,_moveGeneration,out var hull,out var walk)||!MoveBodyCurrent(walk)||
                 !Bubbles.TryGetKnownVesselState(d.Boat,out var manifest)||manifest==null)return false;
             var actualBody=BoatSync.ResolveSaveableBody(hull);if(actualBody==null)return false;
-            if((CoordSpace.LocalToReal(actualBody.position)-_moveHullDestination).sqrMagnitude>25f)
-            {
-                if(!LocalEmbark.TryGetFrame(out var actualHull,out var actualWalk)||actualHull!=hull||actualWalk!=walk)return false;
-                var projection=new VesselLifecycleStateMsg{Kind=VesselLifecycleStateMsg.KindRecoveredVesselTeleport,
-                    Succeeded=true,PoseEpoch=_moveEpoch,RecoveryFlags=VesselLifecycleStateMsg.RecoveryFlagStayAboard,Manifest=manifest};
-                VesselRelocationRunner.StartVesselRelocation(c,d.Boat,_moveHullDestination,Quaternion.identity,
-                    VesselRelocationPlan.FromServer(projection),false,-1,true,.35f);
-                return true;
-            }
+            // Never replay the whole ship. Same generation can legitimately
+            // sail after others arrive; only a verified own-character local
+            // landing on the still-exact destination is retryable.
+            if((CoordSpace.LocalToReal(actualBody.position)-_moveHullDestination).sqrMagnitude>25f)return false;
             if(!c.Teleport.TryAdminDeckFloor(hull,walk,_moveBody,_moveDestination,out var floor)||
                 (floor-_moveDestination).sqrMagnitude>.16f||!c.Players.AdminDeckClear(hull,d.Boat,_moveDestination))return false;
             return c.Teleport.PlaceAdminDeckExactPose(hull,walk,_moveDestination,_moveSourceRot,_moveBody);

@@ -191,7 +191,7 @@ namespace SailwindCoop.WorldServer
             // any transport fanout. A failed observer send cannot skip a rider.
             var peers=_sessionsById.Values.ToArray();
             if(p.LiveToken!=Guid.Empty&&_livePlayerMoves.TryGetValue(p.LiveToken,out var stage))
-            {stage.Committed=true;stage.Until=ClockMs+45000;}
+            {stage.Committed=true;stage.Until=ClockMs+80000;}
             long now=CurrentLogicMs();
             var placement=new RecoveryShorePlacement(f.Port,f.Scene,f.Shore);
             foreach(var s in peers)

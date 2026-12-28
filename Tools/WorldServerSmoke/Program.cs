@@ -966,6 +966,7 @@ internal static partial class Program
             Test("Admin selected player and vessel atomic relocation", () => TestAdminPlayerVesselMove(tempRoot));
             Test("Admin selected ship relocation uncertain flush replay", () => TestAdminPlayerVesselMoveCrash(tempRoot));
             Test("Admin selected live ship and passengers scoped relocation", () => TestAdminPlayerVesselMoveLive(tempRoot));
+            Test("Admin selected sailing ship never replays old berth", () => TestAdminPlayerVesselMoveLateReplay(tempRoot));
             Test("Admin support malformed codec rejects all bad text and truncation", TestAdminSupportMalformedCodec);
             Test("Admin support technical receipt without new audit history", () => TestAdminSupportReceiptWithoutAudit(tempRoot));
             Test("Admin support expired idle game notice", () => TestAdminSupportIdleExpiry(tempRoot));
