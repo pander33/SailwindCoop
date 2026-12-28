@@ -14,18 +14,15 @@ namespace SailwindCoop.Sync
             {
                 if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) ||
                     info?.Instance == null || info.Instance.GetType().Assembly != _assembly) return;
-                // The prefixes only suppress methods in the known EO binary. A carrier
-                // tariff fingerprint (including Sailwind 1.0.2) is not their contract.
-                RegisterReleasedRentalGuards(_assembly.GetName().Version, Sha256File(info.Location),
+                RegisterReleasedRentalGuards(_assembly.GetName().Version,
                     (method, guard) => Patch(harmony, "Rentals", method, prefix: guard));
             }
             catch (Exception e) { Fault("bind native rental guards", e); }
         }
 
-        private static void RegisterReleasedRentalGuards(Version version, string digest, Action<string, string> bind)
+        private static void RegisterReleasedRentalGuards(Version version, Action<string, string> bind)
         {
-            if (!(version == new Version(1, 2, 4, 0) && digest == WorldServer.CargoPriceGridProvider.ReleasedEoDigest) &&
-                !(version == new Version(1, 3, 3, 0) && digest == ModCatalog.EconomyOverhaul133Digest)) return;
+            if (version == null || version < new Version(1, 2, 4)) return;
             foreach (string action in new[] { "Rent", "Return" })
                 bind(action, nameof(GuardNativeRentalAction));
             foreach (string ending in new[] { "ForcedEnd", "Bankruptcy", "Sank", "SinkAndCharge", "TakenByLender", "EndForUninstall" })

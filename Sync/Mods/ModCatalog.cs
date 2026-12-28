@@ -267,7 +267,7 @@ namespace SailwindCoop.Sync
                 {
                     var actualOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     diff.Detail = PlayableAssetDifference(entry, pluginsRoot, local, actualOwners) ?? FixedFolderDifference(entry, pluginsRoot) ??
-                        (SameDlls(entry, pluginsRoot, anchor, actualOwners) ? "" : "same version, different build");
+                        (HasRequiredDlls(entry, pluginsRoot, anchor, actualOwners) ? "" : "missing required DLL");
                     if (diff.Detail.Length > 0) diff.Kind = ModDiffKind.Different;
                 }
                 result.Add(diff);
@@ -323,7 +323,7 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        private static bool SameDlls(ModEntry entry, string pluginsRoot, LoadedPlugin anchor, Dictionary<string, string> actualOwners)
+        private static bool HasRequiredDlls(ModEntry entry, string pluginsRoot, LoadedPlugin anchor, Dictionary<string, string> actualOwners)
         {
             if (anchor == null || !TryUnit(pluginsRoot, anchor.Location, out string folder, out string relative)) return true;
             string anchorName = Path.GetFileName(anchor.Location);
@@ -344,8 +344,7 @@ namespace SailwindCoop.Sync
                         string.Equals(Path.GetFileName(file.Path.Replace('/', Path.DirectorySeparatorChar)), anchorName,
                                       StringComparison.OrdinalIgnoreCase)))
                         path = anchor.Location;
-                    if (path == null || !File.Exists(path) || new FileInfo(path).Length != file.Size) return false;
-                    if (!Equal(HashFile(path), file.Hash)) return false;
+                    if (path == null || !File.Exists(path) || new FileInfo(path).Length == 0) return false;
                 }
                 catch { return false; }
             }
@@ -417,19 +416,17 @@ namespace SailwindCoop.Sync
                     }
                     if (candidates.Length != 1) return "missing or ambiguous playable package owner on host: " + bundle;
                     var dll = candidates[0];
-                    if (!File.Exists(own.Location) || new FileInfo(own.Location).Length != dll.Size ||
-                        !Equal(HashFile(own.Location), dll.Hash)) return "same version, different loaded build: " + plugin.Guid;
+                    if (!File.Exists(own.Location) || new FileInfo(own.Location).Length == 0) return "missing loaded DLL: " + plugin.Guid;
                     if (actualOwners.TryGetValue(dll.Path, out string other) && !Same(other, own.Location))
                         return "ambiguous loaded plugin build: " + plugin.Guid;
                     actualOwners[dll.Path] = own.Location;
                     string required = SiblingPath(dll.Path, bundle);
                     var files = Array.FindAll(entry.Files, f => f != null && Same(f.Path, required));
-                    if (files.Length != 1 || files[0].Size <= 0 || files[0].Hash == null || files[0].Hash.Length != ModLimits.HashBytes)
+                    if (files.Length != 1 || files[0].Size <= 0)
                         return "missing or ambiguous asset bundle on host: " + required;
                     string path = ModPathRules.Resolve(Path.GetDirectoryName(own.Location), bundle);
                     var info = new FileInfo(path);
-                    if (!info.Exists) return "missing asset bundle here: " + bundle;
-                    if (info.Length != files[0].Size || !Equal(HashFile(path), files[0].Hash)) return "different asset bundle: " + bundle;
+                    if (!info.Exists || info.Length == 0) return "missing asset bundle here: " + bundle;
                 }
                 catch (Exception) { return "cannot verify asset bundle: " + bundle; }
             }
@@ -458,7 +455,6 @@ namespace SailwindCoop.Sync
                         if (!local.Exists || local.Length == 0) return "missing " + kind + " here: " + folder + "/" + bundle;
                         var host = Array.Find(entry.Files, file => Same(file.Path, bundle));
                         if (host == null || host.Size == 0) return "missing " + kind + " on host: " + folder + "/" + bundle;
-                        if (local.Length != host.Size || !Equal(HashFile(path), host.Hash)) return "different " + kind + ": " + bundle;
                     }
                     catch (Exception) { return "cannot read " + kind + " here: " + folder + "/" + bundle; }
                 }
@@ -726,6 +722,9 @@ namespace SailwindCoop.Sync
 
         internal static bool IsEconomyOverhaul133(string version) =>
             version == EconomyOverhaul133Version || version == EconomyOverhaul133Version + ".0";
+
+        internal static bool IsEconomyOverhaul13OrNewer(string version) =>
+            Version.TryParse(version?.Trim(), out var v) && v >= new Version(1, 3);
 
         internal static bool SupportsEconomyAdapter(string version) =>
             !string.IsNullOrWhiteSpace(version);

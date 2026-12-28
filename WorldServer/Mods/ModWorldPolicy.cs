@@ -10,7 +10,7 @@ namespace SailwindCoop.WorldServer
         internal const uint RequiredFlag = 0x100u;
         internal const uint InactiveFlag = 0x200u;
 
-        // matchesSession: the schema and fingerprints equal those already running for the other online players.
+        // matchesSession: compatible registration policy, schema and fingerprints.
         internal static ModWorldStatus Resolve(bool requiredByServer, ModRequirementPolicy declared, bool matchesSession)
         {
             if (requiredByServer) return ModWorldStatus.Required;
@@ -147,7 +147,7 @@ namespace SailwindCoop.WorldServer
                 if ((pin.Flags & PinFollowsConfigFlag) != 0u && !named && !numeric) continue;
                 // The host's installed version decides an Embedded world, so an update there must not lock the host out.
                 if (named && !OpaqueNativePin(pin) && IsWorldHost?.Invoke(playerId) == true && incoming.TryGetValue(pin.ModGuid, out var hosted) &&
-                    !ModRecordMatches(pin, hosted, out _) && pin.PrefabFingerprint == hosted.PrefabFingerprint &&
+                    !ModRecordMatches(pin, hosted, out _) && (pin.PrefabFingerprint == 0) == (hosted.PrefabFingerprint == 0) &&
                     NativeContentAdmission.Legacy(pin) == NativeContentAdmission.Legacy(hosted) &&
                     !NativeContentAdmission.Legacy(pin) && (pin.PrefabFingerprint == 0 || (pin.Flags & NativeContentAdmission.CatalogAware) != 0) &&
                     !IsRunByAnotherPlayer(playerId, pin.ModId, out _)) continue;

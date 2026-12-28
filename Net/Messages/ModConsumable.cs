@@ -38,7 +38,7 @@ namespace SailwindCoop.Net
         public static bool IsCompatible(ModRegistrationRecord row) =>
             row != null && row.ModId == ModId && string.Equals(row.ModGuid, ModGuid, StringComparison.OrdinalIgnoreCase) &&
             row.Requirement == ModRequirementPolicy.WorldCritical && row.SchemaVersion == Schema &&
-            row.ConfigFingerprint == ConfigFingerprint && row.PrefabFingerprint == PrefabFingerprint;
+            row.PrefabFingerprint != 0;
 
         internal sealed class Request
         {

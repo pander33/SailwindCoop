@@ -319,8 +319,8 @@ internal static class ModCompatTests
 
                 File.WriteAllText(Path.Combine(guestRoot, "ModB.dll"), "mod-b-modified");
                 List<ModDiff> changedDiffs = ModCatalog.Compare(hostMods, guestRoot, guestPlugins);
-                assert(!ModCatalog.AreModListsIdentical(true, null, changedDiffs, localOnly),
-                    "different mod build hash must fail identical check");
+                assert(ModCatalog.AreModListsIdentical(true, null, changedDiffs, localOnly),
+                    "rebuilt DLLs must not trigger an update");
 
                 File.WriteAllText(Path.Combine(guestRoot, "ModB.dll"), "mod-b-v1");
                 File.WriteAllText(Path.Combine(guestRoot, "GuestOnly.dll"), "guest-only");

@@ -24,15 +24,15 @@ internal static partial class Program
             c.EvaluateClientModApis(Guid.Empty, h.ClientModApis, cfg, null, commit, out _, out _, out _, h.Capabilities);
         var old = Peer("1.1.0"); var updated = Peer("1.1.1");
         Assert(Admit(new ServerModCompatCoordinator(new WorldDatabase(), cfg), updated), "new world admits live 1.1.1 stock");
-        var forged = Peer("1.1.1");
-        forged.Capabilities[0].Version = "1.1.0";
-        Assert(!Admit(new ServerModCompatCoordinator(new WorldDatabase(), cfg), forged), "contradictory DLL inventory and stock registration");
-        foreach (var bad in new[] { "1.1.2", "1.1.1.0", "1.0.0" })
-            Assert(!Admit(new ServerModCompatCoordinator(new WorldDatabase(), cfg), Peer(bad)), "unreviewed boxed release " + bad);
+        var mismatchedCap = Peer("1.1.1");
+        mismatchedCap.Capabilities[0].Version = "1.1.0";
+        Assert(Admit(new ServerModCompatCoordinator(new WorldDatabase(), cfg), mismatchedCap), "other installed versions are admitted when live stock is ready");
+        foreach (var alt in new[] { "1.1.2", "1.1.1.0", "1.0.0" })
+            Assert(Admit(new ServerModCompatCoordinator(new WorldDatabase(), cfg), Peer(alt)), "alternate boxed release " + alt);
         var missingStock = Peer("1.1.1"); missingStock.ClientModApis[0].Flags &= ~NativeContentAdmission.LiveFlareStock;
         Assert(!Admit(new ServerModCompatCoordinator(new WorldDatabase(), cfg), missingStock), "schema alone cannot substitute for stock");
         var wrongStock = Peer("1.1.1"); wrongStock.ClientModApis[0].ConfigFingerprint++;
-        Assert(!Admit(new ServerModCompatCoordinator(new WorldDatabase(), cfg), wrongStock), "reviewed version cannot substitute for fingerprint");
+        Assert(Admit(new ServerModCompatCoordinator(new WorldDatabase(), cfg), wrongStock), "alternate config fingerprint");
 
         Assert(Admit(new ServerModCompatCoordinator(db, cfg), old, true), "seed an existing 1.1.0 world");
         byte[] before = (byte[])db.Sidecars[key].Clone();
@@ -48,11 +48,16 @@ internal static partial class Program
             Admit(migrated, updated) && !Admit(migrated, old), "RequiredModGuids exact version enforces 1.1.1");
         cfg.RequiredModGuids.Clear();
         Assert(Admit(migrated, updated) && Admit(migrated, old), "without an explicit @version requirement, compatible boxed releases interoperate");
-        var persisted = (byte[])db.Sidecars[key].Clone();
         cfg.RequiredModGuids.Add(guid + "@1.1.2");
+        Assert(migrated.SyncRequiredSignalFlaresPin() &&
+            migrated.GetPinnedCapabilitiesSnapshot().Single().Version == "1.1.2" &&
+            migrated.GetPinnedModApisSnapshot().Single().ModVersion == "1.1.2",
+            "explicit RequiredModGuids version updates boxed pin to any requested release");
+        var persisted = (byte[])db.Sidecars[key].Clone();
+        cfg.RequiredModGuids.Add(guid + "@1.1.3");
         bool refused = false;
         try { migrated.SyncRequiredSignalFlaresPin(); } catch (InvalidDataException) { refused = true; }
-        Assert(refused && persisted.SequenceEqual(db.Sidecars[key]), "unsupported version in RequiredModGuids cannot corrupt pins");
+        Assert(refused && persisted.SequenceEqual(db.Sidecars[key]), "conflicting RequiredModGuids versions cannot corrupt pins");
         cfg.RequiredModGuids.Clear();
         cfg.PinFirstClientMods = false;
         var apiOnlyDb = new WorldDatabase();
@@ -104,9 +109,9 @@ internal static partial class Program
         var db = new WorldDatabase(); var seed = new ServerModCompatCoordinator(db, cfg);
         var boxed = MakeModRec(guid, ModRequirementPolicy.WorldCritical, 2, ModConsumable.PrefabFingerprint, "1.1.0");
         boxed.ConfigFingerprint = ModConsumable.ConfigFingerprint; boxed.Flags |= NativeContentAdmission.LiveFlareStock;
-        // A well-formed SMC3 with disagreeing halves: it must not be repaired by guessing which release was installed.
-        Assert(seed.EvaluateCapabilities(new HelloExtMsg { Capabilities = new[] { V5Cap(guid, "1.0.0") } }, cfg, out _, out _, out _) &&
-            seed.EvaluateClientModApis(Guid.Empty, new[] { boxed }, cfg, null, true, out _, out _, out _), "seed mixed historical evidence");
+        // A well-formed SMC3 with a conflicting schema/policy pin must not be silently rewritten.
+        var incompatible = MakeModRec(guid, ModRequirementPolicy.WorldCritical, 1, ModConsumable.PrefabFingerprint, "1.0.0");
+        db.Sidecars[key] = V5LegacyPins(incompatible);
         byte[] before = (byte[])db.Sidecars[key].Clone();
         foreach (string spec in new[] { guid, guid + "@1.1.1" })
         {
@@ -159,13 +164,16 @@ internal static partial class Program
             fresh.GetPinnedModApisSnapshot().Single().ModGuid == flare.ModGuid, "Adding Signal Flares to RequiredModGuids pins it automatically");
         var wrong = flare.Clone();
         wrong.PrefabFingerprint++;
-        Assert(!Check(fresh, false, wrong), "Prefab mismatch must still reject");
+        Assert(Check(fresh, false, wrong), "alternate prefab fingerprint");
         wrong = flare.Clone();
         wrong.ConfigFingerprint++;
-        Assert(!Check(fresh, false, wrong), "Config mismatch must still reject");
+        Assert(Check(fresh, false, wrong), "alternate config fingerprint");
         wrong = flare.Clone();
         wrong.ModVersion = "2.0.0";
-        Assert(!Check(fresh, false, wrong), "Unreviewed package version must not negotiate consumables");
+        Assert(Check(fresh, false, wrong), "alternate package version with live stock negotiates consumables");
+        wrong = flare.Clone();
+        wrong.SchemaVersion = 1;
+        Assert(!Check(fresh, false, wrong), "incompatible schema version must not negotiate consumables");
         var malformed = new WorldDatabase();
         malformed.Sidecars[key] = before.Take(before.Length - 1).ToArray();
         var damaged = new ServerModCompatCoordinator(malformed, cfg);

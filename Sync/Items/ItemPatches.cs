@@ -826,7 +826,7 @@ namespace SailwindCoop.Sync
                 !method.IsStatic || method.ReturnType != typeof(void) || method.IsGenericMethod) return false;
             var assembly = method.DeclaringType.Assembly.GetName();
             var args = method.GetParameters();
-            return assembly.Name == "EconomyOverhaul" && ModCatalog.IsEconomyOverhaul133(assembly.Version.ToString()) &&
+            return assembly.Name == "EconomyOverhaul" &&
                 args.Length == 1 && args[0].ParameterType == typeof(ShipItem);
         }
 

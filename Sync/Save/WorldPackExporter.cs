@@ -243,7 +243,7 @@ namespace SailwindCoop.Sync
                 fleet, privateOwnerTransfer: true, intendedPrivateRecipient: owner.PlayerId, out byte[] neutralTemplate, sourcePose: sourcePose);
             // Persist required ownership from the actual imported source, including the owner's carried items.
             if (trustedLocal.savedPrefabs != null && trustedLocal.savedPrefabs.Any(row => row != null && KemyNavigationWire.IsPrefab(row.prefabIndex)))
-                cfg.RequiredModGuids.Add(KemyNavigationWire.Guid + "@" + KemyNavigationWire.Version);
+                cfg.RequiredModGuids.Add(KemyNavigationWire.Guid);
             if (trustedLocal.savedPrefabs != null)
                 cfg.RequiredModGuids.AddRange(ModApi.ModApiRuntime.ImportedLegacyRequirements(trustedLocal.savedPrefabs
                     .Where(row => row != null).Select(row => row.prefabIndex), requireLive: false));

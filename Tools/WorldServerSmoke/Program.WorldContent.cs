@@ -9,6 +9,10 @@ internal static partial class Program
 {
     private const string WorldContentTestGuid = "examples.sailwind.lanterncrate";
     private const int WorldContentTestBox = 24570, WorldContentTestUnit = 24571, WorldContentTestCapacity = 12;
+    private const string HeraldStarterCatalog = @"{""schema"":3,""mods"":[{""guid"":""com.pander33.sailwind.heraldchat.content"",
+            ""version"":""1.0.0"",""schema"":1,""configFingerprint"":""418e40f0"",""prefabFingerprint"":""418c2b69"",
+            ""products"":[{""kind"":""item"",""key"":""herald-scroll"",""boxPrefab"":24640,""capacity"":1,
+            ""category"":""tools"",""starterBelt"":true}],""offers"":[]}]}";
     private const string WorldContentTestOffer = "lantern-gold-rock";
 
     private static string WorldContentFixture(int restockMs = 120000)
@@ -82,10 +86,7 @@ internal static partial class Program
         string folder = Path.Combine(tempRoot, "world-content-starter-belt");
         Directory.CreateDirectory(folder);
         string file = Path.Combine(folder, WorldContentCatalog.FileName);
-        string json = @"{""schema"":3,""mods"":[{""guid"":""com.pander33.sailwind.heraldchat.content"",
-            ""version"":""1.0.0"",""schema"":1,""configFingerprint"":""418e40f0"",""prefabFingerprint"":""418c2b69"",
-            ""products"":[{""kind"":""item"",""key"":""herald-scroll"",""boxPrefab"":24640,""capacity"":1,
-            ""category"":""tools"",""starterBelt"":true}],""offers"":[]}]}";
+        const string json = HeraldStarterCatalog;
         File.WriteAllText(file, json);
         var catalog = WorldContentCatalog.Read(file, ItemCatalogService.Default);
         Assert(catalog.Offers.Count == 0 && catalog.Prefabs[prefab].StarterBelt, "catalog-only starter has no buy or client claim offer");
@@ -551,10 +552,8 @@ internal static partial class Program
         catch (InvalidDataException) { rejectedCatalog = true; }
         Assert(rejectedCatalog, "catalog cannot declare a restock that the shelf protocol truncates");
         File.WriteAllText(invalid, WorldContentFixture().Replace(@"""price"":80", @"""price"":90"));
-        rejectedCatalog = false;
-        try { WorldContentCatalog.Read(invalid, ItemCatalogService.Default); }
-        catch (InvalidDataException) { rejectedCatalog = true; }
-        Assert(rejectedCatalog, "actual catalog offer price must match its declared config fingerprint");
+        Assert(WorldContentCatalog.Read(invalid, ItemCatalogService.Default).Offers[0].Price == 90,
+            "operator prices remain authoritative with stale fingerprint metadata");
 
         uint modId = ModIdHasher.ComputeModId(WorldContentTestGuid);
         var registration = catalog.Mods[modId].Registration;
@@ -674,9 +673,8 @@ internal static partial class Program
         }
 
         File.WriteAllText(file, WorldContentFixture() + "\n");
-        bool changedCatalogRejected = false;
-        try { using var other = new WorldServerHost(directory, new ModApiSmokeTransport(), config); }
-        catch (InvalidDataException) { changedCatalogRejected = true; }
-        Assert(changedCatalogRejected, "activation pins exact operator catalog bytes");
+        using var refreshed = new WorldServerHost(directory, new ModApiSmokeTransport(), config);
+        Assert(refreshed.Database.Sidecars[WorldContentCatalog.PinKey].SequenceEqual(WorldContentCatalog.Read(file, ItemCatalogService.Default).Digest),
+            "catalog metadata refreshes when operator file bytes change");
     }
 }

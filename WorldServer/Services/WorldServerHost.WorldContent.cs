@@ -26,25 +26,16 @@ namespace SailwindCoop.WorldServer
                     if (catalog.Prefabs.ContainsKey(item.PrefabIndex))
                         throw new InvalidDataException("The world content catalog conflicts with an existing item prefab.");
             }
-            else
-            {
-                if (pin.Length != catalog.Digest.Length)
-                    throw new InvalidDataException("Invalid world content pin.");
-                for (int i = 0; i < pin.Length; ++i)
-                    if (pin[i] != catalog.Digest[i])
-                        throw new InvalidDataException("World content catalog differs from the pinned file. Restore the original catalog.");
-            }
 
             // The operator's file, not any joining client, selects and pins the policy.
             ModCompat.ConfigureWorldContent(catalog);
-            if (pin == null)
+            if (pin == null || !System.Linq.Enumerable.SequenceEqual(pin, catalog.Digest))
             {
-                Database.Sidecars.Add(WorldContentCatalog.PinKey, catalog.Digest);
+                Database.Sidecars[WorldContentCatalog.PinKey] = catalog.Digest;
                 if (WriteAndPruneCheckpoint(adminBaseline: true) == null)
                     throw new IOException("Unable to checkpoint the world content catalog.");
             }
-            // Only a parsed, exact pinned catalog reaches this point. Both launch shells use this
-            // composition; nothing is loaded from a guest or from a managed plugin assembly.
+            // Both launch shells use the parsed operator catalog.
             foreach (var package in catalog.Mods.Values)
                 if (package.Repair != null)
                     Economy.RegisterModWorldRecipe(package.Registration.ModId, package.Registration.SchemaVersion, package.Repair.Build);

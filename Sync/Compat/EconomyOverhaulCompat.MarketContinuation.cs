@@ -32,8 +32,8 @@ namespace SailwindCoop.Sync
                 _marketConfig = config;
                 _marketConfig.SettingChanged += MarketSettingsChanged;
             }
-            if (!TryEconomyOverhaulFingerprint(out string assembly, out string hash) ||
-                assembly != CargoPriceGridProvider.ReleasedEoDigest || !EoMarketContinuation.ValidSettings(hash) ||
+            if (!TryEconomyOverhaulFingerprint(out _, out string hash) ||
+                !EoMarketContinuation.ValidSettings(hash) ||
                 _marketSettingsChanged) return false;
             settings = _boundMarketSettings = hash;
             return true;
@@ -59,8 +59,7 @@ namespace SailwindCoop.Sync
                 if (_nativeContinuationBinary.HasValue) return _nativeContinuationBinary.Value;
                 try
                 {
-                    _nativeContinuationBinary = TryEconomyOverhaulFingerprint(out string assembly, out _) &&
-                        assembly == CargoPriceGridProvider.ReleasedEoDigest &&
+                    _nativeContinuationBinary = TryEconomyOverhaulFingerprint(out _, out _) &&
                         Sha256File(typeof(EconomyUI).Assembly.Location) == CargoPriceGridProvider.GameAssemblyDigest;
                 }
                 catch (Exception ex) { _nativeContinuationBinary = false; Fault("native market fingerprint", ex); }

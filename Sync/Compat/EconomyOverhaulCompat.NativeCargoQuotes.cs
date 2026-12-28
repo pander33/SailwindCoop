@@ -25,8 +25,7 @@ namespace SailwindCoop.Sync
                 if (_nativeQuoteBinaryReady.HasValue) return _nativeQuoteBinaryReady.Value;
                 try
                 {
-                    bool compatible = TryCargoPilotIdentity(out string assembly, out _) &&
-                        assembly == CargoPriceGridProvider.ReleasedEoDigest &&
+                    bool compatible = TryCargoPilotIdentity(out _, out _) &&
                         Sha256File(typeof(EconomyUI).Assembly.Location) == CargoPriceGridProvider.GameAssemblyDigest;
                     _nativeQuoteBinaryReady = compatible;
                     return compatible;
@@ -111,7 +110,6 @@ namespace SailwindCoop.Sync
                 int key = (port << 8) | good;
                 if (!ReferenceAttempts.Add(key)) return;
                 if (!TryCargoPilotIdentity(out string assembly, out string settings) ||
-                    assembly != CargoPriceGridProvider.ReleasedEoDigest ||
                     Sha256File(typeof(EconomyUI).Assembly.Location) != CargoPriceGridProvider.GameAssemblyDigest)
                     throw new InvalidDataException("This EO or Sailwind binary is outside the verified observation profile.");
 

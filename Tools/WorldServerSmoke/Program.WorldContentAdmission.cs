@@ -60,22 +60,24 @@ internal static partial class Program
             Join(host,tx,14,installed,caps,false,true,out _);
             Assert(tx.Disconnects.Last().Detail.Contains(content), "explicit unsupported content requirement must not silently disappear");
         });
-        Test("World Content admission: signed joins keep exact catalog requirements and reject an extra package", () =>
+        Test("World Content admission: Herald 0.1.4 accepts alternate fingerprints and rejects missing or extra packages", () =>
         {
             var cfg = new ServerConfig { WorldId="catalog-client-offer", Port=0, UseRealStarterWorld=false,
                 ShareMods=false, PinFirstClientMods=false };
             string folder = Path.Combine(tempRoot, cfg.WorldId);
             Directory.CreateDirectory(folder);
             string file = Path.Combine(folder, WorldContentCatalog.FileName);
-            File.WriteAllText(file, WorldContentFixture());
+            File.WriteAllText(file, HeraldStarterCatalog);
             var package = WorldContentCatalog.Read(file, ItemCatalogService.Default).Mods.Values.Single().Registration;
             var tx = new ModApiSmokeTransport();
+            package.ConfigFingerprint ^= 1;
+            package.PrefabFingerprint ^= 1;
             using var host = V5Host(tempRoot, tx, null, cfg);
             Join(host,tx,21,new[]{ Optional(herald), package },new[]{ V5Cap(herald,"0.1.4") },true,true,out var ack);
             Assert(ack.EffectiveModApis.Any(row=>row.ModId == package.ModId &&
                 row.NegotiatedFlags.HasAll(ModConsumable.WorldContentNegotiatedFlag)),
                 "expected content package remains in 105 and is negotiated");
-            Join(host,tx,22,new[]{ Optional(herald),package,Marked(content) },null,false,true,out _);
+            Join(host,tx,22,new[]{ Optional(herald),package,Marked(WorldContentTestGuid) },null,false,true,out _);
             Assert(tx.Disconnects.Last().Detail.Contains("World Content package not approved"), "extra package must not be hidden");
             Join(host,tx,23,new[]{ Optional(herald) },null,false,true,out _);
             Assert(tx.Disconnects.Last().Detail.Contains("World Content"), "missing catalog package must not be hidden");

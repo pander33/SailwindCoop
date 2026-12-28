@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using SailwindCoop.Net;
 using Wire = SailwindCoop.Net.ModWorldOperationWire;
 
@@ -16,13 +15,10 @@ namespace SailwindCoop.WorldServer
             // World Content purchases publish Health = 1f (including SingleItem), not 100.
             private const float FullHealth = 1f;
             private readonly int _prefab, _region, _price;
-            internal readonly string FingerprintRow;
 
             internal HeldItemRepair(Product product, int region, int price)
             {
                 _prefab = product.Box; _region = region; _price = price;
-                FingerprintRow = string.Format(CultureInfo.InvariantCulture,
-                    "@repair-held-item-v1|{0}|{1}|{2}", product.Key, region, price);
             }
 
             internal Wire.Request Build(ModWorldRecipeContext c)

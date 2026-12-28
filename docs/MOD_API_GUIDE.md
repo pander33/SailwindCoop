@@ -1,5 +1,11 @@
 # SailwindCoop Mod Network API Guide
 
+## Ship save indices (protocol 154)
+
+Use an unused native `SaveableObject.sceneIndex` from **1 through 9999** for each ship and its saveable parts. Check the game and other installed mods for conflicts. The primary hull keeps its full scene index as its boat index, including slots above 255. No Co-op allowlist or ship-specific version check is needed for discovery.
+
+New dynamic clones use blocks of ten starting at **10000**. A world created before protocol 154 can still have clones in 1000–9999. Keep existing clone **root** slots free. If a local object occupies a root, Co-op defers that clone and leaves the object untouched. Occupied child slots and extra ropes use spare registry space. All embark frames on the same saveable resolve to one boat index through `TryGetBoatIndex`. Do not infer identity from the low byte or assume a boat is a clone based on a threshold. Use `TryGetVesselId` for persistent identity and the current vessel's boat index for scoped state. See the [deck mechanic sample](../Tools/ModApiSamples/DeckMechanicSample/README.md) for ship-specific interactions.
+
 **Development direction.** We are prioritizing the core and vanilla multiplayer. Existing integrations remain available. Once the core work is complete, we plan to expand the shared API. Mod authors will implement synchronization, validation and persistence for their own mechanics using these common services. The examples below describe the current API.
 
 `SailwindCoop.ModApi` ([current SDK and wire versions](mod-api/VERSIONS.md), [Dedicated migration quickstart](../Tools/ModApiSdk/README-SDK-PACKAGE.md#migrating-an-existing-mod-to-dedicated), wire `MsgType 223..228`) gives third-party Sailwind mod authors a first-class, deterministic, topology-agnostic networking and persistent-state SDK in **Solo** and **Dedicated `SailwindCoop.Server` (`.NET 10`)** sessions. Legacy peer and embedded enum values remain for source compatibility; the current client does not start or join those modes.

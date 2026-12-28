@@ -30,8 +30,8 @@ internal static partial class Program
         Assert(WorldContentCatalog.Read(temporary, ItemCatalogService.Default).Mods.Values.Single().Repair == null,
             "An existing unmodified catalog does not elect any paid operations.");
         File.WriteAllText(temporary, HeldRepairCatalog(true, declaredPrice:18));
-        try { WorldContentCatalog.Read(temporary, ItemCatalogService.Default); throw new Exception("Stale repair terms were not rejected."); }
-        catch (InvalidDataException ex) { Assert(ex.Message.Contains("fingerprint"), "The repair price is part of the mod's negotiated fingerprint."); }
+        Assert(WorldContentCatalog.Read(temporary, ItemCatalogService.Default).Mods.Values.Single().Repair != null,
+            "The operator repair rule remains enabled when the config fingerprint differs.");
 
         string key = M4LocalOwner(root, out Guid owner);
         var identity = IdentityCrypto.ReadExistingKeyFile(key);

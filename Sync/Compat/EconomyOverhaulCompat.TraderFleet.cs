@@ -60,11 +60,10 @@ namespace SailwindCoop.Sync
 
             internal static bool Bind()
             {
+                // TraderFleet persistence is intentionally restricted to the legacy EO 1.2.4 / Sailwind 1.0.2 pilot.
                 var boat = T("BoatState"); var report = T("ReportState"); var book = T("BookSnapshot");
                 if (_assembly.GetName().Version != new Version(1, 2, 4, 0) || boat == null || report == null || book == null ||
-                    Sha256File(typeof(EconomyUI).Assembly.Location) != WorldServer.CargoPriceGridProvider.GameAssemblyDigest ||
-                    !TryEconomyOverhaulFingerprint(out string digest, out _) ||
-                    !string.Equals(digest, WorldServer.CargoPriceGridProvider.ReleasedEoDigest, StringComparison.Ordinal)) return false;
+                    Sha256File(typeof(EconomyUI).Assembly.Location) != WorldServer.CargoPriceGridProvider.GameAssemblyDigest) return false;
                 State = Field("World", "State"); Ready = Field("World", "Ready"); Loading = Field("World", "Loading");
                 Fleet = Field("SaveState", "fleet"); Traffic = Field("SaveState", "trafficTime");
                 Books = Field("SaveState", "bookSnapshots"); NextBook = Field("SaveState", "bookNextId");

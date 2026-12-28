@@ -170,7 +170,7 @@ namespace SailwindCoop.WorldServer
             if (SwapLureWal.HasLiveCanonicalSlots(_db) && !validatedList.Exists(CompatibleLureAdapter))
             {
                 reason = RejectReason.ModVersionMismatch;
-                detail = "This world contains server-authoritative Better Fishing lures. Update Sailwind Co-op and install Better Fishing 1.7.2 to join.";
+                detail = "This world contains server-authoritative Better Fishing lures. Update Sailwind Co-op and install Better Fishing to join.";
                 return false;
             }
             // This policy is based on canonical saved items, not the joining player's optional inventory.
@@ -445,6 +445,12 @@ namespace SailwindCoop.WorldServer
                 reason = $"Schema mismatch for {FormatModName(expected)}: server uses schema v{expected.SchemaVersion}, client uses schema v{actual.SchemaVersion}.";
                 return false;
             }
+            if (expected.ModId == ModConsumable.ModId &&
+                ModConsumable.IsCompatible(expected) && ModConsumable.IsCompatible(actual))
+            {
+                reason = "";
+                return true;
+            }
             if (expected.ConfigFingerprint != actual.ConfigFingerprint)
             {
                 reason = $"Simulation config mismatch for {FormatModName(expected)}. Match the host/server config and rejoin.";
@@ -478,7 +484,7 @@ namespace SailwindCoop.WorldServer
                 if (string.IsNullOrWhiteSpace(spec)) continue;
                 ParseRequiredSpec(spec, out string guid, out string version);
                 if (string.Equals(guid, ModCatalog.EconomyOverhaulGuid, StringComparison.OrdinalIgnoreCase) &&
-                    ModCatalog.IsEconomyOverhaul133(version)) return true;
+                    ModCatalog.IsEconomyOverhaul13OrNewer(version)) return true;
             }
             return false;
         }
@@ -533,7 +539,7 @@ namespace SailwindCoop.WorldServer
                  ((ModFeatures)finance.FeatureFlags & LoanFeatures) != LoanFeatures))
             {
                 reason = RejectReason.ModVersionMismatch;
-                detail = "This world requires Economy Overhaul 1.2.4 or 1.3.3 with shared markets and owner-bound cargo loans.";
+                detail = "This world requires Economy Overhaul with shared markets and owner-bound cargo loans.";
                 pinnedMods = GetPinnedCapabilities();
                 return false;
             }
@@ -542,10 +548,10 @@ namespace SailwindCoop.WorldServer
                 ModFeatures.AtomicCargoCredit124 | ModFeatures.EconomyNativeQuotes124 |
                 ModFeatures.EconomyNativeCredit124 | ModFeatures.EconomyCreditPayoff124;
             if (clientMap.TryGetValue(CargoPriceGridProvider.EconomyOverhaulGuid, out var physical) &&
-                ModCatalog.IsEconomyOverhaul133(physical.Version) && (physical.FeatureFlags & (ulong)legacyPilot) != 0)
+                ModCatalog.IsEconomyOverhaul13OrNewer(physical.Version) && (physical.FeatureFlags & (ulong)legacyPilot) != 0)
             {
                 reason = RejectReason.ModVersionMismatch;
-                detail = "Economy Overhaul 1.3.3 cannot use the 1.2.4 native market, fleet or credit profiles.";
+                detail = "Economy Overhaul 1.3+ cannot use the 1.2.4 native market, fleet or credit profiles.";
                 pinnedMods = GetPinnedCapabilities();
                 return false;
             }
@@ -555,7 +561,7 @@ namespace SailwindCoop.WorldServer
                  !ModCatalog.SupportsEconomyAdapter(physical.Version)))
             {
                 reason = RejectReason.ModVersionMismatch;
-                detail = "Cargo condition and trader visuals require Economy Overhaul 1.2.4 or 1.3.3. Native fleet persistence requires 1.2.4.";
+                detail = "Cargo condition and trader visuals require Economy Overhaul. Native fleet persistence requires 1.2.4.";
                 pinnedMods = GetPinnedCapabilities();
                 return false;
             }
@@ -639,7 +645,7 @@ namespace SailwindCoop.WorldServer
                 (physical == null || (physical.FeatureFlags & (ulong)ModFeatures.EconomyCargoCondition124) == 0))
             {
                 reason = RejectReason.ModVersionMismatch;
-                detail = "This world requires the Economy Overhaul 1.3.3 cargo condition adapter. Update Sailwind Co-op and verify the EO release.";
+                detail = "This world requires the Economy Overhaul 1.3+ cargo condition adapter. Update Sailwind Co-op and verify the EO release.";
                 pinnedMods = GetPinnedCapabilities();
                 return false;
             }

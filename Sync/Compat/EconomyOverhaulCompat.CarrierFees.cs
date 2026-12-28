@@ -24,8 +24,7 @@ namespace SailwindCoop.Sync
                     return false;
                 game = _carrierGameAssemblyHash;
                 if (!Present) return true;
-                return TryEconomyOverhaulFingerprint(out assembly, out settings) &&
-                    string.Equals(assembly, CargoPriceGridProvider.ReleasedEoDigest, StringComparison.Ordinal);
+                return TryEconomyOverhaulFingerprint(out assembly, out settings);
             }
             catch (Exception ex) { Fault("carrier fee fingerprint", ex); return false; }
         }

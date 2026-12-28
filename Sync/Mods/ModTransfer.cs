@@ -19,8 +19,7 @@ namespace SailwindCoop.Sync
         private int _sent;
         private int _index;
 
-        /// <summary>Opens the file. Throws when it no longer has the size the manifest promised:
-        /// the client would reject it by hash anyway, after downloading all of it.</summary>
+        /// <summary>Open the file only if it still fits the advertised transfer length.</summary>
         public ModUpload(string path, ModListFile file, ushort mod, ushort fileIndex)
         {
             Mod = mod; File = fileIndex; _size = file.Size;
@@ -273,7 +272,7 @@ namespace SailwindCoop.Sync
     /// <summary>
     /// Client side of a mod download. Files are written to a staging folder outside
     /// <c>BepInEx/plugins</c> (the loader scans that tree recursively, so a half-written DLL there
-    /// would load on the next start), checked against the manifest's size and SHA-256, and only then
+    /// would load on the next start), checked against the manifest's SHA-256 and size, and only then
     /// moved into place. For updates of already-loaded mods, an immediate atomic swap is attempted
     /// first; if the OS holds a file lock on the loaded DLL (Windows Mono), the verified files are
     /// moved to <c>pendingRoot</c> and swapped cleanly right after <c>Sailwind.exe</c> exits.

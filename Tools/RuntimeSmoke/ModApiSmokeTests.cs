@@ -808,10 +808,10 @@ public static class BridgeSmokeProgram
         var lanterns = new CoopModBridge(""examples.sailwind.lanterncrate"", ""Lantern Crate"", ""1.0.0"",
             1, CoopModBridge.PolicyWorldCritical, 0xebd35d16u);
         if (bridge.DeclareWorldContent(lanternLayout, keys, boxes, units, capacities) ||
-            lanterns.DeclareWorldContent(lanternLayout, keys, boxes, units, new[] { 7 }) ||
-            lanterns.DeclareWorldContent(lanternLayout, keys, boxes, boxes, capacities) ||
-            !lanterns.DeclareWorldContent(lanternLayout, keys, boxes, units, capacities))
-            throw new Exception(""World content declarations require WorldCritical, valid slots and the correct layout fingerprint"");
+            lanterns.DeclareWorldContent(lanternLayout, keys, boxes, units, new[] { 0 }) ||
+            lanterns.DeclareWorldContent(lanternLayout, keys, boxes, new[] { 1 }, capacities) ||
+            !lanterns.DeclareWorldContent(lanternLayout + 1, keys, boxes, units, capacities))
+            throw new Exception(""World content declarations require WorldCritical and valid slots regardless of layout fingerprint"");
         var duplicate = new CoopModBridge(""com.smoke.anothercrate"", ""Other Crate"", ""1.0.0"",
             1, CoopModBridge.PolicyWorldCritical, 0xebd35d16u);
         if (duplicate.DeclareWorldContent(lanternLayout, keys, boxes, units, capacities) ||

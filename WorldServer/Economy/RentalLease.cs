@@ -37,8 +37,7 @@ namespace SailwindCoop.WorldServer
         internal bool Verified(out WorldDatabase.StarterPierBerth home)
         {
             home = default;
-            if (EconomyDigest != CargoPriceGridProvider.ReleasedEoDigest ||
-                GameDigest != CargoPriceGridProvider.GameAssemblyDigest ||
+            if (GameDigest != CargoPriceGridProvider.GameAssemblyDigest ||
                 SettingsDigest == null || SettingsDigest.Length != 64 || SettingsDigest.Any(c => !Uri.IsHexDigit(c)) ||
                 FxDay < 1 || FxDay > 10000000 || Currency < 0 || Currency > 2 ||
                 !(GoldRate >= 0.00001 && GoldRate <= 10000 && HomeRate >= 0.00001 && HomeRate <= 10000) ||
