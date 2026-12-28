@@ -12,9 +12,13 @@ namespace SailwindCoop.Runtime
         private string _bodyPageStatus;
         private float _bodyPageUntil;
         private AdminWorkbenchReply _bodyPreview;
-        partial void RegisterAdminBodyPages(List<AdminPage> pages) =>
-            pages.Add(new AdminPage("Fly body (LAB)",AdminBodyFlightWire.Fly,BuildBodyPage,ResetBodyPage));
-        private void ResetBodyPage(){_bodyRequest=Guid.Empty;_bodyPageStatus=null;_bodyPreview=null;}
+        private AdminWorkbenchRequest _bodyStartIntent;
+        partial void RegisterAdminBodyPages(List<AdminPage> pages)
+        {
+            pages.Add(new AdminPage("Character flight",AdminBodyFlightWire.Fly,BuildBodyPage,ResetBodyPage,section:AdminWindowSection.Observe));
+            pages.Add(new AdminPage("Character flight",AdminFreeBodyFlightWire.Fly,BuildBodyPage,ResetBodyPage,section:AdminWindowSection.Observe));
+        }
+        private void ResetBodyPage(){_bodyRequest=Guid.Empty;_bodyPageStatus=null;_bodyPreview=null;_bodyStartIntent=null;}
         private void PreviewBody(string action)
         {
             var c=_coop.Dedicated?.AdminWorkbench;
@@ -24,6 +28,7 @@ namespace SailwindCoop.Runtime
             var req=new AdminWorkbenchRequest{ActionId=action,Phase=AdminWorkbenchPhase.Prepare,
                 Payload=free?_coop.FreeBodyAdmin.GuestDepartureProof():AdminBodyFlightWire.Point(CoordSpace.LocalToReal(Refs.charController.transform.position))};
             if(!c.Send(req)){_bodyPageStatus="Not sent. Refresh this page.";return;}
+            _bodyStartIntent=_adminWindowOpen && action==AdminFreeBodyFlightWire.Fly ? req : null;
             _bodyPreview=null;_bodyRequest=req.RequestId;_bodyPageUntil=Time.realtimeSinceStartup+9f;_bodyPageStatus=free?"Checking administrator authorization.":"Checking shore, peers and physics leadership.";
             Refresh();
         }
@@ -47,14 +52,26 @@ namespace SailwindCoop.Runtime
                 if(c!=null&&c.TryTake(_bodyRequest,out var reply))
                 {
                     _bodyRequest=Guid.Empty;_bodyPageStatus=reply.Message;
+                    var intent=_bodyStartIntent;_bodyStartIntent=null;
                     if(reply.Code==AdminWorkbenchCode.Prepared)_bodyPreview=reply;
+                    // A single explicit solid-flight click can complete its own correlated prepare.
+                    // Closing/navigating cancels the intent; no automatic retry, noclip or leadership action.
+                    if(intent!=null && _bodyPreview!=null && reply.RequestId==intent.RequestId &&
+                        reply.RunId==intent.RunId && reply.OperationId==intent.OperationId && reply.PreviewId!=Guid.Empty &&
+                        reply.ActionId==intent.ActionId && c.HasAction(intent.ActionId) && CheckAdminScope() &&
+                        !CoopKeybinds.SuppressGameplayInput && _adminWindowOpen)
+                    {ConfirmBody();return ""; }
                 }
                 else if(Time.realtimeSinceStartup>=_bodyPageUntil)
-                {_bodyRequest=Guid.Empty;_bodyPageStatus="Request timed out. Check the current leader before retrying.";}
+                {_bodyRequest=Guid.Empty;_bodyStartIntent=null;_bodyPageStatus="Request timed out. Check the current leader before retrying.";}
+            }
+            if(_bodyStartIntent!=null && _bodyRequest!=Guid.Empty)
+            {
+                rows.Add(new Entry("Cancel",()=>{ResetBodyPage();Refresh();}));return _bodyPageStatus;
             }
             if(_bodyPreview!=null)
             {
-                rows.Add(AdminEntry("Confirm",_bodyPreview.ActionId,ConfirmBody));
+                primary=AdminEntry("Confirm & apply",_bodyPreview.ActionId,ConfirmBody);
                 rows.Add(new Entry("Cancel",()=>{ResetBodyPage();Refresh();}));
                 return _bodyPageStatus;
             }
@@ -67,7 +84,7 @@ namespace SailwindCoop.Runtime
                     rows.Add(AdminEntry("Stop Character flight",AdminFreeBodyFlightWire.Fly,()=>{_coop.FreeBodyAdmin.Stop("Character flight disabled.");Refresh();}));
                 else
                 {
-                    rows.Add(AdminEntry("Fly with collisions",AdminFreeBodyFlightWire.Fly,()=>PreviewBody(AdminFreeBodyFlightWire.Fly),idle));
+                    primary=AdminEntry("Start Character flight",AdminFreeBodyFlightWire.Fly,()=>PreviewBody(AdminFreeBodyFlightWire.Fly),idle);
                     rows.Add(AdminEntry("Noclip flight",AdminFreeBodyFlightWire.Noclip,()=>PreviewBody(AdminFreeBodyFlightWire.Noclip),idle));
                 }
                 return _bodyPageStatus??"Administrator Character flight. Other players see your character.\nWASD: move | Space/Ctrl: up/down | Shift: faster | Home: stop";

@@ -19,7 +19,7 @@ namespace SailwindCoop.Runtime
         private AdminQuarantineReceiptGate _qGate;
 
         partial void RegisterAdminQuarantinePages(List<AdminPage> pages)=>
-            pages.Add(new AdminPage("Item quarantine",AdminQuarantineWire.Inspect,BuildVaultPage,ResetVaultPage,OpenVaultPage,BackVaultPage));
+            pages.Add(new AdminPage("Item quarantine",AdminQuarantineWire.Inspect,BuildVaultPage,ResetVaultPage,OpenVaultPage,BackVaultPage,AdminWindowSection.Objects));
         private void OpenVaultPage()
         {
             var s=_coop.Dedicated;ResetVaultPage();

@@ -31,9 +31,9 @@ namespace SailwindCoop.Runtime
         partial void RegisterAdminEnvironmentPages(List<AdminPage> pages)
         {
             pages.Add(new AdminPage("World conditions", "env.status", BuildAdminEnvironment,
-                ResetAdminEnvironment, () => QueryAdminEnvironment("env.status"), BackAdminEnvironment));
+                ResetAdminEnvironment, () => QueryAdminEnvironment("env.status"), BackAdminEnvironment, AdminWindowSection.World));
             pages.Add(new AdminPage("Weather", AdminWeatherWire.Read, BuildAdminWeather,
-                ResetAdminEnvironment, () => QueryAdminEnvironment(AdminWeatherWire.Read), BackAdminEnvironment));
+                ResetAdminEnvironment, () => QueryAdminEnvironment(AdminWeatherWire.Read), BackAdminEnvironment, AdminWindowSection.World));
             pages.Add(new AdminPage("Diagnostics", "diag.snapshot", BuildAdminDiagnostics,
                 ResetAdminEnvironment, () => QueryAdminEnvironment("diag.snapshot"), BackAdminEnvironment));
             pages.Add(new AdminPage("LAB recipes", "diag.recipe", BuildAdminRecipes, ResetAdminEnvironment, back: BackAdminEnvironment));

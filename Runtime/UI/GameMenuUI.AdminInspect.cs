@@ -25,7 +25,7 @@ namespace SailwindCoop.Runtime
             Time.realtimeSinceStartup-_inspectReceivedAt<=3f ? _inspectSnapshot.Target : (AdminTargetRef?)null;
 
         partial void RegisterAdminInspectorPages(List<AdminPage> pages) =>
-            pages.Add(new AdminPage("Inspect","inspect.target",BuildInspect,ResetInspect,OpenInspect,BackInspect));
+            pages.Add(new AdminPage("Inspect","inspect.target",BuildInspect,ResetInspect,OpenInspect,BackInspect,AdminWindowSection.Objects));
 
         private void ResetInspect()
         {

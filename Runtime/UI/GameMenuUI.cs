@@ -41,8 +41,9 @@ namespace SailwindCoop.Runtime
         {
             internal string Label;
             internal Action Action;
-            internal bool Enabled;
-            internal Entry(string label, Action action, bool enabled = true) { Label = label; Action = action; Enabled = enabled; }
+            internal bool Enabled, AdminRecord;
+            internal string AdminSubtitle, AdminGroup;
+            internal Entry(string label, Action action, bool enabled = true) { Label = label; Action = action; Enabled = enabled; AdminRecord = false; AdminSubtitle = AdminGroup = null; }
         }
 
         private sealed class Row
@@ -410,6 +411,7 @@ namespace SailwindCoop.Runtime
         private bool TakeMenuKey()
         {
             if (!Input.GetKeyDown("escape") && !Input.GetKeyDown("f10") && !Input.GetKeyDown(KeyCode.JoystickButton6)) return false;
+            if (HandleAdminWindowEscape()) return true;
             if (CoopKeybinds.SuppressGameplayInput || _coop.ModalOverlayOpen || _coop.AvatarConsumedEscapeThisFrame ||
                 _coop.ReturningToMainMenu || _coop.HostThisGameTransitionVisible) return true;
             if (_pauseOpen && GameState.playing)
@@ -574,6 +576,7 @@ namespace SailwindCoop.Runtime
                 if (_place == Place.Closed) return;
 #endif
                 if (_settings != null && _settings.Open) return;
+                if (_adminWindowOpen) { TickAdminWindow(); return; }
 
                 if (_adminTypingSubmit != null && !_coop.ModalOverlayOpen && !CoopKeybinds.SuppressGameplayInput)
                     ReadAdminTyping();
@@ -591,6 +594,7 @@ namespace SailwindCoop.Runtime
         private void Forget()
         {
             ResetPageState();
+            DisposeAdminWindowStyles();
             _pauseOpen = false;
             _confirmMainMenuExit = null;
             _mainMenuPromptError = "";
@@ -1753,6 +1757,7 @@ namespace SailwindCoop.Runtime
 
         private void Refresh()
         {
+            if (_adminWindowOpen) { _adminWindowDirty = true; return; }
             _refreshAt = Time.unscaledTime + 0.2f;
             _window.RefreshView();
             RefreshAdminCapabilities();

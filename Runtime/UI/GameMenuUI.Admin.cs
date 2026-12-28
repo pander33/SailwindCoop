@@ -14,12 +14,13 @@ namespace SailwindCoop.Runtime
         private sealed class AdminPage
         {
             internal readonly string Label, RequiredActionId;
+            internal readonly AdminWindowSection Section;
             internal readonly AdminPageBuilder Build;
             internal readonly Action Reset, OnOpen;
             internal readonly Func<bool> Back;
 
             internal AdminPage(string label, string requiredActionId, AdminPageBuilder build,
-                Action reset = null, Action onOpen = null, Func<bool> back = null)
+                Action reset = null, Action onOpen = null, Func<bool> back = null, AdminWindowSection section = AdminWindowSection.Tests)
             {
                 Label = label;
                 RequiredActionId = requiredActionId;
@@ -27,6 +28,7 @@ namespace SailwindCoop.Runtime
                 Reset = reset;
                 OnOpen = onOpen;
                 Back = back;
+                Section = section;
             }
         }
 
@@ -69,7 +71,7 @@ namespace SailwindCoop.Runtime
                 RegisterAdminPlayerSupportPages(pages);
                 RegisterAdminV2EnvironmentPages(pages);
                 RegisterAdminLabPresetPages(pages);
-                pages.Add(new AdminPage("Activity log", AdminAuditAction, BuildAdminAudit, ResetAdminAudit, RequestAdminAudit));
+                // Registration order within each section stays stable.
                 _adminPages = pages;
                 return pages;
             }
@@ -79,8 +81,9 @@ namespace SailwindCoop.Runtime
         {
             if (!GameState.playing || GameState.currentlyLoading || GameState.recovering || _coop.ReturningToMainMenu ||
                 _coop.LeavingWorld || _coop.SavingBeforeJoin || _coop.ClientAwaitingWorldSync ||
-                _coop.HostThisGameTransitionVisible || _coop.ModalOverlayOpen) return null;
-            if (requireMenu && (_place != Place.World || _page == null || !_page.activeInHierarchy || !GameState.inCursorMenu))
+                _coop.HostThisGameTransitionVisible || _coop.CoopMenuOpen || _coop.AvatarMenuOpen) return null;
+            if (requireMenu && (_place != Place.World || _page == null || (!_adminWindowOpen && !_page.activeInHierarchy) || !GameState.inCursorMenu ||
+                (_worldOpenedViaMenuPause && !GameMenuPause.HasOpenWorldMenu(_menu))))
                 return null;
             var session = _coop.Dedicated;
             return _coop.IsDedicatedPlaying && session != null && session.IsConnected && session.SessionId != 0UL
@@ -124,6 +127,7 @@ namespace SailwindCoop.Runtime
             _adminScope = scope;
             _adminViewEpoch++;
             PlayUiSound(UISounds.buttonClick);
+            OpenAdminWindowSurface();
             Refresh();
         }
 
@@ -141,7 +145,9 @@ namespace SailwindCoop.Runtime
             if (_adminScope == null) return false;
             if (MatchesAdminScope(_adminScope) && (_adminPage == null ||
                 _coop.Dedicated.AdminWorkbench.HasAction(_adminPage.RequiredActionId))) return true;
+            bool wasWindow = _adminWindowOpen;
             CloseAdminTools();
+            if (wasWindow && !RestoreNativeAfterAdminWindow()) ClosePage();
             _window.Status = "Admin access changed or expired.";
             _refreshAt = 0f;
             return false;
@@ -189,6 +195,7 @@ namespace SailwindCoop.Runtime
 
         private void CloseAdminTools()
         {
+            HideAdminWindowSurface();
             SetAdminPlainTextMode(false);
             if (_adminScope == null && _adminPage == null) return;
             _adminScope = null;
@@ -213,14 +220,15 @@ namespace SailwindCoop.Runtime
             return true;
         }
 
-        private void OpenAdminLeaf(AdminPage page)
+        private void OpenAdminLeaf(AdminPage page, Action onOpenOverride = null)
         {
             if (!CheckAdminScope() || !_coop.Dedicated.AdminWorkbench.HasAction(page.RequiredActionId)) return;
             CloseAdminLeaf();
             _adminNotice = null;
             _adminPage = page;
             _adminViewEpoch++;
-            try { page.OnOpen?.Invoke(); }
+            if (_adminWindowOpen) ResetAdminWindowScroll();
+            try { (onOpenOverride ?? page.OnOpen)?.Invoke(); }
             catch (Exception e)
             {
                 Report(e);
@@ -261,7 +269,7 @@ namespace SailwindCoop.Runtime
                 // eight lines are safe only with at most two bottom-aligned rows below it.
                 _legacyPromptLayout = rows.Count <= 2;
                 if (_legacyPromptLayout) _rowsFromTop = false;
-                return scope + (_adminTypingSubmit != null ? " | Enter / Esc" : "") + "\n" + body;
+                return _adminWindowOpen ? body : scope + (_adminTypingSubmit != null ? " | Enter / Esc" : "") + "\n" + body;
             }
             catch (Exception e)
             {
@@ -300,12 +308,12 @@ namespace SailwindCoop.Runtime
             Entry Guard(Entry entry)
             {
                 string label = entry.Label == null ? null : AdminAuditText.Plain(entry.Label).Replace('\n', ' ');
-                if (entry.Action == null) return new Entry(label, null, entry.Enabled);
+                entry.Label = label;
+                if (entry.Action == null) return entry;
                 Action action = entry.Action;
-                return new Entry(label, () =>
-                {
-                    if (AcceptAdminInput(scope, epoch)) action();
-                }, entry.Enabled && _adminTypingSubmit == null);
+                entry.Action = () => { if (AcceptAdminInput(scope, epoch)) action(); };
+                entry.Enabled = entry.Enabled && _adminTypingSubmit == null;
+                return entry;
             }
             for (int i = 0; i < rows.Count; i++) rows[i] = Guard(rows[i]);
             primary = Guard(primary);
@@ -346,6 +354,7 @@ namespace SailwindCoop.Runtime
             _adminTypingLimit = Math.Max(1, Math.Min(maxLength, 256));
             _adminTypedText = CleanAdminInput(initial, _adminTypingLimit);
             _adminTypingSubmit = onSubmit;
+            _adminWindowFocusInput = _adminWindowDirty = _adminWindowOpen;
             _refreshAt = 0f;
         }
 
@@ -363,7 +372,11 @@ namespace SailwindCoop.Runtime
 
         private void EndAdminTyping()
         {
-            if (_adminTypingSubmit != null) _typingEndedFrame = Time.frameCount;
+            if (_adminTypingSubmit != null)
+            {
+                _typingEndedFrame = Time.frameCount;
+                if (_adminWindowOpen) _adminWindowResetFocus = true;
+            }
             _adminTypingSubmit = null;
             _adminTypedText = "";
             _adminTypingLimit = 0;

@@ -28,7 +28,7 @@ namespace SailwindCoop.Runtime
         partial void RegisterAdminQuarantinePages(List<AdminPage> pages);
         partial void RegisterAdminEntityPages(List<AdminPage> pages)
         {
-            pages.Add(new AdminPage("Spawn catalog",AdminSpawnWire.List,BuildAdminSpawn,ResetAdminSpawn,BeginAdminSpawn,BackAdminSpawn));
+            pages.Add(new AdminPage("Spawn catalog",AdminSpawnWire.List,BuildAdminSpawn,ResetAdminSpawn,BeginAdminSpawn,BackAdminSpawn,AdminWindowSection.Objects));
             RegisterAdminQuarantinePages(pages);
         }
 
@@ -223,11 +223,11 @@ namespace SailwindCoop.Runtime
             foreach(var row in _spawnRows)
             {
                 var captured=row;
-                entries.Add(AdminEntry((captured.CanSpawn?"":"[View] ")+captured.Label+" #"+captured.NativeId,
+                entries.Add(AdminWindowRecord(AdminEntry((captured.CanSpawn?"":"[View] ")+captured.Label+" #"+captured.NativeId,
                     AdminSpawnWire.List,()=>{
                         _spawnSelected=captured;_spawnInput=new AdminSpawnInput{Key=captured.Key};
                         _spawnStatus="";Refresh();
-                    },!busy));
+                    },!busy),captured.Category+" | "+captured.Provider+" "+captured.Version+" | "+(captured.CanSpawn?"Qualified":captured.BlockedReason)));
             }
             if(_spawnPage>0)entries.Add(AdminEntry("Previous catalog page",AdminSpawnWire.List,()=>{--_spawnPage;QueryAdminSpawn();},!busy));
             if((_spawnPage+1)*AdminSpawnWire.PageSize<_spawnTotal)

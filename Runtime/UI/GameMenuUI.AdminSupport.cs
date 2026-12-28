@@ -54,7 +54,7 @@ namespace SailwindCoop.Runtime
         private AdminRosterPreviewReview _supportReview;
 
         partial void RegisterAdminPlayerSupportPages(List<AdminPage> pages) =>
-            pages.Add(new AdminPage("Player support","support.players",BuildAdminSupport,ResetAdminSupportPage,BeginAdminSupportPage,BackAdminSupport));
+            pages.Add(new AdminPage("Player support","support.players",BuildAdminSupport,ResetAdminSupportPage,BeginAdminSupportPage,BackAdminSupport,AdminWindowSection.Players));
 
         private void ResetAdminSupportPage(){
             _supportRequest=_supportOp=_supportPreview=Guid.Empty;_supportAction=_supportStatus="";
@@ -65,9 +65,18 @@ namespace SailwindCoop.Runtime
             if(_supportSubmitted.TryGetValue(SupportScope,out var sub)){_supportAction=sub.Action;_supportOp=sub.Operation;_supportStatus="Previous outcome unknown. Check status.";}
             else SupportQuery();
         }
+        private void OpenRosterPlayerSupport(AdminPlayerCard player, Action<AdminPlayerCard> action)
+        {
+            var page=AdminPages.Find(p=>p.RequiredActionId=="support.players");
+            if(page==null||player==null||!player.Online||player.Stage!="Playing")return;
+            OpenAdminLeaf(page,()=>{
+                if(_supportSubmitted.ContainsKey(SupportScope)){BeginAdminSupportPage();return;}
+                _supportPlayer=player;_supportStatus="";action?.Invoke(player);
+            });
+        }
         private void SupportQuery(){
             _supportReview=null;_supportPlayer=null;_supportPlayers=null;_supportMenuIndex=0;
-            SupportRequest(_supportHelpOnly?"support.help":"support.players",AdminWorkbenchPhase.Query,AdminRosterWire.EncodeQuery(_supportOffset,4));
+            SupportRequest(_supportHelpOnly?"support.help":"support.players",AdminWorkbenchPhase.Query,AdminRosterWire.EncodeQuery(_supportOffset,AdminRosterWire.MaxRows));
         }
         private void SupportRequest(string action,AdminWorkbenchPhase phase,byte[] payload=null)
         {
@@ -177,10 +186,11 @@ namespace SailwindCoop.Runtime
                 string caption=review.RenderPage();
                 SetPager(page,review.PageCount,delta=>{if(_supportReview==review)review.Move(page,delta);Refresh();});
                 if(preview!=Guid.Empty&&review.CanConfirm(page))
-                    rows.Add(AdminEntry("Confirm",action,()=>{
+                    primary=AdminEntry("Confirm & apply",action,()=>{
                         if(_supportReview==review&&review.CanConfirm(page)&&preview==_supportPreview&&op==_supportOp&&action==_supportAction)
                             SupportRequest(action,AdminWorkbenchPhase.Apply);
-                    }));
+                    });
+                rows.Add(new Entry("Cancel preview",()=>{if(_supportReview==review){_supportReview=null;_supportPreview=Guid.Empty;_supportOp=Guid.Empty;Refresh();}}));
                 return caption;
             }
             var entries=new List<Entry>();
@@ -194,8 +204,8 @@ namespace SailwindCoop.Runtime
                         _supportStatus="Land at your chosen position before teleporting.";
                         Refresh();
                     }));
-                entries.Add(AdminEntry("Teleport to player",AdminPlayerTeleportWire.Action,()=>PrepareSupport(AdminPlayerTeleportWire.Action,p.Id.ToByteArray())));
-                entries.Add(AdminEntry("Teleport onto player deck",AdminDeckTeleportWire.Action,()=>PrepareSupport(AdminDeckTeleportWire.Action,p.Id.ToByteArray())));
+                entries.Add(AdminEntry("Teleport me to player",AdminPlayerTeleportWire.Action,()=>PrepareSupport(AdminPlayerTeleportWire.Action,p.Id.ToByteArray())));
+                entries.Add(AdminEntry("Teleport me onto player deck",AdminDeckTeleportWire.Action,()=>PrepareSupport(AdminDeckTeleportWire.Action,p.Id.ToByteArray())));
                 entries.Add(AdminEntry("Visit at nearby pier","support.visit",()=>PrepareSupport("support.visit",p.Id.ToByteArray())));
                 entries.Add(AdminEntry("Invite to my pier","support.bring",()=>PrepareSupport("support.bring",p.Id.ToByteArray())));
                 PaginateEntries(entries,rows,ref _supportMenuIndex,delta=>{_supportMenuIndex+=delta;Refresh();});
@@ -207,9 +217,9 @@ namespace SailwindCoop.Runtime
             entries.Add(AdminEntry("Announce to everyone","support.notice",()=>TypeSupportNotice(Guid.Empty,true,false)));
             entries.Add(AdminEntry("Return to previous pier","support.return",()=>PrepareSupport("support.return",Guid.Empty.ToByteArray())));
             if(_supportPlayers!=null){
-                foreach(var p in _supportPlayers.Rows){var target=p;entries.Add(new Entry(target.Name+" #"+target.NetId,()=>{_supportPlayer=target;_supportMenuIndex=0;_supportStatus="";Refresh();}));}
-                if(_supportOffset>0)entries.Add(new Entry("Previous players",()=>{_supportOffset=Math.Max(0,_supportOffset-4);SupportQuery();}));
-                if(_supportOffset+_supportPlayers.Rows.Length<_supportPlayers.Total)entries.Add(new Entry("Next players",()=>{_supportOffset+=4;SupportQuery();}));
+                foreach(var p in _supportPlayers.Rows){var target=p;entries.Add(AdminWindowRecord(new Entry(target.Name+" #"+target.NetId,()=>{_supportPlayer=target;_supportMenuIndex=0;_supportStatus="";Refresh();}),target.Stage+" | "+target.CrewName));}
+                if(_supportOffset>0)entries.Add(new Entry("Previous players",()=>{_supportOffset=Math.Max(0,_supportOffset-AdminRosterWire.MaxRows);SupportQuery();}));
+                if(_supportOffset+_supportPlayers.Rows.Length<_supportPlayers.Total)entries.Add(new Entry("Next players",()=>{_supportOffset+=AdminRosterWire.MaxRows;SupportQuery();}));
             }
             PaginateEntries(entries,rows,ref _supportMenuIndex,delta=>{_supportMenuIndex+=delta;Refresh();});
             return (_supportHelpOnly?"Open help requests":"Connected players")+"\n"+_supportStatus;
