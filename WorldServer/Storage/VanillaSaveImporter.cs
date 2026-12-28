@@ -82,6 +82,9 @@ namespace SailwindCoop.WorldServer
         internal float[][] NativeSupply;
         internal int[] NativePriceRows;
         internal int NativeDemandRows = -1;
+
+        // Names the active scene objects that the import could not identify; null when there are none.
+        internal string FleetWarning;
     }
 
     /// <summary>
@@ -120,6 +123,10 @@ namespace SailwindCoop.WorldServer
         {
             internal readonly bool[] Owned, Houses;
             internal readonly List<Attachment> Links = new List<Attachment>();
+            // Active objects that nothing identifies as a vessel or its gear. They stay in the source save.
+            internal readonly List<int> Skipped = new List<int>();
+            internal string Warning => Skipped.Count == 0 ? null :
+                "Active save objects of an unknown kind are left out of the new world: " + string.Join(", ", Skipped) + ". The source save does not change.";
             internal FleetLayout(int count) { Owned = new bool[count]; Houses = new bool[count]; }
 
             internal void ApplyAttachments(WorldDatabase db, Dictionary<int, Guid> boatByScene)
@@ -144,6 +151,20 @@ namespace SailwindCoop.WorldServer
                     }
                 }
             }
+        }
+
+        internal enum FleetSlotKind : byte { Other, Hull, Rope, Anchor }
+
+        // What a saved scene ID is in the loaded game, mods included. A server has no such list.
+        internal readonly struct FleetSlot
+        {
+            internal readonly FleetSlotKind Kind;
+            internal readonly int Parent, Offset;
+            private FleetSlot(FleetSlotKind kind, int parent, int offset) { Kind = kind; Parent = parent; Offset = offset; }
+            internal static readonly FleetSlot Other = new FleetSlot(FleetSlotKind.Other, 0, 0);
+            internal static readonly FleetSlot Hull = new FleetSlot(FleetSlotKind.Hull, 0, 0);
+            internal static FleetSlot Rope(int hull, int index) => new FleetSlot(FleetSlotKind.Rope, hull, index);
+            internal static FleetSlot AnchorOf(int hull) => new FleetSlot(FleetSlotKind.Anchor, hull, 0);
         }
 
         internal readonly struct Attachment
@@ -186,18 +207,18 @@ namespace SailwindCoop.WorldServer
         internal static bool IsStockAnchorScene(int hull, int scene) =>
             StockAttachmentSlot(scene, out int parent, out int slot) && parent == hull && slot == 9;
 
-        private static bool TryStockAttachment(FleetScene row, Dictionary<int, FleetScene> hulls, out Attachment link)
+        private static bool TryAttach(FleetScene row, Dictionary<int, FleetScene> hulls, int parent, int offset, bool anchor,
+            out Attachment link)
         {
             link = default;
-            if (!StockAttachmentSlot(row.Id, out int parent, out int slot) ||
-                !hulls.TryGetValue(parent, out FleetScene hull)) return false;
+            if (!hulls.TryGetValue(parent, out FleetScene hull)) return false;
             // The game lowers a distant island with its docks. No dock is below the waterline:
             // put such a rope back at the usual dock height so that the client finds the dock.
-            if (slot != 9 && row.Position.y < hull.Position.y - 3f)
+            if (!anchor && row.Position.y < hull.Position.y - 3f)
                 row = new FleetScene(row.Id, new Vector3(row.Position.x, hull.Position.y + 2f, row.Position.z),
                     row.Active, row.Rig, row.Texture, row.Value, row.Length);
             if (!((row.Position - hull.Position).sqrMagnitude <= 120f * 120f)) return false;
-            bool anchor = slot == 9, saved = false;
+            bool saved = false;
             if (anchor)
             {
                 if (!(row.Value > 0.001f && row.Value <= 1.05f)) return false;
@@ -205,88 +226,107 @@ namespace SailwindCoop.WorldServer
             else
             {
                 saved = HasSavedMooringLength(row.Value, row.Length);
-                // Old native saves have a dock slot but no stored linear length.
-                bool legacy = row.Value >= 1f && row.Value < int.MaxValue && row.Value == Math.Floor(row.Value) && row.Length == 0f;
-                if (!saved && !legacy && !(Math.Abs(row.Value) <= 0.001f)) return false;
+                if (!saved && !IsDockSlotWithoutLength(row) && !(Math.Abs(row.Value) <= 0.001f)) return false;
             }
-            link = new Attachment(row, parent, slot - 1, anchor, saved);
+            link = new Attachment(row, parent, offset, anchor, saved);
             return true;
         }
 
-        // Resolve once, while detached: inspection and BOTH converters must use exactly
-        // the same hull/attachment proof before reserving a destination. itemParentObject
-        // also names docks and houses; a child item alone never identifies a boat.
-        internal static string ReadFleet<T, P>(IList<T> rows, Func<T, FleetScene> read,
-            IList<P> prefabs, Func<P, int> deckParent, out FleetLayout layout) where T : class where P : class
+        // Old native saves have a dock slot but no stored linear length.
+        private static bool IsDockSlotWithoutLength(FleetScene row) =>
+            row.Value >= 1f && row.Value < int.MaxValue && row.Value == Math.Floor(row.Value) && row.Length == 0f;
+
+        // Ship mods follow the native layout: the hull, then its four ropes, then its anchor. Without the
+        // loaded game, take only a row with the values of a moored rope or a set anchor.
+        private static bool TryGuessModdedGear(FleetScene row, Dictionary<int, FleetScene> hulls, out Attachment link)
+        {
+            link = default;
+            for (int slot = 1; slot <= 9; slot++)
+            {
+                int parent = row.Id - slot;
+                if (!hulls.ContainsKey(parent)) continue;
+                if (StockAttachmentSlot(parent + 1, out _, out _)) return false; // the native layout is known exactly
+                bool measured = HasSavedMooringLength(row.Value, row.Length);
+                // A fully lowered anchor is saved as 1 without a length, like an old line at dock slot 1.
+                // Above the four ropes the layout has only the anchor.
+                return slot <= 4 ? (measured || IsDockSlotWithoutLength(row)) && TryAttach(row, hulls, parent, slot - 1, false, out link)
+                    : !measured && TryAttach(row, hulls, parent, 0, true, out link);
+            }
+            return false;
+        }
+
+        // Every converter resolves the fleet here. An object that nothing identifies is left out and
+        // reported in Skipped: a mod's unknown object must never stop the import.
+        // itemParentObject also names docks and houses, so cargo proves a hull only when neither
+        // the loaded game nor the native layout says otherwise.
+        internal static void ReadFleet<T, P>(IList<T> rows, Func<T, FleetScene> read, IList<P> prefabs, Func<P, int> deckParent,
+            out FleetLayout layout, IReadOnlyDictionary<int, FleetSlot> live = null) where T : class where P : class
         {
             layout = new FleetLayout(rows?.Count ?? 0);
-            if (layout.Owned.Length == 0) return null;
+            if (layout.Owned.Length == 0) return;
+            var parents = new HashSet<int>();
+            if (prefabs != null)
+                foreach (P item in prefabs)
+                    if (item != null) parents.Add(deckParent(item));
+
             var hulls = new Dictionary<int, FleetScene>();
-            var undecided = new List<FleetScene>();
-            var identityConflicts = new HashSet<int>();
+            var gear = new List<FleetScene>();
             for (int i = 0; i < rows.Count; i++)
             {
                 if (rows[i] == null) continue;
                 FleetScene row = read(rows[i]);
                 if (row.Id <= 0 || row.Id >= ushort.MaxValue) continue;
-                bool registered = VesselCatalogService.Default.TryGetVessel(row.Id, out VesselCatalogEntry entry);
-                bool scenery = IsStockScenery(row.Id);
-                if (!row.Rig && (scenery || (registered && StockAttachmentSlot(row.Id, out _, out _))))
+                FleetSlot slot = default;
+                bool known = live != null && live.TryGetValue(row.Id, out slot);
+                bool hull = row.Rig || (known && slot.Kind == FleetSlotKind.Hull &&
+                    (row.Id == 252 || !IsStockScenery(row.Id)));
+                if (!hull && !IsStockScenery(row.Id) && !StockAttachmentSlot(row.Id, out _, out _) &&
+                    VesselCatalogService.Default.TryGetVessel(row.Id, out VesselCatalogEntry entry))
                 {
-                    if (registered || row.Id == 252)
+                    if (entry.IsHouse)
                     {
-                        identityConflicts.Add(row.Id);
-                        undecided.Add(row);
+                        layout.Houses[i] = row.Active;
+                        continue;
                     }
-                    continue;
+                    hull = true;
                 }
-                if (!scenery && registered && entry.IsHouse)
-                {
-                    layout.Houses[i] = row.Active;
-                    continue;
-                }
-                if (row.Rig || registered)
+                // The legacy Cutter shares 252 with the native wandering storm; a storm has no cargo or hull texture.
+                if (!hull && !known && row.Active && (row.Texture || parents.Contains(row.Id)))
+                    hull = row.Id == 252 || (!IsStockScenery(row.Id) && !StockAttachmentSlot(row.Id, out _, out _));
+                if (hull)
                 {
                     layout.Owned[i] = row.Active;
                     // The first owned native row supplies this ID's authoritative pose.
                     // An unowned hull still positively identifies its mooring gear.
                     if (!hulls.TryGetValue(row.Id, out FleetScene previous) || (!previous.Active && row.Active))
                         hulls[row.Id] = row;
-                    continue;
                 }
-                if (row.Active) undecided.Add(row);
+                else if (row.Active && !IsStockScenery(row.Id)) gear.Add(row);
             }
-            if (undecided.Count == 0) return null;
-            var parents = new HashSet<int>();
-            if (prefabs != null)
-                foreach (P item in prefabs)
-                    if (item != null)
-                    {
-                        int parent = deckParent(item);
-                        if (parent > 0) parents.Add(parent);
-                    }
 
-            foreach (FleetScene row in undecided)
+            foreach (FleetScene row in gear)
             {
-                bool cargo = parents.Contains(row.Id);
-                if (identityConflicts.Contains(row.Id))
+                Attachment link;
+                bool found;
+                if (StockAttachmentSlot(row.Id, out int parent, out int slot))
                 {
-                    // A legacy or mod catalogue entry can share a native scenery/gear ID.
-                    // Price, ID and ownership bit cannot distinguish two object types.
-                    if (!row.Active && !cargo) continue;
-                    return "Cannot distinguish a vessel from the native object at Solo scene " + row.Id +
-                        (cargo ? " with attached cargo" : "") + ". The source save was not changed.";
+                    if (IsUnownedStockRope(row, hulls)) continue;
+                    link = default;
+                    found = !row.Texture && TryAttach(row, hulls, parent, slot == 9 ? 0 : slot - 1, slot == 9, out link);
                 }
-                if (!row.Texture && !cargo && IsUnownedStockRope(row, hulls)) continue;
-                if (row.Texture || cargo || !TryStockAttachment(row, hulls, out Attachment match))
-                    return "Cannot identify active Solo scene object " + row.Id + (cargo ? " with attached cargo" : "") +
-                        ". A modded hull or attachment needs an identity known to the importer. The source save was not changed.";
-                layout.Links.Add(match);
+                else if (live != null && live.TryGetValue(row.Id, out FleetSlot exact))
+                {
+                    link = default;
+                    found = (exact.Kind == FleetSlotKind.Rope || exact.Kind == FleetSlotKind.Anchor) &&
+                        TryAttach(row, hulls, exact.Parent, exact.Offset, exact.Kind == FleetSlotKind.Anchor, out link);
+                }
+                else found = TryGuessModdedGear(row, hulls, out link);
+                if (found) layout.Links.Add(link);
+                else layout.Skipped.Add(row.Id);
             }
-            return null;
         }
 
-        internal static string ReadFleet(ParsedVanillaSave parsed, out FleetLayout layout) =>
+        internal static void ReadFleet(ParsedVanillaSave parsed, out FleetLayout layout) =>
             ReadFleet(parsed.Objects, o => new FleetScene(o.SceneIndex, o.Position, o.ExtraSetting,
                 o.HasTypedHullCustomization, o.HasTexture, o.ExtraValue, o.ExtraValue1), parsed.Prefabs,
                 p => p.CrateId <= 0 && (p.InventorySlot < 0 || p.InventorySlot >= 100) ? p.ItemParentObject : 0, out layout);
@@ -413,8 +453,8 @@ namespace SailwindCoop.WorldServer
                 return false;
             error = WorldContentStarterBeltLedger.SoloImportError(parsed.ModData, parsed.Prefabs.Where(p => p != null).Select(p => p.PrefabIndex));
             if (error != null) return false;
-            error = ReadFleet(parsed, out FleetLayout fleet);
-            if (error != null) return false;
+            ReadFleet(parsed, out FleetLayout fleet);
+            parsed.FleetWarning = fleet.Warning;
 
             db = WorldDatabase.CreateDefault(worldId);
             db.IsNewWorld = false;

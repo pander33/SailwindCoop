@@ -332,6 +332,7 @@ namespace SailwindCoop.Runtime
                 if (prepareKey && shown.NewProfile == null) throw new InvalidDataException("Reopen the selected profile setup.");
                 FirstProfile setup = null;
                 var source = shown.Next == Step.Inspect ? Source.FromMenu(Slot, _lease, out setup, allowSetup: recover == null, catalogAware: _catalogAware, catalogBytes: _catalogBytes, ownerPin: _ownerPin, sourcePose: _sourcePose, hostAttempt: _hostAttempt) : shown.Import?.Selected;
+                LiveFleetSlots.Capture();
                 _pending = Task.Run(() =>
                 {
                     try

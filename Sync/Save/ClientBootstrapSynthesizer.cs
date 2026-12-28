@@ -1554,8 +1554,30 @@ namespace SailwindCoop.Sync
             EnsureLoadSafeFields(container);
             StripDynamicClonesFromSaveContainer(container);
             TryRestoreVanillaBoatAttachments(container, filtered);
-            if (hostedOwner) AddMissingStockAttachments(container, filtered);
+            if (hostedOwner)
+            {
+                AddMissingStockAttachments(container, filtered);
+                KeepUnidentifiedObjects(container, diskFallback);
+            }
             return SerializeContainer(container);
+        }
+
+        // The import leaves out what it cannot identify, such as a mod's house. The hosted stop replaces the
+        // very save it came from, so the old row must stay there. Ropes and anchors follow their boat instead.
+        private static void KeepUnidentifiedObjects(SaveContainer container, SaveContainer slot)
+        {
+            if (slot?.savedObjects == null) return;
+            var skipped = new HashSet<int>(WorldPackExporter.ReadFleet(slot).Skipped);
+            if (skipped.Count == 0) return;
+            var written = new HashSet<int>();
+            foreach (SaveObjectData row in container.savedObjects)
+                if (row != null) written.Add(row.sceneIndex);
+            foreach (SaveObjectData row in slot.savedObjects)
+                if (row != null && row.extraSetting && skipped.Contains(row.sceneIndex) &&
+                    LiveFleetSlots.Current.TryGetValue(row.sceneIndex, out var kind) &&
+                    kind.Kind == VanillaSaveImporter.FleetSlotKind.Other &&
+                    !IsAnchorOrMooringRopeInScene(row.sceneIndex) && written.Add(row.sceneIndex))
+                    container.savedObjects.Add(row);
         }
 
         // The scene can have no usable gear for a boat far from the owner. The importer's stock
@@ -1607,7 +1629,7 @@ namespace SailwindCoop.Sync
                 int scene = vessel.PrefabIndex > 0 ? vessel.PrefabIndex : vessel.BoatIndex;
                 if (scene <= 0 || scene >= registry.Length || !HasVanillaHullRecord(container, scene)) continue;
                 SaveableObject hull = registry[scene];
-                if (hull == null || hull.sceneIndex != scene || hull.customization == null) continue;
+                if (hull == null || hull.sceneIndex != scene) continue;
                 BoatMooringRopes gear = hull.GetComponentInChildren<BoatMooringRopes>(true);
                 if (gear == null) gear = hull.GetComponentInParent<BoatMooringRopes>();
                 if (gear == null) continue;

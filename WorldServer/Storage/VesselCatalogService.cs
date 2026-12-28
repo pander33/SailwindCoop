@@ -116,11 +116,13 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        // A ship that a mod adds is in no catalogue and can be bought. An entry can still close the sale.
         public bool CanBuyShipSceneIndex(ushort sceneIndex)
         {
+            if (sceneIndex == 0 || sceneIndex >= WorldDatabase.FirstClonedBoatIndex) return false;
             lock (_lock)
-                return _entries.TryGetValue(sceneIndex, out VesselCatalogEntry entry) &&
-                       !entry.IsHouse && entry.IsPurchasable && !_saleBlocked.Contains(sceneIndex);
+                return !_entries.TryGetValue(sceneIndex, out VesselCatalogEntry entry) ||
+                       (!entry.IsHouse && entry.IsPurchasable && !_saleBlocked.Contains(sceneIndex));
         }
 
         public bool IsStarterHullPrefab(int prefabIndex)

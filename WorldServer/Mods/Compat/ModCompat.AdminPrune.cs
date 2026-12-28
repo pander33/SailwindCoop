@@ -343,11 +343,10 @@ namespace SailwindCoop.WorldServer
         {
             removedCount = 0;
             if (map == null || map.Count == 0 || boatIndex == 0) return false;
-            string token = boatIndex.ToString(CultureInfo.InvariantCulture);
             List<string> dead = null;
             foreach (string key in map.Keys)
             {
-                if (KeyReferencesBoatIndex(key, token))
+                if (TryFindBoatNumber(key, out _, out _, out ushort boat) && boat == boatIndex)
                     (dead ?? (dead = new List<string>())).Add(key);
             }
             if (dead == null) return false;
@@ -357,28 +356,55 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        private static bool KeyReferencesBoatIndex(string key, string boatToken)
+        // Client mods name a ship inside their own text keys, so renumbering finds it by the same
+        // rule that pruning a deleted ship uses.
+        internal void MoveBoatSlots(IReadOnlyDictionary<ushort, ushort> moved)
         {
-            if (string.IsNullOrEmpty(key) || string.IsNullOrEmpty(boatToken)) return false;
-            int idx = 0;
-            while (idx <= key.Length - boatToken.Length)
-            {
-                int found = key.IndexOf(boatToken, idx, StringComparison.Ordinal);
-                if (found < 0) return false;
-                bool leftOk = found == 0 || !char.IsDigit(key[found - 1]);
-                int end = found + boatToken.Length;
-                bool rightOk = end == key.Length || !char.IsDigit(key[end]);
-                if (leftOk && rightOk)
+            if (MoveStringKeys(_boatColors, moved)) SaveBoatColors();
+            if (MoveStringKeys(_sailPaint, moved)) SaveSailPaint();
+            if (MoveStringKeys(_sailDamage, moved)) SaveSailDamage();
+            bool hooks = false;
+            foreach (var hook in _hooks.Values)
+                if (hook != null && moved.TryGetValue(hook.BoatIndex, out ushort slot))
                 {
-                    // Require standard prefix/delimiter context (start of key, ':', '_', '#', '(', '|', '/')
-                    if (found == 0 || key[found - 1] == ':' || key[found - 1] == '_' ||
-                        key[found - 1] == '#' || key[found - 1] == '(' || key[found - 1] == '|' ||
-                        key[found - 1] == '/' || key[found - 1] == ' ')
-                        return true;
+                    hook.BoatIndex = slot;
+                    hooks = true;
                 }
-                idx = found + 1;
-            }
-            return false;
+            if (hooks) SaveHooks();
         }
+
+        private static bool MoveStringKeys<T>(Dictionary<string, T> map, IReadOnlyDictionary<ushort, ushort> moved)
+        {
+            var renamed = new List<KeyValuePair<string, string>>();
+            foreach (string key in map.Keys)
+            {
+                if (TryFindBoatNumber(key, out int start, out int end, out ushort boat) && moved.TryGetValue(boat, out ushort slot))
+                    renamed.Add(new KeyValuePair<string, string>(key,
+                        key.Substring(0, start) + slot.ToString(CultureInfo.InvariantCulture) + key.Substring(end)));
+            }
+            foreach (var pair in renamed)
+            {
+                T value = map[pair.Key];
+                map.Remove(pair.Key);
+                map[pair.Value] = value;
+            }
+            return renamed.Count > 0;
+        }
+
+        // The keys come from the mods: "16/1/233/0", "boat:16/mast:1/sail:0". The boat is the first number in both;
+        // the later ones are masts, sail prefabs and counters, which can equal the slot of another ship.
+        internal static bool TryFindBoatNumber(string key, out int start, out int end, out ushort boat)
+        {
+            start = end = 0;
+            boat = 0;
+            if (string.IsNullOrEmpty(key)) return false;
+            while (start < key.Length && !IsDigit(key[start])) start++;
+            end = start;
+            while (end < key.Length && IsDigit(key[end])) end++;
+            return end > start && (start == 0 || ":_#(|/ ".IndexOf(key[start - 1]) >= 0) &&
+                ushort.TryParse(key.Substring(start, end - start), NumberStyles.None, CultureInfo.InvariantCulture, out boat);
+        }
+
+        private static bool IsDigit(char c) => c >= '0' && c <= '9';
     }
 }

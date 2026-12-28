@@ -173,7 +173,7 @@ namespace SailwindCoop.Sync
                 throw new ArgumentException("Target world directory must not be empty.", nameof(targetWorldDir));
 
             if (worldEpoch == 0UL) throw new ArgumentOutOfRangeException(nameof(worldEpoch));
-            var fleet = RequireFleetIdentity(source); // before creating a directory, lock or config
+            var fleet = ReadFleetLayout(source); // before creating a directory, lock or config
             RequireFreshCheckpointTarget(targetWorldDir);
             using var cp = new CheckpointWriter(targetWorldDir);
             cp.AcquireWorldLock();
@@ -232,7 +232,7 @@ namespace SailwindCoop.Sync
             if (catalogVerified)
                 WorldContentStarterBeltLedger.ValidateSoloContent(catalog, trustedLocal.modData,
                     trustedLocal.savedPrefabs?.Where(p => p != null).Select(p => p.prefabIndex));
-            var fleet = RequireFleetIdentity(trustedLocal, catalogVerified); // before reserving the private staging directory
+            var fleet = ReadFleetLayout(trustedLocal, catalogVerified); // before reserving the private staging directory
             var cfg = new ServerConfig
             {
                 WorldId = worldId.ToString("N"), WorldDirectory = ".", WorldName = worldName,
@@ -366,7 +366,7 @@ namespace SailwindCoop.Sync
                 "catalog item count changed");
         }
 
-        private static VanillaSaveImporter.FleetLayout RequireFleetIdentity(SaveContainer source, bool catalogVerified = false)
+        private static VanillaSaveImporter.FleetLayout ReadFleetLayout(SaveContainer source, bool catalogVerified = false)
         {
             if (!catalogVerified)
             {
@@ -374,11 +374,17 @@ namespace SailwindCoop.Sync
                     source.savedPrefabs?.Where(p => p != null).Select(p => p.prefabIndex));
                 if (starterError != null) throw new InvalidDataException(starterError);
             }
-            string error = VanillaSaveImporter.ReadFleet(source.savedObjects,
+            var fleet = ReadFleet(source);
+            if (fleet.Warning != null) Plugin.Logger?.LogWarning("[WorldPack] " + fleet.Warning);
+            return fleet;
+        }
+
+        internal static VanillaSaveImporter.FleetLayout ReadFleet(SaveContainer source)
+        {
+            VanillaSaveImporter.ReadFleet(source.savedObjects,
                 o => new VanillaSaveImporter.FleetScene(o.sceneIndex, o.position, o.extraSetting, o.customization != null,
                     VanillaSaveImporter.HasTexture(o.texture, o.textures), o.extraValue, o.extraValue1), source.savedPrefabs,
-                p => p.crateId <= 0 && (p.inventorySlot < 0 || p.inventorySlot >= 100) ? p.itemParentObject : 0, out var fleet);
-            if (error != null) throw new InvalidDataException(error);
+                p => p.crateId <= 0 && (p.inventorySlot < 0 || p.inventorySlot >= 100) ? p.itemParentObject : 0, out var fleet, LiveFleetSlots.Current);
             return fleet;
         }
 

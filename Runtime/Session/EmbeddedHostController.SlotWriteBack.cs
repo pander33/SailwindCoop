@@ -82,6 +82,8 @@ namespace SailwindCoop.Runtime
             {
                 Stage = () =>
                 {
+                    // A continued world was imported in an earlier game run, so list its scene now.
+                    LiveFleetSlots.Capture();
                     LiveSceneExportOverlay scene = captureScene?.Invoke();
                     OwnerExportSource source = capture();
                     if (HostCrewRecord.Read(source.World)?.OwnerPlayerId != source.Owner)

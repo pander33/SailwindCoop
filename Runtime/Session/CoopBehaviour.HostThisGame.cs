@@ -531,6 +531,7 @@ namespace SailwindCoop.Runtime
             public void Save(Func<bool> saved, Action title, Action<string> failed)
             {
                 _beforeSaveFrame = HostThisGameSourcePose.CaptureNativeFrame();
+                LiveFleetSlots.Capture();
                 _coop.SaveOwnWorldForHosting(saved, BeforeUnload, title, failed);
             }
 

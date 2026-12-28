@@ -238,7 +238,8 @@ namespace SailwindCoop.Sync
                     : __instance.transform.position;
                 ShipyardSync.Instance?.RequestDedicatedPurchase(
                     (ushort)so.sceneIndex,
-                    __instance.region != null ? (byte)__instance.region.portRegion : (byte)0,
+                    __instance.isHouse ? VesselPurchaseOrHouseRequestMsg.HouseRegion
+                        : __instance.region != null ? (byte)__instance.region.portRegion : (byte)0,
                     __instance.price,
                     realPos,
                     __instance.transform.rotation);

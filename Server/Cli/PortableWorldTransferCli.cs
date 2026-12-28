@@ -96,8 +96,10 @@ namespace SailwindCoop.Server
                 throw new InvalidDataException("World exceeds transfer limits.");
             var ships = db.Vessels.Values.Where(v => v != null && !v.IsStored &&
                 (owner != null ? owner.IncludeVessel(v) : !v.PrivateControls && !v.IsDynamicClone) &&
-                string.IsNullOrEmpty(v.ModRig) && VesselCatalogService.Default.TryGetVessel(v.PrefabIndex, out var hull) &&
-                !hull.IsHouse).OrderBy(v => v.BoatIndex).ToArray();
+                string.IsNullOrEmpty(v.ModRig) &&
+                // The reader needs a scene number. Old records can lack one.
+                v.PrefabIndex > 0 && v.PrefabIndex < WorldDatabase.FirstClonedBoatIndex &&
+                (!VesselCatalogService.Default.TryGetVessel(v.PrefabIndex, out var hull) || !hull.IsHouse)).OrderBy(v => v.BoatIndex).ToArray();
             if (ships.Any(v => (v.Moorings?.Count ?? 0) > 256 || (v.Sails?.Length ?? 0) > 256 ||
                 (v.PartLayout?.Length ?? 0) > 256 || (v.HullColors?.Length ?? 0) > 256) ||
                 db.Markets.Values.Any(m => m.Goods.Count > 1024))

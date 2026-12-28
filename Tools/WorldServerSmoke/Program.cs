@@ -1097,6 +1097,10 @@ internal static partial class Program
                 () => TestServiceArchitectureAndPluginApiV4(tempRoot));
             Test("Extracted domain engines: MarketPriceModifierRegistry, ItemAccessPolicyEngine, and WalFactsCodec",
                 TestExtractedDomainEngines);
+            Test("Legacy cloned ship slots move above 10000 with every saved link",
+                () => TestLegacyCloneSlotsMove(tempRoot));
+            Test("Modded ships: ships, launch boats, ropes and anchors never stop an import", TestModdedFleetImports);
+            Test("Modded ships: a ship outside the catalogue can be bought", TestUnlistedShipSale);
             RunHostThisGameTests(tempRoot);
         }
         finally
@@ -1794,21 +1798,21 @@ internal static partial class Program
         var id = Guid.NewGuid();
         var owner = Guid.NewGuid();
         var request = new Dictionary<string, object> { ["mode"] = "preview", ["action"] = "quarantine",
-            ["id"] = id.ToString("N"), ["note"] = "test", ["operationId"] = Guid.NewGuid().ToString("N"), ["confirm"] = "1111" };
+            ["id"] = id.ToString("N"), ["note"] = "test", ["operationId"] = Guid.NewGuid().ToString("N"), ["confirm"] = "11110" };
         try
         {
             var db = host.Database;
             db.GetOrCreatePlayer(owner, "Owner", "");
-            db.Vessels[id] = new VesselRecord { VesselId = id, BoatIndex = 1111, PrefabIndex = 10,
+            db.Vessels[id] = new VesselRecord { VesselId = id, BoatIndex = 11110, PrefabIndex = 10,
                 OriginalOwnerPlayerId = owner, WaterLevel = 0.6f, HullDamage = 0.5f };
-            db.VesselByBoatIndex[1111] = id;
+            db.VesselByBoatIndex[11110] = id;
             var other = Guid.NewGuid();
             db.Vessels[other] = new VesselRecord { VesselId = other, BoatIndex = 1112, PrefabIndex = 10 };
             db.VesselByBoatIndex[1112] = other;
             var passenger = db.GetOrCreatePlayer(Guid.NewGuid(), "Passenger", "");
             passenger.SupportKind = SupportAnchorKind.Vessel;
             passenger.SupportVesselId = other;
-            passenger.SupportBoatIndex = 1111;
+            passenger.SupportBoatIndex = 11110;
             var conflict = host.RunVesselAdmin(request);
             Assert(((string[])conflict["blocked"]).Contains("support") && ((List<string>)conflict["offline"]).Count == 0,
                 "conflicting index must not move unrelated passenger");
@@ -1818,12 +1822,12 @@ internal static partial class Program
             passenger.SupportVesselId = other;
             var byIndex = db.GetOrCreatePlayer(Guid.NewGuid(), "Index", "");
             byIndex.SupportKind = SupportAnchorKind.Vessel;
-            byIndex.SupportBoatIndex = 1111;
+            byIndex.SupportBoatIndex = 11110;
             var byId = db.GetOrCreatePlayer(Guid.NewGuid(), "Guid", "");
             byId.SupportKind = SupportAnchorKind.Vessel;
             byId.SupportVesselId = id;
             var dock = new MooringLinkDto { TargetDockId = 25 };
-            var incoming = new MooringLinkDto { IsVesselTarget = true, TargetBoatIndex = 1111 };
+            var incoming = new MooringLinkDto { IsVesselTarget = true, TargetBoatIndex = 11110 };
             db.Vessels[id].Moorings.Add(dock);
             db.Vessels[other].Moorings.Add(incoming);
             foreach (var change in new Action[] { () => dock.TargetDockId = 51, () => incoming.SpringLength = 9,
@@ -1919,7 +1923,7 @@ internal static partial class Program
         var wire = new NetDataWriter();
         spawns[2].Serialize(wire);
         var child = (SpawnObjectMsg)Protocol.ReadBody(MsgType.SpawnObject, new NetDataReader(wire.CopyData()));
-        Assert(child.IsSnapshot && child.IsBaselineItem && child.BoatIndex == 1111 && child.CrateId == 902 &&
+        Assert(child.IsSnapshot && child.IsBaselineItem && child.BoatIndex == 11110 && child.CrateId == 902 &&
             child.Extras.SequenceEqual(new float[] { 1, 2, 3, 4, 5 }) && child.CargoPort == 5 && child.Revision == 42 && child.Pos.z == 3, "lost nested state on wire");
     }
 
@@ -9363,6 +9367,45 @@ internal static partial class Program
                 Assert(prA.Currencies[3] == aliceGoldBeforeBuy - 75, "PurchaseCloneVessel must deduct 75 Gold");
                 Assert(host.Database.TryGetVesselByBoatIndex(cloneBoatIdx, out VesselRecord cloneVr) && cloneVr.PurchasePriceGold == 75,
                     "Purchased vessel record missing or PurchasePriceGold mismatch");
+
+                // A mod's ship is in no catalogue: its seller names the price.
+                cA.Send(new VesselPurchaseOrHouseRequestMsg
+                {
+                    SceneIndex = 300,
+                    ExpectedPrice = 340,
+                    SpawnPos = new Vector3(-43634.7f, 0f, -44085.9f),
+                    SpawnRot = Quaternion.identity,
+                    ClientRequestId = 110u,
+                });
+                PumpUntilAll(() => cA.ReceivedLifecycles.Any(m =>
+                    m.Kind == VesselLifecycleStateMsg.KindSpawnedPurchasedClone && m.RequestId == 110u), 5000, host, cA, cB);
+                VesselLifecycleStateMsg moddedMsg = cA.ReceivedLifecycles.First(m => m.RequestId == 110u);
+                Assert(moddedMsg.Succeeded && host.Database.TryGetVesselByBoatIndex(moddedMsg.BoatIndex, out VesselRecord moddedVr) &&
+                    moddedVr.PrefabIndex == 300 && moddedVr.PurchasePriceGold == 340 && prA.Currencies[3] == aliceGoldBeforeBuy - 75 - 340,
+                    "A modded ship was refused or sold at another price: " + moddedMsg.ErrorReason);
+                // A mod may give a ship away.
+                cA.Send(new VesselPurchaseOrHouseRequestMsg
+                {
+                    SceneIndex = 1317,
+                    SpawnPos = new Vector3(-43634.7f, 0f, -44085.9f),
+                    SpawnRot = Quaternion.identity,
+                    ClientRequestId = 112u,
+                });
+                PumpUntilAll(() => cA.ReceivedLifecycles.Any(m => m.RequestId == 112u), 5000, host, cA, cB);
+                Assert(cA.ReceivedLifecycles.First(m => m.RequestId == 112u).Succeeded &&
+                    prA.Currencies[3] == aliceGoldBeforeBuy - 75 - 340, "A free modded ship was refused or charged");
+                // A mod's house must not become a ship, whatever it costs.
+                cA.Send(new VesselPurchaseOrHouseRequestMsg
+                {
+                    SceneIndex = 640,
+                    Region = VesselPurchaseOrHouseRequestMsg.HouseRegion,
+                    ExpectedPrice = 10,
+                    SpawnPos = new Vector3(-43634.7f, 0f, -44085.9f),
+                    SpawnRot = Quaternion.identity,
+                    ClientRequestId = 111u,
+                });
+                PumpUntilAll(() => cA.ReceivedLifecycles.Any(m => m.RequestId == 111u), 5000, host, cA, cB);
+                Assert(!cA.ReceivedLifecycles.First(m => m.RequestId == 111u).Succeeded, "An unlisted house was sold as a ship");
 
                 // Apply shipyard refit on cloned vessel.
                 var refit1 = new RefitStateMsg

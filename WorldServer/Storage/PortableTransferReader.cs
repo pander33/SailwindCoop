@@ -138,8 +138,8 @@ namespace SailwindCoop.WorldServer
             Next("BoatIndex"); v.BoatIndex = (ushort)Int(1, HasOwner ? 65400 : WorldDatabase.FirstClonedBoatIndex - 1);
             Next("PrefabIndex"); v.PrefabIndex = Int(1, WorldDatabase.FirstClonedBoatIndex - 1);
             Require(HasOwner || !v.IsDynamicClone, "A cloned vessel in a world-only transfer.");
-            Require(VesselCatalogService.Default.TryGetVessel(v.PrefabIndex, out var hull)
-                && !hull.IsHouse, "Unknown or non-native vessel scene.");
+            // A ship that only a mod lists stays a ship.
+            Require(!VesselCatalogService.Default.TryGetVessel(v.PrefabIndex, out var hull) || !hull.IsHouse, "A house is not a vessel.");
             Next("realPosition"); v.RealPos = Point();
             Next("orientation"); v.Rot = Rotation();
             Next("AnchorSet"); v.AnchorSet = Bool();

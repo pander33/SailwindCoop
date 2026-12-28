@@ -214,6 +214,27 @@ internal static partial class Program
                 (bool)f.Get(o, "extraSetting")), "the house is still owned");
         });
 
+        Case("an object that the import left out stays in the slot", f =>
+        {
+            Type live = f.Plugin.GetType("SailwindCoop.Sync.LiveFleetSlots", true);
+            FieldInfo known = live.GetField("_slots", AnyMember);
+            object before = known.GetValue(null);
+            Type slot = f.Plugin.GetType("SailwindCoop.WorldServer.VanillaSaveImporter+FleetSlot", true);
+            var slots = (IDictionary)Activator.CreateInstance(known.FieldType);
+            slots[640] = slot.GetField("Other", AnyMember).GetValue(null); // a mod's house
+            slots[651] = slot.GetMethod("Rope", AnyMember).Invoke(null, new object[] { 650, 0 }); // a rope without its ship
+            known.SetValue(null, slots);
+            try
+            {
+                f.AddSlotObjects(640, 651);
+                Assert(f.Stop(out string error), "stop: " + error);
+                var scenes = ((IEnumerable)f.Get(f.ReadSlot(), "savedObjects")).Cast<object>()
+                    .Where(o => (bool)f.Get(o, "extraSetting")).Select(o => (int)f.Get(o, "sceneIndex")).OrderBy(i => i).ToArray();
+                Assert(scenes.SequenceEqual(new[] { 20, 640 }), "the house stays, the rope does not: " + string.Join(",", scenes));
+            }
+            finally { known.SetValue(null, before); }
+        });
+
         Case("a world without a host crew is never written into a slot", f =>
         {
             f.Sidecars.Remove("host_crew");
@@ -514,6 +535,27 @@ internal static partial class Program
                 Assert((bool)Invoke(economy, "TryFundDiceEscrow", _escrow, (byte)0, 10, new[] { Owner, Guest }, now), "fund a round");
             }
             else Invoke(economy, "RecoverDiceEscrows", true, now);
+        }
+
+        internal Assembly Plugin => _plugin;
+
+        internal void AddSlotObjects(params int[] scenes)
+        {
+            object save = ReadSlot();
+            var rows = (IList)Get(save, "savedObjects");
+            foreach (int scene in scenes)
+            {
+                object row = FormatterServices.GetUninitializedObject(rows.GetType().GetGenericArguments()[0]);
+                Set(row, "sceneIndex", scene);
+                Set(row, "extraSetting", true);
+                rows.Add(row);
+            }
+            using (var stream = new MemoryStream())
+            {
+                new BinaryFormatter().Serialize(stream, save);
+                File.WriteAllBytes(Slot, stream.ToArray());
+            }
+            SourceDigest = Digest(File.ReadAllBytes(Slot));
         }
 
         internal object ReadSlot()

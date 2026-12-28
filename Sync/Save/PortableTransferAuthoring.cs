@@ -174,7 +174,8 @@ namespace SailwindCoop.Sync
             {
                 int scene = ship.PrefabIndex;
                 Require(scene < registry.Length && registry[scene] != null && registry[scene].sceneIndex == scene &&
-                    registry[scene].customization != null, "Missing native hull #" + scene);
+                    (registry[scene].customization != null || registry[scene].GetComponent<Crest.BoatProbes>() != null),
+                    "Missing native hull #" + scene);
                 Require(!ship.AnchorSet && ship.AnchorLength == 0, "Anchor position unavailable for hull #" + scene);
                 var hull = registry[scene];
                 var customization = Customization(hull.customization, ship, prefabs);
@@ -236,6 +237,7 @@ namespace SailwindCoop.Sync
         {
             if (!ship.HasCustomRig && ship.Sails.Length == 0 && ship.PartLayout.Length == 0 && ship.HullColors.Length == 0)
                 return null; // No explicit rig: leave the vanilla hull's factory installation intact.
+            Require(hull != null, "Hull #" + ship.PrefabIndex + " cannot be customized in this game.");
             Require(ship.HasCustomRig || ship.Sails.Length > 0, "No confirmed sail layout for customized hull #" + ship.PrefabIndex);
             Require(ship.Sails.Length <= VesselManifestDto.MaxSails,
                 "Too many sails to verify a lossless native copy of hull #" + ship.PrefabIndex + ".");

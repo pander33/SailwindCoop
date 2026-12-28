@@ -9,6 +9,7 @@ namespace SailwindCoop.WorldServer
     internal sealed class RawSaveWorldImport
     {
         private readonly byte[] _save;
+        internal string FleetWarning { get; private set; }
 
         private RawSaveWorldImport(byte[] save) => _save = save;
 
@@ -27,6 +28,7 @@ namespace SailwindCoop.WorldServer
         {
             if (!VanillaSaveImporter.TryImportToDatabase(_save, worldId, out var db, out var parsed, out string error))
                 throw new InvalidDataException("The save cannot be imported: " + error);
+            FleetWarning = parsed.FleetWarning;
             db.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);
             db.WorldEpoch = 1UL;
             // Newcomers start at the regional dock, not where the source player stood.

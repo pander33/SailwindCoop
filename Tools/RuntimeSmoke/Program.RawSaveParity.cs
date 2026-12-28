@@ -126,10 +126,14 @@ internal static partial class Program
                 "both own ropes survive and the lowered one returns to dock height");
         }
 
-        // An object with a real texture on a gear ID is still an unknown hull.
+        // An object with a real texture on a gear ID is no rope: it is left out and stops nothing.
         Add(12, 101f, 0f, 3f, 2f, textures: new[] { new byte[] { 1 } });
         import[0] = bytes(source);
-        Assert(!(bool)plugin.GetType("SailwindCoop.WorldServer.VanillaSaveImporter", true).GetMethod("TryImportToDatabase")
-            .Invoke(null, import), "an unknown textured object is still refused");
+        Assert((bool)plugin.GetType("SailwindCoop.WorldServer.VanillaSaveImporter", true).GetMethod("TryImportToDatabase")
+            .Invoke(null, import), "an unknown textured object stopped the import: " + import[4]);
+        vessels = (IDictionary)import[2].GetType().GetField("Vessels").GetValue(import[2]);
+        Assert(vessels.Count == 1 && vessels.Values.Cast<object>().All(v =>
+            ((IEnumerable)v.GetType().GetField("Moorings").GetValue(v)).Cast<object>().Count() == 2),
+            "an unknown textured object became a hull or a rope");
     }
 }

@@ -502,6 +502,7 @@ namespace SailwindCoop.WorldServer
                             : Config.UseRealStarterWorld
                             ? WorldDatabase.CreateStarterWorld(Config.WorldId, Config.StartRegion)
                             : WorldDatabase.CreateDefault(Config.WorldId);
+                        if (saveImport?.FleetWarning != null) EmitLog("[SaveImport] " + saveImport.FleetWarning);
                         if (durable && saveImport == null)
                             Database.InitializeDurableCommandWorld(required);
 #if EMBEDDED_OWNER_UNITY_QA
@@ -571,6 +572,10 @@ namespace SailwindCoop.WorldServer
                 if (ownedContinue) Config.RevalidateStartupConfig?.Invoke();
                 publishStartupConfig?.Invoke(Database.WorldId);
                 if (ownedContinue) Checkpoints.VerifySoloWriterProofForStartup(Database);
+                // After the replay, because the WAL can hold a clone that no checkpoint has yet.
+                // The files on disk are still unchanged here.
+                if (profileBaseline != null && !needsCheckpointUpgrade && !offlineMaintenanceMode && LegacyCloneSlots.CanMove(Database))
+                    WorldStorageService.BackupBeforeUpgrade(_worldDir, profileBaseline, "clone-slots");
                 bool fence = profileBaseline != null && (profileBaseline.VerifiedPro6 ||
                     System.Linq.Enumerable.Any(Database.Players.Values, p => p.HasPrivateMissionState));
                 // Offline apply/reset use the same path. Preserve the unchanged
@@ -700,6 +705,19 @@ namespace SailwindCoop.WorldServer
                     if (WriteAndPruneCheckpoint(adminBaseline: true) == null)
                         throw new InvalidOperationException("Could not save the Signal Flares consumables world requirement.");
                     EmitLog("[Mods] Synchronized Signal Flares consumables pin with server mod requirements.");
+                }
+
+                if (!offlineMaintenanceMode)
+                {
+                    var movedSlots = LegacyCloneSlots.Move(Database);
+                    if (movedSlots.Count > 0)
+                    {
+                        ModCompat.MoveBoatSlots(movedSlots);
+                        if (WriteAndPruneCheckpoint(adminBaseline: true) == null)
+                            throw new IOException("Could not save the new slots of the cloned ships.");
+                        EmitLog("[Boats] Moved cloned ships out of the slots ship mods use: " +
+                            string.Join(", ", System.Linq.Enumerable.Select(movedSlots, p => p.Key + " -> " + p.Value)));
+                    }
                 }
 
                 RestoreAtomicMissionOpenFences();

@@ -226,6 +226,9 @@ namespace SailwindCoop.Net
 
     public sealed class VesselPurchaseOrHouseRequestMsg : INetMessage
     {
+        // Region of a house. The server's catalogue does not list the houses of mods, so the buyer names them.
+        public const byte HouseRegion = byte.MaxValue;
+
         public ushort SceneIndex;
         public byte Region;
         public int ExpectedPrice;

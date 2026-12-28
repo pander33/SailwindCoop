@@ -213,7 +213,7 @@ internal static partial class Program
         ClientIdentity[] id = Enumerable.Range(0, 4).Select(_ => IdentityCrypto.GenerateIdentity()).ToArray();
         Vector3 west = new Vector3(400f, 0f, 0f), east = new Vector3(100000f, 0f, 0f), side = new Vector3(20f, 0f, 0f);
         Guid westHull = Guid.NewGuid(), eastHull = Guid.NewGuid();
-        const ushort westBoat = 1210, eastBoat = 1211;
+        const ushort westBoat = 12100, eastBoat = 12110;
         const string name = "v5-counters";
         var open = new List<SamplePlayer>();
 

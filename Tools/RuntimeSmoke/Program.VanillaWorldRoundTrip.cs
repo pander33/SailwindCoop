@@ -764,11 +764,11 @@ internal static partial class Program
                 CheckRopes(ReadPack(target), expected);
             }
 
-            // The fifth offset is not a stock mooring, even beside a real native hull.
+            // The fifth offset is not a stock mooring, even beside a real native hull: it is left out.
             AddEntry(15, null, true);
             object[] fifth = { Bytes(anchorSave), "fifth-mooring", null, null, null };
-            Assert(!(bool)importer.Invoke(null, fifth) && ((string)fifth[4]).Contains("15"),
-                "No fifth native mooring exists in the surveyed 1.0.6 Dhow.");
+            Assert((bool)importer.Invoke(null, fifth), "An unknown object beside a native hull stopped the import: " + fifth[4]);
+            CheckRopes(fifth[2], new ushort[] { 10, 20, 611 });
             list.RemoveAt(0);
 
             // An old nonzero dock slot with no saved length is a rope, never an anchor.
@@ -783,9 +783,8 @@ internal static partial class Program
                 (float)moorings[0].GetType().GetField("SpringLength").GetValue(moorings[0]) == 8f * 1.05f,
                 "Nonzero legacy dock was assigned to the anchor or lost its geometry fallback.");
 
-            // extraSetting on a factory hull from an unregistered content mod is
-            // indistinguishable from an active scene prop. Never "succeed" and
-            // place its cargo on shore; only the vessel catalogue or a rig identifies it.
+            // extraSetting on a factory hull from an unregistered content mod looks like an active scene
+            // prop. Its cargo proves the ship; without cargo it is left out. It never stops the import.
             object uncertain = MakeSave(data, initialFx);
             var untypedRows = (System.Collections.IList)Activator.CreateInstance(objects.FieldType);
             object unknownHull = ObjectEntry(611, null);
@@ -834,35 +833,27 @@ internal static partial class Program
                 if (cargoOnUnknown) cargo.Add(Cargo(7401, 611));
                 else cargo.RemoveAt(cargo.Count - 1);
                 byte[] originalFleet = Bytes(uncertain);
-                string badName = "untyped-611-" + (parentOwned ? "owned-" : "unowned-") + (cargoOnUnknown ? "loaded" : "empty");
-                object[] attempt = { originalFleet, badName, null, null, null };
-                Assert(!(bool)importer.Invoke(null, attempt) && attempt[2] == null &&
-                    ((string)attempt[4]).Contains("611"), "NRBF importer silently lost or promoted ambiguous owned scene 611 (" + badName + ").");
-                void Refused(Action importAction, string mode)
+                string caseName = "untyped-611-" + (parentOwned ? "owned-" : "unowned-") + (cargoOnUnknown ? "loaded" : "empty");
+                void CheckUntyped(object state, string mode)
                 {
-                    bool rejected = false;
-                    try { importAction(); }
-                    catch (TargetInvocationException ex) when (ex.InnerException is InvalidDataException &&
-                        ex.InnerException.Message.Contains("611")) { rejected = true; }
-                    Assert(rejected, mode + " silently lost or promoted ambiguous scene 611.");
+                    var ids = (System.Collections.IDictionary)db.GetField("VesselByBoatIndex").GetValue(state);
+                    Assert(ids.Contains((ushort)611) == cargoOnUnknown && ids.Contains((ushort)610) == parentOwned &&
+                        ids.Count == (cargoOnUnknown ? 1 : 0) + (parentOwned ? 1 : 0), mode + " imported wrong hulls (" + caseName + ").");
+                    if (!cargoOnUnknown) return;
+                    object box = ((System.Collections.IDictionary)db.GetField("Items").GetValue(state))[7401u];
+                    Assert((Guid)box.GetType().GetField("VesselId").GetValue(box) == (Guid)ids[(ushort)611],
+                        mode + " put the cargo of an unlisted ship on shore.");
                 }
-                string direct = Path.Combine(tempRoot, badName + "-direct"), fresh = Path.Combine(tempRoot, badName + "-fresh");
-                Refused(() => pack.GetMethod("ExportSaveContainerToWorldDirectory").Invoke(null,
-                    new[] { uncertain, originalFleet, direct, badName, (object)player }), "Direct export");
-                int publishes = 0;
-                Refused(() => publish.Invoke(null, new object[] { originalFleet, fresh, badName,
-                    (Func<bool>)(() => { publishes++; return true; }) }), "World Pack");
-                string privateStage = Path.Combine(tempRoot, badName + "-private");
-                int reserves = 0;
-                Type ownerPin = plugin.GetType("SailwindCoop.WorldServer.EmbeddedLocalOwnerPin", true);
-                object pin = Activator.CreateInstance(ownerPin, BindingFlags.NonPublic | BindingFlags.Instance, null,
-                    new object[] { privateStage, player, new string('1', 64), false }, null);
-                Refused(() => pack.GetMethod("StageVerifiedPrivateSolo", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null,
-                    new object[] { uncertain, originalFleet, privateStage, Guid.NewGuid(), badName, pin,
-                        (Action)(() => reserves++), null }), "From Solo private stage");
-                Assert(publishes == 0 && reserves == 0 && !Directory.Exists(direct) && !Directory.Exists(fresh) &&
-                    !Directory.Exists(privateStage) && Directory.GetFileSystemEntries(tempRoot, "." + badName + "-fresh-staging-*").Length == 0 &&
-                    Bytes(uncertain).SequenceEqual(originalFleet), "Ambiguous import wrote/reserved before refusal or changed the source.");
+                object[] attempt = { originalFleet, caseName, null, null, null };
+                Assert((bool)importer.Invoke(null, attempt), "NRBF importer refused an unlisted ship (" + caseName + "): " + attempt[4]);
+                CheckUntyped(attempt[2], "NRBF importer");
+                string direct = Path.Combine(tempRoot, caseName + "-direct"), fresh = Path.Combine(tempRoot, caseName + "-fresh");
+                pack.GetMethod("ExportSaveContainerToWorldDirectory").Invoke(null,
+                    new[] { uncertain, originalFleet, direct, caseName, (object)player });
+                CheckUntyped(ReadPack(direct), "Direct export");
+                publish.Invoke(null, new object[] { originalFleet, fresh, caseName, (Func<bool>)(() => true) });
+                CheckUntyped(ReadPack(fresh), "World Pack");
+                Assert(Bytes(uncertain).SequenceEqual(originalFleet), "The import changed the source save.");
             }
 
             // An author-registered factory boat needs no customization payload.
@@ -898,18 +889,10 @@ internal static partial class Program
             {
                 if (catalogueOverride) Register(252); // even an explicit price/name is not per-row proof
                 if (haveCargo) cargo.Add(Cargo(7404, 252));
-                byte[] collision = Bytes(uncertain);
-                object[] ambiguous252 = { collision, "legacy-hull-or-storm", null, null, null };
-                Assert(!(bool)importer.Invoke(null, ambiguous252) && ambiguous252[2] == null &&
-                    ((string)ambiguous252[4]).Contains("252"), "A legacy Cutter carrying cargo was silently interpreted as a storm.");
-                string collidedTarget = Path.Combine(tempRoot, "legacy-hull-or-storm");
-                bool collisionRefused = false;
-                try { publish.Invoke(null, new object[] { collision, collidedTarget, "Ambiguous Cutter", (Func<bool>)(() => true) }); }
-                catch (TargetInvocationException ex) when (ex.InnerException is InvalidDataException && ex.InnerException.Message.Contains("252"))
-                { collisionRefused = true; }
-                Assert(collisionRefused && !Directory.Exists(collidedTarget) &&
-                    Directory.GetFileSystemEntries(tempRoot, ".legacy-hull-or-storm-staging-*").Length == 0,
-                    "Ambiguous Cutter publication mutated a target.");
+                object[] shared252 = { Bytes(uncertain), "legacy-hull-or-storm", null, null, null };
+                Assert((bool)importer.Invoke(null, shared252), "An active wandering storm stopped the import: " + shared252[4]);
+                Assert(((System.Collections.IDictionary)db.GetField("VesselByBoatIndex").GetValue(shared252[2])).Contains((ushort)252) == haveCargo,
+                    "Scene 252 is a Cutter only when it carries cargo or a rig.");
                 if (haveCargo) cargo.RemoveAt(cargo.Count - 1);
             }
 
@@ -922,7 +905,9 @@ internal static partial class Program
 
             Register(11);
             object[] pricedRope = { Bytes(anchorSave), "catalogue-vs-real-rope", null, null, null };
-            Assert(!(bool)importer.Invoke(null, pricedRope) && ((string)pricedRope[4]).Contains("11"),
+            Assert((bool)importer.Invoke(null, pricedRope), "A catalogue entry on a rope slot stopped the import: " + pricedRope[4]);
+            var pricedIds = (System.Collections.IDictionary)db.GetField("VesselByBoatIndex").GetValue(pricedRope[2]);
+            Assert(!pricedIds.Contains((ushort)11) && pricedIds.Contains((ushort)10),
                 "A catalogue-only hull identity silently promoted a real native Dhow mooring.");
         });
     }

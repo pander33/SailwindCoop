@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using SailwindCoop.Sync;
@@ -252,17 +253,39 @@ namespace SailwindCoop.WorldServer
             try { _log?.Invoke(line); } catch { }
         }
 
-        internal static void BackupBeforeUpgrade(string world, GenerationManifest expected)
+        // The checkpoint is named by its manifest; the operations after it are only in the journal files.
+        private static string StoredStateKey(string world, GenerationManifest checkpoint)
+        {
+            var state = new StringBuilder(checkpoint.DurableFingerprint());
+            string journal = Path.Combine(world, "operations");
+            if (Directory.Exists(journal))
+                foreach (string file in Directory.GetFiles(journal).OrderBy(f => f, StringComparer.Ordinal))
+                    using (var stream = File.OpenRead(file))
+                    using (var hash = SHA256.Create())
+                        state.Append('\n').Append(Path.GetFileName(file)).Append(' ').Append(IdentityCrypto.ToHex(hash.ComputeHash(stream)));
+            return CheckpointWriter.ComputeSha256Hex(Encoding.UTF8.GetBytes(state.ToString())).Substring(0, 32);
+        }
+
+        internal static void BackupBeforeUpgrade(string world, GenerationManifest expected, string reason = null)
         {
             string source = Path.GetFullPath(world).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             string parent = Path.GetDirectoryName(source);
             if (string.IsNullOrEmpty(parent))
                 throw new IOException("Cannot create pre-upgrade backup beside the world root.");
-            string name = Path.GetFileName(source) + ".before-v" +
-                WorldDatabase.CurrentSchemaVersion.ToString(System.Globalization.CultureInfo.InvariantCulture) + "-" +
-                Guid.NewGuid().ToString("N");
-            string target = Path.Combine(CheckpointWriter.UpgradeBackupParent(source), name);
+            string name = Path.GetFileName(source) + ".before-" + (reason ?? "v" +
+                WorldDatabase.CurrentSchemaVersion.ToString(System.Globalization.CultureInfo.InvariantCulture)) + "-";
+            string unique = Guid.NewGuid().ToString("N");
+            string target = Path.Combine(CheckpointWriter.UpgradeBackupParent(source), name + unique);
             string staging = target + ".partial";
+            if (reason != null)
+            {
+                // A start that fails later runs again and again: copy each state of the world once.
+                string known = Path.Combine(Path.GetDirectoryName(target), name + StoredStateKey(source, expected));
+                if (!Directory.Exists(known)) target = known;
+                else if (CheckpointWriter.TryLoadLatestValidReadOnly(known, out _, out _, out var copied) &&
+                    copied.DurableFingerprint() == expected.DurableFingerprint() &&
+                    StoredStateKey(known, expected) == StoredStateKey(source, expected)) return;
+            }
             string[] rootFiles = { "current.manifest", "current.manifest.bak", "previous.manifest", "previous.manifest.bak", "template.save", CheckpointWriter.Pro6TemplateName };
             Directory.CreateDirectory(staging);
 

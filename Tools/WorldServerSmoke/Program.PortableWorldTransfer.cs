@@ -25,6 +25,8 @@ internal static partial class Program
             TargetRealPos = new Vector3(17, 0, 7), SpringLength = 8.5f });
         nativeHull.Moorings.Add(new MooringLinkDto { IsActive = true, MooringIndex = 2, TargetDockId = -1,
             TargetRealPos = new Vector3(17, 0, 8), SpringLength = 3.5f });
+        db.AddStarterVessel(300, new Vector3(60, 0, 7)); // a ship mod's hull, in no catalogue
+        db.AddStarterVessel(0, new Vector3(70, 0, 7)); // an old record without a scene number stays out of the file
         // Duplicates of a native scene never belong in a world-only handoff, whichever range they came from.
         foreach (ushort cloneSlot in new ushort[] { 1010, 10000 })
         {
@@ -98,9 +100,9 @@ internal static partial class Program
         }
         var transfer = PortableTransferReader.Parse(File.ReadAllBytes(output));
         Assert(transfer.ThroughOperationId == 1 && transfer.Bootstrap.Items.Single().ItemId == 11 &&
-            transfer.Bootstrap.Vessels.Single().PrefabIndex == 10 && transfer.Rates.Length == 4 &&
-            transfer.Bootstrap.Player.Currencies.All(c => c == 0), "Unity typed handoff must not inherit profiles.");
-        var docks = transfer.Bootstrap.Vessels.Single().Moorings;
+            transfer.Bootstrap.Vessels.Select(v => (int)v.PrefabIndex).SequenceEqual(new[] { 101, 10, 300 }) && transfer.Rates.Length == 4 &&
+            transfer.Bootstrap.Player.Currencies.All(c => c == 0), "Unity typed handoff must not inherit profiles: " + string.Join(",", transfer.Bootstrap.Vessels.Select(v => v.BoatIndex + "=" + v.PrefabIndex)));
+        var docks = transfer.Bootstrap.Vessels.Single(v => v.PrefabIndex == 10).Moorings;
         Assert(docks.Select(d => d.TargetDockId).SequenceEqual(new[] { west, east, -1 }) &&
             docks.Select(d => d.SpringLength).SequenceEqual(new[] { 6.25f, 8.5f, 3.5f }) &&
             docks[0].TargetRealPos.Equals(new Vector3(14, 0, 7)) && docks[1].TargetRealPos.Equals(new Vector3(17, 0, 7)),

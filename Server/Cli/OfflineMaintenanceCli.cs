@@ -25,7 +25,8 @@ namespace SailwindCoop.Server
                 }
                 Console.WriteLine("Save=\"" + path + "\" day=" + parsed.GameDay + " time=" + parsed.TimeOfDay.ToString("F2", CultureInfo.InvariantCulture) +
                     " lastPort=" + parsed.LastVisitedPort + " objects=" + parsed.Objects.Count + " prefabs=" + parsed.Prefabs.Count);
-                string fleetWarning = VanillaSaveImporter.ReadFleet(parsed, out var fleet);
+                VanillaSaveImporter.ReadFleet(parsed, out var fleet);
+                string fleetWarning = fleet.Warning;
                 if (fleetWarning != null) Console.WriteLine("  fleet: " + fleetWarning);
                 if (parsed.HasPlayerPose)
                     Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "  player pos=({0:F1},{1:F1},{2:F1}) rot=({3:F3},{4:F3},{5:F3},{6:F3})",
@@ -76,7 +77,8 @@ namespace SailwindCoop.Server
                     return 3;
                 }
 
-                string fleetWarning = VanillaSaveImporter.ReadFleet(parsed, out var fleet);
+                VanillaSaveImporter.ReadFleet(parsed, out var fleet);
+                string fleetWarning = fleet.Warning;
                 var ownedBoats = new List<object>();
                 for (int i = 0; i < parsed.Objects.Count; i++)
                 {

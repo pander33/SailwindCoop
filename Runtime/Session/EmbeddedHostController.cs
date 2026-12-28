@@ -361,6 +361,7 @@ namespace SailwindCoop.Runtime
                     replacement.PrepareConfig(cfg);
                     if (shouldReexport)
                     {
+                        LiveFleetSlots.Capture();
                         if (forcedSource != null)
                             WorldPackExporter.ExportSaveContainerToWorldDirectoryAtEpoch(forcedSource, forcedSaveBytes,
                                 replacement.Candidate, worldName, ownerIdentity.PlayerId, epoch);

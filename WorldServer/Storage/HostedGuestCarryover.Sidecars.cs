@@ -275,7 +275,6 @@ namespace SailwindCoop.WorldServer
             return !old || w.CarriedBoats.Contains(id);
         }
 
-        // The keys come from the mods: "16/1/233/0", "boat:16/mast:1/sail:0". The boat is the first number in both.
         private static bool CopyBoatKey(Work w, BinaryReader r, BinaryWriter o, bool old)
         {
             string key = r.ReadString();
@@ -287,18 +286,12 @@ namespace SailwindCoop.WorldServer
         private static bool TryTranslateBoatKey(Work w, string key, out string translated)
         {
             translated = key;
-            int start = 0;
-            while (start < key.Length && !IsDigit(key[start])) start++;
-            int end = start;
-            while (end < key.Length && IsDigit(key[end])) end++;
-            if (end == start || start > 0 && ":_#(|/ ".IndexOf(key[start - 1]) < 0 ||
-                !ushort.TryParse(key.Substring(start, end - start), out ushort old) || !w.BoatIndex.TryGetValue(old, out ushort index) ||
+            if (!ServerModCompatCoordinator.TryFindBoatNumber(key, out int start, out int end, out ushort old) ||
+                !w.BoatIndex.TryGetValue(old, out ushort index) ||
                 !w.CarriedBoats.Contains(w.Fresh.VesselByBoatIndex[index])) return false;
             translated = key.Substring(0, start) + index.ToString(System.Globalization.CultureInfo.InvariantCulture) + key.Substring(end);
             return true;
         }
-
-        private static bool IsDigit(char c) => c >= '0' && c <= '9';
 
         private static void CarryClothesline(Work w)
         {

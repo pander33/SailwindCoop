@@ -46,7 +46,9 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            if (!vesselCatalog.CanBuyShipSceneIndex(req.SceneIndex) || !IsReasonablePos(req.SpawnPos) || !IsFinite(req.SpawnRot))
+            // A catalogued ship has the server's price. Only the seller knows the price of a mod's ship.
+            bool listed = vesselCatalog.TryGetVessel(req.SceneIndex, out _);
+            if (!vesselCatalog.CanBuyShipSceneIndex(req.SceneIndex) || (!listed && req.Region == VesselPurchaseOrHouseRequestMsg.HouseRegion) || !IsReasonablePos(req.SpawnPos) || !IsFinite(req.SpawnRot))
             {
                 _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
                 {
@@ -59,7 +61,7 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            int shipPrice = vesselCatalog.GetShipGoldPrice(req.SceneIndex);
+            int shipPrice = listed ? vesselCatalog.GetShipGoldPrice(req.SceneIndex) : req.ExpectedPrice;
             if (Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.VesselActionValidatingEvent>())
             {
                 var actionEvt = new SailwindCoop.Server.Contracts.VesselActionValidatingEvent
