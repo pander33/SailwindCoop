@@ -221,7 +221,7 @@ namespace SailwindCoop.Runtime
                 if(!found&&_hasClear)
                 {
                     safe=CoordSpace.RealToLocal(_lastClearReal);
-                    found=ClearAt(safe);
+                    found=AdminBodyRecoveryGate.NearbyFreeCollisionCorrection((safe-_body.transform.position).sqrMagnitude)&&ClearAt(safe);
                 }
                 if(!found)return false;
                 ApplyClearPoint(safe);
