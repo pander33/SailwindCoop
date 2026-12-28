@@ -944,6 +944,8 @@ internal static partial class Program
             Test("Player card money give, take and receipts", () => TestPlayerWallet(tempRoot));
             Test("Player card money stale balance", () => TestPlayerWalletStale(tempRoot));
             Test("Player card money shared treasury", () => TestPlayerWalletShared(tempRoot));
+            Test("Player card money receipt capacity", () => TestPlayerWalletReceiptCapacity(tempRoot));
+            Test("Player card money wallet downgrade and legacy replay", () => TestPlayerWalletDowngradeFence(tempRoot));
             Test("Player card money after a crash", () => TestPlayerWalletRestart(tempRoot));
             Test("Player card vanilla item catalog", TestVanillaItemCatalog);
             Test("Player card item report", () => TestItemTemplateReport(tempRoot));

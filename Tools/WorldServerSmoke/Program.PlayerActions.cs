@@ -192,6 +192,154 @@ internal static partial class Program
             offline.Currencies[2] == 50, "the wallet kind is part of the confirmation");
     }
 
+    private static void TestPlayerWalletReceiptCapacity(string tempRoot)
+    {
+        string world=NewPlayableWorld(tempRoot,"wallet-receipt-capacity");
+        using var host=M5OrdinaryStartup(world).Open(new NullTransport());
+        var db=host.Database;
+        var player=AddShorePlayer(host,"Selected player",EconomyEngine.MerchantAnchor(0));
+        var crew=new CrewRecord{CrewId=Guid.NewGuid(),Name="Shared crew",IsExplicitTeam=true,UseSharedTreasury=true,LeaderPlayerId=player.PlayerId};
+        crew.MemberPlayerIds.Add(player.PlayerId);db.Crews.Add(crew.CrewId,crew);player.CrewId=crew.CrewId;crew.Treasury[1]=100;
+        int filled=0;
+        while(CheckpointWriter.HasSidecarRoom(db,2))db.Sidecars.Add("receipt-capacity-"+filled++,Array.Empty<byte>());
+        Assert(!db.Sidecars.ContainsKey(EconomyEngine.AdminReceiptHistoryKey)&&CheckpointWriter.HasSidecarRoom(db,1)&&
+            !CheckpointWriter.HasSidecarRoom(db,2),"one exact receipt sidecar slot remains");
+        var target=Money(1,7);var preview=PanelCall(host,"preview","wallet",player.PlayerId,target);
+        Assert(IsClear(preview)&&SimpleJson.GetBool(preview,"shared",false),"shared wallet has a valid preview");
+        db.Sidecars.Add("receipt-last-slot-fixture",Array.Empty<byte>());
+        ulong before=db.LastOperationId;
+        string op=NewOp(),fingerprint=(string)preview["fingerprint"];
+        Row Apply()=>PanelCall(host,"apply","wallet",player.PlayerId,target,op,fingerprint);
+        Assert(!Applied(Apply())&&crew.Treasury[1]==100&&db.LastOperationId==before&&
+            !db.Sidecars.ContainsKey(EconomyEngine.AdminReceiptHistoryKey)&&CheckpointWriter.HasSidecarRoom(db,0),
+            "an intervening sidecar reservation refuses a new money mutation before committing WAL");
+        Assert(host.WriteEmbeddedCheckpoint()!=null,"full but valid world can still checkpoint");
+        Assert(db.Sidecars.Remove("receipt-last-slot-fixture"),"release only the fixture slot");
+        preview=PanelCall(host,"preview","wallet",player.PlayerId,target);fingerprint=(string)preview["fingerprint"];
+        Assert(Applied(Apply())&&crew.Treasury[1]==107&&db.Sidecars.ContainsKey(EconomyEngine.AdminReceiptHistoryKey),
+            "new receipt uses its one available slot");
+        before=db.LastOperationId;
+        Assert(!CheckpointWriter.HasSidecarRoom(db,1)&&Applied(Apply())&&crew.Treasury[1]==107&&db.LastOperationId==before,
+            "known receipt answers repeat even when no extra sidecars fit");
+        Assert(host.Economy.CommitAdminWallet(op,fingerprint,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),player.PlayerId,1,7,out _)&&
+            crew.Treasury[1]==107&&db.LastOperationId==before,"direct reducer entry resolves prior receipt before attempting a new WAL mutation");
+        Assert(host.WriteEmbeddedCheckpoint()!=null,"receipt in reserved slot leaves save valid");
+    }
+
+    private static void TestPlayerWalletDowngradeFence(string root)
+    {
+        const DurableWorldFeatures feature=DurableWorldFeatures.AdminWalletV1;
+        var plain=DedicatedWorldProfile.RequiredFeatures;
+        var all=plain|DurableWorldLayout.Promotable|DurableWorldFeatures.AdminLabV1;
+        var stamp=DurableWorldLayout.Encode(all);
+        Assert(DurableWorldLayout.Decode(stamp)==all&&stamp.Length<=DurableWorldLayout.MaxMarkerBytes,"all wallet/admin/LAB features fit marker cap");
+        // Another concurrent implementation reserves bit 22 for group vessel movement.
+        // On integration exercise that exact full marker too, without depending on its branch.
+        if(Enum.IsDefined(typeof(DurableWorldFeatures),(DurableWorldFeatures)(1u<<22)))
+            Assert((all&(DurableWorldFeatures)(1u<<22))!=0&&stamp.Length<=256,"wallet and move fit together");
+
+        string world=NewPlayableWorld(root,"wallet-legacy64-to-fenced66");
+        Guid playerId;string legacyOp=NewOp(),legacyFingerprint;ulong oldCut;
+        using(var host=M5OrdinaryStartup(world).Open(new NullTransport()))
+        {
+            var player=AddShorePlayer(host,"Wallet recipient",EconomyEngine.MerchantAnchor(0));
+            playerId=player.PlayerId;player.Currencies[1]=100;
+            Assert(host.WriteEmbeddedCheckpoint()!=null,"legacy checkpoint before money mutation");
+            oldCut=host.Database.LastOperationId;
+            var oldPreview=PanelCall(host,"preview","wallet",playerId,Money(1,7));
+            legacyFingerprint=(string)oldPreview["fingerprint"];
+            long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            using var stream=new MemoryStream();
+            using(var w=new BinaryWriter(stream,System.Text.Encoding.UTF8,true))
+            {
+                // Exact released CrewMutation tag 11 / wallet subtype 64.
+                w.Write((byte)11);w.Write((byte)64);w.Write(legacyOp);w.Write(legacyFingerprint);w.Write(now);
+                w.Write(playerId.ToByteArray());w.Write(Guid.Empty.ToByteArray());w.Write(1);w.Write(7);
+            }
+            var legacyRecord=new WalRecord{OperationId=oldCut+1,OpKind=(ushort)WalOpKind.CrewMutation,PlayerId=playerId,UtcMs=now,Facts=stream.ToArray()};
+            Assert(WalJournal.RequiredFeatureFor(legacyRecord)==DurableWorldFeatures.None,"released unmarked64 remains readable");
+            host.Wal.Append(legacyRecord);
+            host.SimulateCrashDispose();
+        }
+        ulong newCut;string newOp=NewOp();
+        using(var host=M5OrdinaryStartup(world).Open(new NullTransport()))
+        {
+            var db=host.Database;var player=db.Players[playerId];
+            Assert(player.Currencies[1]==107&&DiskMarker(world)==plain&&
+                EconomyEngine.FindAdminReceipt(db,legacyOp)==legacyFingerprint,
+                "old unmarked wallet WAL replay and receipt survive without a retroactive marker");
+            Assert(host.WriteEmbeddedCheckpoint()!=null,"checkpoint to isolate a fenced66 crash-cut");
+            newCut=db.LastOperationId;
+            var intended=Money(1,9);var preview=PanelCall(host,"preview","wallet",playerId,intended);
+            Row Apply()=>PanelCall(host,"apply","wallet",playerId,intended,newOp,(string)preview["fingerprint"]);
+            var callback=host.Economy.FenceAdminWallet;
+            host.Economy.FenceAdminWallet=_=>throw new IOException("injected marker publication failure");
+            Assert(!Applied(Apply())&&player.Currencies[1]==107&&db.LastOperationId==newCut&&
+                host.Wal.LastOperationId==newCut&&DiskMarker(world)==plain&&
+                db.RequiredDurableFeatures==plain&&EconomyEngine.FindAdminReceipt(db,newOp)==null,
+                "failed marker write leaves money, WAL, marker and receipts untouched");
+            // If marker publication already survived, never remove it to fake a rollback.
+            host.Economy.FenceAdminWallet=state=>{callback(state);throw new IOException("after irreversible marker cut");};
+            Assert(!Applied(Apply())&&player.Currencies[1]==107&&db.LastOperationId==newCut&&
+                host.Wal.LastOperationId==newCut&&DiskMarker(world)==(plain|feature)&&
+                db.RequiredDurableFeatures==(plain|feature)&&EconomyEngine.FindAdminReceipt(db,newOp)==null,
+                "marker-only cut is legitimate but no wallet operation committed");
+            host.Economy.FenceAdminWallet=callback;
+            bool markerBeforeFrame=false;
+            host.Wal.AfterFrameFlushForTest=()=>markerBeforeFrame=(DiskMarker(world)&feature)!=0;
+            Assert(Applied(Apply())&&markerBeforeFrame&&player.Currencies[1]==116,
+                "new wallet delta is applied only once the real physical marker precedes its journal frame");
+            host.Wal.AfterFrameFlushForTest=null;
+            host.SimulateCrashDispose();
+        }
+        WalJournal.ScanReadOnly(world,newCut,out var records);
+        var walletRecords=records.Where(r=>r.Facts.Length>=2&&r.Facts[0]==11&&r.Facts[1]==66).ToArray();
+        Assert(walletRecords.Length==1&&WalJournal.RequiredFeatureFor(walletRecords[0])==feature&&
+            records.All(r=>r.Facts.Length<2||r.Facts[0]!=11||r.Facts[1]!=64),
+            "new wallet uses explicit fenced subtype66: "+string.Join(",",records.Select(r=>r.OperationId+"/"+r.OpKind+"/"+string.Join(".",r.Facts.Take(2)))));
+
+        string old=Environment.GetEnvironmentVariable("SAILWIND_WALLET_BASELINE_DLL");
+        void RefuseOldReader()
+        {
+            if(string.IsNullOrEmpty(old))return;
+            foreach(string[] command in new[]{SmokeBoot(world),new[]{"--inspect-world-json",world,"--no-pause"}})
+            {
+                var before=M4FileSnapshot(world);
+                Assert(RunOldServer(old,out string output,command)!=0,"previous binary must refuse protected wallet state: "+output);
+                Assert(string.IsNullOrEmpty(ChangedFiles(world,before)),"previous binary cannot change protected wallet files");
+            }
+        }
+        if(!string.IsNullOrEmpty(old))
+        {
+            string control=NewPlayableWorld(root,"wallet-old-reader-control");
+            Assert(RunOldServer(old,out string output,SmokeBoot(control))==0,"old reader opens exact ordinary layout: "+output);
+            RefuseOldReader();
+        }
+        else Console.WriteLine("SKIP actual old wallet reader binary: SAILWIND_WALLET_BASELINE_DLL is not set");
+        using(var host=M5OrdinaryStartup(world).Open(new NullTransport()))
+        {
+            Assert(host.Database.Players[playerId].Currencies[1]==116&&host.Database.RequiredDurableFeatures==(plain|feature)&&
+                EconomyEngine.FindAdminReceipt(host.Database,newOp)!=null,"fenced wallet crash replay restores exact money and result");
+            Assert(host.WriteEmbeddedCheckpoint()!=null,"new checkpoint retains fenced feature");
+            host.SimulateCrashDispose();
+        }
+        RefuseOldReader();
+
+        string unmarked=NewPlayableWorld(root,"wallet-unmarked-new-record");
+        CheckpointWriter.TryLoadLatestValidReadOnly(unmarked,out _,out _,out var cut);
+        using(var wal=new WalJournal(unmarked))
+        {
+            wal.OpenAndScan(cut.LastOperationId,out _);
+            wal.BindDurableCommandGate(()=>true,()=>plain|feature);
+            wal.Append(new WalRecord{OpKind=(ushort)WalOpKind.CrewMutation,Facts=new byte[]{11,66},UtcMs=1});
+        }
+        var snapshot=M4FileSnapshot(Path.Combine(unmarked,"operations"));
+        AssertLayoutRefused(()=>{using var host=M5OrdinaryStartup(unmarked).Open(new NullTransport());});
+        AssertLayoutRefused(()=>WalJournal.ScanReadOnly(unmarked,0,out _));
+        AssertLayoutRefused(()=>WalJournal.ScanReadOnlyForTransfer(unmarked,cut.LastOperationId));
+        Assert(M4SameFiles(Path.Combine(unmarked,"operations"),snapshot),"all readers preserve a WAL lacking its exact marker");
+    }
+
     private static void TestPlayerWalletRestart(string tempRoot)
     {
         foreach (string mode in new[] { ServerConfig.CrewModeSoloTeams, ServerConfig.CrewModeSingleCrew })

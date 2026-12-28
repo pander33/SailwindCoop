@@ -33,6 +33,7 @@ namespace SailwindCoop.WorldServer
         AdminWorkbenchV1 = 524288,
         AdminQuarantineV1 = 1048576,
         AdminLabV1 = 2097152, // genesis-only; never promotable into an ordinary world.
+        AdminWalletV1 = 8388608, // 4194304 reserved for player + vessel movement.
     }
 
     /// <summary>
@@ -81,11 +82,12 @@ namespace SailwindCoop.WorldServer
             new FeatureStamp(DurableWorldFeatures.AdminWorkbenchV1, "ADMIN-WORKBENCH-1\n"),
             new FeatureStamp(DurableWorldFeatures.AdminQuarantineV1, "AWQ1\n"),
             new FeatureStamp(DurableWorldFeatures.AdminLabV1, "LAB-1\n"),
+            new FeatureStamp(DurableWorldFeatures.AdminWalletV1, "AWL1\n"),
         };
 
         // Features that may first be elected on an already playable world, in any order. The disk downgrade
         // fence may lead an older checkpoint by any of them, but never trail a checkpoint.
-        internal const DurableWorldFeatures Promotable = DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.DiceMatchesV1 | DurableWorldFeatures.SwapLureV1 | DurableWorldFeatures.SealCrateV1 | DurableWorldFeatures.AdminWorkbenchV1 | DurableWorldFeatures.AdminQuarantineV1;
+        internal const DurableWorldFeatures Promotable = DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.DiceMatchesV1 | DurableWorldFeatures.SwapLureV1 | DurableWorldFeatures.SealCrateV1 | DurableWorldFeatures.AdminWorkbenchV1 | DurableWorldFeatures.AdminQuarantineV1 | DurableWorldFeatures.AdminWalletV1;
 
         internal static bool MarkerCovers(DurableWorldFeatures marker, DurableWorldFeatures checkpoint) =>
             (marker & checkpoint) == checkpoint && (marker & ~checkpoint & ~Promotable) == 0;
@@ -103,7 +105,7 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("Durable dice matches and the experimental intent layout cannot share a writer.");
             if ((features & DurableWorldFeatures.AdminQuarantineV1) != 0 && (features & DurableWorldFeatures.AdminWorkbenchV1) == 0)
                 throw new InvalidDataException("Quarantine needs workbench provenance.");
-            if ((features & DurableWorldFeatures.AdminWorkbenchV1) != 0 && (features & DurableWorldFeatures.AtomicIntentV1) != 0)
+            if ((features & (DurableWorldFeatures.AdminWorkbenchV1 | DurableWorldFeatures.AdminWalletV1)) != 0 && (features & DurableWorldFeatures.AtomicIntentV1) != 0)
                 throw new InvalidDataException("Admin workbench mutations and the experimental intent layout cannot share a writer.");
             if ((features & (DurableWorldFeatures.AtomicCatalogClosureV1 | DurableWorldFeatures.PaidVesselServiceV1)) != 0 &&
                     (features & DurableWorldFeatures.AtomicIntentV1) == 0 ||
