@@ -28,7 +28,7 @@ namespace SailwindCoop.WorldServer
                 string path = Path.Combine(worldDir, "world.lock");
                 if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
                     throw new InvalidDataException("The existing Embedded world lock must be a regular file.");
-                writer._lockStream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
+                writer._lockStream = OpenWriterLock(path, FileMode.Open);
                 RequireSelectedFence();
                 RequireNoPendingReplacement(worldDir);
                 if (selection?.IsSoloActivation == true)

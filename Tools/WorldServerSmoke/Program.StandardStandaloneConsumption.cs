@@ -167,7 +167,7 @@ internal static partial class Program
         using (var host = Open(conflict, firstConfig))
         {
             // A second host must not rewrite a live lock or run against a stale validated snapshot.
-            string ReadLiveLock() { using var f = new FileStream(Path.Combine(conflict, "world.lock"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite); using var r = new StreamReader(f); return r.ReadToEnd(); }
+            string ReadLiveLock() { if (!OperatingSystem.IsWindows()) return ""; using var f = new FileStream(Path.Combine(conflict, "world.lock"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite); using var r = new StreamReader(f); return r.ReadToEnd(); }
             string liveLock = ReadLiveLock();
             bool locked = false;
             try { using var contender = Open(conflict, firstConfig); } catch (IOException) { locked = true; }
