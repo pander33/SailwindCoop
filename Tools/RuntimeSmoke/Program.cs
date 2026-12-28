@@ -173,6 +173,7 @@ internal static partial class Program
             WithVanillaSaveTypes((plugin, save) => VerifyPortableOwnerCopy(plugin, save, dir)));
         Test("F8 admin reply history and native Dedicated menus", TestDedicatedAdminMenuParity);
         Test("Admin window native entry and isolated rendering", TestAdminWindowSurface);
+        Test("Admin player card quick actions use negotiated target operations", TestAdminPlayerCardUI);
         Test("Admin roster preview native pagination", TestAdminRosterPreviewNativePaging);
         Test("Admin workbench client lifecycle and lost ACK", TestAdminWorkbenchClientLifecycle);
         Test("Admin free flight rejected Apply rollback", TestAdminFreeFlightRejectedApply);

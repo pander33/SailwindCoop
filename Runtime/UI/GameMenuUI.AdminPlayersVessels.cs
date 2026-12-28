@@ -8,14 +8,10 @@ namespace SailwindCoop.Runtime
 {
     internal sealed partial class GameMenuUI
     {
-        private sealed class RosterSubmittedOperation
-        {
-            public Guid Operation, Run;
-            public string Action;
-        }
         // Submitted receipts survive closing/revoking this page. Only the same world and player
         // may recover one. A new preview never silently erases an uncertain Apply.
-        private readonly Dictionary<string,RosterSubmittedOperation> _rosterSubmitted=new Dictionary<string,RosterSubmittedOperation>();
+        private readonly Dictionary<string,AdminSupportSubmission> _rosterSubmitted=new Dictionary<string,AdminSupportSubmission>();
+        private bool _rosterDismissReview;
         private string RosterReceiptKey => _coop.Dedicated?.AdminReceiptScopeKey ?? "";
         private bool _rosterBoats;
         private int _rosterOffset, _rosterMenuIndex, _rosterPort = -1;
@@ -23,7 +19,7 @@ namespace SailwindCoop.Runtime
         private AdminRosterPage<AdminRosterPort> _rosterPorts;
         private bool _rosterChoosingPort;
         private int _rosterPortOffset;
-        private string _rosterPortName="";
+        private string _rosterPortName="",_rosterPortSearch="";
         private AdminRosterPage<AdminPlayerCard> _rosterPlayers;
         private AdminRosterPage<AdminVesselCard> _rosterVessels;
         private AdminPlayerCard _rosterPlayer;
@@ -47,6 +43,7 @@ namespace SailwindCoop.Runtime
 
         private void ResetAdminPlayersVessels()
         {
+            ResetPlayerHelpForm(true);_rosterDismissReview=false;
             _rosterBoats=false; _rosterOffset=_rosterMenuIndex=0;
             _rosterSearch=_rosterNotice=_rosterReason=_rosterAction="";
             _rosterPlayers=null; _rosterVessels=null; _rosterPlayer=null; _rosterVessel=null;
@@ -67,6 +64,7 @@ namespace SailwindCoop.Runtime
         private void RosterQuery()
         {
             if(_rosterSubmitted.ContainsKey(RosterReceiptKey))return;
+            ResetPlayerHelpForm(true);
             _rosterPreview=null; _rosterPlayer=null; _rosterVessel=null; _rosterMenuIndex=0; _rosterConfirmLast=false;
             RosterSend(RosterListAction,AdminWorkbenchPhase.Query,AdminRosterWire.EncodeQuery(_rosterOffset,AdminRosterWire.MaxRows,_rosterSearch));
         }
@@ -80,63 +78,111 @@ namespace SailwindCoop.Runtime
             if(phase!=AdminWorkbenchPhase.Query && receiptKey.Length==0)
             { _rosterNotice="Authenticated receipt scope unavailable.";return; }
             _rosterSubmitted.TryGetValue(receiptKey,out var submitted);
+            if(phase==AdminWorkbenchPhase.Status&&submitted==null){_rosterNotice="No original submitted operation.";return;}
+            if(phase==AdminWorkbenchPhase.Apply&&(_rosterPreviewId==Guid.Empty||_rosterAction!=action||
+                !AdminWorkbenchWire.IsOperationForRun(_rosterOperation,grant.RunId)))
+            { _rosterNotice="Preview changed. Review again.";return; }
             if(phase==AdminWorkbenchPhase.Apply && (submitted!=null || _rosterSubmitted.Count>=16))
             { _rosterNotice="Resolve a submitted operation before applying another.";return; }
             var req=new AdminWorkbenchRequest{ActionId=action,Phase=phase,Payload=payload,RequestId=Guid.NewGuid(),
                 RunId=phase==AdminWorkbenchPhase.Status && submitted!=null?submitted.Run:grant.RunId,OperationId=phase==AdminWorkbenchPhase.Query?Guid.Empty:_rosterOperation,
                 PreviewId=phase==AdminWorkbenchPhase.Apply?_rosterPreviewId:Guid.Empty};
-            if(!client.Send(req)){_rosterNotice="Request not sent.";return;}
-            if(phase==AdminWorkbenchPhase.Apply)_rosterSubmitted[receiptKey]=new RosterSubmittedOperation{Operation=req.OperationId,Run=req.RunId,Action=req.ActionId};
+            if(phase==AdminWorkbenchPhase.Apply)
+                _rosterSubmitted.Add(receiptKey,new AdminSupportSubmission(req.OperationId,req.RunId,req.PreviewId,req.ActionId));
+            if(phase==AdminWorkbenchPhase.Status&&submitted!=null){submitted.BeginStatus();_rosterDismissReview=false;}
+            if(!client.Send(req))
+            {
+                _rosterPreview=null;_rosterPreviewId=Guid.Empty;
+                if(phase==AdminWorkbenchPhase.Apply)_rosterNotice="Outcome unknown. Check the original operation status before retrying.";
+                else
+                {
+                    _rosterNotice="Request not sent.";
+                    if(phase==AdminWorkbenchPhase.Prepare){_rosterOperation=Guid.Empty;_rosterAction="";}
+                }
+                return;
+            }
             _rosterPendingId=req.RequestId; _rosterPendingPhase=phase; _rosterPendingUntil=Time.unscaledTime+15f;
             _rosterNotice="Waiting for server...";
         }
         private void RosterPoll()
         {
             if(_rosterPendingId==Guid.Empty) return;
-            if(_coop.Dedicated.AdminWorkbench.TryTake(_rosterPendingId,out var response))
+            if(_coop.Dedicated.AdminWorkbench.TryTake(_rosterPendingId,out var response,out bool receivedFromServer))
             {
                 _rosterPendingId=Guid.Empty; _rosterNotice=response.Message;
                 try
                 {
                     if(_rosterPendingPhase==AdminWorkbenchPhase.Query && response.Code==AdminWorkbenchCode.Ok)
                     {
-                        if(response.ActionId=="players.list") _rosterPlayers=AdminRosterWire.ReadPlayers(response.Payload);
+                        if(ConsumePlayerCardQuery(response)) { }
+                        else if(response.ActionId=="players.list") _rosterPlayers=AdminRosterWire.ReadPlayers(response.Payload);
                         else if(response.ActionId=="vessels.list") _rosterVessels=AdminRosterWire.ReadVessels(response.Payload);
                         else if(response.ActionId=="vessels.ports") _rosterPorts=AdminRosterWire.ReadPorts(response.Payload);
-                        else if(response.ActionId=="players.detail") _rosterPlayer=AdminRosterWire.ReadPlayers(response.Payload).Rows.FirstOrDefault();
+                        else if(response.ActionId=="players.detail")
+                        {
+                            var selected=_rosterPlayer;
+                            var detail=AdminRosterWire.ReadPlayers(response.Payload).Rows.SingleOrDefault();
+                            _rosterPlayer=detail!=null&&selected!=null&&detail.Id==selected.Id?detail:null;
+                            if(_rosterPlayer==null)_rosterNotice="Player unavailable. Refresh list.";
+                            else if(CardGranted(AdminPlayerGiftWire.WalletRead))QueryCardWallet();
+                        }
                         else if(response.ActionId=="vessels.detail") _rosterVessel=AdminRosterWire.ReadVessels(response.Payload).Rows.FirstOrDefault();
+                    }
+                    else if(_rosterPendingPhase==AdminWorkbenchPhase.Query)
+                    {
+                        if(response.ActionId=="players.detail")_rosterPlayer=null;
                     }
                     else if(_rosterPendingPhase==AdminWorkbenchPhase.Prepare)
                     {
                         _rosterPreview=response.Payload.Length>0?AdminRosterWire.ReadPreview(response.Payload):null;
                         _rosterPreviewId=response.Code==AdminWorkbenchCode.Prepared?response.PreviewId:Guid.Empty;
+                        if(_rosterPreview==null){_rosterOperation=Guid.Empty;_rosterAction="";}
                     }
                     else if(_rosterPendingPhase==AdminWorkbenchPhase.Apply || _rosterPendingPhase==AdminWorkbenchPhase.Status)
                     {
                         _rosterPreview=null; _rosterPreviewId=Guid.Empty;
                         _rosterNotice=response.Code+": "+response.Message;
-                        if(response.Code==AdminWorkbenchCode.Applied)
-                        { _rosterSubmitted.Remove(RosterReceiptKey); _rosterOperation=Guid.Empty; _rosterPlayer=null; _rosterVessel=null; _rosterAction=""; _rosterConfirmLast=false; }
+                        _rosterDismissReview=false;
+                        if(_rosterSubmitted.TryGetValue(RosterReceiptKey,out var submission)&&submission.Operation==response.OperationId&&submission.Run==response.RunId&&submission.Action==response.ActionId&&
+                            submission.Observe(_rosterPendingPhase,response.Code,receivedFromServer,response.PreviewId))
+                        {
+                            string message=_rosterNotice;bool wasPlayer=_rosterPlayer!=null;
+                            _rosterSubmitted.Remove(RosterReceiptKey);_rosterOperation=Guid.Empty;_rosterAction="";_rosterConfirmLast=false;
+                            if(wasPlayer)
+                            {
+                                Guid selected=_rosterPlayer.Id;
+                                ResetPlayerHelpForm(false);_cardLastResult=message;_cardResultItemIds=null;
+                                if(response.Code==AdminWorkbenchCode.Applied&&response.ActionId==AdminPlayerGiftWire.Item&&
+                                    AdminSpawnWire.TryReadIds(response.Payload,out var ids))_cardResultItemIds=ids;
+                                ResetAdminWindowScroll();
+                                RosterSend("players.detail",AdminWorkbenchPhase.Query,AdminRosterWire.EncodeTarget(selected));
+                            }
+                            else{_rosterPlayer=null;_rosterVessel=null;}
+                        }
                     }
                 }
-                catch(Exception){_rosterNotice="Invalid server response. Refresh before any further operation.";_rosterPreview=null;_rosterPreviewId=Guid.Empty;}
+                catch(Exception){_rosterNotice="Invalid server response. Refresh before any further operation.";_rosterPreview=null;_rosterPreviewId=Guid.Empty;
+                    if(_rosterPendingPhase==AdminWorkbenchPhase.Prepare){_rosterOperation=Guid.Empty;_rosterAction="";}}
                 return;
             }
             if(Time.unscaledTime<_rosterPendingUntil)return;
             _rosterPendingId=Guid.Empty; _rosterPreview=null; _rosterPreviewId=Guid.Empty;
+            if(_rosterPendingPhase==AdminWorkbenchPhase.Prepare){_rosterOperation=Guid.Empty;_rosterAction="";}
             _rosterNotice=_rosterPendingPhase==AdminWorkbenchPhase.Apply?
                 "Outcome unknown. Check status, do not repeat.":"Request timed out. Refresh.";
         }
         private void RosterSelect(AdminPlayerCard card)
         {
-            if(_rosterSubmitted.ContainsKey(RosterReceiptKey))return;
+            if(_rosterPendingId!=Guid.Empty||_rosterSubmitted.ContainsKey(RosterReceiptKey))return;
+            ResetPlayerHelpForm(true);
             _rosterConfirmLast=false; _rosterPlayer=card; _rosterVessel=null; _rosterMenuIndex=0; _rosterOperation=Guid.Empty;
             _rosterPreview=null; _rosterPreviewId=Guid.Empty;
             RosterSend("players.detail",AdminWorkbenchPhase.Query,AdminRosterWire.EncodeTarget(card.Id));
         }
         private void RosterSelect(AdminVesselCard card)
         {
-            if(_rosterSubmitted.ContainsKey(RosterReceiptKey))return;
+            if(_rosterPendingId!=Guid.Empty||_rosterSubmitted.ContainsKey(RosterReceiptKey))return;
+            ResetPlayerHelpForm(true);
             _rosterConfirmLast=_rosterTransferCrewInvalid=_rosterTransferOwnerInvalid=false;
             _rosterTransferCrew=_rosterTransferOwner=Guid.Empty;
             _rosterVessel=card; _rosterPlayer=null; _rosterMenuIndex=0; _rosterOperation=Guid.Empty;
@@ -180,7 +226,8 @@ namespace SailwindCoop.Runtime
         {
             if(_rosterSubmitted.ContainsKey(RosterReceiptKey))return;
             _rosterChoosingPort=true; _rosterPortOffset=Math.Max(0,offset); _rosterMenuIndex=0;
-            RosterSend("vessels.ports",AdminWorkbenchPhase.Query,AdminRosterWire.EncodeQuery(_rosterPortOffset,AdminRosterWire.MaxRows));
+            _rosterPorts=null;
+            RosterSend("vessels.ports",AdminWorkbenchPhase.Query,AdminRosterWire.EncodeQuery(_rosterPortOffset,AdminRosterWire.MaxRows,_rosterPortSearch));
         }
         private bool BackAdminPlayersVessels()
         {
@@ -188,9 +235,11 @@ namespace SailwindCoop.Runtime
             { _rosterChoosingPort=false; _rosterPendingId=Guid.Empty; _rosterMenuIndex=0; return true; }
             if(_rosterPendingId!=Guid.Empty && _rosterPendingPhase==AdminWorkbenchPhase.Apply)
             { _rosterNotice="Waiting for the operation outcome."; return true; }
+            if(_rosterDismissReview){_rosterDismissReview=false;return true;}
             if(_rosterSubmitted.ContainsKey(RosterReceiptKey)){ _rosterPreview=null; _rosterPreviewId=Guid.Empty; return false; }
             if(_rosterPreview!=null)
             { _rosterPreview=null; _rosterPreviewId=Guid.Empty; _rosterOperation=Guid.Empty; _rosterConfirmLast=false; return true; }
+            if(BackPlayerHelpForm())return true;
             if(_rosterPlayer!=null || _rosterVessel!=null)
             { _rosterPendingId=Guid.Empty; _rosterOperation=Guid.Empty; _rosterConfirmLast=false; RosterQuery();return true; }
             return false;
@@ -198,8 +247,8 @@ namespace SailwindCoop.Runtime
         private string BuildAdminPlayersVessels(List<Entry> rows,out Entry primary)
         {
             primary=default; RosterPoll();
-            if(AdminTypedText!=null)return "Enter value:\n"+AdminTypedText;
-            if(_rosterPendingId!=Guid.Empty)return _rosterNotice;
+            if(AdminTypedText!=null)return (_rosterPlayer!=null?"Enter value for "+_rosterPlayer.Name:"Enter value")+":\n"+AdminTypedText;
+            if(_rosterPendingId!=Guid.Empty)return (_rosterPlayer!=null?CardRecipientTitle(_rosterPlayer)+"\n":"")+_rosterNotice;
             if(_rosterPreview!=null)
             {
                 var shown=_rosterPreview;
@@ -240,7 +289,7 @@ namespace SailwindCoop.Runtime
                 }));
                 rows.Add(new Entry("Copy preview details",()=>
                 {if(SameShown())GUIUtility.systemCopyBuffer=review.FullText;}));
-                return caption+(shownPage<review.PageCount-1?"\nNext: review remaining effects.":"");
+                return (_rosterPlayer!=null?CardRecipientTitle(_rosterPlayer)+"\n\n":"")+caption+(shownPage<review.PageCount-1?"\nNext: review remaining effects.":"");
             }
             if(_rosterOperation!=Guid.Empty)
             {
@@ -248,73 +297,44 @@ namespace SailwindCoop.Runtime
                 bool SameOutcome()=>shownOperation==_rosterOperation && shownAction==_rosterAction && shownKey==RosterReceiptKey;
                 rows.Add(AdminEntry("Check operation status",shownAction,()=>
                 {if(SameOutcome())RosterSend(shownAction,AdminWorkbenchPhase.Status,Array.Empty<byte>());}));
-                rows.Add(new Entry("Dismiss after verification",()=>
-                {if(!SameOutcome())return;_rosterSubmitted.Remove(shownKey);_rosterOperation=Guid.Empty;_rosterAction="";_rosterConfirmLast=false;RosterQuery();}));
-                return _rosterNotice+"\nRefresh after verifying.";
+                if(_rosterSubmitted.TryGetValue(shownKey,out var submitted)&&submitted.MayDismiss)
+                {
+                    if(_rosterDismissReview)
+                    {
+                        rows.Add(new Entry("Keep unresolved",()=>{_rosterDismissReview=false;Refresh();}));
+                        rows.Add(AdminEntry("Discard inspected receipt",shownAction,()=>{
+                            if(!SameOutcome()||!_rosterDismissReview||!submitted.MayDismiss)return;
+                            _rosterSubmitted.Remove(shownKey);_rosterOperation=Guid.Empty;_rosterAction="";_rosterDismissReview=false;_rosterConfirmLast=false;RosterQuery();}));
+                        return "Inspect the actual world first. Discarding does not undo or repeat the operation.";
+                    }
+                    rows.Add(AdminEntry("Review unknown receipt",shownAction,()=>{if(SameOutcome()){_rosterDismissReview=true;Refresh();}}));
+                }
+                return _rosterNotice+"\nCheck the exact original operation before retrying.";
             }
             var actions=new List<Entry>();
             if(_rosterChoosingPort)
             {
+                bool surveyed=CardRequiresSurveyedPort()||_rosterVessel!=null;
+                actions.Add(new Entry("Back",()=>{_rosterChoosingPort=false;Refresh();}));
+                actions.Add(new Entry("Search ports: "+(string.IsNullOrEmpty(_rosterPortSearch)?"all":_rosterPortSearch),()=>BeginAdminTyping(_rosterPortSearch,v=>{_rosterPortSearch=v;RosterOpenPorts(0);},32)));
                 if(_rosterPorts!=null)
                 {
                     foreach(var port in _rosterPorts.Rows)
                         actions.Add(AdminWindowRecord(AdminEntry(port.Name,"vessels.ports",()=>
-                        { _rosterPort=port.Id; _rosterPortName=port.Name; _rosterChoosingPort=false; _rosterMenuIndex=0; Refresh(); }),port.Surveyed?"Surveyed port":"Shore only"));
+                        { _rosterPort=port.Id; _rosterPortName=port.Name; _rosterChoosingPort=false; _rosterMenuIndex=0; Refresh(); },!surveyed||port.Surveyed),port.Surveyed?"Surveyed port":"Shore only"));
                     if(_rosterPortOffset>0)actions.Add(new Entry("Previous ports",()=>RosterOpenPorts(_rosterPortOffset-AdminRosterWire.MaxRows)));
                     if(_rosterPortOffset+AdminRosterWire.MaxRows<_rosterPorts.Total)actions.Add(new Entry("More ports",()=>RosterOpenPorts(_rosterPortOffset+AdminRosterWire.MaxRows)));
                 }
                 actions.Add(new Entry("Refresh ports",()=>RosterOpenPorts(_rosterPortOffset)));
                 PaginateEntries(actions,rows,ref _rosterMenuIndex,delta=>{_rosterMenuIndex+=delta;Refresh();});
-                return "Select a port. Shore-only ports do not support vessel recovery/spawn.";
+                return (_rosterPlayer!=null?CardRecipientTitle(_rosterPlayer)+"\n":"")+"Select a port. "+(surveyed?"This operation requires surveyed anchorage.":"Shore-only ports do not support vessel recovery/spawn.")+"\n"+_rosterNotice;
             }
-            if(_rosterPlayer!=null || _rosterVessel!=null)
+            if(_rosterPlayer!=null)return BuildPlayerHelpCard(rows,out primary);
+            if(_rosterVessel!=null)
             {
                 void Add(string title,string action,string group="Maintenance") => actions.Add(AdminWindowGroup(AdminEntry(title,action,()=>RosterPrepare(action)),group));
                 actions.Add(AdminWindowGroup(AdminEntry("Port: "+(_rosterPort<0?"Select a port":_rosterPortName),"vessels.ports",()=>RosterOpenPorts(0)),"Destination"));
                 actions.Add(AdminWindowGroup(new Entry("Reason (optional): "+(string.IsNullOrEmpty(_rosterReason)?"none":_rosterReason),()=>BeginAdminTyping(_rosterReason,v=>{_rosterReason=v;Refresh();},64)),"Destination"));
-                if(_rosterPlayer!=null)
-                {
-                    var p=_rosterPlayer;
-                    actions.Add(new Entry("Copy player ID",()=>GUIUtility.systemCopyBuffer=p.Id.ToString("N")));
-                    actions.Add(new Entry("Copy crew ID",()=>GUIUtility.systemCopyBuffer=p.CrewId.ToString("N")));
-                    if(p.Online && p.Stage=="Playing" && _coop.Dedicated.AdminWorkbench.HasAction("support.players"))
-                    {
-                        void Support(string title,string action,Action<AdminPlayerCard> open)
-                        {
-                            if(_coop.Dedicated.AdminWorkbench.HasAction(action))
-                                actions.Add(AdminWindowGroup(AdminEntry(title,action,()=>OpenRosterPlayerSupport(p,open)),"Support & travel"));
-                        }
-                        Support("Teleport me to player",AdminPlayerTeleportWire.Action,target=>PrepareSupport(AdminPlayerTeleportWire.Action,target.Id.ToByteArray()));
-                        Support("Teleport me onto player deck",AdminDeckTeleportWire.Action,target=>PrepareSupport(AdminDeckTeleportWire.Action,target.Id.ToByteArray()));
-                        Support("Send message","support.notice",target=>TypeSupportNotice(target.Id,false,false));
-                        Support("Warn player","support.notice",target=>TypeSupportNotice(target.Id,false,true));
-                        Support("Visit at nearby pier","support.visit",target=>PrepareSupport("support.visit",target.Id.ToByteArray()));
-                        Support("Invite to my pier","support.bring",target=>PrepareSupport("support.bring",target.Id.ToByteArray()));
-                    }
-                    Add("Move selected player to pier","players.evacuate","Move player");
-                    if(!p.IsProtected)
-                    {
-                        if(p.Online)Add("Kick player","players.kick","Moderation");
-                        if(_coop.Dedicated.AdminWorkbench.Grant?.IsLab==true)
-                            actions.Add(new Entry("LAB admission is fixed",null,false));
-                        else Add(p.Banned?"Unban player":"Ban player",p.Banned?"players.unban":"players.ban","Moderation");
-                    }
-                    if(_coop.Dedicated.AdminWorkbench.HasAction("vessels.spawn"))
-                    {
-                        actions.Add(AdminEntry("Native hull #"+RosterSelectedNativeHull+" (change)","vessels.spawn",()=>
-                        { _rosterSpawnHullIndex=(_rosterSpawnHullIndex+1)%AdminNativeVesselSpawnWire.NativeHullIds.Length;Refresh(); }));
-                        actions.Add(AdminEntry("Spawn native hull in LAB","vessels.spawn",()=>RosterPrepareSpawn(p)));
-                    }
-                    else actions.Add(new Entry("Vessel spawn: LAB only",null,false));
-                    actions.Add(new Entry("Refresh player",()=>RosterSelect(p)));
-                    PaginateEntries(actions,rows,ref _rosterMenuIndex,delta=>{_rosterMenuIndex+=delta;Refresh();});
-                    return p.Name+"\n"+p.Stage+"  |  "+(p.Online?"Online":"Offline")+(p.Banned?"  |  Banned":"")+(p.IsProtected?"  |  Protected":"")+
-                        "\nCrew: "+p.CrewName+"\nNet ID: "+p.NetId+"  |  Player ID: "+p.Id.ToString("N")+
-                        "\nCrew ID: "+p.CrewId.ToString("N")+"\nVessel: "+p.AboardBoatIndex+"  |  Bubble: "+p.BubbleId+
-                        (p.BubbleLeader?" (leader)":"")+"\nPing: "+p.PingMs+" ms  |  Last port ID: "+p.LastPort+
-                        "\n"+(p.HasPose?"Position snapshot: "+p.RealPos:"Position unavailable")+
-                        "\n\n"+_rosterNotice;
-                }
                 var v=_rosterVessel;
                 actions.Add(new Entry("Copy vessel ID",()=>GUIUtility.systemCopyBuffer=v.Id.ToString("N")));
                 actions.Add(new Entry("Copy owner ID",()=>GUIUtility.systemCopyBuffer=v.OwnerId.ToString("N")));
