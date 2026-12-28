@@ -13,7 +13,7 @@ namespace SailwindCoop.Net
     // gameplay dispatch or connection establishment. Bind, callbacks and pumps run on one owner thread.
     internal sealed class EmbeddedRelayAdapter
     {
-        internal const int MaxRoutes = 64;
+        internal const int MaxRoutes = 249; // every guest of a full world
         internal const int BatchPerRoute = 8;
         internal const int IdleMs = 60000; // Beyond the ordinary Embedded 45 s disconnect timeout.
         // While the main thread saves the world, nobody reads a route's socket. A full buffer would

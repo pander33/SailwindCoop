@@ -163,6 +163,11 @@ namespace SailwindCoop.Runtime
         internal static bool CanAcceptInvite(CrewRosterStateMsg roster, uint inviteId) =>
             roster.CrewMode == 0 && roster.IsSoloCrew && Invite(roster, inviteId) != null;
 
+        // F8 already shows the bounded member table. A global crew can have more players online.
+        internal static bool ShowInOnlineList(CrewRosterStateMsg roster, OnlinePlayerEntryDto player) =>
+            player != null && player.PlayerId != roster.LocalPlayerId &&
+            (player.CrewId != roster.CrewId || Member(roster, player.PlayerId) == null);
+
         private static bool Manages(CrewRosterStateMsg roster) =>
             roster.CrewMode == 1 || roster.LeaderPlayerId == Guid.Empty || roster.LeaderPlayerId == roster.LocalPlayerId;
 

@@ -115,6 +115,9 @@ namespace SailwindCoop.Net
             return i == version.Length;
         }
 
+        internal static string SuggestedRelease(string server, string local) =>
+            IsPlainReleaseVersion(server) && !string.Equals(server, local, StringComparison.Ordinal) ? server : "";
+
         /// <summary>Formats the Dedicated / Embedded protocol mismatch detail, including the server's
         /// SailwindCoop version when known so clients can switch to the exact matching release.</summary>
         public static string DedicatedProtocolMismatch(int serverProtocol, int clientProtocol, string serverModVersion)

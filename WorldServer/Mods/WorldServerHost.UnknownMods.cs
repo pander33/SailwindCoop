@@ -14,6 +14,13 @@ namespace SailwindCoop.WorldServer
         private List<ModCapabilityEntry> FindUnknownMods(HelloExtMsg hello, ServerModCatalogSnapshot catalog)
         {
             var unknown = new List<ModCapabilityEntry>();
+            // One login can name thousands of plugins: look them up instead of scanning every list for each.
+            var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in hello?.ClientModApis ?? Array.Empty<ModRegistrationRecord>())
+                if (row?.ModGuid != null) known.Add(row.ModGuid.Trim());
+            foreach (var entry in catalog?.Entries ?? Array.Empty<ModEntry>())
+                foreach (var plugin in entry?.Plugins ?? Array.Empty<ModPlugin>())
+                    if (plugin?.Guid != null) known.Add(plugin.Guid.Trim());
             foreach (ModCapabilityEntry cap in hello?.Capabilities ?? Array.Empty<ModCapabilityEntry>())
             {
                 string guid = cap?.Guid?.Trim();
@@ -21,10 +28,7 @@ namespace SailwindCoop.WorldServer
                     ServerModCompatCoordinator.ConfigNames(Config, guid) ||
                     ModCompat?.RequiresPinnedMod(Config, guid) == true ||
                     Config.ApprovedModGuids?.Exists(g => SameGuid(g, guid)) == true ||
-                    Array.Exists(hello.ClientModApis ?? Array.Empty<ModRegistrationRecord>(), r => SameGuid(r?.ModGuid, guid)) ||
-                    Array.Exists(catalog?.Entries ?? Array.Empty<ModEntry>(), e => e?.Plugins != null &&
-                        Array.Exists(e.Plugins, p => SameGuid(p?.Guid, guid))) ||
-                    unknown.Exists(u => SameGuid(u.Guid, guid))) continue;
+                    !known.Add(guid)) continue;
                 unknown.Add(new ModCapabilityEntry { Guid = guid, Version = cap.Version ?? "" });
             }
             return unknown;

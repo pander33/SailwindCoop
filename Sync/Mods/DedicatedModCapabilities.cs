@@ -15,7 +15,6 @@ namespace SailwindCoop.Sync
     {
         public const string CoopPluginGuid = "com.sailwind.coop";
         public const string DevConsolePluginGuid = "com.sailwind.coop.devconsole";
-        public const int MaxCapabilityEntries = HelloExtMsg.MaxCapabilities;
         public const int MaxVersionChars = 64;
 
         private static readonly string[] BuiltInExcludes =
@@ -92,7 +91,7 @@ namespace SailwindCoop.Sync
                 };
             }
 
-            return SortAndCap(byGuid);
+            return SortedInventory(byGuid);
         }
 
         public static ModCapabilityEntry[] FromGuids(
@@ -141,7 +140,7 @@ namespace SailwindCoop.Sync
             return set;
         }
 
-        private static ModCapabilityEntry[] SortAndCap(Dictionary<string, ModCapabilityEntry> byGuid)
+        private static ModCapabilityEntry[] SortedInventory(Dictionary<string, ModCapabilityEntry> byGuid)
         {
             if (byGuid.Count == 0)
                 return Array.Empty<ModCapabilityEntry>();
@@ -155,9 +154,6 @@ namespace SailwindCoop.Sync
                 int cmp = StringComparer.OrdinalIgnoreCase.Compare(a.Guid, b.Guid);
                 return cmp != 0 ? cmp : StringComparer.Ordinal.Compare(a.Guid, b.Guid);
             });
-
-            if (list.Count > MaxCapabilityEntries)
-                list.RemoveRange(MaxCapabilityEntries, list.Count - MaxCapabilityEntries);
 
             return list.ToArray();
         }

@@ -482,19 +482,25 @@ namespace SailwindCoop.WorldServer
                 idx++;
             }
             Guid focusOwner = focusSceneIdx != 0 && Database.OwnedHouses.TryGetValue(focusSceneIdx, out Guid fo) ? fo : Guid.Empty;
+            VesselLifecycleStateMsg Snapshot(uint id) => new VesselLifecycleStateMsg
+            {
+                Kind = VesselLifecycleStateMsg.KindHouseOwnershipSync,
+                RequestId = id,
+                Succeeded = true,
+                BoatIndex = focusSceneIdx,
+                OwnerCrewId = focusOwner,
+                HouseSceneIndices = scenes,
+                HouseOwnerCrewIds = owners,
+            };
+            // The list can exceed 1 MB: serialize it once for everybody except the requester.
+            var observers = new WorldFanout(_transport, Snapshot(0u));
             foreach (var s in _sessionsById.Values)
             {
                 if (s.Stage != PeerJoinStage.Playing && s.Stage != PeerJoinStage.WaitingCatchUpAck) continue;
-                _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
-                {
-                    Kind = VesselLifecycleStateMsg.KindHouseOwnershipSync,
-                    RequestId = s.SessionId == requesterSessionId ? requestId : 0u,
-                    Succeeded = true,
-                    BoatIndex = focusSceneIdx,
-                    OwnerCrewId = focusOwner,
-                    HouseSceneIndices = scenes,
-                    HouseOwnerCrewIds = owners,
-                });
+                if (requestId != 0u && s.SessionId == requesterSessionId)
+                    _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, Snapshot(requestId));
+                else
+                    observers.Send(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered);
             }
         }
 

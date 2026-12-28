@@ -2564,7 +2564,7 @@ internal static partial class Program
             });
             Test("Dedicated parity wiring emits FarBoatState, resets client resyncs, derives trade world GUID, and restores slot state on teardown", VerifyDedicatedParityWiring);
             Test("Blocks 1-4 architecture invariants (compat SessionGateway migration, EmbeddedHostController wiring, far-ghost teleport exclusion, Layout snapshots, SkipDiskStage)", VerifyBlocks1To4ArchitectureInvariants);
-            Test("DedicatedModCapabilities filters built-ins/excludes, maps features, and caps entries deterministically", VerifyDedicatedModCapabilities);
+            Test("DedicatedModCapabilities filters built-ins/excludes, maps features, and keeps large inventories", VerifyDedicatedModCapabilities);
             Test("ModCapabilityMap clamps spoofed and unmapped feature flags", VerifyModCapabilityMapClamping);
             Test("HostBookmarks v2 serializes IsDedicated cleanly and preserves legacy v1 default", VerifyHostBookmarksDedicatedRoundTrip);
             Test("Co-op Guide content, keybind formatting, F8/Thunderstore guards, and character store", VerifyCoopGuideContentAndStore);
@@ -4623,11 +4623,13 @@ internal static partial class Program
             for (int i = 0; i < 140; i++) input.Add("zzz.example.mod." + i.ToString("D3"));
 
             object[] entries = (object[])fromGuids.Invoke(null, new object[] { input, new[] { "custom.excluded.mod" }, null });
-            Assert(entries.Length == 128, "Expected cap at 128 capabilities, got " + entries.Length);
+            Assert(entries.Length > 140, "Expected the full inventory beyond 128 capabilities, got " + entries.Length);
 
             Type entryType = entries[0].GetType();
             FieldInfo guidField = entryType.GetField("Guid");
             string[] guids = entries.Select(e => (string)guidField.GetValue(e)).ToArray();
+            Assert(guids.Count(g => g.StartsWith("zzz.example.mod.", StringComparison.Ordinal)) == 140,
+                "A later mod disappeared from the client inventory");
             Assert(!guids.Contains("com.sailwind.coop") && !guids.Contains("com.sailwind.coop.devconsole") &&
                    !guids.Contains("com.skeptic043.sailwind.voyagerecorder") &&
                    !guids.Contains("com.skeptic043.sailwind.newbeginnings") &&

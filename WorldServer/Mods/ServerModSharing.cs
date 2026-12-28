@@ -43,7 +43,6 @@ namespace SailwindCoop.WorldServer
         public const int MaxReliableQueue = 48;
         public const ushort CancelIndex = ushort.MaxValue;
         private const long MinRescanIntervalMs = 1500L;
-        private const int MaxStampEntries = 4096;
 
         private static readonly StringComparison PathComparison =
             Path.DirectorySeparatorChar == '\\'
@@ -529,20 +528,18 @@ namespace SailwindCoop.WorldServer
 
                 var stack = new Stack<string>();
                 stack.Push(fullRoot);
-                int count = 0;
 
-                while (stack.Count > 0 && count < MaxStampEntries)
+                while (stack.Count > 0)
                 {
                     string cur = stack.Pop();
                     string relDir = cur.Length >= prefixLen
                         ? cur.Substring(prefixLen).Replace(Path.DirectorySeparatorChar, '/')
                         : "";
                     sb.Append('D').Append(relDir).Append('@').Append(Directory.GetLastWriteTimeUtc(cur).Ticks).Append(';');
-                    count++;
 
                     string[] files = Directory.GetFiles(cur);
                     Array.Sort(files, StringComparer.OrdinalIgnoreCase);
-                    for (int f = 0; f < files.Length && count < MaxStampEntries; f++)
+                    for (int f = 0; f < files.Length; f++)
                     {
                         string fp = files[f];
                         string fn = Path.GetFileName(fp);
@@ -551,7 +548,6 @@ namespace SailwindCoop.WorldServer
                         if (HasReparsePoint(fp))
                         {
                             sb.Append("!F").Append(fn).Append(';');
-                            count++;
                             continue;
                         }
                         var fi = new FileInfo(fp);
@@ -559,7 +555,6 @@ namespace SailwindCoop.WorldServer
                             ? fp.Substring(prefixLen).Replace(Path.DirectorySeparatorChar, '/')
                             : fn;
                         sb.Append('F').Append(relFile).Append('=').Append(fi.Length).Append('@').Append(fi.LastWriteTimeUtc.Ticks).Append(';');
-                        count++;
                     }
 
                     string[] subDirs = Directory.GetDirectories(cur);
@@ -576,15 +571,11 @@ namespace SailwindCoop.WorldServer
                         if (HasReparsePoint(sub))
                         {
                             sb.Append("!D").Append(name).Append(';');
-                            count++;
                             continue;
                         }
                         stack.Push(sub);
                     }
                 }
-
-                if (stack.Count > 0)
-                    sb.Append("truncated;");
 
                 return sb.ToString();
             }
@@ -683,17 +674,12 @@ namespace SailwindCoop.WorldServer
                 };
             }
 
-            var items = new List<OfferedModItem>(Math.Min(collected.Count, ModLimits.MaxMods));
-            var entries = new List<ModEntry>(Math.Min(collected.Count, ModLimits.MaxMods));
+            var items = new List<OfferedModItem>(collected.Count);
+            var entries = new List<ModEntry>(collected.Count);
             int totalFiles = 0;
             long totalBytes = 0L;
             foreach (KeyValuePair<string, OfferedModItem> kv in collected)
             {
-                if (items.Count >= ModLimits.MaxMods)
-                {
-                    _log?.Invoke("[ModSharing] Mod catalog limit (" + ModLimits.MaxMods + ") reached; skipping '" + kv.Key + "'.");
-                    break;
-                }
                 items.Add(kv.Value);
                 entries.Add(kv.Value.Entry);
                 AccumulateCatalogTotals(kv.Value.Entry, ref totalFiles, ref totalBytes);

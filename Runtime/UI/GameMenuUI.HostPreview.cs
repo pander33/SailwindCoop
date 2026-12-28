@@ -7,7 +7,8 @@ namespace SailwindCoop.Runtime
 {
     internal sealed partial class GameMenuUI
     {
-        private bool _editingHostPort;
+        private enum HostField { Port, Limit, Passcode }
+        private HostField _hostField;
         private HostPreviewSetup _editingHost;
         private HostPreviewSetup _lanOptions;
         private MainMenuExitApproval _hostControlsPageScope;
@@ -30,10 +31,10 @@ namespace SailwindCoop.Runtime
             return CoopMenuUI.HostThisGamePrompt + CoopMenuUI.HostThisGameNote(shown);
         }
 
-        private void EditHostField(HostPreviewSetup setup, bool port)
+        private void EditHostField(HostPreviewSetup setup, HostField field)
         {
             _editingHost = setup;
-            _editingHostPort = port;
+            _hostField = field;
             _typing = true;
         }
 
@@ -54,8 +55,9 @@ namespace SailwindCoop.Runtime
                 EndHostField();
                 return;
             }
-            string text = _editingHostPort ? setup.Port : setup.Passcode;
-            int maxLen = _editingHostPort ? 5 : 64;
+            string text = _hostField == HostField.Port ? setup.Port : _hostField == HostField.Limit ? setup.Limit : setup.Passcode;
+            int maxLen = _hostField == HostField.Port ? 5 : _hostField == HostField.Limit ? 3 : 64;
+            bool Accept(char c) => _hostField == HostField.Passcode ? !char.IsControl(c) : c >= '0' && c <= '9';
             bool control = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
             if (control && (Input.GetKeyDown(KeyCode.A) || Input.GetKeyDown(KeyCode.Backspace)))
             {
@@ -67,7 +69,7 @@ namespace SailwindCoop.Runtime
                 foreach (char c in clip)
                 {
                     if (text.Length >= maxLen) break;
-                    if (_editingHostPort ? c >= '0' && c <= '9' : !char.IsControl(c)) text += c;
+                    if (Accept(c)) text += c;
                 }
             }
             foreach (char c in Input.inputString)
@@ -77,12 +79,13 @@ namespace SailwindCoop.Runtime
                 {
                     if (text.Length > 0) text = text.Substring(0, text.Length - 1);
                 }
-                else if (text.Length < maxLen && (_editingHostPort ? c >= '0' && c <= '9' : !char.IsControl(c)))
+                else if (text.Length < maxLen && Accept(c))
                 {
                     text += c;
                 }
             }
-            if (_editingHostPort) setup.Port = text;
+            if (_hostField == HostField.Port) setup.Port = text;
+            else if (_hostField == HostField.Limit) setup.Limit = text;
             else setup.Passcode = text;
             _refreshAt = 0f;
         }
@@ -128,8 +131,13 @@ namespace SailwindCoop.Runtime
             if (_editingHost != null)
             {
                 primary = new Entry("Done", () => { EndHostField(); Refresh(); });
-                rows.Add(new Entry(_editingHostPort ? "Port: " + setup.Port + "_" : "Passcode: " + code + "_", EndHostField));
-                return _editingHostPort ? "UDP port (0 = automatic). Press Enter to finish." :
+                if (_hostField == HostField.Limit)
+                {
+                    rows.Add(new Entry("Players: " + setup.Limit + "_", EndHostField));
+                    return "Players including you (" + setup.LimitRange + "). Press Enter to finish.";
+                }
+                rows.Add(new Entry(_hostField == HostField.Port ? "Port: " + setup.Port + "_" : "Passcode: " + code + "_", EndHostField));
+                return _hostField == HostField.Port ? "UDP port (0 = automatic). Press Enter to finish." :
                     "Use the world's existing code if set. A new code applies to this session only.";
             }
             void Change(Action change)
@@ -140,16 +148,16 @@ namespace SailwindCoop.Runtime
             }
             if (setup.Lan && ReferenceEquals(_lanOptions, setup))
             {
-                rows.Add(new Entry("UDP port: " + setup.Port, () => Change(() => EditHostField(setup, true))));
-                rows.Add(new Entry("Up to " + setup.Limit + " players", () => Change(setup.NextLimit)));
+                rows.Add(new Entry("UDP port: " + setup.Port, () => Change(() => EditHostField(setup, HostField.Port))));
+                rows.Add(new Entry("Up to " + setup.Limit + " players", () => Change(() => EditHostField(setup, HostField.Limit)), setup.Maximum >= 2));
                 rows.Add(new Entry("Show on LAN: " + (setup.Advertise ? "On" : "Off"),
                     () => Change(() => setup.Advertise = !setup.Advertise)));
                 primary = new Entry("Done", () => Change(() => _lanOptions = null));
-                return setup.Access + " · Includes the owner. The world's player limit still applies.";
+                return setup.TryOptions(out _) ? setup.Access + " · Players including you (" + setup.LimitRange + ")." : setup.ValidationError;
             }
             _hostSetupLayout = true;
             rows.AddRange(BuildHostSetupRows(setup, code, Change,
-                () => _window.OpenSoloImport(setup), () => EditHostField(setup, false), () => _lanOptions = setup));
+                () => _window.OpenSoloImport(setup), () => EditHostField(setup, HostField.Passcode), () => _lanOptions = setup));
             bool valid = setup.TryOptions(out _);
             primary = new Entry(setup.StartLabel, () => { _window.StartHostPreview(setup); Refresh(); }, valid);
             return setup.ParchmentDetails(valid);

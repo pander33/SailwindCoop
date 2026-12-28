@@ -53,7 +53,7 @@ namespace SailwindCoop.WorldServer
                 unauthedCount++;
                 if (counted && JoinAttemptLimiter.TryGetKey(existing.Endpoint, out string other) && other == address) fromSameAddress++;
             }
-            if (unauthedCount >= Math.Max(8, Config.MaxClients) || fromSameAddress >= MaxPendingLoginsPerAddress)
+            if (unauthedCount >= Math.Max(8, Config.EmbeddedCapacity) || fromSameAddress >= MaxPendingLoginsPerAddress)
             {
                 DisconnectJoinPeer(sessionId, RejectReason.ServerFull, "Too many pending handshakes.");
                 return;
@@ -238,7 +238,7 @@ namespace SailwindCoop.WorldServer
                         $"interim={session.InterimPlayerPoses} rejected={session.RejectedPlayerPoses}");
                 EmitLog("Player \"" + SanitizeForLog(oldName) + "\" left the world (NetId=" + oldNetId +
                     ", reason=" + SanitizeForLog(string.IsNullOrWhiteSpace(reason) ? "disconnect" : reason, 48) +
-                    ", Online=" + PlayingCount + "/" + Config.MaxClients + ")");
+                    ", Online=" + PlayingCount + "/" + Config.EmbeddedCapacity + ")");
             }
         }
 
@@ -637,7 +637,8 @@ namespace SailwindCoop.WorldServer
                     return;
                 }
                 List<ModCapabilityEntry> unknownMods = FindUnknownMods(hello, catalog);
-                if (modCheckRequested && (catalog.Entries.Length > 0 || ruleOffers != null || unknownMods.Count > 0))
+                if (modCheckRequested && (catalog.Entries.Length > 0 || ruleOffers != null || unknownMods.Count > 0 ||
+                    ModVersions.IsPlainReleaseVersion(Config.ServerModVersion)))
                 {
                     var staleModCheckIds = new List<uint>();
                     int activeModChecks = 0;
@@ -655,7 +656,7 @@ namespace SailwindCoop.WorldServer
                         DisconnectJoinPeer(staleModCheckIds[i], RejectReason.AlreadyConnected, "Reconnected from new connection.");
                         OnPeerDisconnected(staleModCheckIds[i], "reconnect-evicted");
                     }
-                    if (activeModChecks >= Math.Max(8, Config.MaxClients))
+                    if (activeModChecks >= Math.Max(8, Config.EmbeddedCapacity))
                     {
                         DisconnectJoinPeer(session.SessionId, RejectReason.ServerFull, "Too many pending mod checks.");
                         _sessionsById.Remove(session.SessionId);
@@ -710,12 +711,7 @@ namespace SailwindCoop.WorldServer
                         ? ModCompat.GetPinnedModApisSnapshot()
                         : Array.Empty<ModRegistrationRecord>();
 
-#if EMBEDDED_OWNER_UNITY_QA
                     var manifest = new ModManifestMsg
-#else
-                    _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
-                        new ModManifestMsg
-#endif
                     {
 #if !THUNDERSTORE
                         FilesOffered = ModSharing.IsShareEnabled,
@@ -725,17 +721,22 @@ namespace SailwindCoop.WorldServer
                             unknownMods, Config.UnknownModPolicy == ServerConfig.UnknownModsAsk),
                         Features = manifestFeatures,
                         HostModApis = manifestApis,
+                    };
+                    if (!manifest.TryGetPages(out var pages))
+                    {
+                        DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked,
+                            "The server mod manifest exceeds the file index or metadata capacity.");
+                        _sessionsById.Remove(session.SessionId);
+                        return;
                     }
 #if EMBEDDED_OWNER_UNITY_QA
-                    ;
                     var guestStockOffer = guestStockJoin?.CaptureApprovedStockOffer(session, catalog, manifest);
                     using (TryArmPrivateUnityQaSignedOffer(session, authPubKeyHex, catalog, manifest))
-                        _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, manifest);
-                    guestStockJoin?.ObserveStockOfferSendReturned(session, catalog, manifest, guestStockOffer);
-#else
-                    );
 #endif
+                    foreach (var page in pages)
+                        _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, page);
 #if EMBEDDED_OWNER_UNITY_QA
+                    guestStockJoin?.ObserveStockOfferSendReturned(session, catalog, manifest, guestStockOffer);
                     if (UnityQaOwnerEvidence != null &&
                         _sessionsById.TryGetValue(session.SessionId, out var currentOfferedPeer) &&
                         ReferenceEquals(currentOfferedPeer, session))
@@ -2422,7 +2423,8 @@ namespace SailwindCoop.WorldServer
                 {
                     long enteredMs = s.ModCheckEnteredMs > 0 ? s.ModCheckEnteredMs : s.ConnectedAtMs;
                     long lastProgressMs = s.ModCheckLastProgressMs > 0 ? s.ModCheckLastProgressMs : enteredMs;
-                    if ((enteredMs > 0 && nowMs - enteredMs > 900000L) ||
+                    // A download that still moves may take as long as it needs; its size is limited per session.
+                    if ((enteredMs > 0 && nowMs - enteredMs > 900000L && nowMs - lastProgressMs > 30000L) ||
                         (lastProgressMs > 0 && nowMs - lastProgressMs > 180000L))
                     {
                         timedOut.Add(s.SessionId);

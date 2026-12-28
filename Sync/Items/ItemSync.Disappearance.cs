@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using LiteNetLib;
 using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
 using UnityEngine;
 
 namespace SailwindCoop.Sync
@@ -29,7 +30,7 @@ namespace SailwindCoop.Sync
         }
 
         private readonly DeferredBootstrapSpawns<LostItemProjection> _projectionLosses =
-            new DeferredBootstrapSpawns<LostItemProjection>();
+            new DeferredBootstrapSpawns<LostItemProjection>(JoinBootstrapCodec.MaxItems);
         private float _nextProjectionResync, _nextProjectionLossLog;
 
         internal bool HasEvictedSharedChartIdentity(int id, int prefab)
@@ -146,11 +147,12 @@ namespace SailwindCoop.Sync
                 loss.WirePos = pose?.Pos ?? entry.HostSentPos;
             }
             bool queued = _projectionLosses.Enqueue(entry.InstanceId, loss);
-            if ((cause == ItemDisappearance.Unknown || !queued) && Time.unscaledTime >= _nextProjectionLossLog)
+            if (!queued) ReportItemQueueOverflow(entry.InstanceId, "projection recovery");
+            else if (cause == ItemDisappearance.Unknown && Time.unscaledTime >= _nextProjectionLossLog)
             {
                 _nextProjectionLossLog = Time.unscaledTime + 5f;
                 Plugin.Logger.LogWarning("[ItemSync] Lost local item projection #" + entry.InstanceId +
-                    "; retained world identity (" + (queued ? "awaiting manifest/cache" : "reconciliation queue full") + ").");
+                    "; retained world identity (awaiting manifest/cache).");
             }
         }
 

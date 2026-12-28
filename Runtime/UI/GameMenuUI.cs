@@ -1868,7 +1868,10 @@ namespace SailwindCoop.Runtime
                     ? _window.ViewMods.ScrollText
                     : (_window.ViewMods.Text ?? "");
 #if !THUNDERSTORE
-                rows.Add(new Entry(_window.ViewMods.DownloadLabel, _coop.Mods.Download, _window.ViewMods.CanDownload));
+                if (!string.IsNullOrEmpty(_window.ViewMods.CoopTarget))
+                    rows.Add(new Entry("Switch to v" + _window.ViewMods.CoopTarget + " (GitHub)", _window.SwitchOnJoin, _window.CanSwitchOnJoin));
+                if (_window.ViewMods.CanDownload || string.IsNullOrEmpty(_window.ViewMods.CoopTarget))
+                    rows.Add(new Entry(_window.ViewMods.DownloadLabel, _coop.Mods.Download, _window.ViewMods.CanDownload));
 #endif
                 rows.Add(new Entry("Join anyway", _coop.Mods.JoinAnyway, _window.ViewMods.CanJoinAnyway));
                 primary = new Entry("Cancel", _coop.Mods.Cancel);

@@ -22,7 +22,13 @@ namespace SailwindCoop.Runtime
         internal bool Advertise = true;
         internal string Port;
         internal string Passcode = "";
-        internal int Limit = 4;
+        internal string Limit = "4";
+        internal int Maximum => World?.MaxClients < 2 ? 1 : 250; // the choice is for this session; the world keeps its own default
+        internal string LimitRange => Maximum < 2 ? "Owner only" : "2-" + Maximum;
+        internal string ValidationError => World?.CanContinue == false ? Details :
+            Maximum < 2 && Audience != Audience.OwnerOnly ? "This world allows the owner only." :
+            Lan && !TryLimit(out _) ? "Enter a player limit of " + LimitRange + ", including you." :
+            "Enter a UDP port from 0 to 65535.";
         internal EmbeddedOwnedWorldSummary World => _index == 0 ? null : _worlds[_index - 1];
         internal string Access => Lan && Steam ? "LAN + Steam friends" : Lan ? "LAN / VPN" : Steam ? "Steam friends" : Audience == Audience.LocalGuests ? "This PC" : "Owner only";
         internal string Choice => WorldLabel(_index);
@@ -36,8 +42,7 @@ namespace SailwindCoop.Runtime
         // The world name already has its own button. Do not spend a caption line repeating it.
         internal string ParchmentDetails(bool valid)
         {
-            if (World?.CanContinue == false) return Details;
-            if (!valid) return "Enter a UDP port from 0 to 65535.";
+            if (!valid) return ValidationError;
             string summary = Lan && Steam ? "IP or Steam invite. Access rules apply." :
                 Lan ? "All interfaces. World access rules apply." :
                 Steam ? "Steam invite only. Steam must be running." : Details;
@@ -83,6 +88,8 @@ namespace SailwindCoop.Runtime
             if (index == _index) return;
             _index = index;
             Passcode = "";
+            if (Maximum >= 2 && !TryLimit(out _))
+                Limit = Math.Min(4, Maximum).ToString(CultureInfo.InvariantCulture);
         }
 
         internal void NextWorld() => SelectWorld((_index + 1) % ChoiceCount);
@@ -91,7 +98,7 @@ namespace SailwindCoop.Runtime
         {
             for (int i = 0; i < _worlds.Length; ++i)
                 if (_worlds[i].WorldGuid == id && _worlds[i].CanContinue)
-                { _index = i + 1; return true; }
+                { SelectWorld(i + 1); return true; }
             return false;
         }
 
@@ -104,15 +111,17 @@ namespace SailwindCoop.Runtime
             Advertise = false;
         }
 
-        internal void NextLimit() => Limit = Limit == 16 ? 2 : Limit * 2;
+        private bool TryLimit(out int value) =>
+            int.TryParse(Limit, NumberStyles.None, CultureInfo.InvariantCulture, out value) &&
+            value >= 2 && value <= Maximum;
 
         internal bool TryOptions(out EmbeddedHostController.EmbeddedLanBindConfig config)
         {
             config = default;
-            if (World?.CanContinue == false) return false;
+            if (World?.CanContinue == false || (Audience != Audience.OwnerOnly && Maximum < 2)) return false;
             if (!Lan) return true;
-            if (!int.TryParse(Port, NumberStyles.None, CultureInfo.InvariantCulture, out int port)) return false;
-            config = new EmbeddedHostController.EmbeddedLanBindConfig(port, Advertise, Limit);
+            if (!TryLimit(out int limit) || !int.TryParse(Port, NumberStyles.None, CultureInfo.InvariantCulture, out int port)) return false;
+            config = new EmbeddedHostController.EmbeddedLanBindConfig(port, Advertise, limit);
             return config.IsValid;
         }
     }
@@ -499,11 +508,13 @@ namespace SailwindCoop.Runtime
             GUILayout.Label("UDP port (0 = auto)", _muted);
             GUI.SetNextControlName("CoopMenuField_HostPort");
             string port = GUILayout.TextField(setup.Port, 5, _textField, GUILayout.Width(76f));
-            if (GUILayout.Button("Up to " + setup.Limit + " players", _smallButton)) setup.NextLimit();
+            GUILayout.Label("Players (" + setup.LimitRange + ")", _muted);
+            GUI.SetNextControlName("CoopMenuField_HostLimit");
+            string limit = GUILayout.TextField(setup.Limit, 3, _textField, GUILayout.Width(54f));
             GUILayout.EndHorizontal();
             bool advertise = GUILayout.Toggle(setup.Advertise, "Show in LAN search");
             GUI.enabled = controlsEnabled;
-            if (setup.Lan) { setup.Port = port; setup.Advertise = advertise; }
+            if (setup.Lan) { setup.Port = port; setup.Limit = limit; setup.Advertise = advertise; }
             GUILayout.BeginHorizontal();
             GUILayout.Label("Passcode", _muted, GUILayout.Width(CaptionWidth));
             GUI.SetNextControlName("CoopMenuField_HostPasscode");
@@ -511,7 +522,7 @@ namespace SailwindCoop.Runtime
             GUILayout.EndHorizontal();
             GUILayout.Label("Use the existing world passcode if set. A new code applies to this session only.", _muted);
             bool valid = setup.TryOptions(out _);
-            GUILayout.Label(!valid && setup.World?.CanContinue != false ? "Enter a UDP port from 0 to 65535." : " ",
+            GUILayout.Label(!valid && setup.World?.CanContinue != false ? setup.ValidationError : " ",
                 _muted, GUILayout.Height(24f));
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("Back", _smallButton)) CloseHostSetup();

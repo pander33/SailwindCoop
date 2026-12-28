@@ -145,17 +145,17 @@ internal static class NativeSteamRelayTests
             rig.OpenListener();
             rig.PublishOwner();
             var ends = new List<End>();
-            for (int i = 0; i < 64; ++i)
+            for (int i = 0; i < 249; ++i)
             {
                 ulong account = 76561198000020000UL + (ulong)i;
                 rig.Steam.Friends.Add(account);
                 ends.Add(rig.Dial(account));
             }
             rig.Tick(); rig.Tick();
-            Check(ends.All(e => e.State == "Connected"), "64 routes");
+            Check(ends.All(e => e.State == "Connected"), "249 routes");
             var extra = rig.Dial(Ann);
             rig.Tick();
-            Check(extra.State == "Ended" && ends.All(e => e.State == "Connected"), "the 65th guest is refused and nobody is dropped");
+            Check(extra.State == "Ended" && ends.All(e => e.State == "Connected"), "the 250th guest is refused and nobody is dropped");
             var again = rig.Dial(ends[5].Account);
             rig.Tick(); rig.Tick();
             Check(again.State == "Connected" && ends[5].State == "Ended", "a full listener still lets its guest reconnect");

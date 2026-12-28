@@ -252,13 +252,26 @@ namespace SailwindCoop.Runtime
             switch (msg)
             {
                 case HelloExtAckMsg ack:
+                    if (_manifestReceiver != null)
+                    {
+                        EndLink("incomplete-mod-manifest", "Incomplete server mod list.");
+                        return;
+                    }
                     if (State == DedicatedClientState.Handshaking || State == DedicatedClientState.CheckingMods)
                         HandleHelloExtAck(ack);
                     break;
 
-                case ModManifestMsg modManifest:
+                case ModManifestMsg page:
                     if (State != DedicatedClientState.Handshaking)
                         break;
+                    _manifestReceiver ??= new ModManifestReceiver();
+                    if (!_manifestReceiver.Accept(page, out var modManifest))
+                    {
+                        EndLink("invalid-mod-manifest", "Inconsistent server mod list.");
+                        return;
+                    }
+                    if (modManifest == null) break;
+                    _manifestReceiver = null;
                     State = DedicatedClientState.CheckingMods;
                     if (OnModManifestReceived != null)
                     {
@@ -786,7 +799,7 @@ namespace SailwindCoop.Runtime
                     requestedMode |= HelloExtMsg.ModeFlagCargoPriceGrid;
                 _offeredNativeModRows = NativeContentAdmission.SelectRegistrationsForWorldContent(
                     SailwindCoop.ModApi.ModApiRuntime.BuildHandshakeRecords(), worldContent);
-                Send(new HelloExtMsg
+                var login = new HelloExtMsg
                 {
                     ProtocolVersion = Protocol.Version,
                     RequestedMode = requestedMode,
@@ -820,7 +833,15 @@ namespace SailwindCoop.Runtime
                     SupportsInteractiveSpawn = true,
                     CargoProviderAssembly = cargoAssembly,
                     CargoProviderSettings = cargoSettings,
-                }, DeliveryMethod.ReliableOrdered);
+                };
+                // The unauthenticated receive path has a byte budget. Never silently omit the last plugins.
+                if (login.Capabilities.Length > HelloExtMsg.MaxCapabilities ||
+                    Protocol.Write(login).Length - 1 > BubbleWire.MaxEnvelopeBytes)
+                {
+                    EndLink("login-too-large", "Your mod inventory and profile exceed the server login packet size.");
+                    return;
+                }
+                Send(login, DeliveryMethod.ReliableOrdered);
                 return;
             }
 

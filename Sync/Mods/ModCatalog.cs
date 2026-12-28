@@ -123,11 +123,6 @@ namespace SailwindCoop.Sync
             foreach (var unit in units)
             {
                 if (excludedUnits.Contains(unit.Key)) continue;
-                if (result.Count >= ModLimits.MaxMods)
-                {
-                    log?.Invoke("mod list is full (" + ModLimits.MaxMods + "); '" + unit.Key + "' is not listed");
-                    continue;
-                }
                 try
                 {
                     bool isFolder = unit.Key.EndsWith("/");
@@ -253,8 +248,14 @@ namespace SailwindCoop.Sync
                     if (!local.TryGetValue(plugin.Guid, out LoadedPlugin mine)) continue;
                     present++;
                     anchor = anchor ?? mine;
-                    if (!string.Equals(mine.Version, plugin.Version, StringComparison.Ordinal) && diff.Detail.Length == 0)
-                        diff.Detail = "host " + plugin.Version + ", you " + mine.Version;
+                    if (!string.Equals(mine.Version, plugin.Version, StringComparison.Ordinal))
+                    {
+                        if (diff.Detail.Length > 0) diff.Detail += "; ";
+                        if (entry.Plugins.Length > 1) diff.Detail += (string.IsNullOrEmpty(plugin.Name) ? plugin.Guid : plugin.Name) + ": ";
+                        if (Version.TryParse(mine.Version, out var from) && Version.TryParse(plugin.Version, out var to))
+                            diff.Detail += from > to ? "downgrade: " : "update: ";
+                        diff.Detail += "host " + plugin.Version + ", you " + mine.Version;
+                    }
                 }
                 if (present == 0) diff.Kind = ModDiffKind.Missing;
                 else if (diff.Detail.Length > 0) diff.Kind = ModDiffKind.Different;

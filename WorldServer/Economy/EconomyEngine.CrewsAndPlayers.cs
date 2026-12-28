@@ -1282,12 +1282,12 @@ namespace SailwindCoop.WorldServer
                     if (stream.Length - stream.Position < 16 + 8)
                         throw new InvalidDataException("Truncated ResetPlayer WAL record.");
                     Guid pid = new Guid(br.ReadBytes(16));
-                    int remCount = ReadCheckedWalCount(br, stream, 4096, 16, "ResetPlayer.removeVessels");
+                    int remCount = ReadCheckedWalCount(br, stream, WorldDatabase.MaxVesselRecords, 16, "ResetPlayer.removeVessels");
                     var remList = new List<Guid>(remCount);
                     for (int i = 0; i < remCount; i++) remList.Add(new Guid(br.ReadBytes(16)));
                     if (stream.Length - stream.Position < 4)
                         throw new InvalidDataException("Truncated ResetPlayer.unclaimVessels count.");
-                    int unclCount = ReadCheckedWalCount(br, stream, 4096, 16, "ResetPlayer.unclaimVessels");
+                    int unclCount = ReadCheckedWalCount(br, stream, WorldDatabase.MaxVesselRecords, 16, "ResetPlayer.unclaimVessels");
                     var unclList = new List<Guid>(unclCount);
                     for (int i = 0; i < unclCount; i++) unclList.Add(new Guid(br.ReadBytes(16)));
                     ApplyResetPlayer(pid, remList, unclList);
@@ -2793,11 +2793,7 @@ namespace SailwindCoop.WorldServer
                 }
                 removeVessels.Add(vessel.VesselId);
             }
-            if (removeVessels.Count > 4096)
-            {
-                error = "Too many vessels for a single reset transaction.";
-                return false;
-            }
+
 
             if (HasResetNativeFixtureConflict(playerId, disbandsCrew && crew != null ? crew.CrewId : Guid.Empty, removeVessels))
             {

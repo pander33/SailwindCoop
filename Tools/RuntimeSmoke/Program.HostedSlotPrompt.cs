@@ -178,7 +178,7 @@ internal static partial class Program
             object lan = type.GetProperty("Lan", AnyMember).GetValue(options);
             object Lan(string name) => lan.GetType().GetField(name, AnyMember).GetValue(lan);
             Assert(type.GetField("Audience", AnyMember).GetValue(options).ToString() == "DirectAndSteamFriends" &&
-                (int)Lan("ListenPort") == 7777 && (bool)Lan("AdvertiseLan") && (int)Lan("PlayerLimit") == 4, "access");
+                (int)Lan("ListenPort") == 7777 && (bool)Lan("AdvertiseLan") && (int)Lan("PlayerLimit") == 250, "access");
         }));
 
         Case("the owner's journal survives, refuses damage and is written only when it changed", () => WithVanillaSaveTypes((asm, save) =>

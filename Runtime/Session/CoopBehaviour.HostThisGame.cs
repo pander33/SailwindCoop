@@ -18,7 +18,7 @@ namespace SailwindCoop.Runtime
     internal sealed class HostThisGameOptions
     {
         internal Audience Audience = Audience.DirectAndSteamFriends;
-        internal int Port, PlayerLimit = 4;
+        internal int Port, PlayerLimit = 250; // no player field in this menu, so no cap below the technical one
         internal bool AdvertiseLan = true;
         internal string Passcode = "";
         internal EmbeddedHostController.EmbeddedLanBindConfig Lan => Audience == Audience.LanGuests || Audience == Audience.DirectAndSteamFriends

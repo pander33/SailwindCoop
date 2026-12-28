@@ -206,8 +206,8 @@ internal static partial class Program
         var mark=db.Sidecars["host_crew"];db.Sidecars.Remove("host_crew");
         Assert(!e.EnsureHostCrew(p.PlayerId,3) && !db.Crews[p.CrewId].IsExplicitTeam,"old Embedded untouched");
         db.Sidecars["host_crew"]=mark; Assert(e.EnsureHostCrew(p.PlayerId,4),"new Embedded");
-        while(db.Crews[p.CrewId].MemberPlayerIds.Count<64)db.Crews[p.CrewId].MemberPlayerIds.Add(Guid.NewGuid());
+        while(db.Crews[p.CrewId].MemberPlayerIds.Count<CrewRosterStateMsg.MaxMembers)db.Crews[p.CrewId].MemberPlayerIds.Add(Guid.NewGuid());
         var g=db.GetOrCreatePlayerWithOptions(Guid.NewGuid(),"Overflow","",false,true);
-        Assert(e.CompleteInitialPlayerSpawn(g.PlayerId,0,0,Guid.Empty,5,out var boat,out _)&&!boat&&g.CrewId!=p.CrewId,"full crew remains solo, without boat");
+        Assert(e.CompleteInitialPlayerSpawn(g.PlayerId,0,0,Guid.Empty,5,out var boat,out _)&&!boat&&g.CrewId!=p.CrewId&&!g.StarterBoatGranted,"a guest beyond a full crew stays solo and may claim a boat");
     }
 }

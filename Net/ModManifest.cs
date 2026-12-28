@@ -8,7 +8,10 @@ namespace SailwindCoop.Net
     /// here sizes an array or a file on the receiving machine, so each is checked before use.</summary>
     public static class ModLimits
     {
-        public const int MaxMods = 64;
+        // The last file-request index is reserved for cancellation. 64 is a page, not a catalog.
+        public const int MaxMods = ushort.MaxValue;
+        public const int ModsPerPage = 64;
+        internal const int MaxManifestBytes = 128 * 1024 * 1024;
         public const int MaxPluginsPerMod = 16;
         public const int MaxFilesPerMod = 512;
         public const int MaxFileBytes = 256 * 1024 * 1024;
@@ -63,6 +66,7 @@ namespace SailwindCoop.Net
         public const string MetaGuid = "com.sailwind.coop";
         public const string Section = "DedicatedServer";
         public const string ServerNameKey = "ServerName";
+        public const string CoopVersionKey = "SailwindCoopVersion";
         public const string BlockingProblemKeyPrefix = "RequiredProblem";
         public const string EnforceSettingsKey = "EnforceSimulationConfigs";
         public const string CatalogOverridesPinKey = "CatalogOverridesPin";

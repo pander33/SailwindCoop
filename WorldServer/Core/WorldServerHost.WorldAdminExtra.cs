@@ -1312,6 +1312,11 @@ namespace SailwindCoop.WorldServer
                     host.ModCompat.PruneDeletedEntities(0, tombstoneList, Guid.Empty, playerId);
                 }
             }
+            if (host._sessionsById.Count > 0)
+            {
+                host.BroadcastHouseOwnershipSyncToAll(0u, 0u);
+                host.BroadcastCrewRosterToAllPlaying();
+            }
 
             return new Row
             {

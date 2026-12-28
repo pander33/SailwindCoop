@@ -222,6 +222,10 @@ namespace SailwindCoop.WorldServer
             if (catalog != null) list.AddRange(ModCatalog.BuildPlayableOwnerSettings(catalog.Entries));
             var shared = sourceSettings ?? ReadSimulationSettings();
             for (int i = 0; i < shared.Count && list.Count < ModLimits.MaxSettings; ++i) list.Add(shared[i]);
+            // An optional release suggestion must never displace a simulation setting.
+            if (ModVersions.IsPlainReleaseVersion(_config.ServerModVersion) && list.Count < ModLimits.MaxSettings)
+                list.Add(new ModSetting { Guid = DedicatedManifestMeta.MetaGuid, Section = DedicatedManifestMeta.Section,
+                    Key = DedicatedManifestMeta.CoopVersionKey, Value = _config.ServerModVersion });
             // Last: a long list of unknown mods must not push out the settings that are compared.
             if (unknownMods != null)
                 foreach (ModSetting row in DedicatedManifestMeta.PackUnknownMods(unknownMods.ConvertAll(m => ClipText(m.Guid))))

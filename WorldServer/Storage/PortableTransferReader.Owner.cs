@@ -95,7 +95,7 @@ namespace SailwindCoop.WorldServer
             Next("BeltItemIds"); p.BeltItemIds = Many(5, () => (uint)Unsigned(int.MaxValue)).ToArray();
             Require(p.BeltItemIds.Length == 5, "Expected five belt slots.");
             var houses = new HashSet<ushort>();
-            Next("houses"); Bootstrap.PlayerCrewHouses = Many(64, () =>
+            Next("houses"); Bootstrap.PlayerCrewHouses = Many(JoinBootstrapCodec.MaxHouses, () =>
             {
                 ushort scene = (ushort)Int(1, ushort.MaxValue);
                 Require(WorldPortCatalog.IsHouseSceneIndex(scene) && houses.Add(scene), "Unknown or duplicate house scene.");

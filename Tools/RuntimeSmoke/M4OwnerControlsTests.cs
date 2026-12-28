@@ -217,9 +217,32 @@ internal static class M4OwnerControlsTests
             Assert(Read("Access").Equals("LAN + Steam friends") && Valid() &&
                 (bool)type.GetField("Advertise", hidden).GetValue(model), "a new host defaults to LAN discovery and Steam friends");
             Assert(Read("StartLabel").Equals("Host new world"), "starts on New");
+            var limit = type.GetField("Limit", hidden);
+            foreach (string value in new[] { "", "0", "1", "251", "-3", "7.5", " 6" })
+            {
+                limit.SetValue(model, value);
+                Assert(!Valid() && ((string)Read("ValidationError")).Contains("2-250"), "invalid host limit: " + value);
+            }
+            for (int i = 2; i <= 250; i++)
+            {
+                limit.SetValue(model, i.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                object[] bind = { null };
+                Assert((bool)type.GetMethod("TryOptions", hidden).Invoke(model, bind) &&
+                    (int)bind[0].GetType().GetField("PlayerLimit", hidden).GetValue(bind[0]) == i,
+                    "the host can select exactly " + i + " players including the owner");
+            }
+            var worldMax = world.GetProperty("MaxClients", hidden);
+            worldMax.SetValue(worlds.GetValue(0), 3);
             type.GetMethod("NextWorld", hidden).Invoke(model, null);
             Assert(Read("StartLabel").Equals("Continue") && Read("Access").Equals("LAN + Steam friends") &&
                 (bool)type.GetField("Advertise", hidden).GetValue(model), "Continue keeps the discovery and friends default");
+            Assert(Valid() && limit.GetValue(model).Equals("250"), "an existing world does not lower the chosen limit");
+            limit.SetValue(model, "251");
+            Assert(!Valid() && ((string)Read("ValidationError")).Contains("2-250"), "only the technical cap is binding");
+            limit.SetValue(model, "4");
+            worldMax.SetValue(worlds.GetValue(0), 1);
+            Assert(!Valid(), "a one-seat world cannot host guests");
+            worldMax.SetValue(worlds.GetValue(0), 9);
             type.GetMethod("NextWorld", hidden).Invoke(model, null);
             Assert((bool)type.GetMethod("SelectImported", hidden).Invoke(model, new object[] { worldId }) &&
                 Read("Access").Equals("LAN + Steam friends"), "From Solo keeps the default");
@@ -252,13 +275,13 @@ internal static class M4OwnerControlsTests
             Assert(!Valid(), "mixed uses the LAN port validation");
             port.SetValue(model, "7777");
             type.GetField("Advertise", hidden).SetValue(model, true);
-            type.GetField("Limit", hidden).SetValue(model, 8);
+            limit.SetValue(model, "7");
             object[] options = { null };
             Assert((bool)type.GetMethod("TryOptions", hidden).Invoke(model, options), "valid mixed options");
             var config = options[0];
             Assert((int)config.GetType().GetField("ListenPort", hidden).GetValue(config) == 7777 &&
                 (bool)config.GetType().GetField("AdvertiseLan", hidden).GetValue(config) &&
-                (int)config.GetType().GetField("PlayerLimit", hidden).GetValue(config) == 8, "mixed respects all LAN options");
+                (int)config.GetType().GetField("PlayerLimit", hidden).GetValue(config) == 7, "mixed respects all LAN options");
             Next();
             Assert(Read("Access").Equals("Owner only") && !(bool)Read("Steam"), "and the list returns to no guests");
         });

@@ -50,10 +50,12 @@ namespace SailwindCoop.WorldServer
         {
             var mark = HostCrewRecord.Read(_db);
             if (mark == null || player.PlayerId == mark.OwnerPlayerId) return;
-            player.StarterBoatGranted = true;
-            if (!_db.Crews.TryGetValue(mark.CrewId, out var crew)) return;
+            if (!_db.Crews.TryGetValue(mark.CrewId, out var crew)) { player.StarterBoatGranted = true; return; }
             if (crew.MemberPlayerIds.Count < CrewRosterStateMsg.MaxMembers)
+            {
+                player.StarterBoatGranted = true; // the crew has a boat; a guest left solo may still claim one
                 ApplyJoinCrew(player.PlayerId, crew.CrewId, true);
+            }
             else if (!_replayingWal)
                 Console.WriteLine("[HostCrew] Crew is full; " + player.PlayerId + " remains solo.");
         }

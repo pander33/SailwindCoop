@@ -410,6 +410,8 @@ namespace SailwindCoop.WorldServer
                     Database = loadedDb;
                     Database.RestoreSpawnSidecar();
                     Database.RestoreHousesSidecar();
+                    if (Database.HousesSidecarProblem.Length > 0)
+                        EmitLog("[Houses] The saved house ownership list is damaged (" + Database.HousesSidecarProblem + "). Kept " + Database.OwnedHouses.Count + " readable house(s).");
                     WorldBootstrapOrigin = "checkpoint-gen-" + loadedManifest.Generation;
                     foreach (var vessel in Database.Vessels.Values)
                     {
@@ -772,6 +774,7 @@ namespace SailwindCoop.WorldServer
             TickAdminBodyFlights(clockNow);
             TickAdminStormDirectives(clockNow);
             TickAdminObjectEditor(clockNow);
+            TickCrewRoster();
             FlushScheduledDisconnects(logicNowMs);
             ExpireNativeLampTickets(logicNowMs);
             ExpireShelfHolds(logicNowMs);

@@ -104,7 +104,7 @@ namespace SailwindCoop.Runtime
                         Action = open ? CrewActionKind.JoinOpenTeam : CrewActionKind.RequestJoinTeam,
                         TargetCrewId = team.CrewId,
                     };
-                    yield return new Choice(action + " " + team.Name + " (" + team.MemberCount + "/64)", request);
+                    yield return new Choice(action + " " + team.Name + " (" + team.MemberCount + "/" + CrewRosterStateMsg.MaxMembers + ")", request);
                 }
             }
             else if (roster.CrewMode == 0 && roster.LeaderPlayerId == roster.LocalPlayerId)

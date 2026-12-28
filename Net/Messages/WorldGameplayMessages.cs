@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using LiteNetLib.Utils;
 using UnityEngine;
@@ -311,7 +312,10 @@ namespace SailwindCoop.Net
         public bool StayAboard => (RecoveryFlags & RecoveryFlagStayAboard) != 0;
         public bool UsedPierBerth => (RecoveryFlags & RecoveryFlagUsedPierBerth) != 0;
 
-        public const int MaxHouses = 64;
+        // A scene has one owner. Zero is reserved and the count itself is a ushort.
+        public const int MaxHouses = ushort.MaxValue;
+        private const int HouseRowBytes = sizeof(ushort) + 16;
+        internal const int MaxWireBytes = BubbleWire.MaxEnvelopeBytes + MaxHouses * HouseRowBytes;
         public const int MaxErrorChars = 128;
 
         public byte Kind;
@@ -330,6 +334,17 @@ namespace SailwindCoop.Net
 
         public MsgType Type => MsgType.VesselLifecycleState;
 
+        internal static void ValidateHouseOwners(ushort[] houses, Guid[] owners, bool legacyWithoutOwners = false)
+        {
+            if (houses.Length > MaxHouses || (owners.Length != houses.Length && !(legacyWithoutOwners && owners.Length == 0)))
+                throw new InvalidDataException("Invalid house ownership array lengths.");
+            if (houses.Length == 0) return;
+            var seen = new HashSet<ushort>();
+            for (int i = 0; i < houses.Length; i++)
+                if (houses[i] == 0 || !seen.Add(houses[i]) || (owners.Length != 0 && owners[i] == Guid.Empty))
+                    throw new InvalidDataException("Invalid house scene or owner.");
+        }
+
         public void Serialize(NetDataWriter w)
         {
             if (Kind > KindVesselJoinCancelled)
@@ -337,8 +352,7 @@ namespace SailwindCoop.Net
 
             ushort[] houses = HouseSceneIndices ?? Array.Empty<ushort>();
             Guid[] houseOwners = HouseOwnerCrewIds ?? Array.Empty<Guid>();
-            if (houses.Length > MaxHouses || houseOwners.Length != houses.Length)
-                throw new InvalidDataException("Invalid VesselLifecycleState house arrays");
+            ValidateHouseOwners(houses, houseOwners);
 
             if (!IsFinite(RealPos) || !IsFinite(Rot))
                 throw new InvalidDataException("Invalid VesselLifecycleState pose");
@@ -415,7 +429,7 @@ namespace SailwindCoop.Net
             if (!IsFinite(realPos) || !IsFinite(rot))
                 throw new InvalidDataException("Invalid VesselLifecycleState pose");
 
-            int houseCount = BubbleWire.ReadCheckedCount(r, MaxHouses, 18);
+            int houseCount = BubbleWire.ReadCheckedCount(r, MaxHouses, HouseRowBytes);
             ushort[] houses = houseCount == 0 ? Array.Empty<ushort>() : new ushort[houseCount];
             Guid[] houseOwners = houseCount == 0 ? Array.Empty<Guid>() : new Guid[houseCount];
             for (int i = 0; i < houseCount; i++)
@@ -423,6 +437,7 @@ namespace SailwindCoop.Net
                 houses[i] = r.GetUShort();
                 houseOwners[i] = BubbleWire.ReadGuid(r);
             }
+            ValidateHouseOwners(houses, houseOwners);
 
             if (r.AvailableBytes < 1)
                 throw new InvalidDataException("Truncated VesselLifecycleStateMsg manifest flag");

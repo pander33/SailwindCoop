@@ -228,9 +228,9 @@ namespace SailwindCoop.Sync
                 if (!SessionGateway.IsDedicatedActive || __instance == null)
                     return true;
                 var so = __instance.GetComponent<SaveableObject>();
-                if (so == null || so.sceneIndex <= 0)
+                if (so == null || so.sceneIndex <= 0 || so.sceneIndex > ushort.MaxValue)
                     return false;
-                if (DynamicBoatCloneManager.IsClonedSceneIndex(so.sceneIndex))
+                if (!__instance.isHouse && DynamicBoatCloneManager.IsClonedSceneIndex(so.sceneIndex))
                     return false;
 
                 UnityEngine.Vector3 realPos = CoordSpace.Ready
@@ -259,9 +259,10 @@ namespace SailwindCoop.Sync
                     return;
                 var so = __instance.GetComponent<SaveableObject>();
                 if (so == null) return;
-                if (DynamicBoatCloneManager.IsClonedSceneIndex(so.sceneIndex) ||
-                    DynamicBoatCloneManager.IsHiddenStoredVanillaBoat(so.sceneIndex) ||
-                    (__instance.isHouse && HouseOwnershipSync.IsAnyCrewOwned(so.sceneIndex)))
+                if (__instance.isHouse
+                    ? HouseOwnershipSync.IsAnyCrewOwned(so.sceneIndex)
+                    : DynamicBoatCloneManager.IsClonedSceneIndex(so.sceneIndex) ||
+                      DynamicBoatCloneManager.IsHiddenStoredVanillaBoat(so.sceneIndex))
                 {
                     ui.SetActive(false);
                 }

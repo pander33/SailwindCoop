@@ -19,15 +19,22 @@ namespace SailwindCoop.Sync
         }
 
         private readonly DeferredBootstrapSpawns<DeferredBootstrapItem> _pendingDedicatedBootstrapSpawns =
-            new DeferredBootstrapSpawns<DeferredBootstrapItem>();
+            new DeferredBootstrapSpawns<DeferredBootstrapItem>(JoinBootstrapCodec.MaxItems);
         private float _nextBootstrapSpawnCheck;
-        private bool _bootstrapOverflowReported;
+        private bool _bootstrapOverflowPending;
 
         private void ClearDeferredBootstrapSpawns()
         {
             _pendingDedicatedBootstrapSpawns.Clear();
             _nextBootstrapSpawnCheck = 0f;
-            _bootstrapOverflowReported = false;
+            _bootstrapOverflowPending = false;
+        }
+
+        private void ReportItemQueueOverflow(int id, string queue)
+        {
+            if (_bootstrapOverflowPending) return;
+            _bootstrapOverflowPending = true;
+            RequestBootstrapMembershipReconcile(id, queue + " queue overflow");
         }
 
         private static bool BootstrapSpatialReady(CoordFrame frame, ushort boat, int parent, out SaveableObject house)
@@ -187,9 +194,7 @@ namespace SailwindCoop.Sync
                     RequestBootstrapMembershipReconcile(id, "unresolved ancestry (" + issue + ")");
                 return true;
             }
-            if (!_bootstrapOverflowReported)
-                Plugin.Logger.LogWarning("[ItemSync] Deferred bootstrap queue full; additional items need a fresh manifest.");
-            _bootstrapOverflowReported = true;
+            ReportItemQueueOverflow(id, "deferred bootstrap");
             return false;
         }
 

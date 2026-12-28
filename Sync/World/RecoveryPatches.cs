@@ -903,8 +903,9 @@ namespace SailwindCoop.Sync
             {
                 BoatCrewOwnerDto b = roster.BoatOwners[i];
                 if (b == null || b.BoatIndex == 0 || b.VesselId == Guid.Empty) continue;
-                if (!ded.CanInteractWithBoat(b.BoatIndex)) continue;
-                if (roster.CrewMode != 1 && (b.OwnerCrewId == Guid.Empty || b.OwnerCrewId != roster.CrewId)) continue;
+                // The same rule as CanInteractWithBoat, without searching the whole list again for every boat.
+                if (roster.CrewMode != 1 && (b.OwnerCrewId == Guid.Empty || b.OwnerCrewId != roster.CrewId ||
+                    (b.PrivateControls && !b.IsPersonalOwner))) continue;
                 Transform hull = BoatLocator.FindByIndex(b.BoatIndex);
                 float distSq = hull != null ? (hull.position - playerPos).sqrMagnitude : float.MaxValue * 0.5f;
                 if (distSq < bestDistSq)

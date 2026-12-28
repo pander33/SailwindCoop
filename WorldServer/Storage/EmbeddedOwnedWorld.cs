@@ -15,6 +15,7 @@ namespace SailwindCoop.WorldServer
         internal bool IsSoloActivation { get; }
         internal bool IsWorldPackTransfer { get; }
         internal bool CanContinue { get; }
+        internal int MaxClients { get; set; } = 16;
         internal string Fingerprint { get; }
         internal string RefusalReason { get; }
         // False only when the world was read and nobody has entered it since its import.
@@ -323,6 +324,7 @@ namespace SailwindCoop.WorldServer
                     generation, gameDay, timeOfDay, isSolo, isTransfer, canContinue: true, refusalReason: "",
                     fingerprint: current.DurableFingerprint())
                 {
+                    MaxClients = config.MaxClients,
                     // The checkpoint may be older than the last minutes, so any later operation counts as played.
                     // A world which was never opened has no operation directory yet.
                     OwnerHasPlayed = !VanillaOwnerImport.HasPending(db) ||

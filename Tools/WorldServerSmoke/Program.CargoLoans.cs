@@ -45,12 +45,12 @@ internal static partial class Program
             modernConfig, out _, out _, out _);
         Assert(ModernPin() && ModernPin(), "1.3.3 peers can join the same pinned world");
         cap.Version = "1.2.4";
-        Assert(!ModernPin(), "compatible versions must not mix in one pinned world");
+        Assert(ModernPin(), "a pinned world does not compare third-party mod versions");
         cap.Version = "1.3.4";
-        Assert(!Admit(), "unverified future versions cannot claim the adapter");
+        Assert(Admit(), "a future version may claim the adapter");
         cap.FeatureFlags = (ulong)flags;
         cap.Version = "1.2.3";
-        Assert(!Admit(), "wrong version");
+        Assert(Admit(), "an older version may claim the adapter");
         cap.Version = "1.2.4";
         cap.FeatureFlags &= ~(ulong)ModFeatures.DedicatedFinancedCargo124;
         Assert(!Admit(), "legacy adapter cannot join");

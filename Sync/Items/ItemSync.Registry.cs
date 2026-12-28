@@ -438,8 +438,7 @@ namespace SailwindCoop.Sync
             ObserveProjectionSpawn(msg, fromPeer);
             if (!_baselineReady)
             {
-                if (publicHand) QueuePendingSpawn(msg);
-                else _pendingSpawns[msg.InstanceId] = msg;
+                QueuePendingSpawn(msg);
                 return;
             }
             CoordFrame spawnFrame = msg.Frame;
@@ -475,8 +474,7 @@ namespace SailwindCoop.Sync
                 }
                 if (e == null || e.Item == null)
                 {
-                    if (publicHand) QueuePendingSpawn(msg);
-                    else _pendingSpawns[msg.InstanceId] = msg;
+                    QueuePendingSpawn(msg);
                     return;
                 }
                 uint consumeRevision = msg.NativeConsumeRevision;
@@ -557,8 +555,8 @@ namespace SailwindCoop.Sync
                 if (msg.Revision < queued.Revision || (msg.Revision == queued.Revision && msg.Tick < queued.Tick)) return;
                 NativeConsumptionWire.CarryPendingSpawnScalarFence(queued, msg);
             }
-            else if (_pendingSpawns.Count >= DeferredBootstrapSpawns<SpawnObjectMsg>.Capacity) return;
-            _pendingSpawns[msg.InstanceId] = msg;
+            if (!_pendingSpawns.Enqueue(msg.InstanceId, msg))
+                ReportItemQueueOverflow(msg.InstanceId, "pending spawn");
         }
 
         private static void ApplyFarLod(ShipItem item)

@@ -98,7 +98,7 @@ namespace SailwindCoop.Runtime
 
                 ServerConfig cfg = _host.Config;
                 string name = !string.IsNullOrEmpty(cfg?.WorldName) ? cfg.WorldName : (cfg?.WorldId ?? "world");
-                int max = cfg != null ? Math.Max(1, cfg.MaxClients) : 16;
+                int max = cfg != null ? Math.Max(1, cfg.EmbeddedCapacity) : 16;
                 string steam = SteamRelayActive ? "Steam:on" : "Steam:off";
                 return name + " (port " + BoundPort + ", players " + PlayingCount + "/" + max +
                        ", peers " + ConnectedPeerCount + ", " + steam + ")";
@@ -624,7 +624,7 @@ namespace SailwindCoop.Runtime
                 return null;
 
             ServerConfig cfg = _host.Config;
-            int maxPlayers = cfg != null ? Math.Max(1, cfg.MaxClients) : 16;
+            int maxPlayers = cfg != null ? Math.Max(1, cfg.EmbeddedCapacity) : 16;
             int players = PlayingCount;
             int connected = _host.ConnectedPeerCount;
             return new LanHost

@@ -13,15 +13,17 @@ namespace SailwindCoop.Sync
         private static readonly HashSet<ushort> _allOwnedHouses = new HashSet<ushort>();
         private static readonly HashSet<ushort> _crewOwnedHouses = new HashSet<ushort>();
         private static readonly Dictionary<ushort, Guid> _ownerCrewByHouse = new Dictionary<ushort, Guid>();
+        // Keep previously applied scenes until disconnect so a sale or an empty snapshot clears them.
+        private static readonly HashSet<ushort> _houseScenes = new HashSet<ushort>();
         private static bool _appliedToScene;
         private static readonly FieldInfo _fPurchaseUI =
             typeof(PurchasableBoat).GetField("purchaseUI", BindingFlags.Instance | BindingFlags.NonPublic);
 
         public static bool IsAnyCrewOwned(int sceneIndex) =>
-            sceneIndex > 0 && _allOwnedHouses.Contains((ushort)sceneIndex);
+            sceneIndex > 0 && sceneIndex <= ushort.MaxValue && _allOwnedHouses.Contains((ushort)sceneIndex);
 
         public static bool IsLocalCrewOwned(int sceneIndex) =>
-            sceneIndex > 0 && _crewOwnedHouses.Contains((ushort)sceneIndex);
+            sceneIndex > 0 && sceneIndex <= ushort.MaxValue && _crewOwnedHouses.Contains((ushort)sceneIndex);
 
         public static void Clear(bool resetScene = false)
         {
@@ -34,6 +36,7 @@ namespace SailwindCoop.Sync
                 RestorePurchaseUiToLocalOwnership();
             else
                 _appliedToScene = false;
+            _houseScenes.Clear();
         }
 
         public static void ApplyFromBootstrap(JoinBootstrapData bootstrap, Guid localCrewId)
@@ -60,7 +63,8 @@ namespace SailwindCoop.Sync
                         }
                     }
                 }
-                if (bootstrap.PlayerCrewHouses != null)
+                // Only legacy snapshots lack owners. A newer roster may already name another crew.
+                if (_ownerCrewByHouse.Count == 0 && bootstrap.PlayerCrewHouses != null)
                 {
                     for (int i = 0; i < bootstrap.PlayerCrewHouses.Length; i++)
                     {
@@ -77,23 +81,19 @@ namespace SailwindCoop.Sync
 
         public static void ApplyFromLifecycle(VesselLifecycleStateMsg msg, Guid localCrewId)
         {
-            if (msg == null) return;
+            if (msg == null || !msg.Succeeded || msg.HouseSceneIndices == null || msg.HouseOwnerCrewIds == null ||
+                msg.HouseSceneIndices.Length != msg.HouseOwnerCrewIds.Length) return;
             _allOwnedHouses.Clear();
             _crewOwnedHouses.Clear();
             _ownerCrewByHouse.Clear();
-            if (msg.HouseSceneIndices != null && msg.HouseOwnerCrewIds != null)
+            for (int i = 0; i < msg.HouseSceneIndices.Length; i++)
             {
-                int len = Math.Min(msg.HouseSceneIndices.Length, msg.HouseOwnerCrewIds.Length);
-                for (int i = 0; i < len; i++)
-                {
-                    ushort houseIdx = msg.HouseSceneIndices[i];
-                    Guid ownerCrew = msg.HouseOwnerCrewIds[i];
-                    if (houseIdx == 0 || ownerCrew == Guid.Empty) continue;
-                    _allOwnedHouses.Add(houseIdx);
-                    _ownerCrewByHouse[houseIdx] = ownerCrew;
-                    if (localCrewId != Guid.Empty && ownerCrew == localCrewId)
-                        _crewOwnedHouses.Add(houseIdx);
-                }
+                ushort houseIdx = msg.HouseSceneIndices[i];
+                Guid ownerCrew = msg.HouseOwnerCrewIds[i];
+                _allOwnedHouses.Add(houseIdx);
+                _ownerCrewByHouse[houseIdx] = ownerCrew;
+                if (localCrewId != Guid.Empty && ownerCrew == localCrewId)
+                    _crewOwnedHouses.Add(houseIdx);
             }
             ApplySceneState();
         }
@@ -125,15 +125,20 @@ namespace SailwindCoop.Sync
             SaveableObject[] objs = slm.GetCurrentObjects();
             if (objs == null) return;
 
-            for (ushort sceneIdx = 201; sceneIdx <= 206 && sceneIdx < objs.Length; sceneIdx++)
+            foreach (var entry in VesselCatalogService.Default.GetAllVessels())
+                if (entry.IsHouse) _houseScenes.Add((ushort)entry.SceneIndex);
+            _houseScenes.UnionWith(_allOwnedHouses);
+            foreach (ushort sceneIdx in _houseScenes)
             {
+                if (sceneIdx == 0 || sceneIdx >= objs.Length) continue;
                 SaveableObject so = objs[sceneIdx];
-                if (so == null) continue;
+                if (so == null || so.sceneIndex != sceneIdx) continue;
+                PurchasableBoat pb = so.GetComponent<PurchasableBoat>();
+                if (pb != null ? !pb.isHouse : !WorldPortCatalog.IsHouseSceneIndex(sceneIdx)) continue;
                 bool ownedByUs = !forceReset && _crewOwnedHouses.Contains(sceneIdx);
                 bool ownedByAny = !forceReset && (_allOwnedHouses.Contains(sceneIdx) || ownedByUs);
                 so.extraSetting = ownedByUs;
 
-                PurchasableBoat pb = so.GetComponent<PurchasableBoat>();
                 if (pb != null && pb.isHouse)
                 {
                     try
@@ -156,10 +161,11 @@ namespace SailwindCoop.Sync
             SaveableObject[] objs = slm.GetCurrentObjects();
             if (objs == null) return;
 
-            for (ushort sceneIdx = 201; sceneIdx <= 206 && sceneIdx < objs.Length; sceneIdx++)
+            foreach (ushort sceneIdx in _houseScenes)
             {
+                if (sceneIdx == 0 || sceneIdx >= objs.Length) continue;
                 SaveableObject so = objs[sceneIdx];
-                if (so == null) continue;
+                if (so == null || so.sceneIndex != sceneIdx) continue;
                 PurchasableBoat pb = so.GetComponent<PurchasableBoat>();
                 if (pb != null && pb.isHouse)
                 {

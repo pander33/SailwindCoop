@@ -119,7 +119,35 @@ internal static partial class Program
             request.Invoke(sync, new[] { Activator.CreateInstance(request.GetParameters().Single().ParameterType) });
             Assert(asked.Count == 1, "a file request reaches the server");
         }
+        // A version difference already accepted by the player must not stop an automatic reconnect.
+        var manifest = mod.Methods.Single(m => m.Name == "HandleDedicatedManifest" || m.Name == "OnDedicatedManifest");
+        Assert(manifest.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "IsAutomaticJoin") &&
+            manifest.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_acceptedDifferences") &&
+            awake.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "IsAutomaticJoin"),
+            "an automatic reconnect must reuse the answer given to the same differences");
+        var target = type.GetField("_coopTarget", privateInstance);
+        var differences = type.GetMethod("DescribeDifferences", privateInstance);
+        target.SetValue(sync, "0.19.0");
+        string accepted = (string)differences.Invoke(sync, null);
+        Assert(accepted == (string)differences.Invoke(sync, null), "the same differences keep one answer");
+        target.SetValue(sync, "0.19.1");
+        Assert(accepted != (string)differences.Invoke(sync, null), "another server version is a new question");
         setWaiting();
+        var unknown = (System.Collections.Generic.List<string>)type.GetField("_unknownMods", privateInstance).GetValue(sync);
+        foreach (int unknownCount in new[] { 0, 1 })
+        foreach (string refusal in new[] { null, "a required mod is missing: " + new string('x', 30) + " " + new string('y', 30) })
+        {
+            unknown.Clear();
+            if (unknownCount == 1) unknown.Add("Odd Weather 1.2");
+            problem.SetValue(sync, refusal);
+            object prompt = type.GetMethod("BuildView").Invoke(sync, null);
+            var shown = ((string)prompt.GetType().GetField("ScrollText").GetValue(prompt)).Split('\n');
+            Assert(shown.Length <= 4 && (refusal != null || shown.Any(l => l.Contains("server 0.19.1"))),
+                "the scroll shows four lines and must not cut the advice: " + string.Join(" | ", shown));
+        }
+        problem.SetValue(sync, null);
+        setWaiting();
+        reads = 2;
         reset.Invoke(sync, null);
         tick.Invoke(sync, null);
         Assert(reads == 2 && phase.GetValue(sync).ToString() == "Idle" &&

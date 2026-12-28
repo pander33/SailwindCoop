@@ -189,7 +189,8 @@ namespace SailwindCoop.Net
 
     public sealed class HelloExtMsg : INetMessage
     {
-        public const int MaxCapabilities = 128;
+        // Two string lengths and a feature mask are the minimum possible row.
+        public const int MaxCapabilities = BubbleWire.MaxEnvelopeBytes / (2 * sizeof(ushort) + sizeof(ulong));
         public const int MaxPasscodeBytes = 2048;
         public const int MaxSteamTicketBytes = 2048;
         internal bool DeckCharts, CompleteNativeConsumption, NativeWaterReceiptV3;
@@ -944,8 +945,8 @@ namespace SailwindCoop.Net
 
     public sealed class BubbleAssignMsg : INetMessage
     {
-        public const int MaxMembers = 128;
-        public const int MaxBoats = 512;
+        public const int MaxMembers = CrewRosterStateMsg.MaxOnlinePlayers; // a whole full server may stand in one port
+        public const int MaxBoats = ushort.MaxValue;
 
         public uint BubbleId;
         public uint BubbleEpoch;
@@ -1023,18 +1024,19 @@ namespace SailwindCoop.Net
         private static void ValidateDeckFences(ushort[] simulated, ushort[] pending)
         {
             if (pending.Length > MaxBoats) throw new InvalidDataException("Deck handover count exceeds limit.");
-            var seen = new System.Collections.Generic.HashSet<ushort>();
+            var open = new System.Collections.Generic.HashSet<ushort>(simulated);
             foreach (ushort boat in pending)
-                if (Array.IndexOf(simulated, boat) < 0 || !seen.Add(boat))
+                if (!open.Remove(boat))
                     throw new InvalidDataException("Invalid deck handover vessel.");
         }
 
         private static void ValidateMemberFences(ushort[] simulated, ushort[] slaved, ushort[] fenced)
         {
             if (fenced.Length > MaxBoats) throw new InvalidDataException("Member deck fence count exceeds limit.");
-            var seen = new System.Collections.Generic.HashSet<ushort>();
+            var open = new System.Collections.Generic.HashSet<ushort>(simulated);
+            open.UnionWith(slaved);
             foreach (ushort boat in fenced)
-                if ((Array.IndexOf(simulated, boat) < 0 && Array.IndexOf(slaved, boat) < 0) || !seen.Add(boat))
+                if (!open.Remove(boat))
                     throw new InvalidDataException("Invalid member deck fence vessel.");
         }
 
@@ -2875,9 +2877,15 @@ namespace SailwindCoop.Net
 
     public sealed class CrewRosterStateMsg : INetMessage
     {
-        public const int MaxMembers = 64;
+        public const int MaxMembers = MaxOnlinePlayers; // a team may hold the whole server
+        public const int MaxTeams = MaxOnlinePlayers;
+        // Room for other crews' distant boats. The viewer's own fleet is always complete.
         public const int MaxBoats = 512;
-        public const int MaxOnlinePlayers = 64;
+        internal const int MaxBoatRows = ushort.MaxValue;
+        private const int MaxBoatRowBytes = 600;
+        public const int MaxOnlinePlayers = 250;
+        // A full fleet plus 250 online players and multibyte names can exceed 128 KiB.
+        internal const int MaxWireBytes = 512 * 1024 + MaxBoatRows * MaxBoatRowBytes;
         public const int MaxInvites = 16;
         public byte JoinPolicy;
         public byte OwnershipPolicy;
@@ -2931,7 +2939,7 @@ namespace SailwindCoop.Net
             OnlinePlayerEntryDto[] onlinePlayers = OnlinePlayers ?? Array.Empty<OnlinePlayerEntryDto>();
             CrewInviteDto[] invites = PendingInvites ?? Array.Empty<CrewInviteDto>();
 
-            if (members.Length > MaxMembers || crewBoats.Length > MaxBoats || boatOwners.Length > MaxBoats ||
+            if (members.Length > MaxMembers || crewBoats.Length > MaxBoatRows || boatOwners.Length > MaxBoatRows ||
                 onlinePlayers.Length > MaxOnlinePlayers || invites.Length > MaxInvites)
                 throw new InvalidDataException("CrewRosterState array exceeds limit");
 
@@ -2954,7 +2962,7 @@ namespace SailwindCoop.Net
             w.Put(SoloMissions);
             PublicTeamDto[] teams = Teams ?? Array.Empty<PublicTeamDto>();
             CrewMemberDto[] applications = Applications ?? Array.Empty<CrewMemberDto>();
-            if (teams.Length > 64 || applications.Length > 16) throw new InvalidDataException("Team list too large");
+            if (teams.Length > MaxTeams || applications.Length > 16) throw new InvalidDataException("Team list too large");
             w.Put((ushort)teams.Length);
             foreach (var rawTeam in teams)
             {
@@ -2993,11 +3001,11 @@ namespace SailwindCoop.Net
             Members = memberCount == 0 ? Array.Empty<CrewMemberDto>() : new CrewMemberDto[memberCount];
             for (int i = 0; i < memberCount; i++) Members[i] = CrewMemberDto.Read(r);
 
-            int crewBoatCount = BubbleWire.ReadCheckedCount(r, MaxBoats, sizeof(ushort));
+            int crewBoatCount = BubbleWire.ReadCheckedCount(r, MaxBoatRows, sizeof(ushort));
             CrewBoatIndices = crewBoatCount == 0 ? Array.Empty<ushort>() : new ushort[crewBoatCount];
             for (int i = 0; i < crewBoatCount; i++) CrewBoatIndices[i] = r.GetUShort();
 
-            int ownerCount = BubbleWire.ReadCheckedCount(r, MaxBoats, 48);
+            int ownerCount = BubbleWire.ReadCheckedCount(r, MaxBoatRows, 48);
             BoatOwners = ownerCount == 0 ? Array.Empty<BoatCrewOwnerDto>() : new BoatCrewOwnerDto[ownerCount];
             for (int i = 0; i < ownerCount; i++) BoatOwners[i] = BoatCrewOwnerDto.Read(r);
 
@@ -3013,7 +3021,7 @@ namespace SailwindCoop.Net
             if (JoinPolicy > 2 || OwnershipPolicy > 2)
                 throw new InvalidDataException("Invalid team or ownership policy");
             SoloMissions = r.GetByte();
-            Teams = new PublicTeamDto[BubbleWire.ReadCheckedCount(r, 64, 24)];
+            Teams = new PublicTeamDto[BubbleWire.ReadCheckedCount(r, MaxTeams, 24)];
             for (int i = 0; i < Teams.Length; i++)
             {
                 var team = new PublicTeamDto

@@ -1062,10 +1062,15 @@ internal static partial class Program
                 () => TestReviewHardeningFixes(tempRoot));
             Test("Iteration 2 hardening: reset-player moved-crate child preservation, sleep tavern upgrade, and InteractiveChannel ModBaselines",
                 () => TestIteration2Regressions(tempRoot));
+            Test("Paged mod offer: 300 plugins, final GUID admission and absolute file index over UDP",
+                () => TestPagedModOffer(tempRoot));
+            Test("Mod sharing: a large folder is rescanned and a moving download is not cut",
+                () => TestLargeModFolderAndSlowDownload(tempRoot));
             Test("Dedicated Full-edition mod sharing: panel/flat discovery, PE metadata, live UDP chunk download, PinFirst guard, reload-mods, and legacy compat",
                 () => TestDedicatedModSharingAndLiveUdpDownload(tempRoot));
             Test("3D crew menu: boats and money by object, questions with a safe default, one team page", TestCrewMenuPages);
             Test("3D crew menu: players keep their rows; voice, items and removal act on the chosen player only", TestCrewMenuPlayers);
+            Test("Crew roster: 250 players and a large fleet arrive over UDP and remain actionable", () => TestFullOnlineRoster(tempRoot));
             Test("3D crew menu: invitations, applications, naming and pages of a former crew", TestCrewMenuTeams);
             Test("3D menu lists keep their rows while open", TestStableList);
             Test("Starter boat plan (Items 1, 4, 5): SoloTeams guest join, ClaimStarterBoat at starter port, 1-per-player limit, idle storage with cargo + berth reuse + auto-restore, and WST4/PRO4 persistence",
@@ -7612,6 +7617,15 @@ internal static partial class Program
                    roster.BoatOwners.Any(x => x.VesselId == requested.VesselId && x.OwnerCrewId == other.CrewId) &&
                    roster.BoatOwners.Any(x => x.VesselId == tracked.VesselId),
                    "A requested boat fits without evicting the player's fleet");
+            var previousOwners = host.Database.Vessels.Values.ToDictionary(v => v, v => v.OwnerCrewId);
+            foreach (var boat in previousOwners.Keys) boat.OwnerCrewId = owner.CrewId;
+            roster = host.BuildCrewRosterStateMsg(owner.PlayerId);
+            foreach (var saved in previousOwners) saved.Key.OwnerCrewId = saved.Value;
+            byte[] wire = Protocol.Write(roster).CopyData();
+            var fleet = Protocol.ReadBody(MsgType.CrewRosterState, new NetDataReader(wire, 1, wire.Length)) as CrewRosterStateMsg;
+            Assert(previousOwners.Count > CrewRosterStateMsg.MaxBoats && wire.Length <= CrewRosterStateMsg.MaxWireBytes &&
+                   fleet != null && fleet.BoatOwners.Length == previousOwners.Count && fleet.CrewBoatIndices.Length == previousOwners.Count,
+                   "A crew must see its whole fleet, however large");
             string replayOps = Path.Combine(replayDir, "operations");
             Directory.CreateDirectory(replayOps);
             foreach (string journal in Directory.GetFiles(Path.Combine(worldDir, "operations"), "*.journal"))

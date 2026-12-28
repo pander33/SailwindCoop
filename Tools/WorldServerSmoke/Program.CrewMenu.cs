@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using LiteNetLib;
 using SailwindCoop.Net;
 using SailwindCoop.Runtime;
 using SailwindCoop.WorldServer;
@@ -140,6 +142,76 @@ internal static partial class Program
         Assert(sailor.Labels.SequenceEqual(new[] { "Leave team" }), "a sailor can only leave");
         sailor.Menu.OpenTeam(); sailor.Press("Money");
         Assert(sailor.Find("Withdraw") == null && sailor.Find("Deposit") != null, "only the leader withdraws");
+    }
+
+    private static void TestFullOnlineRoster(string root)
+    {
+        var cfg = new ServerConfig
+        {
+            WorldId = "full-online-roster", Port = 0, MaxClients = 250, UseRealStarterWorld = true,
+            CrewMode = ServerConfig.CrewModeSoloTeams, SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+        };
+        using var transport = new LiteNetLibWorldTransport(10, 10000);
+        Assert(transport.Start("127.0.0.1", 0, cfg.MaxClients), "crew roster UDP listener");
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), transport, cfg);
+        using var client = new TestUdpClient();
+        JoinInteractiveClient(host, transport.BoundPort, cfg, client, "Viewer", options =>
+        {
+            var spawn = options.Options.First(o => o.Region == 1);
+            return new SpawnSelectMsg { OptionId = spawn.OptionId, Kind = spawn.Kind, Region = spawn.Region, VesselId = spawn.VesselId };
+        });
+        PumpUntilAll(() => host.PlayingCount == 1 && client.ReceivedCrewRosters.Count != 0, 5000, host, client);
+        var viewer = host.Sessions.ById.Values.Single();
+        // Only the viewer needs a socket. Build the production snapshot between ticks.
+        for (int i = 2; i <= 250; i++)
+        {
+            var player = host.Database.GetOrCreatePlayer(Guid.NewGuid(), "Sailor" + i, "");
+            uint id = (uint)(1000 + i);
+            host.Sessions.ById.Add(id, new WorldClientSession
+            {
+                SessionId = id, NetId = id, PlayerId = player.PlayerId, Stage = PeerJoinStage.Playing,
+            });
+        }
+        var roster = host.BuildCrewRosterStateMsg(viewer.PlayerId);
+        Assert(WorldServerHost.RosterPauseMs(16, 100) == 0 && WorldServerHost.RosterPauseMs(250, 250) == 2500 &&
+            WorldServerHost.RosterPauseMs(250, 65536) == 5000, "only large worlds join roster changes");
+        client.ReceivedCrewRosters.Clear();
+        host.BroadcastCrewRosterExternal();
+        for (int i = 0; i < 20; i++) host.BroadcastCrewRosterExternal();
+        for (uint id = 1002; id <= 1250; id++) host.Sessions.ById.Remove(id);
+        PumpUntilAll(() => client.ReceivedCrewRosters.Count >= 2, 8000, host, client);
+        Assert(client.ReceivedCrewRosters.Count == 2 && client.ReceivedCrewRosters[0].OnlinePlayers.Length == 250 &&
+            client.ReceivedCrewRosters[1].OnlinePlayers.Length == 1, "twenty changes arrive as one later roster with the newest state");
+        client.ReceivedCrewRosters.Clear();
+        Assert(roster.OnlinePlayers.Length == 250 && roster.Members.Length < 250,
+            "the online list is independent of the team size");
+        string name = new string('海', 48);
+        roster.BoatOwners = Enumerable.Range(1, CrewRosterStateMsg.MaxBoats).Select(i =>
+            new BoatCrewOwnerDto { BoatIndex = (ushort)i, OwnerName = name, VesselName = name }).ToArray();
+        Assert(Protocol.Write(roster).Length > BubbleWire.MaxEnvelopeBytes, "exercise the large reliable roster path");
+        transport.SendToPeer(viewer.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, roster);
+        PumpUntilAll(() => client.ReceivedCrewRosters.Any(r => r.OnlinePlayers.Length == 250), 5000, host, client);
+        var received = client.ReceivedCrewRosters.First(r => r.OnlinePlayers.Length == 250);
+        Assert(received.BoatOwners.Length == CrewRosterStateMsg.MaxBoats &&
+            received.OnlinePlayers.Select(p => p.PlayerId).SequenceEqual(roster.OnlinePlayers.Select(p => p.PlayerId)),
+            "the full roster and fleet survive ordered delivery");
+        var f = new CrewMenuFixture(received);
+        f.Menu.OpenPlayers();
+        var last = received.OnlinePlayers.Last();
+        Assert(f.Labels.Length == 250 && f.Labels[249].StartsWith(last.Name), "last player is on the final menu page");
+        f.Menu.ListPage = 49;
+        f.Press(last.Name);
+        f.Press("Invite to your team");
+        Assert(f.Only().TargetPlayerId == last.PlayerId, "invitation targets the selected player beyond row 64");
+        f.Menu.Back();
+        Assert(f.Menu.ListPage == 49, "returning to the online list keeps the last page");
+        last.CrewId = received.CrewId;
+        Assert(CrewMenu.ShowInOnlineList(received, last), "F8 still shows a crewmate outside the member table");
+        received.Members = new[] { new CrewMemberDto { PlayerId = last.PlayerId } };
+        Assert(!CrewMenu.ShowInOnlineList(received, last), "F8 does not duplicate visible crewmates");
+        received.OnlinePlayers = new OnlinePlayerEntryDto[251];
+        try { Protocol.Write(received); throw new Exception("accepted more than 250 players"); }
+        catch (InvalidDataException) { }
     }
 
     private static void TestCrewMenuPlayers()

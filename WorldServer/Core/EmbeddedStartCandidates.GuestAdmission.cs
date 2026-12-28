@@ -101,6 +101,7 @@ namespace SailwindCoop.WorldServer
                 _ownerCadence = new FixedTickCadence(Stopwatch.Frequency, host.Config.TicksPerSecond,
                     Stopwatch.GetTimestamp(), immediate: false);
 
+                host.Config.ServerModVersion = modVersion ?? "";
                 if (advertiseLan)
                 {
                     string capturedModVersion = modVersion ?? "";

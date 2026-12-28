@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using LiteNetLib.Utils;
 using UnityEngine;
@@ -407,7 +408,7 @@ namespace SailwindCoop.Net
     // of them may download the files (by manifest index, never by path), install
     // them and restart; nothing is installed without the player's consent.
 
-    /// <summary>Host -> client: the host's shared mods. Sent once, right after HelloAck.</summary>
+    /// <summary>Host -> client: ordered pages of a single immutable offer. Only the last carries settings.</summary>
     public sealed class ModManifestMsg : INetMessage
     {
         /// <summary>The host lets clients download the listed files.</summary>
@@ -420,11 +421,66 @@ namespace SailwindCoop.Net
 
         public MsgType Type => MsgType.ModManifest;
 
+        internal ushort First, Total;
+        internal int ReceivedBytes;
+        internal bool Last => Total == 0 || First + Mods.Length == Total;
+
+        // Preserve the original single-page encoding. The high bit marks a page with
+        // absolute catalog indices, which are also used by subsequent file requests.
+        internal bool TryGetPages(out List<ModManifestMsg> pages)
+        {
+            pages = new List<ModManifestMsg>();
+            if (Mods.Length > ModLimits.MaxMods) return false;
+            int first = 0;
+            do
+            {
+                int end = first, files = 0;
+                while (end < Mods.Length && end - first < ModLimits.ModsPerPage)
+                {
+                    int count = Mods[end].Files.Length;
+                    if (count > ModLimits.MaxFilesPerMod) return false;
+                    if (files + count > ModLimits.MaxFilesPerMod) break;
+                    files += count;
+                    end++;
+                }
+                if (first == 0 && end == Mods.Length)
+                {
+                    pages.Add(this);
+                    return true;
+                }
+                var page = new ModManifestMsg { FilesOffered = FilesOffered, First = (ushort)first,
+                    Total = (ushort)Mods.Length, Mods = new ModEntry[end - first] };
+                Array.Copy(Mods, first, page.Mods, 0, page.Mods.Length);
+                if (page.Last)
+                {
+                    page.Settings = Settings;
+                    page.Features = Features;
+                    page.HostModApis = HostModApis;
+                }
+                pages.Add(page);
+                first = end;
+            } while (first < Mods.Length);
+
+            // Refuse the whole offer before sending any prefix that the receiver cannot finish.
+            var measure = new NetDataWriter();
+            int remaining = ModLimits.MaxManifestBytes;
+            foreach (var page in pages)
+            {
+                measure.Reset();
+                page.Serialize(measure);
+                remaining -= measure.Length;
+                if (remaining < 0) return false;
+            }
+            return true;
+        }
+
         public void Serialize(NetDataWriter w)
         {
             w.Put(FilesOffered);
-            int mods = Math.Min(Mods.Length, ModLimits.MaxMods);
-            w.Put((byte)mods);
+            int mods = Mods.Length;
+            if (mods > ModLimits.ModsPerPage) throw new InvalidDataException("Split the mod catalog into pages first.");
+            w.Put((byte)(mods | (Total == 0 ? 0 : 128)));
+            if (Total != 0) { w.Put(First); w.Put(Total); }
             for (int i = 0; i < mods; i++)
             {
                 ModEntry mod = Mods[i];
@@ -471,10 +527,20 @@ namespace SailwindCoop.Net
 
         public void Deserialize(NetDataReader r)
         {
+            int before = r.AvailableBytes;
             FilesOffered = r.GetBool();
-            int mods = r.GetByte();
-            if (mods > ModLimits.MaxMods) throw new InvalidDataException("too many mods");
+            int header = r.GetByte(), mods = header & 127;
+            First = Total = 0;
+            if ((header & 128) != 0)
+            {
+                First = r.GetUShort();
+                Total = r.GetUShort();
+                if (mods == 0 || Total <= mods || First + mods > Total)
+                    throw new InvalidDataException("Invalid mod page range.");
+            }
+            if (mods > ModLimits.ModsPerPage) throw new InvalidDataException("too many mods in page");
             Mods = new ModEntry[mods];
+            int remainingFiles = ModLimits.MaxFilesPerMod;
             for (int i = 0; i < mods; i++)
             {
                 var mod = new ModEntry { Folder = r.GetString(ModLimits.MaxPathChars), Complete = r.GetBool() };
@@ -491,8 +557,9 @@ namespace SailwindCoop.Net
                 int files = r.GetUShort();
                 // A file takes at least its hash on the wire: refuse a count the packet cannot hold
                 // before sizing the array from it.
-                if (files > ModLimits.MaxFilesPerMod || files * ModLimits.HashBytes > r.AvailableBytes)
+                if (files > remainingFiles || files * ModLimits.HashBytes > r.AvailableBytes)
                     throw new InvalidDataException("too many files in a listed mod");
+                remainingFiles -= files;
                 mod.Files = new ModListFile[files];
                 for (int f = 0; f < files; f++)
                 {
@@ -522,13 +589,42 @@ namespace SailwindCoop.Net
             HostModApis = modApiCount == 0 ? Array.Empty<ModRegistrationRecord>() : new ModRegistrationRecord[modApiCount];
             for (int i = 0; i < modApiCount; i++)
                 HostModApis[i] = ModRegistrationRecord.Read(r);
-            ModPlayableAssets.ApplyOwnerWitnesses(Mods, Settings);
+            ReceivedBytes = before - r.AvailableBytes;
+            if (!Last && (settings != 0 || Features != ModFeatures.None || modApiCount != 0))
+                throw new InvalidDataException("Unexpected metadata before last mod page.");
+            if (Total == 0) ModPlayableAssets.ApplyOwnerWitnesses(Mods, Settings);
         }
 
         private static string Clip(string text)
         {
             if (string.IsNullOrEmpty(text)) return "";
             return text.Length <= ModLimits.MaxTextChars ? text : text.Substring(0, ModLimits.MaxTextChars);
+        }
+    }
+
+    internal sealed class ModManifestReceiver
+    {
+        private readonly List<ModEntry> _entries = new List<ModEntry>();
+        private ushort _total;
+        private bool _filesOffered;
+        private int _bytes;
+
+        // ReliableOrdered guarantees delivery order. Never compare a prefix or mix offers across joins.
+        internal bool Accept(ModManifestMsg page, out ModManifestMsg complete)
+        {
+            complete = null;
+            if (page.First != _entries.Count || page.ReceivedBytes > ModLimits.MaxManifestBytes - _bytes ||
+                (_entries.Count != 0 && (page.Total != _total || page.FilesOffered != _filesOffered))) return false;
+            if (page.Total == 0) { complete = page; return true; }
+            _total = page.Total;
+            _filesOffered = page.FilesOffered;
+            _bytes += page.ReceivedBytes;
+            _entries.AddRange(page.Mods);
+            if (!page.Last) return true;
+            complete = new ModManifestMsg { Mods = _entries.ToArray(), FilesOffered = page.FilesOffered,
+                Settings = page.Settings, Features = page.Features, HostModApis = page.HostModApis };
+            ModPlayableAssets.ApplyOwnerWitnesses(complete.Mods, complete.Settings);
+            return true;
         }
     }
 
@@ -545,8 +641,8 @@ namespace SailwindCoop.Net
     public sealed class ModSyncResultMsg : INetMessage
     {
         public ModSyncDecision Decision;
-        public byte Missing;
-        public byte Different;
+        public ushort Missing;
+        public ushort Different;
         public ModFeatures Features;
         public ModRegistrationRecord[] ClientModApis = Array.Empty<ModRegistrationRecord>();
 
@@ -596,8 +692,8 @@ namespace SailwindCoop.Net
         public void Deserialize(NetDataReader r)
         {
             Decision = (ModSyncDecision)r.GetByte();
-            Missing = r.GetByte();
-            Different = r.GetByte();
+            Missing = r.GetUShort();
+            Different = r.GetUShort();
             Features = (ModFeatures)r.GetULong();
             int modApiCount = BubbleWire.ReadCheckedCount(r, HelloExtMsg.MaxClientModApis, 25);
             ClientModApis = modApiCount == 0 ? Array.Empty<ModRegistrationRecord>() : new ModRegistrationRecord[modApiCount];

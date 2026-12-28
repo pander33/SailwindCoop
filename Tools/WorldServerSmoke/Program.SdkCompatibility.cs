@@ -188,7 +188,9 @@ internal static partial class Program
         // A stored inventory pin records no reason. Loading it cannot authorize an implicit migration.
         var legacyWorld = WorldDatabase.CreateStarterWorld("recorded-herald", 0);
         var recorded = new ServerModCompatCoordinator(legacyWorld, config);
-        var old = new HelloExtMsg { Capabilities = new[] { V5Cap(herald, "0.1.3") } };
+        // Only a shared registration still pins Herald; the stored pin itself carries no reason.
+        var old = new HelloExtMsg { Capabilities = new[] { V5Cap(herald, "0.1.3") },
+            ClientModApis = new[] { MakeModRec(herald, ModRequirementPolicy.WorldCritical, schema: 1, version: "0.1.3") } };
         Assert(recorded.EvaluateCapabilities(old, config, out _, out _, out var oldPins) && oldPins.Length == 1, "Create an inventory-only pin");
         byte[] before = (byte[])legacyWorld.Sidecars[ServerModCompatCoordinator.SidecarPinnedCaps].Clone();
         var reopened = new ServerModCompatCoordinator(legacyWorld, config);
@@ -204,7 +206,7 @@ internal static partial class Program
             var check = new ServerModCompatCoordinator(fireworksDb, config);
             var report = new HelloExtMsg { Capabilities = new[] { V5Cap(fireworks, version) }, ClientModApis = new[] { Row(fireworks, version) } };
             Assert(check.EvaluateCapabilities(report, config, out _, out _, out var inv) &&
-                inv.Any(c => c.Guid == fireworks) == (version == "1.0.3"), "only reviewed optional Fireworks patches: " + version);
+                !inv.Any(c => c.Guid == fireworks), "optional Fireworks is not pinned in any release: " + version);
         }
         var explicitFireworks = new ServerConfig { PinFirstClientMods = true };
         explicitFireworks.RequiredModGuids.Add(fireworks + "@1.0.1");
@@ -221,10 +223,10 @@ internal static partial class Program
         Assert(IsPinned(hello), "An unreviewed schema with a known optional GUID/version is not trusted");
         baseRow.SchemaVersion = 1;
         hello.ClientModApis = Array.Empty<ModRegistrationRecord>();
-        Assert(IsPinned(hello), "The current release is not exempt on the inventory version alone");
+        Assert(!IsPinned(hello), "A known optional mod without registrations stays optional");
         baseRow.Flags |= ModScopeWire.SelfSyncedRegistration;
         hello.ClientModApis = new[] { baseRow };
-        Assert(IsPinned(hello), "A different synchronization owner is not the reviewed optional contract");
+        Assert(!IsPinned(hello), "Registration flags do not turn an optional mod into a required one");
         baseRow.Flags &= ~ModScopeWire.SelfSyncedRegistration;
         baseRow.ConfigFingerprint = 17;
         Assert(IsPinned(hello), "A new simulation contract must not waive a strict pin");

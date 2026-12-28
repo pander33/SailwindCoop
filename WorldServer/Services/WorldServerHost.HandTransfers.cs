@@ -124,12 +124,12 @@ namespace SailwindCoop.WorldServer
                     SendHand(actor, msg.Refusal(MoneyOfferKind.UnavailableExact));
                     return;
                 }
-                if (_handOffers.Count >= Math.Max(32, Config.MaxClients * 2))
+                if (_handOffers.Count >= Math.Max(32, Config.EmbeddedCapacity * 2))
                 {
                     foreach (var old in _handOffers.Values.Where(o => now >= o.ExpiresAt ||
                         !CanHandTransfer(o.Payer) || !CanHandTransfer(o.Payee)).ToArray())
                         _handOffers.Remove(old.Payer.PlayerId);
-                    if (_handOffers.Count >= Math.Max(32, Config.MaxClients * 2))
+                    if (_handOffers.Count >= Math.Max(32, Config.EmbeddedCapacity * 2))
                     {
                         SendHand(actor, msg.Refusal(MoneyOfferKind.UnavailableExact));
                         return;

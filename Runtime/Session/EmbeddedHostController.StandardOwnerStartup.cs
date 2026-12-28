@@ -255,6 +255,7 @@ namespace SailwindCoop.Runtime
                 !profile.VerifyStandardLocation(selection) || !profile.VerifySelection(selection, Paths.ConfigPath)) return false;
             try
             {
+                if (selection.OwnedWorld.IsNew) selection.NewWorldPlayerLimit = lanConfig.PlayerLimit;
                 if (!TryPrepareCanonicalCandidate(selection.OwnedWorld.WorldDirectory, selection, out var ticket))
                     return false;
                 bool retained = false;
@@ -263,7 +264,8 @@ namespace SailwindCoop.Runtime
                     var exact = new StandardOwnerPreparation(ticket, client, profile, audience, lanConfig);
                     if (!exact.CanConnectNext(client) || !_startCandidates.CanOpenCandidate(ticket) ||
                         (audience != StandardOwnerAudience.OwnerOnly && (!_startCandidates.CanPrepareLocalGuests(ticket) ||
-                            !_startCandidates.TrySetGuestSessionOptions(ticket, passcode, lanConfig.PlayerLimit))))
+                            !_startCandidates.TrySetGuestSessionOptions(ticket, passcode,
+                                audience == StandardOwnerAudience.SteamRelayOnly ? 250 : lanConfig.PlayerLimit)))) // the Steam menu has no player field
                         return false;
                     _ownerPreparation = preparation = exact;
                     LastError = "";

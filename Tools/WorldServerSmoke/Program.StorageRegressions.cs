@@ -11,6 +11,9 @@ internal static partial class Program
 {
     private static void RunStorageRegressionTests(string root)
     {
+        Test("Large fleet and house ownership survive checkpoint and chunked join", TestLargeWorldJoin);
+        Test("House snapshots preserve the full scene range and reject damaged rows", TestHouseSnapshotBounds);
+        Test("House purchase broadcasts beyond the ordinary UDP envelope", () => TestLargeHousePurchaseUdp(root));
         Test("Dedicated creates, saves and reopens a durable world reached through a linked folder",
             () => TestDurableWorldThroughLinkedParent(root));
         Test("Dedicated creates and reopens a durable world whose own folder is a link",

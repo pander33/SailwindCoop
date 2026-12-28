@@ -15,6 +15,11 @@ internal static partial class Program
     {
         Test("ModVersions formats and parses dedicated and legacy protocol mismatch versions", () =>
         {
+            Assert(ModVersions.SuggestedRelease("0.20.1", "0.20.0") == "0.20.1" &&
+                   ModVersions.SuggestedRelease("0.19.0", "0.20.0") == "0.19.0" &&
+                   ModVersions.SuggestedRelease("0.20.0", "0.20.0") == "" &&
+                   ModVersions.SuggestedRelease("", "0.20.0") == "" &&
+                   ModVersions.SuggestedRelease("0.20.1/other", "0.20.0") == "", "Only offer different, valid server releases in either direction");
             string formatted = ModVersions.DedicatedProtocolMismatch(153, 152, "0.20.1");
             Assert(formatted == "Dedicated protocol mismatch: server v0.20.1 (protocol 153), client protocol 152.",
                 "unexpected dedicated mismatch format: " + formatted);

@@ -70,16 +70,16 @@ internal static partial class Program
                Join(reloadedEmpty, Guid.NewGuid(), new HelloExtMsg()),
             "An empty inventory remains intentionally pinned and a vanilla client may join");
 
-        // Older clients may omit the ModApi rows. Only the server-known releases
-        // are optional in that case, not an arbitrary DLL with the same GUID.
+        // Older clients may omit the ModApi rows. The server-known GUID is
+        // optional in that case, whatever release it is.
         var oldClient = new ServerModCompatCoordinator(WorldDatabase.CreateStarterWorld("inventory-old-client", 0), config);
         Assert(Accept(oldClient, Hello(true, includeRegistrations: false)) && Accept(oldClient, Hello(false)),
             "A known optional release without a registration must still be optional");
         var unknownRelease = Hello(true);
         unknownRelease.Capabilities.Single(m => m.Guid == herald).Version = "1.0.0";
         var unknown = new ServerModCompatCoordinator(WorldDatabase.CreateStarterWorld("inventory-unknown-release", 0), config);
-        Assert(Accept(unknown, unknownRelease) && !Accept(unknown, Hello(false)),
-            "The same GUID with an unreviewed release is not exempted by its ClientOptional declaration");
+        Assert(Accept(unknown, unknownRelease) && Accept(unknown, Hello(false)),
+            "A newer release of a known optional mod stays optional");
 
         var shared = Hello(true);
         shared.ClientModApis = new[] { MakeModRec(herald, ModRequirementPolicy.WorldCritical, schema: 1) };

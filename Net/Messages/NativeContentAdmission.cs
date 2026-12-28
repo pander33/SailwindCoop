@@ -27,7 +27,7 @@ namespace SailwindCoop.Net
             int n=rows.Length;
             if (n == HelloExtMsg.MaxCapabilities)
             {
-                // All 128 inventory slots already occupied: use the same SDK-only bit on one
+                // All inventory slots already occupied: use the same SDK-only bit on one
                 // real entry. Per-GUID clamping strips it before any gameplay/inventory comparison.
                 int i=Array.FindIndex(rows,c=>!string.IsNullOrWhiteSpace(c.Guid) &&
                     !c.Guid.StartsWith("com.sailwind.coop.",StringComparison.OrdinalIgnoreCase));

@@ -544,7 +544,7 @@ namespace SailwindCoop.WorldServer
 
                     int totalVisible = _sessionsByNetId.Count + pendingModList.Count;
                     var sb = new StringBuilder();
-                    sb.Append("Players online: ").Append(PlayingCount).Append('/').Append(Config.MaxClients);
+                    sb.Append("Players online: ").Append(PlayingCount).Append('/').Append(Config.EmbeddedCapacity);
                     if (totalVisible != PlayingCount)
                         sb.Append(" (").Append(totalVisible).Append(" connected)");
                     for (int i = 0; i < list.Count; i++)

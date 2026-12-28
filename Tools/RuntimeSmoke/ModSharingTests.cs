@@ -132,6 +132,9 @@ internal static class ModSharingTests
             Assert(Kind(diffs, "Translator") == ModDiffKind.Missing, "missing mod");
             Assert(ModCatalog.LocalOnly(mods, local, new[] { "nothing" }).SequenceEqual(new[] { "Only Here" }), "local-only list");
 
+            local.First(p => p.Guid == "lone").Version = "2.0";
+            Assert(ModCatalog.Compare(mods, client, local).Single(d => d.Entry.DisplayName == "Lone.dll").Detail.Contains("downgrade: host 1.0, you 2.0"),
+                "newer local mod must show the exact downgrade");
             local.First(p => p.Guid == "lone").Version = "1.0";
             Assert(Kind(ModCatalog.Compare(mods, client, local), "Lone.dll") == ModDiffKind.Same, "renamed lone DLL with same bytes");
             File.WriteAllBytes(Path.Combine(client, "Author-SeaLife", "SeaLife.dll"), new byte[] { 9, 9, 9 });

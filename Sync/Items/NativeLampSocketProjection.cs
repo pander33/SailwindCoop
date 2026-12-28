@@ -17,7 +17,7 @@ namespace SailwindCoop.Sync
         private Dictionary<uint, NativeLampSocketBinding> _candidate;
         private Dictionary<uint, uint> _candidateOccupancy;
         private readonly DeferredBootstrapSpawns<NativeLampSocketBinding> _pending =
-            new DeferredBootstrapSpawns<NativeLampSocketBinding>();
+            new DeferredBootstrapSpawns<NativeLampSocketBinding>(NativeLampSocketWire.MaxParts * NativeLampSocketWire.MaxRows);
         private readonly HashSet<uint> _unresolved = new HashSet<uint>();
         private readonly NativeHandProjectionDeadline _handWait = new NativeHandProjectionDeadline();
         private ScopedJoinKey _recipient;
@@ -111,7 +111,7 @@ namespace SailwindCoop.Sync
                     return NativeSocketStageResult.Rejected;
 
                 // Bound both map and deferred poses before changing either.
-                if ((!_known.ContainsKey(row.Item) && _known.Count >= DeferredBootstrapSpawns<NativeLampSocketBinding>.Capacity) ||
+                if ((!_known.ContainsKey(row.Item) && _known.Count >= _pending.Capacity) ||
                     !_pending.Enqueue((int)row.Item, row))
                     return NativeSocketStageResult.NeedSnapshot;
                 if (prior.Disposition == NativeSocketDisposition.Attached) _occupancy.Remove(prior.Hook);
@@ -164,7 +164,7 @@ namespace SailwindCoop.Sync
                 {
                     // Same scoped baseline can't silently eat an unprojected
                     // hand movement; reset is the separate scope-loss path.
-                    if (_candidate.Count >= DeferredBootstrapSpawns<NativeLampSocketBinding>.Capacity)
+                    if (_candidate.Count >= _pending.Capacity)
                     { CancelCandidate(); return NativeSocketStageResult.NeedSnapshot; }
                     _candidate.Add(old.Key, old.Value);
                 }

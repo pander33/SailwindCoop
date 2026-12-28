@@ -559,6 +559,18 @@ namespace ProtocolSmoke
             catch { threw = true; }
             Assert(threw, "FencedBoatIndices outside Simulated U Slaved must be rejected");
 
+            // A whole full server in one port, with more boats than the old limit of 512.
+            var boats = Enumerable.Range(1, 5000).Select(i => (ushort)i).ToArray();
+            byte[] crowd = Protocol.Write(new BubbleAssignMsg
+            {
+                BubbleId = 1, BubbleEpoch = 8, LeaderNetId = 2,
+                MemberNetIds = Enumerable.Range(2, 250).Select(i => (uint)i).ToArray(),
+                SimulatedBoatIndices = boats, PendingHandoverBoatIndices = boats, FencedBoatIndices = boats,
+            }).CopyData();
+            var crowdRead = Protocol.ReadBody(MsgType.BubbleAssign, new NetDataReader(crowd, 1, crowd.Length)) as BubbleAssignMsg;
+            Assert(crowdRead != null && crowdRead.MemberNetIds.Length == 250 && crowdRead.SimulatedBoatIndices.SequenceEqual(boats) &&
+                crowdRead.FencedBoatIndices.SequenceEqual(boats), "a full server in one bubble must receive its assignment");
+
             // 2. DeckFenceWire FenceState & ItemRequestRejected round-trip + truncation rejection
             var fenceEnv = DeckFenceWire.EncodeFenceState(new DeckFenceStateFrame(1, 8, 1000, 2, false));
             byte[] fenceBytes = Protocol.Write(fenceEnv).CopyData();
@@ -737,7 +749,7 @@ namespace ProtocolSmoke
             NativeShelfCheckoutWireTests.Run(failures);
             TestWalletTradeWire(failures);
             int wireVersion = Protocol.Version;
-            if (wireVersion != 155) failures.Add("the WorldServer protocol is 155");
+            if (wireVersion != 156) failures.Add("the WorldServer protocol is 156");
             TestDeckFenceAndAnchorWire(failures);
             TestLegacyCharacterWire(failures);
             TestAdminQuarantineProjection(failures);
@@ -2173,7 +2185,7 @@ namespace ProtocolSmoke
             if (Protocol.ReadBody(MsgType.WavePhases, new NetDataReader(waves.Data, 0, waves.Length)) != null)
                 failures.Add("WavePhasesMsg: oversized phase count accepted");
             var mods = new NetDataWriter();
-            mods.Put(true); mods.Put((byte)(ModLimits.MaxMods + 1));
+            mods.Put(true); mods.Put((byte)(ModLimits.ModsPerPage + 1));
             if (Protocol.ReadBody(MsgType.ModManifest, new NetDataReader(mods.Data, 0, mods.Length)) != null)
                 failures.Add("ModManifestMsg: oversized mod count accepted");
             var files = new NetDataWriter();

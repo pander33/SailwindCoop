@@ -194,6 +194,85 @@ internal static partial class Program
         return sb.ToString();
     }
 
+    private static void TestLargeModFolderAndSlowDownload(string tempRoot)
+    {
+        const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static |
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+        string root = Directory.CreateDirectory(Path.Combine(tempRoot, "large-mod-folder")).FullName;
+        for (int i = 0; i < 4200; i++) File.WriteAllBytes(Path.Combine(root, i.ToString("D4") + ".txt"), new byte[] { 1 });
+        var stamp = typeof(ServerModSharing).GetMethod("ComputeDirectoryStamp", any);
+        string Stamp() => (string)stamp.Invoke(null, new object[] { root });
+        string before = Stamp();
+        Assert(before == Stamp(), "an unchanged folder keeps its stamp");
+        File.WriteAllBytes(Path.Combine(root, "4199.txt"), new byte[] { 1, 2 });
+        Assert(before != Stamp(), "an update past the first 4096 files must refresh the catalog");
+
+        var cfg = new ServerConfig { WorldId = "slow-download", Port = 0, UseRealStarterWorld = false };
+        var wire = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(tempRoot, cfg.WorldId), wire, cfg);
+        var sessions = (IDictionary<uint, WorldClientSession>)typeof(WorldServerHost).GetField("_sessionsById", any).GetValue(host);
+        var check = typeof(WorldServerHost).GetMethod("CheckLoadingDeadlines", any);
+        bool Dropped(uint sid, long progressMs)
+        {
+            host.OnPeerConnected(sid, "localhost");
+            var session = sessions[sid];
+            session.Stage = PeerJoinStage.CheckingMods;
+            session.ModCheckEnteredMs = 1000L;
+            session.ModCheckLastProgressMs = progressMs;
+            check.Invoke(host, new object[] { 2000000L });
+            return wire.Disconnects.Any(d => d.SessionId == sid);
+        }
+        Assert(!Dropped(1, 1999000L), "a download that still moves must not be cut after 15 minutes");
+        Assert(Dropped(2, 1960000L), "an idle mod check still ends after 15 minutes");
+    }
+
+    private static void TestPagedModOffer(string tempRoot)
+    {
+        const int count = 300;
+        var plugins = new List<LoadedPlugin>();
+        string root = Directory.CreateDirectory(Path.Combine(tempRoot, "many-plugins")).FullName;
+        for (int i = 0; i < count; i++)
+        {
+            string guid = "example." + i.ToString("D3");
+            string path = Path.Combine(root, guid + ".dll");
+            File.WriteAllText(path, guid, new UTF8Encoding(false));
+            plugins.Add(new LoadedPlugin { Guid = guid, Location = path, Version = "2.0.0", Name = guid });
+        }
+
+        var cfg = new ServerConfig { WorldId = "paged-offer", ServerModVersion = "0.20.1", ShareMods = true,
+            RequiredModGuids = new List<string> { "example.299" } };
+        using var wire = new LiteNetLibWorldTransport(10, 10000);
+        Assert(wire.Start("127.0.0.1", 0, 4), "Paged mod server bind failed");
+        using var host = new WorldServerHost(Path.Combine(tempRoot, cfg.WorldId), wire, cfg);
+        host.ModSharing.ConfigureExplicitHostPlugins(root, () => plugins, null, () => true);
+        using var guest = new TestUdpClient { AuthRequestedMode = 1 | HelloExtMsg.ModeFlagModCheck };
+        guest.Connect(wire.BoundPort, cfg.WorldId, "PageGuest");
+        Assert(WaitModShareUdp(3000, () => guest.Peer?.ConnectionState == ConnectionState.Connected, host, guest),
+            "Paged guest connect failed");
+        guest.SendHello(cfg.WorldId, "PageGuest", host.Checkpoints.TemplateSha256,
+            capabilities: plugins.Select(p => new ModCapabilityEntry { Guid = p.Guid, Version = "1.0.0" }).ToArray());
+        Assert(WaitModShareUdp(5000, () => guest.ReceivedAll.OfType<ModManifestMsg>().Any(p => p.Last), host, guest),
+            "Missing final mod page");
+        var pages = guest.ReceivedAll.OfType<ModManifestMsg>().ToArray();
+        var receiver = new ModManifestReceiver();
+        ModManifestMsg offer = null;
+        Assert(pages.Length > 1 && !new ModManifestReceiver().Accept(pages[1], out _), "Do not accept a missing first page");
+        foreach (var page in pages)
+            Assert(receiver.Accept(page, out offer) && (offer != null) == page.Last, "Compare only a complete catalog");
+        Assert(offer.FilesOffered && offer.Mods.Select(m => m.Plugins.Single().Guid).SequenceEqual(plugins.Select(p => p.Guid)) &&
+            string.IsNullOrEmpty(ExtractDedicatedBlockingProblem(offer)) && guest.AssignedNetId == 0,
+            "All 300 entries and the required final GUID must survive the handshake");
+        var repeated = new ModManifestReceiver();
+        Assert(repeated.Accept(pages[0], out _) && !repeated.Accept(pages[0], out _), "Reject repeated pages");
+        guest.Send(new ModFileRequestMsg { Mod = count - 1, File = 0 });
+        Assert(WaitModShareUdp(3000, () => guest.ReceivedAll.OfType<ModFileEndMsg>().Any(), host, guest) &&
+            guest.ReceivedAll.OfType<ModFileEndMsg>().Single().Ok &&
+            Encoding.UTF8.GetString(guest.ReceivedAll.OfType<ModFileChunkMsg>().Single().Data) == "example.299",
+            "File requests use the full catalog index, including beyond 255");
+        guest.Send(new ModSyncResultMsg { Decision = ModSyncDecision.Proceed, Different = count });
+        Assert(WaitModShareUdp(3000, () => guest.AssignedNetId >= 2u, host, guest), "Optional version differences must not block admission");
+    }
+
     private static void TestDedicatedModSharingAndLiveUdpDownload(string tempRoot)
     {
         string panelDataDir = Path.Combine(tempRoot, "dedicated-mod-sharing");
@@ -203,6 +282,27 @@ internal static partial class Program
         string configPath = Path.Combine(serverDir, "server.config.json");
         Directory.CreateDirectory(serverDir);
         Directory.CreateDirectory(installedRoot);
+
+        var vanilla = new ServerConfig { WorldId = "release-only", ServerModVersion = "0.19.9", ShareMods = false };
+        using (var wire = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(wire.Start("127.0.0.1", 0, 4), "Version-only server bind failed");
+            using var emptyHost = new WorldServerHost(Path.Combine(tempRoot, "release-only"), wire, vanilla);
+            emptyHost.ModSharing.ConfigureExplicitHostPlugins(installedRoot, () => new List<LoadedPlugin>(), null, () => false);
+            using var guest = new TestUdpClient { AuthRequestedMode = 1 | HelloExtMsg.ModeFlagModCheck };
+            guest.Connect(wire.BoundPort, vanilla.WorldId, "VersionGuest");
+            Assert(WaitModShareUdp(2500, () => guest.Peer?.ConnectionState == ConnectionState.Connected, emptyHost, guest),
+                "Version-only guest connect failed");
+            guest.SendHello(vanilla.WorldId, "VersionGuest", emptyHost.Checkpoints.TemplateSha256);
+            Assert(WaitModShareUdp(3000, () => guest.ReceivedAll.OfType<ModManifestMsg>().Any(), emptyHost, guest),
+                "Empty server must still offer its Co-op release");
+            var offer = guest.ReceivedAll.OfType<ModManifestMsg>().Last();
+            Assert(offer.Mods.Length == 0 && !offer.FilesOffered && string.IsNullOrEmpty(ExtractDedicatedBlockingProblem(offer)) &&
+                ModCatalog.SettingValue(offer.Settings, DedicatedManifestMeta.MetaGuid, DedicatedManifestMeta.Section,
+                    DedicatedManifestMeta.CoopVersionKey) == "0.19.9", "Release-only offer is advisory");
+            guest.Send(new ModSyncResultMsg { Decision = ModSyncDecision.Proceed });
+            Assert(WaitModShareUdp(3000, () => guest.AssignedNetId >= 2u, emptyHost, guest), "Guest may skip release switch");
+        }
 
         using var embeddedSharing = new ServerModSharing(new ServerConfig(), worldDir);
         Func<List<ModSetting>> readSimulationSettings = () => new List<ModSetting>
@@ -268,6 +368,7 @@ internal static partial class Program
             ConfigFilePath = configPath,
             WorldId = "modshare-world",
             WorldName = "Harbour ModShare",
+            ServerModVersion = "0.20.1",
             WorldDirectory = "world",
             Port = 0,
             ShareMods = true,
@@ -312,6 +413,8 @@ internal static partial class Program
                         "PinFirstClientMods must NOT prematurely pin an incomplete mod set during CheckingMods");
 
                     var manifest = (ModManifestMsg)c1.ReceivedAll.Last(m => m is ModManifestMsg);
+                    Assert(ModCatalog.SettingValue(manifest.Settings, DedicatedManifestMeta.MetaGuid, DedicatedManifestMeta.Section,
+                        DedicatedManifestMeta.CoopVersionKey) == "0.20.1", "Offer the server release, never the panel's stale Co-op DLL");
                     Assert(manifest.FilesOffered, "Expected FilesOffered == true when ShareMods is enabled");
                     Assert(manifest.Mods.Length == 2, "Expected 2 offered mods (disabled & sailwindcoop excluded), got " + manifest.Mods.Length);
                     Assert(manifest.Mods.Any(m =>

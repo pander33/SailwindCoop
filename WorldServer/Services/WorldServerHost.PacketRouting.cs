@@ -929,7 +929,10 @@ namespace SailwindCoop.WorldServer
                 rawPayload,
                 CurrentLogicMs(),
                 DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            uint deferred = _rostersDeferred;
             Dispatcher.TryDispatchDecoded(in decodedCtx);
+            // The others may wait for the joined roster; the player who acted sees the result now.
+            if (deferred != _rostersDeferred) SendCrewRosterToSession(session);
         }
 
         internal IWorldServerTransport TransportInternal => _transport;
@@ -1004,7 +1007,7 @@ namespace SailwindCoop.WorldServer
         {
             EmitLog("Player \"" + SanitizeForLog(session.PlayerName) + "\" joined the world (NetId=" + session.NetId +
                 ", Bubble=" + session.Routing.BubbleId +
-                ", Online=" + PlayingCount + "/" + Config.MaxClients + ")");
+                ", Online=" + PlayingCount + "/" + Config.EmbeddedCapacity + ")");
             SendBubbleDiceBaselineToSession(session, session.Routing.BubbleId);
             SendNpcReadyBaseline(session, logicNowMs);
             if ((session.ModFeatures & ModFeatures.HooksHangMore) != 0)

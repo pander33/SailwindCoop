@@ -33,9 +33,9 @@ namespace SailwindCoop.WorldServer
     public static class JoinBootstrapCodec
     {
         public const uint Magic = 0x4A424F54u;
-        public const int MaxVessels = 4096;
+        public const int MaxVessels = WorldDatabase.MaxVesselRecords;
         public const int MaxItems = 65536;
-        public const int MaxHouses = 64;
+        public const int MaxHouses = VesselLifecycleStateMsg.MaxHouses;
         private const uint MushroomDoseTag = 0x31304d4eu; // NM01; precedes the optional EO item trailer.
 
         public static byte[] Encode(JoinBootstrapData data)
@@ -57,6 +57,8 @@ namespace SailwindCoop.WorldServer
                 WorldDatabase.WritePlayer(bw, data.Player ?? new PlayerRecord(), version);
 
                 List<VesselRecord> vessels = data.Vessels ?? new List<VesselRecord>();
+                if (vessels.Count > MaxVessels)
+                    throw new InvalidDataException("Invalid vessel count in JoinBootstrap: " + vessels.Count);
                 bw.Write(vessels.Count);
                 for (int i = 0; i < vessels.Count; i++)
                     WorldDatabase.WriteVessel(bw, vessels[i], version);
@@ -69,19 +71,15 @@ namespace SailwindCoop.WorldServer
                 if (version >= 3)
                 {
                     ushort[] allHouses = data.AllPurchasedHouses ?? Array.Empty<ushort>();
-                    int allLen = Math.Min(MaxHouses, allHouses.Length);
-                    bw.Write(allLen);
-                    for (int i = 0; i < allLen; i++) bw.Write(allHouses[i]);
-
                     ushort[] crewHouses = data.PlayerCrewHouses ?? Array.Empty<ushort>();
-                    int crewLen = Math.Min(MaxHouses, crewHouses.Length);
-                    bw.Write(crewLen);
-                    for (int i = 0; i < crewLen; i++) bw.Write(crewHouses[i]);
-
                     Guid[] allHouseCrews = data.AllPurchasedHouseCrewIds ?? Array.Empty<Guid>();
-                    int crewIdLen = Math.Min(allLen, allHouseCrews.Length);
-                    bw.Write(crewIdLen);
-                    for (int i = 0; i < crewIdLen; i++) bw.Write(allHouseCrews[i].ToByteArray());
+                    ValidateHouses(allHouses, crewHouses, allHouseCrews, data.Player?.CrewId ?? Guid.Empty, version);
+                    bw.Write(allHouses.Length);
+                    foreach (ushort house in allHouses) bw.Write(house);
+                    bw.Write(crewHouses.Length);
+                    foreach (ushort house in crewHouses) bw.Write(house);
+                    bw.Write(allHouseCrews.Length);
+                    foreach (Guid owner in allHouseCrews) bw.Write(owner.ToByteArray());
                 }
 
                 if (version >= 7)
@@ -97,6 +95,26 @@ namespace SailwindCoop.WorldServer
                 }
                 return ms.ToArray();
             }
+        }
+
+        private static void ValidateHouses(ushort[] all, ushort[] local, Guid[] owners, Guid crew, int version)
+        {
+            // Legacy snapshots could omit the owner map, but never part of it.
+            VesselLifecycleStateMsg.ValidateHouseOwners(all, owners, legacyWithoutOwners: version < 7);
+            if (local.Length > all.Length)
+                throw new InvalidDataException("Too many crew houses in JoinBootstrap.");
+            if (all.Length == 0) return;
+            var remaining = new HashSet<ushort>(local);
+            if (remaining.Count != local.Length)
+                throw new InvalidDataException("Duplicate crew house in JoinBootstrap.");
+            for (int i = 0; i < all.Length; i++)
+            {
+                bool ours = remaining.Remove(all[i]);
+                if (owners.Length != 0 && ours != (owners[i] == crew))
+                    throw new InvalidDataException("Conflicting house ownership in JoinBootstrap.");
+            }
+            if (remaining.Count != 0)
+                throw new InvalidDataException("Unknown crew house in JoinBootstrap.");
         }
 
         public static JoinBootstrapData Decode(byte[] raw)
@@ -122,7 +140,7 @@ namespace SailwindCoop.WorldServer
                 PlayerRecord player = WorldDatabase.ReadPlayer(br, version);
 
                 int vCount = br.ReadInt32();
-                if (vCount < 0 || vCount > MaxVessels || vCount > ms.Length - ms.Position)
+                if (vCount < 0 || vCount > MaxVessels || (long)vCount * WorldDatabase.MinVesselBytes > ms.Length - ms.Position)
                     throw new InvalidDataException("Invalid vessel count in JoinBootstrap: " + vCount);
                 var vessels = new List<VesselRecord>(vCount);
                 for (int i = 0; i < vCount; i++)
@@ -147,7 +165,7 @@ namespace SailwindCoop.WorldServer
                     for (int i = 0; i < ahCount; i++) allHouses[i] = br.ReadUInt16();
 
                     int chCount = br.ReadInt32();
-                    if (chCount < 0 || chCount > MaxHouses || (long)chCount * sizeof(ushort) > ms.Length - ms.Position)
+                    if (chCount < 0 || chCount > ahCount || (long)chCount * sizeof(ushort) > ms.Length - ms.Position)
                         throw new InvalidDataException("Invalid PlayerCrewHouses count in JoinBootstrap: " + chCount);
                     crewHouses = chCount == 0 ? Array.Empty<ushort>() : new ushort[chCount];
                     for (int i = 0; i < chCount; i++) crewHouses[i] = br.ReadUInt16();
@@ -155,7 +173,7 @@ namespace SailwindCoop.WorldServer
                     if (ms.Position + sizeof(int) <= ms.Length)
                     {
                         int hcCount = br.ReadInt32();
-                        if (hcCount < 0 || hcCount > MaxHouses || (long)hcCount * 16 > ms.Length - ms.Position)
+                        if ((hcCount != ahCount && !(version < 7 && hcCount == 0)) || (long)hcCount * 16 > ms.Length - ms.Position)
                             throw new InvalidDataException("Invalid AllPurchasedHouseCrewIds count in JoinBootstrap: " + hcCount);
                         allHouseCrews = hcCount == 0 ? Array.Empty<Guid>() : new Guid[hcCount];
                         for (int i = 0; i < hcCount; i++)
@@ -166,6 +184,7 @@ namespace SailwindCoop.WorldServer
                             allHouseCrews[i] = new Guid(gBytes);
                         }
                     }
+                    ValidateHouses(allHouses, crewHouses, allHouseCrews, player.CrewId, version);
                 }
 
                 ulong worldEpoch = version >= 7 ? br.ReadUInt64() : 1UL;

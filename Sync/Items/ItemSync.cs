@@ -336,7 +336,8 @@ namespace SailwindCoop.Sync
         private readonly List<ItemStateMsg> _pendingStateBuffer = new List<ItemStateMsg>();
         private float _nextPendingStateRetry;
         private int _pendingStateCursor;
-        private readonly Dictionary<int, SpawnObjectMsg> _pendingSpawns = new Dictionary<int, SpawnObjectMsg>();
+        private readonly DeferredBootstrapSpawns<SpawnObjectMsg> _pendingSpawns =
+            new DeferredBootstrapSpawns<SpawnObjectMsg>(JoinBootstrapCodec.MaxItems);
         private readonly SpawnWait _spawnWait = new SpawnWait();
         // Client: mission goods whose mission slot is not in our journal yet (item id -> slot).
         private readonly Dictionary<int, int> _pendingMissionGoods = new Dictionary<int, int>();
@@ -497,6 +498,7 @@ namespace SailwindCoop.Sync
                 _pendingPickupReassert.Clear();
                 _pendingStates.Clear();
                 _pendingSpawns.Clear();
+                _pendingSpawnPassRemaining = 0;
                 _spawnWait.Clear();
                 _solidCargo.Clear();
                 HeldProbe.Release();
@@ -589,7 +591,7 @@ namespace SailwindCoop.Sync
         // Dedicated client: belt items whose shared IDs were reassigned during offline rejoin before CatchUpAck.
         private readonly List<ItemRequestMsg> _deferredDedicatedBeltConsumes = new List<ItemRequestMsg>();
         private readonly DeferredBootstrapSpawns<PendingBootstrapMembership> _pendingBootstrapMemberships =
-            new DeferredBootstrapSpawns<PendingBootstrapMembership>();
+            new DeferredBootstrapSpawns<PendingBootstrapMembership>(JoinBootstrapCodec.MaxItems);
         private float _nextBootstrapMembershipRetry;
         private ItemMembershipReconcileRequest _bootstrapMembershipResync;
 
@@ -1121,7 +1123,7 @@ namespace SailwindCoop.Sync
             ClearAuthoritativeCargoAge();
             _hostIds.Clear();
             _pendingSpawns.Clear();
-            _pendingSpawnScratch.Clear();
+            _pendingSpawnPassRemaining = 0;
             _pendingDedicatedManifest = false;
             _blockedDeckSpawns.Clear();
             _authorSpawnRetries.Clear();
@@ -1591,17 +1593,15 @@ namespace SailwindCoop.Sync
 
             // The object may need Start to create its rigidbody: hide its renderers and
             // collision without deactivating it. Don't publish its placeholder placement.
-            FreezePendingStoredReplica(item);
-            if (!_pendingBootstrapMemberships.Enqueue(id, new PendingBootstrapMembership
+            if (_pendingBootstrapMemberships.Enqueue(id, new PendingBootstrapMembership
             {
                 Item = item, HasCrate = hasCrate, CrateId = crate,
                 HasCargo = hasCargo, CargoPort = carrier, DaysInStorage = age, ShoreAnchor = cartAnchor,
                 ProxyWasReady = item.itemRigidbodyC?.GetBody() != null,
-            }) && !_bootstrapOverflowReported)
-            {
-                _bootstrapOverflowReported = true;
-                Plugin.Logger.LogWarning("[ItemSync] Stored items await a fresh manifest; bootstrap membership queue is full.");
-            }
+            }))
+                FreezePendingStoredReplica(item);
+            else
+                ReportItemQueueOverflow(id, "bootstrap membership");
         }
 
         private void FinishBootstrapMembershipVisual(ShipItem item, int crate, int carrier, bool forceRestore = false)
@@ -1698,9 +1698,12 @@ namespace SailwindCoop.Sync
         private void FlushBootstrapMembershipReconcile()
         {
             if (_bootstrapMembershipResync.TakeWhenReady(Time.unscaledTime,
-                _pendingBootstrapMemberships.Count != 0 || _pendingDedicatedBootstrapSpawns.Count != 0,
+                _bootstrapOverflowPending || _pendingBootstrapMemberships.Count != 0 || _pendingDedicatedBootstrapSpawns.Count != 0,
                 IsClientSession && _baselineReady && GameState.playing && !GameState.currentlyLoading))
+            {
+                _bootstrapOverflowPending = false;
                 SendReadyPing();
+            }
         }
 
         internal void FlushDeferredDedicatedBeltConsumes()
@@ -1856,7 +1859,7 @@ namespace SailwindCoop.Sync
             return false;
         }
 
-        private readonly List<SpawnObjectMsg> _pendingSpawnScratch = new List<SpawnObjectMsg>();
+        private int _pendingSpawnPassRemaining;
         private readonly List<Vector3> _aoiPlayerPos = new List<Vector3>(12);
         private readonly HashSet<ushort> _aoiOccupiedBoats = new HashSet<ushort>();
         private static readonly RaycastHit[] _floatSupportHits = new RaycastHit[8];
@@ -1886,18 +1889,28 @@ namespace SailwindCoop.Sync
                 float now = Time.unscaledTime;
                 if (now >= _nextPendingSpawnCheck)
                 {
-                    _nextPendingSpawnCheck = now + 0.1f;
-                    _pendingSpawnScratch.Clear();
-                    foreach (var v in _pendingSpawns.Values) _pendingSpawnScratch.Add(v);
+                    // A manifest can cover the entire bootstrap. Spread each pass over frames
+                    // without copying the backlog or retrying its first entries repeatedly.
+                    if (_pendingSpawnPassRemaining == 0 || _pendingSpawnPassRemaining > _pendingSpawns.Count)
+                        _pendingSpawnPassRemaining = _pendingSpawns.Count;
+                    int scans = Math.Min(_pendingSpawnPassRemaining, DeferredBootstrapSpawns<SpawnObjectMsg>.ScanBudget);
+                    int attempts = 0;
                     List<SpawnObjectMsg> reported = null;
-                    for (int i = 0; i < _pendingSpawnScratch.Count; i++)
+                    while (scans-- > 0 && _pendingSpawns.Count != 0)
                     {
-                        var spawn = _pendingSpawnScratch[i];
+                        _pendingSpawnPassRemaining--;
+                        _pendingSpawns.Rotate(out var spawn);
                         bool due = _spawnWait.Due(spawn.InstanceId, now, out bool report);
                         if (report) (reported ?? (reported = new List<SpawnObjectMsg>())).Add(spawn);
-                        if (due) OnSpawnObject(spawn, null);
+                        if (!due) continue;
+                        OnSpawnObject(spawn, null);
+                        if (++attempts == DeferredBootstrapSpawns<SpawnObjectMsg>.SpawnBudget) break;
                     }
-                    _pendingSpawnScratch.Clear();
+                    if (_pendingSpawnPassRemaining == 0 || _pendingSpawns.Count == 0)
+                    {
+                        _pendingSpawnPassRemaining = 0;
+                        _nextPendingSpawnCheck = now + 0.1f;
+                    }
                     if (reported != null) ReportSpawnWait(reported);
                 }
             }
@@ -3437,7 +3450,7 @@ namespace SailwindCoop.Sync
             _unsealedCrates.Clear();
             _cargoMembership.Clear();
             _pendingSpawns.Clear();
-            _pendingSpawnScratch.Clear();
+            _pendingSpawnPassRemaining = 0;
             _aoiPlayerPos.Clear();
             _aoiOccupiedBoats.Clear();
             Array.Clear(_floatSupportHits, 0, _floatSupportHits.Length);

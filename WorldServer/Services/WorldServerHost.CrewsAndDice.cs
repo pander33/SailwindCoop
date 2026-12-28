@@ -1369,11 +1369,60 @@ namespace SailwindCoop.WorldServer
         private void BroadcastCrewRosterToAllPlaying()
         {
             FlushPendingCargoChanges();
-            foreach (var s in _sessionsById.Values)
+            if (ClockMs >= _rosterNextMs) { SendCrewRosterToAll(); return; }
+            _rosterDue = true;
+            _rostersDeferred++;
+        }
+
+        // Every player gets the whole list, so its cost grows with players x (players + boats).
+        // A small world sends each change at once. A large one sends the first change and joins the next ones.
+        private long _rosterNextMs;
+        private bool _rosterDue;
+        private uint _rostersDeferred;
+        private RosterShared _rosterShared;
+
+        internal static int RosterPauseMs(int players, int boats)
+        {
+            long pause = (long)players * (players + boats) / 50;
+            return pause < 100 ? 0 : (int)Math.Min(5000, pause);
+        }
+
+        private void TickCrewRoster()
+        {
+            if (_rosterDue && ClockMs >= _rosterNextMs) SendCrewRosterToAll();
+        }
+
+        private void SendCrewRosterToAll()
+        {
+            _rosterDue = false;
+            int players = 0;
+            _rosterShared = new RosterShared();
+            try
             {
-                if (s.Stage == PeerJoinStage.Playing && s.PlayerId != Guid.Empty)
+                foreach (var s in _sessionsById.Values)
+                {
+                    if (s.Stage != PeerJoinStage.Playing || s.PlayerId == Guid.Empty) continue;
                     SendCrewRosterToSession(s);
+                    players++;
+                }
             }
+            finally { _rosterShared = null; }
+            _rosterNextMs = ClockMs + RosterPauseMs(players, Database.Vessels.Count);
+        }
+
+        // The parts of a roster that are the same for every viewer of one broadcast.
+        private sealed class RosterShared
+        {
+            internal List<VesselRecord> Vessels;
+            internal OnlinePlayerEntryDto[] Online;
+            internal readonly Dictionary<Guid, string> Places = new Dictionary<Guid, string>();
+        }
+
+        private string DescribeVesselPlace(RosterShared shared, VesselRecord vessel)
+        {
+            if (!shared.Places.TryGetValue(vessel.VesselId, out string place))
+                shared.Places[vessel.VesselId] = place = WorldPortCatalog.FormatLocationHint(vessel.RealPos);
+            return place;
         }
 
         internal CrewRosterStateMsg BuildCrewRosterStateMsg(Guid viewerPlayerId, ushort requestedBoatIndex = 0)
@@ -1392,10 +1441,17 @@ namespace SailwindCoop.WorldServer
             }
             bool viewerIsAdmin = Identity.IsAdmin(viewerPlayerId, viewerPubKeyHex);
 
+            byte crewMode = (byte)(Config.IsSingleCrewMode ? 1 : 0);
+            int memberLimit = CrewRosterStateMsg.MaxMembers;
+            IEnumerable<Guid> memberIds = crew.MemberPlayerIds;
+            // A global crew can include years of offline profiles. Keep every playing member visible.
+            if (Config.IsSingleCrewMode && crew.MemberPlayerIds.Count > memberLimit)
+                memberIds = memberIds.OrderByDescending(id => _onlineSessionByPlayerId.TryGetValue(id, out uint sid) &&
+                    _sessionsById.TryGetValue(sid, out var peer) && peer.Stage == PeerJoinStage.Playing);
             var members = new List<CrewMemberDto>();
-            for (int i = 0; i < crew.MemberPlayerIds.Count && members.Count < CrewRosterStateMsg.MaxMembers; i++)
+            foreach (Guid mid in memberIds)
             {
-                Guid mid = crew.MemberPlayerIds[i];
+                if (members.Count == memberLimit) break;
                 if (!Database.Players.TryGetValue(mid, out PlayerRecord mpr))
                     continue;
                 uint netId = 0u;
@@ -1434,12 +1490,19 @@ namespace SailwindCoop.WorldServer
 
             var crewBoats = new List<ushort>();
             var boatOwners = new List<BoatCrewOwnerDto>();
-            var vesselsSorted = new List<VesselRecord>();
-            foreach (var vessel in Database.Vessels.Values)
-                if (vessel != null && !vessel.IsStored)
-                    vesselsSorted.Add(vessel);
+            RosterShared common = _rosterShared ?? new RosterShared();
+            if (common.Vessels == null)
+            {
+                common.Vessels = new List<VesselRecord>();
+                foreach (var vessel in Database.Vessels.Values)
+                    if (vessel != null && !vessel.IsStored)
+                        common.Vessels.Add(vessel);
+                common.Vessels.Sort((a, b) => a.BoatIndex.CompareTo(b.BoatIndex));
+            }
+            List<VesselRecord> vesselsSorted = common.Vessels;
             if (vesselsSorted.Count > CrewRosterStateMsg.MaxBoats)
             {
+                vesselsSorted = new List<VesselRecord>(vesselsSorted);
                 int Priority(VesselRecord vessel)
                 {
                     if (vessel.BoatIndex == requestedBoatIndex) return 0;
@@ -1453,12 +1516,14 @@ namespace SailwindCoop.WorldServer
                     int priority = Priority(a).CompareTo(Priority(b));
                     return priority != 0 ? priority : a.BoatIndex.CompareTo(b.BoatIndex);
                 });
-                vesselsSorted.RemoveRange(CrewRosterStateMsg.MaxBoats, vesselsSorted.Count - CrewRosterStateMsg.MaxBoats);
+                // Only distant boats of other crews may be left out. The client asks for one when it needs it.
+                int keep = Math.Max(CrewRosterStateMsg.MaxBoats, vesselsSorted.Count(vessel => Priority(vessel) < 4));
+                vesselsSorted.RemoveRange(keep, vesselsSorted.Count - keep);
+                vesselsSorted.Sort((a, b) => a.BoatIndex.CompareTo(b.BoatIndex));
             }
-            vesselsSorted.Sort((a, b) => a.BoatIndex.CompareTo(b.BoatIndex));
             foreach (var vr in vesselsSorted)
             {
-                if (vr.OwnerCrewId == crew.CrewId && crewBoats.Count < CrewRosterStateMsg.MaxBoats)
+                if (vr.OwnerCrewId == crew.CrewId)
                     crewBoats.Add(vr.BoatIndex);
 
                 string ownerName = "";
@@ -1482,33 +1547,11 @@ namespace SailwindCoop.WorldServer
                     SellRefundGold = vesselCatalog.GetSellRefundGold(vr.PrefabIndex, vr.PurchasePriceGold),
                     IsPersonalOwner = vr.OriginalOwnerPlayerId == viewerPlayerId,
                     PrivateControls = vr.PrivateControls && vr.OriginalOwnerPlayerId != Guid.Empty,
-                    LocationHint = ownCrewBoat ? WorldPortCatalog.FormatLocationHint(vr.RealPos) : "",
+                    LocationHint = ownCrewBoat ? DescribeVesselPlace(common, vr) : "",
                 });
             }
 
-            var onlinePlayers = new List<OnlinePlayerEntryDto>();
-            foreach (var s in _sessionsById.Values)
-            {
-                if (s.Stage != PeerJoinStage.Playing || s.PlayerId == Guid.Empty) continue;
-                if (!Database.Players.TryGetValue(s.PlayerId, out PlayerRecord opr)) continue;
-                string cName = "";
-                if (Database.Crews.TryGetValue(opr.CrewId, out CrewRecord oCrew))
-                    cName = SanitizeForLog(oCrew.Name);
-                onlinePlayers.Add(new OnlinePlayerEntryDto
-                {
-                    PlayerId = s.PlayerId,
-                    NetId = s.NetId,
-                    Name = SanitizeForLog(opr.Name),
-                    CrewId = opr.CrewId,
-                    CrewName = cName,
-                    IsSolo = IsSoloInviteRecipient(opr),
-                    PingMs = s.HasPingSample
-                        ? (ushort)Math.Min((int)OnlinePlayerEntryDto.UnknownPing - 1, s.PingMs)
-                        : OnlinePlayerEntryDto.UnknownPing,
-                });
-                if (onlinePlayers.Count >= CrewRosterStateMsg.MaxOnlinePlayers)
-                    break;
-            }
+            if (common.Online == null) common.Online = BuildOnlinePlayers();
 
             var invites = new List<CrewInviteDto>();
             foreach (var inv in _pendingCrewInvites.Values)
@@ -1550,11 +1593,11 @@ namespace SailwindCoop.WorldServer
                         teams.Add(new PublicTeamDto
                         {
                             CrewId = candidate.CrewId, Name = candidate.Name, LeaderName = leader?.Name ?? "",
-                            MemberCount = (byte)Math.Min(64, candidate.MemberPlayerIds.Count),
+                            MemberCount = (byte)Math.Min(CrewRosterStateMsg.MaxMembers, candidate.MemberPlayerIds.Count),
                             JoinPolicy = (byte)candidate.JoinPolicy, Shared = candidate.UseSharedTreasury,
                             Applied = candidate.PendingJoinRequests.Contains(viewerPlayerId),
                         });
-                        if (teams.Count == 64) break;
+                        if (teams.Count == CrewRosterStateMsg.MaxTeams) break;
                     }
                     teams.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
                 }
@@ -1570,7 +1613,7 @@ namespace SailwindCoop.WorldServer
                 SoloMissions = crew.IsExplicitTeam ? (byte)0 : (byte)Math.Min(5, active),
                 JoinPolicy = (byte)crew.JoinPolicy,
                 OwnershipPolicy = (byte)Config.ItemOwnershipPolicy,
-                CrewMode = (byte)(Config.IsSingleCrewMode ? 1 : 0),
+                CrewMode = crewMode,
                 AllowCrewVesselTeleport = Config.AllowCrewVesselTeleport,
                 LockVesselsToCrew = Config.LockVesselsToCrew,
                 PassOutRecoverToPort = Config.PassOutRecoverToPort,
@@ -1588,9 +1631,37 @@ namespace SailwindCoop.WorldServer
                 Members = members.ToArray(),
                 CrewBoatIndices = crewBoats.ToArray(),
                 BoatOwners = boatOwners.ToArray(),
-                OnlinePlayers = onlinePlayers.ToArray(),
+                OnlinePlayers = common.Online,
                 PendingInvites = invites.ToArray(),
             };
+        }
+
+        private OnlinePlayerEntryDto[] BuildOnlinePlayers()
+        {
+            var onlinePlayers = new List<OnlinePlayerEntryDto>();
+            foreach (var s in _sessionsById.Values)
+            {
+                if (s.Stage != PeerJoinStage.Playing || s.PlayerId == Guid.Empty) continue;
+                if (!Database.Players.TryGetValue(s.PlayerId, out PlayerRecord opr)) continue;
+                string cName = "";
+                if (Database.Crews.TryGetValue(opr.CrewId, out CrewRecord oCrew))
+                    cName = SanitizeForLog(oCrew.Name);
+                onlinePlayers.Add(new OnlinePlayerEntryDto
+                {
+                    PlayerId = s.PlayerId,
+                    NetId = s.NetId,
+                    Name = SanitizeForLog(opr.Name),
+                    CrewId = opr.CrewId,
+                    CrewName = cName,
+                    IsSolo = IsSoloInviteRecipient(opr),
+                    PingMs = s.HasPingSample
+                        ? (ushort)Math.Min((int)OnlinePlayerEntryDto.UnknownPing - 1, s.PingMs)
+                        : OnlinePlayerEntryDto.UnknownPing,
+                });
+                if (onlinePlayers.Count >= CrewRosterStateMsg.MaxOnlinePlayers)
+                    break;
+            }
+            return onlinePlayers.ToArray();
         }
 
         private void PrunePlayerCrewInvites(Guid playerId)

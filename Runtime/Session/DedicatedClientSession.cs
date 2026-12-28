@@ -272,6 +272,7 @@ namespace SailwindCoop.Runtime
         internal bool RetryableTransportFailure { get; private set; }
         public Action<string> OnAdminCommandResult;
         public Action<ModManifestMsg> OnModManifestReceived;
+        private ModManifestReceiver _manifestReceiver;
 #if !THUNDERSTORE
         public Action<ModFileChunkMsg> OnModFileChunkReceived;
         public Action<ModFileEndMsg> OnModFileEndReceived;
@@ -714,6 +715,7 @@ namespace SailwindCoop.Runtime
                 preserveHouseScene = false;
             }
             _stopping = true;
+            _manifestReceiver = null;
             EnteredAdminToken = "";
             LastAdminCommandResult = "";
             AdminReplies.Clear();
@@ -860,6 +862,7 @@ namespace SailwindCoop.Runtime
 
         private void ResetPerConnectSessionFields()
         {
+            _manifestReceiver = null;
             // A new connection has no negotiated grant, even if the previous cleanup was interrupted.
             SecureLoginFailed = false;
             WorldChangedDuringJoin = false;

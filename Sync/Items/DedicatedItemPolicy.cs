@@ -134,7 +134,13 @@ namespace SailwindCoop.Sync
     // island is not a failed spawn and must not expire a record during a long voyage.
     internal sealed class DeferredBootstrapSpawns<T>
     {
-        internal const int Capacity = 4096;
+        // The source format bounds distinct IDs. Allocate only for rows actually deferred.
+        internal readonly int Capacity;
+        internal DeferredBootstrapSpawns(int capacity)
+        {
+            if (capacity <= 0) throw new System.ArgumentOutOfRangeException(nameof(capacity));
+            Capacity = capacity;
+        }
         internal const int ScanBudget = 64;
         internal const int SpawnBudget = 16;
         internal const int MaxAttempts = 8;
@@ -149,6 +155,8 @@ namespace SailwindCoop.Sync
         }
 
         internal int Count => _byId.Count;
+        internal bool ContainsKey(int id) => _byId.ContainsKey(id);
+        internal bool TryGetValue(int id, out T value) => TryGet(id, out value);
 
         internal bool Enqueue(int id, T value)
         {

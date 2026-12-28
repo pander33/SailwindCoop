@@ -13,6 +13,7 @@ namespace SailwindCoop.Sync
     {
         public string Text;
         public string ScrollText;
+        public string CoopTarget;
         public bool HasDedicatedLocalMods;
         /// <summary>The join is waiting for the player's answer: show the decision buttons.</summary>
         public bool Deciding;
@@ -66,6 +67,7 @@ namespace SailwindCoop.Sync
 
         private ModRegistrationRecord[] _ruleProof;
         private ModSetting[] _remoteSettings = new ModSetting[0];
+        private string _coopTarget = "";
         /// <summary>Dedicated: SHA-256 combined pin of the server's active catalog overrides (empty if none).</summary>
         public string RemoteCatalogOverridesPin { get; private set; } = "";
 
@@ -89,6 +91,10 @@ namespace SailwindCoop.Sync
         private List<string> _unknownMods = new List<string>(), _otherLocalOnly = new List<string>();
         private List<string> _unknownGuids = new List<string>();
         private readonly UnknownModConsent _unknownConsent = new UnknownModConsent();
+        // The version differences the player last accepted with "Join anyway".
+        private string _acceptedDifferences = "";
+        /// <summary>The join is an automatic reconnect: nobody may be there to answer the same question again.</summary>
+        internal Func<bool> IsAutomaticJoin;
         private readonly DedicatedLocalModNotice _dedicatedLocalMods = new DedicatedLocalModNotice();
 
         internal bool HasDedicatedLocalModToast => _dedicatedLocalMods.HasPendingToast;
@@ -142,6 +148,7 @@ namespace SailwindCoop.Sync
             _dedicatedLocalMods.Clear();
             _ruleProof = null;
             _remoteSettings = new ModSetting[0];
+            _coopTarget = "";
             _clientSimulationProblem = null;
             RemoteCatalogOverridesPin = "";
             _simulationChecked = false;
@@ -253,6 +260,8 @@ namespace SailwindCoop.Sync
             _simulationChecked = false;
             _clientSimulationProblem = serverProblem.Length > 0 ? serverProblem : null;
             _remoteSettings = msg.Settings ?? new ModSetting[0];
+            _coopTarget = ModVersions.SuggestedRelease(ModCatalog.SettingValue(_remoteSettings,
+                DedicatedManifestMeta.MetaGuid, DedicatedManifestMeta.Section, DedicatedManifestMeta.CoopVersionKey), Plugin.Version);
             _ruleProof = null;
 
             try
@@ -343,7 +352,9 @@ namespace SailwindCoop.Sync
 
                 bool ask = _unknownMods.Count > 0 && DedicatedManifestMeta.AsksAboutUnknownMods(msg.Settings) &&
                     _unknownConsent.IsNeeded(_dedicatedHostLabel, unknownGuids);
-                if (missing == 0 && different == 0 && _clientSimulationProblem == null && !ask)
+                bool same = missing == 0 && different == 0 && _coopTarget.Length == 0;
+                if (_clientSimulationProblem == null && !ask &&
+                    (same || (IsAutomaticJoin?.Invoke() == true && _acceptedDifferences == DescribeDifferences())))
                 {
                     _phase = Phase.Idle;
                     var text = new StringBuilder();
@@ -420,6 +431,7 @@ namespace SailwindCoop.Sync
             Count(out int missing, out int different);
             if (!SendResult(ModSyncDecision.Proceed)) return;
             _unknownConsent.Give(_dedicatedHostLabel, _unknownGuids);
+            _acceptedDifferences = DescribeDifferences();
             _phase = Phase.Idle;
             var text = new StringBuilder();
             if (missing > 0 || different > 0)
@@ -429,6 +441,15 @@ namespace SailwindCoop.Sync
             _message = text.ToString();
             _dedicatedLocalMods.Record(_otherLocalOnly, _unknownMods);
             ClearDedicatedContext();
+        }
+
+        private string DescribeDifferences()
+        {
+            var text = new StringBuilder(_dedicatedHostLabel).Append('\n').Append(_coopTarget);
+            foreach (ModDiff diff in _diffs)
+                if (diff.Kind != ModDiffKind.Same)
+                    text.Append('\n').Append(diff.Kind).Append(' ').Append(diff.Entry?.DisplayName).Append(' ').Append(diff.Detail);
+            return text.ToString();
         }
 
         /// <summary>Menu: do not join.</summary>
@@ -454,8 +475,8 @@ namespace SailwindCoop.Sync
                 var resultMsg = new ModSyncResultMsg
                 {
                     Decision = decision,
-                    Missing = (byte)Math.Min(missing, 255),
-                    Different = (byte)Math.Min(different, 255),
+                    Missing = checked((ushort)missing),
+                    Different = checked((ushort)different),
                     // This reply goes out before HelloExtAck publishes the effective features.
                     Features = DedicatedAdmissionFeatures(LocalFeatures),
                     ClientModApis = _ruleProof ?? ModApiRuntime.BuildHandshakeRecords(),
@@ -521,6 +542,10 @@ namespace SailwindCoop.Sync
             if (_phase == Phase.Failed) text.Append(_message).Append('\n');
 #endif
             text.Append("Mod compatibility with ").Append(ActiveHostLabel).Append(':');
+            view.CoopTarget = _coopTarget;
+            if (_coopTarget.Length > 0)
+                text.Append("\nSailwindCoop: you ").Append(Plugin.Version).Append(", server ").Append(_coopTarget)
+                    .Append(ModVersions.IsNewer(Plugin.Version, _coopTarget) ? " (downgrade)" : " (update)");
             if (_clientSimulationProblem != null) text.Append('\n').Append(_clientSimulationProblem);
 #if !THUNDERSTORE
             EnsureDownloadPlanCache();
@@ -580,16 +605,14 @@ namespace SailwindCoop.Sync
 #if THUNDERSTORE
             Count(out int missingHere, out int differentHere);
             if (missingHere > 0 || differentHere > 0)
-                text.Append("\nInstall any missing mods, restart the game and join again.");
+                text.Append("\nMatch the server versions in your mod manager, restart and join again.");
             if (view.CanJoinAnyway) text.Append(" \"Join anyway\" joins with the mods you have now.");
 #else
             view.CanDownload = CanDownload(out int missingMods, out int updateMods, out long bytes);
             int mods = missingMods + updateMods;
             if (mods > 0)
             {
-                string verb = missingMods > 0 && updateMods > 0 ? "Sync "
-                    : updateMods > 0 ? "Update "
-                    : "Download ";
+                string verb = updateMods > 0 ? "Sync " : "Download ";
                 view.DownloadLabel = verb + mods + " (" + Megabytes(bytes) + " MB)";
                 text.Append(view.CanDownload
                     ? "\nMods run code on your PC with your rights. Download only from a host you trust.\nAfter the download you must RESTART THE GAME and join again."
@@ -617,10 +640,26 @@ namespace SailwindCoop.Sync
             const int maxWidth = 47;
             var lines = new List<string>(4);
             Count(out int missingMods, out int differentMods);
+            // The scroll shows four lines: the version takes a line of its own only where one is free.
+            string coop = _coopTarget.Length > 0 ? "Co-op: you " + Plugin.Version + ", server " + _coopTarget : "";
+            if (coop.Length > 0)
+            {
+                if (missingMods == 0 && differentMods == 0 && _unknownMods.Count == 0 && canJoinAnyway)
+                {
+                    lines.Add(coop);
+#if THUNDERSTORE
+                    lines.Add("Switch in your mod manager and restart,");
+#else
+                    lines.Add("Switch via GitHub and restart,");
+#endif
+                    lines.Add("or join with your current version.");
+                    return string.Join("\n", lines.ToArray());
+                }
+            }
             if (_unknownMods.Count > 0 && missingMods == 0 && differentMods == 0 && (canJoinAnyway || IsUnknownModRefusal(_clientSimulationProblem)))
             {
                 lines.Add(FormatCompactList(canJoinAnyway ? "Not verified: " : "Not allowed: ", _unknownMods, maxWidth));
-                lines.Add(canJoinAnyway ? "This server does not know these mods." : "This server refuses mods it does not know.");
+                lines.Add(coop.Length > 0 ? coop : canJoinAnyway ? "This server does not know these mods." : "This server refuses mods it does not know.");
                 lines.Add(canJoinAnyway ? "Others may not see what they change, and what" : "Remove them, restart and join again,");
                 lines.Add(canJoinAnyway ? "they add may be lost when you leave." : "or ask the server operator for approval.");
                 return string.Join("\n", lines.ToArray());
@@ -675,18 +714,19 @@ namespace SailwindCoop.Sync
                     : "Optional on " + ActiveHostLabel + " (F8: list)", maxWidth));
             }
 
+            if (coop.Length > 0 && lines.Count <= 2) lines.Insert(0, coop);
             bool twoFooterLines = lines.Count <= 2;
 #if THUNDERSTORE
             if (twoFooterLines)
             {
-                lines.Add("Install missing mods, restart, and rejoin.");
+                lines.Add("Match server mods, restart, and rejoin.");
                 lines.Add(canJoinAnyway
                     ? "\"Join anyway\" uses your current mods."
                     : "Press F8 for full mod details.");
             }
             else
             {
-                lines.Add("Install missing mods manually (F8: details).");
+                lines.Add("Match server mods manually (F8: details).");
             }
 #else
             if (canDownload)

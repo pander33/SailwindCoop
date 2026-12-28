@@ -840,8 +840,8 @@ namespace SailwindCoop.Sync
         private static byte[] CompleteJoinSaveBytes(SaveContainer container, List<ItemRecord> deferred,
             SaveContainer ownerSource)
         {
-            if (deferred.Count > DeferredBootstrapSpawns<ItemRecord>.Capacity)
-                throw new InvalidDataException("Too many stored items for a safe cold join. Ask the server operator to reduce the stored item count.");
+            if (deferred.Count > JoinBootstrapCodec.MaxItems)
+                throw new InvalidDataException("Deferred item count exceeds the bootstrap item limit.");
             OwnerPersonalOverlay.Apply(container, ownerSource);
             return SerializeContainer(container);
         }
@@ -944,12 +944,21 @@ namespace SailwindCoop.Sync
                     vesselById[vr.VesselId] = vr;
             }
 
+            if (deferredSceneItems != null && bootstrap.Items.Count > JoinBootstrapCodec.MaxItems)
+                throw new InvalidDataException("Invalid bootstrap item count.");
             var itemById = new Dictionary<uint, ItemRecord>(bootstrap.Items.Count);
             for (int i = 0; i < bootstrap.Items.Count; i++)
             {
                 ItemRecord item = bootstrap.Items[i];
-                if (item != null && item.ItemId != 0 && !itemById.ContainsKey(item.ItemId))
-                    itemById[item.ItemId] = item;
+                if (item == null || item.ItemId == 0 || itemById.ContainsKey(item.ItemId))
+                {
+                    if (deferredSceneItems != null)
+                        throw new InvalidDataException("Missing or duplicate bootstrap item identity.");
+                    continue;
+                }
+                if (deferredSceneItems != null && item.ItemId > int.MaxValue)
+                    throw new InvalidDataException("Bootstrap item identity exceeds the native instance ID range.");
+                itemById[item.ItemId] = item;
             }
 
             var rebuiltPrefabs = new List<SavePrefabData>(bootstrap.Items.Count);
@@ -1975,7 +1984,8 @@ namespace SailwindCoop.Sync
             {
                 SaveObjectData existingObj = container.savedObjects[i];
                 if (existingObj == null) continue;
-                if (existingObj.sceneIndex > 0 && WorldPortCatalog.IsHouseSceneIndex((ushort)existingObj.sceneIndex))
+                if (existingObj.sceneIndex > 0 && existingObj.sceneIndex <= ushort.MaxValue &&
+                    WorldPortCatalog.IsHouseSceneIndex((ushort)existingObj.sceneIndex))
                 {
                     bool ownedHouse = crewHouseSet != null && crewHouseSet.Contains((ushort)existingObj.sceneIndex);
                     existingObj.extraSetting = ownedHouse;

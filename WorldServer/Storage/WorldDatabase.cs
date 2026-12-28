@@ -20,6 +20,9 @@ namespace SailwindCoop.WorldServer
         internal const uint DurableCommandWorldMagic = 0x57535438u;
         public const ushort FirstClonedBoatIndex = BoatSlots.CloneStart;
         public const ushort ClonedBoatIndexStride = BoatSlots.Stride;
+        internal const int MaxVesselRecords = ushort.MaxValue + 1;
+        // V1 with empty arrays. All later versions retain this fixed portion.
+        internal const int MinVesselBytes = 170;
         private const string HousesSidecarKey = "world_houses";
 
         public string WorldId = "";
@@ -332,7 +335,10 @@ namespace SailwindCoop.WorldServer
             using (var bw = new BinaryWriter(ms))
             {
                 bw.Write((byte)2);
-                var keys = new List<ushort>(OwnedHouses.Keys);
+                // A row without an owner claims nothing. It must never stop the world from saving.
+                var keys = new List<ushort>(OwnedHouses.Count);
+                foreach (var pair in OwnedHouses)
+                    if (pair.Key != 0 && pair.Value != Guid.Empty) keys.Add(pair.Key);
                 keys.Sort();
                 bw.Write(keys.Count);
                 for (int i = 0; i < keys.Count; i++)
@@ -347,48 +353,41 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        /// <summary>Set when the saved house list was damaged; the readable rows are kept.</summary>
+        internal string HousesSidecarProblem { get; private set; } = "";
+
+        // Never throws: a checkpoint loader that fails here would fall back to an older generation of the world.
         public void RestoreHousesSidecar()
         {
             OwnedHouses.Clear();
             OwnedHouseOriginalBuyers.Clear();
-            if (!Sidecars.TryGetValue(HousesSidecarKey, out byte[] raw) || raw == null || raw.Length < 5)
-                return;
-            try
+            HousesSidecarProblem = "";
+            if (!Sidecars.TryGetValue(HousesSidecarKey, out byte[] raw)) return;
+            if (raw == null || raw.Length < 5 || (raw[0] != 1 && raw[0] != 2))
             {
-                using (var ms = new MemoryStream(raw, false))
-                using (var br = new BinaryReader(ms))
+                HousesSidecarProblem = "unreadable list";
+                return;
+            }
+            using (var ms = new MemoryStream(raw, false))
+            using (var br = new BinaryReader(ms))
+            {
+                byte ver = br.ReadByte();
+                int count = br.ReadInt32();
+                long stored = (ms.Length - ms.Position) / (ver == 1 ? 18 : 34);
+                if (count < 0 || count != stored)
+                    HousesSidecarProblem = "expected " + count + " rows, found " + stored;
+                // Whole rows are read even when the count is wrong.
+                for (long i = 0; i < stored; i++)
                 {
-                    byte ver = br.ReadByte();
-                    if (ver == 1)
-                    {
-                        int count = ReadCheckedCount(br, 1024, 18);
-                        for (int i = 0; i < count; i++)
-                        {
-                            ushort sceneIdx = br.ReadUInt16();
-                            Guid crewId = ReadGuid(br);
-                            if (sceneIdx > 0 && crewId != Guid.Empty)
-                                OwnedHouses[sceneIdx] = crewId;
-                        }
-                    }
-                    else if (ver == 2)
-                    {
-                        int count = ReadCheckedCount(br, 1024, 34);
-                        for (int i = 0; i < count; i++)
-                        {
-                            ushort sceneIdx = br.ReadUInt16();
-                            Guid crewId = ReadGuid(br);
-                            Guid origBuyer = ReadGuid(br);
-                            if (sceneIdx > 0 && crewId != Guid.Empty)
-                            {
-                                OwnedHouses[sceneIdx] = crewId;
-                                if (origBuyer != Guid.Empty)
-                                    OwnedHouseOriginalBuyers[sceneIdx] = origBuyer;
-                            }
-                        }
-                    }
+                    ushort scene = br.ReadUInt16();
+                    Guid owner = ReadGuid(br);
+                    Guid buyer = ver == 2 ? ReadGuid(br) : Guid.Empty;
+                    if (scene == 0 || owner == Guid.Empty) continue;
+                    OwnedHouses[scene] = owner;
+                    if (buyer != Guid.Empty) OwnedHouseOriginalBuyers[scene] = buyer;
+                    else OwnedHouseOriginalBuyers.Remove(scene);
                 }
             }
-            catch { }
         }
 
         private static void SeedPort(WorldDatabase db, int portId, Vector3 worldPos, int boatPrefab)
@@ -1094,6 +1093,8 @@ namespace SailwindCoop.WorldServer
                 bw.Write(NextBoatIndex);
 
                 var vessels = new List<VesselRecord>(Vessels.Values);
+                if (vessels.Count > MaxVesselRecords)
+                    throw new InvalidDataException("Too many vessels in world state.");
                 vessels.Sort((a, b) =>
                 {
                     int cmp = a.BoatIndex.CompareTo(b.BoatIndex);
@@ -1189,7 +1190,7 @@ namespace SailwindCoop.WorldServer
 
                 Vessels.Clear();
                 VesselByBoatIndex.Clear();
-                int vCount = ReadCheckedCount(br, 65536, 64);
+                int vCount = ReadCheckedCount(br, MaxVesselRecords, MinVesselBytes);
                 for (int i = 0; i < vCount; i++)
                 {
                     var v = ReadVessel(br, formatVersion);
@@ -1386,7 +1387,7 @@ namespace SailwindCoop.WorldServer
                     for (int n = 0; n < 4; n++) c.Treasury[n] = br.ReadInt32();
                     int mLen = ReadCheckedCount(br, 10000, 16);
                     for (int n = 0; n < mLen; n++) c.MemberPlayerIds.Add(ReadGuid(br));
-                    int vLen = ReadCheckedCount(br, 10000, 16);
+                    int vLen = ReadCheckedCount(br, MaxVesselRecords, 16);
                     for (int n = 0; n < vLen; n++) c.OwnedVesselIds.Add(ReadGuid(br));
                     int kLen = ReadCheckedCount(br, 10000, 16);
                     for (int n = 0; n < kLen; n++) c.ActiveContracts.Add(ReadGuid(br));

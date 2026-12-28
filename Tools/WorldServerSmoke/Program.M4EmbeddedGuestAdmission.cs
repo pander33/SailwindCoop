@@ -31,8 +31,36 @@ internal static partial class Program
         }
     }
 
+    private static void TestEmbeddedNewCapacity(string parent)
+    {
+        string root = Path.Combine(parent, "new-host-capacity");
+        string key = M4LocalOwner(parent, out _);
+        foreach (int slots in new[] { 3, 73, 250 })
+        {
+            var owned = EmbeddedOwnedWorld.SelectNew(root, key);
+            var selection = PlayableWorldSelection.ForOwnedWorld(owned);
+            selection.NewWorldPlayerLimit = slots;
+            int expected = Math.Max(new ServerConfig().MaxClients, slots);
+            var startup = PlayableWorldStartup.PrepareEmbedded(owned.WorldDirectory, selection);
+            Assert(startup.Config.MaxClients == expected, "the new world can fit the first session");
+            startup.Config.EmbeddedSessionLimit = slots;
+            using (var host = startup.Open(new NullTransport()))
+                Assert(host.Config.EmbeddedCapacity == slots && host.TryFinalizeShutdown(out _), "save the selected world");
+            var current = EmbeddedOwnedWorld.SelectCurrent(root, Guid.Parse(owned.WorldId), key);
+            var resume = PlayableWorldSelection.ForOwnedWorld(current);
+            resume.NewWorldPlayerLimit = 250;
+            var continued = PlayableWorldStartup.PrepareEmbedded(current.WorldDirectory, resume);
+            Assert(continued.Config.MaxClients == expected && continued.Config.EmbeddedCapacity == expected,
+                "Continue keeps the world's default without persisting the temporary session limit");
+            continued.Config.EmbeddedSessionLimit = 250;
+            Assert(continued.Config.EmbeddedCapacity == 250, "the owner may open any world to more players for one session");
+        }
+    }
+
     private static void RunM4EmbeddedGuestAdmissionTests(string parent)
     {
+        Test("Embedded New supports a larger first session and Continue honors the saved maximum",
+            () => TestEmbeddedNewCapacity(parent));
         Test("Embedded directed first guest spawn is bound to the current published owner and exact support",
             () => TestEmbeddedDirectedGuestSpawn(parent));
         Test("M4 explicit loopback guest start checks the exact candidate and capacity before opening or binding",
@@ -190,12 +218,12 @@ internal static partial class Program
             return new IdentityStore(config).AuthorizeJoin(hello, config.WorldId, Protocol.Version, challenge,
                 out _, out _, out _);
         }
-        Assert(config.EmbeddedCapacity == 3 && !Allows("") && Allows("session"),
-            "an open world can require a session-only code and never exceed its saved limit");
+        Assert(config.EmbeddedCapacity == 8 && !Allows("") && Allows("session"),
+            "an open world can require a session-only code and take the player limit chosen by its owner");
         config.Passcode = "permanent";
         config.EmbeddedSessionLimit = 2;
         Assert(config.EmbeddedCapacity == 2 && !Allows("session") && Allows("permanent"),
-            "a temporary code cannot replace the saved passcode or raise capacity");
+            "a temporary code cannot replace the saved passcode");
     }
 
     private static void TestM4EmbeddedGuestPreparation(string parent)
@@ -816,7 +844,7 @@ internal static partial class Program
         var validAfter = M4FileSnapshot(Path.Combine(worldsRoot, validGuid.ToString("N")));
         Assert(validBefore.SequenceEqual(validAfter), "ListSummaries must never modify files in inspected worlds");
         Assert(summaries.Length == 7, "ListSummaries must ignore non-GUID folders and inspect all 7 GUID worlds");
-        Assert(summaries[0].WorldGuid == validGuid && summaries[0].CanContinue &&
+        Assert(summaries[0].WorldGuid == validGuid && summaries[0].CanContinue && summaries[0].MaxClients == 3 &&
                summaries[0].WorldName == "My Co-op Sea" && summaries[0].GameDay == 7 &&
                summaries[0].Generation >= 1L && string.IsNullOrEmpty(summaries[0].RefusalReason),
             "First sorted entry must be the continuable owned world with exact metadata");

@@ -82,7 +82,7 @@ namespace SailwindCoop.WorldServer
                 Require(Rates.Length == 4, "Expected four vanilla FX rates.");
                 Expect("}");
             }
-            Next("ships"); Bootstrap.Vessels = Many(999, ReadShip);
+            Next("ships"); Bootstrap.Vessels = Many(WorldDatabase.MaxVesselRecords, ReadShip);
             var indices = new HashSet<ushort>();
             var scenes = new HashSet<int>();
             foreach (var ship in Bootstrap.Vessels)

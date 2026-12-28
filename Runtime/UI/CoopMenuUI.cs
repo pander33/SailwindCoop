@@ -499,16 +499,26 @@ namespace SailwindCoop.Runtime
             GUILayout.EndVertical();
         }
 
-        private void StartSelfUpdate(string targetVersion)
+        // Another prepared version may be replaced; the same one only needs a restart.
+        internal bool CanSwitchOnJoin => !_viewSelfUpdate.IsBusy && _viewSelfUpdate.StagedVersion != _modView.CoopTarget;
+
+        internal void SwitchOnJoin()
         {
-            if (IsolatedUnityQa.FixtureBuild) return;
+            if (_modView.Deciding && CanSwitchOnJoin && !string.IsNullOrEmpty(_modView.CoopTarget) &&
+                StartSelfUpdate(_modView.CoopTarget))
+                _coop.Mods.Cancel();
+        }
+
+        private bool StartSelfUpdate(string targetVersion)
+        {
+            if (IsolatedUnityQa.FixtureBuild) return false;
             string pluginDir = "";
             try { pluginDir = System.IO.Path.GetDirectoryName(Plugin.Instance.Info.Location) ?? ""; }
             catch { pluginDir = ""; }
             System.Collections.Generic.List<LoadedPlugin> loadedPlugins = null;
             try { loadedPlugins = ModSync.LoadedPlugins(); }
             catch { loadedPlugins = null; }
-            SelfUpdater.StartUpdate(
+            return SelfUpdater.StartUpdate(
                 targetVersion,
                 Plugin.Version,
                 BepInEx.Paths.PluginPath,
@@ -1015,7 +1025,12 @@ namespace SailwindCoop.Runtime
                     DrawRestartBanner();
                     GUILayout.Space(8f);
                 }
-                if (_viewUpdateVersion.Length > 0 &&
+                if (_viewSelfUpdate.IsBusy)
+                    GUILayout.Label(_viewSelfUpdate.StatusText ?? "", _muted);
+                else if (_viewSelfUpdate.State == SelfUpdateState.Failed &&
+                         _viewSelfUpdate.ActiveVersion != _viewUpdateVersion && _viewSelfUpdate.ActiveVersion != _viewServerMismatchVersion)
+                    GUILayout.Label(_viewSelfUpdate.ErrorText ?? "", _error);
+                if (!_viewSelfUpdate.IsBusy && string.IsNullOrEmpty(_modView.CoopTarget) && _viewUpdateVersion.Length > 0 &&
                     !string.Equals(_restartSelfUpdateVersion, _viewUpdateVersion, StringComparison.OrdinalIgnoreCase))
                 {
                     DrawUpdateBanner();
@@ -1930,6 +1945,13 @@ namespace SailwindCoop.Runtime
             if (_modView.Deciding)
             {
 #if !THUNDERSTORE
+                if (!string.IsNullOrEmpty(_modView.CoopTarget))
+                {
+                    GUI.enabled = CanSwitchOnJoin;
+                    if (GUILayout.Button("Leave and switch to v" + _modView.CoopTarget + " (GitHub)", _primaryButton, GUILayout.Height(ButtonHeight)))
+                        SwitchOnJoin();
+                    GUI.enabled = true;
+                }
                 float third = Split(3);
                 GUILayout.BeginHorizontal();
                 GUI.enabled = _modView.CanDownload;
@@ -1937,6 +1959,8 @@ namespace SailwindCoop.Runtime
                     _coop.Mods.Download();
                 GUI.enabled = true;
 #else
+                if (!string.IsNullOrEmpty(_modView.CoopTarget))
+                    GUILayout.Label("Switch SailwindCoop in your mod manager, then restart.", _notice);
                 float third = Split(2);
                 GUILayout.BeginHorizontal();
 #endif

@@ -603,7 +603,7 @@ namespace SailwindCoop.WorldServer
         internal string EmbeddedSessionPasscode;
         internal int EmbeddedSessionLimit;
         internal string EffectivePasscode => !string.IsNullOrEmpty(Passcode) ? Passcode : EmbeddedSessionPasscode ?? "";
-        internal int EmbeddedCapacity => EmbeddedSessionLimit > 0 ? Math.Min(MaxClients, EmbeddedSessionLimit) : MaxClients;
+        internal int EmbeddedCapacity => EmbeddedSessionLimit > 0 ? EmbeddedSessionLimit : MaxClients;
         public string AdminToken = "";
         public List<string> AdminIds = new List<string>();
         // Explicit identity-only, lower-privilege workbench grants; changes take effect at startup.

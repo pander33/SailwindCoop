@@ -1021,8 +1021,7 @@ namespace SailwindCoop.Runtime
             bool hasOtherOnline = false;
             for (int i = 0; i < onlinePlayers.Length; i++)
             {
-                if (onlinePlayers[i] != null && onlinePlayers[i].PlayerId != roster.LocalPlayerId &&
-                    onlinePlayers[i].CrewId != roster.CrewId)
+                if (CrewMenu.ShowInOnlineList(roster, onlinePlayers[i]))
                 {
                     hasOtherOnline = true;
                     break;
@@ -1035,8 +1034,7 @@ namespace SailwindCoop.Runtime
                 for (int i = 0; i < onlinePlayers.Length; i++)
                 {
                     OnlinePlayerEntryDto p = onlinePlayers[i];
-                    if (p == null || p.PlayerId == roster.LocalPlayerId || p.CrewId == roster.CrewId)
-                        continue;
+                    if (!CrewMenu.ShowInOnlineList(roster, p)) continue;
                     bool speaking = i < _viewDedOnlineSpeaking.Length && _viewDedOnlineSpeaking[i];
                     GUILayout.BeginVertical(i % 2 == 0 ? _rowAlt : _row);
                     GUILayout.BeginHorizontal();

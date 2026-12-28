@@ -13,6 +13,7 @@ namespace SailwindCoop.WorldServer
         private readonly long _generation;
         internal EmbeddedOwnedWorld OwnedWorld { get; }
         internal bool IsNew => OwnedWorld?.IsNew ?? _id == null;
+        internal int NewWorldPlayerLimit { get; set; }
         // Host this game only: the guests of the slot's last hosted world join this one before it opens.
         internal HostedCarryoverSource Carryover { get; set; }
 
@@ -112,7 +113,13 @@ namespace SailwindCoop.WorldServer
                         ValidateEmbeddedConfig(directory, candidate);
                         if (selection.OwnedWorld is EmbeddedOwnedWorld owned)
                         {
-                            if (owned.IsNew) candidate.WorldId = owned.WorldId;
+                            if (owned.IsNew)
+                            {
+                                candidate.WorldId = owned.WorldId;
+                                // Allow a larger first session before the initial config is captured.
+                                // A small session must not permanently shrink the world's default.
+                                candidate.MaxClients = Math.Max(candidate.MaxClients, Math.Min(250, selection.NewWorldPlayerLimit));
+                            }
                             owned.RequireMatchingConfig(candidate);
                         }
                     }

@@ -427,6 +427,7 @@ namespace SailwindCoop.Runtime
             Mods = new ModSync()
             {
                 ClientLeave = reason => DisconnectSession(reason),
+                IsAutomaticJoin = () => Reconnect?.Active == true,
                 NeedsAttention = () =>
                 {
                     Reconnect?.Cancel();

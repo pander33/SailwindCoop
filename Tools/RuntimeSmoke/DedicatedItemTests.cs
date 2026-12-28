@@ -170,7 +170,7 @@ internal static class DedicatedItemTests
 
         test("D1-7 unloaded houses do not starve ready boats; retry, replacement, cancellation and reset are bounded", () =>
         {
-            var queue = new DeferredBootstrapSpawns<string>();
+            var queue = new DeferredBootstrapSpawns<string>(4097);
             Check(queue.Enqueue(1, "house") && queue.Enqueue(2, "boat") && queue.Enqueue(1, "house2") &&
                   queue.Count == 2, "duplicate queue entry");
             for (int i = 0; i < 1000; i++)
@@ -184,9 +184,12 @@ internal static class DedicatedItemTests
             for (int i = 0; i < DeferredBootstrapSpawns<string>.MaxAttempts; i++)
                 Check(queue.BeginAttempt(1), "premature expiry while attempting spawn");
             Check(!queue.BeginAttempt(1) && queue.Count == 0, "unbounded failing spawn");
-            for (int i = 1; i <= DeferredBootstrapSpawns<string>.Capacity; i++)
+            for (int i = 1; i <= queue.Capacity; i++)
                 Check(queue.Enqueue(i, "wait"), "capacity lower than advertised");
             Check(!queue.Enqueue(int.MaxValue, "overflow") && queue.Enqueue(2, "new"), "capacity bypass or update lost");
+            for (int i = 1; i <= queue.Capacity; i++)
+                Check(queue.Rotate(out var row) == i && row == (i == 2 ? "new" : "wait"),
+                    "round-robin lost or reordered a stored item across the old 4096 limit");
             queue.Clear();
             Check(queue.Count == 0 && !queue.TryGet(2, out _), "old world survived clear");
             var ledger = new ClientItemLedger();
@@ -197,6 +200,76 @@ internal static class DedicatedItemTests
             ledger.MarkTombstone(1);
             Check(DedicatedItemPolicy.Superseded(ledger, 1, 3, 3), "tombstoned item could respawn");
         });
+
+        test("Cold join retains 4097 stored items through save staging and deferred queues", () => Program.WithRuntimeAssembly(asm =>
+        {
+            const int count = 4097;
+            const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.NonPublic |
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static;
+            Type RuntimeType(string name) => asm.GetType("SailwindCoop." + name, true);
+            int limit = (int)RuntimeType("WorldServer.JoinBootstrapCodec").GetField("MaxItems").GetRawConstantValue();
+            var data = Activator.CreateInstance(RuntimeType("WorldServer.JoinBootstrapData"));
+            data.GetType().GetField("WorldId").SetValue(data, "cold-join-large-storage");
+            var rows = (System.Collections.IList)data.GetType().GetField("Items").GetValue(data);
+            var itemType = RuntimeType("WorldServer.ItemRecord");
+            for (uint id = 1; id <= count; id++)
+            {
+                var row = Activator.CreateInstance(itemType);
+                itemType.GetField("ItemId").SetValue(row, id);
+                itemType.GetField("PrefabIndex").SetValue(row, 1);
+                itemType.GetField("SceneKey").SetValue(row, "inv:100");
+                rows.Add(row);
+            }
+            var synth = RuntimeType("Sync.ClientBootstrapSynthesizer");
+            var build = synth.GetMethods(hidden).Single(m => m.Name == "SynthesizeSaveContainer" && m.GetParameters().Length == 3);
+            var template = System.Text.Encoding.UTF8.GetBytes("SW_NEUTRAL_TEMPLATE_V1\n");
+            var deferred = (System.Collections.IList)Activator.CreateInstance(rows.GetType());
+            var save = build.Invoke(null, new object[] { template, data, deferred });
+            var complete = synth.GetMethod("CompleteJoinSaveBytes", hidden);
+            var bytes = (byte[])complete.Invoke(null, new object[] { save, deferred, null });
+            Check(bytes.Length > 0 && deferred.Count == count && deferred[count - 1] == rows[count - 1] &&
+                  ((System.Collections.IList)save.GetType().GetField("savedPrefabs").GetValue(save)).Count == 0,
+                "stored item lost or passed to the native loader");
+
+            var syncType = RuntimeType("Sync.ItemSync");
+            var sync = Activator.CreateInstance(syncType, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic, null, new[] {
+                Activator.CreateInstance(RuntimeType("Net.NetClock")), Activator.CreateInstance(RuntimeType("Net.NetRegistry"))
+            }, null);
+            syncType.GetMethod("QueueColdBootstrapMemberships", hidden).Invoke(sync, new[] { data, deferred });
+            var queueSpawn = syncType.GetMethod("QueuePendingSpawn", hidden);
+            var spawnType = RuntimeType("Net.SpawnObjectMsg");
+            for (int id = 1; id <= count; id++)
+            {
+                var spawn = Activator.CreateInstance(spawnType);
+                spawnType.GetField("InstanceId").SetValue(spawn, id);
+                queueSpawn.Invoke(sync, new[] { spawn });
+            }
+            foreach (string name in new[] { "_pendingDedicatedBootstrapSpawns", "_pendingSpawns",
+                "_pendingBootstrapMemberships", "_projectionLosses" })
+            {
+                var queue = syncType.GetField(name, hidden).GetValue(sync);
+                Check((int)queue.GetType().GetField("Capacity", hidden).GetValue(queue) == limit,
+                    name + " cannot hold the full bootstrap");
+                if (name == "_pendingDedicatedBootstrapSpawns" || name == "_pendingSpawns")
+                    Check((int)queue.GetType().GetProperty("Count", hidden).GetValue(queue) == count &&
+                          (bool)queue.GetType().GetMethod("ContainsKey", hidden).Invoke(queue, new object[] { count }),
+                        name + " silently lost a deferred item");
+            }
+            rows.Add(rows[0]);
+            try
+            {
+                build.Invoke(null, new[] { template, data, Activator.CreateInstance(rows.GetType()) });
+                Check(false, "duplicate item identity would overwrite a deferred item");
+            }
+            catch (System.Reflection.TargetInvocationException ex) when (ex.InnerException is System.IO.InvalidDataException) { }
+            while (deferred.Count <= limit) deferred.Add(rows[0]);
+            try
+            {
+                complete.Invoke(null, new object[] { save, deferred, null });
+                Check(false, "deferred list larger than the wire limit was accepted");
+            }
+            catch (System.Reflection.TargetInvocationException ex) when (ex.InnerException is System.IO.InvalidDataException) { }
+        }));
 
         test("Restored wall support requires matching walk pose and contact, not merely a nearby wall", () =>
         {

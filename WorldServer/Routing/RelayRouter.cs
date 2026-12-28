@@ -455,11 +455,15 @@ namespace SailwindCoop.WorldServer
 #endif
                     );
             }
-            catch
+            catch (Exception ex)
             {
                 // Serialization/transport faults on a single peer must not crash the server loop.
+                if (_reportedSendFaults.Add(msg.Type))
+                    Console.WriteLine("[Net] " + msg.Type + " was not sent: " + ex.GetType().Name + ": " + ex.Message);
             }
         }
+
+        private readonly HashSet<MsgType> _reportedSendFaults = new HashSet<MsgType>(); // one line per type
 
         public void SendRawEnvelope(
             uint peerSessionId,
@@ -520,9 +524,13 @@ namespace SailwindCoop.WorldServer
             )
         {
             if (peer == null || peer.ConnectionState != ConnectionState.Connected || writer == null) return;
-            int maxBytes = (msgType == MsgType.ModManifest && method == DeliveryMethod.ReliableOrdered)
-                ? MaxModManifestWireBytes
-                : BubbleWire.MaxEnvelopeBytes;
+            int maxBytes = BubbleWire.MaxEnvelopeBytes;
+            if (method == DeliveryMethod.ReliableOrdered)
+            {
+                if (msgType == MsgType.ModManifest) maxBytes = MaxModManifestWireBytes;
+                else if (msgType == MsgType.CrewRosterState) maxBytes = CrewRosterStateMsg.MaxWireBytes;
+                else if (msgType == MsgType.VesselLifecycleState) maxBytes = VesselLifecycleStateMsg.MaxWireBytes;
+            }
             if (writer.Length > maxBytes) return;
             try
             {
