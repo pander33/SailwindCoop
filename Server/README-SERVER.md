@@ -300,6 +300,11 @@ Stopping leaves the test directory for manual inspection; nothing is
 automatically deleted or copied back. Embedded currently has no verified LAB
 launcher; it retains only the normal LIVE actions.
 
+Operators (`AdminIds`) can create items in ordinary worlds as well, in the game's **Administration ->
+Items & objects -> Spawn catalog**. Stand on a deck or on shore near a port and use **Preview near me**.
+The server checks other items at the place, but not terrain or walls. An entry marked **[View]** cannot
+be created; the entry names the reason. A world keeps a receipt for each creation, up to 4,096.
+
 In the native Co-op **Admin tools** menu, World conditions previews pause,
 resume and forward calendar changes; the calendar must be paused, and calendar
 changes follow normal checkpoint rules (not an automatic backup or physics

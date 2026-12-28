@@ -142,7 +142,7 @@ namespace SailwindCoop.WorldServer
                     {error="Operation identity conflict.";return false;}
                     receipt=previous;return true;
                 }
-                if(!AdminSpawnLedger.HasRoom(_db,history)){error="Spawn receipt history is full; create a fresh test world.";return false;}
+                if(!AdminSpawnLedger.HasRoom(_db,history)){error="Spawn receipt history of this world is full.";return false;}
                 if(!_db.Players.TryGetValue(actor,out var player)||player==null||
                     plan.Access==ItemAccessMode.Personal&&plan.OwnerPlayer!=actor||
                     plan.Access==ItemAccessMode.Crew&&(player.CrewId==Guid.Empty||player.CrewId!=plan.OwnerCrew||!_db.Crews.TryGetValue(plan.OwnerCrew,out var crew)||crew==null||!crew.MemberPlayerIds.Contains(actor))||

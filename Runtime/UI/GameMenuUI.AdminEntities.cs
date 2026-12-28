@@ -209,7 +209,7 @@ namespace SailwindCoop.Runtime
                 }
                 else rows.Add(AdminEntry("Back to catalog",AdminSpawnWire.List,()=>{BackAdminSpawn();Refresh();}));
                 return e.Label+" #"+e.NativeId+"\n"+e.Provider+" "+e.Version+"\n"+
-                    (e.CanSpawn?(canWrite?"Qualified. Near accepted support.":"Read-only here; spawn requires LAB permission."):e.BlockedReason)+
+                    (e.CanSpawn?(canWrite?"Qualified. Near accepted support.":"Read-only: creating items needs operator rights."):e.BlockedReason)+
                     "\n"+_spawnStatus;
             }
             var entries=new List<Entry>();

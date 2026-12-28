@@ -19,10 +19,8 @@ namespace SailwindCoop.WorldServer
         partial void RegisterAdminCatalog(AdminWorkbenchRegistry registry)
         {
             registry.AddRead(AdminSpawnWire.List, QueryAdminSpawnCatalog);
-            // The first spawn lifecycle is an explicitly provisioned LAB action.
-            // LIVE catalog inspection is always read-only.
-            registry.AddWrite(AdminSpawnWire.Spawn,true,PrepareAdminItemSpawn,ApplyAdminItemSpawn,StatusAdminItemSpawn,
-                AdminWorkbenchRole.Tester);
+            // Operators create items in ordinary worlds too; lower roles only read the catalog.
+            registry.AddWrite(AdminSpawnWire.Spawn,false,PrepareAdminItemSpawn,ApplyAdminItemSpawn,StatusAdminItemSpawn);
         }
 
         internal AdminSpawnCatalogEntry[] CurrentAdminSpawnCatalog(WorldClientSession actor)
@@ -80,11 +78,11 @@ namespace SailwindCoop.WorldServer
             lock(WalTx.SyncRoot)
             {
                 if(!Database.IsDurableCommandWorld||(Database.RequiredDurableFeatures&DurableWorldFeatures.AtomicIntentV1)!=0)
-                    return RejectSpawn(AdminWorkbenchCode.Unsupported,"This LAB world cannot fence durable admin operations.");
+                    return RejectSpawn(AdminWorkbenchCode.Unsupported,"This world cannot store durable admin operations.");
                 if(AdminSpawnLedger.TryGet(Database,request.OperationId,out _))
                     return RejectSpawn(AdminWorkbenchCode.Conflict,"Operation already used; check status.");
                 if(!AdminSpawnLedger.HasRoom(Database,AdminSpawnLedger.Read(Database)))
-                    return RejectSpawn(AdminWorkbenchCode.Conflict,"Spawn history is full. Create a fresh LAB world.");
+                    return RejectSpawn(AdminWorkbenchCode.Conflict,"Spawn history of this world is full.");
                 var entry=CurrentAdminSpawnCatalog(actor).SingleOrDefault(e=>e.Key==input.Key);
                 if(entry==null||!entry.CanSpawn)
                     return RejectSpawn(AdminWorkbenchCode.Unsupported,entry?.BlockedReason??"Unknown qualified catalog key.");

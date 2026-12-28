@@ -117,10 +117,10 @@ internal static partial class Program
         rows=AdminSpawnCatalog.Build(labels,db,content,false,false,id=>id==5,true,flarePin,true,true,true);
         Assert(rows.Single(r=>r.NativeId==24680).Amount==7&&rows.Single(r=>r.NativeId==24681).Amount==1&&
             rows.Single(r=>r.NativeId==24682).CanSpawn&&rows.Single(r=>r.NativeId==24683).CanSpawn,"provider canonical state/start entitlement");
-        // A starter belt item needs no offer to be spawned; anything else does.
+        // An admin can create an item that nobody sells.
         package.Offers.Remove("starter");package.Offers.Remove("cargo");
         rows=AdminSpawnCatalog.Build(labels,db,content,false,false,id=>id==5,true,flarePin,true,true,true);
-        Assert(rows.Single(r=>r.NativeId==24683).CanSpawn&&!rows.Single(r=>r.NativeId==24682).CanSpawn,"offer requirement outside the starter belt");
+        Assert(rows.Single(r=>r.NativeId==24683).CanSpawn&&rows.Single(r=>r.NativeId==24682).CanSpawn,"items without an offer stay creatable");
         package.Offers.Add("starter",new WorldContentCatalog.Offer{Key="starter",Product=starter});
         package.Offers.Add("cargo",new WorldContentCatalog.Offer{Key="cargo",Product=cargo});
         Assert(rows.Count(r=>r.Provider==ModConsumable.ModGuid&&r.CanSpawn)==8&&

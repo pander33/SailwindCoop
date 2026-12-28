@@ -2,6 +2,10 @@
 
 All notable user-facing changes are documented in this file.
 
+## [Unreleased]
+
+- **Admin window:** operators can create items from **Items & objects -> Spawn catalog** in ordinary worlds, not only in a LAB test world. Items of mods that nobody sells can be created too. Only the server needs the update.
+
 ## [0.20.1] - 2026-12-28
 
 The same mod as 0.20.0 under a new number. The protocol is still **156**: players, hosts and servers on 0.20.0 and 0.20.1 can play together.
