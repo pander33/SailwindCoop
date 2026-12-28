@@ -40,7 +40,8 @@ namespace SailwindCoop.Runtime
         private bool MoveKnownHull(AdminPlayerMoveControl.Directive d,uint generation,out Transform hull,out Transform walk)
         {
             hull=walk=null;var c=CoopBehaviour.Instance;
-            return c?.Authority!=null&&Bubbles.TryGetKnownVesselState(d.Boat,out var manifest)&&manifest!=null&&
+            return c?.Authority!=null&&!c.Authority.IsServerBoatFenced(d.Boat)&&(c.Authority.SimulatesBoat(d.Boat)||c.Authority.DrivesRemoteBoat(d.Boat))&&
+                Bubbles.TryGetKnownVesselState(d.Boat,out var manifest)&&manifest!=null&&
                 manifest.VesselId==d.Vessel&&manifest.Generation==generation&&BoatGenerationBook.Session.Get(d.Boat)==generation&&
                 c.Teleport.TryAdminDeckFrame(d.Boat,out hull,out walk);
         }
