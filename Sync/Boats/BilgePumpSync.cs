@@ -109,7 +109,8 @@ namespace SailwindCoop.Sync
                 SilenceAllPumpAudio();
                 return;
             }
-            _sendTimer += dt;
+            // Real time during shared sleep: the animation below runs on scaled time, the messages must not.
+            _sendTimer += SleepPhysics.Active ? Time.unscaledDeltaTime : dt;
             bool send = _sendTimer >= SendInterval;
             if (send) _sendTimer %= SendInterval;
             _stalePortable.Clear();

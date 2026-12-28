@@ -905,8 +905,7 @@ namespace SailwindCoop.WorldServer
         public bool CanResetPlayer(Guid playerId, Predicate<ushort> isBoatBusyExternal, out string error)
         {
             lock (_txLock)
-                return TryPlanResetPlayerLocked(playerId, isBoatBusyExternal, assumeTargetOffline: true,
-                    out _, out _, out _, out error);
+                return TryPlanResetPlayerLocked(playerId, isBoatBusyExternal, out _, out _, out error);
         }
 
         public bool ResetPlayer(Guid playerId, long nowUtcMs, out string summary, out string error)
@@ -919,8 +918,8 @@ namespace SailwindCoop.WorldServer
             PlayerCrewChangedContext crewChange = null;
             lock (_txLock)
             {
-                if (!TryPlanResetPlayerLocked(playerId, isBoatBusyExternal, assumeTargetOffline: false,
-                    out PlayerRecord pr, out List<Guid> removeVessels, out List<Guid> unclaimVessels, out error))
+                if (!TryPlanResetPlayerLocked(playerId, isBoatBusyExternal,
+                    out PlayerRecord pr, out List<Guid> removeVessels, out error))
                     return false;
 
                 Guid prevCrewId = pr.CrewId;
@@ -928,14 +927,16 @@ namespace SailwindCoop.WorldServer
                     ? (prevCrewObj?.Name ?? "")
                     : "";
                 string targetName = string.IsNullOrWhiteSpace(pr.Name) ? playerId.ToString("N") : SanitizePlayerName(pr.Name);
+                int removedClones = 0;
+                foreach (Guid id in removeVessels)
+                    if (_db.Vessels[id].IsDynamicClone) removedClones++;
                 CommitCrewMutation(playerId, CrewMutationSubOp.ResetPlayer, nowUtcMs, bw =>
                 {
                     bw.Write(playerId.ToByteArray());
                     bw.Write(removeVessels.Count);
                     for (int i = 0; i < removeVessels.Count; i++) bw.Write(removeVessels[i].ToByteArray());
-                    bw.Write(unclaimVessels.Count);
-                    for (int i = 0; i < unclaimVessels.Count; i++) bw.Write(unclaimVessels[i].ToByteArray());
-                }, () => ApplyResetPlayer(playerId, removeVessels, unclaimVessels));
+                    bw.Write(0); // Legacy unclaim list, still read on replay.
+                }, () => ApplyResetPlayer(playerId, removeVessels, null));
 
                 if (prevCrewId != Guid.Empty)
                 {
@@ -952,8 +953,8 @@ namespace SailwindCoop.WorldServer
                 }
 
                 summary = "Reset character \"" + targetName + "\" (" + playerId.ToString("N") + ")" +
-                          ", removedClonedBoats=" + removeVessels.Count +
-                          ", unclaimedBoats=" + unclaimVessels.Count + ".";
+                          ", removedBoats=" + removeVessels.Count +
+                          ", removedClonedBoats=" + removedClones + ", unclaimedBoats=0.";
             }
             if (crewChange != null)
                 PluginHooks?.NotifyPlayerCrewChanged(crewChange);
@@ -2480,6 +2481,21 @@ namespace SailwindCoop.WorldServer
                     removedVesselSet.Add(vid);
                     if (_db.Vessels.TryGetValue(vid, out VesselRecord vr))
                     {
+                        // Offline passengers must not rejoin on a deleted (or reused) boat index.
+                        foreach (var passenger in _db.Players.Values)
+                        {
+                            if (passenger.PlayerId == playerId || !SupportsVessel(_db, passenger, vr, out _)) continue;
+                            passenger.SupportKind = SupportAnchorKind.Shore;
+                            passenger.SupportVesselId = Guid.Empty;
+                            passenger.SupportBoatIndex = 0;
+                            passenger.SupportPos = _db.DefaultSpawnPos;
+                            passenger.SupportRot = Quaternion.identity;
+                            if (WorldPortCatalog.FindNearestPort(vr.RealPos, out var port, out _))
+                            {
+                                passenger.SupportPos = new Vector3(port.X, 1.5f, port.Z);
+                                passenger.SupportSceneKey = port.Region == 1 ? "Emerald" : port.Region == 2 ? "Aestrin" : "AlAnkh";
+                            }
+                        }
                         removedBoatIndices.Add(vr.BoatIndex);
                         if (_db.VesselByBoatIndex.TryGetValue(vr.BoatIndex, out Guid mapped) && mapped == vid)
                             _db.VesselByBoatIndex.Remove(vr.BoatIndex);
@@ -2698,15 +2714,12 @@ namespace SailwindCoop.WorldServer
         private bool TryPlanResetPlayerLocked(
             Guid playerId,
             Predicate<ushort> isBoatBusyExternal,
-            bool assumeTargetOffline,
             out PlayerRecord pr,
             out List<Guid> removeVessels,
-            out List<Guid> unclaimVessels,
             out string error)
         {
             pr = null;
             removeVessels = new List<Guid>();
-            unclaimVessels = new List<Guid>();
             error = null;
             if (playerId == Guid.Empty)
             {
@@ -2744,72 +2757,46 @@ namespace SailwindCoop.WorldServer
                 error = "Return the rented vessel before resetting this profile.";
                 return false;
             }
+            // A surviving crew owns its fleet, even when the departing player bought it.
+            // Use current ownership, not the crew's potentially stale vessel index.
             foreach (var vessel in _db.Vessels.Values)
             {
-                if (vessel.AdminStored && (vessel.OriginalOwnerPlayerId == playerId ||
-                    (disbandsCrew && vessel.OwnerCrewId == crew.CrewId)))
+                if (vessel == null) continue;
+                bool owned = vessel.OwnerCrewId == Guid.Empty
+                    ? vessel.OriginalOwnerPlayerId == playerId
+                    : disbandsCrew && vessel.OwnerCrewId == crew.CrewId;
+                if (vessel.AdminStored && vessel.StorageKind != 3 && (owned || vessel.OriginalOwnerPlayerId == playerId))
                 {
-                    error = "Restore the administratively stored vessel before resetting this profile.";
+                    error = "Restore quarantined vessel #" + vessel.BoatIndex + " before resetting this profile.";
                     return false;
                 }
+                if (!owned) continue;
+                if (RentalWal.IsLeased(_db, vessel.VesselId))
+                {
+                    error = "Return the rented vessel before resetting this profile.";
+                    return false;
+                }
+                if (vessel.ActiveYardVisitId != Guid.Empty || isBoatBusyExternal?.Invoke(vessel.BoatIndex) == true)
+                {
+                    error = "Vessel #" + vessel.BoatIndex + " is in use. Finish the yard visit or game and clear passengers before reset.";
+                    return false;
+                }
+                foreach (var other in _db.Players.Values)
+                {
+                    if (other.PlayerId == playerId) continue;
+                    bool aboard = SupportsVessel(_db, other, vessel, out bool conflict);
+                    if (conflict || (aboard && other.IsOnline))
+                    {
+                        error = "Another player is anchored to vessel #" + vessel.BoatIndex + ". Move them ashore before reset.";
+                        return false;
+                    }
+                }
+                removeVessels.Add(vessel.VesselId);
             }
-            if (disbandsCrew)
+            if (removeVessels.Count > 4096)
             {
-                var ownedCandidates = new List<Guid>(crew.OwnedVesselIds.Count);
-                for (int i = 0; i < crew.OwnedVesselIds.Count; i++)
-                {
-                    Guid vid = crew.OwnedVesselIds[i];
-                    if (vid != Guid.Empty && !ownedCandidates.Contains(vid))
-                        ownedCandidates.Add(vid);
-                }
-                foreach (VesselRecord dvr in _db.Vessels.Values)
-                {
-                    if (dvr != null && dvr.OwnerCrewId == crew.CrewId && !ownedCandidates.Contains(dvr.VesselId))
-                        ownedCandidates.Add(dvr.VesselId);
-                }
-
-                for (int i = 0; i < ownedCandidates.Count; i++)
-                {
-                    Guid vid = ownedCandidates[i];
-                    if (!_db.Vessels.TryGetValue(vid, out VesselRecord vr))
-                        continue;
-
-                    bool inUse = (!assumeTargetOffline && (vr.SimState != VesselSimState.Parked || vr.AssignedBubbleId != 0)) ||
-                                 (isBoatBusyExternal != null && isBoatBusyExternal(vr.BoatIndex));
-                    if (!inUse && assumeTargetOffline && vr.AssignedBubbleId != 0)
-                    {
-                        foreach (var other in _db.Players.Values)
-                        {
-                            if (other.PlayerId != playerId && other.IsOnline && other.CurrentBubbleId == vr.AssignedBubbleId)
-                            {
-                                inUse = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (!inUse)
-                    {
-                        foreach (var other in _db.Players.Values)
-                        {
-                            if (other.PlayerId != playerId &&
-                                other.SupportKind == SupportAnchorKind.Vessel &&
-                                other.SupportVesselId == vid)
-                            {
-                                inUse = true;
-                                break;
-                            }
-                        }
-                    }
-
-                    if (!inUse && vr.IsDynamicClone)
-                    {
-                        if (!removeVessels.Contains(vid)) removeVessels.Add(vid);
-                    }
-                    else
-                    {
-                        if (!unclaimVessels.Contains(vid)) unclaimVessels.Add(vid);
-                    }
-                }
+                error = "Too many vessels for a single reset transaction.";
+                return false;
             }
 
             if (HasResetNativeFixtureConflict(playerId, disbandsCrew && crew != null ? crew.CrewId : Guid.Empty, removeVessels))

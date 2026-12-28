@@ -30,7 +30,7 @@ namespace SailwindCoop.Sync
 		// The first crewmate up ends the shared sleep, and the others may not have felt the bottom yet.
 		private const float SailedAsleepGrace = 3f;
 		private const float DeferredEntranceRetryPeriod = 1f;
-		public const float AfkThresholdSeconds = 120f;
+		public const float AfkThresholdSeconds = SharedSleepTiming.AfkThresholdSeconds;
 		/// <summary>The game's recovery takes a few seconds plus the loading of the port.</summary>
 		private const float MaxRecoverySeconds = 120f;
 
@@ -59,7 +59,7 @@ namespace SailwindCoop.Sync
 		private static bool DedicatedWarpActive => SessionGateway.IsDedicatedPlaying &&
 			CoopBehaviour.Instance?.Env?.DedicatedWarpActive == true;
 		private Coroutine _fade;
-		public bool IsLocalAfk => _secondsSinceLocalInput >= AfkThresholdSeconds;
+		public bool IsLocalAfk => SharedSleepTiming.IsAfk(_secondsSinceLocalInput);
 		public bool ClientAsleep => _personal;
 		/// <summary>Personal sleep and lying awake use local needs rules.</summary>
 		internal bool AdjustsNeeds => _personal || GameState.inBed != null;

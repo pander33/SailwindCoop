@@ -8,6 +8,63 @@ using Row = System.Collections.Generic.Dictionary<string, object>;
 
 internal static partial class Program
 {
+    private static void TestPanelResetPlayer(string root)
+    {
+        string world = Path.Combine(root, "web-reset");
+        var cfg = new ServerConfig { WorldId = "web-reset", Port = 0, UseRealStarterWorld = true,
+            CrewMode = ServerConfig.CrewModeSoloTeams, SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice, ShareMods = false };
+        Guid player = Guid.NewGuid(), passenger = Guid.NewGuid(), personalId = Guid.NewGuid();
+        uint cargo;
+        using (var host = new WorldServerHost(world, new NullTransport(), cfg))
+        {
+            var db = host.Database;
+            db.GetOrCreatePlayerWithOptions(player, "Solo", "", false, true);
+            Assert(host.Economy.CompleteInitialPlayerSpawn(player, 0, 1, Guid.Empty, 1000, out _, out var boat) &&
+                boat.BoatIndex == 90, "solo Emerald starter");
+            boat.StorageKind = 2;
+            var personal = new VesselRecord { VesselId = personalId, BoatIndex = db.AllocateClonedBoatIndex(),
+                PrefabIndex = 20, OriginalOwnerPlayerId = player };
+            db.Vessels[personalId] = personal;
+            db.VesselByBoatIndex[personal.BoatIndex] = personalId;
+            var guest = db.GetOrCreatePlayer(passenger, "Passenger", "");
+            guest.SupportKind = SupportAnchorKind.Vessel;
+            guest.SupportVesselId = personalId;
+            guest.SupportBoatIndex = personal.BoatIndex;
+            cargo = db.AllocateItemId();
+            db.Items[cargo] = new ItemRecord { ItemId = cargo, PrefabIndex = 55, Placement = ItemPlacementKind.VesselDeck, VesselId = boat.VesselId };
+            var status = host.BuildPanelStatusObject("running", 0, 0, "");
+            Assert(((List<string>)status["worldAdminCapabilities"]).Contains("players.reset.v1"), "confirmed reset advertised");
+            Row Reset(string name) => host.RunPanelRpc(new Row
+            {
+                ["version"] = 1, ["entity"] = "workbench", ["mode"] = "reset-player",
+                ["world"] = name, ["playerId"] = player.ToString("N"),
+            });
+            Assert((string)Reset("wrong")["error"] == "conflict", "reset requires matching world");
+            var denied = Reset(db.WorldId);
+            Assert((string)denied["error"] == "resetFailed" && ((string)denied["message"]).Contains("quarantined") &&
+                db.Players.ContainsKey(player) && db.Vessels.ContainsKey(personalId), "quarantine refusal is atomic and visible");
+            boat.StorageKind = 3;
+            guest.IsOnline = true;
+            Assert((string)Reset(db.WorldId)["error"] == "resetFailed" && db.Players.ContainsKey(player), "protect online passenger");
+            guest.IsOnline = false;
+            Assert(host.WriteEmbeddedCheckpoint() != null, "save trashed Kakham before reset");
+            var reset = Reset(db.WorldId);
+            Assert((bool)reset["applied"] && (string)reset["playerId"] == player.ToString("N") &&
+                !db.Players.ContainsKey(player) && !db.VesselByBoatIndex.ContainsKey(90) &&
+                !db.Vessels.ContainsKey(personalId) && !db.Items.ContainsKey(cargo), "remove trashed Kakham, cargo and personal clone");
+            Assert((string)Reset(db.WorldId)["error"] == "resetFailed", "missing player cannot report success");
+            host.SimulateCrashDispose();
+        }
+        using (var host = new WorldServerHost(world, new NullTransport(), cfg))
+        {
+            var db = host.Database;
+            Assert(!db.Players.ContainsKey(player) && !db.VesselByBoatIndex.ContainsKey(90) &&
+                !db.Vessels.ContainsKey(personalId) && !db.Items.ContainsKey(cargo), "reset survives WAL replay");
+            Assert(db.Players[passenger].SupportKind == SupportAnchorKind.Shore &&
+                db.Players[passenger].SupportVesselId == Guid.Empty, "offline passenger returns ashore after replay");
+        }
+    }
+
     private static void TestPanelWorkbench(string root)
     {
         string world = Path.Combine(root, "web-workbench");
