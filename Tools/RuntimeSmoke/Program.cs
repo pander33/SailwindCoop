@@ -5550,6 +5550,36 @@ internal static partial class Program
         pier.SetValue(instance, null);
         Assert((bool)move.Invoke(null, args), "movement guard must end with the preview");
 
+        // Same-leader scoped epoch turnover preserves pier preview; cross-leader, cross-bubble,
+        // follower, and paid-cut freezes must still close the preview.
+        {
+            var yardCtxType = asm.GetType("SailwindCoop.Sync.CoopSessionContext", true);
+            var handoverType = asm.GetType("SailwindCoop.Sync.VesselHandoverClient", true);
+            var freezeType = asm.GetType("SailwindCoop.Net.VesselHandoverFreezeMsg", true);
+            object yardCtx = Activator.CreateInstance(yardCtxType);
+            yardCtxType.GetMethod("ApplyBubbleAssign").Invoke(yardCtx, new object[] { 4u, 2u, 7u, 7u, new ushort[] { 101 }, Array.Empty<ushort>(), true });
+            object handover = Activator.CreateInstance(handoverType, new object[] { yardCtx, null, null });
+            var shouldPreserve = handoverType.GetMethod("ShouldPreservePierPreviewOnFreeze", fields);
+            object MakeFreeze(uint bubbleId, uint newLeader)
+            {
+                object f = Activator.CreateInstance(freezeType);
+                freezeType.GetField("NewBubbleId").SetValue(f, bubbleId);
+                freezeType.GetField("NewLeaderNetId").SetValue(f, newLeader);
+                return f;
+            }
+            Assert((bool)shouldPreserve.Invoke(handover, new object[] { MakeFreeze(4u, 7u), false }),
+                "same-leader same-bubble non-paid freeze must preserve pier preview");
+            Assert(!(bool)shouldPreserve.Invoke(handover, new object[] { MakeFreeze(4u, 8u), false }),
+                "cross-leader freeze must close pier preview");
+            Assert(!(bool)shouldPreserve.Invoke(handover, new object[] { MakeFreeze(5u, 7u), false }),
+                "cross-bubble freeze must close pier preview");
+            Assert(!(bool)shouldPreserve.Invoke(handover, new object[] { MakeFreeze(4u, 7u), true }),
+                "paid-cut freeze must close pier preview");
+            yardCtxType.GetMethod("ApplyBubbleAssign").Invoke(yardCtx, new object[] { 4u, 3u, 8u, 7u, Array.Empty<ushort>(), new ushort[] { 101 }, true });
+            Assert(!(bool)shouldPreserve.Invoke(handover, new object[] { MakeFreeze(4u, 7u), false }),
+                "follower freeze must close pier preview");
+        }
+
         // 1. RemotePoseReadiness state machine: requires 2 samples + Placed >= firstTick.
         var boatSyncType = asm.GetType("SailwindCoop.Sync.BoatSync", true);
         var remotePoseType = boatSyncType.GetNestedType("RemotePoseReadiness", BindingFlags.NonPublic);

@@ -918,7 +918,7 @@ namespace SailwindCoop.Sync
             }
             if (cb.Rb == null || BodyDrivenByOther(cb)) return false;
             cb.OwnsBody = true;
-            cb.PrevKinematic = cb.Rb.isKinematic;
+            cb.PrevKinematic = VesselBodyHoldTable.ResolveOriginalKinematic(cb.Rb.isKinematic, ShipyardSync.HoldsPierBody(cb.Rb));
             cb.PrevInterp = cb.Rb.interpolation;
             BodyHoldOwner owner = HoldsScopedNearBoat(cb.Index) ? BodyHoldOwner.Staging : BodyHoldOwner.Slaved;
             VesselBodyHoldTable.Instance.AcquireOrTransfer(cb.Rb, cb.Boat, cb.Index, owner);
@@ -1364,16 +1364,22 @@ namespace SailwindCoop.Sync
         }
 
         internal bool TryPromoteScopedHandover(ushort boatIndex, Transform hull, Rigidbody stagedBody,
-            VesselHandoverSnapshotMsg snap)
+            VesselHandoverSnapshotMsg snap, bool holdPierPreview = false)
         {
             if (snap == null || hull == null || stagedBody == null || hull != GetBoatByIndex(boatIndex) ||
                 !_clientBoats.TryGetValue(boatIndex, out var cb) || cb.Boat != hull || !cb.OwnsBody ||
                 cb.Rb != stagedBody || FindBody(hull) != stagedBody || !stagedBody.isKinematic)
                 return false;
 
-            if (!PromoteToDynamicLeader(boatIndex, snap.RealPos, snap.Rot, snap.LinearVel, snap.AngularVel))
+            if (!PromoteToDynamicLeader(boatIndex, snap.RealPos, snap.Rot, snap.LinearVel, snap.AngularVel,
+                    holdKinematic: holdPierPreview))
                 return false;
-            if (stagedBody != null && FindBody(hull) == stagedBody && !stagedBody.isKinematic) return true;
+            if (stagedBody != null && FindBody(hull) == stagedBody &&
+                (holdPierPreview ? stagedBody.isKinematic : !stagedBody.isKinematic))
+            {
+                if (holdPierPreview) ShipyardSync.ReassertPierBodyHold(boatIndex, stagedBody);
+                return true;
+            }
             // Do not publish from a replacement body or a promotion that left it kinematic.
             FreezeForHandover(boatIndex, out _, out _, out _, out _);
             return false;
@@ -1403,7 +1409,8 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        public bool PromoteToDynamicLeader(ushort boatIndex, Vector3 realPos, Quaternion rot, Vector3 linVel, Vector3 angVel)
+        public bool PromoteToDynamicLeader(ushort boatIndex, Vector3 realPos, Quaternion rot, Vector3 linVel, Vector3 angVel,
+            bool holdKinematic = false)
         {
             Transform boat = GetBoatByIndex(boatIndex);
             if (boat == null) return false;
@@ -1470,9 +1477,9 @@ namespace SailwindCoop.Sync
                 }
 
                 SnapDetachedAnchorIfStretched(boat, body);
-                rb.isKinematic = waitForCargo;
+                rb.isKinematic = waitForCargo || holdKinematic;
                 rb.interpolation = RigidbodyInterpolation.Interpolate;
-                if (!waitForCargo)
+                if (!waitForCargo && !holdKinematic)
                 {
                     rb.velocity = linVel;
                     rb.angularVelocity = angVel;

@@ -219,6 +219,18 @@ namespace SailwindCoop.WorldServer
         public ushort PendingTeleportTargetBoatIndex;
         public long PendingTeleportGuardUntilMs;
         public bool DegradedHost;
+        internal ushort ShipyardPreviewBoatIndex;
+        internal uint ShipyardPreviewBubbleId;
+        internal uint ShipyardPreviewBubbleEpoch;
+        internal long ShipyardPreviewExpiresAtMs;
+
+        internal void ClearShipyardPreview()
+        {
+            ShipyardPreviewBoatIndex = 0;
+            ShipyardPreviewBubbleId = 0;
+            ShipyardPreviewBubbleEpoch = 0;
+            ShipyardPreviewExpiresAtMs = 0;
+        }
         public ModFeatures ModFeatures = ~ModFeatures.None;
         public ModCapabilityEntry[] Capabilities = Array.Empty<ModCapabilityEntry>();
         /// <summary>Shown to the operator only; never used to decide what the player may do.</summary>

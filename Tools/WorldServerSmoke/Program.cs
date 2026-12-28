@@ -225,6 +225,20 @@ internal static partial class Program
         Test("WAL rejects complete corruption and gaps without truncation", () => TestJournalCorruption(tempRoot));
         Test("Leader choice uses live network and checkpoint measurements", TestLeaderLinkTelemetry);
         Test("Bubble leader changes only after a lasting link difference or a lost leader", TestSteadyBubbleLeader);
+        Test("Shipyard preview prevents false DegradedHost demotion and resumes checks on exit",
+            () => TestShipyardPreviewPreventsDegradedHostHandover(tempRoot));
+        Test("Shipyard preview preserves heartbeat hang failover and multi-boat checkpoint checks",
+            () => TestShipyardPreviewLivenessGuards(tempRoot));
+        Test("Shipyard preview defers score-only leader churn while preserving immediate failover",
+            TestShipyardPreviewDefersScoreOnlyLeaderSwitch);
+        Test("Shipyard preview survives ScopedAuthorityV1 epoch turnover on crewmate join",
+            () => TestShipyardPreviewSurvivesScopedEpochTurnover(tempRoot));
+        Test("Shipyard preview rejects cross-bubble, stored, and unauthorized-crew spoofs and clears on stage drop/disconnect",
+            () => TestShipyardPreviewAntiSpoofAndCleanup(tempRoot));
+        Test("Shipyard preview survives Confirm Order generation bump under ScopedAuthorityV1",
+            () => TestShipyardPreviewConfirmOrderGenBump(tempRoot));
+        Test("Shipyard preview resumes checkpoint stall detection after second boat finishes handover",
+            () => TestShipyardPreviewTwoBoatHandoverThenStall(tempRoot));
         Test("Items sent by a leader who was just replaced are created exactly once", () => TestFormerLeaderItems(tempRoot));
         Test("A bought or sold item survives a crash before the next checkpoint", () => TestItemsSurviveCrash(tempRoot));
         Test("Purchase recovery: belt replacement preserves both items", () => TestBeltReplacement(tempRoot));

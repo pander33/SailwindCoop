@@ -96,6 +96,12 @@ namespace SailwindCoop.WorldServer
             _lastCheckpoint = nowMs;
         }
 
+        public void NoteCheckpointSuspended(uint bubble, uint epoch, long nowMs)
+        {
+            if (_checkpointEstablished && bubble == _checkpointBubble && epoch == _checkpointEpoch && nowMs > _lastCheckpoint)
+                _lastCheckpoint = nowMs;
+        }
+
         public bool IsDegraded(long nowMs, bool paused, bool expectsCheckpoint, uint bubble, uint epoch)
         {
             if (paused)

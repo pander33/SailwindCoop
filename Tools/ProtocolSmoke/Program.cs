@@ -576,6 +576,26 @@ namespace ProtocolSmoke
                 rj.BoatIndex == 1000 && rj.Reason == ItemRejectReason.HandoverFence,
                 "ItemRequestRejected must round-trip cleanly");
 
+            // 2b. ShipyardPreviewWire round-trip, clear (BoatIndex=0), and malformed payload rejection
+            var spEnv = ShipyardPreviewWire.Encode(3, 9, 101);
+            byte[] spBytes = Protocol.Write(spEnv).CopyData();
+            Assert(ShipyardPreviewWire.IsEnvelope(new ArraySegment<byte>(spBytes, 1, spBytes.Length - 1)),
+                "ShipyardPreviewWire.IsEnvelope must match encoded subtype");
+            var spDec = Protocol.ReadBody(MsgType.BubbleControlEnvelope, new NetDataReader(spBytes, 1, spBytes.Length)) as BubbleControlEnvelopeMsg;
+            Assert(ShipyardPreviewWire.TryRead(spDec, out var spFrame) &&
+                spFrame.BubbleId == 3 && spFrame.BubbleEpoch == 9 && spFrame.BoatIndex == 101,
+                "ShipyardPreviewWire active frame must round-trip");
+            var spClearEnv = ShipyardPreviewWire.Encode(3, 9, 0);
+            byte[] spClearBytes = Protocol.Write(spClearEnv).CopyData();
+            var spClearDec = Protocol.ReadBody(MsgType.BubbleControlEnvelope, new NetDataReader(spClearBytes, 1, spClearBytes.Length)) as BubbleControlEnvelopeMsg;
+            Assert(ShipyardPreviewWire.TryRead(spClearDec, out var spClear) &&
+                spClear.BubbleId == 3 && spClear.BubbleEpoch == 9 && spClear.BoatIndex == 0,
+                "ShipyardPreviewWire clear frame must round-trip");
+            Assert(!ShipyardPreviewWire.TryRead(new BubbleControlEnvelopeMsg { SubType = ShipyardPreviewWire.Subtype, Payload = new byte[4] }, out _),
+                "ShipyardPreviewWire must reject truncated payloads");
+            Assert(!ShipyardPreviewWire.TryRead(ShipyardPreviewWire.Encode(3, 9, ushort.MaxValue), out _),
+                "ShipyardPreviewWire must reject sentinel BoatIndex=ushort.MaxValue");
+
             // 3. AnchorSnapshotDto v2 with pose round-trip
             var sinkRot = new UnityEngine.Quaternion(0.1f, 0.2f, 0.3f, 0.92736185f);
             var snap = new VesselHandoverSnapshotMsg

@@ -32,6 +32,7 @@ namespace SailwindCoop.WorldServer
         internal bool VolunteerYield, CanReceiveBodyHandover;
         public bool DegradedHost;
         public bool SettlingAfterJoin;
+        public bool InShipyardPreview;
     }
 
     public struct ClusterVesselInput
@@ -508,9 +509,41 @@ namespace SailwindCoop.WorldServer
                 if (!forceFailoverTick && !LedAnotherBubble(leaderNetId, bubbleId) &&
                     LeaderElection.WinsOnScoreOnly(candidates, prevLeader, leaderNetId))
                 {
-                    outscoredSince = prevBubble.LeaderOutscoredSinceMs ?? nowMs;
-                    if (nowMs - outscoredSince.Value < LeaderChallengeHoldMs) leaderNetId = prevLeader;
-                    else outscoredSince = null;
+                    bool prevLeaderInShipyard = false;
+                    bool winnerInShipyard = false;
+                    for (int pi = 0; pi < cp.Count; pi++)
+                    {
+                        ClusterPlayerInput p = players[cp[pi]];
+                        if (!p.InShipyardPreview) continue;
+                        if (p.NetId == prevLeader) prevLeaderInShipyard = true;
+                        if (p.NetId == leaderNetId) winnerInShipyard = true;
+                    }
+                    if (prevLeaderInShipyard)
+                    {
+                        leaderNetId = prevLeader;
+                    }
+                    else
+                    {
+                        if (winnerInShipyard)
+                        {
+                            var nonPreviewCandidates = new List<LeaderCandidate>(cp.Count);
+                            for (int pi = 0; pi < cp.Count; pi++)
+                            {
+                                if (!players[cp[pi]].InShipyardPreview)
+                                    nonPreviewCandidates.Add(candidates[pi]);
+                            }
+                            uint fallbackLeader = LeaderElection.SelectLeader(nonPreviewCandidates);
+                            leaderNetId = fallbackLeader != 0u ? fallbackLeader : prevLeader;
+                        }
+                        if (leaderNetId != prevLeader &&
+                            !LedAnotherBubble(leaderNetId, bubbleId) &&
+                            LeaderElection.WinsOnScoreOnly(candidates, prevLeader, leaderNetId))
+                        {
+                            outscoredSince = prevBubble.LeaderOutscoredSinceMs ?? nowMs;
+                            if (nowMs - outscoredSince.Value < LeaderChallengeHoldMs) leaderNetId = prevLeader;
+                            else outscoredSince = null;
+                        }
+                    }
                 }
 
                 var bubble = new ActiveBubble

@@ -74,17 +74,28 @@ namespace SailwindCoop.Sync
             return body != null && body.isKinematic;
         }
 
+        internal static bool ResolveOriginalKinematic(bool currentKinematic, bool pierHeldByShipyard)
+            => currentKinematic && !pierHeldByShipyard;
+
+        public void ClearTemporaryPierHoldKinematic(Rigidbody body)
+        {
+            if (_byBody.Count == 0 || ReferenceEquals(body, null)) return;
+            if (_byBody.TryGetValue(body, out var entry))
+                entry.OriginalKinematic = false;
+        }
+
         public bool AcquireOrTransfer(Rigidbody body, Transform hull, ushort boatIndex, BodyHoldOwner owner)
         {
             if (body == null || owner == BodyHoldOwner.None) return false;
             if (!_byBody.TryGetValue(body, out var entry))
             {
+                bool pierHeld = ShipyardSync.HoldsPierBody(body);
                 entry = new HoldEntry
                 {
                     Body = body,
                     BoatIndex = boatIndex,
                     Owner = owner,
-                    OriginalKinematic = body.isKinematic,
+                    OriginalKinematic = ResolveOriginalKinematic(body.isKinematic, pierHeld),
                     OriginalInterp = body.interpolation,
                     Switcher = FindSwitcher(body, hull),
                 };
