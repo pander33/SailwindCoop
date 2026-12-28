@@ -63,6 +63,23 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        // A newcomer can choose either equally near safe pier. Unlike an
+        // emergency rescue, there is no native outcome to reconstruct. Never
+        // use an overridden or unqualified imported player position.
+        internal static bool TryFindGuestFallback(PortCatalogService ports,Vector3 real,out Site site)
+        {
+            site=default;if(ports==null||!WorldServerHost.IsFinite(real))return false;
+            float best=float.MaxValue;bool found=false;
+            foreach(var each in Sites.Value)
+            {
+                if(ports.HasPortOverride(each.Port.PortIndex))continue;
+                float distance=(each.RealPos-real).sqrMagnitude;
+                if(distance>best||found&&distance==best&&each.Port.PortIndex>=site.Port.PortIndex)continue;
+                best=distance;site=each;found=true;
+            }
+            return found;
+        }
+
         internal static bool TryKnown(int port, out Site site)
         {
             foreach (var each in Sites.Value)

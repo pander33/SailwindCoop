@@ -1825,10 +1825,8 @@ namespace SailwindCoop.WorldServer
             {
                 // A first guest cannot spawn on an airborne visual point.
                 // Keep the owner's last valid support if eligible; otherwise
-                // use the ordinary surveyed pier/default spawn, without changing owner.
-                if(NativeRecoveryCatalog.TryFind(Ports,-1,owner.Routing.RealPos,out var safe))flightFallback=safe.RealPos;
-                else if(IsReasonablePos(Database.DefaultSpawnPos)&&Database.DefaultSpawnPos!=Vector3.zero)
-                    flightFallback=Database.DefaultSpawnPos;
+                // use a surveyed eligible pier, without changing owner.
+                if(NativeRecoveryCatalog.TryFindGuestFallback(Ports,owner.Routing.RealPos,out var safe))flightFallback=safe.RealPos;
             }
             if (!CompletePlayerSpawnAndNotify(session, 0, region, Guid.Empty, logicNowMs, wallNowMs,
                 automatic: true, legacyCharacter: legacy, directedEmbeddedOwner: owner.PlayerId,
