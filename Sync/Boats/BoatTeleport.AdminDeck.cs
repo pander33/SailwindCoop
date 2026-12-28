@@ -64,6 +64,71 @@ namespace SailwindCoop.Sync
             proof=new DeckFloorProof{Collider=support.collider,Point=walk.InverseTransformPoint(support.point),Normal=walk.InverseTransformDirection(support.normal).normalized};
             return true;
         }
+        internal readonly struct AdminRiderSupportWitness
+        {
+            internal readonly Collider Floor;
+            internal readonly Vector3 LocalPoint,LocalNormal;
+            internal readonly float RootGap;
+            internal AdminRiderSupportWitness(Collider floor,Vector3 point,Vector3 normal,float gap)
+            {Floor=floor;LocalPoint=point;LocalNormal=normal;RootGap=gap;}
+        }
+
+        // Existing native rider support only. No capsule relocation, overlap
+        // search or corrective root is appropriate for a physically grounded
+        // player who was carried with the same exact deck. The nearest actual
+        // current floor under that own controller must belong to this walk
+        // copy, and its measured clearance is carried as a source witness.
+        internal bool TryObserveAdminRiderSupport(Transform hull,Transform walk,CharacterController cc,Transform observer,
+            out AdminRiderSupportWitness witness)
+        {
+            witness=default;
+            if(hull==null||walk==null||cc==null||observer==null||!cc.enabled||!cc.gameObject.activeInHierarchy||
+                !cc.isGrounded||!hull.gameObject.activeInHierarchy||!walk.gameObject.activeInHierarchy||
+                cc.transform.parent!=walk||observer.parent!=hull||
+                !ProvesAdminDeckLanding(hull,walk,observer.position))return false;
+            if((cc.transform.lossyScale-Vector3.one).sqrMagnitude>.0025f||(walk.lossyScale-Vector3.one).sqrMagnitude>.0025f||
+                (hull.lossyScale-Vector3.one).sqrMagnitude>.0025f)return false;
+            float radius=cc.radius,height=Mathf.Max(cc.height,radius*2);
+            if(radius<.05f||radius>1.5f||height<.25f||height>4f)return false;
+            Vector3 up=walk.up,root=cc.transform.position,center=cc.transform.TransformPoint(cc.center);
+            float centerOffset=Vector3.Dot(center-root,up);
+            float maximumGap=Mathf.Min(4.5f,height+Mathf.Abs(centerOffset)+Mathf.Clamp(cc.skinWidth,.01f,.15f)+.25f);
+            float originUp=Mathf.Max(.35f,height*.6f);
+            Vector3 rayRoot=center-up*centerOffset;
+            if(!AdminPlayerTeleportWire.Finite(rayRoot)||float.IsNaN(maximumGap)||float.IsInfinity(maximumGap))return false;
+            if(_adminDeckHits==null)_adminDeckHits=new RaycastHit[24];
+            int count=Physics.RaycastNonAlloc(rayRoot+up*originUp,-up,_adminDeckHits,originUp+maximumGap+.05f,
+                Physics.DefaultRaycastLayers & ~(1<<4),QueryTriggerInteraction.Ignore);
+            if(count>=_adminDeckHits.Length)return false;
+            float best=float.MaxValue;RaycastHit support=default;
+            for(int i=0;i<count;i++)
+            {
+                var hit=_adminDeckHits[i];
+                if(hit.collider==null||Self(cc,hit.collider)||hit.distance>=best)continue;
+                best=hit.distance;support=hit;
+            }
+            if(best==float.MaxValue)return false;
+            bool exactWalk=support.collider.transform.IsChildOf(walk)&&support.collider.attachedRigidbody==null&&
+                support.collider.GetComponentInParent<PickupableItem>()==null&&support.collider.GetComponentInParent<CharacterController>()==null;
+            float gap=Vector3.Dot(root-support.point,up);
+            if(!AdminDeckGeometryPolicy.ExistingRiderSupport(cc.isGrounded,cc.transform.parent==walk&&observer.parent==hull,
+                exactWalk,gap,maximumGap,Vector3.Dot(support.normal,up)))return false;
+            var point=walk.InverseTransformPoint(support.point);
+            var normal=walk.InverseTransformDirection(support.normal).normalized;
+            if(!AdminPlayerTeleportWire.Finite(point)||!AdminPlayerTeleportWire.Finite(normal))return false;
+            witness=new AdminRiderSupportWitness(support.collider,point,normal,gap);
+            return true;
+        }
+
+        internal bool PreservesAdminRiderSupport(Transform hull,Transform walk,CharacterController cc,Transform observer,
+            AdminRiderSupportWitness captured)
+        {
+            return captured.Floor!=null&&TryObserveAdminRiderSupport(hull,walk,cc,observer,out var current)&&
+                AdminDeckGeometryPolicy.PreservedRiderSupport(current.Floor==captured.Floor,
+                    (current.LocalPoint-captured.LocalPoint).sqrMagnitude,current.RootGap-captured.RootGap,
+                    Vector3.Dot(current.LocalNormal,captured.LocalNormal));
+        }
+
         // Sailwind 1.0.7 small dhow: the actual BoatCapsule is attached to
         // the direct physical parent of the embark hull. This native vessel
         // collision envelope is ignored by the native character's own layer;

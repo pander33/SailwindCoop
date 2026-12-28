@@ -191,7 +191,7 @@ namespace SailwindCoop.WorldServer
                 // Verify exact connection identity without keeping a detached
                 // session or its object graph alive while waiting for the ACK.
                 previous.NativeSession = new WeakReference<WorldClientSession>(session);
-                previous.NativeDeadline = now + PreviewLifetimeMs;
+                previous.NativeDeadline = now + entry.NativeAckLifetimeMs;
                 _nextExpiryAt = Math.Min(_nextExpiryAt, previous.NativeDeadline);
             }
             previous.Request.Payload = Array.Empty<byte>();

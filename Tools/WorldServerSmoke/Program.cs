@@ -346,6 +346,7 @@ internal static partial class Program
         Test("Admin workbench strict inner wire", TestAdminWorkbenchWire);
         Test("Admin V2 contracts target identity", TestAdminV2Contracts);
         Test("Admin V2 contracts native receipt", TestAdminV2NativeReceipt);
+        Test("Admin combined move longer bounded native receipt", TestAdminV2LongNativeReceipt);
         Test("Admin body flight bounded ephemeral lease", TestAdminBodyFlightLease);
         Test("Admin body flight real LAB solid", () => TestAdminBodyFlightLabUdp(tempRoot,false));
         Test("Admin body flight real LAB explicit noclip", () => TestAdminBodyFlightLabUdp(tempRoot,true));

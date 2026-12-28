@@ -125,6 +125,19 @@ internal static class Program
                 Calls(moveRetry,"DedicatedClientSession","MoveSettlementContext")&&
                 Calls(M(client,"MoveArrivalProved"),"DedicatedClientSession","MoveSettlementContext"),
                 "late combined move reproof cannot relocate an already sailing hull and keeps exact current settlement context");
+            var riderSupport=M(deck,"TryObserveAdminRiderSupport");var preserved=M(deck,"PreservesAdminRiderSupport");
+            Check(Calls(riderSupport,"CharacterController","get_isGrounded")&&Calls(riderSupport,"BoatTeleport","ProvesAdminDeckLanding")&&
+                Calls(riderSupport,"Physics","RaycastNonAlloc")&&Calls(riderSupport,"BoatTeleport","Self")&&
+                Calls(riderSupport,"AdminDeckGeometryPolicy","ExistingRiderSupport")&&
+                Calls(preserved,"BoatTeleport","TryObserveAdminRiderSupport")&&Calls(preserved,"AdminDeckGeometryPolicy","PreservedRiderSupport")&&
+                !Calls(riderSupport,"CharacterController","Move")&&!Calls(riderSupport,"Physics","OverlapCapsuleNonAlloc"),
+                "existing moved rider uses actual grounded same-walk floor and captured native clearance, never new landing correction");
+            Check(Calls(M(client,"HoldMoveParticipant"),"BoatTeleport","TryObserveAdminRiderSupport")&&
+                Calls(M(client,"MoveSourceProved"),"BoatTeleport","PreservesAdminRiderSupport")&&
+                Calls(M(client,"MoveArrivalProved"),"BoatTeleport","PreservesAdminRiderSupport")&&
+                !Calls(M(client,"MoveArrivalProved"),"BoatTeleport","TryAdminDeckFloor")&&
+                Calls(moveRetry,"BoatTeleport","TryAdminDeckFloor"),
+                "source and postfixed arrival preserve exact native support; corrective placement still requires strict fresh candidate");
             var moveFrame=M(client,"MoveKnownHull");
             Check(Calls(moveFrame,"CoopSessionContext","IsServerBoatFenced")&&Calls(moveFrame,"CoopSessionContext","SimulatesBoat")&&
                 Calls(moveFrame,"CoopSessionContext","DrivesRemoteBoat")&&Calls(moveFrame,"BoatTeleport","TryAdminDeckFrame"),

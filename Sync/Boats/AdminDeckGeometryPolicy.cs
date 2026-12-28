@@ -16,6 +16,16 @@ namespace SailwindCoop.Sync
         // freeboard. Require actual sampled water and a positive 10cm margin.
         internal static bool DryBySample(float floor,float wave)
             => Finite(floor)&&Finite(wave)&&floor>wave+.10f;
+        // A rider already standing on a native deck is not a new landing
+        // candidate. Preserve the measured native root clearance (which can
+        // differ from a synthetic capsule-floor correction), but only with
+        // an actual grounded controller and current exact walk support.
+        internal static bool ExistingRiderSupport(bool grounded,bool exactFrame,bool walkFloor,float rootGap,float maximumGap,float upDot)
+            => grounded&&exactFrame&&walkFloor&&Finite(rootGap)&&Finite(maximumGap)&&Finite(upDot)&&
+                maximumGap>0f&&maximumGap<=4.5f&&rootGap>=-.05f&&rootGap<=maximumGap&&upDot>=.85f&&upDot<=1.001f;
+        internal static bool PreservedRiderSupport(bool sameCollider,float localFloorDistanceSq,float clearanceChange,float normalDot)
+            => sameCollider&&Finite(localFloorDistanceSq)&&localFloorDistanceSq>=0f&&localFloorDistanceSq<=.15f*.15f&&
+                Finite(clearanceChange)&&System.Math.Abs(clearanceChange)<=.10f&&Finite(normalDot)&&normalDot>=.985f&&normalDot<=1.001f;
         private static bool Finite(float value)=>!float.IsNaN(value)&&!float.IsInfinity(value);
     }
 }

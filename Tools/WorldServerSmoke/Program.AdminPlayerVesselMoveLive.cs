@@ -233,6 +233,11 @@ internal static partial class Program
         ScopedSend(host,leader.SessionId,AdminPlayerMoveControl.Arrival(token,leader.PlayerPoseEpoch,true,local+new Vector3(4,0,0)));
         Assert(leader.AdminPlayerMoveLanding,"wrong destination native proof refused");
         Pump(host.ClockMs+50000);
+        var workbench=(AdminWorkbenchController)typeof(WorldServerHost).GetField("_adminWorkbench",
+            System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).GetValue(host);
+        workbench.TickExpiry(host.ClockMs+50000);
+        Assert(Request(actor,AdminWorkbenchPhase.Status,AdminPlayerMoveWire.Action,liveOperation).Code==AdminWorkbenchCode.Pending,
+            "actual combined move registration retains pending exact receipt through bounded native reproof");
         Assert(leader.AdminPlayerMoveToken==token&&leader.AdminPlayerMoveLanding,"bounded native destination reproof remains authorized beyond 45 seconds");
         ScopedSend(host,leader.SessionId,AdminPlayerMoveControl.Arrival(token,leader.PlayerPoseEpoch,true,local));
         int settledProbe=wire.Sent.Count;ScopedSend(host,leader.SessionId,AdminPlayerMoveControl.QueryDecision(token));

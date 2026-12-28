@@ -333,7 +333,7 @@ namespace SailwindCoop.WorldServer
                 return reply.Pending?new AdminWorkbenchReply(AdminWorkbenchCode.Pending,"Waiting for exact native ship and passengers."):reply.Applied?new AdminWorkbenchReply(AdminWorkbenchCode.Applied,reply.Message):new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,reply.Error);
             },waitForNativeAck:true,receiptOnly:true,status:(s,r)=>EconomyEngine.FindAdminReceipt(Database,RosterOperation(s,r).ToString("N"))==null?
                 new AdminWorkbenchReply(AdminWorkbenchCode.Unknown,"No retained receipt. Do not retry blindly."):
-                new AdminWorkbenchReply(AdminWorkbenchCode.Applied,"Committed; runtime arrival follows."));
+                new AdminWorkbenchReply(AdminWorkbenchCode.Applied,"Committed; runtime arrival follows."),nativeAckLifetimeMs:90_000);
         }
     }
 }

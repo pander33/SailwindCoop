@@ -18,6 +18,7 @@ namespace SailwindCoop.Runtime
         private PlayerClimb _moveClimb;
         private PlayerSwimming _moveSwim;
         private AdminBodyShoreAnchor _moveShoreProof;
+        private BoatTeleport.AdminRiderSupportWitness _moveRiderSupport;
         private bool _moveHoldMotor,_moveHoldClimb,_moveHoldSwim,_moveFrozen,_moveCargoHeld,_moveReady,_moveCommitted,_movePreparedOk,_moveRetryAttempted;
         private uint _moveEpoch,_moveGeneration;
         private Vector3 _moveDestination,_moveSource,_moveHullDestination;
@@ -62,7 +63,7 @@ namespace SailwindCoop.Runtime
             {
                 if(!MoveKnownHull(d,d.Generation,out _moveHull,out _moveWalk)||
                     !LocalEmbark.TryGetFrame(out var hull,out var walk)||hull!=_moveHull||walk!=_moveWalk||
-                    !c.Teleport.ProvesAdminDeckLanding(hull,walk,observer.position))return false;
+                    !c.Teleport.TryObserveAdminRiderSupport(hull,walk,_moveBody,observer,out _moveRiderSupport))return false;
                 _moveSource=hull.InverseTransformPoint(observer.position);_moveSourceRot=Quaternion.Inverse(hull.rotation)*observer.rotation;
             }
             else
@@ -173,7 +174,8 @@ namespace SailwindCoop.Runtime
                 return LocalEmbark.TryGetFrame(out var hull,out var walk)&&hull==_moveHull&&walk==_moveWalk&&
                     (hull.InverseTransformPoint(body.position)-_moveSource).sqrMagnitude<=.25f&&
                     (walk.InverseTransformPoint(_moveBody.transform.position)-_moveSource).sqrMagnitude<=.25f&&
-                    Quaternion.Angle(Quaternion.Inverse(hull.rotation)*body.rotation,_moveSourceRot)<=5f&&Quaternion.Angle(Quaternion.Inverse(walk.rotation)*_moveBody.transform.rotation,_moveSourceRot)<=5f;
+                    Quaternion.Angle(Quaternion.Inverse(hull.rotation)*body.rotation,_moveSourceRot)<=5f&&Quaternion.Angle(Quaternion.Inverse(walk.rotation)*_moveBody.transform.rotation,_moveSourceRot)<=5f&&
+                    c.Teleport.PreservesAdminRiderSupport(hull,walk,_moveBody,body,_moveRiderSupport);
             return !LocalEmbark.TryGetFrame(out _,out _)&&(CoordSpace.LocalToReal(body.position)-_moveSource).sqrMagnitude<=.25f;
         }
 
@@ -198,6 +200,7 @@ namespace SailwindCoop.Runtime
             if((d.Roles&AdminPlayerMoveControl.Rider)!=0)
             {
                 if(!MoveKnownHull(d,_moveGeneration,out var hull,out var walk)||
+                    hull!=_moveHull||walk!=_moveWalk||
                     !LocalEmbark.TryGetFrame(out var h,out var w)||h!=hull||w!=walk||!MoveBodyCurrent(walk)||
                     !c.Teleport.ProvesAdminDeckLanding(hull,walk,body.position))return false;
                 var hullBody=BoatSync.ResolveSaveableBody(hull);if(hullBody==null)return false;
@@ -206,7 +209,8 @@ namespace SailwindCoop.Runtime
                 local=hull.InverseTransformPoint(body.position);return (local-_moveDestination).sqrMagnitude<=.25f&&
                     (walk.InverseTransformPoint(_moveBody.transform.position)-local).sqrMagnitude<=.25f&&
                     Quaternion.Angle(Quaternion.Inverse(hull.rotation)*body.rotation,_moveSourceRot)<=5f&&
-                    c.Teleport.TryAdminDeckFloor(hull,walk,_moveBody,local,out var floor)&&(floor-local).sqrMagnitude<=.16f;
+                    Quaternion.Angle(Quaternion.Inverse(walk.rotation)*_moveBody.transform.rotation,_moveSourceRot)<=5f&&
+                    c.Teleport.PreservesAdminRiderSupport(hull,walk,_moveBody,body,_moveRiderSupport);
             }
             if(!MoveBodyCurrent()||LocalEmbark.TryGetFrame(out _,out _))return false;
             if(_moveShoreProof==null)
@@ -359,7 +363,7 @@ namespace SailwindCoop.Runtime
         {
             if(_moveDirective==null)return;
             ReleaseMoveHolds();_moveDirective=null;_moveHull=_moveWalk=_moveObserver=null;_moveBody=null;_moveMotor=null;_moveClimb=null;_moveSwim=null;
-            _moveFinal=null;_moveBoundCharts=null;_moveBoatBody=null;_moveShoreProof=null;_moveCargoHeld=false;_moveRetryAttempted=false;_moveProbeAttempts=0;
+            _moveFinal=null;_moveBoundCharts=null;_moveBoatBody=null;_moveShoreProof=null;_moveRiderSupport=default;_moveCargoHeld=false;_moveRetryAttempted=false;_moveProbeAttempts=0;
             _moveReady=_moveCommitted=_movePreparedOk=false;_moveEpoch=_moveGeneration=0;
         }
     }
