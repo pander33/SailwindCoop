@@ -108,7 +108,7 @@ namespace SailwindCoop.Runtime
             {
                 if (confirmed == null || !confirmed.IsHeld(this) || current == null || !current() || slot != _slot || !ReferenceEquals(lease, _lease) ||
                     !ReferenceEquals(CoopBehaviour.Instance?.Dedicated, _client) || !IdleWithoutActor(_client) ||
-                    !Source.SamePath(_config, Source.CanonicalRoot(Paths.ConfigPath)) ||
+                    !Source.SamePath(_config, Source.CanonicalRoot(CoopPaths.ProfileRoot)) ||
                     !Source.SamePath(_native, Source.CanonicalRoot(UnityEngine.Application.persistentDataPath)) ||
                     !Source.SamePath(_primary.Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar), SaveSlots.GetSlotSavePath(slot)))
                     throw new InvalidDataException("The selected Solo slot or co-op profile changed. Preview it again.");

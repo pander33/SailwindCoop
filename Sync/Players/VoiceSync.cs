@@ -87,7 +87,7 @@ namespace SailwindCoop.Sync
         {
             _players = players;
 
-            string configDir = Path.Combine(BepInEx.Paths.ConfigPath, "SailwindCoop");
+            string configDir = Path.Combine(Runtime.CoopPaths.ProfileRoot, "SailwindCoop");
             _prefs = new VoicePrefsStore();
             _prefs.Load(Path.Combine(configDir, "voice_peers.txt"), msg => Plugin.Logger?.LogWarning(msg));
 

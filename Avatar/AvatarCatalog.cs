@@ -52,7 +52,7 @@ namespace SailwindCoop.Avatar
 
             try
             {
-                _outfitsPath = Path.Combine(Paths.ConfigPath, "SailwindCoop", "outfits.txt");
+                _outfitsPath = Path.Combine(Runtime.CoopPaths.ProfileRoot, "SailwindCoop", "outfits.txt");
                 Outfits.Load(_outfitsPath, msg => Plugin.Logger?.LogWarning(msg));
             }
             catch (Exception e)
@@ -190,13 +190,16 @@ namespace SailwindCoop.Avatar
 
         private static string ResolveSelectionPath(int slot)
         {
-            if (slot <= 0)
-                return string.IsNullOrEmpty(_modDir) ? "" : Path.Combine(_modDir, SelectionFile);
-            string cfgDir = !string.IsNullOrWhiteSpace(Paths.ConfigPath) ? Paths.ConfigPath : _modDir;
+            // The mod folder belongs to one mod pack, while the player's profile is shared by all of them.
+            if (slot <= 0 && !Runtime.CoopPaths.OutsideGameFolder) return LegacySelectionPath();
+            string cfgDir = !string.IsNullOrWhiteSpace(Runtime.CoopPaths.ProfileRoot) ? Runtime.CoopPaths.ProfileRoot : _modDir;
             if (string.IsNullOrEmpty(cfgDir)) return "";
             return Path.Combine(cfgDir, "SailwindCoop",
                 LocalInstanceSlot.FormatSlotFileName(SelectionFile, slot));
         }
+
+        private static string LegacySelectionPath() =>
+            string.IsNullOrEmpty(_modDir) ? "" : Path.Combine(_modDir, SelectionFile);
 
         private static void InvokeSelectionChanged()
         {
@@ -219,6 +222,7 @@ namespace SailwindCoop.Avatar
             try
             {
                 string path = ResolveSelectionPath(slot);
+                if (slot <= 0 && !File.Exists(path)) path = LegacySelectionPath();
                 if (string.IsNullOrEmpty(path) || !File.Exists(path)) { CurrentSelection = NpcAppearance.AutoKey; return; }
                 string raw = File.ReadAllText(path).Trim();
                 CurrentSelection = NpcAppearance.NormalizeNpcSelection(raw);

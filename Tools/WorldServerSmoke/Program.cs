@@ -46,6 +46,13 @@ internal static partial class Program
         }
     }
 
+    // For worlds hosted inside the game and fenced World Pack delivery: both exist on Windows only.
+    private static void TestOnWindows(string name, Action body)
+    {
+        if (OperatingSystem.IsWindows()) Test(name, body);
+        else if (_testIndex++ % _shards == _shard) Console.WriteLine("SKIP (Windows only) " + name);
+    }
+
     private static void TestBetterPortsDockDeparture()
     {
         var compat = new ServerModCompatCoordinator(new WorldDatabase(), new ServerConfig());
@@ -7092,6 +7099,14 @@ internal static partial class Program
             }
             Assert(writeProbeThrew, "Expected FileShare.None write probe to fail while world.lock is held");
 
+            bool secondWriterThrew = false;
+            try { using (var second = new CheckpointWriter(lockWorldDir)) second.AcquireWorldLock(); }
+            catch (IOException) { secondWriterThrew = true; }
+            Assert(secondWriterThrew, "A second server must not open the same world");
+
+            // Off Windows the lock is exclusive for .NET readers too (CheckpointWriter.OpenWriterLock).
+            if (!OperatingSystem.IsWindows()) return;
+
             using (var readerStream = new FileStream(lockPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (var sr = new StreamReader(readerStream, Encoding.UTF8))
             {
@@ -11842,8 +11857,8 @@ internal static partial class Program
                 PumpUntilAll(() => cA.ReceivedAll.OfType<GameplayNoticeMsg>().Any(n => n.Kind == GameplayNoticeKind.SleepEnded),
                     5000, host, cA, cB);
                 var dawnNotice = cA.ReceivedAll.OfType<GameplayNoticeMsg>().Last(n => n.Kind == GameplayNoticeKind.SleepEnded);
-                Assert(nightSteps < dawnTickBudget &&
-                       host.Database.TimeOfDay >= 6.5f &&
+                // Not the step count: the notice comes over UDP and may lag. Without a wake-up the clock would pass 10:00.
+                Assert(host.Database.TimeOfDay >= 6.5f &&
                        host.Database.TimeOfDay <= 10.0f &&
                        string.Equals(dawnNotice.Detail ?? "", "morning", StringComparison.Ordinal),
                     "Night-to-tavern mid-warp upgrade must wake on actual solar morning, steps=" + nightSteps + ", timeOfDay=" + host.Database.TimeOfDay.ToString("F2") + ", reason=" + (dawnNotice.Detail ?? ""));

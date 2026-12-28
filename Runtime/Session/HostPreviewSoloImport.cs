@@ -75,7 +75,7 @@ namespace SailwindCoop.Runtime
                 if (slot < CoopSettingsLogic.MinSaveSlot || slot > CoopSettingsLogic.MaxVanillaSaveSlot ||
                     !LocalInstanceSlot.IsActiveOwnerLease(lease))
                     throw new InvalidDataException("Select an ordinary Solo slot and the current local profile.");
-                string config = Paths.ConfigPath;
+                string config = CoopPaths.ProfileRoot;
                 if (!EmbeddedOwnerProfile.TryReadForListing(config, out var owner, out bool missing, out string error))
                     throw new InvalidDataException(error);
                 ownerPin?.RequireObserved(owner, missing);

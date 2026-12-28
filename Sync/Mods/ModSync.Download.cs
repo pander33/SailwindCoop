@@ -40,6 +40,10 @@ namespace SailwindCoop.Sync
         private static string PendingRoot => Path.Combine(Path.Combine(BepInEx.Paths.CachePath, "SailwindCoop"), "modsync-pending");
         internal static string PendingUpdatesRoot => PendingRoot;
 
+        /// <summary>Null when nothing restores the plugins folder at launch.</summary>
+        internal static string OverridesRoot => ManagedModOverrides.IsRestoringProfile(BepInEx.Paths.BepInExRootPath)
+            ? ManagedModOverrides.RootUnder(BepInEx.Paths.CachePath) : null;
+
         private static bool _relaunchOnExit;
 
         public static void RequestRelaunchOnExit()
@@ -55,7 +59,9 @@ namespace SailwindCoop.Sync
                 try { relaunchExe = System.Diagnostics.Process.GetCurrentProcess().MainModule?.FileName; }
                 catch { relaunchExe = null; }
             }
-            ModPendingUpdates.LaunchOnExit(PendingRoot, PluginsRoot, msg => Plugin.Logger?.LogInfo("[Mods] " + msg), relaunchExe);
+            string preloader = Runtime.CoopPaths.OutsideGameFolder
+                ? Path.Combine(Path.Combine(BepInEx.Paths.BepInExRootPath, "core"), "BepInEx.Preloader.dll") : null;
+            ModPendingUpdates.LaunchOnExit(PendingRoot, PluginsRoot, msg => Plugin.Logger?.LogInfo("[Mods] " + msg), relaunchExe, preloader);
         }
 
         /// <summary>Menu: download every missing or updatable differing mod the host offers.</summary>
@@ -110,7 +116,8 @@ namespace SailwindCoop.Sync
                 return;
             }
 
-            List<string> installed = _download.Commit(ActiveHostLabel, PendingRoot, out List<string> deferred);
+            List<string> installed = _download.Commit(ActiveHostLabel, PendingRoot, out List<string> deferred,
+                OverridesRoot, msg => Plugin.Logger.LogWarning("[Mods] " + msg));
             DropDownload();
             _phase = Phase.RestartRequired;
             var allNames = new List<string>(installed.Count + deferred.Count);

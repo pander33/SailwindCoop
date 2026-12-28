@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Full edition only. Installed to BepInEx\patchers\SailwindCoop; see docs/TOOLING.md. -->
+  <PropertyGroup>
+    <TargetFramework>net46</TargetFramework>
+    <AssemblyName>SailwindCoop.Patcher</AssemblyName>
+    <RootNamespace>SailwindCoop.Patcher</RootNamespace>
+    <LangVersion>9.0</LangVersion>
+    <Deterministic>true</Deterministic>
+    <DebugType>none</DebugType>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <GameDir>D:\SteamLibrary\steamapps\common\Sailwind</GameDir>
+    <BepInExCore>$(GameDir)\BepInEx\core</BepInExCore>
+    <OutputPath>$(MSBuildProjectDirectory)\..\bin\Patcher\</OutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\Sync\Mods\ManagedModOverrides.cs" Link="ManagedModOverrides.cs" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <Reference Include="BepInEx"><HintPath>$(BepInExCore)\BepInEx.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Mono.Cecil"><HintPath>$(BepInExCore)\Mono.Cecil.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>

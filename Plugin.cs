@@ -106,7 +106,7 @@ namespace SailwindCoop
             // runs (BepInEx re-reads it) or via ConfigurationManager. Without this a user could follow
             // the config description, flip it, reproduce the bug, and still get an empty log.
             Cfg.EnableLogging.SettingChanged += (_, __) => Logger.Enabled = Cfg.EnableLogging.Value;
-            string coopCfgDir = Path.Combine(Paths.ConfigPath, "SailwindCoop");
+            string coopCfgDir = Path.Combine(Runtime.CoopPaths.ProfileRoot, "SailwindCoop");
             Runtime.LocalInstanceSlot.InitializeFromCommandLine(
                 System.Environment.GetCommandLineArgs(),
                 Runtime.LocalInstanceSlot.DefaultLockDirectory(),

@@ -45,7 +45,9 @@ namespace SailwindCoop.Runtime
         private const string SelfPluginGuid = "com.sailwind.coop";
         private const int RequestTimeoutMs = 15000;
         private const int MaxRedirects = 5;
+        private const string RecentReleasesApi = "https://api.github.com/repos/pander33/SailwindCoop/releases?per_page=30";
         private const int MaxJsonBytes = 256 * 1024;
+        private const int MaxListBytes = 2 * 1024 * 1024;
         private const int MaxManifestBytes = 64 * 1024;
         private const long MaxArchiveBytes = 64L * 1024 * 1024;
         private const int MaxExtractedFiles = 256;
@@ -86,7 +88,8 @@ namespace SailwindCoop.Runtime
             string currentPluginDir,
             string pendingRoot,
             IList<LoadedPlugin> loadedPlugins = null,
-            Action<string> log = null)
+            Action<string> log = null,
+            string overridesRoot = null)
         {
             List<LoadedPlugin> pluginSnapshot;
             lock (SyncLock)
@@ -116,7 +119,7 @@ namespace SailwindCoop.Runtime
             }
 
             string userAgent = "SailwindCoop/" + (string.IsNullOrWhiteSpace(currentVersion) ? "0.0.0" : currentVersion.Trim());
-            Task.Run(() => RunUpdateWorker(targetVersion, userAgent, pluginsRoot, currentPluginDir, pendingRoot, pluginSnapshot, log));
+            Task.Run(() => RunUpdateWorker(targetVersion, userAgent, pluginsRoot, currentPluginDir, pendingRoot, pluginSnapshot, log, overridesRoot));
             return true;
         }
 
@@ -127,18 +130,15 @@ namespace SailwindCoop.Runtime
             string currentPluginDir,
             string pendingRoot,
             List<LoadedPlugin> loadedPlugins,
-            Action<string> log)
+            Action<string> log,
+            string overridesRoot)
         {
             string tempDir = Path.Combine(pendingRoot, "_selfupdate_tmp");
             string zipPath = Path.Combine(tempDir, "SailwindCoop-" + targetVersion + "-" + Guid.NewGuid().ToString("N") + ".zip");
             try
             {
                 ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-                string apiUrl = string.Format(ReleaseByTagApiFormat, targetVersion);
-                byte[] jsonBytes = DownloadBytesPinned(apiUrl, userAgent, MaxJsonBytes, "application/vnd.github+json", null);
-                string json = Encoding.UTF8.GetString(jsonBytes);
-
-                if (!UpdateVersionCheck.TryParseReleaseArchive(json, targetVersion, out string archiveUrl,
+                if (!TryFindArchive(targetVersion, userAgent, out string archiveUrl,
                     out string checksumUrl, out bool isExactChecksum, out string digest))
                 {
                     throw new InvalidDataException(
@@ -163,7 +163,7 @@ namespace SailwindCoop.Runtime
                 VerifyArchiveChecksum(zipPath, targetVersion, digest, shaText, isExactChecksum);
 
                 SetProgress("Staging SailwindCoop v" + targetVersion + "...", 0.92f);
-                StageFromZip(zipPath, targetVersion, pluginsRoot, currentPluginDir, pendingRoot, loadedPlugins);
+                StageFromZip(zipPath, targetVersion, pluginsRoot, currentPluginDir, pendingRoot, loadedPlugins, overridesRoot, log);
 
                 log?.Invoke("[SelfUpdate] Staged SailwindCoop v" + targetVersion + " for apply on exit.");
                 lock (SyncLock)
@@ -194,6 +194,27 @@ namespace SailwindCoop.Runtime
             }
         }
 
+        // A pre-release carries the plain plugin version under a tag such as v0.20.0-beta.1.
+        private static bool TryFindArchive(string version, string userAgent, out string archiveUrl,
+            out string checksumUrl, out bool isExactChecksum, out string digest)
+        {
+            try
+            {
+                string json = Encoding.UTF8.GetString(DownloadBytesPinned(
+                    string.Format(ReleaseByTagApiFormat, version), userAgent, MaxJsonBytes, "application/vnd.github+json", null));
+                return UpdateVersionCheck.TryParseReleaseArchive(json, version, out archiveUrl,
+                    out checksumUrl, out isExactChecksum, out digest);
+            }
+            catch (WebException e) when ((e.Response as HttpWebResponse)?.StatusCode == HttpStatusCode.NotFound)
+            {
+                e.Response.Dispose();
+                string list = Encoding.UTF8.GetString(DownloadBytesPinned(
+                    RecentReleasesApi, userAgent, MaxListBytes, "application/vnd.github+json", null));
+                return UpdateVersionCheck.TryParsePreReleaseArchive(list, version, out archiveUrl,
+                    out checksumUrl, out isExactChecksum, out digest);
+            }
+        }
+
         internal static void VerifyArchiveChecksum(string path, string version, string digest, string sums, bool exact)
         {
             string name = "SailwindCoop-" + version + ".zip";
@@ -220,7 +241,9 @@ namespace SailwindCoop.Runtime
             string pluginsRoot,
             string currentPluginDir,
             string pendingRoot,
-            IList<LoadedPlugin> loadedPlugins = null)
+            IList<LoadedPlugin> loadedPlugins = null,
+            string overridesRoot = null,
+            Action<string> log = null)
         {
             if (string.IsNullOrWhiteSpace(zipPath) || !File.Exists(zipPath))
                 throw new FileNotFoundException("Release archive not found.", zipPath);
@@ -349,6 +372,7 @@ namespace SailwindCoop.Runtime
                     if (!file.Exists || file.Length == 0)
                         throw new InvalidDataException("Release archive is missing " + required + ".");
                 }
+                var kept = ManagedModOverrides.TryPrepare(overridesRoot, pluginsRoot, targetFull, targetFull, stagedDir, log);
                 ModPendingUpdates.WritePending(pendingRoot, new List<ModPendingOp>
                 {
                     new ModPendingOp
@@ -360,6 +384,7 @@ namespace SailwindCoop.Runtime
                         ReplacePath = targetFull,
                     }
                 });
+                ManagedModOverrides.TryPublish(kept, log);
                 success = true;
                 return stagedDir;
             }

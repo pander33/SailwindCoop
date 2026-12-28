@@ -56,7 +56,7 @@ namespace SailwindCoop.Runtime
         internal VoiceSync Voice { get; private set; }
         internal HostBookmarks Bookmarks { get; private set; }
         internal AutoReconnectController Reconnect { get; private set; }
-        internal string BookmarksPath => System.IO.Path.Combine(BepInEx.Paths.ConfigPath, "SailwindCoop.hosts.txt");
+        internal string BookmarksPath => System.IO.Path.Combine(CoopPaths.ProfileRoot, "SailwindCoop.hosts.txt");
         public ShipyardSync Shipyard { get; private set; }
         public ModSync Mods { get; private set; }
         public JoinPause Pause { get; private set; }

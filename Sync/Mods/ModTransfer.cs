@@ -432,7 +432,10 @@ namespace SailwindCoop.Sync
         /// is staged into <paramref name="pendingRoot"/> and listed in <paramref name="deferredNames"/>
         /// to be swapped right after the game process exits.
         /// </summary>
-        public List<string> Commit(string source, string pendingRoot, out List<string> deferredNames)
+        /// <param name="overridesRoot">Where to keep the new files when a mod manager will restore its own
+        /// (see <see cref="ManagedModOverrides"/>); null for an ordinary installation.</param>
+        public List<string> Commit(string source, string pendingRoot, out List<string> deferredNames,
+            string overridesRoot = null, Action<string> log = null)
         {
             deferredNames = new List<string>();
             if (_mod < _plans.Count) throw new InvalidOperationException("download is not complete");
@@ -492,6 +495,8 @@ namespace SailwindCoop.Sync
 
             var installed = new List<string>();
             var pendingOps = new List<ModPendingOp>();
+            var installedOverrides = new List<ManagedModOverrides.Prepared>();
+            var pendingOverrides = new List<ManagedModOverrides.Prepared>();
 
             // Keep temporary update backups outside _staging so a Windows-locked lone DLL backup
             // can never poison _staging and break a subsequent download retry in the same session.
@@ -526,6 +531,7 @@ namespace SailwindCoop.Sync
                     string replacePath = Path.GetFullPath(plan.ReplacePath);
                     if (isFolder)
                         PreserveScrambledSeasExports(entry, replacePath, stageSource);
+                    var kept = ManagedModOverrides.TryPrepare(overridesRoot, _plugins, replacePath, targets[i], stageSource, log);
 
                     Directory.CreateDirectory(backupRoot);
                     string backupPath = Path.Combine(backupRoot, "_backup_" + i + "_" + Guid.NewGuid().ToString("N"));
@@ -549,6 +555,7 @@ namespace SailwindCoop.Sync
 
                         TryDeletePath(backupPath);
                         AnyCommitted = true;
+                        installedOverrides.Add(kept);
                         installed.Add(Path.GetFileName(targets[i]));
                     }
                     catch (Exception ex) when ((ex is IOException || ex is UnauthorizedAccessException) && !string.IsNullOrEmpty(pendingRoot))
@@ -591,6 +598,7 @@ namespace SailwindCoop.Sync
                             ReplacePath = replacePath,
                         });
                         deferredNames.Add(Path.GetFileName(targets[i]));
+                        pendingOverrides.Add(kept);
                     }
                     catch
                     {
@@ -611,6 +619,7 @@ namespace SailwindCoop.Sync
 
                 if (pendingOps.Count > 0)
                     ModPendingUpdates.WritePending(pendingRoot, pendingOps);
+                foreach (var prepared in pendingOverrides) ManagedModOverrides.TryPublish(prepared, log);
             }
             catch
             {
@@ -624,6 +633,8 @@ namespace SailwindCoop.Sync
             }
             finally
             {
+                // Also after a failure: mods installed before it stay in the plugins folder.
+                foreach (var prepared in installedOverrides) ManagedModOverrides.TryPublish(prepared, log);
                 TryCleanTrashDir(backupRoot);
             }
 
@@ -787,7 +798,8 @@ namespace SailwindCoop.Sync
     [string]$OpsFile,
     [string]$PluginsRoot,
     [string]$PendingDir,
-    [string]$RelaunchExe = ''
+    [string]$RelaunchExe = '',
+    [string]$RelaunchPreloader = ''
 )
 $ErrorActionPreference = 'Stop'
 $logPath = Join-Path $PendingDir 'apply.log'
@@ -915,8 +927,14 @@ if ($remaining.Count -eq 0) {
     if (-not [string]::IsNullOrWhiteSpace($RelaunchExe) -and [System.IO.File]::Exists($RelaunchExe)) {
         try {
             $workDir = [System.IO.Path]::GetDirectoryName($RelaunchExe)
-            if ([string]::IsNullOrEmpty($workDir)) { Start-Process -FilePath $RelaunchExe }
-            else { Start-Process -FilePath $RelaunchExe -WorkingDirectory $workDir }
+            $start = @{ FilePath = $RelaunchExe }
+            if (-not [string]::IsNullOrEmpty($workDir)) { $start.WorkingDirectory = $workDir }
+            if (-not [string]::IsNullOrEmpty($RelaunchPreloader)) {
+                # A mod manager keeps BepInEx outside the game folder. Doorstop 4 and 3 name the options differently.
+                $start.ArgumentList = '--doorstop-enabled true --doorstop-target-assembly ""' + $RelaunchPreloader +
+                    '"" --doorstop-enable true --doorstop-target ""' + $RelaunchPreloader + '""'
+            }
+            Start-Process @start
         }
         catch {
             $relaunchFailed = $true
@@ -1135,7 +1153,8 @@ else {
             string pendingRoot,
             string pluginsRoot,
             Action<string> log = null,
-            string relaunchExe = null)
+            string relaunchExe = null,
+            string relaunchPreloader = null)
         {
             lock (PendingLock)
             {
@@ -1190,6 +1209,9 @@ else {
                                   " -PendingDir \"" + cleanPending + "\"";
                     if (wantsRelaunch)
                         args += " -RelaunchExe \"" + cleanExe + "\"";
+                    if (wantsRelaunch && !string.IsNullOrEmpty(relaunchPreloader) &&
+                        relaunchPreloader.IndexOf('"') < 0 && File.Exists(relaunchPreloader))
+                        args += " -RelaunchPreloader \"" + relaunchPreloader + "\"";
                     var psi = new ProcessStartInfo
                     {
                         FileName = psExe,
@@ -1197,6 +1219,10 @@ else {
                         UseShellExecute = false,
                         CreateNoWindow = true,
                     };
+                    // Doorstop marks its own process. A game started with the inherited mark would load no mods.
+                    foreach (string name in new System.Collections.ArrayList(psi.EnvironmentVariables.Keys))
+                        if (name.StartsWith("DOORSTOP_", StringComparison.OrdinalIgnoreCase))
+                            psi.EnvironmentVariables.Remove(name);
                     Process.Start(psi);
                     log?.Invoke(!wantsRelaunch
                         ? "scheduled pending mod updates to finish after Sailwind exits"

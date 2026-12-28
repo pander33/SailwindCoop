@@ -34,7 +34,7 @@ namespace SailwindCoop.Runtime
             }
             try
             {
-                if (!EmbeddedOwnerProfile.TryReadForListing(Paths.ConfigPath, out var profile,
+                if (!EmbeddedOwnerProfile.TryReadForListing(CoopPaths.ProfileRoot, out var profile,
                     out bool missingKey, out error))
                     return false;
                 if (missingKey || profile == null)

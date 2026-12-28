@@ -65,7 +65,7 @@ namespace SailwindCoop.Runtime
             }
 
             internal override bool Revalidate() => Profile.VerifyStandardLocation(Candidate.Selection) &&
-                Profile.VerifySelection(Candidate.Selection, Paths.ConfigPath);
+                Profile.VerifySelection(Candidate.Selection, CoopPaths.ProfileRoot);
 
             internal override bool PrepareAccess(EmbeddedHostController host, EmbeddedOwnerAttempt attempt) =>
                 host.CanAdvanceOwnerAttempt(this, attempt) &&
@@ -150,11 +150,11 @@ namespace SailwindCoop.Runtime
 
             internal override bool IsCurrent(EmbeddedHostController host) => host != null &&
                 ReferenceEquals(host._activeOwnerLink, this) && ReferenceEquals(host._ownerAttempt, Attempt) &&
-                host.IsCurrentOwnerPreparation(Owner) && Owner.Profile.IsHeld(Paths.ConfigPath) &&
+                host.IsCurrentOwnerPreparation(Owner) && Owner.Profile.IsHeld(CoopPaths.ProfileRoot) &&
                 host._startCandidates.TryDescribeOwnerLoopback(Owner.Candidate, out int port) && port == Port;
 
             internal override bool HasSelectedIdentity(DedicatedClientSession client) =>
-                Owner.Profile.VerifySelection(Owner.Candidate.Selection, Paths.ConfigPath) && MatchesCachedIdentity(client);
+                Owner.Profile.VerifySelection(Owner.Candidate.Selection, CoopPaths.ProfileRoot) && MatchesCachedIdentity(client);
 
             internal override bool MatchesCachedIdentity(DedicatedClientSession client) =>
                 ReferenceEquals(Owner.Client, client) && client.HasCachedEmbeddedOwnerProfile(Owner.Profile);
@@ -251,8 +251,8 @@ namespace SailwindCoop.Runtime
             preparation = null;
             if (IsolatedUnityQa.FixtureBuild || client?.State != DedicatedClientState.Idle ||
                 !IsValidStandardOwnerStartOptions(audience, lanConfig) ||
-                !EmbeddedOwnerProfile.TryRead(Paths.ConfigPath, out var profile) ||
-                !profile.VerifyStandardLocation(selection) || !profile.VerifySelection(selection, Paths.ConfigPath)) return false;
+                !EmbeddedOwnerProfile.TryRead(CoopPaths.ProfileRoot, out var profile) ||
+                !profile.VerifyStandardLocation(selection) || !profile.VerifySelection(selection, CoopPaths.ProfileRoot)) return false;
             try
             {
                 if (selection.OwnedWorld.IsNew) selection.NewWorldPlayerLimit = lanConfig.PlayerLimit;
@@ -293,7 +293,7 @@ namespace SailwindCoop.Runtime
         {
             selection = null;
             return !IsolatedUnityQa.FixtureBuild && CanStartOwner() && !EmbeddedHost.RecoveryRequired &&
-                EmbeddedOwnerProfile.TryRead(Paths.ConfigPath, out var profile) &&
+                EmbeddedOwnerProfile.TryRead(CoopPaths.ProfileRoot, out var profile) &&
                 TrySelectStandardOwnedWorldForProfile(profile, worldToContinue, out selection);
         }
 
@@ -301,14 +301,14 @@ namespace SailwindCoop.Runtime
             out PlayableWorldSelection selection)
         {
             selection = null;
-            if (!profile.IsHeld(Paths.ConfigPath)) return false;
+            if (!profile.IsHeld(CoopPaths.ProfileRoot)) return false;
             try
             {
                 var owned = worldToContinue.HasValue
                     ? EmbeddedOwnedWorld.SelectCurrent(profile.WorldRoot, worldToContinue.Value, profile.KeyPath)
                     : EmbeddedOwnedWorld.SelectNew(profile.WorldRoot, profile.KeyPath);
                 var exact = PlayableWorldSelection.ForOwnedWorld(owned);
-                if (!CanStartOwner() || !profile.VerifySelection(exact, Paths.ConfigPath)) return false;
+                if (!CanStartOwner() || !profile.VerifySelection(exact, CoopPaths.ProfileRoot)) return false;
                 selection = exact;
                 return true;
             }

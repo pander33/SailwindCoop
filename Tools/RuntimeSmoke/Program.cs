@@ -630,6 +630,7 @@ internal static partial class Program
             if (args.Contains("--self-update-only"))
             {
                 RunSelfUpdateTests(dir);
+                RunManagedModTests(dir);
                 Console.WriteLine("Runtime updater: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 && _passed > 0 ? 0 : 1;
             }
@@ -3700,6 +3701,7 @@ internal static partial class Program
             RunHostThisGameTests(dir);
             RunEmbarkGuardTests();
             RunSelfUpdateTests(dir);
+            RunManagedModTests(dir);
         }
         finally { Directory.Delete(dir, true); }
         Console.WriteLine("Runtime smoke: " + _passed + " passed, " + _failed + " failed (.NET Framework; Unity Mono still needs in-game verification)");

@@ -77,7 +77,10 @@ host and join, the main settings, troubleshooting. Gameplay detail goes to `MULT
    update, and that the attached archive is the full edition.
 
 7. **GitHub release.** The assets go to GitHub only (`dist/SailwindCoop-X.Y.Z.zip` plus any dedicated server archives `dist/SailwindCoop-Server-X.Y.Z-*.zip`):
-    `gh release create vX.Y.Z dist/SailwindCoop-X.Y.Z.zip dist/SailwindCoop-Server-X.Y.Z-win-x64.zip --title "Sailwind LAN Co-op X.Y.Z" --notes-file dist/release-notes-X.Y.Z.md`.
+    `gh release create vX.Y.Z dist/SailwindCoop-X.Y.Z.zip --title "Sailwind LAN Co-op X.Y.Z" --notes-file dist/release-notes-X.Y.Z.md`,
+    then `gh release upload vX.Y.Z dist/SailwindCoop-Server-X.Y.Z-win-x64.zip` and the other server archives.
+   Keep this order: Dizzy Mod Synchronizer gives every `SailwindCoop*.zip` the same score and takes
+   the first asset of the release, so a server archive listed first would be installed as the mod.
    Check it with `gh release view vX.Y.Z`: the tag points at the release commit, expected assets attached, the
    notes have no Russian text.
 

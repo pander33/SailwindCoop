@@ -30,7 +30,7 @@ internal static partial class Program
         Test("Old open dice stakes are refunded without inventing a match", () => TestDiceLegacyEscrow(root));
         Test("Damaged, conflicting and unknown dice storage is refused before the world changes", () => TestDiceDamagedStorage(root));
         Test("Dice history is private to its players and distinct from an unsupported server", () => TestDiceHistoryView(root));
-        Test("Dice history and balances survive transfers in both directions", () => TestDiceTransfers(root));
+        TestOnWindows("Dice history and balances survive transfers in both directions", () => TestDiceTransfers(root));
     }
 
     private static readonly long DiceUtc = 1_790_000_000_000L;

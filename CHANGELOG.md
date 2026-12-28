@@ -16,6 +16,13 @@ Target version **0.20.0**. Host a world from the game or join a Dedicated server
 - Evacuating a connected player from the server panel sends that player to the chosen pier. Other crew members stay aboard.
 - **Server panel, player card:** pick a player to give or take money, give items, move them to a port or to the pier nearest to another player, send a message, or repair, pump out and recover their boat. Every item of the game that has a known start state can be given, and items of mods when everybody online has the same one. Needs the matching server panel.
 - **Version offer on join:** when your SailwindCoop or a mod from the server's list has another version than the server, the join screen shows both versions and offers to match the server, also when yours is newer. You can still join anyway unless a mod is required. An automatic reconnect is not interrupted.
+- Dedicated server on Linux: a second server can no longer open a world that is already running. Before, both wrote to it and could damage the save.
+- **Mod packs outside the game folder** share one co-op profile kept in the game folder: your player identity, avatar, known servers and hosted worlds. A new pack no longer makes you a new player on a server you already played on. A pack that already has its own profile keeps it.
+<!--full-->
+- **Dizzy Mod Synchronizer:** mod versions taken from a server stay in place. The synchronizer puts its own copies back every time you press Play, which brought the version mismatch back after every restart. The mod now restores the server's versions while the game starts. If you choose another version of that mod in the synchronizer, your choice wins.
+- **Restart game now** starts the game with mods again from a mod pack too.
+- The full edition can switch to a test version of a server when the release is published under a tag like `v0.20.0-beta.1`.
+<!--/full-->
 - **Fewer fixed limits:** the server's mod list and the list of players online no longer stop at 64 entries. A host types any number of players from 2 to 250 instead of picking 2, 4, 8 or 16, and **Host this game** no longer stops at 4. A world can be joined with more than 4,096 ships or items and more than 64 purchased houses, and the purchase of any house is shared. This also applies when you continue an existing world, and to Steam friends. A team can hold every player on the server. Not checked in the game yet.
 - The network protocol is now **156**: update the server, the host and all players together.
 - F8 checks for a deck under the last standing position before returning a swimmer to the boat.

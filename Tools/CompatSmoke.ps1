@@ -196,7 +196,7 @@ namespace SailwindCoop.Sync {
  public BoatSync(LinkStub net, LinkStub.ClockStub clock){_net=net;_clock=clock;} private bool ShouldSlaveBoat(ushort id)=>_net.Role==LinkRole.Follower; private bool InWorld()=>true;public int Tracked=>_clientBoats.Count;
  public class PoseSpy { public void Observe(long a,double b,double c){} public void ObserveIdle(long a,double b,double c){} public void Push(long a,Vector3 b,Quaternion c,Vector3 d){} public void Push(long a,float b){} }
  public struct RemotePoseStub { public void Receive(long tick){} }
- public class ClientBoat { public Transform Boat;public PoseSpy Playback=new PoseSpy(),Net=new PoseSpy(),Waves=new PoseSpy();public RemotePoseStub RemotePose;public Vector3 LastRecvPos;public Quaternion LastRecvRot;public long LastRecvTick;public bool HaveRecvPose; }
+ public class ClientBoat { public Transform Boat;public PoseSpy Playback=new PoseSpy(),Net=new PoseSpy(),Waves=new PoseSpy();public RemotePoseStub RemotePose;public Vector3 LastRecvPos;public Quaternion LastRecvRot;public long LastRecvTick;public bool HaveRecvPose;public float StreamRate=1f; }
  private ClientBoat EnsureClientBoat(ushort id,uint netId,Transform boat){ClientBoat c;if(!_clientBoats.TryGetValue(id,out c))_clientBoats[id]=c=new ClientBoat{Boat=boat};return c;}
  private void RestoreClientBoat(ClientBoat c){}
  }
@@ -218,6 +218,8 @@ namespace SailwindCoop.Runtime {
   internal static void Notice(string text)=>throw new Exception(text);
   internal static CoopBehaviour Instance;
   internal LinkStub Net;
+  internal EnvStub Env;
+  internal sealed class EnvStub { internal float LeaderPhysicsRate=1f; }
   internal bool _sessionIsDedicated, IsDedicatedWorldContext, _loadedDedicatedWorldCopy,
     _loadingDedicatedStagedWorld, _dedicatedSlotSaved, _discardDedicatedWorldOnLoadEnd;
   internal DedicatedCargoPilotStub Dedicated;

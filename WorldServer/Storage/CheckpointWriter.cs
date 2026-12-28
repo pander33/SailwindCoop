@@ -296,8 +296,7 @@ namespace SailwindCoop.WorldServer
             var before = ReadHostingFence(_worldDir);
             if (_lockStream != null) return;
             string lockPath = Path.Combine(_worldDir, "world.lock");
-            _lockStream = new FileStream(lockPath, before == null ? FileMode.OpenOrCreate : FileMode.Open,
-                FileAccess.ReadWrite, FileShare.Read);
+            _lockStream = OpenWriterLock(lockPath, before == null ? FileMode.OpenOrCreate : FileMode.Open);
             try
             {
                 var current = ReadHostingFence(_worldDir);
@@ -313,6 +312,12 @@ namespace SailwindCoop.WorldServer
             }
             catch { Dispose(); throw; }
         }
+
+        // Off Windows .NET takes a shared lock for every FileShare except None, so two servers could write one
+        // world. The price there is that other .NET programs cannot read the process id while the world is open.
+        private static FileStream OpenWriterLock(string path, FileMode mode) =>
+            new FileStream(path, mode, FileAccess.ReadWrite,
+                Environment.OSVersion.Platform == PlatformID.Win32NT ? FileShare.Read : FileShare.None);
 
         private void WriteWorldLockMarker()
         {

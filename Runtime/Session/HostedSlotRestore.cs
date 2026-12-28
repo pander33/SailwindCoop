@@ -151,13 +151,13 @@ namespace SailwindCoop.Runtime
             if (HostThisGameTransitionVisible || _loadingDedicatedStagedWorld || GameState.playing) return null;
             var lease = LocalInstanceSlot.ReadActiveOwnerLease();
             int slot = SaveSlots.currentSlot;
-            return lease == null ? null : HostedSlotRestore.TryOpen(BepInEx.Paths.ConfigPath, SaveSlots.GetSlotSavePath(slot), slot, lease.Slot, backupIndex);
+            return lease == null ? null : HostedSlotRestore.TryOpen(CoopPaths.ProfileRoot, SaveSlots.GetSlotSavePath(slot), slot, lease.Slot, backupIndex);
         }
 
         internal void CloseHostedSlotForNewGame()
         {
             var lease = LocalInstanceSlot.ReadActiveOwnerLease();
-            if (lease != null) HostedSlotRestore.AbandonForNewGame(BepInEx.Paths.ConfigPath, SaveSlots.currentSlot, lease.Slot);
+            if (lease != null) HostedSlotRestore.AbandonForNewGame(CoopPaths.ProfileRoot, SaveSlots.currentSlot, lease.Slot);
         }
 
         internal bool TryContinueHostedSlot(HostedSlotRestore restore, bool replaceDiverged, out string error)

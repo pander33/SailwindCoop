@@ -103,7 +103,7 @@ namespace SailwindCoop.Runtime
         }
 
         private static KnownServerStore KnownServers => new KnownServerStore(System.IO.Path.Combine(
-            BepInEx.Paths.ConfigPath, "SailwindCoop",
+            CoopPaths.ProfileRoot, "SailwindCoop",
             LocalInstanceSlot.FormatSlotFileName(KnownServerStore.FileName, LocalInstanceSlot.CurrentSlot)));
 
         private bool CheckServerKey(byte[] key)
@@ -297,7 +297,7 @@ namespace SailwindCoop.Runtime
             _hasSessionLostRealtime = false;
         }
 
-        internal string CoopConfigSubDir => System.IO.Path.Combine(BepInEx.Paths.ConfigPath, "SailwindCoop");
+        internal string CoopConfigSubDir => System.IO.Path.Combine(CoopPaths.ProfileRoot, "SailwindCoop");
 
         public bool CanManageClientProfile =>
             !IsDedicatedActive && !IsBubbleHosting && !LocalInstanceSlot.ActiveResetRequiresRecovery &&

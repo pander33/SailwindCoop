@@ -68,6 +68,10 @@ try {
         dotnet build SailwindCoop.csproj -c Release --nologo
     }
 
+    Invoke-Step 'Build Patcher (Release)' {
+        dotnet build Patcher\SailwindCoop.Patcher.csproj -c Release --nologo
+    }
+
     Invoke-Step 'Build DevConsole (Release)' {
         dotnet build Tools\DevConsole\DevConsole.csproj -c Release --nologo
     }
