@@ -103,8 +103,11 @@ namespace SailwindCoop.Runtime
             if (!ModVersions.IsPlainReleaseVersion(expectedVersion)) return false;
             foreach (Release release in Parse<Release[]>(json) ?? new Release[0])
                 if (release?.Tag != null && !release.Draft &&
-                    release.Tag.StartsWith("v" + expectedVersion + "-", StringComparison.Ordinal))
-                    return TryReadArchive(release, expectedVersion, out archiveUrl, out checksumUrl, out isExactChecksum, out digest);
+                    release.Tag.StartsWith("v" + expectedVersion + "-", StringComparison.Ordinal) &&
+                    TryReadArchive(release, expectedVersion, out archiveUrl, out checksumUrl, out isExactChecksum, out digest))
+                    return true;
+            archiveUrl = checksumUrl = digest = "";
+            isExactChecksum = false;
             return false;
         }
 

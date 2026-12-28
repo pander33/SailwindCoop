@@ -495,7 +495,8 @@ namespace SailwindCoop.Sync
 
             var installed = new List<string>();
             var pendingOps = new List<ModPendingOp>();
-            var overrides = new List<ManagedModOverrides.Prepared>();
+            var installedOverrides = new List<ManagedModOverrides.Prepared>();
+            var pendingOverrides = new List<ManagedModOverrides.Prepared>();
 
             // Keep temporary update backups outside _staging so a Windows-locked lone DLL backup
             // can never poison _staging and break a subsequent download retry in the same session.
@@ -530,7 +531,7 @@ namespace SailwindCoop.Sync
                     string replacePath = Path.GetFullPath(plan.ReplacePath);
                     if (isFolder)
                         PreserveScrambledSeasExports(entry, replacePath, stageSource);
-                    overrides.Add(ManagedModOverrides.TryPrepare(overridesRoot, _plugins, replacePath, targets[i], stageSource, log));
+                    var kept = ManagedModOverrides.TryPrepare(overridesRoot, _plugins, replacePath, targets[i], stageSource, log);
 
                     Directory.CreateDirectory(backupRoot);
                     string backupPath = Path.Combine(backupRoot, "_backup_" + i + "_" + Guid.NewGuid().ToString("N"));
@@ -554,6 +555,7 @@ namespace SailwindCoop.Sync
 
                         TryDeletePath(backupPath);
                         AnyCommitted = true;
+                        installedOverrides.Add(kept);
                         installed.Add(Path.GetFileName(targets[i]));
                     }
                     catch (Exception ex) when ((ex is IOException || ex is UnauthorizedAccessException) && !string.IsNullOrEmpty(pendingRoot))
@@ -596,6 +598,7 @@ namespace SailwindCoop.Sync
                             ReplacePath = replacePath,
                         });
                         deferredNames.Add(Path.GetFileName(targets[i]));
+                        pendingOverrides.Add(kept);
                     }
                     catch
                     {
@@ -616,7 +619,7 @@ namespace SailwindCoop.Sync
 
                 if (pendingOps.Count > 0)
                     ModPendingUpdates.WritePending(pendingRoot, pendingOps);
-                foreach (var prepared in overrides) ManagedModOverrides.TryPublish(prepared, log);
+                foreach (var prepared in pendingOverrides) ManagedModOverrides.TryPublish(prepared, log);
             }
             catch
             {
@@ -630,6 +633,8 @@ namespace SailwindCoop.Sync
             }
             finally
             {
+                // Also after a failure: mods installed before it stay in the plugins folder.
+                foreach (var prepared in installedOverrides) ManagedModOverrides.TryPublish(prepared, log);
                 TryCleanTrashDir(backupRoot);
             }
 

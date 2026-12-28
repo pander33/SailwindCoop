@@ -184,6 +184,15 @@ function Pack([string]$name) {
         $pluginFolder = PublishedPluginFolder $PublishedArchive $unpacked
         $publishedDllHash = (Get-FileHash -LiteralPath (Join-Path $pluginFolder 'SailwindCoop.dll') -Algorithm SHA256).Hash
         Copy-Item (Join-Path $pluginFolder '*') $stage -Recurse -Force
+        $publishedPatcher = Join-Path $unpacked 'BepInEx\patchers\SailwindCoop'
+        if (Test-Path $publishedPatcher) {
+            New-Item -ItemType Directory -Force (Join-Path $archiveStage 'BepInEx\patchers') | Out-Null
+            Copy-Item $publishedPatcher (Join-Path $archiveStage 'BepInEx\patchers') -Recurse
+        }
+        # The type name is plain ASCII in the assembly metadata.
+        elseif ([System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes((Join-Path $pluginFolder 'SailwindCoop.dll'))).Contains('ManagedModOverrides')) {
+            Fail 'the published archive has no BepInEx\patchers\SailwindCoop, which this version needs'
+        }
         Remove-Item $unpacked -Recurse -Force
         $publishedManifest = Get-Content (Join-Path $stage 'manifest.json') -Raw | ConvertFrom-Json
         if ($publishedManifest.version_number -ne $version) { Fail 'published archive version does not match Plugin.Version' }

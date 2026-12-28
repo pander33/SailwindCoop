@@ -20,6 +20,9 @@ namespace SailwindCoop.Runtime
 
         internal static bool OutsideGameFolder => IsOutside(Paths.GameRootPath, Paths.BepInExRootPath);
 
+        /// <summary>Replaced by tests to simulate a folder that cannot be written.</summary>
+        internal static Action<string> ProbeWrite = null;
+
         internal static string Resolve(string gameRoot, string bepInExRoot, string packConfig)
         {
             try
@@ -28,8 +31,11 @@ namespace SailwindCoop.Runtime
                     HasOwnProfile(Path.Combine(packConfig, "SailwindCoop"))) return packConfig;
                 string shared = Path.Combine(Path.Combine(Path.GetFullPath(gameRoot), "BepInEx"), "config");
                 string folder = Path.Combine(shared, "SailwindCoop");
+                // Checked first: one failed write must not start a second character inside the pack.
+                if (HasOwnProfile(folder)) return shared;
                 Directory.CreateDirectory(folder);
                 string probe = Path.Combine(folder, ".write-" + Guid.NewGuid().ToString("N"));
+                ProbeWrite?.Invoke(probe);
                 File.WriteAllText(probe, "");
                 File.Delete(probe);
                 return shared;
@@ -43,7 +49,9 @@ namespace SailwindCoop.Runtime
         {
             if (!Directory.Exists(folder)) return false;
             string worlds = Path.Combine(folder, "embedded-worlds");
+            // After a character reset (SlotCharacterReset) only its archive is left.
             return Directory.GetFiles(folder, "coop_identity*").Length > 0 ||
+                Directory.GetDirectories(folder, ".coop-reset-*").Length > 0 ||
                 Directory.Exists(worlds) && Directory.GetFileSystemEntries(worlds).Length > 0;
         }
 

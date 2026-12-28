@@ -6,7 +6,7 @@ using SailwindCoop.Sync;
 
 internal static partial class Program
 {
-    /// <summary>A Sailwind Mod Synchronizer pack: it restores its DLLs and removes foreign ones on launch.</summary>
+    /// <summary>A Sailwind Mod Synchronizer pack: on launch it restores the DLLs of its mods and removes foreign ones from their folders.</summary>
     private sealed class ManagedPack
     {
         public readonly string Root, Plugins, Overrides, Staged;
@@ -105,6 +105,34 @@ internal static partial class Program
             pack.Launch("v1");
             Assert(pack.Start() == 1 && pack.Has("A"), "enabled again");
         });
+        Test("Every mod of one server update survives the launch, not only the first one", () =>
+        {
+            var pack = new ManagedPack(workRoot);
+            var prepared = new System.Collections.Generic.List<ManagedModOverrides.Prepared>();
+            foreach (string mod in new[] { "One", "Two" })
+            {
+                pack.Put(mod + "/" + mod + ".dll", "v1");
+                string staged = Path.Combine(pack.Root, "staged-" + mod), target = Path.Combine(pack.Plugins, mod);
+                Directory.CreateDirectory(staged);
+                File.WriteAllText(Path.Combine(staged, mod + ".dll"), "server" + mod);
+                prepared.Add(ManagedModOverrides.Prepare(pack.Overrides, pack.Plugins, target, target, staged));
+            }
+            foreach (var one in prepared) ManagedModOverrides.Publish(one);
+            Assert(pack.Start() == 2 && pack.Get("One/One.dll") == "serverOne" && pack.Get("Two/Two.dll") == "serverTwo", "both mods must be restored");
+        });
+        Test("A disabled mod stays disabled when the server ships its DLL under another path", () =>
+        {
+            var pack = new ManagedPack(workRoot);
+            pack.Put("Lone.dll", "v1");
+            Directory.CreateDirectory(pack.Staged);
+            File.WriteAllText(Path.Combine(pack.Staged, "Lone.dll"), "server");
+            string loose = Path.Combine(pack.Plugins, "Lone.dll");
+            ManagedModOverrides.Publish(ManagedModOverrides.Prepare(pack.Overrides, pack.Plugins, loose, Path.Combine(pack.Plugins, "Lone"), pack.Staged));
+            File.Delete(loose);
+            Assert(pack.Start() == 0 && pack.Get("Lone/Lone.dll") == null, "must not be revived");
+            pack.Put("Lone.dll", "v1");
+            Assert(pack.Start() == 1 && pack.Get("Lone/Lone.dll") == "server" && pack.Get("Lone.dll") == null, "enabled again");
+        });
         Test("A damaged kept file leaves the mod manager's files untouched", () =>
         {
             var pack = new ManagedPack(workRoot);
@@ -128,6 +156,21 @@ internal static partial class Program
             File.Delete(Path.Combine(config, "SailwindCoop", "coop_identity.key"));
             Directory.CreateDirectory(Path.Combine(config, "SailwindCoop", "embedded-worlds", "world"));
             Assert(CoopPaths.Resolve(game, pack, config) == config, "hosted worlds must stay reachable");
+            Directory.Delete(Path.Combine(config, "SailwindCoop", "embedded-worlds"), true);
+            Directory.CreateDirectory(Path.Combine(config, "SailwindCoop", ".coop-reset-0"));
+            Assert(CoopPaths.Resolve(game, pack, config) == config, "a reset character must not turn into the shared one");
+            Directory.Delete(Path.Combine(config, "SailwindCoop", ".coop-reset-0"));
+            string key = Path.Combine(own, "SailwindCoop", "coop_identity.key");
+            File.WriteAllText(key, "shared");
+            // A folder that cannot be written right now must not start a second character in the pack.
+            CoopPaths.ProbeWrite = _ => throw new IOException("locked");
+            try
+            {
+                Assert(CoopPaths.Resolve(game, pack, config) == own, "a write failure must not split the profile");
+                File.Delete(key);
+                Assert(CoopPaths.Resolve(game, pack, config) == config, "a read-only game folder without a profile falls back to the pack");
+            }
+            finally { CoopPaths.ProbeWrite = null; }
         });
         Test("A version published only as a pre-release is found by its plain number", () =>
         {
@@ -136,6 +179,9 @@ internal static partial class Program
             string list = "[" + string.Join(",", Entry("v0.20.0-beta.3", "true"), Entry("v0.20.0-beta.2", "false"), Entry("v0.20.0-beta.1", "false"), Entry("v0.14.5", "false")) + "]";
             Assert(UpdateVersionCheck.TryParsePreReleaseArchive(list, "0.20.0", out string url, out _, out _, out _) &&
                    url.Contains("/v0.20.0-beta.2/"), "expected the newest published pre-release, got " + url);
+            string noClient = "[{\"tag_name\":\"v0.20.0-beta.4\",\"draft\":false,\"assets\":[]}," + list.Substring(1);
+            Assert(UpdateVersionCheck.TryParsePreReleaseArchive(noClient, "0.20.0", out url, out _, out _, out _) &&
+                   url.Contains("/v0.20.0-beta.2/"), "a pre-release without a client archive must be skipped, got " + url);
             Assert(!UpdateVersionCheck.TryParsePreReleaseArchive(list, "0.20", out _, out _, out _, out _) &&
                    !UpdateVersionCheck.TryParsePreReleaseArchive(list, "0.14.5", out _, out _, out _, out _) &&
                    !UpdateVersionCheck.TryParsePreReleaseArchive("{}", "0.20.0", out _, out _, out _, out _), "unrelated versions");

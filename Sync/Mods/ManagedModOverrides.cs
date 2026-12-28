@@ -22,6 +22,9 @@ namespace SailwindCoop.Sync
         private const string Absent = "-";
         private const string Marker = ".coop-";
 
+        // A self-update is prepared on a worker thread while the game thread may install mods.
+        private static readonly object IndexGate = new object();
+
         private sealed class Row
         {
             public string Path;     // relative to the plugins folder, with '/'
@@ -133,6 +136,11 @@ namespace SailwindCoop.Sync
         internal static void Publish(Prepared prepared)
         {
             if (prepared == null) return;
+            lock (IndexGate) PublishLocked(prepared);
+        }
+
+        private static void PublishLocked(Prepared prepared)
+        {
             List<Group> groups = Read(prepared.Root);
             groups.RemoveAll(g => Overlaps(g, prepared.Target, prepared.Replace));
             // The server and the manager agree on the version: there is nothing to keep.
@@ -154,7 +162,7 @@ namespace SailwindCoop.Sync
         internal static int Apply(string root, string pluginsRoot, Action<string> log)
         {
             List<Group> groups = Read(root);
-            if (groups.Count == 0) return 0;
+            if (groups.Count == 0) { Prune(root, groups); return 0; }
             string plugins = Full(pluginsRoot);
             var kept = new List<Group>();
             int restored = 0;
@@ -163,13 +171,16 @@ namespace SailwindCoop.Sync
                 try
                 {
                     var current = new string[group.Rows.Count];
-                    bool changed = false, disabled = false, reverted = false;
+                    bool changed = false, disabled = false, reverted = false, packaged = false, present = false;
                     for (int i = 0; i < current.Length; i++)
                     {
                         Row row = group.Rows[i];
                         current[i] = HashOf(Resolve(plugins, row.Path));
                         if (current[i] == row.Original && row.Original != row.Wanted) reverted = true;
-                        if (!IsDll(row.Path) || current[i] == row.Original || current[i] == row.Wanted) continue;
+                        if (!IsDll(row.Path)) continue;
+                        packaged |= row.Original != Absent;
+                        present |= current[i] != Absent;
+                        if (current[i] == row.Original || current[i] == row.Wanted) continue;
                         if (current[i] == Absent) disabled = true;
                         else changed = true;
                     }
@@ -179,7 +190,8 @@ namespace SailwindCoop.Sync
                         continue;
                     }
                     kept.Add(group);
-                    if (disabled || !reverted) continue;
+                    // The server may ship the DLL under another path, so no single missing file shows this case.
+                    if (disabled || packaged && !present || !reverted) continue;
 
                     foreach (Row row in group.Rows)
                         if (row.Wanted != Absent && HashOf(Path.Combine(Path.Combine(root, "files"), row.Wanted)) != row.Wanted)
@@ -212,6 +224,7 @@ namespace SailwindCoop.Sync
                 }
             }
             if (kept.Count != groups.Count) Write(root, kept);
+            Prune(root, kept);
             return restored;
         }
 
@@ -244,15 +257,11 @@ namespace SailwindCoop.Sync
             Directory.CreateDirectory(root);
             string index = Path.Combine(root, IndexName);
             var lines = new List<string> { Header };
-            var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (Group group in groups)
             {
                 lines.Add("MOD\t" + group.Target + "\t" + group.Replace);
                 foreach (Row row in group.Rows)
-                {
                     lines.Add("FILE\t" + row.Path + "\t" + row.Original + "\t" + row.Wanted);
-                    used.Add(row.Wanted);
-                }
             }
             string temp = index + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
@@ -262,12 +271,19 @@ namespace SailwindCoop.Sync
                 else File.Move(temp, index);
             }
             finally { if (File.Exists(temp)) File.Delete(temp); }
+        }
 
+        // Only at game start: later, files of updates that are prepared but not published yet are stored here too.
+        private static void Prune(string root, List<Group> groups)
+        {
             string files = Path.Combine(root, "files");
             if (!Directory.Exists(files)) return;
+            var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Group group in groups)
+                foreach (Row row in group.Rows) used.Add(row.Wanted);
             foreach (string file in Directory.GetFiles(files))
                 if (!used.Contains(Path.GetFileName(file)))
-                    try { File.Delete(file); } catch (Exception) { /* Removed by a later write. */ }
+                    try { File.Delete(file); } catch (Exception) { /* Removed at a later start. */ }
         }
 
         private static string[] FilesOf(string path)
