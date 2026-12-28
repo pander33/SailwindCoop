@@ -113,6 +113,22 @@ namespace SailwindCoop.WorldServer
             => _onlineSessionByPlayerId.TryGetValue(player.PlayerId, out uint id) && _sessionsById.TryGetValue(id, out WorldClientSession session) &&
                session?.Stage == PeerJoinStage.Playing ? session : null;
 
+        // The panel places physical cargo beside a character or relocates their body.
+        // Neither operation can consume a mid-flight or staging pose as a landing.
+        // Wallet, notices, the player's own controls and completed receipts are independent.
+        private string PanelPlacementBlock(WorldClientSession session)
+        {
+            if (session == null) return null;
+            // The panel evacuation itself keeps its landing fence until an accepted
+            // destination pose; the direct teleport has already proved its anchor
+            // and filters early poses only for its existing short timeout.
+            if (session.AdminDirectTeleportPending || session.AdminDeckTravelFence || session.AwaitingPanelLanding ||
+                (session.AwaitingAdminDirectLanding && CurrentLogicMs() < session.AdminDirectLandingUntil))
+                return "waitForAdminTeleportFirst";
+            if (session.AdminBodyFlight != null) return "returnFromAdminFlightFirst";
+            return FreeBodySupportHeld(session) ? "waitForAdminLandingFirst" : null;
+        }
+
         private Row PlayerGrant(Row req, PlayerRecord player, string mode)
         {
             Row target = SubObj(req, "target");
@@ -135,7 +151,8 @@ namespace SailwindCoop.WorldServer
                 if (!Database.IsDurableCommandWorld || (Database.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) != 0) blocked.Add("world");
                 else if (!AdminSpawnLedger.HasRoom(Database, AdminSpawnLedger.Read(Database))) blocked.Add("history");
                 if (IsPaused) blocked.Add("paused");
-                if (session?.AdminBodyFlight != null) blocked.Add("returnFromAdminFlightFirst");
+                string placementBlock = PanelPlacementBlock(session);
+                if (placementBlock != null) blocked.Add(placementBlock);
                 bool owned = TryAdminSpawnOwnership(player, requested, out Guid owner, out Guid crew, out ItemAccessMode access);
                 if (!owned) blocked.Add("noCrew");
 
@@ -151,13 +168,13 @@ namespace SailwindCoop.WorldServer
                     }
                     else if (count > entry.MaxCount) blocked.Add("tooMany");
 
-                    if (!TryAdminSpawnAnchor(session, out _, out vessel, out anchor, out string where))
+                    if (placementBlock == null && !TryAdminSpawnAnchor(session, out _, out vessel, out anchor, out string where))
                     {
                         // A paused world has its own code; its positions are always out of date.
                         if (where == ShoreSpawnReason) blocked.Add("farFromPort");
                         else if (!IsPaused) blocked.Add("position");
                     }
-                    else if (entry != null)
+                    else if (placementBlock == null && entry != null)
                     {
                         Guid deck = vessel?.VesselId ?? Guid.Empty;
                         places = AdminSpawnLayout.Find(anchor, vessel != null, count, entry.Footprint,
@@ -192,7 +209,7 @@ namespace SailwindCoop.WorldServer
                         ["label"] = label,
                         ["count"] = count,
                         ["owner"] = ownerName,
-                        ["place"] = vessel != null ? "deck" : "shore",
+                        ["place"] = places == null ? "unavailable" : vessel != null ? "deck" : "shore",
                         ["boat"] = vessel == null ? "" : !string.IsNullOrWhiteSpace(vessel.CustomName) ? vessel.CustomName : VesselCatalog.DescribeHull(vessel.PrefabIndex),
                         ["blocked"] = blocked.ToArray(),
                         ["reason"] = reason,

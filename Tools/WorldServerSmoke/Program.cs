@@ -942,6 +942,8 @@ internal static partial class Program
             Test("Player card mod items in the catalog", () => TestSharedModItems(tempRoot));
             Test("Player card places for items", TestAdminSpawnLayout);
             Test("Player card grant and receipt", () => TestPlayerGrant(tempRoot));
+            Test("Player card movement interlock", () => TestPlayerCardMovementInterlock(tempRoot));
+            Test("Player card landing interlock", () => TestPlayerCardLandingInterlock(tempRoot));
             Test("Player card grant blocked and on deck", () => TestPlayerGrantBlocked(tempRoot));
             Test("Player card grant after a crash", () => TestPlayerGrantRestart(tempRoot));
             Test("Player card item catalog", () => TestPlayerItemCatalog(tempRoot));
@@ -961,6 +963,7 @@ internal static partial class Program
             Test("Panel Workbench typed local RPC, previews, receipts, restart and offline refusal", () => TestPanelWorkbench(tempRoot));
             Test("Panel Workbench preview expiry, bounded rotation and old-run receipt isolation", () => TestPanelWorkbenchRotation(tempRoot));
             Test("Panel Workbench calendar explicit ABA fences offline freight deadline", () => TestPanelWorkbenchCalendarAba(tempRoot));
+            Test("Panel Workbench and signed game calendar stale previews", () => TestPanelGameCalendarSharedPreview(tempRoot));
             Test("Panel Workbench LAB proof drift rejected before queued apply", () => TestPanelWorkbenchLabDrift(tempRoot));
             Test("Panel Workbench V2 exact inspection targets and redacted current state", () => TestPanelWorkbenchV2Inspect(tempRoot));
             Test("Panel Workbench V2 notice exact audience and technical receipt only", () => TestPanelWorkbenchV2Notice(tempRoot));
