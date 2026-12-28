@@ -599,9 +599,16 @@ Details:
 <!--full-->
 - Missing mods and safely updatable differing mods can be downloaded; a differing mod that cannot
   be updated in place is reported as `(update it yourself)`.
+- With **Dizzy Mod Synchronizer**, versions downloaded from a server survive the next **Play**. The
+  synchronizer first puts its own version back, then the mod restores the server's one while the
+  game starts. To go back to your own version, pick another version of that mod in the
+  synchronizer, or delete `BepInEx/cache/SailwindCoop/modsync-overrides` in the pack.
 - A downloaded folder contains `.coop-installed.json`, which lists what was installed and from
   which server. Delete the folder to remove the mod.
 <!--/full-->
+- When a mod pack lives outside the game folder, the co-op profile (player identity, avatar, known
+  servers and hosted worlds) is kept in `BepInEx/config` of the game folder and shared by all such
+  packs. A pack that already had its own profile keeps using it.
 - `ModSyncExclude` does not override server requirements. It lists optional plugins to skip when comparing mods<!--full--> or
   offering them to other players<!--/full-->. By default it holds the XUnity translator, and `SailwindCoop` also
   automatically skips `BuiltInExcludes` (`HelmVR`, `DropSafety`, `EasySweeper`, `ReceiptAlert`,

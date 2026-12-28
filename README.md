@@ -123,6 +123,12 @@ Manual install of the full edition:
 **Updating:** extract the new archive the same way. Saves and configs are not touched. To keep a
 BepInEx you already have, copy only the `BepInEx/plugins/SailwindCoop` folder from the archive.
 
+**Dizzy Mod Synchronizer:** add the full edition ZIP to your pack with **Import Mod DLL/ZIP**, or
+add this repository. Its catalog also lists a different mod named **SailwindCoop**
+(`DiamondMiner99/sailwind-coop`). The two cannot play together and use the same folder, so keep
+only one of them in a pack. Start the game with the synchronizer's **Play** button: after a
+vanilla start the mods are off and there is no **Co-op** button.
+
 Do not mix a manual install with a mod manager profile.
 <!--/full-->
 <!--thunderstore:
