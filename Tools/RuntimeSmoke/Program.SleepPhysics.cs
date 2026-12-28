@@ -13,6 +13,19 @@ internal static partial class Program
         Test("Sun rate times the physics rate always equals the server clock rate", TestSleepSunRate);
         Test("Sleep physics is wired before pause, released on teardown and never sets native sleep flags", VerifySleepPhysicsWiring);
         Test("Groundings and strong impacts wake a sleeping crew", VerifySleepHullAlarms);
+        Test("A player counts as away only after twenty minutes without input", TestSleepAfkThreshold);
+    }
+
+    private static void TestSleepAfkThreshold()
+    {
+        Assert(!SharedSleepTiming.IsAfk(0f) && !SharedSleepTiming.IsAfk(120f) && !SharedSleepTiming.IsAfk(19f * 60f + 59f),
+            "a player idle for under twenty minutes must still be waited for");
+        Assert(SharedSleepTiming.IsAfk(20f * 60f) && SharedSleepTiming.IsAfk(86400f), "twenty idle minutes must not block the crew");
+
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var away = plugin.MainModule.Types.Single(t => t.Name == "SleepSync").Methods.Single(m => m.Name == "get_IsLocalAfk");
+        Assert(away.Body.Instructions.Any(i => i.Operand is MethodReference r && r.Name == "IsAfk"),
+            "the presence flag must follow the tested rule");
     }
 
     private static void TestSleepPhysicsScale()
