@@ -1,0 +1,280 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Collections.Generic;
+using SailwindCoop.Net;
+using LiteNetLib;
+using UnityEngine;
+using Row=System.Collections.Generic.Dictionary<string,object>;
+
+namespace SailwindCoop.WorldServer
+{
+    internal sealed class AdminPlayerMovePrepared
+    {
+        internal AdminRosterPreview Preview=new AdminRosterPreview();
+        internal AdminPlayerMoveTarget Target;
+        internal AdminPlayerVesselMoveFacts Facts;
+        internal Row Reply;
+        internal Guid Operation;
+    }
+
+    public sealed partial class WorldServerHost
+    {
+        private bool MoveCandidate(PlayerRecord p,VesselRecord v) =>
+            v!=null&&!v.IsStored&&(EconomyEngine.SupportsVessel(Database,p,v,out _)||
+                v.OriginalOwnerPlayerId==p.PlayerId||v.OwnerCrewId!=Guid.Empty&&v.OwnerCrewId==p.CrewId);
+
+        private AdminRosterPage<AdminVesselCard> AdminPlayerMoveVessels(Guid player,int offset,int limit)
+        {
+            if(!Database.Players.TryGetValue(player,out var p))return new AdminRosterPage<AdminVesselCard>{Offset=offset,Total=0,Rows=Array.Empty<AdminVesselCard>()};
+            var list=Database.Vessels.Values.Where(v=>MoveCandidate(p,v)).OrderBy(v=>v.BoatIndex).ToArray();
+            return new AdminRosterPage<AdminVesselCard>{Offset=offset,Total=list.Length,Rows=list.Skip(offset).Take(limit).Select(RosterCard).ToArray()};
+        }
+
+        private bool MoveParticipantReady(WorldClientSession s,VesselRecord ship)
+        {
+            // These are current transport/physical integrity checks for the selected participant,
+            // not permission/eligibility restrictions on ordinary movement.
+            if(!SupportTargetLive(s)||!SupportFreshPose(s)||PanelPlacementBlock(s)!=null||
+                s.PendingTeleportGuardUntilMs>CurrentLogicMs()||s.NativeRescue?.HoldingWallet==true||
+                s.NativeRescue?.WaitingForShore==true||s.BeltWithdrawal!=null||s.PendingWalletDeltas.Count!=0||
+                s.DrainingWallet||s.PendingCaulkOperation!=0||s.StagedLeaderFreightHand.Item!=0||
+                (s.PreparedNativeShelfQuote!=null&&s.PreparedNativeShelfQuote.ExpiresAtLogicMs>=CurrentLogicMs())||
+                HasUnsettledBodyHand(s.PlayerId)||PendingTradeTouchesPlayer(s.PlayerId)||
+                _handOffers.Values.Any(o=>(o.Payer==s||o.Payee==s)&&!o.Used&&!o.Withdrawn)||
+                _nativeSocketTickets.Values.Any(t=>t.Player==s.PlayerId)||_nativeWallTickets.Values.Any(t=>t.Player==s.PlayerId)||
+                _nativeRescueIntents.HasActive(s.PlayerId,Database.WorldEpoch,CurrentLogicMs())||
+                _durableRescueTickets.HasActive(s.PlayerId,Database.WorldEpoch,CurrentLogicMs())||
+                _shipyardQuotes.HasActive(s.PlayerId,Database.WorldEpoch,CurrentLogicMs()))return false;
+            if(ship!=null)return TryDeckAnchor(s,out var v,out _)&&v.VesselId==ship.VesselId;
+            return s.AboardBoatIndex==0&&s.MirrorPoseVessel==Guid.Empty;
+        }
+
+        internal AdminPlayerMovePrepared PrepareAdminPlayerMove(AdminPlayerMoveTarget input,Guid op)
+        {
+            var p=new AdminPlayerMovePrepared{Operation=op};
+            AdminPlayerMovePrepared Block(string why){p.Preview.Blocked=new[]{RosterText(why,80)};return p;}
+            if(op==Guid.Empty||input==null)return Block("Invalid operation.");
+            try{p.Target=AdminPlayerMoveWire.Decode(AdminPlayerMoveWire.Encode(input));}
+            catch(InvalidDataException e){return Block(e.Message);}
+            var t=p.Target;
+            if(IsDraining||PreparingStop||RequiresStorageRecovery||IsPaused||!Database.IsDurableCommandWorld||
+                (Database.RequiredDurableFeatures&DurableWorldFeatures.AtomicIntentV1)!=0||
+                Database.RequiresNativeLampSockets||!RosterReceiptRoom())
+                return Block("World or durable storage unavailable.");
+            if(!Database.Players.TryGetValue(t.PlayerId,out var selected)||!selected.HasCompletedInitialSpawn||
+                selected.IsSleeping||!Database.Vessels.TryGetValue(t.VesselId,out var v)||v.Generation!=t.Generation||
+                !MoveCandidate(selected,v)||v.IsStored||v.Generation==uint.MaxValue||!IsFinite(v.WaterLevel)||v.WaterLevel>=.99f)
+                return Block("Player or current hull unavailable, changed, or requires recovery.");
+            bool stays=EconomyEngine.SupportsVessel(Database,selected,v,out bool conflicting);
+            if(conflicting||(!stays&&(selected.SupportKind!=SupportAnchorKind.Shore||
+                selected.SupportVesselId!=Guid.Empty||selected.SupportBoatIndex!=0)))
+                return Block("Select the player's exact current ship.");
+            if(PendingTradeTouchesPlayer(selected.PlayerId))return Block("Player trade is pending.");
+
+            PortCatalogEntry port;
+            int portId=t.Port;
+            if(t.NearPlayerId!=Guid.Empty)
+            {
+                if(!Database.Players.TryGetValue(t.NearPlayerId,out var near)||!TryPlayerRealPos(Database,this,near,out var nearPos))
+                    return Block("Destination player position unavailable.");
+                var ports=Ports.GetAllPorts().Where(x=>Ports.HasSurveyedAnchorage(x.PortIndex)).
+                    OrderBy(x=>(new Vector3(x.X,0,x.Z)-new Vector3(nearPos.x,0,nearPos.z)).sqrMagnitude).ThenBy(x=>x.PortIndex).ToArray();
+                if(ports.Length==0)return Block("No surveyed anchorage.");
+                portId=ports[0].PortIndex;
+            }
+            if(portId<0||portId>short.MaxValue||!Ports.TryGetPort(portId,out port)||!Ports.HasSurveyedAnchorage(portId))
+                return Block("Select a surveyed harbour.");
+            var shore=ResolvePortPierDropPos(Ports,port);
+            if(!IsFinite(shore))return Block("Shore position unavailable.");
+            var preview=VesselAdmin(Database,this,new Row{["mode"]="preview",["action"]="recover",["id"]=v.VesselId.ToString("N"),["port"]=portId},
+                previewRidersMayTravel:true);
+            var blocked=RosterBlockers(preview);if(blocked.Length!=0)return Block(string.Join(", ",blocked));
+            float Number(string k)=>Convert.ToSingle(preview[k],System.Globalization.CultureInfo.InvariantCulture);
+            var berth=new Vector3(Number("berthX"),Number("berthY"),Number("berthZ"));
+            var riders=new List<PlayerRecord>();
+            foreach(var q in Database.Players.Values)
+            {
+                if(EconomyEngine.SupportsVessel(Database,q,v,out bool conflict))
+                {
+                    if(q.SupportVesselId!=v.VesselId||q.SupportBoatIndex!=v.BoatIndex||!q.HasCompletedInitialSpawn||
+                        q.IsSleeping||!IsFinite(q.SupportPos)||!IsFinite(q.SupportRot)||q.SupportPos.sqrMagnitude>=10000f)
+                        return Block("Invalid passenger support.");
+                    riders.Add(q);
+                }
+                else if(conflict)return Block("Conflicting passenger support.");
+            }
+            riders.Sort((a,b)=>a.PlayerId.CompareTo(b.PlayerId));
+            var involved=riders.Concat(stays?Array.Empty<PlayerRecord>():new[]{selected}).ToArray();
+            foreach(var q in involved)
+            {
+                if(PendingTradeTouchesPlayer(q.PlayerId))return Block("Passenger trade is pending.");
+                var sessions=RosterSessions(q.PlayerId);
+                if(sessions.Length>0&&(sessions.Length!=1||!MoveParticipantReady(sessions[0],riders.Contains(q)?v:null)))
+                    return Block("Player or passenger is not yet settled; refresh.");
+            }
+            // Runtime aboard and canonical passengers must describe the same set, including
+            // any preplaying session. Never move a connected player accidentally.
+            if(!_offlineMaintenanceMode&&_sessionsById.Values.Any(s=>s.AboardBoatIndex==v.BoatIndex&&!riders.Any(q=>q.PlayerId==s.PlayerId)))
+                return Block("Passenger membership changed.");
+            if(involved.Any(q=>RosterSessions(q.PlayerId).Length!=0)||v.SimState==VesselSimState.Simulated)
+                return Block("Live ship relocation staging is not available yet.");
+            if(v.SimState==VesselSimState.Simulated)
+            {
+                if(!Clusterer.CurrentBubbles.TryGetValue(v.AssignedBubbleId,out var bubble)||
+                    !_sessionsByNetId.TryGetValue(bubble.LeaderNetId,out var leader)||
+                    !StableDeckLeader(leader,bubble.BubbleId)||!FreshDeckMotion(v,leader))
+                    return Block("Current ship authority is not settled.");
+            }
+            else if(riders.Any(q=>RosterSessions(q.PlayerId).Length!=0))
+                return Block("Current deck authority unavailable.");
+            // The common recovery preview has already checked berth, cargo graph,
+            // pending trade, handover, dice, native fixtures and every mooring dependency.
+            var f=new AdminPlayerVesselMoveFacts{Operation=op,Selected=t.PlayerId,Vessel=v.VesselId,Boat=v.BoatIndex,Generation=v.Generation,
+                Port=(short)portId,Scene=port.Region==1?"Emerald":port.Region==2?"Aestrin":"AlAnkh",
+                Shore=shore,Berth=berth,Rotation=Quaternion.identity,Riders=riders.Select(q=>q.PlayerId).ToArray()};
+            f.Fingerprint=ComputeSha256Fingerprint(new Row{["world"]=Database.WorldId,["epoch"]=Database.WorldEpoch,["action"]=AdminPlayerMoveWire.Action,
+                ["selected"]=t.PlayerId.ToString("N"),["ship"]=v.VesselId.ToString("N"),["near"]=t.NearPlayerId.ToString("N"),["vesselPlan"]=Field(preview,"fingerprint"),
+                ["shore"]=new[]{shore.x,shore.y,shore.z},["participants"]=involved.Select(q=>q.PlayerId.ToString("N")+"/"+RosterPlayerFence(q)+"/"+RosterSessionFence(q.PlayerId)).ToArray()});
+            p.Facts=f;
+            var names=riders.Select(q=>RosterText(q.Name,40)+(RosterSessions(q.PlayerId).Length==0?" (offline)":"")).ToArray();
+            p.Preview.Impact="Move "+RosterText(selected.Name,40)+" and vessel #"+v.BoatIndex+" "+RosterText(v.CustomName,40)+
+                "\nOwner "+RosterText(Database.Players.TryGetValue(v.OriginalOwnerPlayerId,out var owner)?owner.Name:"",40)+
+                "\nPort "+portId+" "+RosterText(port.Name,40)+"\n"+(stays?"Selected player stays aboard.":"Selected player lands ashore.")+
+                "\nPassengers "+names.Length+": "+string.Join(", ",names.Take(2))+(names.Length>2?" (and others)":"")+
+                "\nCargo "+SimpleJson.GetInt(preview,"items",0)+", foreign "+SimpleJson.GetInt(preview,"foreign",0)+", missions "+SimpleJson.GetInt(preview,"missions",0)+
+                "\nMoorings in/out "+SimpleJson.GetInt(preview,"incomingMoorings",0)+"/"+SimpleJson.GetInt(preview,"outgoingMoorings",0)+" will detach. Ship anchored at destination."+
+                "\nOwner, crew, damage, water and cargo unchanged.";
+            p.Preview.Impact=RosterText(p.Preview.Impact,512);
+            p.Reply=new Row{["world"]=Database.WorldId,["player"]=PlayerRow(Database,this,selected,RosterSessions(selected.PlayerId).Length!=0),["vessel"]=preview["vessel"],
+                ["vesselId"]=v.VesselId.ToString("N"),["generation"]=v.Generation,["portId"]=portId,["portName"]=port.Name,
+                ["passengers"]=names,["items"]=preview["items"],["foreign"]=preview["foreign"],["missions"]=preview["missions"],
+                ["incomingMoorings"]=preview["incomingMoorings"],["outgoingMoorings"]=preview["outgoingMoorings"],["stayAboard"]=stays,
+                ["online"]=RosterSessions(selected.PlayerId).Length!=0,["blocked"]=Array.Empty<string>(),["fingerprint"]=f.Fingerprint,["impact"]=p.Preview.Impact};
+            return p;
+        }
+
+        internal AdminRosterResult ApplyAdminPlayerMove(AdminPlayerMovePrepared p)
+        {
+            AdminRosterResult Fail(string why)=>new AdminRosterResult{Error=why};
+            if(p?.Facts==null||p.Preview.Blocked.Length!=0)return Fail("blocked preview");
+            string key=p.Operation.ToString("N"),prior=EconomyEngine.FindAdminReceipt(Database,key);
+            if(prior!=null)return prior==p.Facts.Fingerprint?new AdminRosterResult{Applied=true,Message="Committed."}:Fail("Operation conflict.");
+            var current=PrepareAdminPlayerMove(p.Target,p.Operation);
+            if(current.Facts?.Fingerprint!=p.Facts.Fingerprint)return Fail("Player, passengers or vessel changed.");
+            lock(Economy.TxSyncRoot)
+            {
+                if(WriteAndPruneCheckpoint(adminBaseline:true)==null)return Fail("checkpoint failed");
+                current=PrepareAdminPlayerMove(p.Target,p.Operation);
+                if(current.Facts?.Fingerprint!=p.Facts.Fingerprint)return Fail("Dependencies changed.");
+                Checkpoints.FenceOptionalFeature(Database,AdminPlayerVesselMoveFacts.Features);
+                if(!Wal.CanWriteDurableFeature(AdminPlayerVesselMoveFacts.Features)||
+                    !Economy.CommitAdminPlayerVesselMove(current.Facts,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
+                    return Fail("Durable relocation unavailable.");
+            }
+            var f=current.Facts;var vessel=Database.Vessels[f.Vessel];
+            // Project only committed facts; an uncertain result is never replayed as a new move.
+            try
+            {
+                if(Ports.TryGetPort(f.Port,out var port))
+                {
+                    var placement=new RecoveryShorePlacement(port,f.Shore);
+                    long now=CurrentLogicMs();
+                    var manifest=BuildVesselManifest(vessel);
+                    InvalidateRecoveredVesselRuntime(vessel,now);
+                    foreach(var s in _sessionsById.Values.ToArray())
+                    {
+                        if(s.Stage!=PeerJoinStage.Playing&&s.Stage!=PeerJoinStage.WaitingCatchUpAck)continue;
+                        bool rider=f.Riders.Contains(s.PlayerId);
+                        if(rider)ApplyPlayerAboardVesselTeleport(Database.Players[s.PlayerId],s,vessel,placement,vessel.RealPos,now);
+                        bool shore=!rider&&s.PlayerId==f.Selected;
+                        if(shore)
+                        {
+                            ApplyPlayerShoreRecovery(Database.Players[s.PlayerId],s,port,f.Shore,now);s.AwaitingPanelLanding=true;
+                            _transport.SendToPeer(s.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,
+                                new VesselLifecycleStateMsg{Kind=VesselLifecycleStateMsg.KindRecoveredVesselTeleport,Succeeded=true,
+                                    PoseEpoch=s.PlayerPoseEpoch,DestinationPortIndex=f.Port,RealPos=f.Shore});
+                        }
+                        _transport.SendToPeer(s.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,
+                            new VesselLifecycleStateMsg{Kind=VesselLifecycleStateMsg.KindRecoveredVesselTeleport,Succeeded=true,
+                                PoseEpoch=rider?s.PlayerPoseEpoch:0,RecoveryFlags=rider?VesselLifecycleStateMsg.RecoveryFlagStayAboard:(byte)0,
+                                DestinationPortIndex=f.Port,BoatIndex=vessel.BoatIndex,VesselId=vessel.VesselId,RealPos=vessel.RealPos,
+                                Rot=vessel.Rot,OwnerCrewId=vessel.OwnerCrewId,Manifest=manifest});
+                    }
+                    StepClustering(now,true);BroadcastCrewRosterToAllPlaying();PublishVesselLifecycleEvent("recovered",vessel);
+                }
+            }
+            catch(Exception e){EmitLog("[Admin move] Committed relocation needs projection recovery: "+e.Message);}
+            return new AdminRosterResult{Applied=true,Message="Committed; runtime arrival follows."};
+        }
+
+
+        private Row PlayerMoveRpc(Row req,string mode)
+        {
+            if(!Guid.TryParse(Field(req,"id"),out var player)||player==Guid.Empty||
+                !Database.Players.TryGetValue(player,out var profile))return AdminError("invalid");
+            if(mode=="move.vessels")
+            {
+                var rows=Database.Vessels.Values.Where(v=>MoveCandidate(profile,v)).OrderBy(v=>v.BoatIndex).Select(v=>new Row
+                {
+                    ["id"]=v.VesselId.ToString("N"),["boat"]=v.BoatIndex,["generation"]=v.Generation,
+                    ["name"]=v.CustomName??"",["hull"]=VesselCatalog.DescribeHull(v.PrefabIndex),
+                    ["owner"]=Database.Players.TryGetValue(v.OriginalOwnerPlayerId,out var owner)?owner.Name:"",
+                    ["ownerId"]=v.OriginalOwnerPlayerId.ToString("N"),["crew"]=RosterCrewName(v.OwnerCrewId),
+                    ["crewId"]=v.OwnerCrewId.ToString("N"),
+                    ["current"]=EconomyEngine.SupportsVessel(Database,profile,v,out _),
+                    ["blocked"]=Array.Empty<string>(),
+                }).ToArray();
+                return new Row{["world"]=Database.WorldId,["rows"]=rows,["total"]=rows.Length};
+            }
+            if(mode!="preview"&&mode!="apply")return AdminError("invalid");
+            var target=SubObj(req,"target");
+            if(target==null||!Guid.TryParse(Field(target,"vesselId"),out var vessel)||
+                !target.TryGetValue("generation",out var raw)||raw==null||raw is bool||raw is string)return AdminError("invalid");
+            double n;
+            try{n=Convert.ToDouble(raw,System.Globalization.CultureInfo.InvariantCulture);}
+            catch(Exception e)when(e is InvalidCastException||e is FormatException||e is OverflowException){return AdminError("invalid");}
+            if(double.IsNaN(n)||n!=Math.Floor(n)||n<=0||n>uint.MaxValue)return AdminError("invalid");
+            int port=-1;
+            if(target.ContainsKey("portId")&&!WholeNumber(target,"portId",out port))return AdminError("invalid");
+            Guid near=Guid.Empty;
+            if(Field(target,"nearPlayerId").Length!=0&&!Guid.TryParse(Field(target,"nearPlayerId"),out near))return AdminError("invalid");
+            Guid op=Guid.NewGuid();
+            if(mode=="apply"&&!Guid.TryParseExact(Field(req,"operationId"),"N",out op))return AdminError("operation");
+            var p=PrepareAdminPlayerMove(new AdminPlayerMoveTarget{PlayerId=player,VesselId=vessel,Generation=(uint)n,Port=port,NearPlayerId=near},op);
+            if(mode=="preview")return p.Reply??new Row{["world"]=Database.WorldId,["blocked"]=p.Preview.Blocked};
+            if(p.Facts==null||p.Facts.Fingerprint!=Field(req,"fingerprint"))return AdminError("conflict");
+            var result=ApplyAdminPlayerMove(p);
+            return result.Applied?new Row{["applied"]=true,["world"]=Database.WorldId,["operationId"]=op.ToString("N"),
+                ["playerId"]=player.ToString("N"),["vesselId"]=vessel.ToString("N"),["portId"]=p.Facts.Port,
+                ["message"]=result.Message}:AdminError(result.Error);
+        }
+        private void RegisterAdminPlayerVesselMove(AdminWorkbenchRegistry registry)
+        {
+            registry.AddRead(AdminPlayerMoveWire.VesselsAction,(_,r)=>RosterRead(()=>
+            {
+                var q=AdminRosterWire.ReadQuery(r.Payload);
+                if(!Guid.TryParseExact(q.Query,"N",out var id)||id==Guid.Empty)throw new InvalidDataException("Invalid selected player.");
+                return AdminRosterWire.WriteVessels(AdminPlayerMoveVessels(id,q.Offset,q.Limit));
+            }));
+            registry.AddWrite(AdminPlayerMoveWire.Action,false,(s,r)=>
+            {
+                try
+                {
+                    var p=PrepareAdminPlayerMove(AdminPlayerMoveWire.Decode(r.Payload),RosterOperation(s,r));
+                    return new AdminWorkbenchPrepared(new AdminWorkbenchReply(p.Preview.Blocked.Length==0?AdminWorkbenchCode.Prepared:AdminWorkbenchCode.Conflict,
+                        p.Preview.Impact,AdminRosterWire.WritePreview(p.Preview)),p);
+                }
+                catch(InvalidDataException e){return new AdminWorkbenchPrepared(new AdminWorkbenchReply(AdminWorkbenchCode.Invalid,e.Message));}
+            },(s,r,state)=>
+            {
+                var p=state as AdminPlayerMovePrepared;
+                if(p==null||p.Operation!=RosterOperation(s,r))return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Operation changed.");
+                var reply=ApplyAdminPlayerMove(p);
+                return reply.Applied?new AdminWorkbenchReply(AdminWorkbenchCode.Applied,reply.Message):new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,reply.Error);
+            },status:(s,r)=>EconomyEngine.FindAdminReceipt(Database,RosterOperation(s,r).ToString("N"))==null?
+                new AdminWorkbenchReply(AdminWorkbenchCode.Unknown,"No retained receipt. Do not retry blindly."):
+                new AdminWorkbenchReply(AdminWorkbenchCode.Applied,"Committed; runtime arrival follows."));
+        }
+    }
+}

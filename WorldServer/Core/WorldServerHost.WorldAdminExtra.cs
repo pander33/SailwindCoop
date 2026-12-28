@@ -918,6 +918,9 @@ namespace SailwindCoop.WorldServer
                 if (given != null) return given;
             }
 
+            if (action == "move.with.vessel" || mode == "move.vessels")
+                return host==null?AdminError("onlineOnly"):host.PlayerMoveRpc(req,mode);
+
             var onlinePlayers = BuildOnlinePlayerSet(host);
             bool IsPlayerOnline(Guid pid) => onlinePlayers != null && onlinePlayers.Contains(pid);
 

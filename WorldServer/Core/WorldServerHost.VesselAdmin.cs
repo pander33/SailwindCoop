@@ -31,6 +31,7 @@ namespace SailwindCoop.WorldServer
             "batch.v1",
             "houses.v1",
             "players.evacuate",
+            "players.move.with.vessel",
             "players.purge.offline",
             "dice.close",
             "checkpoint.sync",
@@ -276,7 +277,7 @@ namespace SailwindCoop.WorldServer
             Row req,
             PortCatalogService portCatalogOverride = null,
             VesselCatalogService vesselCatalogOverride = null,
-            bool skipAdminBaseline = false)
+            bool skipAdminBaseline = false, bool previewRidersMayTravel = false)
         {
             PortCatalogService ports = host?.Ports ?? portCatalogOverride;
             VesselCatalogService vesselCatalog = host?.VesselCatalog ?? vesselCatalogOverride ?? VesselCatalogService.Default;
@@ -303,7 +304,7 @@ namespace SailwindCoop.WorldServer
             Row Summary(VesselRecord v) => new Row
             {
                 ["id"] = v.VesselId.ToString("N"), ["boat"] = v.BoatIndex,
-                ["name"] = v.CustomName ?? "", ["hull"] = vesselCatalog.DescribeHull(v.PrefabIndex),
+                ["name"] = v.CustomName ?? "", ["hull"] = vesselCatalog.DescribeHull(v.PrefabIndex), ["generation"] = v.Generation,
                 ["owner"] = Player(v.OriginalOwnerPlayerId), ["ownerId"] = v.OriginalOwnerPlayerId.ToString("N"),
                 ["crew"] = db.Crews.TryGetValue(v.OwnerCrewId, out var c) ? c.Name : "",
                 ["crewId"] = v.OwnerCrewId.ToString("N"), ["storage"] = v.StorageKind, ["note"] = v.StorageNote,
@@ -451,7 +452,7 @@ namespace SailwindCoop.WorldServer
                 else offline.Add(p.Name);
                 facts.Add($"p{p.PlayerId}/{p.CrewId}/{p.SupportVesselId}/{p.SupportBoatIndex}");
             }
-            if (aboard.Count != 0) blocked.Add("aboard");
+            if (aboard.Count != 0 && !(mode == "preview" && action == "recover" && previewRidersMayTravel)) blocked.Add("aboard");
             if (purge && offline.Count != 0) blocked.Add("offline");
 
             var cargo = new HashSet<uint>(db.Contracts.Values.Where(c => !c.Completed && !c.Abandoned).SelectMany(c => c.CargoItemIds));
@@ -647,6 +648,7 @@ namespace SailwindCoop.WorldServer
                     ["offlineOnly"] = purge,
                     ["confirmText"] = expectedConfirm,
                     ["aboard"] = aboard.Distinct().ToArray(),
+                    ["berthX"] = berth.x, ["berthY"] = berth.y, ["berthZ"] = berth.z,
                     ["offline"] = offline,
                     ["fingerprint"] = fingerprint,
                 };

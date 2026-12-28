@@ -312,7 +312,7 @@ namespace SailwindCoop.WorldServer
                         case 11:
                         {
                             // New workbench facts may not ride a legacy operation kind.
-                            if(record.Facts.Length >= 2 && record.Facts[1] >= 60 && record.Facts[1] <= 62 && record.OpKind != (ushort)WalOpKind.CrewMutation)
+                            if(record.Facts.Length >= 2 && (record.Facts[1] >= 60 && record.Facts[1] <= 62 || record.Facts[1] == 65) && record.OpKind != (ushort)WalOpKind.CrewMutation)
                                 throw new InvalidDataException("Invalid admin workbench WAL operation kind.");
                             ReplayCrewMutation(br, ms, record.OperationId,record.PlayerId,record.UtcMs);
                             break;
@@ -539,6 +539,7 @@ namespace SailwindCoop.WorldServer
             AdminSpawnBatch = 60,
             AdminNativeVesselSpawn = 61,
             AdminQuarantine = 62,
+            AdminPlayerVesselMove = 65,
             ReplaceHeraldScroll = 63,
             AdminWallet = 64,
         }

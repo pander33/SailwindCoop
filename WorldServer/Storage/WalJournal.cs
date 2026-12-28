@@ -318,10 +318,11 @@ namespace SailwindCoop.WorldServer
         internal static DurableWorldFeatures RequiredFeatureFor(WalRecord record)
         {
             if (record != null && record.OpKind == (ushort)WalOpKind.CrewMutation && record.Facts != null && record.Facts.Length >= 2 && record.Facts[0] == 11 &&
-                record.Facts[1] >= 60 && record.Facts[1] <= 62)
+                (record.Facts[1] >= 60 && record.Facts[1] <= 62 || record.Facts[1] == 65))
             {
                 // Older workbench builds have no reducer for 62: fence them before writing it.
                 if (record.Facts[1] == 62) return AdminQuarantineVault.Features;
+                if (record.Facts[1] == 65) return AdminPlayerVesselMoveFacts.Features;
                 return DurableWorldFeatures.AdminWorkbenchV1;
             }
             return RequiredFeatureFor((WalOpKind)(record?.OpKind ?? 0));
