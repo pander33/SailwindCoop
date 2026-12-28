@@ -20,9 +20,9 @@ namespace SailwindCoop.WorldServer
             internal ScopedJoinKey Join;
             internal string SourceFence, TargetFence;
             internal long Until;
-            internal bool Remote, Staged, SawDestinationPose, DrainInteractive, DrainMarket, Returning;
+            internal bool Remote, Staged, DrainInteractive, DrainMarket, Returning;
             internal uint SourceAfterBubble, SourceAfterEpoch;
-            internal long StageAt, ReturnUntil;
+            internal long StageAt, ReturnUntil, StageMotionTick; internal uint StageTargetSequence;
             internal AdminWorkbenchCode ReturnCode;
             internal string ReturnText;
             internal readonly Dictionary<ushort,DeckStageHull> Hulls=new Dictionary<ushort,DeckStageHull>();
@@ -121,7 +121,9 @@ namespace SailwindCoop.WorldServer
             foreach(var leader in new[]{p.SourceLeader,p.DestinationLeader}){
                 if(!Clusterer.CurrentBubbles.TryGetValue(leader.Routing.BubbleId,out var bubble))return false;
                 foreach(ushort boat in bubble.SimulatedBoatIndices){
-                    if(!Database.TryGetVesselByBoatIndex(boat,out var vessel)||vessel.IsStored||p.Hulls.ContainsKey(boat))return false;
+                    // The admission/return cut is bounded; giant or changing
+                    // topologies can continue normally rather than being staged.
+                    if(p.Hulls.Count>=128||!Database.TryGetVesselByBoatIndex(boat,out var vessel)||vessel.IsStored||p.Hulls.ContainsKey(boat))return false;
                     var h=new DeckStageHull{Vessel=vessel.VesselId,Generation=vessel.Generation,Leader=leader};
                     if(RequiresScopedAuthorityV1){
                         if(!_scopedLeases.TryGetValue(boat,out var prior)||!CanPublishScopedVessel(leader,boat))return false;
@@ -138,7 +140,10 @@ namespace SailwindCoop.WorldServer
             // settled source. Also refuse operations already held by the host.
             if(_handOffers.Values.Any(o=>(o.Payer==s||o.Payee==s)&&!o.Used&&!o.Withdrawn)||
                 _nativeSocketTickets.Values.Any(t=>t.Player==s.PlayerId)||
-                _nativeWallTickets.Values.Any(t=>t.Player==s.PlayerId))return false;
+                _nativeWallTickets.Values.Any(t=>t.Player==s.PlayerId)||
+                _nativeRescueIntents.HasActive(s.PlayerId,Database.WorldEpoch,CurrentLogicMs())||
+                _durableRescueTickets.HasActive(s.PlayerId,Database.WorldEpoch,CurrentLogicMs())||
+                _shipyardQuotes.HasActive(s.PlayerId,Database.WorldEpoch,CurrentLogicMs()))return false;
             return DeckActorClear(s,custody:true);
         }
         private bool TryDeckRemoteLeaders(WorldClientSession actor,WorldClientSession target,VesselRecord vessel,
@@ -238,10 +243,13 @@ namespace SailwindCoop.WorldServer
             if(!ready)return !requireFresh&&p.Projection.Phase==1;
             var d=p.Projection;
             if(!Database.Vessels.TryGetValue(d.Vessel,out var vessel)||!FreshDeckMotion(vessel,p.DestinationLeader)||
-                RequiresScopedAuthorityV1&&(!_vesselPoseHeads.TryGetValue(d.Boat,out var head)||head.MotionReceivedAt<p.StageAt)||
+                !_vesselPoseHeads.TryGetValue(d.Boat,out var head)||head.MotionReceivedAt<p.StageAt||
+                ((!RequiresScopedAuthorityV1||p.Hulls[d.Boat].Prior.HasValue&&_scopedLeases.TryGetValue(d.Boat,out var activeLease)&&
+                    activeLease.Equals(p.Hulls[d.Boat].Prior.Value))&&head.MotionTick<=p.StageMotionTick)||
+                unchecked((int)(p.Target.LastPlayerPoseSequence-p.StageTargetSequence))<=0||
                 !TryDeckAnchor(p.Target,out var current,out var to))
                 return !requireFresh&&p.Projection.Phase==1;
-            p.SawDestinationPose=true;
+            // Exact actor and producer samples have both advanced.
             return current==vessel&&(to-d.Target).sqrMagnitude<=1f;
         }
         private bool DeckTeleportCurrent(DeckTeleportPlan p,bool custody=true,bool requireFresh=true)
@@ -286,7 +294,8 @@ namespace SailwindCoop.WorldServer
             if(!DeckTeleportCurrent(p)||!DeckRemoteWorkClear(s)||!CaptureDeckStageHulls(p)){
                 FinishDeckTeleport(p,AdminWorkbenchCode.Conflict,"Pending personal work or source support changed.",0);return;
             }
-            p.Staged=true;p.StageAt=ClockMs;
+            p.Staged=true;p.StageAt=ClockMs;p.StageTargetSequence=p.Target.LastPlayerPoseSequence;
+            p.StageMotionTick=_vesselPoseHeads.TryGetValue(p.Projection.Boat,out var priorMotion)?priorMotion.MotionTick:long.MinValue;
             s.AdminDeckTravelFence=true;s.AdminDeckTravelBoatIndex=p.Projection.Boat;
             // Keep canonical/actual player position TRUE during interest
             // prewarming. Only the clustering input uses the destination.
@@ -387,6 +396,9 @@ namespace SailwindCoop.WorldServer
         private void FinishDeckReturn(DeckTeleportPlan p)
         {
             var a=p.Actor;
+            // Do not restart clustering during a storage/stop cut. Ordinary
+            // teardown disconnects the held actor without publishing a pose.
+            if(_disposed||IsDraining||PreparingStop||RequiresStorageRecovery)return;
             if(!ReferenceEquals(RosterPlayingPeer(a.PlayerId),a)){
                 _deckTeleports.Remove(a);a.AdminDirectTeleportPending=false;a.AdminDeckTravelFence=false;
                 ClearDeckRoute(a);return;

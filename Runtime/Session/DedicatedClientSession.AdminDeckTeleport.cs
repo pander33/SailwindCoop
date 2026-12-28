@@ -169,7 +169,7 @@ namespace SailwindCoop.Runtime
             if(DirectTeleportPoseBlocked||d.Remote&&d.Phase!=1||
                 d.Operation!=_deckExpectedOperation||d.Run!=_deckExpectedRun||Time.realtimeSinceStartup>=_deckExpectUntil)return;
             ForgetExpectedDeckTeleport(d.Operation);
-            _deckProjection=d;_deckDeadline=Time.realtimeSinceStartup+(d.Remote?21f:7f);
+            _deckProjection=d;_deckDeadline=Time.realtimeSinceStartup+(d.Remote?25f:7f);
             try{
                 if(!DeckLocalContext(d)||!CaptureDeckSource(d)){
                     RefuseDeckNative();return;
@@ -202,13 +202,18 @@ namespace SailwindCoop.Runtime
             if(_deckProjection==null)return;
             _deckAckSent=true;SendDeckAck(false);
             if(_deckMoved)DeckTeleportUncertain();
-            else{try{ReleaseDeckMotor();}finally{_deckWater=null;}CoopBehaviour.Instance?.ShowToast("No proven free dry deck landing.",5f);}
+            else{
+                _deckWater=null;
+                // Keep the captured motor held until authority has returned
+                // the source assignment. An early refusal never thaws movement.
+                CoopBehaviour.Instance?.ShowToast("No proven free dry deck landing.",5f);
+            }
         }
         private void TickAdminDeckTeleport()
         {
             var d=_deckProjection;
             if(d==null){if(_deckExpectedOperation!=Guid.Empty&&Time.realtimeSinceStartup>=_deckExpectUntil)ForgetExpectedDeckTeleport(_deckExpectedOperation);return;}
-            if(Time.realtimeSinceStartup>=_deckDeadline){if(_deckMoved)DeckTeleportUncertain();else ReleaseDeckTeleport();return;}
+            if(Time.realtimeSinceStartup>=_deckDeadline){if(_deckMoved||d.Remote)DeckTeleportUncertain();else ReleaseDeckTeleport();return;}
             if(_deckAckSent)return;
             try{
                 if(!DeckLocalContext(d)||!_deckMoved&&!SourceStillPresent(d)){RefuseDeckNative();return;}
@@ -283,13 +288,13 @@ namespace SailwindCoop.Runtime
             // disappears. Never resume stale local support or guess a shore.
             // Reconnect reloads the still-current actor anchor (source if not
             // accepted, destination if accepted); old operation IDs never replay.
-            if(_deckMoved)CoopBehaviour.Instance?.InvalidateLoadedHostWorld();
+            if(_deckMoved||_deckProjection?.Remote==true)CoopBehaviour.Instance?.InvalidateLoadedHostWorld();
             try{ReleaseDeckTeleport();}
             finally{EndLink("admin-deck-teleport-uncertain","Deck arrival uncertain. Reconnect to restore the authoritative character position.");}
         }
         private void ResetAdminDeckTeleport()
         {
-            if(_deckMoved)CoopBehaviour.Instance?.InvalidateLoadedHostWorld();
+            if(_deckMoved||_deckProjection?.Remote==true)CoopBehaviour.Instance?.InvalidateLoadedHostWorld();
             ReleaseDeckTeleport();
         }
     }

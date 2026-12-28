@@ -8,11 +8,6 @@ using SailwindCoop.WorldServer;
 
 internal static partial class Program
 {
-    // Match the catalog-only starter fixture in Program.WorldContent.cs.
-    private const string HeraldStarterCatalog = @"{""schema"":3,""mods"":[{""guid"":""com.pander33.sailwind.heraldchat.content"",
-        ""version"":""1.0.0"",""schema"":1,""configFingerprint"":""418e40f0"",""prefabFingerprint"":""418c2b69"",
-        ""products"":[{""kind"":""item"",""key"":""herald-scroll"",""boxPrefab"":24640,""capacity"":1,
-        ""category"":""tools"",""starterBelt"":true}],""offers"":[]}]}";
     private static void TestResetPlayerReissuesStarterScrolls(string tempRoot)
     {
         const string guid = "com.pander33.sailwind.heraldchat.content", key = "herald-scroll";

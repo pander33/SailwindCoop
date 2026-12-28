@@ -948,6 +948,7 @@ internal static partial class Program
             Test("Admin support peer and notices", () => TestAdminSupportPeerAndNotice(tempRoot));
             Test("Admin direct player teleport exact signed current target", () => TestAdminDirectTeleport(tempRoot));
             Test("Admin deck teleport scoped native arrival and run receipt", () => TestAdminDeckTeleport(tempRoot));
+            Test("Admin deck teleport signed current bubble authority and drain", () => TestAdminDeckTeleportCurrentScope(tempRoot));
             Test("World admin stages 3-5: A1-A6, item inspector/move/delete, clone purge, sweep, batch, houses, players, dice", () => TestWorldAdminStages3to5(tempRoot));
             Test("Panel Workbench reset-player deletes trashed Kakham, cargo and personal clone across restart", () => TestPanelResetPlayer(tempRoot));
             Test("Panel Workbench typed local RPC, previews, receipts, restart and offline refusal", () => TestPanelWorkbench(tempRoot));

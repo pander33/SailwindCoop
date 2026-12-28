@@ -176,7 +176,7 @@ internal static partial class Program
 
     private static void ScopedHello(WorldServerHost host, ServerConfig cfg, CapturingTransport wire,
         uint sid, ClientIdentity identity, HelloExtClientFeatures features, bool requiresScope, string gameVersion = null, bool interactiveSpawn = false,
-        ModRegistrationRecord[] modApis = null, ModCapabilityEntry[] capabilities = null, bool paidFixture = false)
+        ModRegistrationRecord[] modApis = null, ModCapabilityEntry[] capabilities = null, bool paidFixture = false, bool workbench = false)
     {
         host.OnPeerConnected(sid, "127.0.0.1:" + (8000 + sid));
         ScopedSend(host, sid, new HelloExtMsg
@@ -195,7 +195,7 @@ internal static partial class Program
             Capabilities = capabilities ?? Array.Empty<ModCapabilityEntry>(),
             NativeWaterReceiptV3 = challenge.HasCurrentNativeWaterContract,
             NativeDomains = paidFixture ? NativeDomainContract.All : default,
-            CompleteNativeConsumption = paidFixture, DeckCharts = paidFixture,
+            CompleteNativeConsumption = paidFixture, DeckCharts = paidFixture, AdminWorkbenchV1=workbench&&challenge.AdminWorkbenchV1,
             SupportsInteractiveSpawn = interactiveSpawn,
             GameBuild = challenge.NativeRescueV2 ? NativeRecoveryCatalog.CompatibleGameVersion : gameVersion ?? "",
             NativeRescueGameAssembly = challenge.NativeRescueV2 ? NativeRecoveryCatalog.GameAssemblyDigest : "",
@@ -209,7 +209,7 @@ internal static partial class Program
     private static ScopedJoinKey ScopedBegin(WorldServerHost host, ServerConfig cfg, CapturingTransport wire,
         uint sid, Vector3 pos, VesselRecord ship = null, bool nativeRescue = false, Action<PlayerRecord> prepare = null,
         HelloExtClientFeatures extraFeatures = HelloExtClientFeatures.None, ModRegistrationRecord[] modApis = null,
-        ClientIdentity reuseIdentity = null, ModCapabilityEntry[] capabilities = null)
+        ClientIdentity reuseIdentity = null, ModCapabilityEntry[] capabilities = null, bool workbench = false)
     {
         var id = reuseIdentity ?? IdentityCrypto.GenerateIdentity();
         var p = host.Database.GetOrCreatePlayer(id.PlayerId, "Scoped test skipper", "npc:auto|scoped");
@@ -223,7 +223,7 @@ internal static partial class Program
         if (cfg.AtomicNativeWater) features |= HelloExtClientFeatures.AtomicNativeWaterV1;
         if (cfg.AtomicNativeShipyard) features |= HelloExtClientFeatures.AtomicNativeShipyardV1;
         ScopedHello(host, cfg, wire, sid, id, features | extraFeatures, requiresScope: true,
-            gameVersion: cfg.AtomicNativeWater || cfg.AtomicNativeShipyard ? "1.0.4" : null, modApis: modApis, capabilities: capabilities);
+            gameVersion: cfg.AtomicNativeWater || cfg.AtomicNativeShipyard ? "1.0.4" : null, modApis: modApis, capabilities: capabilities, workbench:workbench);
         ScopedSend(host, sid, new TemplateRequestMsg
         {
             TemplateSha256 = host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1,

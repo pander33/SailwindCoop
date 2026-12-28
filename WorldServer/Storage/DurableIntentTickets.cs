@@ -68,6 +68,9 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        internal bool HasActive(Guid actor,ulong epoch,long nowMs) =>
+            _byActor.TryGetValue(actor,out Ticket t)&&t.Epoch==epoch&&!t.Used&&nowMs<t.ExpiresAtMs;
+
         internal bool TryConsume(Guid actor, ulong epoch, Guid id, long nowMs, out T terms)
         {
             terms = default;
