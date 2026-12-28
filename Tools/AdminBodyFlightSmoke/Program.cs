@@ -112,6 +112,11 @@ internal static class Program
             var moveTick=M(client,"TickAdminPlayerMoveCore");
             Check(Calls(moveTick,"AdminPlayerMoveControl","QueryDecision")&&Calls(moveTick,"DedicatedClientSession","MoveUncertain")&&
                 Calls(moveTick,"DedicatedClientSession","TryReprojectCommittedMove"),"combined move has bounded exact decision/reproof and enters authoritative reconnect on uncertainty");
+            var moveRetry=M(client,"TryReprojectCommittedMove");
+            Check(!Calls(moveRetry,"VesselRelocationRunner","StartVesselRelocation")&&
+                Calls(moveRetry,"DedicatedClientSession","MoveSettlementContext")&&
+                Calls(M(client,"MoveArrivalProved"),"DedicatedClientSession","MoveSettlementContext"),
+                "late combined move reproof cannot relocate an already sailing hull and keeps exact current settlement context");
             var moveHold=M(client,"HoldMoveProducer");
             var finalAt=moveHold.Body.Instructions.ToList().FindIndex(i=>i.Operand is FieldReference f&&f.Name=="_moveFinal"&&i.OpCode.Code==Mono.Cecil.Cil.Code.Stfld);
             var applyAt=moveHold.Body.Instructions.ToList().FindIndex(i=>i.Operand is MethodReference r&&r.Name=="ApplyHandoverDeckItems");

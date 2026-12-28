@@ -27,7 +27,9 @@ internal static partial class Program
             =>Inner.SendRawDirect(sid,channel,method,type,body);
         public void DisconnectPeer(uint sid,RejectReason reason,string detail)=>Inner.DisconnectPeer(sid,reason,detail);
     }
-    private static void TestAdminPlayerVesselMoveLive(string root)
+    private static void TestAdminPlayerVesselMoveLive(string root)=>TestAdminPlayerVesselMoveLiveCase(root,false);
+    private static void TestAdminPlayerVesselMoveLateReplay(string root)=>TestAdminPlayerVesselMoveLiveCase(root,true);
+    private static void TestAdminPlayerVesselMoveLiveCase(string root,bool lateReplay)
     {
         var cfg=new ServerConfig{WorldId=Guid.NewGuid().ToString("N"),Port=0,RequireScopedAuthorityV1=true,
             UseRealStarterWorld=false,ShareMods=false,CheckpointIntervalSeconds=3600};
@@ -176,8 +178,11 @@ internal static partial class Program
         Pump(host.ClockMs+50000);
         Assert(leader.AdminPlayerMoveToken==token&&leader.AdminPlayerMoveLanding,"bounded native destination reproof remains authorized beyond 45 seconds");
         ScopedSend(host,leader.SessionId,AdminPlayerMoveControl.Arrival(token,leader.PlayerPoseEpoch,true,local));
-        ScopedSend(host,passenger.SessionId,AdminPlayerMoveControl.Arrival(token,passenger.PlayerPoseEpoch,true,local2));
-        Assert(!leader.AdminPlayerMoveLanding&&!passenger.AdminPlayerMoveLanding,"exact native arrivals accepted");
+        int settledProbe=wire.Sent.Count;ScopedSend(host,leader.SessionId,AdminPlayerMoveControl.QueryDecision(token));
+        Assert(!wire.Sent.Skip(settledProbe).Any(q=>q.SessionId==leader.SessionId&&q.Msg is VesselLifecycleStateMsg),
+            "settled rider probe cannot replay whole ship while another passenger is still pending");
+        if(!lateReplay)ScopedSend(host,passenger.SessionId,AdminPlayerMoveControl.Arrival(token,passenger.PlayerPoseEpoch,true,local2));
+        Assert(!leader.AdminPlayerMoveLanding&&passenger.AdminPlayerMoveLanding==lateReplay,"exact native arrivals accepted");
         Assert(!host.CanPublishScopedVessel(leader,boat.BoatIndex),"old source lease cannot publish moved generation");
         host.Tick(host.ClockMs+3500L);
         var destBubble=host.Clusterer.CurrentBubbles[boat.AssignedBubbleId];
@@ -185,6 +190,25 @@ internal static partial class Program
         var newLease=AcquireScopedLease(host,wire,newLeader.SessionId,boat.BoatIndex);
         Assert(newLease.Generation==gen+1,"real new-generation destination lease");
         Motion(newLeader,newLease);Pump();
+        if(lateReplay)
+        {
+            // The new scoped authority can legitimately sail while a late
+            // rider's physical proof is still pending. Never send obsolete
+            // original-berth lifecycle to either settled or unsettled peer.
+            var sailed=boat.RealPos+Vector3.right*50;
+            ScopedSend(host,newLeader.SessionId,new FarBoatStateMsg{BoatIndex=boat.BoatIndex,Generation=boat.Generation,
+                Tick=++tick,RealPos=sailed,Rot=boat.Rot,RealVel=Vector3.right},stamps:new[]{new ScopedPoseStamp(newLease)});
+            Assert(boat.RealPos==sailed,"current signed destination producer sailed same-generation ship");
+            int before=wire.Sent.Count;ScopedSend(host,leader.SessionId,AdminPlayerMoveControl.QueryDecision(token));
+            ScopedSend(host,passenger.SessionId,AdminPlayerMoveControl.QueryDecision(token));
+            Assert(!wire.Sent.Skip(before).Any(q=>q.Msg is VesselLifecycleStateMsg m&&m.VesselId==boat.VesselId&&
+                m.Kind==VesselLifecycleStateMsg.KindRecoveredVesselTeleport),"stale replay never rewinds the already sailing ship");
+            Assert(!host.Sessions.ById.ContainsKey(passenger.SessionId)&&host.Sessions.ById.ContainsKey(leader.SessionId)&&
+                host.Sessions.ById.ContainsKey(observer.SessionId)&&guestRecord.SupportVesselId==boat.VesselId&&guestRecord.SupportPos==local2&&
+                boat.RealPos==sailed&&boat.Generation==gen+1&&cargo.OwnerPlayerId==guestRecord.PlayerId,
+                "only unsettled rider reconnects to current committed support, hull and other participants untouched");
+            return;
+        }
         Assert(leader.AdminPlayerMoveToken==Guid.Empty&&passenger.AdminPlayerMoveToken==Guid.Empty,"native arrival and first fresh stamped destination motion settle");
         Assert(Request(actor,AdminWorkbenchPhase.Status,AdminPlayerMoveWire.Action,liveOperation).Code==AdminWorkbenchCode.Applied,"exact technical receipt terminal status");
     }
