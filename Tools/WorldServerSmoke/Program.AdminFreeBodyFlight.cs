@@ -43,6 +43,9 @@ internal static partial class Program
         var op=AdminWorkbenchWire.NewOperationId(grant.RunId);string action=AdminFreeBodyFlightWire.Fly;
         var preview=Request(new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Prepare,OperationId=op,RunId=grant.RunId,ActionId=action});
         Assert(Request(new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Apply,OperationId=op,RunId=grant.RunId,ActionId=action,PreviewId=preview.PreviewId}).Code==AdminWorkbenchCode.Applied,"native stream admin");
+        var portTarget=new System.Collections.Generic.Dictionary<string,object>{{"portId",0}};
+        Assert(Blocked(PanelCall(host,"preview","evacuate",s.PlayerId,portTarget),"waitForAdminLandingFirst"),
+            "external relocation cannot replace a live flight granted through signed native negotiation");
         var durable=host.Database.Players[s.PlayerId];
         void Pose(uint seq,Vector3 position)
         {
@@ -60,6 +63,8 @@ internal static partial class Program
         SendModWireMsg(host,s.SessionId,AdminFreeBodyFlightWire.Support(op,s.SessionId,s.PlayerPoseEpoch,50,0,true));
         Assert(s.AdminFreeBodyFlight==null&&durable.SupportPos==chosen+Vector3.right,
             "late reliable witness matches bounded exact outer sequence without replaying or rewriting player support");
+        Assert(!Blocked(PanelCall(host,"preview","evacuate",s.PlayerId,portTarget),"waitForAdminLandingFirst"),
+            "an exact accepted support witness releases the panel interlock");
     }
     private static void TestFreeFlightDirectedGuest(string root,bool foreignDeck,bool unknownDeparture=false)
     {

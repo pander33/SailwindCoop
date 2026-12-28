@@ -530,6 +530,46 @@ internal static partial class Program
         Assert(Applied(PanelCall(f.Host, "operation", "grant", f.Player.PlayerId, null, op)), "the operation can be looked up");
     }
 
+    private static void TestPlayerCardMovementInterlock(string tempRoot)
+    {
+        using var f = new GrantFixture(tempRoot, "player-card-movement");
+        var db = f.Host.Database;
+        var id = f.Player.PlayerId;
+        var port = new Row { ["portId"] = 0 };
+        Row Move(string mode = "preview", string fingerprint = null) =>
+            PanelCall(f.Host, mode, "evacuate", id, port, mode == "apply" ? NewOp() : null, fingerprint);
+        var grant = f.Preview(HammerKey, 1);
+        var move = Move();
+        Assert(IsClear(grant) && IsClear(move), "valid physical placement and forced pier move before takeoff");
+        var support = f.Player.SupportPos; var epoch = f.Session.PlayerPoseEpoch;
+        int n = db.Items.Count;
+        var op = NewOp();
+        Assert(Applied(f.Apply(grant, op, HammerKey, 1)), "first valid grant");
+
+        void Verify(string why)
+        {
+            var blocked = f.Preview(HammerKey, 1);
+            Assert(Blocked(blocked, why) && (string)blocked["place"] == "unavailable",
+                "world placement must explain " + why + " without claiming a safe shore or deck");
+            Assert(Blocked(Move(), why), "forced pier move must explain " + why);
+            Assert(!Applied(f.Apply(grant, NewOp(), HammerKey, 1)) &&
+                !Applied(Move("apply", (string)move["fingerprint"])), "a pre-flight confirmation cannot move player or cargo");
+            Assert(db.Items.Count == n + 1 && f.Player.SupportPos == support && f.Session.PlayerPoseEpoch == epoch,
+                "no new cargo, movement, or lost landing witness");
+            Assert(Applied(f.Apply(grant, op, HammerKey, 1)) && db.Items.Count == n + 1, "original completed receipt stays available");
+            var wallet = PanelCall(f.Host, "preview", "wallet", id, Money(1, 1));
+            Assert(IsClear(wallet) && Applied(PanelCall(f.Host,"apply","wallet",id,Money(1,1),NewOp(),(string)wallet["fingerprint"])),
+                "independent balance change still works");
+        }
+        f.Session.AdminFreeBodyFlight = new AdminFreeBodyFlightLease(Guid.NewGuid(), f.Session, db.WorldEpoch, false, default);
+        Verify("waitForAdminLandingFirst");
+        f.Session.AdminFreeBodyFlight = null;
+        f.Session.AdminDirectTeleportPending = true;
+        Verify("waitForAdminTeleportFirst");
+        f.Session.AdminDirectTeleportPending = false;
+        Assert(IsClear(Move()) && IsClear(f.Preview(HammerKey, 1)) && Applied(f.Apply(grant, NewOp(), HammerKey, 1)), "ordinary placement works after the transition");
+    }
+
     private static void TestPlayerGrantBlocked(string tempRoot)
     {
         using var f = new GrantFixture(tempRoot, "player-card-grant-blocked");

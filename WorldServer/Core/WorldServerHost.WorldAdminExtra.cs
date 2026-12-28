@@ -977,11 +977,9 @@ namespace SailwindCoop.WorldServer
 
             if (action == "evacuate")
             {
-                if(host!=null&&host._onlineSessionByPlayerId.TryGetValue(playerId,out uint flightSid)&&
-                    host._sessionsById.TryGetValue(flightSid,out var flying)){
-                    if(flying.AdminBodyFlight!=null)blocked.Add("returnFromAdminFlightFirst");
-                    if(flying.AdminDirectTeleportPending)blocked.Add("waitForAdminTeleportFirst");
-                }
+                if (host != null && host._onlineSessionByPlayerId.TryGetValue(playerId, out uint flightSid) &&
+                    host._sessionsById.TryGetValue(flightSid, out var moving) && host.PanelPlacementBlock(moving) is string placementBlock)
+                    blocked.Add(placementBlock);
                 int portId = SimpleJson.GetInt(targetObj, "portId", SimpleJson.GetInt(req, "port", -1));
                 PlayerRecord near = null;
                 string nearId = Field(targetObj, "nearPlayerId");

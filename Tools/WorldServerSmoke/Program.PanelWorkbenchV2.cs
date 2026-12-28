@@ -48,6 +48,14 @@ internal static partial class Program
             return ((List<Row>)result["rows"]).Single(x=>Convert.ToString(x["id"])==id);
         }
         Row playerTarget=(Row)Select("player",a.PlayerId.ToString("N"))["target"];
+        var peer=host.Sessions.ByNetId[net];
+        string Motion()=>SimpleJson.GetString(Inspect(playerTarget),"adminMovement","");
+        Assert(Motion()=="none","online character has no admin movement in progress");
+        peer.AdminFreeBodyFlight=new AdminFreeBodyFlightLease(Guid.NewGuid(),peer,host.Database.WorldEpoch,false,default);
+        Assert(Motion()=="flightOrLanding","qualified current player still owns flight or landing");
+        peer.AdminFreeBodyFlight=null;peer.AdminDirectTeleportPending=true;
+        Assert(Motion()=="teleporting","only confirmed movement phases are reported");
+        peer.AdminDirectTeleportPending=false;
         Assert(!Select("player",offline.PlayerId.ToString("N")).ContainsKey("target"),"offline player does not get fake live identity");
         Row vesselTarget=(Row)Select("vessel",boat.VesselId.ToString("N"))["target"];
         Row itemTarget=(Row)Select("item",item.ItemId.ToString())["target"];
@@ -56,6 +64,7 @@ internal static partial class Program
         var bubbleMap=Call("list",("action","map"),("kind","bubble"),("offset",0),("limit",50));
         var bubbleTarget=(Row)((List<Row>)bubbleMap["rows"]).First()["target"];
         var reply=Inspect(itemTarget);
+        Assert(!reply.ContainsKey("adminMovement"),"items have no player movement state");
         Assert(SimpleJson.GetString(reply,"code","")=="ok"&&SimpleJson.GetString(reply,"frame","")=="vesselBody"&&
             Convert.ToSingle(reply["x"])==1&&Convert.ToSingle(reply["y"])==2&&Convert.ToSingle(reply["z"])==3&&
             Convert.ToInt64(reply["ageMs"])==-1&&SimpleJson.GetString(reply,"ageBasis","")=="unknown","asset body-local pose and honest unknown age");
