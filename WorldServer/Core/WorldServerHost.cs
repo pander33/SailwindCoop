@@ -794,6 +794,7 @@ namespace SailwindCoop.WorldServer
             TickAdminStormDirectives(clockNow);
             TickAdminDirectTeleports(clockNow);
             TickAdminDeckTeleports(clockNow);
+            TickAdminPlayerMoves(clockNow);
             TickAdminObjectEditor(clockNow);
             TickCrewRoster();
             FlushScheduledDisconnects(logicNowMs);

@@ -200,11 +200,11 @@ namespace SailwindCoop.Sync
         {
             var ded = Runtime.CoopBehaviour.Instance?.Dedicated;
             if (ded == null) return false;
-            return (ded.Bubbles != null && ded.Bubbles.IsHandoverAwaitingSnapshot(boatIndex)) ||
+            return ded.PlayerMoveHoldsBoat(boatIndex) || (ded.Bubbles != null && ded.Bubbles.IsHandoverAwaitingSnapshot(boatIndex)) ||
                    (ded.Handovers != null && ded.Handovers.IsHandoverAwaitingSnapshot(boatIndex));
         }
         private bool ShouldSlaveBoat(ushort index) => Auth != null && Auth.HasBubbleAssignment && Auth.DrivesRemoteBoat(index);
-        private bool HoldsScopedNearBoat(ushort index) => (Auth as CoopSessionContext)?.IsScopedLeasePending(index) == true;
+        private bool HoldsScopedNearBoat(ushort index) => (Auth as CoopSessionContext)?.IsScopedLeasePending(index) == true || Runtime.CoopBehaviour.Instance?.Dedicated?.PlayerMoveHoldsBoat(index)==true;
         private bool SessionConnected => SessionGateway.IsDedicatedActive && SessionGateway.IsDedicatedPlaying;
 
         private void EmitBoatState(BoatStateMsg msg, LiteNetLib.DeliveryMethod method)

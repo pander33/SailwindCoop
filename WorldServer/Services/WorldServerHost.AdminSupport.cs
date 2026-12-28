@@ -133,6 +133,7 @@ namespace SailwindCoop.WorldServer
         {
             RetireAdminDirectTeleport(s);
             RetireAdminDeckTeleport(s);
+            RetireAdminPlayerMove(s);
             s.AdminSupportReady=s.AdminSupportHelp=false;
             _supportReturn.Remove(s);
             _supportInvites.Remove(s);

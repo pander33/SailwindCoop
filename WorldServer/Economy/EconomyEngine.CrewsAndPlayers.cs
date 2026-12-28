@@ -1702,6 +1702,9 @@ namespace SailwindCoop.WorldServer
                 case CrewMutationSubOp.AdminNativeVesselSpawn:
                     ReplayAdminNativeVesselSpawn(br);
                     break;
+                case CrewMutationSubOp.AdminPlayerVesselMove:
+                    ReplayAdminPlayerVesselMove(br);
+                    break;
                 case CrewMutationSubOp.AdminReceipt:
                     ApplyAdminReceipt(br);
                     break;

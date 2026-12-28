@@ -24,6 +24,7 @@ namespace SailwindCoop.WorldServer
             if (!_sessionsById.TryGetValue(sessionId, out WorldClientSession session))
                 return;
 
+            if(BlocksAdminPlayerMoveIngress(session,channel,method,type,payload))return;
             if(session.AdminDeckTravelFence)
             {
                 // Non-producer remote admin only. No ordinary personal operation

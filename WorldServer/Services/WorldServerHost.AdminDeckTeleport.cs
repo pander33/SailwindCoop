@@ -70,7 +70,7 @@ namespace SailwindCoop.WorldServer
         private bool DeckPair(WorldClientSession a,WorldClientSession b,out VesselRecord source,out VesselRecord target,out Vector3 from,out Vector3 to,bool custody=true)
         {
             source=null;target=null;from=to=default;
-            if(a==b||!DeckActorClear(a,custody)||b==null||b.AdminDirectTeleportPending||!TryDeckAnchor(b,out target,out to))return false;
+            if(a.AdminPlayerMoveToken!=Guid.Empty||a.AdminPlayerMoveLanding||b?.AdminPlayerMoveToken!=Guid.Empty||b?.AdminPlayerMoveLanding==true||a==b||!DeckActorClear(a,custody)||b==null||b.AdminDirectTeleportPending||!TryDeckAnchor(b,out target,out to))return false;
             if(a.AboardBoatIndex!=0){
                 if(!TryDeckAnchor(a,out source,out from))return false;
             }else{

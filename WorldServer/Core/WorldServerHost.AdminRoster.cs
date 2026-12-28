@@ -21,7 +21,7 @@ namespace SailwindCoop.WorldServer
 
     internal sealed class AdminRosterResult
     {
-        internal bool Applied;
+        internal bool Applied,Pending;
         internal string Error, Message;
     }
 
@@ -355,6 +355,7 @@ namespace SailwindCoop.WorldServer
         partial void RegisterAdminPlayersVessels(AdminWorkbenchRegistry registry)
         {
             RegisterNativeRosterSpawn(registry);
+            RegisterAdminPlayerVesselMove(registry);
             registry.AddRead("vessels.ports",(_,r)=>RosterRead(()=>
             {
                 var q=AdminRosterWire.ReadQuery(r.Payload);

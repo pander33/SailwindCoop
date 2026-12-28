@@ -18,7 +18,7 @@ namespace SailwindCoop.Runtime
         private AdminDirectLandingSearch _directSearch;
         private float _directResultUntil,_directMovedFixedTime;
         private bool _directMoved,_directAckSent;
-        internal bool DirectTeleportPoseBlocked => _directProjection!=null||_deckProjection!=null;
+        internal bool DirectTeleportPoseBlocked => _directProjection!=null||_deckProjection!=null||PlayerMoveInputBlocked;
         // Requested but not yet projected counts only for other admin actions
         // and terminal saves, not ordinary locomotion/network updates.
         internal bool AdminTeleportInFlight => DirectTeleportPoseBlocked||

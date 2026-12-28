@@ -327,6 +327,46 @@ namespace SailwindCoop.Runtime
                 TryDeckRawSource(actual,capture:false);
         }
 
+
+        // Only a committed surveyed player+ship shore arrival calls this
+        // positive native floor witness while its exact movers remain held.
+        // CharacterController.Move (not an unchecked transform snap) sets an
+        // actual below collision; a later fixed frame must still prove support.
+        internal static bool TrySettleMovedShore(CharacterController cc,OVRPlayerController motor,PlayerClimb climb,
+            PlayerSwimming swim,Transform expectedObserver,Vector3 expectedReal,out AdminBodyShoreAnchor proof)
+        {
+            proof=null;
+            if(cc==null||motor==null||cc!=Refs.charController||motor!=Refs.ovrController||cc.transform!=motor.transform||
+                !cc.enabled||!CoordSpace.Ready||GameState.currentBoat!=null||expectedObserver==null||
+                !AdminBodyNative.OwnClimb(climb,cc,motor)||!AdminBodyNative.OwnSwim(swim,cc))return false;
+            var a=new AdminBodyShoreAnchor{Body=cc,Motor=motor,Climb=climb,Swim=swim,
+                Rotation=cc.transform.rotation,Scene=cc.gameObject.scene.handle,_playScene=UnityEngine.SceneManagement.SceneManager.GetActiveScene(),
+                _bodyScene=cc.gameObject.scene,Embark=UnityEngine.Object.FindObjectOfType<PlayerEmbarkerNew>()};
+            if(a.Embark==null||a.Embark.playerObserver!=expectedObserver||Refs.observerMirror==null)return false;
+            a._observer=expectedObserver;a._shoreFrame=a.Embark.shiftingWorld;a._embarkShadow=AdminBodyNative.BoatShadow(a.Embark);
+            a._observerProbe=UnityEngine.Object.FindObjectOfType<PlayerEmbarkerNewObserverCol>();
+            if(a._observerProbe==null)return false;a._observerTrigger=a._observerProbe.GetComponent<Collider>();
+            var root=cc.transform.position;
+            if(!a.SameBody||!a.SameShoreFrame||!a.RawShoreCapsuleClear(root)||
+                (CoordSpace.LocalToReal(root)-expectedReal).sqrMagnitude>4f||
+                !a.TrySurface(root,out var safe,out var floor)||floor==null||
+                safe.y>root.y+.04f||root.y-safe.y>.65f)return false;
+            var flags=cc.Move(Vector3.down*Mathf.Clamp(root.y-safe.y+.08f,.08f,.73f));
+            Physics.SyncTransforms();
+            if((flags&CollisionFlags.Below)==0||!cc.isGrounded)return false;
+            a.Floor=floor;a.RootReal=CoordSpace.LocalToReal(cc.transform.position);a.FloorLocal=floor.transform.InverseTransformPoint(cc.transform.position);
+            proof=a;return true;
+        }
+
+        internal bool MovedShoreStillGrounded(Vector3 expectedReal)
+        {
+            if(!SameBody||!Body.enabled||!Body.isGrounded||!SameShoreFrame||Floor==null||
+                !CoordSpace.Ready||PlayerSwimming.swimming||PlayerSwimming.observerSwimming||PlayerSwimming.inShallowWater)return false;
+            Vector3 root=Body.transform.position;
+            return (CoordSpace.LocalToReal(root)-expectedReal).sqrMagnitude<=4f&&
+                (_observer.position-root).sqrMagnitude<=.04f&&RawShoreCapsuleClear(root)&&
+                TrySurface(root,out var corrected,out var floor)&&floor==Floor&&(root-corrected).sqrMagnitude<=.45f*.45f;
+        }
         // Reuse the native dry-shore recovery geometry for a separate, bounded
         // direct-player teleport. Neither this probe nor the search moves a body.
         internal bool TryDirectTeleportCandidate(Vector3 targetReal,Vector3 offset,out Vector3 result)
