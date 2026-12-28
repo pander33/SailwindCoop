@@ -26,6 +26,9 @@ namespace SailwindCoop.Runtime
         private AdminVesselCard _rosterVessel;
         private Guid _rosterPendingId, _rosterOperation, _rosterPreviewId, _rosterTransferCrew, _rosterTransferOwner;
         private AdminWorkbenchPhase _rosterPendingPhase;
+        private Guid _rosterPendingGrantRun;
+        private string _rosterPendingReceiptScope="";
+        private AdminSupportSubmission _rosterPendingSubmission;
         private float _rosterPendingUntil;
         private string _rosterAction = "";
         private AdminRosterPreview _rosterPreview, _rosterReviewOwner;
@@ -44,6 +47,7 @@ namespace SailwindCoop.Runtime
         private void ResetAdminPlayersVessels()
         {
             ResetPlayerHelpForm(true);_rosterDismissReview=false;
+            _rosterPendingGrantRun=Guid.Empty;_rosterPendingReceiptScope="";_rosterPendingSubmission=null;
             _rosterBoats=false; _rosterOffset=_rosterMenuIndex=0;
             _rosterSearch=_rosterNotice=_rosterReason=_rosterAction="";
             _rosterPlayers=null; _rosterVessels=null; _rosterPlayer=null; _rosterVessel=null;
@@ -78,17 +82,22 @@ namespace SailwindCoop.Runtime
             if(phase!=AdminWorkbenchPhase.Query && receiptKey.Length==0)
             { _rosterNotice="Authenticated receipt scope unavailable.";return; }
             _rosterSubmitted.TryGetValue(receiptKey,out var submitted);
-            if(phase==AdminWorkbenchPhase.Status&&submitted==null){_rosterNotice="No original submitted operation.";return;}
+            if(phase==AdminWorkbenchPhase.Status&&(submitted==null||submitted.Operation!=_rosterOperation||submitted.Action!=action))
+            { _rosterNotice="No matching original submitted operation.";return; }
             if(phase==AdminWorkbenchPhase.Apply&&(_rosterPreviewId==Guid.Empty||_rosterAction!=action||
                 !AdminWorkbenchWire.IsOperationForRun(_rosterOperation,grant.RunId)))
             { _rosterNotice="Preview changed. Review again.";return; }
             if(phase==AdminWorkbenchPhase.Apply && (submitted!=null || _rosterSubmitted.Count>=16))
             { _rosterNotice="Resolve a submitted operation before applying another.";return; }
             var req=new AdminWorkbenchRequest{ActionId=action,Phase=phase,Payload=payload,RequestId=Guid.NewGuid(),
-                RunId=phase==AdminWorkbenchPhase.Status && submitted!=null?submitted.Run:grant.RunId,OperationId=phase==AdminWorkbenchPhase.Query?Guid.Empty:_rosterOperation,
+                RunId=phase==AdminWorkbenchPhase.Status?submitted.Run:grant.RunId,
+                OperationId=phase==AdminWorkbenchPhase.Query?Guid.Empty:phase==AdminWorkbenchPhase.Status?submitted.Operation:_rosterOperation,
                 PreviewId=phase==AdminWorkbenchPhase.Apply?_rosterPreviewId:Guid.Empty};
             if(phase==AdminWorkbenchPhase.Apply)
-                _rosterSubmitted.Add(receiptKey,new AdminSupportSubmission(req.OperationId,req.RunId,req.PreviewId,req.ActionId));
+            {
+                submitted=new AdminSupportSubmission(req.OperationId,req.RunId,req.PreviewId,req.ActionId);
+                _rosterSubmitted.Add(receiptKey,submitted);
+            }
             if(phase==AdminWorkbenchPhase.Status&&submitted!=null){submitted.BeginStatus();_rosterDismissReview=false;}
             if(!client.Send(req))
             {
@@ -102,12 +111,14 @@ namespace SailwindCoop.Runtime
                 return;
             }
             _rosterPendingId=req.RequestId; _rosterPendingPhase=phase; _rosterPendingUntil=Time.unscaledTime+15f;
+            _rosterPendingGrantRun=grant.RunId;_rosterPendingReceiptScope=receiptKey;_rosterPendingSubmission=submitted;
             _rosterNotice="Waiting for server...";
         }
         private void RosterPoll()
         {
             if(_rosterPendingId==Guid.Empty) return;
-            if(_coop.Dedicated.AdminWorkbench.TryTake(_rosterPendingId,out var response,out bool receivedFromServer))
+            var requestId=_rosterPendingId;
+            if(_coop.Dedicated.AdminWorkbench.TryTake(requestId,out var response,out bool receivedFromServer))
             {
                 _rosterPendingId=Guid.Empty; _rosterNotice=response.Message;
                 try
@@ -143,7 +154,11 @@ namespace SailwindCoop.Runtime
                         _rosterPreview=null; _rosterPreviewId=Guid.Empty;
                         _rosterNotice=response.Code+": "+response.Message;
                         _rosterDismissReview=false;
-                        if(_rosterSubmitted.TryGetValue(RosterReceiptKey,out var submission)&&submission.Operation==response.OperationId&&submission.Run==response.RunId&&submission.Action==response.ActionId&&
+                        string currentScope=RosterReceiptKey;
+                        Guid currentGrantRun=_coop.Dedicated.AdminWorkbench.Grant?.RunId??Guid.Empty;
+                        if(_rosterSubmitted.TryGetValue(currentScope,out var submission)&&ReferenceEquals(submission,_rosterPendingSubmission)&&
+                            AdminRosterReceiptReply.Correlates(submission,_rosterPendingPhase,requestId,_rosterPendingGrantRun,currentGrantRun,
+                                _rosterPendingReceiptScope,currentScope,response,receivedFromServer)&&
                             submission.Observe(_rosterPendingPhase,response.Code,receivedFromServer,response.PreviewId))
                         {
                             string message=_rosterNotice;bool wasPlayer=_rosterPlayer!=null;
