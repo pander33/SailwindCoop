@@ -151,6 +151,7 @@ namespace SailwindCoop.Runtime
                 if(Active)_session.AdminWorkbench.RefreshCapabilities();
                 if(_request!=Guid.Empty)
                 {
+                    if(InputReady&&Input.GetKeyDown(KeyCode.Home))Stop("Character flight disabled.");
                     // Read the exact server receipt first. A denial may itself
                     // retire the cached capabilities; it is still proof that
                     // this new operation never installed a lease.
@@ -161,10 +162,19 @@ namespace SailwindCoop.Runtime
                         return;
                     }
                     _request=Guid.Empty;
+                    var attempt=_beforeApply;
                     if(RollbackRejectedApply(reply,receivedFromServer))
                     {_coop.NotifyAdminObservation(reply.Message);return;}
-                    if(!receivedFromServer||reply.Code!=AdminWorkbenchCode.Applied||reply.Payload?.Length!=16||new Guid(reply.Payload)!=_token)
+                    if(attempt==null||!attempt.TryApplied(reply,receivedFromServer,_token,_action,out bool startNative))
                     {_coop.NotifyAdminObservation(reply.Message);return;}
+                    if(!startNative)
+                    {
+                        // The server installed this exact grant, but the
+                        // pilot canceled before receiving it. Do not capture
+                        // or detach. Settle the actual ordinary body as-is.
+                        _nextGround=0;_stopFrame=Time.frameCount;
+                        return;
+                    }
                     if(!Authorized||!NativeContext){_coop.NotifyAdminObservation("Flight authorization changed.");return;}
                     if(!CaptureAndDetach()){_coop.NotifyAdminObservation("Native character is changing; retry when ready.");return;}
                     _flying=true;_settling=false;
@@ -263,7 +273,15 @@ namespace SailwindCoop.Runtime
         }
         internal void Stop(string reason)
         {
-            _request=Guid.Empty;_beforeApply=null;
+            if(_request!=Guid.Empty)
+            {
+                // Stop is local intent, not proof the in-flight Apply was
+                // rejected. Keep its exact receipt and prior landing token.
+                _beforeApply?.RequestCancel();
+                if(!string.IsNullOrEmpty(reason))_coop.NotifyAdminObservation(reason);
+                return;
+            }
+            _beforeApply=null;
             if(_flying)
             {
                 bool collisionReleased=false;

@@ -122,6 +122,9 @@ internal static class Program
             Check(Calls(M(free,"Tick"),"AdminFreeBodyController","RollbackRejectedApply")&&
                 free.Methods.Any(m=>m.Name=="RollbackRejectedApply"&&m.HasBody&&Calls(m,"AdminFreeFlightAttempt`1","TryRejected")),
                 "authoritative rejected LIVE Apply retires an unstarted request, while uncertain outcomes remain fenced");
+            Check(Calls(M(free,"Stop"),"AdminFreeFlightAttempt`1","RequestCancel")&&
+                Calls(M(free,"Tick"),"AdminFreeFlightAttempt`1","TryApplied"),
+                "Stop during pending LIVE Apply keeps receipt rollback and cannot start native movement after late success");
             Check(!M(free,"Teardown").Body.Instructions.Any(i=>i.Operand is FieldReference f&&
                 (f.Name=="_usedSession"||f.Name=="_usedJoin"))&&Calls(M(free,"NeedsOwnerPose"),"DedicatedClientSession","get_JoinTicket"),
                 "same connection relocation teardown retains exact owner final pose requirement");

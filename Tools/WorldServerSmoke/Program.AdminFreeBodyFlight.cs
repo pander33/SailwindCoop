@@ -224,6 +224,33 @@ internal static partial class Program
         var applied=Request(pilot,new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Apply,RunId=grant.RunId,OperationId=op,PreviewId=preview.PreviewId,ActionId=flight});
         Assert(applied.Code==AdminWorkbenchCode.Applied,"actual admin grant");
         var player=host.Database.Players[pilot.PlayerId];
+        var pendingRestart=AdminWorkbenchWire.NewOperationId(grant.RunId);
+        var oldPreview=controller.Handle(pilot,grant.Role,false,host.Identity.WorkbenchAclRevision,
+            host.ClockMs-AdminWorkbenchController.PreviewLifetimeMs-1,new AdminWorkbenchRequest{
+                Phase=AdminWorkbenchPhase.Prepare,RequestId=Guid.NewGuid(),RunId=grant.RunId,OperationId=pendingRestart,ActionId=flight});
+        Assert(oldPreview.Code==AdminWorkbenchCode.Prepared,"restart while prior lease settling");
+        var staleRestart=Request(pilot,new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Apply,RunId=grant.RunId,
+            OperationId=pendingRestart,PreviewId=oldPreview.PreviewId,ActionId=flight});
+        Assert(staleRestart.Code==AdminWorkbenchCode.Expired&&pilot.AdminFreeBodyFlight?.Token==op,
+            "expired restart after Stop leaves old exact landing obligation unchanged");
+        // New Apply actually succeeds while Stop is locally pending. The
+        // client never captures the body; it settles using normal unchanged pose.
+        var canceledOp=AdminWorkbenchWire.NewOperationId(grant.RunId);
+        var canceledPreview=Request(pilot,new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Prepare,RunId=grant.RunId,OperationId=canceledOp,ActionId=flight});
+        var canceledGrant=Request(pilot,new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Apply,RunId=grant.RunId,
+            OperationId=canceledOp,PreviewId=canceledPreview.PreviewId,ActionId=flight});
+        Assert(canceledGrant.Code==AdminWorkbenchCode.Applied&&pilot.AdminFreeBodyFlight?.Token==canceledOp,"late success creates exact new token");
+        var stationary=new PlayerStateMsg{NetId=pilot.NetId,Frame=CoordFrame.World,BoatIndex=ushort.MaxValue,Pos=shore,
+            Rot=Quaternion.identity,PoseEpoch=pilot.PlayerPoseEpoch,PoseSequence=199};
+        Assert(host.UpdatePlayerPoseFromStateExternal(pilot,stationary)==WorldServerHost.PoseResult.Accepted,"ordinary stationary pose still accepted");
+        SendModWireMsg(host,pilot.SessionId,AdminFreeBodyFlightWire.Support(op,pilot.SessionId,pilot.PlayerPoseEpoch,stationary.PoseSequence,0,true));
+        Assert(pilot.AdminFreeBodyFlight?.Token==canceledOp,"old token does not release canceled new grant");
+        SendModWireMsg(host,pilot.SessionId,AdminFreeBodyFlightWire.Support(canceledOp,pilot.SessionId,pilot.PlayerPoseEpoch,stationary.PoseSequence,0,true));
+        Assert(pilot.AdminFreeBodyFlight==null&&player.SupportPos==shore,"exact new release at actual position, no native flight required");
+        op=AdminWorkbenchWire.NewOperationId(grant.RunId);
+        preview=Request(pilot,new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Prepare,RunId=grant.RunId,OperationId=op,ActionId=flight});
+        applied=Request(pilot,new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Apply,RunId=grant.RunId,OperationId=op,PreviewId=preview.PreviewId,ActionId=flight});
+        Assert(applied.Code==AdminWorkbenchCode.Applied,"fresh uncanceled flight still allowed");
         var pose=new PlayerStateMsg{NetId=pilot.NetId,Frame=CoordFrame.World,BoatIndex=ushort.MaxValue,Pos=shore+Vector3.up*100,Rot=Quaternion.identity,PoseEpoch=pilot.PlayerPoseEpoch,PoseSequence=200};
         Assert(host.UpdatePlayerPoseFromStateExternal(pilot,pose)==WorldServerHost.PoseResult.Accepted&&pilot.Routing.RealPos==pose.Pos&&player.SupportPos==pose.Pos,
             "ordinary accepted physical route and durable actual position, not a projected marker");
