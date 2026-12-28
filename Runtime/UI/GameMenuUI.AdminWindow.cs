@@ -15,17 +15,17 @@ namespace SailwindCoop.Runtime
             internal readonly AdminPage Page;
             internal readonly AdminPage[] Pages;
             internal readonly string Caption,World,Role,Heading;
-            internal readonly Entry[] Entries;
+            internal readonly Entry[] Entries,PlayerNavigation;
             internal readonly Entry Primary;
             internal readonly int PageIndex,PageCount;
             internal readonly Action<int> Step;
             internal readonly bool Typing,HasRecords,Preview;
             internal AdminWindowView(AdminMenuScope scope,int epoch,AdminPage page,AdminPage[] pages,string caption,
-                string world,string role,string heading,Entry[] entries,Entry primary,int index,int count,Action<int> step,bool typing,bool preview)
+                string world,string role,string heading,Entry[] entries,Entry primary,int index,int count,Action<int> step,bool typing,bool preview,Entry[] playerNavigation)
             {
                 Scope=scope;Epoch=epoch;Page=page;Pages=pages;Caption=caption;World=world;Role=role;Heading=heading;
                 Entries=entries;Primary=primary;PageIndex=index;PageCount=count;Step=step;Typing=typing;Preview=preview;
-                HasRecords=entries.Any(row=>row.AdminRecord);
+                HasRecords=entries.Any(row=>row.AdminRecord);PlayerNavigation=playerNavigation??Array.Empty<Entry>();
             }
         }
         private sealed class AdminWindowCommand
@@ -41,7 +41,7 @@ namespace SailwindCoop.Runtime
         private AdminWindowView _adminWindowView,_adminWindowDrawView;
         private AdminWindowCommand _adminWindowCommand;
         private bool _adminWindowCloseRequested,_adminWindowResetFocus;
-        private Vector2 _adminWindowLeftScroll,_adminWindowRightScroll;
+        private Vector2 _adminWindowLeftScroll,_adminWindowRightScroll,_adminWindowCardScroll;
         internal bool AdminWindowOpen=>_adminWindowOpen;
 
         // The large surface is still opened from the stock Escape menu. Native StartMenu owns
@@ -59,7 +59,7 @@ namespace SailwindCoop.Runtime
             if(first!=null)OpenAdminLeaf(first);
         }
 
-        private void ResetAdminWindowScroll() => _adminWindowLeftScroll=_adminWindowRightScroll=Vector2.zero;
+        private void ResetAdminWindowScroll() => _adminWindowLeftScroll=_adminWindowRightScroll=_adminWindowCardScroll=Vector2.zero;
 
         private void HideAdminWindowSurface()
         {
@@ -90,7 +90,7 @@ namespace SailwindCoop.Runtime
 
         private bool AdminWindowHasPreview()=>_bodyPreview!=null || _spawnPreview!=null || _rosterPreview!=null ||
             _adminEnvPreview!=null || _editPreview!=Guid.Empty || _qPreview!=Guid.Empty || _supportReview!=null ||
-            _spawnReceiptReview || _adminEnvReceiptReview || _supportDismissReview;
+            _spawnReceiptReview || _adminEnvReceiptReview || _supportDismissReview || _rosterDismissReview;
 
         private bool HandleAdminWindowEscape()
         {
@@ -98,7 +98,7 @@ namespace SailwindCoop.Runtime
             if(_adminWindowEscapeFrame==Time.frameCount || CoopKeybinds.SuppressGameplayInput)return true;
             _adminWindowEscapeFrame=Time.frameCount;
             if(_adminTypingSubmit!=null){EndAdminTyping();_adminWindowResetFocus=true;_adminWindowDirty=true;return true;}
-            if(AdminWindowHasPreview())
+            if(AdminWindowHasPreview()||CardFormActive)
             {
                 BackAdminWindowContent();return true;
             }
@@ -155,13 +155,15 @@ namespace SailwindCoop.Runtime
             if(!_adminWindowOpen||!CheckAdminScope())return;
             // Same immutable scope/epoch fence as the old native buttons and server capability gate.
             GuardAdminEntries(rows,ref primary);
+            var playerNavigation=BuildPlayerCardNavigation();
+            if(playerNavigation.Count!=0){Entry unused=default;GuardAdminEntries(playerNavigation,ref unused);}
             var session=_coop.Dedicated;var grant=session.AdminWorkbench.Grant;
             if(grant==null)return;
             var pages=AdminPages.Where(p=>session.AdminWorkbench.HasAction(p.RequiredActionId)).ToArray();
             bool preview=AdminWindowHasPreview();
             _adminWindowView=new AdminWindowView(_adminScope,_adminViewEpoch,_adminPage,pages,caption,
                 session.WorldId,(grant.IsLab?"LAB":"LIVE")+"  |  "+grant.Role,_heading,rows.ToArray(),primary,
-                _pageIndex,_pageCount,_stepPage,_adminTypingSubmit!=null,preview);
+                _pageIndex,_pageCount,_stepPage,_adminTypingSubmit!=null,preview,playerNavigation.ToArray());
         }
 
         private void SubmitAdminWindowText(AdminWindowView view)
@@ -291,6 +293,15 @@ namespace SailwindCoop.Runtime
             bool narrowPager=w<890f && v.PageCount>1 && v.Step!=null && !v.Typing;
             float foot=h-(narrowPager?112:64),bodyH=Math.Max(1,foot-top-8),bodyW=w-2*m;
             if(v.Typing)DrawAdminWindowText(v,new Rect(m,top,bodyW,bodyH));
+            else if(!compact&&v.PlayerNavigation.Length!=0)
+            {
+                AdminWindowLayout.PlayerCardSplit(bodyW,bodyH,gap,out float leftW,out float detailH);
+                float rightW=bodyW-leftW-gap;
+                var left=new Rect(m,top,leftW,bodyH);var right=new Rect(m+leftW+gap,top,rightW,bodyH);
+                _adminWindowLeftScroll=DrawAdminWindowEntries(v,left,"Players",_adminWindowLeftScroll,v.PlayerNavigation);
+                _adminWindowCardScroll=DrawAdminWindowCaption(v,new Rect(right.x,right.y,right.width,detailH),"Selected player",_adminWindowCardScroll);
+                _adminWindowRightScroll=DrawAdminWindowEntries(v,new Rect(right.x,right.y+detailH+gap,right.width,bodyH-detailH-gap),"Quick actions",_adminWindowRightScroll,null,true);
+            }
             else
             {
                 Rect left,right;
@@ -346,33 +357,47 @@ namespace SailwindCoop.Runtime
             finally{GUI.EndScrollView();}
             return scroll;
         }
-        private Vector2 DrawAdminWindowEntries(AdminWindowView v,Rect rect,string title,Vector2 scroll)
+        private Vector2 DrawAdminWindowEntries(AdminWindowView v,Rect rect,string title,Vector2 scroll,Entry[] entries=null,bool pairQuick=false)
         {
-            var content=AdminPane(rect,title);float width=Math.Max(1,content.width-22),height=4;
-            string group="";
-            foreach(var e in v.Entries)
+            var content=AdminPane(rect,title);float width=Math.Max(1,content.width-22);
+            var shown=entries??v.Entries;
+            bool pair=pairQuick&&width>=500f;
+            void DrawEntry(Entry e,Rect cell)
             {
-                if(e.Label==null)continue;
-                if(!string.IsNullOrEmpty(e.AdminGroup)&&e.AdminGroup!=group){height+=32;group=e.AdminGroup;}
-                height+=AdminEntryHeight(e,width)+6;
+                string text=e.AdminRecord&&!string.IsNullOrEmpty(e.AdminSubtitle)?e.Label+"\n"+e.AdminSubtitle:e.Label;
+                var style=e.AdminRecord?_awRecord:e.AdminGroup=="Quick help"?_awPrimary:
+                    (e.AdminGroup=="Moderation"||e.AdminGroup=="Storage & ownership"?_awDanger:_awButton);
+                if(WindowButton(cell,text,style,e.Enabled))
+                {var action=e.Action;QueueAdminWindowCommand(v,()=>{if(e.AdminRecord)ResetAdminWindowScroll();action?.Invoke();});}
             }
-            scroll=GUI.BeginScrollView(content,scroll,new Rect(0,0,width,Math.Max(content.height-1,height)));
-            try
+            float Layout(bool paint)
             {
-                float y=4;group="";
-                foreach(var e in v.Entries)
+                float y=4;string group="";
+                for(int i=0;i<shown.Length;i++)
                 {
-                    if(e.Label==null)continue;
+                    Entry e=shown[i];if(e.Label==null)continue;
                     if(!string.IsNullOrEmpty(e.AdminGroup)&&e.AdminGroup!=group)
-                    {group=e.AdminGroup;GUI.Label(new Rect(4,y,width-8,28),group,_awHeading);y+=32;}
-                    float rowHeight=AdminEntryHeight(e,width);
-                    string text=e.AdminRecord && !string.IsNullOrEmpty(e.AdminSubtitle)?e.Label+"\n"+e.AdminSubtitle:e.Label;
-                    var style=e.AdminRecord?_awRecord:(e.AdminGroup=="Moderation"||e.AdminGroup=="Storage & ownership"?_awDanger:_awButton);
-                    if(WindowButton(new Rect(4,y,width-8,rowHeight),text,style,e.Enabled))
-                    {var action=e.Action;QueueAdminWindowCommand(v,()=>{if(e.AdminRecord)ResetAdminWindowScroll();action?.Invoke();});}
-                    y+=rowHeight+6;
+                    {group=e.AdminGroup;if(paint)GUI.Label(new Rect(4,y,width-8,28),group,_awHeading);y+=32;}
+                    bool two=pair&&e.AdminGroup=="Quick help"&&i+1<shown.Length&&shown[i+1].Label!=null&&shown[i+1].AdminGroup==e.AdminGroup;
+                    if(two)
+                    {
+                        Entry second=shown[++i];float cellWidth=(width-14)*.5f;
+                        float rowHeight=Math.Max(AdminEntryHeight(e,cellWidth+8),AdminEntryHeight(second,cellWidth+8));
+                        if(paint){DrawEntry(e,new Rect(4,y,cellWidth,rowHeight));DrawEntry(second,new Rect(10+cellWidth,y,cellWidth,rowHeight));}
+                        y+=rowHeight+6;
+                    }
+                    else
+                    {
+                        float rowHeight=AdminEntryHeight(e,width);
+                        if(paint)DrawEntry(e,new Rect(4,y,width-8,rowHeight));
+                        y+=rowHeight+6;
+                    }
                 }
+                return y;
             }
+            float height=Layout(false);
+            scroll=GUI.BeginScrollView(content,scroll,new Rect(0,0,width,Math.Max(content.height-1,height)));
+            try{Layout(true);}
             finally{GUI.EndScrollView();}
             return scroll;
         }
