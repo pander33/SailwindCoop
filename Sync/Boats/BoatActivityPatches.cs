@@ -81,9 +81,10 @@ namespace SailwindCoop.Sync
                 (runtime.Authority.DrivesRemoteBoat(boat) && runtime.Boats?.Drives(hull) == true) ||
                 (!ReferenceEquals(hull, null) && runtime.Dedicated?.FarBoats?.DrivesHull(hull) == true)) return true;
             var teleport = runtime.Teleport;
-            return teleport?.JoiningCrewVessel == true &&
+            if (teleport?.JoiningCrewVessel != true && runtime.Dedicated.HasAdminDeckProjection != true) return false;
+            return
                 runtime.Dedicated.Bubbles.TryGetKnownVesselState(boat, out var target) && target != null &&
-                teleport.WakingForJoin(boat, target.VesselId);
+                (teleport?.WakingForJoin(boat,target.VesselId)==true || runtime.Dedicated.WakingForAdminDeck(boat,target.VesselId,target.Generation));
         }
 
         private static bool ShouldKeepHorizonAwake(CoopBehaviour runtime, Transform root)

@@ -186,7 +186,8 @@ namespace SailwindCoop.WorldServer
         // Its first accepted nearby pose must be published (not RoutingOnly).
         internal bool AwaitingAdminDirectLanding;
         internal Vector3 AdminDirectLandingAnchor;
-        internal bool IsRelocating => PendingTeleportVesselId != Guid.Empty || AwaitingPanelLanding;
+        internal ushort AdminDeckTravelBoatIndex;
+        internal bool IsRelocating => PendingTeleportVesselId != Guid.Empty || AwaitingPanelLanding || AdminDeckTravelBoatIndex!=0;
         internal bool CanAcceptLivePanelEvacuation => Stage == PeerJoinStage.Playing || Stage == PeerJoinStage.WaitingCatchUpAck;
         internal bool AdminBodyFlightReceiver;
         internal AdminBodyFlightLease AdminBodyFlight;
@@ -204,6 +205,7 @@ namespace SailwindCoop.WorldServer
             AwaitingPanelLanding = false;
             AwaitingAdminDirectLanding = false;AdminDirectLandingAnchor=default;
             PendingTeleportVesselId = Guid.Empty;
+            AdminDeckTravelBoatIndex=0;
             PendingTeleportTargetBoatIndex = 0;
             PendingTeleportGuardUntilMs = 0L;
             PendingTeleportGeneration = 0u;

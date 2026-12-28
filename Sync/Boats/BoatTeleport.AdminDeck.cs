@@ -15,6 +15,8 @@ namespace SailwindCoop.Sync
         }
         // Only a proved native walk copy can be used. No generic amidships fallback,
         // per-frame registry scan, item release or free-camera transform.
+        private RaycastHit[] _adminDeckHits;
+        private Collider[] _adminDeckOverlaps;
         internal bool TryAdminDeckFloor(Transform hull,Transform walk,CharacterController cc,Vector3 proposed,out Vector3 safe)
         {
             safe=default;if(hull==null||walk==null||cc==null||!cc.enabled||!hull.gameObject.activeInHierarchy||
@@ -27,9 +29,12 @@ namespace SailwindCoop.Sync
             Vector3 centerOffset=walk.TransformVector(cc.center);
             Vector3 feet=root+centerOffset-up*(height*.5f);
             int mask=Physics.DefaultRaycastLayers & ~(1<<4);
-            var hits=Physics.RaycastAll(feet+up*.7f,-up,1.35f,mask,QueryTriggerInteraction.Ignore);
+            if(_adminDeckHits==null)_adminDeckHits=new RaycastHit[24];
+            if(_adminDeckOverlaps==null)_adminDeckOverlaps=new Collider[48];
+            int count=Physics.RaycastNonAlloc(feet+up*.7f,-up,_adminDeckHits,1.35f,mask,QueryTriggerInteraction.Ignore);
+            if(count>=_adminDeckHits.Length)return false;
             float best=float.MaxValue;RaycastHit support=default;
-            foreach(var hit in hits){
+            for(int i=0;i<count;i++){var hit=_adminDeckHits[i];
                 if(hit.collider==null||Self(cc,hit.collider)||hit.distance>=best)continue;
                 best=hit.distance;support=hit;
             }
@@ -38,14 +43,16 @@ namespace SailwindCoop.Sync
             Vector3 pos=root+up*(Vector3.Dot(support.point-feet,up)+.035f);
             Vector3 center=pos+centerOffset,axis=up*(height*.5f-radius);
             float capsuleRadius=Mathf.Max(.035f,radius-Mathf.Clamp(cc.skinWidth*.55f,.015f,.055f));
-            foreach(var col in Physics.OverlapCapsule(center-axis,center+axis,capsuleRadius,mask,QueryTriggerInteraction.Ignore))
-                if(col!=null&&!Self(cc,col))return false;
+            count=Physics.OverlapCapsuleNonAlloc(center-axis,center+axis,capsuleRadius,_adminDeckOverlaps,mask,QueryTriggerInteraction.Ignore);
+            if(count>=_adminDeckOverlaps.Length)return false;
+            for(int i=0;i<count;i++){var col=_adminDeckOverlaps[i];if(col!=null&&!Self(cc,col))return false;}
             safe=walk.InverseTransformPoint(pos);
             // The moving hull and its walk copy may be in different physical
             // spaces. Check the actual hull too, including cargo and deck obstructions.
             Vector3 hc=hull.TransformPoint(safe+cc.center),ha=hull.up*(height*.5f-radius);
-            foreach(var col in Physics.OverlapCapsule(hc-ha,hc+ha,capsuleRadius,mask,QueryTriggerInteraction.Ignore))
-                if(col!=null&&!Self(cc,col)&&!col.transform.IsChildOf(walk))return false;
+            count=Physics.OverlapCapsuleNonAlloc(hc-ha,hc+ha,capsuleRadius,_adminDeckOverlaps,mask,QueryTriggerInteraction.Ignore);
+            if(count>=_adminDeckOverlaps.Length)return false;
+            for(int i=0;i<count;i++){var col=_adminDeckOverlaps[i];if(col!=null&&!Self(cc,col)&&!col.transform.IsChildOf(walk))return false;}
             return AdminPlayerTeleportWire.Finite(safe);
         }
         private static bool Self(CharacterController cc,Collider col)=>

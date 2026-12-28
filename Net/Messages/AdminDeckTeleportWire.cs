@@ -9,13 +9,13 @@ namespace SailwindCoop.Net
     {
         internal const string Action = "support.teleport.deck";
         internal const ushort DirectiveSubtype = 0x6aa4, AckSubtype = 0x6aa5, ResultSubtype = 0x6aa6;
-        internal const float MaxRange = 80f;
+        internal const float MaxRange = 80f, MaxRemoteRange = 100000f;
         internal sealed class Directive
         {
             internal Guid Run, Operation, Token, Vessel, SourceVessel;
             internal ulong WorldEpoch;
             internal uint OldPoseEpoch, TargetNetId, Bubble, BubbleEpoch, Leader, Generation, SourceGeneration;
-            internal ushort Boat, SourceBoat;
+            internal ushort Boat, SourceBoat; internal bool Remote;
             internal Vector3 Source, Target;
         }
         internal static bool IsSubtype(ushort t) => t >= DirectiveSubtype && t <= ResultSubtype;
@@ -36,16 +36,16 @@ namespace SailwindCoop.Net
             w.Write(d.Run.ToByteArray());w.Write(d.Operation.ToByteArray());w.Write(d.Token.ToByteArray());
             w.Write(d.Vessel.ToByteArray());w.Write(d.SourceVessel.ToByteArray());w.Write(d.WorldEpoch);
             w.Write(d.OldPoseEpoch);w.Write(d.TargetNetId);w.Write(d.Bubble);w.Write(d.BubbleEpoch);w.Write(d.Leader);
-            w.Write(d.Generation);w.Write(d.SourceGeneration);w.Write(d.Boat);w.Write(d.SourceBoat);Put(w,d.Source);Put(w,d.Target);
+            w.Write(d.Generation);w.Write(d.SourceGeneration);w.Write(d.Boat);w.Write(d.SourceBoat);Put(w,d.Source);Put(w,d.Target);w.Write((byte)(d.Remote?1:0));
         });
         internal static bool ReadDirective(WorldAdminEnvelopeMsg p,out Directive d)
         {
-            d=null;if(p?.SubType!=DirectiveSubtype||p.Payload?.Length!=144)return false;
+            d=null;if(p?.SubType!=DirectiveSubtype||p.Payload?.Length!=145)return false;
             using(var r=new BinaryReader(new MemoryStream(p.Payload,false))){
                 var q=new Directive{Run=Id(r),Operation=Id(r),Token=Id(r),Vessel=Id(r),SourceVessel=Id(r),WorldEpoch=r.ReadUInt64(),
                     OldPoseEpoch=r.ReadUInt32(),TargetNetId=r.ReadUInt32(),Bubble=r.ReadUInt32(),BubbleEpoch=r.ReadUInt32(),
-                    Leader=r.ReadUInt32(),Generation=r.ReadUInt32(),SourceGeneration=r.ReadUInt32(),Boat=r.ReadUInt16(),SourceBoat=r.ReadUInt16(),Source=Get(r),Target=Get(r)};
-                if(q.Run==Guid.Empty||q.Token==Guid.Empty||q.Vessel==Guid.Empty||q.WorldEpoch==0||q.TargetNetId<=1||q.Bubble==0||q.BubbleEpoch==0||
+                    Leader=r.ReadUInt32(),Generation=r.ReadUInt32(),SourceGeneration=r.ReadUInt32(),Boat=r.ReadUInt16(),SourceBoat=r.ReadUInt16(),Source=Get(r),Target=Get(r)}; byte remote=r.ReadByte();q.Remote=remote==1;
+                if(remote>1||q.Remote&&q.SourceVessel!=Guid.Empty||q.Run==Guid.Empty||q.Token==Guid.Empty||q.Vessel==Guid.Empty||q.WorldEpoch==0||q.TargetNetId<=1||q.Bubble==0||q.BubbleEpoch==0||
                     q.Leader==0||q.Generation==0||q.Boat==0||q.Boat==ushort.MaxValue||!AdminWorkbenchWire.IsOperationForRun(q.Operation,q.Run)||
                     !AdminPlayerTeleportWire.Finite(q.Source)||!AdminPlayerTeleportWire.Finite(q.Target)||q.Target.sqrMagnitude>=10000f||
                     (q.SourceVessel==Guid.Empty?(q.SourceBoat!=0||q.SourceGeneration!=0):(q.SourceBoat==0||q.SourceBoat==ushort.MaxValue||q.SourceGeneration==0||q.Source.sqrMagnitude>=10000f)))return false;

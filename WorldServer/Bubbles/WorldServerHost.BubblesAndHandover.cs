@@ -538,14 +538,15 @@ namespace SailwindCoop.WorldServer
                     CrewId = crewId,
                     RealPos = s.Routing.RealPos,
                     RealVel = default(Vector3),
-                    AboardBoatIndex = s.PendingTeleportVesselId != Guid.Empty ? s.PendingTeleportTargetBoatIndex : s.AboardBoatIndex,
+                    AboardBoatIndex = s.AdminDeckTravelBoatIndex!=0?s.AdminDeckTravelBoatIndex:
+                        s.PendingTeleportVesselId != Guid.Empty ? s.PendingTeleportTargetBoatIndex : s.AboardBoatIndex,
                     RttP95Ms = p95,
                     JitterMs = s.JitterMs,
                     LossRate = s.LossRate,
                     IsLoadingOrTeleporting = s.Stage != PeerJoinStage.Playing || s.IsRelocating,
                     VolunteerYield = s.AdminBodyYieldUntil > ClockMs,
                     CanReceiveBodyHandover = s.AdminBodyFlightReceiver && s.Stage==PeerJoinStage.Playing && !s.ScopedResnapshotSent,
-                    CannotLead = s.AdminBodyFlight != null || (RequiresScopedAuthorityV1 && (!s.ScopedGrantSent ||
+                    CannotLead = s.AdminBodyFlight != null || s.AdminDeckTravelBoatIndex!=0 || (RequiresScopedAuthorityV1 && (!s.ScopedGrantSent ||
                         s.Stage != PeerJoinStage.Playing || nowMs < s.ScopedLeaseBackoffUntilMs)) ||
                         s.AwaitingPanelLanding,
                     DegradedHost = s.DegradedHost,
