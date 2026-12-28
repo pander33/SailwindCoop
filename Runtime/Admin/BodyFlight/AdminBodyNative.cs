@@ -261,6 +261,13 @@ namespace SailwindCoop.Runtime
             _observer!=null&&Refs.observerMirror!=null&&Refs.observerMirror.transform==_observer&&
             _shoreFrame!=null&&Embark.shiftingWorld==_shoreFrame&&Refs.shiftingWorld==_shoreFrame&&
             AdminBodyNative.OwnClimb(Climb,Body,Motor)&&AdminBodyNative.OwnSwim(Swim,Body);
+        internal bool CanReturnDeckSource()
+        {
+            if(!SameDeckRollbackIdentity()||!SameBody||!CoordSpace.Ready)return false;
+            var expected=CoordSpace.RealToLocal(RootReal);
+            return TrySurface(expected,out var safe,out var floor,Rotation)&&
+                AdminDeckReleaseGate.ExactSource((safe-expected).sqrMagnitude,floor==Floor);
+        }
         internal bool TryReturnFromDeck(Transform attemptedWalk)
         {
             if(!SameDeckRollbackIdentity(attemptedWalk)||!CoordSpace.Ready)return false;

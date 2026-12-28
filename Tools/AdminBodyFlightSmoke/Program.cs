@@ -127,11 +127,22 @@ internal static class Program
                 Calls(M(anchor,"TryReturnFromDeck"),"AdminDeckReleaseGate","ExactSource")&&
                 Calls(M(anchor,"ReturnedFromDeck"),"AdminBodyShoreAnchor","TrySurface"),
                 "rollback has no neighbouring shore offsets; actual same native source floor must still be free");
+            Check(Calls(M(client,"CaptureDeckSource"),"AdminBodyShoreAnchor","CanReturnDeckSource")&&
+                Calls(M(client,"CaptureDeckSource"),"AdminDeckReleaseGate","ExactSource")&&
+                Calls(M(anchor,"CanReturnDeckSource"),"AdminDeckReleaseGate","ExactSource")&&
+                Calls(deckReturn,"AdminDeckReleaseGate","RefusalResultDeadline"),
+                "only originally returnable source admitted; remote return waits full scoped cancellation allowance");
             var deckReproof=M(client,"TickDeckCommitted");
             Check(Calls(deckReproof,"BoatTeleport","PlaceAdminDeckExactPose")&&Calls(deckReproof,"Time","get_fixedTime")&&
                 Calls(deckReproof,"DedicatedClientSession","CommittedDeckCurrent")&&
                 !Calls(deckReproof,"DedicatedClientSession","RestoreDeckSource"),
                 "confirmed positive result gets bounded reproof of exact committed destination, never source rollback");
+            Check(Calls(M(client,"CommittedDeckCurrent"),"DedicatedClientSession","DeckSettlementContext")&&
+                Calls(deckReproof,"DedicatedClientSession","DeckSettlementContext")&&
+                Calls(M(client,"RestoreDeckSource"),"DedicatedClientSession","DeckSettlementContext")&&
+                Calls(M(client,"DeckSourceRestored"),"DedicatedClientSession","DeckSettlementContext")&&
+                Calls(M(client,"DeckSettlementContext"),"AdminDeckReleaseGate","CanSettle"),
+                "immediate and delayed settlement recheck own exact actor, playing scene, recovery and competing relocation gates");
             var embarkGuard=types.Single(t=>t.Name=="PlayerEmbarkGuard");
             Check(Calls(M(embarkGuard,"ProvesAdminDeckPoint"),"PlayerEmbarkGuard","GetCurrentSmallCol")&&
                 Calls(M(embarkGuard,"ProvesAdminDeckPoint"),"PlayerEmbarkGuard","ColliderContainsPoint")&&

@@ -188,6 +188,15 @@ internal static partial class Program
                 SailwindCoop.Runtime.AdminDeckReleaseGate.RefusalComplete(true,true,true)&&
                 SailwindCoop.Runtime.AdminDeckReleaseGate.RefusalComplete(false,false,true),
                 "release needs exact negative result and verified return if physically moved");
+            for(int facts=0;facts<128;facts++){
+                bool F(int b)=>(facts&(1<<b))!=0;
+                Assert(SailwindCoop.Runtime.AdminDeckReleaseGate.CanSettle(F(0),F(1),F(2),F(3),F(4),F(5),F(6))==
+                    (F(0)&&F(1)&&F(2)&&F(3)&&F(4)&&(!F(5)||F(6))),"exact current link/world/play-state/body and no competing native lock; only committed path requires dry");
+            }
+            Assert(SailwindCoop.Runtime.AdminDeckReleaseGate.RefusalResultDeadline(100f,101f,true)==108f&&
+                SailwindCoop.Runtime.AdminDeckReleaseGate.RefusalResultDeadline(100f,125f,true)==125f&&
+                SailwindCoop.Runtime.AdminDeckReleaseGate.RefusalResultDeadline(100f,101f,false)==105f,
+                "remote staged scope return preserves old bound and allows server six seconds plus transport slack");
             Assert(SailwindCoop.Runtime.AdminDeckReleaseGate.ExactSource(.015f,true)&&
                 !SailwindCoop.Runtime.AdminDeckReleaseGate.ExactSource(.015f,false)&&
                 !SailwindCoop.Runtime.AdminDeckReleaseGate.ExactSource(1f,true)&&
