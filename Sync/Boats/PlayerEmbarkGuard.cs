@@ -981,6 +981,18 @@ namespace SailwindCoop.Sync
         /// separates the outer <c>EmbarkColPlayer</c> (<paramref name="bigCol"/>) from the inner
         /// <c>EmbarkCol</c> (<paramref name="smallCol"/>).
         /// </summary>
+        internal static bool ProvesAdminDeckPoint(Transform hull,Transform walk,Vector3 position,PlayerEmbarkerNew actual=null)
+        {
+            if(!CanUseEmbarkerReflection||hull==null||walk==null)return false;
+            FindContainingCollidersOnHull(hull,position,strictSmall:true,exclude:null,out var big,out var small);
+            if(big==null||small==null||!big.isTrigger||!small.isTrigger||
+                big.GetComponent<BoatEmbarkCollider>()?.walkCollider!=walk||small.GetComponent<BoatEmbarkCollider>()?.walkCollider!=walk)
+                return false;
+            if(actual==null)return true;
+            var frame=GetCurrentBoat(actual);
+            return frame!=null&&frame.worldBoat==hull&&frame.walkCol==walk&&GetCurrentSmallCol(actual)==small&&
+                LocalEmbark.Hull()==hull;
+        }
         private static void FindContainingCollidersOnHull(
             Transform hull,
             Vector3 worldPos,

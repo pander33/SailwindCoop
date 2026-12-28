@@ -539,7 +539,7 @@ namespace SailwindCoop.WorldServer
                     NetId = s.NetId,
                     PlayerId = s.PlayerId,
                     CrewId = crewId,
-                    RealPos = s.Routing.RealPos,
+                    RealPos = s.AdminDeckTravelBoatIndex!=0?s.AdminDeckTravelRoutePos:s.Routing.RealPos,
                     RealVel = default(Vector3),
                     AboardBoatIndex = s.AdminDeckTravelBoatIndex!=0?s.AdminDeckTravelBoatIndex:
                         s.PendingTeleportVesselId != Guid.Empty ? s.PendingTeleportTargetBoatIndex : s.AboardBoatIndex,

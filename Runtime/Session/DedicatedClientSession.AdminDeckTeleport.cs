@@ -18,12 +18,12 @@ namespace SailwindCoop.Runtime
         private PlayerClimb _deckClimb;
         private PlayerSwimming _deckSwim;
         private AdminBodyShoreAnchor _deckShore;
-        private bool _deckHeldMotor,_deckHeldClimb,_deckHeldSwim,_deckMoved,_deckAckSent;
+        private bool _deckHeldMotor,_deckHeldClimb,_deckHeldSwim,_deckHeldShore,_deckMoved,_deckAckSent;
         private Vector3 _deckCandidate,_deckLanding;
         private Quaternion _deckRotation;
         private int _deckCandidateIndex,_deckBodyScene,_deckPlayScene; private float _deckPlacedFixed;
         private SampleHeightHelper _deckWater;
-        private Vector3 _deckWaterPoint;
+        private Vector3 _deckWaterPoint; private float _deckCandidateUntil;
         private readonly static Vector3[] DeckOffsets={
             Vector3.right*1.6f,Vector3.left*1.6f,Vector3.forward*1.6f,Vector3.back*1.6f,
             new Vector3(1.3f,0,1.3f),new Vector3(-1.3f,0,1.3f),new Vector3(1.3f,0,-1.3f),new Vector3(-1.3f,0,-1.3f),
@@ -44,11 +44,13 @@ namespace SailwindCoop.Runtime
         {
             var c=CoopBehaviour.Instance;
             return d!=null&&c!=null&&ReferenceEquals(c.Dedicated,this)&&HasPublishedWorldSession&&IsConnected&&
-                d.WorldEpoch==WorldEpoch&&d.OldPoseEpoch==PlayerPoseEpoch&&GameState.playing&&!GameState.currentlyLoading&&
+                AdminBodyNative.Ready&&AdminObservationInputPatches.Ready&&Refs.charController!=null&&Refs.charController.enabled&&d.WorldEpoch==WorldEpoch&&d.OldPoseEpoch==PlayerPoseEpoch&&GameState.playing&&!GameState.currentlyLoading&&
                 GameState.loadingScenes==0&&!GameState.recovering&&!GameState.sleeping&&!GameState.inBed&&PlayerSit.Instance?.Sitting!=true&&
-                !c.WorldGameplayPaused&&!c.ModalOverlayOpen&&!c.LeavingWorld&&!c.HostThisGameTransitionVisible&&
+                !c.WorldGameplayPaused&&!c.ModalOverlayOpen&&!c.MenuTypingText&&!c.LeavingWorld&&!c.HostThisGameTransitionVisible&&
                 !BoatCamera.on&&!FreeCamCompat.IsFreeCameraOn&&!FreeCamCompat.IsPhotoModeOpen&&!Settings.VRLookEnabled&&Application.isFocused&&
-                !c.AdminObservationActive&&!c.AdminBodyFlightActive&&!c.AdminBodyInputBlocked&&
+                !c.AdminObservationActive&&!c.AdminBodyFlightActive&&!c.AdminBodyInputBlocked&&!c.AdminObservationInputBlocked&&
+                c.Knockdown?.Down!=true&&c.Sit?.Sitting!=true&&c.Dice?.Input?.BlocksDirectTeleport!=true&&
+                !HoldsNativeRescueWallet&&GameState.currentShipyard==null&&
                 PendingPanelLanding==null&&!VesselRelocationRunner.IsRelocating&&CoordSpace.Ready&&!HasUnsettledBodyFlightWork&&
                 !PlayerSwimming.swimming&&!PlayerSwimming.observerSwimming&&!PlayerSwimming.inShallowWater&&
                 c.Teleport!=null&&!c.Teleport.Busy&&c.Players!=null&&c.Authority!=null;
@@ -62,7 +64,7 @@ namespace SailwindCoop.Runtime
         internal bool WakingForAdminDeck(ushort boat,Guid vessel,uint generation)
         {
             var d=_deckProjection;
-            return d!=null&&d.Boat==boat&&d.Vessel==vessel&&d.Generation==generation&&DeckAssignment(d);
+            return d!=null&&d.Phase!=1&&d.Boat==boat&&d.Vessel==vessel&&d.Generation==generation&&DeckAssignment(d);
         }
         private bool DeckFrame(ushort boat,Guid vessel,uint gen,out Transform hull,out Transform walk)
         {
@@ -80,7 +82,7 @@ namespace SailwindCoop.Runtime
             _deckPlayScene=UnityEngine.SceneManagement.SceneManager.GetActiveScene().handle;
             if(d.SourceVessel==Guid.Empty){
                 if(!AdminBodyShoreAnchor.Capture(out _deckShore)||(_deckShore.RootReal-d.Source).sqrMagnitude>2.25f)return false;
-                _deckShore.HoldNativeMotor();return true;
+                _deckShore.HoldNativeMotor();_deckHeldShore=true;return true;
             }
             if(!DeckFrame(d.SourceBoat,d.SourceVessel,d.SourceGeneration,out _deckSourceHull,out _deckSourceWalk)||
                 !LocalEmbark.TryGetFrame(out var hull,out var walk)||hull!=_deckSourceHull||walk!=_deckSourceWalk)return false;
@@ -131,7 +133,11 @@ namespace SailwindCoop.Runtime
             var body=CoopBehaviour.Instance?.Players?.ResolveLocalPlayerBodyNow();
             if(body==null)return false;
             pos=hull.InverseTransformPoint(body.position);rot=Quaternion.Inverse(hull.rotation)*body.rotation;
-            return AdminDeckTeleportWire.Rotation(rot)&&AdminPlayerTeleportWire.Finite(pos)&&
+            var c=CoopBehaviour.Instance;
+            return c.Teleport.ProvesAdminDeckLanding(hull,walk,body.position)&&
+                c.Teleport.TryAdminDeckFloor(hull,walk,_deckBody,pos,out var floor)&&(floor-pos).sqrMagnitude<=.16f&&
+                c.Players.AdminDeckClear(hull,d.Boat,pos)&&
+                AdminDeckTeleportWire.Rotation(rot)&&AdminPlayerTeleportWire.Finite(pos)&&
                 (pos-_deckCandidate).sqrMagnitude<=.25f&&(_deckBody.transform.localPosition-pos).sqrMagnitude<=.25f;
         }
         private void ReceiveDeckTeleport(WorldAdminEnvelopeMsg packet)
@@ -150,7 +156,17 @@ namespace SailwindCoop.Runtime
                 }
                 DeckTeleportUncertain();return;
             }
-            if(!AdminDeckTeleportWire.ReadDirective(packet,out var d)||DirectTeleportPoseBlocked||
+            if(!AdminDeckTeleportWire.ReadDirective(packet,out var d))return;
+            if(_deckProjection!=null&&_deckProjection.Remote&&_deckProjection.Phase==1&&d.Remote&&d.Phase==2){
+                var old=_deckProjection;
+                if(d.Token!=old.Token||d.Operation!=old.Operation||d.Run!=old.Run||d.WorldEpoch!=old.WorldEpoch||
+                    d.OldPoseEpoch!=old.OldPoseEpoch||d.TargetNetId!=old.TargetNetId||d.Vessel!=old.Vessel||d.Generation!=old.Generation||
+                    d.Boat!=old.Boat||d.SourceVessel!=old.SourceVessel||!d.Source.Equals(old.Source)||!d.Target.Equals(old.Target)||d.Leader!=old.Leader)return;
+                if(_deckAckSent||!DeckLocalContext(d)||!SourceStillPresent(d)){RefuseDeckNative();return;}
+                _deckProjection=d;_deckCandidateIndex=0;
+                return;
+            }
+            if(DirectTeleportPoseBlocked||d.Remote&&d.Phase!=1||
                 d.Operation!=_deckExpectedOperation||d.Run!=_deckExpectedRun||Time.realtimeSinceStartup>=_deckExpectUntil)return;
             ForgetExpectedDeckTeleport(d.Operation);
             _deckProjection=d;_deckDeadline=Time.realtimeSinceStartup+(d.Remote?21f:7f);
@@ -159,7 +175,19 @@ namespace SailwindCoop.Runtime
                     RefuseDeckNative();return;
                 }
                 _deckCandidateIndex=0;
+                if(d.Remote&&!SendDeckDrain(d.Token)){RefuseDeckNative();return;}
             }catch{RefuseDeckNative();}
+        }
+        private bool SendDeckDrain(Guid token)
+        {
+            if(!HasPublishedWorldSession||!IsConnected||_serverPeer?.ConnectionState!=ConnectionState.Connected||HasUnsettledBodyFlightWork)return false;
+            var msg=AdminDeckTeleportWire.Drain(token);
+            if(!CanSendScopedMessage(msg))return false;
+            try{
+                if(!SendMarketEnvelope(msg))return false;
+                _serverPeer.Send(Protocol.WriteShared(msg),PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered);
+                NetTrafficStats.RecordSend(msg.Type,msg.Payload.Length+7);return true;
+            }catch{return false;}
         }
         private bool SendDeckAck(bool ok)
         {
@@ -184,7 +212,7 @@ namespace SailwindCoop.Runtime
             if(_deckAckSent)return;
             try{
                 if(!DeckLocalContext(d)||!_deckMoved&&!SourceStillPresent(d)){RefuseDeckNative();return;}
-                if(!DeckAssignment(d)){if(_deckMoved||!d.Remote){RefuseDeckNative();}return;}
+                if(d.Phase==1)return; if(!DeckAssignment(d)){if(_deckMoved||!d.Remote){RefuseDeckNative();}return;}
                 if(_deckHull==null||_deckWalk==null){
                     if(!DeckFrame(d.Boat,d.Vessel,d.Generation,out _deckHull,out _deckWalk)){
                         _deckHull=_deckWalk=null;
@@ -207,15 +235,21 @@ namespace SailwindCoop.Runtime
                     while(_deckCandidateIndex<DeckOffsets.Length){
                         if(DeckCandidate(d,d.Target+DeckOffsets[_deckCandidateIndex++],target,out _deckCandidate)){
                             _deckWater=new SampleHeightHelper();
-                            _deckWaterPoint=_deckHull.TransformPoint(_deckCandidate);
+                            _deckWaterPoint=_deckHull.TransformPoint(_deckCandidate);_deckCandidateUntil=Time.realtimeSinceStartup+1f;
                             _deckWater.Init(_deckWaterPoint,.2f);break;
                         }
                     }
                     if(_deckWater==null){RefuseDeckNative();return;}
                 }
-                if(!DeckCandidate(d,_deckCandidate,target,out var corrected)||(corrected-_deckCandidate).sqrMagnitude>.04f||
-                    (_deckHull.TransformPoint(_deckCandidate)-_deckWaterPoint).sqrMagnitude>.25f||
-                    OceanRenderer.Instance==null){_deckWater=null;return;}
+                if(Time.realtimeSinceStartup>=_deckCandidateUntil||!DeckCandidate(d,_deckCandidate,target,out var corrected)||
+                    (corrected-_deckCandidate).sqrMagnitude>.04f||OceanRenderer.Instance==null){_deckWater=null;return;}
+                Vector3 worldNow=_deckHull.TransformPoint(_deckCandidate);
+                if((worldNow-_deckWaterPoint).sqrMagnitude>.25f){
+                    // Motion/shift resamples the same hull-local candidate, not
+                    // the next offset. A bounded candidate deadline still wins.
+                    _deckWater=new SampleHeightHelper();_deckWaterPoint=worldNow;
+                    _deckWater.Init(_deckWaterPoint,.2f);return;
+                }
                 _deckWater.Init(_deckWaterPoint,.2f);
                 if(!_deckWater.Sample(out float waterY))return;
                 float floorY=_deckHull.TransformPoint(_deckCandidate+_deckBody.center-Vector3.up*(_deckBody.height*.5f)).y;
@@ -226,12 +260,13 @@ namespace SailwindCoop.Runtime
         }
         private void ReleaseDeckMotor()
         {
-            _deckShore?.ReleaseHeldMotor();
+            bool held=_deckHeldShore||_deckHeldMotor;
+            _deckShore?.ReleaseHeldMotor();_deckHeldShore=false;
             if(_deckHeldMotor&&_deckMotor!=null)_deckMotor.enabled=true;
             if(_deckHeldClimb&&_deckClimb!=null)_deckClimb.enabled=true;
             if(_deckHeldSwim&&_deckSwim!=null)_deckSwim.enabled=true;
             _deckHeldMotor=_deckHeldClimb=_deckHeldSwim=false;
-            if(_deckMotor!=null&&_deckMotor.enabled)_deckMotor.Stop();
+            if(held&&_deckMotor!=null&&_deckMotor.enabled)_deckMotor.Stop();
         }
         private void ReleaseDeckTeleport()
         {

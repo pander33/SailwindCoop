@@ -24,6 +24,18 @@ namespace SailwindCoop.WorldServer
             if (!_sessionsById.TryGetValue(sessionId, out WorldClientSession session))
                 return;
 
+            if(session.AdminDeckTravelFence)
+            {
+                // Non-producer remote admin only. No ordinary personal operation
+                // can enter under a temporary destination subscription.
+                bool control=false;
+                if(type==MsgType.WorldAdminEnvelope&&payload.Array!=null&&payload.Count>=2)
+                {
+                    int id=payload.Array[payload.Offset]|(payload.Array[payload.Offset+1]<<8);
+                    control=id==AdminDeckTeleportWire.AckSubtype||id==AdminWorkbenchWire.RequestSubtype;
+                }
+                if(!control&&type!=MsgType.TimeSync&&type!=MsgType.Disconnect)return;
+            }
             if(session.AdminBodyFlight!=null)
             {
                 bool control=false;

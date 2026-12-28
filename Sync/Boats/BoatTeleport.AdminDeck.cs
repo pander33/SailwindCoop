@@ -53,10 +53,15 @@ namespace SailwindCoop.Sync
             count=Physics.OverlapCapsuleNonAlloc(hc-ha,hc+ha,capsuleRadius,_adminDeckOverlaps,mask,QueryTriggerInteraction.Ignore);
             if(count>=_adminDeckOverlaps.Length)return false;
             for(int i=0;i<count;i++){var col=_adminDeckOverlaps[i];if(col!=null&&!Self(cc,col)&&!col.transform.IsChildOf(walk))return false;}
-            return AdminPlayerTeleportWire.Finite(safe);
+            return AdminPlayerTeleportWire.Finite(safe)&&PlayerEmbarkGuard.ProvesAdminDeckPoint(hull,walk,hull.TransformPoint(safe));
         }
         private static bool Self(CharacterController cc,Collider col)=>
             col==cc||col.transform.IsChildOf(cc.transform);
+        internal bool ProvesAdminDeckLanding(Transform hull,Transform walk,Vector3 bodyWorld)
+        {
+            var emb=Embarker();
+            return emb!=null&&PlayerEmbarkGuard.ProvesAdminDeckPoint(hull,walk,bodyWorld,emb);
+        }
         internal bool PlaceAdminDeck(Transform hull,Transform walk,Vector3 local,CharacterController cc)
         {
             var emb=Embarker();

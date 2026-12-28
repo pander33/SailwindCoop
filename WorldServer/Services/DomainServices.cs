@@ -174,6 +174,9 @@ namespace SailwindCoop.WorldServer
             {
                 var message = (WorldAdminEnvelopeMsg)ctx.Message;
                 if(AdminDeckTeleportWire.IsSubtype(message.SubType)){
+                    if(message.SubType==AdminDeckTeleportWire.DrainSubtype&&ctx.Method==DeliveryMethod.ReliableOrdered&&
+                        (ctx.Channel==PeerExt.InteractiveChannel||ctx.Channel==PeerExt.MarketChannel))
+                        _host.HandleDeckTeleportDrain(ctx.Session,message,ctx.Channel);
                     if(message.SubType==AdminDeckTeleportWire.AckSubtype&&ctx.Method==DeliveryMethod.ReliableOrdered&&ctx.Channel==PeerExt.InteractiveChannel)
                         _host.HandleDeckTeleportAck(ctx.Session,message);
                     return;

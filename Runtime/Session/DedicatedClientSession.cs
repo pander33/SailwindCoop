@@ -1100,7 +1100,7 @@ namespace SailwindCoop.Runtime
                 if (msg is OperationReceiptMsg opReceipt && opReceipt.ClientRequestGuid != Guid.Empty)
                     Telemetry.CompleteOperation(opReceipt.ClientRequestGuid, opReceipt.Status);
                 if(msg is WorldAdminEnvelopeMsg deck&&AdminDeckTeleportWire.IsSubtype(deck.SubType)){
-                    if(deck.SubType!=AdminDeckTeleportWire.AckSubtype&&IsServerPeer(peer)&&reader.EndOfData&&
+                    if(deck.SubType!=AdminDeckTeleportWire.AckSubtype&&deck.SubType!=AdminDeckTeleportWire.DrainSubtype&&IsServerPeer(peer)&&reader.EndOfData&&
                         channelNumber==PeerExt.InteractiveChannel&&deliveryMethod==DeliveryMethod.ReliableOrdered&&SupportsAdminWorkbenchV1&&HasPublishedWorldSession)
                         ReceiveDeckTeleport(deck);
                     return;

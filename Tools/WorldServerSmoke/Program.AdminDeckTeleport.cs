@@ -54,6 +54,14 @@ internal static partial class Program
             var packet=tx.Sent.Where(x=>x.SessionId==91).Select(x=>x.Msg).OfType<WorldAdminEnvelopeMsg>().Single(m=>m.SubType==AdminDeckTeleportWire.DirectiveSubtype);
             Assert(AdminDeckTeleportWire.ReadDirective(packet,out var d)&&d.Vessel==vessel.VesselId&&d.Generation==vessel.Generation&&d.Target==local,"exact signed destination/deck frame");
             Assert(!tx.Sent.Any(x=>x.Msg is SpawnGrantMsg),"not a crew/spawn grant");
+            if(d.Remote){
+                Assert(d.Phase==1&&admin.AdminDeckTravelBoatIndex==0,"phase 1 is only source freeze/drain");
+                var before=admin.Routing.RealPos;
+                ScopedSend(host,91,AdminDeckTeleportWire.Drain(d.Token),PeerExt.InteractiveChannel);
+                Assert(admin.AdminDeckTravelBoatIndex==0&&admin.Routing.RealPos==before,"one ordered barrier cannot move routing");
+                ScopedSend(host,91,AdminDeckTeleportWire.Drain(d.Token),PeerExt.MarketChannel);
+                Assert(admin.Routing.RealPos==before,"true player position remains source throughout staged interests");
+            }
             return(p.op,d);
         }
         vessel.PrivateControls=true;
@@ -146,6 +154,7 @@ internal static partial class Program
         Assert(Gate("StableDeckLeader",third,third.Routing.BubbleId,true),"remote source leader: degraded="+third.DegradedHost);
         Assert(Gate("StableDeckLeader",target,target.Routing.BubbleId,true),"remote destination leader: degraded="+target.DegradedHost);
         Assert(Gate("FreshDeckMotion",vessel,target),"remote target motion receipt");
+        void PumpDeck()=>typeof(WorldServerHost).GetMethod("TickAdminDeckTeleports",flags).Invoke(host,new object[]{host.ClockMs});
         var original=record.SupportPos;
         var boatPosition=vessel.RealPos;var boatRotation=vessel.Rot;uint boatGeneration=vessel.Generation;
         var cargo=new ItemRecord{ItemId=8997,PrefabIndex=1,Placement=ItemPlacementKind.VesselDeck,VesselId=vessel.VesselId,OwnerCrewId=owner,
@@ -154,13 +163,21 @@ internal static partial class Program
         var remote=Start();
         Assert(remote.move.Remote&&admin.AdminDeckTravelBoatIndex==vessel.BoatIndex&&record.SupportKind==SupportAnchorKind.Shore&&
             record.SupportPos==original&&admin.Routing.BubbleId==target.Routing.BubbleId,"routing prewarm is not a canonical anchor write");
+        record.Currencies[0]=100;
+        ScopedSend(host,91,new WalletDeltaMsg{Seq=1,Delta=new[]{-7,0,0,0}},PeerExt.MarketChannel);
+        Assert(record.Currencies[0]==100,"delayed personal market write is denied in temporary destination scope");
         SendModWireMsg(host,91,AdminDeckTeleportWire.Ack(remote.move.Token,false,Vector3.zero,Quaternion.identity));
+        Assert(admin.AdminDeckTravelFence&&admin.AdminDirectTeleportPending,"return holds input and ingress until source membership is restored");
+        PumpDeck();
         Assert(admin.AdminDeckTravelBoatIndex==0&&!admin.AdminDirectTeleportPending&&record.SupportPos==original&&admin.Routing.RealPos==original,
             "remote refusal restores original source routing and anchor");
+        Assert(admin.Routing.BubbleId==third.Routing.BubbleId,"return completed in actual source bubble before result");
+        ScopedSend(host,91,new WalletDeltaMsg{Seq=1,Delta=new[]{-7,0,0,0}},PeerExt.MarketChannel);
+        Assert(record.Currencies[0]==93,"normal market mutation resumes after source authority returns");
         Settle();Pose(admin,original);Pose(third,far);Pose(target,local,true);Motion();
         var staleTarget=Start();
         Pose(target,local+Vector3.forward*3f,true);Motion();
-        SendModWireMsg(host,91,AdminDeckTeleportWire.Ack(staleTarget.move.Token,true,near,Quaternion.identity));
+        SendModWireMsg(host,91,AdminDeckTeleportWire.Ack(staleTarget.move.Token,true,near,Quaternion.identity));PumpDeck();
         Assert(admin.AdminDeckTravelBoatIndex==0&&!admin.AdminDirectTeleportPending&&record.SupportPos==original&&admin.Routing.RealPos==original,
             "remote target movement invalidates the grant and restores source");
         Settle();Pose(admin,original);Pose(third,far);Pose(target,local,true);Motion();
@@ -168,10 +185,14 @@ internal static partial class Program
         SendModWireMsg(host,91,new CrewActionRequestMsg{Action=CrewActionKind.TeleportToCrewVessel,TargetVesselId=vessel.VesselId});
         Assert(admin.PendingTeleportVesselId==Guid.Empty&&admin.AdminDeckTravelBoatIndex==vessel.BoatIndex,
             "ordinary crew command cannot supersede active admin travel");
-        SendModWireMsg(host,91,AdminDeckTeleportWire.Ack(blockedCrew.move.Token,false,Vector3.zero,Quaternion.identity));
+        SendModWireMsg(host,91,AdminDeckTeleportWire.Ack(blockedCrew.move.Token,false,Vector3.zero,Quaternion.identity));PumpDeck();
         Settle();Pose(admin,original);Pose(third,far);Pose(target,local,true);Motion();
         var remoteOk=Start();
         Pose(target,local,true);Motion(); // fresh pose in post-membership epoch
+        tx.Sent.Clear();PumpDeck();
+        Assert(tx.Sent.Where(p=>p.SessionId==91).Select(p=>p.Msg).OfType<WorldAdminEnvelopeMsg>()
+            .Any(m=>AdminDeckTeleportWire.ReadDirective(m,out var projected)&&projected.Phase==2&&projected.Token==remoteOk.move.Token),
+            "native landing authorized only after staged proof");
         SendModWireMsg(host,91,AdminDeckTeleportWire.Ack(remoteOk.move.Token,true,near,Quaternion.identity));
         Assert(record.SupportKind==SupportAnchorKind.Vessel&&record.SupportVesselId==vessel.VesselId&&record.SupportPos==near&&
             admin.AdminDeckTravelBoatIndex==0&&!admin.AdminDirectTeleportPending,"fresh remote native landing commits only actor exact deck anchor");
@@ -185,9 +206,13 @@ internal static partial class Program
         // A later operation with a target that actually disconnects must
         // discard the staged interest and reject any already queued proof.
         Pose(admin,original);Settle();Pose(admin,original);Pose(third,far);Pose(target,local,true);Motion();
+        if(host.Clusterer.CurrentBubbles[admin.Routing.BubbleId].LeaderNetId==admin.NetId){
+            admin.AdminBodyYieldUntil=host.ClockMs+120000;third.AdminBodyFlightReceiver=true;
+            Settle();admin.AdminBodyYieldUntil=0;Pose(admin,original);Pose(third,far);Pose(target,local,true);Motion();
+        }
         var departed=Start();
         host.OnPeerDisconnected(target.SessionId,"deck-teleport-target-left");
-        SendModWireMsg(host,91,AdminDeckTeleportWire.Ack(departed.move.Token,true,near,Quaternion.identity));
+        SendModWireMsg(host,91,AdminDeckTeleportWire.Ack(departed.move.Token,true,near,Quaternion.identity));PumpDeck();
         Assert(admin.AdminDeckTravelBoatIndex==0&&!admin.AdminDirectTeleportPending&&record.SupportPos==original&&
             admin.Routing.RealPos==original&&record.SupportKind==SupportAnchorKind.Shore,"target disconnect restores original route and ignores late proof");
     }

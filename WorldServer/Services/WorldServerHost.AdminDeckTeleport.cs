@@ -20,10 +20,20 @@ namespace SailwindCoop.WorldServer
             internal ScopedJoinKey Join;
             internal string SourceFence, TargetFence;
             internal long Until;
-            internal bool Remote, Staged, SawDestinationPose; internal uint SourceAfterBubble, SourceAfterEpoch;
+            internal bool Remote, Staged, SawDestinationPose, DrainInteractive, DrainMarket, Returning;
+            internal uint SourceAfterBubble, SourceAfterEpoch;
+            internal long StageAt, ReturnUntil;
+            internal AdminWorkbenchCode ReturnCode;
+            internal string ReturnText;
+            internal readonly Dictionary<ushort,DeckStageHull> Hulls=new Dictionary<ushort,DeckStageHull>();
             internal string SourcePlayerFence;
             internal WorldClientSession SourceLeader, DestinationLeader;
             internal Vector3 SourceWorld;
+        }
+        private sealed class DeckStageHull
+        {
+            internal Guid Vessel; internal uint Generation; internal WorldClientSession Leader;
+            internal ScopedLease? Prior;
         }
         private readonly Dictionary<WorldClientSession,DeckTeleportPlan> _deckTeleports=new Dictionary<WorldClientSession,DeckTeleportPlan>();
         private void RegisterAdminDeckTeleport(AdminWorkbenchRegistry registry)
@@ -97,6 +107,40 @@ namespace SailwindCoop.WorldServer
             _vesselPoseHeads.TryGetValue(vessel.BoatIndex,out var head)&&head.VesselId==vessel.VesselId&&
             head.Generation==vessel.Generation&&head.Producer==leader.NetId&&head.HasMotion&&
             head.MotionReceivedAt<=ClockMs&&ClockMs-head.MotionReceivedAt<=5000;
+        private bool SourceDeckIndependent(ActiveBubble bubble,WorldClientSession leader)
+        {
+            foreach(ushort boat in bubble.SimulatedBoatIndices)
+                if(!Database.TryGetVesselByBoatIndex(boat,out var vessel)||vessel.IsStored||
+                    (vessel.RealPos-leader.Routing.RealPos).sqrMagnitude>BubbleClusterer.MergeBaseMeters*BubbleClusterer.MergeBaseMeters)
+                    return false;
+            return true;
+        }
+        private bool CaptureDeckStageHulls(DeckTeleportPlan p)
+        {
+            p.Hulls.Clear();
+            foreach(var leader in new[]{p.SourceLeader,p.DestinationLeader}){
+                if(!Clusterer.CurrentBubbles.TryGetValue(leader.Routing.BubbleId,out var bubble))return false;
+                foreach(ushort boat in bubble.SimulatedBoatIndices){
+                    if(!Database.TryGetVesselByBoatIndex(boat,out var vessel)||vessel.IsStored||p.Hulls.ContainsKey(boat))return false;
+                    var h=new DeckStageHull{Vessel=vessel.VesselId,Generation=vessel.Generation,Leader=leader};
+                    if(RequiresScopedAuthorityV1){
+                        if(!_scopedLeases.TryGetValue(boat,out var prior)||!CanPublishScopedVessel(leader,boat))return false;
+                        h.Prior=prior;
+                    }
+                    p.Hulls.Add(boat,h);
+                }
+            }
+            return p.Hulls.ContainsKey(p.Projection.Boat);
+        }
+        private bool DeckRemoteWorkClear(WorldClientSession s)
+        {
+            // Ordered interactive + market barriers have arrived from the
+            // settled source. Also refuse operations already held by the host.
+            if(_handOffers.Values.Any(o=>(o.Payer==s||o.Payee==s)&&!o.Used&&!o.Withdrawn)||
+                _nativeSocketTickets.Values.Any(t=>t.Player==s.PlayerId)||
+                _nativeWallTickets.Values.Any(t=>t.Player==s.PlayerId))return false;
+            return DeckActorClear(s,custody:true);
+        }
         private bool TryDeckRemoteLeaders(WorldClientSession actor,WorldClientSession target,VesselRecord vessel,
             out WorldClientSession sourceLeader,out WorldClientSession destLeader)
         {
@@ -105,7 +149,7 @@ namespace SailwindCoop.WorldServer
                 Clusterer.CurrentBubbles.TryGetValue(target.Routing.BubbleId,out var dest)&&
                 source.BubbleId!=dest.BubbleId&&source.LeaderNetId!=actor.NetId&&dest.LeaderNetId!=actor.NetId&&
                 _sessionsByNetId.TryGetValue(source.LeaderNetId,out sourceLeader)&&_sessionsByNetId.TryGetValue(dest.LeaderNetId,out destLeader)&&
-                StableDeckLeader(sourceLeader,source.BubbleId)&&StableDeckLeader(destLeader,dest.BubbleId)&&
+                StableDeckLeader(sourceLeader,source.BubbleId)&&StableDeckLeader(destLeader,dest.BubbleId)&&SourceDeckIndependent(source,sourceLeader)&&
                 (sourceLeader.Routing.RealPos-actor.Routing.RealPos).sqrMagnitude<=BubbleClusterer.SplitMeters*BubbleClusterer.SplitMeters&&
                 (actor.Routing.RealPos-target.Routing.RealPos).sqrMagnitude<=AdminDeckTeleportWire.MaxRemoteRange*AdminDeckTeleportWire.MaxRemoteRange&&FreshDeckMotion(vessel,destLeader);
         }
@@ -127,7 +171,7 @@ namespace SailwindCoop.WorldServer
             p.SourceWorld=s.Routing.RealPos;p.SourcePlayerFence=RosterPlayerFence(Database.Players[s.PlayerId]);
             if(p.Remote&&!TryDeckRemoteLeaders(s,b,target,out p.SourceLeader,out p.DestinationLeader))
                 return SupportBlock("Remote deck simulation is not ready.");
-            p.Projection.Remote=p.Remote;
+            p.Projection.Remote=p.Remote;p.Projection.Phase=p.Remote?(byte)1:(byte)0;
             return new AdminWorkbenchPrepared(new AdminWorkbenchReply(AdminWorkbenchCode.Prepared,
                 "Teleport yourself onto a verified free deck near:\n"+SupportIdentity(b)+"\nBoat #"+target.BoatIndex+
                 (p.Remote?"\nRemote deck must become physically available; otherwise the original shore remains.":"")+
@@ -140,28 +184,63 @@ namespace SailwindCoop.WorldServer
                 p.Join.Equals(p.Actor.ScopedJoin)&&_adminWorkbench?.IsCurrentWorkbenchRun(p.Projection.Run)==true&&
                 p.Projection.OldPoseEpoch==p.Actor.PlayerPoseEpoch&&p.TargetEpoch==p.Target.PlayerPoseEpoch;
         }
-        private bool RemoteDeckCurrent(DeckTeleportPlan p,bool custody,bool requireFresh)
+        private bool RemoteDeckTopology(DeckTeleportPlan p,bool custody)
         {
             var a=p.Actor;var b=p.Target;var d=p.Projection;
-            if(!CommonDeckFence(p)||!DeckActorClear(a,custody,staged:true)||!SupportTargetLive(b)||b.AdminDirectTeleportPending||
-                b.IsRelocating||b.AdminBodyFlight!=null||a.AdminDeckTravelBoatIndex!=d.Boat||a.AboardBoatIndex!=0||
-                a.Routing.BubbleId!=d.Bubble||a.Routing.BubbleEpoch!=d.BubbleEpoch||
-                b.Routing.BubbleId!=d.Bubble||b.Routing.BubbleEpoch!=d.BubbleEpoch||p.TargetFence!=SupportFence(b)||
-                !StableDeckLeader(p.DestinationLeader,d.Bubble,custody)||p.DestinationLeader.NetId!=d.Leader||
-                p.SourceAfterBubble==d.Bubble||p.SourceLeader.Routing.BubbleId!=p.SourceAfterBubble||
-                p.SourceLeader.Routing.BubbleEpoch!=p.SourceAfterEpoch||!StableDeckLeader(p.SourceLeader,p.SourceAfterBubble,custody)||
-                (p.SourceLeader.Routing.RealPos-p.SourceWorld).sqrMagnitude>BubbleClusterer.SplitMeters*BubbleClusterer.SplitMeters||
-                !Database.Players.TryGetValue(a.PlayerId,out var actor)||RosterPlayerFence(actor)!=p.SourcePlayerFence||
-                actor.SupportKind!=SupportAnchorKind.Shore||actor.IsSleeping||!actor.HasCompletedInitialSpawn||
-                (actor.SupportPos-d.Source).sqrMagnitude>4f||
-                !Database.Vessels.TryGetValue(d.Vessel,out var vessel)||vessel.IsStored||vessel.BoatIndex!=d.Boat||
-                vessel.Generation!=d.Generation||vessel.AssignedBubbleId!=d.Bubble||vessel.SimState!=VesselSimState.Simulated||
-                vessel.ActiveYardVisitId!=Guid.Empty||Handovers.HasActiveHandover(vessel.BoatIndex)||IsDeckAuthorityPending(vessel.BoatIndex)||
-                vessel.PrivateControls&&!vessel.AllowsControls(a.PlayerId)||!FreshDeckMotion(vessel,p.DestinationLeader))return false;
-            // Expected membership change invalidates the target's previous
-            // mirror epoch. Require its own newly accepted pose for commit.
-            if(!TryDeckAnchor(b,out var current,out var to))
-                return !requireFresh&&!p.SawDestinationPose;
+            return CommonDeckFence(p)&&DeckActorClear(a,custody,staged:true)&&SupportTargetLive(b)&&!b.AdminDirectTeleportPending&&
+                !b.IsRelocating&&b.AdminBodyFlight==null&&a.AdminDeckTravelBoatIndex==d.Boat&&a.AboardBoatIndex==0&&
+                a.Routing.BubbleId==d.Bubble&&a.Routing.BubbleEpoch==d.BubbleEpoch&&
+                b.Routing.BubbleId==d.Bubble&&b.Routing.BubbleEpoch==d.BubbleEpoch&&p.TargetFence==SupportFence(b)&&
+                StableDeckLeader(p.DestinationLeader,d.Bubble,false)&&p.DestinationLeader.NetId==d.Leader&&
+                p.SourceAfterBubble!=d.Bubble&&p.SourceLeader.Routing.BubbleId==p.SourceAfterBubble&&
+                p.SourceLeader.Routing.BubbleEpoch==p.SourceAfterEpoch&&StableDeckLeader(p.SourceLeader,p.SourceAfterBubble,false)&&
+                (p.SourceLeader.Routing.RealPos-p.SourceWorld).sqrMagnitude<=BubbleClusterer.SplitMeters*BubbleClusterer.SplitMeters&&
+                Database.Players.TryGetValue(a.PlayerId,out var actor)&&RosterPlayerFence(actor)==p.SourcePlayerFence&&
+                actor.SupportKind==SupportAnchorKind.Shore&&!actor.IsSleeping&&actor.HasCompletedInitialSpawn&&
+                (actor.SupportPos-d.Source).sqrMagnitude<=4f&&
+                Database.Vessels.TryGetValue(d.Vessel,out var vessel)&&!vessel.IsStored&&vessel.BoatIndex==d.Boat&&
+                vessel.Generation==d.Generation&&vessel.AssignedBubbleId==d.Bubble&&vessel.SimState==VesselSimState.Simulated&&
+                vessel.ActiveYardVisitId==Guid.Empty&&(!vessel.PrivateControls||vessel.AllowsControls(a.PlayerId));
+        }
+        // Exactly the original hulls and original scoped holders may rebind
+        // their ordinary membership epoch. Never accept fallback/foreign
+        // holders, new generation, parked source hull, or an unexpected cut.
+        private bool RemoteDeckLeaseState(DeckTeleportPlan p,out bool ready)
+        {
+            ready=true;int count=0;
+            foreach(var leader in new[]{p.SourceLeader,p.DestinationLeader}){
+                if(!Clusterer.CurrentBubbles.TryGetValue(leader.Routing.BubbleId,out var bubble))return false;
+                foreach(ushort boat in bubble.SimulatedBoatIndices){
+                    count++;
+                    if(!p.Hulls.TryGetValue(boat,out var h)||h.Leader!=leader||
+                        !Database.TryGetVesselByBoatIndex(boat,out var vessel)||vessel.VesselId!=h.Vessel||vessel.Generation!=h.Generation||
+                        vessel.IsStored||vessel.AssignedBubbleId!=bubble.BubbleId||vessel.SimState!=VesselSimState.Simulated)return false;
+                    if(Handovers.TryGetActive(boat,out var pending)){
+                        if(!RequiresScopedAuthorityV1||!h.Prior.HasValue||!pending.ScopedContinuingSource.HasValue||
+                            !pending.ScopedContinuingSource.Value.Equals(h.Prior.Value)||pending.ScopedRetired||
+                            pending.OldLeaderNetId!=leader.NetId||pending.NewLeaderNetId!=leader.NetId||
+                            pending.VesselId!=h.Vessel||pending.NewBubbleId!=bubble.BubbleId||pending.NewEpoch!=bubble.BubbleEpoch)return false;
+                        ready=false;continue;
+                    }
+                    if(RequiresScopedAuthorityV1){
+                        if(!h.Prior.HasValue||!_scopedLeases.TryGetValue(boat,out var lease)||!lease.Holder.Equals(h.Prior.Value.Holder)||
+                            lease.Vessel!=h.Vessel||lease.Generation!=h.Generation||lease.Bubble!=bubble.BubbleId||lease.Epoch!=bubble.BubbleEpoch||
+                            !CanPublishScopedVessel(leader,boat))return false;
+                        if(IsDeckAuthorityPending(boat))ready=false;
+                    }else if(IsDeckAuthorityPending(boat))return false;
+                }
+            }
+            return count==p.Hulls.Count;
+        }
+        private bool RemoteDeckCurrent(DeckTeleportPlan p,bool custody,bool requireFresh)
+        {
+            if(!RemoteDeckTopology(p,custody)||!RemoteDeckLeaseState(p,out bool ready))return false;
+            if(!ready)return !requireFresh&&p.Projection.Phase==1;
+            var d=p.Projection;
+            if(!Database.Vessels.TryGetValue(d.Vessel,out var vessel)||!FreshDeckMotion(vessel,p.DestinationLeader)||
+                RequiresScopedAuthorityV1&&(!_vesselPoseHeads.TryGetValue(d.Boat,out var head)||head.MotionReceivedAt<p.StageAt)||
+                !TryDeckAnchor(p.Target,out var current,out var to))
+                return !requireFresh&&p.Projection.Phase==1;
             p.SawDestinationPose=true;
             return current==vessel&&(to-d.Target).sqrMagnitude<=1f;
         }
@@ -190,30 +269,57 @@ namespace SailwindCoop.WorldServer
             p.Until=ClockMs+(p.Remote?18000:5000);
             _deckTeleports.Add(s,p);s.AdminDirectTeleportPending=true;
             try{
-                if(p.Remote){
-                    p.Staged=true;s.AdminDeckTravelBoatIndex=p.Projection.Boat;
-                    s.Routing.RealPos=p.Target.Routing.RealPos;s.HasMirrorPose=false;
-                    Clusterer.ResetPlayerBubbleAffinity(s.NetId);
-                    StepClustering(CurrentLogicMs(),forceRun:true);
-                    // Rebind exactly once to the expected membership assignment
-                    // while retaining the two existing authority producers.
-                    p.Projection.Bubble=p.Target.Routing.BubbleId;p.Projection.BubbleEpoch=p.Target.Routing.BubbleEpoch;
-                    p.TargetFence=SupportFence(p.Target);
-                    p.SourceAfterBubble=p.SourceLeader.Routing.BubbleId;p.SourceAfterEpoch=p.SourceLeader.Routing.BubbleEpoch;
-                    if(!RemoteDeckCurrent(p,custody:true,requireFresh:false)){
-                        _deckTeleports.Remove(s);s.AdminDirectTeleportPending=false;RestoreDeckRoute(p);
-                        return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Remote bubble could not be staged safely.");
-                    }
-                }
+                // Remote phase 1 is only a freeze/drain request. Routing stays
+                // in the true source until both ordered transport barriers.
                 _transport.SendToPeer(s.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,AdminDeckTeleportWire.PackDirective(p.Projection));
-            }catch{_deckTeleports.Remove(s);s.AdminDirectTeleportPending=false;RestoreDeckRoute(p);throw;}
+            }catch{_deckTeleports.Remove(s);s.AdminDirectTeleportPending=false;throw;}
             return new AdminWorkbenchReply(AdminWorkbenchCode.Pending,"Waiting for a verified native deck landing.");
+        }
+        internal void HandleDeckTeleportDrain(WorldClientSession s,WorldAdminEnvelopeMsg packet,byte channel)
+        {
+            if(s==null||!_deckTeleports.TryGetValue(s,out var p)||!p.Remote||p.Staged||p.Returning||
+                !AdminDeckTeleportWire.ReadDrain(packet,out var token)||token!=p.Projection.Token)return;
+            if(channel==PeerExt.InteractiveChannel)p.DrainInteractive=true;
+            else if(channel==PeerExt.MarketChannel)p.DrainMarket=true;
+            else return;
+            if(!p.DrainInteractive||!p.DrainMarket)return;
+            if(!DeckTeleportCurrent(p)||!DeckRemoteWorkClear(s)||!CaptureDeckStageHulls(p)){
+                FinishDeckTeleport(p,AdminWorkbenchCode.Conflict,"Pending personal work or source support changed.",0);return;
+            }
+            p.Staged=true;p.StageAt=ClockMs;
+            s.AdminDeckTravelFence=true;s.AdminDeckTravelBoatIndex=p.Projection.Boat;
+            // Keep canonical/actual player position TRUE during interest
+            // prewarming. Only the clustering input uses the destination.
+            s.AdminDeckTravelRoutePos=p.Target.Routing.RealPos;s.HasMirrorPose=false;
+            Clusterer.ResetPlayerBubbleAffinity(s.NetId);
+            try{
+                StepClustering(CurrentLogicMs(),forceRun:true);
+                p.Projection.Bubble=p.Target.Routing.BubbleId;p.Projection.BubbleEpoch=p.Target.Routing.BubbleEpoch;
+                p.TargetFence=SupportFence(p.Target);
+                p.SourceAfterBubble=p.SourceLeader.Routing.BubbleId;p.SourceAfterEpoch=p.SourceLeader.Routing.BubbleEpoch;
+                if(!RemoteDeckCurrent(p,custody:true,requireFresh:false)){
+                    FinishDeckTeleport(p,AdminWorkbenchCode.Conflict,"Remote bubble could not be staged safely.",0);return;
+                }
+                PublishRemoteDeckLanding(p);
+            }catch{
+                FinishDeckTeleport(p,AdminWorkbenchCode.Conflict,"Remote staging was interrupted.",0);
+            }
+        }
+        private void PublishRemoteDeckLanding(DeckTeleportPlan p)
+        {
+            if(p.Returning||!p.Staged||p.Projection.Phase!=1||!RemoteDeckCurrent(p,custody:false,requireFresh:true))return;
+            if(!RemoteDeckCurrent(p,custody:true,requireFresh:true)){
+                FinishDeckTeleport(p,AdminWorkbenchCode.Conflict,"Pending personal work changed.",0);return;
+            }
+            p.Projection.Phase=2;
+            _transport.SendToPeer(p.Actor.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,
+                AdminDeckTeleportWire.PackDirective(p.Projection));
         }
         internal void HandleDeckTeleportAck(WorldClientSession s,WorldAdminEnvelopeMsg packet)
         {
             if(s==null||!_deckTeleports.TryGetValue(s,out var p)||!AdminDeckTeleportWire.ReadAck(packet,out var token,out bool ok,out var pos,out var rot)||
                 token!=p.Projection.Token||!ReferenceEquals(RosterPlayingPeer(s.PlayerId),s))return;
-            if(!ok||!DeckTeleportCurrent(p)||
+            if(p.Returning)return;if(!ok||p.Remote&&(!p.Staged||p.Projection.Phase!=2)||!DeckTeleportCurrent(p)||
                 !AdminDeckTeleportWire.Bounded(p.Projection.Target,pos)||!AdminDeckTeleportWire.Bounded(p.Target.MirrorPose,pos)||
                 !Database.Vessels.TryGetValue(p.Projection.Vessel,out var vessel)||!Database.Players.TryGetValue(s.PlayerId,out var actor)||
                 !TryResolveVesselHullLocalToWorldPose(vessel,pos,rot,out Vector3 real,out _,out bool known)||!known||!DeckLandingClear(s,vessel,pos))
@@ -228,7 +334,7 @@ namespace SailwindCoop.WorldServer
                 FinishDeckTeleport(p,AdminWorkbenchCode.Conflict,"Landing authorization expired.",0);return;
             }
             _deckTeleports.Remove(s);s.AdminDirectTeleportPending=false;
-            s.AdminDeckTravelBoatIndex=0;s.AdvancePlayerPoseEpoch();s.Routing.RealPos=real;s.AboardBoatIndex=vessel.BoatIndex;
+            s.AdminDeckTravelBoatIndex=0;s.AdminDeckTravelRoutePos=default;s.AdminDeckTravelFence=false;s.AdvancePlayerPoseEpoch();s.Routing.RealPos=real;s.AboardBoatIndex=vessel.BoatIndex;
             actor.SupportKind=SupportAnchorKind.Vessel;actor.SupportVesselId=vessel.VesselId;actor.SupportBoatIndex=vessel.BoatIndex;
             actor.SupportPos=pos;actor.SupportRot=NormalizePlayerSupportRot(rot);
             // Old-epoch poses remain fenced; the next ordinary genuine local
@@ -256,37 +362,63 @@ namespace SailwindCoop.WorldServer
         }
         private void FinishDeckTeleport(DeckTeleportPlan p,AdminWorkbenchCode code,string text,byte native)
         {
-            if(!_deckTeleports.Remove(p.Actor))return;
-            p.Actor.AdminDirectTeleportPending=false;RestoreDeckRoute(p);
-            ResolveDeckReceipt(p,code,text);
-            SendDeckResult(p,native);
+            if(!_deckTeleports.ContainsKey(p.Actor)||p.Returning)return;
+            if(p.Staged){
+                // Keep the ingress/pose fence until ordinary clustering has
+                // re-established membership at the actual canonical source.
+                p.Returning=true;p.ReturnCode=code;p.ReturnText=text;p.ReturnUntil=ClockMs+4000;
+                ClearDeckRoute(p.Actor);return;
+            }
+            CompleteDeckFailure(p,code,text,native);
         }
-        private void RestoreDeckRoute(DeckTeleportPlan p)
+        private void CompleteDeckFailure(DeckTeleportPlan p,AdminWorkbenchCode code,string text,byte native)
         {
-            if(!p.Staged)return;
-            p.Staged=false;p.Actor.AdminDeckTravelBoatIndex=0;
-            // Canonical actor row never changed during prewarm. Return only
-            // routing interest; normal current source pose follows after release.
-            if(p.Actor.PlayerPoseEpoch==p.Projection.OldPoseEpoch&&Database.Players.TryGetValue(p.Actor.PlayerId,out var actor)&&
-                actor.SupportKind==SupportAnchorKind.Shore&&RosterPlayerFence(actor)==p.SourcePlayerFence&&
-                (actor.SupportPos-p.Projection.Source).sqrMagnitude<=4f)
-            {
-                p.Actor.Routing.RealPos=p.SourceWorld;p.Actor.HasMirrorPose=false;
-                Clusterer.ResetPlayerBubbleAffinity(p.Actor.NetId);
+            if(!_deckTeleports.Remove(p.Actor))return;
+            p.Actor.AdminDirectTeleportPending=false;p.Actor.AdminDeckTravelFence=false;
+            ClearDeckRoute(p.Actor);
+            ResolveDeckReceipt(p,code,text);SendDeckResult(p,native);
+        }
+        private void ClearDeckRoute(WorldClientSession actor)
+        {
+            if(actor.AdminDeckTravelBoatIndex==0)return;
+            actor.AdminDeckTravelBoatIndex=0;actor.AdminDeckTravelRoutePos=default;actor.HasMirrorPose=false;
+            Clusterer.ResetPlayerBubbleAffinity(actor.NetId);
+        }
+        private void FinishDeckReturn(DeckTeleportPlan p)
+        {
+            var a=p.Actor;
+            if(!ReferenceEquals(RosterPlayingPeer(a.PlayerId),a)){
+                _deckTeleports.Remove(a);a.AdminDirectTeleportPending=false;a.AdminDeckTravelFence=false;
+                ClearDeckRoute(a);return;
+            }
+            StepClustering(CurrentLogicMs(),forceRun:true);
+            if(SupportStableBubble(a)&&a.Routing.BubbleId!=p.Projection.Bubble){
+                CompleteDeckFailure(p,p.ReturnCode,p.ReturnText,0);return;
+            }
+            if(ClockMs>=p.ReturnUntil){
+                // Never let an uncertain destination scope issue personal
+                // commands. The next normal join uses its unchanged anchor.
+                _deckTeleports.Remove(a);a.AdminDirectTeleportPending=false;a.AdminDeckTravelFence=false;
+                ClearDeckRoute(a);ResolveDeckReceipt(p,AdminWorkbenchCode.Unknown,"Source routing requires reconnect.");
+                DisconnectJoinPeer(a.SessionId,RejectReason.SessionLocked,"Reconnect to your original support.");
+                OnPeerDisconnected(a.SessionId,"admin-deck-return");
             }
         }
         private void TickAdminDeckTeleports(long now)
         {
             if(_deckTeleports.Count==0)return;
-            foreach(var p in _deckTeleports.Values.ToArray())
+            foreach(var p in _deckTeleports.Values.ToArray()){
+                if(p.Returning){FinishDeckReturn(p);continue;}
                 if(now>=p.Until||!DeckTeleportCurrent(p,custody:false,requireFresh:false))
                     FinishDeckTeleport(p,AdminWorkbenchCode.Conflict,"Deck teleport expired or changed.",0);
+                else if(p.Staged&&p.Projection.Phase==1)PublishRemoteDeckLanding(p);
+            }
         }
         private void RetireAdminDeckTeleport(WorldClientSession s)
         {
             if(_deckTeleports.Count==0)return;
             if(_deckTeleports.TryGetValue(s,out var p)){
-                _deckTeleports.Remove(s);s.AdminDirectTeleportPending=false;RestoreDeckRoute(p);
+                _deckTeleports.Remove(s);s.AdminDirectTeleportPending=false;s.AdminDeckTravelFence=false;ClearDeckRoute(s);
                 ResolveDeckReceipt(p,AdminWorkbenchCode.Conflict,"Actor disconnected before arrival.");
             }
             foreach(var other in _deckTeleports.Values.Where(p=>p.Target==s).ToArray())

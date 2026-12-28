@@ -187,8 +187,8 @@ namespace SailwindCoop.WorldServer
         internal bool AwaitingAdminDirectLanding;
         internal Vector3 AdminDirectLandingAnchor;
         internal long AdminDirectLandingUntil;
-        internal ushort AdminDeckTravelBoatIndex;
-        internal bool IsRelocating => PendingTeleportVesselId != Guid.Empty || AwaitingPanelLanding || AdminDeckTravelBoatIndex!=0;
+        internal ushort AdminDeckTravelBoatIndex; internal Vector3 AdminDeckTravelRoutePos; internal bool AdminDeckTravelFence;
+        internal bool IsRelocating => PendingTeleportVesselId != Guid.Empty || AwaitingPanelLanding || AdminDeckTravelFence;
         internal bool CanAcceptLivePanelEvacuation => Stage == PeerJoinStage.Playing || Stage == PeerJoinStage.WaitingCatchUpAck;
         internal bool AdminBodyFlightReceiver;
         internal AdminBodyFlightLease AdminBodyFlight;
@@ -206,7 +206,7 @@ namespace SailwindCoop.WorldServer
             AwaitingPanelLanding = false;
             AwaitingAdminDirectLanding = false;AdminDirectLandingAnchor=default;AdminDirectLandingUntil=0;
             PendingTeleportVesselId = Guid.Empty;
-            AdminDeckTravelBoatIndex=0;
+            AdminDeckTravelBoatIndex=0;AdminDeckTravelRoutePos=default;AdminDeckTravelFence=false;
             PendingTeleportTargetBoatIndex = 0;
             PendingTeleportGuardUntilMs = 0L;
             PendingTeleportGeneration = 0u;
