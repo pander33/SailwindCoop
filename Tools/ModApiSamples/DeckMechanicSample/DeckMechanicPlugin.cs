@@ -14,17 +14,23 @@ namespace DeckMechanicSample
     /// - Correlated RPC to the bubble leader (SendRpcToBubbleLeader / RegisterRpcHandler);
     /// - Boat-local snapshot interpolation via CreateInterpolator + TryGetNetworkTimeMs.
     /// </summary>
-    [BepInPlugin(ModGuid, "Deck Mechanic Sample", "1.0.0")]
+    [BepInPlugin(ModGuid, "Deck Mechanic Sample", "2.0.0")]
     [BepInDependency("com.sailwind.coop", BepInDependency.DependencyFlags.SoftDependency)]
     public sealed class DeckMechanicPlugin : BaseUnityPlugin
     {
         public const string ModGuid = "examples.sailwind.deckmechanic";
         private const ushort StateKeyDeckCounter = 1;
-        private const ushort RpcToggleWinch = 100;
+        private const ushort RpcToggleWinch = 101;
 
         private CoopModBridge _bridge;
-        private readonly Dictionary<ushort, int> _vesselCounters = new Dictionary<ushort, int>();
-        private uint _interpolatorId;
+        private readonly Dictionary<Guid, int> _vesselCounters = new Dictionary<Guid, int>();
+        private sealed class BoatVisual
+        {
+            public Guid VesselId;
+            public uint Handle;
+        }
+
+        private readonly Dictionary<ushort, BoatVisual> _visuals = new Dictionary<ushort, BoatVisual>();
 
         private void Awake()
         {
@@ -33,10 +39,10 @@ namespace DeckMechanicSample
             if (!CoopModBridge.TryCreate(
                 ModGuid,
                 "Deck Mechanic Sample",
-                "1.0.0",
+                "2.0.0",
                 out _bridge,
                 out caps,
-                schemaVersion: 1,
+                schemaVersion: 2,
                 requirementPolicy: CoopModBridge.PolicySessionSymmetric,
                 configFingerprint: cfgFp))
             {
@@ -55,13 +61,10 @@ namespace DeckMechanicSample
 
         private void OnDestroy()
         {
-            if (_interpolatorId != 0u)
-            {
-                CoopModBridge.DisposeInterpolator(_interpolatorId);
-                _interpolatorId = 0u;
-            }
+            ClearSession();
             if (_bridge != null)
             {
+                _bridge.RegisterRpcHandler(RpcToggleWinch, null);
                 _bridge.SessionStarted -= OnSessionStarted;
                 _bridge.SessionEnded -= OnSessionEnded;
                 _bridge.BubbleAuthorityChanged -= OnBubbleAuthorityChanged;
@@ -72,18 +75,13 @@ namespace DeckMechanicSample
 
         private void OnSessionStarted(byte topology, uint localNetId, Guid localPlayerId, bool isBubbleLeader, bool isWorldAuthority)
         {
-            _interpolatorId = CoopModBridge.CreateInterpolator(1 /* BoatLocal */, 0.10f);
+            ClearSession();
             Logger.LogInfo("Session started (topo=" + topology + ", leader=" + isBubbleLeader + ").");
         }
 
         private void OnSessionEnded(string reason)
         {
-            _vesselCounters.Clear();
-            if (_interpolatorId != 0u)
-            {
-                CoopModBridge.DisposeInterpolator(_interpolatorId);
-                _interpolatorId = 0u;
-            }
+            ClearSession();
         }
 
         private void OnBubbleAuthorityChanged(uint bubbleId, uint bubbleEpoch, uint leaderNetId, bool isLeader, bool wasLeader, string reason)
@@ -92,90 +90,153 @@ namespace DeckMechanicSample
                 Logger.LogInfo("Bubble authority changed: bubble=" + bubbleId + " leader=" + isLeader + " (" + reason + ")");
         }
 
+        private void ClearSession()
+        {
+            _vesselCounters.Clear();
+            foreach (BoatVisual visual in _visuals.Values)
+                CoopModBridge.DisposeInterpolator(visual.Handle);
+            _visuals.Clear();
+        }
+
+        private bool TryResolve(ushort slot, out Guid id)
+        {
+            id = Guid.Empty;
+            var caps = _bridge.GetSessionCapabilities();
+            if (slot == 0 || slot == ushort.MaxValue || (!caps.IsReady && !caps.CanRunSolo)) return false;
+            if (caps.IsReady && CoopModBridge.HasVesselDiscovery)
+            {
+                int template;
+                bool clone;
+                return _bridge.TryGetVesselInfo(slot, out id, out template, out clone);
+            }
+            if (_bridge.TryGetVesselId(slot, out id) && id != Guid.Empty) return true;
+            id = Guid.Empty;
+            return caps.CanRunSolo;
+        }
+
+        private bool Matches(ushort slot, Guid expected)
+        {
+            Guid current;
+            return TryResolve(slot, out current) && current == expected;
+        }
+
+        private static Guid ReadId(byte[] bytes, int offset)
+        {
+            byte[] id = new byte[16];
+            Buffer.BlockCopy(bytes, offset, id, 0, id.Length);
+            return new Guid(id);
+        }
+
+        private int ReadCounter(ushort slot, Guid id)
+        {
+            int cached;
+            if (id != Guid.Empty && _vesselCounters.TryGetValue(id, out cached)) return cached;
+            byte[] raw;
+            uint revision;
+            if (!_bridge.TryGetState(CoopModBridge.ScopeVessel, StateKeyDeckCounter, out raw, out revision, boatIndex: slot) ||
+                raw == null || raw.Length != 20 || ReadId(raw, 0) != id) return 0;
+            return BitConverter.ToInt32(raw, 16);
+        }
+
+        private bool TryIncrement(ushort slot, Guid id, int amount, out int next)
+        {
+            next = 0;
+            if (!Matches(slot, id) || !_bridge.SimulatesBoat(slot)) return false;
+            next = ReadCounter(slot, id) + amount;
+            byte[] value = new byte[20];
+            id.ToByteArray().CopyTo(value, 0);
+            BitConverter.GetBytes(next).CopyTo(value, 16);
+            if (!Matches(slot, id) || !_bridge.SimulatesBoat(slot) ||
+                !_bridge.SetState(CoopModBridge.ScopeVessel, StateKeyDeckCounter, value, boatIndex: slot))
+                return false;
+            if (id != Guid.Empty) _vesselCounters[id] = next;
+            return true;
+        }
+
         private void OnVesselAcquired(ushort boatIndex, Guid vesselId, byte reason, double elapsedGameHours, double elapsedRealSec)
         {
-            byte[] raw;
-            uint rev;
-            int current = 0;
-            if (_bridge.TryGetState(CoopModBridge.ScopeVessel, StateKeyDeckCounter, out raw, out rev, boatIndex: boatIndex) &&
-                raw != null && raw.Length >= 4)
-            {
-                current = BitConverter.ToInt32(raw, 0);
-            }
-            if (elapsedGameHours > 0.0 && _bridge.SimulatesBoat(boatIndex))
-            {
-                current += (int)Math.Floor(elapsedGameHours);
-                _bridge.SetState(CoopModBridge.ScopeVessel, StateKeyDeckCounter, BitConverter.GetBytes(current), boatIndex: boatIndex);
-            }
-            _vesselCounters[boatIndex] = current;
+            if (!Matches(boatIndex, vesselId) || !_bridge.SimulatesBoat(boatIndex)) return;
+            // A different leader may have advanced the counter while this hull was away.
+            // Read the new baseline before applying elapsed time or the next command.
+            _vesselCounters.Remove(vesselId);
+            int next;
+            if (elapsedGameHours >= 1.0)
+                TryIncrement(boatIndex, vesselId, (int)Math.Floor(elapsedGameHours), out next);
         }
 
         private void OnStateChanged(
-            byte scope,
-            ushort keyId,
-            ushort boatIndex,
-            Guid vesselId,
-            uint itemId,
-            Guid playerId,
-            string sceneKey,
-            uint revision,
-            bool deleted,
-            bool fromServerPlugin,
-            bool isBaseline,
-            byte[] value)
+            byte scope, ushort keyId, ushort boatIndex, Guid vesselId, uint itemId, Guid playerId,
+            string sceneKey, uint revision, bool deleted, bool fromServerPlugin, bool isBaseline, byte[] value)
         {
-            if (scope == CoopModBridge.ScopeVessel && keyId == StateKeyDeckCounter)
+            if (scope != CoopModBridge.ScopeVessel || keyId != StateKeyDeckCounter) return;
+            Guid current;
+            if (!TryResolve(boatIndex, out current) || current == Guid.Empty ||
+                (vesselId != Guid.Empty && vesselId != current)) return;
+            if (deleted)
             {
-                if (deleted || value == null || value.Length < 4)
-                    _vesselCounters.Remove(boatIndex);
-                else
-                    _vesselCounters[boatIndex] = BitConverter.ToInt32(value, 0);
+                // An anonymous tombstone cannot identify the former occupant of a reused slot.
+                if (vesselId == current) _vesselCounters.Remove(current);
+                return;
             }
+            if (value != null && value.Length == 20 && ReadId(value, 0) == current)
+                _vesselCounters[current] = BitConverter.ToInt32(value, 16);
         }
 
         private byte[] HandleToggleWinchRpc(uint senderNetId, ushort messageId, byte[] request)
         {
-            if (request == null || request.Length < 2) return new byte[] { 0 };
-            ushort boatIndex = BitConverter.ToUInt16(request, 0);
-            if (!_bridge.SimulatesBoat(boatIndex)) return new byte[] { 0 };
-
-            int next = (_vesselCounters.ContainsKey(boatIndex) ? _vesselCounters[boatIndex] : 0) + 1;
-            _vesselCounters[boatIndex] = next;
-            _bridge.SetState(CoopModBridge.ScopeVessel, StateKeyDeckCounter, BitConverter.GetBytes(next), boatIndex: boatIndex);
+            if (messageId != RpcToggleWinch || request == null || request.Length != 18)
+                return new byte[] { 0 };
+            ushort slot = BitConverter.ToUInt16(request, 0);
+            Guid id = ReadId(request, 2);
+            int next;
+            if (id == Guid.Empty || !_bridge.GetSessionCapabilities().IsReady ||
+                !TryIncrement(slot, id, 1, out next)) return new byte[] { 0 };
             return BitConverter.GetBytes(next);
         }
 
         public void RequestDeckIncrement(ushort boatIndex)
         {
-            CoopModBridge.SessionCapabilities caps = _bridge.GetSessionCapabilities();
-            if (!caps.IsReady && !caps.CanRunSolo)
+            Guid id;
+            if (!TryResolve(boatIndex, out id)) return;
+            if (_bridge.GetSessionCapabilities().CanRunSolo)
             {
-                _bridge.ShowToast("Deck mechanic unavailable: " + caps.Reason);
+                int next;
+                TryIncrement(boatIndex, id, 1, out next);
                 return;
             }
-            if (caps.CanRunSolo)
+            byte[] request = new byte[18];
+            BitConverter.GetBytes(boatIndex).CopyTo(request, 0);
+            id.ToByteArray().CopyTo(request, 2);
+            _bridge.SendRpcToBubbleLeader(RpcToggleWinch, request, delegate(byte[] resp)
             {
-                HandleToggleWinchRpc(0u, RpcToggleWinch, BitConverter.GetBytes(boatIndex));
-                return;
-            }
-            _bridge.SendRpcToBubbleLeader(RpcToggleWinch, BitConverter.GetBytes(boatIndex), delegate(byte[] resp)
-            {
-                if (resp != null && resp.Length >= 4)
+                if (resp != null && resp.Length == 4 && Matches(boatIndex, id))
                     Logger.LogInfo("Leader confirmed deck counter = " + BitConverter.ToInt32(resp, 0));
             }, 4000L);
         }
 
         public void SampleVisualPose(ushort boatIndex, Vector3 latestLocalPos, Quaternion latestLocalRot)
         {
+            Guid id;
             long tickMs;
-            if (_interpolatorId != 0u && CoopModBridge.TryGetNetworkTimeMs(out tickMs))
+            if (!TryResolve(boatIndex, out id) || !CoopModBridge.TryGetNetworkTimeMs(out tickMs)) return;
+            BoatVisual visual;
+            if (!_visuals.TryGetValue(boatIndex, out visual) || visual.VesselId != id)
             {
-                CoopModBridge.BindInterpolatorBoat(_interpolatorId, boatIndex);
-                CoopModBridge.PushInterpolatorSnapshot(_interpolatorId, tickMs, latestLocalPos, latestLocalRot);
-                Vector3 pos;
-                Quaternion rot;
-                CoopModBridge.SampleInterpolator(_interpolatorId, out pos, out rot);
+                if (visual != null)
+                {
+                    CoopModBridge.DisposeInterpolator(visual.Handle);
+                    _visuals.Remove(boatIndex);
+                }
+                uint handle = CoopModBridge.CreateInterpolator(1 /* BoatLocal */, 0.10f);
+                if (handle == 0u) return;
+                CoopModBridge.BindInterpolatorBoat(handle, boatIndex);
+                visual = new BoatVisual { VesselId = id, Handle = handle };
+                _visuals[boatIndex] = visual;
             }
+            CoopModBridge.PushInterpolatorSnapshot(visual.Handle, tickMs, latestLocalPos, latestLocalRot);
+            Vector3 pos;
+            Quaternion rot;
+            CoopModBridge.SampleInterpolator(visual.Handle, out pos, out rot);
         }
     }
 }

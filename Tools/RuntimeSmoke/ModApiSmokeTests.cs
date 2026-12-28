@@ -791,6 +791,10 @@ public static class BridgeSmokeProgram
         if (bridge.GetLocalNetId() != 0u) throw new Exception(""Expected GetLocalNetId=0 offline"");
         if (bridge.GetExternalUiBlocks() != CoopModBridge.UiBlockNone) throw new Exception(""Expected UiBlockNone offline"");
         if (bridge.GetSessionPeerNetIds().Length != 0) throw new Exception(""Expected empty peers offline"");
+        Guid offlinePlayer;
+        if (CoopModBridge.HasEntityDiscovery || bridge.GetBubblePeerNetIds().Length != 0 ||
+            bridge.GetTrackedItemIds().Length != 0 || bridge.TryGetPlayerId(2, out offlinePlayer) || offlinePlayer != Guid.Empty)
+            throw new Exception(""Discovery must be unavailable without Co-op"");
         bridge.SetInputCapture(CoopModBridge.CaptureTypingText);
         bridge.SetInputCapture(CoopModBridge.CaptureNone);
     }
@@ -822,6 +826,33 @@ public static class BridgeSmokeProgram
     }
 
     private static bool ModeledClock(out long tick) { tick = 123456L; return true; }
+
+    private static uint[] ModeledItems(string modGuid, int prefab)
+    {
+        return modGuid == ""com.smoke.lifecycle"" && prefab == 24570 ? new uint[] { 70, 71 } : new uint[0];
+    }
+
+    private static void VerifyDiscoveryBridge(CoopModBridge bridge)
+    {
+        if (!CoopModBridge.HasEntityDiscovery || bridge.GetTrackedItemIds().Length != 0)
+            throw new Exception(""A loaded runtime with no world must expose discovery but no items"");
+        FieldInfo binding = typeof(CoopModBridge).GetField(""_getTrackedItemIds"", BindingFlags.Static | BindingFlags.NonPublic);
+        object original = binding.GetValue(null);
+        try
+        {
+            binding.SetValue(null, null);
+            Guid missing;
+            if (CoopModBridge.HasEntityDiscovery || bridge.GetTrackedItemIds().Length != 0 ||
+                bridge.GetBubblePeerNetIds().Length != 0 || bridge.TryGetPlayerId(2, out missing) || missing != Guid.Empty)
+                throw new Exception(""An older ABI 1 runtime must degrade cleanly"");
+            binding.SetValue(null, Delegate.CreateDelegate(binding.FieldType,
+                typeof(BridgeSmokeProgram).GetMethod(""ModeledItems"", BindingFlags.NonPublic | BindingFlags.Static)));
+            uint[] ids = bridge.GetTrackedItemIds(24570);
+            if (ids.Length != 2 || ids[0] != 70 || ids[1] != 71 || bridge.GetTrackedItemIds(-1).Length != 0)
+                throw new Exception(""Item queries must forward the mod and prefab unchanged"");
+        }
+        finally { binding.SetValue(null, original); }
+    }
 
     private static void VerifyBoundToSailwindCoop(string pluginPath, string managedDir, string bepDir, string libsDir)
     {
@@ -1124,12 +1155,15 @@ public static class BridgeSmokeProgram
 
         // Verify Dedicated WaitingCatchUpAck ordering & 0-entry Failover baseline VesselSimulationAcquired (Cycle 2A #1.1, #1.3)
         var lcBridge = new CoopModBridge(""com.smoke.lifecycle"", ""LifecycleSmoke"", ""1.0.0"");
+        VerifyDiscoveryBridge(lcBridge);
+        uint[] peersAtStart = null;
         var evLog = new List<string>();
         bool cacheReadyAtStart = false;
         bool? worldAuthorityAtStart = null;
         lcBridge.SessionStarted += delegate(byte topo, uint net, Guid pid, bool isLdr, bool isAuth)
         {
             worldAuthorityAtStart = isAuth;
+            peersAtStart = lcBridge.GetBubblePeerNetIds();
             evLog.Add(""SessionStarted"");
             byte[] bVal;
             uint bRev;
@@ -1180,6 +1214,11 @@ public static class BridgeSmokeProgram
         assignType.GetField(""LeaderNetId"").SetValue(assignJoin, 5u);
         assignType.GetField(""SimulatedBoatIndices"").SetValue(assignJoin, new ushort[] { 3 });
         assignMi.Invoke(null, new object[] { assignJoin, 5u });
+        MethodInfo bubbleState = rtType.GetMethod(""OnDedicatedBubbleStateChanged"", BindingFlags.NonPublic | BindingFlags.Static);
+        bubbleState.Invoke(null, new object[] { 8u, 3u, 5u, true, new uint[] { 9, 0, 5, 1, 7, 9 }, 5u, ""join"" });
+        Guid resolvedPlayer;
+        if (lcBridge.GetBubblePeerNetIds().Length != 0 || lcBridge.TryGetPlayerId(5, out resolvedPlayer))
+            throw new Exception(""Discovery must wait for catch-up"");
 
         object entryJoin = Activator.CreateInstance(entryType);
         entryType.GetField(""ModId"").SetValue(entryJoin, lcBridge.ModId);
@@ -1223,6 +1262,13 @@ public static class BridgeSmokeProgram
         tickMi.Invoke(null, new object[] { 0.016f });
         if (pendingPackets != 0 || pendingReceipts != 1)
             throw new Exception(""Catch-up must not replay pending Solo loopback or repeat a rejection"");
+        if (peersAtStart == null || peersAtStart.Length != 2 || peersAtStart[0] != 7 || peersAtStart[1] != 9 ||
+            !lcBridge.TryGetPlayerId(5, out resolvedPlayer) || resolvedPlayer != smokePid ||
+            lcBridge.TryGetPlayerId(7, out resolvedPlayer) || resolvedPlayer != Guid.Empty)
+            throw new Exception(""SessionStarted must see the current bubble without inventing unknown identities"");
+        peersAtStart[0] = 123;
+        if (lcBridge.GetBubblePeerNetIds()[0] != 7)
+            throw new Exception(""Mod mutated a live roster"");
         if (topologyFor(""Playing"", false) != CoopModBridge.TopologyDedicated ||
             topologyFor(""Playing"", true) != CoopModBridge.TopologyEmbeddedBubble ||
             topologyFor(""WaitingLiveGrant"", false) != CoopModBridge.TopologyOffline)
@@ -1250,6 +1296,8 @@ public static class BridgeSmokeProgram
             throw new Exception(""Empty Failover baseline did not flush single VesselSimulationAcquired: "" + string.Join("","", evLog.ToArray()));
 
         teardownMi.Invoke(null, new object[] { ""smoke-ded"" });
+        if (lcBridge.GetBubblePeerNetIds().Length != 0 || lcBridge.TryGetPlayerId(5, out resolvedPlayer))
+            throw new Exception(""Discovery retained the previous session"");
         if (topologyFor(""Playing"", false) != CoopModBridge.TopologyOffline || pendingReceipts != 1)
             throw new Exception(""Teardown must revoke Mod API readiness without repeating a rejected transaction"");
         if (evLog.Count != 5 || evLog[4] != ""SessionEnded"")
@@ -1276,7 +1324,7 @@ public static class BridgeSmokeProgram
             if (idx == 13) publishedVesselId = id;
         };
         rtType.GetMethod(""OnDedicatedVesselRegistered"", BindingFlags.NonPublic | BindingFlags.Static)
-            .Invoke(null, new object[] { (ushort)13, Guid.NewGuid() });
+            .Invoke(null, new object[] { (ushort)13, Guid.NewGuid(), 13 });
         object scopedLease = Activator.CreateInstance(leaseType, BindingFlags.NonPublic | BindingFlags.Instance,
             null, new object[] { scopedVesselId, (ushort)13, 1u, 70u, 3u, 6u }, CultureInfo.InvariantCulture);
         announce.Invoke(null, new object[] { scopedAuthority, scopedLease });

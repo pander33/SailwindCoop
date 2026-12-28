@@ -545,6 +545,39 @@ namespace SailwindCoop.ModApi
             return ModApiRuntime.TryResolveExactPlayerName(netId, out playerName);
         }
 
+        private static IModEntityDiscovery Discovery(string modGuid)
+            => CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle)
+                ? handle.Entities as IModEntityDiscovery : null;
+
+        public static uint[] GetBubblePeerNetIds(string modGuid)
+            => Discovery(modGuid)?.GetBubblePeerNetIds() ?? Array.Empty<uint>();
+
+        public static ushort[] GetVesselBoatIndices(string modGuid, int prefabIndex)
+            => Discovery(modGuid)?.GetVesselBoatIndices(prefabIndex) ?? Array.Empty<ushort>();
+
+        public static bool TryGetVesselInfo(string modGuid, ushort boatIndex, out Guid vesselId, out int prefabIndex, out bool isClone)
+        {
+            vesselId = Guid.Empty;
+            prefabIndex = 0;
+            isClone = false;
+            return Discovery(modGuid)?.TryGetVesselInfo(boatIndex, out vesselId, out prefabIndex, out isClone) == true;
+        }
+
+        public static bool TryGetVesselBoatIndex(string modGuid, Guid vesselId, out ushort boatIndex)
+        {
+            boatIndex = ushort.MaxValue;
+            return Discovery(modGuid)?.TryGetVesselBoatIndex(vesselId, out boatIndex) == true;
+        }
+
+        public static uint[] GetTrackedItemIds(string modGuid, int prefabIndex)
+            => Discovery(modGuid)?.GetTrackedItemIds(prefabIndex) ?? Array.Empty<uint>();
+
+        public static bool TryGetPlayerId(string modGuid, uint netId, out Guid playerId)
+        {
+            playerId = Guid.Empty;
+            return Discovery(modGuid)?.TryGetPlayerId(netId, out playerId) == true;
+        }
+
         public static uint[] GetSessionPeerNetIds(string modGuid)
         {
             if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))

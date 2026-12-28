@@ -141,8 +141,29 @@ namespace SailwindCoop.ModApi
         }
     }
 
-    internal sealed class ModEntityService : IModEntityService
+    internal sealed class ModEntityService : IModEntityService, IModEntityDiscovery
     {
+        public uint[] GetBubblePeerNetIds() => ModApiRuntime.GetBubblePeerNetIds();
+
+        public ushort[] GetVesselBoatIndices(int prefabIndex = 0) => ModApiRuntime.GetVesselBoatIndices(prefabIndex);
+
+        public bool TryGetVesselInfo(ushort boatIndex, out Guid vesselId, out int prefabIndex, out bool isClone)
+            => ModApiRuntime.TryGetVesselInfo(boatIndex, out vesselId, out prefabIndex, out isClone);
+
+        public bool TryGetVesselBoatIndex(Guid vesselId, out ushort boatIndex)
+            => ModApiRuntime.TryGetVesselBoatIndex(vesselId, out boatIndex);
+
+        public bool TryGetPlayerId(uint netId, out Guid playerId)
+            => ModApiRuntime.TryGetSessionPlayerId(netId, out playerId);
+
+        public uint[] GetTrackedItemIds(int prefabIndex = 0)
+        {
+            if (prefabIndex < 0 || !ModApiRuntime.IsInSession) return Array.Empty<uint>();
+            CoopBehaviour coop = CoopBehaviour.Instance;
+            return coop != null && coop.Items != null
+                ? coop.Items.GetTrackedItemIds(prefabIndex) : Array.Empty<uint>();
+        }
+
         public bool TryGetBoatIndex(Transform boatOrChild, out ushort boatIndex)
         {
             boatIndex = BoatLocator.NoBoat;

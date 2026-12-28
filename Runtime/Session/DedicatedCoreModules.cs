@@ -210,15 +210,17 @@ namespace SailwindCoop.Runtime
                 bool promoted = assign.LeaderNetId != 0u && assign.LeaderNetId == _session.AssignedNetId;
                 _session.Bubbles.ScopedAuthorityEnabled = _session.SupportsScopedAuthorityV1;
                 bool accepted = _session.Bubbles.OnBubbleAssign(assign, _session.AssignedNetId, isDedicatedClient: true);
+                // A rejected route must not reach mod callbacks or change the simulated vessel roster.
+                if (!accepted) return;
                 bool authorityRouteChanged = !hadAssignment || oldBubble != authority.ActiveBubbleId ||
                     oldEpoch != authority.ActiveBubbleEpoch || oldLeader != authority.LeaderNetId;
-                if (accepted && authorityRouteChanged)
+                if (authorityRouteChanged)
                     _session.WaveSlewer.Clear();
                 _session.PruneScopedOffers();
                 _session.FarBoats.OnAssignment();
                 CoopBehaviour.Instance?.Items?.ObserveShoreDropRoute(authority.ActiveBubbleId, authority.ActiveBubbleEpoch, authority.LeaderNetId);
                 CoopBehaviour.Instance?.Items?.ObservePublicScrollRoute(authority.ActiveBubbleId, authority.ActiveBubbleEpoch, authority.LeaderNetId);
-                bool memberAdded = accepted && hadAssignment &&
+                bool memberAdded = hadAssignment &&
                     HasAddedMember(oldMembers, assign.MemberNetIds, _session.AssignedNetId);
                 if (memberAdded)
                     BeginJoinHitchWindow(authority.ActiveBubbleId, authority.ActiveBubbleEpoch,

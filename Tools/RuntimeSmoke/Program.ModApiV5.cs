@@ -24,8 +24,69 @@ internal static partial class Program
         Test("Mod API v5: a registered mod's bindings follow the session", VerifyModApiV5BindingWiring);
         Test("Mod compatibility SDK: accepted RPC and pending cancellation survive teardown exactly once", VerifySdkRpcTerminal);
         Test("Mod compatibility SDK: teardown inside Tick cancels undispatched RPC work", VerifySdkRpcTickClose);
+        Test("Mod API: stale bubble assignments cannot roll back peer membership", VerifyBubblePeerEpoch);
+        Test("Mod API: discovery resolves remote player identity without an avatar until directory removal", VerifyModEntityDiscovery);
         RunModApiV5WorldOperationsClientTests();
     }
+
+    private static void VerifyModEntityDiscovery() => WithRuntimeAssembly(asm =>
+    {
+        Type runtime = asm.GetType("SailwindCoop.ModApi.ModApiRuntime", true);
+        object handle = V5Register(asm, "com.smoke.discovery");
+        object entities = handle.GetType().GetProperty("Entities").GetValue(handle);
+        Type discovery = asm.GetType("SailwindCoop.ModApi.IModEntityDiscovery", true);
+        Assert(discovery.IsInstanceOfType(entities), "The entity service must offer discovery");
+        MethodInfo resolve = discovery.GetMethod("TryGetPlayerId");
+        Guid player = Guid.NewGuid();
+        Type delta = asm.GetType("SailwindCoop.Net.ModStateDeltaEntry", true);
+        object entry = Activator.CreateInstance(delta);
+        delta.GetField("ModId").SetValue(entry, asm.GetType("SailwindCoop.Net.ModIdHasher", true)
+            .GetField("SystemPeerDirectoryModId").GetValue(null));
+        delta.GetField("EntityUInt").SetValue(entry, 7u);
+        delta.GetField("EntityGuid").SetValue(entry, player);
+        MethodInfo apply = runtime.GetMethod("ApplyDeltaEntryLocked", V5Static);
+        apply.Invoke(null, new object[] { entry, true, false });
+        object[] args = { 7u, Guid.Empty };
+        Assert(!(bool)resolve.Invoke(entities, args), "A baseline must not publish peers before catch-up");
+        runtime.GetMethod("OnDedicatedCatchUpComplete", V5Static)
+            .Invoke(null, new object[] { "world", 2u, Guid.NewGuid(), null });
+        Assert((bool)resolve.Invoke(entities, args) && (Guid)args[1] == player, "The real directory GUID must be returned");
+        FieldInfo flags = delta.GetField("DeltaFlags");
+        flags.SetValue(entry, Enum.Parse(flags.FieldType, "Deleted"));
+        apply.Invoke(null, new object[] { entry, false, false });
+        Assert(!(bool)resolve.Invoke(entities, args) && (Guid)args[1] == Guid.Empty, "A removed player's GUID leaked");
+        runtime.GetMethod("OnSessionTeardown", V5Static).Invoke(null, new object[] { "test" });
+    });
+
+    private static void VerifyBubblePeerEpoch() => WithRuntimeAssembly(asm =>
+    {
+        Type runtime = asm.GetType("SailwindCoop.ModApi.ModApiRuntime", true);
+        object handle = V5Register(asm, "com.smoke.bubble.epoch");
+        var seen = new List<string>();
+        handle.GetType().GetEvent("PeerJoinedBubble").AddEventHandler(handle, (Action<uint>)(id => seen.Add("+" + id)));
+        handle.GetType().GetEvent("PeerLeftBubble").AddEventHandler(handle, (Action<uint>)(id => seen.Add("-" + id)));
+        void Assign(uint epoch, uint peer) => runtime.GetMethod("OnDedicatedBubbleStateChanged", V5Static)
+            .Invoke(null, new object[] { 7u, epoch, 2u, true, new uint[] { 2u, peer }, 2u, "test" });
+        void Tick() => runtime.GetMethod("Tick", V5Static).Invoke(null, new object[] { 0.016f });
+        void Close() => runtime.GetMethod("OnSessionTeardown", V5Static).Invoke(null, new object[] { "test" });
+        void Start() => runtime.GetMethod("OnDedicatedCatchUpComplete", V5Static)
+            .Invoke(null, new object[] { "test", 2u, Guid.NewGuid(), null });
+
+        Assign(5, 3);
+        Start();
+        Assign(4, 9);
+        Assign(5, 4);
+        Tick();
+        Assert(string.Join(",", seen) == "-3,+4", "Only the equal-epoch roster change should fire");
+        Assign(6, 8);
+        Close();
+        Assign(1, 5);
+        Start();
+        Assign(1, 6);
+        Tick();
+        Assert(string.Join(",", seen) == "-3,+4,-5,+6", "Reconnect must reset epochs and discard queued peer events");
+        Close();
+    });
 
     private const BindingFlags V5Static = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
     private const BindingFlags V5Instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;

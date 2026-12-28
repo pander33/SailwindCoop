@@ -139,6 +139,8 @@ namespace SailwindCoop.ModBridge
         private delegate bool TryGetPlayerRealPosDel(string modGuid, uint netId, out Vector3 realPos, out bool isAvatarPlaced);
         private delegate bool TryGetPlayerNameDel(string modGuid, uint netId, out string playerName);
         private delegate uint[] GetSessionPeerNetIdsDel(string modGuid);
+        private delegate uint[] GetTrackedItemIdsDel(string modGuid, int prefabIndex);
+        private delegate bool TryGetPlayerIdDel(string modGuid, uint netId, out Guid playerId);
         private delegate void SetInputCaptureDel(string modGuid, byte captureFlags);
         private delegate uint GetExternalUiBlocksDel(string modGuid);
         private delegate void ShowToastDel(string modGuid, string text, float lifetimeSeconds);
@@ -155,6 +157,9 @@ namespace SailwindCoop.ModBridge
         private delegate bool GetGameCalendarDel(out int gameDay, out float timeOfDay, out bool isWorldPaused);
         private delegate void AbortStreamDel(string modGuid, uint streamId);
         private delegate bool TryGetVesselIdDel(string modGuid, ushort boatIndex, out Guid vesselId);
+        private delegate ushort[] GetVesselBoatIndicesDel(string modGuid, int prefabIndex);
+        private delegate bool TryGetVesselInfoDel(string modGuid, ushort boatIndex, out Guid vesselId, out int prefabIndex, out bool isClone);
+        private delegate bool TryGetVesselBoatIndexDel(string modGuid, Guid vesselId, out ushort boatIndex);
         private delegate ushort GetItemSupportBoatDel(string modGuid, uint itemId);
         private delegate Vector3 GetAuthoritativeBoatVelocityDel(string modGuid, ushort boatIndex);
         private delegate void SendRpcDel(string modGuid, byte routingTarget, ushort messageId, byte[] requestPayload, Action<byte[]> onResponse, long timeoutMs);
@@ -286,6 +291,9 @@ namespace SailwindCoop.ModBridge
         private static TryGetPlayerRealPosDel _tryGetPlayerRealPos;
         private static TryGetPlayerNameDel _tryGetPlayerName;
         private static GetSessionPeerNetIdsDel _getSessionPeerNetIds;
+        private static GetSessionPeerNetIdsDel _getBubblePeerNetIds;
+        private static GetTrackedItemIdsDel _getTrackedItemIds;
+        private static TryGetPlayerIdDel _tryGetPlayerId;
         private static SetInputCaptureDel _setInputCapture;
         private static GetExternalUiBlocksDel _getExternalUiBlocks;
         private static ShowToastDel _showToast;
@@ -302,6 +310,9 @@ namespace SailwindCoop.ModBridge
         private static GetGameCalendarDel _getGameCalendar;
         private static AbortStreamDel _abortStream;
         private static TryGetVesselIdDel _tryGetVesselId;
+        private static GetVesselBoatIndicesDel _getVesselBoatIndices;
+        private static TryGetVesselInfoDel _tryGetVesselInfo;
+        private static TryGetVesselBoatIndexDel _tryGetVesselBoatIndex;
         private static GetItemSupportBoatDel _getItemSupportBoat;
         private static GetAuthoritativeBoatVelocityDel _getAuthoritativeBoatVelocity;
         private static SendRpcDel _sendRpc;
@@ -1338,6 +1349,29 @@ namespace SailwindCoop.ModBridge
             return false;
         }
 
+        // Optional ABI 1 extension. Availability describes the runtime, not session readiness.
+        public static bool HasEntityDiscovery
+        {
+            get { return EnsureBound() && _getBubblePeerNetIds != null && _getTrackedItemIds != null && _tryGetPlayerId != null; }
+        }
+
+        public uint[] GetBubblePeerNetIds()
+        {
+            return HasEntityDiscovery ? _getBubblePeerNetIds(ModGuid) : new uint[0];
+        }
+
+        // Use on the main thread at start or for reconciliation. Zero selects all tracked prefabs.
+        public uint[] GetTrackedItemIds(int prefabIndex = 0)
+        {
+            return HasEntityDiscovery && prefabIndex >= 0 ? _getTrackedItemIds(ModGuid, prefabIndex) : new uint[0];
+        }
+
+        public bool TryGetPlayerId(uint netId, out Guid playerId)
+        {
+            playerId = Guid.Empty;
+            return HasEntityDiscovery && _tryGetPlayerId(ModGuid, netId, out playerId);
+        }
+
         public uint[] GetSessionPeerNetIds()
         {
             if (EnsureBound() && _getSessionPeerNetIds != null)
@@ -1436,6 +1470,31 @@ namespace SailwindCoop.ModBridge
         {
             if (streamId != 0u && EnsureBound() && _abortStream != null)
                 _abortStream(ModGuid, streamId);
+        }
+
+        public static bool HasVesselDiscovery
+        {
+            get { return EnsureBound() && _getVesselBoatIndices != null && _tryGetVesselInfo != null && _tryGetVesselBoatIndex != null; }
+        }
+
+        // The hull template can have multiple instances. A listed vessel need not have a loaded body.
+        public ushort[] GetVesselBoatIndices(int prefabIndex = 0)
+        {
+            return HasVesselDiscovery && prefabIndex >= 0 ? _getVesselBoatIndices(ModGuid, prefabIndex) : new ushort[0];
+        }
+
+        public bool TryGetVesselInfo(ushort boatIndex, out Guid vesselId, out int prefabIndex, out bool isClone)
+        {
+            vesselId = Guid.Empty;
+            prefabIndex = 0;
+            isClone = false;
+            return HasVesselDiscovery && _tryGetVesselInfo(ModGuid, boatIndex, out vesselId, out prefabIndex, out isClone);
+        }
+
+        public bool TryGetVesselBoatIndex(Guid vesselId, out ushort boatIndex)
+        {
+            boatIndex = ushort.MaxValue;
+            return HasVesselDiscovery && _tryGetVesselBoatIndex(ModGuid, vesselId, out boatIndex);
         }
 
         public bool TryGetVesselId(ushort boatIndex, out Guid vesselId)
@@ -2118,6 +2177,9 @@ namespace SailwindCoop.ModBridge
                     _tryGetPlayerRealPos = TryBindOptional<TryGetPlayerRealPosDel>(entryType, "TryGetPlayerRealPos");
                     _tryGetPlayerName = TryBindOptional<TryGetPlayerNameDel>(entryType, "TryGetPlayerName");
                     _getSessionPeerNetIds = TryBindOptional<GetSessionPeerNetIdsDel>(entryType, "GetSessionPeerNetIds");
+                    _getBubblePeerNetIds = TryBindOptional<GetSessionPeerNetIdsDel>(entryType, "GetBubblePeerNetIds");
+                    _getTrackedItemIds = TryBindOptional<GetTrackedItemIdsDel>(entryType, "GetTrackedItemIds");
+                    _tryGetPlayerId = TryBindOptional<TryGetPlayerIdDel>(entryType, "TryGetPlayerId");
                     _setInputCapture = TryBindOptional<SetInputCaptureDel>(entryType, "SetInputCapture");
                     _getExternalUiBlocks = TryBindOptional<GetExternalUiBlocksDel>(entryType, "GetExternalUiBlocks");
                     _showToast = TryBindOptional<ShowToastDel>(entryType, "ShowToast");
@@ -2151,6 +2213,9 @@ namespace SailwindCoop.ModBridge
                     _getGameCalendar = TryBindOptional<GetGameCalendarDel>(entryType, "GetGameCalendar");
                     _abortStream = TryBindOptional<AbortStreamDel>(entryType, "AbortStream");
                     _tryGetVesselId = TryBindOptional<TryGetVesselIdDel>(entryType, "TryGetVesselId");
+                    _getVesselBoatIndices = TryBindOptional<GetVesselBoatIndicesDel>(entryType, "GetVesselBoatIndices");
+                    _tryGetVesselInfo = TryBindOptional<TryGetVesselInfoDel>(entryType, "TryGetVesselInfo");
+                    _tryGetVesselBoatIndex = TryBindOptional<TryGetVesselBoatIndexDel>(entryType, "TryGetVesselBoatIndex");
                     _getItemSupportBoat = TryBindOptional<GetItemSupportBoatDel>(entryType, "GetItemSupportBoat");
                     _getAuthoritativeBoatVelocity = TryBindOptional<GetAuthoritativeBoatVelocityDel>(entryType, "GetAuthoritativeBoatVelocity");
                     _sendRpc = TryBindOptional<SendRpcDel>(entryType, "SendRpc");

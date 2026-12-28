@@ -639,6 +639,31 @@ namespace SailwindCoop.ModApi
         bool MarkChanged(ModStateKeyRef key, ushort keyId);
     }
 
+    /// <summary>
+    /// Optional on handle.Entities. Read on the Unity thread after SessionStarted.
+    /// Results are independent, sorted snapshots. Empty before catch-up and after teardown.
+    /// </summary>
+    public interface IModEntityDiscovery
+    {
+        /// <summary>Remote players in the latest local bubble assignment, regardless of mod compatibility.</summary>
+        uint[] GetBubblePeerNetIds();
+
+        /// <summary>Currently tracked local items. Zero selects all prefabs. This is not a world inventory.</summary>
+        uint[] GetTrackedItemIds(int prefabIndex = 0);
+
+        /// <summary>Resolve a session NetId without requiring an avatar. False until the directory knows the player.</summary>
+        bool TryGetPlayerId(uint netId, out Guid playerId);
+
+        /// <summary>Manifest-backed vessels, including distant ones. Zero selects every hull template.</summary>
+        ushort[] GetVesselBoatIndices(int prefabIndex = 0);
+
+        /// <summary>Identifies one instance, its original hull template and whether it is a dynamic clone.</summary>
+        bool TryGetVesselInfo(ushort boatIndex, out Guid vesselId, out int prefabIndex, out bool isClone);
+
+        /// <summary>Current manifest slot for a persistent vessel ID. Never falls back to a previous slot.</summary>
+        bool TryGetVesselBoatIndex(Guid vesselId, out ushort boatIndex);
+    }
+
     public interface IModEntityService
     {
         bool TryGetBoatIndex(Transform boatOrChild, out ushort boatIndex);

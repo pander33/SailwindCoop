@@ -25,6 +25,54 @@ Requirements: a .NET SDK, a local copy of Sailwind, and BepInEx 5. On first buil
 
 For scoped gameplay, start with the [open-world sample](../ModApiSamples/OpenWorldSample/README.md). The sample includes an item timer, UUID-scoped vessel visits, a calendar counter written by the world's executor, a place purchase and a one-to-two item exchange. Counter reads use the optional confirmed binding view; they never claim that a queued write has reached the server. The optional scope capability is independent of support for operations that also change money or items.
 
+### Finding players and items already present at join
+
+The starter counts compatible players in the local simulation bubble at `SessionStarted`.
+Check `CoopModBridge.HasEntityDiscovery` first. With an earlier ABI 1 runtime the new
+bridge returns empty lists and `false` for these optional calls.
+
+- `bridge.GetBubblePeerNetIds()` returns the other players in your bubble. Use
+  `GetSessionPeerNetIds()` for the whole session and `IsPeerCompatible(netId)` before sending.
+- `bridge.TryGetPlayerId(netId, out playerId)` reads the character GUID even without an avatar.
+  If the directory has not arrived, wait for `PeerJoinedSession`. Never persist a NetId.
+- `bridge.GetTrackedItemIds(prefabIndex)` returns locally tracked items of one type.
+  Omit the argument for all types. Resolve each ID again with `TryGetItem` before use.
+
+Subscribe before joining. Seed your cache from these snapshots on the main thread, then
+handle `PeerJoinedBubble`, `PeerLeftBubble`, `ItemRegistered` and `ItemDespawned` by ID.
+Updates can overlap the initial snapshot. Clear the cache on `SessionEnded`.
+A distant item can unload locally while the server still owns it. Never delete saved
+state because an item is absent from a snapshot. Avoid scanning every frame.
+
+### Supporting multiple copies of a custom ship
+
+Check `CoopModBridge.HasVesselDiscovery`. On older clients keep ship-specific actions disabled
+if they require a confirmed template. A purchased copy has its own slot and vessel GUID.
+
+```csharp
+// Example inside SessionStarted. Use the root template index of your ship.
+if (CoopModBridge.HasVesselDiscovery)
+{
+    foreach (ushort slot in bridge.GetVesselBoatIndices(300))
+    {
+        System.Guid vessel;
+        int template;
+        bool clone;
+        if (!bridge.TryGetVesselInfo(slot, out vessel, out template, out clone)) continue;
+        UnityEngine.Transform body;
+        if (!bridge.TryGetBoatBody(slot, out body)) continue;
+        // Attach visuals once per body. Keep game state keyed by vessel.
+    }
+}
+```
+
+The directory covers known manifests, including distant ships. A body can load later.
+Check again on prewarm, simulation acquisition or when your own component appears.
+Use `TryGetVesselBoatIndex(vessel, out slot)` before acting on a saved GUID.
+For an incoming command, verify that the slot still belongs to that GUID and call
+`SimulatesBoat(slot)` before applying physics. Keep each copy's interpolation separate.
+The [deck mechanic sample](../ModApiSamples/DeckMechanicSample/README.md) shows those checks.
+
 ### Reading the in-game Mod API panel
 
 Open **F8 → Settings → Mods → Show Mod API** on the client you are testing. A registered

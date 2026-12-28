@@ -551,7 +551,7 @@ namespace SailwindCoop.Runtime
                             bubbles.TryGetKnownVesselState(msg.Manifest.BoatIndex, out _))
                             break;
                         bubbles?.RegisterPurchasedVessel(msg.Manifest, nearPlayer);
-                        SailwindCoop.ModApi.ModApiRuntime.OnDedicatedVesselRegistered(msg.Manifest.BoatIndex, msg.Manifest.VesselId);
+                        SailwindCoop.ModApi.ModApiRuntime.OnDedicatedVesselRegistered(msg.Manifest.BoatIndex, msg.Manifest.VesselId, msg.Manifest.PrefabIndex);
                         BoatLocator.ForceRescan();
                         if (requestedByUs)
                         {
@@ -649,12 +649,12 @@ namespace SailwindCoop.Runtime
                         {
                             // Keep existing rig and live deck items intact; only advance generation and cached pose.
                             Dedicated?.Bubbles?.UpdateRelocatedVesselInPlace(msg.Manifest);
-                            SailwindCoop.ModApi.ModApiRuntime.OnDedicatedVesselRegistered(msg.Manifest.BoatIndex, msg.Manifest.VesselId);
+                            SailwindCoop.ModApi.ModApiRuntime.OnDedicatedVesselRegistered(msg.Manifest.BoatIndex, msg.Manifest.VesselId, msg.Manifest.PrefabIndex);
                         }
                         else
                         {
                             Dedicated?.Bubbles?.RegisterPurchasedVessel(msg.Manifest, instantiateNow || stayAboard);
-                            SailwindCoop.ModApi.ModApiRuntime.OnDedicatedVesselRegistered(msg.Manifest.BoatIndex, msg.Manifest.VesselId);
+                            SailwindCoop.ModApi.ModApiRuntime.OnDedicatedVesselRegistered(msg.Manifest.BoatIndex, msg.Manifest.VesselId, msg.Manifest.PrefabIndex);
                             BoatGenerationBook.Session.Set(msg.BoatIndex, System.Math.Max(1u, msg.Manifest.Generation));
                             if ((instantiateNow || stayAboard) && msg.Manifest.IsDynamicClone && GameState.playing && !GameState.currentlyLoading)
                                 DynamicBoatCloneManager.EnsureVesselFromManifest(msg.Manifest, forcePoseUpdate: true);

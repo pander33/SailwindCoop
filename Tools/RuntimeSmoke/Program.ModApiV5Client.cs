@@ -584,6 +584,8 @@ internal static partial class Program
         Type mirror = asm.GetType("SailwindCoop.ModApi.ModStateMirror", true);
         Type key = runtime.GetNestedType("ModStateCacheKey", BindingFlags.NonPublic);
         object handle = V5Register(asm, "com.smoke.vesselmirror");
+        object entities = handle.GetType().GetProperty("Entities").GetValue(handle);
+        ushort[] Hulls(int prefab) => (ushort[])V5Call(entities, "GetVesselBoatIndices", prefab);
         object cache = handle.GetType().GetField("StateCache", V5Instance).GetValue(handle);
         uint mod = (uint)handle.GetType().GetProperty("ModId").GetValue(handle);
         byte scope = V5Scope(asm, "Vessel");
@@ -597,7 +599,7 @@ internal static partial class Program
             return revision == 0 ? !found : found && (uint)args[3] == revision && ((byte[])args[2]).Single() == data;
         }
         void Lifecycle(string action, Guid id) => runtime.GetMethod("OnDedicatedVessel" + action, V5Static)
-            .Invoke(null, new object[] { index, id });
+            .Invoke(null, action == "Registered" ? new object[] { index, id, 300 } : new object[] { index, id });
         void Delta(Guid id, uint revision, byte data, bool deleted = false)
         {
             object row = V5New(entry, "ModId", mod, "Scope", scope, "KeyId", (ushort)4, "EntityGuid", id,
@@ -613,6 +615,8 @@ internal static partial class Program
             return revision == 0 ? !found && args[2] == null && (uint)args[3] == 0 :
                 found && (uint)args[3] == revision && ((byte[])args[2]).Single() == data;
         }
+        runtime.GetMethod("OnDedicatedCatchUpComplete", V5Static)
+            .Invoke(null, new object[] { "mirror", 2u, Guid.NewGuid(), null });
         Delta(Guid.Empty, 1, 21);
         Assert(ReadByIndex(1, 21), "Legacy index-only entries remain readable without a mapping");
         Lifecycle("Registered", a);
@@ -632,7 +636,7 @@ internal static partial class Program
         Delta(a, 15, 42);
         Assert(Read(b, 14, 77) && Read(Guid.Empty, 14, 77) && ReadByIndex(14, 77), "Late removal and delta cannot displace B");
         Delta(Guid.Empty, 16, 21);
-        runtime.GetMethod("OnDedicatedVesselRegistered", V5Static).Invoke(null, new object[] { (ushort)1001, b });
+        runtime.GetMethod("OnDedicatedVesselRegistered", V5Static).Invoke(null, new object[] { (ushort)1001, b, 300 });
         Lifecycle("Removed", b);
         Assert(ReadByIndex(0, 0) && Read(Guid.Empty, 14, 77, 1001), "Moving a GUID retires the old alias without losing state");
         Lifecycle("Registered", b);
@@ -642,7 +646,9 @@ internal static partial class Program
         Delta(a, 17, 81);
         Type manifest = asm.GetType("SailwindCoop.Net.VesselManifestDto", true);
         runtime.GetMethod("OnDedicatedBubblePrewarm", V5Static).Invoke(null, new object[] {
-            V5Array(manifest, V5New(manifest, "BoatIndex", index, "VesselId", b)) });
+            V5Array(manifest, V5New(manifest, "BoatIndex", index, "VesselId", b, "PrefabIndex", 1309)) });
+        Assert(Hulls(1309).SequenceEqual(new ushort[] { index }) && Hulls(300).Length == 0,
+            "Prewarm replacement changes the template without keeping the old hull");
         Lifecycle("Removed", b);
         Assert(ReadByIndex(0, 0) && Read(a, 0, 0), "Removing a prewarmed replacement cannot reveal the previous vessel");
 
@@ -659,19 +665,26 @@ internal static partial class Program
             "Refresh removal by index retires the current GUID and cannot reveal the previous vessel");
 
         Lifecycle("Registered", a);
-        runtime.GetMethod("OnDedicatedVesselRegistered", V5Static).Invoke(null, new object[] { (ushort)1001, b });
+        runtime.GetMethod("OnDedicatedVesselRegistered", V5Static).Invoke(null, new object[] { (ushort)1001, b, 300 });
         Delta(a, 21, 91);
         object bRow = V5New(entry, "ModId", mod, "Scope", scope, "KeyId", (ushort)4, "EntityGuid", b,
             "EntityUInt", 1001u, "Revision", 22u, "Value", new byte[] { 92 });
         runtime.GetMethod("ApplyDeltaEntryLocked", V5Static).Invoke(null, new[] { bRow, false, false });
         object swapBootstrap = V5New(asm.GetType("SailwindCoop.WorldServer.JoinBootstrapData", true));
         var swapVessels = (System.Collections.IList)swapBootstrap.GetType().GetField("Vessels").GetValue(swapBootstrap);
-        swapVessels.Add(V5New(asm.GetType("SailwindCoop.WorldServer.VesselRecord", true), "BoatIndex", index, "VesselId", b));
-        swapVessels.Add(V5New(asm.GetType("SailwindCoop.WorldServer.VesselRecord", true), "BoatIndex", (ushort)1001, "VesselId", a));
+        swapVessels.Add(V5New(asm.GetType("SailwindCoop.WorldServer.VesselRecord", true), "BoatIndex", index, "VesselId", b, "PrefabIndex", 300));
+        swapVessels.Add(V5New(asm.GetType("SailwindCoop.WorldServer.VesselRecord", true), "BoatIndex", (ushort)1001, "VesselId", a, "PrefabIndex", 301));
         runtime.GetMethod("SeedDedicatedBootstrapVessels", V5Static).Invoke(null, new[] { swapBootstrap });
         Assert(Read(b, 22, 92, index) && Read(Guid.Empty, 22, 92, index) &&
             Read(a, 21, 91, 1001) && Read(Guid.Empty, 21, 91, 1001),
             "Swapping two live vessel indices in one bootstrap batch preserves both states and updates aliases");
+        Delta(b, 23, 93);
+        Assert(Hulls(300).SequenceEqual(new ushort[] { index }) && Hulls(301).SequenceEqual(new ushort[] { 1001 }),
+            "Bootstrap swaps carry hull identity across later mod-state deltas");
+        Lifecycle("Removed", b);
+        Delta(Guid.NewGuid(), 24, 94);
+        Assert(Hulls(0).SequenceEqual(new ushort[] { 1001 }), "A state delta alone cannot identify a ship template");
+        runtime.GetMethod("OnSessionTeardown", V5Static).Invoke(null, new object[] { "test" });
     });
 
     private static void VerifyModApiV5BindingWiring() => WithRuntimeAssembly(asm =>

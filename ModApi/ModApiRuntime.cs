@@ -834,6 +834,55 @@ namespace SailwindCoop.ModApi
                 return EntityBridge.ResolveBoatIndex(vesselId, fallbackBoatIndex);
         }
 
+        internal static ushort[] GetVesselBoatIndices(int prefabIndex)
+        {
+            lock (Sync)
+                return _sessionStartedEmitted && prefabIndex >= 0
+                    ? EntityBridge.GetVesselBoatIndices(prefabIndex) : Array.Empty<ushort>();
+        }
+
+        internal static bool TryGetVesselInfo(ushort boatIndex, out Guid vesselId, out int prefabIndex, out bool isClone)
+        {
+            lock (Sync)
+                return EntityBridge.TryGetVesselInfo(_sessionStartedEmitted ? boatIndex : BoatLocator.NoBoat,
+                    out vesselId, out prefabIndex, out isClone);
+        }
+
+        internal static bool TryGetVesselBoatIndex(Guid vesselId, out ushort boatIndex)
+        {
+            lock (Sync)
+            {
+                ushort index = EntityBridge.ResolveBoatIndex(vesselId, 0);
+                if (_sessionStartedEmitted && EntityBridge.TryGetVesselInfo(index, out Guid current, out _, out _) &&
+                    current == vesselId)
+                {
+                    boatIndex = index;
+                    return true;
+                }
+                boatIndex = BoatLocator.NoBoat;
+                return false;
+            }
+        }
+
+        internal static uint[] GetBubblePeerNetIds()
+        {
+            lock (Sync)
+            {
+                if (!_sessionStartedEmitted || ActiveBubblePeers.Count == 0) return Array.Empty<uint>();
+                var ids = new uint[ActiveBubblePeers.Count];
+                ActiveBubblePeers.CopyTo(ids);
+                Array.Sort(ids);
+                return ids;
+            }
+        }
+
+        internal static bool TryGetSessionPlayerId(uint netId, out Guid playerId)
+        {
+            playerId = Guid.Empty;
+            lock (Sync)
+                return _sessionStartedEmitted && netId > 1u && Endpoints.TryGetPeerPlayerId(netId, out playerId);
+        }
+
         internal static bool TryResolvePlayerId(uint netId, out Guid playerId)
         {
             if (netId != 0u && netId == CurrentLocalNetId())

@@ -43,7 +43,7 @@ namespace SailwindCoop.ModApi
                     if (vessel != null && vessel.BoatIndex != 0 && vessel.BoatIndex != BoatLocator.NoBoat &&
                         vessel.VesselId != Guid.Empty) live.Add(vessel.VesselId);
                 foreach (var vessel in vessels)
-                    if (vessel != null) RegisterVesselLocked(vessel.BoatIndex, vessel.VesselId, live);
+                    if (vessel != null) RegisterVesselLocked(vessel.BoatIndex, vessel.VesselId, vessel.PrefabIndex, live);
             }
         }
 
@@ -66,6 +66,11 @@ namespace SailwindCoop.ModApi
         {
             lock (Sync)
             {
+                // Never let an older assignment roll back the published roster.
+                // Equal epochs can carry membership changes, and epochs are local to a bubble.
+                if (_hasNotifiedBubbleState && bubbleId == _lastNotifiedBubbleId &&
+                    bubbleEpoch < _lastNotifiedBubbleEpoch) return;
+
                 bool wasLeader = _hasNotifiedBubbleState && _lastNotifiedIsLeader;
                 bool authorityChanged = !_hasNotifiedBubbleState ||
                     _lastNotifiedBubbleId != bubbleId ||
@@ -85,7 +90,7 @@ namespace SailwindCoop.ModApi
                     for (int i = 0; i < memberNetIds.Length; i++)
                     {
                         uint m = memberNetIds[i];
-                        if (m != 0u && m != localNetId) nextPeers.Add(m);
+                        if (m > 1u && m != localNetId) nextPeers.Add(m);
                     }
                 }
 
@@ -286,12 +291,12 @@ namespace SailwindCoop.ModApi
             }
         }
 
-        internal static void OnDedicatedVesselRegistered(ushort boatIndex, Guid vesselId)
+        internal static void OnDedicatedVesselRegistered(ushort boatIndex, Guid vesselId, int prefabIndex)
         {
-            lock (Sync) RegisterVesselLocked(boatIndex, vesselId);
+            lock (Sync) RegisterVesselLocked(boatIndex, vesselId, prefabIndex);
         }
 
-        private static void RegisterVesselLocked(ushort boatIndex, Guid vesselId, HashSet<Guid> batchLive = null)
+        private static void RegisterVesselLocked(ushort boatIndex, Guid vesselId, int prefabIndex, HashSet<Guid> batchLive = null)
         {
             if (boatIndex == 0 || boatIndex == BoatLocator.NoBoat || vesselId == Guid.Empty)
                 return;
@@ -327,7 +332,7 @@ namespace SailwindCoop.ModApi
                     }
                 }
             }
-            EntityBridge.RegisterVessel(boatIndex, vesselId, retirePrevious);
+            EntityBridge.RegisterVessel(boatIndex, vesselId, retirePrevious, prefabIndex);
         }
 
         internal static void OnDedicatedVesselRemoved(ushort boatIndex, Guid vesselId)
@@ -373,7 +378,7 @@ namespace SailwindCoop.ModApi
                     if (vessel != null && vessel.BoatIndex != 0 && vessel.BoatIndex != BoatLocator.NoBoat &&
                         vessel.VesselId != Guid.Empty) live.Add(vessel.VesselId);
                 foreach (var vessel in bootstrap.Vessels)
-                    if (vessel != null) RegisterVesselLocked(vessel.BoatIndex, vessel.VesselId, live);
+                    if (vessel != null) RegisterVesselLocked(vessel.BoatIndex, vessel.VesselId, vessel.PrefabIndex, live);
             }
         }
 

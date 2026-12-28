@@ -6,9 +6,13 @@ Use an unused native `SaveableObject.sceneIndex` from **1 through 9999** for eac
 
 New dynamic clones use blocks of ten starting at **10000**. A world created before protocol 154 can have clones in 1000–9999. The server moves them to 10000 and above when it opens the world. A clone stays in its old slot only when no free block is left; keep that **root** slot free. If a local object occupies a root, Co-op defers that clone and leaves the object untouched. Occupied child slots and extra ropes use spare registry space. All embark frames on the same saveable resolve to one boat index through `TryGetBoatIndex`. Do not infer identity from the low byte or assume a boat is a clone based on a threshold. Use `TryGetVesselId` for persistent identity and the current vessel's boat index for scoped state. See the [deck mechanic sample](../Tools/ModApiSamples/DeckMechanicSample/README.md) for ship-specific interactions.
 
-**Development direction.** We are prioritizing the core and vanilla multiplayer. Existing integrations remain available. Once the core work is complete, we plan to expand the shared API. Mod authors will implement synchronization, validation and persistence for their own mechanics using these common services. The examples below describe the current API.
+### Recognizing purchased copies
 
-`SailwindCoop.ModApi` ([current SDK and wire versions](mod-api/VERSIONS.md), [Dedicated migration quickstart](../Tools/ModApiSdk/README-SDK-PACKAGE.md#migrating-an-existing-mod-to-dedicated), wire `MsgType 223..228`) gives third-party Sailwind mod authors a first-class, deterministic, topology-agnostic networking and persistent-state SDK in **Solo** and **Dedicated `SailwindCoop.Server` (`.NET 10`)** sessions. Legacy peer and embedded enum values remain for source compatibility; the current client does not start or join those modes.
+If `CoopModBridge.HasVesselDiscovery` is true, call `bridge.GetVesselBoatIndices(templateIndex)` to find every known copy of your hull, including a native instance if present. `TryGetVesselInfo(slot, out vesselId, out prefabIndex, out isClone)` reads the original template and the persistent identity from the server manifest. Use `TryGetVesselBoatIndex(vesselId, out slot)` after a move. A template can match many ships. A slot can be reused by a different ship. Save the GUID and verify it again before applying a delayed command.
+
+Discovery does not load a ship or grant simulation rights. Resolve the body with `TryGetBoatBody` and check `SimulatesBoat` for physics. Recheck on prewarm or acquisition. See the [source bridge example](../Tools/ModApiSdk/README-SDK-PACKAGE.md#supporting-multiple-copies-of-a-custom-ship).
+
+`SailwindCoop.ModApi` lets mods synchronize their own mechanics in **Embedded** and **Dedicated** worlds. Both use WorldServer. Check session capabilities before enabling gameplay or falling back to Solo. See [SDK and wire versions](mod-api/VERSIONS.md) and the [migration quickstart](../Tools/ModApiSdk/README-SDK-PACKAGE.md#migrating-an-existing-mod-to-dedicated).
 
 Both client distributions of `SailwindCoop.dll` (**Full** and **Thunderstore**) expose the **exact same public `SailwindCoop.ModApi` API surface and wire protocol**. Only state, lifecycle events, and verified non-executable media streams travel over the network — mods are never transferred between peers.
 
@@ -94,6 +98,32 @@ Use `handle.Authority` to decide whether your mod can simulate a boat or update 
 - `PeerJoinedBubble(uint netId)` / `PeerLeftBubble(uint netId)`: fires when remote peers enter or leave your active spatial bubble.
 - `ItemRegistered(uint itemId, int prefabIndex, GameObject go)` / `ItemDespawned(uint itemId)`: fires when `ItemSync` tracks or removes a networked item.
 - `Scope.Player` (`ModVisibility.OwnerOnly`) baseline keys are delivered before `SessionStarted` is emitted, so reading own player state inside `SessionStarted` is always hydrated.
+
+### Discovering existing players and items
+
+Join events report changes. A player already in your bubble when you join may never generate a join event for you. Subscribe before joining, then seed local caches in `SessionStarted`. The [source bridge starter](../Tools/ModApiSdk/ClientStarter/SailwindModStarter.cs) works with older runtimes too.
+
+```csharp
+// Inside SessionStarted, on the Unity thread. Example for Lantern Crate boxes.
+if (CoopModBridge.HasEntityDiscovery)
+{
+    foreach (uint id in bridge.GetTrackedItemIds(24570))
+    {
+        GameObject box;
+        if (bridge.TryGetItem(id, out box)) AttachOnce(id, box);
+    }
+    foreach (uint peer in bridge.GetBubblePeerNetIds())
+    {
+        Guid player;
+        if (bridge.IsPeerCompatible(peer) && bridge.TryGetPlayerId(peer, out player))
+            RememberPeer(peer, player);
+    }
+}
+```
+
+`AttachOnce` and `RememberPeer` are your mod's own handlers. Reuse them for new arrivals. If a peer's GUID is missing, retry on `PeerJoinedSession`. Key temporary routing by NetId and saved player state by GUID. Clear temporary associations on departure and `SessionEnded`. Queued events may overlap snapshots, so update by ID and tolerate duplicates.
+
+The typed equivalent is `handle.Entities as IModEntityDiscovery` on clients with the new SDK. The interface is separate to preserve existing implementations of `IModEntityService`. Use the source bridge for an optional dependency on earlier Co-op DLLs. These queries return sorted copies and confer no authority. Item queries cover the local projection only. Never infer destruction from absence or rescan every frame. See [entity discovery](mod-api/03-ENTITIES-COORDINATES-AND-CLIENT-SDK.md#entity-discovery).
 
 ### Session Lifecycle & Tick Order
 In `CoopBehaviour`:

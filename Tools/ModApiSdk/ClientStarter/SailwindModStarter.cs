@@ -28,6 +28,13 @@ namespace SailwindModStarter
         private void OnSessionStarted(byte topology, uint netId, System.Guid playerId, bool leader, bool authority)
         {
             LogStatus(_bridge.GetSessionCapabilities());
+            // Players already nearby at join need not generate PeerJoinedBubble events.
+            if (!CoopModBridge.HasEntityDiscovery) return;
+            uint[] peers = _bridge.GetBubblePeerNetIds();
+            int compatible = 0;
+            foreach (uint peer in peers)
+                if (_bridge.IsPeerCompatible(peer)) compatible++;
+            Logger.LogInfo("Nearby players with this mod: " + compatible + " of " + peers.Length);
         }
 
         private void LogStatus(CoopModBridge.SessionCapabilities status)

@@ -415,6 +415,23 @@ namespace SailwindCoop.Sync
 
         internal bool IsTombstoned(int instanceId) => instanceId != 0 && _tombstones.Contains(instanceId);
 
+        // Snapshot only the current projection. Never force a scene scan or load a cold item for a mod.
+        internal uint[] GetTrackedItemIds(int prefabIndex)
+        {
+            List<uint> ids = null;
+            foreach (var pair in _byInstanceId)
+            {
+                ItemEntry entry = pair.Value;
+                if (pair.Key <= 0 || entry == null || entry.InstanceId != pair.Key ||
+                    (prefabIndex != 0 && entry.PrefabIndex != prefabIndex) ||
+                    IsTombstoned(pair.Key) || !IsCurrentItemEntry(entry)) continue;
+                (ids ??= new List<uint>()).Add((uint)pair.Key);
+            }
+            if (ids == null) return Array.Empty<uint>();
+            ids.Sort();
+            return ids.ToArray();
+        }
+
         internal ShipItem ResolveHostItem(int instanceId)
         {
             if (instanceId == 0) return null;

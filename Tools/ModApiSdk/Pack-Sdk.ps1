@@ -78,7 +78,7 @@ try {
         if ($path -ceq 'README.md') {
             # The author README is also browsed in the source tree. Translate its
             # local links from the source paths to the allowlisted bundle paths.
-            foreach ($target in @('Samples/LanternCrate/README.md', 'ServerPluginTemplate/README.md', 'Samples/OpenWorldSample/README.md')) {
+            foreach ($target in @('Samples/LanternCrate/README.md', 'ServerPluginTemplate/README.md', 'Samples/OpenWorldSample/README.md', 'Samples/DeckMechanicSample/README.md')) {
                 $sourcePath = $files[$target].Substring('Tools/'.Length)
                 $sourceLink = "](../$sourcePath)"
                 if (!$text.Contains($sourceLink)) { throw "SDK README source link is missing: $sourcePath" }

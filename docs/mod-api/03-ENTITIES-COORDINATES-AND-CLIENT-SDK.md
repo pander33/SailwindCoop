@@ -191,6 +191,26 @@ Common multiplayer bugs in Sailwind come from four engine quirks. The SDK wraps 
 - **`ToBoatLocal(ushort boatIndex, Vector3 worldPos, Quaternion worldRot)` / `TryToBoatWorld(BoatLocalPose pose, out Vector3 worldPos, out Quaternion worldRot)`:** transform coordinates into the hull's physics body (`Rigidbody` parent in Sailwind 0.39+/1.0, immune to origin shifts and wave bobbing).
 - **`CreateInterpolator(ModTransformSpace space, float bufferSeconds = 0.10f)`:** wraps [NetTransform.cs](../../Sync/Core/NetTransform.cs) and `NetClock` — giving mod companions, pets, or grappling hooks buffered `100 ms` interpolation and bounded extrapolation without hand-rolled `Vector3.Lerp`.
 
+### Entity discovery
+
+On a runtime with discovery, `handle.Entities` also implements this separate interface. The source bridge exposes player and item queries through `CoopModBridge.HasEntityDiscovery` and ship queries through `CoopModBridge.HasVesselDiscovery`.
+
+```csharp
+public interface IModEntityDiscovery
+{
+    uint[] GetBubblePeerNetIds();
+    uint[] GetTrackedItemIds(int prefabIndex = 0);
+    bool TryGetPlayerId(uint netId, out System.Guid playerId);
+    ushort[] GetVesselBoatIndices(int prefabIndex = 0);
+    bool TryGetVesselInfo(ushort boatIndex, out System.Guid vesselId, out int prefabIndex, out bool isClone);
+    bool TryGetVesselBoatIndex(System.Guid vesselId, out ushort boatIndex);
+}
+```
+
+Read from the main thread after catch-up. Arrays are sorted copies. The bubble list excludes the server and yourself, and includes peers without your mod. Player IDs come from the session directory, independent of avatar placement. Unknown IDs return `false` and `Guid.Empty`. Only live local item entries with matching save identities are eligible. Zero selects every prefab and a negative filter matches nothing. Solo, pending join and teardown return no results. See the [startup example](../MOD_API_GUIDE.md#discovering-existing-players-and-items).
+
+Ship discovery requires a positive hull template in a server manifest. A state delta alone cannot identify a ship. A failed reverse lookup returns `ushort.MaxValue`. Use the reported clone flag even for old worlds where clone slots can overlap the range now used by native hulls. See [purchased copies](../MOD_API_GUIDE.md#recognizing-purchased-copies).
+
 ### 2.2. Dual `ShipItem` Transform & Prefab Registration (`IModEntityService`)
 Every Sailwind `ShipItem` pairs a visual `ShipItem.transform` (under `currentActualBoat`) with a physics proxy `ItemRigidbody.transform` (under `currentWalkCol`). Moving only the visual transform is overwritten by physics on the very next frame.
 
@@ -211,6 +231,9 @@ public interface IModEntityService
 
     bool TryGetPlayer(uint netId, out ModPlayerInfo info);
     UnityEngine.Transform GetLocalPlayerRenderBody(); // Always playerObserver, never playerController!
+    UnityEngine.Transform GetLocalBoat();
+    UnityEngine.Camera PickRenderCamera();
+    uint[] GetSessionPeerNetIds();
 
     /// <summary>Appends custom prefabs to SharedPrefabRegistry before world snapshot and
     /// automatically updates ModRegistrationSpec.PrefabFingerprint.</summary>

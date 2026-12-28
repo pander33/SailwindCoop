@@ -14,7 +14,7 @@ internal static partial class ScopeBridgeSmoke
 
     private static int Main(string[] args)
     {
-        if (args.Length != 3) throw new ArgumentException("expected: missing|previous|scope-only|before-game-hours|before-ordered-clock|before-item-view|current pluginPath-or-- gameDir");
+        if (args.Length != 3) throw new ArgumentException("expected: missing|previous|scope-only|before-game-hours|before-ordered-clock|before-item-view|before-confirmed-view|before-discovery|current pluginPath-or-- gameDir");
         string[] dirs = { args[1] == "-" ? "" : Path.GetDirectoryName(Path.GetFullPath(args[1])),
             Path.Combine(args[2], "Sailwind_Data", "Managed"), Path.Combine(args[2], "BepInEx", "core") };
         AppDomain.CurrentDomain.AssemblyResolve += (s, request) => {
@@ -39,6 +39,23 @@ internal static partial class ScopeBridgeSmoke
         Check(old.ModId != 0 && B.HasBridgeV4 && B.RequiredBridgeApiVersion == 1, "unmodified historical ABI4 source binds and registers");
         Check(old.GetSessionCapabilities().SchemaVersion == 1, "old compiled caller obtains registered schema");
 #else
+        if (mode == "before-discovery")
+        {
+            var client = new B(Id, "Discovery fallback", "1.0.0");
+            Guid player;
+            int prefab;
+            bool clone;
+            ushort slot;
+            Check(!B.HasVesselDiscovery && client.GetVesselBoatIndices(300).Length == 0 &&
+                !client.TryGetVesselInfo(10000, out player, out prefab, out clone) && player == Guid.Empty && prefab == 0 && !clone &&
+                !client.TryGetVesselBoatIndex(Guid.NewGuid(), out slot) && slot == ushort.MaxValue,
+                "older runtime provides no invented vessel identity or slot");
+            Check(client.ModId != 0 && B.HasConfirmedBindingView && !B.HasEntityDiscovery &&
+                client.GetBubblePeerNetIds().Length == 0 && client.GetTrackedItemIds(300).Length == 0 &&
+                !client.TryGetPlayerId(3, out player) && player == Guid.Empty,
+                "existing ABI 1 registration survives a runtime without entity discovery");
+            return 0;
+        }
         if (mode == "before-confirmed-view")
         {
             Check(B.HasClockOrderedItemView && !B.HasConfirmedBindingView && B.OpenConfirmedBindingView(Id, B.ScopeGlobal, 3) == null,
@@ -98,6 +115,8 @@ internal static partial class ScopeBridgeSmoke
         B mod;
         Check(B.TryCreateSelfSynced(Id, "Demo", "1.2", 7, B.PolicyClientOptional, 111u, 222u, out mod) &&
             mod != null && mod.ModId != 0, "registered once, returned existing lifecycle handle");
+        Check(B.HasEntityDiscovery && mod.GetBubblePeerNetIds().Length == 0 && mod.GetTrackedItemIds().Length == 0,
+            "entity discovery binds before joining without claiming a live world");
         object[] lookup = { Id, null };
         var api = plugin.GetType("SailwindCoop.ModApi.CoopModApi", true);
         Check((bool)api.GetMethod("TryGetModHandle").Invoke(null, lookup), "typed runtime knows the caller");
@@ -139,7 +158,52 @@ internal static partial class ScopeBridgeSmoke
         VerifyAuthorItemTimers(plugin, handle);
         VerifyAuthorCounters(plugin);
         VerifyWorldOperationBridge(plugin, handle);
+        VerifyShipDiscovery(plugin, mod);
 #endif
         return 0;
     }
+
+#if !LEGACY_CONSUMER
+    private static void VerifyShipDiscovery(Assembly plugin, B mod)
+    {
+        Type runtime = plugin.GetType("SailwindCoop.ModApi.ModApiRuntime", true);
+        const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+        Action<string, object[]> call = (name, args) => runtime.GetMethod(name, flags).Invoke(null, args);
+        Action<ushort, Guid, int> spawn = (slot, vessel, template) =>
+            call("OnDedicatedVesselRegistered", new object[] { slot, vessel, template });
+        Guid a = Guid.NewGuid(), b = Guid.NewGuid(), native = Guid.NewGuid();
+        Guid id;
+        int prefab;
+        bool clone;
+        ushort index;
+        call("OnSessionTeardown", new object[] { "ship test" });
+        spawn(10010, a, 300);
+        spawn(1309, native, 1309);
+        Check(B.HasVesselDiscovery && mod.GetVesselBoatIndices().Length == 0 &&
+            !mod.TryGetVesselInfo(10010, out id, out prefab, out clone) && !mod.TryGetVesselBoatIndex(a, out index),
+            "pending ship manifests stay hidden");
+        call("OnDedicatedCatchUpComplete", new object[] { "ships", 2u, Guid.NewGuid(), null });
+        spawn(10000, b, 300);
+        ushort[] slots = mod.GetVesselBoatIndices(300);
+        Check(slots.Length == 2 && slots[0] == 10000 && slots[1] == 10010 &&
+            mod.TryGetVesselInfo(10010, out id, out prefab, out clone) && id == a && prefab == 300 && clone &&
+            mod.TryGetVesselInfo(1309, out id, out prefab, out clone) && id == native && prefab == 1309 && !clone,
+            "two purchased copies share a template while a high native slot remains native");
+        slots[0] = 3;
+        Check(mod.GetVesselBoatIndices(300)[0] == 10000 && mod.GetVesselBoatIndices(-1).Length == 0,
+            "vessel snapshots are independent and reject invalid filters");
+        spawn(10200, a, 300);
+        call("OnDedicatedVesselRemoved", new object[] { (ushort)10010, a });
+        Check(mod.TryGetVesselBoatIndex(a, out index) && index == 10200 &&
+            !mod.TryGetVesselInfo(10010, out id, out prefab, out clone) && id == Guid.Empty && !clone && prefab == 0,
+            "move followed by a late removal keeps the current vessel");
+        spawn(10200, Guid.NewGuid(), 1309);
+        Check(!mod.TryGetVesselBoatIndex(a, out index) && index == ushort.MaxValue &&
+            mod.GetVesselBoatIndices(300).Length == 1 && mod.GetVesselBoatIndices(1309).Length == 2,
+            "slot reuse does not transfer a hull template or UUID");
+        call("OnSessionTeardown", new object[] { "end ship test" });
+        Check(mod.GetVesselBoatIndices().Length == 0 && !mod.TryGetVesselBoatIndex(b, out index),
+            "vessel discovery clears on session end");
+    }
+#endif
 }
