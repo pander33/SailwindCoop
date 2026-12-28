@@ -129,6 +129,7 @@ namespace SailwindCoop.WorldServer
         private void RetireSupportPeer(WorldClientSession s)
         {
             RetireAdminDirectTeleport(s);
+            RetireAdminDeckTeleport(s);
             s.AdminSupportReady=s.AdminSupportHelp=false;
             _supportReturn.Remove(s);
             _supportInvites.Remove(s);
@@ -149,6 +150,7 @@ namespace SailwindCoop.WorldServer
         partial void RegisterAdminPlayerSupport(AdminWorkbenchRegistry registry)
         {
             RegisterAdminDirectTeleport(registry);
+            RegisterAdminDeckTeleport(registry);
             registry.AddRead("support.players",(s,r)=>SupportList(r,false),AdminWorkbenchRole.Operator);
             registry.AddRead("support.help",(s,r)=>SupportList(r,true),AdminWorkbenchRole.Operator);
             registry.AddWrite("support.notice",false,PrepareSupportNotice,ApplySupportNotice,receiptOnly:true);

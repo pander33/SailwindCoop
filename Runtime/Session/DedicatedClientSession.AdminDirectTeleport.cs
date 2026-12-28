@@ -17,12 +17,12 @@ namespace SailwindCoop.Runtime
         private Vector3 _directCandidate,_directSampleLocal;
         private float _directProbeUntil,_directResultUntil;
         private bool _directMoved,_directAckSent;
-        internal bool DirectTeleportPoseBlocked => _directProjection!=null;
+        internal bool DirectTeleportPoseBlocked => _directProjection!=null||_deckProjection!=null;
 
         internal bool ExpectDirectTeleport(Guid operation,Guid run)
         {
             var coop=CoopBehaviour.Instance;
-            if(_directProjection!=null||operation==Guid.Empty||run==Guid.Empty||coop==null||
+            if(DirectTeleportPoseBlocked||operation==Guid.Empty||run==Guid.Empty||coop==null||
                 coop.AdminObservationActive||coop.AdminBodyFlightActive||coop.AdminBodyInputBlocked||coop.AdminObservationInputBlocked||
                 BoatCamera.on||FreeCamCompat.IsFreeCameraOn||FreeCamCompat.IsPhotoModeOpen||Settings.VRLookEnabled||
                 coop.WorldGameplayPaused||coop.ModalOverlayOpen||coop.LeavingWorld||coop.HostThisGameTransitionVisible||

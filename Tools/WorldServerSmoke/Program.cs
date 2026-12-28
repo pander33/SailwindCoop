@@ -909,6 +909,7 @@ internal static partial class Program
             Test("Admin support expired idle game notice", () => TestAdminSupportIdleExpiry(tempRoot));
             Test("Admin support peer and notices", () => TestAdminSupportPeerAndNotice(tempRoot));
             Test("Admin direct player teleport exact signed current target", () => TestAdminDirectTeleport(tempRoot));
+            Test("Admin deck teleport scoped native arrival and run receipt", () => TestAdminDeckTeleport(tempRoot));
             Test("World admin stages 3-5: A1-A6, item inspector/move/delete, clone purge, sweep, batch, houses, players, dice", () => TestWorldAdminStages3to5(tempRoot));
             Test("Panel Workbench typed local RPC, previews, receipts, restart and offline refusal", () => TestPanelWorkbench(tempRoot));
             Test("Panel Workbench preview expiry, bounded rotation and old-run receipt isolation", () => TestPanelWorkbenchRotation(tempRoot));

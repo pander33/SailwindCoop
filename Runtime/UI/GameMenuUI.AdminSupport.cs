@@ -83,11 +83,15 @@ namespace SailwindCoop.Runtime
                 RequestId=Guid.NewGuid(),RunId=phase==AdminWorkbenchPhase.Status&&sub!=null?sub.Run:grant.RunId,
                 OperationId=phase==AdminWorkbenchPhase.Query?Guid.Empty:_supportOp,
                 PreviewId=phase==AdminWorkbenchPhase.Apply?_supportPreview:Guid.Empty};
+            bool deck=phase==AdminWorkbenchPhase.Apply&&action==AdminDeckTeleportWire.Action;
+            if(deck&&!_coop.Dedicated.ExpectDeckTeleport(req.OperationId,req.RunId)){
+                _supportStatus="Return to your settled character before deck teleport.";return;
+            }
             bool direct=phase==AdminWorkbenchPhase.Apply&&action==AdminPlayerTeleportWire.Action;
             if(direct&&!_coop.Dedicated.ExpectDirectTeleport(req.OperationId,req.RunId)){
                 _supportStatus="Return to your settled shore character before direct teleport.";return;
             }
-            if(!c.Send(req)){if(direct)_coop.Dedicated.ForgetExpectedDirectTeleport(req.OperationId);_supportStatus="Request not sent.";return;}
+            if(!c.Send(req)){if(deck)_coop.Dedicated.ForgetExpectedDeckTeleport(req.OperationId);if(direct)_coop.Dedicated.ForgetExpectedDirectTeleport(req.OperationId);_supportStatus="Request not sent.";return;}
             if(phase==AdminWorkbenchPhase.Apply)_supportSubmitted[scope]=new AdminSupportSubmission(req.OperationId,req.RunId,req.PreviewId,action);
             if(phase==AdminWorkbenchPhase.Status&&sub!=null){sub.BeginStatus();_supportDismissReview=false;}
             _supportRequest=req.RequestId;_supportPhase=phase;_supportTimeout=Time.unscaledTime+15f;_supportStatus="Waiting for server...";
@@ -176,6 +180,7 @@ namespace SailwindCoop.Runtime
                 entries.Add(AdminEntry("Send message","support.notice",()=>TypeSupportNotice(p.Id,false,false)));
                 entries.Add(AdminEntry("Warn player","support.notice",()=>TypeSupportNotice(p.Id,false,true)));
                 entries.Add(AdminEntry("Teleport to player",AdminPlayerTeleportWire.Action,()=>PrepareSupport(AdminPlayerTeleportWire.Action,p.Id.ToByteArray())));
+                entries.Add(AdminEntry("Teleport onto player deck",AdminDeckTeleportWire.Action,()=>PrepareSupport(AdminDeckTeleportWire.Action,p.Id.ToByteArray())));
                 entries.Add(AdminEntry("Visit at nearby pier","support.visit",()=>PrepareSupport("support.visit",p.Id.ToByteArray())));
                 entries.Add(AdminEntry("Invite to my pier","support.bring",()=>PrepareSupport("support.bring",p.Id.ToByteArray())));
                 PaginateEntries(entries,rows,ref _supportMenuIndex,delta=>{_supportMenuIndex+=delta;Refresh();});

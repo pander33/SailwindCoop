@@ -452,6 +452,7 @@ namespace SailwindCoop.Runtime
             TickAdminWeather();
             TickAdminSupport();
             TickAdminDirectTeleport();
+            TickAdminDeckTeleport();
             if(ticket!=JoinTicket||!IsActive)return;
             TickSteamInvite();
             TickNativeRescue();
@@ -1098,6 +1099,12 @@ namespace SailwindCoop.Runtime
                     !IsModWorldOperationReceiptLane(channelNumber, deliveryMethod)) return;
                 if (msg is OperationReceiptMsg opReceipt && opReceipt.ClientRequestGuid != Guid.Empty)
                     Telemetry.CompleteOperation(opReceipt.ClientRequestGuid, opReceipt.Status);
+                if(msg is WorldAdminEnvelopeMsg deck&&AdminDeckTeleportWire.IsSubtype(deck.SubType)){
+                    if(deck.SubType!=AdminDeckTeleportWire.AckSubtype&&IsServerPeer(peer)&&reader.EndOfData&&
+                        channelNumber==PeerExt.InteractiveChannel&&deliveryMethod==DeliveryMethod.ReliableOrdered&&SupportsAdminWorkbenchV1&&HasPublishedWorldSession)
+                        ReceiveDeckTeleport(deck);
+                    return;
+                }
                 if(msg is WorldAdminEnvelopeMsg direct&&AdminPlayerTeleportWire.IsSubtype(direct.SubType)){
                     if(direct.SubType!=AdminPlayerTeleportWire.AckSubtype&&IsServerPeer(peer)&&reader.EndOfData&&
                         channelNumber==PeerExt.InteractiveChannel&&deliveryMethod==DeliveryMethod.ReliableOrdered&&SupportsAdminWorkbenchV1&&HasPublishedWorldSession)

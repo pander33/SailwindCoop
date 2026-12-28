@@ -746,6 +746,7 @@ namespace SailwindCoop.WorldServer
             TickAdminBodyFlights(clockNow);
             TickAdminStormDirectives(clockNow);
             TickAdminDirectTeleports(clockNow);
+            TickAdminDeckTeleports(clockNow);
             TickAdminObjectEditor(clockNow);
             FlushScheduledDisconnects(logicNowMs);
             ExpireNativeLampTickets(logicNowMs);

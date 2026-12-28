@@ -173,6 +173,11 @@ namespace SailwindCoop.WorldServer
             dispatcher.RegisterDecoded(MsgType.WorldAdminEnvelope, (in PacketDispatchContext ctx) =>
             {
                 var message = (WorldAdminEnvelopeMsg)ctx.Message;
+                if(AdminDeckTeleportWire.IsSubtype(message.SubType)){
+                    if(message.SubType==AdminDeckTeleportWire.AckSubtype&&ctx.Method==DeliveryMethod.ReliableOrdered&&ctx.Channel==PeerExt.InteractiveChannel)
+                        _host.HandleDeckTeleportAck(ctx.Session,message);
+                    return;
+                }
                 if(AdminPlayerTeleportWire.IsSubtype(message.SubType)){
                     if(message.SubType==AdminPlayerTeleportWire.AckSubtype&&ctx.Method==DeliveryMethod.ReliableOrdered&&ctx.Channel==PeerExt.InteractiveChannel)
                         _host.HandleDirectTeleportAck(ctx.Session,message);
