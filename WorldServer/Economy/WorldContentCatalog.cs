@@ -35,6 +35,8 @@ namespace SailwindCoop.WorldServer
             internal int Box, Unit, Capacity;
             internal float Weight;
             internal bool StarterBelt;
+            internal bool IsHeraldScroll => Mod.Registration.ModGuid == ModConsumable.HeraldContentGuid &&
+                Key == ModConsumable.HeraldScrollKey;
             internal string Category = "misc";
         }
 

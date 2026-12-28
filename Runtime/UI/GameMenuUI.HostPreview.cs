@@ -222,6 +222,7 @@ namespace SailwindCoop.Runtime
                 AddPlayerSupportEntries(actions);
                 AddAdminToolsEntry(actions);
                 AddCrewEntries(actions);
+                AddHeraldScrollEntry(actions);
                 actions.Add(new Entry("World controls...", () => { _hostControlsOpen = true; PlayUiSound(UISounds.buttonClick); Refresh(); }));
                 actions.Add(SettingsEntry());
                 actions.Add(HelpEntry());

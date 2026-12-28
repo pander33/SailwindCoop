@@ -1244,6 +1244,12 @@ namespace SailwindCoop.WorldServer
             session.ModApis = Array.FindAll(SanitizeSessionModApis(hello.ClientModApis),
                 row => !ModWorldPolicy.IsInactive(effectiveModApis, row.ModId));
             session.EffectiveModApis = effectiveModApis ?? Array.Empty<NegotiatedModApiEntry>();
+            // Only worlds offering the starter scroll advertise recovery. Older clients ignore this bit.
+            if (TryGroundScrollProduct(0, out var herald) && herald.StarterBelt)
+                foreach (var entry in session.EffectiveModApis)
+                    if (entry.ModId == herald.Mod.Registration.ModId &&
+                        (entry.NegotiatedFlags & ModConsumable.WorldContentNegotiatedFlag) != 0)
+                        entry.NegotiatedFlags |= ModConsumable.HeraldRecoveryFlag;
 
 #if EMBEDDED_OWNER_UNITY_QA
             // Observation only: normal caps, Mod API and required checkpoint

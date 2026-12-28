@@ -71,7 +71,7 @@ namespace SailwindCoop.WorldServer
                     starter.Add(product);
             starter.Sort((a, b) =>
             {
-                int preferred = IsPreferredHeraldStarter(b).CompareTo(IsPreferredHeraldStarter(a));
+                int preferred = b.IsHeraldScroll.CompareTo(a.IsHeraldScroll);
                 return preferred != 0 ? preferred : a.Box.CompareTo(b.Box);
             });
             foreach (var product in starter)
@@ -88,10 +88,6 @@ namespace SailwindCoop.WorldServer
             // A full belt is intentionally unchanged. The next authenticated
             // bootstrap retries before its closed snapshot, never by client mint.
         }
-
-        private static bool IsPreferredHeraldStarter(WorldContentCatalog.Product product) =>
-            string.Equals(product.Mod.Registration.ModGuid, "com.pander33.sailwind.heraldchat.content", StringComparison.Ordinal) &&
-            string.Equals(product.Key, "herald-scroll", StringComparison.Ordinal);
 
         private bool NeedsWorldContentStarterBeltGrant(WorldClientSession session)
         {

@@ -48,6 +48,10 @@ internal static partial class Program
             var player = host.Database.GetOrCreatePlayer(buyer.PlayerId, "Buyer", "");
             host.Economy.ResolveActiveWallet(player, out _)[0] = 100;
             Assert(host.WriteEmbeddedCheckpoint() != null, "wallet baseline");
+            Assert(!host.Economy.RecoverHeraldScroll(player.PlayerId, catalog, modId,
+                new ModConsumable.Request { Id = Guid.NewGuid(), Op = ModConsumable.RecoverHeraldScroll,
+                    PrefabIndex = 24640, ExpectedAmount = 1 }, now).Success,
+                "recovery cannot bypass a paid-only Herald catalog");
             var result = host.Economy.TransactWorldContent(buyer.PlayerId, position, catalog, modId, request, now, out bool applied);
             grant = result.GrantedId;
             Assert(result.Success && applied && grant != 0 && result.Remaining == 1 &&
@@ -102,7 +106,24 @@ internal static partial class Program
         var fresh = IdentityCrypto.GenerateIdentity();
         var legacyFresh = IdentityCrypto.GenerateIdentity();
         var config = new ServerConfig { WorldId = "world-content-starter-belt", Port = 0, UseRealStarterWorld = false, ShareMods = false, SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice };
-        uint aGrant, fullItem;
+        uint aGrant, fullItem, replacement;
+        ModConsumable.Reply Recover(WorldServerHost server, ModApiSmokeTransport tx, uint session)
+        {
+            var request = new ModConsumable.Request { Id = Guid.NewGuid(), Op = ModConsumable.RecoverHeraldScroll,
+                PrefabIndex = prefab, ExpectedAmount = 1 };
+            tx.Sent.Clear();
+            SendModWireMsg(server, session, new ModPacketReliableMsg
+            {
+                RoutingTarget = ModRoutingTarget.ToWorldServer, ModId = modId,
+                MessageId = ModConsumable.RequestId, Payload = ModConsumable.Encode(request)
+            });
+            var packet = tx.Sent.Single(s => s.Msg is ModPacketReliableMsg m && m.MessageId == ModConsumable.ResponseId);
+            var response = (ModPacketReliableMsg)packet.Msg;
+            Assert(ModConsumable.TryReadWorldContent(response.Payload, out ModConsumable.Reply reply) &&
+                packet.SessionId == session && response.ModId == modId && response.PeerNetId == 1 && reply.Id == request.Id,
+                "private Herald recovery receipt belongs to the requesting session");
+            return reply;
+        }
         string markerA = WorldContentStarterBeltLedger.Key(modId, key, a.PlayerId);
         string markerB = WorldContentStarterBeltLedger.Key(modId, key, b.PlayerId);
         using (var host = new WorldServerHost(folder, new ModApiSmokeTransport(), config))
@@ -203,6 +224,9 @@ internal static partial class Program
                         "grant and entitlement committed before baseline/catchup completes");
                 });
             Assert(!rejected, "first authenticated player enters content world");
+            Assert(transport.Sent.Any(s => s.SessionId == 81 && s.Msg is HelloExtAckMsg ack && ack.Mode == 1 &&
+                ack.EffectiveModApis.Any(e => e.ModId == modId && (e.NegotiatedFlags & ModConsumable.HeraldRecoveryFlag) != 0)),
+                "server advertises recovery for the negotiated Herald starter only");
             aGrant = host.Database.Players[a.PlayerId].BeltItemIds[1];
             Assert(host.Database.Items[aGrant].PrefabIndex == prefab && host.Database.Items[aGrant].HolderPlayerId == a.PlayerId &&
                 host.Database.Items[aGrant].Placement == ItemPlacementKind.PlayerBelt && host.Database.Items[aGrant].Amount == 1,
@@ -210,6 +234,10 @@ internal static partial class Program
             AuthenticateModClient(host, transport, 82, b, "B", new[] { registration }, out rejected, extraMode: feature);
             Assert(!rejected && host.Database.Players[b.PlayerId].BeltItemIds[2] == fullItem && !host.Database.Sidecars.ContainsKey(markerB),
                 "full belt is not displaced or falsely marked delivered");
+            host.Tick(host.ClockMs + 500);
+            var full = Recover(host, transport, 82);
+            Assert(!full.Success && full.Reason.Contains("slot") && !host.Database.Sidecars.ContainsKey(markerB),
+                "manual recovery cannot displace an occupied belt or consume a deferred grant");
             host.SimulateCrashDispose();
         }
         transport = new ModApiSmokeTransport();
@@ -244,11 +272,31 @@ internal static partial class Program
                 CoopGuideScrollPolicy.IsGuide(host.Database.Items[host.Database.Players[b.PlayerId].BeltItemIds[2]].PrefabIndex,
                     host.Database.Items[host.Database.Players[b.PlayerId].BeltItemIds[2]].Amount) &&
                 host.Database.Sidecars.ContainsKey(markerB), "full belt retry grants Guide in first free slot and its own content in next");
+            host.Tick(host.ClockMs + 500);
+            var recovered = Recover(host, transport, 83);
+            replacement = recovered.GrantedId;
+            Assert(recovered.Success && replacement != aGrant && recovered.Remaining == 1 &&
+                host.Database.Players[a.PlayerId].BeltItemIds[1] == replacement &&
+                host.Database.Items[replacement].HolderPlayerId == a.PlayerId &&
+                host.Database.Items[replacement].PrefabIndex == prefab && transferred.OwnerPlayerId == b.PlayerId &&
+                transferred.Placement == ItemPlacementKind.WorldShore && host.Database.Players[b.PlayerId].BeltItemIds[4] == bGrant,
+                "explicit replacement goes to the requesting player and leaves the traded original alone");
+            ulong beforeRetry = host.Database.LastOperationId;
+            Assert(!Recover(host, transport, 83).Success && host.Database.LastOperationId == beforeRetry,
+                "repeated clicks cannot add more copies while carrying the scroll");
+            host.Database.Players[a.PlayerId].BeltItemIds[1] = 0;
+            host.Database.Items[replacement].Placement = ItemPlacementKind.PlayerHand;
+            Assert(!Recover(host, transport, 83).Success && host.Database.LastOperationId == beforeRetry,
+                "holding a scroll in hand also blocks a duplicate");
             host.SimulateCrashDispose();
         }
         using (var host = new WorldServerHost(folder, new ModApiSmokeTransport(), config))
         {
             uint id = host.Database.Players[b.PlayerId].BeltItemIds[4];
+            Assert(host.Database.Players[a.PlayerId].BeltItemIds[1] == replacement &&
+                BitConverter.ToUInt32(host.Database.Sidecars[markerA], 0) == replacement &&
+                host.Database.Items[replacement].PrefabIndex == prefab && host.Database.Items[aGrant].OwnerPlayerId == b.PlayerId,
+                "replay preserves the replacement, updated receipt and old scroll together");
             Assert(host.Database.Items[id].PrefabIndex == prefab &&
                 BitConverter.ToUInt32(host.Database.Sidecars[markerB], 0) == id &&
                 host.Database.Items.Values.Count(it => it.OwnerPlayerId == b.PlayerId && it.PrefabIndex == 80 &&
@@ -311,6 +359,10 @@ internal static partial class Program
             CoopGuideScrollPolicy.IsGuide(PrefabAt(player, slot), host.Database.Items[player.BeltItemIds[slot]].Amount),
             "Guide did not receive its first free slot");
         var a = Player(fresh.PlayerId, "Fresh");
+        Assert(!host.Economy.RecoverHeraldScroll(a.PlayerId, catalog, ModIdHasher.ComputeModId(otherGuid),
+            new ModConsumable.Request { Id = Guid.NewGuid(), Op = ModConsumable.RecoverHeraldScroll,
+                PrefabIndex = otherPrefab, ExpectedAmount = 1 }, 1).Success,
+            "a different mod with the same product key cannot use Herald recovery");
         var b = Player(limited.PlayerId, "Limited");
         var c = Player(issued.PlayerId, "Issued");
         for (byte slot = 0; slot < 3; slot++)
@@ -548,6 +600,7 @@ internal static partial class Program
             Assert(!rejected, "observer admitted with operator catalog");
             var playing = transport.Sent.Where(p => p.SessionId == 73).Select(p => p.Msg).OfType<HelloExtAckMsg>().Single(a => a.Mode == 1);
             Assert((playing.ServerFlags & (uint)HelloExtServerFlags.WorldContent) != 0 &&
+                playing.EffectiveModApis.All(a => (a.NegotiatedFlags & ModConsumable.HeraldRecoveryFlag) == 0) &&
                 playing.EffectiveModApis.Any(a => a.ModId == modId && (a.NegotiatedFlags & ModConsumable.WorldContentNegotiatedFlag) != 0),
                 "client sees both feature and per-mod capability");
             SendModWireMsg(host, 73, new PlayerStateMsg { NetId = first, Frame = CoordFrame.World, Pos = position, Rot = Quaternion.identity });

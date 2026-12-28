@@ -43,7 +43,7 @@ namespace SailwindCoop.WorldServer
                 _scrollPresentationProduct = null;
                 if (_worldContent != null)
                     foreach (var p in _worldContent.Prefabs.Values)
-                        if (IsPreferredHeraldStarter(p) && p.Kind == WorldContentCatalog.ProductKind.SingleItem &&
+                        if (p.IsHeraldScroll && p.Kind == WorldContentCatalog.ProductKind.SingleItem &&
                             p.Box == p.Unit && p.Capacity == 1) { _scrollPresentationProduct = p; break; }
             }
             product = _scrollPresentationProduct;
