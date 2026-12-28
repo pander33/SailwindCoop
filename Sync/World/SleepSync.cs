@@ -27,6 +27,8 @@ namespace SailwindCoop.Sync
 		private const float NeedsSleepBelow = 99f;
 		private const float AlarmPeriod = 10f;
 		private const float GroundingAlarmPeriod = 60f;
+		// The first crewmate up ends the shared sleep, and the others may not have felt the bottom yet.
+		private const float SailedAsleepGrace = 3f;
 		private const float DeferredEntranceRetryPeriod = 1f;
 		public const float AfkThresholdSeconds = 120f;
 		/// <summary>The game's recovery takes a few seconds plus the loading of the port.</summary>
@@ -48,7 +50,7 @@ namespace SailwindCoop.Sync
 		private uint _nextRequest;
 		private float _entranceRetryAt, _entrancePendingAge, _deferredEntranceRetryAt;
 		private float _presenceAt, _presenceResendAt, _personalAge, _recoveryAge;
-		private float _groundingAlarmAt;
+		private float _groundingAlarmAt, _sailedAsleepAt = float.NegativeInfinity;
 		private int _sentPresence = -1;
 		private bool _personal, _applying, _recovery, _restoreLookAfterMenu;
 		private float _secondsSinceLocalInput;
@@ -184,7 +186,14 @@ namespace SailwindCoop.Sync
 
 		// Hulls rub at a mooring as a matter of course, and a time skip does not sail.
 		private bool SailsAsleep(Transform body)
-			=> Connected && CoopBehaviour.Instance?.Env?.SeaSleepRate > 1f && !Moored(body);
+			=> Connected && SailedAsleep() && !Moored(body);
+
+		private bool SailedAsleep()
+		{
+			float now = Time.realtimeSinceStartup;
+			if (CoopBehaviour.Instance?.Env?.SeaSleepRate > 1f) _sailedAsleepAt = now;
+			return now - _sailedAsleepAt < SailedAsleepGrace;
+		}
 
 		private bool WakeFromHull(Transform body)
 		{
@@ -303,6 +312,7 @@ namespace SailwindCoop.Sync
 				if (_personal) Clear();
 				return;
 			}
+			SailedAsleep();
 
 			if (_deferredEntrances.Count != 0 && PresentationReady())
 			{
@@ -680,6 +690,7 @@ namespace SailwindCoop.Sync
 			_deferredEntranceRetryAt = 0f;
 			_alarmAt.Clear();
 			_groundingAlarmAt = 0f;
+			_sailedAsleepAt = float.NegativeInfinity;
 			_pendingEntrance = null;
 			_nextRequest = 0;
 			_sentPresence = -1;

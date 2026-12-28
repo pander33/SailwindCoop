@@ -121,7 +121,7 @@ namespace SailwindCoop.Sync
 
         public void Tick(float dt, uint pauseRevision)
         {
-            if (ReceivesEnvironment()) { SmoothWind(dt); if (Crest != null) Crest.Tick(); return; }
+            if (ReceivesEnvironment()) { _rateRealStamp = 0f; SmoothWind(dt); if (Crest != null) Crest.Tick(); return; }
             if (!IsDedicatedLeader()) return;
 
             if (_windDisabled)
@@ -213,7 +213,8 @@ namespace SailwindCoop.Sync
             var coopInst = Runtime.CoopBehaviour.Instance;
             bool hostPaused = coopInst != null && coopInst.HostPause != null && coopInst.HostPause.Frozen;
             // A sleeping leader below 10 FPS simulates less than it asks for; followers' water must not run ahead.
-            float real = Time.unscaledTime - _rateRealStamp, simulated = Time.time - _rateSimulatedStamp;
+            // A new leader has not measured an interval yet and reports the rate it asks for.
+            float real = _rateRealStamp > 0f ? Time.unscaledTime - _rateRealStamp : 0f, simulated = Time.time - _rateSimulatedStamp;
             _rateRealStamp = Time.unscaledTime;
             _rateSimulatedStamp = Time.time;
             msg.HostTimeScale = hostPaused ? 0f : SleepPhysics.Active
@@ -490,6 +491,7 @@ namespace SailwindCoop.Sync
             }
             _waves = null;
             _sendStamp = float.NegativeInfinity;
+            _rateRealStamp = 0f;
             _receivedStamp = float.NegativeInfinity;
             _pauseRevision = 0;
             _snapshotTick = long.MinValue;

@@ -125,7 +125,7 @@ namespace SailwindCoop.Sync
             entry.LastTick = msg.Tick;
             entry.RealPos = msg.RealPos;
             entry.Rot = msg.Rot;
-            entry.RealVel = msg.RealVel;
+            entry.RealVel = msg.RealVel * (Runtime.CoopBehaviour.Instance?.Env?.SeaSleepRate ?? 1f);
             entry.SimWaveY = BoatStateMsg.DecodeSimWaveY(msg.SimWaveYmm);
             entry.RecvUnscaledTime = Time.unscaledTime;
             entry.FrozenExtrapolation = false;
