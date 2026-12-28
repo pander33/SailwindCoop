@@ -184,6 +184,33 @@ internal static partial class Program
             }
             Assert(SailwindCoop.Runtime.AdminDeckReleaseGate.TryAll(()=>{},()=>{}),"successful restoration");
         });
+        Test("Admin deck geometry accepts only exact native physical hull envelope",()=>{
+            for(int facts=0;facts<64;facts++){
+                bool Fact(int bit)=>(facts&(1<<bit))!=0;
+                Assert(SailwindCoop.Sync.AdminDeckGeometryPolicy.NativePhysicsEnvelope(Fact(0),Fact(1),Fact(2),Fact(3),Fact(4),Fact(5))==(facts==63),
+                    "all six independently necessary structural identity/shape/layer facts, mask="+facts);
+            }
+        });
+        Test("Admin deck geometry preserves genuinely dry low-freeboard deck and rejects submerged feet",()=>{
+            Assert(SailwindCoop.Sync.AdminDeckGeometryPolicy.DryBySample(.393f,0f),"proved low native dhow floor is above actual sampled wave");
+            Assert(SailwindCoop.Sync.AdminDeckGeometryPolicy.DryBySample(.522f,.3f),"dry physical deck with low freeboard");
+            Assert(!SailwindCoop.Sync.AdminDeckGeometryPolicy.DryBySample(.4f,.4f)&&
+                !SailwindCoop.Sync.AdminDeckGeometryPolicy.DryBySample(.4f,.45f)&&
+                !SailwindCoop.Sync.AdminDeckGeometryPolicy.DryBySample(.4f,.36f),"equal, submerged and marginal floor refused");
+            Assert(!SailwindCoop.Sync.AdminDeckGeometryPolicy.DryBySample(float.NaN,0f)&&
+                !SailwindCoop.Sync.AdminDeckGeometryPolicy.DryBySample(.4f,float.PositiveInfinity),"invalid sample never proves dry deck");
+        });
+        Test("Admin deck geometry no-sample fallback requires exact same positive native support",()=>{
+            bool Proof(bool wave,bool standing,bool floor,bool normals,float plane,float rise)=>
+                SailwindCoop.Sync.AdminDeckGeometryPolicy.NativeSupportedDeck(wave,standing,floor,normals,plane,rise);
+            Assert(Proof(false,true,true,true,.01f,.02f),"unavailable wave sample permits proof of same actually supported walk plane, not guessed water");
+            Assert(!Proof(true,true,true,true,.01f,.02f),"never fall back over a current measured wave result");
+            Assert(!Proof(false,false,true,true,.01f,.02f)&&!Proof(false,true,false,true,.01f,.02f)&&!Proof(false,true,true,false,.01f,.02f),
+                "airborne target, mismatched collider, or different normal refused");
+            Assert(!Proof(false,true,true,true,.2f,.02f)&&!Proof(false,true,true,true,.01f,-.2f)&&
+                !Proof(false,true,true,true,float.NaN,.02f)&&!Proof(false,true,true,true,.01f,float.PositiveInfinity),
+                "another plane, candidate below target's support or invalid geometry refused");
+        });
         Test("Admin direct teleport dry landing search reaches later safe candidate", TestAdminDirectLandingSearch);
         Test("Profile availability and save-transfer reset do not require a Classic transport", VerifyM2ProfileSaveRoute);
         Test("Mod API exposes only a sampled published WorldServer clock", VerifyModNetworkTime);

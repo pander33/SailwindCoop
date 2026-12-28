@@ -17,12 +17,19 @@ namespace SailwindCoop.Sync
         // per-frame registry scan, item release or free-camera transform.
         private RaycastHit[] _adminDeckHits;
         private Collider[] _adminDeckOverlaps;
-        internal bool TryAdminDeckFloor(Transform hull,Transform walk,CharacterController cc,Vector3 proposed,out Vector3 safe)
+        private struct DeckFloorProof
         {
-            safe=default;if(hull==null||walk==null||cc==null||!cc.enabled||!hull.gameObject.activeInHierarchy||
+            internal Collider Collider;
+            internal Vector3 Point,Normal;
+        }
+        internal bool TryAdminDeckFloor(Transform hull,Transform walk,CharacterController cc,Vector3 proposed,out Vector3 safe)
+            =>TryAdminDeckFloorWitness(hull,walk,cc,proposed,out safe,out _);
+        private bool TryAdminDeckFloorWitness(Transform hull,Transform walk,CharacterController cc,Vector3 proposed,out Vector3 safe,out DeckFloorProof proof)
+        {
+            safe=default;proof=default;if(hull==null||walk==null||cc==null||!cc.enabled||!hull.gameObject.activeInHierarchy||
                 !walk.gameObject.activeInHierarchy||!AdminPlayerTeleportWire.Finite(proposed))return false;
             Vector3 scale=cc.transform.lossyScale;
-            if((scale-Vector3.one).sqrMagnitude>.0025f||(walk.lossyScale-Vector3.one).sqrMagnitude>.0025f)return false;
+            if((scale-Vector3.one).sqrMagnitude>.0025f||(walk.lossyScale-Vector3.one).sqrMagnitude>.0025f||(hull.lossyScale-Vector3.one).sqrMagnitude>.0025f)return false;
             float radius=cc.radius,height=Mathf.Max(cc.height,radius*2);
             if(radius<.05f||radius>1.5f||height<.25f||height>4f)return false;
             Vector3 up=walk.up;Vector3 root=walk.TransformPoint(proposed);
@@ -40,7 +47,7 @@ namespace SailwindCoop.Sync
             }
             if(best==float.MaxValue||!support.collider.transform.IsChildOf(walk)||
                 Vector3.Dot(support.normal,up)<.85f||support.collider.attachedRigidbody!=null||support.collider.GetComponentInParent<PickupableItem>()!=null)return false;
-            Vector3 pos=root+up*(Vector3.Dot(support.point-feet,up)+.035f);
+            Vector3 pos=root+up*(Vector3.Dot(support.point-feet,up)+AdminDeckGeometryPolicy.FloorLift);
             Vector3 center=pos+centerOffset,axis=up*(height*.5f-radius);
             float capsuleRadius=Mathf.Max(.035f,radius-Mathf.Clamp(cc.skinWidth*.55f,.015f,.055f));
             count=Physics.OverlapCapsuleNonAlloc(center-axis,center+axis,capsuleRadius,_adminDeckOverlaps,mask,QueryTriggerInteraction.Ignore);
@@ -52,9 +59,45 @@ namespace SailwindCoop.Sync
             Vector3 hc=hull.TransformPoint(safe+cc.center),ha=hull.up*(height*.5f-radius);
             count=Physics.OverlapCapsuleNonAlloc(hc-ha,hc+ha,capsuleRadius,_adminDeckOverlaps,mask,QueryTriggerInteraction.Ignore);
             if(count>=_adminDeckOverlaps.Length)return false;
-            for(int i=0;i<count;i++){var col=_adminDeckOverlaps[i];if(col!=null&&!Self(cc,col)&&!col.transform.IsChildOf(walk))return false;}
-            return AdminPlayerTeleportWire.Finite(safe)&&PlayerEmbarkGuard.ProvesAdminDeckPoint(hull,walk,hull.TransformPoint(safe));
+            for(int i=0;i<count;i++){var col=_adminDeckOverlaps[i];if(col!=null&&!Self(cc,col)&&!col.transform.IsChildOf(walk)&&!IsNativeHullPhysicsEnvelope(hull,cc,col))return false;}
+            if(!AdminPlayerTeleportWire.Finite(safe)||!PlayerEmbarkGuard.ProvesAdminDeckPoint(hull,walk,hull.TransformPoint(safe)))return false;
+            proof=new DeckFloorProof{Collider=support.collider,Point=walk.InverseTransformPoint(support.point),Normal=walk.InverseTransformDirection(support.normal).normalized};
+            return true;
         }
+        // Sailwind 1.0.7 small dhow: the actual BoatCapsule is attached to
+        // the direct physical parent of the embark hull. This native vessel
+        // collision envelope is ignored by the native character's own layer;
+        // the independent walk copy proves the floor and actual occupancy.
+        // Never skip another boat, a child rail, cargo or an arbitrary layer.
+        private static bool IsNativeHullPhysicsEnvelope(Transform hull,CharacterController cc,Collider col)
+        {
+            var parent=hull.parent;var rb=col.attachedRigidbody;
+            return parent!=null&&AdminDeckGeometryPolicy.NativePhysicsEnvelope(col.transform==parent,
+                rb!=null&&rb.transform==parent,col is CapsuleCollider,col.CompareTag("Boat"),
+                col.gameObject.layer==LayerMask.NameToLayer("BoatCapsule"),
+                Physics.GetIgnoreLayerCollision(cc.gameObject.layer,col.gameObject.layer));
+        }
+        internal static Vector3 AdminDeckWaterPoint(Transform hull,CharacterController cc,Vector3 safe)=>
+            hull.TransformPoint(safe+cc.center-Vector3.up*(Mathf.Max(cc.height,cc.radius*2)*.5f+AdminDeckGeometryPolicy.FloorLift));
+
+        // If Crest has no result for this candidate after its bounded current
+        // query, the normal native board operation uses a positive walk floor.
+        // Add stronger evidence: the selected current avatar is actually at
+        // the supported root on the SAME exact walk collider and floor plane.
+        // This is a support proof, not a guessed water height. A measured wet
+        // candidate is never routed through this fallback.
+        internal bool NativeAdminDeckSupport(Transform hull,Transform walk,CharacterController cc,Vector3 candidate,Vector3 target,bool sampleAvailable)
+        {
+            if(sampleAvailable||!TryAdminDeckFloorWitness(hull,walk,cc,candidate,out var c,out var cp)||
+                !TryAdminDeckFloorWitness(hull,walk,cc,target,out var t,out var tp))return false;
+            if((c-candidate).sqrMagnitude>.04f)return false;
+            bool standing=(t-target).sqrMagnitude<=.12f*.12f;
+            float plane=Mathf.Abs(Vector3.Dot(cp.Point-tp.Point,tp.Normal));
+            float rise=hull.TransformPoint(cp.Point).y-hull.TransformPoint(tp.Point).y;
+            return AdminDeckGeometryPolicy.NativeSupportedDeck(sampleAvailable,standing,cp.Collider==tp.Collider,
+                Vector3.Dot(cp.Normal,tp.Normal)>=.995f,plane,rise);
+        }
+
         private static bool Self(CharacterController cc,Collider col)=>
             col==cc||col.transform.IsChildOf(cc.transform);
         internal bool ProvesAdminDeckLanding(Transform hull,Transform walk,Vector3 bodyWorld)
