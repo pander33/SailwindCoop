@@ -428,6 +428,8 @@ internal static partial class Program
         Assert(second.Length == 4 && Apart(first.Concat(second).ToArray()) && second.All(p => Flat(p, at) < 1f), "a second grant finds other places");
         Assert(AdminSpawnLayout.Find(at, true, 9, 0.4f, p => first.Contains(p)) == null && AdminSpawnLayout.Find(at, false, 1, 0.4f, _ => true) == null, "no room gives no places");
         Assert(Flat(AdminSpawnLayout.Find(at, true, 1, 5f, _ => false)[0], at) < 1f, "one large item does not land outside the deck");
+        var beds = AdminSpawnLayout.Find(at, true, 4, 2.06f, _ => false);
+        Assert(beds != null && beds.Length == 4 && beds.All(p => Flat(p, at) < 1f && p.y > at.y) && Apart(beds), "medium furniture stays inboard on a small deck");
         var shore = AdminSpawnLayout.Find(at, false, 10, 2.5f, _ => false);
         Assert(shore.Length == 10 && Apart(shore) && shore.All(p => Flat(p, at) >= 1.2f), "ashore the items lie around the player");
         Assert(AdminSpawnLayout.Find(at, false, 10, 0.4f, _ => false).All(p => Flat(p, at) < 4f), "small items stay close ashore");

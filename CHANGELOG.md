@@ -13,7 +13,7 @@ Target version **0.20.0**. Host a world from the game or join a Dedicated server
 - House and ship purchases recheck the buyer's account and funds after server plugins run. Selling a ship from a plugin during the same sale no longer pays twice.
 - Shop payments identify the exact goods bought or sold. A sale no longer makes an unrelated item removal permanent after a crash.
 - Evacuating a connected player from the server panel sends that player to the chosen pier. Other crew members stay aboard.
-- **Server panel, player card:** pick a player to give or take money, give items, move them to a port or to the pier nearest to another player, send a message, or repair, pump out and recover their boat. Every item of the game that has a known start state can be given, and items of mods when everybody online has the same one. Needs the matching server panel. Not checked in the game yet.
+- **Server panel, player card:** pick a player to give or take money, give items, move them to a port or to the pier nearest to another player, send a message, or repair, pump out and recover their boat. Every item of the game that has a known start state can be given, and items of mods when everybody online has the same one. Needs the matching server panel.
 - The network protocol is now **155**: update the server, the host and all players together.
 - F8 checks for a deck under the last standing position before returning a swimmer to the boat.
 - **Postal Expansion 1.1.4–1.1.9:** the shared mail board, letters and special mail work again. Express mail and letters keep their kind for crewmates, so a crewmate can deliver a letter. Region filters no longer hide offers from others, and urgent, golden and express mail can be handed in at the port.
