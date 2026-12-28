@@ -66,9 +66,9 @@ internal static partial class Program
         Assert(!Blocked(PanelCall(host,"preview","evacuate",s.PlayerId,portTarget),"waitForAdminLandingFirst"),
             "an exact accepted support witness releases the panel interlock");
     }
-    private static void TestFreeFlightDirectedGuest(string root,bool foreignDeck,bool unknownDeparture=false)
+    private static void TestFreeFlightDirectedGuest(string root,bool foreignDeck,bool unknownDeparture=false,bool qaNeverdin=false)
     {
-        using var f=new M4EmbeddedGuestHarness(root,"free-flight-directed-deck-"+foreignDeck+"-"+unknownDeparture,maximum:3){OfferAdminWorkbench=true};
+        using var f=new M4EmbeddedGuestHarness(root,"free-flight-directed-deck-"+foreignDeck+"-"+unknownDeparture+"-"+qaNeverdin,maximum:3){OfferAdminWorkbench=true};
         var a=f.PublishFirstOwner(out _);var owner=f.Host.Database.Players[f.A.PlayerId];
         var crew=f.Host.Database.Crews[owner.CrewId];
         var deck=new Vector3(2f,3f,-1.5f);
@@ -99,7 +99,10 @@ internal static partial class Program
             Payload=unknownDeparture?Array.Empty<byte>():AdminBodyFlightWire.Point(a.Routing.RealPos)});
         var result=Request(new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Apply,RunId=grant.RunId,OperationId=op,PreviewId=p.PreviewId,ActionId=AdminFreeBodyFlightWire.Fly});
         Assert(result.Code==AdminWorkbenchCode.Applied,"actual native deck entry authorization");
-        pose.PoseSequence++;pose.Frame=CoordFrame.World;pose.BoatIndex=ushort.MaxValue;pose.Pos=new Vector3(42947,100,-41899); // fly from Al'Ankh to a different region
+        // Actual native 1.0.7 QA host above Neverdin's dry player berth,
+        // or the original fixture crossing from Al'Ankh to a different region.
+        pose.PoseSequence++;pose.Frame=CoordFrame.World;pose.BoatIndex=ushort.MaxValue;
+        pose.Pos=qaNeverdin?new Vector3(-48890.03f,24.4665012f,-45939.4f):new Vector3(42947,100,-41899);
         Assert(f.Host.UpdatePlayerPoseFromStateExternal(a,pose)==WorldServerHost.PoseResult.Accepted&&a.AboardBoatIndex==0&&
             owner.SupportKind==SupportAnchorKind.Shore&&owner.SupportPos==pose.Pos&&(unknownDeparture?a.AdminFreeBodyFlight.GuestSupport.Pos==Vector3.zero:a.AdminFreeBodyFlight.GuestSupport.Pos==deck),
             "actual detached world pose persisted, separate transient guest-safe deck");
@@ -109,32 +112,53 @@ internal static partial class Program
             // Imported host defaults may be the previous airborne position.
             // A moved nearest vanilla port must not send the guest there.
             f.Host.Database.DefaultSpawnPos=pose.Pos+Vector3.up*100;
-            f.Host.Ports.RegisterCustomPort(new CustomPortRegistration{PortIndex=9,Name="Moved port",Region=1,
-                Position=new Vector3(45000,0,-41000)},"fixture");
-            Assert(NativeRecoveryCatalog.TryFindGuestFallback(f.Host.Ports,pose.Pos,out var safe)&&safe.Port.PortIndex!=9,
-                "the ordinary guest fallback selects a different eligible surveyed site");
+            if(!qaNeverdin)
+            {
+                f.Host.Ports.RegisterCustomPort(new CustomPortRegistration{PortIndex=9,Name="Moved port",Region=1,
+                    Position=new Vector3(45000,0,-41000)},"fixture");
+                Assert(NativeRecoveryCatalog.TryFindGuestFallback(f.Host.Ports,pose.Pos,out var safe)&&safe.Port.PortIndex!=9,
+                    "the ordinary guest fallback selects a different eligible surveyed site");
+            }
         }
         var b=f.Hello(2,f.B);f.Apply(b,f.ReachFence(b));
         var guest=f.Host.Database.Players[f.B.PlayerId];
         Assert(b.Stage==PeerJoinStage.Playing&&a.AdminFreeBodyFlight?.Token==op&&a.Routing.RealPos==pose.Pos&&
             owner.SupportPos==pose.Pos&&owner.SupportBoatIndex==0,"ordinary first-attempt guest; unchanged actual airborne owner");
         if(foreignDeck||unknownDeparture)
-            Assert(guest.SupportKind==SupportAnchorKind.Shore&&guest.SupportBoatIndex==0&&guest.SupportPos!=pose.Pos&&guest.SupportPos!=f.Host.Database.DefaultSpawnPos&&guest.CurrentCurrency==1,
+            Assert(guest.SupportKind==SupportAnchorKind.Shore&&guest.SupportBoatIndex==0&&guest.SupportPos!=pose.Pos&&guest.SupportPos!=f.Host.Database.DefaultSpawnPos&&guest.CurrentCurrency==(qaNeverdin?0:1),
                 "ineligible/unproven old support uses current surveyed shore and correct starter region, not airborne point");
         else Assert(guest.SupportBoatIndex==vr.BoatIndex&&guest.SupportPos==deck&&guest.CurrentCurrency==0,
             "valid previous deck and its region/currency, not airborne host's new region");
         Assert(!f.Sent<WorldAdminEnvelopeMsg>(a.SessionId).Any(x=>x.SubType==AdminBodyFlightWire.ReturnNotice),"guest does not recall owner");
+        if(qaNeverdin)
+        {
+            // In real Unity 1.0.7 the old recovery node (-48902.31,1.3348,-45946.73)
+            // fell straight into water. The owner's native starter player dock
+            // (-48890.03,2.63,-45939.4) actually settles grounded at Y1.854.
+            var dry=new Vector3(-48890.03f,2.63f,-45939.4f);
+            Assert(NativeRecoveryCatalog.TryKnown(2,out var recovery)&&recovery.RealPos!=dry&&
+                guest.SupportPos==dry&&guest.SupportPos!=recovery.RealPos,
+                "directed first guest uses surveyed player dock, not old native rescue point in water");
+        }
         if(unknownDeparture)
         {
-            var sites=WorldPortCatalog.Ports.Select(p=>NativeRecoveryCatalog.TryKnown(p.PortIndex,out var site)?(NativeRecoveryCatalog.Site?)site:null)
-                .Where(x=>x.HasValue).Select(x=>x.Value).ToArray();
-            var pair=(from x in sites from y in sites where x.Port.PortIndex<y.Port.PortIndex
+            var sites=WorldPortCatalog.Ports.SelectMany(p=>VesselSpawnService.GetAllPortPierBerths(p.PortIndex)
+                .Where(berth=>berth.PlayerDockPos!=Vector3.zero)
+                .Select(berth=>new NativeRecoveryCatalog.Site(p,berth.PlayerDockPos,berth.PlayerDockRot))).ToArray();
+            var pair=(from x in sites from y in sites where x.RealPos!=y.RealPos
                 orderby (x.RealPos-y.RealPos).sqrMagnitude select new[]{x,y}).First();
             var mid=(pair[0].RealPos+pair[1].RealPos)*.5f;
             var cleanPorts=new PortCatalogService();
             Assert(NativeRecoveryCatalog.TryFindGuestFallback(cleanPorts,mid,out var tie)&&
-                NativeRecoveryCatalog.TryFindGuestFallback(cleanPorts,mid,out var repeat)&&tie.Port.PortIndex==repeat.Port.PortIndex&&
-                pair.Any(p=>p.Port.PortIndex==tie.Port.PortIndex),"equally near surveyed sites have deterministic safe newcomer fallback");
+                NativeRecoveryCatalog.TryFindGuestFallback(cleanPorts,mid,out var repeat)&&tie.RealPos==repeat.RealPos&&
+                pair.Any(p=>p.RealPos==tie.RealPos),"equally near surveyed player berths have deterministic safe newcomer fallback");
+            Assert(!VesselSpawnService.GetAllPortPierBerths(33).Any(b=>b.PlayerDockPos!=Vector3.zero)&&
+                NativeRecoveryCatalog.TryFindGuestFallback(cleanPorts,new Vector3(-37751.7f,30,-17208.1f),out var missing)&&
+                missing.Port.PortIndex!=33&&missing.RealPos!=Vector3.zero,"absent player berth never becomes a water/hull spawn");
+            foreach(var port in WorldPortCatalog.Ports)
+                cleanPorts.RegisterCustomPort(new CustomPortRegistration{PortIndex=port.PortIndex,Name=port.Name,Region=port.Region,
+                    Position=new Vector3(port.X+100,0,port.Z)},"fixture");
+            Assert(!NativeRecoveryCatalog.TryFindGuestFallback(cleanPorts,mid,out _),"no eligible unmodified player berth never invents an anchor");
         }
     }
     private static void TestAdminFreeBodyFlight(string root,bool embedded)

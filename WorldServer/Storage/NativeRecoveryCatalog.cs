@@ -63,19 +63,27 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        // A newcomer can choose either equally near safe pier. Unlike an
-        // emergency rescue, there is no native outcome to reconstruct. Never
-        // use an overridden or unqualified imported player position.
+        // Direct newcomer bootstrap is not the native recovery coroutine.
+        // Its 1.0.3 recovery node may be over water in 1.0.7 (Neverdin).
+        // Prefer the existing explicit player berth survey, never infer a
+        // dock position from a hull, an overridden port or imported spawn.
+        // Equal-distance choices resolve by port and then berth order.
         internal static bool TryFindGuestFallback(PortCatalogService ports,Vector3 real,out Site site)
         {
-            site=default;if(ports==null||!WorldServerHost.IsFinite(real))return false;
+            site=default;if(ports==null||!WorldServerHost.IsReasonablePos(real))return false;
             float best=float.MaxValue;bool found=false;
-            foreach(var each in Sites.Value)
+            foreach(var port in WorldPortCatalog.Ports)
             {
-                if(ports.HasPortOverride(each.Port.PortIndex))continue;
-                float distance=(each.RealPos-real).sqrMagnitude;
-                if(distance>best||found&&distance==best&&each.Port.PortIndex>=site.Port.PortIndex)continue;
-                best=distance;site=each;found=true;
+                if(ports.HasPortOverride(port.PortIndex))continue;
+                foreach(var berth in VesselSpawnService.GetAllPortPierBerths(port.PortIndex))
+                {
+                    var position=berth.PlayerDockPos;
+                    // Missing optional playerPos is represented by Vector3.zero.
+                    if(position==Vector3.zero||!WorldServerHost.IsReasonablePos(position))continue;
+                    float distance=(position-real).sqrMagnitude;
+                    if(distance>best||found&&distance==best&&port.PortIndex>=site.Port.PortIndex)continue;
+                    best=distance;site=new Site(port,position,berth.PlayerDockRot);found=true;
+                }
             }
             return found;
         }
