@@ -115,6 +115,9 @@ internal static class Program
                 "live deck landing checks actual wave result and exact physical floor, never guessed water on no-sample");
             Check(Calls(M(body,"Tick"),"CharacterController","Move"),"collision flight physically moves only the character");
             var free=types.Single(t=>t.Name=="AdminFreeBodyController");
+            Check(Calls(M(free,"Tick"),"AdminFreeBodyController","RollbackRejectedApply")&&
+                free.Methods.Any(m=>m.Name=="RollbackRejectedApply"&&m.HasBody&&Calls(m,"AdminFreeFlightAttempt`1","TryRejected")),
+                "authoritative rejected LIVE Apply retires an unstarted request, while uncertain outcomes remain fenced");
             Check(!M(free,"Teardown").Body.Instructions.Any(i=>i.Operand is FieldReference f&&
                 (f.Name=="_usedSession"||f.Name=="_usedJoin"))&&Calls(M(free,"NeedsOwnerPose"),"DedicatedClientSession","get_JoinTicket"),
                 "same connection relocation teardown retains exact owner final pose requirement");

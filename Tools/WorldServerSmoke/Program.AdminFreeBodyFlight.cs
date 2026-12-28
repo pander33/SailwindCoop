@@ -181,6 +181,19 @@ internal static partial class Program
         const string flight="body.live.free",noclip="body.live.freenoclip";
         Assert(grant.Role==(embedded?AdminWorkbenchRole.Owner:AdminWorkbenchRole.Operator)&&grant.Actions.Contains(flight)&&grant.Actions.Contains(noclip),
             "signed LIVE administrator has unrestricted solid and noclip character actions");
+        // Actual server expiration of a correlated, never-applied preview.
+        // Shift only the preview's simulated time, not the live peer clock.
+        var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+        var controller=(AdminWorkbenchController)typeof(WorldServerHost).GetMethod("AdminWorkbenchController",flags).Invoke(host,null);
+        var expiredOp=AdminWorkbenchWire.NewOperationId(grant.RunId);
+        var expiredPreview=controller.Handle(pilot,grant.Role,false,host.Identity.WorkbenchAclRevision,
+            host.ClockMs-AdminWorkbenchController.PreviewLifetimeMs-1,new AdminWorkbenchRequest{
+                Phase=AdminWorkbenchPhase.Prepare,RequestId=Guid.NewGuid(),RunId=grant.RunId,OperationId=expiredOp,ActionId=flight});
+        Assert(expiredPreview.Code==AdminWorkbenchCode.Prepared,"real stale-preview setup");
+        var expired=Request(pilot,new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Apply,RunId=grant.RunId,
+            OperationId=expiredOp,PreviewId=expiredPreview.PreviewId,ActionId=flight});
+        Assert(expired.Code==AdminWorkbenchCode.Expired&&expired.OperationId==expiredOp&&expired.PreviewId==expiredPreview.PreviewId&&
+            pilot.AdminFreeBodyFlight==null&&!pilot.AdminFreeBodyUsed,"expired LIVE Apply has no server flight or first-use save obligation");
         var op=AdminWorkbenchWire.NewOperationId(grant.RunId);
         var preview=Request(pilot,new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Prepare,RunId=grant.RunId,OperationId=op,ActionId=flight});
         Assert(preview.Code==AdminWorkbenchCode.Prepared,"no ground/peer/mod/leader qualification "+preview.Message);

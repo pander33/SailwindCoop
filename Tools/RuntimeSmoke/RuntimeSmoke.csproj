@@ -29,6 +29,7 @@
     <Compile Include="..\..\Runtime\Session\AdminSupportPresentation.cs" Link="Runtime\Session\AdminSupportPresentation.cs" />
     <Compile Include="..\..\Runtime\Admin\BodyFlight\AdminDirectLandingSearch.cs" Link="Runtime\Admin\BodyFlight\AdminDirectLandingSearch.cs" />
     <Compile Include="..\..\Runtime\Session\AdminWorkbenchClient.cs" Link="Runtime\Session\AdminWorkbenchClient.cs" />
+    <Compile Include="..\..\Runtime\Admin\BodyFlight\AdminFreeFlightAttempt.cs" Link="Runtime\Admin\BodyFlight\AdminFreeFlightAttempt.cs" />
     <Compile Include="..\..\Runtime\Session\AtomicMissionHandInControls.cs" Link="Runtime\Session\AtomicMissionHandInControls.cs" />
     <Compile Include="..\..\Runtime\Session\AtomicCheckoutClient.cs" Link="Runtime\Session\AtomicCheckoutClient.cs" />
     <Compile Include="..\..\Sync\Save\AtomicOperationPendingJournal.cs" Link="Sync\Save\AtomicOperationPendingJournal.cs" />

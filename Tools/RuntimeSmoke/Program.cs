@@ -175,6 +175,7 @@ internal static partial class Program
         Test("Admin window native entry and isolated rendering", TestAdminWindowSurface);
         Test("Admin roster preview native pagination", TestAdminRosterPreviewNativePaging);
         Test("Admin workbench client lifecycle and lost ACK", TestAdminWorkbenchClientLifecycle);
+        Test("Admin free flight rejected Apply rollback", TestAdminFreeFlightRejectedApply);
         Test("Admin support client exact consent and reviewed receipt discard", TestAdminSupportPresentation);
         Test("Admin deck releases every exact native component before adopting an epoch", ()=>{
             for(int fail=0;fail<4;fail++){

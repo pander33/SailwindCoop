@@ -18,6 +18,7 @@ namespace SailwindCoop.Runtime
         // connection. Preserve the final-pose requirement for that same owner.
         internal bool NeedsOwnerPose(DedicatedClientSession s)=>ReferenceEquals(s,_usedSession)&&s?.JoinTicket==_usedJoin;
         private Guid _token,_request;
+        private AdminFreeFlightAttempt<DedicatedClientSession> _beforeApply;
         private uint _epoch;
         private long _join;
         private ulong _world;
@@ -83,12 +84,18 @@ namespace SailwindCoop.Runtime
             if(preview?.Code!=AdminWorkbenchCode.Prepared||!AdminFreeBodyFlightWire.IsAction(preview.ActionId)||
                 s?.AdminWorkbench.Grant?.Role<AdminWorkbenchRole.Operator||s?.AdminWorkbench.HasAction(preview.ActionId)!=true||!NativeContext)
             {_coop.NotifyAdminObservation("Character flight unavailable.");return;}
+            // A restart while naturally descending may still protect a prior
+            // guest landing. An expired NEW preview must not discard that
+            // old exact token, nor invent a first-use save obligation.
+            _beforeApply=new AdminFreeFlightAttempt<DedicatedClientSession>{
+                SettlingSession=_settling&&SameLink?_session:null,SettlingToken=_token,Join=_join,World=_world,Epoch=_epoch,
+                Action=_action,Noclip=_noclip,Recalled=_recalled,UsedSession=_usedSession,UsedJoin=_usedJoin};
             _session=s;_join=s.JoinTicket;_world=s.WorldEpoch;_epoch=s.PlayerPoseEpoch;
             _action=preview.ActionId;_token=preview.OperationId;_noclip=_action==AdminFreeBodyFlightWire.Noclip;_recalled=false;
             var req=new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Apply,ActionId=_action,RunId=preview.RunId,OperationId=_token,PreviewId=preview.PreviewId};
             _settling=true; // even a lost Apply reply may have installed guest protection
             _usedSession=s;_usedJoin=s.JoinTicket;
-            if(!s.AdminWorkbench.Send(req)){_coop.NotifyAdminObservation("Flight request was not confirmed.");return;}
+            if(!s.AdminWorkbench.Send(req)){_beforeApply=null;_coop.NotifyAdminObservation("Flight request was not confirmed.");return;}
             _request=req.RequestId;_replyUntil=Time.realtimeSinceStartup+13f;
         }
         private bool CaptureAndDetach()
@@ -144,12 +151,21 @@ namespace SailwindCoop.Runtime
                 if(Active)_session.AdminWorkbench.RefreshCapabilities();
                 if(_request!=Guid.Empty)
                 {
-                    if(!Authorized||!NativeContext||Time.realtimeSinceStartup>=_replyUntil)
-                    {_request=Guid.Empty;_coop.NotifyAdminObservation("Flight authorization changed.");return;}
-                    if(!_session.AdminWorkbench.TryTake(_request,out var reply))return;
+                    // Read the exact server receipt first. A denial may itself
+                    // retire the cached capabilities; it is still proof that
+                    // this new operation never installed a lease.
+                    if(!_session.AdminWorkbench.TryTake(_request,out var reply,out bool receivedFromServer))
+                    {
+                        if(Time.realtimeSinceStartup>=_replyUntil)
+                        {_request=Guid.Empty;_beforeApply=null;_coop.NotifyAdminObservation("Flight authorization changed.");}
+                        return;
+                    }
                     _request=Guid.Empty;
-                    if(reply.Code!=AdminWorkbenchCode.Applied||reply.Payload?.Length!=16||new Guid(reply.Payload)!=_token)
+                    if(RollbackRejectedApply(reply,receivedFromServer))
                     {_coop.NotifyAdminObservation(reply.Message);return;}
+                    if(!receivedFromServer||reply.Code!=AdminWorkbenchCode.Applied||reply.Payload?.Length!=16||new Guid(reply.Payload)!=_token)
+                    {_coop.NotifyAdminObservation(reply.Message);return;}
+                    if(!Authorized||!NativeContext){_coop.NotifyAdminObservation("Flight authorization changed.");return;}
                     if(!CaptureAndDetach()){_coop.NotifyAdminObservation("Native character is changing; retry when ready.");return;}
                     _flying=true;_settling=false;
                 }
@@ -172,6 +188,19 @@ namespace SailwindCoop.Runtime
                 else _body.Move(step);
             }
             catch(Exception e){Plugin.Logger?.LogWarning("[Character flight] "+e.Message);Stop("Character flight ended: native movement changed.");}
+        }
+        private bool RollbackRejectedApply(AdminWorkbenchReply reply,bool receivedFromServer)
+        {
+            var attempt=_beforeApply;_beforeApply=null;
+            if(attempt==null||!attempt.TryRejected(reply,receivedFromServer,_token,_action,out var old))return false;
+            Clear();
+            _usedSession=old.UsedSession;_usedJoin=old.UsedJoin;
+            if(old.SettlingSession!=null)
+            {
+                _session=old.SettlingSession;_token=old.SettlingToken;_join=old.Join;_world=old.World;_epoch=old.Epoch;
+                _action=old.Action;_noclip=old.Noclip;_recalled=old.Recalled;_settling=true;
+            }
+            return true;
         }
         private static int Key(KeyCode k)=>Input.GetKey(k)?1:0;
         private bool ClearAt(Vector3 root)
@@ -234,7 +263,7 @@ namespace SailwindCoop.Runtime
         }
         internal void Stop(string reason)
         {
-            _request=Guid.Empty;
+            _request=Guid.Empty;_beforeApply=null;
             if(_flying)
             {
                 bool collisionReleased=false;
@@ -346,7 +375,7 @@ namespace SailwindCoop.Runtime
         }
         private void Clear()
         {
-            _request=_token=Guid.Empty;_flying=_settling=_noclip=_hasClear=_blockedScene=_exitRequested=_recalled=false;
+            _request=_token=Guid.Empty;_beforeApply=null;_flying=_settling=_noclip=_hasClear=_blockedScene=_exitRequested=_recalled=false;
             _body=null;_motor=null;_climb=null;_swim=null;_embark=null;_session=null;_action=null;
         }
         internal void Draw()
