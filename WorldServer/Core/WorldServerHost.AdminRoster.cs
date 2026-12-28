@@ -21,7 +21,7 @@ namespace SailwindCoop.WorldServer
 
     internal sealed class AdminRosterResult
     {
-        internal bool Applied;
+        internal bool Applied,Pending;
         internal string Error, Message;
     }
 

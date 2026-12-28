@@ -908,6 +908,9 @@ namespace SailwindCoop.WorldServer
             string op = Field(req, "operationId");
             string expected = Field(req, "fingerprint");
 
+            if (action == "move.with.vessel" || mode == "move.vessels")
+                return host==null?AdminError("onlineOnly"):host.PlayerMoveRpc(req,mode);
+
             if (mode == "apply")
             {
                 if (!Guid.TryParseExact(op, "N", out _)) return AdminError("operation");
@@ -917,9 +920,6 @@ namespace SailwindCoop.WorldServer
                 Row given = FindGrant(db, op, Field(req, "id"), expected);
                 if (given != null) return given;
             }
-
-            if (action == "move.with.vessel" || mode == "move.vessels")
-                return host==null?AdminError("onlineOnly"):host.PlayerMoveRpc(req,mode);
 
             var onlinePlayers = BuildOnlinePlayerSet(host);
             bool IsPlayerOnline(Guid pid) => onlinePlayers != null && onlinePlayers.Contains(pid);

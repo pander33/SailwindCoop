@@ -46,10 +46,36 @@ internal static partial class Program
             Assert(host.ApplyAdminPlayerMove(p).Applied&&v.Generation==generation+1,"lost ACK does not repeat");
         }
         finally{host.SimulateCrashDispose();}
+        string old=Environment.GetEnvironmentVariable("SAILWIND_APVM_BASELINE_DLL");
+        if(!string.IsNullOrEmpty(old))
+        {
+            var before=M4FileSnapshot(world);
+            Assert(RunOldServer(old,out var output,"--inspect-world-json",world,"--no-pause")!=0&&
+                ChangedFiles(world,before).Length==0,"older reader refuses promoted APVM1 world without writing: "+output);
+            Console.WriteLine("Old reader APVM1 refusal verified.");
+        }
         using var reopened=new WorldServerHost(world,new NullTransport(),cfg,prelockedCheckpoints:null,standardStandaloneWorlds:true);
         var moved=reopened.Database.Vessels[hull];
         Assert(moved.RealPos==dest&&moved.Generation==generation+1&&reopened.Database.Players[ownerId].SupportVesselId==hull&&
             reopened.Database.Players[passengerId].SupportPos==local2&&reopened.Database.Items[8994].VesselId==hull&&
             EconomyEngine.FindAdminReceipt(reopened.Database,op.ToString("N"))!=null,"crash replay one complete relocation and receipt");
+        var away=reopened.Database.GetOrCreatePlayer(Guid.NewGuid(),"Away owner","");
+        away.HasCompletedInitialSpawn=true;away.SupportKind=SupportAnchorKind.Shore;away.SupportPos=new Vector3(1500,3,1500);
+        var other=reopened.Database.AddStarterVessel(102,new Vector3(1530,0,1500));other.PrefabIndex=10;
+        other.OwnerCrewId=away.CrewId;other.OriginalOwnerPlayerId=away.PlayerId;
+        int otherPort=reopened.Ports.GetAllPorts().First(p=>reopened.Ports.HasSurveyedAnchorage(p.PortIndex)).PortIndex;
+        var awayOp=Guid.NewGuid();
+        var awayPlan=reopened.PrepareAdminPlayerMove(new AdminPlayerMoveTarget{PlayerId=away.PlayerId,VesselId=other.VesselId,
+            Generation=other.Generation,Port=otherPort},awayOp);
+        Assert(awayPlan.Preview.Blocked.Length==0&&!awayPlan.Facts.Riders.Contains(away.PlayerId)&&
+            reopened.ApplyAdminPlayerMove(awayPlan).Applied,"explicit owned away-ship and player shore relocate atomically");
+        Assert(away.SupportKind==SupportAnchorKind.Shore&&away.SupportVesselId==Guid.Empty&&away.SupportPos==awayPlan.Facts.Shore&&
+            other.RealPos==awayPlan.Facts.Berth&&moved.RealPos==dest&&moved.Generation==generation+1,"explicit selected ship only; no inferred vessel");
+        var state=new System.Collections.Generic.Dictionary<string,object>{["mode"]="operation",["entity"]="player",
+            ["action"]="move.with.vessel",["operationId"]=awayOp.ToString("N"),["fingerprint"]=awayPlan.Facts.Fingerprint,
+            ["world"]=reopened.Database.WorldId,["worldEpoch"]=reopened.Database.WorldEpoch.ToString(System.Globalization.CultureInfo.InvariantCulture)};
+        Assert(SimpleJson.GetBool(reopened.RunPanelRpc(state),"applied",false),"exact web status retained technical receipt");
+        state["fingerprint"]=Convert.ToBase64String(new byte[32]);
+        Assert(reopened.RunPanelRpc(state).ContainsKey("error"),"wrong web fingerprint cannot match receipt");
     }
 }

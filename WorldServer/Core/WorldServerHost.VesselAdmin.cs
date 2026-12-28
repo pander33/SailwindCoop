@@ -200,6 +200,9 @@ namespace SailwindCoop.WorldServer
                 };
             }
 
+            if(mode=="operation"&&entity=="player"&&Field(req,"action")=="move.with.vessel")
+                return PlayerMoveOperationStatus(db,host,req);
+
             if (mode == "operation")
             {
                 string op = Field(req, "operationId");

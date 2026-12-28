@@ -28,6 +28,11 @@ namespace SailwindCoop.WorldServer
         internal long AdminWorkbenchBudgetAtMs;
         internal int AdminWorkbenchBudgetCount;
         internal bool AdminSupportReady, AdminSupportHelp, AdminDirectTeleportPending;
+        internal bool AdminPlayerMoveReady, AdminPlayerMoveLanding;
+        internal Guid AdminPlayerMoveToken;
+        internal ushort AdminPlayerMoveLandingBoat;
+        internal uint AdminPlayerMoveLandingGeneration;
+        internal Vector3 AdminPlayerMoveLandingPos;
         internal long NextAdminSupportConsentAt, NextAdminSupportControlAt;
         // Items of this client that differ from the unmodified game; null until its whole report has arrived.
         internal Dictionary<int, ItemTemplate> ItemTemplates, PendingItemTemplates;

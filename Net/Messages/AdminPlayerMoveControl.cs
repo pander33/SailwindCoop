@@ -1,0 +1,83 @@
+using System;
+using System.IO;
+using LiteNetLib.Utils;
+using UnityEngine;
+
+namespace SailwindCoop.Net
+{
+    internal static class AdminPlayerMoveControl
+    {
+        internal const ushort Prepare=0x6ab8, Drain=0x6ab9, Ready=0x6aba, Result=0x6abb, Arrived=0x6abc;
+        internal const byte Rider=1, Producer=2, Ashore=4;
+        internal const string Peer="players.move.peer";
+        internal static readonly Guid Family=new Guid("a7526242-d90a-4f34-bd6d-066895114001");
+        internal sealed class Directive
+        {
+            internal Guid Token,Vessel;internal ulong World;internal uint Generation,PoseEpoch;internal ushort Boat;
+            internal byte Roles;internal Vector3 Local;internal Quaternion Rotation;
+        }
+        internal static bool IsSubtype(ushort t)=>t>=Prepare&&t<=Arrived;
+        internal static WorldAdminEnvelopeMsg Hello()=>AdminWorkbenchWire.PackRequest(new AdminWorkbenchRequest{
+            Phase=AdminWorkbenchPhase.Query,RequestId=Guid.NewGuid(),RunId=Family,ActionId=Peer,Payload=Array.Empty<byte>()});
+        private static WorldAdminEnvelopeMsg Pack(ushort type,Action<BinaryWriter> payload)
+        {
+            using var m=new MemoryStream();using(var w=new BinaryWriter(m,System.Text.Encoding.UTF8,true))payload(w);
+            return new WorldAdminEnvelopeMsg{SubType=type,Payload=m.ToArray()};
+        }
+        private static void Put(BinaryWriter w,Vector3 v){w.Write(v.x);w.Write(v.y);w.Write(v.z);}
+        private static Vector3 Vec(BinaryReader r)=>new Vector3(r.ReadSingle(),r.ReadSingle(),r.ReadSingle());
+        private static void Put(BinaryWriter w,Quaternion v){w.Write(v.x);w.Write(v.y);w.Write(v.z);w.Write(v.w);}
+        private static Quaternion Rot(BinaryReader r)=>new Quaternion(r.ReadSingle(),r.ReadSingle(),r.ReadSingle(),r.ReadSingle());
+        private static Guid Id(BinaryReader r)=>new Guid(r.ReadBytes(16));
+        internal static WorldAdminEnvelopeMsg Start(Directive d)=>Pack(Prepare,w=>{
+            w.Write(d.Token.ToByteArray());w.Write(d.Vessel.ToByteArray());w.Write(d.World);w.Write(d.Generation);
+            w.Write(d.PoseEpoch);w.Write(d.Boat);w.Write(d.Roles);Put(w,d.Local);Put(w,d.Rotation);
+        });
+        internal static bool ReadStart(WorldAdminEnvelopeMsg p,out Directive d)
+        {
+            d=null;if(p?.SubType!=Prepare||p.Payload?.Length!=79)return false;
+            using var r=new BinaryReader(new MemoryStream(p.Payload,false));
+            var q=new Directive{Token=Id(r),Vessel=Id(r),World=r.ReadUInt64(),Generation=r.ReadUInt32(),PoseEpoch=r.ReadUInt32(),
+                Boat=r.ReadUInt16(),Roles=r.ReadByte(),Local=Vec(r),Rotation=Rot(r)};
+            if(q.Token==Guid.Empty||q.Vessel==Guid.Empty||q.World==0||q.Generation==0||q.Boat==0||q.Boat==ushort.MaxValue||
+                q.Roles==0||q.Roles>7||(q.Roles&(Rider|Ashore))==(Rider|Ashore)||
+                !AdminPlayerTeleportWire.Finite(q.Local)||!AdminDeckTeleportWire.Rotation(q.Rotation))return false;
+            d=q;return true;
+        }
+        internal static WorldAdminEnvelopeMsg Drained(Guid token)=>new WorldAdminEnvelopeMsg{SubType=Drain,Payload=token.ToByteArray()};
+        internal static bool ReadDrain(WorldAdminEnvelopeMsg p,out Guid token)
+        {token=Guid.Empty;if(p?.SubType!=Drain||p.Payload?.Length!=16)return false;token=new Guid(p.Payload);return token!=Guid.Empty;}
+        internal static WorldAdminEnvelopeMsg ReadyAt(Guid token,bool ok,Vector3 local,Quaternion rot,VesselHandoverSnapshotMsg snap)
+        {
+            byte[] data=Array.Empty<byte>();if(snap!=null){var w=new NetDataWriter();snap.Serialize(w);data=w.CopyData();}
+            return Pack(Ready,w=>{w.Write(token.ToByteArray());w.Write(ok);Put(w,local);Put(w,rot);w.Write(data.Length);w.Write(data);});
+        }
+        internal static bool ReadReady(WorldAdminEnvelopeMsg p,out Guid token,out bool ok,out Vector3 local,out Quaternion rot,out VesselHandoverSnapshotMsg snap)
+        {
+            token=Guid.Empty;ok=false;local=default;rot=Quaternion.identity;snap=null;
+            if(p?.SubType!=Ready||p.Payload?.Length<49||p.Payload.Length>BubbleWire.MaxEnvelopeBytes)return false;
+            try{
+                using var r=new BinaryReader(new MemoryStream(p.Payload,false));
+                token=Id(r);byte flag=r.ReadByte();local=Vec(r);rot=Rot(r);int n=r.ReadInt32();
+                if(token==Guid.Empty||flag>1||n<0||n!=r.BaseStream.Length-r.BaseStream.Position||
+                    !AdminPlayerTeleportWire.Finite(local)||!AdminDeckTeleportWire.Rotation(rot)||flag==0&&n!=0)return false;
+                if(n!=0){var nr=new NetDataReader(r.ReadBytes(n));snap=new VesselHandoverSnapshotMsg();snap.Deserialize(nr);if(!nr.EndOfData)return false;}
+                ok=flag==1;return true;
+            }catch(Exception e)when(e is IOException||e is InvalidDataException||e is ArgumentException||e is IndexOutOfRangeException){return false;}
+        }
+        internal static WorldAdminEnvelopeMsg Decision(Guid token,bool commit,uint generation,uint epoch=0,Vector3 destination=default,Vector3 hullReal=default)=>Pack(Result,w=>{w.Write(token.ToByteArray());w.Write(commit);w.Write(generation);w.Write(epoch);Put(w,destination);Put(w,hullReal);});
+        internal static bool ReadDecision(WorldAdminEnvelopeMsg p,out Guid token,out bool commit,out uint generation,out uint epoch,out Vector3 destination,out Vector3 hullReal)
+        {
+            token=Guid.Empty;commit=false;generation=epoch=0;destination=hullReal=default;if(p?.SubType!=Result||p.Payload?.Length!=49)return false;
+            using var r=new BinaryReader(new MemoryStream(p.Payload,false));token=Id(r);byte b=r.ReadByte();generation=r.ReadUInt32();epoch=r.ReadUInt32();destination=Vec(r);hullReal=Vec(r);
+            commit=b==1;return token!=Guid.Empty&&b<=1&&AdminPlayerTeleportWire.Finite(destination)&&AdminPlayerTeleportWire.Finite(hullReal)&&(commit?generation>0:generation==0&&epoch==0&&destination==Vector3.zero&&hullReal==Vector3.zero);
+        }
+        internal static WorldAdminEnvelopeMsg Arrival(Guid token,uint epoch,bool ok,Vector3 local)=>Pack(Arrived,w=>{w.Write(token.ToByteArray());w.Write(epoch);w.Write(ok);Put(w,local);});
+        internal static bool ReadArrival(WorldAdminEnvelopeMsg p,out Guid token,out uint epoch,out bool ok,out Vector3 local)
+        {
+            token=Guid.Empty;epoch=0;ok=false;local=default;if(p?.SubType!=Arrived||p.Payload?.Length!=33)return false;
+            using var r=new BinaryReader(new MemoryStream(p.Payload,false));token=Id(r);epoch=r.ReadUInt32();byte b=r.ReadByte();local=Vec(r);
+            ok=b==1;return token!=Guid.Empty&&b<=1&&AdminPlayerTeleportWire.Finite(local);
+        }
+    }
+}

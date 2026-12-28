@@ -116,9 +116,10 @@ namespace SailwindCoop.WorldServer
         // The panel places physical cargo beside a character or relocates their body.
         // Neither operation can consume a mid-flight or staging pose as a landing.
         // Wallet, notices, the player's own controls and completed receipts are independent.
-        private string PanelPlacementBlock(WorldClientSession session)
+        private string PanelPlacementBlock(WorldClientSession session,bool includePlayerMove=true)
         {
             if (session == null) return null;
+            if(includePlayerMove&&(session.AdminPlayerMoveToken!=Guid.Empty||session.AdminPlayerMoveLanding))return "waitForVesselRelocation";
             // The panel evacuation itself keeps its landing fence until an accepted
             // destination pose; the direct teleport has already proved its anchor
             // and filters early poses only for its existing short timeout.

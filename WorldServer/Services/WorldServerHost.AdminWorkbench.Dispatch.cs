@@ -106,9 +106,10 @@ namespace SailwindCoop.WorldServer
             session.AdminWorkbenchBudgetCount++;
             if (!AdminWorkbenchWire.TryReadRequest(packet, out var request)) return;
             if (ConsumeSupportHello(session,request)) return;
+            if (ConsumePlayerMoveHello(session,request)) return;
             if (ConsumeBodyControl(session,request)) return;
             if (ConsumeEnvironmentControl(session, request)) return;
-            if((session.AdminBodyFlight!=null||session.AdminDirectTeleportPending) && request.Phase!=AdminWorkbenchPhase.Discover && request.Phase!=AdminWorkbenchPhase.Status) return;
+            if((session.AdminBodyFlight!=null||session.AdminDirectTeleportPending||session.AdminPlayerMoveToken!=Guid.Empty||session.AdminPlayerMoveLanding) && request.Phase!=AdminWorkbenchPhase.Discover && request.Phase!=AdminWorkbenchPhase.Status) return;
             var role = ResolveWorkbenchRole(session);
             if (role != AdminWorkbenchRole.None)
             {

@@ -410,6 +410,18 @@ namespace SailwindCoop.WorldServer
             // The grant is reliable but poses can cross it in either direction.
             // Native rescue already checked its own sequence before dispatch.
             if (state.PoseEpoch != session.PlayerPoseEpoch) return PoseResult.WrongEpoch;
+            // A lost arrival ACK can settle only on the exact committed support frame.
+            if(session.AdminPlayerMoveLanding)
+            {
+                if(session.AdminPlayerMoveLandingBoat==0)
+                {
+                    if(state.Frame!=CoordFrame.World||(state.Pos-session.AdminPlayerMoveLandingPos).sqrMagnitude>4f)return PoseResult.Rejected;
+                }
+                else if(state.Frame!=CoordFrame.Boat||state.BoatIndex!=session.AdminPlayerMoveLandingBoat||
+                    !Database.TryGetVesselByBoatIndex(state.BoatIndex,out var landed)||landed.Generation!=session.AdminPlayerMoveLandingGeneration||
+                    (state.Pos-session.AdminPlayerMoveLandingPos).sqrMagnitude>.25f)return PoseResult.Rejected;
+                if(!IsFinite(state.Pos))return PoseResult.Rejected;
+            }
             if (session.NativeRescue == null && session.HasPlayerPoseSequence &&
                 unchecked((int)(state.PoseSequence - session.LastPlayerPoseSequence)) <= 0)
                 return PoseResult.Stale;
@@ -519,6 +531,7 @@ namespace SailwindCoop.WorldServer
                 }
             }
             if (session.NativeRescue != null && !TryObserveNativeRescuePose(session, state, realPos, CurrentLogicMs())) return PoseResult.Rejected;
+            session.AdminPlayerMoveLanding=false;
             if (allowBoatAttach && vr != null)
             {
                 session.AboardBoatIndex = state.BoatIndex;
