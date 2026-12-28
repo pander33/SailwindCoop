@@ -202,6 +202,7 @@ namespace SailwindCoop
         public readonly ConfigEntry<int> AutoReconnectAttempts;
         public readonly ConfigEntry<int> AutoReconnectDelaySec;
         public readonly ConfigEntry<bool> ConnectionIndicator;
+        public readonly ConfigEntry<bool> ShowPlayerNames;
         public readonly ConfigEntry<bool> PublicServers;
 #if !THUNDERSTORE
         public readonly ConfigEntry<bool> CheckForUpdates;
@@ -300,6 +301,7 @@ namespace SailwindCoop
             VoiceShoutKey = c.Bind("Voice", "VoiceShoutKey", KeyCode.None, "Optional key to transmit at extended shouting range.");
             SitKey = c.Bind("Coop", "SitKey", KeyCode.None, "Optional shortcut key to sit down or stand up (also available in the gesture wheel).");
             LeanKey = c.Bind("Coop", "LeanKey", KeyCode.None, "Optional shortcut key to lean against a railing or wall, or stand up (also available in the gesture wheel).");
+            ShowPlayerNames = c.Bind("Coop", "ShowPlayerNames", false, "Show names over other players, also through walls and decks: fully up to 40 m, fading out at 500 m. Only on this computer.");
             AutoReconnect = c.Bind("Network", "AutoReconnect", true, "Automatically try to reconnect when an active session drops unexpectedly.");
             AutoReconnectAttempts = c.Bind("Network", "AutoReconnectAttempts", 3, "Maximum automatic reconnect attempts after an unexpected disconnect.");
             AutoReconnectDelaySec = c.Bind("Network", "AutoReconnectDelaySec", 5, "Seconds to wait between automatic reconnect attempts.");

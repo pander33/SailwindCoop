@@ -180,6 +180,7 @@
     <Compile Include="..\..\Runtime\Session\SlotCharacterReset.cs" Link="SlotCharacterReset.cs" />
     <Compile Include="..\..\WorldServer\Storage\WindowsRegularReadHandle.cs" Link="WindowsRegularReadHandle.cs" />
     <Compile Include="..\..\Runtime\UI\CoopKeybindLogic.cs" Link="CoopKeybindLogic.cs" />
+    <Compile Include="..\..\Sync\Players\PlayerNameTagLogic.cs" Link="PlayerNameTagLogic.cs" />
     <Compile Include="..\..\Runtime\UI\NativeSettingsPageToggle.cs" Link="NativeSettingsPageToggle.cs" />
     <Compile Include="..\..\Runtime\UI\AdminEnvironmentReceiptBook.cs" Link="Runtime\UI\AdminEnvironmentReceiptBook.cs" />
     <Compile Include="..\..\Net\Messages\AdminWeatherScope.cs" Link="Net\AdminWeatherScope.cs" />

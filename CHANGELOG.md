@@ -18,6 +18,7 @@ Target version **0.20.0**. Host a world from the game or join a Dedicated server
 - **Kemy's Furniture 1.8.1:** shared sinks, bilge pumps and shop displays work as in 1.8.0.
 - **Economy Overhaul:** a crewmate can hand in cargo while a member of the same crew with the mod leads the area.
 - **Unknown mods:** a player with a mod the server does not know is told that it is not verified for co-op. The server log, the `players` command and the server status name these mods. Server owners can ask such players to confirm, or refuse them (`UnknownModPolicy`), and list the mods they have checked themselves (`ApprovedModGuids`).
+- **Player names (optional):** turn on **Co-op -> Settings -> General -> Player names** to see names over other players, also through walls and decks. They are fully visible up to 40 m and fade out by 500 m. Off by default; only your own screen changes.
 - **Handing money over** works right next to the other player. With two players in line, the nearer one is chosen.
 - Bilge water lies flat for everyone aboard medium and large boats, so crewmates can bail it where they see it. A flooding or sunk boat keeps its state when another player takes over the area, and leaks work on every boat the crew sails. Winch handles, a remote rower's oar and the fallback anchor position now match across players. Not checked in the game yet.
 - Distant boats park when they lose their simulator. Clients discard delayed hull updates from the previous leader. Mods no longer inherit a sold boat's data when another boat takes its index.

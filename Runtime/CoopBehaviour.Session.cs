@@ -2221,6 +2221,7 @@ namespace SailwindCoop.Runtime
             CrestWater?.Clear();
             NpcBoats?.Clear();
             Teleport?.Clear();
+            _nameTags?.Reset();
             Players?.Clear();
             Boats?.Clear();
             if (!preserveDedicatedLoadedWorld && !(_discardDedicatedWorldOnLoadEnd && GameState.currentlyLoading))

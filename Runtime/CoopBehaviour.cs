@@ -19,6 +19,7 @@ namespace SailwindCoop.Runtime
         // Avatar seed for this local slot. The server assigns a separate character ID.
         internal string LocalProfileGuid { get; private set; }
         public PlayerSync Players { get; private set; }
+        private PlayerNameTags _nameTags;
         public BoatSync Boats { get; private set; }
 
         /// <summary>AI-корабли: у хоста считаются, у клиента ведутся снапшотами.</summary>
@@ -348,6 +349,7 @@ namespace SailwindCoop.Runtime
                 InterpDelayMs = Plugin.Cfg.InterpDelayMs.Value,
                 SnapshotHz = Plugin.Cfg.SnapshotHz.Value,
             };
+            _nameTags = new PlayerNameTags(Players);
 
             Authority = new CoopSessionContext();
             Dice = new DiceSync(SessionClock);
@@ -856,6 +858,7 @@ namespace SailwindCoop.Runtime
             // After the avatars are placed: the belt copies hang at their hips.
             steps.Add(new SyncStep("Belts.Tick", () => Belts.Tick(TimerDt)));
             steps.Add(new SyncStep("Dice.Tick", () => Dice.Tick()));
+            steps.Add(new SyncStep("NameTags.Tick", () => _nameTags.Tick(NameTagsVisible)));
             _steps = steps.ToArray();
         }
 
@@ -1155,6 +1158,9 @@ namespace SailwindCoop.Runtime
         private CoopLog.Repeat _guiFailures;
         private CoopLog.Repeat _emoteFailures;
         private readonly EmoteWheelUI _emoteWheel = new EmoteWheelUI();
+        internal Font GameUiFont => _emoteWheel.GameFont();
+        private bool NameTagsVisible => Plugin.Cfg.ShowPlayerNames.Value && PlayingCoop && !ModalOverlayOpen &&
+            GameMenu?.WorldMenuOpen != true && !PlayerNameTags.BlockingGameUiOpen;
         private CoopLog.Repeat _moneyHandFailures;
         internal static string ResolveMoneyHandPlayerName(uint netId) => SessionGateway.GetPlayerName(netId);
 

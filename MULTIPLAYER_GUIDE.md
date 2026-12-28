@@ -68,6 +68,9 @@ updatable mods from the server. The title of the status overlay shows the editio
   `Network.PublicServers = false` in `BepInEx/config/com.sailwind.coop.cfg`.
 - Select **Settings** on the Co-op page to open **Co-op Settings** (**General**, **Audio**,
   **Voice**, **Controls**). These settings are also available in the pause menu under **Co-op -> Settings**.
+- **Player names** on the **General** tab shows the names of other players over their heads, also
+  through walls and decks. Names are fully visible up to 40 m and fade out by 500 m. It is off by
+  default and changes only your own screen (`Coop.ShowPlayerNames`).
 - The Co-op page keeps your last server on top as **Join again**; all other servers and friends are
   under **Servers**. Turn the pages of a long list with **< Prev** / **Next >** or the mouse wheel.
 - Press **F8** (the **Co-op menu** key) to open the **Sailwind Co-op** window for joining again,
