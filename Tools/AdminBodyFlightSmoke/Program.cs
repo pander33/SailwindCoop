@@ -91,6 +91,12 @@ internal static class Program
             var coop=types.Single(t=>t.Name=="CoopBehaviour");var ps=types.Single(t=>t.Name=="PlayerSync");var ui=types.Single(t=>t.Name=="GameMenuUI");
             Check(Calls(M(body,"Tick"),"CharacterController","Move"),"collision flight physically moves only the character");
             var free=types.Single(t=>t.Name=="AdminFreeBodyController");
+            Check(!M(free,"Teardown").Body.Instructions.Any(i=>i.Operand is FieldReference f&&
+                (f.Name=="_usedSession"||f.Name=="_usedJoin"))&&Calls(M(free,"NeedsOwnerPose"),"DedicatedClientSession","get_JoinTicket"),
+                "same connection relocation teardown retains exact owner final pose requirement");
+            Check(M(free,"Recall").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="_recalled"&&
+                i.OpCode.Code==Mono.Cecil.Cil.Code.Stfld)&&M(free,"get_Authorized").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="_recalled"),
+                "exact authoritative recall invalidates cached permission even during blocked noclip");
             Check(Calls(M(free,"Tick"),"CharacterController","Move")&&Calls(M(free,"Tick"),"Transform","set_position"),
                 "LIVE solid and noclip move the actual native controller");
             Check(!Calls(M(free,"Tick"),"AdminBodyShoreAnchor","Restore")&&

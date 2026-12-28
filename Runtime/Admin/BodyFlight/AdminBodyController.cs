@@ -15,6 +15,9 @@ namespace SailwindCoop.Runtime
         internal bool AdminBodyFlightActive => ProjectedAdminBodyActive||_adminFreeBody?.Active==true;
         internal bool AdminFreeBodyDetached=>_adminFreeBody?.Detached==true;
         internal bool AdminFreeBodyNeedsColdScene=>_adminFreeBody?.NeedsColdScene==true;
+        internal bool PrepareAdminFreeBodySave()=>_adminFreeBody?.PrepareSaveAtCurrentBody()!=false;
+        internal void EvacuateFreeBodyObstruction()=>LeaveTerminatedBorrowedWorld("admin-flight-obstruction",
+            "The character is obstructed. Reload the scene before continuing.",reportError:true);
         internal bool PrepareAdminFreeBodyReconnect()=>_adminFreeBody?.PrepareReconnect()!=false;
         internal bool NeedsAdminFlightOwnerPose(DedicatedClientSession s)=>_adminFreeBody?.NeedsOwnerPose(s)==true;
         internal bool FreeBodySecondaryMovementLeased(CharacterController body)=>_adminFreeBody?.OwnsSecondary(body)==true;

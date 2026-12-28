@@ -61,9 +61,9 @@ internal static partial class Program
         Assert(s.AdminFreeBodyFlight==null&&durable.SupportPos==chosen+Vector3.right,
             "late reliable witness matches bounded exact outer sequence without replaying or rewriting player support");
     }
-    private static void TestFreeFlightDirectedGuest(string root,bool foreignDeck)
+    private static void TestFreeFlightDirectedGuest(string root,bool foreignDeck,bool unknownDeparture=false)
     {
-        using var f=new M4EmbeddedGuestHarness(root,"free-flight-directed-deck-"+foreignDeck,maximum:3){OfferAdminWorkbench=true};
+        using var f=new M4EmbeddedGuestHarness(root,"free-flight-directed-deck-"+foreignDeck+"-"+unknownDeparture,maximum:3){OfferAdminWorkbench=true};
         var a=f.PublishFirstOwner(out _);var owner=f.Host.Database.Players[f.A.PlayerId];
         var crew=f.Host.Database.Crews[owner.CrewId];
         var deck=new Vector3(2f,3f,-1.5f);
@@ -82,25 +82,32 @@ internal static partial class Program
                 if(AdminWorkbenchWire.TryReadReply(m,out var r)&&r.RequestId==req.RequestId)return r;
             throw new Exception("No owner reply");
         }
+        if(unknownDeparture)
+        {
+            pose.PoseSequence++;pose.Frame=CoordFrame.World;pose.BoatIndex=ushort.MaxValue;pose.Pos=vr.RealPos+Vector3.up*150;
+            Assert(f.Host.UpdatePlayerPoseFromStateExternal(a,pose)==WorldServerHost.PoseResult.Accepted,"already ordinary airborne after reconnect");
+        }
         var grant=Request(new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Discover});
         Assert(grant.Role==AdminWorkbenchRole.Owner&&grant.Actions.Contains(AdminFreeBodyFlightWire.Fly),"real verified Embedded owner without AdminIds");
         var op=AdminWorkbenchWire.NewOperationId(grant.RunId);
-        var p=Request(new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Prepare,RunId=grant.RunId,OperationId=op,ActionId=AdminFreeBodyFlightWire.Fly});
+        var p=Request(new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Prepare,RunId=grant.RunId,OperationId=op,ActionId=AdminFreeBodyFlightWire.Fly,
+            Payload=unknownDeparture?Array.Empty<byte>():AdminBodyFlightWire.Point(a.Routing.RealPos)});
         var result=Request(new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Apply,RunId=grant.RunId,OperationId=op,PreviewId=p.PreviewId,ActionId=AdminFreeBodyFlightWire.Fly});
         Assert(result.Code==AdminWorkbenchCode.Applied,"actual native deck entry authorization");
-        pose.PoseSequence++;pose.Frame=CoordFrame.World;pose.BoatIndex=ushort.MaxValue;pose.Pos=vr.RealPos+Vector3.up*100;
+        pose.PoseSequence++;pose.Frame=CoordFrame.World;pose.BoatIndex=ushort.MaxValue;pose.Pos=new Vector3(42947,100,-41899); // fly from Al'Ankh to a different region
         Assert(f.Host.UpdatePlayerPoseFromStateExternal(a,pose)==WorldServerHost.PoseResult.Accepted&&a.AboardBoatIndex==0&&
-            owner.SupportKind==SupportAnchorKind.Shore&&owner.SupportPos==pose.Pos&&a.AdminFreeBodyFlight.GuestSupport.Pos==deck,
+            owner.SupportKind==SupportAnchorKind.Shore&&owner.SupportPos==pose.Pos&&(unknownDeparture?a.AdminFreeBodyFlight.GuestSupport.Pos==Vector3.zero:a.AdminFreeBodyFlight.GuestSupport.Pos==deck),
             "actual detached world pose persisted, separate transient guest-safe deck");
         if(foreignDeck)vr.OwnerCrewId=Guid.Empty;
         var b=f.Hello(2,f.B);f.Apply(b,f.ReachFence(b));
         var guest=f.Host.Database.Players[f.B.PlayerId];
         Assert(b.Stage==PeerJoinStage.Playing&&a.AdminFreeBodyFlight?.Token==op&&a.Routing.RealPos==pose.Pos&&
             owner.SupportPos==pose.Pos&&owner.SupportBoatIndex==0,"ordinary first-attempt guest; unchanged actual airborne owner");
-        if(foreignDeck)
-            Assert(guest.SupportKind==SupportAnchorKind.Shore&&guest.SupportBoatIndex==0&&guest.SupportPos!=pose.Pos,
-                "ineligible old host deck uses safe server-selected shore, not airborne position");
-        else Assert(guest.SupportBoatIndex==vr.BoatIndex&&guest.SupportPos==deck,"valid retained deck, not in sky");
+        if(foreignDeck||unknownDeparture)
+            Assert(guest.SupportKind==SupportAnchorKind.Shore&&guest.SupportBoatIndex==0&&guest.SupportPos!=pose.Pos&&guest.CurrentCurrency==1,
+                "ineligible/unproven old support uses current surveyed shore and correct starter region, not airborne point");
+        else Assert(guest.SupportBoatIndex==vr.BoatIndex&&guest.SupportPos==deck&&guest.CurrentCurrency==0,
+            "valid previous deck and its region/currency, not airborne host's new region");
         Assert(!f.Sent<WorldAdminEnvelopeMsg>(a.SessionId).Any(x=>x.SubType==AdminBodyFlightWire.ReturnNotice),"guest does not recall owner");
     }
     private static void TestAdminFreeBodyFlight(string root,bool embedded)
@@ -159,6 +166,9 @@ internal static partial class Program
         var other=Join(74,guest);
         var otherGrant=Request(other,new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Discover});
         Assert(!otherGrant.Actions.Contains(flight)&&!otherGrant.Actions.Contains(noclip),"ordinary guest never receives admin flight");
+        var forged=Request(other,new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Prepare,RunId=grant.RunId,
+            OperationId=AdminWorkbenchWire.NewOperationId(grant.RunId),ActionId=noclip});
+        Assert(forged.Code!=AdminWorkbenchCode.Prepared&&other.AdminFreeBodyFlight==null,"ordinary guest cannot manufacture a flight with an administrator's current run");
         pose.PoseSequence++;pose.Pos+=Vector3.up*100;
         Assert(host.UpdatePlayerPoseFromStateExternal(pilot,pose)==WorldServerHost.PoseResult.Accepted&&pilot.Routing.RealPos==pose.Pos&&player.SupportPos==pose.Pos,
             "guest admission does not recall or interrupt body flight");
@@ -204,5 +214,24 @@ internal static partial class Program
         Assert(host.UpdatePlayerPoseFromStateExternal(pilot,pose)==WorldServerHost.PoseResult.Accepted,"ordinary movement survives revocation");
         SendModWireMsg(host,pilot.SessionId,AdminFreeBodyFlightWire.Support(op2,pilot.SessionId,pilot.PlayerPoseEpoch,pose.PoseSequence,0,true));
         Assert(pilot.AdminFreeBodyFlight==null&&player.SupportPos==pose.Pos,"revoked flight can settle its own ordinary pose without regrant");
+        if(embedded)
+        {
+            var nextEpoch=pilot.AdvancePlayerPoseEpoch();
+            var relocated=new PlayerStateMsg{NetId=pilot.NetId,Frame=CoordFrame.World,BoatIndex=ushort.MaxValue,
+                Pos=new Vector3(170000,10,170000),Rot=Quaternion.identity,HeadRot=Quaternion.identity,PoseEpoch=nextEpoch,PoseSequence=pose.PoseSequence+1};
+            Assert(host.UpdatePlayerPoseFromStateExternal(pilot,relocated)==WorldServerHost.PoseResult.Accepted,"ordinary relocated pose on same owner connection");
+            host.StepClustering(host.ClockMs+7000,true);
+            var final=new PlayerStateMsg{NetId=pilot.NetId,Frame=CoordFrame.World,BoatIndex=ushort.MaxValue,
+                Pos=relocated.Pos+Vector3.right*4,Rot=Quaternion.identity,HeadRot=Quaternion.identity,PoseEpoch=nextEpoch,PoseSequence=relocated.PoseSequence+1};
+            var needs=new PlayerCharacterStateMsg();
+            Assert(!host.ApplyDirectEmbeddedClientFlush(pilot.PlayerId,null,needs,pilot.SessionId),
+                "ordinary same-connection relocation cannot discard the used-flight exact pose requirement");
+            bool saved=host.TryApplyEmbeddedClientFlush(pilot.PlayerId,null,needs,pilot.SessionId,null,out var refusal,
+                flightPose:new EmbeddedFreeFlightPose(final,0,0));
+            // This fixture still owns a simulated vessel. The exact owner
+            // pose has been accepted before the ordinary mandatory boat cut.
+            Assert((saved||refusal==EmbeddedOwnerSaveRefusal.CheckpointPresence)&&player.SupportPos==final.Pos,
+                "same-link current pose reaches the real save authority cut; no exemption for missing vessel sample: "+refusal);
+        }
     }
 }

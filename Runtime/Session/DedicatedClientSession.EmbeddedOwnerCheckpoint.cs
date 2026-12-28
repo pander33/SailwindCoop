@@ -64,7 +64,8 @@ namespace SailwindCoop.Runtime
                 _authority.HasBubbleAssignment && bubble == _authority.ActiveBubbleId && epoch == _authority.ActiveBubbleEpoch &&
                 rescued == _appliedNativeRescueOperation && consumed == _consumeOperation && dose == _mushroomOperation;
 
-            if (!Current() || Bubbles == null || !CanCaptureEmbeddedOwnerCharacter()) return false;
+            if (!Current() || Bubbles == null || !CanCaptureEmbeddedOwnerCharacter()||
+                CoopBehaviour.Instance?.PrepareAdminFreeBodySave()==false) return false;
             var checkpoint = Bubbles.CaptureEmbeddedOwnerCheckpoint(_clock?.ServerTick ?? ServerTick, out var walls);
             if (!Current() || !Bubbles.HasCompleteOwnerCheckpoint(checkpoint) ||
                 (checkpoint != null && !TryStampCurrentCheckpoint(checkpoint)) || !CanCaptureEmbeddedOwnerCharacter())

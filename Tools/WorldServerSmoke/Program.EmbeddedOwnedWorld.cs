@@ -19,6 +19,7 @@ internal static partial class Program
         Test("M4 physical loopback admits guests only after owner publication and saves from that exact owner",
             () => M4EmbeddedGuestLoopback(root));
         Test("Admin free body flight LIVE Embedded exact published owner terminal pose",()=>M4EmbeddedGuestLoopback(root,true));
+        Test("Admin free body flight LIVE Embedded exact terminal pose after same-link relocation",()=>M4EmbeddedGuestLoopback(root,true,true));
         foreach (bool menuStop in new[] { true, false })
             Test("M6 signed guests join through the Relay listener; a full world keeps the owner's seat, mod-stage revocation holds and " +
                 (menuStop ? "Save and stop" : "a stop without the owner") + " says goodbye", () => M6RelayGuestsLoopback(root, menuStop));
@@ -185,7 +186,7 @@ internal static partial class Program
         return scope;
     }
 
-    private static void M4EmbeddedGuestLoopback(string root,bool flight=false)
+    private static void M4EmbeddedGuestLoopback(string root,bool flight=false,bool relocated=false)
     {
         const string modId = "com.test.sailwindcoop.loopback-catalog";
         string aKey = M4LocalOwner(root, out Guid playerA), bKey = M4LocalOwner(root, out Guid playerB);
@@ -345,11 +346,21 @@ internal static partial class Program
                 Assert(Request(new AdminWorkbenchRequest{RunId=grant.RunId,OperationId=op,PreviewId=preview.PreviewId,
                     ActionId=AdminFreeBodyFlightWire.Fly,Phase=AdminWorkbenchPhase.Apply}).Code==AdminWorkbenchCode.Applied,"actual owner starts authorized flight before stop");
             }
-            uint poseSequence=100;
+            uint poseSequence=100,poseEpoch=0;
+            if(relocated)
+            {
+                var current=(WorldServerHost)typeof(EmbeddedStartCandidates).GetField("_host",
+                    System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).GetValue(candidate);
+                var session=current.Sessions.ById[aScope.Session];
+                // An ordinary native relocation advances this same admitted
+                // actor's epoch without replacing the connection or join scope.
+                poseEpoch=session.AdvancePlayerPoseEpoch();
+                Assert(session.AdminFreeBodyUsed&&session.SessionId==aScope.Session,"same-link exact final pose requirement survived relocation");
+            }
             var chosenFlightPos=deckBoat.RealPos+new Vector3(15,100,20);
             EmbeddedFreeFlightPose TerminalPose()=>flight?new EmbeddedFreeFlightPose(new PlayerStateMsg{NetId=a.AssignedNetId,
                 Frame=CoordFrame.World,BoatIndex=ushort.MaxValue,Pos=chosenFlightPos,Rot=Quaternion.identity,HeadRot=Quaternion.identity,
-                PoseEpoch=0,PoseSequence=++poseSequence},0,0):null;
+                PoseEpoch=poseEpoch,PoseSequence=++poseSequence},0,0):null;
             var checkpoint = new BubbleCheckpointMsg
             {
                 BubbleId = lease.Bubble, BubbleEpoch = lease.Epoch, Tick = lease.SampleTick + 1,
@@ -398,6 +409,12 @@ internal static partial class Program
                 !stop.HasConfirmedDrain && !stop.RequiresRecovery(prepared: true) && PublishedRoute() && !b.WasDisconnected,
                 "a slot that cannot be written leaves the owner and the guest playing: " + slotRefusal + " / " + slotError);
             stop.Cancel();
+            if(flight&&!relocated)
+            {
+                a.Net.PollEvents();
+                Assert(!a.ReceivedAll.OfType<WorldAdminEnvelopeMsg>().Any(m=>m.SubType==AdminBodyFlightWire.ReturnNotice),
+                    "reversible failed slot save does not recall live flight");
+            }
             character.ConsumeSequence++; // the client numbers every capture anew
             Assert(stop.TryPrepare(), "prepare the still-current owned stop");
             Assert(candidate.TrySaveOwner(ticket, aScope, checkpoint, character, retained, out var error, out var refusal,flightPose:TerminalPose()) &&

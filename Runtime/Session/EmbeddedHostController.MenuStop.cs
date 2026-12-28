@@ -29,8 +29,10 @@ namespace SailwindCoop.Runtime
             bool WriteStop(out string failure)
             {
                 failure = notReady;
-                if (!CanSample() || !link.Poll(this) || !CanSample() ||
-                    !preparation.Client.TryCaptureEmbeddedOwnerCheckpoint(out var vessels, out var character, out var retainedWalls,out var flightPose) ||
+                if(!CanSample()||!link.Poll(this)||!CanSample())return false;
+                if(CoopBehaviour.Instance?.PrepareAdminFreeBodySave()==false)
+                {failure="Move clear of solid geometry before saving.";return false;}
+                if (!CanSample() || !preparation.Client.TryCaptureEmbeddedOwnerCheckpoint(out var vessels, out var character, out var retainedWalls,out var flightPose) ||
                     !CanSample()) return false;
                 // The exact scoped update goes directly to the single writer.
                 // Neither a periodic acknowledgment nor a queued send is proof.

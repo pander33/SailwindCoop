@@ -14,6 +14,8 @@ namespace SailwindCoop.Runtime
         internal AdminFreeBodyController(CoopBehaviour coop){_coop=coop;}
         private DedicatedClientSession _session,_usedSession;
         private long _usedJoin;
+        // A relocation may change PlayerPoseEpoch without replacing the
+        // connection. Preserve the final-pose requirement for that same owner.
         internal bool NeedsOwnerPose(DedicatedClientSession s)=>ReferenceEquals(s,_usedSession)&&s?.JoinTicket==_usedJoin;
         private Guid _token,_request;
         private uint _epoch;
@@ -25,12 +27,27 @@ namespace SailwindCoop.Runtime
         private PlayerClimb _climb;
         private PlayerSwimming _swim;
         private PlayerEmbarkerNew _embark;
-        private bool _flying,_settling,_noclip,_hasClear,_blockedScene,_exitRequested;
+        private bool _flying,_settling,_noclip,_hasClear,_blockedScene,_exitRequested,_recalled;
         private bool _heldMotor,_heldClimb,_heldSwim;
         private UnityEngine.SceneManagement.Scene _playScene;
         private int _stopFrame;
         private readonly RaycastHit[] _landingHits=new RaycastHit[24];
         internal bool NeedsColdScene=>_blockedScene;
+        internal bool PrepareSaveAtCurrentBody()
+        {
+            if(_blockedScene)return false;
+            if(!_flying)return true;
+            if(!SameBody||!DetachedFrame)return false;
+            if(_noclip&&!ClearAt(_body.transform.position))
+            {
+                if(!TryNearbyClear(out var corrected))return false;
+                ApplyClearPoint(corrected);
+            }
+            // The direct terminal capture may precede the next native mirror
+            // LateUpdate. Use the same actual current controller point now.
+            _embark.playerObserver.SetPositionAndRotation(_body.transform.position,_body.transform.rotation);
+            return !_noclip||ClearAt(_body.transform.position);
+        }
         private float _replyUntil,_nextGround;
         private Vector3 _lastClearReal;
         private readonly Collider[] _overlaps=new Collider[48];
@@ -42,7 +59,7 @@ namespace SailwindCoop.Runtime
         internal bool OwnsEmbark(PlayerEmbarkerNew e)=>_flying&&_embark==e;
         private bool SameLink=>_session!=null&&ReferenceEquals(_session,_coop.Dedicated)&&_session.HasPublishedWorldSession&&
             _session.IsConnected&&_session.JoinTicket==_join&&_session.WorldEpoch==_world&&_session.PlayerPoseEpoch==_epoch;
-        private bool Authorized=>SameLink&&_session.AdminWorkbench.Grant?.Role>=AdminWorkbenchRole.Operator&&
+        private bool Authorized=>!_recalled&&SameLink&&_session.AdminWorkbench.Grant?.Role>=AdminWorkbenchRole.Operator&&
             _session.AdminWorkbench.HasAction(_action);
         private bool NativeContext=>AdminBodyNative.Ready&&_coop.PlayingCoop&&SessionGateway.IsGameplayConnected()&&
             GameState.playing&&!GameState.currentlyLoading&&!GameState.recovering&&GameState.inBed==null&&
@@ -64,7 +81,7 @@ namespace SailwindCoop.Runtime
                 s?.AdminWorkbench.Grant?.Role<AdminWorkbenchRole.Operator||s?.AdminWorkbench.HasAction(preview.ActionId)!=true||!NativeContext)
             {_coop.NotifyAdminObservation("Character flight unavailable.");return;}
             _session=s;_join=s.JoinTicket;_world=s.WorldEpoch;_epoch=s.PlayerPoseEpoch;
-            _action=preview.ActionId;_token=preview.OperationId;_noclip=_action==AdminFreeBodyFlightWire.Noclip;
+            _action=preview.ActionId;_token=preview.OperationId;_noclip=_action==AdminFreeBodyFlightWire.Noclip;_recalled=false;
             var req=new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Apply,ActionId=_action,RunId=preview.RunId,OperationId=_token,PreviewId=preview.PreviewId};
             _settling=true; // even a lost Apply reply may have installed guest protection
             _usedSession=s;_usedJoin=s.JoinTicket;
@@ -93,7 +110,15 @@ namespace SailwindCoop.Runtime
             _hasClear=false;
             if(ClearAt(_body.transform.position))
             {_lastClearReal=CoordSpace.LocalToReal(_body.transform.position);_hasClear=true;}
-            if(_collision.Begin(_noclip,_body.detectCollisions))_body.detectCollisions=false;
+            if(_collision.Begin(_noclip,_body.detectCollisions))
+            {
+                try{_body.detectCollisions=false;}
+                catch
+                {
+                    if(_collision.TryRestore(out bool original)&&_body!=null)_body.detectCollisions=original;
+                    throw;
+                }
+            }
             return true;
         }
         internal void Tick()
@@ -101,11 +126,11 @@ namespace SailwindCoop.Runtime
             if(_blockedScene)
             {
                 if(_body==null||!_body.gameObject.scene.IsValid()||!_body.gameObject.scene.isLoaded||!_playScene.IsValid()||!_playScene.isLoaded)
-                {RestoreHeldMovers();Clear();_usedSession=null;return;}
+                {RestoreHeldMovers();Clear();return;}
                 if(!_exitRequested)
                 {
                     _exitRequested=true;
-                    try{_coop.EvacuateAdminBody();}catch(Exception){_exitRequested=false;}
+                    try{_coop.EvacuateFreeBodyObstruction();}catch(Exception){_exitRequested=false;}
                 }
                 return;
             }
@@ -166,6 +191,25 @@ namespace SailwindCoop.Runtime
             }
             return true;
         }
+        private bool TryNearbyClear(out Vector3 chosen)
+        {
+            chosen=default;if(_body==null)return false;
+            Vector3 pos=_body.transform.position;
+            for(float d=.25f;d<=8f;d*=2)
+                foreach(var dir in new[]{Vector3.up,Vector3.right,Vector3.left,Vector3.forward,Vector3.back,Vector3.down})
+                {
+                    var candidate=pos+dir*d;
+                    if(!ClearAt(candidate))continue;
+                    chosen=candidate;return true;
+                }
+            return false;
+        }
+        private void ApplyClearPoint(Vector3 safe)
+        {
+            _body.transform.position=safe;
+            if(DetachedFrame)_embark.playerObserver.position=safe;
+            Physics.SyncTransforms();
+        }
         private bool ReleaseCollision()
         {
             if(_body==null){_collision.TryRestore(out _);return true;}
@@ -173,21 +217,14 @@ namespace SailwindCoop.Runtime
             {
                 // Noclip may end inside solid geometry. Prefer the actual chosen
                 // point, then the closest clear capsule; never snap to departure.
-                Vector3 pos=_body.transform.position;bool found=false;
-                for(float d=.25f;d<=8f&&!found;d*=2)
-                    foreach(var dir in new[]{Vector3.up,Vector3.right,Vector3.left,Vector3.forward,Vector3.back,Vector3.down})
-                    {
-                        var candidate=pos+dir*d;
-                        if(!ClearAt(candidate))continue;
-                        _body.transform.position=candidate;found=true;break;
-                    }
+                bool found=TryNearbyClear(out var safe);
                 if(!found&&_hasClear)
                 {
-                    var candidate=CoordSpace.RealToLocal(_lastClearReal);
-                    if((candidate-pos).sqrMagnitude<=400f&&ClearAt(candidate)){_body.transform.position=candidate;found=true;}
+                    safe=CoordSpace.RealToLocal(_lastClearReal);
+                    found=ClearAt(safe);
                 }
                 if(!found)return false;
-                Physics.SyncTransforms();
+                ApplyClearPoint(safe);
             }
             if(_collision.TryRestore(out bool original))_body.detectCollisions=original;
             return true;
@@ -197,7 +234,9 @@ namespace SailwindCoop.Runtime
             _request=Guid.Empty;
             if(_flying)
             {
-                if(!ReleaseCollision())
+                bool collisionReleased=false;
+                try{collisionReleased=ReleaseCollision();}catch(Exception e){Plugin.Logger?.LogWarning("[Character flight] Collision restore: "+e.Message);}
+                if(!collisionReleased)
                 {
                     // Stay in control if the administrator can still move out.
                     // On revocation/disconnect we cannot keep noclip; hold only
@@ -229,7 +268,17 @@ namespace SailwindCoop.Runtime
             _session.SendWorkbenchEnvelope(AdminFreeBodyFlightWire.Support(_token,(uint)s.SessionId,_epoch,sentSequence,
                 p.Frame==CoordFrame.Boat?p.BoatIndex:(ushort)0,!_flying));
         }
-        private bool NativeGuestLanding(CharacterController cc,CoordFrame frame)
+        internal byte[] GuestDepartureProof()
+        {
+            // Optional positive ground evidence only for newcomer spawn safety.
+            // No ground evidence does not deny flight or change the actor.
+            var cc=Refs.charController;var observer=Refs.observerMirror?.transform;
+            if(cc==null||observer==null||!CoordSpace.Ready)return Array.Empty<byte>();
+            var frame=LocalEmbark.TryGetFrame(out _,out _)?CoordFrame.Boat:CoordFrame.World;
+            if(!NativeGuestLanding(cc,frame,allowWater:false))return Array.Empty<byte>();
+            return AdminBodyFlightWire.Point(CoordSpace.LocalToReal(observer.position));
+        }
+        private bool NativeGuestLanding(CharacterController cc,CoordFrame frame,bool allowWater=true)
         {
             if(cc==null||!cc.enabled)return false;
             if(frame==CoordFrame.Boat)return cc.isGrounded&&LocalEmbark.TryGetFrame(out _,out _);
@@ -237,7 +286,7 @@ namespace SailwindCoop.Runtime
             // flight. Never classify a moving deck as a static world shore.
             if(GameState.currentBoat!=null||LocalEmbark.TryGetFrame(out _,out _))return false;
             if(!cc.isGrounded)
-                return PlayerSwimming.swimming||PlayerSwimming.observerSwimming||PlayerSwimming.inShallowWater;
+                return allowWater&&(PlayerSwimming.swimming||PlayerSwimming.observerSwimming||PlayerSwimming.inShallowWater);
             var t=cc.transform;var center=t.TransformPoint(cc.center);
             var foot=center-t.up*cc.height*t.lossyScale.y*.5f;
             int n=Physics.RaycastNonAlloc(foot+Vector3.up*.5f,Vector3.down,_landingHits,.9f,
@@ -259,7 +308,10 @@ namespace SailwindCoop.Runtime
                 AdminBodyFlightWire.IsRelease(m.Payload,_token,(uint)s.SessionId,_epoch))Clear();
         }
         internal void Recall(DedicatedClientSession s,Guid id)
-        {if(ReferenceEquals(s,_session)&&id==_token)Stop("Administrator flight permission changed.");}
+        {
+            if(ReferenceEquals(s,_session)&&id==_token)
+            {_recalled=true;Stop("Administrator flight permission changed.");}
+        }
         private void HoldBlockedScene()
         {
             if(_blockedScene)return;
@@ -287,11 +339,11 @@ namespace SailwindCoop.Runtime
                 if(!released){HoldBlockedScene();return;}
                 if(_motor!=null)AdminBodyNative.ResetClimbMomentum(_climb,_motor);
             }
-            Clear();_usedSession=null;_usedJoin=0;
+            Clear(); // used session/ticket survive an ordinary relocation in this link
         }
         private void Clear()
         {
-            _request=_token=Guid.Empty;_flying=_settling=_noclip=_hasClear=_blockedScene=_exitRequested=false;
+            _request=_token=Guid.Empty;_flying=_settling=_noclip=_hasClear=_blockedScene=_exitRequested=_recalled=false;
             _body=null;_motor=null;_climb=null;_swim=null;_embark=null;_session=null;_action=null;
         }
         internal void Draw()

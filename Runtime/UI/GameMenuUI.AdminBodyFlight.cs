@@ -22,7 +22,7 @@ namespace SailwindCoop.Runtime
             if(_coop.AdminBodyFlightActive||_coop.AdminObservationInputBlocked||_bodyRequest!=Guid.Empty||c?.Grant==null||
                 (!free&&!c.Grant.IsLab)||!c.HasAction(action)||Refs.charController==null||!CoordSpace.Ready)return;
             var req=new AdminWorkbenchRequest{ActionId=action,Phase=AdminWorkbenchPhase.Prepare,
-                Payload=free?Array.Empty<byte>():AdminBodyFlightWire.Point(CoordSpace.LocalToReal(Refs.charController.transform.position))};
+                Payload=free?_coop.FreeBodyAdmin.GuestDepartureProof():AdminBodyFlightWire.Point(CoordSpace.LocalToReal(Refs.charController.transform.position))};
             if(!c.Send(req)){_bodyPageStatus="Not sent. Refresh this page.";return;}
             _bodyPreview=null;_bodyRequest=req.RequestId;_bodyPageUntil=Time.realtimeSinceStartup+9f;_bodyPageStatus=free?"Checking administrator authorization.":"Checking shore, peers and physics leadership.";
             Refresh();
@@ -58,9 +58,10 @@ namespace SailwindCoop.Runtime
                 rows.Add(new Entry("Cancel",()=>{ResetBodyPage();Refresh();}));
                 return _bodyPageStatus;
             }
+            bool free=c?.HasAction(AdminFreeBodyFlightWire.Fly)==true;
             bool idle=_bodyRequest==Guid.Empty && !_coop.AdminBodyFlightActive && !_coop.AdminObservationInputBlocked &&
-                AdminBodyNative.Ready && AdminObservationInputPatches.Ready;
-            if(c?.HasAction(AdminFreeBodyFlightWire.Fly)==true)
+                AdminBodyNative.Ready && (free||AdminObservationInputPatches.Ready);
+            if(free)
             {
                 if(_coop.AdminBodyFlightActive)
                     rows.Add(AdminEntry("Stop Character flight",AdminFreeBodyFlightWire.Fly,()=>{_coop.FreeBodyAdmin.Stop("Character flight disabled.");Refresh();}));

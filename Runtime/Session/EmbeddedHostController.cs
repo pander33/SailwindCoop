@@ -549,6 +549,8 @@ namespace SailwindCoop.Runtime
             localClient.PollNetworkOnce();
             EnsureCurrent();
 
+            if(CoopBehaviour.Instance?.PrepareAdminFreeBodySave()==false)
+                throw new InvalidOperationException("Move clear of solid geometry before saving.");
             if (!localClient.TryCaptureEmbeddedOwnerCheckpoint(out var vessels, out var character, out var retainedWalls,out var flightPose))
                 throw new InvalidOperationException("The owner's final state is not ready. Wait for synchronization and try again.");
             EnsureCurrent();

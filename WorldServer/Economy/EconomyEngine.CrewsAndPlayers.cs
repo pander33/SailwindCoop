@@ -288,6 +288,20 @@ namespace SailwindCoop.WorldServer
                             directedEmbeddedFlightFallback.Value==Vector3.zero)return false;
                         spawnPos=directedEmbeddedFlightFallback.Value;
                     }
+                    if(directedEmbeddedFlightSupport.HasValue)
+                    {
+                        Vector3 resolved=spawnPos;
+                        if(spawnAboardVessel)
+                            WorldPortCatalog.ConvertHullLocalToWorldPose(affectedVessel.PrefabIndex,affectedVessel.RealPos,affectedVessel.Rot,
+                                spawnPos,Quaternion.identity,out resolved,out _);
+                        if(WorldPortCatalog.FindNearestPort(resolved,out var spawnPort,out _))
+                        {
+                            clampedRegion=Math.Max(0,Math.Min(2,spawnPort.Region));
+                            WorldDatabase.GetRegionStarterSpec(clampedRegion,out _,out _,out _,out _,out _,out starterCurrency,
+                                out sceneKey,out _,out _,out _);
+                            chosenCurrency=(int[])starterCurrency.Clone();
+                        }
+                    }
                     claimPrivateImport = false;
                     grantStarterBoat = true;
                 }

@@ -77,9 +77,9 @@ internal static partial class Program
         var controller=(AdminWorkbenchController)typeof(WorldServerHost).GetField("_adminWorkbench",flags).GetValue(host);
         var registry=(AdminWorkbenchRegistry)typeof(AdminWorkbenchController).GetField("_registry",flags).GetValue(controller);
         var expected=new[]{AdminObjectEditWire.Move,AdminObjectEditWire.Duplicate,AdminWeatherWire.VerifiedStorm,AdminWeatherWire.WindSeed,
-            "support.notice","support.visit","support.bring","support.return"}.OrderBy(s=>s,StringComparer.Ordinal);
+            "support.notice","support.visit","support.bring","support.return",AdminFreeBodyFlightWire.Fly,AdminFreeBodyFlightWire.Noclip}.OrderBy(s=>s,StringComparer.Ordinal);
         Assert(registry.Entries.Values.Where(e=>e.ReceiptOnly).Select(e=>e.ActionId).OrderBy(s=>s,StringComparer.Ordinal).SequenceEqual(expected),
-            "only new V2 writes use receipt-only registration; all V1 writers retain their existing audit policy");
+            "V2 and LIVE flight writes use technical receipts only; all legacy V1 writers retain their existing audit policy");
     }
 
     private static void TestAdminSupportIdleExpiry(string root)

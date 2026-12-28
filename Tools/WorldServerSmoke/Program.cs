@@ -349,6 +349,7 @@ internal static partial class Program
         Test("Admin free body flight LIVE Embedded", () => TestAdminFreeBodyFlight(tempRoot,true));
         Test("Admin free body flight LIVE Embedded directed first guest from deck", () => TestFreeFlightDirectedGuest(tempRoot,false));
         Test("Admin free body flight LIVE Embedded directed first guest fallback", () => TestFreeFlightDirectedGuest(tempRoot,true));
+        Test("Admin free body flight LIVE Embedded unproven airborne departure fallback", () => TestFreeFlightDirectedGuest(tempRoot,false,true));
         Test("Admin free body flight LIVE native rescue exact pose rendezvous",()=>TestFreeFlightNativeRescue(tempRoot));
         Test("Admin workbench negotiated packet authority", () => TestAdminWorkbenchPacketAuthority(tempRoot));
         Test("Admin workbench physical downgrade fence", () => TestAdminWorkbenchDurableFence(tempRoot));

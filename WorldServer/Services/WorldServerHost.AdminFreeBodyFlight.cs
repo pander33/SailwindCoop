@@ -72,17 +72,22 @@ namespace SailwindCoop.WorldServer
             internal uint Epoch;
             internal ulong World;
             internal string Action;
+            internal bool GuestSupportProven;
+            internal AdminFlightGuestSupport GuestSupport;
         }
 
         private AdminWorkbenchPrepared PrepareFreeBodyFlight(WorldClientSession s,AdminWorkbenchRequest req)
         {
             if(AdminLabFence.IsLab(Database)||ResolveWorkbenchRole(s)<AdminWorkbenchRole.Operator||
-                !AdminFreeBodyFlightWire.IsAction(req.ActionId)||req.Payload.Length!=0)
+                !AdminFreeBodyFlightWire.IsAction(req.ActionId)||(req.Payload.Length!=0&&req.Payload.Length!=12))
                 return new AdminWorkbenchPrepared(new AdminWorkbenchReply(AdminWorkbenchCode.Denied,"Administrator flight unavailable."));
+            bool guestSafe=AdminBodyFlightWire.TryPoint(req.Payload,out var real)&&s.HasPlayerPoseSequence&&s.HasMirrorPose&&
+                !s.IsRelocating&&(s.Routing.RealPos-real).sqrMagnitude<=4f&&Database.Players.TryGetValue(s.PlayerId,out var support);
             return new AdminWorkbenchPrepared(new AdminWorkbenchReply(AdminWorkbenchCode.Prepared,
                 req.ActionId==AdminFreeBodyFlightWire.Noclip?"Enable noclip Character flight? Home stops flying where you are.":
                 "Enable Character flight with collisions? Home stops flying where you are."),
-                new FreeFlightPreview{Actor=s,Player=s.PlayerId,Epoch=s.PlayerPoseEpoch,World=Database.WorldEpoch,Action=req.ActionId});
+                new FreeFlightPreview{Actor=s,Player=s.PlayerId,Epoch=s.PlayerPoseEpoch,World=Database.WorldEpoch,Action=req.ActionId,
+                    GuestSupportProven=guestSafe,GuestSupport=guestSafe?new AdminFlightGuestSupport(Database.Players[s.PlayerId]):default});
         }
         private AdminWorkbenchReply ApplyFreeBodyFlight(WorldClientSession s,AdminWorkbenchRequest req,object saved)
         {
@@ -96,7 +101,12 @@ namespace SailwindCoop.WorldServer
             // (including a lost response). Old stop/landing messages cannot clear it.
             if(!Database.Players.TryGetValue(s.PlayerId,out var pRecord))
                 return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Player record changed.");
-            var guestSupport=FreeBodySupportHeld(s)?s.AdminFreeBodyFlight.GuestSupport:new AdminFlightGuestSupport(pRecord);
+            bool sameGround=p.GuestSupportProven&&p.GuestSupport.Kind==pRecord.SupportKind&&
+                p.GuestSupport.Vessel==pRecord.SupportVesselId&&p.GuestSupport.Boat==pRecord.SupportBoatIndex&&
+                (p.GuestSupport.Pos-pRecord.SupportPos).sqrMagnitude<=4f;
+            // Never assume a WORLD record is grounded: reconnecting from a
+            // legitimate airborne save is also WORLD. Unknown -> surveyed pier.
+            var guestSupport=sameGround?p.GuestSupport:FreeBodySupportHeld(s)?s.AdminFreeBodyFlight.GuestSupport:default;
             s.AdminFreeBodyFlight=new AdminFreeBodyFlightLease(req.OperationId,s,Database.WorldEpoch,
                 req.ActionId==AdminFreeBodyFlightWire.Noclip,guestSupport);
             s.AdminFreeBodyUsed=true;
@@ -113,7 +123,7 @@ namespace SailwindCoop.WorldServer
             {
                 var f=s.AdminFreeBodyFlight;
                 bool same=f.Matches(s,Database.WorldEpoch);
-                if(!f.Recalled&&(!same||ResolveWorkbenchRole(s)<AdminWorkbenchRole.Operator||PreparingStop||IsDraining))
+                if(!f.Recalled&&(!same||ResolveWorkbenchRole(s)<AdminWorkbenchRole.Operator||IsDraining))
                 {
                     f.Recalled=true;
                     _transport.SendToPeer(s.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,
