@@ -570,6 +570,66 @@ internal static partial class Program
         Assert(IsClear(Move()) && IsClear(f.Preview(HammerKey, 1)) && Applied(f.Apply(grant, NewOp(), HammerKey, 1)), "ordinary placement works after the transition");
     }
 
+    private static void TestPlayerCardLandingInterlock(string tempRoot)
+    {
+        using var f = new GrantFixture(tempRoot, Guid.NewGuid().ToString("N"));
+        var id = f.Player.PlayerId;
+        var firstPort = new Row { ["portId"] = 0 };
+        var otherPort = new Row { ["portId"] = 9 };
+        var ready = PanelCall(f.Host, "preview", "evacuate", id, firstPort);
+        var otherBefore = PanelCall(f.Host,"preview","evacuate",id,otherPort);
+        var grant = f.Preview(HammerKey,1);
+        Assert(IsClear(ready)&&IsClear(otherBefore)&&IsClear(grant),"valid previews before the move");
+        string op=NewOp(), otherOp=NewOp(), fingerprint=(string)ready["fingerprint"];
+        Row First()=>PanelCall(f.Host,"apply","evacuate",id,firstPort,op,fingerprint);
+        Assert(Applied(First())&&f.Session.AwaitingPanelLanding,"actual first panel evacuation starts landing fence");
+        uint epoch=f.Session.PlayerPoseEpoch;
+        int n=f.Host.Database.Items.Count;
+        var destination=f.Player.SupportPos;
+        var otherPreview=PanelCall(f.Host,"preview","evacuate",id,otherPort);
+        Assert(Blocked(otherPreview,"waitForAdminTeleportFirst")&&Blocked(f.Preview(HammerKey,1),"waitForAdminTeleportFirst"),
+            "both external physical operations explain the real pending landing");
+        Assert(Applied(First())&&f.Session.PlayerPoseEpoch==epoch,"same operation receipt stays available without new epoch");
+        Assert(!Applied(PanelCall(f.Host,"apply","evacuate",id,otherPort,otherOp,(string)otherBefore["fingerprint"]))&&
+            !Applied(PanelCall(f.Host,"apply","evacuate",id,otherPort,otherOp,(string)otherPreview["fingerprint"]))&&
+            !Applied(f.Apply(grant,NewOp(),HammerKey,1))&&f.Host.Database.Items.Count==n&&
+            f.Player.SupportPos==destination&&f.Session.PlayerPoseEpoch==epoch,"new command and stale preview cannot race landing");
+        var wallet=PanelCall(f.Host,"preview","wallet",id,Money(1,1));
+        Assert(IsClear(wallet)&&Applied(PanelCall(f.Host,"apply","wallet",id,Money(1,1),NewOp(),(string)wallet["fingerprint"])),"money is independent of landing");
+
+        Row Read(string mode,params (string key,object value)[] fields)
+        {
+            var req=new Row{["version"]=1,["entity"]="workbench",["mode"]=mode};
+            foreach(var pair in fields)req[pair.key]=pair.value;
+            return f.Host.RunPanelRpc(SimpleJson.ParseObject(SimpleJson.SerializeObject(req)));
+        }
+        var run=(string)Read("status")["runId"];
+        string Motion()
+        {
+            var list=f.Host.RunPanelRpc(new Row{["version"]=1,["entity"]="player",["mode"]="list",["q"]=id.ToString("N"),["limit"]=5});
+            var row=((System.Collections.Generic.List<Row>)list["rows"]).Single(x=>(string)x["id"]==id.ToString("N"));
+            return SimpleJson.GetString(Read("inspect",("runId",run),("target",row["target"])),"adminMovement","");
+        }
+        Assert(Motion()=="teleporting","web state sees current post-commit landing");
+        // Even after the short movement timer, a panel evacuation must wait for
+        // a real accepted pose near the new pier, not old streaming positions.
+        f.Session.PendingTeleportGuardUntilMs=0;
+        var pose=new PlayerStateMsg{NetId=f.Session.NetId,Frame=CoordFrame.World,BoatIndex=ushort.MaxValue,
+            Rot=Quaternion.identity,PoseEpoch=epoch,PoseSequence=f.Session.LastPlayerPoseSequence+1,Pos=destination+Vector3.right*900};
+        var rejected=f.Host.UpdatePlayerPoseFromStateExternal(f.Session,pose);
+        Assert(rejected==WorldServerHost.PoseResult.Rejected&&f.Session.AwaitingPanelLanding,
+            "old loading position does not end the landing: "+rejected);
+        Assert(Motion()=="teleporting","inspector retains the pending landing after rejected pose");
+        pose.PoseSequence++;pose.Pos=destination;
+        var accepted=f.Host.UpdatePlayerPoseFromStateExternal(f.Session,pose);
+        Assert(accepted==WorldServerHost.PoseResult.Accepted&&!f.Session.AwaitingPanelLanding,
+            "real accepted pier pose ends the landing: "+accepted);
+        Assert(Motion()=="none","inspector reads accepted landing completion");
+        var after=PanelCall(f.Host,"preview","evacuate",id,otherPort);
+        Assert(IsClear(after)&&Applied(PanelCall(f.Host,"apply","evacuate",id,otherPort,otherOp,(string)after["fingerprint"]))&&
+            f.Session.AwaitingPanelLanding&&f.Session.PlayerPoseEpoch!=epoch,"a different explicit operation is allowed once landed");
+    }
+
     private static void TestPlayerGrantBlocked(string tempRoot)
     {
         using var f = new GrantFixture(tempRoot, "player-card-grant-blocked");

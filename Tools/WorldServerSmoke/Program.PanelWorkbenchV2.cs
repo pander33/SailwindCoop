@@ -56,6 +56,13 @@ internal static partial class Program
         peer.AdminFreeBodyFlight=null;peer.AdminDirectTeleportPending=true;
         Assert(Motion()=="teleporting","only confirmed movement phases are reported");
         peer.AdminDirectTeleportPending=false;
+        peer.AwaitingPanelLanding=true;
+        Assert(Motion()=="teleporting","committed panel landing is still in progress");
+        peer.AwaitingPanelLanding=false;peer.AwaitingAdminDirectLanding=true;peer.AdminDirectLandingUntil=long.MaxValue;
+        Assert(Motion()=="teleporting","native ACK retains the short first-pose fence");
+        peer.AdminDirectLandingUntil=0;
+        Assert(Motion()=="none","direct-landing timeout matches ordinary pose acceptance");
+        peer.AwaitingAdminDirectLanding=false;
         Assert(!Select("player",offline.PlayerId.ToString("N")).ContainsKey("target"),"offline player does not get fake live identity");
         Row vesselTarget=(Row)Select("vessel",boat.VesselId.ToString("N"))["target"];
         Row itemTarget=(Row)Select("item",item.ItemId.ToString())["target"];

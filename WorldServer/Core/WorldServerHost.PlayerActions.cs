@@ -119,7 +119,12 @@ namespace SailwindCoop.WorldServer
         private string PanelPlacementBlock(WorldClientSession session)
         {
             if (session == null) return null;
-            if (session.AdminDirectTeleportPending) return "waitForAdminTeleportFirst";
+            // The panel evacuation itself keeps its landing fence until an accepted
+            // destination pose; the direct teleport has already proved its anchor
+            // and filters early poses only for its existing short timeout.
+            if (session.AdminDirectTeleportPending || session.AdminDeckTravelFence || session.AwaitingPanelLanding ||
+                (session.AwaitingAdminDirectLanding && CurrentLogicMs() < session.AdminDirectLandingUntil))
+                return "waitForAdminTeleportFirst";
             if (session.AdminBodyFlight != null) return "returnFromAdminFlightFirst";
             return FreeBodySupportHeld(session) ? "waitForAdminLandingFirst" : null;
         }

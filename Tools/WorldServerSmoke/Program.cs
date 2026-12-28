@@ -943,6 +943,7 @@ internal static partial class Program
             Test("Player card places for items", TestAdminSpawnLayout);
             Test("Player card grant and receipt", () => TestPlayerGrant(tempRoot));
             Test("Player card movement interlock", () => TestPlayerCardMovementInterlock(tempRoot));
+            Test("Player card landing interlock", () => TestPlayerCardLandingInterlock(tempRoot));
             Test("Player card grant blocked and on deck", () => TestPlayerGrantBlocked(tempRoot));
             Test("Player card grant after a crash", () => TestPlayerGrantRestart(tempRoot));
             Test("Player card item catalog", () => TestPlayerItemCatalog(tempRoot));

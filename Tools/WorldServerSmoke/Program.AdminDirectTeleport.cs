@@ -189,6 +189,10 @@ internal static partial class Program
         Assert(target.Routing.RealPos==bp&&target.PlayerPoseEpoch==te&&third.Routing.RealPos==cp&&third.PlayerPoseEpoch==ce,"target and unrelated peer unchanged");
         Assert(actorRecord.LastVisitedPort==7&&actorRecord.Currencies.SequenceEqual(wallet)&&actorRecord.BeltItemIds.SequenceEqual(belt)&&
             actorRecord.Food==food&&actorRecord.Water==water&&actorRecord.Sleep==sleep,"direct teleport is support-only, not paid recovery or inventory mutation");
+        var pier=new System.Collections.Generic.Dictionary<string,object>{{"portId",0}};
+        Assert(admin.AwaitingAdminDirectLanding&&!admin.AdminDirectTeleportPending&&
+            Blocked(PanelCall(host,"preview","evacuate",admin.PlayerId,pier),"waitForAdminTeleportFirst"),
+            "native landing ACK no longer grants a second external move before first accepted pose");
         // The native ACK already proves the landing. The first NEW epoch
         // close pose must publish immediately, not become RoutingOnly for 2.5s.
         tx.Sent.Clear();
@@ -199,6 +203,8 @@ internal static partial class Program
         tx.Sent.Clear();Pose(admin,near);
         Assert(admin.HasMirrorPose&&tx.Sent.Any(p=>p.SessionId==93&&p.Msg is PlayerStateMsg pose&&pose.NetId==an&&pose.Pos==near),
             "first close new-epoch pose is published to ordinary observer");
+        Assert(!admin.AwaitingAdminDirectLanding&&!Blocked(PanelCall(host,"preview","evacuate",admin.PlayerId,pier),"waitForAdminTeleportFirst"),
+            "real ordinary new-epoch pose releases the external relocation fence");
         var boat=new VesselRecord{VesselId=Guid.NewGuid(),BoatIndex=1555,PrefabIndex=90,RealPos=near,Rot=Quaternion.identity,Generation=1};
         host.Database.Vessels[boat.VesselId]=boat;host.Database.VesselByBoatIndex[boat.BoatIndex]=boat.VesselId;
         SendModWireMsg(host,91,new PlayerStateMsg{NetId=an,Frame=CoordFrame.Boat,BoatIndex=boat.BoatIndex,Pos=Vector3.zero,Rot=Quaternion.identity,Tick=admin.MirrorPoseTick+1,PoseSequence=admin.LastPlayerPoseSequence+1,PoseEpoch=admin.PlayerPoseEpoch});
