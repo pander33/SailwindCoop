@@ -129,6 +129,7 @@ namespace SailwindCoop.Sync
             public ushort LastBoatIndex;
             public bool WasActive;   // host: was streaming this item last tick (to send a final resting pose)
             public bool HasHostSentPose;
+            public bool HasHostSentSpawn;
             public CoordFrame HostSentFrame;
             public ushort HostSentBoatIndex;
             public Vector3 HostSentPos;
@@ -513,6 +514,7 @@ namespace SailwindCoop.Sync
                     e.ClientFloatProbeTries = 0;
                     e.WasActive = false;
                     e.HasHostSentPose = false;
+                    if (!KnownServerItem(e.InstanceId)) e.HasHostSentSpawn = false;
                     e.HaveLast = false;
                     e.DeferredFarSync = false;
                     e.FarQuietSeconds = 0f;
@@ -520,6 +522,7 @@ namespace SailwindCoop.Sync
                     if (e.Item != null && (e.HolderNetId == 0 || e.HolderNetId == myNetId) &&
                         !IsBeltProjectionPending(e.InstanceId) && !PreserveStoredItemOnPromotion(e))
                     {
+                        ReleaseNativeContainerReplica(e);
                         var irb = SafeItemRigidbody(e.Item);
                         if (ShouldSkipPromotionPhysics(e.Item, irb))
                         {
@@ -555,6 +558,7 @@ namespace SailwindCoop.Sync
                 for (int i = 0; i < _items.Count; i++)
                 {
                     var e = _items[i];
+                    e.HasHostSentSpawn = false;
                     if (e.HeldSample != null) ClearClientHeldPose(e);
                     if (e.InstanceId > 0) _hostIds.Add(e.InstanceId);
                 }
@@ -1605,6 +1609,11 @@ namespace SailwindCoop.Sync
             _byItem.TryGetValue(item, out var entry);
             if (entry != null && ApplyNativeContainerReplica(entry, crate, carrier, membershipChanged: true))
                 return;
+            if (entry != null && entry.NativeContainerReplica && crate <= 0 && carrier < 0)
+            {
+                if (ItemComponents.InStove(item)) entry.NativeContainerReplica = false;
+                else ReleaseNativeContainerReplica(entry);
+            }
             if (!forceRestore && !_hiddenVisuals.ContainsKey(item)) return;
             RestoreHiddenVisualsOnly(item, restoreScale: false);
             if (crate > 0 || carrier >= 0 || ItemComponents.InStove(item)) return;

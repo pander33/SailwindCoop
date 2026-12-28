@@ -29,6 +29,7 @@ internal static partial class Program
         Test("Native coconut must be registered before Eat; stale and duplicate pickups never replace items", () => TestFirstCoconutPickup(tempRoot));
         Test("Native consumption WAL recovers both effects, including an uncheckpointed bottle", () => TestNativeConsumptionCrash(tempRoot));
         Test("Native consumption replay clears the exact stale belt slot for food and a surviving bottle", () => TestNativeConsumeBeltReplay(tempRoot));
+        Test("Native consumption diagnostics report exact WAL/rule refusal reasons and throttle server logs", () => TestNativeConsumptionDiagnostics(tempRoot));
     }
 
     private static readonly ConsumeVitals NativeConsumeBefore = new ConsumeVitals(40, 35, 40, 50, 50, 0);
@@ -120,10 +121,23 @@ internal static partial class Program
             !NativeConsumptionWire.TryRequest(bytes.Take(bytes.Length - 1).ToArray(), out _) &&
             !NativeConsumptionWire.TryRequest(bytes.Concat(new byte[] { 0 }).ToArray(), out _),
             "native input has exact bounded wire length");
-        Assert(NativeConsumptionRules.TrySettle(decoded, actor, bread, out var gone, out var afterMeal) &&
+        Assert(NativeConsumptionRules.TrySettle(decoded, actor, bread, out var gone, out var afterMeal, out string okReason) &&
+            okReason == null &&
             gone.Placement == ItemPlacementKind.Tombstone && gone.ItemRevision == 2 && afterMeal.Food == 67 &&
             afterMeal.Water == 35 && bread.Health == 2 && bread.Placement == ItemPlacementKind.PlayerHand,
             "bread native calories and retirement are planned without side effects");
+        var inCrate = bread.Clone(); inCrate.Placement = ItemPlacementKind.Container; inCrate.ParentItemId = 999u;
+        Assert(!NativeConsumptionRules.TrySettle(decoded, actor, inCrate, out _, out _, out string placeReason) &&
+            placeReason == "not-in-hand(place=Container)",
+            "TrySettle reports exact placement refusal reason");
+        var staleRev = bread.Clone(); staleRev.ItemRevision = 9;
+        Assert(!NativeConsumptionRules.TrySettle(decoded, actor, staleRev, out _, out _, out string revReason) &&
+            revReason == "rev-mismatch(srv=9,req=1)",
+            "TrySettle reports exact revision mismatch reason");
+        var badCook = HeldConsume(10129, 41, actor, 2.5f, 3f);
+        Assert(!NativeConsumptionRules.TrySettle(EatDrink(NativeEatDrinkKind.Eat, 1, 21, 0, 1, badCook), actor, badCook, out _, out _, out string cookReason) &&
+            cookReason == "invalid-cook-amount(2.5)",
+            "TrySettle reports exact invariant cook-amount refusal reason");
         var salted = HeldConsume(10121, 31, actor, 1f, 2f);
         salted.ExtraValues[2] = 1;
         Assert(NativeConsumptionRules.TrySettle(EatDrink(NativeEatDrinkKind.Eat, 1, 21, 0, 2, salted), actor, salted,
@@ -484,5 +498,67 @@ internal static partial class Program
             using var invalid = new WorldServerHost(world, new NullTransport(), new ServerConfig
                 { WorldId = cfg.WorldId, DurableNativeConsumptionV1 = false, UseRealStarterWorld = false });
         });
+    }
+
+    private static void TestNativeConsumptionDiagnostics(string tempRoot)
+    {
+        var cfg = NativeConsumeConfig("native-consume-diagnostics");
+        var identity = IdentityCrypto.GenerateIdentity();
+        var tx = new ModApiSmokeTransport();
+        var logs = new System.Collections.Generic.List<string>();
+        using var host = new WorldServerHost(Path.Combine(tempRoot, cfg.WorldId), tx, cfg);
+        host.LogSink = msg => logs.Add(msg);
+
+        const uint sid = 41, itemId = 10991;
+        var player = host.Database.GetOrCreatePlayer(identity.PlayerId, "Snook\nTest", "");
+        player.SupportPos = WorldServerHost.GoldRockHandInCenter;
+        uint net = AuthenticateModClient(host, tx, sid, identity, "Snook\nTest", null, out bool rejected,
+            gameVersion: "1.0.4", coreFeatures: HelloExtClientFeatures.NativeConsumptionV1);
+        Assert(!rejected && net != 0, "diagnostics client accepted");
+        host.Tick(host.ClockMs + 2000);
+        ulong epoch = host.Database.WorldEpoch;
+        long utc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+        // Direct NativeConsumptionWal.TryCommit refusal reasons.
+        var wal = new NativeConsumptionWal(host.WalTx);
+        var sausage = HeldConsume(itemId, 41, identity.PlayerId, 1f, 3f);
+        host.Database.Items[itemId] = sausage;
+        var req = EatDrink(NativeEatDrinkKind.Eat, epoch, sid, 0, 1, sausage);
+        var wrongEpoch = EatDrink(NativeEatDrinkKind.Eat, epoch + 1, sid, 0, 1, sausage);
+        Assert(!wal.TryCommit(identity.PlayerId, wrongEpoch, sausage, utc, out _, out _, out _, out _, out string rEpoch) &&
+            rEpoch == "epoch-mismatch", "TryCommit reports epoch-mismatch");
+        Assert(!wal.TryCommit(Guid.NewGuid(), req, sausage, utc, out _, out _, out _, out _, out string rPlayer) &&
+            rPlayer == "missing-player", "TryCommit reports missing-player");
+        var detachedClone = sausage.Clone();
+        Assert(!wal.TryCommit(identity.PlayerId, req, detachedClone, utc, out _, out _, out _, out _, out string rInst) &&
+            rInst == "item-instance-changed", "TryCommit reports item-instance-changed");
+        var inCrate = sausage.Clone(); inCrate.Placement = ItemPlacementKind.Container; inCrate.ParentItemId = 777u;
+        host.Database.Items[itemId] = inCrate;
+        Assert(!wal.TryCommit(identity.PlayerId, req, inCrate, utc, out _, out _, out _, out _, out string rPlace) &&
+            rPlace == "not-in-hand(place=Container)", "TryCommit propagates TrySettle placement refusal reason");
+        host.Database.Items[itemId] = sausage;
+        Assert(wal.TryCommit(identity.PlayerId, req, sausage, utc, out _, out _, out _, out _, out string rOk) && rOk == null,
+            "TryCommit succeeds with null refusalReason on valid item");
+        var freshCopy = HeldConsume(itemId, 41, identity.PlayerId, 1f, 3f);
+        host.Database.Items[itemId] = freshCopy;
+        Assert(!wal.TryCommit(identity.PlayerId, req, freshCopy, utc, out _, out _, out _, out _, out string rDup) &&
+            rDup == "duplicate-receipt", "TryCommit reports duplicate-receipt");
+
+        // WorldServerHost refusal logging + throttling + player-name sanitization.
+        logs.Clear();
+        host.Database.Items.Remove(itemId);
+        var missingReq1 = EatDrink(NativeEatDrinkKind.Eat, epoch, sid, 0, 2, sausage);
+        var missingReq2 = EatDrink(NativeEatDrinkKind.Eat, epoch, sid, 0, 3, sausage);
+        SendConsumeOnMock(host, sid, ConsumeIntent(missingReq1));
+        SendConsumeOnMock(host, sid, ConsumeIntent(missingReq2));
+        int missingLogs = logs.Count(l => l.Contains("[Consumption] Refused") && l.Contains("missing-item"));
+        Assert(missingLogs == 1, "repeat identical refusals within 2.5s are throttled to one log line");
+        Assert(logs.Any(l => l.Contains("\"Snook Test\"") && !l.Contains('\n')),
+            "refusal log sanitizes control characters in player name");
+        host.Tick(host.CurrentLogicMsExternal() + 3000);
+        var missingReq3 = EatDrink(NativeEatDrinkKind.Eat, epoch, sid, 0, 4, sausage);
+        SendConsumeOnMock(host, sid, ConsumeIntent(missingReq3));
+        Assert(logs.Count(l => l.Contains("[Consumption] Refused") && l.Contains("missing-item")) == 2,
+            "same refusal logs again after 2.5s throttle window expires");
     }
 }

@@ -103,6 +103,7 @@ namespace SailwindCoop.Sync
                 else
                 {
                     _localHeld[item] = holder;
+                    ReleaseNativeContainerReplica(entry);
                     entry.NativeContainerReplica = false;
                     if (self)
                     {

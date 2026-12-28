@@ -30,6 +30,23 @@ namespace SailwindCoop.Sync
             boat != 0 && boat != ushort.MaxValue && boat == currentBoat && simulatesBoat &&
             ledger != null && !ledger.TryGet((uint)id, out _);
 
+        // Resolve the outermost enclosing crate so a child's deck-authority boat matches
+        // its parent crate even when the child itself has no currentActualBoat.
+        internal static T ResolveCrateRoot<T>(T item, System.Func<T, int> crateIdOf, System.Func<int, T> lookupById, int maxDepth = 8)
+            where T : class
+        {
+            var current = item;
+            for (int depth = 0; depth < maxDepth && current != null; depth++)
+            {
+                int crateId = crateIdOf(current);
+                if (crateId <= 0) break;
+                var parent = lookupById(crateId);
+                if (parent == null || ReferenceEquals(parent, current)) break;
+                current = parent;
+            }
+            return current;
+        }
+
         internal static void RetainOwnHandTracking<T>(Dictionary<T, uint> hands, uint local, List<T> scratch)
         {
             scratch.Clear();

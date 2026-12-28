@@ -1383,6 +1383,7 @@ namespace SailwindCoop.Sync
                 MoveProxyToItem(item, kinematic: true, Vector3.zero, preserveCollisionMode: true);
                 if (Instance != null && Instance._byItem.TryGetValue(item, out var entry))
                 {
+                    entry.NativeContainerReplica = false;
                     entry.ActiveQuietSeconds = 0f;
                     entry.HostMoving = true;
                     entry.HostMovingUntil = Mathf.Max(entry.HostMovingUntil, Time.time + 0.50f);
@@ -1403,6 +1404,8 @@ namespace SailwindCoop.Sync
                 if (item == null) return;
                 if (ItemComponents.InStove(item)) return;
 
+                bool wasContainerReplica = entry.NativeContainerReplica;
+                entry.NativeContainerReplica = false;
                 bool localHeld = LocalHand(item);
                 bool inBelt = InPersonalInventory(item);
                 bool inCrate = CrateIdOf(item) != 0;
@@ -1422,6 +1425,8 @@ namespace SailwindCoop.Sync
                         if (item.held != null) item.held = null;
                         RestoreInteractableLayer(item);
                     }
+                    if (inCrate || inCargo || (wasContainerReplica && !inBelt))
+                        SetRootCollider(item, true);
                     RestoreHiddenVisualsOnly(item, restoreScale: !inBelt);
                     _puppetAwaitingStart.Remove(item);
                     if (irb != null)
@@ -1456,7 +1461,7 @@ namespace SailwindCoop.Sync
                 bool wasHidden = _hiddenVisuals.ContainsKey(item);
                 bool wasParked = entry.ParkedRemoteHand;
                 entry.ParkedRemoteHand = false;
-                bool wasPuppetOrRemote = wasHidden || wasParked || entry.HolderNetId != 0 ||
+                bool wasPuppetOrRemote = wasHidden || wasParked || wasContainerReplica || entry.HolderNetId != 0 ||
                     (irb != null && !irb.enabled) || item.gameObject.layer == 2 || item.held != null;
                 if (!wasPuppetOrRemote) return;
 

@@ -125,6 +125,9 @@ namespace SailwindCoop.WorldServer
         internal bool SupportsNativeConsumption;
         internal ulong ConsumeOperation;
         internal uint ConsumeSequence, ConsumeRequestSequence;
+        internal long LastConsumeRefusalLogMs;
+        internal uint LastConsumeRefusalItem;
+        internal string LastConsumeRefusalReason;
         internal double SoupBudgetSeconds;
         internal long LastSoupSampleMs;
         internal bool SupportsShelfReservations;

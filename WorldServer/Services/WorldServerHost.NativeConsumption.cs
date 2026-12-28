@@ -167,6 +167,21 @@ namespace SailwindCoop.WorldServer
                 item.ItemRevision = state.Revision;
             }
         }
+        private void LogConsumeRefusal(WorldClientSession session, NativeEatDrinkKind kind, uint itemId, int prefab, string reason, long logicMs)
+        {
+            if (session == null) return;
+            long stamp = Math.Max(1L, logicMs);
+            bool same = session.LastConsumeRefusalItem == itemId &&
+                string.Equals(session.LastConsumeRefusalReason, reason, StringComparison.Ordinal);
+            long minGapMs = same ? 2500L : 500L;
+            if (session.LastConsumeRefusalLogMs > 0 && stamp - session.LastConsumeRefusalLogMs < minGapMs)
+                return;
+            session.LastConsumeRefusalLogMs = stamp;
+            session.LastConsumeRefusalItem = itemId;
+            session.LastConsumeRefusalReason = reason;
+            EmitLog($"[Consumption] Refused {kind} for \"{SanitizeForLog(session.PlayerName)}\" item=#{itemId} (prefab={prefab}): {reason}");
+        }
+
         private bool TryHandleNativeConsumptionEnvelope(WorldClientSession session, byte channel, DeliveryMethod method,
             ArraySegment<byte> wire)
         {
@@ -218,18 +233,29 @@ namespace SailwindCoop.WorldServer
             double soupBudgetAfter = 0d;
             if (request.ObservedOperation < session.ConsumeOperation)
                 return true; // An old reliable retry cannot change a confirmed outcome after cache eviction.
-            if (request.ObservedOperation != session.ConsumeOperation || IsPaused || IsDraining ||
-                (byte)request.Kind > (byte)NativeEatDrinkKind.Drink && !CompleteNativeConsumptionEnabled ||
-                soup && (session.ModFeatures & (ModFeatures.BetterStoves | ModFeatures.VittlesSoup)) != 0 ||
-                !Clusterer.CurrentBubbles.TryGetValue(bubbleId, out var bubble) || !IsPlayingHandScope(session, bubble) ||
-                !bubble.MemberNetIds.Contains(session.NetId) || session.PendingTeleportVesselId != Guid.Empty ||
-                session.PendingTeleportGuardUntilMs > CurrentLogicMs() ||
-                !Database.Items.TryGetValue(request.Item, out var source) || source == null || source.UnpaidPurchase ||
-                !IsItemInBubbleScope(source, bubble) || IsDeckAuthorityPending(itemId: request.Item) ||
-                BlocksNativeLampPlacement(request.Item) || IsManagedCarrierItem((int)request.Item) ||
-                IsManagedConsumablePrefab(session, source.PrefabIndex) || Economy.IsBoundFreightItem(source) ||
-                soup && !TryComputeSoupBudget(session, request.SoupFrames, logicMs, out soupBudgetAfter))
+            ActiveBubble bubble = null;
+            ItemRecord source = null;
+            string preRefusal = null;
+            if (request.ObservedOperation != session.ConsumeOperation) preRefusal = $"op-mismatch(obs={request.ObservedOperation},srv={session.ConsumeOperation})";
+            else if (IsPaused || IsDraining) preRefusal = IsPaused ? "paused" : "draining";
+            else if ((byte)request.Kind > (byte)NativeEatDrinkKind.Drink && !CompleteNativeConsumptionEnabled) preRefusal = "complete-disabled";
+            else if (soup && (session.ModFeatures & (ModFeatures.BetterStoves | ModFeatures.VittlesSoup)) != 0) preRefusal = "modded-soup";
+            else if (!Clusterer.CurrentBubbles.TryGetValue(bubbleId, out bubble) || !IsPlayingHandScope(session, bubble) || !bubble.MemberNetIds.Contains(session.NetId))
+                preRefusal = "bubble-scope";
+            else if (session.PendingTeleportVesselId != Guid.Empty || session.PendingTeleportGuardUntilMs > logicMs) preRefusal = "teleport-guard";
+            else if (!Database.Items.TryGetValue(request.Item, out source) || source == null) preRefusal = "missing-item";
+            else if (source.UnpaidPurchase) preRefusal = "unpaid-purchase";
+            else if (!IsItemInBubbleScope(source, bubble)) preRefusal = $"item-out-of-scope(place={source.Placement})";
+            else if (IsDeckAuthorityPending(itemId: request.Item)) preRefusal = "deck-authority-pending";
+            else if (BlocksNativeLampPlacement(request.Item)) preRefusal = "lamp-placement-blocked";
+            else if (IsManagedCarrierItem((int)request.Item)) preRefusal = "managed-carrier";
+            else if (IsManagedConsumablePrefab(session, source.PrefabIndex)) preRefusal = $"managed-consumable(prefab={source.PrefabIndex})";
+            else if (Economy.IsBoundFreightItem(source)) preRefusal = "bound-freight";
+            else if (soup && !TryComputeSoupBudget(session, request.SoupFrames, logicMs, out soupBudgetAfter)) preRefusal = "soup-budget";
+
+            if (preRefusal != null)
             {
+                LogConsumeRefusal(session, request.Kind, request.Item, source != null ? source.PrefabIndex : -1, preRefusal, logicMs);
                 Reply(NativeConsumptionWire.EncodeResult(request, NativeConsumptionWire.Outcome.Refused));
                 return true;
             }
@@ -240,8 +266,9 @@ namespace SailwindCoop.WorldServer
             try
             {
                 var store = _nativeConsumptionWal ?? (_nativeConsumptionWal = new NativeConsumptionWal(WalTx));
-                if (!store.TryCommit(session.PlayerId, request, source, utc, out operation, out after, out _, out payload))
+                if (!store.TryCommit(session.PlayerId, request, source, utc, out operation, out after, out _, out payload, out string commitRefusal))
                 {
+                    LogConsumeRefusal(session, request.Kind, request.Item, source.PrefabIndex, commitRefusal ?? "commit-refused", logicMs);
                     Reply(NativeConsumptionWire.EncodeResult(request, NativeConsumptionWire.Outcome.Refused));
                     return true;
                 }

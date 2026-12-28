@@ -26,10 +26,18 @@ namespace SailwindCoop.Sync
                     if (!seen.Contains(entry.InstanceId) && CanPublishPassiveSpawn(entry) && !_restoringItems.ContainsKey(entry.InstanceId))
                         waiting.Add(entry);
             }
-            foreach (var entry in waiting)
-                if (IsCurrentItemEntry(entry) && !_tombstones.Contains(entry.InstanceId) && !KnownServerItem(entry.InstanceId) &&
-                    !InPersonalInventory(entry.Item))
-                    TryPublishAuthor(entry);
+            for (int pass = 0; pass < 2; pass++)
+            {
+                foreach (var entry in waiting)
+                {
+                    if (entry?.Item == null) continue;
+                    bool inCrate = CrateIdOf(entry.Item) > 0;
+                    if ((pass == 0) == inCrate) continue;
+                    if (IsCurrentItemEntry(entry) && !_tombstones.Contains(entry.InstanceId) && !KnownServerItem(entry.InstanceId) &&
+                        !InPersonalInventory(entry.Item))
+                        TryPublishAuthor(entry);
+                }
+            }
         }
 
         /// <summary>
@@ -43,15 +51,23 @@ namespace SailwindCoop.Sync
             var seen = new HashSet<int>(_byInstanceId.Keys);
             try { RefreshItems(force: true); }
             catch (Exception e) { Plugin.Logger.LogWarning("[ItemSync] Scan after taking the lead failed: " + e.Message); }
-            foreach (var item in _pendingClientItems.TakeUnanswered(item => item != null &&
+            var unanswered = new List<ShipItem>(_pendingClientItems.TakeUnanswered(item => item != null &&
                 !_pendingBeltWithdrawals.Contains(item) && !InPersonalInventory(item) &&
-                _byItem.TryGetValue(item, out var known) && IsCurrentItemEntry(known) && !_tombstones.Contains(known.InstanceId)))
+                _byItem.TryGetValue(item, out var known) && IsCurrentItemEntry(known) && !_tombstones.Contains(known.InstanceId)));
+            for (int pass = 0; pass < 2; pass++)
             {
-                if (_pendingHeldItem == item) _pendingHeldItem = null;
-                _droppedBeforeBind.Remove(item);
-                if (seen.Contains(_byItem[item].InstanceId)) TryPublishAuthor(_byItem[item]);
-                // This request no longer receives a binding reply after promotion.
-                WalletSync.Instance?.BindTradeItem(item, _byItem[item].InstanceId);
+                foreach (var item in unanswered)
+                {
+                    bool inCrate = CrateIdOf(item) > 0;
+                    if ((pass == 0) == inCrate) continue;
+                    if (_pendingHeldItem == item) _pendingHeldItem = null;
+                    _droppedBeforeBind.Remove(item);
+                    var entry = _byItem[item];
+                    if (seen.Contains(entry.InstanceId) && !TryPublishAuthor(entry))
+                        QueueAuthorSpawnRetry(entry);
+                    // This request no longer receives a binding reply after promotion.
+                    WalletSync.Instance?.BindTradeItem(item, entry.InstanceId);
+                }
             }
         }
     }

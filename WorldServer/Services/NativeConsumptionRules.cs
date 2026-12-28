@@ -100,28 +100,43 @@ namespace SailwindCoop.WorldServer
 
         internal static bool TrySettle(NativeConsumptionWire.Request request, Guid actor, ItemRecord source,
             out ItemRecord item, out ConsumeVitals vitals, byte elixirRoll = 0)
+            => TrySettle(request, actor, source, out item, out vitals, out _, elixirRoll);
+
+        private static bool Fail(out string target, string reason) { target = reason; return false; }
+
+        internal static bool TrySettle(NativeConsumptionWire.Request request, Guid actor, ItemRecord source,
+            out ItemRecord item, out ConsumeVitals vitals, out string refusalReason, byte elixirRoll = 0)
         {
-            item = null; vitals = default;
-            if (source == null || actor == Guid.Empty || source.ItemId != request.Item ||
-                source.ItemRevision != request.Revision || source.ItemRevision == uint.MaxValue ||
-                source.LifecycleRevision == 0 || source.LifecycleRevision == uint.MaxValue ||
-                source.Placement != ItemPlacementKind.PlayerHand || source.HolderPlayerId != actor ||
-                source.Nailed || source.ParentItemId != 0 || source.MissionIndex != -1 || !source.IsSold ||
-                source.NativeSocket != NativeSocketKind.None || source.NativeWall.HasValue ||
-                source.ExtraValues == null || source.ExtraValues.Length < 5 ||
-                source.Health != request.Health || source.Amount != request.Amount ||
-                !Finite(source.Health) || (request.Kind == NativeEatDrinkKind.Elixir ? source.Health != 0f : source.Health <= 0f) ||
-                source.Health > 10000f || !request.Basis.IsValid ||
-                (request.Kind == NativeEatDrinkKind.Elixir && source.PrefabIndex == 98
-                    ? elixirRoll < 1 || elixirRoll > 7 : elixirRoll != 0))
-                return false;
+            item = null; vitals = default; refusalReason = null;
+            if (source == null) return Fail(out refusalReason, "missing-item");
+            if (actor == Guid.Empty) return Fail(out refusalReason, "empty-actor");
+            if (source.ItemId != request.Item) return Fail(out refusalReason, "id-mismatch");
+            if (source.ItemRevision != request.Revision) return Fail(out refusalReason, $"rev-mismatch(srv={source.ItemRevision},req={request.Revision})");
+            if (source.ItemRevision == uint.MaxValue || source.LifecycleRevision == 0 || source.LifecycleRevision == uint.MaxValue) return Fail(out refusalReason, "rev-bounds");
+            if (source.Placement != ItemPlacementKind.PlayerHand) return Fail(out refusalReason, $"not-in-hand(place={source.Placement})");
+            if (source.HolderPlayerId != actor) return Fail(out refusalReason, "holder-mismatch");
+            if (source.Nailed) return Fail(out refusalReason, "nailed");
+            if (source.ParentItemId != 0) return Fail(out refusalReason, $"in-container(parent={source.ParentItemId})");
+            if (source.MissionIndex != -1) return Fail(out refusalReason, $"mission-item({source.MissionIndex})");
+            if (!source.IsSold) return Fail(out refusalReason, "unsold");
+            if (source.NativeSocket != NativeSocketKind.None || source.NativeWall.HasValue) return Fail(out refusalReason, "mounted");
+            if (source.ExtraValues == null || source.ExtraValues.Length < 5) return Fail(out refusalReason, "missing-extras");
+            if (source.Health != request.Health) return Fail(out refusalReason, FormattableString.Invariant($"health-mismatch(srv={source.Health},req={request.Health})"));
+            if (source.Amount != request.Amount) return Fail(out refusalReason, FormattableString.Invariant($"amount-mismatch(srv={source.Amount},req={request.Amount})"));
+            if (!Finite(source.Health) || (request.Kind == NativeEatDrinkKind.Elixir ? source.Health != 0f : source.Health <= 0f) || source.Health > 10000f)
+                return Fail(out refusalReason, FormattableString.Invariant($"invalid-health({source.Health})"));
+            if (!request.Basis.IsValid) return Fail(out refusalReason, "invalid-basis");
+            if (request.Kind == NativeEatDrinkKind.Elixir && source.PrefabIndex == 98 ? elixirRoll < 1 || elixirRoll > 7 : elixirRoll != 0)
+                return Fail(out refusalReason, "invalid-elixir-roll");
 
             var before = request.Basis;
             if ((request.Kind == NativeEatDrinkKind.StrangeMushroom && source.PrefabIndex == 48 ||
                  request.Kind == NativeEatDrinkKind.Eat && source.PrefabIndex != 48) && TryFood(source.PrefabIndex, out var food))
             {
-                if (!Finite(source.Amount) || source.Amount < 0f || source.Amount > 2f ||
-                    !Finite(source.ExtraValues[2]) || !Finite(source.ExtraValues[3])) return false;
+                if (!Finite(source.Amount) || source.Amount < 0f || source.Amount > 2f)
+                    return Fail(out refusalReason, FormattableString.Invariant($"invalid-cook-amount({source.Amount})"));
+                if (!Finite(source.ExtraValues[2]) || !Finite(source.ExtraValues[3]))
+                    return Fail(out refusalReason, "invalid-food-extras");
                 float energy, protein = food.Protein, vitamins = food.Vitamins;
                 if (source.Amount < 1.5f)
                     energy = Lerp(food.Energy * food.RawMultiplier, food.Energy, (source.Amount - .75f) / .25f);
@@ -158,7 +173,7 @@ namespace SailwindCoop.WorldServer
             {
                 item = source.Clone();
                 if (!NativeSoupSlice.Drain(ref item.Health, ref item.Amount, item.ExtraValues,
-                    before, request.SoupFrames, out vitals)) { item = null; return false; }
+                    before, request.SoupFrames, out vitals)) { item = null; return Fail(out refusalReason, "soup-drain-failed"); }
             }
             else if (request.Kind == NativeEatDrinkKind.Drink && IsBottle(source.PrefabIndex) && IsLiquid(source.Amount))
             {
@@ -194,11 +209,19 @@ namespace SailwindCoop.WorldServer
                 item.TombstoneReason = "NativeConsumptionV1";
                 item.LifecycleRevision++;
             }
-            else return false;
+            else
+            {
+                if (request.Kind == NativeEatDrinkKind.Drink && IsBottle(source.PrefabIndex))
+                    return Fail(out refusalReason, FormattableString.Invariant($"invalid-liquid({source.Amount})"));
+                if (request.Kind == NativeEatDrinkKind.Elixir && TryElixir(source.PrefabIndex, out _, out _, out _))
+                    return Fail(out refusalReason, FormattableString.Invariant($"invalid-elixir-amount({source.Amount})"));
+                return Fail(out refusalReason, $"unsupported-kind-prefab(kind={request.Kind},prefab={source.PrefabIndex})");
+            }
 
             item.ItemRevision++;
             item.NativeConsumeRevision = item.ItemRevision;
-            return vitals.IsValid;
+            if (!vitals.IsValid) { item = null; return Fail(out refusalReason, "invalid-result-vitals"); }
+            return true;
         }
 
         internal static float StrangeDose(float cooking) => 69f * Math.Max(0f, Math.Min((cooking - .75f) / .25f, 1f));

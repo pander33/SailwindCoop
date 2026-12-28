@@ -14,6 +14,28 @@ namespace SailwindCoop.Sync
         private static readonly FieldInfo RawFoodMultiplier = AccessTools.Field(typeof(ShipItemFood), "rawEnergyMult");
         internal static bool Ready { get; private set; }
         private static float _nextModdedSoupNotice;
+        private static float _nextConsumeWarnAt;
+        private static int _lastConsumeWarnItem;
+        private static string _lastConsumeWarnReason;
+
+        internal static void ResetDiagnostics()
+        {
+            _nextConsumeWarnAt = 0f;
+            _lastConsumeWarnItem = 0;
+            _lastConsumeWarnReason = null;
+        }
+
+        internal static void LogConsumeWarningThrottled(int itemId, string reason, string message)
+        {
+            float now = Time.realtimeSinceStartup;
+            bool same = itemId == _lastConsumeWarnItem && string.Equals(reason, _lastConsumeWarnReason, StringComparison.Ordinal);
+            if (_nextConsumeWarnAt > 0f && same && now < _nextConsumeWarnAt) return;
+            if (_nextConsumeWarnAt > 0f && !same && now < _nextConsumeWarnAt - 2.5f) return;
+            _lastConsumeWarnItem = itemId;
+            _lastConsumeWarnReason = reason;
+            _nextConsumeWarnAt = now + 3f;
+            Plugin.Logger?.LogWarning(message);
+        }
         internal static bool SoupReady { get; private set; }
         internal static bool SpecialReady { get; private set; }
         internal static readonly MethodInfo PlayDisco = AccessTools.Method(typeof(ShipItemRandomElixir), "PlayTribalDisco", Type.EmptyTypes);
@@ -117,7 +139,11 @@ namespace SailwindCoop.Sync
                     if (!(item is ShipItemFood food) || item.GetType() != typeof(ShipItemFood) ||
                         food.GetEnergyPerBite() != recipe.Energy || food.GetVitamins() != recipe.Vitamins ||
                         food.GetProtein() != recipe.Protein || !Equals(RawFoodMultiplier.GetValue(food), recipe.RawMultiplier))
+                    {
+                        LogConsumeWarningThrottled(saveable.instanceId, "recipe-mismatch",
+                            $"[Consumption] Blocked Eat for prefab={prefab} type={item.GetType().Name}: recipe mismatch.");
                         return false;
+                    }
                     if (PlayerNeeds.instance == null || PlayerNeeds.instance.eatCooldown > 0) return false;
                 }
                 else if (kind == NativeEatDrinkKind.Elixir)
@@ -139,9 +165,23 @@ namespace SailwindCoop.Sync
                     if (item.GetType() != typeof(ShipItemBottle) || !NativeConsumptionRules.IsLiquid(item.amount)) return false;
                 }
                 if (!item.sold || (kind == NativeEatDrinkKind.Elixir ? item.health != 0f : item.health <= 0f) || session.ConsumptionPending(item)) return false;
-                if (ItemSync.Instance?.TryNativeConsumptionIdentity(item, out uint id, out uint revision) != true ||
-                    !session.TryBeginNativeConsumption(item, kind, id, revision))
+                var sync = ItemSync.Instance;
+                uint id = 0, revision = 0;
+                string idReason = "no-sync";
+                if (sync == null || !sync.TryNativeConsumptionIdentity(item, out id, out revision, out idReason))
+                {
+                    string reason = idReason ?? "no-sync";
+                    LogConsumeWarningThrottled(saveable.instanceId, reason,
+                        $"[Consumption] Local {kind} wait for prefab={prefab} id={saveable.instanceId}: {reason}");
                     DedicatedClientSession.NotifyConsumption("Waiting for this item to sync. Try again shortly.");
+                }
+                else if (!session.TryBeginNativeConsumption(item, kind, id, revision, out string beginReason))
+                {
+                    string reason = beginReason ?? "begin-failed";
+                    LogConsumeWarningThrottled((int)id, reason,
+                        $"[Consumption] Local {kind} wait for prefab={prefab} id={id} rev={revision}: {reason}");
+                    DedicatedClientSession.NotifyConsumption("Waiting for this item to sync. Try again shortly.");
+                }
                 return false; // Neither the Unity effect nor ItemOperationCapture is allowed to run.
             }
             catch (Exception ex)
@@ -182,17 +222,26 @@ namespace SailwindCoop.Sync
         }
 
         internal bool TryNativeConsumptionIdentity(ShipItem item, out uint id, out uint revision)
+            => TryNativeConsumptionIdentity(item, out id, out revision, out _);
+
+        internal bool TryNativeConsumptionIdentity(ShipItem item, out uint id, out uint revision, out string reason)
         {
             id = revision = 0;
-            if (item != LocalHeldItem || !_byItem.TryGetValue(item, out var entry) ||
-                entry.InstanceId <= 0 || !IsCurrentItemEntry(entry) || DeckAuthorityHeld(entry) || entry.Gate.Pending ||
-                _localClaimed.Contains(entry.InstanceId) || _tombstones.Contains(entry.InstanceId))
-                return false;
+            reason = null;
+            if (item == null) { reason = "null-item"; return false; }
+            if (item != LocalHeldItem) { reason = "not-local-held"; return false; }
+            if (!_byItem.TryGetValue(item, out var entry)) { reason = "untracked"; return false; }
+            if (entry.InstanceId <= 0) { reason = "no-instance-id"; return false; }
+            if (!IsCurrentItemEntry(entry)) { reason = "stale-entry"; return false; }
+            if (DeckAuthorityHeld(entry)) { reason = "deck-authority-held"; return false; }
+            if (entry.Gate.Pending) { reason = "gate-pending"; return false; }
+            if (_localClaimed.Contains(entry.InstanceId)) { reason = "local-claimed"; return false; }
+            if (_tombstones.Contains(entry.InstanceId)) { reason = "tombstoned"; return false; }
             uint tracked = GetTrackedRevision(entry.InstanceId);
             // Defensive wire bounds only: GetTrackedRevision has a baseline
             // fallback, and fresh native authorship does not always have a
             // prior ledger row. The server still verifies canonical custody.
-            if (!NativeConsumptionWire.IsRequestItemReady((uint)entry.InstanceId, tracked)) return false;
+            if (!NativeConsumptionWire.IsRequestItemReady((uint)entry.InstanceId, tracked)) { reason = $"unready-rev({tracked})"; return false; }
             id = (uint)entry.InstanceId;
             revision = tracked;
             return true;

@@ -245,6 +245,8 @@ namespace SailwindCoop.Sync
 
         private void SendCrateResult(ItemEntry entry, ItemRequestMsg request, uint actor, ItemApplyStatus status)
         {
+            if (status == ItemApplyStatus.Applied && request.CrateId == 0)
+                ReleaseNativeContainerReplica(entry);
             if (request.RequestId != 0 && (entry.AckRequester != actor ||
                 unchecked((int)(request.RequestId - entry.AckRequest)) >= 0))
             {
@@ -548,6 +550,7 @@ namespace SailwindCoop.Sync
             if (ApplyingCrate || !IsConnectedSession || item == null) return;
             RefreshItems(force: false);
             if (!_byItem.TryGetValue(item, out var e)) return;
+            if (CrateIdOf(item) == 0) ReleaseNativeContainerReplica(e);
             bool isMember = SessionGateway.IsBubbleMember();
             if (isMember && !_hostIds.Contains(e.InstanceId)) return;
             long tick = _clock.ServerTick;
@@ -639,11 +642,12 @@ namespace SailwindCoop.Sync
                 RefreshItems(force: false);
                 if (!_byItem.TryGetValue(item, out e)) return;
             }
+            int port = CargoPortOf(item);
+            if (port < 0) ReleaseNativeContainerReplica(e);
             bool isMember = SessionGateway.IsBubbleMember();
             if (isMember && !_hostIds.Contains(e.InstanceId)) return;
             _pendingBootstrapMemberships.Remove(e.InstanceId);
             _pendingCargoRequests.Remove(e.InstanceId);
-            int port = CargoPortOf(item);
             InvalidateAuthoritativeCargoAgeOnLocalMove(e);
             if (port >= 0)
             {
@@ -1445,11 +1449,16 @@ namespace SailwindCoop.Sync
                 }
                 _pendingAuthored.Clear();
                 // Publish even before the world baseline has settled: authors await their host ids.
-                foreach (var entry in _completedAuthors)
+                // Order containers before their contents so CanPlaceInCrate sees the parent first.
+                for (int pass = 0; pass < 2; pass++)
                 {
-                    if (TryPublishAuthor(entry)) continue;
-                    if (_authorSpawnRetries.Count == 0) _authorSpawnRetryAt = Time.unscaledTime + .25f;
-                    _authorSpawnRetries.Add(entry);
+                    foreach (var entry in _completedAuthors)
+                    {
+                        bool inCrate = entry.Item != null && CrateIdOf(entry.Item) > 0;
+                        if ((pass == 0) == inCrate) continue;
+                        if (TryPublishAuthor(entry)) continue;
+                        QueueAuthorSpawnRetry(entry);
+                    }
                 }
             }
             finally
@@ -1458,9 +1467,24 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private void QueueAuthorSpawnRetry(ItemEntry entry)
+        {
+            if (entry == null || entry.Item == null || _authorSpawnRetries.Contains(entry)) return;
+            if (_authorSpawnRetries.Count == 0) _authorSpawnRetryAt = Time.unscaledTime + .25f;
+            _authorSpawnRetries.Add(entry);
+        }
+
         private bool TryPublishAuthor(ItemEntry entry)
         {
-            try { BroadcastSpawn(entry); return true; }
+            try
+            {
+                if (BroadcastSpawn(entry)) return true;
+                if (entry == null || entry.Item == null || _blockedDeckSpawns.ContainsKey(entry.InstanceId) ||
+                    KnownServerItem(entry.InstanceId) || entry.HasHostSentSpawn ||
+                    _destroyingItems.Contains(entry.Item))
+                    return true;
+                return false;
+            }
             catch (Exception e)
             {
                 Plugin.Logger.ReportError("[ItemSync] Author spawn failed, will retry", e, ref _authorSpawnFailures);
@@ -1472,15 +1496,24 @@ namespace SailwindCoop.Sync
         {
             if (_authorSpawnRetries.Count == 0 || Time.unscaledTime < _authorSpawnRetryAt) return;
             _authorSpawnRetryAt = Time.unscaledTime + .25f;
-            int waiting = 0;
-            for (int i = 0; i < _authorSpawnRetries.Count; i++)
+            var remaining = new List<ItemEntry>(_authorSpawnRetries.Count);
+            for (int pass = 0; pass < 2; pass++)
             {
-                var entry = _authorSpawnRetries[i];
-                if (!IsCurrentItemEntry(entry) || !_byItem.TryGetValue(entry.Item, out var current) || current != entry ||
-                    _tombstones.Contains(entry.InstanceId) || TryPublishAuthor(entry)) continue;
-                _authorSpawnRetries[waiting++] = entry;
+                for (int i = 0; i < _authorSpawnRetries.Count; i++)
+                {
+                    var entry = _authorSpawnRetries[i];
+                    if (entry == null || entry.Item == null) continue;
+                    bool inCrate = CrateIdOf(entry.Item) > 0;
+                    if ((pass == 0) == inCrate) continue;
+                    if (!IsCurrentItemEntry(entry) || !_byItem.TryGetValue(entry.Item, out var current) || current != entry ||
+                        _tombstones.Contains(entry.InstanceId) || InPersonalInventory(entry.Item) ||
+                        KnownServerItem(entry.InstanceId) || entry.HasHostSentSpawn ||
+                        _blockedDeckSpawns.ContainsKey(entry.InstanceId) || TryPublishAuthor(entry)) continue;
+                    remaining.Add(entry);
+                }
             }
-            _authorSpawnRetries.RemoveRange(waiting, _authorSpawnRetries.Count - waiting);
+            _authorSpawnRetries.Clear();
+            _authorSpawnRetries.AddRange(remaining);
         }
 
         /// <summary>Host: author the item the client created and publish it in this network poll.</summary>

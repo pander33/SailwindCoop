@@ -152,6 +152,7 @@ namespace SailwindCoop.Sync
             {
                 SetHolder(entry, pending.Actor);
                 _localHeld[entry.Item] = pending.Actor;
+                ReleaseNativeContainerReplica(entry);
                 EnterRemoteHeldVisual(entry.Item, "host cargo out #" + entry.Index);
                 ApplyWirePose(entry.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, Vector3.zero,
                     FoldableState.Capture(entry.Item), entry.Item.health, entry.Item.sold, entry.Item.nailed, held: true);

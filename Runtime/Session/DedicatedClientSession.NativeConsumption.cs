@@ -17,6 +17,9 @@ namespace SailwindCoop.Runtime
         private ShipItem _awaitConsumeItem;
         private float _consumeTimeout;
         private bool _consumeWarned;
+        private float _nextRefusalLogAt;
+        private uint _lastRefusalLogItem;
+        private uint _lastRefusalLogRev;
         private ulong _lastElixirRainbow;
         private ulong _mushroomOperation, _pendingMushroomOperation;
         private float _pendingMushroomAmount;
@@ -28,11 +31,17 @@ namespace SailwindCoop.Runtime
             item != null && item == _awaitConsumeItem && _awaitConsume.Id != Guid.Empty;
 
         internal bool TryBeginNativeConsumption(ShipItem item, NativeEatDrinkKind kind, uint id, uint revision, float[] soupFrames = null)
+            => TryBeginNativeConsumption(item, kind, id, revision, out _, soupFrames);
+
+        internal bool TryBeginNativeConsumption(ShipItem item, NativeEatDrinkKind kind, uint id, uint revision, out string reason, float[] soupFrames = null)
         {
+            reason = null;
             if (!SupportsNativeConsumption || !_joinCommitted || State != DedicatedClientState.Playing ||
-                !GameState.playing || GameState.currentlyLoading || GameState.recovering || _awaitConsume.Id != Guid.Empty ||
-                (kind == NativeEatDrinkKind.StrangeMushroom && _pendingMushroomOperation != 0))
-                return false;
+                !GameState.playing || GameState.currentlyLoading || GameState.recovering)
+            { reason = "not-playing"; return false; }
+            if (_awaitConsume.Id != Guid.Empty) { reason = "awaiting-prior"; return false; }
+            if (kind == NativeEatDrinkKind.StrangeMushroom && _pendingMushroomOperation != 0)
+            { reason = "pending-mushroom"; return false; }
             var basis = new ConsumeVitals(NativeConsumptionRules.NativeRange(PlayerNeeds.food),
                 NativeConsumptionRules.NativeRange(PlayerNeeds.water), NativeConsumptionRules.NativeRange(PlayerNeeds.sleep),
                 NativeConsumptionRules.NativeRange(PlayerNeeds.protein, .01f),
@@ -43,9 +52,9 @@ namespace SailwindCoop.Runtime
             var request = new NativeConsumptionWire.Request(kind, Guid.NewGuid(), WorldEpoch, SessionId, _consumeOperation,
                 _consumeRequestSequence, id, revision, pot != null ? pot.currentEnergy : item.amount,
                 pot != null ? pot.currentWater : item.health, basis, soupFrames);
-            if (!request.IsValid) return false;
+            if (!request.IsValid) { reason = "invalid-request"; return false; }
             var msg = NativeConsumptionWire.Wrap(NativeConsumptionWire.Intent, request.Encode());
-            if (!SendNativeConsumptionEnvelope(msg)) return false;
+            if (!SendNativeConsumptionEnvelope(msg)) { reason = "send-blocked"; return false; }
             _awaitConsume = request;
             _awaitConsumeItem = item;
             _consumeTimeout = Time.realtimeSinceStartup + 6f;
@@ -147,6 +156,15 @@ namespace SailwindCoop.Runtime
             if (outcome == NativeConsumptionWire.Outcome.Refused)
             {
                 if (request.Kind == NativeEatDrinkKind.Soup) ResetSoupFrames();
+                float now = Time.realtimeSinceStartup;
+                if (request.Item != _lastRefusalLogItem || request.Revision != _lastRefusalLogRev || now >= _nextRefusalLogAt)
+                {
+                    _lastRefusalLogItem = request.Item;
+                    _lastRefusalLogRev = request.Revision;
+                    _nextRefusalLogAt = now + 3f;
+                    Plugin.Logger?.LogWarning(FormattableString.Invariant(
+                        $"[Consumption] Server refused {request.Kind} item=#{request.Item} rev={request.Revision} hp={request.Health} amt={request.Amount}"));
+                }
                 NotifyConsumption("The item is not ready to use. Try again once it has synced.");
                 return true;
             }
@@ -297,6 +315,8 @@ namespace SailwindCoop.Runtime
             _pendingMushroomBootstrapMeters = null;
             _consumeOperation = 0; _consumeSequence = _consumeRequestSequence = 0;
             _awaitConsume = default; _awaitConsumeItem = null; _consumeWarned = false;
+            _nextRefusalLogAt = 0f; _lastRefusalLogItem = 0; _lastRefusalLogRev = 0;
+            NativeConsumptionPatches.ResetDiagnostics();
         }
     }
 }

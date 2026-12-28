@@ -34,6 +34,8 @@ namespace SailwindCoop.Sync
             int pickedId = InstanceIdOf(item);
             _pendingBeltProjections.Remove(pickedId);
             _pendingBootstrapMemberships.Remove(pickedId);
+            if (_byItem.TryGetValue(item, out var pickedEntry))
+                ReleaseNativeContainerReplica(pickedEntry);
             if (SessionGateway.IsBubbleLeader())
             {
                 WakeSupportedItems(item);
@@ -912,6 +914,7 @@ namespace SailwindCoop.Sync
                 // только что выданный в руку предмет обратно в carrier/крейт.
                 ApplyCrateMembership(e.Item, msg.CrateId);
                 ApplyCargoMembership(e.Item, msg.CargoPort);
+                ReleaseNativeContainerReplica(e);
             }
             else if (msg.Action == ItemAction.Drop)
             {
@@ -919,6 +922,7 @@ namespace SailwindCoop.Sync
                 SetHolder(e, 0);
                 _localHeld.Remove(e.Item);
                 e.Item.held = null;
+                ReleaseNativeContainerReplica(e);
             }
             else
             {
@@ -1231,7 +1235,10 @@ namespace SailwindCoop.Sync
                 ApplyNativeContainerReplica(e, msg.CrateId, msg.CargoPort, membershipChanged: true);
             if (!stored)
             {
-                e.NativeContainerReplica = false;
+                if (wasContained && msg.InventorySlot < 0 && msg.CrateId == 0 && msg.CargoPort < 0 && !InStove(e))
+                    ReleaseNativeContainerReplica(e);
+                else
+                    e.NativeContainerReplica = false;
                 // Free items use remote visuals; a piece of fuel inside the stove keeps its
                 // native child transform and collider state, just like crate/cart contents.
                 if (locallyBelted) RestoreLocalInventoryVisual(e.Item, inInventory: true);

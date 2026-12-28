@@ -49,6 +49,32 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        // Undo the collider and proxy-collision suppression applied while an item rested
+        // inside a crate or cart replica. Vanilla CrateInventory.WithdrawItem only resets
+        // layer/flags and never re-enables a root collider or Rigidbody.detectCollisions.
+        private void ReleaseNativeContainerReplica(ItemEntry entry)
+        {
+            if (entry == null || !entry.NativeContainerReplica || entry.Item == null) return;
+            var item = entry.Item;
+            if (CrateIdOf(item) != 0 || CargoPortOf(item) >= 0 || InStove(entry)) return;
+            entry.NativeContainerReplica = false;
+            InvalidateLooseCache();
+            uint myNetId = SessionGateway.LocalNetId();
+            bool remoteHeld = entry.HolderNetId != 0 && entry.HolderNetId != myNetId;
+            bool inBelt = entry.InventorySlot >= 0 || InPersonalInventory(item);
+            if (!remoteHeld && !inBelt)
+            {
+                SetRootCollider(item, true);
+                var proxy = item.GetItemRigidbody();
+                if (proxy != null && !entry.PuppetApplied && proxy.enabled && !SessionGateway.IsBubbleMember())
+                {
+                    var body = proxy.GetBody();
+                    if (body != null && !body.detectCollisions)
+                        body.detectCollisions = true;
+                }
+            }
+        }
+
         private bool PreserveStoredItemOnPromotion(ItemEntry entry)
         {
             var item = entry.Item;

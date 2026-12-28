@@ -600,6 +600,76 @@ internal static class DedicatedItemTests
                   Calls("ResetLoadedWorldBaseline", "ClearDeferredBootstrapSpawns") &&
                   Calls("Clear", "ClearDeferredBootstrapSpawns"), "missing bootstrap lifecycle");
         });
+        test("NativeContainerReplica releases root collider and proxy collisions on container exit and pickup", () =>
+        {
+            // Behavioral: crate children inherit their outermost crate's support boat for MayResumeDeckSpawn.
+            var rootCrate = new object();
+            var innerCrate = new object();
+            var sausage = new object();
+            var cycleA = new object();
+            var cycleB = new object();
+            var parentIds = new Dictionary<object, int>
+            {
+                [rootCrate] = 0,
+                [innerCrate] = 100,
+                [sausage] = 200,
+                [cycleA] = 302,
+                [cycleB] = 301,
+            };
+            var byId = new Dictionary<int, object>
+            {
+                [100] = rootCrate,
+                [200] = innerCrate,
+                [301] = cycleA,
+                [302] = cycleB,
+            };
+            var resolved = DedicatedItemPolicy.ResolveCrateRoot(sausage, o => parentIds[o], id => byId.TryGetValue(id, out var p) ? p : null);
+            Check(ReferenceEquals(resolved, rootCrate), "nested crate child must resolve to outermost enclosing crate");
+            var cycleResolved = DedicatedItemPolicy.ResolveCrateRoot(cycleA, o => parentIds[o], id => byId.TryGetValue(id, out var p) ? p : null);
+            Check(cycleResolved != null, "cyclic crate graph must terminate within depth bound");
+            var missingParent = new object();
+            parentIds[missingParent] = 999;
+            Check(ReferenceEquals(DedicatedItemPolicy.ResolveCrateRoot(missingParent, o => parentIds[o], id => byId.TryGetValue(id, out var p) ? p : null), missingParent),
+                "missing parent crate must fall back to the item itself");
+            var ledger = new ClientItemLedger();
+            ushort crateBoat = 7;
+            ushort effectiveBoat = ReferenceEquals(resolved, rootCrate) ? crateBoat : ushort.MaxValue;
+            Check(DedicatedItemPolicy.MayResumeDeckSpawn(ledger, 501, sausage, sausage, crateBoat, effectiveBoat, simulatesBoat: true),
+                "crate child whose parent crate sits on boat B must resume deck spawn once B unlocks");
+            Check(!DedicatedItemPolicy.MayResumeDeckSpawn(ledger, 501, sausage, sausage, crateBoat, ushort.MaxValue, simulatesBoat: true),
+                "raw NoBoat support would silently drop the child without ResolveCrateRoot");
+
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var items = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemSync");
+            bool AnyCalls(string method, string target) => items.Methods.Any(m => m.Name == method && m.HasBody &&
+                m.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == target));
+            Check(AnyCalls("ReleaseNativeContainerReplica", "SetRootCollider") &&
+                  AnyCalls("ReleaseNativeContainerReplica", "set_detectCollisions") &&
+                  AnyCalls("OnLocalCrate", "ReleaseNativeContainerReplica") &&
+                  AnyCalls("OnLocalCargo", "ReleaseNativeContainerReplica") &&
+                  AnyCalls("NotifyPickup", "ReleaseNativeContainerReplica") &&
+                  AnyCalls("SendCrateResult", "ReleaseNativeContainerReplica") &&
+                  AnyCalls("TryApplyItemState", "ReleaseNativeContainerReplica") &&
+                  AnyCalls("PublishCargoRequest", "ReleaseNativeContainerReplica") &&
+                  AnyCalls("ApplyOperationChange", "ReleaseNativeContainerReplica") &&
+                  AnyCalls("ReleaseHandoverDeckItems", "ReleaseNativeContainerReplica") &&
+                  AnyCalls("DetachFromContainersBeforeDestroy", "ReleaseNativeContainerReplica") &&
+                  AnyCalls("FinishBootstrapMembershipVisual", "ReleaseNativeContainerReplica") &&
+                  AnyCalls("OnBubbleAuthorityChanged", "ReleaseNativeContainerReplica") &&
+                  !AnyCalls("TryApplyCrateMembership", "ReleaseNativeContainerReplica") &&
+                  AnyCalls("RestoreTeardownItem", "SetRootCollider"),
+                "withdrawn crate/cart items must release NativeContainerReplica at caller boundaries without breaking TryApplyItemState");
+            Check(AnyCalls("SendCrateBeforeContents", "BroadcastSpawn") &&
+                  AnyCalls("SpawnSupportIndex", "ResolveCrateRoot") &&
+                  AnyCalls("RefreshItems", "QueueAuthorSpawnRetry") &&
+                  AnyCalls("FlushReceivedItems", "QueueAuthorSpawnRetry") &&
+                  AnyCalls("SendManifest", "CrateIdOf") &&
+                  items.Methods.Any(m => m.Name == "SendCrateBeforeContents" && m.HasBody &&
+                      m.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "HasHostSentSpawn")) &&
+                  items.Methods.Any(m => m.Name == "BroadcastSpawn" && m.HasBody &&
+                      m.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "HasHostSentSpawn")),
+                "crate spawn must precede freshly unsealed child spawns, retry failed non-snapshot publishes, and resolve parent support boat");
+        });
     }
 
     private static void Check(bool success, string reason)

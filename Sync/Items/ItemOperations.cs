@@ -652,6 +652,9 @@ namespace SailwindCoop.Sync
             }
             if (change.Has(ItemOperationFields.Cargo) && TryApplyCargoMembership(item, state.CargoPort) != ItemApplyStatus.Applied)
                 throw new InvalidOperationException("Cargo membership was not applied");
+            if ((change.Has(ItemOperationFields.Crate) && state.CrateId == 0) ||
+                (change.Has(ItemOperationFields.Cargo) && state.CargoPort < 0))
+                ReleaseNativeContainerReplica(entry);
         }
 
         private bool CommitSealedCrate(ItemOperationRequestMsg msg, List<ItemStateMsg> changed,

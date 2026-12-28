@@ -355,6 +355,7 @@ namespace SailwindCoop.Sync
                 var item = entry.Item;
                 if (item == null || item.currentActualBoat != boat || LocalHand(item) || entry.HolderNetId != 0 ||
                     PreserveStoredItemOnPromotion(entry)) continue;
+                ReleaseNativeContainerReplica(entry);
                 entry.HasHostSentPose = false;
                 var irb = SafeItemRigidbody(item);
                 if (ShouldSkipPromotionPhysics(item, irb)) continue;

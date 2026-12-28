@@ -21,33 +21,44 @@ namespace SailwindCoop.WorldServer
 
         internal bool TryCommit(Guid actor, NativeConsumptionWire.Request request, ItemRecord source,
             long utcMs, out ulong operation, out ItemRecord after, out ConsumeVitals needs, out byte[] reply)
+            => TryCommit(actor, request, source, utcMs, out operation, out after, out needs, out reply, out _);
+
+        private static bool Fail(out string target, string reason) { target = reason; return false; }
+
+        internal bool TryCommit(Guid actor, NativeConsumptionWire.Request request, ItemRecord source,
+            long utcMs, out ulong operation, out ItemRecord after, out ConsumeVitals needs, out byte[] reply,
+            out string refusalReason)
         {
-            operation = 0; after = null; needs = default; reply = null;
+            operation = 0; after = null; needs = default; reply = null; refusalReason = null;
             lock (_tx.SyncRoot)
             {
                 var db = _tx.Database;
-                if (!db.RequiresNativeConsumption || (byte)request.Kind > 2 && !db.RequiresCompleteNativeConsumption || db.WorldEpoch != request.Epoch || utcMs <= 0 ||
-                    !_tx.Database.Players.TryGetValue(actor, out var player) ||
-                    _tx.Wal?.CanWriteDurableFeature(DurableWorldFeatures.NativeConsumptionV1) != true ||
-                    !_tx.Database.Items.TryGetValue(request.Item, out var current) || !ReferenceEquals(current, source) ||
-                    _tx.Receipts.TryGet(actor, request.Id, utcMs, out _))
-                    return false;
+                if (!db.RequiresNativeConsumption) return Fail(out refusalReason, "native-consumption-disabled");
+                if ((byte)request.Kind > 2 && !db.RequiresCompleteNativeConsumption) return Fail(out refusalReason, "complete-consumption-disabled");
+                if (db.WorldEpoch != request.Epoch) return Fail(out refusalReason, "epoch-mismatch");
+                if (utcMs <= 0) return Fail(out refusalReason, "invalid-utc");
+                if (!_tx.Database.Players.TryGetValue(actor, out var player)) return Fail(out refusalReason, "missing-player");
+                if (_tx.Wal?.CanWriteDurableFeature(DurableWorldFeatures.NativeConsumptionV1) != true) return Fail(out refusalReason, "wal-feature-missing");
+                if (!_tx.Database.Items.TryGetValue(request.Item, out var current) || !ReferenceEquals(current, source)) return Fail(out refusalReason, "item-instance-changed");
+                if (_tx.Receipts.TryGet(actor, request.Id, utcMs, out _)) return Fail(out refusalReason, "duplicate-receipt");
                 byte roll = request.Kind == NativeEatDrinkKind.Elixir && source.PrefabIndex == 98 ? _chooseElixirRoll() : (byte)0;
-                if (!NativeConsumptionRules.TrySettle(request, actor, source, out var item, out var vitals, roll))
+                if (!NativeConsumptionRules.TrySettle(request, actor, source, out var item, out var vitals, out refusalReason, roll))
                     return false;
 
                 ulong nextOp = checked(Math.Max(_tx.Wal.LastOperationId, db.LastOperationId) + 1);
                 float scheduled = db.RequiresMushroomDelivery && request.Kind == NativeEatDrinkKind.StrangeMushroom
                     ? NativeConsumptionRules.StrangeDose(source.Amount) : 0f;
-                if (scheduled > 0 && !_tx.Wal.CanWriteDurableFeature(DurableWorldFeatures.StrangeMushroomDeliveryV1)) return false;
+                if (scheduled > 0 && !_tx.Wal.CanWriteDurableFeature(DurableWorldFeatures.StrangeMushroomDeliveryV1))
+                    return Fail(out refusalReason, "mushroom-wal-feature-missing");
                 var priorDose = scheduled > 0 ? db.GetRecoverableMushroom(actor, utcMs) : default;
-                if (priorDose.Remaining + scheduled > NativeMushroomDose.MaxQueued) return false;
+                if (priorDose.Remaining + scheduled > NativeMushroomDose.MaxQueued)
+                    return Fail(out refusalReason, "mushroom-max-queued");
                 NativeMushroomDose newDose = scheduled > 0 ? NativeMushroomDose.Schedule(priorDose, nextOp, utcMs, scheduled) : default;
                 byte[] original = request.Encode();
                 float green = newDose.IsActive ? NativeConsumptionRules.NativeRange(player.TobaccoGreen) : 0f;
                 float black = newDose.IsActive ? NativeConsumptionRules.NativeRange(player.TobaccoBlack) : 0f;
                 byte[] facts = Facts(original, source, roll, newDose.IsActive, priorDose, green, black);
-                if (facts.Length > MaxFactsBytes) return false;
+                if (facts.Length > MaxFactsBytes) return Fail(out refusalReason, "facts-too-large");
                 item.LastTickUtcMs = utcMs;
                 byte[] payload = Applied(request, item, vitals, nextOp, roll, newDose, priorDose);
                 _tx.CommitAndReceiptLocked(OpKind, actor, request.Id, utcMs, facts, Receipt(original, payload),

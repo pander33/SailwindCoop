@@ -52,52 +52,95 @@ namespace SailwindCoop.Sync
                 Time.unscaledTime < _nextDeckSpawnRetry || !_baselineReady || GameState.currentlyLoading || !GameState.playing) return;
             _nextDeckSpawnRetry = Time.unscaledTime + .25f;
             var ledger = Runtime.CoopBehaviour.Instance?.Dedicated?.ItemLedger;
-            foreach (var pair in new List<KeyValuePair<int, BlockedDeckSpawn>>(_blockedDeckSpawns))
+            var snapshot = new List<KeyValuePair<int, BlockedDeckSpawn>>(_blockedDeckSpawns);
+            for (int pass = 0; pass < 2; pass++)
             {
-                ushort boat = pair.Value.Boat;
-                if (DeckSpawnPending(boat)) continue;
-                if (!_byInstanceId.TryGetValue(pair.Key, out var entry) || !IsCurrentItemEntry(entry) ||
-                    _tombstones.Contains(pair.Key) || _seededServerRevisions.ContainsKey(pair.Key) ||
-                    InPersonalInventory(entry.Item) ||
-                    pair.Value.Vessel != SpawnVessel(boat) ||
-                    !DedicatedItemPolicy.MayResumeDeckSpawn(ledger, pair.Key, pair.Value.Item, entry.Item, boat,
-                        SpawnSupportIndex(entry.Item), SessionGateway.SimulatesBoat(boat)))
+                foreach (var pair in snapshot)
                 {
-                    _blockedDeckSpawns.Remove(pair.Key);
-                    continue;
+                    if (!_blockedDeckSpawns.ContainsKey(pair.Key)) continue;
+                    ushort boat = pair.Value.Boat;
+                    if (DeckSpawnPending(boat)) continue;
+                    if (!_byInstanceId.TryGetValue(pair.Key, out var entry) || !IsCurrentItemEntry(entry) ||
+                        _tombstones.Contains(pair.Key) || _seededServerRevisions.ContainsKey(pair.Key) ||
+                        InPersonalInventory(entry.Item) ||
+                        pair.Value.Vessel != SpawnVessel(boat) ||
+                        !DedicatedItemPolicy.MayResumeDeckSpawn(ledger, pair.Key, pair.Value.Item, entry.Item, boat,
+                            SpawnSupportIndex(entry.Item), SessionGateway.SimulatesBoat(boat)))
+                    {
+                        _blockedDeckSpawns.Remove(pair.Key);
+                        continue;
+                    }
+                    bool inCrate = CrateIdOf(entry.Item) > 0;
+                    if ((pass == 0) == inCrate) continue;
+                    if (entry.HasHostSentSpawn && !KnownServerItem(entry.InstanceId))
+                    {
+                        _blockedDeckSpawns.Remove(pair.Key);
+                        continue;
+                    }
+                    // Rebuild the pose and attribution after the cut. Never replay a stale packet.
+                    if (CanPublishPassiveSpawn(entry)) TryPublishAuthor(entry);
                 }
-                // Rebuild the pose and attribution after the cut. Never replay a stale packet.
-                if (CanPublishPassiveSpawn(entry)) TryPublishAuthor(entry);
             }
         }
 
         private ushort SpawnSupportIndex(ShipItem item)
         {
-            var boat = LocalHand(item) ? LocalPlayerBoat() : ItemSupportBoat(item);
+            if (item == null) return BoatLocator.NoBoat;
+            if (LocalHand(item))
+            {
+                var handBoat = LocalPlayerBoat();
+                return handBoat != null ? BoatLocator.IndexOf(handBoat) : BoatLocator.NoBoat;
+            }
+            var effective = DedicatedItemPolicy.ResolveCrateRoot(item, CrateIdOf,
+                id => _byInstanceId.TryGetValue(id, out var parent) ? parent.Item : null);
+            var boat = LocalHand(effective) ? LocalPlayerBoat() : ItemSupportBoat(effective);
             return boat != null ? BoatLocator.IndexOf(boat) : BoatLocator.NoBoat;
         }
 
+        private int _crateSpawnDepth;
+
         // A crate's amount otherwise follows on a later background pass, unreliably at first. A leader
         // who left in between had handed over the contents and a crate still full of them.
-        private void SendCrateBeforeContents(int crateId)
+        private bool SendCrateBeforeContents(int crateId, out ushort blockedBoat)
         {
-            if (!_byInstanceId.TryGetValue(crateId, out var crate) || crate.Item == null) return;
+            blockedBoat = 0;
+            if (_crateSpawnDepth >= 8 || !_byInstanceId.TryGetValue(crateId, out var crate) || crate.Item == null)
+                return false;
+            if (!crate.HasHostSentSpawn && !KnownServerItem(crateId))
+            {
+                if (!CanPublishPassiveSpawn(crate) || _restoringItems.ContainsKey(crateId))
+                    return false;
+                _crateSpawnDepth++;
+                bool sent;
+                try { sent = BroadcastSpawn(crate); }
+                finally { _crateSpawnDepth--; }
+                if (!sent)
+                {
+                    if (_blockedDeckSpawns.TryGetValue(crateId, out var parentBlocked))
+                        blockedBoat = parentBlocked.Boat;
+                    return false;
+                }
+                crate.SentRevision = crate.Revision;
+                crate.SemanticActive = false;
+                return true;
+            }
             var state = BuildState(crate, _clock.ServerTick);
-            if (crate.Revision == crate.SentRevision && !crate.SemanticActive) return;
+            if (crate.Revision == crate.SentRevision && !crate.SemanticActive) return true;
             crate.SentRevision = crate.Revision;
             crate.SemanticActive = false;
             RecordHostSentPose(crate, state, clearDeferredFar: true);
             SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            return true;
         }
 
-        private void BroadcastSpawn(ItemEntry e, LiteNetLib.NetPeer peer = null, bool snapshot = false)
+        private bool BroadcastSpawn(ItemEntry e, LiteNetLib.NetPeer peer = null, bool snapshot = false)
         {
             if (e == null || e.Item == null || _operationApplying || e.Item == _authoringItem ||
-                _pendingAuthored.ContainsKey(e.Item) || _destroyingItems.Contains(e.Item)) return;
-            if (snapshot && _blockedDeckSpawns.ContainsKey(e.InstanceId)) return;
+                _pendingAuthored.ContainsKey(e.Item) || _destroyingItems.Contains(e.Item)) return false;
+            if (snapshot && _blockedDeckSpawns.ContainsKey(e.InstanceId)) return false;
             // An unloaded island can remain absent for hours. Don't requeue the
             // entire manifest every frame because one placement is unresolved.
-            if (PlacementPending(e) || IsBeltProjectionPending(e.InstanceId)) return;
+            if (PlacementPending(e) || IsBeltProjectionPending(e.InstanceId)) return false;
             if (!snapshot && peer == null && SessionGateway.IsDedicatedActive && SessionGateway.IsBubbleLeader())
             {
                 ushort boat = SpawnSupportIndex(e.Item);
@@ -107,18 +150,27 @@ namespace SailwindCoop.Sync
                         _blockedDeckSpawns[e.InstanceId] = new BlockedDeckSpawn
                             { Item = e.Item, Boat = boat, Vessel = SpawnVessel(boat) };
                     QueueDeferredManifest();
-                    return;
+                    return false;
                 }
             }
             if (DeckAuthorityHeld(e))
             {
                 QueueDeferredManifest();
-                return;
+                return false;
             }
             var state = BuildState(e, _clock.ServerTick);
-            if (!snapshot && peer == null && state.CrateId > 0 && !KnownServerItem(e.InstanceId) &&
-                SessionGateway.IsBubbleLeader())
-                SendCrateBeforeContents(state.CrateId);
+            if (!snapshot && peer == null && state.CrateId > 0 && state.CrateId != e.InstanceId &&
+                !KnownServerItem(e.InstanceId) && SessionGateway.IsBubbleLeader())
+            {
+                if (!SendCrateBeforeContents(state.CrateId, out ushort parentBlockedBoat))
+                {
+                    if (parentBlockedBoat != 0)
+                        _blockedDeckSpawns[e.InstanceId] = new BlockedDeckSpawn
+                            { Item = e.Item, Boat = parentBlockedBoat, Vessel = SpawnVessel(parentBlockedBoat) };
+                    QueueDeferredManifest();
+                    return false;
+                }
+            }
             CoordFrame frame = state.Frame; ushort boatIndex = state.BoatIndex;
             Vector3 pos = state.Pos, vel = state.Vel; Quaternion rot = state.Rot;
             Guid nativeFreight = MissionSync.Instance?.FreightFor(e.Item) ?? Guid.Empty;
@@ -158,13 +210,18 @@ namespace SailwindCoop.Sync
             if (freightId != Guid.Empty)
             {
                 if (!SessionGateway.IsGameplayConnected() ||
-                    Runtime.CoopBehaviour.Instance.Dedicated.TrySendBoundFreightSpawn(msg) != true) return;
+                    Runtime.CoopBehaviour.Instance.Dedicated.TrySendBoundFreightSpawn(msg) != true) return false;
                 MissionSync.Instance.MarkFreightSent(e.Item);
             }
             else SessionGateway.Send(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
-            if (!snapshot && peer == null) _blockedDeckSpawns.Remove(e.InstanceId);
+            if (!snapshot && peer == null)
+            {
+                e.HasHostSentSpawn = true;
+                _blockedDeckSpawns.Remove(e.InstanceId);
+            }
             if (peer == null || !e.HasHostSentPose || (!e.WasActive && e.HostSentFrame != state.Frame))
                 RecordHostSentPose(e, state, clearDeferredFar: peer == null);
+            return true;
         }
 
         private void BroadcastDespawn(ItemEntry e)
@@ -783,7 +840,14 @@ namespace SailwindCoop.Sync
                             var childIrb = child.GetItemRigidbody();
                             if (selfCrateReady && childIrb?.GetBody() != null)
                             {
-                                try { selfInv.WithdrawItem(child); continue; } catch { }
+                                try
+                                {
+                                    selfInv.WithdrawItem(child);
+                                    if (_byItem.TryGetValue(child, out var childEntry)) ReleaseNativeContainerReplica(childEntry);
+                                    else SetRootCollider(child, true);
+                                    continue;
+                                }
+                                catch { }
                             }
                             selfInv.containedItems.Remove(child);
                             var childSv = child.GetComponent<SaveablePrefab>();
@@ -799,6 +863,8 @@ namespace SailwindCoop.Sync
                             child.gameObject.layer = 2;
                             foreach (var t in child.GetComponentsInChildren<Transform>(true))
                                 if (t != null) t.gameObject.layer = 2;
+                            if (_byItem.TryGetValue(child, out var fallbackChildEntry)) ReleaseNativeContainerReplica(fallbackChildEntry);
+                            else SetRootCollider(child, true);
                         }
                     }
                 }
@@ -1185,14 +1251,28 @@ namespace SailwindCoop.Sync
             }
 
             // Host: items that appeared after load (caught fish, cooked food, crate contents) -> spawn.
-            foreach (var e in newlyAdded)
+            // Publish containers before items inside them so the server's CanPlaceInCrate
+            // never rejects a freshly unsealed item arriving ahead of its parent crate.
+            for (int pass = 0; pass < 2; pass++)
             {
-                if (e.Item != null && e.HolderNetId == 0 && !LocalHand(e.Item) && e.Item.currentActualBoat == null)
-                    e.HostMovingUntil = Mathf.Max(e.HostMovingUntil, Time.time + 0.75f);
-                // Cached replicas may need advertising to peers, but their old
-                // pose must never overwrite a server-owned row as a new spawn.
-                if (CanPublishPassiveSpawn(e) && !_restoringItems.ContainsKey(e.InstanceId))
-                    BroadcastSpawn(e, snapshot: KnownServerItem(e.InstanceId));
+                foreach (var e in newlyAdded)
+                {
+                    bool inCrate = e.Item != null && CrateIdOf(e.Item) > 0;
+                    if ((pass == 0) == inCrate) continue;
+                    bool known = KnownServerItem(e.InstanceId);
+                    if (!known && e.HasHostSentSpawn) continue;
+                    if (e.Item != null && e.HolderNetId == 0 && !LocalHand(e.Item) && e.Item.currentActualBoat == null)
+                        e.HostMovingUntil = Mathf.Max(e.HostMovingUntil, Time.time + 0.75f);
+                    // Cached replicas may need advertising to peers, but their old
+                    // pose must never overwrite a server-owned row as a new spawn.
+                    if (CanPublishPassiveSpawn(e) && !_restoringItems.ContainsKey(e.InstanceId))
+                    {
+                        if (!BroadcastSpawn(e, snapshot: known) && !known && !e.HasHostSentSpawn &&
+                            !_blockedDeckSpawns.ContainsKey(e.InstanceId) &&
+                            !PlacementPending(e) && !IsBeltProjectionPending(e.InstanceId))
+                            QueueAuthorSpawnRetry(e);
+                    }
+                }
             }
         }
 
@@ -1611,12 +1691,17 @@ namespace SailwindCoop.Sync
                 return;
             }
             int n = 0;
-            foreach (var e in _items)
+            for (int pass = 0; pass < 2; pass++)
             {
-                if (e.Item == null || e.ParkedRemoteHand || e.InventorySlot >= 0 || InPersonalInventory(e.Item) || !ShouldReplicate(e.Item)) continue;
-                if (!CanPublishPassiveSpawn(e)) continue;
-                BroadcastSpawn(e, peer, snapshot: true);
-                n++;
+                foreach (var e in _items)
+                {
+                    if (e.Item == null || e.ParkedRemoteHand || e.InventorySlot >= 0 || InPersonalInventory(e.Item) || !ShouldReplicate(e.Item)) continue;
+                    bool inCrate = CrateIdOf(e.Item) > 0;
+                    if ((pass == 0) == inCrate) continue;
+                    if (!CanPublishPassiveSpawn(e)) continue;
+                    BroadcastSpawn(e, peer, snapshot: true);
+                    n++;
+                }
             }
             int tombstonesSent = 0;
             foreach (int deadId in _tombstones)

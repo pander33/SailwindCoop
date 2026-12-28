@@ -18,8 +18,17 @@ namespace SailwindCoop.Runtime
         internal void QueueSoupFrame(ShipItemSoup pot)
         {
             if (!SupportsCompleteNativeConsumption || !_joinCommitted || State != DedicatedClientState.Playing ||
-                !GameState.playing || GameState.currentlyLoading || GameState.recovering ||
-                ItemSync.Instance?.TryNativeConsumptionIdentity(pot, out _, out _) != true) return;
+                !GameState.playing || GameState.currentlyLoading || GameState.recovering) return;
+            var sync = ItemSync.Instance;
+            string idReason = "no-sync";
+            if (sync == null || !sync.TryNativeConsumptionIdentity(pot, out _, out _, out idReason))
+            {
+                string reason = idReason ?? "no-sync";
+                int rawId = pot != null && pot.GetComponent<SaveablePrefab>() is SaveablePrefab sp ? sp.instanceId : 0;
+                NativeConsumptionPatches.LogConsumeWarningThrottled(rawId, reason,
+                    $"[Consumption] Local Soup wait id={rawId}: {reason}");
+                return;
+            }
             if (_soupPot != pot) { ResetSoupFrames(); _soupPot = pot; }
             if (_soupFrame == Time.frameCount) return;
             _soupFrame = Time.frameCount;
@@ -29,14 +38,30 @@ namespace SailwindCoop.Runtime
         private void FlushSoupFrames()
         {
             if (!_soupFrames.HasFrames || _awaitConsume.Id != Guid.Empty) return;
-            if (!SupportsCompleteNativeConsumption || _soupPot == null || _soupPot.currentWater <= 0 ||
-                ItemSync.Instance?.TryNativeConsumptionIdentity(_soupPot, out uint id, out uint revision) != true)
+            if (!SupportsCompleteNativeConsumption || _soupPot == null || _soupPot.currentWater <= 0)
             { ResetSoupFrames(); return; }
+            var sync = ItemSync.Instance;
+            string idReason = "no-sync";
+            if (sync == null || !sync.TryNativeConsumptionIdentity(_soupPot, out uint id, out uint revision, out idReason))
+            {
+                string reason = idReason ?? "no-sync";
+                int rawId = _soupPot.GetComponent<SaveablePrefab>() is SaveablePrefab sp ? sp.instanceId : 0;
+                NativeConsumptionPatches.LogConsumeWarningThrottled(rawId, reason,
+                    $"[Consumption] Local Soup flush wait id={rawId}: {reason}");
+                ResetSoupFrames();
+                return;
+            }
             if (!_soupFrames.ShouldFlush(inputContinues: Time.frameCount - _soupFrame <= 1)) return;
             float[] frames = _soupFrames.Peek();
-            if (TryBeginNativeConsumption(_soupPot, NativeEatDrinkKind.Soup, id, revision, frames))
+            if (TryBeginNativeConsumption(_soupPot, NativeEatDrinkKind.Soup, id, revision, out string beginReason, frames))
                 _soupFrames.Remove(frames.Length);
-            else ResetSoupFrames();
+            else
+            {
+                string reason = beginReason ?? "begin-failed";
+                NativeConsumptionPatches.LogConsumeWarningThrottled((int)id, reason,
+                    $"[Consumption] Local Soup begin wait id={id} rev={revision}: {reason}");
+                ResetSoupFrames();
+            }
         }
     }
 }
