@@ -25,7 +25,7 @@ namespace SailwindCoop.Sync
                 Prefab = index,
                 SavedId = saveable.prefabIndex,
                 Component = item.GetType().Name,
-                Name = string.IsNullOrEmpty(item.name) ? prefab.name : item.name,
+                Name = Clean(string.IsNullOrEmpty(item.name) ? prefab.name : item.name),
                 Category = item.category.ToString(),
                 Health = item.health,
                 Amount = item.amount,
@@ -62,6 +62,9 @@ namespace SailwindCoop.Sync
             }
             return result;
         }
+
+        // The exported catalog is tab-separated, so both sides compare names without tabs and line breaks.
+        private static string Clean(string text) => text.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ').Trim();
 
         private static bool AnyExtra(params float[] values)
         {

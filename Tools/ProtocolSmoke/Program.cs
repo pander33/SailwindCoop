@@ -733,10 +733,11 @@ namespace ProtocolSmoke
             var failures = new List<string>();
             NativeWaterProjectionTests.Run(failures);
             DeckChartEditRetryTests.Run(failures);
+            ItemTemplateWireTests.Run(failures);
             NativeShelfCheckoutWireTests.Run(failures);
             TestWalletTradeWire(failures);
             int wireVersion = Protocol.Version;
-            if (wireVersion != 154) failures.Add("the WorldServer protocol is 154");
+            if (wireVersion != 155) failures.Add("the WorldServer protocol is 155");
             TestDeckFenceAndAnchorWire(failures);
             TestLegacyCharacterWire(failures);
             TestAdminQuarantineProjection(failures);

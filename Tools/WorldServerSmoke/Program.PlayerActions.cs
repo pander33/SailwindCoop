@@ -284,4 +284,65 @@ internal static partial class Program
         Assert(!Build(new System.Collections.Generic.Dictionary<int, ItemTemplate> { [301] = medium }, content).Single(r => r.Key == "vanilla:item-301").CanSpawn,
             "a slot of a content pack is not given as the vanilla item");
     }
+
+    private static ItemTemplate ModItem(int prefab, float health = 1f, float amount = 2f, string name = "Mod lamp")
+        => new ItemTemplate { Prefab = prefab, SavedId = prefab, Component = "ShipItemMod", Name = name, Health = health, Amount = amount, Footprint = 0.4f };
+
+    private static WorldClientSession JoinPlaying(WorldServerHost host, ModApiSmokeTransport transport, uint sid, string name, out PlayerRecord player)
+    {
+        var identity = IdentityCrypto.GenerateIdentity();
+        uint net = AuthenticateModClient(host, transport, sid, identity, name, Array.Empty<ModRegistrationRecord>(), out bool rejected);
+        Assert(!rejected, name + " joined");
+        player = host.Database.Players[identity.PlayerId];
+        player.HasCompletedInitialSpawn = true;
+        return host.Sessions.ByNetId[net];
+    }
+
+    private static void SendItemPart(WorldServerHost host, uint sid, byte[] part,
+        byte channel = PeerExt.InteractiveChannel, LiteNetLib.DeliveryMethod method = LiteNetLib.DeliveryMethod.ReliableOrdered)
+    {
+        var writer = new LiteNetLib.Utils.NetDataWriter();
+        new WorldAdminEnvelopeMsg { SubType = ItemTemplateWire.Subtype, Payload = part }.Serialize(writer);
+        byte[] bytes = writer.CopyData();
+        host.OnPacketReceived(sid, channel, method, MsgType.WorldAdminEnvelope, new ArraySegment<byte>(bytes));
+    }
+
+    private static void TestItemTemplateReport(string tempRoot)
+    {
+        var cfg = new ServerConfig { WorldId = "player-card-report", Port = 0, DurableCommandWorld = true, UseRealStarterWorld = false };
+        var transport = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(tempRoot, cfg.WorldId), transport, cfg);
+        var session = JoinPlaying(host, transport, 71, "Ivan", out _);
+        var parts = ItemTemplateWire.Encode(Enumerable.Range(20000, 130).Select(i => ModItem(i)).ToList());
+        Assert(parts.Count == 3 && session.ItemTemplates == null, "nothing is known before the report");
+
+        SendItemPart(host, 71, parts[0]); SendItemPart(host, 71, parts[1]);
+        Assert(session.ItemTemplates == null, "an incomplete report is not used");
+        SendItemPart(host, 71, parts[2]);
+        Assert(session.ItemTemplates.Count == 130 && session.ItemTemplates[20129].Name == "Mod lamp", "the complete report is used");
+
+        SendItemPart(host, 71, parts[0]);
+        Assert(session.ItemTemplates == null, "a new report starts over");
+        SendItemPart(host, 71, parts[2]); SendItemPart(host, 71, parts[1]); SendItemPart(host, 71, parts[2]);
+        Assert(session.ItemTemplates == null, "a skipped part drops the report");
+        SendItemPart(host, 71, parts[0]); SendItemPart(host, 71, parts[1]); SendItemPart(host, 71, (byte[])parts[1].Clone());
+        SendItemPart(host, 71, parts[2]);
+        Assert(session.ItemTemplates == null, "a repeated part drops the report");
+        var repeated = ItemTemplateWire.Encode(Enumerable.Range(20000, 64).Concat(new[] { 20000 }).Select(i => ModItem(i)).ToList());
+        SendItemPart(host, 71, repeated[0]); SendItemPart(host, 71, repeated[1]);
+        Assert(session.ItemTemplates == null, "a prefab repeated in another part drops the report");
+
+        byte[] one = ItemTemplateWire.Encode(new[] { ModItem(20000) })[0];
+        SendItemPart(host, 71, one, PeerExt.MarketChannel);
+        SendItemPart(host, 71, one, PeerExt.InteractiveChannel, LiteNetLib.DeliveryMethod.ReliableUnordered);
+        Assert(session.ItemTemplates == null, "another channel or delivery is ignored");
+        session.Stage = PeerJoinStage.WaitingCatchUpAck;
+        SendItemPart(host, 71, one);
+        Assert(session.ItemTemplates == null, "a report before play is ignored");
+        session.Stage = PeerJoinStage.Playing;
+        SendItemPart(host, 71, one);
+        Assert(session.ItemTemplates.Count == 1, "the next report is accepted");
+        SendItemPart(host, 71, ItemTemplateWire.Encode(Array.Empty<ItemTemplate>())[0]);
+        Assert(session.ItemTemplates.Count == 0, "a player without mod items reports an empty list");
+    }
 }

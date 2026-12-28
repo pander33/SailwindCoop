@@ -29,13 +29,14 @@ namespace SailwindCoop.Runtime
             ResetAdminWeather();
             _workbench?.Reset();
             ResetAdminSupport();
+            ResetItemTemplates();
         }
 
         internal bool SendWorkbenchEnvelope(WorldAdminEnvelopeMsg msg)
         {
             if (!SupportsAdminWorkbenchV1 || !HasPublishedWorldSession || !IsConnected ||
                 _serverPeer?.ConnectionState != ConnectionState.Connected ||
-                (msg==null||msg.SubType!=AdminWorkbenchWire.RequestSubtype&&msg.SubType!=AdminBodyFlightWire.ReleaseRequest) || !CanSendScopedMessage(msg)) return false;
+                (msg==null||msg.SubType!=AdminWorkbenchWire.RequestSubtype&&msg.SubType!=AdminBodyFlightWire.ReleaseRequest&&msg.SubType!=ItemTemplateWire.Subtype) || !CanSendScopedMessage(msg)) return false;
             _serverPeer.Send(Protocol.WriteShared(msg), PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered);
             NetTrafficStats.RecordSend(msg.Type, msg.Payload.Length + 7);
             return true;

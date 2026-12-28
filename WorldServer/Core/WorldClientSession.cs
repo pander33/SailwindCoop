@@ -29,6 +29,9 @@ namespace SailwindCoop.WorldServer
         internal int AdminWorkbenchBudgetCount;
         internal bool AdminSupportReady, AdminSupportHelp;
         internal long NextAdminSupportConsentAt, NextAdminSupportControlAt;
+        // Items of this client that differ from the unmodified game; null until its whole report has arrived.
+        internal Dictionary<int, ItemTemplate> ItemTemplates, PendingItemTemplates;
+        internal int NextItemTemplatePart, ItemTemplateParts;
         internal uint LastScrollPresentationRequest; // per authenticated connection; not a durable item revision
         public uint NetId;
         public Guid PlayerId;
