@@ -201,7 +201,7 @@ namespace SailwindCoop.Runtime
         }
         internal bool IsDirectTeleportLandingCurrent(Vector3 candidate)
         {
-            return !OldBodyGone&&SameBody&&UnityEngine.SceneManagement.SceneManager.GetActiveScene()==_playScene&&
+            return !OldBodyGone&&SameBody&&Body.enabled&&UnityEngine.SceneManagement.SceneManager.GetActiveScene()==_playScene&&
                 CoordSpace.Ready&&(CoordSpace.LocalToReal(Body.transform.position)-candidate).sqrMagnitude<=.01f&&
                 TryDirectTeleportFloor(candidate,out _);
         }

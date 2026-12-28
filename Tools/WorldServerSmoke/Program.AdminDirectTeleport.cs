@@ -121,7 +121,15 @@ internal static partial class Program
         Assert(target.Routing.RealPos==common&&!target.HasMirrorPose,"first arrival committed before pose broadcast");
         SendModWireMsg(host,91,AdminPlayerTeleportWire.Ack(ma.Token,true,common));
         Assert(admin.Routing.RealPos==ap,"second simultaneous landing does not overlap first");
-        Pose(target,common);Pose(target,bp);
+        // A lossy transport may drop every early new-epoch pose. The
+        // bounded fence expires, but a stale previous epoch cannot clear it.
+        target.AdminDirectLandingUntil=0;tx.Sent.Clear();
+        SendModWireMsg(host,94,new PlayerStateMsg{NetId=bn,Frame=CoordFrame.World,Pos=bp,Rot=Quaternion.identity,Tick=target.MirrorPoseTick+1,PoseSequence=target.LastPlayerPoseSequence+1,PoseEpoch=mb.OldPoseEpoch});
+        Assert(target.AwaitingAdminDirectLanding&&target.Routing.RealPos==common&&!tx.Sent.Any(p=>p.Msg is PlayerStateMsg),
+            "expired landing fence still refuses old epoch");
+        Pose(target,bp);
+        Assert(!target.AwaitingAdminDirectLanding&&target.Routing.RealPos==bp&&target.HasMirrorPose&&tx.Sent.Any(p=>p.Msg is PlayerStateMsg pose&&pose.NetId==bn),
+            "first lost snapshots cannot permanently wedge new-epoch player poses");
         var layoutBefore=host.Database.RequiredDurableFeatures;
         var actorRecord=host.Database.Players[admin.PlayerId];
         actorRecord.LastVisitedPort=7;

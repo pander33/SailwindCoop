@@ -29,6 +29,7 @@ namespace SailwindCoop.Runtime
 		private readonly DiceCloseUp closeUp = new DiceCloseUp();
 		public DiceCloseUp CloseUp => closeUp;
 		private bool placing, valid;
+		internal bool BlocksDirectTeleport=>placing||closeUp.Active;
 		private readonly Dictionary<uint, bool> presence = new Dictionary<uint, bool>();
 		private float yaw;
 		private ushort boatIndex;
@@ -62,6 +63,7 @@ namespace SailwindCoop.Runtime
 		/// <summary>Called by the gesture wheel sector "Dice table".</summary>
 		public void BeginPlacement()
 		{
+			if(CoopBehaviour.Instance?.Dedicated?.DirectTeleportPoseBlocked==true)return;
 			// Setting up a table again moves the one the player already has; the host decides the same way.
 			var mine = MyTable();
 			if (mine != null && DiceGame.InProgress((DicePhase) mine.State.Phase))
@@ -132,6 +134,7 @@ namespace SailwindCoop.Runtime
 				if (placing || closeUp.Active) Clear();
 				return false;
 			}
+			if(coop.Dedicated?.DirectTeleportPoseBlocked==true)return true;
 			if (closeUp.Active) return HandleCloseUp(coop);
 			if (GameState.inBed || GameState.sleeping || GameState.inCursorMenu || BoatCamera.on ||
 				pointer.GetHeldItem() != null || Time.timeScale <= 0) return false;

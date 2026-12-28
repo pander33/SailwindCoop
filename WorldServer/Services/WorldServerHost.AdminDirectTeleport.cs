@@ -126,7 +126,7 @@ namespace SailwindCoop.WorldServer
                 // path. Port -1 preserves the original last-visited port.
                 Economy.CommitAdminPlayerEvacuate(p.DurableOperation.ToString("N"),fingerprint,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),s.PlayerId,-1,p.Scene,pos);
                 s.AdvancePlayerPoseEpoch();s.Routing.RealPos=pos;s.AboardBoatIndex=0;s.HasMirrorPose=false;
-                s.AwaitingAdminDirectLanding=true;s.AdminDirectLandingAnchor=pos;
+                s.AwaitingAdminDirectLanding=true;s.AdminDirectLandingAnchor=pos;s.AdminDirectLandingUntil=CurrentLogicMs()+2500;
                 Clusterer.ResetPlayerBubbleAffinity(s.NetId);
                 FinishDirectTeleport(p,AdminWorkbenchCode.Applied,"Direct self relocation committed.",1);
             }catch(Exception){
