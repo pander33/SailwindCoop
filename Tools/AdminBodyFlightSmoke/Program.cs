@@ -93,6 +93,26 @@ internal static class Program
         {
             var types=a.MainModule.Types;var body=types.Single(t=>t.Name=="AdminBodyController");var anchor=types.Single(t=>t.Name=="AdminBodyShoreAnchor");
             var coop=types.Single(t=>t.Name=="CoopBehaviour");var ps=types.Single(t=>t.Name=="PlayerSync");var ui=types.Single(t=>t.Name=="GameMenuUI");
+            var deck=types.Single(t=>t.Name=="BoatTeleport");
+            var deckSurface=M(deck,"TryAdminDeckFloorWitness");var envelope=M(deck,"IsNativeHullPhysicsEnvelope");
+            Check(deckSurface.Body.Instructions.Count(i=>i.Operand is MethodReference r&&r.DeclaringType.Name=="Physics"&&r.Name=="OverlapCapsuleNonAlloc")==2&&
+                deckSurface.Body.Instructions.Count(i=>i.Operand is MethodReference r&&r.Name=="IsNativeHullPhysicsEnvelope")==1&&
+                Calls(deckSurface,"PlayerEmbarkGuard","ProvesAdminDeckPoint"),
+                "both real hull and walk-copy capsule preserved; physical root exemption only once, exact native embark proof");
+            Check(Calls(envelope,"Transform","get_parent")&&Calls(envelope,"Collider","get_attachedRigidbody")&&
+                Calls(envelope,"Physics","GetIgnoreLayerCollision")&&Calls(envelope,"LayerMask","NameToLayer")&&
+                Calls(envelope,"Component","CompareTag")&&envelope.Body.Instructions.Any(i=>i.Operand is TypeReference r&&r.Name=="CapsuleCollider")&&
+                Calls(envelope,"AdminDeckGeometryPolicy","NativePhysicsEnvelope"),
+                "actual direct parent BoatCapsule/Rigidbody/tag/ignored layer only; no child or broad layer exclusion");
+            var fallback=M(deck,"NativeAdminDeckSupport");
+            Check(fallback.Body.Instructions.Count(i=>i.Operand is MethodReference r&&r.Name=="TryAdminDeckFloorWitness")==2&&
+                Calls(fallback,"AdminDeckGeometryPolicy","NativeSupportedDeck")&&Calls(fallback,"Vector3","Dot"),
+                "unavailable wave fallback independently validates target standing and candidate on same native support plane");
+            var client=types.Single(t=>t.Name=="DedicatedClientSession");
+            var deckTick=M(client,"TickAdminDeckTeleport");
+            Check(Calls(deckTick,"SampleHeightHelper","Sample")&&Calls(deckTick,"AdminDeckGeometryPolicy","DryBySample")&&
+                Calls(deckTick,"BoatTeleport","NativeAdminDeckSupport")&&Calls(deckTick,"BoatTeleport","AdminDeckWaterPoint"),
+                "live deck landing checks actual wave result and exact physical floor, never guessed water on no-sample");
             Check(Calls(M(body,"Tick"),"CharacterController","Move"),"collision flight physically moves only the character");
             var free=types.Single(t=>t.Name=="AdminFreeBodyController");
             Check(!M(free,"Teardown").Body.Instructions.Any(i=>i.Operand is FieldReference f&&

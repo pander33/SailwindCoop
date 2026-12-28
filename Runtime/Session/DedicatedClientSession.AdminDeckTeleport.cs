@@ -18,7 +18,7 @@ namespace SailwindCoop.Runtime
         private PlayerClimb _deckClimb;
         private PlayerSwimming _deckSwim;
         private AdminBodyShoreAnchor _deckShore;
-        private bool _deckHeldMotor,_deckHeldClimb,_deckHeldSwim,_deckHeldShore,_deckMoved,_deckAckSent;
+        private bool _deckHeldMotor,_deckHeldClimb,_deckHeldSwim,_deckHeldShore,_deckMoved,_deckAckSent,_deckNativeSupportFallback;
         private Vector3 _deckCandidate,_deckLanding;
         private Quaternion _deckRotation;
         private int _deckCandidateIndex,_deckBodyScene,_deckPlayScene; private float _deckPlacedFixed;
@@ -206,7 +206,7 @@ namespace SailwindCoop.Runtime
                 _deckWater=null;
                 // Keep the captured motor held until authority has returned
                 // the source assignment. An early refusal never thaws movement.
-                CoopBehaviour.Instance?.ShowToast("No proven free dry deck landing.",5f);
+                CoopBehaviour.Instance?.ShowToast("No proven safe native deck landing.",5f);
             }
         }
         private void TickAdminDeckTeleport()
@@ -233,6 +233,19 @@ namespace SailwindCoop.Runtime
                     if(Time.fixedTime<=_deckPlacedFixed)return;
                     if(!InputScopePatches.CanObserveWithoutReleasingHands()||!DeckLanded(d,out _deckLanding,out _deckRotation)||
                         !DeckCandidate(d,_deckLanding,target,out _)){RefuseDeckNative();return;}
+                    if(_deckNativeSupportFallback){
+                        if(OceanRenderer.Instance==null){RefuseDeckNative();return;}
+                        var point=BoatTeleport.AdminDeckWaterPoint(_deckHull,_deckBody,_deckLanding);
+                        if(Vector3.ProjectOnPlane(point-_deckWaterPoint,Vector3.up).sqrMagnitude>.25f){
+                            _deckWater=new SampleHeightHelper();_deckWaterPoint=point;
+                        }
+                        _deckWater.Init(_deckWaterPoint,.2f);
+                        bool sample=_deckWater.Sample(out float wave);
+                        if(sample?!AdminDeckGeometryPolicy.DryBySample(point.y,wave):
+                            !CoopBehaviour.Instance.Teleport.NativeAdminDeckSupport(_deckHull,_deckWalk,_deckBody,_deckLanding,target,sample)){
+                            RefuseDeckNative();return;
+                        }
+                    }
                     _deckAckSent=true;if(!SendDeckAck(true))DeckTeleportUncertain();return;
                 }
                 if(_deckHull.position.sqrMagnitude>AdminDeckTeleportWire.MaxRemoteRange*AdminDeckTeleportWire.MaxRemoteRange){RefuseDeckNative();return;}
@@ -240,25 +253,31 @@ namespace SailwindCoop.Runtime
                     while(_deckCandidateIndex<DeckOffsets.Length){
                         if(DeckCandidate(d,d.Target+DeckOffsets[_deckCandidateIndex++],target,out _deckCandidate)){
                             _deckWater=new SampleHeightHelper();
-                            _deckWaterPoint=_deckHull.TransformPoint(_deckCandidate);_deckCandidateUntil=Time.realtimeSinceStartup+1f;
+                            _deckWaterPoint=BoatTeleport.AdminDeckWaterPoint(_deckHull,_deckBody,_deckCandidate);_deckCandidateUntil=Time.realtimeSinceStartup+1f;
                             _deckWater.Init(_deckWaterPoint,.2f);break;
                         }
                     }
                     if(_deckWater==null){RefuseDeckNative();return;}
                 }
-                if(Time.realtimeSinceStartup>=_deckCandidateUntil||!DeckCandidate(d,_deckCandidate,target,out var corrected)||
+                if(!DeckCandidate(d,_deckCandidate,target,out var corrected)||
                     (corrected-_deckCandidate).sqrMagnitude>.04f||OceanRenderer.Instance==null){_deckWater=null;return;}
-                Vector3 worldNow=_deckHull.TransformPoint(_deckCandidate);
-                if((worldNow-_deckWaterPoint).sqrMagnitude>.25f){
+                Vector3 worldNow=BoatTeleport.AdminDeckWaterPoint(_deckHull,_deckBody,_deckCandidate);
+                if(Vector3.ProjectOnPlane(worldNow-_deckWaterPoint,Vector3.up).sqrMagnitude>.25f){
                     // Motion/shift resamples the same hull-local candidate, not
                     // the next offset. A bounded candidate deadline still wins.
                     _deckWater=new SampleHeightHelper();_deckWaterPoint=worldNow;
-                    _deckWater.Init(_deckWaterPoint,.2f);return;
+                    _deckWater.Init(_deckWaterPoint,.2f);
+                    if(Time.realtimeSinceStartup<_deckCandidateUntil)return;
                 }
                 _deckWater.Init(_deckWaterPoint,.2f);
-                if(!_deckWater.Sample(out float waterY))return;
-                float floorY=_deckHull.TransformPoint(_deckCandidate+_deckBody.center-Vector3.up*(_deckBody.height*.5f)).y;
-                if(float.IsNaN(waterY)||float.IsInfinity(waterY)||floorY<=waterY+.5f){_deckWater=null;return;}
+                bool gotWater=_deckWater.Sample(out float waterY);
+                if(!gotWater&&Time.realtimeSinceStartup<_deckCandidateUntil)return;
+                float floorY=worldNow.y;
+                _deckNativeSupportFallback=!gotWater;
+                if(gotWater?!AdminDeckGeometryPolicy.DryBySample(floorY,waterY):
+                    !CoopBehaviour.Instance.Teleport.NativeAdminDeckSupport(_deckHull,_deckWalk,_deckBody,_deckCandidate,target,gotWater)){
+                    _deckWater=null;_deckNativeSupportFallback=false;return;
+                }
                 _deckMoved=true;_deckPlacedFixed=Time.fixedTime;
                 if(!CoopBehaviour.Instance.Teleport.PlaceAdminDeck(_deckHull,_deckWalk,_deckCandidate,_deckBody)){RefuseDeckNative();return;}
             }catch{RefuseDeckNative();}
@@ -280,7 +299,7 @@ namespace SailwindCoop.Runtime
             try{return ReleaseDeckMotor();}
             catch{return false;}
             finally{
-                _deckProjection=null;_deckMoved=_deckAckSent=false;_deckWater=null;_deckShore=null;
+                _deckProjection=null;_deckMoved=_deckAckSent=_deckNativeSupportFallback=false;_deckWater=null;_deckShore=null;
                 _deckBody=null;_deckMotor=null;_deckClimb=null;_deckSwim=null;_deckHull=_deckWalk=_deckSourceHull=_deckSourceWalk=null;
                 _deckExpectedOperation=_deckExpectedRun=Guid.Empty;_deckExpectUntil=0;
             }
