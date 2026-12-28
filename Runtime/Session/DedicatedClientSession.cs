@@ -1148,7 +1148,9 @@ namespace SailwindCoop.Runtime
                     if (workbench.SubType == AdminWorkbenchWire.ReplySubtype && reader.EndOfData &&
                         channelNumber == PeerExt.InteractiveChannel && deliveryMethod == DeliveryMethod.ReliableOrdered &&
                         SupportsAdminWorkbenchV1 && HasPublishedWorldSession)
-                        AdminWorkbench.Receive(workbench);
+                    {
+                        if(!ReceiveGiveVesselWitness(workbench)) AdminWorkbench.Receive(workbench);
+                    }
                     return; // Separate typed lane, not the legacy F8 reply history or replay buffers.
                 }
                 if (msg is WorldAdminEnvelopeMsg weather && weather.SubType == AdminWeatherWire.DirectiveSubtype)

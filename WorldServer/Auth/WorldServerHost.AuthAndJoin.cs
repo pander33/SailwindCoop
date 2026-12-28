@@ -1342,6 +1342,9 @@ namespace SailwindCoop.WorldServer
             session.SupportsWorldContentScrollPresentation = session.OfferedWorldContentScrollPresentation &&
                 (flags & (uint)HelloExtServerFlags.WorldContent) != 0 && hello.RequestsWorldContentScrollPresentation;
             session.SupportsAdminWorkbenchV1 = hello.AdminWorkbenchV1;
+            // Match the exact admitted game version; neither Hello nor the hull witness attests the loaded scene.
+            session.AdminGiveNativeBuild107 = string.Equals(hello.GameBuild,"1.0.7",StringComparison.Ordinal);
+            session.AdminGiveHullMask = 0;
             session.SupportsAdminQuarantine = session.OfferedAdminQuarantine && hello.AdminWorkbenchV1 && hello.AdminQuarantineV1;
             session.SupportsBubbleModProducers = (hello.CoreFeatures & HelloExtClientFeatures.BubbleModProducers) != 0;
             if (session.SupportsBubbleModProducers) flags |= (uint)HelloExtServerFlags.BubbleModProducers;

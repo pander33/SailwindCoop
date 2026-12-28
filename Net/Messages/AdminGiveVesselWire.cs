@@ -105,13 +105,13 @@ namespace SailwindCoop.Net
 
         // Report only hulls actually resolved in the live native registry. This is a
         // per-authenticated-link compatibility witness, never an admin permission grant.
-        internal static WorldAdminEnvelopeMsg Witness(string assemblyHash,byte mask)
+        internal static WorldAdminEnvelopeMsg Witness(string assemblyHash,byte mask,Guid requestId=default(Guid))
         {
             byte[] hash=string.Equals(assemblyHash,SailwindBuildProfile.Assembly107,StringComparison.OrdinalIgnoreCase)?
                 Encoding.ASCII.GetBytes(SailwindBuildProfile.Assembly107):new byte[64];
             var payload=new byte[66];payload[0]=Version;payload[1]=mask;Buffer.BlockCopy(hash,0,payload,2,64);
             return AdminWorkbenchWire.PackRequest(new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Query,
-                RunId=WitnessFamily,ActionId=WitnessAction,RequestId=Guid.NewGuid(),Payload=payload});
+                RunId=WitnessFamily,ActionId=WitnessAction,RequestId=requestId==Guid.Empty?Guid.NewGuid():requestId,Payload=payload});
         }
         internal static bool TryReadWitness(AdminWorkbenchRequest req,out byte mask)
         {
@@ -122,10 +122,57 @@ namespace SailwindCoop.Net
                 return false;
             mask=req.Payload[1];return true;
         }
+        internal static WorldAdminEnvelopeMsg WitnessAck(Guid requestId,bool accepted,byte mask)
+            =>AdminWorkbenchWire.PackReply(new AdminWorkbenchReply(accepted?AdminWorkbenchCode.Ok:AdminWorkbenchCode.Invalid,
+                payload:new[]{accepted?mask:(byte)0}){RequestId=requestId,RunId=WitnessFamily,ActionId=WitnessAction});
+        internal static bool IsWitnessAck(AdminWorkbenchReply reply)=>reply!=null&&
+            reply.RunId==WitnessFamily&&reply.ActionId==WitnessAction;
+        internal static bool MatchesWitnessAck(AdminWorkbenchReply reply,Guid requestId,byte mask)=>IsWitnessAck(reply)&&
+            requestId!=Guid.Empty&&reply.RequestId==requestId&&reply.OperationId==Guid.Empty&&reply.PreviewId==Guid.Empty&&
+            reply.Role==AdminWorkbenchRole.None&&reply.Actions.Length==0&&!reply.IsLab&&reply.Message.Length==0&&reply.Payload.Length==1&&
+            (reply.Code==AdminWorkbenchCode.Ok&&reply.Payload[0]==mask||reply.Code==AdminWorkbenchCode.Invalid&&reply.Payload[0]==0);
         internal static byte HullMask(int prefab)
         {
             int bit=Array.IndexOf(AdminNativeVesselSpawnWire.NativeHullIds,prefab);
             return bit<0?(byte)0:(byte)(1<<bit);
+        }
+    }
+    // Per joined connection, at most eight attempts with backoff. Once a native
+    // survey succeeds the byte-identical result is reused; no active-frame scans.
+    internal sealed class AdminGiveVesselWitnessRetry
+    {
+        private const int MaxAttempts=8;
+        private long _ticket=long.MinValue;
+        private float _next;
+        private int _attempts;
+        private bool _acknowledged;
+        private Guid _request;
+        private byte _mask;
+        internal WorldAdminEnvelopeMsg Packet {get;private set;}
+        internal void Reset()
+        {
+            _ticket=long.MinValue;_next=0;_attempts=0;_acknowledged=false;
+            _request=Guid.Empty;_mask=0;Packet=null;
+        }
+        internal bool TakeAttempt(long ticket,float now)
+        {
+            if(_ticket!=ticket){Reset();_ticket=ticket;}
+            if(_acknowledged||_attempts>=MaxAttempts||now<_next)return false;
+            _next=now+Math.Min(30,1<<_attempts++);return true;
+        }
+        internal void Observe(string hash,byte mask)
+        {
+            if(Packet!=null)return;
+            _request=Guid.NewGuid();_mask=mask;Packet=AdminGiveVesselWire.Witness(hash,mask,_request);
+        }
+        internal bool Receive(long ticket,AdminWorkbenchReply reply)
+        {
+            if(!AdminGiveVesselWire.IsWitnessAck(reply))return false;
+            if(_ticket==ticket&&AdminGiveVesselWire.MatchesWitnessAck(reply,_request,_mask))
+            {
+                _acknowledged=true;Packet=null;
+            }
+            return true;
         }
     }
 }

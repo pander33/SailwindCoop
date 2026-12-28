@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using SailwindCoop.Net;
+using LiteNetLib;
 
 namespace SailwindCoop.WorldServer
 {
@@ -14,7 +15,11 @@ namespace SailwindCoop.WorldServer
             if(SupportLive(s))
             {
                 // A failed/changed observation revokes this link's earlier evidence.
-                s.AdminGiveHullMask=AdminGiveVesselWire.TryReadWitness(req,out byte mask)?mask:(byte)0;
+                byte mask=0;
+                bool accepted=s.AdminGiveNativeBuild107&&AdminGiveVesselWire.TryReadWitness(req,out mask);
+                s.AdminGiveHullMask=accepted?mask:(byte)0;
+                _transport.SendToPeer(s.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,
+                    AdminGiveVesselWire.WitnessAck(req.RequestId,accepted,s.AdminGiveHullMask));
             }
             return true;
         }
@@ -30,7 +35,7 @@ namespace SailwindCoop.WorldServer
                 stock.IsHouse||!VesselCatalog.CanBuyShipSceneIndex((ushort)prefab))
                 return "This hull is not a qualified stock vessel in this world.";
             byte mask=AdminGiveVesselWire.HullMask(prefab);
-            if(mask==0||!_sessionsById.Values.Any(s=>(s.AdminGiveHullMask&mask)!=0&&SupportLive(s)))
+            if(mask==0||!_sessionsById.Values.Any(s=>s.AdminGiveNativeBuild107&&(s.AdminGiveHullMask&mask)!=0&&SupportLive(s)))
                 return "No connected compatible player has verified this native hull template.";
             return "";
         }

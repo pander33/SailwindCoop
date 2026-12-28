@@ -13,7 +13,7 @@ internal static partial class Program
     {
         string world=Path.Combine(root,"admin-give-boat");
         var cfg=new ServerConfig{WorldId=Guid.NewGuid().ToString("N"),Port=0,CrewMode="solo_teams",RequireScopedAuthorityV1=true};
-        var admin=IdentityCrypto.GenerateIdentity();var compatible=IdentityCrypto.GenerateIdentity();var recipient=IdentityCrypto.GenerateIdentity();
+        var admin=IdentityCrypto.GenerateIdentity();var compatible=IdentityCrypto.GenerateIdentity();var recipient=IdentityCrypto.GenerateIdentity();var mismatched=IdentityCrypto.GenerateIdentity();
         cfg.AdminIds.Add(admin.PlayerId.ToString("N"));
         var wire=new ModApiSmokeTransport();
         Guid given=Guid.Empty, panelGiven=Guid.Empty, panelRun=Guid.Empty,panelOp=Guid.Empty,gameRun=Guid.Empty,gameOp=Guid.Empty;
@@ -21,7 +21,7 @@ internal static partial class Program
         var logs=new List<string>();
         var host=new WorldServerHost(world,wire,cfg,prelockedCheckpoints:null,standardStandaloneWorlds:true);
         host.LogSink=logs.Add;
-        WorldClientSession Join(uint sid,ClientIdentity who)
+        WorldClientSession Join(uint sid,ClientIdentity who,string gameBuild="1.0.7")
         {
             var db=host.Database;
             if(!db.Players.TryGetValue(who.PlayerId,out var p))p=host.Economy.EnsurePlayerCreated(who.PlayerId,"Sailor","",1000L);
@@ -37,7 +37,7 @@ internal static partial class Program
                 ScopedSend(host,sid,ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied,fence));
             }
             AuthenticateModClient(host,wire,sid,who,"Sailor",Array.Empty<ModRegistrationRecord>(),out var denied,
-                gameVersion:"1.0.7",coreFeatures:ScopedTestFeatures|HelloExtClientFeatures.DedicatedCaulkV1|
+                gameVersion:gameBuild,coreFeatures:ScopedTestFeatures|HelloExtClientFeatures.DedicatedCaulkV1|
                 HelloExtClientFeatures.NativeConsumptionV1|HelloExtClientFeatures.AtomicNativeWaterV1|
                 HelloExtClientFeatures.ExactMoneyOffers|HelloExtClientFeatures.HandTransfersV1|HelloExtClientFeatures.ScopedItemStreamsV1,
                 nativeCaulkCatalog:NativeCaulkCatalog.ContractDigest,nativeDomains:NativeDomainContract.All,
@@ -76,9 +76,44 @@ internal static partial class Program
             AdminGiveVesselEntry[] Catalog()=>AdminGiveVesselWire.ReadCatalog(Request(owner,new AdminWorkbenchRequest
                 {RunId=grant.RunId,Phase=AdminWorkbenchPhase.Query,ActionId=AdminGiveVesselWire.CatalogAction}).Payload);
             Assert(Catalog().All(x=>!x.CanGive),"without observed templates all stock blocked");
+            var wrongBuild=Join(55,mismatched,"1.0.6");
+            SendModWireMsg(host,wrongBuild.SessionId,AdminGiveVesselWire.Witness(SailwindBuildProfile.Assembly107,AdminGiveVesselWire.HullMask(10)));
+            Assert(Catalog().All(x=>!x.CanGive),"native hull witness may not contradict the admitted Hello game build");
+            host.OnPeerDisconnected(wrongBuild.SessionId,"test mismatch left");
             SendModWireMsg(host,witness.SessionId,AdminGiveVesselWire.Witness("not-the-exact-game",255));
             Assert(Catalog().All(x=>!x.CanGive),"invalid module witness cannot admit stock");
-            SendModWireMsg(host,witness.SessionId,AdminGiveVesselWire.Witness(SailwindBuildProfile.Assembly107,AdminGiveVesselWire.HullMask(10)));
+            byte giftMask=AdminGiveVesselWire.HullMask(10);
+            var retry=new AdminGiveVesselWitnessRetry();
+            Assert(retry.TakeAttempt(100,0),"witness starts once on the current joined connection");
+            retry.Observe(SailwindBuildProfile.Assembly107,giftMask);
+            var cached=retry.Packet;
+            Assert(AdminWorkbenchWire.TryReadRequest(cached,out var sentWitness),"exact cached witness request");
+            void SendWitness()
+            {
+                wire.Sent.Clear();SendModWireMsg(host,witness.SessionId,retry.Packet);
+            }
+            AdminWorkbenchReply WitnessAck()
+            {
+                foreach(var m in wire.Sent.Where(x=>x.SessionId==witness.SessionId).Select(x=>x.Msg).OfType<WorldAdminEnvelopeMsg>())
+                    if(AdminWorkbenchWire.TryReadReply(m,out var r)&&AdminGiveVesselWire.IsWitnessAck(r))return r;
+                return null;
+            }
+            Assert(host.TryPrepareMenuStop(),"reversible menu stop fixture");SendWitness();
+            Assert(WitnessAck()==null&&witness.AdminGiveHullMask==0,"first witness dropped during stop preparation without ACK");
+            host.CancelMenuStop();
+            Assert(!retry.TakeAttempt(100,0.5f)&&retry.TakeAttempt(100,1)&&ReferenceEquals(cached,retry.Packet),"same cached observation backs off without another scan");
+            witness.AdminWorkbenchBudgetAtMs=host.ClockMs;witness.AdminWorkbenchBudgetCount=12;SendWitness();
+            Assert(WitnessAck()==null&&witness.AdminGiveHullMask==0,"rate-limited witness also remains unacknowledged");
+            Assert(AdminWorkbenchWire.TryReadReply(AdminGiveVesselWire.WitnessAck(Guid.NewGuid(),true,giftMask),out var wrongAck)&&retry.Receive(100,wrongAck),"known family but foreign request ACK discarded");
+            Assert(AdminWorkbenchWire.TryReadReply(AdminGiveVesselWire.WitnessAck(sentWitness.RequestId,true,0),out var wrongMask)&&retry.Receive(100,wrongMask),"mismatched accepted mask discarded");
+            Assert(retry.TakeAttempt(100,3)&&ReferenceEquals(cached,retry.Packet),"unacknowledged witness remains retryable on same link");
+            witness.AdminWorkbenchBudgetCount=0;SendWitness();var ack=WitnessAck();
+            Assert(ack!=null&&AdminGiveVesselWire.MatchesWitnessAck(ack,sentWitness.RequestId,giftMask)&&witness.AdminGiveHullMask==giftMask&&retry.Receive(100,ack),"same joined link resumes, returns exact witness ACK");
+            Assert(retry.Packet==null&&!retry.TakeAttempt(100,60),"exact ACK ends all witness traffic until next join");
+            Assert(retry.TakeAttempt(101,60)&&retry.Packet==null,"new link cannot reuse old native observation or ACK");
+            var exhausted=new AdminGiveVesselWitnessRetry();int attempts=0;
+            for(int t=0;t<1000;t++)if(exhausted.TakeAttempt(102,t))attempts++;
+            Assert(attempts==8,"old servers without witness ACK receive bounded attempts only");
             var cat=Catalog();
             Assert(cat.Single(x=>x.PrefabIndex==10).CanGive&&cat.Where(x=>x.PrefabIndex!=10).All(x=>!x.CanGive),"only actually witnessed hull qualified");
             Assert(!target.IsOnline,"selected recipient is offline");
