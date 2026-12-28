@@ -846,6 +846,52 @@ namespace SailwindCoop.WorldServer
         // Stage 5.2 & 5.5: entity == "player" (evacuate & offline purge)
         // ------------------------------------------------------------------
 
+        private static Row PlayerRow(WorldDatabase db, WorldServerHost host, PlayerRecord p, bool online)
+        {
+            string crewName = p.CrewId != Guid.Empty && db.Crews.TryGetValue(p.CrewId, out CrewRecord c) && c != null ? (c.Name ?? "") : "";
+            ushort aboardBoat = p.SupportKind == SupportAnchorKind.Vessel ? p.SupportBoatIndex : (ushort)0;
+            if (online && host != null && host._onlineSessionByPlayerId.TryGetValue(p.PlayerId, out uint sid) &&
+                host._sessionsById.TryGetValue(sid, out WorldClientSession sess) && sess != null && sess.AboardBoatIndex != 0)
+                aboardBoat = sess.AboardBoatIndex;
+
+            return new Row
+            {
+                ["id"] = p.PlayerId.ToString("N"),
+                ["name"] = p.Name ?? "",
+                ["online"] = online,
+                ["crewId"] = p.CrewId != Guid.Empty ? p.CrewId.ToString("N") : "",
+                ["crew"] = crewName,
+                ["supportKind"] = p.SupportKind.ToString(),
+                ["supportBoat"] = aboardBoat,
+                ["supportVesselId"] = p.SupportVesselId != Guid.Empty ? p.SupportVesselId.ToString("N") : "",
+                ["lastVisitedPort"] = p.LastVisitedPort,
+                ["lastSeenUtcMs"] = p.LastSeenUtcMs,
+            };
+        }
+
+        /// <summary>Where the player is in the world. SupportPos aboard is a point inside the hull, so the boat's own position is used.</summary>
+        private static bool TryPlayerRealPos(WorldDatabase db, WorldServerHost host, PlayerRecord p, out Vector3 pos)
+        {
+            pos = default;
+            if (host != null && host._onlineSessionByPlayerId.TryGetValue(p.PlayerId, out uint sid) &&
+                host._sessionsById.TryGetValue(sid, out WorldClientSession s) && s != null && s.Stage == PeerJoinStage.Playing &&
+                IsFinite(s.Routing.RealPos) && s.Routing.RealPos != Vector3.zero)
+            {
+                pos = s.Routing.RealPos;
+                return true;
+            }
+            if (p.SupportKind == SupportAnchorKind.Vessel)
+            {
+                if (!db.Vessels.TryGetValue(p.SupportVesselId, out VesselRecord v) || v == null || v.IsStored || !IsFinite(v.RealPos))
+                    return false;
+                pos = v.RealPos;
+                return true;
+            }
+            if (p.SupportKind != SupportAnchorKind.Shore || !IsFinite(p.SupportPos) || p.SupportPos == Vector3.zero) return false;
+            pos = p.SupportPos;
+            return true;
+        }
+
         private static Row PlayerAdmin(
             WorldDatabase db,
             WorldServerHost host,
@@ -873,29 +919,7 @@ namespace SailwindCoop.WorldServer
             var onlinePlayers = BuildOnlinePlayerSet(host);
             bool IsPlayerOnline(Guid pid) => onlinePlayers != null && onlinePlayers.Contains(pid);
 
-            Row BuildPlayerRow(PlayerRecord p)
-            {
-                bool online = IsPlayerOnline(p.PlayerId);
-                string crewName = p.CrewId != Guid.Empty && db.Crews.TryGetValue(p.CrewId, out CrewRecord c) && c != null ? (c.Name ?? "") : "";
-                ushort aboardBoat = p.SupportKind == SupportAnchorKind.Vessel ? p.SupportBoatIndex : (ushort)0;
-                if (online && host != null && host._onlineSessionByPlayerId.TryGetValue(p.PlayerId, out uint sid) &&
-                    host._sessionsById.TryGetValue(sid, out WorldClientSession sess) && sess != null && sess.AboardBoatIndex != 0)
-                    aboardBoat = sess.AboardBoatIndex;
-
-                return new Row
-                {
-                    ["id"] = p.PlayerId.ToString("N"),
-                    ["name"] = p.Name ?? "",
-                    ["online"] = online,
-                    ["crewId"] = p.CrewId != Guid.Empty ? p.CrewId.ToString("N") : "",
-                    ["crew"] = crewName,
-                    ["supportKind"] = p.SupportKind.ToString(),
-                    ["supportBoat"] = aboardBoat,
-                    ["supportVesselId"] = p.SupportVesselId != Guid.Empty ? p.SupportVesselId.ToString("N") : "",
-                    ["lastVisitedPort"] = p.LastVisitedPort,
-                    ["lastSeenUtcMs"] = p.LastSeenUtcMs,
-                };
-            }
+            Row BuildPlayerRow(PlayerRecord p) => PlayerRow(db, host, p, IsPlayerOnline(p.PlayerId));
 
             if (mode == "list")
             {
@@ -946,9 +970,26 @@ namespace SailwindCoop.WorldServer
                     host._sessionsById.TryGetValue(flightSid,out var flying)&&flying.AdminBodyFlight!=null)
                     blocked.Add("returnFromAdminFlightFirst");
                 int portId = SimpleJson.GetInt(targetObj, "portId", SimpleJson.GetInt(req, "port", -1));
+                PlayerRecord near = null;
+                string nearId = Field(targetObj, "nearPlayerId");
+                if (nearId.Length > 0 && (!Guid.TryParse(nearId, out Guid nearGuid) ||
+                    !db.Players.TryGetValue(nearGuid, out near) || near == null))
+                    return AdminError("invalid");
+                bool knownPos = TryPlayerRealPos(db, host, near ?? player, out Vector3 distancePos);
                 PortCatalogEntry portEntry;
                 bool foundPort;
-                if (portId >= 0)
+                if (near != null)
+                {
+                    if (near.PlayerId == playerId) blocked.Add("self");
+                    else if (!knownPos) blocked.Add("targetPosition");
+                    foundPort = ports != null ? ports.FindNearestPort(distancePos, out portEntry, out _) : WorldPortCatalog.FindNearestPort(distancePos, out portEntry, out _);
+                    if (!foundPort)
+                    {
+                        portEntry = WorldPortCatalog.Ports[0];
+                        blocked.Add("port");
+                    }
+                }
+                else if (portId >= 0)
                 {
                     foundPort = ports != null ? ports.TryGetPort(portId, out portEntry) : WorldPortCatalog.TryGetPort(portId, out portEntry);
                     if (!foundPort) blocked.Add("port");
@@ -967,6 +1008,8 @@ namespace SailwindCoop.WorldServer
 
                 Vector3 shorePos = ResolvePortPierDropPos(ports, portEntry);
                 string sceneKey = portEntry.Region == 1 ? "Emerald" : portEntry.Region == 2 ? "Aestrin" : "AlAnkh";
+                double distance = knownPos
+                    ? Math.Sqrt(Math.Pow(distancePos.x - (double)shorePos.x, 2) + Math.Pow(distancePos.z - (double)shorePos.z, 2)) : -1;
 
                 string fingerprint = ComputeSha256Fingerprint(new Row
                 {
@@ -977,6 +1020,7 @@ namespace SailwindCoop.WorldServer
                     ["supportKind"] = (byte)player.SupportKind,
                     ["supportVesselId"] = player.SupportVesselId.ToString("N"),
                     ["portId"] = portEntry.PortIndex,
+                    ["nearPlayerId"] = near != null ? near.PlayerId.ToString("N") : "",
                     ["note"] = note,
                 });
 
@@ -988,6 +1032,9 @@ namespace SailwindCoop.WorldServer
                         ["player"] = BuildPlayerRow(player),
                         ["portId"] = portEntry.PortIndex,
                         ["portName"] = portEntry.Name,
+                        ["distanceMeters"] = Math.Round(distance),
+                        ["distanceFrom"] = near != null ? "target" : "player",
+                        ["nearPlayer"] = near?.Name ?? "",
                         ["online"] = onlineNow,
                         ["blocked"] = blocked.Distinct().ToArray(),
                         ["fingerprint"] = fingerprint,

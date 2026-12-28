@@ -917,6 +917,7 @@ internal static partial class Program
             Test("Admin spawn catalog provider admission and defaults", () => TestAdminSpawnCatalogQualifiedProviders(tempRoot));
             Test("Admin spawn native 1.0.7 measured defaults and exact identity", TestAdminSpawnNativeDefaults107);
             Test("Admin spawn host preview, stale support and scoped publication", () => TestAdminSpawnHostPreview(tempRoot));
+            Test("Player card move near player", () => TestPlayerMoveNearPlayer(tempRoot));
             Test("Admin workbench A4 pending trade and fallback", () => TestAdminRosterPendingTradeAndFallback(tempRoot));
             Test("Admin workbench A4 native vessel WorldPack", () => TestAdminWorkbenchNativeSpawnWorldPack(tempRoot));
             Test("Admin workbench A4 players & vessels", () => TestAdminWorkbenchPlayersVessels(tempRoot));
