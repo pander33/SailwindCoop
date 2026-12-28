@@ -127,10 +127,74 @@ namespace SailwindCoop.Runtime
 
     internal sealed class BubblesDedicatedModule : DedicatedSyncModuleBase
     {
+        private const float JoinHitchWindowSec = 3.0f;
         private readonly DedicatedClientSession _session;
+        private float _joinHitchWindowRemaining;
+        private float _joinHitchMaxFrameMs;
+        private int _joinHitchFrames;
+        private int _joinHitchMembers;
+        private uint _joinHitchBubbleId;
+        private uint _joinHitchEpoch;
 
         public BubblesDedicatedModule(DedicatedClientSession session) => _session = session;
         public override string ModuleId => "core.bubbles";
+
+        internal static bool HasAddedMember(uint[] previous, uint[] next, uint localNetId)
+        {
+            if (next == null || next.Length == 0) return false;
+            for (int i = 0; i < next.Length; i++)
+            {
+                uint id = next[i];
+                if (id == 0u || id == localNetId) continue;
+                if (previous == null || System.Array.IndexOf(previous, id) < 0) return true;
+            }
+            return false;
+        }
+
+        private void FlushJoinHitchWindow()
+        {
+            if (_joinHitchFrames > 0)
+            {
+                Plugin.Logger?.LogInfo("[Bubble] Join frame window BubbleId=" + _joinHitchBubbleId +
+                    " Epoch=" + _joinHitchEpoch + " Members=" + _joinHitchMembers +
+                    " MaxFrameMs=" + (int)System.Math.Round(_joinHitchMaxFrameMs) +
+                    " Frames=" + _joinHitchFrames);
+            }
+            _joinHitchWindowRemaining = 0f;
+            _joinHitchMaxFrameMs = 0f;
+            _joinHitchFrames = 0;
+        }
+
+        private void BeginJoinHitchWindow(uint bubbleId, uint epoch, int memberCount)
+        {
+            if (_joinHitchWindowRemaining > 0f && _joinHitchFrames > 0)
+                FlushJoinHitchWindow();
+            _joinHitchBubbleId = bubbleId;
+            _joinHitchEpoch = epoch;
+            _joinHitchMembers = memberCount;
+            _joinHitchWindowRemaining = JoinHitchWindowSec;
+            _joinHitchMaxFrameMs = 0f;
+            _joinHitchFrames = 0;
+        }
+
+        private void TickJoinHitchWindow(float dt)
+        {
+            if (_joinHitchWindowRemaining <= 0f) return;
+            float frameSec = dt;
+            try
+            {
+                float unscaled = UnityEngine.Time.unscaledDeltaTime;
+                if (unscaled > 0f) frameSec = unscaled;
+            }
+            catch { }
+            if (frameSec < 0f) frameSec = 0f;
+            float frameMs = frameSec * 1000f;
+            if (frameMs > _joinHitchMaxFrameMs) _joinHitchMaxFrameMs = frameMs;
+            _joinHitchFrames++;
+            _joinHitchWindowRemaining -= frameSec > 0f ? frameSec : 0.016f;
+            if (_joinHitchWindowRemaining <= 0f)
+                FlushJoinHitchWindow();
+        }
 
         public override void RegisterPackets(DedicatedPacketRouter router)
         {
@@ -140,24 +204,43 @@ namespace SailwindCoop.Runtime
                 if (_session.SupportsDeckHandoverFence != (assign.PendingHandoverBoatIndices != null) ||
                     _session.SupportsBubbleModProducers != assign.ProducerFeatures.HasValue) return;
                 var authority = _session.AuthorityInternal;
+                bool hadAssignment = authority.HasBubbleAssignment;
                 uint oldBubble = authority.ActiveBubbleId, oldEpoch = authority.ActiveBubbleEpoch, oldLeader = authority.LeaderNetId;
+                uint[] oldMembers = _session.Bubbles.CopyMemberNetIds();
                 bool promoted = assign.LeaderNetId != 0u && assign.LeaderNetId == _session.AssignedNetId;
                 _session.Bubbles.ScopedAuthorityEnabled = _session.SupportsScopedAuthorityV1;
-                if (_session.Bubbles.OnBubbleAssign(assign, _session.AssignedNetId, isDedicatedClient: true) || promoted)
+                bool accepted = _session.Bubbles.OnBubbleAssign(assign, _session.AssignedNetId, isDedicatedClient: true);
+                bool authorityRouteChanged = !hadAssignment || oldBubble != authority.ActiveBubbleId ||
+                    oldEpoch != authority.ActiveBubbleEpoch || oldLeader != authority.LeaderNetId;
+                if (accepted && authorityRouteChanged)
                     _session.WaveSlewer.Clear();
                 _session.PruneScopedOffers();
                 _session.FarBoats.OnAssignment();
                 CoopBehaviour.Instance?.Items?.ObserveShoreDropRoute(authority.ActiveBubbleId, authority.ActiveBubbleEpoch, authority.LeaderNetId);
                 CoopBehaviour.Instance?.Items?.ObservePublicScrollRoute(authority.ActiveBubbleId, authority.ActiveBubbleEpoch, authority.LeaderNetId);
+                bool memberAdded = accepted && hadAssignment &&
+                    HasAddedMember(oldMembers, assign.MemberNetIds, _session.AssignedNetId);
+                if (memberAdded)
+                    BeginJoinHitchWindow(authority.ActiveBubbleId, authority.ActiveBubbleEpoch,
+                        assign.MemberNetIds != null ? assign.MemberNetIds.Length : 0);
                 bool itemProducerChanged = oldBubble != authority.ActiveBubbleId || oldLeader != authority.LeaderNetId;
-                if (_session.SupportsScopedItemStreams && authority.HasBubbleAssignment &&
-                    (itemProducerChanged || oldEpoch != authority.ActiveBubbleEpoch))
+                bool itemRouteChanged = itemProducerChanged || oldEpoch != authority.ActiveBubbleEpoch;
+                if (_session.SupportsScopedItemStreams && authority.HasBubbleAssignment)
                 {
-                    var coop = CoopBehaviour.Instance;
-                    coop?.Items?.OnScopedInstrumentRouteChanged(itemProducerChanged);
-                    coop?.WindTotem?.OnScopedOrbRouteChanged(itemProducerChanged, authority.IsBubbleLeader);
-                    coop?.Charts?.OnScopedChartRouteChanged(itemProducerChanged, authority.IsBubbleLeader,
-                        oldBubble, oldEpoch, authority.ActiveBubbleId, authority.ActiveBubbleEpoch);
+                    if (itemRouteChanged)
+                    {
+                        var coop = CoopBehaviour.Instance;
+                        coop?.Items?.OnScopedInstrumentRouteChanged(itemProducerChanged);
+                        coop?.WindTotem?.OnScopedOrbRouteChanged(itemProducerChanged, authority.IsBubbleLeader);
+                        coop?.Charts?.OnScopedChartRouteChanged(itemProducerChanged, authority.IsBubbleLeader,
+                            oldBubble, oldEpoch, authority.ActiveBubbleId, authority.ActiveBubbleEpoch);
+                    }
+                    else if (memberAdded && authority.IsBubbleLeader)
+                    {
+                        // Same authority epoch: keep active gates intact; push instrument state for the newcomer.
+                        // Charts and wind totem orbs are requested by the newcomer via itemProducerChanged.
+                        CoopBehaviour.Instance?.Items?.ResyncInstruments();
+                    }
                 }
                 if (NpcBoatRouting.ProducerChanged(oldBubble, oldLeader, authority.ActiveBubbleId, authority.LeaderNetId))
                 {
@@ -165,7 +248,8 @@ namespace SailwindCoop.Runtime
                     CoopBehaviour.Instance?.Env?.OnDedicatedProducerChanged();
                 }
                 if (authority.IsBubbleLeader && authority.HasBubbleAssignment &&
-                    (authority.ActiveBubbleId != oldBubble || authority.ActiveBubbleEpoch != oldEpoch || authority.LeaderNetId != oldLeader))
+                    (authority.ActiveBubbleId != oldBubble || authority.ActiveBubbleEpoch != oldEpoch ||
+                     authority.LeaderNetId != oldLeader || memberAdded))
                     CoopBehaviour.Instance?.NpcBoats?.QueueDedicatedBaseline();
                 if (_session.SupportsScopedAuthorityV1)
                     SailwindCoop.ModApi.ModApiRuntime.PruneDedicatedScopedVesselEvents(assign.Reason);
@@ -263,11 +347,17 @@ namespace SailwindCoop.Runtime
 
         public override void OnFrameTick(float dt)
         {
+            TickJoinHitchWindow(dt);
             if (_session.State == DedicatedClientState.Playing)
                 _session.Bubbles.Tick(dt, _session.CurrentStreamTick, _session.Send);
         }
 
         public override void OnTeardown()
-            => _session.Bubbles.Clear();
+        {
+            _joinHitchWindowRemaining = 0f;
+            _joinHitchMaxFrameMs = 0f;
+            _joinHitchFrames = 0;
+            _session.Bubbles.Clear();
+        }
     }
 }

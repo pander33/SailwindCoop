@@ -172,7 +172,10 @@ internal static partial class Program
         SendModWireMsg(host, holder.SessionId, new ItemRequestMsg { Action=ItemAction.Pickup, IsInteraction=true, RequestId=30,
             InstanceId=(int)id+1, PrefabIndex=71, Tick=62, Frame=CoordFrame.World,
             BoatIndex=ushort.MaxValue, Pos=pos, Rot=Quaternion.identity, Sold=true });
-        // Another membership transition while all candidates still cannot lead.
+        // A roster change while nobody leads keeps the epoch.
+        host.FlushLeaderlessShoreReleases(b);
+        Assert(holder.LeaderlessShoreDrops?.Count == 1, "a roster change without a leader keeps the waiting release");
+        // A leader who came and went between two steps moves it by one.
         b.BubbleEpoch++;
         foreach (var s in peers) s.Routing.BubbleEpoch = b.BubbleEpoch;
         host.FlushLeaderlessShoreReleases(b);

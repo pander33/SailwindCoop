@@ -1255,6 +1255,7 @@ namespace SailwindCoop.WorldServer
                 PlayerId = session.PlayerId,
                 BubbleId = session.Routing.BubbleId,
                 BubbleEpoch = session.Routing.BubbleEpoch,
+                BoatSetRevision = bubble?.BoatSetRevision ?? 0u,
                 RealPos = session.Routing.RealPos,
                 IsBubbleLeader = bubble != null && bubble.LeaderNetId == session.NetId && session.Routing.IsBubbleLeader,
                 IsPlaying = session.Stage == PeerJoinStage.Playing,

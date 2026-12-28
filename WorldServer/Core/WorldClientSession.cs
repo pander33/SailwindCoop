@@ -91,10 +91,13 @@ namespace SailwindCoop.WorldServer
         // Only identities delivered in this join may receive detached item deltas.
         internal HashSet<uint> ScopedJoinItems;
         internal ScopedJoinFence? ScopedFence;
+        /// <summary>The bubble's boat list revision the fence was cut from. The epoch does not cover it.</summary>
+        internal uint ScopedFenceBoatSet;
         internal ScopedSceneReady? DeferredScopedSceneReady;
         internal bool ScopedGrantSent, ScopedResnapshotSent;
         internal bool SupportsNativeLampSocket, NativeLampModeConfirmed, NativeLampBaselineApplied;
-        internal uint NativeLampSnapshotBubble, NativeLampSnapshotEpoch;
+        internal uint NativeLampSnapshotBubble, NativeLampSnapshotEpoch, NativeLampSnapshotBoatSet;
+        internal int NativeLampPendingBaselines, NativeLampStaleBaselines;
         internal ulong NativeLampSnapshotCut;
         internal Guid NativeLampPoseVessel;
         internal uint NativeLampPoseGeneration, NativeLampPoseBubble, NativeLampPoseEpoch;

@@ -433,22 +433,27 @@ internal static partial class Program
 
         var follower = ScopedBegin(host, cfg, wire, 51, ship.RealPos, ship);
         ScopedSceneReady(host, follower); // Adds a visible member without replacing the elected holder.
-        Assert(!host.CanPublishScopedVessel(s, ship.BoatIndex), "changed route epoch invalidates even the same holder");
+        Assert(host.CanPublishScopedVessel(s, ship.BoatIndex), "a visible member keeps the same leader's lease");
         ScopedSend(host, 50, Sample(lease, 23), stamps: current);
-        Assert(ship.RealPos.x == 22, "delayed pose cannot write while the vessel is preparing");
+        Assert(ship.RealPos.x == 23, "same leader keeps publishing after a follower enters");
 
         host.OnPeerDisconnected(51, "follower cancelled");
+        ForceSameLeaderNewRoute(host, s);
+        Assert(!host.CanPublishScopedVessel(s, ship.BoatIndex), "changed route epoch invalidates even the same holder");
+        ScopedSend(host, 50, Sample(lease, 24), stamps: current);
+        Assert(ship.RealPos.x == 23, "delayed pose cannot write while the vessel is preparing");
+
         var selfFreeze = wire.Sent.Where(p => p.SessionId == 50).Select(p => p.Msg)
             .OfType<VesselHandoverFreezeMsg>().Last();
         Assert(selfFreeze.NewLeaderNetId == s.NetId && selfFreeze.NewEpoch != lease.Epoch &&
-            selfFreeze.BoatIndices.Contains(ship.BoatIndex), "same holder must Final its running vessel on roster turnover");
+            selfFreeze.BoatIndices.Contains(ship.BoatIndex), "same holder must Final its running vessel on route turnover");
         int freezeIndex = wire.Sent.FindIndex(p => p.SessionId == 50 && ReferenceEquals(p.Msg, selfFreeze));
         int assignmentIndex = wire.Sent.FindIndex(p => p.SessionId == 50 && p.Msg is BubbleAssignMsg a && a.BubbleEpoch == selfFreeze.NewEpoch);
         Assert(freezeIndex >= 0 && freezeIndex < assignmentIndex,
             "freeze precedes the replacement assignment on the same interactive lane");
         Assert(host.Handovers.TryGetActive(ship.BoatIndex, out var beforeFinal) &&
             beforeFinal.HandoverId == selfFreeze.HandoverId && beforeFinal.ScopedContinuingSource.HasValue,
-            "a live-body source stays exact across join and leave before Final");
+            "a live-body source stays exact across a route move before Final");
         BubbleControlEnvelopeMsg[] CurrentPrepares() => ScopedSent(wire, 50, ScopedAuthorityOp.LeasePrepare)
             .Where(e => ScopedAuthorityWire.TryLease(e, out var l) &&
                 l.Boat == lease.Boat && l.Transfer == selfFreeze.HandoverId).ToArray();
@@ -465,7 +470,7 @@ internal static partial class Program
         int freezeCount = wire.Sent.Where(p => p.SessionId == 50).Select(p => p.Msg)
             .OfType<VesselHandoverFreezeMsg>().Count(f => f.HandoverId == selfFreeze.HandoverId);
         int afterTimeout = CurrentPrepares().Length;
-        Assert(afterTimeout == prepareCount && ship.RealPos.x == 22 &&
+        Assert(afterTimeout == prepareCount && ship.RealPos.x == 23 &&
             !host.CanPublishScopedVessel(s, ship.BoatIndex) && freezeCount == 2,
             "missing fresh Final retries only once and never stages an old pose: " +
             "Freeze=" + freezeCount + " Prepare=" + prepareCount + "->" + afterTimeout + " X=" + ship.RealPos.x);
@@ -473,7 +478,7 @@ internal static partial class Program
         Assert(CurrentPrepares().Length == prepareCount + 1 &&
             wire.Sent.Where(p => p.SessionId == 50).Select(p => p.Msg).OfType<VesselHandoverSnapshotMsg>()
                 .Single(x => x.HandoverId == selfFreeze.HandoverId).RealPos.x == 37 &&
-            ship.RealPos.x == 22, "the newer Final is staged without early canonical mutation");
+            ship.RealPos.x == 23, "the newer Final is staged without early canonical mutation");
         var reoffer = CurrentPrepares().Last();
         Assert(ScopedAuthorityWire.TryLease(reoffer, out var fresh) && fresh.Holder.Equals(lease.Holder) &&
             fresh.Vessel == lease.Vessel && fresh.Generation == lease.Generation && fresh.Epoch != lease.Epoch &&
@@ -554,19 +559,8 @@ internal static partial class Program
         ScopedSceneReady(host, second);
         AssertDeferred(); // The cut remains guarded while waiting for JoinApplied as well.
         ApplyJoin(second);
-        AssertDeferred(); // The new roster revoked the original deck lease.
-        var freeze = wire.Sent.Where(p => p.SessionId == first.Session).Select(p => p.Msg)
-            .OfType<VesselHandoverFreezeMsg>().Last(x => x.BoatIndices.Contains(starter.BoatIndex));
-        ScopedSend(host, first.Session, new VesselHandoverSnapshotMsg
-        {
-            HandoverId = freeze.HandoverId, NewEpoch = freeze.NewEpoch,
-            BoatIndex = lease.Boat, Generation = lease.Generation, Tick = 20000,
-            RealPos = starter.RealPos, Rot = starter.Rot
-        });
-        var prepare = ScopedSent(wire, first.Session, ScopedAuthorityOp.LeasePrepare).Last(e =>
-            ScopedAuthorityWire.TryLease(e, out var l) && l.Boat == lease.Boat && l.Transfer == freeze.HandoverId);
-        ScopedAuthorityWire.TryLease(prepare, out var fresh);
-        ScopedSend(host, first.Session, ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, fresh));
+        Assert(!wire.Sent.Any(p => p.SessionId == first.Session && p.Msg is VesselHandoverFreezeMsg),
+            "second sailor admission keeps the existing leader's lease without freezing");
         ScopedSend(host, first.Session, claim);
         Assert(!starter.StarterSetPending && host.Database.LastOperationId == second.OpId + 1 && Grants() == 1,
             "existing simulator retry claims after admission, exactly once");
@@ -960,9 +954,14 @@ internal static partial class Program
         Assert(host.Sessions.TryGetBySessionId(original.Holder.Session, out var source) &&
             host.CanPublishScopedVessel(source, ship.BoatIndex), "first holder acquired the hull");
         Join(b, "Skipper B");
+        PumpAllClients(host, clients, 6);
+        Assert(host.CanPublishScopedVessel(source, ship.BoatIndex) &&
+            !a.ReceivedAll.OfType<VesselHandoverFreezeMsg>().Any(f => f.HandoverId > original.Transfer),
+            "follower join keeps the leader's lease without freezing");
+        ForceSameLeaderNewRoute(host, source);
         var first = Freeze(original.Transfer);
         Assert(first.NewLeaderNetId == a.AssignedNetId && !host.CanPublishScopedVessel(source, ship.BoatIndex),
-            "same holder must Final again after a roster change");
+            "same holder must Final again after a route change");
         Steer(1, ship.Generation);
         Refit(101, ship.Generation);
         Refit(102, 0, baseline: true);

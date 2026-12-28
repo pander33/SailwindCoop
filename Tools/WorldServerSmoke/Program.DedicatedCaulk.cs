@@ -308,7 +308,9 @@ internal static partial class Program
         var late = Simulate(stale, oakum1, first.NetId);
         Join(observerSid, "Legacy observer", enabled: false, expectCaulk: false);
         host.Tick(host.ClockMs + 2000L);
-        Assert(Bubble().BubbleEpoch != stale.CaulkTarget.Epoch, "changing live membership produces a new bubble lease");
+        Assert(Bubble().BubbleEpoch == stale.CaulkTarget.Epoch, "changing live membership keeps the current bubble lease");
+        ForceSameLeaderNewRoute(host, host.Sessions.ById[leaderSid]);
+        Assert(Bubble().BubbleEpoch != stale.CaulkTarget.Epoch, "a real route change produces a new bubble lease");
         tx.Sent.Clear();
         SendModWireMsg(host, leaderSid, late);
         Assert(Results().Length == 0 && oakum1.Amount == 8f && vessel.Oakum == 8f, "late receipt cannot touch the next lease");

@@ -89,8 +89,15 @@ namespace SailwindCoop.WorldServer
         }
 
         private void SendCrestVisualIfCompatible(WorldClientSession receiver, ActiveBubble dst, uint srcId, long nowMs,
-            PeerPrewarmState state)
+            PeerPrewarmState state, bool forceReemit = false)
         {
+            // A BubbleAssign clears the leader's client WaveSlewer. Forget the last delivered visual tick
+            // even if a joining member is still in WaitingCatchUpAck so the next Playing tick re-emits it.
+            if (forceReemit && receiver.NetId == dst.LeaderNetId)
+            {
+                state.VisualSource = 0u;
+                state.VisualTick = 0L;
+            }
             if (!receiver.SupportsCrestVisual || receiver.NetId != dst.LeaderNetId ||
                 !_crestVisualSamples.TryGetValue(srcId, out CrestSample sample) ||
                 !FreshCrestSample(sample, nowMs) ||

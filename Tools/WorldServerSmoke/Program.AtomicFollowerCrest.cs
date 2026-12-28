@@ -87,6 +87,12 @@ internal static partial class Program
         host.OnPeerDisconnected(83u, "fixture opt-out departure");
         host.Tick(step + 1500L);
         bubble = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(a) && x.MemberNetIds.Contains(b));
+        Assert(oldEpoch == bubble.BubbleEpoch, "departing followers keep the authority epoch");
+        uint prevPublisher = host.Sessions.ByNetId[bubble.LeaderNetId].SessionId;
+        host.Sessions.ById[prevPublisher].AwaitingPanelLanding = true;
+        host.StepClustering(host.CurrentLogicMsExternal() + 250L, forceRun: true);
+        host.Sessions.ById[prevPublisher].AwaitingPanelLanding = false;
+        bubble = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(a) && x.MemberNetIds.Contains(b));
         uint publisher = host.Sessions.ByNetId[bubble.LeaderNetId].SessionId;
         uint watcher = publisher == 80u ? 81u : 80u;
         uint watcherNetId = host.Sessions.ById[watcher].NetId;

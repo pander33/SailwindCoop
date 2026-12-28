@@ -100,8 +100,8 @@ internal static partial class Program
             Assert(!HandPushes().Any(p => p.SessionId == rejoinSid), "no live hand projection before catch-up acknowledgement");
         });
         var newBubble = host.Clusterer.CurrentBubbles.Values.Single(b => b.MemberNetIds.Contains(rejoinNet));
-        Assert(newBubble.BubbleId == oldBubble && newBubble.BubbleEpoch != oldEpoch &&
-            newBubble.MemberNetIds.Contains(holderNet), "same bubble identity with a new membership epoch");
+        Assert(newBubble.BubbleId == oldBubble && newBubble.BubbleEpoch == oldEpoch &&
+            newBubble.MemberNetIds.Contains(holderNet), "same bubble identity keeps its authority epoch on observer rejoin");
         var sends = HandPushes();
         Assert(sends.Length == 1 && sends[0].SessionId == rejoinSid &&
             sends[0].Method == DeliveryMethod.ReliableOrdered && sends[0].Channel == PeerExt.InteractiveChannel,

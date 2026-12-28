@@ -190,8 +190,8 @@ internal static partial class Program
         if (three)
         {
             var fenceC = Fence(third, keyC);
-            Assert(fenceC.Bubble == fenceB.Bubble && fenceC.Epoch > fenceB.Epoch,
-                "the third exact fence is produced after the second admission");
+            Assert(fenceC.Bubble == fenceB.Bubble && fenceC.Epoch == fenceB.Epoch,
+                "the third exact fence is produced after the second admission on the same leader epoch");
             Apply(third, fenceC);
         }
         Assert(host.PlayingCount == clients.Length && host.Database.LastOperationId == keyA.OpId &&

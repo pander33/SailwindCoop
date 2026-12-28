@@ -1444,7 +1444,8 @@ namespace SailwindCoop.WorldServer
             {
                 session.NativeLampModeConfirmed = false;
                 session.NativeLampBaselineApplied = false;
-                session.NativeLampSnapshotBubble = session.NativeLampSnapshotEpoch = 0;
+                session.NativeLampSnapshotBubble = session.NativeLampSnapshotEpoch = session.NativeLampSnapshotBoatSet = 0;
+                session.NativeLampPendingBaselines = session.NativeLampStaleBaselines = 0;
                 session.NativeLampSnapshotCut = 0;
                 _transport.SendToPeer(session.SessionId, PeerExt.BulkStateChannel, DeliveryMethod.ReliableOrdered,
                     NativeLampSocketWire.Mode(session.ScopedJoin, confirmed: false, walls: Database.RequiresNativeWalls));

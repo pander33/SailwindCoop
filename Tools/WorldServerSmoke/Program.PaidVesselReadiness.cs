@@ -175,13 +175,16 @@ internal static partial class Program
         Assert(Accept() && vessel.LastCheckpointTick == 2 && state.IsReadyFor(marker, route) && !state.IsReadyFor(marker, old),
             "only the advancing admitted first sample resets the predecessor's producer clock");
 
-        // A real membership epoch change with the old holder still online
+        // A member join keeps the leader's route; a real route change with the old holder still online
         // must reacquire from canonical state, not wait for an inadmissible Final.
         var predecessor = route;
         var newcomer = ScopedBegin(host, cfg, wire, 79, pier);
         ScopedSceneReady(host, newcomer);
         ScopedSend(host, newcomer.Session, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, ScopedFence(wire, newcomer)));
         host.StepClustering(host.CurrentLogicMsExternal(), forceRun: true);
+        Assert(holder.Routing.BubbleEpoch == predecessor.Epoch && state.IsReadyFor(marker, predecessor),
+            "follower join keeps the paid vessel's active route");
+        ForceSameLeaderNewRoute(host, holder);
         host.Tick(300);
         var next = ScopedSent(wire, holder.SessionId, ScopedAuthorityOp.LeasePrepare).LastOrDefault();
         Assert(ScopedAuthorityWire.TryLease(next, out var successor) && successor.Transfer != predecessor.Transfer &&
