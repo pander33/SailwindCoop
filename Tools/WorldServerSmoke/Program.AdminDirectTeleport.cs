@@ -16,7 +16,8 @@ internal static partial class Program
         using var host=new WorldServerHost(Path.Combine(root,cfg.WorldId),tx,cfg);
         uint an=AuthenticateModClient(host,tx,91,a,"Admin",Array.Empty<ModRegistrationRecord>(),out _,coreFeatures:HelloExtClientFeatures.CargoStorageAge,configureSignedHello:(h,o)=>h.AdminWorkbenchV1=o.AdminWorkbenchV1);
         uint bn=AuthenticateModClient(host,tx,92,b,"Target",Array.Empty<ModRegistrationRecord>(),out _,coreFeatures:HelloExtClientFeatures.CargoStorageAge,configureSignedHello:(h,o)=>h.AdminWorkbenchV1=o.AdminWorkbenchV1);
-        uint cn=AuthenticateModClient(host,tx,93,c,"Third",Array.Empty<ModRegistrationRecord>(),out _,coreFeatures:HelloExtClientFeatures.CargoStorageAge,configureSignedHello:(h,o)=>h.AdminWorkbenchV1=o.AdminWorkbenchV1);
+        // A pre-Workbench peer in the same scene keeps its normal pose path.
+        uint cn=AuthenticateModClient(host,tx,93,c,"Third",Array.Empty<ModRegistrationRecord>(),out _,coreFeatures:HelloExtClientFeatures.CargoStorageAge,configureSignedHello:(h,o)=>h.AdminWorkbenchV1=false);
         Assert(an>1&&bn>1&&cn>1,"signed peers playing");
         foreach(uint sid in new uint[]{91,92,93})SendModWireMsg(host,sid,AdminSupportWire.Hello());
         var admin=host.Sessions.ByNetId[an];var target=host.Sessions.ByNetId[bn];var third=host.Sessions.ByNetId[cn];
@@ -88,6 +89,7 @@ internal static partial class Program
         SendModWireMsg(host,91,AdminPlayerTeleportWire.Ack(timeout.move.Token,true,near));
         Assert(admin.Routing.RealPos==ap&&!admin.AdminDirectTeleportPending,"timeout abandons actor move, no late commit");
         Pose(admin,ap);Pose(target,bp);Pose(third,cp);host.StepClustering(host.ClockMs+6000,true);Pose(admin,ap);Pose(target,bp);Pose(third,cp);
+        var layoutBefore=host.Database.RequiredDurableFeatures;
         var actorRecord=host.Database.Players[admin.PlayerId];
         actorRecord.LastVisitedPort=7;
         var wallet=(int[])actorRecord.Currencies.Clone();var belt=(uint[])actorRecord.BeltItemIds.Clone();
@@ -103,8 +105,16 @@ internal static partial class Program
         // Pending actor cannot bypass protocol by submitting a new ordinary pose.
         Pose(admin,near);
         Assert(admin.Routing.RealPos==ap,"pending relocation fences actor's ordinary stale pose");
+        tx.Sent.Clear();
         SendModWireMsg(host,91,AdminPlayerTeleportWire.Ack(thirdMove.move.Token,true,near));
         Assert(admin.Routing.RealPos==near&&admin.PlayerPoseEpoch!=epoch&&host.Database.Players[admin.PlayerId].SupportPos==near,"native confirmation commits exact actor point");
+        var result=tx.Sent.Where(x=>x.SessionId==91).Select(x=>x.Msg).OfType<WorldAdminEnvelopeMsg>().Single(m=>m.SubType==AdminPlayerTeleportWire.ResultSubtype);
+        Assert(AdminPlayerTeleportWire.ReadResult(result,out var token,out var outcome,out var newEpoch)&&token==thirdMove.move.Token&&outcome==1&&newEpoch==admin.PlayerPoseEpoch,
+            "only exact actor token receives success and current pose epoch");
+        Assert(!tx.Sent.Any(x=>x.SessionId!=91&&x.Msg is WorldAdminEnvelopeMsg m&&m.SubType==AdminPlayerTeleportWire.ResultSubtype),
+            "old client and target receive no private projection result");
+        for(int i=0;i<result.Payload.Length;i++)Assert(!AdminPlayerTeleportWire.ReadResult(new WorldAdminEnvelopeMsg{SubType=result.SubType,Payload=result.Payload.Take(i).ToArray()},out _,out _,out _),"truncated result "+i);
+        Assert(host.Database.RequiredDurableFeatures==layoutBefore,"existing evacuation WAL does not elect a new durable format");
         Assert(target.Routing.RealPos==bp&&target.PlayerPoseEpoch==te&&third.Routing.RealPos==cp&&third.PlayerPoseEpoch==ce,"target and unrelated peer unchanged");
         Assert(actorRecord.LastVisitedPort==7&&actorRecord.Currencies.SequenceEqual(wallet)&&actorRecord.BeltItemIds.SequenceEqual(belt)&&
             actorRecord.Food==food&&actorRecord.Water==water&&actorRecord.Sleep==sleep,"direct teleport is support-only, not paid recovery or inventory mutation");
@@ -113,6 +123,13 @@ internal static partial class Program
         Assert(Request(91,AdminWorkbenchPhase.Status,AdminPlayerTeleportWire.Action,thirdMove.op).Code==AdminWorkbenchCode.Applied,"technical receipt confirmed");
         var oldTarget=host.Database.Players[target.PlayerId].SupportPos;
         Pose(third,cp+Vector3.right);
-        Assert(third.Routing.RealPos==cp+Vector3.right&&host.Database.Players[target.PlayerId].SupportPos==oldTarget,"ordinary unrelated pose stream unchanged");
+        Assert(third.Routing.RealPos==cp+Vector3.right&&host.Database.Players[target.PlayerId].SupportPos==oldTarget,"ordinary unrelated old-client pose stream unchanged");
+        // Crash before a new checkpoint: the existing evacuation reducer must
+        // replay the exact shore anchor and retain old layout/receipt semantics.
+        host.SimulateCrashDispose();
+        using var reopened=new WorldServerHost(Path.Combine(root,cfg.WorldId),new NullTransport(),cfg);
+        Assert(reopened.ReplayedWalRecords>=1&&reopened.Database.RequiredDurableFeatures==layoutBefore&&
+            reopened.Database.Players[a.PlayerId].SupportPos==near&&reopened.Database.Players[a.PlayerId].LastVisitedPort==7,
+            "existing layout replays exact accepted relocation");
     }
 }
