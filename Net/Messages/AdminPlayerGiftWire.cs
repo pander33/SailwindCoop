@@ -50,7 +50,7 @@ namespace SailwindCoop.Net
                 using var reader=new BinaryReader(new MemoryStream(payload,false),Utf8);
                 return reader.ReadByte()==1&&body(reader)&&reader.BaseStream.Position==payload.Length;
             }
-            catch(Exception ex) when(ex is IOException||ex is ArgumentException||ex is OverflowException){return false;}
+            catch(Exception ex) when(ex is IOException||ex is InvalidDataException||ex is ArgumentException||ex is OverflowException){return false;}
         }
         private static void Id(BinaryWriter w,Guid id,bool required=true)
         {

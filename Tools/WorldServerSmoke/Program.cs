@@ -950,6 +950,8 @@ internal static partial class Program
             Test("Player card mod items in the catalog", () => TestSharedModItems(tempRoot));
             Test("Player card places for items", TestAdminSpawnLayout);
             Test("Player card grant and receipt", () => TestPlayerGrant(tempRoot));
+            Test("Admin selected player gifts", () => TestAdminSelectedPlayerGifts(tempRoot));
+            Test("Admin selected player gifts Embedded host alone and guest", () => TestAdminSelectedPlayerGiftsEmbedded(tempRoot));
             Test("Player card movement interlock", () => TestPlayerCardMovementInterlock(tempRoot));
             Test("Player card landing interlock", () => TestPlayerCardLandingInterlock(tempRoot));
             Test("Player card grant blocked and on deck", () => TestPlayerGrantBlocked(tempRoot));

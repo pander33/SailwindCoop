@@ -197,6 +197,10 @@ namespace SailwindCoop.WorldServer
                     ["ownerCrew"] = crew.ToString("N"),
                     ["vessel"] = (vessel?.VesselId ?? Guid.Empty).ToString("N"),
                     ["generation"] = (long)(vessel?.Generation ?? 0u),
+                    // Same player may walk while confirming, but a reconnect or a
+                    // new teleport epoch is a different physical placement context.
+                    ["sessionStamp"] = (session?.MirrorSessionStamp ?? Guid.Empty).ToString("N"),
+                    ["poseEpoch"] = (long)(session?.PlayerPoseEpoch ?? 0u),
                     ["note"] = note,
                 });
 
