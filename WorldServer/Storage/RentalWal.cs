@@ -35,6 +35,21 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
+        internal static bool HasActiveLease(WorldDatabase db, Guid playerId, Guid disbandedCrewId)
+        {
+            if (db == null) return false;
+            foreach (var pair in db.Sidecars)
+                if (pair.Key.StartsWith(RentalLease.Prefix, StringComparison.Ordinal))
+                {
+                    var lease = Read(pair.Key, pair.Value);
+                    if (lease.Active &&
+                        ((playerId != Guid.Empty && lease.Payer == playerId) ||
+                         (disbandedCrewId != Guid.Empty && lease.Crew == disbandedCrewId)))
+                        return true;
+                }
+            return false;
+        }
+
         private bool Available(RentalLease incoming)
         {
             foreach (var pair in Db.Sidecars)

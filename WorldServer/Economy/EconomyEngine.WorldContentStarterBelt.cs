@@ -125,6 +125,17 @@ namespace SailwindCoop.WorldServer
         internal static bool HasRoom(WorldDatabase db) => db.Sidecars.Count < WorldDatabase.MaxInlineSidecarEntries && CheckpointWriter.HasSidecarRoom(db, 1);
         internal static string Key(uint modId, string product, Guid playerId) =>
             Prefix + modId.ToString("x8", CultureInfo.InvariantCulture) + "." + product + "." + playerId.ToString("N");
+
+        // Admin reset/purge only: covers products no longer in the catalog as well, so it does not need one.
+        internal static void ForgetIssued(WorldDatabase db, Guid playerId)
+        {
+            if (db == null || playerId == Guid.Empty) return;
+            string ownerSuffix = "." + playerId.ToString("N");
+            foreach (string key in db.Sidecars.Keys.Where(k =>
+                (CoopGuideScrollPolicy.IsReservedSidecar(k) || IsReserved(k)) &&
+                k.EndsWith(ownerSuffix, StringComparison.OrdinalIgnoreCase)).ToList())
+                db.Sidecars.Remove(key);
+        }
     }
 
     public sealed partial class EconomyEngine

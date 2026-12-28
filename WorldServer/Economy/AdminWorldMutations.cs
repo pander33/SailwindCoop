@@ -247,6 +247,9 @@ namespace SailwindCoop.WorldServer
                 ClearBeltReference(_db, iid);
             }
             RemoveItemsFromContracts(_db, idSet);
+            PurgeCreditLedgerForReset(Guid.Empty, idSet);
+            if (_replayingWal)
+                RecordReplayedEntityPrune(Guid.Empty, null, null, idSet);
             RecordAdminReceipt(_db, operation, fingerprint);
         }
 
@@ -333,6 +336,10 @@ namespace SailwindCoop.WorldServer
                 ClearBeltReference(_db, iid);
             }
             RemoveItemsFromContracts(_db, idSet);
+            PurgeCreditLedgerForReset(Guid.Empty, idSet);
+            if (_replayingWal)
+                RecordReplayedEntityPrune(Guid.Empty, boatIndex != 0 ? new[] { boatIndex } : null,
+                    vesselId != Guid.Empty ? new[] { vesselId } : null, idSet);
             RecordAdminReceipt(_db, operation, fingerprint);
         }
 
@@ -473,6 +480,17 @@ namespace SailwindCoop.WorldServer
             {
                 if (HostCrewRecord.Read(_db)?.OwnerPlayerId == playerId)
                     throw new InvalidOperationException("The original host crew owner cannot be purged.");
+                Guid disbandedCrewId = Guid.Empty;
+                if (_db.Players.TryGetValue(playerId, out PlayerRecord targetPr) && targetPr != null &&
+                    _db.Crews.TryGetValue(targetPr.CrewId, out CrewRecord targetCrew) && targetCrew != null && !targetCrew.IsGlobalSingleCrew)
+                {
+                    bool hasOther = false;
+                    for (int i = 0; i < targetCrew.MemberPlayerIds.Count; i++)
+                        if (targetCrew.MemberPlayerIds[i] != playerId) { hasOther = true; break; }
+                    if (!hasOther) disbandedCrewId = targetCrew.CrewId;
+                }
+                if (RentalWal.HasActiveLease(_db, playerId, disbandedCrewId))
+                    throw new InvalidOperationException("Return the rented vessel before purging this profile.");
                 int pvCount = purgeVessels != null ? purgeVessels.Count : 0;
                 int uvCount = unclaimVessels != null ? unclaimVessels.Count : 0;
                 int tiCount = tombstoneItems != null ? tombstoneItems.Count : 0;
@@ -519,6 +537,8 @@ namespace SailwindCoop.WorldServer
             if (FindAdminReceipt(_db, operation) != null) return;
 
             _db.ReleaseDisconnectedPlayerHands(playerId);
+            // The new character is entitled to its one-time belt scrolls again.
+            WorldContentStarterBeltLedger.ForgetIssued(_db, playerId);
 
             // Remove purged clone vessels.
             var removedBoats = new HashSet<ushort>();
@@ -597,6 +617,7 @@ namespace SailwindCoop.WorldServer
                         if (!oldCrew.IsGlobalSingleCrew)
                         {
                             _db.Crews.Remove(oldCrew.CrewId);
+                            RemoveCrewFreightSidecars(oldCrew.CrewId, oldCrew);
                             ReleaseOwnedHousesForCrew(oldCrew.CrewId);
                             oldCrewRemoved = true;
                         }
@@ -649,6 +670,7 @@ namespace SailwindCoop.WorldServer
                 ClearBeltReference(_db, iid);
             }
             RemoveItemsFromContracts(_db, tombSet);
+            PurgeCreditLedgerForReset(playerId, tombSet);
 
             // Clear dangling Personal owner pointers on surviving items owned by purged player.
             foreach (ItemRecord survivingItem in _db.Items.Values)
@@ -663,6 +685,8 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
+            if (_replayingWal)
+                RecordReplayedEntityPrune(playerId, removedBoats, purgeVessels, tombSet);
             RecordAdminReceipt(_db, operation, fingerprint);
         }
 
