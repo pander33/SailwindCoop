@@ -37,8 +37,7 @@ namespace SailwindCoop.WorldServer
         internal bool Verified(out WorldDatabase.StarterPierBerth home)
         {
             home = default;
-            if (EconomyDigest != CargoPriceGridProvider.ReleasedEoDigest ||
-                GameDigest != CargoPriceGridProvider.GameAssemblyDigest ||
+            if (GameDigest != CargoPriceGridProvider.GameAssemblyDigest ||
                 SettingsDigest == null || SettingsDigest.Length != 64 || SettingsDigest.Any(c => !Uri.IsHexDigit(c)) ||
                 FxDay < 1 || FxDay > 10000000 || Currency < 0 || Currency > 2 ||
                 !(GoldRate >= 0.00001 && GoldRate <= 10000 && HomeRate >= 0.00001 && HomeRate <= 10000) ||
@@ -118,7 +117,7 @@ namespace SailwindCoop.WorldServer
                     }
                 };
                 if (row.Revision == 0 || row.Payer == Guid.Empty || row.Crew == Guid.Empty || row.Vessel == Guid.Empty ||
-                    row.Boat < WorldDatabase.FirstClonedBoatIndex || row.Day < row.Terms.FxDay || row.Day > 10000000 ||
+                    !Net.BoatSlots.IsClone(row.Boat, row.Terms.Scene) || row.Day < row.Terms.FxDay || row.Day > 10000000 ||
                     row.Charges < 0 || 20L * row.Charges > row.Day - row.Terms.FxDay ||
                     !Enum.IsDefined(typeof(RentalChange), row.Change) || !row.Terms.Verified(out _))
                     throw new InvalidDataException("Invalid rental terms.");

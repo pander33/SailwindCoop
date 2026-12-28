@@ -48,6 +48,8 @@ namespace SailwindCoop.Sync
 
         private readonly Dictionary<ushort, PaidShipyardFinal> _paidShipyardFinals =
             new Dictionary<ushort, PaidShipyardFinal>();
+        private readonly HashSet<ushort> _continuingPierPreviewBoats = new HashSet<ushort>();
+        private readonly Dictionary<ushort, float> _frozenAtByBoat = new Dictionary<ushort, float>();
 
         private readonly CoopSessionContext _authority;
         private readonly BoatSync _boats;
@@ -60,6 +62,19 @@ namespace SailwindCoop.Sync
             _boats = boats;
             _bubbles = bubbles;
         }
+
+        internal void MarkContinuingPierPreview(ushort boatIndex)
+        {
+            if (boatIndex != 0) _continuingPierPreviewBoats.Add(boatIndex);
+        }
+
+        internal void ClearContinuingPierPreview(ushort boatIndex) => _continuingPierPreviewBoats.Remove(boatIndex);
+
+        internal void ClearAllContinuingPierPreviews() => _continuingPierPreviewBoats.Clear();
+
+        internal bool ShouldPreservePierPreviewOnFreeze(VesselHandoverFreezeMsg freeze, bool hasPaidCut) =>
+            freeze != null && !hasPaidCut && _authority.LocalNetId != 0u && _authority.IsBubbleLeader &&
+            freeze.NewLeaderNetId == _authority.LocalNetId && freeze.NewBubbleId == _authority.ActiveBubbleId;
 
         public void OnFreeze(VesselHandoverFreezeMsg freeze, long serverTick, Action<INetMessage, DeliveryMethod> sendReliable)
         {
@@ -86,13 +101,25 @@ namespace SailwindCoop.Sync
                 }
 
                 var paid = CaptureOutgoingPaidShipyardFinal(freeze, boatIndex, boat);
+                float[] committedPreviewRopes = null;
+                bool preservePierPreview = ShouldPreservePierPreviewOnFreeze(freeze, paid != null) &&
+                    !ShipyardSync.HasPendingPaidShipyardProjection(boatIndex) &&
+                    ShipyardSync.TryGetLocalPierPreviewRopeLengths(boatIndex, out committedPreviewRopes);
                 // Closing a valid preview schedules two rebuild frames. Before
                 // capturing Final, resolve any queued exact holder payment on this body.
-                if (!ShipyardSync.CloseForHandover(boatIndex))
+                if (preservePierPreview)
                 {
-                    Plugin.Logger?.LogWarning("[Handover] Shipyard not released for boat #" + boatIndex +
-                        "; waiting for server fallback");
-                    continue;
+                    _continuingPierPreviewBoats.Add(boatIndex);
+                }
+                else
+                {
+                    _continuingPierPreviewBoats.Remove(boatIndex);
+                    if (!ShipyardSync.CloseForHandover(boatIndex))
+                    {
+                        Plugin.Logger?.LogWarning("[Handover] Shipyard not released for boat #" + boatIndex +
+                            "; waiting for server fallback");
+                        continue;
+                    }
                 }
                 bool paidCutReady = ShipyardSync.PreparePaidShipyardCutForFinal(boatIndex, boat);
                 uint generation = BoatGenerationBook.Session.Get(boatIndex);
@@ -109,6 +136,8 @@ namespace SailwindCoop.Sync
                 Vector3 angVel = Vector3.zero;
                 if (_boats != null && !_boats.FreezeForHandover(boatIndex, out realPos, out rot, out linVel, out angVel))
                     continue;
+                if (!_frozenAtByBoat.ContainsKey(boatIndex))
+                    _frozenAtByBoat[boatIndex] = SafeUnscaledTime();
 
                 BubbleClientController.CaptureBoatSubsystems(
                     boat,
@@ -118,6 +147,8 @@ namespace SailwindCoop.Sync
                     out AnchorSnapshotDto anchor,
                     out BoatDamageDto damage,
                     includeAnchorPose: true);
+                if (preservePierPreview && committedPreviewRopes != null)
+                    ropes = (float[])committedPreviewRopes.Clone();
                 // A paid repair clears flooding only when projecting a predecessor. The
                 // current generation may already have taken fresh damage since the repair.
                 bool projectingRepair = needsPaidFinal && paid.Repair && generation != paid.Generation;
@@ -347,7 +378,9 @@ namespace SailwindCoop.Sync
             if (Time.unscaledTime < item.RetryAt) return;
             item.RetryAt = Time.unscaledTime + (item.Reported ? 1f : 0.25f);
 
-            bool closed = ShipyardSync.CloseForHandover(boatIndex);
+            bool preservePierPreview = item.ScopedOffer.HasValue && item.Paid == null &&
+                _continuingPierPreviewBoats.Contains(boatIndex) && ShipyardSync.IsLocalPierPreview(boatIndex);
+            bool closed = preservePierPreview || ShipyardSync.CloseForHandover(boatIndex);
             // Closing the editor can install a deferred refit synchronously.
             GenerationOrder order = BoatGenerationBook.Session.Compare(boatIndex, item.Generation);
             if (order == GenerationOrder.Past)
@@ -360,7 +393,7 @@ namespace SailwindCoop.Sync
             var items = ItemSync.Instance;
             bool strict = UsesDeckFence || item.Paid != null;
             bool grace = item.WaitElapsed < MaxItemsWaitSec;
-            bool hullReady = closed && !ShipyardSync.Suspended(boatIndex) && order == GenerationOrder.Current &&
+            bool hullReady = closed && (preservePierPreview || !ShipyardSync.Suspended(boatIndex)) && order == GenerationOrder.Current &&
                 boat != null && (!strict || BoatSync.FindBody(boat) != null) &&
                 (!item.ScopedOffer.HasValue || EnsureStagingHold(boatIndex, boat)) &&
                 (!(strict || grace) || !BoatSync.WaitingForCargo(boat));
@@ -402,7 +435,8 @@ namespace SailwindCoop.Sync
                         item.LostScopedProjection?.Invoke(); // A different Unity body must receive a fresh cut.
                         return;
                     }
-                    if (!ApplyTakeover(item.Snapshot, boat, staged: true) || BoatSync.FindBody(boat) != body || !body.isKinematic)
+                    if (!ApplyTakeover(item.Snapshot, boat, staged: true, preservePierPreview: preservePierPreview) ||
+                        BoatSync.FindBody(boat) != body || !body.isKinematic)
                         return;
                     item.StagedScopedBody = body;
                 }
@@ -476,6 +510,8 @@ namespace SailwindCoop.Sync
 
         private void FinishDeckTakeover(int pendingIndex, VesselHandoverSnapshotMsg snapshot)
         {
+            _continuingPierPreviewBoats.Remove(snapshot.BoatIndex);
+            _frozenAtByBoat.Remove(snapshot.BoatIndex);
             _pendingTakeovers.RemoveAt(pendingIndex);
             _bubbles?.NotifyHandoverPromoted(snapshot.BoatIndex);
             Transform boat = _boats != null ? _boats.GetBoatByIndex(snapshot.BoatIndex) :
@@ -502,19 +538,22 @@ namespace SailwindCoop.Sync
         {
             var offer = item.ScopedOffer.Value;
             var boat = _boats?.GetBoatByIndex(offer.Boat);
+            bool preservePierPreview = item.Paid == null &&
+                _continuingPierPreviewBoats.Contains(offer.Boat) && ShipyardSync.IsLocalPierPreview(offer.Boat);
             if (MatchesScopedRoute(offer) && boat != null && boat == item.ReconciledBoat &&
                 BoatGenerationBook.Session.Compare(offer.Boat, offer.Generation) == GenerationOrder.Current &&
                 _bubbles != null && _bubbles.TryGetKnownVesselState(offer.Boat, out var manifest) &&
                 manifest.VesselId == offer.Vessel && manifest.Generation == offer.Generation &&
                 item.StagedScopedBody != null && BoatSync.FindBody(boat) == item.StagedScopedBody &&
                 (item.Paid == null || PaidBodyStillCurrent(item, boat, item.StagedScopedBody)) &&
-                !ShipyardSync.Suspended(offer.Boat) && boat == BoatLocator.FindByIndex(offer.Boat) &&
+                (preservePierPreview || !ShipyardSync.Suspended(offer.Boat)) && boat == BoatLocator.FindByIndex(offer.Boat) &&
                 VesselBodyHoldTable.Instance.IsPinnedForStaging(item.StagedScopedBody, offer.Boat) &&
                 !BoatSync.WaitingForCargo(boat))
             {
                 var snap = item.Snapshot;
-                if (_boats.TryPromoteScopedHandover(offer.Boat, boat, item.StagedScopedBody, snap))
+                if (_boats.TryPromoteScopedHandover(offer.Boat, boat, item.StagedScopedBody, snap, holdPierPreview: preservePierPreview))
                 {
+                    int heldMs = ComputeHeldMs(offer.Boat, item.WaitElapsed);
                     var activated = new LocalScopedVesselLease(offer.Vessel, offer.Boat,
                         offer.Generation, offer.Bubble, offer.Epoch, offer.Transfer, offer.SampleTick);
                     _authority.RecordActivatedScopedLease(activated);
@@ -523,7 +562,8 @@ namespace SailwindCoop.Sync
                     FinishDeckTakeover(pendingIndex, snap);
                     _bubbles?.Lifecycle.NotifyLeaseActivated(offer.Boat, offer.Bubble, offer.Epoch, _authority.LocalNetId);
                     Plugin.Logger?.LogInfo("[Handover] Activated scoped controls for boat #" + offer.Boat +
-                        " Transfer=" + offer.Transfer + " Epoch=" + offer.Epoch + " Generation=" + offer.Generation);
+                        " Transfer=" + offer.Transfer + " Epoch=" + offer.Epoch + " Generation=" + offer.Generation +
+                        " HeldMs=" + heldMs);
                     SailwindCoop.ModApi.ModApiRuntime.OnDedicatedScopedVesselActivated(_authority, activated);
                     return;
                 }
@@ -538,7 +578,8 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private bool ApplyTakeover(VesselHandoverSnapshotMsg snap, Transform boat, bool staged = false)
+        private bool ApplyTakeover(VesselHandoverSnapshotMsg snap, Transform boat, bool staged = false,
+            bool preservePierPreview = false)
         {
             if (staged)
             {
@@ -546,7 +587,8 @@ namespace SailwindCoop.Sync
             }
             else if (_boats != null && !_boats.PromoteToDynamicLeader(snap.BoatIndex, snap.RealPos, snap.Rot, snap.LinearVel, snap.AngularVel))
                 return false;
-            BubbleClientController.ApplyBoatSubsystems(boat, snap.RopeLengths, snap.RudderInput, snap.WheelLocked, snap.Anchor, snap.Damage, staged: staged, live: snap);
+            if (!preservePierPreview)
+                BubbleClientController.ApplyBoatSubsystems(boat, snap.RopeLengths, snap.RudderInput, snap.WheelLocked, snap.Anchor, snap.Damage, staged: staged, live: snap);
             try
             {
                 if (ItemSync.Instance?.ApplyHandoverDeckItems(boat, snap.LiveItems) == false && UsesDeckFence)
@@ -602,9 +644,33 @@ namespace SailwindCoop.Sync
             return false;
         }
 
+        private static float SafeUnscaledTime()
+        {
+            try { return Time.unscaledTime; }
+            catch { return 0f; }
+        }
+
+        private int ComputeHeldMs(ushort boat, float waitElapsed)
+        {
+            float heldSec = Math.Max(0f, waitElapsed);
+            float now = SafeUnscaledTime();
+            if (now > 0f)
+            {
+                if (_frozenAtByBoat.TryGetValue(boat, out float frozenAt) && frozenAt > 0f)
+                    heldSec = Math.Max(heldSec, now - frozenAt);
+                if (_bubbles != null && _bubbles.TryGetHandoverHoldStartedAt(boat, out float assignedAt) && assignedAt > 0f)
+                    heldSec = Math.Max(heldSec, now - assignedAt);
+            }
+            return (int)Math.Round(heldSec * 1000f);
+        }
+
+        internal void ClearFrozenTimestamp(ushort boatIndex) => _frozenAtByBoat.Remove(boatIndex);
+
         internal void CancelVessel(ushort boatIndex)
         {
             _paidShipyardFinals.Remove(boatIndex);
+            _continuingPierPreviewBoats.Remove(boatIndex);
+            _frozenAtByBoat.Remove(boatIndex);
             _pendingTakeovers.RemoveAll(item => item.Snapshot.BoatIndex == boatIndex);
             _bubbles?.NotifyHandoverCommitted(boatIndex);
         }
@@ -612,6 +678,8 @@ namespace SailwindCoop.Sync
         public void Clear()
         {
             _paidShipyardFinals.Clear();
+            _continuingPierPreviewBoats.Clear();
+            _frozenAtByBoat.Clear();
             _pendingTakeovers.Clear();
         }
     }

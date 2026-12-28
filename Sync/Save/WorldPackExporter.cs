@@ -243,7 +243,7 @@ namespace SailwindCoop.Sync
                 fleet, privateOwnerTransfer: true, intendedPrivateRecipient: owner.PlayerId, out byte[] neutralTemplate, sourcePose: sourcePose);
             // Persist required ownership from the actual imported source, including the owner's carried items.
             if (trustedLocal.savedPrefabs != null && trustedLocal.savedPrefabs.Any(row => row != null && KemyNavigationWire.IsPrefab(row.prefabIndex)))
-                cfg.RequiredModGuids.Add(KemyNavigationWire.Guid + "@" + KemyNavigationWire.Version);
+                cfg.RequiredModGuids.Add(KemyNavigationWire.Guid);
             if (trustedLocal.savedPrefabs != null)
                 cfg.RequiredModGuids.AddRange(ModApi.ModApiRuntime.ImportedLegacyRequirements(trustedLocal.savedPrefabs
                     .Where(row => row != null).Select(row => row.prefabIndex), requireLive: false));
@@ -431,11 +431,12 @@ namespace SailwindCoop.Sync
                 }
 
                 var reservedBoatIndices = new HashSet<ushort>();
-                // Pass 1: reserve explicit positive scene indices of owned boats so fallback allocations cannot collide.
+                // A duplicate must not take the slot of an unowned hull or a saved attachment.
                 for (int i = 0; i < source.savedObjects.Count; i++)
                 {
                     SaveObjectData obj = source.savedObjects[i];
-                    if (fleet.Owned[i]) reservedBoatIndices.Add((ushort)obj.sceneIndex);
+                    if (obj != null && obj.sceneIndex > 0 && obj.sceneIndex < ushort.MaxValue)
+                        reservedBoatIndices.Add((ushort)obj.sceneIndex);
                 }
 
                 var assignedDirect = new HashSet<ushort>();
@@ -451,15 +452,8 @@ namespace SailwindCoop.Sync
                     }
                     else
                     {
-                        int attempts = 0;
-                        do
-                        {
-                            if (++attempts > ushort.MaxValue)
-                                throw new InvalidOperationException("Exhausted boat indices while exporting save world.");
-                            boatIdx = db.AllocateBoatIndex();
-                        }
-                        while (reservedBoatIndices.Contains(boatIdx) || db.VesselByBoatIndex.ContainsKey(boatIdx));
-                        reservedBoatIndices.Add(boatIdx);
+                        boatIdx = db.AllocateBoatIndex(reservedBoatIndices);
+                        if (boatIdx == 0) throw new InvalidOperationException("Exhausted boat indices while exporting save world.");
                     }
 
                     if (boatIdx >= db.NextBoatIndex)

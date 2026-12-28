@@ -112,6 +112,7 @@ namespace SailwindCoop.WorldServer
                 if (TryHandleHandTransferEnvelope(session, channel, method, payload)) return;
                 if (TryHandleNativeRescueEnvelope(session, channel, method, payload)) return;
                 if (TryHandleStagedPaidVesselPacket(session, channel, method, payload)) return;
+                if (TryHandleShipyardPreviewEnvelope(session, channel, method, payload)) return;
                 if (TryHandleScopedAuthorityPacket(session, channel, method, payload)) return;
             }
             if (session.NativeRescue != null &&
@@ -805,6 +806,8 @@ namespace SailwindCoop.WorldServer
                                 return;
                             if (!spMsg.IsSnapshot && spMsg.Kind == (byte)NetObjKind.Item && spMsg.InstanceId > 0)
                                 MarkFormerLeaderItemChanged((uint)spMsg.InstanceId);
+                            bool strippedGiven = spMsg.Given;
+                            if (strippedGiven) spMsg.Given = false;
                             if (spMsg.Kind == (byte)NetObjKind.Item && spMsg.InstanceId > 0 &&
                                 (spMsg.IsSnapshot && spMsg.IsBaselineItem || PublicHandSnapshot.IsSnapshot(spMsg)))
                             {
@@ -818,11 +821,12 @@ namespace SailwindCoop.WorldServer
                                 spMsg.Serialize(relayWriter);
                                 payload = new ArraySegment<byte>(relayWriter.Data, 0, relayWriter.Length);
                             }
-                            else if (fenced || spMsg.Kind == (byte)NetObjKind.Item && NativeSoupSlice.IsPot(spMsg.PrefabIndex) &&
+                            else if (strippedGiven || fenced || spMsg.Kind == (byte)NetObjKind.Item && NativeSoupSlice.IsPot(spMsg.PrefabIndex) &&
                                 Database.Items.TryGetValue((uint)spMsg.InstanceId, out var soup) &&
                                 soup.NativeConsumeRevision != 0 && spMsg.Revision <= soup.NativeConsumeRevision)
                             {
-                                // Relay the validated pose, not the pre-receipt stack or recipe.
+                                // Relay the validated pose, not the pre-receipt stack, recipe, or admin-grant flag.
+                                spMsg.FreightId = Guid.Empty;
                                 var writer = new NetDataWriter(); spMsg.Serialize(writer);
                                 payload = new ArraySegment<byte>(writer.CopyData());
                             }
@@ -1263,6 +1267,7 @@ namespace SailwindCoop.WorldServer
                 PlayerId = session.PlayerId,
                 BubbleId = session.Routing.BubbleId,
                 BubbleEpoch = session.Routing.BubbleEpoch,
+                BoatSetRevision = bubble?.BoatSetRevision ?? 0u,
                 RealPos = session.Routing.RealPos,
                 IsBubbleLeader = bubble != null && bubble.LeaderNetId == session.NetId && session.Routing.IsBubbleLeader,
                 IsPlaying = session.Stage == PeerJoinStage.Playing,

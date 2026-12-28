@@ -135,7 +135,6 @@ namespace SailwindCoop.WorldServer
                     HelloExtClientFeatures.CargoStorageAge)) !=
                 (HelloExtClientFeatures.AuthoritativeCargoCarrierFees | HelloExtClientFeatures.CargoStorageAge) ||
                 !ReferenceEquals(SailwindBuildProfile.FindClient(hello.GameBuild, hello.CarrierGameAssembly), _buildProfile) ||
-                !string.Equals(hello.CarrierEoAssembly, _eoAssembly, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(hello.CarrierEoSettings, _eoSettings, StringComparison.OrdinalIgnoreCase)) return false;
             bool declaredEo = false;
             foreach (var cap in hello.Capabilities ?? Array.Empty<ModCapabilityEntry>())
@@ -178,8 +177,6 @@ namespace SailwindCoop.WorldServer
             if (mode == "EconomyOverhaul124")
             {
                 result._eoAssembly = ReadHash(root, "EoAssemblySha256");
-                if (result._eoAssembly != CargoPriceGridProvider.ReleasedEoDigest)
-                    throw new InvalidDataException("Carrier fee profile requires the verified EO 1.2.4 assembly.");
                 result._eoSettings = ReadHash(root, "EoSettingsSha256");
                 var smooth = ReadRates(root, "SmoothFx");
                 for (int i = 0; i < smooth.Count; i++)

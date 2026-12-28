@@ -750,9 +750,9 @@ namespace SailwindCoop.Sync
                 _pruneScratch.Clear();
             }
 
-            var wheels = boat.GetComponentsInChildren<GPButtonSteeringWheel>(true);
-            var winches = boat.GetComponentsInChildren<GPButtonRopeWinch>(true);
-            var pumps = boat.GetComponentsInChildren<BilgePump>(true);
+            var wheels = BoatLocator.RigComponents<GPButtonSteeringWheel>(boat);
+            var winches = BoatLocator.RigComponents<GPButtonRopeWinch>(boat);
+            var pumps = BoatLocator.RigComponents<BilgePump>(boat);
 
             cache = new BoatRotaryCache
             {

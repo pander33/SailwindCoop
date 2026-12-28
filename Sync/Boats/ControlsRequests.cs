@@ -100,7 +100,7 @@ namespace SailwindCoop.Sync
             if (players != null)
             {
                 var localBoat = players.LocalBoat;
-                if (localBoat != null && (localBoat == _boundBoat || localBoat.IsChildOf(_boundBoat)))
+                if (BoatLocator.IsAboard(localBoat, _boundBoat))
                 {
                     isCrewed = true;
                     anyPlayerNear = true;

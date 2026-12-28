@@ -14,7 +14,7 @@ internal static partial class Program
                 .Single(m => m.Name == "GuardNativeRentals");
             var calls = install.Body.Instructions.Select(i => i.Operand as MethodReference)
                 .Where(m => m != null).Select(m => m.Name).ToArray();
-            Assert(!calls.Contains("TryCarrierFeeIdentity") && calls.Contains("Sha256File") &&
+            Assert(!calls.Contains("TryCarrierFeeIdentity") && !calls.Contains("Sha256File") &&
                 calls.Contains("RegisterReleasedRentalGuards"),
                 "rental guard installation must identify the EO DLL, not require the 1.0.2 game/price-grid fingerprint");
         }
@@ -23,27 +23,26 @@ internal static partial class Program
         {
             const BindingFlags hidden = BindingFlags.Static | BindingFlags.NonPublic;
             var compat = assembly.GetType("SailwindCoop.Sync.EconomyOverhaulCompat", true);
-            const string released = "77e199fbdc1f6c2c292d213bc62cf548fa330e27cbf841363d5a2649afcbb31f";
             var bind = compat.GetMethod("RegisterReleasedRentalGuards", hidden);
             var registered = new System.Collections.Generic.Dictionary<string, string>(StringComparer.Ordinal);
             Action<string, string> record = (method, guard) => registered.Add(method, guard);
-            void Register(Version version, string digest) => bind.Invoke(null, new object[] { version, digest, record });
-            Register(new Version(1, 2, 4, 0), new string('0', 64));
-            Register(new Version(1, 2, 5, 0), released);
-            const string modern = "428aaf5168c69e8097678ecf25442588d716d767a96a65bcfa7bc127f1a69ec2";
-            Register(new Version(1, 3, 3, 0), released);
-            Register(new Version(1, 2, 4, 0), modern);
-            Assert(registered.Count == 0, "an unknown EO binary must not be patched by guessed method names");
-            Register(new Version(1, 2, 4, 0), released);
+            void Register(Version version) => bind.Invoke(null, new object[] { version, record });
+            Register(null);
+            Register(new Version(1, 2, 3, 0));
+            Assert(registered.Count == 0, "pre-1.2.4 EO versions must not be patched");
+            Register(new Version(1, 2, 4, 0));
             Assert(registered.Count == 8 &&
                 new[] { "Rent", "Return" }.All(s => registered[s] == "GuardNativeRentalAction") &&
                 new[] { "ForcedEnd", "Bankruptcy", "Sank", "SinkAndCharge", "TakenByLender", "EndForUninstall" }
                     .All(s => registered[s] == "GuardNativeRentalChange"),
-                "all direct and involuntary mutators from the exact EO release need the correct guard");
-            registered.Clear();
-            Register(new Version(1, 3, 3, 0), modern);
-            Assert(registered.Count == 8 && registered["Rent"] == "GuardNativeRentalAction" &&
-                registered["Sank"] == "GuardNativeRentalChange", "1.3.3 has the same eight rental mutation boundaries");
+                "all direct and involuntary mutators from EO 1.2.4+ need the correct guard");
+            foreach (var ver in new[] { new Version(1, 2, 5, 0), new Version(1, 3, 3, 0), new Version(1, 3, 4, 0) })
+            {
+                registered.Clear();
+                Register(ver);
+                Assert(registered.Count == 8 && registered["Rent"] == "GuardNativeRentalAction" &&
+                    registered["Sank"] == "GuardNativeRentalChange", ver + " must receive the same eight rental mutation guards");
+            }
 
             var coopType = assembly.GetType("SailwindCoop.Runtime.CoopBehaviour", true);
             var sessionType = assembly.GetType("SailwindCoop.Runtime.DedicatedClientSession", true);

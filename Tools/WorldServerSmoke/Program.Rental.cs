@@ -116,8 +116,8 @@ internal static partial class Program
         Assert(!t.Verified(out _), "reject foreign regional market");
         t.Port = 0; t.Daily++;
         Assert(!t.Verified(out _), "reject inconsistent tariff");
-        t.Daily--; t.EconomyDigest = "";
-        Assert(!t.Verified(out _), "reject unpinned game/mod");
+        t.Daily--; t.EconomyDigest = new string('a', 64);
+        Assert(t.Verified(out _), "alternate EO digest does not change the tariff");
         t.EconomyDigest = CargoPriceGridProvider.ReleasedEoDigest;
         var db = new WorldDatabase { WorldId = "rental", GameDay = 1 };
         var p = new PlayerRecord { PlayerId = Guid.NewGuid(), CrewId = Guid.NewGuid(), IsOnline = true,

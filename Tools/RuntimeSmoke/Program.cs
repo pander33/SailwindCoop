@@ -200,7 +200,9 @@ internal static partial class Program
         Test("Known server keys", TestKnownServerKeys);
         Test("Server key prompt is wired in both menus", VerifyServerKeyPrompt);
         Test("Client lifecycle keeps exclusively Dedicated stages separate from Solo without a Classic object", TestWorldServerClientLifecycleWithoutClassic);
+        RunLeaderContinuityClientTests();
         Test("WorldServer sleep acknowledgement and pause locks ignore provisional routes", TestWorldServerSleepAndPause);
+        RunSleepPhysicsTests();
         RunDedicatedSteamInviteTests();
         Test("Native shelf checkout suppresses local debit and persists status-only recovery", () => VerifyNativeShelfCheckoutClient(dir));
         RunConsumableBridgeTests();
@@ -222,6 +224,14 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
+        if (args.Contains("--boat-slots-only"))
+        {
+            Test("Boat slot ownership and canonical network frames", ModApiSmokeTests.TestBoatSlotRouting);
+            Test("Boat slot allocation, secondary frames and legacy clones", ModApiSmokeTests.TestDedicatedPureCorePolicies);
+            Test("Boat slot preservation in native saves and bootstrap", VerifyStarterBootstrapAndNrbfSaveImport);
+            Test("Boat slot prewarm and shipyard preview", VerifyPierPreview);
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--m5-solo-import-only")) return RunM5SoloImportOnly();
         if (args.Contains("--mod-api-v5-only"))
         {
@@ -590,6 +600,7 @@ internal static partial class Program
             if (args.Contains("--worldserver-sleep-only"))
             {
                 Test("WorldServer sleep acknowledgement, personal alarm and genuine Solo sleep", TestWorldServerSleepAndPause);
+                RunSleepPhysicsTests();
                 Console.WriteLine("WorldServer sleep: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
@@ -2220,6 +2231,7 @@ internal static partial class Program
             SailwindCoop.RuntimeSmoke.AvatarAnimationTests.Run(Test, Assert);
             SailwindCoop.RuntimeSmoke.BeltWaterToolAnimationTests.Run(Test, Assert);
             SailwindCoop.RuntimeSmoke.VoiceChatTests.Run(Test, Assert, dir);
+            SailwindCoop.RuntimeSmoke.AmbientSoundGuardTests.Run(Test, Assert);
             Test("compiled plugin DLL is up to date with project sources", VerifyPluginFreshness);
             Test("installed game contains all hot-path reflected fields and methods", VerifyGameReflectionTargets);
             Test("native settings swap uses the verified legacy or instant signature without reopening the pause session", VerifyNativeSettingsPageToggle);
@@ -5193,7 +5205,7 @@ internal static partial class Program
                             (string)row.GetType().GetField("SceneKey").GetValue(row) == "inv:105"),
                         "the exact server identities and carrier index are retained for late application");
 
-                    // Iteration 1 Regression: SynthesizeSaveBytesForExport preserves owner loggedMissions/modData while stripping >= 1000 clones
+                    // Iteration 1 Regression: SynthesizeSaveBytesForExport preserves owner loggedMissions/modData while stripping >= 10000 clones
                     Type loggedMissionType = acs.GetType("LoggedMission", throwOnError: true);
                     object preserveSc = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(scType);
                     Array loggedArr = Array.CreateInstance(loggedMissionType, 10);
@@ -5204,13 +5216,13 @@ internal static partial class Program
                     scType.GetField("modData").SetValue(preserveSc, new Dictionary<string, string>
                     {
                         { "CustomVanillaKey", "keep-me" },
-                        { "SEboatSails.1000", "strip-me" },
+                        { "SEboatSails.10000", "strip-me" },
                     });
                     object preserveObjs = scType.GetField("savedObjects").FieldType.GetConstructor(Type.EmptyTypes).Invoke(null);
-                    ((System.Collections.IList)preserveObjs).Add(Activator.CreateInstance(sodType, Activator.CreateInstance(vec3Type, 1f, 0f, 1f), identityQuat, identityQuat, 1000, true, 0f, 0f, 0f, null, null, null));
+                    ((System.Collections.IList)preserveObjs).Add(Activator.CreateInstance(sodType, Activator.CreateInstance(vec3Type, 1f, 0f, 1f), identityQuat, identityQuat, 10000, true, 0f, 0f, 0f, null, null, null));
                     scType.GetField("savedObjects").SetValue(preserveSc, preserveObjs);
                     object preservePrefs = scType.GetField("savedPrefabs").FieldType.GetConstructor(Type.EmptyTypes).Invoke(null);
-                    ((System.Collections.IList)preservePrefs).Add(MakePrefab(901, 30, 1000, 0, -1, 0f, 0f));
+                    ((System.Collections.IList)preservePrefs).Add(MakePrefab(901, 30, 10000, 0, -1, 0f, 0f));
                     ((System.Collections.IList)preservePrefs).Add(MakePrefab(902, 31, 0, 901, -1, 0f, 0f));
                     scType.GetField("savedPrefabs").SetValue(preserveSc, preservePrefs);
                     byte[] preserveBytes;
@@ -5232,19 +5244,19 @@ internal static partial class Program
                            (string)loggedMissionType.GetField("destinationName").GetValue(outLogged.GetValue(0)) == "KeepLoggedRun",
                         "SynthesizeSaveBytesForExport must preserve owner loggedMissions");
                     Assert(outModData != null && outModData.TryGetValue("CustomVanillaKey", out string keptMod) && keptMod == "keep-me" &&
-                           !outModData.ContainsKey("SEboatSails.1000"),
+                           !outModData.ContainsKey("SEboatSails.10000"),
                         "SynthesizeSaveBytesForExport must preserve custom modData and strip cloned boat SEboatSails");
                     foreach (object obj in outObjs)
-                        Assert((int)sodType.GetField("sceneIndex").GetValue(obj) < 1000, "Exported SaveContainer must strip >= 1000 objects");
+                        Assert((int)sodType.GetField("sceneIndex").GetValue(obj) < 10000, "Exported SaveContainer must strip >= 10000 objects");
                     foreach (object sp in outPrefs)
                     {
                         int spId = (int)spdType.GetField("instanceId").GetValue(sp);
-                        Assert(spId != 901 && spId != 902 && (int)spdType.GetField("itemParentObject").GetValue(sp) < 1000,
+                        Assert(spId != 901 && spId != 902 && (int)spdType.GetField("itemParentObject").GetValue(sp) < 10000,
                             "Exported SaveContainer must strip cloned boat crates and their nested children");
                     }
 
                     // Level-A Live-Scene Base Merge regression: live overlay overrides stale disk fallback,
-                    // merges vanilla hull dirt while ignoring >=1000 clone dirt, and strips LiveHostSessionModKey
+                    // merges vanilla hull dirt while ignoring >=10000 clone dirt, and strips LiveHostSessionModKey
                     Assembly coopAsm = synthType.Assembly;
                     Type overlayType = coopAsm.GetType("SailwindCoop.Sync.LiveSceneExportOverlay", throwOnError: true);
                     Type dirtEntryType = coopAsm.GetType("SailwindCoop.Sync.HullDirtEntry", throwOnError: true);
@@ -5259,7 +5271,7 @@ internal static partial class Program
                     {
                         ["CustomVanillaKey"] = "live-wins",
                         ["LiveOnlyKey"] = "fresh",
-                        ["SEboatSails.1000"] = "strip-clone-rig",
+                        ["SEboatSails.10000"] = "strip-clone-rig",
                         ["com.nandbrew.shipyardexpansion"] = "9.9.9",
                         ["SailwindCoop.LiveHostSession"] = "strip-session-token",
                     });
@@ -5270,7 +5282,7 @@ internal static partial class Program
                     dirtDict[10] = dirtVanilla;
                     object dirtClone = Activator.CreateInstance(dirtEntryType);
                     dirtEntryType.GetField("Texture").SetValue(dirtClone, new byte[] { 9, 9 });
-                    dirtDict[1000] = dirtClone;
+                    dirtDict[10000] = dirtClone;
                     overlayType.GetField("DirtBySceneIndex").SetValue(liveOverlay, dirtDict);
                     MethodInfo exportWithLive = synthType.GetMethod("SynthesizeSaveBytesForExportWithLiveOverlay", BindingFlags.Public | BindingFlags.Static);
                     byte[] mergedBytes = (byte[])exportWithLive.Invoke(null, new object[] { richBytes, expDto, preserveBytes, liveOverlay });
@@ -5286,7 +5298,7 @@ internal static partial class Program
                     Assert(mergedMod != null &&
                            mergedMod.TryGetValue("CustomVanillaKey", out string liveModVal) && liveModVal == "live-wins" &&
                            mergedMod.TryGetValue("LiveOnlyKey", out string freshVal) && freshVal == "fresh" &&
-                           !mergedMod.ContainsKey("SEboatSails.1000") &&
+                           !mergedMod.ContainsKey("SEboatSails.10000") &&
                            !mergedMod.Values.Contains("9.9.9") && // the boats come from the server, not from this scene
                            !mergedMod.ContainsKey("SailwindCoop.LiveHostSession"),
                         "LiveSceneExportOverlay must merge live modData and strip clone rigs & LiveHostSessionModKey");
@@ -5294,7 +5306,7 @@ internal static partial class Program
                     foreach (object obj in mergedObjs)
                     {
                         int sIdx = (int)sodType.GetField("sceneIndex").GetValue(obj);
-                        Assert(sIdx < 1000, "Merged SaveContainer must still strip >= 1000 clones");
+                        Assert(sIdx < 10000, "Merged SaveContainer must still strip >= 10000 clones");
                         if (sIdx == 10)
                         {
                             byte[] tex = (byte[])sodType.GetField("texture").GetValue(obj);
@@ -5308,7 +5320,7 @@ internal static partial class Program
                     var countVessels = (System.Collections.IDictionary)countDb.GetType().GetField("Vessels").GetValue(countDb);
                     Type vrType = coopAsm.GetType("SailwindCoop.WorldServer.VesselRecord", throwOnError: true);
                     object vrVan = Activator.CreateInstance(vrType); vrType.GetField("BoatIndex").SetValue(vrVan, (ushort)10);
-                    object vrCln = Activator.CreateInstance(vrType); vrType.GetField("BoatIndex").SetValue(vrCln, (ushort)1000);
+                    object vrCln = Activator.CreateInstance(vrType); vrType.GetField("BoatIndex").SetValue(vrCln, (ushort)10000);
                     object vrSto = Activator.CreateInstance(vrType); vrType.GetField("BoatIndex").SetValue(vrSto, (ushort)40); vrType.GetProperty("IsStored").SetValue(vrSto, true, null);
                     countVessels[Guid.NewGuid()] = vrVan;
                     countVessels[Guid.NewGuid()] = vrCln;
@@ -5324,31 +5336,34 @@ internal static partial class Program
                     object liveStripSc = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(scType);
                     var liveObjs = (System.Collections.IList)scType.GetField("savedObjects").FieldType.GetConstructor(Type.EmptyTypes).Invoke(null);
                     liveObjs.Add(Activator.CreateInstance(sodType, Activator.CreateInstance(vec3Type, 43002f, 2f, -10f), identityQuat, identityQuat, 0, false, 0f, 0f, 0f, null, null, null));
-                    liveObjs.Add(Activator.CreateInstance(sodType, Activator.CreateInstance(vec3Type, 43000f, 1f, -10f), identityQuat, identityQuat, 1000, true, 0f, 0f, 0f, null, null, null));
-                    liveObjs.Add(Activator.CreateInstance(sodType, Activator.CreateInstance(vec3Type, 43080f, 1f, -10f), identityQuat, identityQuat, 10, true, 0f, 0f, 0f, null, null, null));
+                    liveObjs.Add(Activator.CreateInstance(sodType, Activator.CreateInstance(vec3Type, 43000f, 1f, -10f), identityQuat, identityQuat, 10000, true, 0f, 0f, 0f, null, null, null));
+                    liveObjs.Add(Activator.CreateInstance(sodType, Activator.CreateInstance(vec3Type, 43080f, 1f, -10f), identityQuat, identityQuat, 9999, true, 0f, 0f, 0f, null, null, null));
                     scType.GetField("savedObjects").SetValue(liveStripSc, liveObjs);
                     var livePrefs = (System.Collections.IList)scType.GetField("savedPrefabs").FieldType.GetConstructor(Type.EmptyTypes).Invoke(null);
                     livePrefs.Add(MakePrefab(701, 30, -1, 0, -1, 0f, 0f)); // Remote hidden belt item
                     livePrefs.Add(MakePrefab(702, 31, 0, 701, -1, 0f, 0f)); // Nested inside remote belt crate
-                    livePrefs.Add(MakePrefab(703, 32, 1000, 0, -1, 0f, 0f)); // Cloned boat item
-                    livePrefs.Add(MakePrefab(704, 33, 10, 0, -1, 0f, 0f)); // Surviving vanilla boat item
+                    livePrefs.Add(MakePrefab(703, 32, 10000, 0, -1, 0f, 0f)); // Cloned boat item
+                    livePrefs.Add(MakePrefab(704, 33, 9999, 0, -1, 0f, 0f)); // Surviving high-index native boat item
                     scType.GetField("savedPrefabs").SetValue(liveStripSc, livePrefs);
-                    scType.GetField("modData").SetValue(liveStripSc, new Dictionary<string, string> { { "SEboatSails.1000", "drop" }, { "KeepKey", "1" } });
+                    scType.GetField("modData").SetValue(liveStripSc, new Dictionary<string, string> { { "SEboatSails.10000", "drop" }, { "SEboatSails.9999", "keep" }, { "KeepKey", "1" } });
 
                     stripExtended.Invoke(null, new object[] { liveStripSc, new HashSet<int> { 701 }, false, null, null });
-                    Assert(liveObjs.Count == 2 && (int)sodType.GetField("sceneIndex").GetValue(liveObjs[1]) == 10,
-                        "StripDynamicClonesFromSaveContainer must strip >= 1000 object while keeping owned vanilla boat");
+                    Assert(liveObjs.Count == 2 && (int)sodType.GetField("sceneIndex").GetValue(liveObjs[1]) == 9999,
+                        "StripDynamicClonesFromSaveContainer must strip >= 10000 object while keeping owned native boat 9999");
                     Assert(livePrefs.Count == 1 && (int)spdType.GetField("instanceId").GetValue(livePrefs[0]) == 704,
                         "StripDynamicClonesFromSaveContainer must strip excluded remote belt item + child and clone items while preserving 704");
+                    var liveRig = (Dictionary<string, string>)scType.GetField("modData").GetValue(liveStripSc);
+                    Assert(liveRig["SEboatSails.9999"] == "keep" && !liveRig.ContainsKey("SEboatSails.10000"),
+                        "Only the clone's sail plan should be stripped");
                     object movedPlayerPos = sodType.GetField("position").GetValue(liveObjs[0]);
                     float movedX = (float)movedPlayerPos.GetType().GetField("x").GetValue(movedPlayerPos);
-                    Assert(Math.Abs(movedX - 43080f) < 1f, "Expected player stranded on clone 1000 to relocate onto kept owned boat 10 deck, got x=" + movedX);
+                    Assert(Math.Abs(movedX - 43080f) < 1f, "Expected player stranded on clone 10000 to relocate onto kept owned boat 9999 deck, got x=" + movedX);
 
                     // Zero owned vanilla boats left -> ignores unowned boat at clone pos and relocates player to nearest port shore
                     object shoreFallbackSc = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(scType);
                     var shoreObjs = (System.Collections.IList)scType.GetField("savedObjects").FieldType.GetConstructor(Type.EmptyTypes).Invoke(null);
                     shoreObjs.Add(Activator.CreateInstance(sodType, Activator.CreateInstance(vec3Type, 18127f, 2f, -39590f), identityQuat, identityQuat, 0, false, 0f, 0f, 0f, null, null, null));
-                    shoreObjs.Add(Activator.CreateInstance(sodType, Activator.CreateInstance(vec3Type, 18127f, 1f, -39590f), identityQuat, identityQuat, 1000, true, 0f, 0f, 0f, null, null, null));
+                    shoreObjs.Add(Activator.CreateInstance(sodType, Activator.CreateInstance(vec3Type, 18127f, 1f, -39590f), identityQuat, identityQuat, 10000, true, 0f, 0f, 0f, null, null, null));
                     shoreObjs.Add(Activator.CreateInstance(sodType, Activator.CreateInstance(vec3Type, 18140f, 1f, -39590f), identityQuat, identityQuat, 20, false, 0f, 0f, 0f, null, null, null)); // Unowned shipyard boat!
                     scType.GetField("savedObjects").SetValue(shoreFallbackSc, shoreObjs);
                     stripExtended.Invoke(null, new object[] { shoreFallbackSc, null, true, null, null });
@@ -5539,6 +5554,36 @@ internal static partial class Program
         pier.SetValue(instance, null);
         Assert((bool)move.Invoke(null, args), "movement guard must end with the preview");
 
+        // Same-leader scoped epoch turnover preserves pier preview; cross-leader, cross-bubble,
+        // follower, and paid-cut freezes must still close the preview.
+        {
+            var yardCtxType = asm.GetType("SailwindCoop.Sync.CoopSessionContext", true);
+            var handoverType = asm.GetType("SailwindCoop.Sync.VesselHandoverClient", true);
+            var freezeType = asm.GetType("SailwindCoop.Net.VesselHandoverFreezeMsg", true);
+            object yardCtx = Activator.CreateInstance(yardCtxType);
+            yardCtxType.GetMethod("ApplyBubbleAssign").Invoke(yardCtx, new object[] { 4u, 2u, 7u, 7u, new ushort[] { 101 }, Array.Empty<ushort>(), true });
+            object handover = Activator.CreateInstance(handoverType, new object[] { yardCtx, null, null });
+            var shouldPreserve = handoverType.GetMethod("ShouldPreservePierPreviewOnFreeze", fields);
+            object MakeFreeze(uint bubbleId, uint newLeader)
+            {
+                object f = Activator.CreateInstance(freezeType);
+                freezeType.GetField("NewBubbleId").SetValue(f, bubbleId);
+                freezeType.GetField("NewLeaderNetId").SetValue(f, newLeader);
+                return f;
+            }
+            Assert((bool)shouldPreserve.Invoke(handover, new object[] { MakeFreeze(4u, 7u), false }),
+                "same-leader same-bubble non-paid freeze must preserve pier preview");
+            Assert(!(bool)shouldPreserve.Invoke(handover, new object[] { MakeFreeze(4u, 8u), false }),
+                "cross-leader freeze must close pier preview");
+            Assert(!(bool)shouldPreserve.Invoke(handover, new object[] { MakeFreeze(5u, 7u), false }),
+                "cross-bubble freeze must close pier preview");
+            Assert(!(bool)shouldPreserve.Invoke(handover, new object[] { MakeFreeze(4u, 7u), true }),
+                "paid-cut freeze must close pier preview");
+            yardCtxType.GetMethod("ApplyBubbleAssign").Invoke(yardCtx, new object[] { 4u, 3u, 8u, 7u, Array.Empty<ushort>(), new ushort[] { 101 }, true });
+            Assert(!(bool)shouldPreserve.Invoke(handover, new object[] { MakeFreeze(4u, 7u), false }),
+                "follower freeze must close pier preview");
+        }
+
         // 1. RemotePoseReadiness state machine: requires 2 samples + Placed >= firstTick.
         var boatSyncType = asm.GetType("SailwindCoop.Sync.BoatSync", true);
         var remotePoseType = boatSyncType.GetNestedType("RemotePoseReadiness", BindingFlags.NonPublic);
@@ -5572,12 +5617,12 @@ internal static partial class Program
         vrType.GetField("BoatIndex").SetValue(vr1, (ushort)20);
         var vr2 = Activator.CreateInstance(vrType);
         vrType.GetField("VesselId").SetValue(vr2, vid2);
-        vrType.GetField("BoatIndex").SetValue(vr2, (ushort)1030);
-        // Pre-seed vessel 1030 via RegisterPrewarmVessels with an authoritative DeckItems entry.
+        vrType.GetField("BoatIndex").SetValue(vr2, (ushort)10030);
+        // Pre-seed vessel 10030 via RegisterPrewarmVessels with an authoritative DeckItems entry.
         var prewarmArr = Array.CreateInstance(dtoType, 1);
         var prewarmDto = Activator.CreateInstance(dtoType);
         dtoType.GetField("VesselId").SetValue(prewarmDto, vid2);
-        dtoType.GetField("BoatIndex").SetValue(prewarmDto, (ushort)1030);
+        dtoType.GetField("BoatIndex").SetValue(prewarmDto, (ushort)10030);
         var prewarmItems = Array.CreateInstance(itemDtoType, 1);
         var itemEntry = Activator.CreateInstance(itemDtoType);
         itemDtoType.GetField("ItemId").SetValue(itemEntry, 777u);
@@ -5596,13 +5641,13 @@ internal static partial class Program
         object[] out1 = { (ushort)20, null };
         Assert((bool)tryGet.Invoke(bubbleInst, out1) && dtoType.GetField("DeckItems").GetValue(out1[1]) == null,
             "RegisterBootstrapVessels must leave DeckItems null when no prewarm manifest arrived");
-        object[] out2 = { (ushort)1030, null };
-        Assert((bool)tryGet.Invoke(bubbleInst, out2), "vessel 1030 must remain known after RegisterBootstrapVessels");
+        object[] out2 = { (ushort)10030, null };
+        Assert((bool)tryGet.Invoke(bubbleInst, out2), "vessel 10030 must remain known after RegisterBootstrapVessels");
         var preservedItems = (Array)dtoType.GetField("DeckItems").GetValue(out2[1]);
         Assert(preservedItems != null && preservedItems.Length == 1,
             "RegisterBootstrapVessels must preserve prewarm DeckItems for the same VesselId");
         var markGrant = bubbleType.GetMethod("MarkStarterSetGranted", BindingFlags.Instance | BindingFlags.NonPublic);
-        bool Grant(Guid vessel) => (bool)markGrant.Invoke(bubbleInst, new object[] { (ushort)1030, vessel });
+        bool Grant(Guid vessel) => (bool)markGrant.Invoke(bubbleInst, new object[] { (ushort)10030, vessel });
         Assert(Grant(vid2) && !Grant(vid2), "duplicate starter acknowledgement accepted");
         Guid replacement = Guid.NewGuid();
         vrType.GetField("VesselId").SetValue(vr2, replacement);

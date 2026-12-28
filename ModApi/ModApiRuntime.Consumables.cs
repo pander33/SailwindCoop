@@ -35,13 +35,13 @@ namespace SailwindCoop.ModApi
             (mod == ModConsumable.ModId || ContentMods.ContainsKey(mod));
 
         internal static uint ConsumableFingerprint(string guid, string version, ushort schema, ModRequirementPolicy policy, uint config) =>
-            schema == ModConsumable.Schema && config == ModConsumable.ConfigFingerprint &&
+            schema == ModConsumable.Schema &&
             policy == ModRequirementPolicy.WorldCritical && string.Equals(guid, ModConsumable.ModGuid, StringComparison.Ordinal)
                 ? ModConsumable.PrefabFingerprint : 0u;
 
         private static bool HasConsumableRegistration(string guid) =>
             guid == ModConsumable.ModGuid && TryGetHandleById(ModConsumable.ModId, out var h) &&
-            h.ModGuid == guid && h.Spec.PrefabFingerprint == ModConsumable.PrefabFingerprint &&
+            h.ModGuid == guid && h.Spec.PrefabFingerprint != 0 &&
             ConsumableFingerprint(guid, h.Spec.ModVersion, h.SchemaVersion, h.Spec.Requirement, h.Spec.ConfigFingerprint) != 0;
 
         internal static bool RegisterConsumablePrefabs(string guid, GameObject[] prefabs)

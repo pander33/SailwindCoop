@@ -145,7 +145,7 @@ namespace SailwindCoop.WorldServer
                         !Guid.TryParseExact(fields[2],"N",out var vessel)||vessel==Guid.Empty||
                         vessel.ToString("N")!=fields[2]||
                         !ushort.TryParse(fields[3],NumberStyles.None,CultureInfo.InvariantCulture,out var boat)||
-                        boat<WorldDatabase.FirstClonedBoatIndex||boat==ushort.MaxValue||
+                        boat<Net.BoatSlots.LegacyStart||boat==ushort.MaxValue||
                         boat.ToString(CultureInfo.InvariantCulture)!=fields[3]) return false;
                     foreach (char c in fields[1])
                         if (!(c>='0'&&c<='9'||c>='a'&&c<='f')) return false;

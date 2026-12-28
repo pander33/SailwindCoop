@@ -29,6 +29,9 @@ namespace SailwindCoop.WorldServer
         internal int AdminWorkbenchBudgetCount;
         internal bool AdminSupportReady, AdminSupportHelp, AdminDirectTeleportPending;
         internal long NextAdminSupportConsentAt, NextAdminSupportControlAt;
+        // Items of this client that differ from the unmodified game; null until its whole report has arrived.
+        internal Dictionary<int, ItemTemplate> ItemTemplates, PendingItemTemplates;
+        internal int NextItemTemplatePart, ItemTemplateParts;
         internal uint LastScrollPresentationRequest; // per authenticated connection; not a durable item revision
         public uint NetId;
         public Guid PlayerId;
@@ -88,10 +91,13 @@ namespace SailwindCoop.WorldServer
         // Only identities delivered in this join may receive detached item deltas.
         internal HashSet<uint> ScopedJoinItems;
         internal ScopedJoinFence? ScopedFence;
+        /// <summary>The bubble's boat list revision the fence was cut from. The epoch does not cover it.</summary>
+        internal uint ScopedFenceBoatSet;
         internal ScopedSceneReady? DeferredScopedSceneReady;
         internal bool ScopedGrantSent, ScopedResnapshotSent;
         internal bool SupportsNativeLampSocket, NativeLampModeConfirmed, NativeLampBaselineApplied;
-        internal uint NativeLampSnapshotBubble, NativeLampSnapshotEpoch;
+        internal uint NativeLampSnapshotBubble, NativeLampSnapshotEpoch, NativeLampSnapshotBoatSet;
+        internal int NativeLampPendingBaselines, NativeLampStaleBaselines;
         internal ulong NativeLampSnapshotCut;
         internal Guid NativeLampPoseVessel;
         internal uint NativeLampPoseGeneration, NativeLampPoseBubble, NativeLampPoseEpoch;
@@ -228,6 +234,18 @@ namespace SailwindCoop.WorldServer
         public ushort PendingTeleportTargetBoatIndex;
         public long PendingTeleportGuardUntilMs;
         public bool DegradedHost;
+        internal ushort ShipyardPreviewBoatIndex;
+        internal uint ShipyardPreviewBubbleId;
+        internal uint ShipyardPreviewBubbleEpoch;
+        internal long ShipyardPreviewExpiresAtMs;
+
+        internal void ClearShipyardPreview()
+        {
+            ShipyardPreviewBoatIndex = 0;
+            ShipyardPreviewBubbleId = 0;
+            ShipyardPreviewBubbleEpoch = 0;
+            ShipyardPreviewExpiresAtMs = 0;
+        }
         public ModFeatures ModFeatures = ~ModFeatures.None;
         public ModCapabilityEntry[] Capabilities = Array.Empty<ModCapabilityEntry>();
         /// <summary>Shown to the operator only; never used to decide what the player may do.</summary>

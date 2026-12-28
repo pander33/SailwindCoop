@@ -204,7 +204,8 @@ namespace SailwindCoop.WorldServer
                 string op = Field(req, "operationId");
                 if (!Guid.TryParseExact(op, "N", out _)) return AdminError("operation");
                 string prior = EconomyEngine.FindAdminReceipt(db, op);
-                if (prior != null) return new Row { ["applied"] = true, ["operationId"] = op };
+                if (prior != null || AdminSpawnLedger.TryGet(db, Guid.ParseExact(op, "N"), out _))
+                    return new Row { ["applied"] = true, ["operationId"] = op };
                 return AdminError("unknown");
             }
 
@@ -310,7 +311,7 @@ namespace SailwindCoop.WorldServer
                 ["damage"] = Coord(v.HullDamage), ["water"] = Coord(v.WaterLevel), ["moorings"] = v.Moorings.Count,
                 ["outlier"] = !IsFinite(v.RealPos.x) || !IsFinite(v.RealPos.y) || !IsFinite(v.RealPos.z) ||
                     !IsFinite(v.Rot) || Math.Abs(v.RealPos.y) > 1000 || IsRemote(v.RealPos),
-                ["clone"] = v.BoatIndex >= WorldDatabase.FirstClonedBoatIndex,
+                ["clone"] = v.IsDynamicClone,
                 ["starter"] = v.IsStarterVessel,
             };
             if (mode == "list")
@@ -376,7 +377,7 @@ namespace SailwindCoop.WorldServer
             if (purge)
             {
                 if (!isOffline) return AdminError("offlineOnly");
-                if (vessel.BoatIndex < WorldDatabase.FirstClonedBoatIndex || vessel.StorageKind != 3)
+                if (!vessel.IsDynamicClone || vessel.StorageKind != 3)
                     return AdminError("transition");
             }
             else if (transfer)

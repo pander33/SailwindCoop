@@ -78,7 +78,7 @@ namespace SailwindCoop.Sync
                 // Assign unique sceneIndices and reset non-serialized mooring fields.
                 Rigidbody clonedHullRb = clonedBody.GetComponent<Rigidbody>();
                 BoatMooringRopes clonedMoorings = clonedBody.GetComponent<BoatMooringRopes>();
-                var registeredIndices = new List<int> { cloneSceneIndex };
+                var registeredIndices = new Dictionary<int, SaveableObject> { [cloneSceneIndex] = clonedSaveable };
                 BoatCloneMooringAnchorBinder.ResetClonedMooringsAndAdjusters(
                     clonedBody,
                     clonedHullRb,
@@ -96,7 +96,7 @@ namespace SailwindCoop.Sync
                 Transform clonedWalkCol = null;
                 if (clonedWalkColObj != null)
                 {
-                    int slotOrdinal = ((cloneSceneIndex - FirstClonedSceneIndex) / ClonedSceneStride) + 1;
+                    int slotOrdinal = BoatClonePolicy.WalkColliderOrdinal(cloneSceneIndex);
                     float baseWalkY = proto.WalkColBasePos.y;
                     float targetWalkY = baseWalkY < 50f
                         ? 400f
@@ -191,12 +191,12 @@ namespace SailwindCoop.Sync
                     AnchorObj = clonedAnchorObj,
                     Horizon = clonedHorizon,
                 };
-                entry.RegisteredIndices.AddRange(registeredIndices);
+                entry.Registered = registeredIndices;
                 _clones[cloneSceneIndex] = entry;
 
                 Plugin.Logger?.LogInfo("[BoatClone] Created dynamic boat sceneIndex=" + cloneSceneIndex +
                     " from pristine prototype=" + proto.PrefabIndex +
-                    " registered=" + string.Join(",", registeredIndices));
+                    " registered=" + string.Join(",", registeredIndices.Keys));
                 return true;
             }
             catch (Exception ex)
@@ -245,7 +245,7 @@ namespace SailwindCoop.Sync
         }
 
         private static Anchor PrepareClonedAnchor(GameObject obj, Transform support, Rigidbody hull,
-            int cloneSceneIndex, List<int> registeredIndices, out ConfigurableJoint joint)
+            int cloneSceneIndex, Dictionary<int, SaveableObject> registeredIndices, out ConfigurableJoint joint)
         {
             Anchor anchor = obj.GetComponent<Anchor>();
             joint = obj.GetComponent<ConfigurableJoint>();
@@ -267,20 +267,34 @@ namespace SailwindCoop.Sync
             SaveableObject anchorSaveable = obj.GetComponent<SaveableObject>();
             if (anchorSaveable != null)
             {
-                int anchorSceneIndex = cloneSceneIndex + AnchorSlotOffset;
+                int anchorSceneIndex = RegisterAttachment(cloneSceneIndex, AnchorSlotOffset, anchorSaveable, registeredIndices, anchor: true);
                 anchorSaveable.sceneIndex = anchorSceneIndex;
                 anchorSaveable.extraSetting = false;
                 ResetSaveableFlags(anchorSaveable);
-                registeredIndices.Add(anchorSceneIndex);
             }
             return anchor;
+        }
+
+        internal static int RegisterAttachment(int root, int offset, SaveableObject child,
+            Dictionary<int, SaveableObject> registered, bool anchor = false)
+        {
+            if (root == 0) return 0;
+            if (registered.TryGetValue(child.sceneIndex, out var previous) && ReferenceEquals(previous, child))
+                return child.sceneIndex;
+            var objects = SaveLoadManager.instance.GetCurrentObjects();
+            bool Occupied(int slot) => registered.ContainsKey(slot) ||
+                (objects != null && slot < objects.Length && objects[slot] != null);
+            int index = BoatClonePolicy.AttachmentSlot(root, offset, anchor, Occupied, ref _nextOverflowChildSlot);
+            if (index >= OverflowChildSlotStart) EnsureRegistryCapacity(index + 16);
+            registered.Add(index, child);
+            return index;
         }
 
         private static void AssignRemainingChildSaveableIndices(
             GameObject clonedBody,
             SaveableObject clonedSaveable,
             int cloneSceneIndex,
-            List<int> registeredIndices)
+            Dictionary<int, SaveableObject> registeredIndices)
         {
             SaveableObject[] childSaveables = clonedBody.GetComponentsInChildren<SaveableObject>(true);
             if (childSaveables == null) return;
@@ -290,27 +304,13 @@ namespace SailwindCoop.Sync
                 SaveableObject childSo = childSaveables[i];
                 if (childSo == null || childSo == clonedSaveable)
                     continue;
-                if (registeredIndices.Contains(childSo.sceneIndex))
+                if (registeredIndices.TryGetValue(childSo.sceneIndex, out var assigned) && ReferenceEquals(assigned, childSo))
                     continue;
-                while (nextSubSlot < AnchorSlotOffset && registeredIndices.Contains(cloneSceneIndex + nextSubSlot))
+                while (nextSubSlot < AnchorSlotOffset && registeredIndices.ContainsKey(cloneSceneIndex + nextSubSlot))
                     nextSubSlot++;
-
-                int assignedIdx;
-                if (nextSubSlot < AnchorSlotOffset)
-                {
-                    assignedIdx = cloneSceneIndex + nextSubSlot;
-                    nextSubSlot++;
-                }
-                else
-                {
-                    assignedIdx = _nextOverflowChildSlot++;
-                    EnsureRegistryCapacity(assignedIdx + 16);
-                }
-
-                childSo.sceneIndex = assignedIdx;
+                childSo.sceneIndex = RegisterAttachment(cloneSceneIndex, nextSubSlot++, childSo, registeredIndices);
                 childSo.extraSetting = false;
                 ResetSaveableFlags(childSo);
-                registeredIndices.Add(assignedIdx);
             }
         }
 
@@ -378,7 +378,7 @@ namespace SailwindCoop.Sync
                     Transform templateWalkCol = clonedRefs.walkCol;
                     walkColParent = templateWalkCol.parent;
 
-                    int slotOrdinal = ((cloneSceneIndex - FirstClonedSceneIndex) / ClonedSceneStride) + 1;
+                    int slotOrdinal = BoatClonePolicy.WalkColliderOrdinal(cloneSceneIndex);
                     // Keep the cargo physics deck above sea level (avoiding Crest buoyancy), above
                     // vanilla decks, and below ShipyardSailColChecker's 900 m ceiling across all slots.
                     float baseWalkY = templateWalkCol.position.y;
@@ -484,7 +484,7 @@ namespace SailwindCoop.Sync
                 Rigidbody clonedBodyRbForRopes = clonedBody.GetComponent<Rigidbody>();
 
                 BoatMooringRopes clonedMoorings = clonedBody.GetComponent<BoatMooringRopes>();
-                var registeredIndices = new List<int> { cloneSceneIndex };
+                var registeredIndices = new Dictionary<int, SaveableObject> { [cloneSceneIndex] = clonedSaveable };
                 ReattachAndResetTemplateRopes(
                     clonedBody,
                     clonedBodyRbForRopes,
@@ -704,12 +704,12 @@ namespace SailwindCoop.Sync
                     AnchorObj = clonedAnchorObj,
                     Horizon = clonedHorizon,
                 };
-                entry.RegisteredIndices.AddRange(registeredIndices);
+                entry.Registered = registeredIndices;
                 _clones[cloneSceneIndex] = entry;
 
                 Plugin.Logger?.LogInfo("[BoatClone] Created dynamic boat sceneIndex=" + cloneSceneIndex +
                     " from template=" + templatePrefabIndex +
-                    " registered=" + string.Join(",", registeredIndices) +
+                    " registered=" + string.Join(",", registeredIndices.Keys) +
                     " strippedRuntime=" + strippedRuntime);
                 return true;
             }

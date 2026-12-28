@@ -156,7 +156,8 @@ namespace SailwindCoop.Sync
             if (hull != null)
             {
                 boatIndex = BoatLocator.IndexOf(hull);
-                if (boatIndex == 0 || boatIndex == BoatLocator.NoBoat || BoatLocator.FindByIndex(boatIndex) != hull)
+                hull = BoatLocator.FindByIndex(boatIndex);
+                if (boatIndex == 0 || hull == null)
                     return false;
                 frame = CoordFrame.Boat;
                 pos = hull.InverseTransformPoint(parent.transform.position);

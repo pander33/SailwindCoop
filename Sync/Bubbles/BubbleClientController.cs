@@ -31,12 +31,17 @@ namespace SailwindCoop.Sync
         private readonly List<byte> _farLengths = new List<byte>(FarBoatStateMsg.MaxSailBytes);
         private readonly HashSet<ushort> _slavedBoats = new HashSet<ushort>();
         private readonly Dictionary<ushort, float> _pendingHandoverReleaseAt = new Dictionary<ushort, float>();
+        private readonly Dictionary<ushort, float> _handoverHoldStartedAt = new Dictionary<ushort, float>();
         private readonly Dictionary<ushort, Guid> _vesselIdsByBoat = new Dictionary<ushort, Guid>();
         private readonly Dictionary<ushort, VesselManifestDto> _knownVesselStates = new Dictionary<ushort, VesselManifestDto>();
         private readonly Dictionary<ushort, float> _pendingColdWakeupDeadlines = new Dictionary<ushort, float>();
         private readonly HashSet<uint> _currentMembers = new HashSet<uint>();
         private float _checkpointTimer;
         private float _farBoatTimer;
+        private ushort _lastSentShipyardPreviewBoat;
+        private uint _lastSentShipyardPreviewBubble;
+        private uint _lastSentShipyardPreviewEpoch;
+        private float _shipyardPreviewTimer;
         private bool _hadLeaderState;
         private bool _lastIsLeader;
         private uint _lastLeaderNetId;
@@ -115,6 +120,7 @@ namespace SailwindCoop.Sync
                 VesselRecord vr = bootstrap.Vessels[i];
                 if (vr != null && vr.VesselId != Guid.Empty)
                 {
+                    DynamicBoatCloneManager.ExpectClone(vr.BoatIndex, vr.IsDynamicClone);
                     _vesselIdsByBoat[vr.BoatIndex] = vr.VesselId;
                     BoatGenerationBook.Session.Set(vr.BoatIndex, Math.Max(1u, vr.Generation));
                     ItemManifestDto[] existingDeckItems = null;
@@ -176,11 +182,12 @@ namespace SailwindCoop.Sync
                 VesselManifestDto v = vessels[i];
                 if (v != null && v.VesselId != Guid.Empty)
                 {
+                    DynamicBoatCloneManager.ExpectClone(v.BoatIndex, v.IsDynamicClone);
                     _vesselIdsByBoat[v.BoatIndex] = v.VesselId;
                     _knownVesselStates[v.BoatIndex] = v;
                     if (!_simulatedBoats.Contains(v.BoatIndex) && !_slavedBoats.Contains(v.BoatIndex))
                         _freshColdWakeupBoats.Add(v.BoatIndex);
-                    if (v.BoatIndex < DynamicBoatCloneManager.FirstClonedSceneIndex)
+                    if (!v.IsDynamicClone)
                     {
                         DynamicBoatCloneManager.ApplyManifestToVanillaVesselIfLoaded(v);
                     }
@@ -209,6 +216,7 @@ namespace SailwindCoop.Sync
         internal void UpdateRelocatedVesselInPlace(VesselManifestDto manifest)
         {
             if (manifest == null || manifest.VesselId == Guid.Empty) return;
+            DynamicBoatCloneManager.ExpectClone(manifest.BoatIndex, manifest.IsDynamicClone);
             _vesselIdsByBoat[manifest.BoatIndex] = manifest.VesselId;
             _knownVesselStates[manifest.BoatIndex] = manifest;
             _pendingColdWakeupDeadlines.Remove(manifest.BoatIndex);
@@ -219,9 +227,10 @@ namespace SailwindCoop.Sync
         public void RegisterPurchasedVessel(VesselManifestDto manifest, bool instantiateNow)
         {
             if (manifest == null || manifest.VesselId == Guid.Empty) return;
+            DynamicBoatCloneManager.ExpectClone(manifest.BoatIndex, manifest.IsDynamicClone);
             _vesselIdsByBoat[manifest.BoatIndex] = manifest.VesselId;
             _knownVesselStates[manifest.BoatIndex] = manifest;
-            if (manifest.BoatIndex < DynamicBoatCloneManager.FirstClonedSceneIndex)
+            if (!manifest.IsDynamicClone)
             {
                 if (instantiateNow)
                     DynamicBoatCloneManager.ApplyManifestToVanillaVesselIfLoaded(manifest);
@@ -260,6 +269,8 @@ namespace SailwindCoop.Sync
             _simulatedBoats.Remove(boatIndex);
             _slavedBoats.Remove(boatIndex);
             _pendingHandoverReleaseAt.Remove(boatIndex);
+            _handoverHoldStartedAt.Remove(boatIndex);
+            Runtime.CoopBehaviour.Instance?.Dedicated?.Handovers?.ClearFrozenTimestamp(boatIndex);
             _pendingColdWakeupDeadlines.Remove(boatIndex);
             _freshColdWakeupBoats.Remove(boatIndex);
             _grantedStarterVessels.Remove(boatIndex);
@@ -302,7 +313,7 @@ namespace SailwindCoop.Sync
             if (!hasLengths && !newlyCreated && !manifest.StarterSetPending && !manifest.NeedsInitialDockMooring)
                 return;
 
-            var ropes = hull.GetComponentsInChildren<RopeController>(true);
+            var ropes = BoatLocator.RigComponents<RopeController>(hull);
             if (hasLengths && ropes.Length != lengths.Length) return;
             for (int i = 0; i < ropes.Length; i++)
             {
@@ -318,6 +329,7 @@ namespace SailwindCoop.Sync
             if (msg == null) return false;
 
             bool wasLeader = _hadLeaderState && _lastIsLeader;
+            uint prevBubbleId = _lastBubbleId;
             if (!_authority.ApplyBubbleAssign(
                 msg.BubbleId,
                 msg.BubbleEpoch,
@@ -358,15 +370,33 @@ namespace SailwindCoop.Sync
                             : msg.Reason != BubbleAssignReason.Spawn &&
                               (_slavedBoats.Contains(boatIdx) || _pendingHandoverReleaseAt.ContainsKey(boatIdx))))
                     {
+                        if (ScopedAuthorityEnabled && _authority.IsScopedLeasePending(boatIdx))
+                        {
+                            var handovers = Runtime.CoopBehaviour.Instance?.Dedicated?.Handovers;
+                            if (wasLeader && _authority.IsBubbleLeader && prevBubbleId == msg.BubbleId &&
+                                wasPreviouslySimulated && ShipyardSync.IsLocalPierPreview(boatIdx))
+                                handovers?.MarkContinuingPierPreview(boatIdx);
+                            else
+                                handovers?.ClearContinuingPierPreview(boatIdx);
+                        }
                         // Wait for VesselHandoverSnapshot + BoatLocalItems unpack before dropping slave hold.
                         if (!_pendingHandoverReleaseAt.ContainsKey(boatIdx))
-                            _pendingHandoverReleaseAt[boatIdx] = SafeUnscaledTime();
+                        {
+                            float now = SafeUnscaledTime();
+                            _pendingHandoverReleaseAt[boatIdx] = now;
+                            if (!_handoverHoldStartedAt.ContainsKey(boatIdx))
+                                _handoverHoldStartedAt[boatIdx] = now;
+                        }
                         if (_authority.IsScopedLeasePending(boatIdx))
                             _boats?.FreezeForHandover(boatIdx, out _, out _, out _, out _);
                     }
                     else
                     {
+                        var handovers = Runtime.CoopBehaviour.Instance?.Dedicated?.Handovers;
+                        handovers?.ClearContinuingPierPreview(boatIdx);
+                        handovers?.ClearFrozenTimestamp(boatIdx);
                         _pendingHandoverReleaseAt.Remove(boatIdx);
+                        _handoverHoldStartedAt.Remove(boatIdx);
                         _boats?.DisengageSlave(boatIdx);
                         if (_authority.IsBubbleLeader &&
                             _freshColdWakeupBoats.Remove(boatIdx) &&
@@ -391,6 +421,8 @@ namespace SailwindCoop.Sync
                         _boats?.ResetRemotePoseReadiness(slaveIdx);
                     }
                     _pendingHandoverReleaseAt.Remove(slaveIdx);
+                    _handoverHoldStartedAt.Remove(slaveIdx);
+                    Runtime.CoopBehaviour.Instance?.Dedicated?.Handovers?.ClearFrozenTimestamp(slaveIdx);
                     _pendingColdWakeupDeadlines.Remove(slaveIdx);
                     _freshColdWakeupBoats.Remove(slaveIdx);
                 }
@@ -400,6 +432,8 @@ namespace SailwindCoop.Sync
                 if (!nextSimulated.Contains(prevSlave) && !nextSlaved.Contains(prevSlave))
                 {
                     _pendingHandoverReleaseAt.Remove(prevSlave);
+                    _handoverHoldStartedAt.Remove(prevSlave);
+                    Runtime.CoopBehaviour.Instance?.Dedicated?.Handovers?.ClearFrozenTimestamp(prevSlave);
                     if (ScopedAuthorityEnabled) _boats?.ReleaseOutOfBubbleToHorizonIdle(prevSlave);
                     else _boats?.DisengageSlave(prevSlave);
                 }
@@ -409,12 +443,20 @@ namespace SailwindCoop.Sync
                 for (int i = 0; i < prevSimulated.Count; i++)
                 {
                     ushort prevSim = prevSimulated[i];
-                    if (!nextSimulated.Contains(prevSim) && !nextSlaved.Contains(prevSim))
+                    if (!nextSimulated.Contains(prevSim))
                     {
-                        _pendingHandoverReleaseAt.Remove(prevSim);
-                        _pendingColdWakeupDeadlines.Remove(prevSim);
-                        if (ScopedAuthorityEnabled) _boats?.ReleaseOutOfBubbleToHorizonIdle(prevSim);
-                        else _boats?.DisengageSlave(prevSim);
+                        var handovers = Runtime.CoopBehaviour.Instance?.Dedicated?.Handovers;
+                        handovers?.ClearContinuingPierPreview(prevSim);
+                        handovers?.ClearFrozenTimestamp(prevSim);
+                        ShipyardSync.CloseForHandover(prevSim);
+                        if (!nextSlaved.Contains(prevSim))
+                        {
+                            _pendingHandoverReleaseAt.Remove(prevSim);
+                            _handoverHoldStartedAt.Remove(prevSim);
+                            _pendingColdWakeupDeadlines.Remove(prevSim);
+                            if (ScopedAuthorityEnabled) _boats?.ReleaseOutOfBubbleToHorizonIdle(prevSim);
+                            else _boats?.DisengageSlave(prevSim);
+                        }
                     }
                 }
             }
@@ -443,6 +485,8 @@ namespace SailwindCoop.Sync
                 _currentMembers.Add(memberId);
 
             bool isLeader = _authority.IsBubbleLeader;
+            if (!isLeader)
+                Runtime.CoopBehaviour.Instance?.Dedicated?.Handovers?.ClearAllContinuingPierPreviews();
             bool roleChanged = !_hadLeaderState || _lastIsLeader != isLeader;
             bool leaderTargetChanged = !_hadLeaderState || _lastLeaderNetId != msg.LeaderNetId || _lastBubbleId != msg.BubbleId;
             _hadLeaderState = true;
@@ -531,6 +575,9 @@ namespace SailwindCoop.Sync
                 EnsureAssignedClones(_slavedBoats);
             }
 
+            if (sendReliable != null && _authority.HasBubbleAssignment && GameState.playing && !GameState.currentlyLoading)
+                SyncShipyardPreviewPresence(dt, sendReliable);
+
             // Legacy assign has no list of active handovers. A previous slave may
             // simply have cold-woken without any old writer. Never use this
             // compatibility fallback once a corresponding snapshot was received.
@@ -551,6 +598,8 @@ namespace SailwindCoop.Sync
                     for (int i = 0; i < releaseNow.Count; i++)
                     {
                         _pendingHandoverReleaseAt.Remove(releaseNow[i]);
+                        _handoverHoldStartedAt.Remove(releaseNow[i]);
+                        Runtime.CoopBehaviour.Instance?.Dedicated?.Handovers?.ClearFrozenTimestamp(releaseNow[i]);
                         _boats?.DisengageSlave(releaseNow[i]);
                         ItemSync.Instance?.ReleaseHandoverDeckItems(BoatLocator.FindByIndex(releaseNow[i]), null);
                     }
@@ -577,6 +626,44 @@ namespace SailwindCoop.Sync
             SendCheckpointNow(serverTick, sendReliable);
         }
 
+        private void SyncShipyardPreviewPresence(float dt, Action<INetMessage, DeliveryMethod> sendReliable)
+        {
+            ushort activeBoat = ShipyardSync.TryGetActivePreviewBoat(out ushort editingBoat) &&
+                (_simulatedBoats.Contains(editingBoat) || _slavedBoats.Contains(editingBoat))
+                ? editingBoat
+                : (ushort)0;
+
+            uint bubbleId = _authority.ActiveBubbleId;
+            uint bubbleEpoch = _authority.ActiveBubbleEpoch;
+            if (bubbleId == 0u || bubbleEpoch == 0u) return;
+
+            if (activeBoat == 0)
+            {
+                if (_lastSentShipyardPreviewBoat != 0)
+                {
+                    _lastSentShipyardPreviewBoat = 0;
+                    _lastSentShipyardPreviewBubble = bubbleId;
+                    _lastSentShipyardPreviewEpoch = bubbleEpoch;
+                    _shipyardPreviewTimer = 0f;
+                    sendReliable(ShipyardPreviewWire.Encode(bubbleId, bubbleEpoch, 0), DeliveryMethod.ReliableOrdered);
+                }
+                return;
+            }
+
+            _shipyardPreviewTimer += dt;
+            bool changed = activeBoat != _lastSentShipyardPreviewBoat ||
+                bubbleId != _lastSentShipyardPreviewBubble ||
+                bubbleEpoch != _lastSentShipyardPreviewEpoch;
+            if (!changed && _shipyardPreviewTimer < CheckpointIntervalSec)
+                return;
+
+            _lastSentShipyardPreviewBoat = activeBoat;
+            _lastSentShipyardPreviewBubble = bubbleId;
+            _lastSentShipyardPreviewEpoch = bubbleEpoch;
+            _shipyardPreviewTimer = 0f;
+            sendReliable(ShipyardPreviewWire.Encode(bubbleId, bubbleEpoch, activeBoat), DeliveryMethod.ReliableOrdered);
+        }
+
         private void EnsureAssignedClones(IEnumerable<ushort> boats)
         {
             foreach (ushort boatIndex in boats)
@@ -584,7 +671,7 @@ namespace SailwindCoop.Sync
                 if (!_knownVesselStates.TryGetValue(boatIndex, out VesselManifestDto manifest) ||
                     BoatLocator.FindByIndex(boatIndex) != null)
                     continue;
-                if (boatIndex < DynamicBoatCloneManager.FirstClonedSceneIndex)
+                if (!manifest.IsDynamicClone)
                     DynamicBoatCloneManager.ApplyManifestToVanillaVesselIfLoaded(manifest);
                 else
                     DynamicBoatCloneManager.EnsureVesselFromManifest(manifest);
@@ -606,7 +693,13 @@ namespace SailwindCoop.Sync
         }
 
         internal void NotifyHandoverCommitted(ushort boatIndex)
-            => _pendingHandoverReleaseAt.Remove(boatIndex);
+        {
+            _pendingHandoverReleaseAt.Remove(boatIndex);
+            _handoverHoldStartedAt.Remove(boatIndex);
+        }
+
+        internal bool TryGetHandoverHoldStartedAt(ushort boatIndex, out float startedAt)
+            => _handoverHoldStartedAt.TryGetValue(boatIndex, out startedAt);
 
         internal void NotifyHandoverPromoted(ushort boatIndex)
         {
@@ -634,8 +727,10 @@ namespace SailwindCoop.Sync
                 if (!_knownVesselStates.TryGetValue(boatIdx, out VesselManifestDto state) || state == null)
                     continue;
 
-                if (boatIdx >= DynamicBoatCloneManager.FirstClonedSceneIndex)
-                    DynamicBoatCloneManager.EnsureVesselFromManifest(state);
+                if (state.IsDynamicClone)
+                {
+                    if (!DynamicBoatCloneManager.EnsureVesselFromManifest(state)) continue;
+                }
                 else if (BoatLocator.FindByIndex(boatIdx) == null)
                     DynamicBoatCloneManager.ApplyManifestToVanillaVesselIfLoaded(state);
 
@@ -944,7 +1039,7 @@ namespace SailwindCoop.Sync
             out BoatDamageDto damage,
             bool includeAnchorPose = false)
         {
-            RopeController[] ropes = boat.GetComponentsInChildren<RopeController>(true);
+            RopeController[] ropes = BoatLocator.RigComponents<RopeController>(boat);
             ropeLengths = ropes != null && ropes.Length > 0 ? new float[ropes.Length] : Array.Empty<float>();
             if (ropes != null)
             {
@@ -952,7 +1047,7 @@ namespace SailwindCoop.Sync
                     ropeLengths[i] = ropes[i] != null ? ropes[i].currentLength : 0f;
             }
 
-            GPButtonSteeringWheel[] wheels = boat.GetComponentsInChildren<GPButtonSteeringWheel>(true);
+            GPButtonSteeringWheel[] wheels = BoatLocator.RigComponents<GPButtonSteeringWheel>(boat);
             rudderInput = 0f;
             wheelLocked = false;
             if (wheels != null)
@@ -1196,7 +1291,7 @@ namespace SailwindCoop.Sync
             if (boat == null) return;
             if (ropeLengths != null && ropeLengths.Length > 0)
             {
-                RopeController[] ropes = boat.GetComponentsInChildren<RopeController>(true);
+                RopeController[] ropes = BoatLocator.RigComponents<RopeController>(boat);
                 int count = ropes != null && ropes.Length == ropeLengths.Length ? ropes.Length : 0;
                 for (int i = 0; i < count; i++)
                 {
@@ -1207,7 +1302,7 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            GPButtonSteeringWheel[] wheels = boat.GetComponentsInChildren<GPButtonSteeringWheel>(true);
+            GPButtonSteeringWheel[] wheels = BoatLocator.RigComponents<GPButtonSteeringWheel>(boat);
             if (wheels != null)
             {
                 for (int i = 0; i < wheels.Length; i++)
@@ -1298,6 +1393,7 @@ namespace SailwindCoop.Sync
             _simulatedBoats.Clear();
             _slavedBoats.Clear();
             _pendingHandoverReleaseAt.Clear();
+            _handoverHoldStartedAt.Clear();
             _pendingColdWakeupDeadlines.Clear();
             _freshColdWakeupBoats.Clear();
             _grantedStarterVessels.Clear();
@@ -1307,6 +1403,10 @@ namespace SailwindCoop.Sync
             _currentMembers.Clear();
             _checkpointTimer = 0f;
             _farBoatTimer = 0f;
+            _lastSentShipyardPreviewBoat = 0;
+            _lastSentShipyardPreviewBubble = 0u;
+            _lastSentShipyardPreviewEpoch = 0u;
+            _shipyardPreviewTimer = 0f;
             ProducerFeatures = null;
             _hadLeaderState = false;
             _lastIsLeader = false;

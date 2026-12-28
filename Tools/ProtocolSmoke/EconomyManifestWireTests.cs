@@ -44,8 +44,9 @@ namespace ProtocolSmoke
             Check(ModCatalog.IsEconomyOverhaul124("1.2.4.0") && !ModCatalog.IsEconomyOverhaul124("1.2.3") &&
                 !ModCatalog.IsEconomyOverhaul124("1.2.5"), "loaded 1.2.4 recognizes its CLR revision only");
             Check(ModCatalog.SupportsEconomyAdapter("1.3.3") && ModCatalog.SupportsEconomyAdapter("1.3.3.0") &&
-                !ModCatalog.SupportsEconomyAdapter("1.3.3.1") && !ModCatalog.SupportsEconomyAdapter("1.3.2") &&
-                !ModCatalog.IsEconomyOverhaul124("1.3.3"), "1.3.3 adds no implicit support for adjacent builds");
+                ModCatalog.SupportsEconomyAdapter("1.3.3.1") && ModCatalog.SupportsEconomyAdapter("1.3.2") &&
+                !ModCatalog.SupportsEconomyAdapter("") &&
+                !ModCatalog.IsEconomyOverhaul124("1.3.3"), "adjacent versions can use the adapter without being treated as 1.2.4");
             // The leader repairs, wets and breaks cargo for everyone, so these settings are compared like Visible traders.
             foreach (string key in new[] { "Visible traders", "Enable water damage", "Water damage speed", "Drying speed",
                 "Lantern drying as % covered", "Enable fragile cargo", "Planks needed", "Pole weight", "Tarp wearing" })

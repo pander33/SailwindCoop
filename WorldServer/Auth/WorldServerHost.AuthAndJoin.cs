@@ -129,6 +129,7 @@ namespace SailwindCoop.WorldServer
 #endif
             RetireSupportPeer(session);
             RetireMirrorPeer(session); // private transient display data has no disconnect persistence
+            session.ClearShipyardPreview();
             ModCompat?.OnMjolnirSessionClosed(sessionId); // old anonymous replies cannot cross a physical connection
             RevokeScopedAtomicIntentRoute(session); // transient authority only; never appends a world mutation
             if (RequiresStorageRecovery) return; // Persistent cleanup needs a healthy authoritative state.
@@ -1443,7 +1444,8 @@ namespace SailwindCoop.WorldServer
             {
                 session.NativeLampModeConfirmed = false;
                 session.NativeLampBaselineApplied = false;
-                session.NativeLampSnapshotBubble = session.NativeLampSnapshotEpoch = 0;
+                session.NativeLampSnapshotBubble = session.NativeLampSnapshotEpoch = session.NativeLampSnapshotBoatSet = 0;
+                session.NativeLampPendingBaselines = session.NativeLampStaleBaselines = 0;
                 session.NativeLampSnapshotCut = 0;
                 _transport.SendToPeer(session.SessionId, PeerExt.BulkStateChannel, DeliveryMethod.ReliableOrdered,
                     NativeLampSocketWire.Mode(session.ScopedJoin, confirmed: false, walls: Database.RequiresNativeWalls));

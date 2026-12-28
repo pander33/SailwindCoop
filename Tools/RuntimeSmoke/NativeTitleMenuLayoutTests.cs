@@ -5,6 +5,7 @@ using System.Linq;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 using SailwindCoop.Runtime;
+using SailwindCoop.Sync;
 
 internal static partial class Program
 {
@@ -24,6 +25,7 @@ internal static partial class Program
         Test("Incomplete archived native capture cannot replace a persisted character or backup", VerifyIncompleteClassicProfileCapture);
         Test("Confirmed Reset Start archives owned files, or rolls back and never rotates identity", VerifyClassicSlotReset);
         Test("Both audio menus report only a ready noise filter and use the worker mic defaults", VerifyVoiceMenuDefaults);
+        Test("Player names stay full to 40 m, fade out at 500 m and keep a readable size", VerifyPlayerNameTags);
         Test("Main menu exit reloads a different initialized native menu", VerifyTitleReloadReadiness);
         Test("Native boot clears manual and transient flags without using a Continue distance sentinel", VerifyNativeBootTransients);
         Test("3D Co-op menu fixes UINightLight, Teleport pagination, and Host field Ctrl+V", VerifyNative3DMenuBugFixes);
@@ -578,6 +580,36 @@ internal static partial class Program
                     StringComparison.OrdinalIgnoreCase) && (File.GetAttributes(resolved) & FileAttributes.ReparsePoint) == 0)
                 Directory.Delete(resolved, recursive: true);
         }
+    }
+
+    private static void VerifyPlayerNameTags()
+    {
+        Assert(PlayerNameTagLogic.Opacity(0f) == 1f && PlayerNameTagLogic.Opacity(40f) == 1f, "a near name is fully visible");
+        Assert(PlayerNameTagLogic.Opacity(500f) == 0f && PlayerNameTagLogic.Opacity(9000f) == 0f &&
+               PlayerNameTagLogic.Opacity(float.NaN) == 0f, "no name from 500 m on");
+        Assert(PlayerNameTagLogic.Opacity(10f, 1f) == 0f && PlayerNameTagLogic.Opacity(10f, 1.5f) == 0f &&
+               Math.Abs(PlayerNameTagLogic.Opacity(10f, 0.5f) - 0.5f) < 0.0001f &&
+               PlayerNameTagLogic.Opacity(10f, -0.2f) == 1f && PlayerNameTagLogic.Opacity(10f, float.NaN) == 1f,
+               "screen blackout dims and hides names");
+        Assert(Math.Abs(PlayerNameTagLogic.Opacity(270f, 0.5f) - PlayerNameTagLogic.Opacity(270f) * 0.5f) < 0.0001f,
+               "screen blackout multiplies distance fade");
+        float last = 1f;
+        for (float d = 41f; d < 500f; d += 1f)
+        {
+            float now = PlayerNameTagLogic.Opacity(d);
+            Assert(now < last && last - now < 0.005f, "the fade is steady at " + d + " m");
+            last = now;
+        }
+        Func<float, float, float> share = (depth, fov) =>
+            (float)(PlayerNameTagLogic.TextHeight(depth, fov) / (2.0 * depth * Math.Tan(fov * Math.PI / 360.0)));
+        Assert(Math.Abs(share(500f, 60f) - 0.017f) < 0.0001f && Math.Abs(share(40f, 60f) - 0.017f) < 0.0001f &&
+               Math.Abs(share(500f, 10f) - 0.017f) < 0.0001f, "a far name keeps the smallest readable size, also through a spyglass");
+        Assert(Math.Abs(share(0.5f, 60f) - 0.034f) < 0.0001f, "a name next to the camera does not fill the view");
+        Assert(Math.Abs(PlayerNameTagLogic.TextHeight(6f, 60f) - 0.16f) < 0.0001f, "in between the text has its world size");
+        Assert(PlayerNameTagLogic.CleanName(" Anne\nBonny\t") == "AnneBonny" && PlayerNameTagLogic.CleanName(null) == "" &&
+               PlayerNameTagLogic.CleanName(new string('x', 32)).Length == 32, "a name is one line");
+        string cut = PlayerNameTagLogic.CleanName(new string('x', 30) + "\U0001F600" + "tail");
+        Assert(cut.Length <= 32 && cut.EndsWith("x\u2026"), "a long name is cut without half a character");
     }
 
     private static void VerifyVoiceMenuDefaults()

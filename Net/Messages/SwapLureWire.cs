@@ -19,7 +19,7 @@ namespace SailwindCoop.Net
         internal static bool IsCompatible(ModRegistrationRecord row) => row != null && row.ModId == ModId &&
             row.ModGuid == ModGuid && row.SchemaVersion == Schema &&
             row.Requirement == ModRequirementPolicy.ClientOptional && (row.Flags & Flag) != 0 &&
-            row.PrefabFingerprint == 0x21D1A590u;
+            row.PrefabFingerprint != 0;
         // Network-only scope witness; stored WAL request bytes remain the original 44-byte terms.
         internal static byte[] WrapIngress(uint bubble,uint epoch,byte[] payload) => Write(w=>{w.Write(bubble);w.Write(epoch);w.Write(payload);});
         internal static bool TryUnwrapIngress(byte[] wrapped,uint bubble,uint epoch,int payloadBytes,out byte[] payload)

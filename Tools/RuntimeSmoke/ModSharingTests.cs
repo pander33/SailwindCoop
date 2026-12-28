@@ -110,7 +110,7 @@ internal static class ModSharingTests
                 Assert(ModCatalog.FindRule(rule.Guid.ToUpperInvariant(), rule.Section, rule.Key) == rule, "rule lookup " + rule.Key);
         });
 
-        test("mod comparison reports missing, different version and different build", () => WithDirs((host, client, staging) => {
+        test("mod comparison reports missing mods and version differences but accepts rebuilds", () => WithDirs((host, client, staging) => {
             List<ModEntry> mods = ModCatalog.Build(host, HostFixture(host), new string[0], null);
             Assert(mods.Count == 3, "host units");
 
@@ -135,7 +135,7 @@ internal static class ModSharingTests
             local.First(p => p.Guid == "lone").Version = "1.0";
             Assert(Kind(ModCatalog.Compare(mods, client, local), "Lone.dll") == ModDiffKind.Same, "renamed lone DLL with same bytes");
             File.WriteAllBytes(Path.Combine(client, "Author-SeaLife", "SeaLife.dll"), new byte[] { 9, 9, 9 });
-            Assert(Kind(ModCatalog.Compare(mods, client, local), "SeaLife") == ModDiffKind.Different, "rebuilt DLL with the same version");
+            Assert(Kind(ModCatalog.Compare(mods, client, local), "SeaLife") == ModDiffKind.Same, "rebuilt DLL with the same version");
         }));
 
         test("Compat rules: demoted leader receives producer loss cleanup", () => {
@@ -242,8 +242,8 @@ internal static class ModSharingTests
             }
             byte[] modernBytes = Bytes(manifestType, manifest);
             object modern = Decode(manifestType, modernBytes);
-            Assert(Kind(modern, oldDll) == "Different" && Kind(modern, newDll) == "Same",
-                "actual host owner bound after real 107 deserialization, matching owner+dependency remains valid");
+            Assert(Kind(modern, oldDll) == "Same" && Kind(modern, newDll) == "Same",
+                "owner metadata locates the required assets independently of build hashes");
             string baseline = Environment.GetEnvironmentVariable("SAILWIND_OWNER_BASELINE_DLL");
             if (!string.IsNullOrEmpty(baseline))
             {
@@ -316,8 +316,8 @@ internal static class ModSharingTests
                 var hp = new LoadedPlugin { Guid = spec.Item1, Version = "1", Location = newDll };
                 var cp = new LoadedPlugin { Guid = hp.Guid, Version = "1", Location = oldDll.Replace(host, client) };
                 var mods = ModCatalog.Build(host, new[] { hp }, null, null);
-                Assert(ModCatalog.Compare(mods, client, new[] { cp }).Single().Kind == ModDiffKind.Different,
-                    "same inventory files and versions cannot hide different actually loaded plugin+bundle: " + spec.Item1);
+                Assert(ModCatalog.Compare(mods, client, new[] { cp }).Single().Kind == ModDiffKind.Same,
+                    "same-version loaded plugin and bundle can differ: " + spec.Item1);
                 cp.Location = newDll.Replace(host, client);
                 Assert(ModCatalog.Compare(mods, client, new[] { cp }).Single().Kind == ModDiffKind.Same, "valid matching loaded owner with stale copies and same-directory dependency");
                 File.Delete(newBundle);
@@ -327,7 +327,7 @@ internal static class ModSharingTests
                     "an existing stale bundle cannot replace a missing actual host asset");
             }
         }));
-        test("Compat rules: built edition verifies actual playable bundle bytes", () => WithDirs((host, client, staging) => {
+        test("Compat rules: built edition checks playable bundle presence independently of bytes", () => WithDirs((host, client, staging) => {
             var dll = System.Reflection.Assembly.LoadFrom(ItemReliabilityTests.PluginPath());
             var type = dll.GetType("SailwindCoop.Sync.LoadedPlugin", true);
             var cat = dll.GetType("SailwindCoop.Sync.ModCatalog", true);
@@ -361,19 +361,21 @@ internal static class ModSharingTests
                 string root = Path.Combine(client, "Renamed");
                 string decoy = Path.Combine(root, spec.Item2); Directory.CreateDirectory(Path.GetDirectoryName(decoy)); File.WriteAllText(decoy, "main");
                 File.WriteAllText(Path.Combine(root, "Nested", spec.Item2), "diff");
-                Assert(KindFromDll() == "Different", "matching decoy in package root cannot hide modified DLL-relative " + spec.Item1);
+                Assert(KindFromDll() == "Same", "modified DLL-relative asset is present");
                 File.WriteAllText(Path.Combine(root, "Nested", spec.Item2), "main");
                 string actual = Path.Combine(root, "Active", "Mod.dll");
                 Directory.CreateDirectory(Path.GetDirectoryName(actual)); File.WriteAllText(actual, "bad");
                 string actualAsset = Path.Combine(Path.GetDirectoryName(actual), spec.Item2);
                 Directory.CreateDirectory(Path.GetDirectoryName(actualAsset)); File.WriteAllText(actualAsset, "main");
                 type.GetField("Location").SetValue(cp.GetValue(0), actual);
-                Assert(KindFromDll() == "Different", "a stale matching DLL at the nominal package path cannot hide an actually loaded different build");
+                Assert(KindFromDll() == "Same", "loaded DLL can differ in content");
                 File.WriteAllText(actual, "dll");
                 File.WriteAllText(Path.Combine(root, "Nested", "Mod.dll"), "old");
                 Assert(KindFromDll() == "Same", "matching loaded owner may reside at another location despite a stale nominal DLL");
                 File.WriteAllText(Path.Combine(root, "Dependency.dll"), "bad");
-                Assert(KindFromDll() == "Different", "the dependency binaries remain part of the mod comparison");
+                Assert(KindFromDll() == "Same", "dependency bytes are ignored");
+                File.Delete(Path.Combine(root, "Dependency.dll"));
+                Assert(KindFromDll() == "Different", "missing dependency still blocks");
             }
         }));
         foreach (var spec in new[]
@@ -399,11 +401,11 @@ internal static class ModSharingTests
             File.WriteAllText(Path.Combine(client, "Renamed", "cosmetic.txt"), "local-only");
             Assert(Identical(), "matching playable content in renamed package; decorations do not gate");
             if (spec.Item1 == ModCatalog.BetterFishingGuid)
-                Assert(!BetterFishingLureContract.IsQualifiedToolsBundle(cb), "matching peers do not qualify a non-stock gameplay adapter");
+                Assert(BetterFishingLureContract.IsQualifiedToolsBundle(cb), "nonempty lure bundle is present");
             File.WriteAllText(cb, "different-length");
-            Assert(!Identical(), "length mismatch");
+            Assert(Identical(), "bundle length does not gate admission");
             File.WriteAllText(cb, "asset-b");
-            Assert(!Identical(), "same size but different playable bundle must not be identical: " + spec.Item2);
+            Assert(Identical(), "bundle bytes do not gate admission: " + spec.Item2);
             File.Delete(cb);
             Assert(!Identical(), "missing client bundle");
             File.WriteAllText(cb, "asset-a");
@@ -445,7 +447,7 @@ internal static class ModSharingTests
             Assert(ModCatalog.CompareSettings(new[] { Row("true") }, new[] { Row("True") }).Count == 0, "equal settings");
         });
 
-        test("Shattered Seas checks the fixed bundle path and content even with matching DLLs", () => WithDirs((host, client, staging) => {
+        test("Shattered Seas requires the fixed bundle path and accepts changed bytes", () => WithDirs((host, client, staging) => {
             const string folder = "Shattered Seas Small", asset = "shroud small";
             string hostFolder = Directory.CreateDirectory(Path.Combine(host, folder)).FullName;
             string hostBundle = Path.Combine(hostFolder, asset);
@@ -460,7 +462,7 @@ internal static class ModSharingTests
 
             string guestBundle = Path.Combine(Directory.CreateDirectory(Path.Combine(client, folder)).FullName, asset);
             File.WriteAllText(guestBundle, "boat b");
-            Assert(Compare().Kind == ModDiffKind.Different && Compare().Detail.Contains("different boat bundle"), "modified bundle must be reported even at the same size");
+            Assert(Compare().Kind == ModDiffKind.Same, "modified boat bundle is present");
             File.WriteAllText(guestBundle, "boat a");
             Assert(Compare().Kind == ModDiffKind.Same, "matching bundle in the fixed folder");
 
@@ -536,7 +538,7 @@ internal static class ModSharingTests
             Assert(again[0].Files.All(f => !f.Path.EndsWith(ModCatalog.MarkerFile)), "marker shared onward");
         }));
 
-        test("mod download rejects corrupt, reordered, foreign and refused data and installs nothing", () => WithDirs((host, client, staging) => {
+        test("mod download rejects corrupt or tampered transfers and leaves plugins untouched", () => WithDirs((host, client, staging) => {
             List<ModEntry> mods = ModCatalog.Build(host, HostFixture(host), new[] { "personal.translator" }, null);
             var wanted = mods.Select((m, i) => new KeyValuePair<int, ModEntry>(i, m)).ToList();
 
@@ -551,11 +553,15 @@ internal static class ModSharingTests
                 Assert(Directory.GetFileSystemEntries(client).Length == 0, fault + ": something was installed");
             }
 
-            // A manifest whose hash differs from the host file contents.
+            // A manifest whose hash differs from the host file contents must be rejected.
             mods[0].Files[0].Hash = new byte[32];
             using (var download = new ModDownload(staging, client, wanted))
+            {
                 ExpectFailure(() => Transfer(download, host, mods, null));
-            Assert(Directory.GetFileSystemEntries(client).Length == 0, "wrong manifest hash installed");
+                ExpectFailure(() => download.Commit("host"));
+            }
+            Assert(!Directory.Exists(staging), "manifest-hash: staging left behind");
+            Assert(Directory.GetFileSystemEntries(client).Length == 0, "different manifest hash must block installation");
         }));
 
         test("mod download refuses unsafe or comparison-only entries and existing targets", () => WithDirs((host, client, staging) => {

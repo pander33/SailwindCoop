@@ -25,6 +25,13 @@ internal static partial class Program
             TargetRealPos = new Vector3(17, 0, 7), SpringLength = 8.5f });
         nativeHull.Moorings.Add(new MooringLinkDto { IsActive = true, MooringIndex = 2, TargetDockId = -1,
             TargetRealPos = new Vector3(17, 0, 8), SpringLength = 3.5f });
+        // Duplicates of a native scene never belong in a world-only handoff, whichever range they came from.
+        foreach (ushort cloneSlot in new ushort[] { 1010, 10000 })
+        {
+            var clone = new VesselRecord { VesselId = Guid.NewGuid(), BoatIndex = cloneSlot, PrefabIndex = 10, RealPos = new Vector3(90, 0, cloneSlot) };
+            db.Vessels.Add(clone.VesselId, clone);
+            db.VesselByBoatIndex.Add(cloneSlot, clone.VesselId);
+        }
         var cfg = new ServerConfig { WorldId = db.WorldId };
         Guid ownerId = Guid.NewGuid(), secondId = Guid.NewGuid();
         var owner = db.GetOrCreatePlayer(ownerId, "private-profile", "private-avatar");

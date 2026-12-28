@@ -576,6 +576,26 @@ namespace ProtocolSmoke
                 rj.BoatIndex == 1000 && rj.Reason == ItemRejectReason.HandoverFence,
                 "ItemRequestRejected must round-trip cleanly");
 
+            // 2b. ShipyardPreviewWire round-trip, clear (BoatIndex=0), and malformed payload rejection
+            var spEnv = ShipyardPreviewWire.Encode(3, 9, 101);
+            byte[] spBytes = Protocol.Write(spEnv).CopyData();
+            Assert(ShipyardPreviewWire.IsEnvelope(new ArraySegment<byte>(spBytes, 1, spBytes.Length - 1)),
+                "ShipyardPreviewWire.IsEnvelope must match encoded subtype");
+            var spDec = Protocol.ReadBody(MsgType.BubbleControlEnvelope, new NetDataReader(spBytes, 1, spBytes.Length)) as BubbleControlEnvelopeMsg;
+            Assert(ShipyardPreviewWire.TryRead(spDec, out var spFrame) &&
+                spFrame.BubbleId == 3 && spFrame.BubbleEpoch == 9 && spFrame.BoatIndex == 101,
+                "ShipyardPreviewWire active frame must round-trip");
+            var spClearEnv = ShipyardPreviewWire.Encode(3, 9, 0);
+            byte[] spClearBytes = Protocol.Write(spClearEnv).CopyData();
+            var spClearDec = Protocol.ReadBody(MsgType.BubbleControlEnvelope, new NetDataReader(spClearBytes, 1, spClearBytes.Length)) as BubbleControlEnvelopeMsg;
+            Assert(ShipyardPreviewWire.TryRead(spClearDec, out var spClear) &&
+                spClear.BubbleId == 3 && spClear.BubbleEpoch == 9 && spClear.BoatIndex == 0,
+                "ShipyardPreviewWire clear frame must round-trip");
+            Assert(!ShipyardPreviewWire.TryRead(new BubbleControlEnvelopeMsg { SubType = ShipyardPreviewWire.Subtype, Payload = new byte[4] }, out _),
+                "ShipyardPreviewWire must reject truncated payloads");
+            Assert(!ShipyardPreviewWire.TryRead(ShipyardPreviewWire.Encode(3, 9, ushort.MaxValue), out _),
+                "ShipyardPreviewWire must reject sentinel BoatIndex=ushort.MaxValue");
+
             // 3. AnchorSnapshotDto v2 with pose round-trip
             var sinkRot = new UnityEngine.Quaternion(0.1f, 0.2f, 0.3f, 0.92736185f);
             var snap = new VesselHandoverSnapshotMsg
@@ -713,10 +733,11 @@ namespace ProtocolSmoke
             var failures = new List<string>();
             NativeWaterProjectionTests.Run(failures);
             DeckChartEditRetryTests.Run(failures);
+            ItemTemplateWireTests.Run(failures);
             NativeShelfCheckoutWireTests.Run(failures);
             TestWalletTradeWire(failures);
             int wireVersion = Protocol.Version;
-            if (wireVersion != 153) failures.Add("the WorldServer protocol is 153");
+            if (wireVersion != 155) failures.Add("the WorldServer protocol is 155");
             TestDeckFenceAndAnchorWire(failures);
             TestLegacyCharacterWire(failures);
             TestAdminQuarantineProjection(failures);
@@ -963,6 +984,13 @@ namespace ProtocolSmoke
                 failures.Add("Legacy SpawnObject corrupts the optional freight identity.");
             if (legacyDecoded?.NativeConsumeRevision != 0)
                 failures.Add("SpawnObject leaked client-only consumption metadata.");
+            freightSpawn.Given = true;
+            var givenSpawn = Protocol.Write(freightSpawn);
+            var givenDecoded = Protocol.ReadBody(MsgType.SpawnObject, new NetDataReader(givenSpawn.Data, 1, givenSpawn.Length)) as SpawnObjectMsg;
+            if (legacyDecoded == null || legacyDecoded.Given || givenDecoded == null || !givenDecoded.Given || givenSpawn.Length != legacyFreight.Length)
+                failures.Add("SpawnObject lost the mark of a given item.");
+            else populated++;
+            freightSpawn.Given = false;
             freightSpawn.FreightId = new Guid("32d9d930-c996-4f8e-b47d-78839979e130");
             var managedFreight = Protocol.Write(freightSpawn);
             var managedDecoded = Protocol.ReadBody(MsgType.SpawnObject,

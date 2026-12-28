@@ -76,7 +76,10 @@ namespace SailwindCoop.Net
         //      and VesselLifecycleState recovery flags + destination port index.
         // 152: WalletDelta names the exact legacy trade and its items. Lifecycle flags distinguish pending wallet trades.
         // 153: live vessel handover and damage updates carry bilge intake, sinking state, decay and sink rotation.
-        public const int Version = 153; // Dedicated / EmbeddedHost.
+        // 154: native boat slots through 9999, new clone blocks start at 10000. Older clients
+        // would materialize high native vessels as clones and strip them from saves.
+        // 155: clients report the start values of items the server does not know (0x6ac0), so that mod items can be given.
+        public const int Version = 155; // Dedicated / EmbeddedHost.
         internal const int DedicatedFieldsVersion = 143;
         /// <summary>Can this build join an advertised host? Only a WorldServer of the same version.</summary>
         internal static bool CanJoinAdvertised(int version, bool worldServer) => worldServer && version == Version;

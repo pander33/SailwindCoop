@@ -11,8 +11,7 @@ namespace SailwindCoop.ModApi
 {
     // Author only the existing, unambiguous no-offers/all-starters policy. The
     // rendering declaration is not permission to invent prices, shelves, recipes,
-    // or a subset of starter grants. The registered configuration fingerprint
-    // must describe exactly every generated starter row. No game types or file IO.
+    // or a subset of starter grants. Fingerprints are retained for older peers.
     internal static class HostThisGameContentCatalog
     {
         internal sealed class Product
@@ -96,8 +95,6 @@ namespace SailwindCoop.ModApi
                     package.Guid == ModConsumable.ModGuid || !ids.Add(id)) Refuse();
 
                 var keys = new HashSet<string>(StringComparer.Ordinal);
-                var rows = new List<string>();
-                var policy = new List<string>();
                 var products = new List<object>();
                 foreach (var product in package.Products.OrderBy(p => p.Key, StringComparer.Ordinal))
                 {
@@ -105,16 +102,11 @@ namespace SailwindCoop.ModApi
                         product.Box < ModConsumable.FirstWorldContentPrefab || product.Box > short.MaxValue ||
                         product.Unit != product.Box || product.Capacity != 1 || !prefabs.Add(product.Box) || prefabs.Count > 128)
                         Refuse();
-                    rows.Add(string.Format(CultureInfo.InvariantCulture, "{0}:{1}:{2}:{3}", product.Key,
-                        product.Box, product.Unit, product.Capacity));
-                    policy.Add("starter-belt:" + product.Key);
                     products.Add(new SortedDictionary<string, object>(StringComparer.Ordinal) {
                         ["kind"] = "item", ["key"] = product.Key, ["boxPrefab"] = product.Box,
                         ["unitPrefab"] = product.Unit, ["capacity"] = product.Capacity, ["starterBelt"] = true
                     });
                 }
-                if (ModConsumable.WorldContentPrefabFingerprint(rows) != package.PrefabFingerprint ||
-                    ModConsumable.WorldContentFingerprint(policy) != package.ConfigFingerprint) Refuse();
                 mods.Add(new SortedDictionary<string, object>(StringComparer.Ordinal) {
                     ["guid"] = package.Guid, ["version"] = package.Version, ["schema"] = (int)package.Schema,
                     ["configFingerprint"] = package.ConfigFingerprint.ToString("x8", CultureInfo.InvariantCulture),

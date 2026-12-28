@@ -38,9 +38,20 @@ internal static partial class Program
         uint bubble = before.BubbleId, epoch = before.BubbleEpoch;
         uint neighbor = Join(neighborSession, "Nearby sailor");
         host.Tick(host.ClockMs + 2000L);
+        var joined = host.Clusterer.CurrentBubbles.Values.Single(b => b.MemberNetIds.Contains(actor));
+        Assert(joined.BubbleId == bubble && joined.BubbleEpoch == epoch && joined.LeaderNetId == lead &&
+            joined.MemberNetIds.Contains(neighbor), "unrelated member keeps the current authority epoch");
+        // Now bounce leadership through the neighbor and back so the same simulator owns a new epoch on this bubble.
+        host.Sessions.ById[leaderSession].AwaitingPanelLanding = true;
+        host.StepClustering(host.CurrentLogicMsExternal() + 250L, forceRun: true);
+        host.Sessions.ById[leaderSession].AwaitingPanelLanding = false;
+        uint tempLeaderSid = host.Sessions.ByNetId[host.Clusterer.CurrentBubbles[bubble].LeaderNetId].SessionId;
+        host.Sessions.ById[tempLeaderSid].AwaitingPanelLanding = true;
+        host.StepClustering(host.CurrentLogicMsExternal() + 500L, forceRun: true);
+        host.Sessions.ById[tempLeaderSid].AwaitingPanelLanding = false;
         var after = host.Clusterer.CurrentBubbles.Values.Single(b => b.MemberNetIds.Contains(actor));
         Assert(after.BubbleId == bubble && after.BubbleEpoch > epoch && after.LeaderNetId == lead &&
-            after.MemberNetIds.Contains(neighbor), "unrelated member advances only the current route epoch");
+            after.MemberNetIds.Contains(neighbor), "a leader bounce advances the epoch on the same bubble");
         var cancel = new MooringCarryCancelMsg
         {
             BoatIndex = vessel.BoatIndex, Generation = vessel.Generation, LayoutHash = 1289, Index = 1,

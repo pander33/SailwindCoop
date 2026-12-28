@@ -73,6 +73,11 @@ namespace SailwindCoop.Sync
             /// game reads it for the wake, foam, hull sounds and apparent wind.</summary>
             public Vector3 Velocity;
             public Vector3 AngularVelocity;
+            /// <summary>How many simulated seconds of the leader the two velocities above cover per second.
+            /// Kept with them: a body that starts simulating here must not inherit the sleep rate.</summary>
+            public float MotionRate = 1f;
+            /// <summary>The leader's rate when the newest pose arrived. A silent server ends the sleep rate, not the pose's speed.</summary>
+            public float StreamRate = 1f;
             public Quaternion LastBodyRot;
             public bool HaveLastRot;
             public Vector3 LastRecvPos;
@@ -417,6 +422,7 @@ namespace SailwindCoop.Sync
                 cb.LastRecvPos = msg.RealPos;
                 cb.LastRecvRot = msg.Rot;
                 cb.LastRecvTick = msg.Tick;
+                cb.StreamRate = Runtime.CoopBehaviour.Instance?.Env?.LeaderPhysicsRate ?? 1f;
                 cb.HaveRecvPose = true;
 
                 if (stationaryKeepalive)
@@ -560,6 +566,7 @@ namespace SailwindCoop.Sync
             // local game time. The host can warp its clock during shared sleep while ours stays normal.
             cb.Velocity = vel / Mathf.Max(Time.timeScale, 0.0001f);
             cb.AngularVelocity = AngularVelocity(cb, bodyRot);
+            cb.MotionRate = cb.StreamRate;
             SetMotion(cb);
         }
 
@@ -667,6 +674,7 @@ namespace SailwindCoop.Sync
 
         public Transform GetBoatByIndex(ushort index)
         {
+            if (DynamicBoatCloneManager.IsExpectedClone(index)) return BoatLocator.FindByIndex(index);
             if (ShouldSlaveBoat(index) && _clientBoats.TryGetValue(index, out var cb) && cb.Boat != null)
                 return cb.Boat;
             if (IsAuthoringAny && _hostBoats.TryGetValue(index, out var hb) && hb.Boat != null)
@@ -917,7 +925,7 @@ namespace SailwindCoop.Sync
             }
             if (cb.Rb == null || BodyDrivenByOther(cb)) return false;
             cb.OwnsBody = true;
-            cb.PrevKinematic = cb.Rb.isKinematic;
+            cb.PrevKinematic = VesselBodyHoldTable.ResolveOriginalKinematic(cb.Rb.isKinematic, ShipyardSync.HoldsPierBody(cb.Rb));
             cb.PrevInterp = cb.Rb.interpolation;
             BodyHoldOwner owner = HoldsScopedNearBoat(cb.Index) ? BodyHoldOwner.Staging : BodyHoldOwner.Slaved;
             VesselBodyHoldTable.Instance.AcquireOrTransfer(cb.Rb, cb.Boat, cb.Index, owner);
@@ -1011,7 +1019,8 @@ namespace SailwindCoop.Sync
                 if (cb.Rb != null && cb.OwnsBody)
                 {
                     SnapDetachedAnchorIfStretched(cb.Boat, cb.Rb.transform);
-                    VesselBodyHoldTable.Instance.ReleaseToNative(cb.Rb, applyVelocity: true, cb.Velocity, cb.AngularVelocity);
+                    VesselBodyHoldTable.Instance.ReleaseToNative(cb.Rb, applyVelocity: true,
+                        cb.Velocity / cb.MotionRate, cb.AngularVelocity / cb.MotionRate);
                 }
                 cb.Engaged = false;
             }
@@ -1228,8 +1237,8 @@ namespace SailwindCoop.Sync
             if (rb != null && rb.isKinematic && _clientBoats.TryGetValue(boatIndex, out ClientBoat engagedCb) &&
                 engagedCb.Engaged && engagedCb.Rb == rb)
             {
-                linVel = engagedCb.Velocity;
-                angVel = engagedCb.AngularVelocity;
+                linVel = engagedCb.Velocity / engagedCb.MotionRate;
+                angVel = engagedCb.AngularVelocity / engagedCb.MotionRate;
             }
             else
             {
@@ -1285,6 +1294,8 @@ namespace SailwindCoop.Sync
             cb.HaveLastRot = false;
             cb.Velocity = linVel;
             cb.AngularVelocity = angVel;
+            cb.MotionRate = 1f;
+            cb.StreamRate = Mathf.Max(1f, Time.timeScale);
             TryClaimBody(cb);
             cb.Engaged = true;
             if (scoped) PinScopedNearBody(cb);
@@ -1363,16 +1374,22 @@ namespace SailwindCoop.Sync
         }
 
         internal bool TryPromoteScopedHandover(ushort boatIndex, Transform hull, Rigidbody stagedBody,
-            VesselHandoverSnapshotMsg snap)
+            VesselHandoverSnapshotMsg snap, bool holdPierPreview = false)
         {
             if (snap == null || hull == null || stagedBody == null || hull != GetBoatByIndex(boatIndex) ||
                 !_clientBoats.TryGetValue(boatIndex, out var cb) || cb.Boat != hull || !cb.OwnsBody ||
                 cb.Rb != stagedBody || FindBody(hull) != stagedBody || !stagedBody.isKinematic)
                 return false;
 
-            if (!PromoteToDynamicLeader(boatIndex, snap.RealPos, snap.Rot, snap.LinearVel, snap.AngularVel))
+            if (!PromoteToDynamicLeader(boatIndex, snap.RealPos, snap.Rot, snap.LinearVel, snap.AngularVel,
+                    holdKinematic: holdPierPreview))
                 return false;
-            if (stagedBody != null && FindBody(hull) == stagedBody && !stagedBody.isKinematic) return true;
+            if (stagedBody != null && FindBody(hull) == stagedBody &&
+                (holdPierPreview ? stagedBody.isKinematic : !stagedBody.isKinematic))
+            {
+                if (holdPierPreview) ShipyardSync.ReassertPierBodyHold(boatIndex, stagedBody);
+                return true;
+            }
             // Do not publish from a replacement body or a promotion that left it kinematic.
             FreezeForHandover(boatIndex, out _, out _, out _, out _);
             return false;
@@ -1402,7 +1419,8 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        public bool PromoteToDynamicLeader(ushort boatIndex, Vector3 realPos, Quaternion rot, Vector3 linVel, Vector3 angVel)
+        public bool PromoteToDynamicLeader(ushort boatIndex, Vector3 realPos, Quaternion rot, Vector3 linVel, Vector3 angVel,
+            bool holdKinematic = false)
         {
             Transform boat = GetBoatByIndex(boatIndex);
             if (boat == null) return false;
@@ -1469,9 +1487,9 @@ namespace SailwindCoop.Sync
                 }
 
                 SnapDetachedAnchorIfStretched(boat, body);
-                rb.isKinematic = waitForCargo;
+                rb.isKinematic = waitForCargo || holdKinematic;
                 rb.interpolation = RigidbodyInterpolation.Interpolate;
-                if (!waitForCargo)
+                if (!waitForCargo && !holdKinematic)
                 {
                     rb.velocity = linVel;
                     rb.angularVelocity = angVel;

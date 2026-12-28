@@ -32,6 +32,7 @@ namespace SailwindCoop.WorldServer
         internal bool VolunteerYield, CanReceiveBodyHandover;
         public bool DegradedHost;
         public bool SettlingAfterJoin;
+        public bool InShipyardPreview;
     }
 
     public struct ClusterVesselInput
@@ -55,13 +56,15 @@ namespace SailwindCoop.WorldServer
     {
         public uint BubbleId;
         public uint BubbleEpoch;
+        /// <summary>Changes with the simulated boat list. Server only: <see cref="BubbleEpoch"/> stands for the leader alone.</summary>
+        internal uint BoatSetRevision;
         public uint LeaderNetId;
         public List<uint> MemberNetIds = new List<uint>();
         public List<ushort> SimulatedBoatIndices = new List<ushort>();
         public List<ushort> PrewarmBoatIndices = new List<ushort>();
         public List<ushort> HorizonBoatIndices = new List<ushort>();
         public Vector3 Centroid;
-        /// <summary>Since when another present player has had a better score, null while the leader is best.</summary>
+        /// <summary>Since when a present player has had a clearly better link than a leader whose link is poor, otherwise null.</summary>
         internal long? LeaderOutscoredSinceMs;
     }
 
@@ -101,7 +104,7 @@ namespace SailwindCoop.WorldServer
         public const float SplitMeters = 1350f;
         public const long SplitHoldMs = 10000L;
         /// <summary>
-        /// How long a present leader must stay outscored before a better link takes over. As long as the
+        /// How long a present leader's link must stay poor before a clearly better one takes over. As long as the
         /// link window (<see cref="LeaderLinkMeasurements"/>), so one ping spike cannot move the lead.
         /// </summary>
         public const long LeaderChallengeHoldMs = LeaderLinkMeasurements.SampleLifetimeMs;
@@ -491,6 +494,7 @@ namespace SailwindCoop.WorldServer
                         CannotLead = p.CannotLead,
                         DegradedHost = p.DegradedHost,
                         SettlingAfterJoin = p.SettlingAfterJoin,
+                        InShipyardPreview = p.InShipyardPreview,
                     });
                 }
 
@@ -503,14 +507,31 @@ namespace SailwindCoop.WorldServer
                     }
                 }
                 uint leaderNetId = LeaderElection.SelectLeader(candidates);
+                bool ScoreOnly() => !forceFailoverTick && !LedAnotherBubble(leaderNetId, bubbleId) &&
+                    LeaderElection.WinsOnScoreOnly(candidates, prevLeader, leaderNetId);
+                if (ScoreOnly() && candidates.Exists(c => c.NetId == leaderNetId && c.InShipyardPreview))
+                {
+                    // Nobody is pulled out of a shipyard preview by score. The other leader of a merge still counts.
+                    uint outsidePreview = LeaderElection.SelectLeader(
+                        candidates.FindAll(c => c.NetId == prevLeader || !c.InShipyardPreview));
+                    leaderNetId = outsidePreview != 0u ? outsidePreview : prevLeader;
+                }
                 long? outscoredSince = null;
                 // In a merge one of the two leaders loses the role anyway, so the better one takes it at once.
-                if (!forceFailoverTick && !LedAnotherBubble(leaderNetId, bubbleId) &&
-                    LeaderElection.WinsOnScoreOnly(candidates, prevLeader, leaderNetId))
+                if (!forceFailoverTick && prevLeader != 0u && (leaderNetId == prevLeader || ScoreOnly()))
                 {
-                    outscoredSince = prevBubble.LeaderOutscoredSinceMs ?? nowMs;
-                    if (nowMs - outscoredSince.Value < LeaderChallengeHoldMs) leaderNetId = prevLeader;
-                    else outscoredSince = null;
+                    // Every transfer interrupts the whole bubble, so a present leader gives up only a poor link.
+                    leaderNetId = prevLeader;
+                    uint challenger = LeaderElection.SelectChallenger(candidates, prevLeader);
+                    if (challenger != 0u)
+                    {
+                        outscoredSince = prevBubble.LeaderOutscoredSinceMs ?? nowMs;
+                        if (nowMs - outscoredSince.Value >= LeaderChallengeHoldMs)
+                        {
+                            leaderNetId = challenger;
+                            outscoredSince = null;
+                        }
+                    }
                 }
 
                 var bubble = new ActiveBubble
@@ -545,14 +566,14 @@ namespace SailwindCoop.WorldServer
                 bubble.SimulatedBoatIndices.Sort();
                 bubble.Centroid = sumPos / (cp.Count + cv.Count);
 
-                bool changed = prevBubble == null ||
-                               prevBubble.LeaderNetId != bubble.LeaderNetId ||
-                               !SequencesEqual(prevBubble.MemberNetIds, bubble.MemberNetIds) ||
-                               !SequencesEqual(prevBubble.SimulatedBoatIndices, bubble.SimulatedBoatIndices);
+                bool leaderChanged = prevBubble == null || prevBubble.LeaderNetId != bubble.LeaderNetId;
+                bool boatsChanged = prevBubble == null || !SequencesEqual(prevBubble.SimulatedBoatIndices, bubble.SimulatedBoatIndices);
+                bool changed = leaderChanged || boatsChanged || !SequencesEqual(prevBubble.MemberNetIds, bubble.MemberNetIds);
 
-                bubble.BubbleEpoch = prevBubble == null
-                    ? 1u
-                    : (changed ? prevBubble.BubbleEpoch + 1u : prevBubble.BubbleEpoch);
+                // The epoch stands for the leader's authority. A member or a boat that comes or goes
+                // is announced under the same epoch, so the leader keeps simulating without a handover.
+                bubble.BubbleEpoch = (prevBubble?.BubbleEpoch ?? 0u) + (leaderChanged ? 1u : 0u);
+                bubble.BoatSetRevision = (prevBubble?.BoatSetRevision ?? 0u) + (boatsChanged ? 1u : 0u);
 
                 if (changed)
                 {

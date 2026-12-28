@@ -307,6 +307,7 @@ namespace SailwindCoop.Sync
             if(QuarantineBlocks(msg.InstanceId,msg.Revision))return;
             if (OlderThanManagedCarrier(msg.InstanceId, msg.Revision) || BlocksNativeLampLegacyItem(msg.InstanceId) ||
                 BlocksNativeLampLegacyItem(msg.CrateId)) return;
+            NoteGivenItem(msg, fromPeer);
             if (TryApplyNearbyShoreSnapshot(msg, fromPeer)) return;
             if (ItemDedicatedBridge.IsDedicatedServerRestorePush(msg, fromPeer))
             {
@@ -485,6 +486,13 @@ namespace SailwindCoop.Sync
             // Lifecycle notices are emitted by the originating domain, never by manifests/echoes.
         }
 
+        private void NoteGivenItem(SpawnObjectMsg msg, LiteNetLib.NetPeer fromPeer)
+        {
+            if (msg.Given && !msg.Attached && msg.InstanceId > 0 &&
+                ItemDedicatedBridge.IsDedicatedServerRestorePush(msg, fromPeer))
+                _givenItems.Add(msg.InstanceId);
+        }
+
         private void QueuePendingSpawn(SpawnObjectMsg msg)
         {
             if (_pendingSpawns.TryGetValue(msg.InstanceId, out var queued))
@@ -520,6 +528,7 @@ namespace SailwindCoop.Sync
             if (msg.InstanceId > 0)
             {
                 _restoringItems.Remove(msg.InstanceId);
+                _givenItems.Remove(msg.InstanceId);
                 _legacyDeck.Forget(msg.InstanceId);
                 _projectionLosses.Remove(msg.InstanceId);
                 _pendingDedicatedBootstrapSpawns.Remove(msg.InstanceId);

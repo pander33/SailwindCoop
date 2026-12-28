@@ -339,7 +339,26 @@ namespace SailwindCoop.Sync
                 }
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[ItemSync] OnItemRigidbodyStart: " + e.Message); }
+            ReleaseGivenItem(proxy);
             PuppetStarted(proxy);
+        }
+
+        private static void ReleaseGivenItem(ItemRigidbody proxy)
+        {
+            var sync = Instance;
+            if (sync == null || sync._givenItems.Count == 0 || proxy == null) return;
+            try
+            {
+                var item = proxy.GetShipItem();
+                if (item == null) return;
+                int id = InstanceIdOf(item);
+                if (id <= 0 || !sync._givenItems.Remove(id)) return;
+                if (item.wallAttachment && item.held == null && !item.nailed && !proxy.inStove &&
+                    proxy.GetCurrentBox() == null && proxy.GetCurrentInventorySlot() == null &&
+                    CrateIdOf(item) == 0 && !IsHanging(item))
+                    SetProxyAttached(item, false);
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[ItemSync] ReleaseGivenItem: " + e.Message); }
         }
 
         internal static void PuppetStarted(ItemRigidbody proxy)
@@ -1053,8 +1072,11 @@ namespace SailwindCoop.Sync
             try
             {
                 var walk = item != null ? item.currentWalkCol : null;
-                if (walk != null) return walk.TransformDirection(v);
                 var boat = item != null ? item.currentActualBoat : null;
+                var frame = BoatLocator.NetworkFrame(boat);
+                if (boat != null && frame != null && frame != boat)
+                    v = boat.InverseTransformDirection(frame.TransformDirection(v));
+                if (walk != null) return walk.TransformDirection(v);
                 return boat != null ? boat.TransformDirection(v) : v;
             }
             catch { return v; }
@@ -1077,7 +1099,14 @@ namespace SailwindCoop.Sync
         /// static walkCol (e.g. an unpurchased showroom boat) while travelling in World frame.</summary>
         private static Vector3 ProxyToWireAxes(ShipItem item, CoordFrame frame, Vector3 v)
         {
-            if (frame == CoordFrame.Boat) return ProxyToBoatAxes(item, v);
+            if (frame == CoordFrame.Boat)
+            {
+                Vector3 local = ProxyToBoatAxes(item, v);
+                var actual = item != null ? item.currentActualBoat : null;
+                var primary = BoatLocator.NetworkFrame(actual);
+                return actual != null && primary != null && primary != actual
+                    ? primary.InverseTransformDirection(actual.TransformDirection(local)) : local;
+            }
             try
             {
                 var boat = item != null ? item.currentActualBoat : null;

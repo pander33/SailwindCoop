@@ -16,7 +16,7 @@ namespace SailwindCoop.Sync
             GameObject clonedBody,
             Rigidbody clonedHullRb,
             int cloneSceneIndex,
-            List<int> registeredIndices,
+            Dictionary<int, SaveableObject> registeredIndices,
             Action<SaveableObject> resetSaveableFlags,
             FieldInfo ropeSpring,
             FieldInfo ropeInitialParent,
@@ -50,11 +50,10 @@ namespace SailwindCoop.Sync
                             : clonedMoorings.ropes[i];
                         if (ropeSo != null)
                         {
-                            int expectedIdx = cloneSceneIndex + i + 1;
+                            int expectedIdx = DynamicBoatCloneManager.RegisterAttachment(cloneSceneIndex, i + 1, ropeSo, registeredIndices);
                             ropeSo.sceneIndex = expectedIdx;
                             ropeSo.extraSetting = false;
                             resetSaveableFlags?.Invoke(ropeSo);
-                            registeredIndices?.Add(expectedIdx);
                         }
 
                         clonedMoorings.ropes[i] = clonedRope;
@@ -102,7 +101,7 @@ namespace SailwindCoop.Sync
                 VesselRecord vr = vessels[i];
                 if (vr == null || vr.BoatIndex == 0)
                     continue;
-                SaveableObject so = SaveLoadManager.instance.GetObject(vr.BoatIndex);
+                SaveableObject so = DynamicBoatCloneManager.RegisteredObject(vr.BoatIndex);
                 if (so != null)
                     ReconcileVesselInPlace(vr.BoatIndex, so, vr, rescanMoorings: false);
             }
@@ -110,7 +109,8 @@ namespace SailwindCoop.Sync
 
         public static void ReconcileVesselInPlace(ushort boatIndex, SaveableObject so, VesselRecord vr, bool rescanMoorings = true)
         {
-            if (so == null || vr == null) return;
+            if (so == null || vr == null ||
+                (vr.IsDynamicClone && !DynamicBoatCloneManager.OwnsRoot(boatIndex, so))) return;
             BoatMooringRopes ropes = so.GetComponent<BoatMooringRopes>();
             if (ropes == null) ropes = so.GetComponentInChildren<BoatMooringRopes>(true);
 

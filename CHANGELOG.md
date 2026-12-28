@@ -4,22 +4,28 @@ All notable user-facing changes are documented in this file.
 
 ## [Unreleased]
 
-Target version **0.20.0**. Host a world from the game or join a Dedicated server. Use Sailwind **1.0.7** and matching client and server builds (protocol **153**). Update the server, host and all guests together. New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.
+Target version **0.20.0**. Host a world from the game or join a Dedicated server. Use Sailwind **1.0.7** and matching client and server builds (protocol **155**). Update the server, host and all guests together. New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.
 
+- Modded boats can use free native save slots through 9999, including 300–322. Extra embark hulls no longer overwrite the primary hull. New multiplayer clones start at 10000. Existing clones keep their saved slots, so avoid reusing those slots in older worlds.
 - **Host this game** saves and reloads the current solo game for co-op. **Save and stop** writes progress back to the original slot and keeps the previous save as a backup. **From Solo...** creates a separate copy.
 - After a server crash, a purchase, Co-op Guide or starter item can reclaim a belt slot freed since the last checkpoint. The previous item returns to its last confirmed location.
 - After an admin resets or purges a player, the new character gets the Co-op Guide and starter items from mods again, and stale crew freight, cargo credit, join requests and mod sidecars are cleaned up (profiles with an active boat rental or native wall/lamp fixtures must settle them first).
 - House and ship purchases recheck the buyer's account and funds after server plugins run. Selling a ship from a plugin during the same sale no longer pays twice.
 - Shop payments identify the exact goods bought or sold. A sale no longer makes an unrelated item removal permanent after a crash.
 - Evacuating a connected player from the server panel sends that player to the chosen pier. Other crew members stay aboard.
+- **Server panel, player card:** pick a player to give or take money, give items, move them to a port or to the pier nearest to another player, send a message, or repair, pump out and recover their boat. Every item of the game that has a known start state can be given, and items of mods when everybody online has the same one. Needs the matching server panel.
+- The network protocol is now **155**: update the server, the host and all players together.
 - F8 checks for a deck under the last standing position before returning a swimmer to the boat.
 - **Postal Expansion 1.1.4–1.1.9:** the shared mail board, letters and special mail work again. Express mail and letters keep their kind for crewmates, so a crewmate can deliver a letter. Region filters no longer hide offers from others, and urgent, golden and express mail can be handed in at the port.
 - **Kemy's Furniture 1.8.1:** shared sinks, bilge pumps and shop displays work as in 1.8.0.
 - **Economy Overhaul:** a crewmate can hand in cargo while a member of the same crew with the mod leads the area.
 - **Unknown mods:** a player with a mod the server does not know is told that it is not verified for co-op. The server log, the `players` command and the server status name these mods. Server owners can ask such players to confirm, or refuse them (`UnknownModPolicy`), and list the mods they have checked themselves (`ApprovedModGuids`).
+- **Player names (optional):** turn on **Co-op -> Settings -> General -> Player names** to see names over other players, also through walls and decks. They are fully visible up to 40 m and fade out by 500 m. Off by default; only your own screen changes.
 - **Handing money over** works right next to the other player. With two players in line, the nearer one is chosen.
 - Bilge water lies flat for everyone aboard medium and large boats, so crewmates can bail it where they see it. A flooding or sunk boat keeps its state when another player takes over the area, and leaks work on every boat the crew sails. Winch handles, a remote rower's oar and the fallback anchor position now match across players. Not checked in the game yet.
 - Distant boats park when they lose their simulator. Clients discard delayed hull updates from the previous leader. Mods no longer inherit a sold boat's data when another boat takes its index.
+- **Shared sleep at sea:** the ship now sails on while the crew sleeps and covers the distance of the hours that pass. Time at sea runs 4 times faster instead of 16, so a full sleep takes about two and a half minutes. Running aground or a hard hit wakes the crew. At a mooring, ashore and in a tavern nothing changes. Update the server and all players: with an older client in charge of the area the ship keeps its normal speed. Not checked in the game yet.
+- A player counts as away from the keyboard after **20 minutes** without input instead of 2. Until then the crew waits for them to lie down before time speeds up.
 - Sleep completion reports the elapsed time and sleeper count to mods. Deck charts above 4,096 marks open read-only and keep the original marks.
 - Joining requires an exclusive local profile. A window without a profile leaves the first profile's avatar, name and join settings alone. Use the profile arrows to select a newly available slot. A previous session cannot overwrite the new owner's co-op save or avatar.
 - Sailwind 1.0.7 support: recognizes the updated prefab metadata, hooks `BoatMass.FixedUpdate` (falling back to `Update` on earlier builds), and enables the verified native freight and Solo copy checks on 1.0.7 without changing the protocol.

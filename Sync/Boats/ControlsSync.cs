@@ -153,10 +153,10 @@ namespace SailwindCoop.Sync
                 boat =>
                 {
                     long s = BoatLayout.BeginStamp();
-                    BoatLayout.AddGroup<RopeController>(ref s, boat);
+                    AddControlsStamp<RopeController>(ref s, boat);
                     AddBoatHingesStamp(ref s, boat);
-                    BoatLayout.AddGroup<GPButtonSteeringWheel>(ref s, boat);
-                    BoatLayout.AddGroup<GPButtonRopeWinch>(ref s, boat);
+                    AddControlsStamp<GPButtonSteeringWheel>(ref s, boat);
+                    AddControlsStamp<GPButtonRopeWinch>(ref s, boat);
                     return s;
                 });
         }
@@ -209,7 +209,7 @@ namespace SailwindCoop.Sync
             DriveCranks(dt, heldBtn);
             if (_ropes.Length == 0 && _nodes.Length == 0 && _wheels.Length == 0) return;
 
-            if (heldBtn != null && _boundBoat != null && heldBtn.transform.IsChildOf(_boundBoat))
+            if (heldBtn != null && BoatLocator.IsAboard(heldBtn.transform, _boundBoat))
                 _controlsActiveUntil = Time.unscaledTime + ControlStreamPolicy.ControlTailSec;
 
             if (_replyOwed)
@@ -1247,9 +1247,9 @@ namespace SailwindCoop.Sync
                 return;
             }
 
-            _ropes = boat.GetComponentsInChildren<RopeController>(true);
-            _winches = boat.GetComponentsInChildren<GPButtonRopeWinch>(true);
-            _wheels = boat.GetComponentsInChildren<GPButtonSteeringWheel>(true);
+            _ropes = BoatLocator.RigComponents<RopeController>(boat);
+            _winches = BoatLocator.RigComponents<GPButtonRopeWinch>(boat);
+            _wheels = BoatLocator.RigComponents<GPButtonSteeringWheel>(boat);
             _steerLastSent = new float[_wheels.Length];
             _steerHeartbeatAt = new float[_wheels.Length];
             _hostWheelInput = new float[_wheels.Length];
@@ -1292,7 +1292,9 @@ namespace SailwindCoop.Sync
             // every hinge (sail booms + rudder + bilge water). Winch cranks are not here and are not sent: a
             // host-side neutral pose would snap the client's local handle back, so their angle is
             // derived on each machine from the rope length (ControlsWinches.cs).
-            HingeJoint[] hullHinges = boat.GetComponentsInChildren<HingeJoint>(true);
+            HingeJoint[] hullHinges = BoatLocator.HasMultipleHulls(boat)
+                ? BoatLocator.RigComponents<HingeJoint>(boat)
+                : boat.GetComponentsInChildren<HingeJoint>(true);
             HingeJoint[] hinges = CollectBoatHinges(boat, hullHinges);
             var nodes = new List<Node>(hinges.Length);
             for (int i = 0; i < hinges.Length; i++)
@@ -1312,6 +1314,16 @@ namespace SailwindCoop.Sync
                                   (boat != null ? " ('" + boat.name + "')" : ""));
         }
 
+        private static void AddControlsStamp<T>(ref long stamp, Transform boat) where T : Component
+        {
+            if (!BoatLocator.HasMultipleHulls(boat))
+            {
+                BoatLayout.AddGroup<T>(ref stamp, boat);
+                return;
+            }
+            foreach (var part in BoatLocator.RigComponents<T>(boat)) BoatLayout.AddStamp(ref stamp, part);
+        }
+
         private static void AddBoatHingesStamp(ref long stamp, Transform boat)
         {
             if (boat == null) return;
@@ -1325,11 +1337,11 @@ namespace SailwindCoop.Sync
         internal static HingeJoint[] CollectBoatHinges(Transform boat, HingeJoint[] hullHinges = null)
         {
             if (boat == null) return System.Array.Empty<HingeJoint>();
-            HingeJoint[] baseHinges = hullHinges ?? boat.GetComponentsInChildren<HingeJoint>(true);
+            HingeJoint[] baseHinges = hullHinges ?? BoatLocator.RigComponents<HingeJoint>(boat);
             Transform body = BoatSync.ResolveSaveableBody(boat);
             if (body == null || body == boat) return baseHinges;
 
-            ushort boatId = BoatLocator.IndexOf(boat);
+            ushort boatId = BoatLocator.LocalHullId(boat);
             if (boatId != BoatLocator.NoBoat && BoatLocator.TryGetSameSaveableRoot(boatId, out _, out _))
                 return baseHinges;
 
@@ -1382,7 +1394,7 @@ namespace SailwindCoop.Sync
                 n.Rb.isKinematic = true;
                 n.Rb.interpolation = RigidbodyInterpolation.None;
             }
-            Sail[] sails = _boundBoat != null ? _boundBoat.GetComponentsInChildren<Sail>(true) : System.Array.Empty<Sail>();
+            Sail[] sails = _boundBoat != null ? BoatLocator.RigComponents<Sail>(_boundBoat) : System.Array.Empty<Sail>();
             for (int i = 0; i < sails.Length; i++)
             {
                 var sail = sails[i];
@@ -1435,7 +1447,7 @@ namespace SailwindCoop.Sync
                 }
             }
             if (held == null) return false;
-            return rope is RopeControllerSteeringWheel && held is GPButtonSteeringWheel && held.transform.IsChildOf(_boundBoat);
+            return rope is RopeControllerSteeringWheel && held is GPButtonSteeringWheel && BoatLocator.IsAboard(held.transform, _boundBoat);
         }
 
         private bool IsLocalInputHoldingRope(RopeController rope, GoPointerButton held, bool anyWinchGrabbed = true)
@@ -1452,7 +1464,7 @@ namespace SailwindCoop.Sync
                 }
             }
             if (held == null) return false;
-            return rope is RopeControllerSteeringWheel && held is GPButtonSteeringWheel && held.transform.IsChildOf(_boundBoat);
+            return rope is RopeControllerSteeringWheel && held is GPButtonSteeringWheel && BoatLocator.IsAboard(held.transform, _boundBoat);
         }
 
         private GPButtonRopeWinch FindWinchForRope(RopeController rope)

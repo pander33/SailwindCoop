@@ -52,6 +52,14 @@ namespace SailwindCoop.Sync
         }
         private bool _hasDedicatedWorldClock;
         internal bool HasDedicatedWorldClock => _hasDedicatedWorldClock;
+        private float _worldClockStamp = float.NegativeInfinity;
+        internal float SecondsSinceWorldClock => Time.unscaledTime - _worldClockStamp;
+        /// <summary>Above 1 only while the crew sleeps at sea: how fast the bubble leader sails.</summary>
+        internal float SeaSleepRate => SleepPhysicsPolicy.Scale(DedicatedWarpActive, DedicatedClockTimeScale,
+            leader: true, ready: true, SecondsSinceWorldClock);
+        /// <summary>Client: streamed hull velocities are per real second. Divide by this to get the body's own
+        /// velocity. An older leader reports normal speed and does not sail faster.</summary>
+        internal float LeaderPhysicsRate => HostTimeScale > 1f ? SeaSleepRate : 1f;
         internal float SecondsSinceHostState => Time.unscaledTime - _receivedStamp;
         // The slowest supported snapshot interval is two seconds. Allow one missed sample.
         internal bool HasRecentHostState => SecondsSinceHostState < 5f;
@@ -88,7 +96,8 @@ namespace SailwindCoop.Sync
         private void SmoothWind(float dt)
         {
             if (!_haveWindTarget) return;
-            _windT = Mathf.Min(1f, _windT + dt * Mathf.Max(1f, EnvHz));
+            float safeDt = AmbientSoundGuardMath.IsFinite(dt) && dt > 0f ? dt : 0f;
+            _windT = Mathf.Min(1f, _windT + safeDt * Mathf.Max(1f, EnvHz));
             global::Wind.currentWind = Vector3.Lerp(_windFrom, _windTo, _windT);
             global::Wind.currentBaseWind = Vector3.Lerp(_baseFrom, _baseTo, _windT);
             global::Wind.windRotation = Quaternion.Slerp(_rotFrom, _rotTo, _windT);
@@ -112,7 +121,7 @@ namespace SailwindCoop.Sync
 
         public void Tick(float dt, uint pauseRevision)
         {
-            if (ReceivesEnvironment()) { SmoothWind(dt); if (Crest != null) Crest.Tick(); return; }
+            if (ReceivesEnvironment()) { _rateRealStamp = 0f; SmoothWind(dt); if (Crest != null) Crest.Tick(); return; }
             if (!IsDedicatedLeader()) return;
 
             if (_windDisabled)
@@ -203,7 +212,13 @@ namespace SailwindCoop.Sync
             // WorldServer owns sleep warp. This pose sample reports only the local engine scale.
             var coopInst = Runtime.CoopBehaviour.Instance;
             bool hostPaused = coopInst != null && coopInst.HostPause != null && coopInst.HostPause.Frozen;
-            msg.HostTimeScale = hostPaused ? 0f : Time.timeScale;
+            // A sleeping leader below 10 FPS simulates less than it asks for; followers' water must not run ahead.
+            // A new leader has not measured an interval yet and reports the rate it asks for.
+            float real = _rateRealStamp > 0f ? Time.unscaledTime - _rateRealStamp : 0f, simulated = Time.time - _rateSimulatedStamp;
+            _rateRealStamp = Time.unscaledTime;
+            _rateSimulatedStamp = Time.time;
+            msg.HostTimeScale = hostPaused ? 0f : SleepPhysics.Active
+                ? SharedSleepTiming.EffectiveScale(Time.timeScale, simulated, real) : Time.timeScale;
 
             if (Crest != null) Crest.Capture(msg);
             else msg.ResetCrestSample();
@@ -214,6 +229,7 @@ namespace SailwindCoop.Sync
         }
 
         private float _lastNormalGlobalTime, _lastNormalLocalTime, _lastNormalStamp, _sunRate;
+        private float _rateRealStamp, _rateSimulatedStamp;
         private int _lastNormalDay;
         private bool _hasNormalSunTime;
 
@@ -236,23 +252,36 @@ namespace SailwindCoop.Sync
             _snapshotTick = msg.Tick;
 
             // Wind: take over from the local simulation so it stops fighting us.
-            var wind = global::Wind.instance;
-            if (wind != null && wind.enabled)
+            if (AmbientSoundGuardMath.IsEnvWindSnapshotValid(
+                    msg.Wind.x, msg.Wind.y, msg.Wind.z,
+                    msg.BaseWind.x, msg.BaseWind.y, msg.BaseWind.z,
+                    msg.WindRot.x, msg.WindRot.y, msg.WindRot.z, msg.WindRot.w))
             {
-                wind.enabled = false;
-                _windDisabled = true;
+                var wind = global::Wind.instance;
+                if (wind != null && wind.enabled)
+                {
+                    wind.enabled = false;
+                    _windDisabled = true;
+                }
+                // The snapshot is a target reached over one snapshot interval (SmoothWind): set at once,
+                // the wind stepped four times a second, seen in the cloth, the flags and the sound.
+                // The first snapshot and a large turn (a load, a storm front) are taken at once.
+                Vector3 curWind = global::Wind.currentWind;
+                Vector3 curBase = global::Wind.currentBaseWind;
+                Quaternion curRot = global::Wind.windRotation;
+                bool curWindOk = AmbientSoundGuardMath.IsFinite3(curWind.x, curWind.y, curWind.z);
+                bool curBaseOk = AmbientSoundGuardMath.IsFinite3(curBase.x, curBase.y, curBase.z);
+                bool curRotOk = AmbientSoundGuardMath.IsFiniteQuat(curRot.x, curRot.y, curRot.z, curRot.w);
+                float angle = curWindOk ? Vector3.Angle(curWind, msg.Wind) : float.NaN;
+                bool snap = AmbientSoundGuardMath.ShouldSnapWind(
+                    _haveWindTarget, angle, WindSnapDegrees, curWindOk, curBaseOk, curRotOk);
+                _windFrom = curWindOk ? curWind : msg.Wind; _windTo = msg.Wind;
+                _baseFrom = curBaseOk ? curBase : msg.BaseWind; _baseTo = msg.BaseWind;
+                _rotFrom = curRotOk ? curRot : msg.WindRot; _rotTo = msg.WindRot;
+                _windT = snap ? 1f : 0f;
+                _haveWindTarget = true;
+                if (snap) SmoothWind(0f);
             }
-            // The snapshot is a target reached over one snapshot interval (SmoothWind): set at once,
-            // the wind stepped four times a second, seen in the cloth, the flags and the sound.
-            // The first snapshot and a large turn (a load, a storm front) are taken at once.
-            bool snap = !_haveWindTarget ||
-                        Vector3.Angle(global::Wind.currentWind, msg.Wind) > WindSnapDegrees;
-            _windFrom = global::Wind.currentWind; _windTo = msg.Wind;
-            _baseFrom = global::Wind.currentBaseWind; _baseTo = msg.BaseWind;
-            _rotFrom = global::Wind.windRotation; _rotTo = msg.WindRot;
-            _windT = snap ? 1f : 0f;
-            _haveWindTarget = true;
-            if (snap) SmoothWind(0f);
 
             // Time / sun: re-anchor until the first WorldClockState; after it the server owns sun time and day.
             if (!_hasDedicatedWorldClock)
@@ -331,6 +360,7 @@ namespace SailwindCoop.Sync
                 Plugin.Logger.LogInfo("[SleepSync] server clock day=" + msg.GameDay + " hour=" + msg.GlobalTimeOfDay.ToString("F3") +
                     " rate=" + msg.TimeScale + " sleeping=" + msg.SleepingCount + "/" + msg.EligibleCount);
             _hasDedicatedWorldClock = true;
+            _worldClockStamp = Time.unscaledTime;
             DedicatedAuthoritativeDay = msg.GameDay;
             var calendarSource = Runtime.CoopBehaviour.Instance?.Dedicated;
             _sharedCalendar.Observe(calendarSource, calendarSource?.JoinTicket ?? 0L, msg.ServerLogicClockMs, msg.GameDay, msg.GlobalTimeOfDay);
@@ -348,20 +378,14 @@ namespace SailwindCoop.Sync
                 {
                     RestoreLocalSun();
                     _drivenSun = sun;
-                    _localInitialTimescale = sun.initialTimescale;
-                }
-                else if (!sun.initialTimescale.Equals(_appliedInitialTimescale))
-                {
-                    _localInitialTimescale = sun.initialTimescale;
+                    _localInitialTimescale = _appliedInitialTimescale = sun.initialTimescale;
                 }
 
                 // Server drives warp multiplier via initialTimescale; keep vanilla timeskip flag off to prevent double 9x.
                 global::Sleep.timeskipSleep = false;
                 // Both normal play and sleep follow the authoritative vanilla-rate clock.
                 // Keep the local rate only to restore it when leaving the session.
-                float scaledInitial = msg.TimeScale / WorldClockStateMsg.SecondsPerGameHour;
-                _appliedInitialTimescale = sun.initialTimescale = scaledInitial;
-                sun.timescale = scaledInitial;
+                ApplySunRate();
 
                 if (!FreeCamCompat.IsPhotoModeOpen && !skipDayRollback)
                 {
@@ -429,6 +453,17 @@ namespace SailwindCoop.Sync
             Crest?.SetHostTimeScale(HostTimeScale);
         }
 
+        /// <summary>Drives the Sun at the server rate. Called on every clock message and whenever this client's
+        /// physics rate changes, because the game multiplies the two.</summary>
+        internal void ApplySunRate()
+        {
+            var sun = _drivenSun;
+            if (sun == null || !_hasDedicatedWorldClock) return;
+            if (!sun.initialTimescale.Equals(_appliedInitialTimescale)) _localInitialTimescale = sun.initialTimescale;
+            float rate = SleepPhysicsPolicy.SunRate(DedicatedClockTimeScale, SleepPhysics.Scale);
+            _appliedInitialTimescale = sun.initialTimescale = sun.timescale = rate;
+        }
+
         private void RestoreLocalSun()
         {
             if (_drivenSun != null && _drivenSun.initialTimescale.Equals(_appliedInitialTimescale))
@@ -456,6 +491,7 @@ namespace SailwindCoop.Sync
             }
             _waves = null;
             _sendStamp = float.NegativeInfinity;
+            _rateRealStamp = 0f;
             _receivedStamp = float.NegativeInfinity;
             _pauseRevision = 0;
             _snapshotTick = long.MinValue;
@@ -471,6 +507,7 @@ namespace SailwindCoop.Sync
             HasHostState = false;
             HostTimeScale = 1f;
             _hasDedicatedWorldClock = false;
+            _worldClockStamp = float.NegativeInfinity;
             _lastWorldClockLogicMs = -1L;
             DedicatedAuthoritativeDay = 0;
             _sharedCalendar.Clear();

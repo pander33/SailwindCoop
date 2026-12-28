@@ -117,6 +117,8 @@ namespace SailwindCoop.Runtime
         private TextMesh _reconnectText;
         private CoopMenuButton _warningsBtn;
         private TextMesh _warningsText;
+        private CoopMenuButton _namesBtn;
+        private TextMesh _namesText;
 
         // Audio tab rows
         private AudioRowView[] _audioRows;
@@ -308,6 +310,10 @@ namespace SailwindCoop.Runtime
             CreateSettingRow(kit, parent, rowSource, "warnings", "Link warnings",
                 GeneralTopY - GeneralStepY * 4, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
                 OnWarningsPressed, out _warningsBtn, out _warningsText);
+
+            CreateSettingRow(kit, parent, rowSource, "names", "Player names",
+                GeneralTopY - GeneralStepY * 5, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
+                OnNamesPressed, out _namesBtn, out _namesText);
         }
 
         private void BuildAudioTab(Transform kit, Transform parent, GameObject rowSource)
@@ -707,6 +713,14 @@ namespace SailwindCoop.Runtime
             Refresh();
         }
 
+        private void OnNamesPressed()
+        {
+            _typingName = false;
+            Plugin.Cfg.ShowPlayerNames.Value = !Plugin.Cfg.ShowPlayerNames.Value;
+            UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
+            Refresh();
+        }
+
         private void OnSoundOcclusionPressed()
         {
             _typingName = false;
@@ -919,6 +933,7 @@ namespace SailwindCoop.Runtime
 
             SetButton(_reconnectBtn, _reconnectText, Plugin.Cfg.AutoReconnect.Value ? "ON" : "OFF", _baseButtonColor, true);
             SetButton(_warningsBtn, _warningsText, Plugin.Cfg.ConnectionIndicator.Value ? "ON" : "OFF", _baseButtonColor, true);
+            SetButton(_namesBtn, _namesText, Plugin.Cfg.ShowPlayerNames.Value ? "ON" : "OFF", _baseButtonColor, true);
 
             if (_hintText != null)
             {
@@ -1216,8 +1231,8 @@ namespace SailwindCoop.Runtime
             _primaryText = null;
             _primaryNarrow = false;
             _hintText = null;
-            _nameBtn = _avatarBtn = _walletBtn = _reconnectBtn = _warningsBtn = null;
-            _nameText = _avatarText = _walletText = _reconnectText = _warningsText = null;
+            _nameBtn = _avatarBtn = _walletBtn = _reconnectBtn = _warningsBtn = _namesBtn = null;
+            _nameText = _avatarText = _walletText = _reconnectText = _warningsText = _namesText = null;
             _audioRows = null;
             _soundOcclusionBtn = null;
             _soundOcclusionText = null;

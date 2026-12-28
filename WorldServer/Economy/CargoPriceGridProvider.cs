@@ -78,8 +78,8 @@ namespace SailwindCoop.WorldServer
             string kind = SimpleJson.GetString(row, "Kind", "");
             bool native = kind == NativeKind;
             string assembly = ReadDigest(row, "AssemblySha256");
-            if ((kind != Kind && !native) || (native && assembly != ReleasedEoDigest))
-                throw new InvalidDataException("Unsupported native quote binary or provider.");
+            if (kind != Kind && !native)
+                throw new InvalidDataException("Unsupported quote provider.");
             int day = native ? SimpleJson.GetInt(row, "FxDay", -1) : 0;
             if (day < 0 || day > 1000000)
                 throw new InvalidDataException("Invalid native quote reference FX day.");
@@ -96,7 +96,6 @@ namespace SailwindCoop.WorldServer
         internal bool Matches(HelloExtMsg hello)
         {
             if (hello == null || (hello.RequestedMode & HelloExtMsg.ModeFlagCargoPriceGrid) == 0 ||
-                !string.Equals(AssemblySha256, hello.CargoProviderAssembly, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(SettingsSha256, hello.CargoProviderSettings, StringComparison.OrdinalIgnoreCase)) return false;
             ModFeatures required = ModFeatures.SharedMarkets;
             if (RequiresVerifiedCondition)

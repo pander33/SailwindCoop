@@ -53,7 +53,7 @@ namespace SailwindCoop.WorldServer
                 if (buyerWallet[listing.CurrencyIndex] < listing.Price)
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Insufficient funds.");
 
-                ushort boatIdx = PeekNextBoatIndex();
+                ushort boatIdx = _db.PeekNextBoatIndex();
                 if (boatIdx == 0)
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "No free boat index available.");
                 if (PluginHooks != null)
@@ -549,7 +549,7 @@ namespace SailwindCoop.WorldServer
 
                 if (_db.TryGetVesselByBoatIndex(boatIndex, out VesselRecord existing))
                 {
-                    if (existing == null || existing.IsStored)
+                    if (existing == null || existing.IsStored || existing.IsDynamicClone)
                         return null;
                     if (existing.OwnerCrewId != Guid.Empty && existing.OwnerCrewId != targetCrewId)
                         return null;

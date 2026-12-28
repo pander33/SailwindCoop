@@ -26,8 +26,11 @@ namespace SailwindCoop.Sync
 		/// <summary>Sleep meter values at or above this threshold mark the player as rested.</summary>
 		private const float NeedsSleepBelow = 99f;
 		private const float AlarmPeriod = 10f;
+		private const float GroundingAlarmPeriod = 60f;
+		// The first crewmate up ends the shared sleep, and the others may not have felt the bottom yet.
+		private const float SailedAsleepGrace = 3f;
 		private const float DeferredEntranceRetryPeriod = 1f;
-		public const float AfkThresholdSeconds = 120f;
+		public const float AfkThresholdSeconds = SharedSleepTiming.AfkThresholdSeconds;
 		/// <summary>The game's recovery takes a few seconds plus the loading of the port.</summary>
 		private const float MaxRecoverySeconds = 120f;
 
@@ -47,6 +50,7 @@ namespace SailwindCoop.Sync
 		private uint _nextRequest;
 		private float _entranceRetryAt, _entrancePendingAge, _deferredEntranceRetryAt;
 		private float _presenceAt, _presenceResendAt, _personalAge, _recoveryAge;
+		private float _groundingAlarmAt, _sailedAsleepAt = float.NegativeInfinity;
 		private int _sentPresence = -1;
 		private bool _personal, _applying, _recovery, _restoreLookAfterMenu;
 		private float _secondsSinceLocalInput;
@@ -55,7 +59,7 @@ namespace SailwindCoop.Sync
 		private static bool DedicatedWarpActive => SessionGateway.IsDedicatedPlaying &&
 			CoopBehaviour.Instance?.Env?.DedicatedWarpActive == true;
 		private Coroutine _fade;
-		public bool IsLocalAfk => _secondsSinceLocalInput >= AfkThresholdSeconds;
+		public bool IsLocalAfk => SharedSleepTiming.IsAfk(_secondsSinceLocalInput);
 		public bool ClientAsleep => _personal;
 		/// <summary>Personal sleep and lying awake use local needs rules.</summary>
 		internal bool AdjustsNeeds => _personal || GameState.inBed != null;
@@ -132,13 +136,15 @@ namespace SailwindCoop.Sync
 		/// sleep is not the game's, so the host tells the players asleep on that boat.
 		/// </summary>
 		/// <param name="damaged">The transform of the boat's BoatDamage: the parent of its hulls.</param>
-		internal void BoatAlarm(Transform damaged)
+		/// <returns>False when nobody was told: no hull of the crew, or one was reported moments ago.</returns>
+		internal bool BoatAlarm(Transform damaged)
 		{
-			if (!Connected || !SessionGateway.IsBubbleLeader() || damaged == null) return;
+			if (!Connected || !SessionGateway.IsBubbleLeader() || damaged == null) return false;
 			float now = Time.realtimeSinceStartup;
 			int key = damaged.GetInstanceID();
-			if (_alarmAt.TryGetValue(key, out float last) && now - last < AlarmPeriod) return;
+			if (_alarmAt.TryGetValue(key, out float last) && now - last < AlarmPeriod) return false;
 			_alarmAt[key] = now;
+			bool sent = false;
 			// Players are addressed by hull (BoatLocator), and a hull is a child of this transform.
 			foreach (var hull in BoatLocator.FindBoats())
 			{
@@ -152,8 +158,49 @@ namespace SailwindCoop.Sync
 					};
 					SessionGateway.Send(notice, DeliveryMethod.ReliableOrdered);
 					OnNotice(notice);
+					sent = true;
 				}
 			}
+			return sent;
+		}
+
+		/// <summary>
+		/// The bottom scrapes a hull whose crew sleeps at sea. A crew aground can lie down again, so this
+		/// repeats once a minute, like the game's own warning. The game looks only at the local player's
+		/// hull, and the leader may be aboard another one, so everybody listens for himself.
+		/// </summary>
+		internal void GroundingAlarm(Transform body)
+		{
+			if (!SailsAsleep(body)) return;
+			float now = Time.realtimeSinceStartup;
+			if (now < _groundingAlarmAt) return;
+			if (SessionGateway.IsBubbleLeader() ? BoatAlarm(body) : WakeFromHull(body))
+				_groundingAlarmAt = now + GroundingAlarmPeriod;
+		}
+
+		/// <summary>Only the leader's hulls are dynamic and collide, so it reports hits for every crew.</summary>
+		internal void ImpactAlarm(Transform body)
+		{
+			if (SailsAsleep(body)) BoatAlarm(body);
+		}
+
+		// Hulls rub at a mooring as a matter of course, and a time skip does not sail.
+		private bool SailsAsleep(Transform body)
+			=> Connected && SailedAsleep() && !Moored(body);
+
+		private bool SailedAsleep()
+		{
+			float now = Time.realtimeSinceStartup;
+			if (CoopBehaviour.Instance?.Env?.SeaSleepRate > 1f) _sailedAsleepAt = now;
+			return now - _sailedAsleepAt < SailedAsleepGrace;
+		}
+
+		private bool WakeFromHull(Transform body)
+		{
+			if (!_personal || GameState.recovering || GameState.currentBoat == null || !GameState.currentBoat.IsChildOf(body)) return false;
+			Log("personal sleep ends: aground");
+			EndEffects(SessionGateway.IsDedicatedPlaying);
+			return true;
 		}
 
 		public void OnNotice(GameplayNoticeMsg msg)
@@ -265,6 +312,7 @@ namespace SailwindCoop.Sync
 				if (_personal) Clear();
 				return;
 			}
+			SailedAsleep();
 
 			if (_deferredEntrances.Count != 0 && PresentationReady())
 			{
@@ -479,7 +527,7 @@ namespace SailwindCoop.Sync
 				: 0f;
 			bool tavern = GameState.sleepingInTavern;
 
-			float amount = Time.unscaledDeltaTime * Sun.sun.timescale * scale * 8f;
+			float amount = SleepPhysics.SimulatedUnscaledDelta * Sun.sun.timescale * scale * 8f;
 			if (tavern) amount *= 4f;
 			float debt = before.Debt;
 			if (debt < 100f)
@@ -641,6 +689,8 @@ namespace SailwindCoop.Sync
 			_appliedEntrances.Clear();
 			_deferredEntranceRetryAt = 0f;
 			_alarmAt.Clear();
+			_groundingAlarmAt = 0f;
+			_sailedAsleepAt = float.NegativeInfinity;
 			_pendingEntrance = null;
 			_nextRequest = 0;
 			_sentPresence = -1;
@@ -766,11 +816,12 @@ namespace SailwindCoop.Sync
 			return worldOpen || (GameState.inCursorMenu && !coopMenuOpen);
 		}
 
-		private static bool CurrentBoatMoored()
+		private static bool CurrentBoatMoored() => Moored(GameState.currentBoat != null ? GameState.currentBoat.parent : null);
+
+		/// <param name="body">The boat's root, which carries its ropes and BoatDamage.</param>
+		private static bool Moored(Transform body)
 		{
-			Transform hull = GameState.currentBoat;
-			if (hull == null || hull.parent == null) return false;
-			BoatMooringRopes ropes = hull.parent.GetComponent<BoatMooringRopes>();
+			BoatMooringRopes ropes = body != null ? body.GetComponent<BoatMooringRopes>() : null;
 			return ropes != null && ropes.AnyRopeMoored();
 		}
 

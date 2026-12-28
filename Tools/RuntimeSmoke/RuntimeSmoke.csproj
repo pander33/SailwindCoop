@@ -9,6 +9,8 @@
   <ItemGroup>
     <EmbeddedResource Include="..\ProtocolSmoke\RoutingMatrix.csv" LogicalName="DedicatedDirectionMatrix.csv" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <Compile Include="..\..\Net\Messages\BoatSlots.cs" Link="Net\Messages\BoatSlots.cs" />
+    <Compile Include="..\..\Sync\Boats\BoatHullIds.cs" Link="Sync\Boats\BoatHullIds.cs" />
     <Compile Include="..\..\Net\WorldContentSlotPolicy.cs" Link="Net\WorldContentSlotPolicy.cs" />
     <Compile Include="..\..\Net\CoopGuideScrollPolicy.cs" Link="Net\CoopGuideScrollPolicy.cs" />
     <Compile Include="..\..\Runtime\UI\CoopGuideContent.cs" Link="Runtime\UI\CoopGuideContent.cs" />
@@ -110,6 +112,8 @@
     <Compile Include="..\..\Sync\Bubbles\HorizonVisualPolicy.cs" Link="HorizonVisualPolicy.cs" />
     <Compile Include="..\..\Sync\World\OceanSurfaceMath.cs" Link="OceanSurfaceMath.cs" />
     <Compile Include="..\..\Sync\World\SharedSleepTiming.cs" Link="SharedSleepTiming.cs" />
+    <Compile Include="..\..\Net\Messages\WorldClockRates.cs" Link="Net\Messages\WorldClockRates.cs" />
+    <Compile Include="..\..\Sync\World\SleepPhysicsPolicy.cs" Link="SleepPhysicsPolicy.cs" />
     <Compile Include="..\..\Sync\Core\WorldPauseClock.cs" Link="WorldPauseClock.cs" />
     <Compile Include="..\..\Sync\Boats\BoatPauseSnapshot.cs" Link="BoatPauseSnapshot.cs" />
     <Compile Include="..\..\Runtime\Session\DedicatedAdminReplyHistory.cs" Link="DedicatedAdminReplyHistory.cs" />
@@ -135,6 +139,7 @@
     <Compile Include="..\..\Sync\Players\AvatarEmoteMath.cs" Link="AvatarEmoteMath.cs" />
     <Compile Include="..\..\Sync\Players\AvatarActionOverlays.cs" Link="AvatarActionOverlays.cs" />
     <Compile Include="..\..\Sync\World\AudioOcclusionMath.cs" Link="AudioOcclusionMath.cs" />
+    <Compile Include="..\..\Sync\World\AmbientSoundGuardMath.cs" Link="AmbientSoundGuardMath.cs" />
     <Compile Include="..\..\Sync\Items\ItemCatchGeometry.cs" Link="ItemCatchGeometry.cs" />
     <Compile Include="..\..\Sync\Items\ItemStreamPolicy.cs" Link="ItemStreamPolicy.cs" />
     <Compile Include="..\..\Sync\Boats\ControlStreamPolicy.cs" Link="ControlStreamPolicy.cs" />
@@ -176,6 +181,7 @@
     <Compile Include="..\..\Runtime\Session\SlotCharacterReset.cs" Link="SlotCharacterReset.cs" />
     <Compile Include="..\..\WorldServer\Storage\WindowsRegularReadHandle.cs" Link="WindowsRegularReadHandle.cs" />
     <Compile Include="..\..\Runtime\UI\CoopKeybindLogic.cs" Link="CoopKeybindLogic.cs" />
+    <Compile Include="..\..\Sync\Players\PlayerNameTagLogic.cs" Link="PlayerNameTagLogic.cs" />
     <Compile Include="..\..\Runtime\UI\NativeSettingsPageToggle.cs" Link="NativeSettingsPageToggle.cs" />
     <Compile Include="..\..\Runtime\UI\AdminEnvironmentReceiptBook.cs" Link="Runtime\UI\AdminEnvironmentReceiptBook.cs" />
     <Compile Include="..\..\Net\Messages\AdminWeatherScope.cs" Link="Net\AdminWeatherScope.cs" />

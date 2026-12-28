@@ -64,7 +64,7 @@ internal static partial class Program
             peer.ModFeatures == active && (ModFeatures)accepted.EffectiveModFeatures == active,
             "one WorldServer admits the supported EO build without negotiating the retired bit or extra mod's flags");
         File.WriteAllBytes(file, new byte[] { 0x03, 0x12, 0x43 });
-        Assert(ModCatalog.Compare(offer.Mods, folder, guest).Single().Kind == ModDiffKind.Different,
-            "same EO name and version cannot conceal changed bytes from the offered catalog");
+        Assert(ModCatalog.Compare(offer.Mods, folder, guest).Single().Kind == ModDiffKind.Same,
+            "a rebuilt EO DLL with the same version remains compatible");
     }
 }

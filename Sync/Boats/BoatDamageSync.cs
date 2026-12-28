@@ -88,7 +88,8 @@ namespace SailwindCoop.Sync
                     Transform waterRoot = WaterScanRoot(boat, damage);
                     long s = BoatLayout.BeginStamp();
                     BoatLayout.AddStamp(ref s, damage);
-                    if (boat != null) BoatLayout.AddGroup<BilgePump>(ref s, boat);
+                    if (boat != null)
+                        foreach (var pump in BoatLocator.RigComponents<BilgePump>(boat)) BoatLayout.AddStamp(ref s, pump);
                     if (waterRoot != null) BoatLayout.AddGroup<BoatDamageWater>(ref s, waterRoot);
                     return s;
                 });
@@ -355,7 +356,7 @@ namespace SailwindCoop.Sync
         {
             if (_damage == null) return;
 
-            float timerDt = Runtime.CoopBehaviour.Instance?.Pause?.Settling == true ? Time.unscaledDeltaTime : dt;
+            float timerDt = Runtime.CoopBehaviour.Instance?.Pause?.Settling == true || (SleepPhysics.Active && dt > 0f) ? Time.unscaledDeltaTime : dt;
             _refreshTimer += timerDt;
             float interval = 1f / Mathf.Max(0.5f, SnapshotHz);
             _sendTimer += timerDt;
@@ -603,7 +604,7 @@ namespace SailwindCoop.Sync
             }
 
             _damage = FindDamage(boat);
-            _pumps = boat.GetComponentsInChildren<BilgePump>(true);
+            _pumps = BoatLocator.RigComponents<BilgePump>(boat);
             _waters = CollectWaters(boat, _damage);
             _layoutHash = BoatLayout.Hash(boat, boat.GetComponentsInChildren<BoatDamage>(true), _pumps);
 

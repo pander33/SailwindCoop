@@ -67,7 +67,7 @@ namespace SailwindCoop.Sync
         internal static bool IsKemyHandle(BilgePump handle) => HasKemyCompanion(MovableRoot(handle));
 
         internal static BilgePump[] FixedHandles(Transform boat)
-            => PortablePumpTarget.FixedRoster(boat.GetComponentsInChildren<BilgePump>(true), IsKemyHandle);
+            => PortablePumpTarget.FixedRoster(BoatLocator.RigComponents<BilgePump>(boat), IsKemyHandle);
 
         internal static bool TryPlacement(ShipItem item, BilgePump handle, out Transform boat,
             out ushort index, out Vector3 axis, out float sign)

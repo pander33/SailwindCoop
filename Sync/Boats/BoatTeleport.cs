@@ -278,9 +278,9 @@ namespace SailwindCoop.Sync
 
             CoopBehaviour coop = CoopBehaviour.Instance;
             Transform hull = ResolveBoatTransform(coop, _targetBoatIndex);
-            if (hull == null && _targetBoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex &&
+            if (hull == null && _targetBoatIndex >= Net.BoatSlots.LegacyStart &&
                 coop != null && coop.Dedicated != null && coop.Dedicated.Bubbles != null &&
-                coop.Dedicated.Bubbles.TryGetKnownVesselState(_targetBoatIndex, out VesselManifestDto manifest))
+                coop.Dedicated.Bubbles.TryGetKnownVesselState(_targetBoatIndex, out VesselManifestDto manifest) && manifest != null && manifest.IsDynamicClone)
             {
                 DynamicBoatCloneManager.EnsureVesselFromManifest(manifest);
                 hull = ResolveBoatTransform(coop, _targetBoatIndex);

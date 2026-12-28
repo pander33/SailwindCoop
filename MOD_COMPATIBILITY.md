@@ -2,7 +2,7 @@
 
 ## Joining a Dedicated server
 
-Start with Sailwind **1.0.7**, matching **SailwindCoop 0.20.0** client and Dedicated server builds and protocol **153**. If the server requires other mods, install the exact versions and shared settings its operator specifies. Map and world-generation mods are not automatically compatible; ask the server operator before adding them to a saved world.
+Start with Sailwind **1.0.7**, matching **SailwindCoop 0.20.0** client and Dedicated server builds and protocol **154**. If the server requires other mods, install the exact versions and shared settings its operator specifies. Map and world-generation mods are not automatically compatible; ask the server operator before adding them to a saved world.
 
 For connection problems, check the mod comparison in **F8 → Mods**. Restart the game after changing plugins. If you are reporting a gameplay issue, say whether it also happens with only SailwindCoop installed. The tables below distinguish integrations and limitations; old Classic/P2P notes are not a promise of Dedicated support.
 
@@ -60,7 +60,7 @@ For new strict inventories, the reviewed base HeraldChat 0.1.3/0.1.4 and New Yea
 
 ### Playable content and shared rules
 
-**Playable content checks.** For Kemy Navigation Tools, Climate, RandomEncounters and Better Fishing, the mod comparison checks the required bundle beside the loaded DLL, including its length and SHA-256. A changed decoration or local log does not make an otherwise matching package different. Matching the two packages is not proof that an adapter supports a modified release; Better Fishing's stock gameplay adapter still has its own check.
+**Playable content checks.** Kemy Navigation Tools, Climate, RandomEncounters and Better Fishing need a nonempty bundle beside the loaded DLL. Rebuilt DLLs, changed bundles and different World Content fingerprints do not trigger an update. Required plugins, versions, schemas and live item templates still matter. Builds that assign different items to the same prefab ID can display the wrong item.
 
 **Shared rules in Embedded and Dedicated.** Participants running RandomEncounters or HooksHangMore are checked against the Embedded host's actual settings. A standalone server uses its matching `client_configs/<plugin GUID>.cfg` as a proof source when the mod is required (explicitly or through shared required mods), or `EnforceSimulationConfigs` is enabled. Otherwise standalone config files are advisory only. With no supplied file, a standalone server that explicitly requires the mod or enables `EnforceSimulationConfigs` uses its first successfully admitted participant's complete profile for that running session. Supply the two config files for fixed settings across restarts. An optional mod absent from both host requirements and the guest does not become required. An older client can join a server without a mandatory profile; a server requiring a profile cannot verify an old client with that mod. Modern servers advertise the actual loaded DLL owner in optional manifest metadata. New clients fail comparison for ambiguous old inventories without an owner witness; ordinary dependencies remain part of the binary comparison. Old clients retain their original manifest comparator, including missing playable-asset checks, so update both ends for those checks. Do not edit these mod settings during play; restart and reconnect after changing them.
 
@@ -167,9 +167,9 @@ By contrast, a mod **usually needs `SailwindCoop.ModApi` integration (Section 4)
 
 ---
 
-## 4. Building Co-op Native Mods (`SailwindCoop.ModApi` v1, Dedicated protocol 153)
+## 4. Building Co-op Native Mods (`SailwindCoop.ModApi` v1, Dedicated protocol 154)
 
-With **Dedicated protocol 153** (`ModApi v1`, `CoopModBridge ABI 1`, `Server.Contracts v1`), external BepInEx mods do not require bespoke adapters inside `SailwindCoop.dll` to replicate custom state, custom RPCs/messages, world content, or media in Dedicated sessions. See [docs/MOD_API_GUIDE.md](docs/MOD_API_GUIDE.md), [docs/mod-api/README.md](docs/mod-api/README.md), and [Tools/ModApiSdk/README-SDK-PACKAGE.md](Tools/ModApiSdk/README-SDK-PACKAGE.md) for the complete SDK reference across all three integration tiers:
+With **Dedicated protocol 154** (`ModApi v1`, `CoopModBridge ABI 1`, `Server.Contracts v1`), external BepInEx mods do not require bespoke adapters inside `SailwindCoop.dll` to replicate custom state, custom RPCs/messages, world content, or media in Dedicated sessions. See [docs/MOD_API_GUIDE.md](docs/MOD_API_GUIDE.md), [docs/mod-api/README.md](docs/mod-api/README.md), and [Tools/ModApiSdk/README-SDK-PACKAGE.md](Tools/ModApiSdk/README-SDK-PACKAGE.md) for the complete SDK reference across all three integration tiers:
 
 1. **Tier 1 — Zero-dependency session awareness (`Tools/ModApiSdk/CoopModBridge.cs` ABI 1 & `CoopStatus`)**:
    - Read `SailwindCoop.CoopStatus` (`InSession`, `IsCaptain`) directly or drop the single C# 5.0 file `Tools/ModApiSdk/CoopModBridge.cs` into any BepInEx mod project (`ModApiBridgeEntry` reflection delegates with automatic solo fallback — zero compile-time reference to `SailwindCoop.dll`).

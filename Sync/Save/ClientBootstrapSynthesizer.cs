@@ -969,6 +969,13 @@ namespace SailwindCoop.Sync
                     continue;
                 }
 
+                if (!stageOwnBelt && item.VesselId != Guid.Empty &&
+                    vesselById.TryGetValue(item.VesselId, out var support) && support.IsDynamicClone &&
+                    !vesselSceneMap.ContainsKey(item.VesselId))
+                {
+                    deferredSceneItems?.Add(item);
+                    continue;
+                }
                 int parentObj = stageOwnBelt ? 0 : encodedParentObj;
                 VesselRecord itemVessel = null;
                 if (item.VesselId != Guid.Empty &&
@@ -1049,7 +1056,7 @@ namespace SailwindCoop.Sync
             {
                 VesselRecord vr = source.Vessels[i];
                 if (vr == null) continue;
-                if (vr.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex)
+                if (vr.IsDynamicClone)
                 {
                     if (!hasExcludedPos)
                     {
@@ -1075,6 +1082,7 @@ namespace SailwindCoop.Sync
             bool playerNeedsRemap = source.Player != null &&
                 source.Player.SupportKind == SupportAnchorKind.Vessel &&
                 (excludedVesselIds.Contains(source.Player.SupportVesselId) ||
+                 excludedBoatIndices.Contains(source.Player.SupportBoatIndex) ||
                  source.Player.SupportBoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex);
 
             bool hasGuideItem = false;
@@ -1110,7 +1118,7 @@ namespace SailwindCoop.Sync
                     if (item.ItemId != 0) removedGuideIds.Add(item.ItemId);
                     continue;
                 }
-                if (IsItemAnchoredToExcludedVessel(item, itemById, excludedVesselIds))
+                if (IsItemAnchoredToExcludedVessel(item, itemById, excludedVesselIds, excludedBoatIndices))
                     continue;
                 keptItems.Add(item);
             }
@@ -1169,7 +1177,7 @@ namespace SailwindCoop.Sync
         private static bool IsItemAnchoredToExcludedVessel(
             ItemRecord item,
             Dictionary<uint, ItemRecord> itemById,
-            HashSet<Guid> excludedVesselIds)
+            HashSet<Guid> excludedVesselIds, HashSet<ushort> excludedBoatIndices)
         {
             ItemRecord cur = item;
             for (int depth = 0; depth < 8 && cur != null; depth++)
@@ -1177,7 +1185,8 @@ namespace SailwindCoop.Sync
                 if (cur.VesselId != Guid.Empty && excludedVesselIds.Contains(cur.VesselId))
                     return true;
                 DecodeItemMetadataKey(cur.SceneKey, out int parentObj, out _);
-                if (parentObj >= DynamicBoatCloneManager.FirstClonedSceneIndex)
+                if (parentObj >= DynamicBoatCloneManager.FirstClonedSceneIndex ||
+                    (parentObj > 0 && excludedBoatIndices.Contains((ushort)parentObj)))
                     return true;
                 if (cur.ParentItemId == 0 || !itemById.TryGetValue(cur.ParentItemId, out ItemRecord parent))
                     break;
@@ -1291,7 +1300,7 @@ namespace SailwindCoop.Sync
                 for (int i = 0; i < container.savedPrefabs.Count; i++)
                 {
                     SavePrefabData sp = container.savedPrefabs[i];
-                    if (sp != null && sp.itemParentObject >= DynamicBoatCloneManager.FirstClonedSceneIndex && sp.instanceId > 0)
+                    if (sp != null && DynamicBoatCloneManager.IsClonedSceneIndex(sp.itemParentObject) && sp.instanceId > 0)
                         excludedContainerIds.Add(sp.instanceId);
                 }
                 for (int pass = 0; pass < 8; pass++)
@@ -1309,7 +1318,7 @@ namespace SailwindCoop.Sync
                     sp != null &&
                     (CoopGuideScrollPolicy.IsGuide(sp.prefabIndex, sp.itemAmount) ||
                      (sp.instanceId > 0 && excludedContainerIds.Contains(sp.instanceId)) ||
-                     sp.itemParentObject >= DynamicBoatCloneManager.FirstClonedSceneIndex ||
+                     DynamicBoatCloneManager.IsClonedSceneIndex(sp.itemParentObject) ||
                      (sp.crateId > 0 && excludedContainerIds.Contains(sp.crateId))));
             }
             if (container.savedObjects != null)
@@ -1325,7 +1334,7 @@ namespace SailwindCoop.Sync
                     {
                         playerObj = so;
                     }
-                    else if (so.sceneIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex)
+                    else if (DynamicBoatCloneManager.IsClonedSceneIndex(so.sceneIndex))
                     {
                         strippedClonePositions.Add(so.position);
                     }
@@ -1418,7 +1427,7 @@ namespace SailwindCoop.Sync
                     }
                 }
 
-                container.savedObjects.RemoveAll(so => so != null && so.sceneIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex);
+                container.savedObjects.RemoveAll(so => so != null && DynamicBoatCloneManager.IsClonedSceneIndex(so.sceneIndex));
             }
             if (container.modData != null && container.modData.Count > 0)
             {
@@ -1427,7 +1436,7 @@ namespace SailwindCoop.Sync
                 {
                     if (kv.Key != null && kv.Key.StartsWith("SEboatSails.", StringComparison.Ordinal) &&
                         int.TryParse(kv.Key.Substring("SEboatSails.".Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out int sceneIdx) &&
-                        sceneIdx >= DynamicBoatCloneManager.FirstClonedSceneIndex)
+                        DynamicBoatCloneManager.IsClonedSceneIndex(sceneIdx))
                     {
                         keysToRemove.Add(kv.Key);
                     }
@@ -1584,7 +1593,7 @@ namespace SailwindCoop.Sync
                 ? FloatingOriginManager.instance.outCurrentOffset : Vector3.zero;
             foreach (VesselRecord vessel in bootstrap.Vessels)
             {
-                if (vessel == null || vessel.IsStored || vessel.BoatIndex >= BoatClonePolicy.FirstClonedSceneIndex)
+                if (vessel == null || vessel.IsStored || vessel.IsDynamicClone)
                     continue;
                 int scene = vessel.PrefabIndex > 0 ? vessel.PrefabIndex : vessel.BoatIndex;
                 if (scene <= 0 || scene >= registry.Length || !HasVanillaHullRecord(container, scene)) continue;
@@ -1634,7 +1643,7 @@ namespace SailwindCoop.Sync
             int dockSlot = 0, float springLength = 0f)
         {
             if (attachmentScene <= hullScene || attachmentScene > hullScene + 10 ||
-                attachmentScene >= BoatClonePolicy.FirstClonedSceneIndex ||
+                DynamicBoatCloneManager.IsClonedSceneIndex(attachmentScene) ||
                 WorldPortCatalog.IsHouseSceneIndex((ushort)attachmentScene) ||
                 !((realPosition - vessel.RealPos).sqrMagnitude <= 120f * 120f))
                 return false;
@@ -1727,20 +1736,24 @@ namespace SailwindCoop.Sync
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void TryEnsureDynamicBoatCloneRuntime(VesselRecord vessel)
+        private static bool TryEnsureDynamicBoatCloneRuntime(VesselRecord vessel)
         {
+            // Offline save synthesis has no Unity registry. With a live registry, only
+            // the clone we actually registered may receive this record and its cargo.
+            if (ReferenceEquals(SaveLoadManager.instance, null)) return true;
             try
             {
-                if (SaveLoadManager.instance != null)
-                {
-                    if (DynamicBoatCloneManager.EnsureClone(vessel.BoatIndex, vessel.PrefabIndex,
-                            vessel.RealPos, vessel.Rot, suppressDefaultSails: vessel.HasCustomRig))
-                        DynamicBoatCloneManager.MarkBootstrapApplied(vessel.BoatIndex, vessel.Generation);
-                }
+                if (!DynamicBoatCloneManager.EnsureClone(vessel.BoatIndex, vessel.PrefabIndex,
+                        vessel.RealPos, vessel.Rot, suppressDefaultSails: vessel.HasCustomRig) ||
+                    !DynamicBoatCloneManager.OwnsRoot(vessel.BoatIndex, SaveLoadManager.instance.GetObject(vessel.BoatIndex)))
+                    return false;
+                DynamicBoatCloneManager.MarkBootstrapApplied(vessel.BoatIndex, vessel.Generation);
+                return true;
             }
-            catch
+            catch (Exception ex)
             {
-                // Ignore when Unity scene objects or ECalls are unavailable (e.g. smoke harness).
+                Plugin.Logger?.LogWarning("[Bootstrap] Cannot create clone " + vessel.BoatIndex + ": " + ex.Message);
+                return false;
             }
         }
 
@@ -1891,12 +1904,16 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < bootstrap.Vessels.Count; i++)
             {
                 VesselRecord vr = bootstrap.Vessels[i];
-                bool isDynamicClone = vr.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex;
+                bool isDynamicClone = vr.IsDynamicClone;
                 SaveObjectData obj = null;
                 if (isDynamicClone)
                 {
-                    if (vr.PrefabIndex > 0)
-                        TryEnsureDynamicBoatCloneRuntime(vr);
+                    if (!TryEnsureDynamicBoatCloneRuntime(vr))
+                    {
+                        if (objsBySceneIndex.TryGetValue(vr.BoatIndex, out var local))
+                            usedObjs.UnionWith(local);
+                        continue;
+                    }
                     obj = TakeUnusedObject(objsBySceneIndex, vr.BoatIndex, usedObjs);
                 }
                 else
@@ -2193,8 +2210,8 @@ namespace SailwindCoop.Sync
             if (liveHull == null)
             {
                 SaveableObject[] objs = SaveLoadManager.instance.GetCurrentObjects();
-                int lookupIdx = boatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex &&
-                                objs != null && boatIndex < objs.Length && objs[boatIndex] != null
+                int lookupIdx = objs != null && boatIndex < objs.Length &&
+                                DynamicBoatCloneManager.OwnsRoot(boatIndex, objs[boatIndex])
                     ? boatIndex
                     : sceneIndex;
                 if (lookupIdx > 0 && objs != null && lookupIdx < objs.Length && objs[lookupIdx] != null)

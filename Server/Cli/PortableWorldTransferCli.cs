@@ -95,7 +95,7 @@ namespace SailwindCoop.Server
             if (db.Items.Count > MaxItems || db.Vessels.Count > 8192 || db.Markets.Count > 1024)
                 throw new InvalidDataException("World exceeds transfer limits.");
             var ships = db.Vessels.Values.Where(v => v != null && !v.IsStored &&
-                (owner != null ? owner.IncludeVessel(v) : !v.PrivateControls && v.BoatIndex < WorldDatabase.FirstClonedBoatIndex) &&
+                (owner != null ? owner.IncludeVessel(v) : !v.PrivateControls && !v.IsDynamicClone) &&
                 string.IsNullOrEmpty(v.ModRig) && VesselCatalogService.Default.TryGetVessel(v.PrefabIndex, out var hull) &&
                 !hull.IsHouse).OrderBy(v => v.BoatIndex).ToArray();
             if (ships.Any(v => (v.Moorings?.Count ?? 0) > 256 || (v.Sails?.Length ?? 0) > 256 ||

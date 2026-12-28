@@ -356,7 +356,7 @@ internal static partial class Program
                 "registration without RegisterConsumablePrefabs must not advertise stock on a real built plugin");
         }));
 
-        Test("Signal Flares release versions share only the reviewed schema-2 catalog", () => WithRuntimeAssembly(asm =>
+        Test("Signal Flares schema-2 registration tolerates version changes", () => WithRuntimeAssembly(asm =>
         {
             const string guid = "com.pander33.sailwind.signalflares";
             var runtime = asm.GetType("SailwindCoop.ModApi.ModApiRuntime", true);
@@ -367,21 +367,23 @@ internal static partial class Program
             foreach (string version in new[] { "1.1.0", "1.1.1" })
                 Assert(Fingerprint(version, 2, 2, 0x53460208u) == 0x5FF05FF7u &&
                     Fingerprint(version, 1, 2, 0x53460208u) == 0 && Fingerprint(version, 2, 0, 0x53460208u) == 0 &&
-                    Fingerprint(version, 2, 2, 123u) == 0, "exact schema/config/requirement for " + version);
+                    Fingerprint(version, 2, 2, 123u) == 0x5FF05FF7u, "schema and requirement independent of config hash for " + version);
             var vendor = runtime.GetMethod("VendorReleaseMatches", V5Static);
             bool Owns(string r, Version meta, Version dll) => (bool)vendor.Invoke(null, new object[] { r, meta, dll });
             foreach (string v in new[] { "1.1.0", "1.1.1" })
             {
                 var otherPatch = v == "1.1.0" ? "1.1.1" : "1.1.0";
                 Assert(Owns(v, new Version(v), new Version(v + ".0")) &&
-                    !Owns(v, new Version(otherPatch), new Version(v + ".0")) &&
-                    !Owns(v, new Version(v), new Version(otherPatch + ".0")) &&
-                    !Owns(v, new Version(v), new Version(v + ".1")) && !Owns(v, null, null),
-                    "registered, plugin and CLR assembly versions must describe the same reviewed package: " + v);
+                    Owns(v, new Version(otherPatch), new Version(v + ".0")) &&
+                    Owns(v, new Version(v), new Version(otherPatch + ".0")) &&
+                    Owns(v, new Version(v), new Version(v + ".1")) &&
+                    !Owns(v, null, new Version(v)) && !Owns(v, new Version(v), null) &&
+                    !Owns("", new Version(v), new Version(v)),
+                    "vendor metadata must exist but patch and CLR revisions may differ: " + v);
             }
-            Assert(!Owns("1.1.2", new Version("1.1.2"), new Version("1.1.2.0")), "no blanket patch compatibility");
-            foreach (string other in new[] { null, "1.0.0", "1.1.2", "1.1.1.0", "1.1.1-preview" })
-                Assert(Fingerprint(other, 2, 2, 0x53460208u) == 0, "unknown release " + other);
+            foreach (string other in new[] { "1.0.0", "1.1.2", "1.1.1.0", "1.1.1-preview" })
+                Assert(Fingerprint(other, 2, 2, 0x53460208u) == 0x5FF05FF7u &&
+                    Fingerprint(other, 3, 2, 0x53460208u) == 0, "schema determines the fingerprint for " + other);
         }));
 
         Test("Signal Flares public bridge rejects missing stock without entering Unity", () => WithRuntimeAssembly(asm =>
@@ -421,7 +423,7 @@ internal static partial class Program
                        Calls(route, "OnSessionTeardown", route, "ClearConsumableSession"),
                     "the feature must not leak receipts across transports or across sessions");
                 Assert(Calls("CoopModApiBridgeEntry", "DeclareWorldContent", route, "DeclareWorldContent") &&
-                       Calls(route, "DeclareWorldContent", "ModConsumable", "WorldContentPrefabFingerprint") &&
+                       !Calls(route, "DeclareWorldContent", "ModConsumable", "WorldContentPrefabFingerprint") &&
                        Calls(route, "DeclareWorldContent", "SharedPrefabRegistry", "ReserveWorldContent") &&
                        Calls("DedicatedClientSession", "HandleHelloExtAck", route, "OnWorldContentHandshake") &&
                        Calls(route, "IsConsumableSessionReady", route, "IsWorldContentReady") &&

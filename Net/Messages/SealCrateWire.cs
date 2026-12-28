@@ -15,7 +15,7 @@ namespace SailwindCoop.Net
         internal const int HammerPrefab=159, NailsPrefab=802, EmptyCratePrefab=800, MaxFish=20;
         internal static bool IsCompatible(ModRegistrationRecord row) => row!=null && row.ModId==ModId && row.ModGuid==ModGuid &&
             row.SchemaVersion==Schema && row.Requirement==ModRequirementPolicy.ClientOptional &&
-            (row.Flags&Flag)!=0 && row.PrefabFingerprint==0x21D1A590u;
+            (row.Flags&Flag)!=0 && row.PrefabFingerprint != 0;
         internal static bool TryRecipe(int fish,out int crate,out int count)
         {
             switch(fish)

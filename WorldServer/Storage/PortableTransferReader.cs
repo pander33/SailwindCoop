@@ -137,6 +137,7 @@ namespace SailwindCoop.WorldServer
             First("VesselId"); v.VesselId = Id();
             Next("BoatIndex"); v.BoatIndex = (ushort)Int(1, HasOwner ? 65400 : WorldDatabase.FirstClonedBoatIndex - 1);
             Next("PrefabIndex"); v.PrefabIndex = Int(1, WorldDatabase.FirstClonedBoatIndex - 1);
+            Require(HasOwner || !v.IsDynamicClone, "A cloned vessel in a world-only transfer.");
             Require(VesselCatalogService.Default.TryGetVessel(v.PrefabIndex, out var hull)
                 && !hull.IsHouse, "Unknown or non-native vessel scene.");
             Next("realPosition"); v.RealPos = Point();

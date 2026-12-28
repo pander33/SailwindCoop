@@ -142,11 +142,15 @@ namespace SailwindCoop.Sync
             {
                 Transform hull = boats[i];
                 if (hull == null || (hull != rig && !hull.IsChildOf(rig)) || BoatSync.FindBody(hull) != body) continue;
-                ushort boat = BoatLocator.IndexOf(hull);
-                if (boat == BoatLocator.NoBoat || BoatLocator.FindByIndex(boat) != hull) return false;
+                ushort boat = BoatLocator.LocalHullId(hull);
+                if (boat == BoatLocator.NoBoat) return false;
                 ushort root = BoatLocator.NoBoat;
-                if (BoatLocator.TryGetSameSaveableRoot(boat, out var rootId, out var rootHull) &&
-                    BoatSync.FindBody(rootHull) == body) root = rootId;
+                if (BoatLocator.FindByIndex(boat) != hull)
+                {
+                    if (!BoatLocator.TryGetSameSaveableRoot(boat, out var rootId, out var rootHull) ||
+                        BoatSync.FindBody(rootHull) != body) return false;
+                    root = rootId;
+                }
                 if (!coverage.Include(runtime, boat, root, ShipyardSync.Suspended(boat),
                     root != BoatLocator.NoBoat && ShipyardSync.Suspended(root))) return false;
             }

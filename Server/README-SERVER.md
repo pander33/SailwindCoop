@@ -8,7 +8,7 @@ Both the **Full** and **Thunderstore** client editions use the same wire protoco
 
 - **.NET 10.0 Runtime** (unless using a `-SelfContained` server archive or Docker)
 - **UDP port `7777`** forwarded/allowed in your firewall (configurable via `Port` or `--port`)
-- Sailwind **1.0.7** and matching SailwindCoop Dedicated server and client builds (protocol **153**). Update the server and all clients together. The current world profile is mandatory; the protocol number alone is not sufficient.
+- Sailwind **1.0.7** and matching SailwindCoop Dedicated server and client builds (protocol **154**). Update the server and all clients together. The current world profile is mandatory; the protocol number alone is not sufficient.
 
 ## Teams and ownership
 
@@ -470,7 +470,7 @@ When running interactively in a terminal (`!Console.IsInputRedirected`), type an
 - `pause [on|off]` — toggles or sets global world pause and broadcasts `PauseState` to connected players.
 - `passout [boat|port]` — inspects or switches needs pass-out mode live (`boat` = wake on deck, `port` = vanilla port recovery) and broadcasts the setting to connected players.
 - `kick <netId|playerName>` — disconnects the matching online player.
-- `reset-player <netId|playerName|playerId|pubKeyHex>` (alias `resetplayer`) — evicts any matching online session, deletes the player's server profile, personal belt/child items, solo crew/contracts, and parked solo cloned vessels (`>= 1000`), unclaims active/starter boats, prunes orphaned `ModApi` player/vessel/item state, and allows the same keypair to respawn with a fresh region/starter choice.
+- `reset-player <netId|playerName|playerId|pubKeyHex>` (alias `resetplayer`) — evicts any matching online session, deletes the player's server profile, personal belt/child items, solo crew/contracts, and all personal and disbanded-crew vessels including starter boats, clones, stored and trashed vessels and their cargo. Surviving crews keep their fleets. Quarantine, active rentals and occupied vessels can block reset before disconnection. A successful reset prunes orphaned `ModApi` player/vessel/item state, and allows the same keypair to respawn with a fresh region/starter choice.
 - `ban <netId|playerId|pubKeyHex>` — adds an online player's `PlayerId` (when given a `NetId`) or explicit identifier to `BlacklistIds`, saves `server.config.json`, and disconnects matching online sessions.
 - `unban <playerId|pubKeyHex>` (alias `pardon`) — removes an identifier from `BlacklistIds` and saves `server.config.json`.
 - `bans` (alias `banlist`) — prints banned identifiers.
@@ -497,6 +497,17 @@ Optional server-side `.NET 10` plugins extend `SailwindCoop.Server` without modi
 ## Companion Web Panel (`sailwind-server-panel`)
 
 For browser-based setup, live SSE console/status telemetry, world management with Trash recovery, scheduled backups, mod capability policies, and release updates, use the separate **.NET 10** web companion project **`sailwind-server-panel`**. It imports a `slot*.save` with one button.
+
+Under **Players**, the panel shows a card for each player. From it an operator can:
+
+- give or take money. If the crew shares a treasury, the treasury changes. A balance never goes below zero. This works for offline players too;
+- give 1 to 10 items. They appear beside the player, on the deck or on land within 300 m of a port. The player must be online and the world not paused;
+- move the player to a port, or to the pier nearest to another player. The boat stays where it is;
+- send a message, and repair, pump out or recover the boat.
+
+The first given item turns on the `AdminWorkbenchV1` feature of the world. Server builds without it cannot open that world afterwards.
+
+The server does not know the items of mods by itself. Each client reports them when it joins, and an item can be given only while everybody online reports the same one. The report is not saved.
 
 ## Using an Existing Save
 

@@ -765,34 +765,25 @@ internal static partial class Program
             host.Economy.PurchaseExclusiveHouse(peerA.PlayerId, 201, 0, 120, out _));
         ScopedSceneReady(host, keyB);
         var fenceB = ScopedFence(wire, keyB);
-        // Re-acquire A's lease for the new bubble epoch (now containing B in WaitingCatchUpAck)
-        var freeze = wire.Sent.Where(p => p.SessionId == 70).Select(p => p.Msg).OfType<VesselHandoverFreezeMsg>().Last();
-        ScopedSend(host, 70, new VesselHandoverSnapshotMsg
-        {
-            HandoverId = freeze.HandoverId, NewEpoch = freeze.NewEpoch,
-            BoatIndex = vessel.BoatIndex, Generation = vessel.Generation, Tick = 20000,
-            RealPos = vessel.RealPos, Rot = vessel.Rot,
-        });
-        var nextLeaseEnv = ScopedSent(wire, 70, ScopedAuthorityOp.LeasePrepare).Last();
-        Assert(ScopedAuthorityWire.TryLease(nextLeaseEnv, out var leaseA2), "A re-lease in B's epoch");
-        AckLatestLamp(70);
-        ScopedSend(host, 70, ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, leaseA2));
-        Assert(host.CanPublishScopedVessel(peerA, vessel.BoatIndex), "A holds lease while B loads");
+        // Guest B entering WaitingCatchUpAck keeps A's authority epoch and vessel lease intact.
+        var leaseA2 = leaseA;
+        Assert(!wire.Sent.Any(p => p.SessionId == 70 && p.Msg is VesselHandoverFreezeMsg) &&
+               host.CanPublishScopedVessel(peerA, vessel.BoatIndex), "A keeps its lease while B loads");
 
         // While B is loading scene (between fenceB and JoinApplied), A attaches the lamp to the hook!
         ScopedSend(host, 70, new PlayerStateMsg
         {
             NetId = peerA.NetId, Tick = 1, Frame = CoordFrame.Boat,
-            BoatIndex = leaseA2.Boat, Pos = Vector3.zero, Rot = Quaternion.identity,
+            BoatIndex = leaseA.Boat, Pos = Vector3.zero, Rot = Quaternion.identity,
         });
-        var attachIntent = new NativeLampSocketIntent(keyA, Guid.NewGuid(), leaseA2.Vessel,
-            NativeLampSocketAction.AttachFromHand, leaseA2.Boat, leaseA2.Generation,
-            leaseA2.Bubble, leaseA2.Epoch, lamp.ItemId, hook.ItemId);
+        var attachIntent = new NativeLampSocketIntent(keyA, Guid.NewGuid(), leaseA.Vessel,
+            NativeLampSocketAction.AttachFromHand, leaseA.Boat, leaseA.Generation,
+            leaseA.Bubble, leaseA.Epoch, lamp.ItemId, hook.ItemId);
         ScopedSend(host, 70, NativeLampSocketWire.Intent(attachIntent), PeerExt.InteractiveChannel);
         var probe = wire.Sent.Where(p => p.SessionId == 70).Select(p => p.Msg).OfType<BubbleControlEnvelopeMsg>()
             .Last(e => NativeLampSocketWire.TryProbe(e, out _, out _, out Guid req, out _) && req == attachIntent.Request);
         NativeLampSocketWire.TryProbe(probe, out _, out _, out _, out var change);
-        ScopedSend(host, 70, NativeLampSocketWire.Witness(leaseA2, peerA.NetId, attachIntent.Request, change), PeerExt.InteractiveChannel);
+        ScopedSend(host, 70, NativeLampSocketWire.Witness(leaseA, peerA.NetId, attachIntent.Request, change), PeerExt.InteractiveChannel);
         Assert(host.Database.Items[lamp.ItemId].NativeSocket == NativeSocketKind.VanillaLamp &&
                host.Database.Items[lamp.ItemId].ParentItemId == hook.ItemId, "lamp must be attached during B's load");
 

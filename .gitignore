@@ -153,6 +153,8 @@ server_identity.key*
 /docs/NEXT_DIRECTIONS_AND_ISSUES_PLAN.md
 /docs/SOLO_TEAMS_AND_ITEM_OWNERSHIP_PLAN.md
 /docs/WORLD_CLEANUP_PLAN.md
+/docs/PANEL_PLAYER_CARD_DESIGN.md
+/docs/PANEL_PLAYER_CARD_PLAN.md
 /docs/COOP_MENU_3D_PLAN.md
 /docs/COOP_GUIDE_SCROLL_DESIGN.md
 /docs/COOP_GUIDE_SCROLL_PLAN.md
@@ -202,6 +204,9 @@ server_identity.key*
 /docs/dedicated/SECURE_JOIN_PLAN.md
 /docs/dedicated/HOST_THIS_GAME_DESIGN.md
 /docs/dedicated/HOST_THIS_GAME_PLAN.md
+/docs/dedicated/SLEEP_WARP_PHYSICS_DESIGN.md
+/docs/dedicated/SLEEP_WARP_PHYSICS_PLAN.md
+/docs/dedicated/LEADER_CONTINUITY_DESIGN.md
 /docs/dedicated/host-this-game/
 /docs/RUNTIME_REFERENCE.md
 /docs/COPIES_AND_BRANCHES.md

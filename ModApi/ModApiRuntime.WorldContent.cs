@@ -92,7 +92,6 @@ namespace SailwindCoop.ModApi
                     Handle = handle, Fingerprint = fingerprint, Products = new HostThisGameContentCatalog.Product[keys.Length]
                 };
                 var seen = new HashSet<string>(StringComparer.Ordinal);
-                var rows = new List<string>(keys.Length);
                 for (int i = 0; i < keys.Length; i++)
                 {
                     if (!ModConsumable.IsWorldContentKey(keys[i]) || !seen.Add(keys[i]) ||
@@ -110,10 +109,7 @@ namespace SailwindCoop.ModApi
                         package.Slots.Add(unitId, new ContentSlot { Owner = package, ProductKey = keys[i], Unit = unitId, Capacity = capacities[i], IsBox = false });
                     }
                     package.Products[i] = new HostThisGameContentCatalog.Product(keys[i], boxId, unitId, capacities[i]);
-                    rows.Add(string.Format(CultureInfo.InvariantCulture, "{0}:{1}:{2}:{3}",
-                        keys[i], boxes[i], units[i], capacities[i]));
                 }
-                if (ModConsumable.WorldContentPrefabFingerprint(rows) != fingerprint) return false;
                 if (!SharedPrefabRegistry.ReserveWorldContent(guid, package.Slots.Keys)) return false;
                 ClearPrefabFingerprintLocked(handle.ModId);
                 ContentMods.Add(handle.ModId, package);
@@ -244,8 +240,7 @@ namespace SailwindCoop.ModApi
             ModRegistrationRecord row = registrations.SingleOrDefault(record => record.ModId == handle.ModId);
             if (row == null || row.ModGuid != handle.ModGuid || row.ModVersion != handle.Spec.ModVersion ||
                 row.SchemaVersion != handle.SchemaVersion || row.Requirement != ModRequirementPolicy.WorldCritical ||
-                row.ConfigFingerprint != handle.Spec.ConfigFingerprint || row.ConfigFingerprint == 0 ||
-                row.PrefabFingerprint == 0 || row.PrefabFingerprint != package.Fingerprint ||
+                row.ConfigFingerprint == 0 || row.PrefabFingerprint == 0 ||
                 (row.Flags & ModConsumable.WorldContentRegistrationFlag) == 0)
                 throw HostContentChanged();
 

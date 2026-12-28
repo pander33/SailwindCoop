@@ -60,9 +60,12 @@ namespace SailwindCoop.Runtime
 				placementFailure = "This boat already has a dice table.";
 				return false;
 			}
-			// Send local coordinates of the actual hit frame, never raw walkCol or floating-origin coordinates.
-			var frame = best.Walk != null ? best.Walk : boat;
-			local = frame != null ? frame.InverseTransformPoint(best.Hit.point) : CoordSpace.LocalToReal(best.Hit.point);
+			// A walk collider describes the hit hull, which can be a secondary embark frame.
+			Vector3 point = best.Walk != null
+				? boat.TransformPoint(best.Walk.InverseTransformPoint(best.Hit.point))
+				: best.Hit.point;
+			boat = BoatLocator.FindByIndex(index);
+			local = boat != null ? boat.InverseTransformPoint(point) : CoordSpace.LocalToReal(point);
 			return true;
 		}
 

@@ -101,7 +101,7 @@ namespace SailwindCoop.WorldServer
         }
 
         // All assignments and the elected simulator's hand seeds precede its release(s) on the same
-        // ordered channel. Only consecutive epochs in the same leaderless bubble can extend a wait.
+        // ordered channel. A roster change keeps the epoch and the wait; an elected leader moves it by one.
         internal void FlushLeaderlessShoreReleases(ActiveBubble bubble)
         {
             foreach (var member in bubble.MemberNetIds)
@@ -111,7 +111,7 @@ namespace SailwindCoop.WorldServer
                 for (int i=0; i<drops.Count;)
                 {
                     var q=drops[i];
-                    bool valid=unchecked(q.Epoch+1u)==bubble.BubbleEpoch && ShoreSnapshotCurrent(s,bubble,q,ClockMs);
+                    bool valid=(q.Epoch==bubble.BubbleEpoch || unchecked(q.Epoch+1u)==bubble.BubbleEpoch) && ShoreSnapshotCurrent(s,bubble,q,ClockMs);
                     if (valid && bubble.LeaderNetId==0) { q.Epoch=bubble.BubbleEpoch; ++i; continue; }
                     drops.RemoveAt(i);
                     if (!valid || q.Drop==null || !_sessionsByNetId.TryGetValue(bubble.LeaderNetId,out var leader) ||

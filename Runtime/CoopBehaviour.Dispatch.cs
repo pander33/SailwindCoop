@@ -582,13 +582,15 @@ namespace SailwindCoop.Runtime
                     Transform soldBody = resolvedSoldBody != null ? resolvedSoldBody : soldHull;
                     if (soldHull != null)
                         Boats?.ReleaseBoat(soldBody != null ? soldBody : soldHull);
-                    if (msg.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex)
+                    if (DynamicBoatCloneManager.IsExpectedClone(msg.BoatIndex) ||
+                        DynamicBoatCloneManager.IsClonedSceneIndex(msg.BoatIndex))
                     {
                         DynamicBoatCloneManager.RemoveClone(msg.BoatIndex, notifyNetwork: true);
+                        DynamicBoatCloneManager.ExpectClone(msg.BoatIndex, false);
                     }
                     else if (SaveLoadManager.instance != null && msg.BoatIndex > 0)
                     {
-                        SaveableObject so = SaveLoadManager.instance.GetObject(msg.BoatIndex);
+                        SaveableObject so = DynamicBoatCloneManager.RegisteredObject(msg.BoatIndex);
                         if (so != null)
                         {
                             if (string.Equals(msg.ErrorReason, "stored", System.StringComparison.OrdinalIgnoreCase))
@@ -599,7 +601,7 @@ namespace SailwindCoop.Runtime
                         else if (soldBody != null)
                             DynamicBoatCloneManager.EvacuateAndDisembarkVessel(msg.BoatIndex, soldBody, null, notifyNetwork: true);
                     }
-                    else if (msg.BoatIndex < DynamicBoatCloneManager.FirstClonedSceneIndex && soldBody != null)
+                    else if (soldBody != null)
                     {
                         DynamicBoatCloneManager.EvacuateAndDisembarkVessel(msg.BoatIndex, soldBody, null, notifyNetwork: true);
                     }
@@ -654,7 +656,7 @@ namespace SailwindCoop.Runtime
                             Dedicated?.Bubbles?.RegisterPurchasedVessel(msg.Manifest, instantiateNow || stayAboard);
                             SailwindCoop.ModApi.ModApiRuntime.OnDedicatedVesselRegistered(msg.Manifest.BoatIndex, msg.Manifest.VesselId);
                             BoatGenerationBook.Session.Set(msg.BoatIndex, System.Math.Max(1u, msg.Manifest.Generation));
-                            if ((instantiateNow || stayAboard) && msg.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex && GameState.playing && !GameState.currentlyLoading)
+                            if ((instantiateNow || stayAboard) && msg.Manifest.IsDynamicClone && GameState.playing && !GameState.currentlyLoading)
                                 DynamicBoatCloneManager.EnsureVesselFromManifest(msg.Manifest, forcePoseUpdate: true);
                         }
                     }

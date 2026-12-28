@@ -244,6 +244,13 @@ internal static class DedicatedItemTests
                 !body.Any(n => n.StartsWith("set_") || n == "SetProxyAttached" || n == "MoveProxyToItem" ||
                     n == "MoveItemToProxy" || n == "SetPositionAndRotation"),
                 "geometry missing, non-wall attachment conflated or old pose changed");
+            Check(Before2("OnSpawnObject", "NoteGivenItem", "IsDedicatedServerRestorePush") &&
+                Before2("OnSpawnObject", "NoteGivenItem", "TryApplyNearbyShoreSnapshot") &&
+                Before2("OnItemRigidbodyStart", "ReleaseGivenItem", "PuppetStarted") &&
+                Calls("ReleaseGivenItem").Contains("SetProxyAttached") && !Calls("ReleaseGivenItem").Contains("MoveProxyToItem"),
+                "a wall instrument given by an administrator stays in the air until somebody takes it");
+            bool Before2(string method, string first, string second) => Calls(method).Contains(first) &&
+                Array.IndexOf(Calls(method), first) < Array.IndexOf(Calls(method), second);
             Check(!Calls("NotifyDrop").Contains(gate) && !Calls("NotifyPickup").Contains(gate) &&
                 Calls("IsLooseHandoverItem").Contains("CanEnterPendingDynamic"),
                 "the guard must not block explicit player actions or add mounted hooks to loose handover");

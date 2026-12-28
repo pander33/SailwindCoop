@@ -98,9 +98,8 @@ internal static partial class Program
         host.Tick(tick += 500L);
         uint WestLeader() => host.Clusterer.CurrentBubbles.Values.Single(b => b.SimulatedBoatIndices.Contains(west.BoatIndex)).LeaderNetId;
         Assert(WestLeader() == westNetId, "joining spare players retains the original wave producer");
-        Assert(ToHome().Any(p => p.TargetLeaderNetId == westNetId && p.Cycle.CurrentTime == 64f &&
-            p.PhasesWindAndInertia.Length == 2),
-            "membership-only changes reissue a fresh wave view without losing the same producer's legacy sample");
+        Assert(!ToHome().Any(),
+            "membership-only changes keep the wave producer's epoch and do not reissue redundant prewarm views");
 
         uint ReplaceProducer(uint sessionId)
         {

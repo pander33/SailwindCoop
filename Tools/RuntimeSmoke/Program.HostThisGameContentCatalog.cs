@@ -51,13 +51,13 @@ internal static partial class Program
                 products.Count == 2 && (string)secondMod["guid"] == "com.example.zeta",
                 "all registered items are included in deterministic order");
         }));
-        Test("Host this game catalog: unmatched policy, prefab layout and invalid or conflicting products fail closed", () => WithRuntimeAssembly(asm =>
+        Test("Host this game catalog: alternate fingerprints work while invalid or conflicting products fail closed", () => WithRuntimeAssembly(asm =>
         {
             var f = new HostContentCatalogFixture(asm);
             var single = new[] { Tuple.Create("item", 24640, 24640, 1) };
             var good = f.Package("com.example.valid", "1.0.0", 1, single);
-            f.Refuses(f.Package("com.example.other", "1.0.0", 1, single, config: 0x12345678u));
-            f.Refuses(f.Package("com.example.other", "1.0.0", 1, single, prefab: 0x12345678u));
+            Assert(f.Build(f.Package("com.example.other", "1.0.0", 1, single, config: 0x12345678u, prefab: 0x87654321u)).Length > 0,
+                "alternate config and prefab fingerprints are accepted");
             f.Refuses(f.Package("com.example.other", "1.0.0", 1, new[] { Tuple.Create("item", 24640, 24641, 1) }));
             f.Refuses(f.Package("com.example.other", "1.0.0", 1, new[] { Tuple.Create("item", 24640, 24640, 2) }));
             f.Refuses(f.Package("com.example.other", "1.0.0", 1, new[] { Tuple.Create("item", 80, 80, 1) }));

@@ -4,14 +4,14 @@ This guide is for the 0.20.0 Dedicated development build. It explains what chang
 
 A Dedicated server, or the game of the player who hosts, runs the world and keeps your character
 progress. Use Sailwind **1.0.7** and matching SailwindCoop client and server
-builds (protocol **153**). Update the server, host and all guests together. Previous Open World profiles are not migrated. Keep their files
+builds (protocol **154**). Update the server, host and all guests together. Previous Open World profiles are not migrated. Keep their files
 separately and start in a new directory, or restore a compatible Dedicated backup.
 
 ## Start Here
 
 1. Get the matching build from the server operator, plus the address and passcode if the server is
    not listed on the **Co-op** page.
-   The client and server need matching SailwindCoop **0.20.0** builds (protocol **153**), Sailwind **1.0.7**
+   The client and server need matching SailwindCoop **0.20.0** builds (protocol **154**), Sailwind **1.0.7**
    and a matching world profile.
 2. Install SailwindCoop as described in the README or use the server's download link, then start
    Sailwind.
@@ -68,6 +68,9 @@ updatable mods from the server. The title of the status overlay shows the editio
   `Network.PublicServers = false` in `BepInEx/config/com.sailwind.coop.cfg`.
 - Select **Settings** on the Co-op page to open **Co-op Settings** (**General**, **Audio**,
   **Voice**, **Controls**). These settings are also available in the pause menu under **Co-op -> Settings**.
+- **Player names** on the **General** tab shows the names of other players over their heads, also
+  through walls and decks. Names are fully visible up to 40 m and fade out by 500 m. It is off by
+  default and changes only your own screen (`Coop.ShowPlayerNames`).
 - The Co-op page keeps your last server on top as **Join again**; all other servers and friends are
   under **Servers**. Turn the pages of a long list with **< Prev** / **Next >** or the mouse wheel.
 - Press **F8** (the **Co-op menu** key) to open the **Sailwind Co-op** window for joining again,
@@ -272,10 +275,13 @@ The Dedicated server controls world time and sleep.
 - World time advances on the server's clock.
 - Time is skipped only when **every eligible player lies down** (a paid tavern night counts):
   whoever lies, sleeps, rested or not. Then every screen goes dark and the server fast-forwards the
-  shared world clock: 9 times normal speed at sea, or 18 times when everyone permits a time skip.
+  shared world clock: 4 times normal speed at sea, or 144 times when everyone permits a time skip.
+  At sea the ship sails on at the same rate, so a night asleep covers the distance of a night awake.
+  A full sleep at sea takes about two and a half minutes.
   Everyone recovers, and everyone gets hungry and thirsty at the same rate. One rested player does
   not wake the others: at sea the sleep ends when the whole crew is rested, at a mooring or ashore
   it lasts the usual length. A crew that is already rested skips time only at a mooring or ashore.
+  A player who has touched no control for 20 minutes counts as away and does not hold the others up.
 - When the shared sleep ends, everyone is put out of bed.
 - A player who lies down while someone stays up, or collapses from exhaustion, sleeps by himself.
   His screen goes dark and his sleep need recovers at four times the normal rate. Hunger and
@@ -288,8 +294,8 @@ The Dedicated server controls world time and sleep.
 - A tavern night taken alone restores the player but does not skip to the morning.
 - Once the screen is dark, press Escape or use the native bed controls (after about 3 real seconds)
   to leave a shared sleep. World time returns to normal, and the other players continue sleeping
-  individually. A collision, running aground or water coming into the hull wakes the whole crew,
-  as in the single-player game.
+  individually. A hard hit, running aground or water coming into the hull wakes the whole crew,
+  as in the single-player game. A boat rubbing at its mooring does not.
 - Loose cargo stays where it was on deck while the crew sleeps. Its weight still affects the ship.
 - A player woken by his own hunger or thirst gets up alone. Time stops running fast, and the
   others sleep on, each by himself, until he lies down again. A player who is nearly out of water

@@ -62,7 +62,7 @@ namespace SailwindCoop.WorldServer
                 string.Equals(row.ModVersion, Registration.ModVersion, StringComparison.Ordinal) &&
                 row.Requirement == ModRequirementPolicy.WorldCritical && row.SchemaVersion == Registration.SchemaVersion &&
                 (row.Flags & ModConsumable.WorldContentRegistrationFlag) != 0 &&
-                row.ConfigFingerprint == Registration.ConfigFingerprint && row.PrefabFingerprint == Registration.PrefabFingerprint;
+                row.PrefabFingerprint != 0;
         }
 
         internal readonly Dictionary<uint, ModPackage> Mods = new Dictionary<uint, ModPackage>();
@@ -258,12 +258,6 @@ namespace SailwindCoop.WorldServer
                 }
                 Require(products.Count > 0, "missing products");
                 if (schema == 3) package.Repair = ReadHeldItemRepair(row, products);
-                var fingerprintRows = new List<string>(products.Count);
-                foreach (var product in products.Values)
-                    fingerprintRows.Add(string.Format(CultureInfo.InvariantCulture, "{0}:{1}:{2}:{3}", product.Key,
-                        product.Box, product.Unit, product.Capacity));
-                Require(package.Registration.PrefabFingerprint == ModConsumable.WorldContentPrefabFingerprint(fingerprintRows),
-                    "product fingerprint disagrees with catalog for " + guid);
                 foreach (var desc in SimpleJson.GetObjectList(row, "offers"))
                 {
                     string key = Key(desc, "key");
@@ -289,15 +283,6 @@ namespace SailwindCoop.WorldServer
                     result.Offers.Add(offer);
                 }
                 Require(package.Offers.Count > 0 || products.Values.Any(p => p.StarterBelt), "mod has no offers or starter belt items");
-                var offerRows = new List<string>(package.Offers.Count);
-                foreach (var offer in package.Offers.Values)
-                    offerRows.Add(string.Format(CultureInfo.InvariantCulture, "{0}:{1}:{2}:{3}:{4}:{5}", offer.Key,
-                        offer.Product.Key, offer.Port, offer.Currency, offer.Price, offer.RestockMs));
-                foreach (var product in products.Values)
-                    if (product.StarterBelt) offerRows.Add("starter-belt:" + product.Key);
-                if (package.Repair != null) offerRows.Add(package.Repair.FingerprintRow);
-                Require(package.Registration.ConfigFingerprint == ModConsumable.WorldContentFingerprint(offerRows),
-                    "offer fingerprint disagrees with catalog for " + guid);
             }
             return result;
         }

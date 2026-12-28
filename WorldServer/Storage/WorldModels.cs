@@ -80,6 +80,7 @@ namespace SailwindCoop.WorldServer
 
     public sealed class VesselRecord
     {
+        internal bool IsDynamicClone => BoatSlots.IsClone(BoatIndex, PrefabIndex);
         public Guid VesselId;
         public ushort BoatIndex;
         public uint Generation = 1;

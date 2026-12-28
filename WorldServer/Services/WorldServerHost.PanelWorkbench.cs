@@ -60,6 +60,7 @@ namespace SailwindCoop.WorldServer
                 return;
             }
             if (!(status["worldAdminCapabilities"] is List<string> caps)) return;
+            caps.Add("players.reset.v1");
             caps.Add("workbench.status.v1");
             caps.Add("workbench.map.v1");
             caps.Add("workbench.environment.v1");
@@ -182,6 +183,27 @@ namespace SailwindCoop.WorldServer
             if (!PanelText(request, "mode", out string mode)) return PanelWorkbenchError("invalid");
             switch (mode)
             {
+                case "reset-player":
+                {
+                    if (!PanelFields(request, "playerId", "world") || !PanelGuid(request, "playerId", out Guid playerId) ||
+                        !PanelText(request, "world", out string world)) return PanelWorkbenchError("invalid");
+                    lock (WalTx.SyncRoot)
+                    {
+                        if (!PanelWorkbenchAvailable) return PanelWorkbenchError("busy");
+                        if (world != Database.WorldId) return PanelWorkbenchError("conflict");
+                        if (!Database.Players.ContainsKey(playerId))
+                            return PanelWorkbenchError("resetFailed", "Player record not found.");
+                        // Only the parsed GUID reaches the same command used by offline maintenance.
+                        string reply = ExecuteAdminCommand("reset-player " + playerId.ToString("N"));
+                        EmitLog("[Admin] " + reply);
+                        if (Database.Players.ContainsKey(playerId)) return PanelWorkbenchError("resetFailed", reply);
+                        Row result = PanelWorkbenchScope();
+                        result["applied"] = true;
+                        result["playerId"] = playerId.ToString("N");
+                        result["message"] = reply;
+                        return result;
+                    }
+                }
                 case "status":
                     if (!PanelFields(request)) return PanelWorkbenchError("invalid");
                     lock (WalTx.SyncRoot) return PanelWorkbenchAvailable ? PanelWorkbenchStatus() : PanelWorkbenchError("busy");

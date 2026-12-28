@@ -21,6 +21,8 @@ namespace SailwindCoop.Sync
             internal Shipyard Editor;
             internal bool Editing;
             internal int ReadyFrame;
+            internal float[] CommittedRopeLengths;
+            internal bool PendingCommittedRopeRecapture;
             internal Rigidbody SettlingClosedPreviewBody;
             internal readonly ItemStateGate Gate = new ItemStateGate();
             internal readonly List<KeyValuePair<Rigidbody, bool>> Frozen = new List<KeyValuePair<Rigidbody, bool>>();
@@ -182,6 +184,8 @@ namespace SailwindCoop.Sync
                 return false;
             var committed = Capture(hull);
             hull.Committed = committed;
+            hull.CommittedRopeLengths = CaptureRopeLengths(hull.Boat);
+            hull.PendingCommittedRopeRecapture = false;
             hull.Editor = editor;
             hull.Editing = true;
             try { RebuildHull?.Invoke(hull.Id); }
@@ -189,6 +193,8 @@ namespace SailwindCoop.Sync
             {
                 hull.Editing = false;
                 hull.Editor = null;
+                hull.CommittedRopeLengths = null;
+                hull.PendingCommittedRopeRecapture = false;
                 throw;
             }
             if (atPier)
@@ -203,13 +209,82 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        private static float[] CaptureRopeLengths(Transform boat)
+        {
+            if (boat == null) return Array.Empty<float>();
+            RopeController[] ropes = BoatLocator.RigComponents<RopeController>(boat);
+            if (ropes == null || ropes.Length == 0) return Array.Empty<float>();
+            var lengths = new float[ropes.Length];
+            for (int i = 0; i < ropes.Length; i++)
+                lengths[i] = ropes[i] != null ? ropes[i].currentLength : 0f;
+            return lengths;
+        }
+
+        internal static bool TryGetActivePreviewBoat(out ushort boatIndex)
+        {
+            boatIndex = 0;
+            var sync = Instance;
+            if (sync == null) return false;
+            if (sync._pierHull != null && sync._pierHull.Editing)
+            {
+                boatIndex = sync._pierHull.Id;
+                return boatIndex != 0;
+            }
+            foreach (var hull in sync._hulls.Values)
+            {
+                if (hull != null && hull.Editing)
+                {
+                    boatIndex = hull.Id;
+                    return boatIndex != 0;
+                }
+            }
+            return false;
+        }
+
+        internal static bool IsLocalPierPreview(ushort id)
+        {
+            var sync = Instance;
+            var pier = sync?._pierHull;
+            return id != 0 && pier != null && pier.Id == id && pier.Editing &&
+                pier.Editor != null && pier.Editor.GetCurrentBoat() != null;
+        }
+
+        internal static bool TryGetLocalPierPreviewRopeLengths(ushort id, out float[] ropeLengths)
+        {
+            ropeLengths = null;
+            if (!IsLocalPierPreview(id)) return false;
+            var pier = Instance._pierHull;
+            if (pier.PendingCommittedRopeRecapture || pier.CommittedRopeLengths == null) return false;
+            ropeLengths = pier.CommittedRopeLengths;
+            return true;
+        }
+
+        internal static bool HoldsPierBody(Rigidbody body)
+        {
+            var sync = Instance;
+            return sync != null && !ReferenceEquals(body, null) && ReferenceEquals(sync._heldBody, body);
+        }
+
+        internal static void ReassertPierBodyHold(ushort id, Rigidbody body)
+        {
+            var sync = Instance;
+            if (sync == null || body == null || !IsLocalPierPreview(id)) return;
+            body.isKinematic = true;
+            sync._heldBody = body;
+        }
+
         private void ReleasePier()
         {
             var body = _heldBody;
             _heldBody = null;
             _pierHull = null;
-            if (body != null && CoopBehaviour.Instance?.Boats?.DrivesBody(body) != true)
-                body.isKinematic = false;
+            if (body != null)
+            {
+                VesselBodyHoldTable.Instance.ClearTemporaryPierHoldKinematic(body);
+                if (CoopBehaviour.Instance?.Boats?.DrivesBody(body) != true &&
+                    !VesselBodyHoldTable.Instance.IsHeld(body))
+                    body.isKinematic = false;
+            }
         }
 
         // Cancel only the unpaid preview before BoatSync takes ownership of the rigidbody.
@@ -271,16 +346,24 @@ namespace SailwindCoop.Sync
         internal void AfterCancel(Shipyard editor)
         {
             var boat = editor != null ? editor.GetCurrentBoat() : null; if (boat == null) return;
-            if (_hulls.TryGetValue(ResolveHull(boat.transform), out var hull)) ScheduleRebuild(hull);
+            if (_hulls.TryGetValue(ResolveHull(boat.transform), out var hull))
+            {
+                if (hull.Editing && hull.CommittedRopeLengths == null)
+                    hull.PendingCommittedRopeRecapture = true;
+                ScheduleRebuild(hull);
+            }
         }
         private void CloseHullPreview(Hull hull)
         {
             if (hull == null) return;
+            CoopBehaviour.Instance?.Dedicated?.Handovers?.ClearContinuingPierPreview(hull.Id);
             if (_paidYardEditor == hull.Editor) _paidYardEditor = null;
             if (_shipyardOrderEditor == hull.Editor && _shipyardOrder?.Step == ShipyardOrderStep.Quote) ClearShipyardOrder();
             if (_pierHull == hull) ReleasePier();
             hull.Editing = false;
             hull.Editor = null;
+            hull.CommittedRopeLengths = null;
+            hull.PendingCommittedRopeRecapture = false;
             ScheduleRebuild(hull, closedPreview: true);
         }
         internal void EndPreview(Shipyard editor)
@@ -297,7 +380,10 @@ namespace SailwindCoop.Sync
             if (fault) result.Outcome = RefitOutcome.PartialFault;
             if (SessionGateway.IsBubbleLeader())
             {
+                var previousCommitted = hull.Committed;
                 result.Generation = BoatGenerationBook.Session.Next(hull.Id); hull.Committed = result;
+                DynamicBoatCloneManager.AdvanceAppliedGeneration(hull.Id, result.Generation);
+                UpdateCommittedRopeLengthsAfterCommit(hull, previousCommitted, result, fault);
                 ScheduleRebuild(hull); SessionGateway.Send(result, DeliveryMethod.ReliableOrdered);
             }
             else
@@ -309,6 +395,68 @@ namespace SailwindCoop.Sync
                 SessionGateway.Send(request, DeliveryMethod.ReliableOrdered);
             }
             Plugin.Logger.LogInfo("[Shipyard] committed boat=" + hull.Id + " request=" + _nextRefit + " repair=" + repair + " clean=" + clean);
+        }
+
+        private static void UpdateCommittedRopeLengthsAfterCommit(Hull hull, RefitStateMsg previousCommitted,
+            RefitStateMsg nextCommitted, bool fault)
+        {
+            if (hull == null) return;
+            if (!fault && previousCommitted != null && SameLayout(previousCommitted, nextCommitted))
+                return;
+            // Mast.DetachSailFromMast uses deferred Unity Destroy(); never capture RopeControllers
+            // synchronously while soon-to-be-destroyed sails are still attached.
+            hull.CommittedRopeLengths = null;
+            hull.PendingCommittedRopeRecapture = !fault && hull.Editing;
+        }
+
+        private bool MatchesCommittedLayout(Hull hull)
+        {
+            if (hull == null || hull.Custom == null || hull.Committed == null) return false;
+            var refs = hull.Custom.GetComponent<BoatRefs>();
+            if (refs == null || refs.masts == null) return false;
+            var data = Actual(hull);
+            if (data == null) return false;
+            int activeSailCount = 0;
+            foreach (var mast in refs.masts)
+            {
+                if (mast == null || !mast.gameObject.activeSelf || mast.sails == null) continue;
+                foreach (var sailObj in mast.sails)
+                {
+                    var sail = sailObj != null ? sailObj.GetComponent<Sail>() : null;
+                    if (sail == null || !sail.IsInstalled()) return false;
+                    activeSailCount++;
+                }
+            }
+            if (activeSailCount != data.sails.Count || activeSailCount != hull.Committed.Sails.Length)
+                return false;
+            var parts = data.partActiveOptions?.ToArray() ?? Array.Empty<int>();
+            if (!parts.SequenceEqual(hull.Committed.Parts)) return false;
+            var liveSails = data.sails.Select(s => new NetSailConfiguration
+            {
+                Prefab = s.prefabIndex, Mast = s.mastIndex,
+                Height = s.installHeight, MinAngle = s.minAngle, MaxAngle = s.maxAngle, Health = s.health,
+                Color = s.sailColor, ScaleY = s.scaleY, ScaleZ = s.scaleZ
+            }).ToArray();
+            var live = new RefitStateMsg
+            {
+                Parts = parts,
+                Sails = liveSails,
+                ModRig = ShipyardExpansionRig.Capture(hull.Custom),
+            };
+            return SameLayout(hull.Committed, live);
+        }
+
+        private void TryRecaptureCommittedRopes(Hull hull)
+        {
+            try
+            {
+                if (hull.Boat != null && MatchesCommittedLayout(hull))
+                    hull.CommittedRopeLengths = CaptureRopeLengths(hull.Boat);
+            }
+            catch (Exception error)
+            {
+                Report("recapture committed ropes boat=" + hull.Id, error);
+            }
         }
         private static void Copy(RefitBody source, RefitBody target)
         {
@@ -590,8 +738,10 @@ namespace SailwindCoop.Sync
         private void Adopt(Hull hull, RefitStateMsg message, ItemStateGate.StagedRevision staged)
         {
             if (staged.IsSuperseded(BoatGenerationBook.Session, hull.Id)) return;
+            var previousCommitted = hull.Committed;
             BoatGenerationBook.Session.Set(hull.Id, message.Generation);
             hull.Committed = message;
+            UpdateCommittedRopeLengthsAfterCommit(hull, previousCommitted, message, fault: false);
             hull.Gate.Commit(staged.State);
         }
         private void Install(Hull hull, RefitStateMsg message, ItemStateGate.StagedRevision staged)
@@ -688,6 +838,11 @@ namespace SailwindCoop.Sync
             foreach (var hull in _hulls.Values)
             {
                 if (!hull.Editing && hull.Deferred != null) InstallDeferred(hull);
+                if (hull.Editing && hull.PendingCommittedRopeRecapture && Time.frameCount >= hull.ReadyFrame)
+                {
+                    hull.PendingCommittedRopeRecapture = false;
+                    TryRecaptureCommittedRopes(hull);
+                }
                 if (!Suspended(hull.Id)) Thaw(hull);
             }
             if (_embedded.Count == 0 && _waiting.Count == 0) return;
@@ -750,7 +905,7 @@ namespace SailwindCoop.Sync
                 foreach (string name in new[] { "clickedButton", "stickyClickedButton" })
                 {
                     var button = ItemComponents.Read<GoPointerButton>(pointer, name);
-                    if (button == null || !button.transform.IsChildOf(boat)) continue;
+                    if (button == null || !BoatLocator.IsAboard(button.transform, boat)) continue;
                     PatchGuard.Run(() => {
                         button.OnUnactivate(); button.OnUnactivate(pointer); button.Unclick(); button.UnStickyClick();
                         ItemComponents.Set(pointer, name, null);

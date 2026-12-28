@@ -45,6 +45,7 @@ namespace SailwindCoop.WorldServer
             s.ScopedCoveredOperation = s.ScopedJoin.OpId;
             s.ScopedCoveredRevision = s.ScopedJoin.DomainRevision;
             s.ScopedFence = null;
+            s.ScopedFenceBoatSet = 0;
             s.DeferredScopedSceneReady = null;
             s.ScopedGrantSent = false;
             s.ScopedResnapshotSent = false;
@@ -99,10 +100,19 @@ namespace SailwindCoop.WorldServer
                 return false;
             }
             s.ScopedFence = fence;
+            s.ScopedFenceBoatSet = CurrentBoatSetRevision(fence.Bubble);
             _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
                 ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinFence, fence));
             return true;
         }
+
+        private uint CurrentBoatSetRevision(uint bubbleId) =>
+            Clusterer.CurrentBubbles.TryGetValue(bubbleId, out var bubble) ? bubble.BoatSetRevision : 0u;
+
+        // The guest loaded one exact set of hulls. Members may come and go meanwhile, boats may not.
+        private bool ScopedFenceRouteUnchanged(WorldClientSession s, ScopedJoinFence fence) =>
+            s.Routing.BubbleId == fence.Bubble && s.Routing.BubbleEpoch == fence.Epoch &&
+            s.ScopedFenceBoatSet == CurrentBoatSetRevision(fence.Bubble);
 
         private void RequestScopedResnapshot(WorldClientSession s, string cause)
         {
@@ -141,7 +151,7 @@ namespace SailwindCoop.WorldServer
             session.JoinedPlayingAtMs = logicNowMs;
             // Stored scene hulls are absent from the bootstrap but present in the Unity scene.
             foreach (var stored in Database.Vessels.Values)
-                if (stored.IsStored && stored.BoatIndex < WorldDatabase.FirstClonedBoatIndex)
+                if (stored.IsStored && !stored.IsDynamicClone)
                     _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
                         new VesselLifecycleStateMsg
                         {
@@ -212,7 +222,7 @@ namespace SailwindCoop.WorldServer
                 RequestScopedResnapshot(s, "applied-cut");
                 return;
             }
-            if (s.Routing.BubbleId != applied.Bubble || s.Routing.BubbleEpoch != applied.Epoch)
+            if (!ScopedFenceRouteUnchanged(s, applied))
             {
                 RequestScopedResnapshot(s, "applied-route");
                 return;

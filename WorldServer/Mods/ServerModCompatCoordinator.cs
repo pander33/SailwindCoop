@@ -21,6 +21,8 @@ namespace SailwindCoop.WorldServer
         public Guid PlayerId;
         public uint BubbleId;
         public uint BubbleEpoch;
+        /// <summary>Changes when a boat enters or leaves the bubble. The epoch does not cover that.</summary>
+        internal uint BoatSetRevision;
         public Vector3 RealPos;
         public bool IsBubbleLeader;
         public bool IsPlaying;

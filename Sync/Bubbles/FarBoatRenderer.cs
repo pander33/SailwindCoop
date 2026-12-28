@@ -125,7 +125,7 @@ namespace SailwindCoop.Sync
             entry.LastTick = msg.Tick;
             entry.RealPos = msg.RealPos;
             entry.Rot = msg.Rot;
-            entry.RealVel = msg.RealVel;
+            entry.RealVel = msg.RealVel * (Runtime.CoopBehaviour.Instance?.Env?.SeaSleepRate ?? 1f);
             entry.SimWaveY = BoatStateMsg.DecodeSimWaveY(msg.SimWaveYmm);
             entry.RecvUnscaledTime = Time.unscaledTime;
             entry.FrozenExtrapolation = false;
@@ -168,7 +168,7 @@ namespace SailwindCoop.Sync
                     continue;
                 }
                 if (boat == null &&
-                    entry.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex &&
+                    entry.BoatIndex >= Net.BoatSlots.LegacyStart &&
                     GameState.playing &&
                     !GameState.currentlyLoading)
                 {
@@ -326,7 +326,7 @@ namespace SailwindCoop.Sync
                 return;
             if (entry.Ropes == null || entry.RopesHull != boat)
             {
-                entry.Ropes = boat.GetComponentsInChildren<RopeController>(true);
+                entry.Ropes = BoatLocator.RigComponents<RopeController>(boat);
                 entry.RopesHull = boat;
             }
             RopeController[] ropes = entry.Ropes;

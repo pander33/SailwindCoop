@@ -102,6 +102,10 @@ namespace SailwindCoop.Sync
             public RigidbodyInterpolation PrevInterp;
             public bool Engaged;
             public Vector3 Velocity;
+            /// <summary>The leader's simulated seconds per real second behind <see cref="Velocity"/>.</summary>
+            public float MotionRate = 1f;
+            /// <summary>The leader's rate when the newest pose arrived. A silent server ends the sleep rate, not the pose's speed.</summary>
+            public float StreamRate = 1f;
             public SlavedSail[] Sails;
             public Vector3 LastPos;
             public Quaternion LastRot;
@@ -415,6 +419,7 @@ namespace SailwindCoop.Sync
 
                     cb.Net.Push(msg.Tick, e.RealPos, e.Rot, e.RealVel);
                     if (msg.Tick <= cb.LatestTick) continue;
+                    cb.StreamRate = Runtime.CoopBehaviour.Instance?.Env?.LeaderPhysicsRate ?? 1f;
                     bool keepalive = false;
                     if (cb.HasLastSample)
                     {
@@ -654,6 +659,7 @@ namespace SailwindCoop.Sync
                 if (!cb.Net.SampleAt(renderTick, out Vector3 pos, out Quaternion rot, out Vector3 vel, usePositionRecovery: true)) continue;
                 cb.Controller.transform.SetPositionAndRotation(pos, rot);
                 cb.Velocity = vel * invScale;
+                cb.MotionRate = cb.StreamRate;
                 if (cb.Rb != null && cb.Rb.isKinematic) cb.Rb.velocity = cb.Velocity;
             }
         }
@@ -697,7 +703,7 @@ namespace SailwindCoop.Sync
                 cb.Rb.isKinematic = cb.PrevKinematic;
                 cb.Rb.interpolation = cb.PrevInterp;
                 if (inheritVelocity && !cb.Rb.isKinematic && cb.Velocity.sqrMagnitude > 0f)
-                    cb.Rb.velocity = cb.Velocity;
+                    cb.Rb.velocity = cb.Velocity / cb.MotionRate;
             }
             catch { }
         }

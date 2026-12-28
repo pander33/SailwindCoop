@@ -1,4 +1,7 @@
+using System;
 using System.Linq;
+using System.Reflection;
+using System.Runtime.Serialization;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
@@ -44,5 +47,122 @@ internal static partial class Program
                     .Any(i => i.OpCode == OpCodes.Add),
                 gate.Operand + " must advance to the next simulated boat, not end the checkpoint");
         }
+
+        // Periodic shipyard preview presence must run in BubbleClientController.Tick (for both leaders and followers)
+        // without altering CaptureCheckpoint's unpaid-preview exclusion invariant above.
+        var tick = bubbles.Methods.Single(m => m.Name == "Tick");
+        Assert(tick.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                mr.DeclaringType.FullName == bubbles.FullName && mr.Name == "SyncShipyardPreviewPresence"),
+            "BubbleClientController.Tick must emit shipyard preview presence keepalives");
+        var previewSync = bubbles.Methods.Single(m => m.Name == "SyncShipyardPreviewPresence");
+        Assert(previewSync.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                mr.DeclaringType.FullName == "SailwindCoop.Net.ShipyardPreviewWire" && mr.Name == "Encode"),
+            "SyncShipyardPreviewPresence must encode ShipyardPreviewWire envelopes");
+
+        VerifyShipyardPierPreviewHoldAndRefitInvariants(bubbles, yard);
+    }
+
+    private static void VerifyShipyardPierPreviewHoldAndRefitInvariants(TypeDefinition bubbles, TypeDefinition yard)
+    {
+        var module = yard.Module;
+        var holdTable = module.GetType("SailwindCoop.Sync.VesselBodyHoldTable");
+        var boatSync = module.GetType("SailwindCoop.Sync.BoatSync");
+
+        bool Calls(MethodDefinition m, string declaringName, string methodName) =>
+            m.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                mr.DeclaringType.Name == declaringName && mr.Name == methodName);
+
+        // 1. VesselBodyHoldTable.AcquireOrTransfer + ShipyardSync.ReleasePier must never poison OriginalKinematic=true
+        //    from a temporary pier preview hold.
+        var acquire = holdTable.Methods.Single(m => m.Name == "AcquireOrTransfer");
+        Assert(Calls(acquire, "ShipyardSync", "HoldsPierBody") &&
+               Calls(acquire, "VesselBodyHoldTable", "ResolveOriginalKinematic"),
+            "VesselBodyHoldTable.AcquireOrTransfer must exclude ShipyardSync's temporary pier hold from OriginalKinematic");
+
+        var releasePier = yard.Methods.Single(m => m.Name == "ReleasePier");
+        Assert(Calls(releasePier, "VesselBodyHoldTable", "ClearTemporaryPierHoldKinematic") &&
+               Calls(releasePier, "VesselBodyHoldTable", "IsHeld") &&
+               Calls(releasePier, "BoatSync", "DrivesBody"),
+            "ShipyardSync.ReleasePier must clear temporary pier-hold kinematic ownership when handing off to BoatSync/VesselBodyHoldTable");
+
+        var claimBody = boatSync.Methods.Single(m => m.Name == "TryClaimBody");
+        Assert(Calls(claimBody, "ShipyardSync", "HoldsPierBody") &&
+               Calls(claimBody, "VesselBodyHoldTable", "ResolveOriginalKinematic"),
+            "BoatSync.TryClaimBody must exclude temporary pier hold from PrevKinematic");
+
+        // 2. CommitLocal must advance DynamicBoatCloneManager applied generation and never call CaptureRopeLengths
+        //    synchronously while detached sails are awaiting end-of-frame Destroy().
+        var commit = yard.Methods.Single(m => m.Name == "CommitLocal");
+        Assert(Calls(commit, "DynamicBoatCloneManager", "AdvanceAppliedGeneration") &&
+               Calls(commit, "ShipyardSync", "UpdateCommittedRopeLengthsAfterCommit") &&
+               !Calls(commit, "ShipyardSync", "CaptureRopeLengths"),
+            "ShipyardSync.CommitLocal must advance clone AppliedGeneration and defer structural rope recapture past Destroy()");
+        var yardTick = yard.Methods.Single(m => m.Name == "Tick");
+        var recapture = yard.Methods.Single(m => m.Name == "TryRecaptureCommittedRopes");
+        Assert(Calls(yardTick, "ShipyardSync", "TryRecaptureCommittedRopes") &&
+               Calls(recapture, "ShipyardSync", "MatchesCommittedLayout") &&
+               Calls(recapture, "ShipyardSync", "CaptureRopeLengths"),
+            "ShipyardSync.Tick must recapture committed ropes after ReadyFrame only when layout matches committed");
+
+        // 3. BubbleClientController.OnBubbleAssign must close local pier preview on Leader -> Follower demotion
+        //    and clear continuing pier preview entries in both pending and non-pending branches.
+        var onAssign = bubbles.Methods.Single(m => m.Name == "OnBubbleAssign");
+        Assert(Calls(onAssign, "ShipyardSync", "IsLocalPierPreview") &&
+               Calls(onAssign, "ShipyardSync", "CloseForHandover") &&
+               onAssign.Body.Instructions.Count(i => i.Operand is MethodReference mr &&
+                   mr.DeclaringType.Name == "VesselHandoverClient" && mr.Name == "ClearContinuingPierPreview") >= 3,
+            "BubbleClientController.OnBubbleAssign must close pier preview on demotion and clear continuing pier preview markers");
+
+        // 4. Runtime check of VesselBodyHoldTable.OriginalKinematic preservation during pier preview ->
+        //    FreezeForHandover -> ReleasePier() -> ReleaseToNative().
+        WithRuntimeAssembly(asm =>
+        {
+            const BindingFlags any = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            var yardRt = asm.GetType("SailwindCoop.Sync.ShipyardSync", true);
+            var holdRt = asm.GetType("SailwindCoop.Sync.VesselBodyHoldTable", true);
+            var rbType = Type.GetType("UnityEngine.Rigidbody, UnityEngine.PhysicsModule", true);
+
+            var holdsPierBody = yardRt.GetMethod("HoldsPierBody", any);
+            var resolveOrig = holdRt.GetMethod("ResolveOriginalKinematic", any);
+            var instanceField = yardRt.GetField("<Instance>k__BackingField", any) ?? yardRt.GetField("Instance", any);
+            var heldBodyField = yardRt.GetField("_heldBody", any);
+            Assert(holdsPierBody != null && resolveOrig != null && instanceField != null && heldBodyField != null,
+                "ShipyardSync/VesselBodyHoldTable pier-hold reflection members missing");
+
+            object savedInstance = instanceField.GetValue(null);
+            try
+            {
+                object fakeYard = FormatterServices.GetUninitializedObject(yardRt);
+                object pierHeldBody = FormatterServices.GetUninitializedObject(rbType);
+                object alreadyKinematicBody = FormatterServices.GetUninitializedObject(rbType);
+
+                instanceField.SetValue(null, fakeYard);
+                heldBodyField.SetValue(fakeYard, pierHeldBody);
+
+                // Pier-held body: was dynamic before BeginPreview, so FreezeForHandover must capture OriginalKinematic=false.
+                bool heldA = (bool)holdsPierBody.Invoke(null, new[] { pierHeldBody });
+                bool origA = (bool)resolveOrig.Invoke(null, new object[] { true, heldA });
+                Assert(heldA && !origA,
+                    "pier-held body acquired by VesselBodyHoldTable during FreezeForHandover must record OriginalKinematic=false");
+
+                // Pre-existing kinematic body (not held by BeginPreview): _heldBody != body, so OriginalKinematic=true is preserved.
+                bool heldB = (bool)holdsPierBody.Invoke(null, new[] { alreadyKinematicBody });
+                bool origB = (bool)resolveOrig.Invoke(null, new object[] { true, heldB });
+                Assert(!heldB && origB,
+                    "body that was already kinematic before BeginPreview must preserve OriginalKinematic=true");
+
+                // After ReleasePier() clears _heldBody, HoldsPierBody returns false while the recorded OriginalKinematic=false
+                // remains intact for ReleaseToNative().
+                heldBodyField.SetValue(fakeYard, null);
+                Assert(!(bool)holdsPierBody.Invoke(null, new[] { pierHeldBody }),
+                    "HoldsPierBody must return false after ReleasePier clears _heldBody");
+                Assert(!(bool)resolveOrig.Invoke(null, new object[] { false, false }),
+                    "dynamic body without pier hold must record OriginalKinematic=false");
+            }
+            finally
+            {
+                instanceField.SetValue(null, savedInstance);
+            }
+        });
     }
 }

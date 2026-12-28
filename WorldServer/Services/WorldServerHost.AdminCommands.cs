@@ -746,7 +746,15 @@ namespace SailwindCoop.WorldServer
                             return "Stop the embedded server or use New Bubble World before resetting the active host player.";
                         toKick.Add(sess.SessionId);
                     }
-                    if (!Economy.CanResetPlayer(targetPid, boatIdx => Handovers.HasActiveHandover(boatIdx), out string preResetErr))
+                    bool BoatInUse(ushort boat)
+                    {
+                        // Disconnecting the target may start a handover. PurgeMissingVessels cancels it after commit.
+                        if (Dice.HasTableOn(boat)) return true;
+                        foreach (var session in _sessionsById.Values)
+                            if (session.EffectivePlayerId != targetPid && session.AboardBoatIndex == boat) return true;
+                        return false;
+                    }
+                    if (!Economy.CanResetPlayer(targetPid, BoatInUse, out string preResetErr))
                         return preResetErr;
 
                     var deferredDisconnects = new List<uint>();
@@ -803,7 +811,7 @@ namespace SailwindCoop.WorldServer
                     }
                     bool resetOk = Economy.ResetPlayer(
                         targetPid,
-                        boatIdx => Handovers.HasActiveHandover(boatIdx),
+                        BoatInUse,
                         DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                         out string summary,
                         out string resetErr);

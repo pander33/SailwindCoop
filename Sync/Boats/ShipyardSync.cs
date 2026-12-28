@@ -230,7 +230,7 @@ namespace SailwindCoop.Sync
                 var so = __instance.GetComponent<SaveableObject>();
                 if (so == null || so.sceneIndex <= 0)
                     return false;
-                if (so.sceneIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex)
+                if (DynamicBoatCloneManager.IsClonedSceneIndex(so.sceneIndex))
                     return false;
 
                 UnityEngine.Vector3 realPos = CoordSpace.Ready
@@ -259,7 +259,7 @@ namespace SailwindCoop.Sync
                     return;
                 var so = __instance.GetComponent<SaveableObject>();
                 if (so == null) return;
-                if (so.sceneIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex ||
+                if (DynamicBoatCloneManager.IsClonedSceneIndex(so.sceneIndex) ||
                     DynamicBoatCloneManager.IsHiddenStoredVanillaBoat(so.sceneIndex) ||
                     (__instance.isHouse && HouseOwnershipSync.IsAnyCrewOwned(so.sceneIndex)))
                 {

@@ -604,13 +604,17 @@ internal static partial class Program
                 host.OnPeerDisconnected(actorSid, "releaser left before validation ended");
             else if (scenario == 1)
             {
-                // Both parties remain, but the original topology is gone.
+                // Unrelated member departure keeps the current route; a real route move invalidates the original topology.
                 host.OnPeerDisconnected(companionSid, "crew companion left");
                 if (!early) Pose(false, 0, 300);
+                Assert(host.Clusterer.CurrentBubbles.Values.Single().BubbleEpoch == initialEpoch &&
+                    host.SessionsByIdInternal[observerSid].Routing.IsBubbleLeader,
+                    "unrelated member departure keeps the observer's authority epoch");
+                ForceSameLeaderNewRoute(host, host.SessionsByIdInternal[observerSid]);
                 Assert(host.Clusterer.CurrentBubbles.Values.Single().BubbleEpoch != initialEpoch &&
                     host.SessionsByIdInternal[observerSid].Routing.IsBubbleLeader &&
                     (host.Database.Items[itemId].LocalPos - center).sqrMagnitude < 0.1f,
-                    "both players and a valid loose pose persist through the unrelated member departure");
+                    "both players and a valid loose pose persist through a real route turnover");
             }
             else
             {

@@ -33,6 +33,16 @@ namespace SailwindCoop.Sync
 
         private readonly List<PendingShipyardProjection> _shipyardProjection = new List<PendingShipyardProjection>();
 
+        internal static bool HasPendingPaidShipyardProjection(ushort boat)
+        {
+            var sync = Instance;
+            if (sync == null || sync._shipyardProjection.Count == 0) return false;
+            for (int i = 0; i < sync._shipyardProjection.Count; i++)
+                if (sync._shipyardProjection[i].Reply.Boat == boat && sync._shipyardProjection[i].Authority.HasValue)
+                    return true;
+            return false;
+        }
+
         internal void RequestAtomicShipyard(Shipyard editor, DedicatedClientSession dedicated)
         {
             void Notice(string why) => DedicatedBoatAccess.ShowRefitNotice(true, why);

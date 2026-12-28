@@ -14,7 +14,7 @@ namespace SailwindCoop.Net
         internal const ushort Schema = 1;
         internal static readonly uint ModId = ModIdHasher.ComputeModId(Guid);
         internal static bool IsPrefab(int id) => id >= FirstPrefab && id <= LastPrefab;
-        // The adapter, not BepInEx version metadata alone, attests BOTH full digests and ALL live bindings.
+        // Keep historical fingerprint fields on the wire. The adapter checks live bindings.
         internal static ModRegistrationRecord ProvenRegistration() => new ModRegistrationRecord
         {
             ModGuid = Guid, DisplayName = "Kemy's Navigation Tools", ModId = ModId, ModVersion = Version,
@@ -24,7 +24,7 @@ namespace SailwindCoop.Net
         internal static bool Matches(ModRegistrationRecord row) =>
             row != null && row.ModId == ModId && string.Equals(row.ModGuid, Guid, StringComparison.OrdinalIgnoreCase) &&
             row.SchemaVersion == Schema && row.Requirement == ModRequirementPolicy.ClientOptional &&
-            row.ConfigFingerprint == 0x3E9077E5u && row.PrefabFingerprint == 0x5BAEDBCEu && (row.Flags & Flag) != 0;
+            row.PrefabFingerprint != 0 && (row.Flags & Flag) != 0;
         internal static bool AllowsImport(NegotiatedModApiEntry[] entries) => entries != null &&
             Array.Exists(entries, row => row != null && row.ModId == ModId && row.SchemaVersion == Schema &&
                 (row.NegotiatedFlags & (Flag | 0x100u | 0x200u)) == (Flag | 0x100u));

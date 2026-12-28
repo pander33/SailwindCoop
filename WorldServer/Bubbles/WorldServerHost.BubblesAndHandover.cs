@@ -97,6 +97,70 @@ namespace SailwindCoop.WorldServer
             ApplyFinalCharacterState(session, snapshot, departing: true);
         }
 
+        internal const long ShipyardPreviewLeaseMs = 5000L;
+
+        private bool TryHandleShipyardPreviewEnvelope(WorldClientSession session, byte channel, DeliveryMethod method,
+            ArraySegment<byte> payload)
+        {
+            if (!ShipyardPreviewWire.IsEnvelope(payload)) return false;
+            if (channel != PeerExt.InteractiveChannel || method != DeliveryMethod.ReliableOrdered ||
+                session.Stage != PeerJoinStage.Playing || (RequiresScopedAuthorityV1 && !session.ScopedGrantSent) ||
+                payload.Count > ShipyardPreviewWire.MaxEnvelopeWireBytes)
+            {
+                RejectedByDirectionGateCount++;
+                return true;
+            }
+            var reader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+            if (!(Protocol.ReadBody(MsgType.BubbleControlEnvelope, reader) is BubbleControlEnvelopeMsg env) ||
+                !reader.EndOfData || !ShipyardPreviewWire.TryRead(env, out var frame))
+            {
+                RejectedByDirectionGateCount++;
+                return true;
+            }
+            if (frame.BoatIndex == 0)
+            {
+                if (session.ShipyardPreviewBubbleId != session.Routing.BubbleId ||
+                    (frame.BubbleId == session.Routing.BubbleId && frame.BubbleEpoch >= session.ShipyardPreviewBubbleEpoch))
+                    session.ClearShipyardPreview();
+                return true;
+            }
+            if (frame.BubbleId != session.Routing.BubbleId || frame.BubbleEpoch != session.Routing.BubbleEpoch ||
+                !Clusterer.CurrentBubbles.TryGetValue(frame.BubbleId, out ActiveBubble bubble) ||
+                bubble.BubbleEpoch != frame.BubbleEpoch ||
+                !bubble.MemberNetIds.Contains(session.NetId) ||
+                !bubble.SimulatedBoatIndices.Contains(frame.BoatIndex) ||
+                !Database.TryGetVesselByBoatIndex(frame.BoatIndex, out VesselRecord vr) ||
+                vr == null || vr.IsStored)
+                return true;
+            if (!Config.IsSingleCrewMode && vr.OwnerCrewId != Guid.Empty &&
+                (!Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr) || pr == null ||
+                 vr.OwnerCrewId != pr.CrewId || !vr.AllowsControls(session.PlayerId)))
+                return true;
+
+            session.ShipyardPreviewBoatIndex = frame.BoatIndex;
+            session.ShipyardPreviewBubbleId = frame.BubbleId;
+            session.ShipyardPreviewBubbleEpoch = frame.BubbleEpoch;
+            session.ShipyardPreviewExpiresAtMs = CurrentLogicMs() + ShipyardPreviewLeaseMs;
+            return true;
+        }
+
+        private bool HasActiveShipyardPreview(WorldClientSession session, ActiveBubble bubble, long nowMs, out ushort boatIndex)
+        {
+            boatIndex = 0;
+            if (session == null || session.ShipyardPreviewBoatIndex == 0)
+                return false;
+            if (bubble == null || session.Stage != PeerJoinStage.Playing ||
+                nowMs > session.ShipyardPreviewExpiresAtMs ||
+                session.ShipyardPreviewBubbleId != bubble.BubbleId ||
+                !bubble.SimulatedBoatIndices.Contains(session.ShipyardPreviewBoatIndex))
+            {
+                session.ClearShipyardPreview();
+                return false;
+            }
+            boatIndex = session.ShipyardPreviewBoatIndex;
+            return true;
+        }
+
         private void HandleBubbleCheckpoint(WorldClientSession session, BubbleCheckpointMsg cp)
         {
             if (session.Stage != PeerJoinStage.Playing ||
@@ -529,10 +593,31 @@ namespace SailwindCoop.WorldServer
                      destination.Generation != s.PendingTeleportGeneration))
                     AbortVesselJoin(s);
                 s.LeaderLink.ReadTransport(nowMs, s.PingMs, out float p95, out s.JitterMs, out s.LossRate);
-                bool expectsCheckpoint = s.Stage == PeerJoinStage.Playing &&
-                    Clusterer.CurrentBubbles.TryGetValue(s.Routing.BubbleId, out ActiveBubble active) &&
-                    active.LeaderNetId == s.NetId && active.SimulatedBoatIndices.Count > 0;
-                s.DegradedHost = s.LeaderLink.IsDegraded(nowMs, IsPaused, expectsCheckpoint,
+                ActiveBubble active = null;
+                ushort previewBoat = 0;
+                bool hasActiveBubble = s.Stage == PeerJoinStage.Playing &&
+                    Clusterer.CurrentBubbles.TryGetValue(s.Routing.BubbleId, out active);
+                bool inShipyardPreview = HasActiveShipyardPreview(s, hasActiveBubble ? active : null, nowMs, out previewBoat);
+                bool expectsCheckpoint = false;
+                bool suspendedByShipyard = false;
+                if (hasActiveBubble && active.LeaderNetId == s.NetId && active.SimulatedBoatIndices.Count > 0)
+                {
+                    for (int bi = 0; bi < active.SimulatedBoatIndices.Count; bi++)
+                    {
+                        ushort boatIdx = active.SimulatedBoatIndices[bi];
+                        if (inShipyardPreview && boatIdx == previewBoat)
+                        {
+                            suspendedByShipyard = true;
+                            continue;
+                        }
+                        if (Handovers.HasActiveHandover(boatIdx)) continue;
+                        expectsCheckpoint = true;
+                        break;
+                    }
+                    if (!expectsCheckpoint && suspendedByShipyard)
+                        s.LeaderLink.NoteCheckpointSuspended(active.BubbleId, active.BubbleEpoch, nowMs);
+                }
+                s.DegradedHost = s.LeaderLink.IsDegraded(nowMs, IsPaused, expectsCheckpoint || suspendedByShipyard,
                     s.Routing.BubbleId, s.Routing.BubbleEpoch);
                 playerInputs.Add(new ClusterPlayerInput
                 {
@@ -554,6 +639,7 @@ namespace SailwindCoop.WorldServer
                         s.AwaitingPanelLanding,
                     DegradedHost = s.DegradedHost,
                     SettlingAfterJoin = s.Stage == PeerJoinStage.Playing && s.JoinedPlayingAtMs != 0 && (nowMs - s.JoinedPlayingAtMs) < 5000L,
+                    InShipyardPreview = inShipyardPreview,
                 });
             }
 
@@ -717,6 +803,10 @@ namespace SailwindCoop.WorldServer
                     uint netId = bubble.MemberNetIds[m];
                     if (_sessionsByNetId.TryGetValue(netId, out WorldClientSession sess))
                     {
+                        if (sess.ShipyardPreviewBoatIndex != 0 &&
+                            (sess.ShipyardPreviewBubbleId != bubble.BubbleId ||
+                             !bubble.SimulatedBoatIndices.Contains(sess.ShipyardPreviewBoatIndex)))
+                            sess.ClearShipyardPreview();
                         sess.Routing.BubbleId = bubble.BubbleId;
                         sess.Routing.BubbleEpoch = bubble.BubbleEpoch;
                         RefreshScopedAtomicIntentRoute(sess);
@@ -767,7 +857,7 @@ namespace SailwindCoop.WorldServer
                     if (!_sessionsByNetId.TryGetValue(netId, out WorldClientSession sess)) continue;
                     if (NativeLampSocketRuntime && sess.Stage == PeerJoinStage.WaitingCatchUpAck &&
                         sess.ScopedFence is ScopedJoinFence joinFence &&
-                        (joinFence.Bubble != tr.BubbleId || joinFence.Epoch != tr.BubbleEpoch))
+                        !ScopedFenceRouteUnchanged(sess, joinFence))
                     {
                         // The client may never acknowledge the replaced native cut.
                         // Reopen the subscription rather than waiting for that ACK.
@@ -782,9 +872,8 @@ namespace SailwindCoop.WorldServer
                         for (int sb = 0; sb < tr.SimulatedBoatIndices.Length; sb++)
                         {
                             ushort boatIdx = tr.SimulatedBoatIndices[sb];
-                            if (boatIdx < WorldDatabase.FirstClonedBoatIndex) continue;
                             if (sentBubbleColdWake && coldSentSet.Contains(boatIdx)) continue;
-                            if (Database.TryGetVesselByBoatIndex(boatIdx, out VesselRecord vr))
+                            if (Database.TryGetVesselByBoatIndex(boatIdx, out VesselRecord vr) && vr.IsDynamicClone)
                                 (missingClones ?? (missingClones = new List<VesselManifestDto>())).Add(BuildVesselManifest(vr));
                         }
                         if (missingClones != null && missingClones.Count > 0)
@@ -831,7 +920,8 @@ namespace SailwindCoop.WorldServer
                     else
                         _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, assign);
 
-                    if (sess.Stage == PeerJoinStage.Playing && NativeLampSocketRuntime)
+                    if (sess.Stage == PeerJoinStage.Playing && NativeLampSocketRuntime &&
+                        NeedsNativeLampBaselineForTransition(sess, tr.BubbleId, tr.BubbleEpoch, CurrentBoatSetRevision(tr.BubbleId)))
                         SendNativeLampBaseline(sess, tr.BubbleId, tr.BubbleEpoch);
 
                     if (sess.Stage == PeerJoinStage.Playing &&
@@ -1290,7 +1380,8 @@ namespace SailwindCoop.WorldServer
                         }
                     }
 
-                    SendCrestVisualIfCompatible(sess, bubble, currentWaveSrcBubbleId, logicNowMs, state);
+                    SendCrestVisualIfCompatible(sess, bubble, currentWaveSrcBubbleId, logicNowMs, state,
+                        forceReemit: bubbleHadTransition || becameLeader);
 
                     state.SentBoats.Clear();
                     foreach (ushort boatIdx in activePrewarmSet)

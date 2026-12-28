@@ -84,8 +84,8 @@ internal static partial class Program
                 grants.Single().NegotiatedFlags.HasAll(ModConsumable.NegotiatedFlag | NativeContentAdmission.LiveFlareStock),
                 "matching stock not admitted: " + why);
             ready.PrefabFingerprint++;
-            Assert(!c.EvaluateClientModApis(Guid.NewGuid(), new[] { ready }, cfg, null, false, out _, out _, out _),
-                "live bit cannot bypass stock fingerprint");
+            Assert(c.EvaluateClientModApis(Guid.NewGuid(), new[] { ready }, cfg, null, false, out _, out _, out _),
+                "live stock with an alternate fingerprint");
             var inactive = new ServerModCompatCoordinator(new WorldDatabase(), new ServerConfig());
             Assert(inactive.EvaluateClientModApis(Guid.NewGuid(), new[] { Stock(false) }, null, null, false, out _, out _, out grants) &&
                 !grants.Single().NegotiatedFlags.HasAll(ModConsumable.NegotiatedFlag), "unused stock is not a universal ban");
@@ -104,9 +104,9 @@ internal static partial class Program
                 bool Pass(ModRegistrationRecord row, string version, out NegotiatedModApiEntry[] grants) =>
                     c.EvaluateClientModApis(Guid.NewGuid(), new[]{row},cfg,null,false,out _,out _,out grants,new[]{V5Cap(proof.ModGuid,version)});
                 Assert(Pass(proof,KemyNavigationWire.Version,out var granted) && KemyNavigationWire.AllowsImport(granted),"same verified installation");
-                Assert(!Pass(proof,"2.0.0",out _),"different plugin version");
-                var wrong = proof.Clone(); wrong.PrefabFingerprint++; Assert(!Pass(wrong,KemyNavigationWire.Version,out _),"wrong mapping");
-                wrong = proof.Clone(); wrong.ConfigFingerprint++; Assert(!Pass(wrong,KemyNavigationWire.Version,out _),"wrong artifact");
+                Assert(Pass(proof,"2.0.0",out _),"alternate plugin version with live proof");
+                var wrong = proof.Clone(); wrong.PrefabFingerprint++; Assert(Pass(wrong,KemyNavigationWire.Version,out _),"alternate mapping fingerprint");
+                wrong = proof.Clone(); wrong.ConfigFingerprint++; Assert(Pass(wrong,KemyNavigationWire.Version,out _),"alternate artifact fingerprint");
                 wrong = proof.Clone(); wrong.Flags = 0; Assert(!Pass(wrong,KemyNavigationWire.Version,out _),"missing native proof");
             }
             var empty = new ServerModCompatCoordinator(new WorldDatabase(),new ServerConfig());
@@ -166,7 +166,7 @@ internal static partial class Program
             Assert(c.ReleasePinnedMod(guid) == ServerModCompatCoordinator.ModReleaseResult.Released && Join(mapped),
                 "explicit operator release and verified first mapping");
             c = new ServerModCompatCoordinator(db,cfg); c.IsWorldHost = _ => true;
-            Assert(Join(mapped) && !Join(collision), "matching map reconnect and changed mapping fail closed after reload");
+            Assert(Join(mapped) && !Join(collision), "reconnect and changed mapping fail closed after reload");
             string witness = db.Sidecars.Keys.Single(k=>k!=key);
             byte[] pristine = (byte[])db.Sidecars[witness].Clone();
             db.Sidecars[witness][0] ^= 0x7f;

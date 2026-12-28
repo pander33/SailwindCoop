@@ -30,6 +30,8 @@ namespace SailwindCoop.Sync
 
         public static void PruneClonesNotInManifests(ICollection<int> keepClonedSceneIndices, bool notifyNetwork = false)
         {
+            if (ExpectedClones.RemoveWhere(i => keepClonedSceneIndices == null || !keepClonedSceneIndices.Contains(i)) > 0)
+                BoatLocator.Invalidate();
             if (_clones.Count == 0)
                 return;
 
@@ -71,7 +73,7 @@ namespace SailwindCoop.Sync
                 for (int i = 0; i < vessels.Count; i++)
                 {
                     VesselRecord vr = vessels[i];
-                    if (vr != null && vr.BoatIndex >= FirstClonedSceneIndex && vr.PrefabIndex > 0)
+                    if (vr != null && vr.IsDynamicClone && vr.PrefabIndex > 0)
                         keepIndices.Add(vr.BoatIndex);
                 }
             }
@@ -83,7 +85,7 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < vessels.Count; i++)
             {
                 VesselRecord vr = vessels[i];
-                if (vr == null || vr.BoatIndex < FirstClonedSceneIndex || vr.PrefabIndex <= 0)
+                if (vr == null || !vr.IsDynamicClone || vr.PrefabIndex <= 0)
                     continue;
 
                 EnsureVesselFromManifest(BuildManifestFromRecord(vr), forcePoseUpdate: true, forceAppearanceReconcile: true);
@@ -140,7 +142,7 @@ namespace SailwindCoop.Sync
                 for (int i = 0; i < vessels.Count; i++)
                 {
                     VesselRecord vr = vessels[i];
-                    if (vr == null || vr.BoatIndex <= 0 || vr.BoatIndex >= FirstClonedSceneIndex)
+                    if (vr == null || vr.BoatIndex <= 0 || vr.IsDynamicClone)
                         continue;
                     vanillaMap[vr.BoatIndex] = vr;
                 }
@@ -152,7 +154,7 @@ namespace SailwindCoop.Sync
             for (int sceneIdx = 1; sceneIdx < limit; sceneIdx++)
             {
                 SaveableObject so = objs[sceneIdx];
-                if (so == null) continue;
+                if (so == null || IsClonedSceneIndex(sceneIdx) || IsExpectedClone(sceneIdx)) continue;
                 PurchasableBoat pb = so.GetComponent<PurchasableBoat>();
                 if (pb == null || pb.isHouse) continue;
 
@@ -230,10 +232,10 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < plan.Removed.Count; i++)
             {
                 ushort idx = plan.Removed[i];
-                if (idx >= FirstClonedSceneIndex)
+                if (IsExpectedClone(idx) || IsClonedSceneIndex(idx))
                 {
-                    if (!RemoveClone(idx, notifyNetwork: false) && SaveLoadManager.instance.GetObject(idx) != null)
-                        throw new InvalidOperationException("Failed to remove clone " + idx);
+                    RemoveClone(idx, notifyNetwork: false);
+                    ExpectClone(idx, false);
                     continue;
                 }
                 SaveableObject so = objs != null && idx < objs.Length ? objs[idx] : null;
@@ -266,7 +268,12 @@ namespace SailwindCoop.Sync
             {
                 ushort idx = plan.Moved[i];
                 VesselRecord vr = byBoatIndex[idx];
-                SaveableObject so = SaveLoadManager.instance.GetObject(idx);
+                SaveableObject so = RegisteredObject(idx);
+                if (vr.IsDynamicClone && !OwnsRoot(idx, so))
+                {
+                    EnsureVesselFromManifest(BuildManifestFromRecord(vr), forcePoseUpdate: true);
+                    continue;
+                }
                 if (so == null) throw new InvalidOperationException("Missing moved boat " + idx);
                 ApplyVesselPoseAndAnchor(so, vr.RealPos, vr.Rot, resetAnchorTransform: !vr.AnchorSet);
             }
@@ -297,11 +304,17 @@ namespace SailwindCoop.Sync
             {
                 ushort idx = indices[i];
                 VesselRecord vr = byBoatIndex[idx];
-                if (idx >= FirstClonedSceneIndex)
+                if (vr.IsDynamicClone)
                 {
                     if (vr.PrefabIndex <= 0 ||
                         !EnsureVesselFromManifest(BuildManifestFromRecord(vr), forcePoseUpdate: true, forceAppearanceReconcile: true))
+                    {
+                        // Only an occupied slot is deferred: a reload cannot free it. Any other
+                        // failure must still fall back to a full reload.
+                        SaveableObject occupant = RegisteredObject(idx);
+                        if (occupant != null && !OwnsRoot(idx, occupant)) continue;
                         throw new InvalidOperationException("Failed to create refresh clone " + idx);
+                    }
                     SaveableObject cloneSo = SaveLoadManager.instance.GetObject(idx);
                     if (cloneSo == null) throw new InvalidOperationException("Missing refresh clone " + idx);
                     BoatCloneMooringAnchorBinder.ReconcileVesselInPlace(idx, cloneSo, vr);
@@ -464,14 +477,18 @@ namespace SailwindCoop.Sync
             if (dropHeld) DropHeldItemsForVessel(body, walkCol, forceDisembarkAll, notifyNetwork);
 
             Transform worldParent = Refs.shiftingWorld;
+            bool resetAudioMixers = false;
             if (body != null || walkCol != null)
             {
+                WindSoundPatches.ReleaseWinchAudioUnder(body);
+                WindSoundPatches.ReleaseWinchAudioUnder(walkCol);
                 EvacuateItemsUnderTransform(body, worldParent);
                 EvacuateItemsUnderTransform(walkCol, worldParent);
                 if (GameState.inBed != null && (IsUnderTransform(GameState.inBed, body) || IsUnderTransform(GameState.inBed, walkCol)))
                 {
                     GameState.inBed = null;
                     GameState.sleeping = false;
+                    resetAudioMixers = true;
                 }
                 if (body != null)
                 {
@@ -483,6 +500,7 @@ namespace SailwindCoop.Sync
             {
                 GameState.inBed = null;
                 GameState.sleeping = false;
+                resetAudioMixers = true;
             }
 
             CharacterController cc = Refs.charController != null
@@ -522,6 +540,11 @@ namespace SailwindCoop.Sync
                     }
                     PlayerEmbarkGuard.SyncAfterScriptedDisembark(emb);
                     GameState.currentBoat = null;
+                    if (GameState.indoors)
+                    {
+                        GameState.indoors = false;
+                        resetAudioMixers = true;
+                    }
                     if (obsTr != null && obsTr.parent != worldParent)
                         obsTr.SetParent(worldParent, true);
                     if (ccTr != null && ccTr.parent != worldParent)
@@ -553,6 +576,9 @@ namespace SailwindCoop.Sync
                 // references pointing at the removed vessel without disembarking them.
                 PlayerEmbarkGuard.OnVesselRemoved(emb, body, walkCol);
             }
+
+            if (resetAudioMixers)
+                WindSoundPatches.ResetAudioMixersIfIdle();
         }
 
         private static void EvacuateItemsUnderTransform(Transform root, Transform worldParent)
@@ -613,10 +639,11 @@ namespace SailwindCoop.Sync
 
             if (currentObjects != null)
             {
-                for (int i = 0; i < entry.RegisteredIndices.Count; i++)
+                foreach (var registration in entry.Registered)
                 {
-                    int idx = entry.RegisteredIndices[i];
-                    if (idx >= FirstClonedSceneIndex && idx < currentObjects.Length)
+                    int idx = registration.Key;
+                    if (idx >= BoatSlots.LegacyStart && idx < currentObjects.Length &&
+                        ReferenceEquals(currentObjects[idx], registration.Value))
                         currentObjects[idx] = null;
                 }
             }
@@ -708,6 +735,9 @@ namespace SailwindCoop.Sync
         public static void ClearAllClones()
         {
             RestoreAllHiddenStoredVanillaVessels();
+            ExpectedClones.Clear();
+            ReportedConflicts.Clear();
+            BoatLocator.Invalidate();
             if (_clones.Count == 0)
                 return;
 

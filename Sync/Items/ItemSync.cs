@@ -328,6 +328,7 @@ namespace SailwindCoop.Sync
 
         private uint _nextRequest;
         private readonly HashSet<int> _tombstones = new HashSet<int>();
+        private readonly HashSet<int> _givenItems = new HashSet<int>();
         private readonly ItemMembership<ShipItem> _crateMembership = new ItemMembership<ShipItem>();
         private readonly ItemMembership<ShipItem> _cargoMembership = new ItemMembership<ShipItem>();
         private readonly Dictionary<int, ItemStateMsg> _pendingStates = new Dictionary<int, ItemStateMsg>();
@@ -1112,6 +1113,7 @@ namespace SailwindCoop.Sync
             ClearDeferredBootstrapSpawns();
             _restoringItems.Clear();
             _tombstones.Clear();
+            _givenItems.Clear();
             ClearAuthoritativeCargoAge();
             _hostIds.Clear();
             _pendingSpawns.Clear();
@@ -3399,6 +3401,7 @@ namespace SailwindCoop.Sync
             ClearDeferredBootstrapSpawns();
             _restoringItems.Clear();
             _tombstones.Clear();
+            _givenItems.Clear();
             ClearAuthoritativeCargoAge();
             _pendingStates.Clear();
             _lastOriginOffset = Vector3.zero;
