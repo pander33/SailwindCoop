@@ -733,10 +733,11 @@ namespace ProtocolSmoke
             var failures = new List<string>();
             NativeWaterProjectionTests.Run(failures);
             DeckChartEditRetryTests.Run(failures);
+            ItemTemplateWireTests.Run(failures);
             NativeShelfCheckoutWireTests.Run(failures);
             TestWalletTradeWire(failures);
             int wireVersion = Protocol.Version;
-            if (wireVersion != 154) failures.Add("the WorldServer protocol is 154");
+            if (wireVersion != 155) failures.Add("the WorldServer protocol is 155");
             TestDeckFenceAndAnchorWire(failures);
             TestLegacyCharacterWire(failures);
             TestAdminQuarantineProjection(failures);
@@ -983,6 +984,13 @@ namespace ProtocolSmoke
                 failures.Add("Legacy SpawnObject corrupts the optional freight identity.");
             if (legacyDecoded?.NativeConsumeRevision != 0)
                 failures.Add("SpawnObject leaked client-only consumption metadata.");
+            freightSpawn.Given = true;
+            var givenSpawn = Protocol.Write(freightSpawn);
+            var givenDecoded = Protocol.ReadBody(MsgType.SpawnObject, new NetDataReader(givenSpawn.Data, 1, givenSpawn.Length)) as SpawnObjectMsg;
+            if (legacyDecoded == null || legacyDecoded.Given || givenDecoded == null || !givenDecoded.Given || givenSpawn.Length != legacyFreight.Length)
+                failures.Add("SpawnObject lost the mark of a given item.");
+            else populated++;
+            freightSpawn.Given = false;
             freightSpawn.FreightId = new Guid("32d9d930-c996-4f8e-b47d-78839979e130");
             var managedFreight = Protocol.Write(freightSpawn);
             var managedDecoded = Protocol.ReadBody(MsgType.SpawnObject,

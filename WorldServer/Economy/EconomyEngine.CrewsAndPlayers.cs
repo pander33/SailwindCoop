@@ -1660,6 +1660,9 @@ namespace SailwindCoop.WorldServer
                 case CrewMutationSubOp.AdminPlayerEvacuate:
                     ApplyAdminPlayerEvacuate(br);
                     break;
+                case CrewMutationSubOp.AdminWallet:
+                    ApplyAdminWallet(br);
+                    break;
                 case CrewMutationSubOp.AdminPlayerPurge:
                     ApplyAdminPlayerPurge(br);
                     break;

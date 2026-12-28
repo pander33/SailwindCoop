@@ -26,7 +26,9 @@ namespace SailwindCoop.WorldServer
         // slots (Runtime/NativeGameplayAssets.v1.txt); the transfer-only 1.0.3
         // table and the economic labels are not used to authorize creation.
         internal static AdminSpawnCatalogEntry[] Build(ItemCatalogService labels, WorldDatabase db,
-            WorldContentCatalog content, bool nativeCaulk, bool nativeCharts, Func<uint,bool> admitted = null, bool nativeMeals = false, ModRegistrationRecord flarePin = null, bool flaresLive = false, bool flaresInstalled = false, bool kemyInstalled = false)
+            WorldContentCatalog content, bool nativeCaulk, bool nativeCharts, Func<uint,bool> admitted = null, bool nativeMeals = false, ModRegistrationRecord flarePin = null, bool flaresLive = false, bool flaresInstalled = false, bool kemyInstalled = false,
+            IReadOnlyDictionary<int, ItemTemplate> vanilla = null,
+            IReadOnlyList<KeyValuePair<ItemTemplate, string>> reported = null)
         {
             var rows = new List<AdminSpawnCatalogEntry>();
             bool vanillaSource = string.IsNullOrEmpty(labels.OverrideDigestHex);
@@ -53,6 +55,7 @@ namespace SailwindCoop.WorldServer
                     Native("vanilla:empty-bottle-"+id,"Empty native bottle "+id,id,"drink","native-domain:meals",nativeMeals,0f,0f,
                         id==59?"Directory slot 59 aliases saved prefab 56; this identity is read-only.":null);
             }
+            if (vanilla != null) AddVanillaItems(rows, vanilla, content, vanillaSource, nativeMeals);
             var known = new HashSet<int>(rows.Select(e=>e.NativeId));
             foreach(int id in labels.GetKnownPrefabIndices().OrderBy(i=>i))
             {
@@ -111,10 +114,74 @@ namespace SailwindCoop.WorldServer
                         NativeId=id,Kind=AdminSpawnKind.Unsupported,
                         BlockedReason="Exact native map is not an initial-state factory; adapter not yet qualified."
                     });
+            if (reported != null) AddReportedItems(rows, reported, content, vanillaSource);
             rows.Add(new AdminSpawnCatalogEntry { Key="unsupported:scene", Label="Scenery, NPCs and static port objects",
                 Category="scene", Provider="native scene", Version="", Proof="", NativeId=-1, Kind=AdminSpawnKind.Unsupported,
                 BlockedReason="No canonical persistent creation lifecycle; inspection only." });
             return rows.OrderBy(r=>r.Key,StringComparer.Ordinal).ToArray();
+        }
+        // Everything the unmodified game has. The rows above keep their keys and conditions and only get real names.
+        // Provider "game" keeps these rows apart: the object editor expects at most one "vanilla" row for a prefab.
+        private static void AddVanillaItems(List<AdminSpawnCatalogEntry> rows, IReadOnlyDictionary<int, ItemTemplate> vanilla,
+            WorldContentCatalog content, bool vanillaSource, bool nativeMeals)
+        {
+            string proof = "vanilla107:" + VanillaItemCatalog.AssemblyHash.Substring(0, 16);
+            var named = new HashSet<int>();
+            foreach (var row in rows)
+            {
+                if (!vanilla.TryGetValue(row.NativeId, out var item)) continue;
+                named.Add(row.NativeId);
+                string name = ShortText(item.Name, 120);
+                row.Label = NativeConsumptionRules.IsBottle(row.NativeId) ? "Empty native bottle (" + name + ")" : name;
+                row.Category = item.Category;
+                row.Footprint = item.Footprint;
+            }
+            foreach (var item in vanilla.Values.OrderBy(i => i.Prefab))
+            {
+                bool bottle = NativeConsumptionRules.IsBottle(item.Prefab);
+                if (named.Contains(item.Prefab) && !(bottle && item.Health > 0f)) continue;
+                rows.Add(new AdminSpawnCatalogEntry
+                {
+                    Key = (bottle ? "vanilla:full-bottle-" : "vanilla:item-") + item.Prefab, Label = ShortText(item.Name, 120),
+                    Category = item.Category, NativeId = item.Prefab, Kind = AdminSpawnKind.Item, Provider = "game",
+                    Version = "1.0.7", Proof = proof, Health = item.Health, Amount = item.Amount, Footprint = item.Footprint,
+                    BlockedReason = !vanillaSource ? "Catalog override requires a qualified spawn adapter." :
+                        content != null && content.Prefabs.ContainsKey(item.Prefab) ? "Native slot has a different pinned provider." :
+                        item.SavedId != item.Prefab ? "The game saves this prefab as prefab " + item.SavedId + "." :
+                        item.HasExtras ? "Start state is not known." :
+                        bottle && !nativeMeals ? "Native template contract is not active for this world and peers." : ""
+                });
+            }
+        }
+        // Items the connected clients have and the unmodified game does not, or has with other values.
+        private static void AddReportedItems(List<AdminSpawnCatalogEntry> rows,
+            IReadOnlyList<KeyValuePair<ItemTemplate, string>> reported, WorldContentCatalog content, bool vanillaSource)
+        {
+            foreach (var pair in reported)
+            {
+                ItemTemplate item = pair.Key;
+                // The server's own catalogs and native rules know these slots better than a client's prefab.
+                if (content != null && content.Prefabs.ContainsKey(item.Prefab) || ModConsumable.IsPrefab(item.Prefab) ||
+                    rows.Any(r => r.NativeId == item.Prefab && r.Provider == "vanilla")) continue;
+                var row = rows.FirstOrDefault(r => r.NativeId == item.Prefab && (r.Provider == "game" || r.Provider == KemyNavigationWire.Guid));
+                if (row != null && row.Provider == "game" && !vanillaSource) continue;
+                if (row == null)
+                {
+                    rows.RemoveAll(r => r.NativeId == item.Prefab && r.Kind == AdminSpawnKind.Unsupported);
+                    row = new AdminSpawnCatalogEntry
+                    { Key = "mod:item-" + item.Prefab, Category = "mod", Provider = "reported", Version = "", NativeId = item.Prefab };
+                    rows.Add(row);
+                }
+                string name = ShortText(item.Name, 120);
+                row.Label = name.Length > 0 ? name : "Item " + item.Prefab;
+                row.Kind = AdminSpawnKind.Item;
+                row.Health = item.Health;
+                row.Amount = item.Amount;
+                row.Footprint = item.Footprint;
+                row.BlockedReason = pair.Value;
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                    row.Proof = "reported:" + IdentityCrypto.ToHex(sha.ComputeHash(ItemTemplateWire.RowBytes(item))).Substring(0, 32);
+            }
         }
         private static string ShortText(string value,int max)
         {

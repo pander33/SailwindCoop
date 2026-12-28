@@ -204,7 +204,8 @@ namespace SailwindCoop.WorldServer
                 string op = Field(req, "operationId");
                 if (!Guid.TryParseExact(op, "N", out _)) return AdminError("operation");
                 string prior = EconomyEngine.FindAdminReceipt(db, op);
-                if (prior != null) return new Row { ["applied"] = true, ["operationId"] = op };
+                if (prior != null || AdminSpawnLedger.TryGet(db, Guid.ParseExact(op, "N"), out _))
+                    return new Row { ["applied"] = true, ["operationId"] = op };
                 return AdminError("unknown");
             }
 

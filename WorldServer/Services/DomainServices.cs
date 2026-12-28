@@ -186,6 +186,12 @@ namespace SailwindCoop.WorldServer
                         message.SubType==AdminBodyFlightWire.ReleaseRequest&&ctx.Channel==PeerExt.InteractiveChannel))_host.AuthorizeBodyControl(ctx.Session,message);
                     return;
                 }
+                if (message.SubType == ItemTemplateWire.Subtype)
+                {
+                    if (ctx.Method == DeliveryMethod.ReliableOrdered && ctx.Channel == PeerExt.InteractiveChannel)
+                        _host.HandleItemTemplates(ctx.Session, message);
+                    return;
+                }
                 if (AdminWorkbenchWire.IsSubtype(message.SubType))
                 {
                     if (message.SubType == AdminWorkbenchWire.RequestSubtype && ctx.Method == DeliveryMethod.ReliableOrdered &&

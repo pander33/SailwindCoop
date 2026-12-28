@@ -4,7 +4,7 @@ All notable user-facing changes are documented in this file.
 
 ## [Unreleased]
 
-Target version **0.20.0**. Host a world from the game or join a Dedicated server. Use Sailwind **1.0.7** and matching client and server builds (protocol **154**). Update the server, host and all guests together. New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.
+Target version **0.20.0**. Host a world from the game or join a Dedicated server. Use Sailwind **1.0.7** and matching client and server builds (protocol **155**). Update the server, host and all guests together. New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.
 
 - Modded boats can use free native save slots through 9999, including 300–322. Extra embark hulls no longer overwrite the primary hull. New multiplayer clones start at 10000. Existing clones keep their saved slots, so avoid reusing those slots in older worlds.
 - **Host this game** saves and reloads the current solo game for co-op. **Save and stop** writes progress back to the original slot and keeps the previous save as a backup. **From Solo...** creates a separate copy.
@@ -13,6 +13,8 @@ Target version **0.20.0**. Host a world from the game or join a Dedicated server
 - House and ship purchases recheck the buyer's account and funds after server plugins run. Selling a ship from a plugin during the same sale no longer pays twice.
 - Shop payments identify the exact goods bought or sold. A sale no longer makes an unrelated item removal permanent after a crash.
 - Evacuating a connected player from the server panel sends that player to the chosen pier. Other crew members stay aboard.
+- **Server panel, player card:** pick a player to give or take money, give items, move them to a port or to the pier nearest to another player, send a message, or repair, pump out and recover their boat. Every item of the game that has a known start state can be given, and items of mods when everybody online has the same one. Needs the matching server panel.
+- The network protocol is now **155**: update the server, the host and all players together.
 - F8 checks for a deck under the last standing position before returning a swimmer to the boat.
 - **Postal Expansion 1.1.4–1.1.9:** the shared mail board, letters and special mail work again. Express mail and letters keep their kind for crewmates, so a crewmate can deliver a letter. Region filters no longer hide offers from others, and urgent, golden and express mail can be handed in at the port.
 - **Kemy's Furniture 1.8.1:** shared sinks, bilge pumps and shop displays work as in 1.8.0.

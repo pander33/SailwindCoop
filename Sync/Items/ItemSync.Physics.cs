@@ -339,7 +339,26 @@ namespace SailwindCoop.Sync
                 }
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[ItemSync] OnItemRigidbodyStart: " + e.Message); }
+            ReleaseGivenItem(proxy);
             PuppetStarted(proxy);
+        }
+
+        private static void ReleaseGivenItem(ItemRigidbody proxy)
+        {
+            var sync = Instance;
+            if (sync == null || sync._givenItems.Count == 0 || proxy == null) return;
+            try
+            {
+                var item = proxy.GetShipItem();
+                if (item == null) return;
+                int id = InstanceIdOf(item);
+                if (id <= 0 || !sync._givenItems.Remove(id)) return;
+                if (item.wallAttachment && item.held == null && !item.nailed && !proxy.inStove &&
+                    proxy.GetCurrentBox() == null && proxy.GetCurrentInventorySlot() == null &&
+                    CrateIdOf(item) == 0 && !IsHanging(item))
+                    SetProxyAttached(item, false);
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[ItemSync] ReleaseGivenItem: " + e.Message); }
         }
 
         internal static void PuppetStarted(ItemRigidbody proxy)

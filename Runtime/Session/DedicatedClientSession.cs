@@ -451,6 +451,7 @@ namespace SailwindCoop.Runtime
                 SendWorkbenchEnvelope(AdminBodyFlightWire.PeerHello())) _bodyPresentationTicket=JoinTicket;
             TickAdminWeather();
             TickAdminSupport();
+            TickItemTemplates();
             TickSteamInvite();
             TickNativeRescue();
             TickHandTransfer();
