@@ -341,6 +341,7 @@ namespace SailwindCoop.WorldServer
 
         private PoseResult UpdatePlayerPoseFromState(WorldClientSession session, PlayerStateMsg state)
         {
+            if (session.AdminDirectTeleportPending) return PoseResult.Rejected;
             if (session.AdminBodyFlight != null || AdminBodyFlightWire.Projected(state)) return BodyProjection(session,state);
             // The grant is reliable but poses can cross it in either direction.
             // Native rescue already checked its own sequence before dispatch.

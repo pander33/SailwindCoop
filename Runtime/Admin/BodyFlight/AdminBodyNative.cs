@@ -189,6 +189,42 @@ namespace SailwindCoop.Runtime
             }
             return false;
         }
+        // Reuse the native dry-shore recovery geometry for a separate, bounded
+        // direct-player teleport. Neither this probe nor the search moves a body.
+        internal bool TryFindDirectTeleportSurface(Vector3 targetReal,out Vector3 result)
+        {
+            result=default;
+            if(!SameBody||!CoordSpace.Ready)return false;
+            Vector3 local=CoordSpace.RealToLocal(targetReal);
+            foreach(var off in new[]{Vector3.right*2f,Vector3.left*2f,Vector3.forward*2f,Vector3.back*2f,
+                new Vector3(1.6f,0,1.6f),new Vector3(-1.6f,0,1.6f),new Vector3(1.6f,0,-1.6f),new Vector3(-1.6f,0,-1.6f)})
+            {
+                if(!TrySurface(local+off,out var safe,out _))continue;
+                Vector3 real=CoordSpace.LocalToReal(safe);
+                if(!Net.AdminPlayerTeleportWire.Bounded(targetReal,real))continue;
+                result=real;return true;
+            }
+            return false;
+        }
+        internal bool TryDirectTeleportFloor(Vector3 candidate,out float floorY)
+        {
+            floorY=0;if(!SameBody||!CoordSpace.Ready)return false;
+            Vector3 requested=CoordSpace.RealToLocal(candidate);
+            if(!TrySurface(requested,out var safe,out _)||(safe-requested).sqrMagnitude>.01f)return false;
+            var t=Body.transform;Vector3 scale=t.lossyScale;
+            float radius=Body.radius*scale.x,height=Mathf.Max(Body.height*scale.y,radius*2);
+            floorY=(safe+t.TransformVector(Body.center)-Vector3.up*(height*.5f)).y;
+            return !float.IsNaN(floorY)&&!float.IsInfinity(floorY);
+        }
+        internal bool TryPlaceDirectTeleport(Vector3 candidate)
+        {
+            if(!TryDirectTeleportFloor(candidate,out _))return false;
+            Body.transform.SetPositionAndRotation(CoordSpace.RealToLocal(candidate),Rotation);
+            Physics.SyncTransforms();
+            AdminBodyNative.ResetClimbMomentum(Climb,Motor);
+            return SameBody&&(CoordSpace.LocalToReal(Body.transform.position)-candidate).sqrMagnitude<=.01f;
+        }
+
         private static readonly Vector3[] Offsets={Vector3.zero,Vector3.right*.8f,Vector3.left*.8f,Vector3.forward*.8f,
             Vector3.back*.8f,Vector3.right*1.6f,Vector3.left*1.6f,Vector3.forward*1.6f,Vector3.back*1.6f,
             new Vector3(1,0,1),new Vector3(-1,0,1),new Vector3(1,0,-1),new Vector3(-1,0,-1)};

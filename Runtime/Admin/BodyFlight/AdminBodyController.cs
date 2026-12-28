@@ -46,7 +46,7 @@ namespace SailwindCoop.Runtime
         internal bool OwnsSecondary(CharacterController cc)=>cc!=null&&_anchor?.Body!=null&&
             AdminBodyRecoveryGate.NativeMoverOwned(Active,_anchor.Body.GetInstanceID(),cc.GetInstanceID());
         private bool NativeContext=>AdminBodyNative.Ready&&AdminObservationInputPatches.Ready&&SessionGateway.IsGameplayConnected()&&
-            _coop.PlayingCoop&&!_coop.AdminObservationInputBlocked&&GameState.playing&&!GameState.currentlyLoading&&GameState.loadingScenes==0&&
+            _coop.PlayingCoop&&!_coop.AdminObservationInputBlocked&&_coop.Dedicated?.DirectTeleportPoseBlocked!=true&&GameState.playing&&!GameState.currentlyLoading&&GameState.loadingScenes==0&&
             !GameState.recovering&&!GameState.sleeping&&GameState.inBed==null&&!GameState.inCursorMenu&&
             !_coop.WorldGameplayPaused&&!_coop.ModalOverlayOpen&&!_coop.MenuTypingText&&!_coop.HostThisGameTransitionVisible&&
             _coop.Knockdown?.Down!=true&&_coop.Sit?.Sitting!=true&&_coop.Teleport?.JoiningCrewVessel!=true&&

@@ -76,7 +76,7 @@ namespace SailwindCoop.WorldServer
 
         internal void HandleAdminSupportPeer(WorldClientSession s,WorldAdminEnvelopeMsg packet)
         {
-            if(!SupportPeer(s)||s.AdminBodyFlight!=null||!AdminSupportWire.TryRead(packet,out var frame)||frame.Text.Length!=0)return;
+            if(!SupportPeer(s)||s.AdminBodyFlight!=null||s.AdminDirectTeleportPending||!AdminSupportWire.TryRead(packet,out var frame)||frame.Text.Length!=0)return;
             long now=ClockMs;
             if(frame.Type==K.Help&&frame.Token==Guid.Empty){
                 if(now<s.NextAdminSupportControlAt)return;
@@ -128,6 +128,7 @@ namespace SailwindCoop.WorldServer
 
         private void RetireSupportPeer(WorldClientSession s)
         {
+            RetireAdminDirectTeleport(s);
             s.AdminSupportReady=s.AdminSupportHelp=false;
             _supportReturn.Remove(s);
             _supportInvites.Remove(s);
@@ -147,6 +148,7 @@ namespace SailwindCoop.WorldServer
 
         partial void RegisterAdminPlayerSupport(AdminWorkbenchRegistry registry)
         {
+            RegisterAdminDirectTeleport(registry);
             registry.AddRead("support.players",(s,r)=>SupportList(r,false),AdminWorkbenchRole.Operator);
             registry.AddRead("support.help",(s,r)=>SupportList(r,true),AdminWorkbenchRole.Operator);
             registry.AddWrite("support.notice",false,PrepareSupportNotice,ApplySupportNotice,receiptOnly:true);
@@ -250,9 +252,9 @@ namespace SailwindCoop.WorldServer
             return new AdminWorkbenchReply(AdminWorkbenchCode.Applied,"Sent by server; reading not confirmed.");
         }
 
-        private bool SupportShore(WorldClientSession s)
+        private bool SupportShore(WorldClientSession s,bool allowDirectPending=false)
         {
-            return SupportPeer(s)&&s.AdminBodyFlight==null&&!s.IsRelocating&&!IsPaused&&s.PendingTeleportGuardUntilMs<=CurrentLogicMs()&&
+            return SupportPeer(s)&&(allowDirectPending||!s.AdminDirectTeleportPending)&&s.AdminBodyFlight==null&&!s.IsRelocating&&!IsPaused&&s.PendingTeleportGuardUntilMs<=CurrentLogicMs()&&
                 s.NativeRescue?.HoldingWallet!=true&&s.NativeRescue?.WaitingForShore!=true&&s.AboardBoatIndex==0&&
                 s.BeltWithdrawal==null&&s.PendingWalletDeltas.Count==0&&!s.DrainingWallet&&s.PendingCaulkOperation==0&&
                 s.StagedLeaderFreightHand.Item==0&&(s.PreparedNativeShelfQuote==null||s.PreparedNativeShelfQuote.ExpiresAtLogicMs<CurrentLogicMs())&&

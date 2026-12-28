@@ -29,6 +29,7 @@ namespace SailwindCoop.Runtime
             ResetAdminWeather();
             _workbench?.Reset();
             ResetAdminSupport();
+            ResetAdminDirectTeleport();
         }
 
         internal bool SendWorkbenchEnvelope(WorldAdminEnvelopeMsg msg)

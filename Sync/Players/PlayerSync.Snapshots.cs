@@ -13,7 +13,7 @@ namespace SailwindCoop.Sync
         {
             var ded = CoopBehaviour.Instance?.Dedicated;
             if (!CanSendLocalPose(ded)) return;
-            if (GameState.currentlyLoading || CoopBehaviour.Instance?.Teleport?.JoiningCrewVessel == true ||
+            if (ded.DirectTeleportPoseBlocked || GameState.currentlyLoading || CoopBehaviour.Instance?.Teleport?.JoiningCrewVessel == true ||
                 (ded.SupportsNativeRescueV2 && (!GameState.playing || ded.HoldsNativeRescueWallet)))
             {
                 _poseSender.Suspend();
