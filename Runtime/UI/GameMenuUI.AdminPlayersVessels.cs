@@ -93,6 +93,16 @@ namespace SailwindCoop.Runtime
                 RunId=phase==AdminWorkbenchPhase.Status?submitted.Run:grant.RunId,
                 OperationId=phase==AdminWorkbenchPhase.Query?Guid.Empty:phase==AdminWorkbenchPhase.Status?submitted.Operation:_rosterOperation,
                 PreviewId=phase==AdminWorkbenchPhase.Apply?_rosterPreviewId:Guid.Empty};
+            if(phase==AdminWorkbenchPhase.Apply&&action==AdminPlayerMoveWire.Action)
+            {
+                // The operator may themselves be a passenger on the selected hull.
+                // Close only our native modal before participant staging, with the
+                // reviewed request captured before its form is reset. Player-only
+                // evacuation and all other roster actions retain normal UI behavior.
+                var session=_coop.Dedicated;long join=session.JoinTicket;
+                CloseAdminMenuToGame(()=>DispatchCombinedMoveAfterClose(session,join,receiptKey,req));
+                return;
+            }
             if(phase==AdminWorkbenchPhase.Apply)
             {
                 submitted=new AdminSupportSubmission(req.OperationId,req.RunId,req.PreviewId,req.ActionId);
@@ -310,6 +320,8 @@ namespace SailwindCoop.Runtime
             {
                 Guid shownOperation=_rosterOperation; string shownAction=_rosterAction, shownKey=RosterReceiptKey;
                 bool SameOutcome()=>shownOperation==_rosterOperation && shownAction==_rosterAction && shownKey==RosterReceiptKey;
+                if(_rosterDetachedMove?.Scope==shownKey&&_rosterDetachedMove.Request.OperationId==shownOperation)
+                    return "Waiting for the existing combined relocation. No second command was sent.";
                 rows.Add(AdminEntry("Check operation status",shownAction,()=>
                 {if(SameOutcome())RosterSend(shownAction,AdminWorkbenchPhase.Status,Array.Empty<byte>());}));
                 if(_rosterSubmitted.TryGetValue(shownKey,out var submitted)&&submitted.MayDismiss)

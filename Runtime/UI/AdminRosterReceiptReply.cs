@@ -3,8 +3,27 @@ using SailwindCoop.Net;
 
 namespace SailwindCoop.Runtime
 {
-    // Status sends the *originating* durable operation/run but the authenticated
-    // server reply names its *current* workbench run. Only the exact request and
+    internal enum AdminRosterMoveDispatchResult { Unavailable, Sent, Uncertain }
+    internal static class AdminRosterMoveHandoff
+    {
+        // The prepared Apply is immutable across the native modal close. Installing
+        // the same existing receipt before transport prevents blind repeat on a lost ACK.
+        internal static AdminRosterMoveDispatchResult Dispatch(AdminWorkbenchRequest request,string expectedAction,bool contextReady,
+            Action<AdminSupportSubmission> remember,Func<AdminWorkbenchRequest,bool> send)
+        {
+            if(!contextReady||request==null||request.Phase!=AdminWorkbenchPhase.Apply||request.ActionId!=expectedAction||
+                request.RequestId==Guid.Empty||request.PreviewId==Guid.Empty||request.Payload==null||request.Payload.Length!=0||
+                !AdminWorkbenchWire.IsOperationForRun(request.OperationId,request.RunId))return AdminRosterMoveDispatchResult.Unavailable;
+            try{remember(new AdminSupportSubmission(request.OperationId,request.RunId,request.PreviewId,request.ActionId));}
+            catch{return AdminRosterMoveDispatchResult.Unavailable;}
+            try{if(send(request))return AdminRosterMoveDispatchResult.Sent;}
+            catch{ /* outcome unknown; the technical receipt remains */ }
+            return AdminRosterMoveDispatchResult.Uncertain;
+        }
+    }
+
+    // Status sends the originating durable operation/run but the authenticated
+    // server reply names its current workbench run. Only the exact request and
     // current same-world/actor scope can consume the retained technical receipt.
     internal static class AdminRosterReceiptReply
     {

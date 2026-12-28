@@ -8,6 +8,75 @@ namespace SailwindCoop.Runtime
 {
     internal sealed partial class GameMenuUI
     {
+        private sealed class DetachedRosterMove
+        {
+            internal DedicatedClientSession Session;
+            internal string Scope;
+            internal long JoinTicket;
+            internal AdminWorkbenchRequest Request;
+            internal AdminSupportSubmission Receipt;
+            internal float Until;
+        }
+        private DetachedRosterMove _rosterDetachedMove;
+
+        private void DispatchCombinedMoveAfterClose(DedicatedClientSession session,long join,string scope,AdminWorkbenchRequest request)
+        {
+            var client=session?.AdminWorkbench;
+            bool ready=ReferenceEquals(_coop.Dedicated,session)&&session!=null&&session.JoinTicket==join&&
+                !string.IsNullOrEmpty(scope)&&scope==session.AdminReceiptScopeKey&&client?.Grant?.RunId==request.RunId&&
+                client.HasAction(AdminPlayerMoveWire.Action)&&_rosterDetachedMove==null&&!_rosterSubmitted.ContainsKey(scope)&&_rosterSubmitted.Count<16&&
+                !GameState.inCursorMenu&&!_coop.ModalOverlayOpen&&!_coop.MenuTypingText&&!CoopKeybinds.SuppressGameplayInput;
+            AdminSupportSubmission submitted=null;
+            var result=AdminRosterMoveHandoff.Dispatch(request,AdminPlayerMoveWire.Action,ready,
+                receipt=>{_rosterSubmitted.Add(scope,receipt);submitted=receipt;},r=>client.Send(r));
+            switch(result)
+            {
+                case AdminRosterMoveDispatchResult.Sent:
+                    _rosterDetachedMove=new DetachedRosterMove{Session=session,Scope=scope,JoinTicket=join,Request=request,Receipt=submitted,Until=Time.unscaledTime+15f};
+                    _coop.NotifyAdminObservation("Player + vessel relocation requested. Waiting for native staging.");break;
+                case AdminRosterMoveDispatchResult.Uncertain:
+                    _coop.NotifyAdminObservation("Relocation outcome unknown. Check the original operation status before retrying.");break;
+                default:
+                    _coop.NotifyAdminObservation("Relocation not sent. Admin access or menu context changed.");break;
+            }
+        }
+        private void TickDetachedRosterMove()
+        {
+            var pending=_rosterDetachedMove;if(pending==null)return;
+            var session=pending.Session;
+            if(!ReferenceEquals(_coop.Dedicated,session)||session.JoinTicket!=pending.JoinTicket||session.AdminReceiptScopeKey!=pending.Scope)
+            { _rosterDetachedMove=null;return; }
+            var request=pending.Request;var client=session.AdminWorkbench;
+            if(client.TryTake(request.RequestId,out var reply,out bool fromServer))
+            {
+                _rosterDetachedMove=null;
+                bool correlated=_rosterSubmitted.TryGetValue(pending.Scope,out var submission)&&ReferenceEquals(submission,pending.Receipt)&&
+                    AdminRosterReceiptReply.Correlates(submission,AdminWorkbenchPhase.Apply,request.RequestId,request.RunId,
+                        client.Grant?.RunId??Guid.Empty,pending.Scope,session.AdminReceiptScopeKey,reply,fromServer);
+                bool resolved=correlated&&submission.Observe(AdminWorkbenchPhase.Apply,reply.Code,fromServer,reply.PreviewId);
+                if(resolved)_rosterSubmitted.Remove(pending.Scope);
+                string notice=correlated?"Relocation: "+reply.Code+". "+reply.Message:
+                    "Relocation outcome unknown. Check the original operation status before retrying.";
+                if(_rosterOperation==request.OperationId&&RosterReceiptKey==pending.Scope)
+                {
+                    _rosterNotice=notice;
+                    if(resolved)
+                    {
+                        _rosterOperation=Guid.Empty;_rosterAction="";
+                        if(_adminWindowOpen&&(_adminPage?.RequiredActionId=="players.list"||_adminPage?.RequiredActionId=="vessels.list"))RosterQuery();
+                    }
+                    if(_adminWindowOpen)Refresh();
+                }
+                _coop.NotifyAdminObservation(notice);
+            }
+            else if(Time.unscaledTime>=pending.Until)
+            {
+                _rosterDetachedMove=null;
+                _coop.NotifyAdminObservation("Relocation outcome unknown. Check the original operation status before retrying.");
+                if(_adminWindowOpen)Refresh();
+            }
+        }
+
         private bool _cardMoveWithVessel,_cardChoosingMoveVessel,_cardChoosingNear,_cardLegacyCurrentVessel;
         private int _cardFleetOffset,_cardNearOffset;
         private string _cardNearSearch="";

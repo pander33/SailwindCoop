@@ -6,6 +6,28 @@ using Mono.Cecil;
 
 internal static partial class Program
 {
+    private static void VerifyCombinedRosterMoveHandoff()
+    {
+        const string action="players.move.with.vessel";var run=Guid.NewGuid();var op=AdminWorkbenchWire.NewOperationId(run);
+        var request=new AdminWorkbenchRequest{ActionId=action,Phase=AdminWorkbenchPhase.Apply,RequestId=Guid.NewGuid(),
+            RunId=run,OperationId=op,PreviewId=Guid.NewGuid(),Payload=Array.Empty<byte>()};
+        AdminSupportSubmission submitted=null;int sends=0;bool transportOk=true;
+        AdminRosterMoveDispatchResult Send(bool nativeMenuClosed,bool sameScope=true)=>AdminRosterMoveHandoff.Dispatch(request,action,
+            nativeMenuClosed&&sameScope&&submitted==null,r=>submitted=r,r=>{
+                Assert(ReferenceEquals(request,r)&&submitted!=null&&submitted.Operation==r.OperationId&&submitted.Run==r.RunId&&
+                    submitted.Preview==r.PreviewId&&submitted.Action==r.ActionId,"same reviewed Apply and receipt installed before native move transport");
+                sends++;return transportOk;});
+        Assert(Send(false)==AdminRosterMoveDispatchResult.Unavailable&&submitted==null&&sends==0,"open modal sends nothing");
+        Assert(Send(true,false)==AdminRosterMoveDispatchResult.Unavailable&&submitted==null&&sends==0,"changed grant or authenticated context sends nothing");
+        request.ActionId="players.evacuate";Assert(Send(true)==AdminRosterMoveDispatchResult.Unavailable&&sends==0,"ordinary player-only movement cannot enter this handoff");
+        request.ActionId=action;request.Phase=AdminWorkbenchPhase.Prepare;Assert(Send(true)==AdminRosterMoveDispatchResult.Unavailable&&sends==0,"preview does not move or close through apply handoff");
+        request.Phase=AdminWorkbenchPhase.Apply;Guid saved= request.PreviewId;request.PreviewId=Guid.Empty;
+        Assert(Send(true)==AdminRosterMoveDispatchResult.Unavailable&&sends==0,"missing reviewed preview cannot dispatch");request.PreviewId=saved;
+        Assert(Send(true)==AdminRosterMoveDispatchResult.Sent&&sends==1&&submitted!=null,"same grant and released native modal sends one exact Apply");
+        Assert(Send(true)==AdminRosterMoveDispatchResult.Unavailable&&sends==1,"retained receipt prevents repeat");
+        submitted=null;transportOk=false;Assert(Send(true)==AdminRosterMoveDispatchResult.Uncertain&&submitted!=null&&sends==2,"uncertain send keeps original receipt");
+        Assert(Send(true)==AdminRosterMoveDispatchResult.Unavailable&&sends==2,"no blind repeated move after lost ACK");
+    }
     private static void VerifyRosterReceiptAfterRunRotation()
     {
         const string action="players.gift.item",scope="same-world-epoch-and-authenticated-actor";
@@ -80,6 +102,7 @@ internal static partial class Program
             receipt.BeginStatus();Assert(receipt.Observe(AdminWorkbenchPhase.Status,AdminWorkbenchCode.Applied,true,Guid.Empty),"durable original applied receipt resolves "+action);
         }
         VerifyRosterReceiptAfterRunRotation();
+        VerifyCombinedRosterMoveHandoff();
         using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
         {
             var menu=plugin.MainModule.Types.Single(t=>t.FullName=="SailwindCoop.Runtime.GameMenuUI");
@@ -89,6 +112,11 @@ internal static partial class Program
             Assert(Calls(Find("RosterPoll"),"ConsumePlayerCardQuery"),"target-bound detail replies must be consumed by the actual roster request path");
             Assert(Calls(Find("TickAdminWindow"),"BuildPlayerCardNavigation")&&Calls(Find("PreparePlayerCardAction"),"RosterSend"),"persistent selected card and exact prep use actual window and roster dispatch");
             Assert(Calls(Find("BuildPlayerHelpCard"),"CardGranted")&&Calls(Find("BuildPlayerHelpCard"),"AddCardMoveEntry")&&Calls(Find("BuildPlayerHelpCard"),"AddCardFleetEntry"),"quick actions and explicit move/fleet are capability-gated");
+            Assert(Calls(Find("RosterSend"),"CloseAdminMenuToGame"),"confirmed combined move must release its own native modal before native participant staging");
+            Assert(Find("RosterSend").Body.Instructions.Any(i=>i.Operand is string text&&text=="players.move.with.vessel"),"only combined action selects the modal handoff");
+            Assert(Find("DispatchCombinedMoveAfterClose").Body.Instructions.Any(i=>i.Operand is MethodReference r&&r.DeclaringType.Name=="AdminRosterMoveHandoff"&&r.Name=="Dispatch")&&
+                Find("DispatchCombinedMoveAfterClose").Body.Instructions.Any(i=>i.Operand is MethodReference r&&r.DeclaringType.Name=="CoopBehaviour"&&r.Name=="get_ModalOverlayOpen")&&
+                Calls(Find("Tick"),"TickDetachedRosterMove"),"actual combined move route revalidates modal context and consumes only its detached receipt");
             var send=Find("RosterSend").Body.Instructions;
             int remember=send.ToList().FindIndex(i=>i.Operand is MethodReference r&&r.DeclaringType.Name.StartsWith("Dictionary")&&r.Name=="Add");
             int transport=send.ToList().FindIndex(i=>i.Operand is MethodReference r&&r.DeclaringType.Name=="AdminWorkbenchClient"&&r.Name=="Send");
