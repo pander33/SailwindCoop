@@ -92,7 +92,7 @@ namespace SailwindCoop.WorldServer
                 refusal = EmbeddedOwnerSaveRefusal.PlayingPeer;
                 if (!_onlineSessionByPlayerId.TryGetValue(playerId, out uint bound) || bound != expectedSession ||
                     !_sessionsById.TryGetValue(bound, out var peer) || peer.PlayerId != playerId ||
-                    peer.SessionId != bound || peer.Stage != PeerJoinStage.Playing ||
+                    peer.SessionId != bound || peer.Stage != PeerJoinStage.Playing || peer.AdminDirectTeleportPending ||
                     (RequiresScopedAuthorityV1 && (!peer.ScopedGrantSent || !peer.ScopedJoin.IsValid ||
                         peer.ScopedJoin.Run != _scopedRunId || peer.ScopedJoin.Session != bound ||
                         peer.ScopedJoin.WorldEpoch != Database.WorldEpoch))) return false;

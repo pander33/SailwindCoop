@@ -97,7 +97,7 @@ namespace SailwindCoop.Runtime
         // Do not save speculative survival state or drop frames queued by vanilla input.
         // This only gates a confirmable Embedded save; recovery/forced teardown stays independent.
         private bool CanCaptureEmbeddedOwnerCharacter() =>
-            GameState.playing && !GameState.currentlyLoading && !GameState.recovering && !_nativeRecoveryHeld &&
+            GameState.playing && !GameState.currentlyLoading && !GameState.recovering && !_nativeRecoveryHeld && !AdminTeleportInFlight &&
             _awaitConsume.Id == Guid.Empty && !_soupFrames.HasFrames && _pendingMushroomOperation == 0 &&
             (_mushroomOperation == 0 || PlayerTobacco.instance != null) && !HasUnsettledEmbeddedOwnerMutation;
     }

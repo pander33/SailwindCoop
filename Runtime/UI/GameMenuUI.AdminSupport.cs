@@ -110,6 +110,11 @@ namespace SailwindCoop.Runtime
                         _supportReview=null;_supportPreview=Guid.Empty;_supportDismissReview=false;
                         if(_supportSubmitted.TryGetValue(SupportScope,out var sub)&&
                             sub.Observe(_supportPhase,answer.Code,receivedFromServer,answer.PreviewId)){
+                            // Known terminal receipt retires the unstarted expectation
+                            // immediately; an already-projected native lease still owns
+                            // motion up to its own Result, never this UI reply.
+                            _coop.Dedicated.ForgetExpectedDirectTeleport(sub.Operation);
+                            _coop.Dedicated.ForgetExpectedDeckTeleport(sub.Operation);
                             _supportSubmitted.Remove(SupportScope);_supportOp=Guid.Empty;
                         }else if(!receivedFromServer||answer.Code!=AdminWorkbenchCode.Unknown&&answer.Code!=AdminWorkbenchCode.Pending)
                             _supportStatus+="\nOriginal outcome unresolved. Check status again.";
@@ -121,6 +126,10 @@ namespace SailwindCoop.Runtime
             }
         }
         private void PrepareSupport(string action,byte[] data){
+            if((action==AdminPlayerTeleportWire.Action||action==AdminDeckTeleportWire.Action||action=="support.visit")&&_coop.AdminFreeBodyRelocationBlocked){
+                _supportStatus="Stop Character flight, land at your chosen position and wait for confirmation before teleporting.";
+                Refresh();return;
+            }
             if(_supportSubmitted.ContainsKey(SupportScope))return;
             var grant=_coop.Dedicated?.AdminWorkbench.Grant;if(grant==null)return;
             _supportAction=action;_supportOp=AdminWorkbenchWire.NewOperationId(grant.RunId);_supportPreview=Guid.Empty;
@@ -179,6 +188,12 @@ namespace SailwindCoop.Runtime
                 var p=_supportPlayer;
                 entries.Add(AdminEntry("Send message","support.notice",()=>TypeSupportNotice(p.Id,false,false)));
                 entries.Add(AdminEntry("Warn player","support.notice",()=>TypeSupportNotice(p.Id,false,true)));
+                if(_coop.AdminFreeBodyDetached)
+                    entries.Add(AdminEntry("Stop Character flight",AdminFreeBodyFlightWire.Fly,()=>{
+                        _coop.FreeBodyAdmin.Stop("Character flight disabled.");
+                        _supportStatus="Land at your chosen position before teleporting.";
+                        Refresh();
+                    }));
                 entries.Add(AdminEntry("Teleport to player",AdminPlayerTeleportWire.Action,()=>PrepareSupport(AdminPlayerTeleportWire.Action,p.Id.ToByteArray())));
                 entries.Add(AdminEntry("Teleport onto player deck",AdminDeckTeleportWire.Action,()=>PrepareSupport(AdminDeckTeleportWire.Action,p.Id.ToByteArray())));
                 entries.Add(AdminEntry("Visit at nearby pier","support.visit",()=>PrepareSupport("support.visit",p.Id.ToByteArray())));

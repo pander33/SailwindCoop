@@ -388,6 +388,19 @@ internal static partial class Program
             stop.Cancel();
             if(flight)
             {
+                var current=(WorldServerHost)typeof(EmbeddedStartCandidates).GetField("_host",
+                    System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).GetValue(candidate);
+                var session=current.Sessions.ById[aScope.Session];
+                // Model the exact server lease during an explicit admin teleport.
+                // No speculative terminal pose may be committed while it owns native motion.
+                session.AdminDirectTeleportPending=true;
+                var before=current.Database.Players[playerA].SupportPos;
+                try{
+                    Assert(stop.TryPrepare()&&!candidate.TrySaveOwner(ticket,aScope,checkpoint,character,retained,out _,out var moving,flightPose:TerminalPose())&&
+                        moving==EmbeddedOwnerSaveRefusal.PlayingPeer&&!stop.HasConfirmedDrain&&current.Database.Players[playerA].SupportPos==before,
+                        "terminal save waits for the pending admin relocation to settle");
+                    stop.Cancel();
+                }finally{session.AdminDirectTeleportPending=false;}
                 Assert(stop.TryPrepare()&&!candidate.TrySaveOwner(ticket,aScope,checkpoint,character,retained,out _,out var missingPose)&&
                     missingPose==EmbeddedOwnerSaveRefusal.CharacterSession&&!stop.HasConfirmedDrain,
                     "cannot claim successful stop/export from a stale position after free flight");

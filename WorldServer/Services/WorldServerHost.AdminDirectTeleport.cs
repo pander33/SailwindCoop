@@ -37,7 +37,7 @@ namespace SailwindCoop.WorldServer
 
         private bool DirectTarget(WorldClientSession s)
         {
-            return SupportTargetLive(s)&&!s.AdminDirectTeleportPending&&s.AdminBodyFlight==null&&!s.IsRelocating&&
+            return SupportTargetLive(s)&&!s.AdminDirectTeleportPending&&s.AdminBodyFlight==null&&!FreeBodySupportHeld(s)&&!s.IsRelocating&&
                 s.PendingTeleportGuardUntilMs<=CurrentLogicMs()&&s.AboardBoatIndex==0&&s.MirrorPoseVessel==Guid.Empty&&SupportFreshPose(s)&&
                 Database.Players.TryGetValue(s.PlayerId,out var p)&&p.SupportKind==SupportAnchorKind.Shore&&
                 p.HasCompletedInitialSpawn&&!p.IsSleeping&&IsReasonablePos(p.SupportPos)&&(p.SupportPos-s.Routing.RealPos).sqrMagnitude<=4f;

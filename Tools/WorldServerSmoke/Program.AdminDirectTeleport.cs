@@ -76,9 +76,13 @@ internal static partial class Program
         ap=chosen;
         var staleFlight=FlightPreview();Assert(staleFlight.prep.Code==AdminWorkbenchCode.Prepared,"flight preview after touchdown");
         var travelWhileBlockingFlight=Start();
-        Assert(FlightPreview().prep.Code==AdminWorkbenchCode.Conflict&&
-            Request(91,AdminWorkbenchPhase.Apply,AdminFreeBodyFlightWire.Fly,staleFlight.op,staleFlight.prep.PreviewId).Code==AdminWorkbenchCode.Conflict,
-            "native travel phase rejects new or previously previewed flight");
+        tx.Sent.Clear();
+        foreach(var req in new[]{
+            new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Prepare,ActionId=AdminFreeBodyFlightWire.Fly,RunId=run,OperationId=AdminWorkbenchWire.NewOperationId(run),RequestId=Guid.NewGuid(),Payload=AdminBodyFlightWire.Point(chosen)},
+            new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Apply,ActionId=AdminFreeBodyFlightWire.Fly,RunId=run,OperationId=staleFlight.op,PreviewId=staleFlight.prep.PreviewId,RequestId=Guid.NewGuid()}})
+            SendModWireMsg(host,91,AdminWorkbenchWire.PackRequest(req));
+        Assert(admin.AdminFreeBodyFlight==null&&admin.AdminDirectTeleportPending&&!tx.Sent.Any(p=>p.Msg is WorldAdminEnvelopeMsg m&&m.SubType==AdminWorkbenchWire.ReplySubtype),
+            "native travel ingress ignores new or previously previewed flight");
         SendModWireMsg(host,91,AdminPlayerTeleportWire.Ack(travelWhileBlockingFlight.move.Token,false,Vector3.zero));
         Assert(!admin.AdminDirectTeleportPending&&FlightPreview().prep.Code==AdminWorkbenchCode.Prepared&&admin.Routing.RealPos==chosen,
             "native refusal returns chosen support and releases flight interlock");
@@ -201,6 +205,13 @@ internal static partial class Program
         Assert(admin.AboardBoatIndex==boat.BoatIndex&&actorRecord.SupportKind==SupportAnchorKind.Vessel,
             "ordinary immediate nearby embark is no longer blocked by shore recovery timer");
         Pose(admin,near);
+        var resumedFlight=FlightPreview();
+        Assert(resumedFlight.prep.Code==AdminWorkbenchCode.Prepared&&
+            Request(91,AdminWorkbenchPhase.Apply,AdminFreeBodyFlightWire.Fly,resumedFlight.op,resumedFlight.prep.PreviewId).Code==AdminWorkbenchCode.Applied,
+            "flight starts afresh from successfully teleported current epoch");
+        Pose(admin,near);
+        SendModWireMsg(host,91,AdminFreeBodyFlightWire.Support(resumedFlight.op,admin.SessionId,admin.PlayerPoseEpoch,admin.LastPlayerPoseSequence,0,true));
+        Assert(admin.AdminFreeBodyFlight==null&&actorRecord.SupportPos==near,"post-teleport Home still preserves chosen support");
         var committed=admin.PlayerPoseEpoch;SendModWireMsg(host,91,AdminPlayerTeleportWire.Ack(thirdMove.move.Token,true,near));
         Assert(admin.PlayerPoseEpoch==committed,"duplicate ack not a second move");
         Assert(Request(91,AdminWorkbenchPhase.Status,AdminPlayerTeleportWire.Action,thirdMove.op).Code==AdminWorkbenchCode.Applied,"technical receipt confirmed");

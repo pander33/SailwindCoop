@@ -54,6 +54,9 @@ namespace SailwindCoop.Runtime
         private readonly AdminBodyCollisionLease _collision=new AdminBodyCollisionLease();
         internal bool Active=>_flying||_request!=Guid.Empty;
         internal bool Detached=>_flying;
+        // Home restores ordinary movement where the pilot chooses. Only an
+        // accepted native landing/release allows another native travel lease.
+        internal bool RelocationBlocked=>Active||_settling||_blockedScene;
         internal bool Owns(OVRPlayerController m)=>_flying&&_motor==m;
         internal bool OwnsSecondary(CharacterController b)=>_flying&&_body==b;
         internal bool OwnsEmbark(PlayerEmbarkerNew e)=>_flying&&_embark==e;
@@ -62,7 +65,7 @@ namespace SailwindCoop.Runtime
         private bool Authorized=>!_recalled&&SameLink&&_session.AdminWorkbench.Grant?.Role>=AdminWorkbenchRole.Operator&&
             _session.AdminWorkbench.HasAction(_action);
         private bool NativeContext=>AdminBodyNative.Ready&&_coop.PlayingCoop&&SessionGateway.IsGameplayConnected()&&
-            GameState.playing&&!GameState.currentlyLoading&&!GameState.recovering&&GameState.inBed==null&&
+            GameState.playing&&!GameState.currentlyLoading&&!GameState.recovering&&GameState.inBed==null&&_coop.Dedicated?.AdminTeleportInFlight!=true&&
             _coop.Dedicated?.PendingPanelLanding==null&&!VesselRelocationRunner.IsRelocating&&
             _coop.Teleport?.JoiningCrewVessel!=true&&CoordSpace.Ready;
         private bool InputReady=>Application.isFocused&&!GameState.inCursorMenu&&!_coop.ModalOverlayOpen&&
@@ -75,7 +78,7 @@ namespace SailwindCoop.Runtime
             _embark!=null&&_embark.playerController==_body.transform&&_embark.playerObserver==Refs.observerMirror?.transform;
         internal void Confirm(AdminWorkbenchReply preview)
         {
-            if(Active||_coop.ProjectedAdminBodyActive||_coop.AdminObservationInputBlocked)return;
+            if(Active||_coop.ProjectedAdminBodyActive||_coop.AdminObservationInputBlocked||_coop.Dedicated?.AdminTeleportInFlight==true)return;
             var s=_coop.Dedicated;
             if(preview?.Code!=AdminWorkbenchCode.Prepared||!AdminFreeBodyFlightWire.IsAction(preview.ActionId)||
                 s?.AdminWorkbench.Grant?.Role<AdminWorkbenchRole.Operator||s?.AdminWorkbench.HasAction(preview.ActionId)!=true||!NativeContext)

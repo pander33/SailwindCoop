@@ -19,7 +19,7 @@ namespace SailwindCoop.Runtime
         {
             var c=_coop.Dedicated?.AdminWorkbench;
             bool free=AdminFreeBodyFlightWire.IsAction(action);
-            if(_coop.AdminBodyFlightActive||_coop.AdminObservationInputBlocked||_bodyRequest!=Guid.Empty||c?.Grant==null||
+            if(_coop.AdminBodyFlightActive||_coop.AdminObservationInputBlocked||_coop.Dedicated?.AdminTeleportInFlight==true||_bodyRequest!=Guid.Empty||c?.Grant==null||
                 (!free&&!c.Grant.IsLab)||!c.HasAction(action)||Refs.charController==null||!CoordSpace.Ready)return;
             var req=new AdminWorkbenchRequest{ActionId=action,Phase=AdminWorkbenchPhase.Prepare,
                 Payload=free?_coop.FreeBodyAdmin.GuestDepartureProof():AdminBodyFlightWire.Point(CoordSpace.LocalToReal(Refs.charController.transform.position))};
@@ -60,7 +60,7 @@ namespace SailwindCoop.Runtime
             }
             bool free=c?.HasAction(AdminFreeBodyFlightWire.Fly)==true;
             bool idle=_bodyRequest==Guid.Empty && !_coop.AdminBodyFlightActive && !_coop.AdminObservationInputBlocked &&
-                AdminBodyNative.Ready && (free||AdminObservationInputPatches.Ready);
+                AdminBodyNative.Ready && _coop.Dedicated?.AdminTeleportInFlight!=true && (free||AdminObservationInputPatches.Ready);
             if(free)
             {
                 if(_coop.AdminBodyFlightActive)

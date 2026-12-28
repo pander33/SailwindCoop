@@ -44,7 +44,7 @@ namespace SailwindCoop.WorldServer
         private bool TryDeckAnchor(WorldClientSession s,out VesselRecord vessel,out Vector3 local)
         {
             vessel=null;local=default;
-            if(!SupportTargetLive(s)||s.AdminBodyFlight!=null||s.IsRelocating||IsPaused||
+            if(!SupportTargetLive(s)||s.AdminBodyFlight!=null||FreeBodySupportHeld(s)||s.IsRelocating||IsPaused||
                 s.PendingTeleportGuardUntilMs>CurrentLogicMs()||!SupportFreshPose(s)||
                 !Database.Players.TryGetValue(s.PlayerId,out var p)||!p.HasCompletedInitialSpawn||p.IsSleeping||
                 p.SupportKind!=SupportAnchorKind.Vessel||p.SupportVesselId==Guid.Empty||
@@ -61,7 +61,7 @@ namespace SailwindCoop.WorldServer
         }
         private bool DeckActorClear(WorldClientSession s,bool custody,bool staged=false)
         {
-            return SupportOperator(s)&&s.AdminBodyFlight==null&&s.AdminBodyYieldUntil<=ClockMs&&(!s.IsRelocating||staged&&s.AdminDeckTravelBoatIndex!=0&&s.PendingTeleportVesselId==Guid.Empty&&!s.AwaitingPanelLanding)&&!IsPaused&&
+            return SupportOperator(s)&&s.AdminBodyFlight==null&&!FreeBodySupportHeld(s)&&s.AdminBodyYieldUntil<=ClockMs&&(!s.IsRelocating||staged&&s.AdminDeckTravelBoatIndex!=0&&s.PendingTeleportVesselId==Guid.Empty&&!s.AwaitingPanelLanding)&&!IsPaused&&
                 s.PendingTeleportGuardUntilMs<=CurrentLogicMs()&&s.NativeRescue?.HoldingWallet!=true&&s.NativeRescue?.WaitingForShore!=true&&
                 s.BeltWithdrawal==null&&s.PendingWalletDeltas.Count==0&&!s.DrainingWallet&&s.PendingCaulkOperation==0&&
                 s.StagedLeaderFreightHand.Item==0&&(s.PreparedNativeShelfQuote==null||s.PreparedNativeShelfQuote.ExpiresAtLogicMs<CurrentLogicMs())&&
@@ -193,7 +193,7 @@ namespace SailwindCoop.WorldServer
         {
             var a=p.Actor;var b=p.Target;var d=p.Projection;
             return CommonDeckFence(p)&&DeckActorClear(a,custody,staged:true)&&SupportTargetLive(b)&&!b.AdminDirectTeleportPending&&
-                !b.IsRelocating&&b.AdminBodyFlight==null&&a.AdminDeckTravelBoatIndex==d.Boat&&a.AboardBoatIndex==0&&
+                !b.IsRelocating&&b.AdminBodyFlight==null&&!FreeBodySupportHeld(b)&&a.AdminDeckTravelBoatIndex==d.Boat&&a.AboardBoatIndex==0&&
                 a.Routing.BubbleId==d.Bubble&&a.Routing.BubbleEpoch==d.BubbleEpoch&&
                 b.Routing.BubbleId==d.Bubble&&b.Routing.BubbleEpoch==d.BubbleEpoch&&p.TargetFence==SupportFence(b)&&
                 StableDeckLeader(p.DestinationLeader,d.Bubble,false)&&p.DestinationLeader.NetId==d.Leader&&

@@ -259,7 +259,7 @@ namespace SailwindCoop.WorldServer
 
         private bool SupportShore(WorldClientSession s,bool allowDirectPending=false,bool checkWork=true)
         {
-            return SupportPeer(s)&&(allowDirectPending||!s.AdminDirectTeleportPending)&&s.AdminBodyFlight==null&&!s.IsRelocating&&!IsPaused&&s.PendingTeleportGuardUntilMs<=CurrentLogicMs()&&
+            return SupportPeer(s)&&(allowDirectPending||!s.AdminDirectTeleportPending)&&s.AdminBodyFlight==null&&!FreeBodySupportHeld(s)&&!s.IsRelocating&&!IsPaused&&s.PendingTeleportGuardUntilMs<=CurrentLogicMs()&&
                 s.NativeRescue?.HoldingWallet!=true&&s.NativeRescue?.WaitingForShore!=true&&s.AboardBoatIndex==0&&
                 s.BeltWithdrawal==null&&s.PendingWalletDeltas.Count==0&&!s.DrainingWallet&&s.PendingCaulkOperation==0&&
                 s.StagedLeaderFreightHand.Item==0&&(s.PreparedNativeShelfQuote==null||s.PreparedNativeShelfQuote.ExpiresAtLogicMs<CurrentLogicMs())&&

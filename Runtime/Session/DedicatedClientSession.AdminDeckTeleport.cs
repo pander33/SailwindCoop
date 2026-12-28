@@ -48,7 +48,7 @@ namespace SailwindCoop.Runtime
                 GameState.loadingScenes==0&&!GameState.recovering&&!GameState.sleeping&&!GameState.inBed&&PlayerSit.Instance?.Sitting!=true&&
                 !c.WorldGameplayPaused&&!c.ModalOverlayOpen&&!c.MenuTypingText&&!c.LeavingWorld&&!c.HostThisGameTransitionVisible&&
                 !BoatCamera.on&&!FreeCamCompat.IsFreeCameraOn&&!FreeCamCompat.IsPhotoModeOpen&&!Settings.VRLookEnabled&&Application.isFocused&&
-                !c.AdminObservationActive&&!c.AdminBodyFlightActive&&!c.AdminBodyInputBlocked&&!c.AdminObservationInputBlocked&&
+                !c.AdminObservationActive&&!c.AdminBodyFlightActive&&!c.AdminFreeBodyRelocationBlocked&&!c.AdminBodyInputBlocked&&!c.AdminObservationInputBlocked&&
                 c.Knockdown?.Down!=true&&c.Sit?.Sitting!=true&&c.Dice?.Input?.BlocksDirectTeleport!=true&&
                 !HoldsNativeRescueWallet&&GameState.currentShipyard==null&&
                 PendingPanelLanding==null&&!VesselRelocationRunner.IsRelocating&&CoordSpace.Ready&&!HasUnsettledBodyFlightWork&&

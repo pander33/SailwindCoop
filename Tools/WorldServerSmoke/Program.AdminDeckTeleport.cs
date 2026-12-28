@@ -84,9 +84,13 @@ internal static partial class Program
         flightPreview=Request(91,AdminWorkbenchPhase.Prepare,AdminFreeBodyFlightWire.Fly,flightOp,payload:AdminBodyFlightWire.Point(ap));
         Assert(flightPreview.Code==AdminWorkbenchCode.Prepared,"ready to fly after landing");
         var refused=Start();
-        Assert(Request(91,AdminWorkbenchPhase.Prepare,AdminFreeBodyFlightWire.Noclip,AdminWorkbenchWire.NewOperationId(run)).Code==AdminWorkbenchCode.Conflict&&
-            Request(91,AdminWorkbenchPhase.Apply,AdminFreeBodyFlightWire.Fly,flightOp,flightPreview.PreviewId).Code==AdminWorkbenchCode.Conflict,
-            "pending deck teleport blocks both new noclip preview and stale flight apply");
+        tx.Sent.Clear();
+        foreach(var req in new[]{
+            new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Prepare,ActionId=AdminFreeBodyFlightWire.Noclip,RunId=run,OperationId=AdminWorkbenchWire.NewOperationId(run),RequestId=Guid.NewGuid()},
+            new AdminWorkbenchRequest{Phase=AdminWorkbenchPhase.Apply,ActionId=AdminFreeBodyFlightWire.Fly,RunId=run,OperationId=flightOp,PreviewId=flightPreview.PreviewId,RequestId=Guid.NewGuid()}})
+            SendModWireMsg(host,91,AdminWorkbenchWire.PackRequest(req));
+        Assert(admin.AdminFreeBodyFlight==null&&admin.AdminDirectTeleportPending&&!tx.Sent.Any(p=>p.Msg is WorldAdminEnvelopeMsg m&&m.SubType==AdminWorkbenchWire.ReplySubtype),
+            "pending deck teleport ignores new noclip preview and stale flight apply");
         var wire=AdminDeckTeleportWire.PackDirective(refused.move);
         for(int i=0;i<wire.Payload.Length;i++)Assert(!AdminDeckTeleportWire.ReadDirective(new WorldAdminEnvelopeMsg{SubType=wire.SubType,Payload=wire.Payload.Take(i).ToArray()},out _),"truncated directive "+i);
         var ack=AdminDeckTeleportWire.Ack(refused.move.Token,true,near,Quaternion.identity);

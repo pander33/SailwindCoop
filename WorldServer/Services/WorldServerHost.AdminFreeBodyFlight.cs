@@ -81,6 +81,8 @@ namespace SailwindCoop.WorldServer
             if(AdminLabFence.IsLab(Database)||ResolveWorkbenchRole(s)<AdminWorkbenchRole.Operator||
                 !AdminFreeBodyFlightWire.IsAction(req.ActionId)||(req.Payload.Length!=0&&req.Payload.Length!=12))
                 return new AdminWorkbenchPrepared(new AdminWorkbenchReply(AdminWorkbenchCode.Denied,"Administrator flight unavailable."));
+            if(s.AdminDirectTeleportPending)
+                return new AdminWorkbenchPrepared(new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Wait for your pending admin teleport to finish."));
             bool guestSafe=AdminBodyFlightWire.TryPoint(req.Payload,out var real)&&s.HasPlayerPoseSequence&&s.HasMirrorPose&&
                 !s.IsRelocating&&(s.Routing.RealPos-real).sqrMagnitude<=4f&&Database.Players.TryGetValue(s.PlayerId,out var support);
             return new AdminWorkbenchPrepared(new AdminWorkbenchReply(AdminWorkbenchCode.Prepared,
@@ -94,6 +96,8 @@ namespace SailwindCoop.WorldServer
             if(AdminLabFence.IsLab(Database)||ResolveWorkbenchRole(s)<AdminWorkbenchRole.Operator||
                 !AdminFreeBodyFlightWire.IsAction(req.ActionId))
                 return new AdminWorkbenchReply(AdminWorkbenchCode.Denied,"Administrator flight unavailable.");
+            if(s.AdminDirectTeleportPending)
+                return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"Wait for your pending admin teleport to finish.");
             if(!(saved is FreeFlightPreview p)||!ReferenceEquals(p.Actor,s)||p.Player!=s.PlayerId||
                 p.World!=Database.WorldEpoch||p.Epoch!=s.PlayerPoseEpoch||p.Action!=req.ActionId||req.OperationId==Guid.Empty)
                 return new AdminWorkbenchReply(AdminWorkbenchCode.Conflict,"The session or native relocation changed.");

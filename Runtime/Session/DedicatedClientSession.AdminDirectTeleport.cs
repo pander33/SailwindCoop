@@ -19,12 +19,16 @@ namespace SailwindCoop.Runtime
         private float _directResultUntil,_directMovedFixedTime;
         private bool _directMoved,_directAckSent;
         internal bool DirectTeleportPoseBlocked => _directProjection!=null||_deckProjection!=null;
+        // Requested but not yet projected counts only for other admin actions
+        // and terminal saves, not ordinary locomotion/network updates.
+        internal bool AdminTeleportInFlight => DirectTeleportPoseBlocked||
+            _directExpectedOperation!=Guid.Empty||_deckExpectedOperation!=Guid.Empty;
 
         internal bool ExpectDirectTeleport(Guid operation,Guid run)
         {
             var coop=CoopBehaviour.Instance;
-            if(DirectTeleportPoseBlocked||operation==Guid.Empty||run==Guid.Empty||coop==null||
-                coop.AdminObservationActive||coop.AdminBodyFlightActive||coop.AdminBodyInputBlocked||coop.AdminObservationInputBlocked||
+            if(AdminTeleportInFlight||operation==Guid.Empty||run==Guid.Empty||coop==null||
+                coop.AdminObservationActive||coop.AdminBodyFlightActive||coop.AdminFreeBodyRelocationBlocked||coop.AdminBodyInputBlocked||coop.AdminObservationInputBlocked||
                 BoatCamera.on||FreeCamCompat.IsFreeCameraOn||FreeCamCompat.IsPhotoModeOpen||Settings.VRLookEnabled||
                 coop.WorldGameplayPaused||coop.ModalOverlayOpen||coop.LeavingWorld||coop.HostThisGameTransitionVisible||
                 !HasPublishedWorldSession||!GameState.playing||GameState.currentlyLoading||GameState.recovering||
@@ -57,7 +61,7 @@ namespace SailwindCoop.Runtime
                 coop.Knockdown?.Down!=true&&coop.Sit?.Sitting!=true&&coop.Dice?.Input?.BlocksDirectTeleport!=true&&
                 coop.Teleport?.JoiningCrewVessel!=true&&!HoldsNativeRescueWallet&&
                 !BoatCamera.on&&!FreeCamCompat.IsFreeCameraOn&&!FreeCamCompat.IsPhotoModeOpen&&!Settings.VRLookEnabled&&Application.isFocused&&
-                !coop.AdminObservationActive&&!coop.AdminBodyFlightActive&&!coop.AdminBodyInputBlocked&&!coop.AdminObservationInputBlocked&&
+                !coop.AdminObservationActive&&!coop.AdminBodyFlightActive&&!coop.AdminFreeBodyRelocationBlocked&&!coop.AdminBodyInputBlocked&&!coop.AdminObservationInputBlocked&&
                 GameState.currentBoat==null&&!PlayerSwimming.swimming&&!PlayerSwimming.observerSwimming&&!PlayerSwimming.inShallowWater&&
                 PendingPanelLanding==null&&!VesselRelocationRunner.IsRelocating&&CoordSpace.Ready&&!HasUnsettledBodyFlightWork;
         }

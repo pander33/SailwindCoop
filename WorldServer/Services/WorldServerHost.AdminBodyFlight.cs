@@ -81,7 +81,7 @@ namespace SailwindCoop.WorldServer
         {
             anchor=default;
             if(_disposed||PreparingStop||IsDraining||IsPaused||RequiresStorageRecovery||s==null||s.Stage!=PeerJoinStage.Playing||
-                !s.Routing.IsPlaying||s.IsRelocating||s.PendingTeleportGuardUntilMs>CurrentLogicMs()||s.BeltWithdrawal!=null||
+                !s.Routing.IsPlaying||s.AdminDirectTeleportPending||s.IsRelocating||s.PendingTeleportGuardUntilMs>CurrentLogicMs()||s.BeltWithdrawal!=null||
                 s.NativeRescue?.HoldingWallet==true||s.NativeRescue?.WaitingForShore==true)
                 return "World, player or relocation not ready.";
             if(s.PendingWalletDeltas.Count!=0||s.DrainingWallet||s.PendingCaulkOperation!=0||s.StagedLeaderFreightHand.Item!=0||
