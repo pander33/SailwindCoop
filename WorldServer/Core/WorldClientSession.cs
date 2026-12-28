@@ -182,6 +182,10 @@ namespace SailwindCoop.WorldServer
         public Vector3 PendingTeleportTargetPos;
         internal uint PendingTeleportGeneration;
         internal bool AwaitingPanelLanding;
+        // Exact self-teleport landing is natively proven before the new epoch.
+        // Its first accepted nearby pose must be published (not RoutingOnly).
+        internal bool AwaitingAdminDirectLanding;
+        internal Vector3 AdminDirectLandingAnchor;
         internal bool IsRelocating => PendingTeleportVesselId != Guid.Empty || AwaitingPanelLanding;
         internal bool CanAcceptLivePanelEvacuation => Stage == PeerJoinStage.Playing || Stage == PeerJoinStage.WaitingCatchUpAck;
         internal bool AdminBodyFlightReceiver;
@@ -198,6 +202,7 @@ namespace SailwindCoop.WorldServer
         internal void ClearRelocationState()
         {
             AwaitingPanelLanding = false;
+            AwaitingAdminDirectLanding = false;AdminDirectLandingAnchor=default;
             PendingTeleportVesselId = Guid.Empty;
             PendingTeleportTargetBoatIndex = 0;
             PendingTeleportGuardUntilMs = 0L;
@@ -209,6 +214,7 @@ namespace SailwindCoop.WorldServer
         {
             // Zero on a recovery broadcast means that this recipient did not teleport.
             AwaitingPanelLanding = false;
+            AwaitingAdminDirectLanding = false;AdminDirectLandingAnchor=default;
             PlayerPoseEpoch = PlayerPoseEpoch == uint.MaxValue ? 1u : PlayerPoseEpoch + 1u;
             HasMirrorPose = false;
             NativeLampPoseVessel = Guid.Empty;

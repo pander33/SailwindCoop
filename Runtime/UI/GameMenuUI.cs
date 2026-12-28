@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Text;
 using HarmonyLib;
+using SailwindCoop.ModApi;
 using SailwindCoop.Net;
 using SailwindCoop.Sync;
 using UnityEngine;
@@ -1960,6 +1961,7 @@ namespace SailwindCoop.Runtime
                     AddPlayerSupportEntries(actions);
                     AddAdminToolsEntry(actions);
                     AddCrewEntries(actions);
+                    AddHeraldScrollEntry(actions);
                     actions.Add(new Entry("Invite via Steam", () => ShowSteamInvites(SteamInvitePicker.Open(_coop.Dedicated))));
                     actions.Add(SettingsEntry());
                     actions.Add(HelpEntry());
@@ -1978,6 +1980,27 @@ namespace SailwindCoop.Runtime
 #endif
             if (message.Length > 0 && body.IndexOf(message, StringComparison.Ordinal) < 0) body += "\n" + message;
             Show(body, rows, primary);
+        }
+
+        private void AddHeraldScrollEntry(List<Entry> actions)
+        {
+            var session = _coop.Dedicated;
+            if (session?.State != DedicatedClientState.Playing || !ModApiRuntime.CanRecoverHeraldScroll(out _)) return;
+            long ticket = session.JoinTicket;
+            bool Current() => ReferenceEquals(session, _coop.Dedicated) && ticket == session.JoinTicket &&
+                session.State == DedicatedClientState.Playing;
+            void Notify(string message)
+            {
+                if (!Current()) return;
+                _window.Status = message;
+                _coop.ShowToast(message);
+            }
+            actions.Add(new Entry("Recover Herald Scroll", () =>
+            {
+                if (!Current()) return;
+                if (_coop.WorldGameplayPaused) Notify("Resume the world first.");
+                else if (!ModApiRuntime.TryRecoverHeraldScroll(Notify)) Notify("Please wait and try again.");
+            }));
         }
 
         private SpawnOptionsMsg CurrentSpawnOptions()
@@ -2356,6 +2379,7 @@ namespace SailwindCoop.Runtime
             AddPlayerSupportEntries(actions);
             AddAdminToolsEntry(actions);
             AddCrewEntries(actions);
+            AddHeraldScrollEntry(actions);
             bool canCopy = (_window.ViewBubbleSteamRelay && _window.ViewBubbleSteamId != 0UL) || _window.ViewHostAddress.Length > 0;
             actions.Add(new Entry(_window.ViewBubbleSteamRelay ? "Copy Steam address" : "Copy address", _window.CopyHostAddress, canCopy));
             actions.Add(new Entry(_window.ViewBubbleAcceptingClients ? "Access: Open" : "Access: Locked", _window.ToggleAccepting));

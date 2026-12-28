@@ -737,10 +737,7 @@ namespace SailwindCoop.WorldServer
                          !IdentityStore.TryDerivePlayerIdFromHexKey(resolvedId, out targetPid)) ||
                         targetPid == Guid.Empty)
                         return "Could not resolve target PlayerId.";
-                    // A legacy reset can disband a crew and remove a cloned hull that
-                    // anchors the archived item. Refuse before any disconnect or pruning.
-                    if (AdminQuarantineVault.Active(Database)) return AdminQuarantineVault.ResetPlayerBlock;
-
+                    // Pre-validate before disconnecting any online session or stripping crew invites.
                     var toKick = new List<uint>();
                     foreach (var sess in _sessionsById.Values)
                     {
@@ -749,6 +746,9 @@ namespace SailwindCoop.WorldServer
                             return "Stop the embedded server or use New Bubble World before resetting the active host player.";
                         toKick.Add(sess.SessionId);
                     }
+                    if (!Economy.CanResetPlayer(targetPid, boatIdx => Handovers.HasActiveHandover(boatIdx), out string preResetErr))
+                        return preResetErr;
+
                     var deferredDisconnects = new List<uint>();
                     for (int i = 0; i < toKick.Count; i++)
                     {
@@ -780,24 +780,26 @@ namespace SailwindCoop.WorldServer
                     if (toKick.Count > 0)
                         StepClustering(CurrentLogicMs(), forceRun: true);
 
-                    PrunePlayerCrewInvites(targetPid);
-
                     int housesBeforeReset = Database.OwnedHouses.Count;
+                    Database.Sidecars.TryGetValue("cargo.v1.credit", out byte[] preResetCreditBlob);
                     var preResetVessels = new List<VesselRecord>(Database.Vessels.Count);
                     foreach (VesselRecord curVr in Database.Vessels.Values)
                     {
                         if (curVr != null)
                             preResetVessels.Add(curVr);
                     }
+                    var preResetAllItemIds = new List<uint>(Database.Items.Count);
                     var preResetWorldItemIds = new List<uint>();
+                    var preResetOwnedItemIds = new List<uint>();
                     foreach (ItemRecord curIr in Database.Items.Values)
                     {
-                        if (curIr != null &&
-                            curIr.Placement != ItemPlacementKind.Tombstone &&
-                            curIr.Placement != ItemPlacementKind.PlayerBelt)
-                        {
+                        if (curIr == null || curIr.Placement == ItemPlacementKind.Tombstone)
+                            continue;
+                        preResetAllItemIds.Add(curIr.ItemId);
+                        if (curIr.Placement != ItemPlacementKind.PlayerBelt)
                             preResetWorldItemIds.Add(curIr.ItemId);
-                        }
+                        if (curIr.OwnerPlayerId == targetPid)
+                            preResetOwnedItemIds.Add(curIr.ItemId);
                     }
                     bool resetOk = Economy.ResetPlayer(
                         targetPid,
@@ -806,7 +808,12 @@ namespace SailwindCoop.WorldServer
                         out string summary,
                         out string resetErr);
                     if (!resetOk)
+                    {
+                        postReplyAction = null;
                         return toKick.Count > 0 ? ("Disconnected active session; " + resetErr) : resetErr;
+                    }
+
+                    PrunePlayerCrewInvites(targetPid);
 
                     var deletedResetVessels = new List<VesselRecord>();
                     for (int vi = 0; vi < preResetVessels.Count; vi++)
@@ -820,13 +827,73 @@ namespace SailwindCoop.WorldServer
                         }
                     }
 
+                    var deletedResetItemIds = new List<uint>();
+                    for (int idx = 0; idx < preResetAllItemIds.Count; idx++)
+                    {
+                        uint iid = preResetAllItemIds[idx];
+                        if (!Database.Items.TryGetValue(iid, out ItemRecord curItem) ||
+                            curItem == null ||
+                            curItem.Placement == ItemPlacementKind.Tombstone)
+                        {
+                            deletedResetItemIds.Add(iid);
+                            _liveMissionCargoItemIds.Remove(iid);
+                        }
+                    }
+
                     PruneOrphanedRefitLeases();
                     Handovers.PurgeMissingVessels(Database);
                     var modDeleteDeltas = ModApi != null ? new List<ModStateDeltaEntry>() : null;
                     if (ModApi != null)
                         ModApi.PruneOrphanedState(Database, modDeleteDeltas);
+                    if (ModCompat != null)
+                    {
+                        var compatPeers = BuildActiveModCompatPeers();
+                        if (deletedResetVessels.Count > 0)
+                        {
+                            for (int vi = 0; vi < deletedResetVessels.Count; vi++)
+                            {
+                                VesselRecord delVr = deletedResetVessels[vi];
+                                ModCompat.PruneDeletedEntities(
+                                    delVr.BoatIndex,
+                                    vi == 0 ? deletedResetItemIds : null,
+                                    delVr.VesselId,
+                                    vi == 0 ? targetPid : Guid.Empty,
+                                    _transport,
+                                    compatPeers);
+                            }
+                        }
+                        else
+                        {
+                            ModCompat.PruneDeletedEntities(0, deletedResetItemIds, Guid.Empty, targetPid, _transport, compatPeers);
+                        }
+                    }
 
                     StepClustering(CurrentLogicMs(), forceRun: true);
+                    if (_sessionsById.Count > 0)
+                    {
+                        for (int idx = 0; idx < preResetOwnedItemIds.Count; idx++)
+                        {
+                            uint iid = preResetOwnedItemIds[idx];
+                            if (Database.Items.TryGetValue(iid, out ItemRecord survivingOwned) &&
+                                survivingOwned != null &&
+                                survivingOwned.Placement != ItemPlacementKind.Tombstone &&
+                                survivingOwned.OwnerPlayerId == Guid.Empty)
+                            {
+                                PublishOwnership(survivingOwned);
+                            }
+                        }
+
+                        Database.Sidecars.TryGetValue("cargo.v1.credit", out byte[] postResetCreditBlob);
+                        if (!ReferenceEquals(preResetCreditBlob, postResetCreditBlob))
+                        {
+                            var creditView = CargoCreditView();
+                            foreach (var peer in _sessionsById.Values)
+                            {
+                                if (peer.Stage == PeerJoinStage.Playing || peer.Stage == PeerJoinStage.WaitingCatchUpAck)
+                                    SendCargoReply(peer, creditView);
+                            }
+                        }
+                    }
                     for (int idx = 0; idx < preResetWorldItemIds.Count; idx++)
                     {
                         uint iid = preResetWorldItemIds[idx];

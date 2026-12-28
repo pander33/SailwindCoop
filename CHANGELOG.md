@@ -8,6 +8,7 @@ Target version **0.20.0**. Host a world from the game or join a Dedicated server
 
 - **Host this game** saves and reloads the current solo game for co-op. **Save and stop** writes progress back to the original slot and keeps the previous save as a backup. **From Solo...** creates a separate copy.
 - After a server crash, a purchase, Co-op Guide or starter item can reclaim a belt slot freed since the last checkpoint. The previous item returns to its last confirmed location.
+- After an admin resets or purges a player, the new character gets the Co-op Guide and starter items from mods again, and stale crew freight, cargo credit, join requests and mod sidecars are cleaned up (profiles with an active boat rental or native wall/lamp fixtures must settle them first).
 - House and ship purchases recheck the buyer's account and funds after server plugins run. Selling a ship from a plugin during the same sale no longer pays twice.
 - Shop payments identify the exact goods bought or sold. A sale no longer makes an unrelated item removal permanent after a crash.
 - Evacuating a connected player from the server panel sends that player to the chosen pier. Other crew members stay aboard.

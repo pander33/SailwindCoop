@@ -125,16 +125,43 @@ namespace SailwindCoop.WorldServer
         internal static bool HasRoom(WorldDatabase db) => db.Sidecars.Count < WorldDatabase.MaxInlineSidecarEntries && CheckpointWriter.HasSidecarRoom(db, 1);
         internal static string Key(uint modId, string product, Guid playerId) =>
             Prefix + modId.ToString("x8", CultureInfo.InvariantCulture) + "." + product + "." + playerId.ToString("N");
+
+        // Admin reset/purge only: covers products no longer in the catalog as well, so it does not need one.
+        internal static void ForgetIssued(WorldDatabase db, Guid playerId)
+        {
+            if (db == null || playerId == Guid.Empty) return;
+            string ownerSuffix = "." + playerId.ToString("N");
+            foreach (string key in db.Sidecars.Keys.Where(k =>
+                (CoopGuideScrollPolicy.IsReservedSidecar(k) || IsReserved(k)) &&
+                k.EndsWith(ownerSuffix, StringComparison.OrdinalIgnoreCase)).ToList())
+                db.Sidecars.Remove(key);
+        }
     }
 
     public sealed partial class EconomyEngine
     {
-        // Called only by the authenticated server admission path with a product
-        // from the exact pinned operator catalog. No client command selects a
-        // product, amount, grant ID, actor, or slot.
+        internal ModConsumable.Reply RecoverHeraldScroll(Guid playerId, WorldContentCatalog catalog,
+            uint modId, ModConsumable.Request request, long nowUtcMs)
+        {
+            ModConsumable.Reply Deny(string reason) => new ModConsumable.Reply { Id = request.Id, Reason = reason };
+            if (catalog == null || !catalog.Prefabs.TryGetValue(request.PrefabIndex, out var product) ||
+                !product.StarterBelt || product.Mod.Registration.ModId != modId || !product.IsHeraldScroll)
+                return Deny("Herald Scroll is unavailable in this world.");
+
+            var grant = GrantStarterBelt(playerId, catalog, product, nowUtcMs, allowReplacement: true, out var reason);
+            return grant == null ? Deny(reason ?? "Could not issue a Herald Scroll.") :
+                new ModConsumable.Reply { Id = request.Id, Success = true, GrantedId = grant.ItemId, Remaining = grant.SlotKey };
+        }
+
+        // Admission remains strictly once per product and player, even after loss or trade.
         internal ItemRecord GrantWorldContentStarterBelt(Guid playerId, WorldContentCatalog catalog,
             WorldContentCatalog.Product product, long nowUtcMs)
+            => GrantStarterBelt(playerId, catalog, product, nowUtcMs, allowReplacement: false, out _);
+
+        private ItemRecord GrantStarterBelt(Guid playerId, WorldContentCatalog catalog,
+            WorldContentCatalog.Product product, long nowUtcMs, bool allowReplacement, out string reason)
         {
+            reason = null;
             lock (_txLock)
             {
                 if (catalog == null || product == null || !product.StarterBelt ||
@@ -149,10 +176,22 @@ namespace SailwindCoop.WorldServer
                     return null;
                 uint modId = product.Mod.Registration.ModId;
                 string marker = WorldContentStarterBeltLedger.Key(modId, product.Key, playerId);
-                if (_db.Sidecars.ContainsKey(marker)) return null;
-                if (!WorldContentStarterBeltLedger.HasRoom(_db)) return null;
+                bool replace = _db.Sidecars.TryGetValue(marker, out var receipt);
+                if (replace ? !allowReplacement || receipt?.Length != sizeof(uint) : !WorldContentStarterBeltLedger.HasRoom(_db))
+                    return null;
+                if (allowReplacement && _db.Items.Values.Any(existing => existing != null &&
+                    existing.PrefabIndex == product.Box && existing.HolderPlayerId == playerId &&
+                    (existing.Placement == ItemPlacementKind.PlayerBelt || existing.Placement == ItemPlacementKind.PlayerHand)))
+                {
+                    reason = "You already carry a Herald Scroll.";
+                    return null;
+                }
                 int slot = FindEmptyWorldContentStarterSlot(player);
-                if (slot < 0) return null;
+                if (slot < 0)
+                {
+                    reason = "Free a belt slot first.";
+                    return null;
+                }
                 uint id = PeekNextItemId();
                 if (id == 0 || id > int.MaxValue || _db.Items.ContainsKey(id)) return null;
                 var item = new ItemRecord
@@ -175,7 +214,8 @@ namespace SailwindCoop.WorldServer
                     LastConfirmedRot = player.SupportRot,
                     LastTickUtcMs = nowUtcMs
                 };
-                CommitCrewMutation(playerId, CrewMutationSubOp.WorldContentStarterBelt, nowUtcMs, writer =>
+                var op = replace ? CrewMutationSubOp.ReplaceHeraldScroll : CrewMutationSubOp.WorldContentStarterBelt;
+                CommitCrewMutation(playerId, op, nowUtcMs, writer =>
                 {
                     writer.Write(modId);
                     writer.Write(product.Key);
@@ -253,7 +293,7 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        private void ReplayWorldContentStarterBelt(BinaryReader reader)
+        private void ReplayWorldContentStarterBelt(BinaryReader reader, bool replace)
         {
             uint modId = reader.ReadUInt32();
             string productKey = reader.ReadString();
@@ -264,7 +304,9 @@ namespace SailwindCoop.WorldServer
             // restore a grant without trusting any future catalog or client.
             if (modId == 0 || modId == ModConsumable.ModId || !ModConsumable.IsWorldContentKey(productKey) ||
                 actor == Guid.Empty || !_db.Players.TryGetValue(actor, out var player) ||
-                _db.Sidecars.ContainsKey(marker) || !WorldContentStarterBeltLedger.HasRoom(_db) ||
+                (replace ? modId != ModIdHasher.ComputeModId(ModConsumable.HeraldContentGuid) ||
+                    productKey != ModConsumable.HeraldScrollKey || !_db.Sidecars.TryGetValue(marker, out var receipt) ||
+                    receipt?.Length != sizeof(uint) : _db.Sidecars.ContainsKey(marker) || !WorldContentStarterBeltLedger.HasRoom(_db)) ||
                 !_db.Sidecars.TryGetValue(WorldContentCatalog.PinKey, out byte[] pin) || pin == null || pin.Length != 32 ||
                 item.ItemId == 0 || item.ItemId > int.MaxValue || _db.Items.ContainsKey(item.ItemId) ||
                 item.PrefabIndex < ModConsumable.FirstWorldContentPrefab || item.PrefabIndex > short.MaxValue ||
@@ -283,9 +325,8 @@ namespace SailwindCoop.WorldServer
             _db.Items.Add(item.ItemId, item);
             if (_db.NextItemId <= item.ItemId) _db.NextItemId = item.ItemId + 1;
             RestoreBeltSlot(item, player);
-            // Keep the entitlement distinct from placement and ownership:
-            // trading or losing this object must not issue another one.
-            _db.Sidecars.Add(marker, BitConverter.GetBytes(item.ItemId));
+            // Explicit replacement changes the receipt without moving anyone else's item.
+            _db.Sidecars[marker] = BitConverter.GetBytes(item.ItemId);
         }
     }
 }

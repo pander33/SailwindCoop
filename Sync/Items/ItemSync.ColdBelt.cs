@@ -114,9 +114,35 @@ namespace SailwindCoop.Sync
         private sealed class BeltProjection
         {
             internal ItemRecord Record;
+            internal Action<string> Notify;
             internal ShipItem Observed;
             internal bool Staged;
             internal bool Reported;
+        }
+
+        // The authenticated receipt is a baseline for this one new ID only.
+        // Leave the other four slots and any pending join repairs untouched.
+        internal void QueueHeraldBeltGrant(uint id, int prefab, int slot, Action<string> notify)
+        {
+            var behaviour = CoopBehaviour.Instance;
+            var session = behaviour?.Dedicated;
+            if (session?.State != DedicatedClientState.Playing || !_baselineReady ||
+                !session.ItemLedger.TryAcceptSnapshot(id, 1, 0, 0, isBaseline: true))
+            {
+                notify("Scroll issued. Rejoin to refresh your belt.");
+                return;
+            }
+            var record = new ItemRecord
+            {
+                ItemId = id, PrefabIndex = prefab, SlotKey = (byte)slot, Health = 1f,
+                Placement = ItemPlacementKind.PlayerBelt, HolderPlayerId = session.PlayerId,
+                OwnerPlayerId = session.PlayerId, AccessMode = ItemAccessMode.Personal
+            };
+            _serverBeltIds.Add((int)id);
+            _pendingBeltProjections[(int)id] = record;
+            SeedBootstrapItemRevisions(new[] { record });
+            behaviour.StartCoroutine(RepairColdBootstrapBelt(session, session.Bootstrap.LastBootstrap,
+                new List<BeltProjection> { new BeltProjection { Record = record, Notify = notify } }));
         }
 
         internal void QueueColdBootstrapBeltRepair(DedicatedClientSession session)
@@ -192,8 +218,11 @@ namespace SailwindCoop.Sync
                 // until the row changes, the user interacts, or the session ends.
                 // A staged copy stays hidden and cannot be picked up as a loose item.
                 foreach (var row in pending)
+                {
+                    row.Notify?.Invoke("Scroll issued. Rejoin to refresh your belt.");
                     Plugin.Logger?.LogWarning("[ItemSync] Belt slot unavailable id=" + row.Record.ItemId +
                         " prefab=" + row.Record.PrefabIndex + " slot=" + row.Record.SlotKey);
+                }
             }
             finally
             {
@@ -288,6 +317,7 @@ namespace SailwindCoop.Sync
                 if (saveable != null && saveable.instanceId == id && saveable.prefabIndex == record.PrefabIndex)
                     saveable.RegisterToSave();
             }
+            row.Notify?.Invoke("Herald Scroll added to belt slot " + (record.SlotKey + 1) + ".");
             return true;
         }
 

@@ -32,6 +32,7 @@ namespace SailwindCoop.ModApi
             internal ModHandle Handle;
             internal uint Fingerprint;
             internal bool Negotiated;
+            internal bool CanRecoverHerald;
             internal bool TemplatesRegistered;
             // Preserve product keys and exact declarations: the prefab-index registry
             // alone cannot establish the registered configuration policy later.
@@ -365,6 +366,8 @@ namespace SailwindCoop.ModApi
                             e.Requirement == ModRequirementPolicy.WorldCritical &&
                             (e.NegotiatedFlags & (ModConsumable.WorldContentNegotiatedFlag | 0x200u)) ==
                             ModConsumable.WorldContentNegotiatedFlag);
+                    package.CanRecoverHerald = package.Negotiated && Array.Exists(entries, e => e != null &&
+                        e.ModId == h.ModId && (e.NegotiatedFlags & ModConsumable.HeraldRecoveryFlag) != 0);
                 }
             }
         }

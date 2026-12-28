@@ -404,6 +404,7 @@ namespace SailwindCoop.WorldServer
                 db.Vessels.Values.Any(x => x.BoatIndex == boat && x.VesselId != id)) blocked.Add("index");
             if (!hide && !move && !purge && (!IsFinite(vessel.RealPos) || !IsFinite(vessel.Rot))) blocked.Add("pose");
             if (vessel.ActiveYardVisitId != Guid.Empty) blocked.Add("yard");
+            if ((hide || transfer || purge) && RentalWal.IsLeased(db, id)) blocked.Add("activeRental");
             bool nativeFixtureBlocked = db.NativeLampSocketOwnership.HasVessel(id) ||
                                         (host != null && host.BlocksPendingNativeLampVessel(id));
             if (!nativeFixtureBlocked && (hide || move || purge))
@@ -671,7 +672,7 @@ namespace SailwindCoop.WorldServer
                 host.Economy.CommitAdminVesselPurge(op, fingerprint, nowUtcMs, id, boat, itemList);
                 for (int i = 0; i < itemList.Count; i++) host._liveMissionCargoItemIds.Remove(itemList[i]);
                 host.ModApi?.PruneOrphanedState(db);
-                host.ModCompat?.PruneDeletedEntities(boat, itemList);
+                host.ModCompat?.PruneDeletedEntities(boat, itemList, id);
                 return new Row
                 {
                     ["applied"] = true, ["operationId"] = op, ["world"] = db.WorldId,

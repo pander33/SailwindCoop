@@ -27,6 +27,10 @@ namespace SailwindCoop.Net
             float xz=delta.x*delta.x+delta.z*delta.z;
             return xz>=MinOffset*MinOffset&&xz<=MaxOffset*MaxOffset&&Math.Abs(delta.y)<=MaxHeightDelta;
         }
+        internal static bool Occupied(Vector3 landing,Vector3 other){
+            Vector3 delta=landing-other;
+            return Finite(landing)&&Finite(other)&&delta.x*delta.x+delta.z*delta.z<1.44f&&Math.Abs(delta.y)<2.5f;
+        }
         private static void Put(BinaryWriter w,Vector3 v){w.Write(v.x);w.Write(v.y);w.Write(v.z);}
         private static Vector3 Get(BinaryReader r)=>new Vector3(r.ReadSingle(),r.ReadSingle(),r.ReadSingle());
         private static WorldAdminEnvelopeMsg Pack(ushort kind,Action<BinaryWriter> write){

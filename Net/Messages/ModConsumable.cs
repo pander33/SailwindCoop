@@ -22,8 +22,13 @@ namespace SailwindCoop.Net
         public const int FirstBox = 24560, FirstUnit = 24564, Capacity = 8, Price = 80;
         public const int RestockMs = 120000;
         internal const int FirstWorldContentPrefab = FirstUnit + 4, MaxWorldContentCapacity = 64;
+        // World Content only. A successful reply carries the zero-based belt slot in Remaining.
+        internal const byte RecoverHeraldScroll = 4;
+        internal const string HeraldContentGuid = "com.pander33.sailwind.heraldchat.content";
+        internal const string HeraldScrollKey = "herald-scroll";
         public const uint NegotiatedFlag = 0x40u;
         internal const uint WorldContentNegotiatedFlag = 0x80u;
+        internal const uint HeraldRecoveryFlag = 0x80000u;
         internal const uint WorldContentRegistrationFlag = 0x80u;
         internal static Vector3 MerchantAnchor(int port) =>
             port == 0 ? new Vector3(-43645.439f, 2.797f, -44054.786f) :
@@ -149,6 +154,8 @@ namespace SailwindCoop.Net
             if (value == null || value.Id == Guid.Empty || value.PrefabIndex < FirstWorldContentPrefab || value.PrefabIndex > short.MaxValue ||
                 value.ExpectedAmount <= 0 || value.ExpectedAmount > MaxWorldContentCapacity) return false;
             if (value.Op == 1) return value.SourceId == 0 && IsWorldContentKey(value.OfferKey);
+            if (value.Op == RecoverHeraldScroll)
+                return value.SourceId == 0 && value.ExpectedAmount == 1 && string.IsNullOrEmpty(value.OfferKey);
             return value.SourceId > 0 && value.SourceId <= int.MaxValue && string.IsNullOrEmpty(value.OfferKey) &&
                 (value.Op == 2 || (value.Op == 3 && value.ExpectedAmount == 1));
         }

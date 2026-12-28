@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using LiteNetLib;
 using SailwindCoop.Net;
 
 namespace SailwindCoop.WorldServer
@@ -12,8 +13,16 @@ namespace SailwindCoop.WorldServer
         /// Used by administrative hard-delete operations (Stage 3c &amp; Stage 5).
         /// </summary>
         public int PruneDeletedEntities(ushort deletedBoatIndex, IReadOnlyCollection<uint> deletedItemIds)
+            => PruneDeletedEntities(deletedBoatIndex, deletedItemIds, Guid.Empty, Guid.Empty, null, null);
+
+        public int PruneDeletedEntities(ushort deletedBoatIndex, IReadOnlyCollection<uint> deletedItemIds,
+            Guid deletedVesselId, Guid deletedPlayerId = default(Guid),
+            IWorldServerTransport transport = null, IReadOnlyList<ModCompatSenderContext> peers = null)
         {
             int removed = 0;
+            bool loansChanged = false;
+            bool financedChanged = false;
+            List<uint> changedClotheslineBubbles = null;
             HashSet<int> itemSet = null;
             if (deletedItemIds != null && deletedItemIds.Count > 0)
             {
@@ -43,6 +52,30 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
+            if (deletedVesselId != Guid.Empty)
+            {
+                if (!_petStoreBlocked && (_vesselPets.Remove(deletedVesselId) | _petScenes.Remove(deletedVesselId)))
+                {
+                    removed++;
+                    SaveStablePets();
+                }
+                if (!_tarpStoreBlocked)
+                {
+                    int tarpRemoved = RemoveMatchingTarps(_tarpRecords, deletedVesselId);
+                    if (tarpRemoved > 0)
+                    {
+                        removed += tarpRemoved;
+                        SaveStableTarps();
+                    }
+                    int tarpTombRemoved = RemoveMatchingTarps(_tarpTombstones, deletedVesselId);
+                    if (tarpTombRemoved > 0)
+                    {
+                        removed += tarpTombRemoved;
+                        SaveTarpStore(StableTarpTombstones, _tarpTombstones);
+                    }
+                }
+            }
+
             if (deletedBoatIndex != 0 || (itemSet != null && itemSet.Count > 0))
             {
                 var hookRemove = new List<string>();
@@ -61,6 +94,16 @@ namespace SailwindCoop.WorldServer
                     for (int i = 0; i < hookRemove.Count; i++) _hooks.Remove(hookRemove[i]);
                     removed += hookRemove.Count;
                     SaveHooks();
+                }
+            }
+
+            if (_config.OwnerBoundFinancedCargo && ((itemSet != null && itemSet.Count > 0) || deletedPlayerId != Guid.Empty))
+            {
+                int loansRemoved = PruneLoanBook(itemSet, deletedPlayerId);
+                if (loansRemoved > 0)
+                {
+                    removed += loansRemoved;
+                    loansChanged = true;
                 }
             }
 
@@ -95,9 +138,6 @@ namespace SailwindCoop.WorldServer
                 if (keepsakesChanged)
                     SaveKeepsakes();
 
-                if (_config.OwnerBoundFinancedCargo)
-                    removed += PruneLoanBook(itemSet);
-
                 if (_hasFinancedCargo && _financedInstanceIds != null && _financedInstanceIds.Length > 0)
                 {
                     var kept = new List<int>(_financedInstanceIds.Length);
@@ -112,6 +152,7 @@ namespace SailwindCoop.WorldServer
                     {
                         _financedInstanceIds = kept.ToArray();
                         removed += dropped;
+                        financedChanged = true;
                         SaveFinancedCargo();
                     }
                 }
@@ -136,8 +177,150 @@ namespace SailwindCoop.WorldServer
                     removed += paintingsRemoved;
                     SavePaintings();
                 }
+
+                int clothesRemoved = PruneClotheslineByItems(itemSet, out changedClotheslineBubbles);
+                if (clothesRemoved > 0)
+                {
+                    removed += clothesRemoved;
+                    SaveClothesline();
+                }
+
+                int detailsRemoved = RemoveMatchingUIntKeys(_compatItemDetails, deletedItemIds);
+                if (detailsRemoved > 0)
+                {
+                    removed += detailsRemoved;
+                    SaveCompatItemDetails();
+                }
+
+                int hammocksRemoved = RemoveMatchingUIntKeys(_hammockSave, deletedItemIds);
+                if (hammocksRemoved > 0)
+                {
+                    removed += hammocksRemoved;
+                    HammockSaveLedger.Write(_db, _hammockSave);
+                }
             }
 
+            if (transport != null && peers != null && peers.Count > 0)
+            {
+                if (loansChanged)
+                {
+                    for (int i = 0; i < peers.Count; i++)
+                    {
+                        var peer = peers[i];
+                        if (peer != null && peer.IsPlaying && peer.SessionId != 0 &&
+                            (peer.ModFeatures & LoanFeatures) == LoanFeatures)
+                            transport.SendToPeer(peer.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, LoanView(peer.PlayerId));
+                    }
+                }
+                else if (financedChanged)
+                {
+                    Broadcast(transport, peers, 0u, ModFeatures.EconomyOverhaul, new FinancedCargoMsg
+                    {
+                        Enabled = _financedEnabled,
+                        InstanceIds = (int[])(_financedInstanceIds ?? Array.Empty<int>()).Clone(),
+                    });
+                }
+
+                if (changedClotheslineBubbles != null && changedClotheslineBubbles.Count > 0)
+                {
+                    for (int bi = 0; bi < changedClotheslineBubbles.Count; bi++)
+                    {
+                        uint bubbleId = changedClotheslineBubbles[bi];
+                        if (!_clotheslineByBubble.TryGetValue(bubbleId, out ClotheslineStateMsg lineMsg) || lineMsg == null) continue;
+                        var cloned = CloneClothesline(lineMsg);
+                        for (int pi = 0; pi < peers.Count; pi++)
+                        {
+                            var peer = peers[pi];
+                            if (peer != null && peer.IsPlaying && peer.SessionId != 0 &&
+                                (peer.ModFeatures & ModFeatures.Clothesline) != 0 &&
+                                (bubbleId == 0u || peer.BubbleId == bubbleId))
+                                transport.SendToPeer(peer.SessionId, PeerExt.ChannelFor(MsgType.ClotheslineState), DeliveryMethod.ReliableOrdered, cloned);
+                        }
+                    }
+                }
+            }
+
+            return removed;
+        }
+
+        private static int RemoveMatchingTarps(SortedDictionary<string, AnchoredTarp> store, Guid deletedVesselId)
+        {
+            if (store == null || store.Count == 0 || deletedVesselId == Guid.Empty) return 0;
+            List<string> dead = null;
+            foreach (var kv in store)
+            {
+                if (kv.Value == null || kv.Value.Vessel == deletedVesselId)
+                    (dead ?? (dead = new List<string>())).Add(kv.Key);
+            }
+            if (dead == null) return 0;
+            for (int i = 0; i < dead.Count; i++)
+                store.Remove(dead[i]);
+            return dead.Count;
+        }
+
+        private int PruneClotheslineByItems(HashSet<int> itemSet, out List<uint> changedBubbles)
+        {
+            changedBubbles = null;
+            if (_clotheslineByBubble == null || _clotheslineByBubble.Count == 0 || itemSet == null || itemSet.Count == 0)
+                return 0;
+            int removed = 0;
+            foreach (var kv in _clotheslineByBubble)
+            {
+                var msg = kv.Value;
+                if (msg?.Lines == null || msg.Lines.Length == 0) continue;
+                bool changed = false;
+                var keptLines = new List<ClotheslineStateMsg.Line>(msg.Lines.Length);
+                for (int i = 0; i < msg.Lines.Length; i++)
+                {
+                    var line = msg.Lines[i];
+                    if (line == null || itemSet.Contains(line.HookA) || itemSet.Contains(line.HookB))
+                    {
+                        removed++;
+                        changed = true;
+                        continue;
+                    }
+                    if (line.Items != null && line.Items.Length > 0)
+                    {
+                        var keptHung = new List<ClotheslineStateMsg.Hung>(line.Items.Length);
+                        bool hungChanged = false;
+                        for (int h = 0; h < line.Items.Length; h++)
+                        {
+                            if (itemSet.Contains(line.Items[h].Item))
+                            {
+                                removed++;
+                                hungChanged = true;
+                            }
+                            else
+                            {
+                                keptHung.Add(line.Items[h]);
+                            }
+                        }
+                        if (hungChanged)
+                        {
+                            line.Items = keptHung.ToArray();
+                            changed = true;
+                        }
+                    }
+                    keptLines.Add(line);
+                }
+                if (changed)
+                {
+                    msg.Lines = keptLines.ToArray();
+                    (changedBubbles ?? (changedBubbles = new List<uint>())).Add(kv.Key);
+                }
+            }
+            return removed;
+        }
+
+        private static int RemoveMatchingUIntKeys<T>(Dictionary<uint, T> map, IReadOnlyCollection<uint> targets)
+        {
+            if (map == null || map.Count == 0 || targets == null || targets.Count == 0) return 0;
+            int removed = 0;
+            foreach (uint id in targets)
+            {
+                if (id != 0u && map.Remove(id))
+                    removed++;
+            }
             return removed;
         }
 
