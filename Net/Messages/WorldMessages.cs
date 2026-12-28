@@ -258,7 +258,7 @@ namespace SailwindCoop.Net
         public const byte Tavern = 8;     // paid for a tavern night
         public const byte Timeskip = 16;  // ashore, in a tavern, or the boat is moored
         public const byte MorningWindow = 32; // local solar time is within vanilla tavern/house morning [7, 10)
-        public const byte Afk = 64;           // awake locally with no player input >= 120s
+        public const byte Afk = 64;           // awake locally with no player input for SharedSleepTiming.AfkThresholdSeconds
 
         public byte Flags;
         public MsgType Type => MsgType.SleepPresence;

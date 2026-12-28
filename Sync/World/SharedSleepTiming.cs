@@ -7,6 +7,10 @@ namespace SailwindCoop.Sync
 		internal const float HostSnapshotTimeout = 180f;
 		private const float StallLimit = 15f;
 		private const int MaxFixedSteps = 8;
+		/// <summary>Without input for this long a player is away, and the crew sleeps without waiting for them.</summary>
+		internal const float AfkThresholdSeconds = 1200f;
+
+		internal static bool IsAfk(float secondsSinceInput) => secondsSinceInput >= AfkThresholdSeconds;
 
 		internal float Age { get; private set; }
 		internal float Hours { get; private set; }

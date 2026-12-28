@@ -278,6 +278,7 @@ The Dedicated server controls world time and sleep.
   Everyone recovers, and everyone gets hungry and thirsty at the same rate. One rested player does
   not wake the others: at sea the sleep ends when the whole crew is rested, at a mooring or ashore
   it lasts the usual length. A crew that is already rested skips time only at a mooring or ashore.
+  A player who has touched no control for 20 minutes counts as away and does not hold the others up.
 - When the shared sleep ends, everyone is put out of bed.
 - A player who lies down while someone stays up, or collapses from exhaustion, sleeps by himself.
   His screen goes dark and his sleep need recovers at four times the normal rate. Hunger and
