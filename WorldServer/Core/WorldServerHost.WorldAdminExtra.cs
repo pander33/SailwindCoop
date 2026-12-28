@@ -913,7 +913,7 @@ namespace SailwindCoop.WorldServer
                 if (!Guid.TryParseExact(op, "N", out _)) return AdminError("operation");
                 string prior = EconomyEngine.FindAdminReceipt(db, op);
                 if (prior != null)
-                    return prior == expected ? new Row { ["applied"] = true, ["operationId"] = op } : AdminError("conflict");
+                    return prior == expected ? new Row { ["applied"] = true, ["operationId"] = op, ["world"] = db.WorldId } : AdminError("conflict");
             }
 
             var onlinePlayers = BuildOnlinePlayerSet(host);
@@ -957,6 +957,7 @@ namespace SailwindCoop.WorldServer
                 !db.Players.TryGetValue(playerId, out PlayerRecord player) || player == null)
                 return AdminError("invalid");
 
+            if (action == "wallet") return PlayerWallet(db, host, req, player, mode);
             if (action != "evacuate" && action != "purge") return AdminError("invalid");
             if (action == "purge" && !isOffline) return AdminError("offlineOnly");
 
