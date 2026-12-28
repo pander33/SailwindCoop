@@ -34,10 +34,10 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        /// <summary>Every item some playing client reported. The reason is empty when all of them have the same one.</summary>
-        internal List<(ItemTemplate Item, string BlockedReason)> SharedModItems()
+        /// <summary>Every item some playing client reported, with the reason it cannot be given. The reason is empty when all of them have the same one.</summary>
+        internal List<KeyValuePair<ItemTemplate, string>> SharedModItems()
         {
-            var result = new List<(ItemTemplate Item, string BlockedReason)>();
+            var result = new List<KeyValuePair<ItemTemplate, string>>();
             var players = _sessionsByNetId.Values.Where(s => s.Stage == PeerJoinStage.Playing)
                 .OrderBy(s => s.PlayerName, StringComparer.OrdinalIgnoreCase).ThenBy(s => s.NetId).ToArray();
             var waiting = players.FirstOrDefault(s => s.ItemTemplates == null);
@@ -49,7 +49,7 @@ namespace SailwindCoop.WorldServer
                 bool vanilla = VanillaItemCatalog.Items.ContainsKey(item.Prefab);
                 var missing = vanilla ? null : players.FirstOrDefault(s => s.ItemTemplates?.ContainsKey(item.Prefab) == false);
                 bool same = group.All(item.SameAs) && (!vanilla || group.Count() == players.Length);
-                result.Add((item,
+                result.Add(new KeyValuePair<ItemTemplate, string>(item,
                     waiting != null ? "Waiting for " + waiting.PlayerName + "'s item list." :
                     missing != null ? missing.PlayerName + " does not have this item." :
                     !same ? "Players have different versions of this item." :

@@ -498,6 +498,17 @@ Optional server-side `.NET 10` plugins extend `SailwindCoop.Server` without modi
 
 For browser-based setup, live SSE console/status telemetry, world management with Trash recovery, scheduled backups, mod capability policies, and release updates, use the separate **.NET 10** web companion project **`sailwind-server-panel`**. It imports a `slot*.save` with one button.
 
+Under **Players**, the panel shows a card for each player. From it an operator can:
+
+- give or take money. If the crew shares a treasury, the treasury changes. A balance never goes below zero. This works for offline players too;
+- give 1 to 10 items. They appear beside the player, on the deck or on land within 300 m of a port. The player must be online and the world not paused;
+- move the player to a port, or to the pier nearest to another player. The boat stays where it is;
+- send a message, and repair, pump out or recover the boat.
+
+The first given item turns on the `AdminWorkbenchV1` feature of the world. Server builds without it cannot open that world afterwards.
+
+The server does not know the items of mods by itself. Each client reports them when it joins, and an item can be given only while everybody online reports the same one. The report is not saved.
+
 ## Using an Existing Save
 
 **In the web panel:** open **World & Saves**, choose a found save or drop the file, and the server starts with the new world. The previous world goes to Trash.
