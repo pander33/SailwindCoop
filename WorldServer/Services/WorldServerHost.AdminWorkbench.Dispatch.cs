@@ -48,6 +48,7 @@ namespace SailwindCoop.WorldServer
             RegisterAdminObserve(registry);
             RegisterAdminCatalog(registry);
             RegisterAdminPlayersVessels(registry);
+            RegisterAdminPlayerGifts(registry);
             RegisterAdminEnvironment(registry);
             RegisterAdminQuarantine(registry);
             RegisterAdminBodyFlight(registry);
