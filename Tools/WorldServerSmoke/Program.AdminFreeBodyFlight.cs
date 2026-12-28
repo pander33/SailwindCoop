@@ -99,16 +99,38 @@ internal static partial class Program
             owner.SupportKind==SupportAnchorKind.Shore&&owner.SupportPos==pose.Pos&&(unknownDeparture?a.AdminFreeBodyFlight.GuestSupport.Pos==Vector3.zero:a.AdminFreeBodyFlight.GuestSupport.Pos==deck),
             "actual detached world pose persisted, separate transient guest-safe deck");
         if(foreignDeck)vr.OwnerCrewId=Guid.Empty;
+        if(unknownDeparture)
+        {
+            // Imported host defaults may be the previous airborne position.
+            // A moved nearest vanilla port must not send the guest there.
+            f.Host.Database.DefaultSpawnPos=pose.Pos+Vector3.up*100;
+            f.Host.Ports.RegisterCustomPort(new CustomPortRegistration{PortIndex=9,Name="Moved port",Region=1,
+                Position=new Vector3(45000,0,-41000)},"fixture");
+            Assert(NativeRecoveryCatalog.TryFindGuestFallback(f.Host.Ports,pose.Pos,out var safe)&&safe.Port.PortIndex!=9,
+                "the ordinary guest fallback selects a different eligible surveyed site");
+        }
         var b=f.Hello(2,f.B);f.Apply(b,f.ReachFence(b));
         var guest=f.Host.Database.Players[f.B.PlayerId];
         Assert(b.Stage==PeerJoinStage.Playing&&a.AdminFreeBodyFlight?.Token==op&&a.Routing.RealPos==pose.Pos&&
             owner.SupportPos==pose.Pos&&owner.SupportBoatIndex==0,"ordinary first-attempt guest; unchanged actual airborne owner");
         if(foreignDeck||unknownDeparture)
-            Assert(guest.SupportKind==SupportAnchorKind.Shore&&guest.SupportBoatIndex==0&&guest.SupportPos!=pose.Pos&&guest.CurrentCurrency==1,
+            Assert(guest.SupportKind==SupportAnchorKind.Shore&&guest.SupportBoatIndex==0&&guest.SupportPos!=pose.Pos&&guest.SupportPos!=f.Host.Database.DefaultSpawnPos&&guest.CurrentCurrency==1,
                 "ineligible/unproven old support uses current surveyed shore and correct starter region, not airborne point");
         else Assert(guest.SupportBoatIndex==vr.BoatIndex&&guest.SupportPos==deck&&guest.CurrentCurrency==0,
             "valid previous deck and its region/currency, not airborne host's new region");
         Assert(!f.Sent<WorldAdminEnvelopeMsg>(a.SessionId).Any(x=>x.SubType==AdminBodyFlightWire.ReturnNotice),"guest does not recall owner");
+        if(unknownDeparture)
+        {
+            var sites=WorldPortCatalog.Ports.Select(p=>NativeRecoveryCatalog.TryKnown(p.PortIndex,out var site)?(NativeRecoveryCatalog.Site?)site:null)
+                .Where(x=>x.HasValue).Select(x=>x.Value).ToArray();
+            var pair=(from x in sites from y in sites where x.Port.PortIndex<y.Port.PortIndex
+                orderby (x.RealPos-y.RealPos).sqrMagnitude select new[]{x,y}).First();
+            var mid=(pair[0].RealPos+pair[1].RealPos)*.5f;
+            var cleanPorts=new PortCatalogService();
+            Assert(NativeRecoveryCatalog.TryFindGuestFallback(cleanPorts,mid,out var tie)&&
+                NativeRecoveryCatalog.TryFindGuestFallback(cleanPorts,mid,out var repeat)&&tie.Port.PortIndex==repeat.Port.PortIndex&&
+                pair.Any(p=>p.Port.PortIndex==tie.Port.PortIndex),"equally near surveyed sites have deterministic safe newcomer fallback");
+        }
     }
     private static void TestAdminFreeBodyFlight(string root,bool embedded)
     {
