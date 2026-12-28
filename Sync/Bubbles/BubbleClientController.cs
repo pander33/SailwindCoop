@@ -115,6 +115,7 @@ namespace SailwindCoop.Sync
                 VesselRecord vr = bootstrap.Vessels[i];
                 if (vr != null && vr.VesselId != Guid.Empty)
                 {
+                    DynamicBoatCloneManager.ExpectClone(vr.BoatIndex, vr.IsDynamicClone);
                     _vesselIdsByBoat[vr.BoatIndex] = vr.VesselId;
                     BoatGenerationBook.Session.Set(vr.BoatIndex, Math.Max(1u, vr.Generation));
                     ItemManifestDto[] existingDeckItems = null;
@@ -176,11 +177,12 @@ namespace SailwindCoop.Sync
                 VesselManifestDto v = vessels[i];
                 if (v != null && v.VesselId != Guid.Empty)
                 {
+                    DynamicBoatCloneManager.ExpectClone(v.BoatIndex, v.IsDynamicClone);
                     _vesselIdsByBoat[v.BoatIndex] = v.VesselId;
                     _knownVesselStates[v.BoatIndex] = v;
                     if (!_simulatedBoats.Contains(v.BoatIndex) && !_slavedBoats.Contains(v.BoatIndex))
                         _freshColdWakeupBoats.Add(v.BoatIndex);
-                    if (v.BoatIndex < DynamicBoatCloneManager.FirstClonedSceneIndex)
+                    if (!v.IsDynamicClone)
                     {
                         DynamicBoatCloneManager.ApplyManifestToVanillaVesselIfLoaded(v);
                     }
@@ -209,6 +211,7 @@ namespace SailwindCoop.Sync
         internal void UpdateRelocatedVesselInPlace(VesselManifestDto manifest)
         {
             if (manifest == null || manifest.VesselId == Guid.Empty) return;
+            DynamicBoatCloneManager.ExpectClone(manifest.BoatIndex, manifest.IsDynamicClone);
             _vesselIdsByBoat[manifest.BoatIndex] = manifest.VesselId;
             _knownVesselStates[manifest.BoatIndex] = manifest;
             _pendingColdWakeupDeadlines.Remove(manifest.BoatIndex);
@@ -219,9 +222,10 @@ namespace SailwindCoop.Sync
         public void RegisterPurchasedVessel(VesselManifestDto manifest, bool instantiateNow)
         {
             if (manifest == null || manifest.VesselId == Guid.Empty) return;
+            DynamicBoatCloneManager.ExpectClone(manifest.BoatIndex, manifest.IsDynamicClone);
             _vesselIdsByBoat[manifest.BoatIndex] = manifest.VesselId;
             _knownVesselStates[manifest.BoatIndex] = manifest;
-            if (manifest.BoatIndex < DynamicBoatCloneManager.FirstClonedSceneIndex)
+            if (!manifest.IsDynamicClone)
             {
                 if (instantiateNow)
                     DynamicBoatCloneManager.ApplyManifestToVanillaVesselIfLoaded(manifest);
@@ -302,7 +306,7 @@ namespace SailwindCoop.Sync
             if (!hasLengths && !newlyCreated && !manifest.StarterSetPending && !manifest.NeedsInitialDockMooring)
                 return;
 
-            var ropes = hull.GetComponentsInChildren<RopeController>(true);
+            var ropes = BoatLocator.RigComponents<RopeController>(hull);
             if (hasLengths && ropes.Length != lengths.Length) return;
             for (int i = 0; i < ropes.Length; i++)
             {
@@ -584,7 +588,7 @@ namespace SailwindCoop.Sync
                 if (!_knownVesselStates.TryGetValue(boatIndex, out VesselManifestDto manifest) ||
                     BoatLocator.FindByIndex(boatIndex) != null)
                     continue;
-                if (boatIndex < DynamicBoatCloneManager.FirstClonedSceneIndex)
+                if (!manifest.IsDynamicClone)
                     DynamicBoatCloneManager.ApplyManifestToVanillaVesselIfLoaded(manifest);
                 else
                     DynamicBoatCloneManager.EnsureVesselFromManifest(manifest);
@@ -634,8 +638,10 @@ namespace SailwindCoop.Sync
                 if (!_knownVesselStates.TryGetValue(boatIdx, out VesselManifestDto state) || state == null)
                     continue;
 
-                if (boatIdx >= DynamicBoatCloneManager.FirstClonedSceneIndex)
-                    DynamicBoatCloneManager.EnsureVesselFromManifest(state);
+                if (state.IsDynamicClone)
+                {
+                    if (!DynamicBoatCloneManager.EnsureVesselFromManifest(state)) continue;
+                }
                 else if (BoatLocator.FindByIndex(boatIdx) == null)
                     DynamicBoatCloneManager.ApplyManifestToVanillaVesselIfLoaded(state);
 
@@ -944,7 +950,7 @@ namespace SailwindCoop.Sync
             out BoatDamageDto damage,
             bool includeAnchorPose = false)
         {
-            RopeController[] ropes = boat.GetComponentsInChildren<RopeController>(true);
+            RopeController[] ropes = BoatLocator.RigComponents<RopeController>(boat);
             ropeLengths = ropes != null && ropes.Length > 0 ? new float[ropes.Length] : Array.Empty<float>();
             if (ropes != null)
             {
@@ -952,7 +958,7 @@ namespace SailwindCoop.Sync
                     ropeLengths[i] = ropes[i] != null ? ropes[i].currentLength : 0f;
             }
 
-            GPButtonSteeringWheel[] wheels = boat.GetComponentsInChildren<GPButtonSteeringWheel>(true);
+            GPButtonSteeringWheel[] wheels = BoatLocator.RigComponents<GPButtonSteeringWheel>(boat);
             rudderInput = 0f;
             wheelLocked = false;
             if (wheels != null)
@@ -1196,7 +1202,7 @@ namespace SailwindCoop.Sync
             if (boat == null) return;
             if (ropeLengths != null && ropeLengths.Length > 0)
             {
-                RopeController[] ropes = boat.GetComponentsInChildren<RopeController>(true);
+                RopeController[] ropes = BoatLocator.RigComponents<RopeController>(boat);
                 int count = ropes != null && ropes.Length == ropeLengths.Length ? ropes.Length : 0;
                 for (int i = 0; i < count; i++)
                 {
@@ -1207,7 +1213,7 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            GPButtonSteeringWheel[] wheels = boat.GetComponentsInChildren<GPButtonSteeringWheel>(true);
+            GPButtonSteeringWheel[] wheels = BoatLocator.RigComponents<GPButtonSteeringWheel>(boat);
             if (wheels != null)
             {
                 for (int i = 0; i < wheels.Length; i++)

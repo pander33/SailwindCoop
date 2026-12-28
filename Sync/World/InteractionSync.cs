@@ -231,7 +231,8 @@ namespace SailwindCoop.Sync
         private static long SharedButtonsStamp(Transform boat)
         {
             _stampScan.Clear();
-            boat.GetComponentsInChildren(true, _stampScan);
+            if (BoatLocator.HasMultipleHulls(boat)) _stampScan.AddRange(BoatLocator.RigComponents<GoPointerButton>(boat));
+            else boat.GetComponentsInChildren(true, _stampScan);
             long s = BoatLayout.BeginStamp();
             for (int i = 0; i < _stampScan.Count; i++)
             {
@@ -247,7 +248,7 @@ namespace SailwindCoop.Sync
         private static GoPointerButton[] SharedButtons(Transform boat)
         {
             var list = new List<GoPointerButton>();
-            foreach (var button in boat.GetComponentsInChildren<GoPointerButton>(true))
+            foreach (var button in BoatLocator.RigComponents<GoPointerButton>(boat))
                 if (button != null && InteractionPolicy.Classify(button) == InteractPolicy.Shared &&
                     !(button is PickupableBoatMooringRope) && !InteractionPolicy.IsSleepInput(button)) list.Add(button);
             return list.ToArray();

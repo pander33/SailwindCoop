@@ -8,7 +8,7 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Dynamically instantiates isolated hull clones at scene indices &gt;= 1000 (stride 10)
+    /// Dynamically instantiates isolated hull clones at scene indices &gt;= 10000 (stride 10)
     /// from vanilla scene starter boat templates (e.g., #10 Dhow, #40 Cog, #90 Kakham).
     /// Handles walkCol cloning, mast/sail initialization, mooring rope initial-pose
     /// recovery, detached Anchor joint wiring, SaveLoadManager array expansion, and
@@ -31,7 +31,35 @@ namespace SailwindCoop.Sync
             public GameObject WalkCol;
             public GameObject AnchorObj;
             public BoatHorizon Horizon;
-            public readonly List<int> RegisteredIndices = new List<int>();
+            public Dictionary<int, SaveableObject> Registered;
+        }
+
+        // A manifest can arrive before creation, or the registry can change during reload.
+        // Never expose an unrelated local hull as the network vessel in that window.
+        private static readonly HashSet<int> ExpectedClones = new HashSet<int>();
+        private static readonly HashSet<int> ReportedConflicts = new HashSet<int>();
+        internal static void ExpectClone(int slot, bool expected)
+        {
+            if (slot < BoatSlots.LegacyStart) return;
+            if (expected ? ExpectedClones.Add(slot) : ExpectedClones.Remove(slot))
+                BoatLocator.Invalidate();
+            if (!expected) ReportedConflicts.Remove(slot);
+        }
+
+        internal static bool OwnsRoot(int slot, SaveableObject so) =>
+            !ReferenceEquals(so, null) && _clones.TryGetValue(slot, out var clone) &&
+            clone.Registered.TryGetValue(slot, out var root) && ReferenceEquals(root, so);
+
+        internal static bool IsForeignRoot(int slot, SaveableObject so) =>
+            ExpectedClones.Contains(slot) && !OwnsRoot(slot, so);
+
+        internal static bool IsExpectedClone(int slot) => ExpectedClones.Contains(slot);
+
+        // SaveLoadManager.GetObject indexes the native array without checking its length.
+        internal static SaveableObject RegisteredObject(int slot)
+        {
+            var objects = SaveLoadManager.instance?.GetCurrentObjects();
+            return objects != null && slot >= 0 && slot < objects.Length ? objects[slot] : null;
         }
 
         private static readonly Dictionary<int, CloneEntry> _clones = new Dictionary<int, CloneEntry>();
@@ -73,7 +101,17 @@ namespace SailwindCoop.Sync
         private static SaveableObject[] _lastStockRigScannedObjects;
         private static int _lastStockRigScannedObjectCount;
 
-        public static bool IsClonedSceneIndex(int sceneIndex) => BoatClonePolicy.IsClonedSceneIndex(sceneIndex);
+        public static bool IsClonedSceneIndex(int sceneIndex)
+        {
+            if (BoatClonePolicy.IsClonedSceneIndex(sceneIndex)) return true;
+            if (sceneIndex < BoatSlots.LegacyStart) return false;
+            // A pre-154 clone may still occupy a block in the new native range.
+            if (_clones.ContainsKey(sceneIndex)) return true;
+            foreach (var pair in _clones)
+                if (pair.Key < FirstClonedSceneIndex && pair.Value.Registered.ContainsKey(sceneIndex))
+                    return true;
+            return false;
+        }
 
         public static int GetRegisteredCount() => _clones.Count;
 
@@ -81,6 +119,7 @@ namespace SailwindCoop.Sync
 
         public static void ClearStockRigs()
         {
+            ReportedConflicts.Clear();
             _prototypePool.Clear();
             _anySaveLoadedInScene = false;
             _nextOverflowChildSlot = OverflowChildSlotStart;
@@ -190,7 +229,7 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < vessels.Count; i++)
             {
                 VesselRecord vr = vessels[i];
-                if (vr != null && !vr.IsStored && vr.BoatIndex > 0 && vr.BoatIndex < FirstClonedSceneIndex)
+                if (vr != null && !vr.IsStored && vr.BoatIndex > 0 && !vr.IsDynamicClone)
                     activeVanilla.Add(vr.BoatIndex);
             }
             var coopInst = Runtime.CoopBehaviour.Instance;
@@ -212,11 +251,11 @@ namespace SailwindCoop.Sync
         }
 
         internal static bool IsHiddenStoredVanillaBoat(int sceneIndex)
-            => sceneIndex > 0 && sceneIndex < FirstClonedSceneIndex && _hiddenStoredVanillaBoats.ContainsKey((ushort)sceneIndex);
+            => sceneIndex > 0 && !IsClonedSceneIndex(sceneIndex) && _hiddenStoredVanillaBoats.ContainsKey((ushort)sceneIndex);
 
         internal static void HideStoredVanillaVessel(ushort boatIndex, SaveableObject so, PurchasableBoat pb, ShipyardSync shipyard, bool notifyNetwork = true)
         {
-            if (so == null || boatIndex == 0 || boatIndex >= FirstClonedSceneIndex)
+            if (so == null || boatIndex == 0 || IsClonedSceneIndex(boatIndex))
                 return;
             _conflictHiddenStarters.Remove(boatIndex);
             UnownAndResetVanillaVessel(boatIndex, so, pb, shipyard, notifyNetwork: notifyNetwork);
@@ -259,6 +298,7 @@ namespace SailwindCoop.Sync
             bool anyDeferred = false;
             for (int sceneIdx = 1; sceneIdx < limit; sceneIdx++)
             {
+                if (objs[sceneIdx] == null || IsClonedSceneIndex(sceneIdx)) continue;
                 bool haveRig = _prototypePool.HasStockRig(sceneIdx);
                 bool haveProto = _prototypePool.HasValidPrototype(sceneIdx);
                 if (haveRig && haveProto)
@@ -267,7 +307,6 @@ namespace SailwindCoop.Sync
                     continue;
                 }
                 SaveableObject so = objs[sceneIdx];
-                if (so == null) continue;
                 PurchasableBoat pb = so.GetComponent<PurchasableBoat>();
                 if (pb != null && pb.isHouse) continue;
                 if (pb == null && so.GetComponent<BoatRefs>() == null) continue;
@@ -295,24 +334,28 @@ namespace SailwindCoop.Sync
         public static bool EnsureClone(int cloneSceneIndex, int templatePrefabIndex, Vector3 realPos, Quaternion rot,
             bool suppressDefaultSails = false)
         {
-            if (cloneSceneIndex < FirstClonedSceneIndex || templatePrefabIndex <= 0)
+            if (!BoatSlots.IsClone(cloneSceneIndex, templatePrefabIndex) || templatePrefabIndex <= 0)
                 return false;
             if (SaveLoadManager.instance == null)
                 return false;
 
-            if (_clones.TryGetValue(cloneSceneIndex, out CloneEntry existing))
-            {
-                if (existing.Body != null)
-                    return true;
-                _clones.Remove(cloneSceneIndex);
-            }
-
+            ExpectClone(cloneSceneIndex, true);
             EnsureReflection();
             EnsureRegistryCapacity(cloneSceneIndex + ClonedSceneStride + 4);
-
-            SaveableObject existingObj = SaveLoadManager.instance.GetObject(cloneSceneIndex);
-            if (existingObj != null)
-                return true;
+            var current = SaveLoadManager.instance.GetObject(cloneSceneIndex);
+            if (current != null && OwnsRoot(cloneSceneIndex, current)) return true;
+            if (current != null)
+            {
+                if (ReportedConflicts.Add(cloneSceneIndex))
+                    Plugin.Logger?.LogWarning("[BoatClone] Scene slot " + cloneSceneIndex +
+                        " is occupied. Leaving the local object untouched and deferring this clone.");
+                return false;
+            }
+            if (_clones.TryGetValue(cloneSceneIndex, out var existing))
+            {
+                if (existing.Body != null) return false; // still awaiting native registration
+                _clones.Remove(cloneSceneIndex);
+            }
 
             SaveableObject templateSaveable = FindTemplateSaveable(templatePrefabIndex);
             if (_prototypePool.TryGetPrototype(templatePrefabIndex, out HullPrototype proto))
@@ -337,19 +380,20 @@ namespace SailwindCoop.Sync
             bool forcePoseUpdate = false,
             bool forceAppearanceReconcile = false)
         {
-            if (manifest == null || manifest.BoatIndex < FirstClonedSceneIndex || manifest.PrefabIndex <= 0)
+            if (manifest == null || !manifest.IsDynamicClone || manifest.PrefabIndex <= 0)
                 return false;
 
             bool existed = _clones.TryGetValue(manifest.BoatIndex, out CloneEntry entry) && entry != null && entry.Body != null;
-            if (!existed && !EnsureClone(manifest.BoatIndex, manifest.PrefabIndex, manifest.RealPos, manifest.Rot,
+            if (!EnsureClone(manifest.BoatIndex, manifest.PrefabIndex, manifest.RealPos, manifest.Rot,
                     suppressDefaultSails: manifest.HasCustomRig))
                 return false;
             _clones.TryGetValue(manifest.BoatIndex, out entry);
 
-            SaveLoadManager slm = SaveLoadManager.instance;
-            SaveableObject clonedSaveable = slm != null ? slm.GetObject(manifest.BoatIndex) : null;
-            if (clonedSaveable == null)
+            SaveableObject clonedSaveable = RegisteredObject(manifest.BoatIndex);
+            if (clonedSaveable == null || !OwnsRoot(manifest.BoatIndex, clonedSaveable))
                 return false;
+            if (existed && !forcePoseUpdate && !forceAppearanceReconcile && ShipyardSync.Suspended(manifest.BoatIndex))
+                return true;
 
             uint targetGen = Math.Max(1u, manifest.Generation);
             BoatGenerationBook.Session.Set(manifest.BoatIndex, targetGen);
@@ -517,7 +561,7 @@ namespace SailwindCoop.Sync
             bool forceRebuild)
         {
             if (saveable == null) return;
-            if (boatIndex < FirstClonedSceneIndex)
+            if (!IsClonedSceneIndex(boatIndex))
                 EnsureStockRigCaptured(boatIndex, saveable);
             saveable.extraSetting = true;
             if (hidePurchaseUi && purchasable != null)
@@ -706,14 +750,14 @@ namespace SailwindCoop.Sync
 
         public static void ApplyManifestToVanillaVesselIfLoaded(VesselManifestDto manifest)
         {
-            if (manifest == null || manifest.BoatIndex == 0 || manifest.BoatIndex >= FirstClonedSceneIndex)
+            if (manifest == null || manifest.BoatIndex == 0 || manifest.IsDynamicClone)
                 return;
             if (ShipyardSync.Suspended(manifest.BoatIndex))
                 return;
             uint targetGen = Math.Max(1u, manifest.Generation);
             if (SaveLoadManager.instance != null && GameState.playing && !GameState.currentlyLoading)
             {
-                SaveableObject so = SaveLoadManager.instance.GetObject(manifest.BoatIndex);
+                SaveableObject so = RegisteredObject(manifest.BoatIndex);
                 bool wasHidden = UnhideStoredVanillaVessel(manifest.BoatIndex, so);
                 bool needsApply = wasHidden ||
                     BoatGenerationBook.Session.Get(manifest.BoatIndex) != targetGen ||

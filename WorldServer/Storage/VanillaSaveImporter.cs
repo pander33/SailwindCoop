@@ -448,8 +448,8 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < parsed.Objects.Count; i++)
             {
                 ParsedSaveObject obj = parsed.Objects[i];
-                if (!fleet.Owned[i]) continue;
-                reservedBoatIndices.Add((ushort)obj.SceneIndex);
+                if (obj != null && obj.SceneIndex > 0 && obj.SceneIndex < ushort.MaxValue)
+                    reservedBoatIndices.Add((ushort)obj.SceneIndex);
             }
 
             var assignedDirect = new HashSet<ushort>();
@@ -465,14 +465,13 @@ namespace SailwindCoop.WorldServer
                 }
                 else
                 {
-                    do
+                    boatIdx = db.AllocateBoatIndex(reservedBoatIndices);
+                    if (boatIdx == 0)
                     {
-                        boatIdx = db.AllocateBoatIndex();
-                        if (boatIdx == 0) break;
+                        error = "No free boat index for a duplicate vessel in this save.";
+                        db = null;
+                        return false;
                     }
-                    while (reservedBoatIndices.Contains(boatIdx) || db.VesselByBoatIndex.ContainsKey(boatIdx));
-                    if (boatIdx == 0) continue;
-                    reservedBoatIndices.Add(boatIdx);
                 }
 
                 if (boatIdx >= db.NextBoatIndex)

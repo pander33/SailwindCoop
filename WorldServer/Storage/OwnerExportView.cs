@@ -96,7 +96,7 @@ namespace SailwindCoop.WorldServer
                             v.OriginalOwnerPlayerId == owner &&
                             !v.IsStored &&
                             v.BoatIndex > 0 &&
-                            v.BoatIndex < WorldDatabase.FirstClonedBoatIndex &&
+                            !v.IsDynamicClone &&
                             keptModels.Add(modelKey);
                 if (keep)
                 {

@@ -18,8 +18,8 @@ namespace SailwindCoop.WorldServer
         public const int CurrentSchemaVersion = 7;
         public const int DurableCommandSchemaVersion = 8;
         internal const uint DurableCommandWorldMagic = 0x57535438u;
-        public const ushort FirstClonedBoatIndex = 1000;
-        public const ushort ClonedBoatIndexStride = 10;
+        public const ushort FirstClonedBoatIndex = BoatSlots.CloneStart;
+        public const ushort ClonedBoatIndexStride = BoatSlots.Stride;
         private const string HousesSidecarKey = "world_houses";
 
         public string WorldId = "";
@@ -424,8 +424,6 @@ namespace SailwindCoop.WorldServer
         {
             ushort idx = AllocateBoatIndex();
             if (idx == 0)
-                idx = AllocateClonedBoatIndex();
-            if (idx == 0)
                 throw new InvalidOperationException("No free BoatIndex available for starter vessel.");
             var vessel = new VesselRecord
             {
@@ -448,36 +446,51 @@ namespace SailwindCoop.WorldServer
             return NextItemId++;
         }
 
-        public ushort AllocateBoatIndex()
+        // Anonymous IDs must never look like an old clone. Only real scene objects
+        // take 1000..9999 directly. Extra instances can always use a fresh clone block.
+        internal ushort PeekNextBoatIndex(ISet<ushort> reserved = null)
         {
-            for (int tries = 0; tries < FirstClonedBoatIndex - 1; tries++)
+            int candidate = NextBoatIndex;
+            for (int tries = 1; tries < BoatSlots.LegacyStart; tries++, candidate++)
             {
-                if (NextBoatIndex >= FirstClonedBoatIndex || NextBoatIndex == 0)
-                    NextBoatIndex = 1;
-                ushort candidate = NextBoatIndex++;
-                if (NextBoatIndex >= FirstClonedBoatIndex || NextBoatIndex == 0)
-                    NextBoatIndex = 1;
-                if (VesselByBoatIndex.ContainsKey(candidate)) continue;
-                if (WorldPortCatalog.IsHouseSceneIndex(candidate) || WorldPortCatalog.IsPurchasableShipSceneIndex(candidate))
+                if (candidate == 0 || candidate >= BoatSlots.LegacyStart) candidate = 1;
+                ushort slot = (ushort)candidate;
+                if (VesselByBoatIndex.ContainsKey(slot) || reserved?.Contains(slot) == true ||
+                    WorldPortCatalog.IsHouseSceneIndex(slot) || WorldPortCatalog.IsPurchasableShipSceneIndex(slot))
                     continue;
-                return candidate;
+                return slot;
             }
-            return 0;
+            return AllocateClonedBoatIndex(reserved);
         }
 
-        public ushort AllocateClonedBoatIndex()
+        public ushort AllocateBoatIndex() => AllocateBoatIndex(null);
+
+        internal ushort AllocateBoatIndex(ISet<ushort> reserved)
+        {
+            ushort slot = PeekNextBoatIndex(reserved);
+            if (slot != 0 && slot < BoatSlots.LegacyStart) NextBoatIndex = (ushort)(slot + 1);
+            return slot;
+        }
+
+        public ushort AllocateClonedBoatIndex() => AllocateClonedBoatIndex(null);
+
+        private ushort AllocateClonedBoatIndex(ISet<ushort> reserved)
         {
             for (int cand = FirstClonedBoatIndex; cand <= 65400; cand += ClonedBoatIndexStride)
             {
-                ushort b = (ushort)cand;
-                if (!VesselByBoatIndex.ContainsKey(b))
-                    return b;
-            }
-            for (int cand = FirstClonedBoatIndex; cand < ushort.MaxValue; cand++)
-            {
-                ushort b = (ushort)cand;
-                if (!VesselByBoatIndex.ContainsKey(b))
-                    return b;
+                int offset = 0;
+                for (; offset < ClonedBoatIndexStride; offset++)
+                {
+                    ushort slot = (ushort)(cand + offset);
+                    if (VesselByBoatIndex.ContainsKey(slot) || reserved?.Contains(slot) == true) break;
+                }
+                if (offset != ClonedBoatIndexStride) continue;
+                // The old last-resort allocator could start a clone off the stride.
+                // Its trailing slots may extend into this otherwise empty block.
+                for (offset = 1; offset < ClonedBoatIndexStride; offset++)
+                    if (TryGetVesselByBoatIndex((ushort)(cand - offset), out var prior) && prior.IsDynamicClone)
+                        break;
+                if (offset == ClonedBoatIndexStride) return (ushort)cand;
             }
             return 0;
         }

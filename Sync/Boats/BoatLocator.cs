@@ -4,8 +4,8 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Boat ids shared by all peers. The id is <c>SaveableObject.sceneIndex</c> (low byte) plus the index
-    /// of the embark hull under that root (high byte, always 0 for vanilla boats). Boats come from the
+    /// Boat ids shared by all peers. The primary hull keeps its full save slot.
+    /// Additional embark frames have local physics IDs only and share the primary network frame. Boats come from the
     /// <c>SaveLoadManager</c> registry, so boats the game has deactivated for distance are included.
     ///
     /// Not a position in a <c>FindObjectsOfType</c> list: that skips inactive boats, and
@@ -33,6 +33,7 @@ namespace SailwindCoop.Sync
             public int SceneIndex;
             public SaveableObject Saveable;
             public bool Purchasable;
+            public readonly List<ushort> Ids = new List<ushort>();
             public readonly List<Transform> Hulls = new List<Transform>();
         }
 
@@ -45,6 +46,8 @@ namespace SailwindCoop.Sync
         private struct Entry
         {
             public ushort Id;
+            public ushort Root;
+            public BoatHulls Group;
             public Transform Boat;
             public SaveableObject Saveable;
             public bool Purchasable;
@@ -63,7 +66,17 @@ namespace SailwindCoop.Sync
         private static readonly System.Comparison<Entry> CompareOwned = (a, b) =>
             a.Purchasable != b.Purchasable ? (a.Purchasable ? 1 : -1) : a.Id.CompareTo(b.Id);
         private static readonly System.Comparison<KeyValuePair<string, Transform>> CompareHullPaths = (a, b) =>
-            string.CompareOrdinal(a.Key, b.Key);
+        {
+            int path = string.CompareOrdinal(a.Key, b.Key);
+            if (path != 0 || a.Value == b.Value) return path;
+            Transform left = a.Value, right = b.Value;
+            while (left.parent != right.parent && left.parent != null && right.parent != null)
+            {
+                left = left.parent;
+                right = right.parent;
+            }
+            return left.GetSiblingIndex().CompareTo(right.GetSiblingIndex());
+        };
         private static float _cacheStamp = float.NegativeInfinity;
         private static bool _haveScan;
         private static int _setEpoch;
@@ -108,12 +121,12 @@ namespace SailwindCoop.Sync
         public static int SetEpoch => _setEpoch;
 
         public static Transform FindByIndex(ushort index)
-            => TryFind(index, out var entry) ? entry.Boat : null;
+            => TryFind(index, out var entry) && entry.Root == index ? entry.Boat : null;
 
         internal static Transform FindByIndex(ushort index, out bool unowned)
         {
             unowned = false;
-            if (!TryFind(index, out var entry)) return null;
+            if (!TryFind(index, out var entry) || entry.Root != index) return null;
             unowned = entry.Purchasable && entry.Saveable != null && !entry.Saveable.extraSetting;
             return entry.Boat;
         }
@@ -125,7 +138,54 @@ namespace SailwindCoop.Sync
             return _byId.TryGetValue(index, out entry) && entry.Boat != null;
         }
 
+        // Only the scoped physics coverage check needs a distinct local hull ID.
+        // Every packet, Mod API lookup and owned context uses the save slot.
         public static ushort IndexOf(Transform boat)
+        {
+            ushort local = LocalHullId(boat);
+            return local != NoBoat && _byId.TryGetValue(local, out var hull) ? hull.Root : NoBoat;
+        }
+
+        internal static Transform NetworkFrame(Transform hull) => FindByIndex(IndexOf(hull));
+
+        internal static bool HasMultipleHulls(Transform boat)
+        {
+            ushort local = LocalHullId(boat);
+            return local != NoBoat && _byId.TryGetValue(local, out var hull) && hull.Group.Hulls.Count > 1;
+        }
+
+        // Sibling embark frames can carry parts of one rig. Keep the original search
+        // subtree for single-hull boats and the same enumeration order on all peers.
+        internal static T[] RigComponents<T>(Transform boat) where T : Component
+        {
+            ushort local = LocalHullId(boat);
+            if (local == NoBoat || !_byId.TryGetValue(local, out var hull) || hull.Group.Hulls.Count == 1)
+                return boat.GetComponentsInChildren<T>(true);
+            var result = new List<T>();
+            foreach (Transform frame in hull.Group.Hulls)
+                foreach (T part in frame.GetComponentsInChildren<T>(true))
+                {
+                    // A nested embark frame is visited separately, in canonical hull order.
+                    Transform owner = part.transform;
+                    while (owner != null && !_idOf.ContainsKey(owner)) owner = owner.parent;
+                    if (owner == frame) result.Add(part);
+                }
+            return result.ToArray();
+        }
+
+        // True for a part under any embark frame of this vessel.
+        internal static bool IsAboard(Transform part, Transform boat)
+        {
+            if (part == null || boat == null) return false;
+            if (part.IsChildOf(boat)) return true;
+            ushort local = LocalHullId(boat);
+            if (local == NoBoat || !_byId.TryGetValue(local, out var hull) || hull.Group.Hulls.Count == 1) return false;
+            foreach (Transform frame in hull.Group.Hulls)
+                if (frame != null && part.IsChildOf(frame)) return true;
+            return false;
+        }
+
+        internal static ushort LocalHullId(Transform boat)
         {
             if (boat == null) return NoBoat;
             EnsureScan();
@@ -157,7 +217,7 @@ namespace SailwindCoop.Sync
         }
 
         public static int SceneIndexOf(ushort index) =>
-            index == NoBoat ? -1 : (index >= DynamicBoatCloneManager.FirstClonedSceneIndex ? index : (index & 0xFF));
+            TryFind(index, out var entry) && entry.Saveable != null ? entry.Saveable.sceneIndex : -1;
 
         internal static void ForceRescan()
         {
@@ -219,24 +279,24 @@ namespace SailwindCoop.Sync
 
                 foreach (var b in _hulls)
                 {
-                    for (int sub = 0; sub < b.Hulls.Count && sub <= 0xFF; sub++)
+                    for (int sub = 0; sub < b.Hulls.Count; sub++)
                     {
-                        ushort id = b.SceneIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex
-                            ? (ushort)(b.SceneIndex + sub)
-                            : (ushort)((sub << 8) | b.SceneIndex);
+                        ushort id = b.Ids[sub];
                         if (id == NoBoat) continue;
                         var e = new Entry
                         {
                             Id = id,
+                            Root = (ushort)b.SceneIndex,
+                            Group = b,
                             Boat = b.Hulls[sub],
                             Saveable = b.Saveable,
                             Purchasable = b.Purchasable,
                         };
-                        _byId[id] = e;
+                        _byId.Add(id, e);
                         _idOf[e.Boat] = id;
                         _all.Add(e.Boat);
                         // Same rule as SaveableObject.UnpurchasedBoatOrMooringRope.
-                        if (b.Saveable.extraSetting) _ownedScratch.Add(e);
+                        if (sub == 0 && b.Saveable.extraSetting) _ownedScratch.Add(e);
                     }
                 }
             }
@@ -310,10 +370,12 @@ namespace SailwindCoop.Sync
             _hullsStamp = Time.unscaledTime;
             _hullsValid = true;
 
-            for (int si = 0; si < registry.Length; si++)
+            var ids = new BoatHullIds();
+            for (int si = 0; si < registry.Length && si < NoBoat; si++)
             {
                 var so = registry[si];
-                if (so == null || so.GetComponent<Crest.BoatProbes>() == null) continue;
+                if (so == null || DynamicBoatCloneManager.IsForeignRoot(si, so) ||
+                    so.GetComponent<Crest.BoatProbes>() == null) continue;
 
                 // Include inactive: distant boats are deactivated by the game.
                 _hullScratch.Clear();
@@ -326,6 +388,17 @@ namespace SailwindCoop.Sync
                         var col = _embarkScratch[c];
                         if (col == null || col.transform.parent == null) continue;
                         Transform hull = col.transform.parent;
+                        // A nested, separately registered vessel owns its own embark frames.
+                        Transform owner = hull;
+                        while (owner != null && owner != so.transform)
+                        {
+                            var other = owner.GetComponent<SaveableObject>();
+                            if (other != null && other.sceneIndex >= 0 && other.sceneIndex < registry.Length &&
+                                registry[other.sceneIndex] == other && owner.GetComponent<Crest.BoatProbes>() != null)
+                                break;
+                            owner = owner.parent;
+                        }
+                        if (owner != so.transform) continue;
                         bool dup = false;
                         for (int k = 0; k < _hullScratch.Count; k++)
                             if (_hullScratch[k].Value == hull) { dup = true; break; }
@@ -343,9 +416,22 @@ namespace SailwindCoop.Sync
                     Purchasable = so.GetComponent<PurchasableBoat>() != null,
                 };
                 for (int k = 0; k < _hullScratch.Count; k++) boat.Hulls.Add(_hullScratch[k].Value);
+                ids.ReserveRoot(si);
                 _hulls.Add(boat);
             }
             _hullScratch.Clear();
+            foreach (var boat in _hulls)
+            {
+                boat.Ids.Add((ushort)boat.SceneIndex);
+                bool clone = DynamicBoatCloneManager.IsClonedSceneIndex(boat.SceneIndex);
+                for (int sub = 1; sub < boat.Hulls.Count; sub++)
+                {
+                    ushort id = ids.AllocateSecondary(boat.SceneIndex, sub, clone);
+                    if (id == NoBoat && boat.Ids[sub - 1] != NoBoat)
+                        Plugin.Logger.LogWarning("[BoatLocator] No free embark frame ID for boat " + boat.SceneIndex);
+                    boat.Ids.Add(id);
+                }
+            }
         }
 
         private static string Signature(bool withActivity)

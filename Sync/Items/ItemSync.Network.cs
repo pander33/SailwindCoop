@@ -1902,7 +1902,8 @@ namespace SailwindCoop.Sync
             Transform boat = localHeld
                 ? LocalPlayerBoat()
                 : ItemSupportBoat(item);
-            boatIndex = boat != null ? BoatLocator.IndexOf(boat) : BoatLocator.NoBoat;
+            boatIndex = BoatLocator.IndexOf(boat);
+            boat = BoatLocator.FindByIndex(boatIndex);
             if (boatIndex != BoatLocator.NoBoat && !SessionGateway.IsDedicatedBubbleBoat(boatIndex))
             {
                 boat = null;
@@ -1937,7 +1938,8 @@ namespace SailwindCoop.Sync
             // Falling back to world frame instead only costs the item its rigid attachment to the deck
             // for the ~0.2 s of the settling window (it drifts by the boat's travel, then snaps back),
             // matching what PlayerSync already does with the local avatar.
-            boatIndex = boat != null ? BoatLocator.IndexOf(boat) : BoatLocator.NoBoat;
+            boatIndex = BoatLocator.IndexOf(boat);
+            boat = BoatLocator.FindByIndex(boatIndex);
             if (boatIndex != BoatLocator.NoBoat && !SessionGateway.IsDedicatedBubbleBoat(boatIndex))
             {
                 boat = null;

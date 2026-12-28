@@ -141,7 +141,7 @@ namespace SailwindCoop.WorldServer
             session.JoinedPlayingAtMs = logicNowMs;
             // Stored scene hulls are absent from the bootstrap but present in the Unity scene.
             foreach (var stored in Database.Vessels.Values)
-                if (stored.IsStored && stored.BoatIndex < WorldDatabase.FirstClonedBoatIndex)
+                if (stored.IsStored && !stored.IsDynamicClone)
                     _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
                         new VesselLifecycleStateMsg
                         {

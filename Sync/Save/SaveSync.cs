@@ -306,7 +306,7 @@ namespace SailwindCoop.Sync
                 var excludedIds = coopSave.Items != null ? coopSave.Items.CollectRemotePersonalSaveExclusionIds() : null;
                 var curBoat = GameState.currentBoat;
                 SaveableObject boatSo = curBoat != null ? curBoat.GetComponentInParent<SaveableObject>() : null;
-                bool aboardClone = boatSo != null && boatSo.sceneIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex;
+                bool aboardClone = boatSo != null && DynamicBoatCloneManager.IsClonedSceneIndex(boatSo.sceneIndex);
                 ClientBootstrapSynthesizer.StripDynamicClonesFromSaveContainer(liveContainer, excludedIds, forceRemapPlayer: aboardClone);
             }
 

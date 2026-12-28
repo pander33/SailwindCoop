@@ -73,8 +73,9 @@ namespace SailwindCoop.Sync
                 if (body == null || registry[root].transform != body)
                     throw InvalidPose("Cannot verify the player's deck frame against its saveable body.");
                 scene = root;
-                offset = Quaternion.Inverse(body.rotation) * (cur.position - body.position);
-                relative = Quaternion.Inverse(body.rotation) * cur.rotation;
+                var frame = BoatLocator.FindByIndex(root);
+                offset = Quaternion.Inverse(body.rotation) * (frame.position - body.position);
+                relative = Quaternion.Inverse(body.rotation) * frame.rotation;
                 break;
             }
             if (scene == 0 && GameState.currentBoat != null)

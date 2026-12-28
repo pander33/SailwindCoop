@@ -333,8 +333,8 @@ internal static partial class Program
         Assert(report.Vessels == 5 && report.MovedToDock == 0 && fresh.VesselByBoatIndex[10] == slotBoat && !fresh.VesselByBoatIndex.ContainsKey(20),
             "the native hull stays what the slot says");
         VesselRecord Now(VesselRecord v) => fresh.Vessels[v.VesselId];
-        Assert(Now(c.SoloBoat).BoatIndex == 1000 && Now(c.Clone).BoatIndex == 1010 && Now(c.FirstBoat).BoatIndex == 1020 &&
-            Now(c.StoredBoat).BoatIndex == 1030 && Now(nobody).BoatIndex == 1040, "new numbers in the order of the old ones");
+        Assert(Now(c.SoloBoat).BoatIndex == 10000 && Now(c.Clone).BoatIndex == 10010 && Now(c.FirstBoat).BoatIndex == 10020 &&
+            Now(c.StoredBoat).BoatIndex == 10030 && Now(nobody).BoatIndex == 10040, "new numbers in the order of the old ones");
         Assert(Now(c.SoloBoat).PrefabIndex == 20 && Now(c.SoloBoat).RopeLengths[0] == 3f && Now(c.SoloBoat).CustomName == "boat 20" &&
             Now(c.SoloBoat).LastPaidServiceOp == 0 && Now(c.SoloBoat).LastPaidServiceGeneration == 0 && Now(c.SoloBoat).AssignedBubbleId == 0 &&
             Now(c.SoloBoat).ActiveYardVisitId == Guid.Empty && Now(c.SoloBoat).RealPos.x == 300f, "boat state");
@@ -346,7 +346,7 @@ internal static partial class Program
             Assert(crew.OwnedVesselIds.OrderBy(v => v).SequenceEqual(fresh.Vessels.Values.Where(v => v.OwnerCrewId == crew.CrewId)
                 .Select(v => v.VesselId).OrderBy(v => v)), "fleet list of " + crew.Name);
         var ropes = Now(c.FirstBoat).Moorings;
-        Assert(ropes.Count == 2 && ropes[0].TargetBoatIndex == 1000 && ropes[1].TargetDockId == 4, "moorings");
+        Assert(ropes.Count == 2 && ropes[0].TargetBoatIndex == 10000 && ropes[1].TargetDockId == 4, "moorings");
         Assert(report.Told.Contains(c.First.PlayerId) && report.Told.Contains(c.Solo.PlayerId), "told");
 
         // The owner sailed their own boat to the guest's place in solo.

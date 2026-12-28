@@ -682,30 +682,6 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
-        private ushort PeekNextBoatIndex()
-        {
-            ushort candidate = _db.NextBoatIndex;
-            if (candidate == 0 || candidate >= WorldDatabase.FirstClonedBoatIndex || candidate == ushort.MaxValue)
-                candidate = 1;
-            int attempts = 0;
-            while (attempts < WorldDatabase.FirstClonedBoatIndex)
-            {
-                bool reserved = candidate == 0 ||
-                                candidate >= WorldDatabase.FirstClonedBoatIndex ||
-                                candidate == ushort.MaxValue ||
-                                _db.VesselByBoatIndex.ContainsKey(candidate) ||
-                                WorldPortCatalog.IsHouseSceneIndex(candidate) ||
-                                WorldPortCatalog.IsPurchasableShipSceneIndex(candidate);
-                if (!reserved)
-                    return candidate;
-                candidate++;
-                if (candidate == 0 || candidate >= WorldDatabase.FirstClonedBoatIndex || candidate == ushort.MaxValue)
-                    candidate = 1;
-                attempts++;
-            }
-            return 0;
-        }
-
         private static byte[] EncodeFacts(Action<BinaryWriter> write) => WalFactsCodec.EncodeFacts(write);
     }
 }

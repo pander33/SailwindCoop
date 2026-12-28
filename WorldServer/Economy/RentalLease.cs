@@ -117,7 +117,7 @@ namespace SailwindCoop.WorldServer
                     }
                 };
                 if (row.Revision == 0 || row.Payer == Guid.Empty || row.Crew == Guid.Empty || row.Vessel == Guid.Empty ||
-                    row.Boat < WorldDatabase.FirstClonedBoatIndex || row.Day < row.Terms.FxDay || row.Day > 10000000 ||
+                    !Net.BoatSlots.IsClone(row.Boat, row.Terms.Scene) || row.Day < row.Terms.FxDay || row.Day > 10000000 ||
                     row.Charges < 0 || 20L * row.Charges > row.Day - row.Terms.FxDay ||
                     !Enum.IsDefined(typeof(RentalChange), row.Change) || !row.Terms.Verified(out _))
                     throw new InvalidDataException("Invalid rental terms.");

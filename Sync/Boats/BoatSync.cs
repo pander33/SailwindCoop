@@ -667,6 +667,7 @@ namespace SailwindCoop.Sync
 
         public Transform GetBoatByIndex(ushort index)
         {
+            if (DynamicBoatCloneManager.IsExpectedClone(index)) return BoatLocator.FindByIndex(index);
             if (ShouldSlaveBoat(index) && _clientBoats.TryGetValue(index, out var cb) && cb.Boat != null)
                 return cb.Boat;
             if (IsAuthoringAny && _hostBoats.TryGetValue(index, out var hb) && hb.Boat != null)

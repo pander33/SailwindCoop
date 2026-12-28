@@ -885,7 +885,7 @@ namespace SailwindCoop.Sync
                 return;
 
             // Explicit menu Recover Boat or WorldBorder: try lastOwnedBoat first, then closest owned crew boat
-            // (cloned boats #1000+ often do not populate vanilla GameState.lastOwnedBoat).
+            // (cloned boats often do not populate vanilla GameState.lastOwnedBoat).
             if (GameState.lastOwnedBoat != null && TryBindIncidentVessel(ded, GameState.lastOwnedBoat))
             {
                 _boatWasSunkAtStart = IsVesselSunk(GameState.lastOwnedBoat);

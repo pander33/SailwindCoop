@@ -20,6 +20,7 @@ internal static class ModApiSmokeTests
         test("ModFaultTracker circuit breaker trips >50 faults/5s, decays across windows, and resets cleanly", TestModFaultTracker);
         test("Mono.Cecil ModApi audit: MsgType 223..228, zero ServerPluginLoader, Full/Thunderstore API parity", () => TestCecilModApiParityAndIsolation(findRepoRoot));
         test("Mono.Cecil architecture guards: WorldServer Unity-free, ServerContracts zero external deps, Pure Core policies clean", () => TestArchitectureFitnessGuards(findRepoRoot));
+        test("Boat slot ownership and canonical network frames", TestBoatSlotRouting);
         test("Dedicated Pure Core: BoatClonePolicy slot/generation/showcase rules and ClientItemLedger monotonic/tombstone/restore rules", TestDedicatedPureCorePolicies);
         test("DedicatedModuleRegistry: duplicate guard, packet router, fault isolation, and reverse teardown", () => TestDedicatedModuleRegistryLifecycleAndIsolation(tempRoot, findRepoRoot, resolveGameRoot));
         test("CoopModBridge.cs compiles with zero SailwindCoop ref via CSharpCodeProvider and runs Solo + Bound", () => TestZeroDependencyBridgeCompilationAndModes(tempRoot, findRepoRoot, resolveGameRoot));
@@ -241,21 +242,116 @@ internal static class ModApiSmokeTests
         }
     }
 
-    private static void TestDedicatedPureCorePolicies()
+    internal static void TestBoatSlotRouting()
     {
+        Program.WithRuntimeAssembly(asm =>
+        {
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            var manager = asm.GetType("SailwindCoop.Sync.DynamicBoatCloneManager", true);
+            var expect = manager.GetMethod("ExpectClone", flags);
+            var foreign = manager.GetMethod("IsForeignRoot", flags);
+            var roots = (System.Collections.IDictionary)manager.GetField("_clones", flags).GetValue(null);
+            var entry = Activator.CreateInstance(manager.GetNestedType("CloneEntry", BindingFlags.NonPublic), true);
+            var field = entry.GetType().GetField("Registered");
+            var registrations = (System.Collections.IDictionary)Activator.CreateInstance(field.FieldType);
+            field.SetValue(entry, registrations);
+            object Stub() => System.Runtime.Serialization.FormatterServices.GetUninitializedObject(
+                foreign.GetParameters()[1].ParameterType);
+            foreach (int slot in new[] { 1000, 10000 })
+            {
+                object local = Stub(), registered = Stub();
+                bool Foreign(object obj) => (bool)foreign.Invoke(null, new object[] { slot, obj });
+                expect.Invoke(null, new object[] { slot, true });
+                Assert(Foreign(local), "a failed clone must not expose a native object");
+                registrations.Add(slot, registered);
+                roots.Add(slot, entry);
+                Assert(!Foreign(registered) && Foreign(local), "a replacement object must not inherit clone state");
+                roots.Remove(slot);
+                expect.Invoke(null, new object[] { slot, false });
+                Assert(!Foreign(local), "a removed clone must release its native slot");
+            }
+        });
+
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var locator = plugin.MainModule.Types.Single(t => t.Name == "BoatLocator");
+            var index = locator.Methods.Single(m => m.Name == "IndexOf");
+            Assert(index.Body.Instructions.Any(i => i.Operand is FieldReference field && field.Name == "Root") &&
+                locator.Methods.Where(m => m.Name == "FindByIndex").All(m => m.Body.Instructions.Any(i =>
+                    i.Operand is FieldReference field && field.Name == "Root")),
+                "API and packet lookups must use the save slot even when local frame IDs change");
+            var controls = plugin.MainModule.Types.Single(t => t.Name == "ControlsSync");
+            var rig = controls.Methods.Single(m => m.Name == "RefreshNodes").Body.Instructions
+                .Select(i => i.Operand).OfType<GenericInstanceMethod>().Where(m => m.Name == "RigComponents")
+                .Select(m => m.GenericArguments[0].Name).ToArray();
+            Assert(new[] { "RopeController", "GPButtonRopeWinch", "GPButtonSteeringWheel", "HingeJoint" }.All(rig.Contains),
+                "all control arrays must include sibling hulls");
+            bool Uses(string type, string method, string callee) => plugin.MainModule.Types.Single(t => t.Name == type)
+                .Methods.Where(m => m.Name == method && m.HasBody).SelectMany(m => m.Body.Instructions)
+                .Any(i => i.Operand is MethodReference call && call.Name == callee);
+            Assert(Uses("InteractionSync", "SharedButtons", "RigComponents") && Uses("InteractionSync", "SharedButtonsStamp", "RigComponents") &&
+                Uses("BoatDamageSync", "RefreshBoat", "RigComponents") && Uses("KemyPortableBilgePump", "FixedHandles", "RigComponents"),
+                "hatches and pumps on a sibling hull need the same index on every peer");
+            Assert(Uses("ItemSync", "CaptureOarStroke", "NetworkFrame"),
+                "an oar stroke must be recorded in the hull axes the leader applies it in");
+        }
+    }
+
+    private static void TestBoatHullIds()
+    {
+        var ids = new SailwindCoop.Sync.BoatHullIds();
+        var used = new System.Collections.Generic.HashSet<ushort> { 44, 255, 256, 999, 1000, 9999, 10000, 10010 };
+        for (ushort scene = 300; scene <= 322; scene++) used.Add(scene);
+        foreach (ushort scene in used) ids.ReserveRoot(scene);
+        foreach (ushort scene in new System.Collections.Generic.List<ushort>(used))
+        {
+            for (int sub = 1; sub <= 300; sub++)
+            {
+                ushort frame = ids.AllocateSecondary(scene, sub, scene >= 10000);
+                Assert(frame != ushort.MaxValue && frame >= 10000 && frame % 10 != 0 && used.Add(frame),
+                    "Secondary hull collides with a vessel, another frame, or the sentinel");
+            }
+        }
+        Assert(!SailwindCoop.Net.BoatSlots.IsClone(1000, 1000) && !SailwindCoop.Net.BoatSlots.IsClone(9999, 9999)
+            && SailwindCoop.Net.BoatSlots.IsClone(1000, 10) && SailwindCoop.Net.BoatSlots.IsClone(10000, 300),
+            "Native slots and legacy and current clones must remain distinguishable");
+    }
+
+    internal static void TestDedicatedPureCorePolicies()
+    {
+        TestBoatHullIds();
+        int overflow = SailwindCoop.Sync.BoatClonePolicy.OverflowChildSlotStart;
+        var occupied = new HashSet<int> { 1000, 1002, 1010, 70000 };
+        int Slot(int root, int offset, bool anchor = false) =>
+            SailwindCoop.Sync.BoatClonePolicy.AttachmentSlot(root, offset, anchor, occupied.Contains, ref overflow);
+        Assert(Slot(0, 1) == 0 && overflow == 70000, "inactive prototypes cannot consume registry slots");
+        for (int i = 1; i <= 32; i++)
+        {
+            int idx = Slot(1000, i);
+            Assert(occupied.Add(idx) && (i <= 8 && i != 2 ? idx == 1000 + i : idx > 70000),
+                "extra ropes and occupied native slots must spill outside clone blocks");
+        }
+        Assert(Slot(1000, 9, true) == 1009 && occupied.Add(1009) && Slot(1000, 9, true) > 70000,
+            "anchor must retain +9 unless that slot already belongs to another object");
+        Assert(Slot(10000, 9) > 70000 && Slot(10000, 10) > 70000 && Slot(10000, 9, true) == 10009,
+            "rope nine and ten cannot reuse the anchor or next clone root");
+        Assert(SailwindCoop.Sync.BoatClonePolicy.WalkColliderOrdinal(9990) < 0 &&
+               SailwindCoop.Sync.BoatClonePolicy.WalkColliderOrdinal(10000) == 1 &&
+               SailwindCoop.Sync.BoatClonePolicy.WalkColliderOrdinal(10010) == 2,
+            "Legacy and current walk colliders must not overlap the template or each other");
         // BoatClonePolicy invariants
-        Assert(!SailwindCoop.Sync.BoatClonePolicy.IsClonedSceneIndex(999) &&
-               SailwindCoop.Sync.BoatClonePolicy.IsClonedSceneIndex(1000),
+        Assert(!SailwindCoop.Sync.BoatClonePolicy.IsClonedSceneIndex(9999) &&
+               SailwindCoop.Sync.BoatClonePolicy.IsClonedSceneIndex(10000),
             "BoatClonePolicy.IsClonedSceneIndex boundary failed");
-        Assert(SailwindCoop.Sync.BoatClonePolicy.IsValidClonedSceneIndex(1000) &&
-               SailwindCoop.Sync.BoatClonePolicy.IsValidClonedSceneIndex(1010) &&
-               !SailwindCoop.Sync.BoatClonePolicy.IsValidClonedSceneIndex(1005) &&
-               !SailwindCoop.Sync.BoatClonePolicy.IsValidClonedSceneIndex(990),
+        Assert(SailwindCoop.Sync.BoatClonePolicy.IsValidClonedSceneIndex(10000) &&
+               SailwindCoop.Sync.BoatClonePolicy.IsValidClonedSceneIndex(10010) &&
+               !SailwindCoop.Sync.BoatClonePolicy.IsValidClonedSceneIndex(10005) &&
+               !SailwindCoop.Sync.BoatClonePolicy.IsValidClonedSceneIndex(9990),
             "BoatClonePolicy.IsValidClonedSceneIndex stride validation failed");
-        Assert(SailwindCoop.Sync.BoatClonePolicy.ComputeAnchorSlotIndex(1020) == 1029,
+        Assert(SailwindCoop.Sync.BoatClonePolicy.ComputeAnchorSlotIndex(10020) == 10029,
             "BoatClonePolicy anchor slot mismatch");
-        SailwindCoop.Sync.BoatClonePolicy.ComputeChildSlotRange(1020, out int cFirst, out int cLast);
-        Assert(cFirst == 1021 && cLast == 1028, "BoatClonePolicy child slot range mismatch");
+        SailwindCoop.Sync.BoatClonePolicy.ComputeChildSlotRange(10020, out int cFirst, out int cLast);
+        Assert(cFirst == 10021 && cLast == 10028, "BoatClonePolicy child slot range mismatch");
         Assert(SailwindCoop.Sync.BoatClonePolicy.ShouldReapplyGeneration(2u, 3u) &&
                !SailwindCoop.Sync.BoatClonePolicy.ShouldReapplyGeneration(2u, 2u) &&
                SailwindCoop.Sync.BoatClonePolicy.ShouldReapplyGeneration(2u, 0u),

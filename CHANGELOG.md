@@ -4,8 +4,9 @@ All notable user-facing changes are documented in this file.
 
 ## [Unreleased]
 
-Target version **0.20.0**. Host a world from the game or join a Dedicated server. Use Sailwind **1.0.7** and matching client and server builds (protocol **153**). Update the server, host and all guests together. New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.
+Target version **0.20.0**. Host a world from the game or join a Dedicated server. Use Sailwind **1.0.7** and matching client and server builds (protocol **154**). Update the server, host and all guests together. New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.
 
+- Modded boats can use free native save slots through 9999, including 300–322. Extra embark hulls no longer overwrite the primary hull. New multiplayer clones start at 10000. Existing clones keep their saved slots, so avoid reusing those slots in older worlds.
 - **Host this game** saves and reloads the current solo game for co-op. **Save and stop** writes progress back to the original slot and keeps the previous save as a backup. **From Solo...** creates a separate copy.
 - After a server crash, a purchase, Co-op Guide or starter item can reclaim a belt slot freed since the last checkpoint. The previous item returns to its last confirmed location.
 - After an admin resets or purges a player, the new character gets the Co-op Guide and starter items from mods again, and stale crew freight, cargo credit, join requests and mod sidecars are cleaned up (profiles with an active boat rental or native wall/lamp fixtures must settle them first).

@@ -774,9 +774,8 @@ namespace SailwindCoop.WorldServer
                         for (int sb = 0; sb < tr.SimulatedBoatIndices.Length; sb++)
                         {
                             ushort boatIdx = tr.SimulatedBoatIndices[sb];
-                            if (boatIdx < WorldDatabase.FirstClonedBoatIndex) continue;
                             if (sentBubbleColdWake && coldSentSet.Contains(boatIdx)) continue;
-                            if (Database.TryGetVesselByBoatIndex(boatIdx, out VesselRecord vr))
+                            if (Database.TryGetVesselByBoatIndex(boatIdx, out VesselRecord vr) && vr.IsDynamicClone)
                                 (missingClones ?? (missingClones = new List<VesselManifestDto>())).Add(BuildVesselManifest(vr));
                         }
                         if (missingClones != null && missingClones.Count > 0)

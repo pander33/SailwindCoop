@@ -100,7 +100,7 @@ namespace SailwindCoop.WorldServer
             if (rent)
             {
                 if (next.Day != t.FxDay || next.Charges != 0 || !Available(next) ||
-                    next.Boat < WorldDatabase.FirstClonedBoatIndex || Db.VesselByBoatIndex.ContainsKey(next.Boat) ||
+                    !Net.BoatSlots.IsClone(next.Boat, t.Scene) || Db.VesselByBoatIndex.ContainsKey(next.Boat) ||
                     (!replay && next.Boat != Db.AllocateClonedBoatIndex()) ||
                     next.Vessel == Guid.Empty || Db.Vessels.ContainsKey(next.Vessel) || crew.OwnedVesselIds.Contains(next.Vessel))
                     return false;

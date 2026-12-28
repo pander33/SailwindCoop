@@ -135,7 +135,7 @@ internal static partial class Program
             Assert(purgeBlocked && db.LastOperationId == (ulong)prefix.Count && crew.LeaderPlayerId == a.PlayerId,"owner purge refused without WAL");
             Saved(e.CreditCrewMissionReward(b.PlayerId,0,11,new[]{a.PlayerId},26,out _,out _,out pooled)&&pooled);
             Saved(e.PurchaseExclusiveHouse(b.PlayerId,203,1,27,out _));
-            Saved(e.PurchaseCloneVessel(b.PlayerId,10,(ushort)(WorldDatabase.FirstClonedBoatIndex+1),1,Vector3.zero,Quaternion.identity,28,out var sharedBoat,out _));
+            Saved(e.PurchaseCloneVessel(b.PlayerId,10,(ushort)(WorldDatabase.FirstClonedBoatIndex+WorldDatabase.ClonedBoatIndexStride),1,Vector3.zero,Quaternion.identity,28,out var sharedBoat,out _));
             Assert(sharedBoat.OriginalOwnerPlayerId==a.PlayerId && db.OwnedHouseOriginalBuyers[203]==a.PlayerId,"shared title");
             for(int i=0;i<4;i++) Delta(b,i,i==2?-1102:-400,true);
             var copy=db.CloneSnapshot();HostCrewMoney.Settle(copy);

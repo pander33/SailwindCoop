@@ -750,7 +750,7 @@ namespace SailwindCoop.Sync
                 foreach (string name in new[] { "clickedButton", "stickyClickedButton" })
                 {
                     var button = ItemComponents.Read<GoPointerButton>(pointer, name);
-                    if (button == null || !button.transform.IsChildOf(boat)) continue;
+                    if (button == null || !BoatLocator.IsAboard(button.transform, boat)) continue;
                     PatchGuard.Run(() => {
                         button.OnUnactivate(); button.OnUnactivate(pointer); button.Unclick(); button.UnStickyClick();
                         ItemComponents.Set(pointer, name, null);

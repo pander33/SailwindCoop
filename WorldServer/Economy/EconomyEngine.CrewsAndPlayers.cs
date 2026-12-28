@@ -1958,7 +1958,7 @@ namespace SailwindCoop.WorldServer
                 VesselRecord vessel = VesselSpawnService.CreateVesselRecord(
                     allocatedVesselId,
                     allocatedBoatIndex,
-                    allocatedBoatIndex < WorldDatabase.FirstClonedBoatIndex ? 2u : 1u,
+                    Net.BoatSlots.IsClone(allocatedBoatIndex, prefabIdx) ? 1u : 2u,
                     prefabIdx,
                     crew.CrewId,
                     isSingle ? Guid.Empty : playerId,
@@ -2072,7 +2072,7 @@ namespace SailwindCoop.WorldServer
                 VesselRecord vessel = VesselSpawnService.CreateVesselRecord(
                     allocatedVesselId,
                     allocatedBoatIndex,
-                    allocatedBoatIndex < WorldDatabase.FirstClonedBoatIndex ? 2u : 1u,
+                    Net.BoatSlots.IsClone(allocatedBoatIndex, prefabIdx) ? 1u : 2u,
                     prefabIdx,
                     crew.CrewId,
                     playerId,
@@ -2798,7 +2798,7 @@ namespace SailwindCoop.WorldServer
                         }
                     }
 
-                    if (!inUse && vr.BoatIndex >= WorldDatabase.FirstClonedBoatIndex)
+                    if (!inUse && vr.IsDynamicClone)
                     {
                         if (!removeVessels.Contains(vid)) removeVessels.Add(vid);
                     }

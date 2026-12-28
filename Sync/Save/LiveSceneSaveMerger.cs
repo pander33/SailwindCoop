@@ -265,7 +265,7 @@ namespace SailwindCoop.Sync
                     for (int i = 1; i < limit; i++)
                     {
                         SaveableObject so = objects[i];
-                        if (so == null || so.sceneIndex <= 0 || so.sceneIndex >= BoatClonePolicy.FirstClonedSceneIndex)
+                        if (so == null || so.sceneIndex <= 0 || DynamicBoatCloneManager.IsClonedSceneIndex(so.sceneIndex))
                             continue;
                         byte[] singleTex = TryCaptureCleanablePng(so.GetCleanable()) ?? TryEncodeReadableTexture(so.extraTexture);
                         byte[][] multiTex = null;
@@ -355,7 +355,7 @@ namespace SailwindCoop.Sync
             {
                 if (vr == null) continue;
                 if (vr.IsStored) storedCount++;
-                else if (vr.BoatIndex >= BoatClonePolicy.FirstClonedSceneIndex) clonedCount++;
+                else if (vr.IsDynamicClone) clonedCount++;
             }
         }
 
@@ -446,7 +446,7 @@ namespace SailwindCoop.Sync
                 for (int i = 0; i < diskFallback.savedObjects.Count; i++)
                 {
                     SaveObjectData so = diskFallback.savedObjects[i];
-                    if (so == null || so.sceneIndex <= 0 || so.sceneIndex >= BoatClonePolicy.FirstClonedSceneIndex)
+                    if (so == null || so.sceneIndex <= 0 || DynamicBoatCloneManager.IsClonedSceneIndex(so.sceneIndex))
                         continue;
                     if (so.texture != null || so.textures != null)
                     {
@@ -463,7 +463,7 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < container.savedObjects.Count; i++)
             {
                 SaveObjectData so = container.savedObjects[i];
-                if (so == null || so.sceneIndex <= 0 || so.sceneIndex >= BoatClonePolicy.FirstClonedSceneIndex)
+                if (so == null || so.sceneIndex <= 0 || DynamicBoatCloneManager.IsClonedSceneIndex(so.sceneIndex))
                     continue;
                 if (liveDirt != null && liveDirt.TryGetValue(so.sceneIndex, out HullDirtEntry ld) && ld != null)
                 {

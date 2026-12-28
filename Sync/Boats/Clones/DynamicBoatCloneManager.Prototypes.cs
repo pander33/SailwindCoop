@@ -358,7 +358,7 @@ namespace SailwindCoop.Sync
             Dictionary<Transform, Transform> bodyTransformMap,
             Dictionary<PickupableBoatMooringRope, PickupableBoatMooringRope> ropeRemap,
             int cloneSceneIndex,
-            List<int> registeredIndices)
+            Dictionary<int, SaveableObject> registeredIndices)
         {
             BoatMooringRopes targetMoorings = targetBody != null ? targetBody.GetComponent<BoatMooringRopes>() : null;
             if (targetMoorings == null) return;
@@ -428,12 +428,10 @@ namespace SailwindCoop.Sync
 
                 if (ropeSo != null)
                 {
-                    int expectedIdx = cloneSceneIndex > 0 ? (cloneSceneIndex + i + 1) : 0;
+                    int expectedIdx = RegisterAttachment(cloneSceneIndex, i + 1, ropeSo, registeredIndices);
                     ropeSo.sceneIndex = expectedIdx;
                     ropeSo.extraSetting = false;
                     ResetSaveableFlags(ropeSo);
-                    if (expectedIdx > 0)
-                        registeredIndices?.Add(expectedIdx);
                 }
 
                 PickupableBoatMooringRope targetRope = ropeObj.GetComponent<PickupableBoatMooringRope>();

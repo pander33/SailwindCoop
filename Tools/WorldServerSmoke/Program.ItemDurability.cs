@@ -415,12 +415,12 @@ internal static partial class Program
             money[3] = 2500;
             var port = WorldPortCatalog.Ports.First();
             long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            Assert(h.Economy.PurchaseCloneVessel(seller, 10, 1030, 2500, new Vector3(port.X, 0, port.Z),
+            Assert(h.Economy.PurchaseCloneVessel(seller, 10, 10030, 2500, new Vector3(port.X, 0, port.Z),
                 Quaternion.identity, now, out var vessel, out var error), "fixture purchase: " + error);
             w.Checkpoint();
             ulong before = h.Database.LastOperationId;
             bool inside = false, nested = false;
-            bool Sell(out int refund) => h.Economy.SellCrewVessel(seller, vessel.VesselId, 1030,
+            bool Sell(out int refund) => h.Economy.SellCrewVessel(seller, vessel.VesselId, 10030,
                 null, null, now + 1, out _, out refund, out _);
             CheckWalletSwitch(h, seller, () => Sell(out _));
             using var hook = h.Events.Subscribe<EconomyOpValidatingEvent>(ev =>
@@ -433,7 +433,7 @@ internal static partial class Program
             Assert(nested && expected > 0 && !outer && extra == 0 && money[3] == expected &&
                 h.Database.LastOperationId == before + 1,
                 $"one sale only, nested={nested} outer={outer} refund={expected} actual={money[3]}");
-        }, h => Assert(!h.Database.VesselByBoatIndex.ContainsKey(1030) &&
+        }, h => Assert(!h.Database.VesselByBoatIndex.ContainsKey(10030) &&
             h.Economy.ResolveActiveWallet(h.Database.Players[seller], out _)[3] == expected,
             "only one refund after replay"));
     }
@@ -447,7 +447,7 @@ internal static partial class Program
             void Check(WorldServerHost h)
             {
                 var db = h.Database;
-                bool owned = house ? db.OwnedHouses.ContainsKey(203) : db.VesselByBoatIndex.ContainsKey(1030);
+                bool owned = house ? db.OwnedHouses.ContainsKey(203) : db.VesselByBoatIndex.ContainsKey(10030);
                 Assert(owned == sufficient && h.Economy.ResolveActiveWallet(db.Players[buyer], out _)[3] ==
                     (sufficient ? 0 : 99), "only successful purchases debit the price and transfer property");
             }
@@ -460,7 +460,7 @@ internal static partial class Program
                 ulong before = h.Database.LastOperationId;
                 long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 bool Buy() => house ? h.Economy.PurchaseExclusiveHouse(buyer, 203, 100, now, out _) :
-                    h.Economy.PurchaseCloneVessel(buyer, 10, 1030, 100, new Vector3(130, 0, 180),
+                    h.Economy.PurchaseCloneVessel(buyer, 10, 10030, 100, new Vector3(130, 0, 180),
                         Quaternion.identity, now, out _, out _);
                 CheckWalletSwitch(h, buyer, Buy);
                 using var hook = h.Events.Subscribe<EconomyOpValidatingEvent>(ev =>

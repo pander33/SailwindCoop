@@ -1068,7 +1068,7 @@ namespace SailwindCoop.WorldServer
                 if (!related) continue;
                 if (v.AdminStored)
                 {
-                    if (includeTrashClones && v.StorageKind == 3 && v.BoatIndex >= WorldDatabase.FirstClonedBoatIndex)
+                    if (includeTrashClones && v.StorageKind == 3 && v.IsDynamicClone)
                     {
                         purgeVessels.Add(v.VesselId);
                     }
@@ -1080,7 +1080,7 @@ namespace SailwindCoop.WorldServer
                 else if (disbandsCrew && crew != null && v.OwnerCrewId == crew.CrewId)
                 {
                     bool otherAnchored = db.Players.Values.Any(o => o != null && o.PlayerId != playerId && o.SupportKind == SupportAnchorKind.Vessel && o.SupportVesselId == v.VesselId);
-                    if (!otherAnchored && v.BoatIndex >= WorldDatabase.FirstClonedBoatIndex)
+                    if (!otherAnchored && v.IsDynamicClone)
                         purgeVessels.Add(v.VesselId);
                     else
                         unclaimVessels.Add(v.VesselId);

@@ -44,7 +44,7 @@ namespace SailwindCoop.WorldServer
             Guid crew=new Guid(r.ReadBytes(16)), owner=new Guid(r.ReadBytes(16));
             var pos=new Vector3(r.ReadSingle(),r.ReadSingle(),r.ReadSingle());
             var rot=new Quaternion(r.ReadSingle(),r.ReadSingle(),r.ReadSingle(),r.ReadSingle());
-            if(!_db.IsDurableCommandWorld || (_db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1)!=0 || fingerprint.Length!=64 || id==Guid.Empty || operation==Guid.Empty || idx<WorldDatabase.FirstClonedBoatIndex)
+            if(!_db.IsDurableCommandWorld || (_db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1)!=0 || fingerprint.Length!=64 || id==Guid.Empty || operation==Guid.Empty || !Net.BoatSlots.IsClone(idx, prefab))
                 throw new InvalidDataException("Invalid admin spawn WAL payload.");
             // Startup scan verifies the physical promotion marker for this reserved crew subtype.
             _db.Sidecars[DurableWorldLayout.FeatureSidecar]=DurableWorldLayout.Encode(_db.RequiredDurableFeatures|DurableWorldFeatures.AdminWorkbenchV1);

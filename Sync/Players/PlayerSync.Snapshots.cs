@@ -64,7 +64,8 @@ namespace SailwindCoop.Sync
             if (boat != null)
             {
                 boatIndex = ResolveBoatIndex(boat);
-                if (boatIndex == BoatLocator.NoBoat || !SessionGateway.IsDedicatedKnownVessel(boatIndex))
+                boat = BoatLocator.FindByIndex(boatIndex);
+                if (boat == null || !SessionGateway.IsDedicatedKnownVessel(boatIndex))
                 {
                     // WorldServer drops CoordFrame.Boat poses for untracked hulls (e.g. unpurchased
                     // showroom boats at harbors) because it has no VesselRecord to derive RealPos from.

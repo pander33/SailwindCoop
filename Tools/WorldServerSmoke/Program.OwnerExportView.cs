@@ -248,6 +248,7 @@ internal static partial class Program
         var (db, owner, _, hostCrew) = CreateHostCrewFixture();
         var vanillaDhow = AddTestVessel(db, 10, 10, hostCrew.CrewId, owner.PlayerId);
         var cloneDhow = AddTestVessel(db, 1000, 10, hostCrew.CrewId, owner.PlayerId);
+        var modHull = AddTestVessel(db, 9999, 9999, hostCrew.CrewId, owner.PlayerId);
         var storedSanbuq = AddTestVessel(db, 20, 20, hostCrew.CrewId, owner.PlayerId, stored: true);
         var duplicateHull = AddTestVessel(db, 11, 10, hostCrew.CrewId, owner.PlayerId);
 
@@ -258,7 +259,7 @@ internal static partial class Program
         var onDup = AddTestItem(db, 3005, 50, ItemPlacementKind.VesselDeck, ItemAccessMode.Personal, owner.PlayerId, vesselId: duplicateHull.VesselId);
 
         var view = OwnerExportView.Create(db, owner.PlayerId);
-        AssertIdSet(view.Database.Vessels.Keys, new[] { vanillaDhow.VesselId }, "Rule 3 kept vessels");
+        AssertIdSet(view.Database.Vessels.Keys, new[] { vanillaDhow.VesselId, modHull.VesselId }, "Rule 3 kept vessels");
         AssertIdSet(view.LeftVessels, new[] { cloneDhow.VesselId, storedSanbuq.VesselId, duplicateHull.VesselId }, "Rule 3 left vessels");
         AssertIdSet(view.Database.Items.Keys, new[] { onVanilla.ItemId }, "Rule 3 kept items");
         AssertIdSet(view.LeftItems, new[] { onClone.ItemId, inCloneCrate.ItemId, onStored.ItemId, onDup.ItemId }, "Rule 3 left items");
@@ -271,7 +272,7 @@ internal static partial class Program
         AssertIdSet(view2.Database.Vessels.Keys, new[] { activeSecond.VesselId }, "Rule 3 active non-clone kept when canonical is stored");
         AssertIdSet(view2.LeftVessels, new[] { storedCanon.VesselId }, "Rule 3 stored canonical hull left");
 
-        // Minor 4b: owner has ONLY a clone (BoatIndex >= 1000) -> 0 kept vessels, clone left.
+        // Minor 4b: owner has ONLY a legacy clone -> 0 kept vessels, clone left.
         var (db3, owner3, _, crew3) = CreateHostCrewFixture();
         var onlyClone = AddTestVessel(db3, 1000, 10, crew3.CrewId, owner3.PlayerId);
         var view3 = OwnerExportView.Create(db3, owner3.PlayerId);
@@ -804,7 +805,7 @@ internal static partial class Program
             }, "mission cargo on left boat/crate/guest hand and mismatched guest mission items must go to LeftItems");
         }
 
-        // 3. Must Fix 2 & 5: Stale SceneKey ("parent:202", "parent:1000;inv:105"), stale LastConfirmedSceneKey,
+        // 3. Must Fix 2 & 5: Stale SceneKey ("parent:202", "parent:10000;inv:105"), stale LastConfirmedSceneKey,
         //    stale HolderPlayerId on deck item, stale ParentItemId on deck/belt, and cyclic ParentItemId graph.
         {
             var (db, owner, guest, hostCrew) = CreateHostCrewFixture();
@@ -821,7 +822,7 @@ internal static partial class Program
             handStaleLastConf.LastConfirmedSceneKey = "parent:202";
             var crate = AddTestItem(db, 303, 70, ItemPlacementKind.VesselDeck, ItemAccessMode.Personal, owner.PlayerId, vesselId: ownerBoat.VesselId);
             var inCrateStaleCloneScene = AddTestItem(db, 304, 71, ItemPlacementKind.Container, ItemAccessMode.Public,
-                parentItemId: crate.ItemId, sceneKey: "parent:1000;inv:105");
+                parentItemId: crate.ItemId, sceneKey: "parent:10000;inv:105");
             var deckStaleHolder = AddTestItem(db, 305, 52, ItemPlacementKind.VesselDeck, ItemAccessMode.Personal, owner.PlayerId,
                 vesselId: ownerBoat.VesselId, holderPlayer: guest.PlayerId, parentItemId: 999999u);
             // Cyclic container graph A <-> B
@@ -837,7 +838,7 @@ internal static partial class Program
                 view.Database.Items[handStaleLastConf.ItemId].LastConfirmedSceneKey == "",
                 "hand stale SceneKey and LastConfirmedSceneKey must be cleared");
             Assert(view.Database.Items[inCrateStaleCloneScene.ItemId].SceneKey == "inv:105",
-                "kept child in crate must strip parent:1000 while preserving inv:105");
+                "kept child in crate must strip parent:10000 while preserving inv:105");
             Assert(view.Database.Items[deckStaleHolder.ItemId].HolderPlayerId == Guid.Empty &&
                 view.Database.Items[deckStaleHolder.ItemId].ParentItemId == 0u,
                 "deck item stale HolderPlayerId and ParentItemId must be cleared");

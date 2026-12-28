@@ -1172,6 +1172,7 @@ namespace SailwindCoop.Net
 
     public sealed class VesselManifestDto
     {
+        internal bool IsDynamicClone => BoatSlots.IsClone(BoatIndex, PrefabIndex);
         public const int MaxParts = 256;
         public const int MaxColors = 32;
         public const int MaxItems = 2048;

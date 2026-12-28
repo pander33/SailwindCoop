@@ -168,7 +168,7 @@ namespace SailwindCoop.Sync
                     continue;
                 }
                 if (boat == null &&
-                    entry.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex &&
+                    entry.BoatIndex >= Net.BoatSlots.LegacyStart &&
                     GameState.playing &&
                     !GameState.currentlyLoading)
                 {
@@ -326,7 +326,7 @@ namespace SailwindCoop.Sync
                 return;
             if (entry.Ropes == null || entry.RopesHull != boat)
             {
-                entry.Ropes = boat.GetComponentsInChildren<RopeController>(true);
+                entry.Ropes = BoatLocator.RigComponents<RopeController>(boat);
                 entry.RopesHull = boat;
             }
             RopeController[] ropes = entry.Ropes;

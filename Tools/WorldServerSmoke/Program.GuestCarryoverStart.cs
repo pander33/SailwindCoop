@@ -252,7 +252,7 @@ internal static partial class Program
         Guid old = disk.Write(c.Old), next = disk.Write(fresh), first = c.First.PlayerId, boat;
         using (var host = disk.Open(old, null)) // from the ordinary world list
         {
-            Assert(host.Economy.PurchaseCloneVessel(first, 20, 1500, 3000, new VesselSpawnPlan(new Vector3(700f, 0f, 700f), Quaternion.identity, true, 10f, false,
+            Assert(host.Economy.PurchaseCloneVessel(first, 20, 10500, 3000, new VesselSpawnPlan(new Vector3(700f, 0f, 700f), Quaternion.identity, true, 10f, false,
                 false, -1, default), 1000L, out var bought, out string error), "purchase: " + error);
             boat = bought.VesselId;
             var item = AddTestItem(host.Database, host.Database.AllocateItemId(), 222, ItemPlacementKind.VesselDeck, vesselId: c.Slot.VesselId);

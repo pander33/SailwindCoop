@@ -590,7 +590,7 @@ namespace SailwindCoop.WorldServer
                         return;
                     }
 
-                    if (vr.BoatIndex >= WorldDatabase.FirstClonedBoatIndex)
+                    if (vr.IsDynamicClone)
                     {
                         _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new BubblePrewarmMsg
                         {

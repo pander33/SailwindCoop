@@ -224,7 +224,7 @@ internal static partial class Program
         JoinInteractiveClient(host, wire.BoundPort, cfg, a, "Near", _ => new SpawnSelectMsg { Kind = 0, Region = 0 });
         JoinInteractiveClient(host, wire.BoundPort, cfg, b, "Away", _ => new SpawnSelectMsg { Kind = 0, Region = 0 }, a);
         PumpUntilAll(() => host.PlayingCount == 2, 5000, host, a, b);
-        var awayBoat = host.Database.Vessels.Values.First(v => v.BoatIndex == 1000);
+        var awayBoat = host.Database.Vessels.Values.First(v => v.BoatIndex == WorldDatabase.FirstClonedBoatIndex);
         Vector3 home = awayBoat.RealPos;
         void MoveAwayPlayer(Vector3 pos)
         {

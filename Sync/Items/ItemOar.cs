@@ -33,7 +33,8 @@ namespace SailwindCoop.Sync
             _rowingBoat = boat;
             _lastRowFrame = Time.frameCount;
             float dir = PowerfulOarCompat.IsReverseRowHeld() ? 1f : -1f;
-            DeckForcePlayback.Accumulate(ref _oarForce, hull, body, dir * oar.waterPos.forward * oar.rowForce, oar.waterPos.position, Time.deltaTime);
+            // The leader applies the stroke in the primary hull's axes, whichever deck the rower is on.
+            DeckForcePlayback.Accumulate(ref _oarForce, BoatLocator.NetworkFrame(hull) ?? hull, body, dir * oar.waterPos.forward * oar.rowForce, oar.waterPos.position, Time.deltaTime);
             if (_oarForce.Seconds >= OarBatchSeconds) FlushOarStroke();
         }
 
