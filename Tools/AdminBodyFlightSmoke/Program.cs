@@ -21,6 +21,10 @@ internal static class Program
             Check(Calls(update,"CharacterController","Move"),"hook owns the native capsule movement rather than camera projection");
             Check(M(c,"Stop").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="FallSpeed"),"native Stop resets accumulated descent");
         }
+        Check(SailwindCoop.Runtime.AdminBodyRecoveryGate.NearbyFreeCollisionCorrection(20f*20f)&&
+            !SailwindCoop.Runtime.AdminBodyRecoveryGate.NearbyFreeCollisionCorrection(241f*241f)&&
+            !SailwindCoop.Runtime.AdminBodyRecoveryGate.NearbyFreeCollisionCorrection(float.PositiveInfinity),
+            "exceptional collision restore cannot raw-jump to a distant last-clear pose");
         var shore=17;
         Check(SailwindCoop.Runtime.AdminBodyRecoveryGate.BothOnOriginalShore(shore,17,17)&&
             !SailwindCoop.Runtime.AdminBodyRecoveryGate.BothOnOriginalShore(shore,21,17)&&!SailwindCoop.Runtime.AdminBodyRecoveryGate.BothOnOriginalShore(shore,17,21)&&
@@ -99,6 +103,8 @@ internal static class Program
                 "exact authoritative recall invalidates cached permission even during blocked noclip");
             Check(Calls(M(free,"Tick"),"CharacterController","Move")&&Calls(M(free,"Tick"),"Transform","set_position"),
                 "LIVE solid and noclip move the actual native controller");
+            Check(Calls(M(free,"ReleaseCollision"),"AdminBodyRecoveryGate","NearbyFreeCollisionCorrection"),
+                "native collision restore enforces nearby correction without limiting flight");
             Check(!Calls(M(free,"Tick"),"AdminBodyShoreAnchor","Restore")&&
                 !M(free,"Tick").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="_deadline"),
                 "LIVE movement has no anchored return or deadline");
