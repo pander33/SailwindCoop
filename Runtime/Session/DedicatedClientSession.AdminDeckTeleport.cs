@@ -148,11 +148,11 @@ namespace SailwindCoop.Runtime
                 uint old=_deckProjection.OldPoseEpoch,expected=old==uint.MaxValue?1u:old+1u;
                 if(code==1&&_deckMoved&&_deckAckSent&&epoch==expected&&PlayerPoseEpoch==old&&
                     DeckLocalContext(_deckProjection)&&DeckAssignment(_deckProjection)&&DeckLanded(_deckProjection,out var pos,out var rot)&&(pos-_deckLanding).sqrMagnitude<=.25f&&Quaternion.Angle(rot,_deckRotation)<=5f){
-                    PlayerPoseEpoch=epoch;ReleaseDeckTeleport();
+                    if(!ReleaseDeckTeleport()){DeckTeleportUncertain();return;}PlayerPoseEpoch=epoch;
                     CoopBehaviour.Instance?.ShowToast("Arrived on deck. Position is saved normally.",5f);return;
                 }
                 if(code==0&&!_deckMoved&&epoch==old&&PlayerPoseEpoch==old){
-                    ReleaseDeckTeleport();CoopBehaviour.Instance?.ShowToast("Deck teleport cancelled.",5f);return;
+                    if(!ReleaseDeckTeleport()){DeckTeleportUncertain();return;}CoopBehaviour.Instance?.ShowToast("Deck teleport cancelled.",5f);return;
                 }
                 DeckTeleportUncertain();return;
             }
@@ -213,7 +213,7 @@ namespace SailwindCoop.Runtime
         {
             var d=_deckProjection;
             if(d==null){if(_deckExpectedOperation!=Guid.Empty&&Time.realtimeSinceStartup>=_deckExpectUntil)ForgetExpectedDeckTeleport(_deckExpectedOperation);return;}
-            if(Time.realtimeSinceStartup>=_deckDeadline){if(_deckMoved||d.Remote)DeckTeleportUncertain();else ReleaseDeckTeleport();return;}
+            if(Time.realtimeSinceStartup>=_deckDeadline){if(_deckMoved||d.Remote||!ReleaseDeckTeleport())DeckTeleportUncertain();return;}
             if(_deckAckSent)return;
             try{
                 if(!DeckLocalContext(d)||!_deckMoved&&!SourceStillPresent(d)){RefuseDeckNative();return;}
@@ -263,19 +263,22 @@ namespace SailwindCoop.Runtime
                 if(!CoopBehaviour.Instance.Teleport.PlaceAdminDeck(_deckHull,_deckWalk,_deckCandidate,_deckBody)){RefuseDeckNative();return;}
             }catch{RefuseDeckNative();}
         }
-        private void ReleaseDeckMotor()
+        private bool ReleaseDeckMotor()
         {
             bool held=_deckHeldShore||_deckHeldMotor;
-            _deckShore?.ReleaseHeldMotor();_deckHeldShore=false;
-            if(_deckHeldMotor&&_deckMotor!=null)_deckMotor.enabled=true;
-            if(_deckHeldClimb&&_deckClimb!=null)_deckClimb.enabled=true;
-            if(_deckHeldSwim&&_deckSwim!=null)_deckSwim.enabled=true;
-            _deckHeldMotor=_deckHeldClimb=_deckHeldSwim=false;
-            if(held&&_deckMotor!=null&&_deckMotor.enabled)_deckMotor.Stop();
+            try{
+                return AdminDeckReleaseGate.TryAll(
+                    ()=>{if(_deckShore!=null&&!_deckShore.TryReleaseHeldMotorForDeck())throw new InvalidOperationException("Shore movers unavailable.");},
+                    ()=>{if(_deckHeldMotor){if(_deckMotor==null)throw new InvalidOperationException("Motor disappeared.");_deckMotor.enabled=true;}},
+                    ()=>{if(_deckHeldClimb){if(_deckClimb==null)throw new InvalidOperationException("Climb disappeared.");_deckClimb.enabled=true;}},
+                    ()=>{if(_deckHeldSwim){if(_deckSwim==null)throw new InvalidOperationException("Swimmer disappeared.");_deckSwim.enabled=true;}},
+                    ()=>{if(held&&_deckMotor!=null&&_deckMotor.enabled)_deckMotor.Stop();});
+            }finally{_deckHeldShore=_deckHeldMotor=_deckHeldClimb=_deckHeldSwim=false;}
         }
-        private void ReleaseDeckTeleport()
+        private bool ReleaseDeckTeleport()
         {
-            try{ReleaseDeckMotor();}
+            try{return ReleaseDeckMotor();}
+            catch{return false;}
             finally{
                 _deckProjection=null;_deckMoved=_deckAckSent=false;_deckWater=null;_deckShore=null;
                 _deckBody=null;_deckMotor=null;_deckClimb=null;_deckSwim=null;_deckHull=_deckWalk=_deckSourceHull=_deckSourceWalk=null;
@@ -288,14 +291,18 @@ namespace SailwindCoop.Runtime
             // disappears. Never resume stale local support or guess a shore.
             // Reconnect reloads the still-current actor anchor (source if not
             // accepted, destination if accepted); old operation IDs never replay.
-            if(_deckMoved||_deckProjection?.Remote==true)CoopBehaviour.Instance?.InvalidateLoadedHostWorld();
+            CoopBehaviour.Instance?.InvalidateLoadedHostWorld();
             try{ReleaseDeckTeleport();}
             finally{EndLink("admin-deck-teleport-uncertain","Deck arrival uncertain. Reconnect to restore the authoritative character position.");}
         }
         private void ResetAdminDeckTeleport()
         {
-            if(_deckMoved||_deckProjection?.Remote==true)CoopBehaviour.Instance?.InvalidateLoadedHostWorld();
-            ReleaseDeckTeleport();
+            if(_deckProjection==null){
+                _deckExpectedOperation=_deckExpectedRun=Guid.Empty;_deckExpectUntil=0;
+                return;
+            }
+            bool uncertain=_deckMoved||_deckProjection.Remote;
+            if(!ReleaseDeckTeleport()||uncertain)CoopBehaviour.Instance?.InvalidateLoadedHostWorld();
         }
     }
 }

@@ -208,6 +208,12 @@ namespace SailwindCoop.Runtime
         }
         private void ResetAdminDirectTeleport()
         {
+            // Ordinary Stop/reconnect has no native body lease. Keep this
+            // idle teardown pure and avoid touching uninitialised Unity objects.
+            if(_directProjection==null){
+                _directExpectedOperation=_directExpectedRun=Guid.Empty;_directExpectUntil=0;
+                return;
+            }
             bool moved=_directMoved;
             if(!ReleaseDirectTeleport(_directProjection!=null&&PlayerPoseEpoch==_directProjection.OldPoseEpoch)||moved)
                 CoopBehaviour.Instance?.InvalidateLoadedHostWorld();

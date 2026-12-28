@@ -124,6 +124,15 @@ namespace SailwindCoop.Runtime
             if(_heldSwim!=null&&!_heldSwim.enabled)_heldSwim.enabled=true;
             _heldMotor=null;_heldClimb=null;_heldSwim=null;
         }
+        internal bool TryReleaseHeldMotorForDeck()
+        {
+            try{
+                return AdminDeckReleaseGate.TryAll(
+                    ()=>{if(!ReferenceEquals(_heldMotor,null)){if(_heldMotor==null)throw new InvalidOperationException("Motor disappeared.");_heldMotor.enabled=true;}},
+                    ()=>{if(!ReferenceEquals(_heldClimb,null)){if(_heldClimb==null)throw new InvalidOperationException("Climb disappeared.");_heldClimb.enabled=true;}},
+                    ()=>{if(!ReferenceEquals(_heldSwim,null)){if(_heldSwim==null)throw new InvalidOperationException("Swimmer disappeared.");_heldSwim.enabled=true;}});
+            }finally{_heldMotor=null;_heldClimb=null;_heldSwim=null;}
+        }
         private readonly Collider[] _overlap=new Collider[32];
         private readonly Collider[] _embarkOverlaps=new Collider[96];
         private readonly RaycastHit[] _hits=new RaycastHit[20];

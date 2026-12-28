@@ -175,6 +175,14 @@ internal static partial class Program
         Test("Admin roster preview native pagination", TestAdminRosterPreviewNativePaging);
         Test("Admin workbench client lifecycle and lost ACK", TestAdminWorkbenchClientLifecycle);
         Test("Admin support client exact consent and reviewed receipt discard", TestAdminSupportPresentation);
+        Test("Admin deck releases every exact native component before adopting an epoch", ()=>{
+            for(int fail=0;fail<4;fail++){
+                int calls=0,broken=fail;
+                var actions=Enumerable.Range(0,4).Select<int,Action>(i=>()=>{calls++;if(i==broken)throw new InvalidOperationException();}).ToArray();
+                Assert(!SailwindCoop.Runtime.AdminDeckReleaseGate.TryAll(actions)&&calls==4,"a failed release never skips remaining native components");
+            }
+            Assert(SailwindCoop.Runtime.AdminDeckReleaseGate.TryAll(()=>{},()=>{}),"successful restoration");
+        });
         Test("Admin direct teleport dry landing search reaches later safe candidate", TestAdminDirectLandingSearch);
         Test("Profile availability and save-transfer reset do not require a Classic transport", VerifyM2ProfileSaveRoute);
         Test("Mod API exposes only a sampled published WorldServer clock", VerifyModNetworkTime);

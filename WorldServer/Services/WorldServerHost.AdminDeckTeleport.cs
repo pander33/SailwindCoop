@@ -237,10 +237,12 @@ namespace SailwindCoop.WorldServer
             }
             return count==p.Hulls.Count;
         }
+        private bool HasAppliedDeckLampScope(WorldClientSession s) =>
+            s.NativeLampModeConfirmed&&HasAppliedNativeLampScope(s)&&s.NativeLampPendingBaselines==0;
         private bool RemoteDeckCurrent(DeckTeleportPlan p,bool custody,bool requireFresh)
         {
             if(!RemoteDeckTopology(p,custody)||!RemoteDeckLeaseState(p,out bool ready))return false;
-            if(!ready)return !requireFresh&&p.Projection.Phase==1;
+            if(!ready||NativeLampSocketRuntime&&!HasAppliedDeckLampScope(p.Actor))return !requireFresh&&p.Projection.Phase==1;
             var d=p.Projection;
             if(!Database.Vessels.TryGetValue(d.Vessel,out var vessel)||!FreshDeckMotion(vessel,p.DestinationLeader)||
                 !_vesselPoseHeads.TryGetValue(d.Boat,out var head)||head.MotionReceivedAt<p.StageAt||
@@ -375,7 +377,7 @@ namespace SailwindCoop.WorldServer
             if(p.Staged){
                 // Keep the ingress/pose fence until ordinary clustering has
                 // re-established membership at the actual canonical source.
-                p.Returning=true;p.ReturnCode=code;p.ReturnText=text;p.ReturnUntil=ClockMs+4000;
+                p.Returning=true;p.ReturnCode=code;p.ReturnText=text;p.ReturnUntil=ClockMs+6000;
                 ClearDeckRoute(p.Actor);return;
             }
             CompleteDeckFailure(p,code,text,native);
@@ -404,7 +406,7 @@ namespace SailwindCoop.WorldServer
                 ClearDeckRoute(a);return;
             }
             StepClustering(CurrentLogicMs(),forceRun:true);
-            if(SupportStableBubble(a)&&a.Routing.BubbleId!=p.Projection.Bubble){
+            if(SupportStableBubble(a)&&a.Routing.BubbleId!=p.Projection.Bubble&&(!NativeLampSocketRuntime||HasAppliedDeckLampScope(a))){
                 CompleteDeckFailure(p,p.ReturnCode,p.ReturnText,0);return;
             }
             if(ClockMs>=p.ReturnUntil){

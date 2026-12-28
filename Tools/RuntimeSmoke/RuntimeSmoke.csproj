@@ -9,6 +9,7 @@
   <ItemGroup>
     <EmbeddedResource Include="..\ProtocolSmoke\RoutingMatrix.csv" LogicalName="DedicatedDirectionMatrix.csv" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <Compile Include="..\..\Runtime\Session\AdminDeckReleaseGate.cs" Link="Runtime\Session\AdminDeckReleaseGate.cs" />
     <Compile Include="..\..\Net\Messages\BoatSlots.cs" Link="Net\Messages\BoatSlots.cs" />
     <Compile Include="..\..\Sync\Boats\BoatHullIds.cs" Link="Sync\Boats\BoatHullIds.cs" />
     <Compile Include="..\..\Net\WorldContentSlotPolicy.cs" Link="Net\WorldContentSlotPolicy.cs" />
