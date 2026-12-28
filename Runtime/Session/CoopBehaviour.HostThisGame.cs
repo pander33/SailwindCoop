@@ -112,7 +112,7 @@ namespace SailwindCoop.Runtime
             if (!HostThisGameFlow.IsNativeSoloSlot(slot)) throw new ArgumentOutOfRangeException(nameof(slot));
             Lease = lease; Slot = slot; QuestCount = quests; Scene = SceneManager.GetActiveScene().handle;
             ProfileRevision = coop.ClientProfileRevision; ProfileGuid = coop.LocalProfileGuid;
-            ConfigRoot = HostPreviewSoloImport.Source.CanonicalRoot(Paths.ConfigPath);
+            ConfigRoot = HostPreviewSoloImport.Source.CanonicalRoot(CoopPaths.ProfileRoot);
             string native = HostPreviewSoloImport.Source.CanonicalRoot(UnityEngine.Application.persistentDataPath);
             SlotPath = Path.Combine(native, "slot" + slot.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".save");
             if (!HostPreviewSoloImport.Source.SamePath(SlotPath, SaveSlots.GetSlotSavePath(slot)))

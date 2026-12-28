@@ -18,6 +18,7 @@ namespace SailwindCoop.Runtime
         {
             [DataMember(Name = "tag_name")] public string Tag { get; set; }
             [DataMember(Name = "html_url")] public string Page { get; set; }
+            [DataMember(Name = "draft")] public bool Draft { get; set; }
             [DataMember(Name = "assets")] public Asset[] Assets { get; set; }
         }
 
@@ -88,8 +89,32 @@ namespace SailwindCoop.Runtime
             isExactChecksum = false;
             if (!ModVersions.IsPlainReleaseVersion(expectedVersion)) return false;
             Release release = Parse<Release>(json);
-            if (release?.Assets == null ||
-                (release.Tag != "v" + expectedVersion && release.Tag != expectedVersion)) return false;
+            return (release?.Tag == "v" + expectedVersion || release?.Tag == expectedVersion) &&
+                TryReadArchive(release, expectedVersion, out archiveUrl, out checksumUrl, out isExactChecksum, out digest);
+        }
+
+        /// <summary>Finds the newest published pre-release of a version in a GitHub release list (newest first).</summary>
+        public static bool TryParsePreReleaseArchive(
+            string json, string expectedVersion, out string archiveUrl, out string checksumUrl,
+            out bool isExactChecksum, out string digest)
+        {
+            archiveUrl = checksumUrl = digest = "";
+            isExactChecksum = false;
+            if (!ModVersions.IsPlainReleaseVersion(expectedVersion)) return false;
+            foreach (Release release in Parse<Release[]>(json) ?? new Release[0])
+                if (release?.Tag != null && !release.Draft &&
+                    release.Tag.StartsWith("v" + expectedVersion + "-", StringComparison.Ordinal))
+                    return TryReadArchive(release, expectedVersion, out archiveUrl, out checksumUrl, out isExactChecksum, out digest);
+            return false;
+        }
+
+        private static bool TryReadArchive(
+            Release release, string expectedVersion, out string archiveUrl, out string checksumUrl,
+            out bool isExactChecksum, out string digest)
+        {
+            archiveUrl = checksumUrl = digest = "";
+            isExactChecksum = false;
+            if (release.Assets == null) return false;
 
             string prefix = Releases + "download/" + release.Tag + "/";
             string zip = prefix + "SailwindCoop-" + expectedVersion + ".zip";

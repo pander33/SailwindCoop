@@ -969,8 +969,8 @@ namespace SailwindCoop.Runtime
             string keyPath = null;
             try
             {
-                if (!string.IsNullOrWhiteSpace(Paths.ConfigPath))
-                    keyPath = Path.Combine(Paths.ConfigPath, "SailwindCoop", fileName);
+                if (!string.IsNullOrWhiteSpace(CoopPaths.ProfileRoot))
+                    keyPath = Path.Combine(CoopPaths.ProfileRoot, "SailwindCoop", fileName);
             }
             catch
             {
@@ -991,8 +991,8 @@ namespace SailwindCoop.Runtime
             string root = null;
             try
             {
-                if (!string.IsNullOrWhiteSpace(Paths.ConfigPath))
-                    root = Path.Combine(Paths.ConfigPath, "SailwindCoop", "embedded-worlds");
+                if (!string.IsNullOrWhiteSpace(CoopPaths.ProfileRoot))
+                    root = Path.Combine(CoopPaths.ProfileRoot, "SailwindCoop", "embedded-worlds");
             }
             catch
             {

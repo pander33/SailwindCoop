@@ -525,7 +525,8 @@ namespace SailwindCoop.Runtime
                 pluginDir,
                 ModSync.PendingUpdatesRoot,
                 loadedPlugins,
-                msg => Plugin.Logger?.LogInfo(msg));
+                msg => Plugin.Logger?.LogInfo(msg),
+                ModSync.OverridesRoot);
         }
 #endif
 

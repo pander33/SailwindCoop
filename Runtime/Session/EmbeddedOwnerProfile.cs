@@ -237,7 +237,7 @@ namespace SailwindCoop.Runtime
     public sealed partial class DedicatedClientSession
     {
         internal bool HasCachedEmbeddedOwnerProfile(EmbeddedOwnerProfile profile) =>
-            profile != null && profile.IsHeld(Paths.ConfigPath) && profile.Matches(_identity) && PlayerId == profile.PlayerId;
+            profile != null && profile.IsHeld(CoopPaths.ProfileRoot) && profile.Matches(_identity) && PlayerId == profile.PlayerId;
 
         internal bool TryPrepareExplicitNewOwnerProfile(out EmbeddedOwnerProfile profile, bool requireCreated = false,
             LocalInstanceSlot.Lease expectedLease = null)
@@ -248,7 +248,7 @@ namespace SailwindCoop.Runtime
             // merely because its currently selected file went missing.
             var cached = _identity;
             if (requireCreated && cached != null) return false;
-            if (!EmbeddedOwnerProfile.TryInitializeForExplicitNew(Paths.ConfigPath,
+            if (!EmbeddedOwnerProfile.TryInitializeForExplicitNew(CoopPaths.ProfileRoot,
                     UnityEngine.Application.persistentDataPath, mayCreate: cached == null, out var exact, requireCreated, expectedLease) ||
                 _disposed || State != DedicatedClientState.Idle || !ReferenceEquals(_identity, cached) ||
                 (cached != null && !HasCachedEmbeddedOwnerProfile(exact))) return false;
@@ -261,14 +261,14 @@ namespace SailwindCoop.Runtime
         internal bool TryLoadEmbeddedOwnerProfile(EmbeddedOwnerProfile profile, PlayableWorldSelection selection)
         {
             if (_disposed || State != DedicatedClientState.Idle || profile == null ||
-                !profile.VerifySelection(selection, Paths.ConfigPath)) return false;
+                !profile.VerifySelection(selection, CoopPaths.ProfileRoot)) return false;
             if (_identity != null) return HasCachedEmbeddedOwnerProfile(profile);
             ClientIdentity existing = null;
             try
             {
                 existing = IdentityCrypto.ReadExistingKeyFile(profile.KeyPath);
                 if (!profile.Matches(existing) || _identity != null || State != DedicatedClientState.Idle ||
-                    !profile.VerifySelection(selection, Paths.ConfigPath)) return false;
+                    !profile.VerifySelection(selection, CoopPaths.ProfileRoot)) return false;
                 Bootstrap.BindProfile(profile.Lease);
                 _identity = existing;
                 PlayerId = existing.PlayerId;

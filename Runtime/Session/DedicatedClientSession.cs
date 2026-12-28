@@ -955,7 +955,7 @@ namespace SailwindCoop.Runtime
 
         private static string ResolveIdentityKeyPath(out string fileName)
         {
-            string baseDir = !string.IsNullOrWhiteSpace(Paths.ConfigPath) ? Paths.ConfigPath : Path.GetTempPath();
+            string baseDir = !string.IsNullOrWhiteSpace(CoopPaths.ProfileRoot) ? CoopPaths.ProfileRoot : Path.GetTempPath();
             int slot = LocalInstanceSlot.CurrentSlot;
             fileName = LocalInstanceSlot.FormatSlotFileName("coop_identity.key", slot);
             return Path.Combine(baseDir, "SailwindCoop", fileName);
@@ -977,13 +977,13 @@ namespace SailwindCoop.Runtime
                 if (_identity != null) return;
                 string path = ResolveIdentityKeyPath(out string fileName);
 #if EMBEDDED_OWNER_UNITY_QA
-                _identity = LoadPrivateQaIdentityWithOrigin(Paths.ConfigPath, path, out var origin);
+                _identity = LoadPrivateQaIdentityWithOrigin(CoopPaths.ProfileRoot, path, out var origin);
 #else
                 _identity = IdentityCrypto.LoadOrCreateKeyFile(path);
 #endif
                 PlayerId = _identity.PlayerId;
 #if EMBEDDED_OWNER_UNITY_QA
-                ObservePrivateQaGuestCache(Paths.ConfigPath, origin);
+                ObservePrivateQaGuestCache(CoopPaths.ProfileRoot, origin);
 #endif
                 if (LocalInstanceSlot.CurrentSlot > 0)
                     Plugin.Logger.LogInfo("[DedicatedClient] Multi-instance slot " + LocalInstanceSlot.CurrentSlot + ": using identity " + fileName);

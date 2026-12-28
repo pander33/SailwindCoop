@@ -194,7 +194,7 @@ namespace SailwindCoop.Runtime
 
             var client = newLink.Owner.Client;
             if (client == null || newLink.Owner.Profile == null ||
-                !newLink.Owner.Profile.VerifySelection(newLink.Owner.Candidate.Selection, Paths.ConfigPath) ||
+                !newLink.Owner.Profile.VerifySelection(newLink.Owner.Candidate.Selection, CoopPaths.ProfileRoot) ||
                 !client.HasCachedEmbeddedOwnerProfile(newLink.Owner.Profile) ||
                 !client.TryReadPublishedOwnerRoute(newLink.Ticket, _ownerPort, out int localPort, out var scope) ||
                 !scope.IsValid || scope.Run != _publishedOwnerScope.Run || scope.Session == _publishedOwnerScope.Session ||

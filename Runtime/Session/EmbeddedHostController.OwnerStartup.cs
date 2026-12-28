@@ -37,7 +37,7 @@ namespace SailwindCoop.Runtime
             internal bool CanConnectNext(DedicatedClientSession client) =>
                 client != null && ReferenceEquals(Client, client) && client.State == DedicatedClientState.Idle &&
                 ConnectTicket > 0L && client.JoinTicket == ConnectTicket - 1L &&
-                Profile?.IsHeld(Paths.ConfigPath) == true;
+                Profile?.IsHeld(CoopPaths.ProfileRoot) == true;
 
             internal abstract bool Revalidate();
             internal abstract bool PrepareAccess(EmbeddedHostController host, EmbeddedOwnerAttempt attempt);
@@ -139,7 +139,7 @@ namespace SailwindCoop.Runtime
                 link.Ticket == ticket && port > 0 && link.Port == port && port == _ownerPort;
             if (_publishedOwnerTicket != 0 || !IsExactLink() ||
                 !CanAdvanceOwnerAttempt(preparation, attempt) ||
-                !preparation.Profile.VerifySelection(preparation.Candidate.Selection, Paths.ConfigPath) ||
+                !preparation.Profile.VerifySelection(preparation.Candidate.Selection, CoopPaths.ProfileRoot) ||
                 !IsExactLink() || !MatchesOwnerRoute(preparation, ticket, out var scope) ||
                 !attempt.TryRetainPublished(preparation)) return false;
             if (!IsExactLink() || _publishedOwnerTicket != 0 ||

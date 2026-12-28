@@ -206,6 +206,14 @@ function Pack([string]$name) {
         & dotnet build (Join-Path $repo 'SailwindCoop.csproj') -c Release --nologo -v quiet "-p:Edition=$name" "-p:OutputPath=$stage/"
         if ($LASTEXITCODE -ne 0) { Fail "$name build failed" }
         Get-ChildItem $stage -Filter *.pdb | Remove-Item -Force
+        if ($name -eq 'Full') {
+            # Restores the server's mod versions when a mod manager puts its own files back at launch.
+            $patchers = Join-Path $archiveStage 'BepInEx\patchers\SailwindCoop'
+            & dotnet build (Join-Path $repo 'Patcher\SailwindCoop.Patcher.csproj') -c Release --nologo -v quiet "-p:OutputPath=$patchers/"
+            if ($LASTEXITCODE -ne 0) { Fail 'patcher build failed' }
+            $extra = @(Get-ChildItem $patchers -Recurse -File | Where-Object { $_.Name -ne 'SailwindCoop.Patcher.dll' })
+            if ($extra.Count -gt 0 -or -not (Test-Path (Join-Path $patchers 'SailwindCoop.Patcher.dll'))) { Fail "unexpected patcher output: $($extra.Name -join ', ')" }
+        }
 
         foreach ($file in 'README.md', 'CHANGELOG.md', 'MULTIPLAYER_GUIDE.md', 'MOD_COMPATIBILITY.md') {
             EditionDocument (Join-Path $repo $file) (Join-Path $stage $file) $name

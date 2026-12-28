@@ -52,7 +52,7 @@ namespace SailwindCoop.Avatar
 
             try
             {
-                _outfitsPath = Path.Combine(Paths.ConfigPath, "SailwindCoop", "outfits.txt");
+                _outfitsPath = Path.Combine(Runtime.CoopPaths.ProfileRoot, "SailwindCoop", "outfits.txt");
                 Outfits.Load(_outfitsPath, msg => Plugin.Logger?.LogWarning(msg));
             }
             catch (Exception e)
@@ -192,7 +192,7 @@ namespace SailwindCoop.Avatar
         {
             if (slot <= 0)
                 return string.IsNullOrEmpty(_modDir) ? "" : Path.Combine(_modDir, SelectionFile);
-            string cfgDir = !string.IsNullOrWhiteSpace(Paths.ConfigPath) ? Paths.ConfigPath : _modDir;
+            string cfgDir = !string.IsNullOrWhiteSpace(Runtime.CoopPaths.ProfileRoot) ? Runtime.CoopPaths.ProfileRoot : _modDir;
             if (string.IsNullOrEmpty(cfgDir)) return "";
             return Path.Combine(cfgDir, "SailwindCoop",
                 LocalInstanceSlot.FormatSlotFileName(SelectionFile, slot));
