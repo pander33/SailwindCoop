@@ -42,7 +42,7 @@ namespace SailwindCoop.WorldServer
             bool flaresInstalled=Array.Exists(actor.ModApis??Array.Empty<ModRegistrationRecord>(),r=>r?.ModId==ModConsumable.ModId);
             bool kemyInstalled=Array.Exists(actor.ModApis??Array.Empty<ModRegistrationRecord>(),KemyNavigationWire.Matches);
             var rows=AdminSpawnCatalog.Build(ItemCatalog,Database,_worldContent,caulk,charts,
-                id=>UsesWorldContentCatalog(actor,id)&&_sessionsByNetId.Values.All(p=>UsesWorldContentCatalog(p,id)),meals,flarePin,flaresLive,flaresInstalled,kemyInstalled);
+                id=>UsesWorldContentCatalog(actor,id)&&_sessionsByNetId.Values.All(p=>UsesWorldContentCatalog(p,id)),meals,flarePin,flaresLive,flaresInstalled,kemyInstalled,VanillaItemCatalog.Items);
             // Server plugins may declare another projection source. Never authorize creation of
             // an ID whose ownership collides with that source, even if its display label matches.
             var installed=CapturePluginAtomicRegistry();
@@ -88,6 +88,8 @@ namespace SailwindCoop.WorldServer
                 var entry=CurrentAdminSpawnCatalog(actor).SingleOrDefault(e=>e.Key==input.Key);
                 if(entry==null||!entry.CanSpawn)
                     return RejectSpawn(AdminWorkbenchCode.Unsupported,entry?.BlockedReason??"Unknown qualified catalog key.");
+                if(input.Count>1&&entry.Footprint>1f)
+                    return RejectSpawn(AdminWorkbenchCode.Unsupported,"Create an item of this size one at a time.");
                 if(!TryAdminSpawnAnchor(actor,out var player,out var vessel,out var anchor,out string reason))
                     return RejectSpawn(AdminWorkbenchCode.Conflict,reason);
                 if(!TryAdminSpawnOwnership(player,input.Owner,out var owner,out var crew,out var mode))

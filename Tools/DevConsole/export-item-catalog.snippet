@@ -1,0 +1,20 @@
+// Run by Tools/Export-ItemCatalog.ps1. First line: game version, assembly hash, expected hash, loaded plugins.
+// Every other line is one item. Read only: nothing in the game is changed.
+var invariant = System.Globalization.CultureInfo.InvariantCulture;
+string hash;
+using (var sha = System.Security.Cryptography.SHA256.Create())
+    hash = BitConverter.ToString(sha.ComputeHash(System.IO.File.ReadAllBytes(
+        System.IO.Path.Combine(Application.dataPath, "Managed/Assembly-CSharp.dll")))).Replace("-", "").ToLowerInvariant();
+Func<object, string> clean = value => ((value as string) ?? "").Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ').Trim();
+Func<object, string> number = value => ((float)value).ToString("G9", invariant);
+var text = new System.Text.StringBuilder();
+text.Append(Application.version).Append('\t').Append(hash).Append('\t')
+    .Append(Dev.Get(Dev.Type("SailwindCoop.Net.SailwindBuildProfile"), "Assembly107")).Append('\t')
+    .Append(string.Join(",", BepInEx.Bootstrap.Chainloader.PluginInfos.Keys.ToArray())).Append('\n');
+foreach (var item in (System.Collections.IEnumerable)Dev.Call(Dev.Type("SailwindCoop.Sync.ItemTemplateReader"), "ReadAll"))
+    text.Append(string.Join("\t", new[] {
+        ((int)Dev.Get(item, "Prefab")).ToString(invariant), ((int)Dev.Get(item, "SavedId")).ToString(invariant),
+        clean(Dev.Get(item, "Component")), clean(Dev.Get(item, "Name")), clean(Dev.Get(item, "Category")),
+        number(Dev.Get(item, "Health")), number(Dev.Get(item, "Amount")),
+        (bool)Dev.Get(item, "HasExtras") ? "1" : "0", number(Dev.Get(item, "Footprint")) })).Append('\n');
+return text.ToString();

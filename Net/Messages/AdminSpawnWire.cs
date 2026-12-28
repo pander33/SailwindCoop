@@ -16,6 +16,9 @@ namespace SailwindCoop.Net
         internal int NativeId;
         internal AdminSpawnKind Kind;
         internal float Health, Amount;
+        // Larger horizontal side in metres. Known to the server only, not sent.
+        internal float Footprint = 0.5f;
+        internal int MaxCount => Footprint <= 1f ? 10 : Footprint <= 2.5f ? 4 : 1;
         internal bool CanSpawn => string.IsNullOrEmpty(BlockedReason) && Kind != AdminSpawnKind.Unsupported;
     }
 

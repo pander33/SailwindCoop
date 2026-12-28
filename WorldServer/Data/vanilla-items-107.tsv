@@ -1,0 +1,309 @@
+# 1.0.7 87d95676a47e1f31361f7ef46d9e319f38a00dfef46e77ca9768260d2c96cde8
+1	1	ShipItemCrate	salmon	bulkFood	0	12	0	1.2700175
+2	2	ShipItemCrate	dates	bulkFood	0	16	0	1.05601883
+3	3	ShipItemCrate	coconuts	bulkFood	0	12	0	1.2700175
+4	4	ShipItemCrate	lamb	bulkFood	0	8	0	1.2700175
+5	5	ShipItem	tea	bulkGood	0	0	0	1.2700175
+6	6	ShipItemCrate	tuna	bulkFood	0	16	0	1.2700175
+7	7	ShipItemCrate	cheese	bulkFood	0	10	0	1.2700175
+8	8	ShipItemCrate	goat cheese	bulkFood	0	12	0	1.2700175
+9	9	ShipItemCrate	sunspot fish	bulkFood	0	16	0	1.2700175
+10	10	ShipItemBottle	water	bulkWater	60	1	0	1.00695145
+11	11	ShipItemBottle	rum	bulkAlco	60	2	0	1.00695145
+12	12	ShipItemBottle	beer	bulkAlco	60	6	0	1.00695145
+13	13	ShipItemBottle	wine	bulkAlco	60	3	0	1.00695145
+14	14	ShipItemCrate	north fish	bulkFood	0	16	0	1.2700175
+15	15	ShipItemCrate	sausages	bulkFood	0	16	0	1.2700175
+16	16	ShipItemCrate	pork	bulkFood	0	12	0	1.2700175
+17	17	ShipItemCrate	bananas	bulkFood	0	30	0	1.27089
+18	18	ShipItemCrate	trout	bulkFood	0	16	0	1.2700175
+19	19	ShipItemCrate	eel	bulkFood	0	9	0	1.05601883
+20	20	ShipItem	gems	bulkGood	0	0	0	1.05601883
+21	21	ShipItem	iron	bulkGood	0	0	0	1.2700175
+22	22	ShipItem	gold	bulkGood	0	0	0	1.05601883
+23	23	ShipItem	copper	bulkGood	0	0	0	1.2700175
+24	24	ShipItem	spices	bulkGood	0	0	0	1.00695145
+25	25	ShipItem	grain	bulkGood	0	0	0	1.27089
+26	26	ShipItem	medicine	bulkGood	0	0	0	1.05601883
+27	27	ShipItem	seafood	bulkGood	0	0	0	1.05601883
+28	28	ShipItem	silk	bulkGood	0	0	0	1.2700175
+29	29	ShipItem	goods	bulkGood	0	0	0	1.2700175
+30	30	ShipItem	books	bulkGood	0	0	0	1.2700175
+31	31	ShipItemFood	templefish	retailFood	3	0	0	0.380047977
+32	32	ShipItemFood	sunspot fish	retailFood	3	0	0	0.509267986
+33	33	ShipItemFood	salmon	retailFood	3	0	0	0.822265625
+34	34	ShipItemFood	eel	retailFood	3	0	0	0.962890625
+35	35	ShipItemFood	blue shimmertail	retailFood	3	0	0	0.767578125
+36	36	ShipItemFood	trout	retailFood	3	0	0	0.680827022
+37	37	ShipItemFood	north fish	retailFood	3	0	0	0.476933002
+38	38	ShipItemFood	blackfin hunter	retailFood	3	0	0	0.49534601
+39	39	ShipItemFood	pork	retailFood	3	0	0	0.41015625
+40	40	ShipItemBottle	empty bottle	toolsAndSupplies	0	0	0	0.25390625
+41	41	ShipItemFood	sausage	retailFood	3	0	0	0.533254802
+42	42	ShipItemFood	dates	retailFood	3	0	0	0.142578125
+43	43	ShipItemFood	bread	retailFood	3	0	0	0.6875
+44	44	ShipItemFood	banana	retailFood	3	0	0	0.490234375
+45	45	ShipItemFood	salmon slice	retailFood	3	0	0	0.4140625
+46	46	ShipItemFood	tuna	retailFood	3	0	0	0.607668996
+48	48	ShipItemFood	strange mushroom	retailFood	3	0	0	0.30078125
+49	49	ShipItemFood	coconut	retailFood	3	0	0	0.4375
+50	50	ShipItemFood	bun	retailFood	3	0	0	0.28515625
+51	51	ShipItemFood	crab cake	retailFood	3	0	0	0.23046875
+52	52	ShipItemFood	cheese	retailFood	3	0	0	0.2890625
+53	53	ShipItemFood	goat cheese	retailFood	3	0	0	0.27734375
+54	54	ShipItemFood	lamb	retailFood	3	0	0	0.419921875
+55	55	ShipItemBottle	bottle of water	retailWater	5	1	0	0.20703125
+56	56	ShipItemBottle	coconut wine	retailAlco	5	4	0	0.150236145
+57	57	ShipItemBottle	honey beer	retailAlco	5	6	0	0.125535682
+58	58	ShipItemBottle	rice beer	retailAlco	5	7	0	0.125535682
+59	56	ShipItemBottle	wine	retailAlco	5	3	0	0.150236145
+60	60	ShipItemBed	bed	furniture	0	0	0	2.05974507
+61	61	ShipItemBed	bed	furniture	0	0	0	1.90221202
+62	62	ShipItemBed	bed	furniture	0	0	0	2.02814102
+63	63	ShipItemBed	bed	furniture	0	0	0	2.02814674
+64	64	ShipItem	table	furniture	0	0	0	0.782534897
+65	65	ShipItem	table	furniture	0	0	0	1.05221248
+66	66	ShipItem	table	furniture	0	0	0	0.653490722
+67	67	ShipItem	table	furniture	0	0	0	1.10119832
+68	68	ShipItem	table	furniture	0	0	0	0.847451508
+69	69	ShipItem	table	furniture	0	0	0	1.23305082
+70	70	ShipItemBottle	bucket	toolsAndSupplies	0	0	0	0.335359991
+71	71	ShipItemStoveFuel	firewood	toolsAndSupplies	0	0	0	0.43119812
+72	72	ShipItem	table	furniture	0	0	0	0.943459511
+73	73	ShipItem	table	furniture	0	0	0	1.39637399
+74	74	ShipItem	chair	furniture	0	0	0	0.553526759
+75	75	ShipItem	chair	furniture	0	0	0	1.11416399
+76	76	ShipItem	chair	furniture	0	0	0	1.11416399
+77	77	ShipItem	chair	furniture	0	0	0	0.587135911
+78	78	ShipItem	chair	furniture	0	0	0	0.653490722
+79	79	ShipItemLampHook	lamp hook	furniture	0	0	0	0.188262939
+80	80	ShipItemCompass	compass	toolsAndSupplies	0	0	0	0.309163511
+81	81	ShipItemCompass	compass	toolsAndSupplies	0	0	0	0.309597015
+82	82	ShipItemCompass	compass	toolsAndSupplies	0	0	0	0.293347508
+83	83	ShipItemCompass	chronocompass	toolsAndSupplies	0	0	0	2.06412864
+84	84	ShipItemCompass	chronocompass	toolsAndSupplies	0	0	0	1.37453151
+85	85	ShipItemCompass	chronocompass	toolsAndSupplies	0	0	0	2.06412864
+86	86	ShipItemCompass	sun compass	toolsAndSupplies	0	0	0	1.8822248
+90	90	ShipItemQuadrant	quadrant	toolsAndSupplies	0	0	0	0.673899651
+91	91	ShipItemScroll	91 scroll (generic)	otherItems	0	3	0	0.69389838
+92	92	ShipItemChipLog	chip log	toolsAndSupplies	0	0	0	0.853149414
+93	93	ShipItemChipLog	chip log	toolsAndSupplies	0	0	0	0.354431152
+94	94	ShipItemBroom	broom	toolsAndSupplies	0	0	0	0.2734375
+95	95	ShipItemFishingRod	fishing rod	toolsAndSupplies	1	0	0	1.91793442
+96	96	ShipItemElixir	energy elixir	toolsAndSupplies	0	0	0	0.18359375
+97	97	ShipItemElixir	snake oil	toolsAndSupplies	0	0	0	0.18359375
+98	98	ShipItemRandomElixir	whimsy water	toolsAndSupplies	0	0	0	4.8203125
+99	99	ShipItemFishingHook	fishing hook	toolsAndSupplies	0	12	0	0.0745232105
+100	100	ShipItemBottle	mug	toolsAndSupplies	0	0	0	0.184615999
+101	101	ShipItemBottle	mug	toolsAndSupplies	0	0	0	0.138733998
+102	102	ShipItemBottle	mug	toolsAndSupplies	0	0	0	0.176486999
+103	103	ShipItemBottle	mug	toolsAndSupplies	0	0	0	0.176486999
+104	104	ShipItemCrate	fishing hooks	toolsAndSupplies	0	12	0	1.05601883
+105	105	ShipItemStove	stove	furniture	0	0	0	0.954063892
+106	106	ShipItemStove	stove	furniture	0	0	0	0.880273283
+107	107	ShipItemStove	stove	furniture	0	0	0	1.06415343
+108	108	ShipItemCrate	firewood	toolsAndSupplies	0	12	0	1.05601883
+109	109	ShipItem	109 basket A	toolsAndSupplies	0	0	0	1.00068879
+110	110	ShipItemLight	lantern	toolsAndSupplies	1.29999995	0	0	0.213531494
+111	111	ShipItemLight	lantern	toolsAndSupplies	1	0	0	0.232543945
+112	112	ShipItemLight	lantern	toolsAndSupplies	1.04999995	0	0	0.232543945
+113	113	ShipItemLight	lantern	toolsAndSupplies	0.99000001	0	0	0.232543945
+114	114	ShipItemLight	lantern	toolsAndSupplies	1.60000002	0	0	0.275878906
+115	115	ShipItemFoldable	ocean map	furniture	0	0	0	0.897736073
+116	116	ShipItemFoldable	Al'Ankh map	furniture	0	0	0	0.897736073
+117	117	ShipItemFoldable	Emerald Archipelago map	furniture	0	0	0	0.897736073
+118	118	ShipItemFoldable	Aestrin map	furniture	0	0	0	0.897736073
+119	119	ShipItemFoldable	Fire Fish Lagoon map	furniture	0	0	0	0.897736073
+120	120	ShipItem	painting	furniture	0	0	0	1.33171701
+121	121	ShipItem	painting	furniture	0	0	0	1.47136283
+122	122	ShipItem	painting	furniture	0	0	0	1.47136283
+123	123	ShipItem	painting	furniture	0	0	0	1.67136002
+124	124	ShipItem	painting	furniture	0	0	0	1.33171701
+125	125	ShipItem	painting	furniture	0	0	0	1.67136002
+126	126	ShipItem	painting	furniture	0	0	0	1.47136283
+127	127	ShipItem	painting	furniture	0	0	0	1.23074985
+128	128	ShipItem	painting	furniture	0	0	0	1.47136283
+129	129	ShipItem	painting	furniture	0	0	0	1.67136002
+130	130	ShipItemLanternFuel	lantern candle	toolsAndSupplies	0	0	0	0.0772476196
+131	131	ShipItemCrate	lantern candles	toolsAndSupplies	0	6	0	0.47883004
+132	132	ShipItemLanternFuel	lamp oil	toolsAndSupplies	12.8000002	0	0	0.214212
+133	133	ShipItemLight	lantern	toolsAndSupplies	3.29999995	0	0	0.346496582
+134	134	ShipItemLight	lantern	toolsAndSupplies	0.99000001	0	0	0.232543945
+135	135	ShipItemHangable	wind chimes	furniture	0	0	0	0.797660887
+136	136	ShipItemHangable	wind chimes	furniture	0	0	0	0.898956358
+137	137	ShipItem	model ship	otherItems	0	0	0	1.41392517
+138	138	ShipItem	model ship	otherItems	0	0	0	0.706962585
+139	139	ShipItemFoldable	old map	otherItems	0	0	0	0.897736073
+140	140	ShipItemFood	gold albacore	retailFood	3	0	0	0.607668996
+141	141	ShipItemFood	swamp snapper	retailFood	3	0	0	0.578732014
+142	142	ShipItemFood	blue bubbler	retailFood	3	0	0	0.383922011
+143	143	ShipItemFood	rice cake	retailFood	3	0	0	0.26953125
+144	144	ShipItemFood	forest mushroom	retailFood	3	0	0	0.26171875
+145	145	ShipItemFood	field mushroom	retailFood	3	0	0	0.224609375
+146	146	ShipItemFood	cave mushroom	retailFood	3	0	0	0.30078125
+147	147	ShipItemFood	orange	retailFood	3	0	0	0.28125
+148	148	ShipItemFood	fire fish	retailFood	3	0	0	0.629498959
+149	149	ShipItemFood	apple	retailFood	3	0	0	0.17578125
+150	150	ShipItemFood	carrot	retailFood	3	0	0	0.302734375
+151	151	ShipItemFood	cucumber	retailFood	3	0	0	0.34765625
+152	152	ShipItemFood	potato	retailFood	3	0	0	0.123046875
+153	153	ShipItemFood	sweet potato	retailFood	3	0	0	0.2421875
+154	154	ShipItemFood	chicken	retailFood	3	0	0	0.427734375
+155	155	ShipItemFood	baguette	retailFood	3	0	0	0.716796875
+156	156	ShipItemSoup	pot	toolsAndSupplies	0	0	0	0.3984375
+157	157	ShipItemSoup	big pot	toolsAndSupplies	0	0	0	0.51953125
+158	158	ShipItemAxe	hatchet	toolsAndSupplies	0	0	0	0.568490028
+159	159	ShipItemHammer	hammer	toolsAndSupplies	0	0	0	0.508489966
+160	160	ShipItemSpyglass	spyglass	toolsAndSupplies	0	0	0	1.66015625
+161	161	ShipItemSpyglass	spyglass	toolsAndSupplies	0	0	0	1.66015625
+162	162	ShipItemSpyglass	spyglass	toolsAndSupplies	0	0	0	1.66015625
+163	163	ShipItemTotem	sun totem	otherItems	0	0	0	0.352147996
+164	164	ShipItemTotem	rain totem	otherItems	0	0	0	0.352147996
+165	165	ShipItemFoldable	Mirage Mountain map	otherItems	0	0	0	0.897736073
+166	166	ShipItemOakum	oakum	toolsAndSupplies	0	200	0	0.40277499
+167	167	ShipItemInkSet	charting kit	toolsAndSupplies	0	0	0	0.671414018
+168	168	ShipItemOar	oar	toolsAndSupplies	0	0	0	0.29296875
+169	282	ShipItemStoveFuel	firewood	toolsAndSupplies	0	0	0	0.538024902
+170	170	ShipItemClock	chronometer	toolsAndSupplies	0	0	0	2.54558635
+171	171	ShipItemClock	chronometer	toolsAndSupplies	0	0	0	2.54558635
+172	172	ShipItemClock	chronometer	toolsAndSupplies	0	0	0	2.54558635
+180	180	ShipItem	bookshelf	furniture	0	0	0	1.83604789
+185	185	ShipItem	shelf	furniture	0	0	0	1.34240723
+186	186	ShipItem	shelf	furniture	0	0	0	1.06803894
+187	187	ShipItem	shelf	furniture	0	0	0	1.37796021
+190	190	ShipItem	plant	otherItems	0	0	0	0.811691284
+191	191	ShipItem	plant	otherItems	0	0	0	1.14736176
+192	192	ShipItem	plant	otherItems	0	0	0	1.1357193
+193	193	ShipItem	plant	otherItems	0	0	0	1.26031113
+194	194	ShipItem	plant	otherItems	0	0	0	0.475822449
+195	195	ShipItem	plant	otherItems	0	0	0	0.475997925
+196	196	ShipItem	plant	otherItems	0	0	0	2.01156616
+201	201	ShipItem	venison	bulkGood	0	16	0	1.2700175
+202	202	ShipItem	truffles	bulkGood	0	0	0	1.05601883
+203	203	ShipItem	tools	bulkGood	0	0	0	1.27089
+204	204	ShipItem	sculptures	bulkGood	0	0	0	1.50847268
+205	205	ShipItem	logs	bulkGood	0	0	0	5.10352755
+206	206	ShipItemBottle	mead	bulkAlco	60	5	0	1.00695145
+207	207	ShipItemCrate	white tobacco	bulkGood	0	6	0	1.05601883
+208	208	ShipItemCrate	green tobacco	bulkGood	0	6	0	1.05601883
+209	209	ShipItemCrate	black tobacco	bulkGood	0	6	0	1.05601883
+210	210	ShipItemCrate	brown tobacco	bulkGood	0	6	0	1.05601883
+211	211	ShipItemCrate	blue tobacco	bulkGood	0	6	0	1.05601883
+212	212	ShipItem	rice	bulkGood	0	0	0	1.4375
+213	213	ShipItemCrate	oranges	bulkFood	0	24	0	1.015625
+214	214	ShipItemCrate	forest mushrooms	bulkGood	0	24	0	1.0546875
+216	216	ShipItemCrate	cave mushrooms	bulkGood	0	60	0	1.0546875
+217	217	ShipItem	lumber	bulkGood	0	0	0	0.68359375
+218	218	ShipItem	nails	bulkGood	0	0	0	1.2700175
+219	219	ShipItem	leather	bulkGood	0	0	0	1.8671875
+220	220	ShipItem	rabbit furs	bulkGood	0	0	0	1.46484375
+221	221	ShipItem	mail	other	0	0	0	1.46484375
+222	222	ShipItem	wool	bulkGood	0	0	0	1.86865842
+223	223	ShipItem	olive oil	bulkGood	0	0	0	0.403324544
+224	224	ShipItemCrate	apples	bulkFood	0	12	0	1.2700175
+225	225	ShipItem	marble	bulkGood	0	0	0	1.50847268
+226	226	ShipItem	silver	bulkGood	0	0	0	1.05601883
+227	227	ShipItem	sulfur	bulkGood	0	0	0	1.00695145
+228	228	ShipItemBottle	cider	bulkAlco	60	8	0	1.00695145
+229	229	ShipItem	hemp	bulkGood	0	0	0	1.86865842
+230	230	ShipItem	dyes	bulkGood	0	0	0	1.05601883
+231	231	ShipItem	rubber	bulkGood	0	0	0	0.403324544
+232	232	ShipItem	coffee	bulkGood	0	0	0	1.00695145
+233	233	ShipItemSalt	salt	bulkGood	0	400	0	1.00695145
+234	234	ShipItem	saffron	bulkGood	0	0	0	1.05601883
+240	240	ShipItem	painting	furniture	0	0	0	1.33171701
+241	241	ShipItem	painting	furniture	0	0	0	1.33171701
+242	242	ShipItem	painting	furniture	0	0	0	1.33171701
+243	243	ShipItem	painting	furniture	0	0	0	1.33171701
+244	244	ShipItem	painting	furniture	0	0	0	1.33171701
+245	245	ShipItem	painting	furniture	0	0	0	1.23074985
+246	246	ShipItem	painting	furniture	0	0	0	1.23074985
+247	247	ShipItem	painting	furniture	0	0	0	1.23074985
+248	248	ShipItem	painting	furniture	0	0	0	1.23074985
+249	249	ShipItem	painting	furniture	0	0	0	1.23074985
+250	250	ShipItem	painting	furniture	0	0	0	2.01136637
+251	251	ShipItem	painting	furniture	0	0	0	2.01136637
+252	252	ShipItem	painting	furniture	0	0	0	2.01136637
+253	253	ShipItem	painting	furniture	0	0	0	1.23322022
+254	254	ShipItem	painting	furniture	0	0	0	1.23322022
+255	255	ShipItem	painting	furniture	0	0	0	1.33171701
+256	256	ShipItem	painting	furniture	0	0	0	1.23322022
+257	257	ShipItem	painting	furniture	0	0	0	1.23322022
+258	258	ShipItem	painting	furniture	0	0	0	1.23322022
+259	259	ShipItem	painting	furniture	0	0	0	1.67136002
+260	260	ShipItem	painting	furniture	0	0	0	1.23322022
+261	261	ShipItem	painting	furniture	0	0	0	1.50404358
+262	262	ShipItem	painting	furniture	0	0	0	1.23074985
+263	263	ShipItem	painting	furniture	0	0	0	1.67136002
+280	280	ShipItem	driftwood	otherItems	0	0	0	2.3272934
+281	281	ShipItem	driftwood	otherItems	0	0	0	1.83590698
+282	282	ShipItemStoveFuel	firewood	toolsAndSupplies	0	0	0	0.538024902
+283	283	ShipItemStoveFuel	firewood	toolsAndSupplies	0	0	0	0.535919189
+300	300	ShipItemPipe	pipe	otherItems	0	0	0	0.372815996
+301	301	ShipItemPipe	pipe	otherItems	0	0	0	0.367821008
+302	302	ShipItemPipe	pipe	otherItems	0	0	0	0.273598999
+310	310	ShipItemTobacco	white tobacco	otherItems	0	0	0	0.112921998
+311	311	ShipItemCrate	white tobacco	otherItems	0	6	0	0.479409933
+312	312	ShipItemTobacco	green tobacco	otherItems	0	0	0	0.112921998
+313	313	ShipItemCrate	green tobacco	otherItems	0	6	0	0.479409933
+314	314	ShipItemTobacco	black tobacco	otherItems	0	0	0	0.112921998
+315	315	ShipItemCrate	black tobacco	otherItems	0	6	0	0.479409933
+316	316	ShipItemTobacco	brown tobacco	otherItems	0	0	0	0.112921998
+317	317	ShipItemCrate	brown tobacco	otherItems	0	6	0	0.479409933
+318	318	ShipItemTobacco	blue tobacco	otherItems	0	0	0	0.112921998
+319	319	ShipItemCrate	blue tobacco	otherItems	0	6	0	0.479409933
+320	320	ShipItemTobaccoPack	white tobacco pack	otherItems	0	0	0	0.240824997
+321	321	ShipItemTobaccoPack	green tobacco pack	otherItems	0	0	0	0.240824997
+322	322	ShipItemTobaccoPack	black tobacco pack	otherItems	0	0	0	0.240824997
+323	323	ShipItemTobaccoPack	brown tobacco pack	otherItems	0	0	0	0.240824997
+324	324	ShipItemTobaccoPack	blue tobacco pack	otherItems	0	0	0	0.240824997
+330	330	ShipItem	sealed letter	otherItems	0	0	0	0.134357452
+331	331	ShipItem	sealed package	otherItems	0	0	0	1.46669769
+342	342	ShipItemFood	baguette slice	retailFood	3	0	0	0.1328125
+343	343	ShipItemFood	chicken slice	retailFood	3	0	0	0.275390625
+344	344	ShipItemFood	sweet potato slice	retailFood	3	0	0	0.09375
+345	345	ShipItemFood	potato slice	retailFood	3	0	0	0.119140625
+346	346	ShipItemFood	carrot slice	retailFood	3	0	0	0.0546875
+347	347	ShipItemFood	cucumber slice	retailFood	3	0	0	0.064453125
+348	348	ShipItemFood	gold albacore slice	retailFood	3	0	0	0.263671875
+349	349	ShipItemFood	orange slice	retailFood	3	0	0	0.255859375
+350	350	ShipItemFood	apple slice	retailFood	3	0	0	0.12890625
+351	351	ShipItemFood	templefish slice	retailFood	3	0	0	0.16796875
+352	352	ShipItemFood	sunspot fish slice	retailFood	3	0	0	0.212890625
+353	353	ShipItemFood	swamp snapper slice	retailFood	3	0	0	0.248046875
+354	354	ShipItemFood	eel slice	retailFood	3	0	0	0.482421875
+355	355	ShipItemFood	shimmertail slice	retailFood	3	0	0	0.34375
+356	356	ShipItemFood	trout slice	retailFood	3	0	0	0.36328125
+357	357	ShipItemFood	north fish slice	retailFood	3	0	0	0.216796875
+358	358	ShipItemFood	blackfin slice	retailFood	3	0	0	0.216796875
+359	359	ShipItemFood	pork slice	retailFood	3	0	0	0.271484375
+360	360	ShipItemFood	lamb slice	retailFood	3	0	0	0.2890625
+361	361	ShipItemFood	sausage slice	retailFood	3	0	0	0.18359375
+362	362	ShipItemFood	blue bubbler slice	retailFood	3	0	0	0.1953125
+363	363	ShipItemFood	bread slice	retailFood	3	0	0	0.29296875
+364	364	ShipItemFood	banana slice	retailFood	3	0	0	0.08203125
+365	365	ShipItemFood	firefish slice	retailFood	3	0	0	0.25
+366	366	ShipItemFood	tuna slice	retailFood	3	0	0	0.263671875
+367	367	ShipItemFood	bun slice	retailFood	3	0	0	0.203125
+368	368	ShipItemFood	cheese slice	retailFood	3	0	0	0.2890625
+369	369	ShipItemFood	goat cheese slice	retailFood	3	0	0	0.138671875
+370	370	ShipItemKnife	knife	toolsAndSupplies	0	0	0	0.61374104
+371	371	ShipItemKnife	knife	toolsAndSupplies	0	0	0	0.693284988
+372	372	ShipItemKnife	knife	toolsAndSupplies	0	0	0	0.72002399
+373	373	ShipItemTea	coffee	otherItems	0	30	0	0.479409933
+374	374	ShipItem	drying rack	furniture	0	0	0	1.33604765
+375	375	ShipItem	drying rack	furniture	0	0	0	1.20957065
+376	376	ShipItem	drying rack	furniture	0	0	0	1.83604789
+377	377	ShipItemStove	smoker	furniture	0	0	0	1.06414056
+378	378	ShipItemStove	smoker	furniture	0	0	0	0.887298584
+379	379	ShipItemStove	smoker	furniture	0	0	0	0.84325707
+380	380	ShipItemScroll	380 scroll nutrition	otherItems	0	4	0	0.69389838
+381	381	ShipItem	brining jar	toolsAndSupplies	0	0	0	0.758518338
+382	382	ShipItemKettle	kettle	toolsAndSupplies	0	0	0	0.412109375
+383	383	ShipItemKettle	kettle	toolsAndSupplies	0	0	0	0.40625
+384	384	ShipItemKettle	kettle	toolsAndSupplies	0	0	0	0.4375
+385	385	ShipItemSalt	salt	toolsAndSupplies	0	100	0	0.40234375
+386	386	ShipItemTea	coffee	otherItems	0	60	0	0.40234375
+387	387	ShipItemTea	white tea	otherItems	0	30	0	0.479409933
+388	388	ShipItemTea	black tea	otherItems	0	30	0	0.479409933
+389	389	ShipItemTea	green tea	otherItems	0	30	0	0.479409933

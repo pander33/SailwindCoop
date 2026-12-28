@@ -227,4 +227,61 @@ internal static partial class Program
             }
         }
     }
+
+    private static void TestVanillaItemCatalog()
+    {
+        var items = VanillaItemCatalog.Items;
+        Assert(VanillaItemCatalog.AssemblyHash == SailwindBuildProfile.Assembly107, "exported from the supported game build");
+        Assert(items.Count > 300, "several hundred items, got " + items.Count);
+        foreach (var item in items.Values)
+            Assert(item.Health >= 0 && item.Amount >= 0 && item.Footprint > 0 && !float.IsInfinity(item.Health) &&
+                !float.IsInfinity(item.Amount) && !float.IsInfinity(item.Footprint) && item.Name.Length > 0 && item.Category.Length > 0,
+                "start values of prefab " + item.Prefab);
+        using (var reader = new StreamReader(typeof(Program).Assembly.GetManifestResourceStream("SailwindCoop.Smoke.AdminNativeSpawnDefaults107")))
+            foreach (string line in reader.ReadToEnd().Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string[] c = line.Split('|');
+                var number = System.Globalization.CultureInfo.InvariantCulture;
+                Assert(items.TryGetValue(int.Parse(c[0], number), out var item) && item.SavedId == int.Parse(c[1], number) &&
+                    item.Component == c[2] && item.Health == float.Parse(c[3], number) && item.Amount == float.Parse(c[4], number),
+                    "independent measurement of slot " + c[0]);
+            }
+        foreach (string component in new[] { "ShipItemCompass", "ShipItemLight", "ShipItemHammer", "ShipItemCrate", "ShipItemFishingRod", "ShipItemStove" })
+            Assert(items.Values.Any(i => i.Component == component), component + " is in the catalog");
+
+        var db = WorldDatabase.CreateDefault("vanilla-item-catalog");
+        AdminSpawnCatalogEntry[] Build(System.Collections.Generic.IReadOnlyDictionary<int, ItemTemplate> vanilla, WorldContentCatalog content = null)
+            => AdminSpawnCatalog.Build(new ItemCatalogService(), db, content, true, true, nativeMeals: true, vanilla: vanilla);
+        var rows = Build(items);
+        Assert(rows.Select(r => r.Key).Distinct().Count() == rows.Length, "keys are unique");
+        Assert(!rows.Any(r => r.Key.StartsWith("inspect:") && items.ContainsKey(r.NativeId)), "no second, blocked row for an exported item");
+        foreach (var item in items.Values)
+        {
+            var own = rows.Where(r => r.NativeId == item.Prefab).ToArray();
+            Assert(own.Length > 0 && own.Any(r => r.CanSpawn) == (item.SavedId == item.Prefab), "prefab " + item.Prefab + " can be given");
+            Assert(own.All(r => r.Footprint == item.Footprint && r.Category == item.Category && r.Label.Contains(item.Name)), "row facts of prefab " + item.Prefab);
+        }
+        AdminSpawnCatalogEntry Row(string key) => rows.Single(r => r.Key == key);
+        Assert(Row("vanilla:oakum").CanSpawn && Row("vanilla:oakum").Amount == 200f, "a named row stays");
+        Assert(Row("vanilla:empty-bottle-10").Health == 0f && Row("vanilla:empty-bottle-10").Label.StartsWith("Empty native bottle") &&
+            Row("vanilla:full-bottle-10").Health == 60f && Row("vanilla:full-bottle-10").Amount == 1f && Row("vanilla:full-bottle-10").CanSpawn,
+            "a bottle can be given empty or full");
+        Assert(!rows.Single(r => r.Key == "vanilla:full-bottle-59").CanSpawn, "slot 59 saves as another prefab");
+        Assert(rows.Where(r => r.Key.StartsWith("vanilla:item-") || r.Key.StartsWith("vanilla:full-")).All(r => r.Provider == "game"),
+            "the object editor still finds exactly one 'vanilla' row for a prefab");
+        AdminSpawnWire.EncodeListReply(rows.Length, rows.Where(r => r.Provider == "game").Take(AdminSpawnWire.PageSize).ToArray());
+
+        var extras = new ItemTemplate { Prefab = 300, SavedId = 300, Component = "ShipItemSoup", Name = "pot", Category = "furniture", Footprint = 3f, HasExtras = true };
+        var medium = new ItemTemplate { Prefab = 301, SavedId = 301, Component = "ShipItem", Name = "table", Category = "furniture", Footprint = 2f };
+        var made = Build(new System.Collections.Generic.Dictionary<int, ItemTemplate> { [300] = extras, [301] = medium });
+        Assert(made.Single(r => r.NativeId == 300).BlockedReason == "Start state is not known.", "unknown extra state is blocked");
+        Assert(made.Single(r => r.NativeId == 300).MaxCount == 1 && made.Single(r => r.NativeId == 301).MaxCount == 4 && Row("vanilla:oakum").MaxCount == 10,
+            "large items are given in smaller numbers");
+
+        var content = new WorldContentCatalog { Digest = new byte[32] };
+        content.Prefabs.Add(301, new WorldContentCatalog.Product { Key = "x", Box = 301, Unit = 301, Mod = new WorldContentCatalog.ModPackage {
+            Registration = new ModRegistrationRecord { ModId = 5, ModGuid = "org.test", ModVersion = "1" } } });
+        Assert(!Build(new System.Collections.Generic.Dictionary<int, ItemTemplate> { [301] = medium }, content).Single(r => r.Key == "vanilla:item-301").CanSpawn,
+            "a slot of a content pack is not given as the vanilla item");
+    }
 }

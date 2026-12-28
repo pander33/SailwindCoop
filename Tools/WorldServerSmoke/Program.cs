@@ -922,6 +922,7 @@ internal static partial class Program
             Test("Player card money stale balance", () => TestPlayerWalletStale(tempRoot));
             Test("Player card money shared treasury", () => TestPlayerWalletShared(tempRoot));
             Test("Player card money after a crash", () => TestPlayerWalletRestart(tempRoot));
+            Test("Player card vanilla item catalog", TestVanillaItemCatalog);
             Test("Admin workbench A4 pending trade and fallback", () => TestAdminRosterPendingTradeAndFallback(tempRoot));
             Test("Admin workbench A4 native vessel WorldPack", () => TestAdminWorkbenchNativeSpawnWorldPack(tempRoot));
             Test("Admin workbench A4 players & vessels", () => TestAdminWorkbenchPlayersVessels(tempRoot));
