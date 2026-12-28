@@ -229,25 +229,12 @@ namespace SailwindCoop.WorldServer
             foreach(uint id in ids)
             {
                 var item=Database.Items[id];
+                // This is a signed server restore snapshot, NOT a leader's
+                // live item pose. ItemSync queues it as an ItemRecord, then
+                // bootstrap reconciliation converts the canonical saveable
+                // BODY-local pose into the actual native hull frame once.
+                // Keep BuildDirectItemSpawnMsg's saved position/rotation intact.
                 var spawn=BuildDirectItemSpawnMsg(item,vessel);
-                // The durable item placement is saveable-object BODY-local.
-                // CoordFrame.Boat in the live item stream is the native HULL
-                // (BoatEmbarkCollider parent). Never transmit the body frame as
-                // hull coordinates; the rotary offset can put an item outside
-                // the embark volume before native physics has even started.
-                if(vessel!=null)
-                {
-                    if(!WorldPortCatalog.ConvertBodyLocalToHullLocal(vessel.PrefabIndex,item.LocalPos,item.LocalRot,
-                        out var wirePos,out var wireRot))
-                    {
-                        // TryAdminSpawnAnchor already qualified this vessel's
-                        // frame. On corruption, preserve the committed receipt
-                        // and fail closed rather than projecting a wrong pose.
-                        EmitLog("[AdminGift] Native hull frame unavailable for item "+id+".");
-                        continue;
-                    }
-                    spawn.Pos=wirePos;spawn.Rot=wireRot;
-                }
                 spawn.Given=true;
                 spawn.Tick=Database.ServerTick;
                 PublishScopedPluginItemSpawn(item,vessel,spawn);

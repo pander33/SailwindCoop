@@ -1207,14 +1207,7 @@ namespace SailwindCoop.Sync
                     ready.Add(msg.BoatIndex, batch);
                 }
                 if (batch == null) continue;
-                batch.Add(new SailwindCoop.WorldServer.ItemRecord
-                {
-                    ItemId = (uint)msg.InstanceId, PrefabIndex = msg.PrefabIndex, ItemRevision = msg.Revision,
-                    Placement = ResolveRestoredItemPlacement(msg),
-                    ParentItemId = (uint)msg.CrateId, LocalPos = msg.Pos, LocalRot = msg.Rot,
-                    SceneKey = msg.CargoPort >= 0 ? "inv:" + (100 + msg.CargoPort) : "",
-                    ExtraValues = msg.Extras, Amount = msg.Amount, Health = msg.Health, Nailed = msg.Nailed, MissionIndex = msg.MissionIndex
-                });
+                batch.Add(DirectItemRestoreRecord.FromSnapshot(msg, ResolveRestoredItemPlacement(msg)));
             }
             bool restoredAny = false;
             foreach (var pair in ready)

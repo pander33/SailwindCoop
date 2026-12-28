@@ -48,6 +48,45 @@ internal static class DedicatedItemTests
 
     internal static void Run(Action<string, Action> test)
     {
+        test("Given deck restoration consumes canonical body pose before native hull projection", () =>
+        {
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+            MethodDefinition Method(string name) => items.Methods.Single(m => m.Name == name);
+            string[] Calls(MethodDefinition m) => m.Body.Instructions.Select(i => i.Operand as MethodReference)
+                .Where(mr => mr != null).Select(mr => mr.Name).ToArray();
+            bool Before(MethodDefinition m, string first, string second)
+            {
+                var calls = Calls(m);
+                return Array.IndexOf(calls, first) >= 0 && Array.IndexOf(calls, first) < Array.IndexOf(calls, second);
+            }
+            var on = Method("OnSpawnObject");
+            var queue = Method("QueueRestoredItem");
+            var flush = Method("FlushRestoredItems");
+            var reconcile = Method("ReconcileDedicatedBootstrapItemsInPlace");
+            var native = Method("ConvertBodyLocalToHullLocal");
+            Check(Before(on, "IsDedicatedServerRestorePush", "TryAcceptServerRestore") &&
+                Before(on, "TryAcceptServerRestore", "QueueRestoredItem") &&
+                queue.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_restoringItems") &&
+                Calls(queue).Contains("set_Item") &&
+                !Calls(queue).Contains("ConvertBodyLocalToHullLocal") &&
+                !Calls(queue).Contains("ConvertHullLocalToBodyLocal"),
+                "signed restore must queue the original snapshot, not convert live-item coordinates");
+            Check(Before(flush, "ResolveRestoredItemPlacement", "FromSnapshot") &&
+                Before(flush, "FromSnapshot", "ReconcileDedicatedBootstrapItemsInPlace"),
+                "actual direct restore flush must use tested canonical mapper and the normal bootstrap projection");
+            var convert = reconcile.Body.Instructions.Single(i => i.Operand is MethodReference mr && mr.Name == "ConvertBodyLocalToHullLocal");
+            var before = reconcile.Body.Instructions.Take(reconcile.Body.Instructions.IndexOf(convert)).Reverse().Take(14).ToList();
+            Check(before.Any(i => i.Operand is FieldReference f && f.Name == "LocalPos") &&
+                before.Any(i => i.Operand is FieldReference f && f.Name == "LocalRot") &&
+                Before(reconcile, "ConvertBodyLocalToHullLocal", "ApplyWirePose") &&
+                Before(reconcile, "ConvertBodyLocalToHullLocal", "SpawnClientItem"),
+                "actual restored record body pose is passed to the native hull projection before materialization");
+            Check(Before(native, "ResolveSaveableBody", "TransformPoint") &&
+                Before(native, "TransformPoint", "InverseTransformPoint"),
+                "native hull projection must use the saveable body and actual hull transforms, not confuse their frames");
+        });
+
         test("Nearby stationary shore snapshots hydrate only a missing authoritative item", () =>
         {
             var policy = typeof(ItemDisappearancePolicy).GetMethod("CanHydrateColdShore",

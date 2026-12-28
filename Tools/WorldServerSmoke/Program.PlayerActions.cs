@@ -807,20 +807,35 @@ internal static partial class Program
         Assert(item.Placement==ItemPlacementKind.VesselDeck&&item.VesselId==vessel.VesselId&&
             WorldPortCatalog.ConvertBodyLocalToHullLocal(vessel.PrefabIndex,item.LocalPos,item.LocalRot,out _,out _),
             "canonical item stays in saveable BODY-local frame");
-        WorldPortCatalog.ConvertBodyLocalToHullLocal(vessel.PrefabIndex,item.LocalPos,item.LocalRot,out var wirePos,out var wireRot);
         Assert(spawn.Frame==CoordFrame.Boat&&spawn.BoatIndex==vessel.BoatIndex&&
-            (spawn.Pos-wirePos).sqrMagnitude<0.000001f&&spawn.Rot.Equals(wireRot),
-            "Given wire position AND rotation must be HULL-local, never the canonical BODY coordinates");
-        Assert((spawn.Pos-item.LocalPos).sqrMagnitude>1f&&
-            WorldPortCatalog.ConvertHullLocalToBodyLocal(vessel.PrefabIndex,spawn.Pos,spawn.Rot,out var roundtrip,out _)&&
-            (roundtrip-item.LocalPos).sqrMagnitude<0.000001f,
-            "exact published frame maps back to durable body position");
+            spawn.IsBaselineItem&&spawn.IsSnapshot&&spawn.Kind==(byte)NetObjKind.Item&&spawn.AuthorRequester==0,
+            "Given is a direct server restore, not a live leader pose");
+        var packet=new LiteNetLib.Utils.NetDataReader(Protocol.Write(spawn).CopyData());
+        var decoded=(SpawnObjectMsg)Protocol.ReadBody((MsgType)packet.GetByte(),packet);
+        Assert(decoded!=null&&decoded.Given&&decoded.IsBaselineItem&&decoded.IsSnapshot,
+            "the actual protocol retains the direct restore shape");
+        // Exercise the production client mapper called by FlushRestoredItems,
+        // not an independently invented interpretation of CoordFrame.Boat.
+        var restored=SailwindCoop.Sync.DirectItemRestoreRecord.FromSnapshot(decoded,ItemPlacementKind.VesselDeck);
+        Assert(restored.ItemId==item.ItemId&&restored.PrefabIndex==item.PrefabIndex&&restored.ItemRevision==item.ItemRevision&&
+            (restored.LocalPos-item.LocalPos).sqrMagnitude<0.000001f&&restored.LocalRot.Equals(item.LocalRot),
+            "signed restore carries BODY position AND rotation into the record; HULL here would be converted twice");
+        // This is the surveyed native transform used by bootstrap reconciliation
+        // (RuntimeSmoke pins the actual client call path). The Dhow's saveable
+        // body is translated and yawed relative to the hull, so a confused lane
+        // cannot accidentally pass an identity-frame test.
+        Assert(WorldPortCatalog.ConvertBodyLocalToHullLocal(vessel.PrefabIndex,restored.LocalPos,restored.LocalRot,out var hullPos,out var hullRot)&&
+            (hullPos-restored.LocalPos).sqrMagnitude>1f&&Quaternion.Angle(hullRot,restored.LocalRot)>45f,
+            "native Dhow restoration really converts a nonidentity body transform");
+        Assert(WorldPortCatalog.ConvertHullLocalToBodyLocal(vessel.PrefabIndex,hullPos,hullRot,out var roundtrip,out var roundtripRot)&&
+            (roundtrip-item.LocalPos).sqrMagnitude<0.000001f&&Quaternion.Angle(roundtripRot,item.LocalRot)<0.05f,
+            "native hull still maps back to durable body position and rotation");
         // The native ray survey on the same live Dhow confirmed this vertical
         // column has a real walk/physical hit, whereas the old first corner
         // (4.101,1.035,-1.489) misses both. Do not invent lateral floor geometry.
-        Assert(Math.Abs(spawn.Pos.x-hull.x)<0.001f&&Math.Abs(spawn.Pos.z-hull.z)<0.001f&&
-            Math.Abs(spawn.Pos.y-hull.y-0.3f)<0.001f,
-            "first unoccupied gift uses exact measured support column, not an unsurveyed horizontal corner");
+        Assert(Math.Abs(hullPos.x-hull.x)<0.001f&&Math.Abs(hullPos.z-hull.z)<0.001f&&
+            Math.Abs(hullPos.y-hull.y-0.3f)<0.001f,
+            "first unoccupied gift restores into exact measured support column, not an unsurveyed horizontal corner");
     }
 
     private static void TestPlayerGrantBlocked(string tempRoot)
