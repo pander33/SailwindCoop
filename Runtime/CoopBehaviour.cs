@@ -854,7 +854,7 @@ namespace SailwindCoop.Runtime
             steps.Add(new SyncStep("Sit.Tick", () => Sit.Tick()));
             steps.Add(new SyncStep("PlayerSounds.Tick", () => PlayerSounds.Tick()));
             // After the avatars are placed: the belt copies hang at their hips.
-            steps.Add(new SyncStep("Belts.Tick", () => Belts.Tick(_dt)));
+            steps.Add(new SyncStep("Belts.Tick", () => Belts.Tick(TimerDt)));
             steps.Add(new SyncStep("Dice.Tick", () => Dice.Tick()));
             _steps = steps.ToArray();
         }

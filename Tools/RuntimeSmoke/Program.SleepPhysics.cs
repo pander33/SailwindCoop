@@ -103,6 +103,12 @@ internal static partial class Program
         Assert(IndexOf(Find("CoopBehaviour", "get_TimerDt"), "SleepPhysics", "get_Active") >= 0 &&
             IndexOf(Find("BoatDamageSync", "SendSnapshot"), "SleepPhysics", "get_Active") >= 0,
             "a leader must not send poses four times as often");
+        Assert(IndexOf(Find("BilgePumpSync", "Tick"), "SleepPhysics", "get_Active") >= 0,
+            "pump strokes must be sent at the normal real-time rate");
+        var beltSteps = Type("CoopBehaviour").NestedTypes.SelectMany(t => t.Methods).Concat(Type("CoopBehaviour").Methods)
+            .Where(m => m.HasBody && IndexOf(m, "PlayerBelt", "Tick") >= 0).ToList();
+        Assert(beltSteps.Count == 1 && IndexOf(beltSteps[0], "CoopBehaviour", "get_TimerDt") >= 0,
+            "the belt must not repeat four times as often");
         Assert(IndexOf(Find("CrestWaterSync", "PreUpdaterUpdate"), "SleepPhysics", "get_Active") >= 0 &&
             IndexOf(Find("CrestWaterSync", "Capture"), "SleepPhysics", "get_Active") >= 0,
             "a sleeping crew must sail on the game's calmer waves on every machine");
