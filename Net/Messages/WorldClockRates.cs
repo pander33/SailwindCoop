@@ -37,6 +37,28 @@ namespace SailwindCoop.Net
         /// <summary>Discrete sea-sleep speed rungs to avoid per-frame fixedDeltaTime churn.</summary>
         public static readonly float[] SeaSteps = { 1f, 2f, 4f, 6f, 8f, 12f, 16f, 20f, 24f };
 
+        // A pose measures native metres per simulated second independently of the world's calendar.
+        internal static bool ValidMotionRate(float value) => value >= 0f && value <= HardMaxSeaSleep;
+
+        // Calendar math uses the current positive Unity engine multiplier, including a foreign
+        // non-unit baseline when Co-op owns no warp. At pause, use a positive planned resume basis.
+        internal static float PositiveEngineScale(float engine, float fallback)
+            => engine > 0f && !float.IsInfinity(engine) ? engine :
+                fallback > 0f && !float.IsInfinity(fallback) ? fallback : 1f;
+
+        internal static float CalendarPlaybackRate(float serverRate, float age, float timeout)
+            => age >= 0f && age < timeout && serverRate >= 0f && !float.IsInfinity(serverRate) ? serverRate : 1f;
+
+        internal static float CaptureMotionRate(float nominal, float simulatedDelta, float realDelta)
+        {
+            if (!ValidMotionRate(nominal)) nominal = 1f;
+            if (nominal == 0f) return 0f;
+            if (!(realDelta > 0f) || float.IsInfinity(realDelta) ||
+                !(simulatedDelta >= 0f) || float.IsInfinity(simulatedDelta))
+                return nominal;
+            return Math.Min(nominal, simulatedDelta / realDelta);
+        }
+
         /// <summary>Returns the highest rung in <see cref="SeaSteps"/> that does not exceed <paramref name="rate"/>.</summary>
         public static float QuantizeSeaStep(float rate)
         {

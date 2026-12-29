@@ -51,7 +51,8 @@ namespace SailwindCoop.Sync
                 if (!InCoop) return 0.5f;
                 if (SleepSync.NeedsDeltaTime() <= 0f) return 0f;
                 float step = 0.5f * ConsumptionScale;
-                return NormalizeFrameRate ? step * Mathf.Clamp(SleepPhysics.SimulatedUnscaledDelta * ReferenceFps, 0f, 10f * SleepPhysics.Scale) : step * SleepPhysics.Scale;
+                float basis = SleepPhysics.CalendarEngineScale;
+                return NormalizeFrameRate ? step * Mathf.Clamp(SleepPhysics.SimulatedUnscaledDelta * ReferenceFps, 0f, 10f * basis) : step * basis;
             }
             catch (Exception error) { PatchGuard.Fail(Report, error); return 0.5f; }
         }

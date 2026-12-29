@@ -1,10 +1,10 @@
 using UnityEngine;
+using SailwindCoop.Net;
 
 namespace SailwindCoop.Sync
 {
-    // Hull poses/velocities for rendering are in metres per wall-clock second.
-    // A promoted Rigidbody needs metres per simulated second instead. Keep a second
-    // timeline only for vessels: no new packet fields or per-item/character buffers.
+    // The packet carries native velocity and its own presentation rate. Render using
+    // wall-clock velocity; physical handoff samples native vectors directly.
     internal sealed class VesselPoseStream
     {
         private struct Motion
@@ -23,38 +23,13 @@ namespace SailwindCoop.Sync
         private static bool SameRate(float a, float b)
             => Mathf.Abs(a - b) <= 0.02f * Mathf.Max(1f, Mathf.Max(a, b));
 
-        internal void Push(long tick, Vector3 position, Quaternion rotation, Vector3 wireVelocity, float observedRate = 1f)
+        internal void Push(long tick, Vector3 position, Quaternion rotation, Vector3 nativeVelocity, float motionRate = 1f)
         {
             if (_motion.Count != 0 && tick < _motion[0].Tick) return;
-            _pose.Push(tick, position, rotation, wireVelocity);
-
-            float rate = observedRate > 0f && !float.IsInfinity(observedRate) ? observedRate : 1f;
-            for (int i = _motion.Count - 1; i >= 0; i--)
-            {
-                var a = _motion[i];
-                if (a.Tick == tick)
-                {
-                    if (a.Inferred) return; // still no reliable rate for the duplicate
-                    rate = a.Rate;
-                    break;
-                }
-                if (a.Tick < tick)
-                {
-                    if (i + 1 == _motion.Count) break; // forward delivery: use its observed basis
-                    var b = _motion[i + 1];
-                    if (a.Inferred || b.Inferred || !SameRate(a.Rate, b.Rate))
-                    {
-                        // This protocol does not stamp a rate on a late packet. Between different
-                        // known rates we cannot safely divide it by either. Its wire pose is still
-                        // rendered; retain the physical interpolation already supported by both ends.
-                        _motion.Push(Interpolate(a, b, tick, tick));
-                        return;
-                    }
-                    rate = a.Rate;
-                    break;
-                }
-            }
-            _motion.Push(new Motion { Tick = tick, Physical = wireVelocity / rate, Rate = rate });
+            float rate = WorldClockRates.ValidMotionRate(motionRate) ? motionRate : 1f;
+            // Each reordered/duplicate sample has its own basis; never guess one from EnvState.
+            _pose.Push(tick, position, rotation, nativeVelocity * rate);
+            _motion.Push(new Motion { Tick = tick, Physical = nativeVelocity, Rate = rate });
         }
 
         private static Motion Interpolate(Motion a, Motion b, double time, long tick)

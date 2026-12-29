@@ -18,6 +18,7 @@ namespace SailwindCoop.WorldServer
         private struct NpcSample
         {
             internal long Tick, ArrivedAt;
+            internal float MotionRate;
             internal NpcBoatStateMsg.Entry Pose;
         }
 
@@ -59,7 +60,7 @@ namespace SailwindCoop.WorldServer
                 { Leader = session.NetId, StampedProducer = session.SupportsStampedNpcBoats };
             foreach (var e in state.Boats)
                 if (cache.Poses.TryGetValue(e.Index, out var prev) ? prev.Tick < state.Tick : cache.Poses.Count < NpcSamplesPerBubble)
-                    cache.Poses[e.Index] = new NpcSample { Tick = state.Tick, ArrivedAt = now, Pose = e };
+                    cache.Poses[e.Index] = new NpcSample { Tick = state.Tick, ArrivedAt = now, MotionRate = state.MotionRate, Pose = e };
 
             // Reuse a frame only after validating the exact outer route,
             // payload boundaries, every native slot and the source clock above.
@@ -130,18 +131,20 @@ namespace SailwindCoop.WorldServer
                 entries.Sort((a, b) => (a.Pose.RealPos - center).sqrMagnitude.CompareTo((b.Pose.RealPos - center).sqrMagnitude));
                 entries.RemoveRange(NpcReplayLimit, entries.Count - NpcReplayLimit);
             }
-            entries.Sort((a, b) => a.Tick == b.Tick ? a.Pose.Index.CompareTo(b.Pose.Index) : a.Tick.CompareTo(b.Tick));
+            entries.Sort((a, b) => a.Tick != b.Tick ? a.Tick.CompareTo(b.Tick) :
+                a.MotionRate != b.MotionRate ? a.MotionRate.CompareTo(b.MotionRate) : a.Pose.Index.CompareTo(b.Pose.Index));
             var writer = new NetDataWriter();
             for (int i = 0; i < entries.Count;)
             {
                 long tick = entries[i].Tick;
+                float rate = entries[i].MotionRate;
                 int count = 1;
-                while (count < NpcBoatStateMsg.MaxPerPacket && i + count < entries.Count && entries[i + count].Tick == tick) count++;
+                while (count < NpcBoatStateMsg.MaxPerPacket && i + count < entries.Count && entries[i + count].Tick == tick && entries[i + count].MotionRate == rate) count++;
                 var poses = new NpcBoatStateMsg.Entry[count];
                 for (int j = 0; j < count; j++) poses[j] = entries[i + j].Pose;
                 i += count;
                 writer.Reset();
-                new NpcBoatStateMsg { Tick = tick, Boats = poses }.Serialize(writer);
+                new NpcBoatStateMsg { Tick = tick, MotionRate = rate, Boats = poses }.Serialize(writer);
                 // The ready baseline is rebuilt for one receiver's current
                 // epoch, not forwarded using an earlier membership envelope.
                 var body = new ArraySegment<byte>(writer.Data, 0, writer.Length);

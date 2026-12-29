@@ -54,6 +54,8 @@ namespace SailwindCoop.Sync
         private bool _hasDedicatedWorldClock;
         internal bool HasDedicatedWorldClock => _hasDedicatedWorldClock;
         private float _worldClockStamp = float.NegativeInfinity;
+        private bool _staleClockRateApplied;
+        private float _appliedEngineTimeScale;
         internal float SecondsSinceWorldClock => Time.unscaledTime - _worldClockStamp;
         private float _recentSeaSleepCeiling = 1f;
         private float _recentSeaSleepCeilingUntil = float.NegativeInfinity;
@@ -127,8 +129,15 @@ namespace SailwindCoop.Sync
                    coop.Authority != null && coop.Authority.HasBubbleAssignment && coop.Authority.IsBubbleLeader;
         }
 
+        // The follower usually stays at 1x physics, so no scale transition calls ApplySunRate.
+        // Expire the calendar acceleration on both paths even while the world clock is silent.
         public void Tick(float dt, uint pauseRevision)
         {
+            float engine = Time.timeScale;
+            if (_hasDedicatedWorldClock && _drivenSun != null &&
+                ((!_staleClockRateApplied && !(SecondsSinceWorldClock < SleepPhysicsPolicy.ClockTimeout)) ||
+                 (engine > 0f && !float.IsInfinity(engine) && !engine.Equals(_appliedEngineTimeScale))))
+                ApplySunRate();
             if (ReceivesEnvironment()) { _rateRealStamp = 0f; SmoothWind(dt); if (Crest != null) Crest.Tick(); return; }
             if (!IsDedicatedLeader()) return;
 
@@ -500,7 +509,10 @@ namespace SailwindCoop.Sync
             var sun = _drivenSun;
             if (sun == null || !_hasDedicatedWorldClock) return;
             if (!sun.initialTimescale.Equals(_appliedInitialTimescale)) _localInitialTimescale = sun.initialTimescale;
-            float rate = SleepPhysicsPolicy.SunRate(DedicatedClockTimeScale, SleepPhysics.Scale);
+            _staleClockRateApplied = !(SecondsSinceWorldClock < SleepPhysicsPolicy.ClockTimeout);
+            float clockRate = WorldClockRates.CalendarPlaybackRate(DedicatedClockTimeScale, SecondsSinceWorldClock, SleepPhysicsPolicy.ClockTimeout);
+            _appliedEngineTimeScale = SleepPhysics.CalendarEngineScale;
+            float rate = SleepPhysicsPolicy.SunRate(clockRate, _appliedEngineTimeScale);
             _appliedInitialTimescale = sun.initialTimescale = sun.timescale = rate;
         }
 
@@ -548,6 +560,8 @@ namespace SailwindCoop.Sync
             HostTimeScale = 1f;
             _hasDedicatedWorldClock = false;
             _worldClockStamp = float.NegativeInfinity;
+            _staleClockRateApplied = false;
+            _appliedEngineTimeScale = 0f;
             _lastWorldClockLogicMs = -1L;
             DedicatedAuthoritativeDay = 0;
             _sharedCalendar.Clear();

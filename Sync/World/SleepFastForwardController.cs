@@ -149,7 +149,7 @@ namespace SailwindCoop.Sync
                     clientAsleep: clientAsleep,
                     blackoutFull: blackoutFull,
                     sheddingPermitted: sheddingPermitted,
-                    heavyStorm: isLeader && _hazards.HeavyStorm,
+                    heavyStorm: isLeader && _hazards.RequiresRenderedCruise,
                     followerEnvSettled: followerEnvSettled,
                     isLeader: isLeader,
                     unscaledDt: Time.unscaledDeltaTime);

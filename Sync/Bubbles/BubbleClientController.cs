@@ -944,6 +944,7 @@ namespace SailwindCoop.Sync
                 RealPos = realPos,
                 Rot = rot,
                 RealVel = linVel,
+                MotionRate = BoatSync.CaptureMotionRate(),
                 SailUnrollCompact = sailCompact,
                 SimWaveYmm = BoatStateMsg.EncodeSimWaveY(OceanSurfaceEvaluator.GetLastSimWaveY(boatIndex)),
             };

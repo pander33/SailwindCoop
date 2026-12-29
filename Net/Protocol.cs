@@ -81,7 +81,10 @@ namespace SailwindCoop.Net
         // 155: clients report the start values of items the server does not know (0x6ac0), so that mod items can be given.
         // 156: ordered mod manifest pages, wider mod counts, complete online rosters and larger world joins.
         // 157: adaptive fast sea sleep (WorldClockState WarpMode, SleepPresence pacing telemetry & blackout readiness).
-        public const int Version = 157; // Dedicated / EmbeddedHost.
+        // 158: native m/s + source simulated-seconds / wall-second rate on each near/far pose and NPC batch.
+        // Mandatory float field; the 157 wire layout/velocity semantics are incompatible.
+        // Update Embedded, Dedicated and both client editions together. Durable vessel poses remain native.
+        public const int Version = 158; // Dedicated / EmbeddedHost.
         internal const int DedicatedFieldsVersion = 143;
         /// <summary>Can this build join an advertised host? Only a WorldServer of the same version.</summary>
         internal static bool CanJoinAdvertised(int version, bool worldServer) => worldServer && version == Version;

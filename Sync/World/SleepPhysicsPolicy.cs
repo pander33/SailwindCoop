@@ -344,6 +344,9 @@ namespace SailwindCoop.Sync
 
         public bool Active { get; private set; }
 
+        // Missing/failed native readings break the continuous calm hold, not the last known storm.
+        internal void InterruptCalm() => _calmSince = float.NaN;
+
         public void Reset()
         {
             Active = false;

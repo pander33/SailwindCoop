@@ -18,6 +18,7 @@ internal static partial class Program
         Test("Vessel sleep-rate: release uses the two physical snapshot velocities, in both transition directions", TestVesselSleepRateSamples);
         Test("Vessel sleep-rate: late packets, rest, reset and the buffer window keep their units", TestVesselSleepRateOrder);
         Test("Vessel sleep-rate: player and NPC takeover consume the same rendered physical sample", VerifyVesselRateWiring);
+        Test("Vessel sleep-rate: authority roster, NPC obstacles and safe hazard sampling", TestVesselSafetySeams);
         Test("Vessel sleep-rate: a measured turn spanning an uncertain rate transition cannot kick a released hull", TestVesselAngularSleepRate);
         Test("Sleep physics is wired before pause, released on teardown and never sets native sleep flags", VerifySleepPhysicsWiring);
         Test("Groundings and strong impacts wake a sleeping crew", VerifySleepHullAlarms);
@@ -338,15 +339,16 @@ internal static partial class Program
             IndexOf(Find("CrestWaterSync", "Capture"), "SleepPhysics", "get_Active") >= 0,
             "a sleeping crew must sail on the game's calmer waves on every machine");
 
-        // Streamed velocities are per real second; a body that starts simulating must not keep the sleep rate.
-        // The rate comes with the pose: read live, it drops when the server falls silent and leaves the pose's speed behind.
+        // Protocol158: each snapshot carries native motion and its own presentation rate.
         foreach (string[] receive in new[] { new[] { "BoatSync", "OnBoatState", "Place" }, new[] { "NpcBoatSync", "OnNpcBoatState", "ApplyRemote" } })
-            Assert(IndexOf(Find(receive[0], receive[1]), "EnvironmentSync", "get_LeaderPhysicsRate") >= 0 &&
+            Assert(Find(receive[0], receive[1]).Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "MotionRate") &&
+                IndexOf(Find(receive[0], receive[1]), "EnvironmentSync", "get_LeaderPhysicsRate") < 0 &&
                 IndexOf(Find(receive[0], receive[2]), "EnvironmentSync", "get_LeaderPhysicsRate") < 0,
-                receive[0] + " must keep the rate each pose arrived with");
+                receive[0] + " must keep the actual packet rate, independent of EnvState arrival order");
         foreach (string far in new[] { "HorizonVisualProxy.Receive", "FarBoatRenderer.OnFarBoatState" })
-            Assert(IndexOf(Find(far.Split('.')[0], far.Split('.')[1]), "EnvironmentSync", "get_SeaSleepRate") >= 0,
-                far + " would show another crew's ship jumping between samples");
+            Assert(Find(far.Split('.')[0], far.Split('.')[1]).Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "MotionRate") &&
+                IndexOf(Find(far.Split('.')[0], far.Split('.')[1]), "EnvironmentSync", "get_SeaSleepRate") < 0,
+                far + " must use the source's rate even if its bubble is slower than the world calendar");
         foreach (string reset in new[] { "Tick", "Clear" })
             Assert(Find("EnvironmentSync", reset).Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld &&
                 i.Operand is FieldReference f && f.Name == "_rateRealStamp" && i.Previous.OpCode == OpCodes.Ldc_R4),
@@ -356,8 +358,9 @@ internal static partial class Program
                 member + " would release a hull at four times its speed");
 
         var npcRelease = Find("NpcBoatSync", "ReleaseSlavedBoat");
-        Assert(new[] { "Velocity", "MotionRate" }.All(name => npcRelease.Body.Instructions.Any(i =>
-            i.Operand is FieldReference f && f.Name == name)), "NPC promotion must use the rate of the latest received velocity");
+        Assert(npcRelease.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "Velocity") &&
+            !npcRelease.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "MotionRate"),
+            "NPC promotion must use native velocity, even with zero presentation rate");
 
         // With these flags the game freezes other players' boats and lets its own WakeUp take the clock.
         Assert(!Type("SleepPhysics").Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
