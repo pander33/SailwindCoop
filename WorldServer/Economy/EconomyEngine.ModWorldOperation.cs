@@ -112,6 +112,7 @@ namespace SailwindCoop.WorldServer
                 // A refusal by the selected rule is terminal too. Record it only after confirming
                 // the same session, recipe and inputs. A status query must never re-run the rule.
                 recordable=true;
+                if (mod == PlayerHomeDeed.Mod && PlayerHomeDeeds.Check(_db, actor, schema, request) is string deedError) return Deny(deedError);
                 if (!authorized) return Deny("The world rule does not authorize these terms.");
                 foreach(var src in request.Consumed.Concat(request.Updated))
                 {

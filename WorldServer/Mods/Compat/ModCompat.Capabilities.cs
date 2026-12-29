@@ -405,6 +405,11 @@ namespace SailwindCoop.WorldServer
                         (cfg?.RequireModWorldRecipes != true || HasModWorldRecipe?.Invoke(c.ModId, c.SchemaVersion) == true))
                         nFlags |= ModWorldOperationWire.NegotiatedFlag;
                 }
+                if ((nFlags & ModWorldOperationWire.NegotiatedFlag) != 0 && c.ModId == PlayerHomeDeed.Mod &&
+                    string.Equals(c.ModGuid, PlayerHomeDeed.Adapter, StringComparison.Ordinal) && c.SchemaVersion == PlayerHomeDeed.Schema &&
+                    (c.Flags & PlayerHomeDeed.Flag) != 0 && !SynchronizesItself(incoming, PlayerHomeDeed.Vendor) && Array.Exists(capabilities ?? Array.Empty<ModCapabilityEntry>(),
+                        x => string.Equals(x?.Guid, PlayerHomeDeed.Vendor, StringComparison.OrdinalIgnoreCase)))
+                    nFlags |= PlayerHomeDeed.Flag;
                 negotiated[i] = new NegotiatedModApiEntry
                 {
                     ModId = c.ModId,

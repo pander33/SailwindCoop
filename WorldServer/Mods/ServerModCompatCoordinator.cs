@@ -637,8 +637,8 @@ namespace SailwindCoop.WorldServer
                     return HandleBetterPortsDock(dock, sender, transport, activePeers);
                 case SailDamageMsg sailDmg:
                     return HandleSailDamage(sailDmg, sender, transport, activePeers);
-                case PlayerHomeStateMsg home:
-                    return HandlePlayerHome(home, sender, transport, activePeers);
+                case PlayerHomeStateMsg _:
+                    return false; // Old post-purchase client lists carry no buyer or payment proof.
                 case TarpStateMsg tarp:
                     return HandleTarp(tarp, sender, transport, activePeers);
                 case AlarmClockStateMsg alarm:

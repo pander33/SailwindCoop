@@ -119,7 +119,9 @@ namespace SailwindCoop.WorldServer
                 AddBaseline(list, new SailDamageMsg { ReplaceAll = true, Entries = entries });
             }
 
-            if ((peerFeatures & ModFeatures.PlayerHome) != 0 && (_hasPlayerHomeBaseline || _playerHomes.Count > 0))
+            if ((peerFeatures & ModFeatures.PlayerHome) != 0 && _hasPlayerHomeBaseline &&
+                _activeSessionApis.TryGetValue(playerId, out var homeMods) &&
+                Array.Exists(homeMods, x => x.ModId == PlayerHomeDeed.Mod && x.SchemaVersion == PlayerHomeDeed.Schema && (x.Flags & PlayerHomeDeed.Flag) != 0))
             {
                 var ids = new string[Math.Min(_playerHomes.Count, PlayerHomeStateMsg.MaxIds)];
                 int idx = 0;

@@ -29,7 +29,7 @@ The goal is that no mod is blocked and no mod action is refused in the Open Worl
 | **RadRefinements** | Cutting containers into firewood |
 | **Better Stoves**, **Vittles** | Drinking straight from an ordinary pot |
 | **Vittles** | Keeping all item details when several groups of players are far apart |
-| **Player Home** | Keeping the house and its storage fully on the server |
+| **Player Home** | Verify server-owned deeds, crew rest access and stored items in a live two-group session; managed restart and storage tests cover Player Home 1.0.0 |
 | **Virtual Crew** | Keeping the hired crew and its payroll on the server |
 | **Economy Overhaul** | Renting ships; bulk trades, carts and loans on servers with the server-owned cargo market |
 | **BetterTradeBook** | Bulk trades on servers with the server-owned cargo market |
