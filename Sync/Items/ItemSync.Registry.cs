@@ -424,7 +424,7 @@ namespace SailwindCoop.Sync
                 _pendingStates.Remove(msg.InstanceId);
                 _spawnWait.Remove(msg.InstanceId);
                 if (!durableSale) SendSold(msg.InstanceId, msg.PrefabIndex, IsWalletTrade(tradeItem, true));
-                else if (_dedicatedTradeProfile?.BindWalletSale(soldAuthor, msg.PrefabIndex, msg.InstanceId) == true)
+                else if (_dedicatedTradeProfile?.BindWalletSale(soldAuthor, msg.PrefabIndex, msg.InstanceId, Time.unscaledTime) == true)
                 {
                     _tradeProfileDirty = true;
                     _nextTradeRetry = 0f;

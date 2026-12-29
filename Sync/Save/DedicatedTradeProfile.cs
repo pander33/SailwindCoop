@@ -99,7 +99,7 @@ namespace SailwindCoop.Sync
 
         // Bind only the local purchase's confirmed author/prefab. Authority changes and cold
         // starts already move unresolved sales to review, where a late grant cannot re-arm them.
-        internal bool BindWalletSale(Guid author, int prefab, int instance)
+        internal bool BindWalletSale(Guid author, int prefab, int instance, float now)
         {
             if (author == Guid.Empty || instance <= 0) return false;
             foreach (var row in Sales.Pending)
@@ -107,6 +107,9 @@ namespace SailwindCoop.Sync
                 var sale = row.Value;
                 if (sale.World != Scope || !sale.WalletTrade || sale.Author != author ||
                     sale.Prefab != prefab || sale.Instance != 0) continue;
+                // The network poll can receive this grant before the expiry tick in the same frame.
+                // Leave an expired wait in place for reconciliation; never turn it into a new send.
+                if (_dispatchAttempts.TryGetValue(row.Key, out float deadline) && now >= deadline) return false;
                 sale.Instance = instance;
                 _dispatchAttempts.Remove(row.Key); // Only a binding wait, never an actual send.
                 return true;

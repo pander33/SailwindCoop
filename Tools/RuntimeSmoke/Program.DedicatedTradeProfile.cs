@@ -124,8 +124,8 @@ internal static partial class Program
                 saleType.GetField("WalletTrade", members).SetValue(sale, true);
                 return sale;
             }
-            bool BindWallet(Guid auth, int prefab, int instance) => (bool)storeType
-                .GetMethod("BindWalletSale", members).Invoke(walletStore, new object[] { auth, prefab, instance });
+            bool BindWallet(Guid auth, int prefab, int instance, float now = 20f) => (bool)storeType
+                .GetMethod("BindWalletSale", members).Invoke(walletStore, new object[] { auth, prefab, instance, now });
             object walletSale = WalletSale(author);
             Sales(walletStore, "Pending").Add(saleId, walletSale);
             Assert(!Dispatch(walletStore, saleId, 10f) && !Dispatch(walletStore, saleId, 11f),
@@ -150,6 +150,25 @@ internal static partial class Program
                 && Sales(walletStore, "NeedsReconciliation").Contains(absentGrant)
                 && !BindWallet(missingAuthor, 82, 403) && !Dispatch(walletStore, absentGrant, 73f),
                 "missing or late grant ends in existing reconciliation, never an unknown money redelivery");
+
+            // Gameplay packets are polled before TickTradeSales. A grant at or beyond the
+            // deadline must not reopen an expired money operation just because Expire is next.
+            foreach (float grantTime in new[] { 110f, 111f })
+            {
+                Guid expiredId = Guid.NewGuid(), expiredAuthor = Guid.NewGuid();
+                Sales(walletStore, "Pending").Add(expiredId, WalletSale(expiredAuthor));
+                Assert(!Dispatch(walletStore, expiredId, 80f) &&
+                    !BindWallet(expiredAuthor, 82, 404, grantTime) && Expire(walletStore, grantTime) &&
+                    Sales(walletStore, "NeedsReconciliation").Contains(expiredId) &&
+                    !Dispatch(walletStore, expiredId, grantTime + 1f),
+                    "a grant at/after the wait deadline revived a wallet sale before the next expiry tick");
+            }
+
+            Guid timelyId = Guid.NewGuid(), timelyAuthor = Guid.NewGuid();
+            Sales(walletStore, "Pending").Add(timelyId, WalletSale(timelyAuthor));
+            Assert(!Dispatch(walletStore, timelyId, 120f) && BindWallet(timelyAuthor, 82, 405, 149.9f) &&
+                !Expire(walletStore, 150f) && Dispatch(walletStore, timelyId, 150f) && !Dispatch(walletStore, timelyId, 151f),
+                "a timely grant remains valid even when the next send tick falls past the binding deadline");
 
             Guid rotated = Guid.NewGuid();
             Assert(Observe(replaced, 3, 1, 7), "First verified assignment can start trade");
@@ -184,6 +203,8 @@ internal static partial class Program
                 .Select(i => i.Operand as MethodReference).Where(m => m != null).Select(m => m.Name).ToList();
             Assert(spawns.IndexOf("TakeSoldBeforeBind") >= 0 && spawns.IndexOf("BindWalletSale") > spawns.IndexOf("TakeSoldBeforeBind"),
                 "the verified local author grant must release the wallet sale at the actual spawn entry point");
+            Assert(spawns[spawns.IndexOf("BindWalletSale") - 1] == "get_unscaledTime",
+                "the spawn callback must evaluate the binding deadline with the same clock as the outbox tick");
             var route = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.WorldServer.WorldServerHost")
                 .Methods.Single(m => m.Name == "OnPacketReceived");
             Assert(route.Body.Instructions.Count(i => i.Operand is MethodReference m && m.Name == "MatchesDedicated") == 2,
