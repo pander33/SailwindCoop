@@ -30,7 +30,7 @@ namespace SailwindCoop.Sync
         }
 
         private readonly DeferredBootstrapSpawns<LostItemProjection> _projectionLosses =
-            new DeferredBootstrapSpawns<LostItemProjection>(JoinBootstrapCodec.MaxItems);
+            new DeferredBootstrapSpawns<LostItemProjection>(JoinBootstrapCodec.LegacyMaxItems);
         private float _nextProjectionResync, _nextProjectionLossLog;
 
         internal bool HasEvictedSharedChartIdentity(int id, int prefab)

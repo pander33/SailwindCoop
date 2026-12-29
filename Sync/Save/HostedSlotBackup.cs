@@ -67,7 +67,7 @@ namespace SailwindCoop.Sync
         }
 
         // A caller may prune only AFTER it confirms replacement of the vanilla slot.
-        internal static void Prune(string configRoot, int slot)
+        internal static void Prune(string configRoot, int slot, string currentBackupPath)
         {
             ValidateSlot(slot);
             try
@@ -91,8 +91,14 @@ namespace SailwindCoop.Sync
                     catch (Exception ex) when (IsFileError(ex)) { LogPruneFailure(path, ex); }
                 }
 
-                foreach (var old in files.OrderByDescending(f => f.Stamp).ThenByDescending(f => f.Suffix)
-                    .ThenBy(f => f.Path, StringComparer.Ordinal).Skip(Keep))
+                // The exact pre-replacement backup is newer by publication, not
+                // necessarily by its wall-clock filename (clock rollback or correction).
+                // The caller supplies the path returned by Create. If that file disappeared,
+                // preserve the other recovery points rather than rotating an uncertain set.
+                var current = files.Find(e => string.Equals(e.Path, currentBackupPath, StringComparison.Ordinal));
+                if (current == null) return;
+                foreach (var old in files.Where(e => e != current).OrderByDescending(e => e.Stamp)
+                    .ThenByDescending(e => e.Suffix).ThenBy(e => e.Path, StringComparer.Ordinal).Skip(Keep - 1))
                 {
                     try { if (IsRegularFile(old.Path)) File.Delete(old.Path); }
                     catch (Exception ex) when (IsFileError(ex)) { LogPruneFailure(old.Path, ex); }

@@ -24,7 +24,8 @@ namespace SailwindCoop.Sync
             public Vector3 RealVel;  // real-space velocity for extrapolation (may be zero)
         }
 
-        private readonly SnapshotBuffer<Snap> _buf = new SnapshotBuffer<Snap>(s => s.Tick, 32);
+        internal const int HistoryCapacity = 32;
+        private readonly SnapshotBuffer<Snap> _buf = new SnapshotBuffer<Snap>(s => s.Tick, HistoryCapacity);
         private const float MaxExtrapolateMs = 250f;
         private const float MaxAngularExtrapolateMs = 100f;
         private const float RecoveryMs = 80f;

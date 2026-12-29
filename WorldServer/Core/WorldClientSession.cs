@@ -21,6 +21,7 @@ namespace SailwindCoop.WorldServer
     public sealed class WorldClientSession
     {
         public uint SessionId;
+        internal bool SupportsLargeWorldBootstrap;
         internal bool SupportsAdminWorkbenchV1;
         internal bool AdminWeatherReceiver;
         internal bool OfferedAdminQuarantine, SupportsAdminQuarantine;

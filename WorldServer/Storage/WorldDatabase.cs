@@ -21,6 +21,7 @@ namespace SailwindCoop.WorldServer
         public const ushort FirstClonedBoatIndex = BoatSlots.CloneStart;
         public const ushort ClonedBoatIndexStride = BoatSlots.Stride;
         internal const int MaxVesselRecords = ushort.MaxValue + 1;
+        internal const int MaxStoredItemRecords = 1000000;
         // V1 with empty arrays. All later versions retain this fixed portion.
         internal const int MinVesselBytes = 170;
         private const string HousesSidecarKey = "world_houses";
@@ -880,7 +881,16 @@ namespace SailwindCoop.WorldServer
             BuildJoinBootstrapRaw(playerId, baselineTick, fullWorldExport, false);
 
         internal byte[] BuildJoinBootstrapRaw(Guid playerId, long baselineTick, bool fullWorldExport, bool includeEoConditions,
-            HashSet<uint> visibleItems = null, PlayerRecord joinPlayer = null, bool adminProjection = false)
+            HashSet<uint> visibleItems = null, PlayerRecord joinPlayer = null, bool adminProjection = false, bool largeWorld = true)
+        {
+            var data = SelectBootstrapRows(playerId, baselineTick, fullWorldExport, includeEoConditions, visibleItems,
+                joinPlayer, adminProjection, JoinBootstrapCodec.ItemLimit(largeWorld));
+            return JoinBootstrapCodec.EncodeForPeer(data, largeWorld);
+        }
+
+        // All selection (visibility, held items, mission attribution and order) is shared by wire and Solo export.
+        private JoinBootstrapData SelectBootstrapRows(Guid playerId, long baselineTick, bool fullWorldExport, bool includeEoConditions,
+            HashSet<uint> visibleItems, PlayerRecord joinPlayer, bool adminProjection, int itemLimit)
         {
             if (joinPlayer != null && joinPlayer.PlayerId != playerId)
                 throw new ArgumentException("Join player identity mismatch.", nameof(joinPlayer));
@@ -921,12 +931,17 @@ namespace SailwindCoop.WorldServer
             });
 
             var localItems = new List<ItemRecord>();
+            void Include(ItemRecord item)
+            {
+                JoinBootstrapCodec.RequireItemCount(localItems.Count + 1, itemLimit);
+                localItems.Add(item);
+            }
             foreach (var item in Items.Values)
             {
                 if (item.Placement == ItemPlacementKind.Tombstone)
                 {
                     if (adminProjection && !fullWorldExport && item.TombstoneReason==AdminQuarantineVault.Hidden && AdminQuarantineVault.Contains(this,item.ItemId))
-                        localItems.Add(new ItemRecord {ItemId=item.ItemId,ItemRevision=item.ItemRevision,LifecycleRevision=item.LifecycleRevision,
+                        Include(new ItemRecord {ItemId=item.ItemId,ItemRevision=item.ItemRevision,LifecycleRevision=item.LifecycleRevision,
                             Placement=ItemPlacementKind.Tombstone,TombstoneReason=AdminQuarantineVault.Hidden});
                     continue;
                 }
@@ -938,11 +953,11 @@ namespace SailwindCoop.WorldServer
                     {
                         ItemRecord restored = item.Clone();
                         RestoreHandPlacement(restored);
-                        localItems.Add(restored);
+                        Include(restored);
                     }
                     else if (playerId != Guid.Empty && item.HolderPlayerId == playerId)
                     {
-                        localItems.Add(item);
+                        Include(item);
                     }
                     continue;
                 }
@@ -950,11 +965,11 @@ namespace SailwindCoop.WorldServer
                 {
                     if ((playerId != Guid.Empty && item.HolderPlayerId == playerId) ||
                         (fullWorldExport && item.HolderPlayerId == Guid.Empty && !VanillaOwnerImport.HasPending(this)))
-                        localItems.Add(item);
+                        Include(item);
                     continue;
                 }
                 if (fullWorldExport || TryResolveItemRelevance(item, playerId, spawnPos))
-                    localItems.Add(item);
+                    Include(item);
             }
             // A wider export changes visibility, not attribution. A closed legacy
             // crate must not attach to a replacement journal in the owner's vanilla save.
@@ -984,7 +999,7 @@ namespace SailwindCoop.WorldServer
                     crewHouses.Add(hk);
             }
 
-            return JoinBootstrapCodec.Encode(new JoinBootstrapData
+            return new JoinBootstrapData
             {
                 WorldId = WorldId,
                 SchemaVersion = CurrentSchemaVersion,
@@ -1001,7 +1016,7 @@ namespace SailwindCoop.WorldServer
                 AllPurchasedHouses = allHouses.ToArray(),
                 PlayerCrewHouses = crewHouses.ToArray(),
                 AllPurchasedHouseCrewIds = allHouseCrews,
-            });
+            };
         }
 
         public bool IsActiveWorldVessel(Guid vesselId)
@@ -1063,12 +1078,12 @@ namespace SailwindCoop.WorldServer
             BuildJoinBootstrapCompressed(playerId, baselineTick, out rawBytes, out rawCrc32, false);
 
         internal byte[] BuildJoinBootstrapCompressed(Guid playerId, long baselineTick, out int rawBytes, out uint rawCrc32,
-            bool includeEoConditions, HashSet<uint> visibleItems = null, PlayerRecord joinPlayer = null, bool adminProjection = false)
+            bool includeEoConditions, HashSet<uint> visibleItems = null, PlayerRecord joinPlayer = null, bool adminProjection = false, bool largeWorld = true)
         {
-            byte[] raw = BuildJoinBootstrapRaw(playerId, baselineTick, false, includeEoConditions, visibleItems, joinPlayer, adminProjection);
+            byte[] raw = BuildJoinBootstrapRaw(playerId, baselineTick, false, includeEoConditions, visibleItems, joinPlayer, adminProjection, largeWorld);
             rawBytes = raw.Length;
             rawCrc32 = Crc32.Compute(raw);
-            return SaveCompression.Pack(raw) ?? raw;
+            return JoinBootstrapCodec.PackForTransfer(raw);
         }
 
         public byte[] SerializeWorldState()
@@ -1207,7 +1222,7 @@ namespace SailwindCoop.WorldServer
                 }
 
                 Items.Clear();
-                int iCount = ReadCheckedCount(br, 1000000, 32);
+                int iCount = ReadCheckedCount(br, MaxStoredItemRecords, 32);
                 for (int i = 0; i < iCount; i++)
                 {
                     var item = ReadItem(br, formatVersion);

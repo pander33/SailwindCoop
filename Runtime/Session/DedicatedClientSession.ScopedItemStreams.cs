@@ -25,6 +25,8 @@ namespace SailwindCoop.Runtime
         private void ResetScopedItemStreams()
         {
             SupportsScopedItemStreams = _offeredScopedItemStreams = false;
+            if (_offeredLargeWorldBootstrap) CoopBehaviour.Instance?.Items?.SetWorldSnapshotItemBudget(false);
+            _offeredLargeWorldBootstrap = false;
         }
     }
 }

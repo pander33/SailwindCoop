@@ -325,7 +325,7 @@ namespace SailwindCoop.WorldServer
                 TemplateSha256 = Checkpoints.TemplateSha256,
                 TemplateRawBytes = Checkpoints.TemplateBytes.Length,
                 ServerFlags = flags | (uint)HelloExtServerFlags.TradeBookQuotes,
-                EffectiveModFeatures = (ulong)mode0Features | NativeContentAdmission.SdkOffer,
+                EffectiveModFeatures = (ulong)mode0Features | NativeContentAdmission.SdkOffer | HelloExtMsg.LargeWorldOffer,
                 PublicEndpoint = Config.PublicEndpoint ?? "",
             });
         }
@@ -1292,6 +1292,7 @@ namespace SailwindCoop.WorldServer
                 (session.ModFeatures & (ModFeatures.EconomyOverhaul | ModFeatures.BetterTradeBook | ModFeatures.SharedMarkets)) == 0 &&
                 !HasJoinedSharedMarketPeer())
                 flags |= (uint)HelloExtServerFlags.VanillaWarehouseStockFence;
+            session.SupportsLargeWorldBootstrap = hello.LargeWorldBootstrap;
             session.SupportsExactMoneyOffers = (hello.CoreFeatures & HelloExtClientFeatures.ExactMoneyOffers) != 0;
             if (session.SupportsExactMoneyOffers) flags |= (uint)HelloExtServerFlags.ExactMoneyOffers;
             session.SupportsHandTransfers = Database.RequiresHandTransfers && session.SupportsExactMoneyOffers &&
@@ -1412,7 +1413,8 @@ namespace SailwindCoop.WorldServer
                 TemplateSha256 = Checkpoints.TemplateSha256,
                 TemplateRawBytes = Checkpoints.TemplateBytes.Length,
                 ServerFlags = flags | (uint)HelloExtServerFlags.TradeBookQuotes,
-                EffectiveModFeatures = (ulong)effectiveModFeatures,
+                EffectiveModFeatures = ((ulong)effectiveModFeatures & ~HelloExtMsg.LargeWorldOffer) |
+                    (session.SupportsLargeWorldBootstrap ? HelloExtMsg.LargeWorldOffer : 0UL),
                 PublicEndpoint = Config.PublicEndpoint ?? "",
                 EffectiveModApis = session.EffectiveModApis,
                 PreparedMissionPortMask = session.SupportsMissionPortPolicy
@@ -1462,21 +1464,44 @@ namespace SailwindCoop.WorldServer
         internal void SendJoinBootstrapAtCut(WorldClientSession session, long baselineTick)
         {
             // Capture and enqueue from the same closed cut, never from an in-flight reducer.
-            lock (WalTx.SyncRoot)
+            try
             {
-                WalTx.EnsureCommittedCutLocked();
-                Wal.EnterCommittedRead();
-                try { SendCommittedJoinBootstrap(session, baselineTick); }
-                finally { Wal.ExitCommittedRead(); }
+                lock (WalTx.SyncRoot)
+                {
+                    WalTx.EnsureCommittedCutLocked();
+                    Wal.EnterCommittedRead();
+                    try
+                    {
+                        byte[] packed = PrepareJoinBootstrap(session, baselineTick, null, out int rawBytes, out uint crc32, out var visible);
+                        SendPreparedJoinBootstrap(session, baselineTick, packed, rawBytes, crc32, visible);
+                    }
+                    finally { Wal.ExitCommittedRead(); }
+                }
             }
+            catch (BootstrapLimitException e) { RefuseBootstrapLimit(session, e); }
         }
 
-        private void SendCommittedJoinBootstrap(WorldClientSession session, long baselineTick, PlayerRecord joinPlayer = null)
+        private void RefuseBootstrapLimit(WorldClientSession session, BootstrapLimitException error)
         {
-            if (RequiresScopedAuthorityV1) session.ScopedJoinItems = new HashSet<uint>();
-            byte[] packed = Database.BuildJoinBootstrapCompressed(session.PlayerId, baselineTick, out int rawBytes, out uint crc32,
+            // Cleanup can write the WAL. Never invoke it inside a committed read.
+            DisconnectJoinPeer(session.SessionId, RejectReason.WorldMismatch, error.Message);
+            OnPeerDisconnected(session.SessionId, "bootstrap-limit");
+        }
+
+        private byte[] PrepareJoinBootstrap(WorldClientSession session, long tick, PlayerRecord player,
+            out int rawBytes, out uint crc32, out HashSet<uint> visible)
+        {
+            visible = RequiresScopedAuthorityV1 ? new HashSet<uint>() : null;
+            return Database.BuildJoinBootstrapCompressed(session.PlayerId, tick, out rawBytes, out crc32,
                 includeEoConditions: (session.ModFeatures & ModFeatures.EconomyCargoCondition124) != 0,
-                visibleItems: session.ScopedJoinItems, joinPlayer: joinPlayer, adminProjection: session.SupportsAdminQuarantine);
+                visibleItems: visible, joinPlayer: player, adminProjection: session.SupportsAdminQuarantine,
+                largeWorld: session.SupportsLargeWorldBootstrap);
+        }
+
+        private void SendPreparedJoinBootstrap(WorldClientSession session, long baselineTick, byte[] packed,
+            int rawBytes, uint crc32, HashSet<uint> visible)
+        {
+            session.ScopedJoinItems = visible;
             int chunkSize = Math.Max(1024, Math.Min(BubbleWire.MaxChunkBytes, Config.JoinBootstrapChunkBytes));
             int chunkCount = Math.Max(1, (packed.Length + chunkSize - 1) / chunkSize);
 

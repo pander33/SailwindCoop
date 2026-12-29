@@ -1573,8 +1573,10 @@ internal static partial class Program
                 Assert(gate.Receive(12, 7, 2, 7) && !gate.HasPending, "drop reply rejected after ignored snapshot");
                 Assert(gate.Receive(13, 0, 0, 7), "next snapshot rejected");
             });
-            Test("native 1.0.3 mooring resumes only in current scope and preserves follower authority", VerifyNativeMooringThrowFence);
-            Test("installed 1.0.3 deferred mooring is guarded at the actual native call", VerifyNativeMooringThrowWiring);
+            Test("native mooring resumes only in current scope and preserves follower authority", VerifyNativeMooringThrowFence);
+            Test("installed verified deferred mooring is guarded at the actual native call", VerifyNativeMooringThrowWiring);
+            Test("cursor mooring guards a real held endpoint without borrowing the entire mouse input", VerifyCursorMooring);
+            Test("native mooring hook failures block co-op only when a raw spring write cannot be intercepted", VerifyNativeMooringGuardInstall);
             Test("native 1.0.3 mooring restores a canceled hold without replacing a newer holder or spring", VerifyNativeMooringRecovery);
             Test("mooring dock wait cannot acknowledge or erase latest local intent", () => {
                 var pending = new PendingMooringState<string>(); string applied = null;

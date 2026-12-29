@@ -422,6 +422,67 @@ namespace SailwindCoop.WorldServer
         public GenerationManifest WriteCheckpoint(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts) =>
             WriteCheckpointCore(snapshot, receipts, verifyEmbeddedStop: false);
 
+        // Periodic saves may fail soft only when a still-valid literal primary proves
+        // that no new recovery cut was published. An unknown rename is a storage fault.
+        internal GenerationManifest WritePeriodicCheckpoint(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts,
+            out Exception recoverableFailure)
+        {
+            lock (_filesGate)
+            {
+                recoverableFailure = null;
+                long beforeGeneration = CurrentGeneration;
+                byte[] before;
+                try { before = ReadCurrentPointerOrMissing(); }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is InvalidDataException)
+                {
+                    throw LatchPointerUncertainty(new GenerationManifest { LastOperationId = snapshot.LastOperationId }, e);
+                }
+                // The normal caller has just captured a healthy, committed WAL cut. A successful
+                // intervening save transfers cleanup back to regular retention.
+                if (_unpublishedPeriodic != null && _unpublishedPeriodic.Baseline != beforeGeneration)
+                    _unpublishedPeriodic = null;
+                if (_unpublishedPeriodic != null)
+                {
+                    if (!SamePointerBytes(_unpublishedPeriodic.Primary, before) || !CanRetryPeriodicCheckpoint(before, beforeGeneration, snapshot))
+                        throw LatchPointerUncertainty(new GenerationManifest { LastOperationId = snapshot.LastOperationId },
+                            new IOException("The original recovery cut no longer verifies."));
+                    if (!_unpublishedPeriodic.TryDiscard(this))
+                    {
+                        recoverableFailure = new IOException("Unpublished generation " + _unpublishedPeriodic.Generation +
+                            " is locked, changed or referenced. Keeping it intact. Automatic retries recheck it; an explicit save can advance the checkpoint.");
+                        return null;
+                    }
+                    _unpublishedPeriodic = null;
+                }
+                var attempt = new PeriodicGeneration(beforeGeneration, before);
+                try { return WriteCheckpointLocked(snapshot, receipts, verifyEmbeddedStop: false, attempt: attempt, periodicBefore: before); }
+                catch (Exception e) when ((e is IOException || e is UnauthorizedAccessException) &&
+                    !(e is CheckpointPublicationUncertainException) && !(e is WalRecoveryRequiredException))
+                {
+                    if (!CanRetryPeriodicCheckpoint(before, beforeGeneration, snapshot))
+                        throw LatchPointerUncertainty(new GenerationManifest { LastOperationId = snapshot.LastOperationId }, e);
+                    if (attempt.Generation > 0) { attempt.Seal(); _unpublishedPeriodic = attempt; }
+                    recoverableFailure = e;
+                    return null;
+                }
+            }
+        }
+
+        private bool CanRetryPeriodicCheckpoint(byte[] before, long generation, WorldDatabase snapshot)
+        {
+            if (before == null || generation <= 0 || CurrentGeneration != generation || !CurrentPointerStillMatches(before) ||
+                !TryLoadActivatedCurrentReadOnly(_worldDir, out var saved, out _, out var manifest) ||
+                manifest.Generation != generation || saved.WorldId != snapshot.WorldId ||
+                saved.WorldEpoch != snapshot.WorldEpoch || saved.LastOperationId > snapshot.LastOperationId) return false;
+            try
+            {
+                ReadCheckpointTemplate(_worldDir, manifest, out _);
+                return CatalogFilesMatch(_worldDir, PinnedCatalogFiles(saved)) && CurrentPointerStillMatches(before);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException)
+            { return false; }
+        }
+
         internal GenerationManifest WriteEmbeddedMenuStopCheckpoint(WorldDatabase snapshot,
             IReadOnlyList<OperationReceiptRecord> receipts) =>
             WriteCheckpointCore(snapshot, receipts, verifyEmbeddedStop: true);
@@ -433,8 +494,9 @@ namespace SailwindCoop.WorldServer
         }
 
         private GenerationManifest WriteCheckpointLocked(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts,
-            bool verifyEmbeddedStop)
+            bool verifyEmbeddedStop, PeriodicGeneration attempt = null, byte[] periodicBefore = null)
         {
+            bool periodic = attempt != null;
             if (_disposed) throw new ObjectDisposedException(nameof(CheckpointWriter));
             if (_catalogPublicationFailure != null) throw _catalogPublicationFailure;
             if (verifyEmbeddedStop && (_lockStream == null || _soloGenesis != null))
@@ -478,19 +540,23 @@ namespace SailwindCoop.WorldServer
             // a generation that the same packed-sidecar reader would reject.
             if (!HasSidecarRoom(snapshot, 0)) throw new InvalidDataException("Invalid checkpoint sidecar count.");
             RequireUniqueStarterProjectionNames(snapshot.Sidecars.Keys);
-            Directory.CreateDirectory(genDir);
+            if (periodic) attempt.Claim(_generationsDir, gen); else Directory.CreateDirectory(genDir);
             Directory.CreateDirectory(sidecarDir);
+            void WriteEntry(string path, byte[] bytes)
+            {
+                if (periodic) attempt.Write(path, bytes); else WriteCheckpointEntry(path, bytes);
+            }
 
-            WriteCheckpointEntry(Path.Combine(genDir, "world-state.bin"), worldBytes);
-            WriteCheckpointEntry(Path.Combine(genDir, "profiles.bin"), profilesBytes);
-            WriteCheckpointEntry(Path.Combine(genDir, "markets.bin"), marketsBytes);
+            WriteEntry(Path.Combine(genDir, "world-state.bin"), worldBytes);
+            WriteEntry(Path.Combine(genDir, "profiles.bin"), profilesBytes);
+            WriteEntry(Path.Combine(genDir, "markets.bin"), marketsBytes);
 
             byte[] sidecarsBytes = SerializeSidecars(snapshot.Sidecars);
-            WriteCheckpointEntry(Path.Combine(sidecarDir, "sidecars.pack"), sidecarsBytes);
+            WriteEntry(Path.Combine(sidecarDir, "sidecars.pack"), sidecarsBytes);
             foreach (var kv in snapshot.Sidecars)
             {
                 string safeName = SanitizeFileName(kv.Key) + ".bin";
-                WriteCheckpointEntry(Path.Combine(sidecarDir, safeName), kv.Value ?? Array.Empty<byte>());
+                WriteEntry(Path.Combine(sidecarDir, safeName), kv.Value ?? Array.Empty<byte>());
             }
 
             var manifest = new GenerationManifest
@@ -511,7 +577,7 @@ namespace SailwindCoop.WorldServer
             string json = manifest.ToJson();
             byte[] jsonBytes = Encoding.UTF8.GetBytes(json);
             string candidatePath = Path.Combine(genDir, "manifest.json");
-            WriteCheckpointEntry(candidatePath, jsonBytes);
+            WriteEntry(candidatePath, jsonBytes);
 
             BeforeStagedVerificationForTest?.Invoke(genDir);
             long verifyStart = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -589,9 +655,10 @@ namespace SailwindCoop.WorldServer
                 if (_soloGenesis != null)
                     AtomicSaveFile.WriteNew(_currentManifestPath, s => s.Write(jsonBytes, 0, jsonBytes.Length),
                         () => RequireSoloGenesisMutation(snapshot));
-                else if (requiresCatalogCut || verifyEmbeddedStop || _soloContinue != null)
+                else if (requiresCatalogCut || verifyEmbeddedStop || _soloContinue != null || periodic)
                     PublishVerifiedCurrentPointer(manifest, jsonBytes, !primaryWasGood, requiresCatalogCut,
-                        verifyEmbeddedStop, stoppedBefore, _soloContinue != null ? () => VerifySoloWriterProofForStartup(snapshot) : (Action)null);
+                        verifyEmbeddedStop, periodic ? periodicBefore : stoppedBefore,
+                        _soloContinue != null ? () => VerifySoloWriterProofForStartup(snapshot) : (Action)null, periodic);
                 else
                     AtomicSaveFile.Write(_currentManifestPath, s => s.Write(jsonBytes, 0, jsonBytes.Length),
                         preserveBackup: !primaryWasGood);
@@ -627,7 +694,7 @@ namespace SailwindCoop.WorldServer
             _catalogPublicationFailure ??= new CheckpointPublicationUncertainException(manifest, cause);
 
         private void PublishVerifiedCurrentPointer(GenerationManifest manifest, byte[] bytes, bool preserveBackup,
-            bool catalog, bool verifyEmbeddedStop, byte[] stoppedBefore, Action beforeCommit = null)
+            bool catalog, bool verifyEmbeddedStop, byte[] stoppedBefore, Action beforeCommit = null, bool periodic = false)
         {
             // The common staged file is flushed before the single rename
             // boundary. A stopped Embedded world cannot retry an unknown rename,
@@ -635,13 +702,14 @@ namespace SailwindCoop.WorldServer
             AtomicSaveFile.WriteStaged(_currentManifestPath, s => s.Write(bytes, 0, bytes.Length), staged =>
             {
                 beforeCommit?.Invoke();
-                byte[] original = verifyEmbeddedStop ? stoppedBefore : ReadCurrentPointerOrMissing();
-                if (verifyEmbeddedStop && !CurrentPointerStillMatches(original))
-                    throw LatchPointerUncertainty(manifest, new IOException("The hosted current pointer changed before publication."));
+                bool guardOriginal = verifyEmbeddedStop || periodic;
+                byte[] original = guardOriginal ? stoppedBefore : ReadCurrentPointerOrMissing();
+                if (guardOriginal && !CurrentPointerStillMatches(original))
+                    throw LatchPointerUncertainty(manifest, new IOException("The current pointer changed before publication."));
                 beforeCommit?.Invoke();
                 try
                 {
-                    if (verifyEmbeddedStop)
+                    if (guardOriginal)
                         AtomicSaveFile.CommitUnchanged(staged, _currentManifestPath, preserveBackup, replaceExisting: original != null,
                             () => { beforeCommit?.Invoke(); return CurrentPointerStillMatches(original); });
                     else
@@ -662,8 +730,8 @@ namespace SailwindCoop.WorldServer
                         // sync after publication and before rotating fallback.
                         SyncStorageDirectory(_worldDir);
                     }
-                    if (verifyEmbeddedStop && !CurrentPointerStillMatches(bytes))
-                        throw new IOException("The published hosted current pointer did not read back exactly.");
+                    if (guardOriginal && !CurrentPointerStillMatches(bytes))
+                        throw new IOException("The published current pointer did not read back exactly.");
                 }
                 catch (Exception ex)
                 {
@@ -982,6 +1050,10 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
+        // Transfer/restore bounds, not a limit on the ordinary world's current checkpoint.
+        internal const int MaxOfflineComponentBytes = 128 * 1024 * 1024;
+        internal const int MaxOfflineManifestBytes = 64 * 1024;
+
         internal static bool TryLoadCurrentValidReadOnly(
             string worldDir, out WorldDatabase db, out List<OperationReceiptRecord> receipts, out GenerationManifest manifest) =>
             TryLoadLiteralCurrentReadOnly(worldDir, out db, out receipts, out manifest, enforceOfflineBounds: true);
@@ -1073,7 +1145,7 @@ namespace SailwindCoop.WorldServer
                 bool parsedPrimary = true;
                 manifest = allowPointerBackup
                     ? ReadManifestShared(pointerPath, out parsedPrimary)
-                    : GenerationManifest.FromJson(Encoding.UTF8.GetString(ReadAllBytesShared(pointerPath, maximumBytes: 64 * 1024)));
+                    : GenerationManifest.FromJson(Encoding.UTF8.GetString(ReadAllBytesShared(pointerPath, maximumBytes: MaxOfflineManifestBytes)));
                 if (manifest == null || manifest.Generation <= 0) return false;
                 string genDir = Path.Combine(worldDir, "generations", manifest.Generation.ToString("D6", CultureInfo.InvariantCulture));
                 string worldPath = Path.Combine(genDir, "world-state.bin");
@@ -1083,7 +1155,7 @@ namespace SailwindCoop.WorldServer
                     return false;
 
                 bool boundedRead = !allowPointerBackup && enforceOfflineBounds;
-                int perFileLimit = boundedRead ? 128 * 1024 * 1024 : int.MaxValue;
+                int perFileLimit = boundedRead ? MaxOfflineComponentBytes : int.MaxValue;
                 if ((boundedRead || requireRegularPaths) && ((File.GetAttributes(Path.GetDirectoryName(genDir)) |
                     File.GetAttributes(genDir)) & FileAttributes.ReparsePoint) != 0)
                     return false;
@@ -1234,7 +1306,7 @@ namespace SailwindCoop.WorldServer
             string genDir = Path.Combine(root, manifest.Generation.ToString("D6", CultureInfo.InvariantCulture));
             if (((File.GetAttributes(root) | File.GetAttributes(genDir)) & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidDataException("Cannot verify sidecars in a linked checkpoint.");
-            return ReadVerifiedSidecars(genDir, manifest, 128 * 1024 * 1024) ??
+            return ReadVerifiedSidecars(genDir, manifest, MaxOfflineComponentBytes) ??
                 throw new InvalidDataException("Missing pinned checkpoint sidecars.");
         }
 
