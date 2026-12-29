@@ -177,6 +177,18 @@ namespace SailwindCoop.RuntimeSmoke
                     calls.Any(i => i.Offset < budget.Offset && ((MethodReference)i.Operand).Name == "ResetPoolSlot") &&
                     hook.Body.Instructions.Any(i => i.Offset < budget.Offset && i.OpCode.Code == Mono.Cecil.Cil.Code.Ret),
                     "a free or damaged slot must be handled without throttling; only global owner scans wait");
+                // Read the cooldown value from the actual successful-reclaim block: removing the
+                // assignment must make the second request at the same timestamp fail this test.
+                var reclaim = calls.Single(i => i.Offset > budget.Offset && ((MethodReference)i.Operand).Name == "ResetPoolSlot");
+                var returnedSlot = hook.Body.Instructions.SkipWhile(i => i != reclaim)
+                    .TakeWhile(i => i.OpCode.FlowControl == Mono.Cecil.Cil.FlowControl.Next || i.OpCode.FlowControl == Mono.Cecil.Cil.FlowControl.Call).ToArray();
+                var reset = returnedSlot.SingleOrDefault(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stsfld &&
+                    i.Operand is FieldReference field && field.Name == "_winchOwnersAt");
+                assert(reset != null && returnedSlot.Any(i => i.Offset < reset.Offset && i.OpCode.Code == Mono.Cecil.Cil.Code.Stind_Ref) &&
+                    reset.Previous.Operand is float, "successful orphan recovery must release the scan budget when returning the slot");
+                at = (float)reset.Previous.Operand;
+                assert(AmbientSoundGuardMath.MayInspectWinchOwners(11, 0.35f, ref pool, ref at),
+                    "a second orphaned slot must be recoverable immediately after the first");
             });
 
             test("Ambient sound guards are wired across WindSoundPatches, CoopBehaviour, EnvironmentSync, and boat clones", () =>
