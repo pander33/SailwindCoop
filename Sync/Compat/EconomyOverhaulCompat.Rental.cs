@@ -23,6 +23,12 @@ namespace SailwindCoop.Sync
         private static void RegisterReleasedRentalGuards(Version version, Action<string, string> bind)
         {
             if (version == null || version < new Version(1, 2, 4)) return;
+            // Rentals.Loaded clears EO's transient home cache, then reads Current. With a copied
+            // solo lease it would otherwise mark the private hull owned or erase the solo lease
+            // if that ship did not load. Hide the private model instead of clearing it: every
+            // reader uses the same getter, Loaded can still discard its scene references, and
+            // returning to true solo automatically exposes the untouched native model.
+            bind("get_Current", nameof(GuardNativeRentalChange));
             foreach (string action in new[] { "Rent", "Return" })
                 bind(action, nameof(GuardNativeRentalAction));
             foreach (string ending in new[] { "ForcedEnd", "Bankruptcy", "Sank", "SinkAndCharge", "TakenByLender", "EndForUninstall" })

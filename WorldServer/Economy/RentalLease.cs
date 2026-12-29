@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using SailwindCoop.Net;
+using SailwindCoop.Sync;
 using UnityEngine;
 
 namespace SailwindCoop.WorldServer
@@ -34,17 +35,44 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        // The existing 176-byte format has a profile byte, so receipts, sidecars and WAL
+        // envelopes need no shape change. Never interpret a V1 price as a modern one.
+        internal byte DurableProfile =>
+            GameDigest == CargoPriceGridProvider.GameAssemblyDigest && EconomyDigest == CargoPriceGridProvider.ReleasedEoDigest ? (byte)1 :
+            GameDigest == SailwindBuildProfile.Assembly107 && EconomyDigest == CargoPriceGridProvider.ReleasedEoDigest ? (byte)2 :
+            GameDigest == SailwindBuildProfile.Assembly107 && EconomyDigest == ModCatalog.EconomyOverhaul133Digest ? (byte)3 : (byte)0;
+
+        // Frozen native sale-sign price in gold, not a local wallet amount. Eight active
+        // PurchasableBoat sellers in Sailwind 1.0.7 Steam 27660374 level24; no house or
+        // reserved scene 252. World overrides or shuffled signs require their own source.
+        internal static int ReferencePrice107(int scene)
+        {
+            switch (scene)
+            {
+                case 10: return 42;
+                case 20: return 75;
+                case 30: return 260;
+                case 40: return 50;
+                case 50: return 110;
+                case 70: return 333;
+                case 80: return 88;
+                case 90: return 44;
+                default: return 0;
+            }
+        }
+
         internal bool Verified(out WorldDatabase.StarterPierBerth home)
         {
             home = default;
-            if (GameDigest != CargoPriceGridProvider.GameAssemblyDigest ||
+            byte profile = DurableProfile;
+            if (profile == 0 ||
                 SettingsDigest == null || SettingsDigest.Length != 64 || SettingsDigest.Any(c => !Uri.IsHexDigit(c)) ||
                 FxDay < 1 || FxDay > 10000000 || Currency < 0 || Currency > 2 ||
                 !(GoldRate >= 0.00001 && GoldRate <= 10000 && HomeRate >= 0.00001 && HomeRate <= 10000) ||
                 !WorldPortCatalog.TryGetPort(Port, out var port) || port.Region != Currency ||
                 !VesselCatalogService.Default.TryGetVessel(Scene, out var hull) ||
                 hull.IsHouse || !hull.IsPurchasable || hull.Region != Currency ||
-                Price <= 0 || Price != Version1ReferencePrice(Scene)) return false;
+                Price <= 0 || Price != (profile == 1 ? Version1ReferencePrice(Scene) : ReferencePrice107(Scene))) return false;
             var berths = VesselSpawnService.GetPortPierBerths(Port);
             if (Berth < 0 || Berth >= berths.Length) return false;
             home = berths[Berth];
@@ -80,7 +108,7 @@ namespace SailwindCoop.WorldServer
             using (var stream = new MemoryStream())
             using (var w = new BinaryWriter(stream))
             {
-                w.Write((byte)1); w.Write((byte)Change); w.Write(Revision);
+                w.Write(Terms.DurableProfile); w.Write((byte)Change); w.Write(Revision);
                 w.Write(Payer.ToByteArray()); w.Write(Crew.ToByteArray()); w.Write(Vessel.ToByteArray());
                 w.Write(Boat); w.Write(Day); w.Write(Charges);
                 w.Write(Terms.Scene); w.Write(Terms.Port); w.Write(Terms.Berth);
@@ -97,7 +125,8 @@ namespace SailwindCoop.WorldServer
             if (bytes == null || bytes.Length != Size) throw new InvalidDataException("Invalid rental length.");
             using (var r = new BinaryReader(new MemoryStream(bytes, false)))
             {
-                if (r.ReadByte() != 1) throw new InvalidDataException("Unknown rental version.");
+                byte profile = r.ReadByte();
+                if (profile < 1 || profile > 3) throw new InvalidDataException("Unknown rental profile.");
                 var row = new RentalLease
                 {
                     Change = (RentalChange)r.ReadByte(), Revision = r.ReadUInt32(),
@@ -110,10 +139,8 @@ namespace SailwindCoop.WorldServer
                         GoldRate = r.ReadDouble(), HomeRate = r.ReadDouble(),
                         Deposit = r.ReadInt32(), Daily = r.ReadInt32(),
                         SettingsDigest = System.Text.Encoding.ASCII.GetString(r.ReadBytes(64)),
-                        // V1 has no game field: replay under its original surveyed
-                        // rules even when a newer native build is known to the mod.
-                        GameDigest = SailwindBuildProfile.Assembly102,
-                        EconomyDigest = CargoPriceGridProvider.ReleasedEoDigest,
+                        GameDigest = profile == 1 ? SailwindBuildProfile.Assembly102 : SailwindBuildProfile.Assembly107,
+                        EconomyDigest = profile == 3 ? ModCatalog.EconomyOverhaul133Digest : CargoPriceGridProvider.ReleasedEoDigest,
                     }
                 };
                 if (row.Revision == 0 || row.Payer == Guid.Empty || row.Crew == Guid.Empty || row.Vessel == Guid.Empty ||

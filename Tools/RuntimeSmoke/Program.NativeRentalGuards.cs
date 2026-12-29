@@ -31,7 +31,7 @@ internal static partial class Program
             Register(new Version(1, 2, 3, 0));
             Assert(registered.Count == 0, "pre-1.2.4 EO versions must not be patched");
             Register(new Version(1, 2, 4, 0));
-            Assert(registered.Count == 8 &&
+            Assert(registered.Count == 9 && registered["get_Current"] == "GuardNativeRentalChange" &&
                 new[] { "Rent", "Return" }.All(s => registered[s] == "GuardNativeRentalAction") &&
                 new[] { "ForcedEnd", "Bankruptcy", "Sank", "SinkAndCharge", "TakenByLender", "EndForUninstall" }
                     .All(s => registered[s] == "GuardNativeRentalChange"),
@@ -40,8 +40,8 @@ internal static partial class Program
             {
                 registered.Clear();
                 Register(ver);
-                Assert(registered.Count == 8 && registered["Rent"] == "GuardNativeRentalAction" &&
-                    registered["Sank"] == "GuardNativeRentalChange", ver + " must receive the same eight rental mutation guards");
+                Assert(registered.Count == 9 && registered["get_Current"] == "GuardNativeRentalChange" && registered["Rent"] == "GuardNativeRentalAction" &&
+                    registered["Sank"] == "GuardNativeRentalChange", ver + " must guard all eight mutation entries and the solo lease projection");
             }
 
             var coopType = assembly.GetType("SailwindCoop.Runtime.CoopBehaviour", true);
