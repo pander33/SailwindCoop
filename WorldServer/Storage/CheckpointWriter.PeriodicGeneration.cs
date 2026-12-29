@@ -87,6 +87,21 @@ namespace SailwindCoop.WorldServer
                 return string.Equals(IdentityCrypto.ToHex(hash.ComputeHash(input)), expected, StringComparison.Ordinal);
             }
 
+            private bool RecoveryPointersExcludeCandidate(CheckpointWriter writer)
+            {
+                if (!writer.CurrentPointerStillMatches(Primary)) return false;
+                foreach (string pointer in new[] { writer._currentManifestPath, writer._currentManifestPath + ".bak",
+                    writer._previousManifestPath, writer._previousManifestPath + ".bak" })
+                {
+                    try { File.GetAttributes(pointer); }
+                    catch (FileNotFoundException) { continue; }
+                    catch (DirectoryNotFoundException) { continue; }
+                    if (!IsRegularCheckpointEntry(pointer) || !TryReadManifestFile(pointer, out var m) ||
+                        m.Generation == Generation) return false;
+                }
+                return true;
+            }
+
             internal bool TryDiscard(CheckpointWriter writer)
             {
                 if (writer._lockStream?.CanWrite != true) return false;
@@ -94,8 +109,10 @@ namespace SailwindCoop.WorldServer
                 {
                     if (!IsOrdinaryDirectory(writer._generationsDir)) return false;
                     try { File.GetAttributes(_dir); }
-                    catch (FileNotFoundException) { return true; }
-                    catch (DirectoryNotFoundException) { return true; }
+                    // Even an operator-removed directory must not have its number reused
+                    // while a recovery pointer still names that generation.
+                    catch (FileNotFoundException) { return RecoveryPointersExcludeCandidate(writer); }
+                    catch (DirectoryNotFoundException) { return RecoveryPointersExcludeCandidate(writer); }
                     if (!IsOrdinaryDirectory(_dir)) return false;
                     var entries = new List<string>();
                     bool hasSidecars = false;
@@ -107,16 +124,7 @@ namespace SailwindCoop.WorldServer
                         entries.AddRange(Directory.GetFileSystemEntries(path));
                     }
                     if (entries.Count != _digests.Count || !entries.All(OwnedFile)) return false;
-                    if (!writer.CurrentPointerStillMatches(Primary)) return false;
-                    foreach (string pointer in new[] { writer._currentManifestPath, writer._currentManifestPath + ".bak",
-                        writer._previousManifestPath, writer._previousManifestPath + ".bak" })
-                    {
-                        try { File.GetAttributes(pointer); }
-                        catch (FileNotFoundException) { continue; }
-                        catch (DirectoryNotFoundException) { continue; }
-                        if (!IsRegularCheckpointEntry(pointer) || !TryReadManifestFile(pointer, out var m) ||
-                            m.Generation == Generation) return false;
-                    }
+                    if (!RecoveryPointersExcludeCandidate(writer)) return false;
                     // Never recurse, even into a verified tree: newly appeared foreign entries
                     // make the empty-directory removals fail rather than being erased.
                     foreach (string file in entries)

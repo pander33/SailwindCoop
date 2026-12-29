@@ -28,6 +28,8 @@ internal static partial class Program
             () => TestPeriodicRefusesCandidate(root, foreignPointer: false));
         Test("Periodic retry never removes a candidate named by a recovery pointer",
             () => TestPeriodicRefusesCandidate(root, foreignPointer: true));
+        Test("Periodic retry never reuses a missing generation still named by a recovery pointer",
+            () => TestPeriodicRefusesCandidate(root, foreignPointer: true, removeCandidate: true));
         Test("Uncertain periodic publication stops the world for recovery",
             () => TestPeriodicSaveUncertain(root));
         Test("Closing the world waits for the periodic save before releasing its lock",
@@ -262,9 +264,9 @@ internal static partial class Program
             "WAL operations from every failed interval survive in the next verified cut");
     }
 
-    private static void TestPeriodicRefusesCandidate(string root, bool foreignPointer)
+    private static void TestPeriodicRefusesCandidate(string root, bool foreignPointer, bool removeCandidate = false)
     {
-        using var f = new PeriodicSaveWorld(root, "periodic-retry-keep-" + foreignPointer);
+        using var f = new PeriodicSaveWorld(root, "periodic-retry-keep-" + foreignPointer + "-" + removeCandidate);
         string folder = null, witness = null;
         string pointer = Path.Combine(f.Folder, "previous.manifest.bak");
         byte[] oldPointer = File.Exists(pointer) ? File.ReadAllBytes(pointer) : null;
@@ -282,6 +284,7 @@ internal static partial class Program
         f.TickUntil(() => warned, "first failure recorded");
         f.Host.Checkpoints.BeforeStagedVerificationForTest = null;
         f.AtPublication = null;
+        if (removeCandidate) Directory.Delete(folder, recursive: true); // fixture's own failed generation, recovery pointer remains
         int count = Directory.GetDirectories(Path.Combine(f.Folder, "generations")).Length;
         var unchanged = File.ReadAllBytes(witness);
         for (int i = 0; i != 3; ++i)
@@ -289,8 +292,8 @@ internal static partial class Program
             f.Tick(61000);
             Assert(f.Host.Storage.CompletePeriodicCheckpoint() == null && f.Written.Count == 0 &&
                 Directory.GetDirectories(Path.Combine(f.Folder, "generations")).Length == count &&
-                Directory.Exists(folder) && File.ReadAllBytes(witness).SequenceEqual(unchanged),
-                "no growing retry allocation and no mutation of a foreign or referenced generation");
+                Directory.Exists(folder) == !removeCandidate && File.ReadAllBytes(witness).SequenceEqual(unchanged),
+                "no growing retry allocation and no mutation or reuse of a foreign or referenced generation");
         }
         f.Pay();
         if (foreignPointer && oldPointer != null) File.WriteAllBytes(pointer, oldPointer); else File.Delete(witness);
