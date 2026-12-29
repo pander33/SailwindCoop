@@ -37,6 +37,8 @@ namespace SailwindCoop.WorldServer
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             AdminLabFence.RequireOrdinary(source.RequiredDurableFeatures);
+            if ((source.RequiredDurableFeatures & RentalWal.Feature) != 0)
+                throw new InvalidDataException("A solo save cannot preserve server rental contracts, their vessels or payments. Keep the complete WorldPack.");
             if (AdminQuarantineVault.Active(source))
                 throw new InvalidDataException("Restore quarantined items before Save and stop or Solo export. Keep the complete stopped LAB backup.");
         }
