@@ -87,6 +87,51 @@ internal static partial class Program
 
     private static void RunManagedModTests(string workRoot)
     {
+        Test("Managed mod cache preserves stored files when its index is newer or damaged", () =>
+        {
+            foreach (string bad in new[] { "SailwindCoop mod overrides 2\nfuture rows", "SailwindCoop mod overrides 1\nMOD\tHerald\tHerald\nFILE\ttruncated", "SailwindCoop mod overrides 1\nMOD\tHerald\tHerald\n" })
+            {
+                var pack = new ManagedPack(workRoot);
+                pack.UpdateFromServer("A");
+                string index = Path.Combine(pack.Overrides, "index.tsv"), good = File.ReadAllText(index);
+                string[] files = Directory.GetFiles(Path.Combine(pack.Overrides, "files"));
+                Assert(files.Length > 0, "seed stored files");
+                File.WriteAllText(index, bad);
+                pack.Launch("v1");
+                Assert(pack.Start() == 0 && File.ReadAllText(index) == bad && files.All(File.Exists), "keep the unrecognized index and its referenced files");
+                Assert(pack.Get("Herald/Herald.dll") == "v1Herald/Herald.dll", "no change to installed mod");
+                File.WriteAllText(index, good);
+                Assert(pack.Start() == 1 && pack.Has("A"), "an understood index again restores the server version");
+            }
+        });
+        Test("Managed mod cache distinguishes an unreadable index from a missing one", () =>
+        {
+            var pack = new ManagedPack(workRoot);
+            pack.UpdateFromServer("A");
+            string index = Path.Combine(pack.Overrides, "index.tsv");
+            string[] files = Directory.GetFiles(Path.Combine(pack.Overrides, "files"));
+            File.Move(index, index + ".saved");
+            Directory.CreateDirectory(index);
+            pack.Launch("v1");
+            Assert(pack.Start() == 0 && files.Length > 0 && files.All(File.Exists), "do not prune when the index cannot be opened");
+            Directory.Delete(index);
+            File.Move(index + ".saved", index);
+            Assert(pack.Start() == 1 && pack.Has("A"), "original index can restore the retained files");
+        });
+        Test("Managed mod cache cannot publish over a replaced unreadable index", () =>
+        {
+            var pack = new ManagedPack(workRoot);
+            pack.UpdateFromServer("A");
+            Directory.CreateDirectory(pack.Staged);
+            File.WriteAllText(Path.Combine(pack.Staged, "Herald.dll"), "B");
+            string target = Path.Combine(pack.Plugins, "Herald"), index = Path.Combine(pack.Overrides, "index.tsv");
+            var prepared = ManagedModOverrides.Prepare(pack.Overrides, pack.Plugins, target, target, pack.Staged);
+            string bad = "SailwindCoop mod overrides 2\nfuture rows";
+            File.WriteAllText(index, bad);
+            ManagedModOverrides.TryPublish(prepared, null);
+            Assert(File.ReadAllText(index) == bad, "publish must not overwrite an unknown index");
+            Assert(ManagedModOverrides.TryPrepare(pack.Overrides, pack.Plugins, target, target, pack.Staged, null) == null, "cannot prepare against an unknown index");
+        });
         Test("A server's mod version survives the launch of a mod manager that restores its own files", () =>
         {
             var pack = new ManagedPack(workRoot);

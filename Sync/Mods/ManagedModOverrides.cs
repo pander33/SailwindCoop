@@ -161,7 +161,14 @@ namespace SailwindCoop.Sync
         /// </summary>
         internal static int Apply(string root, string pluginsRoot, Action<string> log)
         {
-            List<Group> groups = Read(root);
+            List<Group> groups;
+            try { groups = Read(root); }
+            catch (Exception e) when (e is InvalidDataException || e is IOException || e is UnauthorizedAccessException)
+            {
+                // An index we cannot read is not evidence that the cached files are unused.
+                log?.Invoke(e.Message);
+                return 0;
+            }
             if (groups.Count == 0) { Prune(root, groups); return 0; }
             string plugins = Full(pluginsRoot);
             var kept = new List<Group>();
@@ -235,10 +242,12 @@ namespace SailwindCoop.Sync
         {
             var groups = new List<Group>();
             string index = Path.Combine(root, IndexName);
-            if (!File.Exists(index)) return groups;
-            string[] lines = File.ReadAllLines(index, Encoding.UTF8);
-            // Written by another version of the mod: leave the manager's files alone.
-            if (lines.Length == 0 || lines[0] != Header) return groups;
+            // File.Exists also returns false for access errors, which must not authorize pruning.
+            string[] lines;
+            try { lines = File.ReadAllLines(index, Encoding.UTF8); }
+            catch (FileNotFoundException) { return groups; }
+            catch (DirectoryNotFoundException) { return groups; }
+            if (lines.Length == 0 || lines[0] != Header) throw BadIndex();
             for (int i = 1; i < lines.Length; i++)
             {
                 string[] parts = lines[i].Split('\t');
@@ -247,10 +256,15 @@ namespace SailwindCoop.Sync
                 else if (parts.Length == 4 && parts[0] == "FILE" && groups.Count > 0 && IsHash(parts[2]) && IsHash(parts[3]))
                     groups[groups.Count - 1].Rows.Add(new Row { Path = parts[1], Original = parts[2], Wanted = parts[3] });
                 else if (lines[i].Length > 0)
-                    return new List<Group>();
+                    throw BadIndex();
             }
+            // Publish never emits an empty MOD group. Do not prune a truncated last group.
+            if (groups.Exists(group => group.Rows.Count == 0)) throw BadIndex();
             return groups;
         }
+
+        private static InvalidDataException BadIndex() =>
+            new InvalidDataException("The mod override index is unrecognized or incomplete; its files were left untouched.");
 
         private static void Write(string root, List<Group> groups)
         {
