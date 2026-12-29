@@ -1026,8 +1026,10 @@ namespace SailwindCoop.Sync
                             Vector3 expectedWorldPos = boat.TransformPoint(hullPos);
                             Quaternion expectedWorldRot = boat.rotation * hullRot;
                             bool alreadyInPlace = !wasParked && live.Item.currentActualBoat == boat &&
+                                live.Item.transform.parent == boat && live.Item.currentWalkCol != null &&
                                 (live.Item.transform.position - expectedWorldPos).sqrMagnitude <= 0.0004f &&
-                                Quaternion.Angle(live.Item.transform.rotation, expectedWorldRot) <= 1.0f;
+                                (Quaternion.Angle(live.Item.transform.rotation, expectedWorldRot) <= 1.0f ||
+                                 (IsHanging(live.Item) && HasVerifiedNativeLampHook(live.Item, ReadVanillaLampSocketClaim(live.Item))));
                             if (alreadyInPlace)
                             {
                                 ApplyScalarState(live.Item, dm.Amount, dm.Health, sold: true, dm.Nailed);
@@ -2334,7 +2336,8 @@ namespace SailwindCoop.Sync
             if (item.held != null) return false;
             if (_byItem.TryGetValue(item, out var e) && (e.HolderNetId != 0 || e.InventorySlot >= 0)) return false;
             if (InPersonalInventory(item) || CrateIdOf(item) != 0 || CargoPortOf(item) >= 0) return false;
-            if (ItemComponents.InStove(item) || IsHanging(item)) return false;
+            if (ItemComponents.InStove(item) || IsHanging(item) || HooksHangMoreCompat.IsAttached(item) ||
+                HangingHammocksCompat.IsHung(item)) return false;
             var irb = item.itemRigidbodyC;
             if (irb.attached || irb.inStove || irb.GetCurrentBox() != null || irb.GetCurrentInventorySlot() != null)
                 return false;

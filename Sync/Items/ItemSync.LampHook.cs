@@ -136,6 +136,9 @@ namespace SailwindCoop.Sync
         private static bool IsVanillaLampSocket(ShipItemLampHook hook)
             => hook != null && hook.GetType() == typeof(ShipItemLampHook);
 
+        private static Vector3 NativeHangPosition(ShipItemLampHook hook)
+            => hook.transform.position - hook.transform.forward * 0.128f;
+
         private static ShipItemLampHook ReadVanillaLampSocketClaim(ShipItem item)
         {
             var hangable = item != null ? item.GetComponent<HangableItem>() : null;
@@ -151,8 +154,9 @@ namespace SailwindCoop.Sync
         private static bool HasVerifiedNativeLampHook(ShipItem item, ShipItemLampHook hook)
         {
             if (!IsVanillaLampSocket(hook) || ReadVanillaLampSocketClaim(item) != hook) return false;
-            var hookProxy = hook.GetItemRigidbody();
-            var itemProxy = item.GetItemRigidbody();
+            // GetItemRigidbody dereferences a transform that can still be absent during cold load.
+            var hookProxy = hook.itemRigidbodyC;
+            var itemProxy = item.itemRigidbodyC;
             var body = itemProxy != null ? itemProxy.GetBody() : null;
             if (hookProxy == null || body == null) return false;
             var joints = hookProxy.GetComponents<ConfigurableJoint>();

@@ -62,6 +62,86 @@ internal static class HandoffProductionTests
                 !Calls(bound, "SetPuppet") && !Calls(bound, "SetPositionAndRotation"),
                 "stationary duplicate must never enter the moving-item overlay");
         });
+        test("Brig restart accepts native joint rotation but keeps static wall tolerances and support checks", () =>
+        {
+            float error = (4.48f - 0.128f) - 4.35f;
+            assert(DedicatedItemPolicy.DeckPositionMatches(error * error) &&
+                !DedicatedItemPolicy.WallProxyAligned(error * error, 0.95f) &&
+                DedicatedItemPolicy.WallProxyAligned(error * error, -1f) &&
+                !DedicatedItemPolicy.DeckPositionMatches(0.04f * 0.04f) &&
+                !DedicatedItemPolicy.DeckPositionMatches(float.NaN), "joint and fixed wall tolerances conflated");
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var items = plugin.MainModule.Types.Single(t => t.Name == "ItemSync");
+            MethodDefinition Find(string name) => items.Methods.Single(m => m.Name == name);
+            var bound = Find("MatchesBoundDeckAttachment");
+            var cold = Find("ReconcileColdWakeupDeckItems");
+            var dynamicGate = Find("CanEnterPendingDynamic");
+            assert(Calls(cold, "get_parent") && Calls(cold, "HasVerifiedNativeLampHook") &&
+                Calls(bound, "HasVerifiedNativeLampHook") && Calls(bound, "NativeHangPosition") &&
+                Calls(bound, "MatchesDeckSupport") && Calls(bound, "DeckPositionMatches") &&
+                Calls(bound, "VerifiedHook") && Calls(bound, "MatchesCookSlot") &&
+                Calls(Find("MatchesCookSlot"), "GetCurrentCookTrigger") &&
+                Calls(Find("MatchesDeckSupport"), "MatchesDeckReplica"),
+                "inStove alone must never validate a lamp, stove slot or mod holder");
+            assert(Calls(dynamicGate, "IsHanging") && Calls(dynamicGate, "IsAttached") &&
+                Calls(dynamicGate, "IsHung") && Calls(dynamicGate, "InStove") &&
+                Calls(Find("CanApplyDeckPose"), "CanEnterPendingDynamic") &&
+                Calls(Find("ReleaseHandoverDeckItems"), "ShouldSkipPromotionPhysics"),
+                "an attached item can enter loose capture, pose or velocity playback");
+        });
+        test("cold stove fuel requires matching bootstrap roots and a frozen native child before and after reconcile", () =>
+        {
+            var ledger = new ClientItemLedger();
+            bool Matches(uint id) => DedicatedItemPolicy.ColdDeckBaseline(ledger, 10060, id, 4);
+            ledger.TryAcceptSnapshot(1, 4, 10060, 0, true);
+            ledger.TryAcceptSnapshot(2, 4, 10060, 0, true);
+            assert(Matches(1) && Matches(2) && !Matches(3), "missing cold baseline accepted or valid pair lost");
+            ledger.TryAcceptSnapshot(2, 4, 10061, 0, true);
+            assert(!Matches(2), "stove on another boat accepted");
+            ledger.TryAcceptSnapshot(2, 4, 10060, 1, true);
+            assert(!Matches(2), "contained stove accepted");
+            ledger.TryAcceptSnapshot(2, 4, 10060, 0, false);
+            assert(!Matches(2), "peer snapshot treated as cold baseline");
+            ledger.TryAcceptSnapshot(2, 5, 10060, 0, true);
+            ledger.MarkTombstone(1, 4);
+            assert(!Matches(2) && !Matches(1), "changed or tombstoned endpoint accepted");
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var items = plugin.MainModule.Types.Single(t => t.Name == "ItemSync");
+            MethodDefinition Find(string name) => items.Methods.Single(m => m.Name == name);
+            var fuel = Find("TryMatchDeckFuel");
+            assert(Calls(fuel, "TryGetBoundFuelStove") && Calls(fuel, "get_activeSelf") &&
+                Calls(fuel, "MatchesAppliedDeckState") && Calls(fuel, "MatchesFuelSocket") &&
+                Calls(fuel, "ColdDeckBaseline") && Calls(fuel, "MatchesDeckSupport") &&
+                Calls(Find("ReconcileHandoverDeck"), "TryMatchDeckFuel") &&
+                Calls(Find("HandoverDeckReady"), "TryMatchDeckFuel") &&
+                Calls(Find("HandoverDeckReady"), "MatchesCapturedFuel") &&
+                Calls(Find("MatchesCapturedFuel"), "TryMatchDeckFuel"),
+                "cold or late insertion bypasses binding proof, or a stale proof survives takeover");
+        });
+        test("handover warning identifies the blocked item and reports once after grace", () =>
+            Program.WithRuntimeAssembly(assembly =>
+            {
+                const System.Reflection.BindingFlags Hidden = System.Reflection.BindingFlags.NonPublic;
+                var type = assembly.GetType("SailwindCoop.Sync.VesselHandoverClient", true);
+                var pending = type.GetNestedType("PendingTakeover", Hidden);
+                var report = type.GetMethod("ReportWait", Hidden | System.Reflection.BindingFlags.Static);
+                var blocked = assembly.GetType("SailwindCoop.Sync.ItemSync", true)
+                    .GetMethod("DeckBlocked", Hidden | System.Reflection.BindingFlags.Static);
+                object[] failure = { null, "lamp joint", 1243940405u };
+                assert(!(bool)blocked.Invoke(null, failure) && (string)failure[0] == "item #1243940405 lamp joint",
+                    "lost deck blocker id or reason");
+                var item = Activator.CreateInstance(pending, true);
+                var reported = pending.GetField("Reported");
+                object[] args = { item, "deck-ready " + failure[0] };
+                report.Invoke(null, args);
+                assert(!(bool)reported.GetValue(item), "reported during grace");
+                pending.GetField("WaitElapsed").SetValue(item, 3f);
+                var snapshot = pending.GetField("Snapshot");
+                snapshot.SetValue(item, Activator.CreateInstance(snapshot.FieldType));
+                report.Invoke(null, args);
+                assert((bool)reported.GetValue(item), "did not mark the takeover as reported");
+                report.Invoke(null, args);
+            }));
         test("Bubble producer negotiation gates live adapter suppression and guest loot", () =>
         {
             using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());

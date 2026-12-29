@@ -711,7 +711,7 @@ namespace SailwindCoop.Runtime
                             VesselRelocationRunner.PrepareCachedCargo(body, hull);
                         VesselRelocationRunner.ApplyWater(this, msg.BoatIndex, dmg, plan);
                         Boats?.SnapSlavedVesselImmediate(msg.BoatIndex, msg.RealPos, msg.Rot);
-                        if (deck != null) Items?.ApplyHandoverDeckItems(hull, deck, restoreVelocity: true);
+                        if (deck != null) Items?.ApplyHandoverDeckItems(hull, deck, out _, restoreVelocity: true);
                         VesselRelocationRunner.FinishMooring(this, body, hull, msg.BoatIndex, msg.RealPos,
                             weSimulate && usedPierBerth, ropes, anchorCtrl, targetAnchorSet, targetAnchorLen,
                             weSimulate && usedPierBerth ? VesselRelocationRunner.FindRecoveryPortByIndex(msg.DestinationPortIndex) : null);

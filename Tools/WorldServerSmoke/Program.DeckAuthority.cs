@@ -208,7 +208,42 @@ internal static partial class Program
             !transport.Sent.Any(s => s.Msg is VesselHandoverCommitMsg),
             "stale accepted pose released the deck without a new canonical offer");
         TestAttachedDeckFailover(host);
+        TestHangingLampRestart(host);
         TestBeltWithdrawalUdp(tempRoot);
+    }
+
+    private static void TestHangingLampRestart(WorldServerHost host)
+    {
+        var vessel = host.Database.AddStarterVessel(50, new Vector3(20, 0, 7));
+        ItemRecord Add(uint id, int prefab, float height)
+        {
+            var row = new ItemRecord
+            {
+                ItemId = id, PrefabIndex = prefab, ItemRevision = 4,
+                Placement = ItemPlacementKind.VesselDeck, VesselId = vessel.VesselId,
+                LocalPos = new Vector3(0.04f, height, -10.71f), LocalRot = Quaternion.identity,
+                LastLoosePose = new ItemRecord.LoosePoseClock { SampleTick = 10, Revision = 4, Attached = true }
+            };
+            host.Database.Items.Add(id, row);
+            return row;
+        }
+        var hook = Add(1440374376, 79, 4.48f);
+        var lamp = Add(1243940405, 133, 4.352f);
+        var transfer = new PendingHandover { BoatIndex = vessel.BoatIndex, HandoverId = 90, NewEpoch = 2 };
+        Assert(HandoverCoordinator.SynthesizeFromDatabase(transfer, host.Database).LiveItems.Length == 0,
+            "warm attached lamp entered the loose overlay");
+        foreach (bool nailed in new[] { false, true })
+        {
+            hook.Nailed = nailed;
+            var loaded = new WorldDatabase();
+            loaded.LoadWorldState(host.Database.SerializeWorldState());
+            var deck = host.BuildVesselManifestExternal(vessel).DeckItems.ToDictionary(row => row.ItemId);
+            var overlay = HandoverCoordinator.SynthesizeFromDatabase(transfer, loaded).LiveItems;
+            Assert(deck.Count == 2 && deck[hook.ItemId].Nailed == nailed &&
+                overlay.Length == (nailed ? 1 : 2) && overlay.Any(p => p.ItemId == lamp.ItemId) &&
+                overlay.All(p => p.RepeatsStationaryDeckRow(deck[p.ItemId])),
+                "restarted Brig must keep both endpoints and repeat only non-nailed rows");
+        }
     }
 
     private static void TestAttachedDeckFailover(WorldServerHost host)

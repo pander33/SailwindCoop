@@ -1226,7 +1226,7 @@ namespace SailwindCoop.Sync
             try
             {
                 if (item == null || hook == null) return;
-                item.transform.position = hook.transform.position + hook.transform.forward * -0.128f;
+                item.transform.position = NativeHangPosition(hook);
                 var rot = item.transform.eulerAngles;
                 rot.x = 0f;
                 rot.z = 0f;

@@ -493,6 +493,21 @@ namespace SailwindCoop.Sync
             return ItemSync.Instance?.FindSharedItem(packet.ItemId, packet.ItemPrefab);
         }
 
+        // A dictionary entry alone can survive a destroyed or replaced holder.
+        internal static ShipItemLampHook VerifiedHook(ShipItem item)
+        {
+            if (!Active || item == null) return null;
+            try
+            {
+                var holder = AttachedDictionary()?[item] as Component;
+                if (holder == null || _attachedItem.GetValue(holder, null) as PickupableItem != item) return null;
+                var attachable = item.GetComponent(_attachableType);
+                return attachable != null && ReferenceEquals(_holder.GetValue(attachable, null), holder)
+                    ? holder.GetComponent<ShipItemLampHook>() : null;
+            }
+            catch (Exception error) { PatchGuard.Fail(Report, error); return null; }
+        }
+
         internal static bool IsAttached(PickupableItem item)
         {
             if (!Active || item == null) return false;

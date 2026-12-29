@@ -393,30 +393,35 @@ namespace SailwindCoop.Sync
             var items = ItemSync.Instance;
             bool strict = UsesDeckFence || item.Paid != null;
             bool grace = item.WaitElapsed < MaxItemsWaitSec;
-            bool hullReady = closed && (preservePierPreview || !ShipyardSync.Suspended(boatIndex)) && order == GenerationOrder.Current &&
-                boat != null && (!strict || BoatSync.FindBody(boat) != null) &&
-                (!item.ScopedOffer.HasValue || EnsureStagingHold(boatIndex, boat)) &&
-                (!(strict || grace) || !BoatSync.WaitingForCargo(boat));
-            if (hullReady && strict && item.ReconciledBoat != boat && items != null &&
-                _bubbles != null && _bubbles.TryGetKnownVesselState(boatIndex, out VesselManifestDto manifest) &&
-                manifest.Generation == item.Generation &&
-                items.ReconcileHandoverDeck(boatIndex, boat, manifest.DeckItems, out item.ReconciledDeck))
-                item.ReconciledBoat = boat;
-            if (!hullReady || (strict && item.ReconciledBoat != boat) ||
-                (strict && (items == null ||
-                    !items.HandoverDeckReady(boat, item.Snapshot.LiveItems, item.ReconciledDeck))))
+            // Preserve short-circuit order. Staging and cargo checks can change the scene.
+            string wait = null;
+            if (!closed) wait = "hull shipyard still open";
+            else if (!preservePierPreview && ShipyardSync.Suspended(boatIndex)) wait = "hull shipyard suspended";
+            else if (order != GenerationOrder.Current) wait = "hull generation";
+            else if (boat == null) wait = "hull missing";
+            else if (strict && BoatSync.FindBody(boat) == null) wait = "hull rigidbody";
+            else if (item.ScopedOffer.HasValue && !EnsureStagingHold(boatIndex, boat)) wait = "hull staging hold";
+            else if ((strict || grace) && BoatSync.WaitingForCargo(boat)) wait = "hull cargo unpack";
+            else if (strict)
+            {
+                if (items == null) wait = "reconcile missing ItemSync";
+                else if (item.ReconciledBoat != boat)
+                {
+                    if (_bubbles == null || !_bubbles.TryGetKnownVesselState(boatIndex, out var manifest) || manifest == null)
+                        wait = "reconcile missing manifest";
+                    else if (manifest.Generation != item.Generation) wait = "reconcile manifest generation";
+                    else if (items.ReconcileHandoverDeck(boatIndex, boat, manifest.DeckItems, out item.ReconciledDeck, out var reason))
+                        item.ReconciledBoat = boat;
+                    else wait = "reconcile " + reason;
+                }
+                if (wait == null && !items.HandoverDeckReady(boat, item.Snapshot.LiveItems, item.ReconciledDeck, out var failure))
+                    wait = "deck-ready " + failure;
+            }
+            if (wait != null)
             {
                 if (!strict && !grace)
-                {
                     _pendingTakeovers.RemoveAt(i); // Legacy servers expire rather than renew the proposal.
-                    return;
-                }
-                if (!grace && !item.Reported)
-                {
-                    item.Reported = true;
-                    Plugin.Logger?.LogWarning("[Handover] Still waiting for authoritative hull and deck of boat #" +
-                        boatIndex + "; item simulation remains frozen.");
-                }
+                else ReportWait(item, wait);
                 return;
             }
 
@@ -425,8 +430,11 @@ namespace SailwindCoop.Sync
                 var offer = item.ScopedOffer.Value;
                 Rigidbody body = BoatSync.FindBody(boat);
                 if (body == null || _bubbles == null || !_bubbles.TryGetKnownVesselState(boatIndex, out var current) ||
-                    current.VesselId != offer.Vessel || current.Generation != offer.Generation)
+                    current == null || current.VesselId != offer.Vessel || current.Generation != offer.Generation)
+                {
+                    ReportWait(item, "hull scoped vessel or generation");
                     return;
+                }
                 if (item.StagedScopedBody != body)
                 {
                     if (item.Paid?.HasAppliedBody == true)
@@ -435,17 +443,25 @@ namespace SailwindCoop.Sync
                         item.LostScopedProjection?.Invoke(); // A different Unity body must receive a fresh cut.
                         return;
                     }
-                    if (!ApplyTakeover(item.Snapshot, boat, staged: true, preservePierPreview: preservePierPreview) ||
+                    if (!ApplyTakeover(item.Snapshot, boat, out var failure, staged: true, preservePierPreview: preservePierPreview) ||
                         BoatSync.FindBody(boat) != body || !body.isKinematic)
+                    {
+                        ReportWait(item, failure ?? "hull staging body changed");
                         return;
+                    }
                     item.StagedScopedBody = body;
                 }
                 else if (!body.isKinematic)
                 {
+                    ReportWait(item, "hull lost kinematic hold");
                     return;
                 }
                 var native = SailwindCoop.Runtime.CoopBehaviour.Instance?.Dedicated;
-                if (native != null && !native.NativeLampBoatReadyForGrant(boatIndex)) return;
+                if (native != null && !native.NativeLampBoatReadyForGrant(boatIndex))
+                {
+                    ReportWait(item, "native lamp projection");
+                    return;
+                }
                 if (item.Paid != null)
                 {
                     TickStagedPaidProof(item, boat, body, offer, serverTick);
@@ -456,7 +472,7 @@ namespace SailwindCoop.Sync
                 return;
             }
 
-            if (ApplyTakeover(item.Snapshot, boat))
+            if (ApplyTakeover(item.Snapshot, boat, out var applyFailure))
             {
                 item.CommitSent = true;
                 item.Send(new VesselHandoverCommitMsg
@@ -470,6 +486,15 @@ namespace SailwindCoop.Sync
                 Plugin.Logger?.LogInfo("[Handover] Promotion staged for boat #" + boatIndex +
                     " HandoverId=" + item.Snapshot.HandoverId + " Epoch=" + item.Snapshot.NewEpoch);
             }
+            else ReportWait(item, applyFailure);
+        }
+
+        private static void ReportWait(PendingTakeover item, string reason)
+        {
+            if (item.Reported || item.WaitElapsed < MaxItemsWaitSec) return;
+            item.Reported = true;
+            Plugin.Logger?.LogWarning("[Handover] Still waiting for authoritative hull and deck of boat #" +
+                item.Snapshot.BoatIndex + " (" + reason + "); item simulation remains frozen.");
         }
 
         private bool EnsureStagingHold(ushort index, Transform hull)
@@ -578,9 +603,10 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private bool ApplyTakeover(VesselHandoverSnapshotMsg snap, Transform boat, bool staged = false,
+        private bool ApplyTakeover(VesselHandoverSnapshotMsg snap, Transform boat, out string reason, bool staged = false,
             bool preservePierPreview = false)
         {
+            reason = "hull pose";
             if (staged)
             {
                 if (_boats == null || !_boats.StageScopedHandoverPose(snap.BoatIndex, snap)) return false;
@@ -591,14 +617,15 @@ namespace SailwindCoop.Sync
                 BubbleClientController.ApplyBoatSubsystems(boat, snap.RopeLengths, snap.RudderInput, snap.WheelLocked, snap.Anchor, snap.Damage, staged: staged, live: snap);
             try
             {
-                if (ItemSync.Instance?.ApplyHandoverDeckItems(boat, snap.LiveItems) == false && UsesDeckFence)
+                if (ItemSync.Instance?.ApplyHandoverDeckItems(boat, snap.LiveItems, out reason) == false && UsesDeckFence)
                     return false;
             }
             catch (Exception e)
             {
-                Plugin.Logger?.LogWarning("[Handover] Cannot apply deck poses on boat #" + snap.BoatIndex + ": " + e.Message);
+                reason = "apply deck " + e.Message;
                 return false;
             }
+            reason = null;
             if (!staged)
                 AnchorSync.Instance?.InvalidateHull(snap.BoatIndex);
             BoatDamageSync.Instance?.InvalidateHull(snap.BoatIndex);

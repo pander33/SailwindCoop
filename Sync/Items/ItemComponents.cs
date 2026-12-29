@@ -486,6 +486,13 @@ namespace SailwindCoop.Sync
         private static StoveFuelTrigger NativeFuelTrigger(ShipItemStove stove) => stove == null ? null :
             StoveFuelTriggerRef != null ? StoveFuelTriggerRef(stove) : Read<StoveFuelTrigger>(stove, "fuelTrigger");
 
+        internal static bool MatchesFuelSocket(ShipItemStove stove, Vector3 localPosition)
+        {
+            var trigger = NativeFuelTrigger(stove);
+            return trigger != null && DedicatedItemPolicy.DeckPositionMatches(
+                (trigger.transform.localPosition - localPosition).sqrMagnitude);
+        }
+
         private static StoveFuelTrigger FindFuelTrigger(int id)
         {
             var stove = FindStove(id);

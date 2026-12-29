@@ -72,11 +72,21 @@ namespace SailwindCoop.Sync
             return occupant == null ? BeltRepairAction.BindPointer : BeltRepairAction.Complete;
         }
 
-        // Allow network rounding, but not a nearby parallel plane or a reversed
-        // normal. Absolute quaternion dot accepts equivalent q and -q.
+        // Native joints and cooking slots can impose their own rotation.
+        internal static bool DeckPositionMatches(float distanceSq)
+            => distanceSq >= 0f && distanceSq <= 0.035f * 0.035f;
+
+        // Absolute quaternion dot accepts equivalent q and -q.
         internal static bool WallProxyAligned(float distanceSq, float rotationDot)
-            => distanceSq >= 0f && distanceSq <= 0.035f * 0.035f &&
+            => DeckPositionMatches(distanceSq) &&
                System.Math.Abs(rotationDot) >= 0.999f && System.Math.Abs(rotationDot) <= 1.001f;
+
+        // A cold restore has no ItemStateMsg. A revision copied into a live entry by
+        // deck reconciliation alone cannot establish the original placement.
+        internal static bool ColdDeckBaseline(ClientItemLedger ledger, ushort boat, uint id, uint revision)
+            => boat != 0 && boat != ushort.MaxValue && revision != 0 && ledger != null &&
+               ledger.TryGet(id, out var saved) && saved.IsBaseline && !saved.IsTombstone &&
+               saved.BoatIndex == boat && saved.ParentItemId == 0 && saved.Revision == revision;
 
         internal static bool WallContactMatches(float distanceSq, float normalDot)
             => distanceSq >= 0f && distanceSq <= 0.035f * 0.035f &&
