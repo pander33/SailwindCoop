@@ -249,7 +249,10 @@ namespace SailwindCoop.Sync
             if (!manifest.IsDynamicClone)
             {
                 DynamicBoatCloneManager.OnVanillaVesselRegistered(manifest.BoatIndex);
-                DynamicBoatCloneManager.ApplyManifestToVanillaVesselIfLoaded(manifest);
+                if (GameState.playing && !GameState.currentlyLoading)
+                    DynamicBoatCloneManager.ApplyManifestToVanillaVesselIfLoaded(manifest);
+                else
+                    BoatGenerationBook.Session.Set(manifest.BoatIndex, Math.Max(1u, manifest.Generation));
             }
             else if (instantiateNow &&
                 manifest.PrefabIndex > 0 &&

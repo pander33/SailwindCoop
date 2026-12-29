@@ -948,52 +948,55 @@ namespace SailwindCoop.Sync
         {
             if (manifest == null || manifest.BoatIndex == 0 || manifest.IsDynamicClone)
                 return;
-            if (ShipyardSync.Suspended(manifest.BoatIndex))
-                return;
             uint targetGen = Math.Max(1u, manifest.Generation);
-            if (SaveLoadManager.instance != null && GameState.playing && !GameState.currentlyLoading)
+            if (GameState.playing && !GameState.currentlyLoading)
             {
-                SaveableObject so = RegisteredObject(manifest.BoatIndex);
-                bool wasHidden = UnhideStoredVanillaVessel(manifest.BoatIndex, so);
-                bool needsApply = wasHidden ||
-                    BoatGenerationBook.Session.Get(manifest.BoatIndex) != targetGen ||
-                    (so != null && !so.extraSetting);
-                if (needsApply && so != null)
+                if (ShipyardSync.Suspended(manifest.BoatIndex))
+                    return;
+                if (SaveLoadManager.instance != null)
                 {
-                    PurchasableBoat pb = so.GetComponent<PurchasableBoat>();
-                    if (pb == null || !pb.isHouse)
+                    SaveableObject so = RegisteredObject(manifest.BoatIndex);
+                    bool wasHidden = UnhideStoredVanillaVessel(manifest.BoatIndex, so);
+                    bool needsApply = wasHidden ||
+                        BoatGenerationBook.Session.Get(manifest.BoatIndex) != targetGen ||
+                        (so != null && !so.extraSetting);
+                    if (needsApply && so != null)
                     {
-                        ApplyVesselAppearanceAndDamage(
-                            so,
-                            manifest.BoatIndex,
-                            targetGen,
-                            manifest.PartLayout,
-                            manifest.HullColors,
-                            manifest.HasCustomRig,
-                            manifest.Sails,
-                            manifest.ModRig,
-                            manifest.Damage != null ? manifest.Damage.WaterLevel : 0f,
-                            manifest.Damage != null ? manifest.Damage.HullDamage : 0f,
-                            manifest.Damage != null ? manifest.Damage.Oakum : 1f,
-                            manifest.Rot,
-                            hasDamage: manifest.Damage != null,
-                            resetUnspecifiedToDefault: false,
-                            hidePurchaseUi: true,
-                            purchasable: pb,
-                            forceRebuild: true);
-                        bool anchorSet = manifest.Anchor != null && manifest.Anchor.Set;
-                        ApplyVesselPoseAndAnchor(so, manifest.RealPos, manifest.Rot, resetAnchorTransform: !anchorSet);
-                        if (manifest.Anchor != null)
+                        PurchasableBoat pb = so.GetComponent<PurchasableBoat>();
+                        if (pb == null || !pb.isHouse)
                         {
-                            RopeControllerAnchor anchorCtrl = so.GetComponentInChildren<RopeControllerAnchor>(true);
-                            Anchor anc = anchorCtrl != null && anchorCtrl.joint != null
-                                ? anchorCtrl.joint.GetComponent<Anchor>()
-                                : (so.anchor != null ? so.anchor.GetComponent<Anchor>() : so.GetComponentInChildren<Anchor>(true));
-                            AnchorSync.ApplyAuthoritativeAnchorState(so.transform, anc, anchorCtrl, anchorSet, manifest.Anchor.CurrentLength, snapshot: manifest.Anchor);
+                            ApplyVesselAppearanceAndDamage(
+                                so,
+                                manifest.BoatIndex,
+                                targetGen,
+                                manifest.PartLayout,
+                                manifest.HullColors,
+                                manifest.HasCustomRig,
+                                manifest.Sails,
+                                manifest.ModRig,
+                                manifest.Damage != null ? manifest.Damage.WaterLevel : 0f,
+                                manifest.Damage != null ? manifest.Damage.HullDamage : 0f,
+                                manifest.Damage != null ? manifest.Damage.Oakum : 1f,
+                                manifest.Rot,
+                                hasDamage: manifest.Damage != null,
+                                resetUnspecifiedToDefault: false,
+                                hidePurchaseUi: true,
+                                purchasable: pb,
+                                forceRebuild: true);
+                            bool anchorSet = manifest.Anchor != null && manifest.Anchor.Set;
+                            ApplyVesselPoseAndAnchor(so, manifest.RealPos, manifest.Rot, resetAnchorTransform: !anchorSet);
+                            if (manifest.Anchor != null)
+                            {
+                                RopeControllerAnchor anchorCtrl = so.GetComponentInChildren<RopeControllerAnchor>(true);
+                                Anchor anc = anchorCtrl != null && anchorCtrl.joint != null
+                                    ? anchorCtrl.joint.GetComponent<Anchor>()
+                                    : (so.anchor != null ? so.anchor.GetComponent<Anchor>() : so.GetComponentInChildren<Anchor>(true));
+                                AnchorSync.ApplyAuthoritativeAnchorState(so.transform, anc, anchorCtrl, anchorSet, manifest.Anchor.CurrentLength, snapshot: manifest.Anchor);
+                            }
+                            if (wasHidden) BoatLocator.ForceRescan();
+                            BubbleClientController.ApplyManifestReefState(BoatLocator.FindByIndex(manifest.BoatIndex), manifest);
+                            return;
                         }
-                        if (wasHidden) BoatLocator.ForceRescan();
-                        BubbleClientController.ApplyManifestReefState(BoatLocator.FindByIndex(manifest.BoatIndex), manifest);
-                        return;
                     }
                 }
             }
