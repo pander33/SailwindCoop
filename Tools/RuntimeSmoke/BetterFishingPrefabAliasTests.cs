@@ -219,6 +219,15 @@ internal static partial class Program
         Assert(gameMod.MainModule.Mvid == new Guid("1158c116-ff6f-4aeb-9ac4-af57afcecc8f"), "the pin is for a different native module");
         Assert(BetterFishingShopMeshContract.IsReleasedBuild(BetterFishingPrefabAliases.Version172, gameMod.MainModule.Mvid, path),
             "IsReleasedBuild must accept the official Better Fishing 1.7.2 DLL");
+        var serializer = gameMod.MainModule.GetType("BetterFishing.LurePatches").NestedTypes.Single(t => t.Name == "SaveablePrefabPatches");
+        bool FieldAccess(string method, Mono.Cecil.Cil.Code instruction) =>
+            serializer.Methods.Single(x => x.Name == method).Body.Instructions.Any(i => i.OpCode.Code == instruction &&
+                i.Operand is FieldReference f && f.FullName == "System.Single SavePrefabData::extraValue0");
+        var lureCtor = gameMod.MainModule.GetType("BetterFishing.Lure").Methods.Single(m => m.Name == ".cctor");
+        var ids = lureCtor.Body.Instructions.Where(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Newobj &&
+                i.Operand is MethodReference m && m.DeclaringType.Name == "Lure").Select(i => (float)i.Previous.Operand).ToArray();
+        Assert(FieldAccess("SaveLure", Mono.Cecil.Cil.Code.Stfld) && FieldAccess("LoadLure", Mono.Cecil.Cil.Code.Ldfld) &&
+            ids.SequenceEqual(new[] { 1f, 2f, 3f }), "native fitted-lure save representation differs");
         var items = gameMod.MainModule.Types.Single(t => t.FullName == "BetterFishing.Items");
         Assert(!items.Methods.Any(m=>m.Name==".cctor")&&BetterFishingAssetReadiness.Names.All(name=>items.Fields.Any(f=>f.Name=="<"+name+">k__BackingField"&&f.IsStatic&&f.FieldType.FullName=="UnityEngine.GameObject")),
             "verified stock readiness reads only cctor-free direct asset backing fields");
