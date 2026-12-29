@@ -168,8 +168,12 @@ namespace SailwindCoop.Sync
 
                 // Native NPCs are collision obstacles but are not player-owned/leased hulls.
                 // Kinematic NPCs may still collide. Exclude inactive or collision-disabled bodies.
-                if (isLeader && anyUnmoored && NpcBoatLocator.TryNetworkBoats(out var npcBoats))
+                if (isLeader && anyUnmoored)
                 {
+                    // A scene-serialized empty fleet is valid. An unavailable registry is not
+                    // evidence that other vessels have disappeared; keep the conservative cap.
+                    if (!NpcBoatLocator.TryNetworkBoats(out var npcBoats))
+                        throw new InvalidOperationException("Native NPC boat registry is not available");
                     for (int n = 0; n < npcBoats.Length; n++)
                     {
                         var npc = NpcBoatLocator.At(npcBoats, n);

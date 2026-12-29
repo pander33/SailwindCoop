@@ -261,6 +261,29 @@ internal static partial class Program
         Assert(Calls(sample,"NpcBoatLocator","TryNetworkBoats") && Calls(sample,"Rigidbody","get_detectCollisions") &&
             Uses(sample,"_lastValidCap") && Uses(sample,"_sampleFaulted"),
             "native NPC obstacles and previous successful cap must reach actual hazard path");
+        // Native 1.0.7 treats zero slots as a legitimate fleet and assumes a non-null
+        // serialized array for both loading and saving. An unavailable registry is not empty.
+        using (var game=AssemblyDefinition.ReadAssembly(GameAssemblyPath()))
+        {
+            var save=game.MainModule.Types.Single(t=>t.Name=="SaveLoadManager");
+            var fleet=save.Fields.Single(f=>f.Name=="npcBoats");
+            Assert(fleet.FieldType is ArrayType array && array.ElementType.Name=="NPCBoatController" &&
+                fleet.CustomAttributes.Any(a=>a.AttributeType.Name=="SerializeField"),
+                "native NPC catalogue must retain its scene-serialized array, including zero slots");
+            var methods=save.Methods.Concat(save.NestedTypes.SelectMany(t=>t.Methods)).Where(m=>m.HasBody);
+            bool ReadsFleetLength(MethodDefinition m)=>m.Body.Instructions.Any(i=>i.Operand is FieldReference f &&
+                f.Name=="npcBoats" && i.Next.OpCode==OpCodes.Ldlen);
+            Assert(methods.Any(m=>m.Name=="LoadGame" && ReadsFleetLength(m)) &&
+                methods.Any(m=>m.DeclaringType.Name.Contains("DoSaveGame") && ReadsFleetLength(m)),
+                "native load/save both expect a known array; zero-length is distinct from null");
+        }
+        var registryLookup=sample.Body.Instructions.Single(i=>i.Operand is MethodReference r &&
+            r.DeclaringType.Name=="NpcBoatLocator" && r.Name=="TryNetworkBoats");
+        var availabilityBranch=registryLookup.Next;
+        Assert((availabilityBranch.OpCode==OpCodes.Brtrue || availabilityBranch.OpCode==OpCodes.Brtrue_S) &&
+            availabilityBranch.Operand is Instruction knownRegistry &&
+            sample.Body.Instructions.SkipWhile(i=>i!=availabilityBranch.Next).TakeWhile(i=>i!=knownRegistry).Any(i=>i.OpCode==OpCodes.Throw),
+            "unavailable NPC registry must take the conservative sample-fault path; true/empty proceeds normally");
         Assert(sample.Body.ExceptionHandlers.Count >= 2 && Uses(M("SleepHazardMonitor","get_ProximityCapRate"),"_sampleFaulted"),
             "grounding alarm fault must not overwrite a successful sample; hazard failure stops acceleration");
         WithRuntimeAssembly(asm => {
