@@ -373,6 +373,8 @@ internal static class ItemReliabilityTests
         });
         test("production T11 snapshot binding membership commit preflight and disconnect paths are wired", VerifyProductionPaths);
         test("production hatchet waits for authoritative consumption and rejects duplicate conversion sources", VerifyHatchetPath);
+        Program.RunRadRefinementsTests();
+        test("native hatchet publishes no firewood if a hook fails before source consumption", VerifyInterruptedHatchet);
         test("crate mutations wait for item and crate bodies on both network paths", VerifyCrateReadiness);
         test("compiled cargo hooks use the actual native debit and a separate rejection notice", VerifyPaidCartHooks);
         test("superseded crate request can acknowledge a newer host state to its original guest", VerifyCancelledCrateRequest);
@@ -486,6 +488,31 @@ internal static class ItemReliabilityTests
         instruction.Operand is MethodReference called && called.Name == name);
     private static IEnumerable<MethodDefinition> Methods(TypeDefinition type)
         => type.Methods.Concat(type.NestedTypes.SelectMany(Methods));
+    private static void VerifyInterruptedHatchet()
+    {
+        // Exercise the same settlement decision the production ChopItem finalizer uses. The
+        // new output not yet registered to a save is just as much a prediction as the first.
+        using (var plugin = AssemblyDefinition.ReadAssembly(PluginPath()))
+        {
+            var capture = plugin.MainModule.GetType("SailwindCoop.Sync.ItemOperationCapture");
+            var scope = capture.NestedTypes.Single(t => t.Name == "Scope");
+            var patch = plugin.MainModule.GetType("SailwindCoop.Sync.ItemOperationPatches");
+            Assert(patch.Methods.Any(m => m.Name == "CaptureNativeChopCreations") &&
+                Calls(Method(capture, "Consume"), "AllAddressable") && Calls(Method(scope, "Dispose"), "CanPublish") && Calls(Method(scope, "Dispose"), "SendOperation"),
+                "native ChopItem still publishes partial logs without its consumed source");
+        }
+        var batch = new NativeChopBatch<string>();
+        var removed = new List<string>();
+        batch.Track("registered output"); batch.Track("unregistered output");
+        Assert(!batch.CanPublish(false, removed.Add) &&
+            removed.SequenceEqual(new[] { "registered output", "unregistered output" }), "interrupted conversion leaked products");
+        Assert(!batch.AllAddressable(x => x == "registered output" ? 11 : 0) && !batch.AllAddressable(_ => 11) &&
+            !batch.AllAddressable(_ => throw new InvalidOperationException("component not ready")) &&
+            batch.AllAddressable(x => x == "registered output" ? 11 : 12), "incomplete or duplicated outputs allowed to consume a real source");
+        var fresh = new NativeChopBatch<string>(); fresh.Track("exact native product");
+        Assert(fresh.CanPublish(true, removed.Add) && fresh.Products.SequenceEqual(new[] { "exact native product" }) &&
+            removed.Count == 2, "a completed conversion lost its product");
+    }
     private static void VerifyHatchetPath()
     {
         using (var plugin = AssemblyDefinition.ReadAssembly(PluginPath()))

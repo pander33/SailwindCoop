@@ -25,8 +25,8 @@ The goal is that no mod is blocked and no mod action is refused in the Open Worl
 
 | Mod | What is missing |
 |---|---|
-| **Better Fishing** | Swapping lures |
-| **RadRefinements** | Cutting containers into firewood |
+| **Better Fishing** | Live gameplay acceptance of negotiated lure swaps and hand restoration. The released 1.7.2 adapter already swaps lures; older fitted rods with no canonical slot cannot return an unknown lure. |
+| **RadRefinements** | The old 1.10.0 knife conversion still needs an atomic exchange that preserves the source owner and native wood state. In 1.11.0 the mod removed the knife; use the game's hatchet. |
 | **Better Stoves**, **Vittles** | Drinking straight from an ordinary pot |
 | **Vittles** | Keeping all item details when several groups of players are far apart |
 | **Player Home** | Keeping the house and its storage fully on the server |

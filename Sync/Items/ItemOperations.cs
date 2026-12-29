@@ -208,7 +208,7 @@ namespace SailwindCoop.Sync
         internal void SendOperation(Dictionary<ShipItem, ItemStateMsg> before, HashSet<int> consumed,
             HashSet<int> originalObjects, List<DamageRequestMsg> damage, string label, byte worldEffects, float totemAttraction,
             ItemStateMsg creationFrame, ShipItemLight refuelLamp = null, ShipItemLanternFuel refuelSource = null,
-            ShipItemFood soupIngredient = null, ShipItemSalt saltSource = null, ShipItemFood saltTarget = null)
+            ShipItemFood soupIngredient = null, ShipItemSalt saltSource = null, ShipItemFood saltTarget = null, NativeChopBatch<UnityEngine.GameObject> nativeChop = null)
         {
             if (!SessionGateway.IsConnected()) return;
             var changed = new List<ItemStateMsg>();
@@ -272,9 +272,9 @@ namespace SailwindCoop.Sync
             var created = new List<CreatedItemState>();
             var localCreated = new Dictionary<int, ShipItem>();
             var sourceBoat = creationFrame?.Frame == CoordFrame.Boat ? BoatLocator.FindByIndex(creationFrame.BoatIndex) : null;
-            if (originalObjects != null)
-                foreach (var item in ShipItemRegistry.Active())
-                    if (item != null && !originalObjects.Contains(item.GetInstanceID()) && HasStableIdentity(item))
+            if (nativeChop != null || originalObjects != null)
+                foreach (var item in OperationProducts(originalObjects, nativeChop))
+                    if (item != null && HasStableIdentity(item))
                     {
                         var state = CaptureOperationItem(item, created: true);
                         // ChopItem instantiates unparented wood. Until embark detection runs,
@@ -1164,6 +1164,49 @@ namespace SailwindCoop.Sync
             }
             finally { _waitingOperationScratch.Clear(); }
         }
+        private static IEnumerable<ShipItem> OperationProducts(HashSet<int> original, NativeChopBatch<UnityEngine.GameObject> chop)
+        {
+            if (chop != null)
+            {
+                foreach (var go in chop.Products)
+                    if (go != null) yield return go.GetComponent<ShipItem>();
+                yield break;
+            }
+            foreach (var item in ShipItemRegistry.Active())
+                if (item != null && !original.Contains(item.GetInstanceID())) yield return item;
+        }
+
+        internal static int ChopProductId(UnityEngine.GameObject product)
+        {
+            if (product == null) return 0;
+            var item = product.GetComponent<ShipItem>();
+            var save = product.GetComponent<SaveablePrefab>();
+            return item != null && HasStableIdentity(item, save) ? save.instanceId : 0;
+        }
+
+        internal static void DiscardInterruptedChop(UnityEngine.GameObject product)
+        {
+            if (product == null) return;
+            // Do not publish a second, independent despawn while rolling back this call.
+            using (InteractionContext.Begin(InteractionSource.RemoteApply))
+            {
+                try
+                {
+                    var item = product.GetComponent<ShipItem>();
+                    if (item != null) Instance?._destroyingItems.Add(item);
+                    var save = product.GetComponent<SaveablePrefab>();
+                    if (save != null && save.instanceId > 0) save.Unregister();
+                }
+                catch (Exception ex) { Plugin.Logger?.LogWarning("[ItemSync] Interrupted hatchet unregister: " + ex.Message); }
+                finally
+                {
+                    // Cleanup of a single missing native object must not stop the rest of the batch.
+                    Runtime.PatchGuard.Run(() => UnityEngine.Object.Destroy(product),
+                        e => Plugin.Logger?.LogWarning("[ItemSync] Interrupted hatchet destroy: " + e.Message));
+                }
+            }
+        }
+
         private ShipItem FindChopOutput(int provisionalId, ShipItem item)
         {
             // A boat or house can unload and reload before the operation completes.

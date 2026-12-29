@@ -183,7 +183,9 @@ namespace SailwindCoop.Sync
                 if (!ModApi.ModSyncOwnership.AdapterMayRun(Guid) || __0 == null || __0.GetComponent<ShipItemFishingHook>() == null)
                     return true;
                 if (coop.Dedicated?.HasPublishedWorldSession == true && !InteractionContext.Suppressed && !BetterFishingSwapLureClient.TryRequest(__1, __0))
-                    coop.ShowToast("Swapping lures is not supported on Dedicated servers yet. Your current lure was not changed.");
+                    coop.ShowToast(ModApi.ModApiRuntime.IsSwapLureNegotiated()
+                        ? "The rod and lure must finish syncing. Try using the lure on the rod again."
+                        : "Lure swapping was not enabled for this session. Your current lure was not changed.");
                 return false;
             }, error => PatchGuard.Fail(Report, error))) return true;
             // Return false from the vendor Harmony prefix as well as bypassing its body;
@@ -199,7 +201,9 @@ namespace SailwindCoop.Sync
             if (ModApi.ModSyncOwnership.AdapterMayRun(Guid) && coop?.HasDedicatedSceneOrTransition == true)
             {
                 if (coop.Dedicated?.HasPublishedWorldSession == true && !InteractionContext.Suppressed)
-                    coop.ShowToast("Swapping lures is not supported on Dedicated servers yet. Your current lure was not changed.");
+                    coop.ShowToast(ModApi.ModApiRuntime.IsSwapLureNegotiated()
+                        ? "The rod and lure must finish syncing. Try using the lure on the rod again."
+                        : "Lure swapping was not enabled for this session. Your current lure was not changed.");
                 __result = EmptyCoroutine();
                 return false;
             }

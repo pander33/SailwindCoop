@@ -15,10 +15,10 @@ internal static partial class Program
 
     private static void RunHostedSlotWriteBackTests(string root)
     {
-        void Case(string name, Action<HostedSlotFixture> body) =>
+        void Case(string name, Action<HostedSlotFixture> body, bool durable = false) =>
             Test("HostThisGame T05: " + name, () => WithVanillaSaveTypes((plugin, save) =>
             {
-                using var f = new HostedSlotFixture(plugin, save, Path.Combine(root, "host-t05-" + Guid.NewGuid().ToString("N")));
+                using var f = new HostedSlotFixture(plugin, save, Path.Combine(root, "host-t05-" + Guid.NewGuid().ToString("N")), durable);
                 body(f);
             }));
 
@@ -293,12 +293,53 @@ internal static partial class Program
                 File.ReadAllBytes(f.Slot).SequenceEqual(f.Original), "refused: " + error);
         });
 
+        Case("Better Fishing fitted lure survives Save and stop in the real native slot", f =>
+        {
+            f.FenceFeature("SwapLureV1");
+            int[] lures = { 99, 803, 804, 805 };
+            for (int i = 0; i < lures.Length; ++i)
+            {
+                uint id = (uint)(901 + i);
+                object rod = f.AddItem(f.Database, id, 95, "VesselDeck", f.OwnerBoat);
+                f.Set(rod, "ExtraValues", new float[] { 19f, 20f, 21f, 22f, 23f });
+                using var buffer = new MemoryStream();
+                using var w = new BinaryWriter(buffer);
+                w.Write((ulong)f.Get(f.Database, "WorldEpoch")); w.Write(id); w.Write(1u); w.Write(1u);
+                w.Write(lures[i]); w.Write(.7f); w.Write(1f); w.Write(1f);
+                f.Sidecars["bf_lure_v1_s_" + id] = buffer.ToArray();
+            }
+            object old = f.AddItem(f.Database, 905u, 95, "VesselDeck", f.OwnerBoat);
+            f.Set(old, "ExtraValues", new float[] { 2f, 20f, 21f, 22f, 23f }); // an untracked native rod
+            var proofDb = f.Get(f.View(), "Database");
+            Assert(((float[])f.Get(f.Item(proofDb, 901u), "ExtraValues"))[0] == 0f, "owner projection missing; flags=" + f.Get(proofDb, "RequiredDurableFeatures"));
+            Assert(f.Stop(out string why), "save and stop: " + why);
+            var items = ((IEnumerable)f.Get(f.ReadSlot(), "savedPrefabs")).Cast<object>().ToDictionary(p => (int)f.Get(p, "instanceId"));
+            for (int i = 0; i < lures.Length; ++i)
+            {
+                object rod = items[901 + i];
+                Assert((float)f.Get(rod, "extraValue0") == i && (float)f.Get(rod, "extraValue4") == 23f,
+                    "stock Better Fishing's SaveLure discriminator must match the installed lure " + lures[i] + "; saw " + f.Get(rod,"extraValue0") + "/" + f.Get(rod,"extraValue4"));
+                Assert(((float[])f.Get(f.Item(f.Database, (uint)(901 + i)), "ExtraValues"))[0] == 19f,
+                    "the write-back projection must not rewrite the running world");
+            }
+            Assert((float)f.Get(items[905], "extraValue0") == 2f, "a rod with no canonical slot keeps its native discriminator");
+        }, durable: true);
+
+        Case("Better Fishing corrupt fitted lure leaves the original slot untouched", f =>
+        {
+            f.FenceFeature("SwapLureV1");
+            f.AddItem(f.Database, 901u, 95, "VesselDeck", f.OwnerBoat);
+            f.Sidecars["bf_lure_v1_s_901"] = new byte[3];
+            Assert(!f.Stop(out string why) && why.Contains("rod 901") && f.Running &&
+                f.Backups().Length == 0 && File.ReadAllBytes(f.Slot).SequenceEqual(f.Original),
+                "corrupt fitted lure must not overwrite the owner's save: " + why);
+        }, durable: true);
         Case("used Better Fishing operations do not trap the host", f =>
         {
-            f.RequireFeature("SealCrateV1", "SwapLureV1");
+            f.FenceFeature("SealCrateV1", "SwapLureV1");
             object view = f.View();
             Assert(f.Matches(f.Build(view), view, out string difference), "hosted save is built and matches: " + difference);
-        });
+        }, durable: true);
 
         Case("the verifier names each lost or changed value", f =>
         {
@@ -406,7 +447,7 @@ internal static partial class Program
         private readonly Type _save;
         private readonly object _host, _transport, _controller;
 
-        internal HostedSlotFixture(Assembly plugin, Type save, string root)
+        internal HostedSlotFixture(Assembly plugin, Type save, string root, bool durable = false)
         {
             _plugin = plugin;
             _save = save;
@@ -429,6 +470,7 @@ internal static partial class Program
             string worldId = Guid.NewGuid().ToString("N");
             object config = NewCore("ServerConfig");
             Set(config, "WorldId", worldId);
+            if (durable) { Set(config, "DurableCommandWorld", true); Set(config, "DurableNativeConsumptionV1", true); }
             _transport = Activator.CreateInstance(Core("LiteNetLibWorldTransport"), 15, 45000, 0);
             _host = Activator.CreateInstance(Core("WorldServerHost"), World, _transport, config);
             Set(_host, "EmbeddedOwnerPlayerId", Owner);
@@ -563,17 +605,11 @@ internal static partial class Program
             ((IDictionary)Get(Database, "Items")).Remove(704u);
         }
 
-        internal void RequireFeature(params string[] names)
+        internal void FenceFeature(params string[] names)
         {
-            Type features = Core("DurableWorldFeatures");
-            int value = names.Sum(n => Convert.ToInt32(Enum.Parse(features, n))) | Convert.ToInt32(Get(Database, "RequiredDurableFeatures"));
-            Type layout = Core("DurableWorldLayout");
-            string key = (string)layout.GetField("FeatureSidecar", AnyMember).GetValue(null);
-            Sidecars[key] = layout.GetMethod("Encode", AnyMember).Invoke(null, new[] { Enum.ToObject(features, value | RequiredBy(layout, features)) });
+            foreach (string name in names)
+                Invoke(Get(_host, "Checkpoints"), "FenceOptionalFeature", Database, Enum.Parse(Core("DurableWorldFeatures"), name));
         }
-        private static int RequiredBy(Type layout, Type features) =>
-            Convert.ToInt32(layout.Assembly.GetType("SailwindCoop.WorldServer.DedicatedWorldProfile", true)
-                .GetField("RequiredFeatures", AnyMember).GetValue(null));
 
         private Guid _escrow;
         internal void SetDice(bool open)

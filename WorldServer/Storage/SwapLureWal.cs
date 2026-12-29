@@ -26,6 +26,23 @@ namespace SailwindCoop.WorldServer
                 rod.PrefabIndex==Wire.RodPrefab&&rod.Placement!=ItemPlacementKind.Tombstone);
         }
         private static string SlotKey(uint rod) => Prefix+"s_"+rod.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        // Better Fishing 1.7.2's SaveLure/LoadLure use extraValue0, not the rod's health, to
+        // distinguish a vanilla hook (0) from spoon/swimbait/topwater (1/2/3). The native
+        // save cannot represent the equipped item's other fields or the operation receipts.
+        internal static void ProjectNativeRodSlots(WorldDatabase detached)
+        {
+            if ((detached.RequiredDurableFeatures & DurableWorldFeatures.SwapLureV1) == 0) return;
+            foreach (var row in detached.Items.Values)
+            {
+                if (row.PrefabIndex != Wire.RodPrefab || row.Placement == ItemPlacementKind.Tombstone ||
+                    !detached.Sidecars.TryGetValue(SlotKey(row.ItemId), out var bytes)) continue;
+                if (!Wire.TryRead(bytes, out Wire.Projection slot) || slot.Epoch != detached.WorldEpoch ||
+                    slot.Rod != row.ItemId || slot.RodRevision > row.ItemRevision ||
+                    row.ExtraValues == null || row.ExtraValues.Length != 5)
+                    throw new InvalidDataException("Cannot export the fitted Better Fishing lure for rod " + row.ItemId + ".");
+                row.ExtraValues[0] = slot.LurePrefab == 99 ? 0f : slot.LurePrefab - 802;
+            }
+        }
         private static string ReceiptKey(Guid id) => Prefix+"r_"+id.ToByteArray()[0].ToString("x2",System.Globalization.CultureInfo.InvariantCulture);
         private WorldDatabase Db => _tx.Database;
         internal Wire.Projection GetProjection(uint rod)

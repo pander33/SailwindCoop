@@ -538,6 +538,7 @@ namespace SailwindCoop.WorldServer
             }
 
             // Rule 8: clean sidecars referencing removed players, crews, or items.
+            SwapLureWal.ProjectNativeRodSlots(db); // only surviving rods in the detached native projection
             CleanSidecars(db, owner, keptMissionCrewId);
 
             var leftVessels = new Guid[leftVesselIdSet.Count];
