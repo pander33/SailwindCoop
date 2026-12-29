@@ -259,10 +259,13 @@ internal static class VanillaBerthResetTests
                     name + " must wake a registered stock hull that was hidden when this peer was far away");
 
             var regPurchase = Method(bubbles, "RegisterPurchasedVessel");
+            var regApplyCall = FindCalls(regPurchase, "ApplyManifestToVanillaVesselIfLoaded").FirstOrDefault();
             Require(CalledBefore(regPurchase, "OnVanillaVesselRegistered", "ApplyManifestToVanillaVesselIfLoaded") &&
-                    !regPurchase.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
-                        mr.DeclaringType.Name == "BoatGenerationBook" &&
-                        i.Offset < regPurchase.Body.Instructions.First(x => x.Operand is MethodReference m && m.Name == "EnsureVesselFromManifest").Offset),
+                    regApplyCall != null &&
+                    !regPurchase.Body.Instructions.Any(i =>
+                        (i.OpCode == OpCodes.Ldarg_2 ||
+                         (i.OpCode == OpCodes.Ldarg_S && i.Operand is ParameterDefinition pd && pd.Name == "instantiateNow")) &&
+                        i.Offset < regApplyCall.Offset),
                 "RegisterPurchasedVessel must apply manifests to stock hulls regardless of distance so hidden hulls rejoin the horizon switcher");
 
             // Storage is confirmed again by the server after each join. A sale missed offline is not.
