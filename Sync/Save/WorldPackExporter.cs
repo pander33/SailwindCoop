@@ -776,7 +776,7 @@ namespace SailwindCoop.Sync
             LiveSceneExportOverlay liveOverlay)
         {
             WorldDatabase db = view.Database;
-            RequireNativeVittlesExport(db);
+            OwnerExportView.RequireSoloExportable(db);
             if (!db.Players.TryGetValue(owner, out PlayerRecord player))
                 throw new InvalidDataException("The hosted world has no record of its owner.");
             db.Crews.TryGetValue(player.CrewId, out CrewRecord crew);
@@ -834,7 +834,6 @@ namespace SailwindCoop.Sync
                 ? OwnerExportView.Create(db, targetPlayerId).Database
                 : db;
 
-            RequireNativeVittlesExport(exportDb);
             JoinBootstrapData bootstrap = exportDb.CreateSoloExportProjection(player);
             List<MissionEntry> journal = null;
             if (bootstrap.Player != null && exportDb.Crews.TryGetValue(bootstrap.Player.CrewId, out CrewRecord crew) &&
@@ -844,16 +843,6 @@ namespace SailwindCoop.Sync
                 preservePersonalBytes, liveOverlay, VanillaExportState.ReadModData(exportDb), exportDb.CurrencyRates,
                 VanillaExportState.HasImportedCurrencyRates(exportDb), journal,
                 ServerModCompatCoordinator.ReadVanillaMarketForExport(exportDb), climate: ClimateSaveBaseline.ForExport(exportDb), managedSave: exportDb);
-        }
-
-        private static void RequireNativeVittlesExport(WorldDatabase db)
-        {
-            // Native MindVittles.Save uses an independent modData format. A checkpoint binding is not that format;
-            // copying the old modData from an imported template would restore obsolete recipes.
-            if ((db.RequiredDurableFeatures & DurableWorldFeatures.VittlesScopedItemsV1) != 0 ||
-                (db.Sidecars.ContainsKey(ModStateStore.SidecarKey) && new ModStateStore(db, null, null, null)
-                    .EnumerateKeys(GalleyScopedItem.ModId, ModStateScope.Item).Exists(k => k.Persistent && db.Items.ContainsKey(k.EntityUInt))))
-                throw new InvalidDataException("Native Solo export cannot preserve the current Vittles item details. Your save was not overwritten. Keep the hosted world or use a full WorldPack.");
         }
 
         private static string ResolveTargetSavePath(string targetSavePath)

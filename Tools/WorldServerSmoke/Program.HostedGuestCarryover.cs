@@ -14,6 +14,7 @@ internal static partial class Program
     {
         Test("HostThisGame T11: only a genesis for this owner accepts guests", TestCarryoverGenesisOnly);
         Test("HostThisGame T11: refusals keep the previous world unchanged", TestCarryoverRefusals);
+        Test("HostThisGame T11: Vittles recipe-only worlds cannot cross a native guest carryover cut", TestCarryoverVittlesFence);
         Test("HostThisGame T11: rules 1-3 players, money and crews", TestCarryoverPlayersAndCrews);
         Test("HostThisGame T11: rules 4-6 boats, numbers, moorings and place", TestCarryoverVessels);
         Test("HostThisGame T11: rule 7 items, parents, belts and hands", TestCarryoverItems);
@@ -270,6 +271,27 @@ internal static partial class Program
         ok.Old.Sidecars[DurableWorldLayout.FeatureSidecar] = DurableWorldLayout.Encode(
             DedicatedWorldProfile.RequiredFeatures | DurableWorldFeatures.SwapLureV1 | DurableWorldFeatures.DiceMatchesV1);
         HostedGuestCarryover.Apply(genesis, ok.Old, 1, ok.Owner.PlayerId);
+    }
+
+    private static void TestCarryoverVittlesFence()
+    {
+        foreach(bool marked in new[] {true,false})
+        {
+            var c=CreateCarryWorld();var fresh=NextCarryGenesis(c.OwnerKey,c.Old);
+            if(marked) c.Old.Sidecars[DurableWorldLayout.FeatureSidecar]=DurableWorldLayout.Encode(c.Old.RequiredDurableFeatures|DurableWorldFeatures.VittlesScopedItemsV1);
+            else
+            {
+                // A transitional build could have committed an item-scoped Vittles sidecar before VIT1 was introduced.
+                var store=new ModStateStore(c.Old,null,null,null);
+                Assert(store.TryWriteState(GalleyScopedItem.ModId,ModStateScope.Item,GalleyScopedItem.Key,Guid.Empty,4,"",GalleyScopedItem.Pack(c.Old.Items[4].PrefabIndex,0,0,new byte[]{1,2,3}),
+                    ModVisibility.Public,ModWritePolicy.ScopeAuthorityOnly,true,false,out _),"legacy unmarked recipe fixture");
+                store.SaveToSidecar(c.Old);
+            }
+            string previousBytes=CarryBytes(c.Old), freshBytes=CarryBytes(fresh);
+            CarryRefuses(()=>HostedGuestCarryover.Apply(fresh,c.Old,1,c.Owner.PlayerId),"Vittles");
+            Assert(CarryBytes(c.Old)==previousBytes && CarryBytes(fresh)==freshBytes,
+                "native guest carryover cannot lose a marked or retained recipe, publish a new world, or alter the source");
+        }
     }
 
     private static void TestCarryoverPlayersAndCrews()
