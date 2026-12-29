@@ -199,6 +199,64 @@ internal static class HandoffProductionTests
                 Calls(Find("HandoverDeckReady"), "EjectMisplacedFuel") && Calls(Find("HandoverDeckReady"), "PurgeStaleHolders"),
                 "a log could be ejected from its saved socket, mutate outside baseline context, or slip back into the stove");
         });
+        test("a lamp or pot the game seated elsewhere by itself is released before the deck check", () =>
+        {
+            using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+            {
+                var items = plugin.MainModule.Types.Single(t => t.Name == "ItemSync");
+                MethodDefinition Find(string name) => items.Methods.Single(m => m.Name == name);
+                int Index(MethodDefinition m, string name) => m.Body.Instructions.ToList().FindIndex(i =>
+                    i.Operand is MethodReference call && call.Name == name);
+                var release = Find("ReleaseMisplacedAttachment");
+                var reconcile = Find("ReconcileHandoverDeck");
+                var ready = Find("HandoverDeckReady");
+                assert(Index(reconcile, "ReleaseMisplacedAttachment") > Index(reconcile, "ReconcileColdWakeupDeckItems") &&
+                    Index(reconcile, "ReleaseMisplacedAttachment") < Index(reconcile, "RehangDeckLamps"),
+                    "a lamp on a wrong hook must be taken off after its hook is in place and before the saved hook takes it");
+                assert(Index(ready, "ReleaseMisplacedAttachment") >= 0 &&
+                    Index(ready, "ReleaseMisplacedAttachment") < Index(ready, "MatchesBoundDeckAttachment"),
+                    "a pot that touches a cook slot during the wait blocks the handover for good");
+                assert(Index(release, "SavedPlacementHolds") >= 0 &&
+                    Index(release, "SavedPlacementHolds") < Index(release, "DisconnectHangable") &&
+                    Index(release, "GetCurrentCookTrigger") < Index(release, "ClearCookBinding") &&
+                    Calls(release, "Begin") && Calls(release, "MoveProxyToItem") && Calls(release, "BlocksNativeLampLegacyItem"),
+                    "a correctly seated item could be taken off, or a removed one stays at the wrong place");
+            }
+            Program.WithRuntimeAssembly(asm =>
+            {
+                const BindingFlags Any = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                var poseType = asm.GetType("SailwindCoop.Net.DeckItemPoseDto", true);
+                var rowType = asm.GetType("SailwindCoop.Net.ItemManifestDto", true);
+                var vector = rowType.GetField("LocalPos").FieldType;
+                object At(float x) => Activator.CreateInstance(vector, x, 1f, 0f);
+                object Dto(Type type, object pos, uint revision)
+                {
+                    var o = Activator.CreateInstance(type, true);
+                    type.GetField("ItemId").SetValue(o, 7u);
+                    type.GetField("PrefabIndex").SetValue(o, 43);
+                    type.GetField("ItemRevision").SetValue(o, revision);
+                    type.GetField("LocalPos").SetValue(o, pos);
+                    return o;
+                }
+                var row = Dto(rowType, At(2f), 4);
+                bool Holds(object pose, float heldAt) => (bool)asm.GetType("SailwindCoop.Sync.ItemSync", true)
+                    .GetMethod("SavedPlacementHolds", Any).Invoke(null, new[] { pose, row, At(heldAt) });
+                assert(Holds(Dto(poseType, At(2f), 4), 2.01f), "a lamp on its saved hook was taken off");
+                assert(!Holds(Dto(poseType, At(2f), 4), 2.3f), "a lamp on the neighbouring hook was kept there");
+                assert(!Holds(Dto(poseType, At(3f), 4), 2f), "the previous simulator has the item loose, but the stale seat was kept");
+            });
+        });
+        test("a log inserted during the wait is ejected even when the previous simulator reported it moving", () =>
+        {
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var ready = plugin.MainModule.Types.Single(t => t.Name == "ItemSync").Methods.Single(m => m.Name == "HandoverDeckReady");
+            var code = ready.Body.Instructions.ToList();
+            int Conflict(int from) => code.FindIndex(from, i => Equals(i.Operand, "non-loose item conflicts with overlay"));
+            int eject = code.FindIndex(i => i.Operand is MethodReference call && call.Name == "EjectMisplacedFuel");
+            int repeats = code.FindLastIndex(i => i.Operand is MethodReference call && call.Name == "RepeatsStationaryDeckRow");
+            assert(repeats >= 0 && Conflict(0) >= 0 && Conflict(0) < repeats && repeats < eject && Conflict(repeats) > eject,
+                "a moving pose rejected the whole deck before the log could be taken out of the stove");
+        });
         test("HooksHangMore entries of destroyed or reused hooks release their items before a handover", () =>
             Program.WithRuntimeAssembly(asm =>
             {

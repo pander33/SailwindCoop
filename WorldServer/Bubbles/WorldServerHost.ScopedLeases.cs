@@ -458,7 +458,8 @@ namespace SailwindCoop.WorldServer
         /// <summary>
         /// Losing the role interrupts every boat of the bubble, so an unprepared boat takes it away only when
         /// somebody else may still manage that boat, and only once per player. Otherwise just this boat waits:
-        /// the leader keeps its other leases and transfers in progress.
+        /// the leader keeps its other leases and transfers in progress. A leader without any other boat has
+        /// nothing to interrupt, so there the role also returns to players whose own wait is over.
         /// </summary>
         private void NoteScopedPrepareTimeout(WorldClientSession candidate, PendingHandover old, long nowMs,
             ref HashSet<uint> yieldedLeaders)
@@ -478,35 +479,50 @@ namespace SailwindCoop.WorldServer
             // A refit replaced the offered hull meanwhile. The new generation was never offered to anyone.
             if (failure.Offer.Generation != vessel.Generation) return;
 
-            if (!failure.YieldedLead && Clusterer.CurrentBubbles.TryGetValue(old.NewBubbleId, out var bubble) &&
-                bubble.LeaderNetId == candidate.NetId && HasAlternativeScopedLeader(bubble, candidate, vessel, nowMs, yieldedLeaders))
+            if (Clusterer.CurrentBubbles.TryGetValue(old.NewBubbleId, out var bubble) && bubble.LeaderNetId == candidate.NetId)
             {
-                failure.YieldedLead = true;
-                if (yieldedLeaders == null) yieldedLeaders = new HashSet<uint>();
-                bool alreadyYielding = !yieldedLeaders.Add(candidate.NetId);
-                if (!alreadyYielding)
+                bool idle = !ManagesAnotherScopedBoat(bubble, vessel);
+                bool fresh = HasAlternativeScopedLeader(bubble, candidate, vessel, nowMs, yieldedLeaders, allowRecovered: false);
+                if (fresh ? idle || !failure.YieldedLead
+                    : idle && HasAlternativeScopedLeader(bubble, candidate, vessel, nowMs, yieldedLeaders, allowRecovered: true))
                 {
-                    // Keep other members who already failed this hull from taking the handoff ahead of a fresh candidate.
-                    foreach (uint netId in bubble.MemberNetIds)
-                        if (netId != candidate.NetId && _sessionsByNetId.TryGetValue(netId, out var member) &&
-                            member.HasFailedScopedBoat(vessel))
-                            yieldedLeaders.Add(netId);
+                    failure.YieldedLead = true;
+                    if (yieldedLeaders == null) yieldedLeaders = new HashSet<uint>();
+                    bool alreadyYielding = !yieldedLeaders.Add(candidate.NetId);
+                    if (!alreadyYielding)
+                    {
+                        // Keep other members who already failed this hull from taking the handoff ahead of a fresh
+                        // candidate, and those who still wait ahead of a recovered one.
+                        foreach (uint netId in bubble.MemberNetIds)
+                            if (netId != candidate.NetId && _sessionsByNetId.TryGetValue(netId, out var member) &&
+                                (fresh ? member.HasFailedScopedBoat(vessel) : member.IsScopedBoatBackedOff(vessel, nowMs)))
+                                yieldedLeaders.Add(netId);
+                    }
+                    EmitLog("Scoped vessel preparation timed out for boat #" + old.BoatIndex +
+                        "; closing that authority offer and choosing a ready leader.");
+                    return;
                 }
-                EmitLog("Scoped vessel preparation timed out for boat #" + old.BoatIndex +
-                    "; closing that authority offer and choosing a ready leader.");
-                return;
             }
             EmitLog("Scoped vessel preparation timed out for boat #" + old.BoatIndex +
                 "; pausing offers for that boat while its leader keeps the other vessels.");
         }
 
+        private bool ManagesAnotherScopedBoat(ActiveBubble bubble, VesselRecord except)
+        {
+            foreach (ushort boat in bubble.SimulatedBoatIndices)
+                if (boat != except.BoatIndex && (Handovers.HasActiveHandover(boat) ||
+                    Database.TryGetVesselByBoatIndex(boat, out var other) && ScopedLeaseStillOwns(other, bubble)))
+                    return true;
+            return false;
+        }
+
         private bool HasAlternativeScopedLeader(ActiveBubble bubble, WorldClientSession current, VesselRecord vessel,
-            long nowMs, HashSet<uint> excluded = null)
+            long nowMs, HashSet<uint> excluded, bool allowRecovered)
         {
             foreach (uint netId in bubble.MemberNetIds)
                 if (netId != current.NetId && (excluded == null || !excluded.Contains(netId)) &&
-                    _sessionsByNetId.TryGetValue(netId, out var member) &&
-                    CanTakeOverBubble(member, nowMs) && !member.HasFailedScopedBoat(vessel))
+                    _sessionsByNetId.TryGetValue(netId, out var member) && CanTakeOverBubble(member, nowMs) &&
+                    !(allowRecovered ? member.IsScopedBoatBackedOff(vessel, nowMs) : member.HasFailedScopedBoat(vessel)))
                     return true;
             return false;
         }

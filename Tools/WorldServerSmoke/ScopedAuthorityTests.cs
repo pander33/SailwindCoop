@@ -81,6 +81,7 @@ internal static partial class Program
             () => TestYieldedLeaderRecoversOnSuccessorDisconnect(tempRoot));
         Test("Three players pass an unprepared boat to the third candidate instead of bouncing back to the first",
             () => TestThreePlayerUnpreparedBoatReachesThirdCandidate(tempRoot));
+        Test("A recovered player can retake the only boat its leader keeps failing", () => TestRecoveredPlayerRetakesBoat(tempRoot));
         Test("Scoped manifests distinguish an exact deck limit from an omitted tail row", () => TestScopedDeckLimit(tempRoot));
         Test("Scoped continuing transfer has a hard Final deadline and a finite fresh recovery", TestScopedFinalDeadline);
         Test("Scoped UDP handover fences controls and stale pose across reacquisition and source disconnect",
@@ -1491,5 +1492,38 @@ internal static partial class Program
         ExpirePreparation(host, broken);
         Assert(host.Clusterer.CurrentBubbles.Values.Single().LeaderNetId == third.NetId,
             "third player must receive the handoff instead of bouncing back to first who already failed the hull");
+    }
+
+    private static void TestRecoveredPlayerRetakesBoat(string root)
+    {
+        var wire = new CapturingTransport();
+        using var host = StartContinuityWorld(root, "scoped-recovered-retake", wire, out var cfg);
+        host.Tick(50);
+        var ship = host.Database.AddStarterVessel(10060, new Vector3(40, 0, 10));
+        JoinScopedWorld(host, cfg, wire, 90, ship.RealPos, ship);
+        JoinScopedWorld(host, cfg, wire, 91, ship.RealPos, ship);
+        var first = host.Sessions.ById[90];
+        var second = host.Sessions.ById[91];
+        uint Leader() => host.Clusterer.CurrentBubbles.Values.Single().LeaderNetId;
+
+        // The first player misses one preparation. Yielding drops its offer, so no late Ready can ever clear the failure.
+        ExpirePreparation(host, ship);
+        Assert(Leader() == second.NetId, "the second player gets the only boat");
+        // The second player can never load the hull. The first one is healthy again.
+        int seen = wire.Sent.Count;
+        long started = host.CurrentLogicMsExternal(), firstBackAt = 0;
+        while (!host.CanPublishScopedVessel(first, ship.BoatIndex) && host.CurrentLogicMsExternal() - started < 240_000L)
+        {
+            Advance(host, 250L);
+            if (firstBackAt == 0 && Leader() == first.NetId) firstBackAt = host.CurrentLogicMsExternal();
+            for (; seen < wire.Sent.Count; seen++)
+                if (wire.Sent[seen].SessionId == 90 && wire.Sent[seen].Msg is BubbleControlEnvelopeMsg e &&
+                    e.SubType == (ushort)ScopedAuthorityOp.LeasePrepare && ScopedAuthorityWire.TryLease(e, out var offer))
+                    ScopedSend(host, 90, ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, offer));
+        }
+        Assert(host.CanPublishScopedVessel(first, ship.BoatIndex),
+            "one missed preparation must not lock a healthy player out while the leader keeps failing the only boat");
+        Assert(firstBackAt - started >= 15_000L, "the second player still gets its whole preparation time");
+        Assert(first.ScopedBoatFailures.Count == 0 && second.ScopedBoatFailures.Count == 0, "the grant clears every failure");
     }
 }

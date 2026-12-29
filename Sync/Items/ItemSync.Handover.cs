@@ -268,6 +268,13 @@ namespace SailwindCoop.Sync
                     (ClearUnbackedNativeLampClaim(lamp.Item) || HasStaleLampHangFlags(lamp.Item)))
                     ClearStaleHangFlags(lamp.Item);
             ReconcileColdWakeupDeckItems(index, boat, deck, handoverRestore: true);
+            // Hooks and stoves stand at their saved places now, so their positions can be compared.
+            if (poses != null)
+                foreach (var pose in poses)
+                    if (pose != null && rows.TryGetValue(pose.ItemId, out var row) && !_tombstones.Contains((int)pose.ItemId) &&
+                        ConfirmedHandoverRevision((int)pose.ItemId) <= pose.ItemRevision &&
+                        _byInstanceId.TryGetValue((int)pose.ItemId, out var seated))
+                        ReleaseMisplacedAttachment(seated, body, row, pose);
             RehangDeckLamps(boat, body, rows, poses);
             foreach (var row in deck)
             {
@@ -328,17 +335,22 @@ namespace SailwindCoop.Sync
                     continue;
                 }
                 if (CanApplyDeckPose(entry, pose)) continue;
-                if (!reconciled.Rows.TryGetValue(pose.ItemId, out var row) || !pose.RepeatsStationaryDeckRow(row))
+                if (!reconciled.Rows.TryGetValue(pose.ItemId, out var row))
                     return DeckBlocked(out reason, "non-loose item conflicts with overlay", pose.ItemId);
-                // StoveFuel.Update can insert a log during a retry for an unrelated item.
+                bool stationary = pose.RepeatsStationaryDeckRow(row);
+                // StoveFuel.Update can insert a log during a retry for an unrelated item. The previous
+                // simulator may have reported that log moving, so its pose need not repeat the row.
                 if (entry.Item is ShipItemStoveFuel && ItemComponents.InStove(entry.Item))
                 {
-                    if (TryMatchDeckFuel(entry, reconciled.BoatIndex, boat, row, reconciled.Rows, out proof))
+                    if (stationary && TryMatchDeckFuel(entry, reconciled.BoatIndex, boat, row, reconciled.Rows, out proof))
                         reconciled.Fuel.Add(row.ItemId, proof);
                     else if (!EjectMisplacedFuel(entry, body, row, reconciled.Rows) || !CanApplyDeckPose(entry, pose))
                         return DeckBlocked(out reason, "late fuel binding unverified", pose.ItemId);
                     continue;
                 }
+                // A cook slot takes a pot that touches it in the same way.
+                if (ReleaseMisplacedAttachment(entry, body, row, pose) && CanApplyDeckPose(entry, pose)) continue;
+                if (!stationary) return DeckBlocked(out reason, "non-loose item conflicts with overlay", pose.ItemId);
                 if (!MatchesBoundDeckAttachment(entry, boat, body, row, reconciled.Rows, out reason)) return false;
             }
             return true;
@@ -474,6 +486,47 @@ namespace SailwindCoop.Sync
             // The saved row wins. States about the removed binding must not demand it on the next try.
             entry.AppliedRemoteState = entry.LastSemantic = null;
             return !ItemComponents.InStove(item);
+        }
+
+        /// <summary>True when an item held at this body-local point agrees with the handover. A pose that does not
+        /// repeat the saved row is a loose item of the previous simulator, wherever its row was.</summary>
+        internal static bool SavedPlacementHolds(DeckItemPoseDto pose, ItemManifestDto row, Vector3 heldAt) =>
+            pose.RepeatsStationaryDeckRow(row) && DedicatedItemPolicy.DeckPositionMatches((heldAt - row.LocalPos).sqrMagnitude);
+
+        /// <summary>The game hangs a loading lamp on any hook it touches and seats a pot in any cook slot it touches,
+        /// then holds it there every frame, so restoring the saved pose alone never helps. When the handover reports
+        /// this item as loose somewhere else, takes it off so that it is restored there.</summary>
+        private bool ReleaseMisplacedAttachment(ItemEntry entry, Transform body, ItemManifestDto row, DeckItemPoseDto pose)
+        {
+            var item = entry?.Item;
+            var proxy = item != null ? item.itemRigidbodyC : null;
+            if (proxy == null || BlocksNativeLampLegacyItem(entry.InstanceId) || entry.PrefabIndex != row.PrefabIndex ||
+                item.nailed || item.held != null || LocalHand(item) || InPersonalInventory(item) ||
+                ItemComponents.InStove(item) || CrateIdOf(entry) != 0 || CargoPortOf(item) >= 0) return false;
+            using (InteractionContext.Begin(InteractionSource.Baseline))
+            {
+                if (IsHanging(item))
+                {
+                    var hook = ReadVanillaLampSocketClaim(item);
+                    if (hook == null || HasVerifiedNativeLampHook(item, hook) &&
+                        SavedPlacementHolds(pose, row, body.InverseTransformPoint(NativeHangPosition(hook)))) return false;
+                    DisconnectHangable(item);
+                }
+                else
+                {
+                    var cook = item.GetComponent<CookableFood>();
+                    if (cook == null || !proxy.inStove) return false;
+                    var slot = cook.GetCurrentCookTrigger();
+                    if (slot != null && slot.currentFood == cook &&
+                        SavedPlacementHolds(pose, row, body.InverseTransformPoint(slot.transform.position))) return false;
+                    ItemComponents.ClearCookBinding(item);
+                    SetProxyAttached(item, false);
+                }
+                item.transform.SetPositionAndRotation(body.TransformPoint(row.LocalPos),
+                    body.rotation * WorldPortCatalog.NormalizeOrIdentity(row.LocalRot));
+                MoveProxyToItem(item, kinematic: true, Vector3.zero);
+            }
+            return true;
         }
 
         private static bool HasStaleLampHangFlags(ShipItem item) =>
