@@ -23,14 +23,19 @@ namespace SailwindCoop.Sync
                 byte[] packed;
                 using (var buffer = new MemoryStream(raw.Length / 4 + 64))
                 {
-                    using (var gzip = new GZipStream(buffer, CompressionMode.Compress, true))
-                        gzip.Write(raw, 0, raw.Length);
+                    WriteCompressed(raw, buffer);
                     packed = buffer.ToArray();
                 }
                 if (packed.Length >= raw.Length) return null;
                 return packed;
             }
             catch (Exception) { return null; }
+        }
+
+        internal static void WriteCompressed(byte[] raw, Stream target)
+        {
+            using (var gzip = new GZipStream(target, CompressionMode.Compress, true))
+                gzip.Write(raw, 0, raw.Length);
         }
 
         /// <summary>Unpacks to exactly <paramref name="rawLength"/> bytes; anything else is a broken

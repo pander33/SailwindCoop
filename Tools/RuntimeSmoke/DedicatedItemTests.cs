@@ -264,9 +264,9 @@ internal static class DedicatedItemTests
             Check(DedicatedItemPolicy.Superseded(ledger, 1, 3, 3), "tombstoned item could respawn");
         });
 
-        test("Cold join retains 4097 stored items through save staging and deferred queues", () => Program.WithRuntimeAssembly(asm =>
+        test("Large-world bootstrap: cold join retains 65537 stored items through save staging and deferred queues", () => Program.WithRuntimeAssembly(asm =>
         {
-            const int count = 4097;
+            const int count = 65537;
             const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.NonPublic |
                 System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static;
             Type RuntimeType(string name) => asm.GetType("SailwindCoop." + name, true);
@@ -298,6 +298,16 @@ internal static class DedicatedItemTests
             var sync = Activator.CreateInstance(syncType, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic, null, new[] {
                 Activator.CreateInstance(RuntimeType("Net.NetClock")), Activator.CreateInstance(RuntimeType("Net.NetRegistry"))
             }, null);
+            string[] queues = { "_pendingDedicatedBootstrapSpawns", "_pendingSpawns", "_pendingBootstrapMemberships", "_projectionLosses" };
+            int Budget(string name)
+            {
+                var queue = syncType.GetField(name, hidden).GetValue(sync);
+                return (int)queue.GetType().GetField("Capacity", hidden).GetValue(queue);
+            }
+            int legacy = (int)RuntimeType("WorldServer.JoinBootstrapCodec").GetField("LegacyMaxItems").GetRawConstantValue();
+            Check(queues.All(n => Budget(n) == legacy), "ordinary P2P / unnegotiated queues inherited the larger budget");
+            var setBudget = syncType.GetMethod("SetWorldSnapshotItemBudget", hidden);
+            setBudget.Invoke(sync, new object[] { true });
             syncType.GetMethod("QueueColdBootstrapMemberships", hidden).Invoke(sync, new[] { data, deferred });
             var queueSpawn = syncType.GetMethod("QueuePendingSpawn", hidden);
             var spawnType = RuntimeType("Net.SpawnObjectMsg");
@@ -318,6 +328,8 @@ internal static class DedicatedItemTests
                           (bool)queue.GetType().GetMethod("ContainsKey", hidden).Invoke(queue, new object[] { count }),
                         name + " silently lost a deferred item");
             }
+            setBudget.Invoke(sync, new object[] { false });
+            Check(queues.All(n => Budget(n) == legacy), "a new legacy connection retained the previous larger queue cap");
             rows.Add(rows[0]);
             try
             {

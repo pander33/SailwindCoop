@@ -337,7 +337,7 @@ namespace SailwindCoop.Sync
         private float _nextPendingStateRetry;
         private int _pendingStateCursor;
         private readonly DeferredBootstrapSpawns<SpawnObjectMsg> _pendingSpawns =
-            new DeferredBootstrapSpawns<SpawnObjectMsg>(JoinBootstrapCodec.MaxItems);
+            new DeferredBootstrapSpawns<SpawnObjectMsg>(JoinBootstrapCodec.LegacyMaxItems);
         private readonly SpawnWait _spawnWait = new SpawnWait();
         // Client: mission goods whose mission slot is not in our journal yet (item id -> slot).
         private readonly Dictionary<int, int> _pendingMissionGoods = new Dictionary<int, int>();
@@ -608,7 +608,18 @@ namespace SailwindCoop.Sync
         // Dedicated client: belt items whose shared IDs were reassigned during offline rejoin before CatchUpAck.
         private readonly List<ItemRequestMsg> _deferredDedicatedBeltConsumes = new List<ItemRequestMsg>();
         private readonly DeferredBootstrapSpawns<PendingBootstrapMembership> _pendingBootstrapMemberships =
-            new DeferredBootstrapSpawns<PendingBootstrapMembership>(JoinBootstrapCodec.MaxItems);
+            new DeferredBootstrapSpawns<PendingBootstrapMembership>(JoinBootstrapCodec.LegacyMaxItems);
+
+        // Only a validated Dedicated/Embedded login can widen these lazy queues. Classic P2P
+        // and connections to older servers keep their historical gameplay limits.
+        internal void SetWorldSnapshotItemBudget(bool largeWorld)
+        {
+            int budget = JoinBootstrapCodec.ItemLimit(largeWorld);
+            _pendingSpawns.SetCapacity(budget);
+            _pendingBootstrapMemberships.SetCapacity(budget);
+            _pendingDedicatedBootstrapSpawns.SetCapacity(budget);
+            _projectionLosses.SetCapacity(budget);
+        }
         private float _nextBootstrapMembershipRetry;
         private ItemMembershipReconcileRequest _bootstrapMembershipResync;
 

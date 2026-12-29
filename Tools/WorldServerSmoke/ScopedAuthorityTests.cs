@@ -213,7 +213,7 @@ internal static partial class Program
 
     private static void ScopedHello(WorldServerHost host, ServerConfig cfg, CapturingTransport wire,
         uint sid, ClientIdentity identity, HelloExtClientFeatures features, bool requiresScope, string gameVersion = null, bool interactiveSpawn = false,
-        ModRegistrationRecord[] modApis = null, ModCapabilityEntry[] capabilities = null, bool paidFixture = false, bool workbench = false)
+        ModRegistrationRecord[] modApis = null, ModCapabilityEntry[] capabilities = null, bool paidFixture = false, bool workbench = false, bool largeWorld = false)
     {
         host.OnPeerConnected(sid, "127.0.0.1:" + (8000 + sid));
         ScopedSend(host, sid, new HelloExtMsg
@@ -231,6 +231,7 @@ internal static partial class Program
             CoreFeatures = features, ClientModApis = modApis ?? Array.Empty<ModRegistrationRecord>(),
             Capabilities = capabilities ?? Array.Empty<ModCapabilityEntry>(),
             NativeWaterReceiptV3 = challenge.HasCurrentNativeWaterContract,
+            LargeWorldBootstrap = largeWorld && (challenge.EffectiveModFeatures & HelloExtMsg.LargeWorldOffer) != 0,
             NativeDomains = paidFixture ? NativeDomainContract.All : default,
             CompleteNativeConsumption = paidFixture, DeckCharts = paidFixture, AdminWorkbenchV1=workbench&&challenge.AdminWorkbenchV1,
             SupportsInteractiveSpawn = interactiveSpawn,
