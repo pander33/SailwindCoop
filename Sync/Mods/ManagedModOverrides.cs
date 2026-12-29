@@ -251,9 +251,12 @@ namespace SailwindCoop.Sync
             for (int i = 1; i < lines.Length; i++)
             {
                 string[] parts = lines[i].Split('\t');
-                if (parts.Length == 3 && parts[0] == "MOD")
+                if (parts.Length == 3 && parts[0] == "MOD" && parts[1].Length > 0 && parts[2].Length > 0)
                     groups.Add(new Group { Target = parts[1], Replace = parts[2] });
-                else if (parts.Length == 4 && parts[0] == "FILE" && groups.Count > 0 && IsHash(parts[2]) && IsHash(parts[3]))
+                // Prepare never emits a row that was and will remain absent. Accepting one
+                // could turn a damaged index into apparent evidence of a user's version change.
+                else if (parts.Length == 4 && parts[0] == "FILE" && groups.Count > 0 && parts[1].Length > 0 &&
+                    IsHash(parts[2]) && IsHash(parts[3]) && (parts[2] != Absent || parts[3] != Absent))
                     groups[groups.Count - 1].Rows.Add(new Row { Path = parts[1], Original = parts[2], Wanted = parts[3] });
                 else if (lines[i].Length > 0)
                     throw BadIndex();

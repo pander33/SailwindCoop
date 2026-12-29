@@ -104,6 +104,36 @@ internal static partial class Program
                 Assert(pack.Start() == 1 && pack.Has("A"), "an understood index again restores the server version");
             }
         });
+        Test("Managed mod cache rejects impossible absent pairs and empty paths", () =>
+        {
+            foreach (string damagedRow in new[] { "both absent", "empty target", "empty replace", "empty file" })
+            {
+                var pack = new ManagedPack(workRoot);
+                pack.UpdateFromServer("A");
+                string index = Path.Combine(pack.Overrides, "index.tsv"), good = File.ReadAllText(index);
+                string[] files = Directory.GetFiles(Path.Combine(pack.Overrides, "files"));
+                string dll = File.ReadAllLines(index).Single(row => row.StartsWith("FILE\tHerald/Herald.dll\t", StringComparison.Ordinal));
+                string bad = damagedRow == "both absent" ? good.Replace(dll, "FILE\tHerald/Herald.dll\t-\t-")
+                    : damagedRow == "empty target" ? good.Replace("MOD\tHerald\tHerald", "MOD\t\tHerald")
+                    : damagedRow == "empty replace" ? good.Replace("MOD\tHerald\tHerald", "MOD\tHerald\t")
+                    : good.Replace(dll, dll.Replace("Herald/Herald.dll", ""));
+                Assert(bad != good, damagedRow + ": damaged fixture");
+                File.WriteAllText(index, bad);
+                pack.Launch("v1");
+                Assert(pack.Start() == 0 && File.ReadAllText(index) == bad && files.Length > 0 && files.All(File.Exists),
+                    damagedRow + ": preserve an index with invalid rows and all its files");
+                Assert(pack.Get("Herald/Herald.dll") == "v1Herald/Herald.dll" && pack.Get("Herald/player.json") == "mine" &&
+                    pack.Get("Herald/Old.dll") == "v1Herald/Old.dll" && pack.Get("Herald/New.dll") == null,
+                    damagedRow + ": leave the installed files alone");
+                Directory.CreateDirectory(pack.Staged);
+                File.WriteAllText(Path.Combine(pack.Staged, "Herald.dll"), "B");
+                string target = Path.Combine(pack.Plugins, "Herald");
+                Assert(ManagedModOverrides.TryPrepare(pack.Overrides, pack.Plugins, target, target, pack.Staged, null) == null,
+                    damagedRow + ": cannot prepare over an invalid index");
+                File.WriteAllText(index, good);
+                Assert(pack.Start() == 1 && pack.Has("A"), damagedRow + ": a valid index still restores added and removed DLLs");
+            }
+        });
         Test("Managed mod cache distinguishes an unreadable index from a missing one", () =>
         {
             var pack = new ManagedPack(workRoot);
