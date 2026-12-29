@@ -31,8 +31,8 @@ The goal is that no mod is blocked and no mod action is refused in the Open Worl
 | **Vittles** | Verify in-game multi-group handover, rejoin and item interactions. The item-scoped server persistence is implemented for 1.0.80; a full World Pack carries it, but native Solo/hosted Save and stop and partial JSON cannot yet preserve it. |
 | **Player Home** | Carry deeds safely between a hosted world and the original solo slot. Full World Pack preserves the deed, wallet and floor items; solo write-back does not. Verify two-group room access and placement in-game. |
 | **Virtual Crew** | Server roster and daily wages are implemented for 0.4.3. Automatic Supercargo sales and per-item profit shares on the server-owned market, in-game verification and qualification of other versions remain open. |
-| **Economy Overhaul** | Renting ships; bulk trades, carts and loans on servers with the server-owned cargo market |
-| **BetterTradeBook** | Bulk trades on servers with the server-owned cargo market |
+| **Economy Overhaul** | Qualify current 1.0.7 native market pricing (including EO 1.3.3 council effects), vessel rentals and return settlement, multi-crate placement/carts and new financed purchases. The server-owned market pilot supports bounded bulk sales and repayment of existing per-crate loans; it is not enabled for ordinary worlds. |
+| **BetterTradeBook** | Qualify new bulk purchases and cart placement for the server-owned market; the pilot can already select and sell multiple eligible crates. |
 
 Mods that are not listed in [Mod Compatibility](MOD_COMPATIBILITY.md) will be checked one by one. Tell us which ones you play with.
 
