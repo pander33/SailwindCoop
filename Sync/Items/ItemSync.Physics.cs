@@ -550,7 +550,7 @@ namespace SailwindCoop.Sync
                 playing: GameState.playing,
                 currentlyLoading: GameState.currentlyLoading,
                 recovering: GameState.recovering,
-                sleeping: GameState.sleeping,
+                sleeping: GameState.sleeping || SleepPhysics.FreezeCargoActive,
                 inBed: GameState.inBed != null,
                 inShipyard: GameState.currentShipyard != null,
                 kinematicItemsTimer: Debugger.kinematicItemsTimer,
@@ -1780,7 +1780,8 @@ namespace SailwindCoop.Sync
             new ConditionalWeakTable<Rigidbody, CargoCollisionMode>();
 
         private static bool HoldsSleepingCargo(ShipItem item)
-            => (GameState.inBed != null || GameState.sleeping) && SleepSync.Instance?.Connected == true &&
+            => (GameState.inBed != null || GameState.sleeping || SleepPhysics.FreezeCargoActive) &&
+               SleepSync.Instance?.Connected == true &&
                item != null && item.held == null && item.currentActualBoat != null && IsCargo(item);
 
         internal static void FreezeSleepingCargo(ItemRigidbody proxy, Rigidbody body)
@@ -2046,7 +2047,7 @@ namespace SailwindCoop.Sync
                 cargoPort: hasEntry ? CargoPortOf(upper) : -1))
                 return;
 
-            bool gameSleeping = GameState.inBed != null || GameState.sleeping;
+            bool gameSleeping = GameState.inBed != null || GameState.sleeping || SleepPhysics.FreezeCargoActive;
             if (SupportWakePolicy.ShouldDeferWakeForSleep(gameSleeping, HoldsSleepingCargo(upper)))
             {
                 FreezeCargoBody(body, deferRelease: true);

@@ -18,6 +18,7 @@ namespace SailwindCoop.Net
         public byte SleepingCount;
         public byte EligibleCount;
         public byte AfkCount;
+        public SleepWarpMode WarpMode;
 
         public MsgType Type => MsgType.WorldClockState;
 
@@ -31,6 +32,10 @@ namespace SailwindCoop.Net
                 throw new InvalidDataException("Invalid WorldClockState GlobalTimeOfDay");
             if (!IsFinite(TimeScale) || TimeScale < 0f || TimeScale > 2048f)
                 throw new InvalidDataException("Invalid WorldClockState TimeScale");
+            if (WarpMode > SleepWarpMode.Timeskip)
+                throw new InvalidDataException("Invalid WorldClockState WarpMode");
+            if (WarpMode != SleepWarpMode.None && !WarpActive)
+                throw new InvalidDataException("WorldClockState WarpMode requires WarpActive");
 
             w.Put(ServerLogicClockMs);
             w.Put(GameDay);
@@ -40,6 +45,8 @@ namespace SailwindCoop.Net
             w.Put(SleepingCount);
             w.Put(EligibleCount);
             w.Put(AfkCount);
+            if (WarpMode != SleepWarpMode.None)
+                w.Put((byte)WarpMode);
         }
 
         public void Deserialize(NetDataReader r)
@@ -56,6 +63,21 @@ namespace SailwindCoop.Net
             byte eligibleCount = r.GetByte();
             byte afkCount = r.GetByte();
 
+            SleepWarpMode warpMode = SleepWarpMode.None;
+            if (r.AvailableBytes == 1)
+            {
+                byte rawMode = r.GetByte();
+                if (rawMode == 0 || rawMode > (byte)SleepWarpMode.Timeskip)
+                    throw new InvalidDataException("Invalid WorldClockStateMsg WarpMode");
+                warpMode = (SleepWarpMode)rawMode;
+                if (!warpActive)
+                    throw new InvalidDataException("Mismatched WorldClockStateMsg WarpActive and WarpMode");
+            }
+            else if (r.AvailableBytes != 0)
+            {
+                throw new InvalidDataException("Invalid WorldClockStateMsg trailing bytes");
+            }
+
             if (clockMs < 0 || gameDay < 0 ||
                 !IsFinite(tod) || tod < 0f || tod >= 24f ||
                 !IsFinite(scale) || scale < 0f || scale > 2048f)
@@ -71,6 +93,7 @@ namespace SailwindCoop.Net
             SleepingCount = sleepingCount;
             EligibleCount = eligibleCount;
             AfkCount = afkCount;
+            WarpMode = warpMode;
         }
 
         private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);

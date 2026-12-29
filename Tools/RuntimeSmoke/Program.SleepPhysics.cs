@@ -10,6 +10,7 @@ internal static partial class Program
     private static void RunSleepPhysicsTests()
     {
         Test("Only a sleeping crew's bubble leader speeds physics up, and only at the sea rate", TestSleepPhysicsScale);
+        Test("Fast sea sleep step sizing, proximity caps, storm thresholds, pacing and phase machine", TestFastSleepPolicies);
         Test("Sun rate times the physics rate always equals the server clock rate", TestSleepSunRate);
         Test("Sleep physics is wired before pause, released on teardown and never sets native sleep flags", VerifySleepPhysicsWiring);
         Test("Groundings and strong impacts wake a sleeping crew", VerifySleepHullAlarms);
@@ -63,6 +64,80 @@ internal static partial class Program
         Expect(1f, true, 0f, true, true, 0f, "a zero rate must not stop physics");
         Expect(1f, true, float.NaN, true, true, 0f, "a broken rate");
         Expect(1f, true, sea, true, true, float.NaN, "a broken age");
+    }
+
+    private static void TestFastSleepPolicies()
+    {
+        // SleepWarpMode-aware Scale
+        Assert(SleepPhysicsPolicy.Scale(SleepWarpMode.SeaPhysics, 16f, true, true, 0f) == 16f, "16x SeaPhysics leader must run at 16x");
+        Assert(SleepPhysicsPolicy.Scale(SleepWarpMode.SeaPhysics, 16f, true, true, 0f, maxClientRate: 4f) == 4f,
+            "local safety/menu/storm cap must clamp valid sea rate to 4x instead of collapsing to 1x");
+        Assert(SleepPhysicsPolicy.Scale(SleepWarpMode.SeaPhysics, 32f, true, true, 0f) == 1f,
+            "rate above HardMaxSeaSleep must fall back to 1x");
+        Assert(SleepPhysicsPolicy.Scale(SleepWarpMode.SeaPhysics, 16f, true, true, 0f, anyUnmooredSimulatedBoat: false) == 1f,
+            "a leader whose simulated boats are all moored must stay at 1x");
+        Assert(SleepPhysicsPolicy.Scale(SleepWarpMode.Timeskip, 4f, true, true, 0f) == 1f, "Timeskip must stay at 1x even at 4x rate");
+        Assert(SleepPhysicsPolicy.Scale(SleepWarpMode.None, 4f, true, true, 0f) == 1f, "None mode must stay at 1x");
+
+        // FixedStepMultiplier (Phase 0 validated: 1x <= 4x, 2x <= 8x, 3x > 8x)
+        Assert(SleepPhysicsPolicy.FixedStepMultiplier(1f) == 1f && SleepPhysicsPolicy.FixedStepMultiplier(4f) == 1f, "step mult <= 4x");
+        Assert(SleepPhysicsPolicy.FixedStepMultiplier(6f) == 2f && SleepPhysicsPolicy.FixedStepMultiplier(8f) == 2f, "step mult 6x..8x");
+        Assert(SleepPhysicsPolicy.FixedStepMultiplier(12f) == 3f && SleepPhysicsPolicy.FixedStepMultiplier(16f) == 3f, "step mult 12x..16x");
+
+        // Storm thresholds (Phase 0 Sailwind 1.0.7 empirical)
+        Assert(!SleepPhysicsPolicy.IsHeavyStorm(12f, 0f, 8000f, 0f), "normal breeze is not heavy storm");
+        Assert(SleepPhysicsPolicy.IsHeavyStorm(22f, 0f, 8000f, 0f), "high wave magnitude is heavy storm");
+        Assert(SleepPhysicsPolicy.IsHeavyStorm(10f, 0.3f, 8000f, 0f), "heavy rain is heavy storm");
+        Assert(SleepPhysicsPolicy.IsHeavyStorm(10f, 0f, 2500f, 0f), "close storm is heavy storm");
+        Assert(SleepPhysicsPolicy.IsHeavyStorm(10f, 0f, 8000f, 0.03f), "flooding hull is heavy storm");
+
+        // ProximityCap
+        Assert(SleepPhysicsPolicy.ComputeProximityCap(2500f, 1000f, false, false) == 16, "open ocean = 16x");
+        Assert(SleepPhysicsPolicy.ComputeProximityCap(800f, 1000f, false, false) == 8, "600..1000m = 8x");
+        Assert(SleepPhysicsPolicy.ComputeProximityCap(500f, 1000f, false, false) == 4, "300..600m = 4x");
+        Assert(SleepPhysicsPolicy.ComputeProximityCap(200f, 1000f, false, false) == 2, "<300m = 2x");
+        Assert(SleepPhysicsPolicy.ComputeProximityCap(2500f, 60f, false, false) == 2, "<80m to vessel = 2x");
+        Assert(SleepPhysicsPolicy.ComputeProximityCap(2500f, 1000f, true, false) == 4, "heavy storm = 4x");
+        Assert(SleepPhysicsPolicy.ComputeProximityCap(2500f, 1000f, false, true) == 4, "unsettled hull = 4x");
+
+        // SunRate invariant across all new rungs
+        foreach (float server in new[] { 1f, 2f, 4f, 6f, 8f, 12f, 16f, 144f })
+            foreach (float scale in new[] { 1f, 2f, 4f, 6f, 8f, 12f, 16f })
+            {
+                float hps = SleepPhysicsPolicy.SunRate(server, scale) * scale;
+                Assert(Math.Abs(hps - server / WorldClockRates.SecondsPerGameHour) < 1e-6f, "SunRate invariant at " + server + "/" + scale);
+            }
+
+        // SleepPacingEstimator: starts at 8x, never pre-escalates past 8x during 4x fade-out, ramps 8->12->16, backs off on saturation
+        var est = new SleepPacingEstimator();
+        est.Reset(16);
+        Assert(est.SustainableSeaRate == 8, "initial sustainable rate should be 8x");
+        for (int i = 0; i < 200; i++) est.Sample(0.01f, 0.04f, 4f, 16); // 2s at 4x must stay <= 8x (no runaway pre-escalation)
+        Assert(est.SustainableSeaRate == 8, "fade-out at 4x must not pre-escalate past 8x, got " + est.SustainableSeaRate);
+        for (int i = 0; i < 150; i++) est.Sample(0.01f, 0.08f, 8f, 16); // 1.5s at 8x promotes to 12x and stops at 12x (no skipping to 16x)
+        Assert(est.SustainableSeaRate == 12, "headroom at 8x promotes to 12x without skipping, got " + est.SustainableSeaRate);
+        for (int i = 0; i < 60; i++) est.Sample(0.01f, 0.12f, 12f, 16); // 100 FPS at 12x -> promotes to 16x
+        Assert(est.SustainableSeaRate == 16, "headroom at 12x promotes to 16x, got " + est.SustainableSeaRate);
+        for (int i = 0; i < 10; i++) est.Sample(0.06f, 0.54f, 16f, 16); // 9x effective < 16*0.9 -> backs off
+        Assert(est.SustainableSeaRate <= 8, "CPU saturation backs off from 16x, got " + est.SustainableSeaRate);
+
+        // SleepFastForwardStateMachine: full lifecycle + WakeBarrier
+        var sm = new SleepFastForwardStateMachine();
+        Assert(sm.Step(true, true, false, true, false, false, true, 0.016f) == SleepFastForwardPhase.FadingOut, "fading out");
+        Assert(sm.Step(true, true, true, true, false, false, true, 0.016f) == SleepFastForwardPhase.BlackoutCruise, "enters blackout cruise");
+        Assert(sm.RenderSheddingDesired && sm.UseInstantOriginShift, "blackout enables shedding and instant shift");
+        Assert(sm.Step(true, true, true, true, true, false, true, 0.016f) == SleepFastForwardPhase.CruiseRendered, "storm drops to CruiseRendered");
+        Assert(!sm.RenderSheddingDesired, "storm disables shedding");
+        Assert(sm.Step(false, true, true, true, false, false, true, 0.016f) == SleepFastForwardPhase.WakeBarrier, "exiting blackout enters WakeBarrier");
+        Assert(sm.Step(false, true, true, true, false, false, true, 0.016f) == SleepFastForwardPhase.WakeBarrier, "leader barrier waits min frames");
+        Assert(sm.Step(false, true, true, true, false, false, true, 0.016f) == SleepFastForwardPhase.Idle, "leader barrier clears after 2 frames");
+
+        // Follower WakeBarrier waits for env settled or 300ms timeout
+        sm.Reset();
+        sm.Step(true, true, true, true, false, false, false, 0.016f);
+        Assert(sm.Step(false, true, true, true, false, false, false, 0.016f) == SleepFastForwardPhase.WakeBarrier, "follower enters WakeBarrier");
+        Assert(sm.Step(false, true, true, true, false, false, false, 0.1f) == SleepFastForwardPhase.WakeBarrier, "follower waits if env not settled");
+        Assert(sm.Step(false, true, true, true, false, true, false, 0.016f) == SleepFastForwardPhase.Idle, "follower clears once env settled");
     }
 
     private static void TestSleepSunRate()
@@ -148,6 +223,34 @@ internal static partial class Program
         Assert(!Type("SleepPhysics").Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
             .Any(i => i.OpCode == OpCodes.Stsfld && i.Operand is FieldReference f && f.DeclaringType.Name == "GameState"),
             "sleep physics must not set native sleep flags");
+
+        // Fast sea sleep Phase 3/4 IL safety invariants: fixedDeltaTime rollback, AFK cargo freeze,
+        // blackout origin shift, VR guard, exception-safe Crest hook and quit teardown.
+        Assert(IndexOf(Find("SleepPhysics", "Apply"), "Time", "set_fixedDeltaTime") >= 0 &&
+            IndexOf(Find("SleepPhysics", "Apply"), "SleepPhysics", "RestoreFixedDeltaTime") >= 0 &&
+            IndexOf(Find("SleepPhysics", "Release"), "SleepFastForwardController", "Release") >= 0 &&
+            IndexOf(Find("SleepPhysics", "Clear"), "SleepFastForwardController", "Clear") >= 0,
+            "SleepPhysics must manage fixedDeltaTime and release/clear SleepFastForwardController");
+        Assert(IndexOf(Find("CoopBehaviour", "OnApplicationQuit"), "SleepPhysics", "Clear") >= 0,
+            "OnApplicationQuit must restore sleep physics and render shedding");
+        Assert(IndexOf(Find("ItemPatches", "PreItemRigidbodyFixedUpdate"), "SleepPhysics", "get_FreezeCargoActive") >= 0 &&
+            IndexOf(Find("ItemPatches", "PostItemRigidbodyFixedUpdate"), "SleepPhysics", "get_FreezeCargoActive") >= 0 &&
+            IndexOf(Find("ItemSync", "HoldsSleepingCargo"), "SleepPhysics", "get_FreezeCargoActive") >= 0,
+            "AFK bubble leader must freeze deck cargo before and after vanilla ItemRigidbody.FixedUpdate");
+        Assert(Find("SleepSync", "get_HasPendingCleanup").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_deferredWakeFade") &&
+            IndexOf(Find("SleepSync", "CancelForPassOut"), "SleepFastForwardController", "ForceRestoreAll") >= 0 &&
+            IndexOf(Find("CoopBehaviour", "Update"), "SleepSync", "TickPendingCleanup", awaiting) > awaiting,
+            "deferred wake fade must drain cleanly on rejoin/disconnect and never clobber pass-out");
+        Assert(IndexOf(Find("OriginCatchUp", "PreUpdate"), "SleepFastForwardController", "get_UseInstantOriginShift") >= 0,
+            "OriginCatchUp must support blackout instant shift without host settle stall");
+        var crestHook = Find("SleepRenderShedder", "PreOceanRunUpdate");
+        Assert(crestHook.Body.HasExceptionHandlers &&
+            IndexOf(crestHook, "SleepFastForwardController", "FaultAndRestore") >= 0,
+            "Crest RunUpdate prefix must swallow exceptions and restore all state on fault");
+        var vrCheck = Find("SleepFastForwardController", "IsVrActive");
+        Assert(vrCheck.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "VREnabled") &&
+            IndexOf(vrCheck, "HelmVRCompat", "get_IsVrActive") >= 0,
+            "Render shedding must check GameState.VREnabled and HelmVRCompat.IsVrActive to stay off in VR");
     }
 
     private static void VerifySleepHullAlarms()

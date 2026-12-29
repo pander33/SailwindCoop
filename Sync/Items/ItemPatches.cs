@@ -347,7 +347,7 @@ namespace SailwindCoop.Sync
             {
                 var body = __instance.GetBody();
                 if (body == null) return;
-                bool sleeping = GameState.inBed != null || GameState.sleeping;
+                bool sleeping = GameState.inBed != null || GameState.sleeping || SleepPhysics.FreezeCargoActive;
                 if (sleeping) ItemSync.FreezeSleepingCargo(__instance, body);
                 if (!body.isKinematic) return;
                 __state.Body = body;
@@ -366,9 +366,17 @@ namespace SailwindCoop.Sync
 
         private static void PostItemRigidbodyFixedUpdate(ItemRigidbody __instance, CargoStepState __state, ref float ___dynamicColTimer)
         {
-            if (__state.Body == null) return;
             try
             {
+                // Vanilla ItemRigidbody.FixedUpdate only checks GameState.inBed/sleeping and can flip deck cargo
+                // back to dynamic on the same step for an AFK bubble leader not in bed. Re-freeze it immediately.
+                if (SleepPhysics.FreezeCargoActive && GameState.inBed == null && !GameState.sleeping)
+                {
+                    var liveBody = __state.Body != null ? __state.Body : __instance.GetBody();
+                    if (liveBody != null && !liveBody.isKinematic)
+                        ItemSync.FreezeSleepingCargo(__instance, liveBody);
+                }
+                if (__state.Body == null) return;
                 ItemSync.RestoreCargoCollisionMode(__state.Body);
                 if (SupportWakePolicy.ShouldKeepDeferredDynamicTimer(__state.HadDeferredRelease, __state.Body.isKinematic))
                 {

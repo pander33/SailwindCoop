@@ -472,6 +472,16 @@ namespace SailwindCoop.WorldServer
         public static bool GetBool(Dictionary<string, object> map, string key, bool fallback)
             => map.TryGetValue(key, out object v) && v is bool b ? b : fallback;
 
+        public static float GetFloat(Dictionary<string, object> map, string key, float fallback)
+        {
+            if (map == null || !map.TryGetValue(key, out object v) || v == null) return fallback;
+            if (v is double d) return (float)d;
+            if (v is long l) return l;
+            if (v is int i) return i;
+            if (v is float f) return f;
+            return fallback;
+        }
+
         public static List<string> GetStringList(Dictionary<string, object> map, string key)
         {
             var result = new List<string>();
@@ -557,6 +567,9 @@ namespace SailwindCoop.WorldServer
         public bool AllowSteamFriendJoin = true;
         public bool AllowOldCharacters = true;
         public bool AllowAllOnlineSleepFastForward = true;
+        public float MaxSeaSleepRate = WorldClockRates.DefaultMaxSeaSleep;
+        public float MinSeaSleepRate = WorldClockRates.SeaSleep;
+        public bool EnableAdaptiveSleepPacing = true;
         public bool NativeOnsenPurchases;
         public bool AtomicNativeWater;
         public string CrewMode = CrewModeSoloTeams;
@@ -834,6 +847,9 @@ namespace SailwindCoop.WorldServer
             if (!string.IsNullOrWhiteSpace(ClientModsDirectory)) dict["ClientModsDirectory"] = ClientModsDirectory.Trim();
 #endif
             if (AllowAllOnlineSleepFastForward != defaults.AllowAllOnlineSleepFastForward) dict["AllowAllOnlineSleepFastForward"] = AllowAllOnlineSleepFastForward;
+            if (Math.Abs(MaxSeaSleepRate - defaults.MaxSeaSleepRate) > 0.001f) dict["MaxSeaSleepRate"] = MaxSeaSleepRate;
+            if (Math.Abs(MinSeaSleepRate - defaults.MinSeaSleepRate) > 0.001f) dict["MinSeaSleepRate"] = MinSeaSleepRate;
+            if (EnableAdaptiveSleepPacing != defaults.EnableAdaptiveSleepPacing) dict["EnableAdaptiveSleepPacing"] = EnableAdaptiveSleepPacing;
             if (AllowOldCharacters != defaults.AllowOldCharacters) dict["AllowOldCharacters"] = AllowOldCharacters;
             if (StoreIdleStarterBoatAfterDays != defaults.StoreIdleStarterBoatAfterDays) dict["StoreIdleStarterBoatAfterDays"] = StoreIdleStarterBoatAfterDays;
             if (CheckpointIntervalSeconds != defaults.CheckpointIntervalSeconds) dict["CheckpointIntervalSeconds"] = CheckpointIntervalSeconds;
@@ -941,6 +957,13 @@ namespace SailwindCoop.WorldServer
             cfg.AllowSteamFriendJoin = SimpleJson.GetBool(map, "AllowSteamFriendJoin", cfg.AllowSteamFriendJoin);
             cfg.AllowOldCharacters = SimpleJson.GetBool(map, "AllowOldCharacters", cfg.AllowOldCharacters);
             cfg.AllowAllOnlineSleepFastForward = SimpleJson.GetBool(map, "AllowAllOnlineSleepFastForward", cfg.AllowAllOnlineSleepFastForward);
+            float rawMaxSea = SimpleJson.GetFloat(map, "MaxSeaSleepRate", cfg.MaxSeaSleepRate);
+            if (float.IsNaN(rawMaxSea) || float.IsInfinity(rawMaxSea)) rawMaxSea = WorldClockRates.DefaultMaxSeaSleep;
+            cfg.MaxSeaSleepRate = Math.Max(1f, Math.Min(WorldClockRates.HardMaxSeaSleep, rawMaxSea));
+            float rawMinSea = SimpleJson.GetFloat(map, "MinSeaSleepRate", cfg.MinSeaSleepRate);
+            if (float.IsNaN(rawMinSea) || float.IsInfinity(rawMinSea)) rawMinSea = WorldClockRates.SeaSleep;
+            cfg.MinSeaSleepRate = Math.Max(1f, Math.Min(cfg.MaxSeaSleepRate, rawMinSea));
+            cfg.EnableAdaptiveSleepPacing = SimpleJson.GetBool(map, "EnableAdaptiveSleepPacing", cfg.EnableAdaptiveSleepPacing);
             bool legacyShared = SimpleJson.GetBool(map, "SharedCrewWalletDefault", false);
             if (map.TryGetValue("CrewMode", out object rawCrewMode) && rawCrewMode is string rawCrewStr && !string.IsNullOrWhiteSpace(rawCrewStr))
             {

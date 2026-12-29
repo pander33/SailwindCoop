@@ -622,6 +622,7 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("Wind sound", () => WindSoundPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Origin catch-up", () => OriginCatchUp.Apply(_harmony), patchFault);
             PatchHealth.Install("Crest wave inputs", () => CrestWaterSync.Apply(_harmony), patchFault);
+            PatchHealth.Install("Sleep fast-forward Crest", () => SleepRenderShedder.Apply(_harmony), patchFault);
             PatchHealth.Install("Game menu", () => GameMenuUI.Apply(_harmony), patchFault);
             PatchHealth.Install("Escape menu clock", () => GameMenuPause.Apply(_harmony), patchFault, required: true);
             PatchHealth.Install("Admin body flight", () => AdminBodyNative.Install(_harmony), patchFault);
@@ -1135,6 +1136,7 @@ namespace SailwindCoop.Runtime
             if (ClientAwaitingWorldSync)
             {
                 SleepPhysics.Release();
+                Sleep?.TickPendingCleanup();
                 Mods?.Tick();
                 Pause?.Tick();
                 try { Voice?.TickIdlePreview(AllowVoiceKeybinds()); }
@@ -1337,6 +1339,7 @@ namespace SailwindCoop.Runtime
             CancelHostThisGameOnShutdown();
             FlushOwnerPersonalJournal();
 #endif
+            SleepPhysics.Clear();
             _adminFreeBody?.Teardown();
             _adminBody?.Teardown();
             _adminObservation?.Stop(releaseInput:false,notify:false);

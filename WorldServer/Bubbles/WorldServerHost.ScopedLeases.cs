@@ -179,7 +179,7 @@ namespace SailwindCoop.WorldServer
         }
 
         private void BeginScopedVesselHandover(VesselRecord vessel, ActiveBubble bubble, long nowMs, uint oldLeader,
-            ScopedLease? continuingSource, ScopedLease? outgoingSource = null)
+            ScopedLease? continuingSource, ScopedLease? outgoingSource = null, bool isColdWakeup = false)
         {
             // Even a same-epoch reacquisition creates a different grant. A refit
             // authorized for the previous holder must not survive the transfer.
@@ -188,7 +188,7 @@ namespace SailwindCoop.WorldServer
             if (_paidMaterializations.ContainsKey(vessel.VesselId)) { oldLeader = 0u; continuingSource = outgoingSource = null; }
             InvalidateRefitLeasesForBoat(vessel.BoatIndex);
             var freeze = Handovers.BeginScopedHandover(vessel.BoatIndex, vessel.VesselId, bubble.BubbleId,
-                bubble.BubbleEpoch, oldLeader, bubble.LeaderNetId, nowMs, continuingSource, outgoingSource);
+                bubble.BubbleEpoch, oldLeader, bubble.LeaderNetId, nowMs, continuingSource, outgoingSource, isColdWakeup);
             if (oldLeader != 0u && _sessionsByNetId.TryGetValue(oldLeader, out var previousHolder))
                 _transport.SendToPeer(previousHolder.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, freeze);
         }
@@ -318,7 +318,7 @@ namespace SailwindCoop.WorldServer
                 if (pending.ScopedContinuingSource.HasValue)
                     RecoverScopedFinal(pending, CurrentLogicMs());
                 else
-                    BeginScopedVesselHandover(vessel, bubble, CurrentLogicMs(), 0u, null);
+                    BeginScopedVesselHandover(vessel, bubble, CurrentLogicMs(), 0u, null, isColdWakeup: pending.IsColdWakeup);
                 return;
             }
 

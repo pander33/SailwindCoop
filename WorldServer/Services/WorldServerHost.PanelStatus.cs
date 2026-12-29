@@ -84,6 +84,10 @@ namespace SailwindCoop.WorldServer
                 serverVersion,
                 pinnedMods,
                 BuildLoadedServerPluginsStatus());
+            payload["sleepWarpMode"] = _clockWarpMode.ToString();
+            payload["sleepWarpRate"] = _clockWarpMultiplier;
+            payload["sleepSleepingCount"] = _clockSleepingCount;
+            payload["sleepEligibleCount"] = _clockEligibleCount;
 #if HEADLESS_SERVER
             AddPanelWorkbenchCapabilities(payload);
             var performance = Storage.Performance.ToStatus();

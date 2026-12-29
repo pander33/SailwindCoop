@@ -138,6 +138,7 @@ namespace SailwindCoop
         public readonly ConfigEntry<int> SnapshotHz;
         public readonly ConfigEntry<float> InterpDelayMs;
         public readonly ConfigEntry<bool> NeedsFrameRateFix;
+        public readonly ConfigEntry<bool> SleepRenderShedding;
 
         // Server (host) tuning.
         public readonly ConfigEntry<int> MaxClients;
@@ -228,6 +229,8 @@ namespace SailwindCoop
             InterpDelayMs = c.Bind("Network", "InterpDelayMs", 100f, "Interpolation buffer delay (ms), Stage 1+.");
             NeedsFrameRateFix = c.Bind("Coop", "NeedsFrameRateFix", true,
                 "Normalize food-debt refill and running and swimming costs to 60 FPS during co-op.");
+            SleepRenderShedding = c.Bind("Coop", "SleepRenderShedding", true,
+                "Suspend 3D world rendering and GPU wave readback behind the black screen during fast shared sleep at sea (automatically disabled in VR and menus).");
 
             MaxClients = c.Bind("Server", "MaxClients", 10, "Maximum number of clients connected to the host at once (1 = single guest only). Applied on incoming connections.");
             DisconnectTimeoutMs = c.Bind("Server", "DisconnectTimeoutMs", 5000, "Timeout (ms) without packets from a peer before it is considered disconnected.");

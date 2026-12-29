@@ -749,9 +749,10 @@ namespace ProtocolSmoke
             NativeShelfCheckoutWireTests.Run(failures);
             TestWalletTradeWire(failures);
             int wireVersion = Protocol.Version;
-            if (wireVersion != 156) failures.Add("the WorldServer protocol is 156");
+            if (wireVersion != 157) failures.Add("the WorldServer protocol is 157");
             TestDeckFenceAndAnchorWire(failures);
             TestLegacyCharacterWire(failures);
+            TestFastSleep157Wire(failures);
             TestAdminQuarantineProjection(failures);
             DedicatedProtocol143Tests.Run(failures);
             BaselineWireGoldens.Run(failures);
