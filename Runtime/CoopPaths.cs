@@ -75,21 +75,24 @@ namespace SailwindCoop.Runtime
                 bool outside = IsOutside(gameRoot, bepInExRoot);
                 if (outside)
                 {
-                    if (Inspect(packConfig).HasOwnProfile) return packConfig;
+                    if (Inspect(packConfig).HasCharacter) return packConfig;
                     source = Path.Combine(Path.GetFullPath(gameRoot), "BepInEx", "config");
                 }
                 if (string.IsNullOrWhiteSpace(persistentRoot))
                 {
-                    if (!outside || Inspect(source).HasOwnProfile) return source;
+                    if (!outside || Inspect(source).HasCharacter) return source;
                     try { ProbeWritable(Path.Combine(source, Folder)); return source; }
                     catch (Exception) { return packConfig; }
                 }
 
                 string target = Path.GetFullPath(persistentRoot).TrimEnd('\\', '/');
                 if (SamePath(source, target)) return source;
+                // A published character is complete and is never moved again. Do not let an
+                // unavailable lock send the player back to the old folder with another identity.
+                if (Inspect(target).HasCharacter) return Inspect(source).Hosted ? source : target;
                 Directory.CreateDirectory(Path.GetDirectoryName(target));
                 using var held = AcquireLock(target + ".lock");
-                if (outside && Inspect(packConfig).HasOwnProfile) return packConfig;
+                if (outside && Inspect(packConfig).HasCharacter) return packConfig;
                 var legacy = Inspect(source);
                 // A crash between parking a preferences-only folder and publishing its replacement
                 // leaves the complete original here. Never infer completion from a staging directory.
@@ -104,7 +107,11 @@ namespace SailwindCoop.Runtime
 
                 return legacy.Hosted ? source : target;
             }
-            catch (Exception) { return source; }
+            catch (Exception)
+            {
+                // Without persistent storage a pack still needs a folder that it can write to.
+                return string.IsNullOrWhiteSpace(persistentRoot) ? source : Resolve(gameRoot, bepInExRoot, packConfig, null);
+            }
         }
 
         private static FileStream AcquireLock(string path)
@@ -130,6 +137,9 @@ namespace SailwindCoop.Runtime
             internal readonly List<string> Personal = new List<string>();
             internal bool HasIdentity, Hosted;
             internal bool HasOwnProfile => Hosted || Personal.Count != 0;
+            // Display files exist before the first login and in exported packs, so they never
+            // separate a pack from the shared character.
+            internal bool HasCharacter => Hosted || HasIdentity;
         }
 
         private static Profile Inspect(string root)
@@ -172,7 +182,7 @@ namespace SailwindCoop.Runtime
                     // player-identity GUID is display history and cannot replace a server login key.
                     bool reset = name.StartsWith(".coop-reset-", StringComparison.OrdinalIgnoreCase);
                     bool identity = Family(name, "coop_identity", ".key") || reset;
-                    if (identity || Family(name, "player-identity") || Family(name, "player-name") ||
+                    if (identity || Family(name, "server_identity", ".key") || Family(name, "player-identity") || Family(name, "player-name") ||
                         Family(name, "known_servers") || Family(name, "outfits") ||
                         Family(name, "voice_peers") || Family(name, "selected_avatar"))
                     {

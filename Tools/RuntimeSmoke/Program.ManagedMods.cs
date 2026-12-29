@@ -250,7 +250,8 @@ internal static partial class Program
         {
             var p = new ProfileFixture(workRoot);
             string[] files = { "SailwindCoop.hosts.txt", "SailwindCoop.hosts.txt.bak", "SailwindCoop/coop_identity.key",
-                "SailwindCoop/coop_identity.2.key.bak", "SailwindCoop/known_servers.2.txt", "SailwindCoop/known_servers.txt.bak",
+                "SailwindCoop/coop_identity.2.key.bak", "SailwindCoop/server_identity.key", "SailwindCoop/server_identity.2.key.bak",
+                "SailwindCoop/known_servers.2.txt", "SailwindCoop/known_servers.txt.bak",
                 "SailwindCoop/player-identity.txt", "SailwindCoop/player-name.2.txt", "SailwindCoop/outfits.txt",
                 "SailwindCoop/voice_peers.txt", "SailwindCoop/selected_avatar.txt", "SailwindCoop/selected_avatar.2.txt",
                 "SailwindCoop/.coop-reset-123/coop_identity.5.key" };
@@ -359,6 +360,53 @@ internal static partial class Program
             }
             Assert(pending.Wait(4000) && pending.Result == p.Target && p.Read("SailwindCoop/coop_identity.key") == "winner",
                 "the second process must accept the completed profile");
+        });
+        Test("Files written before the first login do not split a mod pack from the shared character", () =>
+        {
+            // The game writes player-identity.txt on every start, and an exported pack carries .txt files but no .key.
+            foreach (string file in new[] { "SailwindCoop/player-identity.txt", "SailwindCoop/player-name.2.txt",
+                "SailwindCoop/known_servers.txt", "SailwindCoop.hosts.txt" })
+            {
+                var p = new ProfileFixture(workRoot);
+                string bep = Path.Combine(workRoot, "manager-" + Guid.NewGuid().ToString("N"), "BepInEx"), config = Path.Combine(bep, "config");
+                Directory.CreateDirectory(Path.Combine(config, "SailwindCoop"));
+                File.WriteAllText(Path.Combine(config, file), "display only");
+                p.Put("SailwindCoop/coop_identity.key", "shared");
+                Assert(CoopPaths.Resolve(p.Game, bep, config) == p.Config, "without persistent storage: " + file);
+                Assert(CoopPaths.Resolve(p.Game, bep, config, p.Target) == p.Target &&
+                    p.Read("SailwindCoop/coop_identity.key") == "shared", file);
+            }
+        });
+        Test("A completed profile stays selected while the migration lock is unavailable", () =>
+        {
+            var p = new ProfileFixture(workRoot);
+            p.Put("SailwindCoop/coop_identity.key", "key");
+            Assert(p.Resolve() == p.Target, "migration");
+            Directory.Delete(p.Bep, true);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            using (new FileStream(p.Target + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert(p.Resolve() == p.Target && watch.ElapsedMilliseconds < 1000, "a busy lock must not start a second character");
+                p.Put("SailwindCoop/embedded-worlds/w/current.manifest", "world");
+                Assert(p.Resolve() == p.Config, "hosted worlds still decide");
+            }
+        });
+        Test("Unavailable persistent storage keeps the fallback order of a mod pack", () =>
+        {
+            var p = new ProfileFixture(workRoot);
+            string bep = Path.Combine(workRoot, "manager-" + Guid.NewGuid().ToString("N"), "BepInEx"), config = Path.Combine(bep, "config");
+            Directory.CreateDirectory(p.Game);
+            File.WriteAllText(Path.Combine(p.Game, "blocked"), "a file, so no folder can be created under it");
+            string target = Path.Combine(p.Game, "blocked", "profile");
+            Assert(CoopPaths.Resolve(p.Game, bep, config, target) == p.Config, "a writable game folder is shared");
+            CoopPaths.ProbeWrite = _ => throw new IOException("read-only");
+            try
+            {
+                Assert(CoopPaths.Resolve(p.Game, bep, config, target) == config, "a read-only game folder falls back to the pack");
+                p.Put("SailwindCoop/coop_identity.key", "shared");
+                Assert(CoopPaths.Resolve(p.Game, bep, config, target) == p.Config, "an existing shared character stays");
+            }
+            finally { CoopPaths.ProbeWrite = null; }
         });
         Test("Manual slot zero imports a valid legacy avatar once and saves it in the profile", () => WithRuntimeAssembly(plugin =>
         {
