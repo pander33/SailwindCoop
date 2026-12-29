@@ -172,6 +172,7 @@ internal static partial class Program
                     server = new WorldServerHost(world,new ModApiSmokeTransport(),cfg);
                     var receiptAfterRestart = server.Economy.CargoStatus(first.PlayerId,accept.WorldEpoch,accept.RequestId);
                     Assert(receiptAfterRestart.OperationId == sold.OperationId && receiptAfterRestart.SoldIds.SequenceEqual(ids) &&
+                        !string.IsNullOrEmpty(sold.Detail) && sold.Detail == receiptAfterRestart.Detail &&
                         Wallet(server,first)[0] == 15300 && Wallet(server,second)[0] == 10000 &&
                         !ids.Any(server.Economy.IsCargoCreditCollateral), "cold replay handles legacy v3 + v3 + persisted v6 sale");
                     return;
@@ -292,6 +293,7 @@ internal static partial class Program
                     server = new WorldServerHost(world, new ModApiSmokeTransport(), cfg);
                     var replayedSale = server.Economy.CommitCargo(catalog, first.PlayerId, port.Anchor, accept, 4100, out applied, out _, out _);
                     Assert(!applied && replayedSale.OperationId == paidAll.OperationId && Wallet(server, first)[0] == afterSale &&
+                        !string.IsNullOrEmpty(paidAll.Detail) && replayedSale.Detail == paidAll.Detail &&
                         !sellIds.Any(server.Economy.IsCargoCreditCollateral) &&
                         sellIds.All(id => server.Database.Items[id].Placement == ItemPlacementKind.Tombstone) &&
                         server.Economy.IsCargoCreditCollateral(saved.GrantedIds[1]) == mixedSale,

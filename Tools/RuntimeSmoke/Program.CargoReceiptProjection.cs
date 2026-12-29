@@ -177,6 +177,48 @@ internal static partial class Program
             Field(request, "PayoffItemId", 0u); Field(quote, "RequestId", Guid.NewGuid());
             Assert(Capture() == null, "a later selection cannot be attributed to an earlier quote");
         }));
+        Test(prefix + "credit-adjusted sales explain the absent printed receipt exactly once", () => WithRuntimeAssembly(p =>
+        {
+            using (var asm = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+            {
+                var receive = asm.MainModule.Types.Single(x => x.Name == "DedicatedCargoTradeModule")
+                    .Methods.Single(x => x.Name == "ReceiveReceipt");
+                var calls = receive.Body.Instructions.Select(i => (i.Operand as MethodReference)?.Name).ToList();
+                Assert(calls.IndexOf("ConfirmedTradeNotice") > calls.IndexOf("FinishConfirmed") &&
+                    calls.LastIndexOf("Notify") > calls.IndexOf("ConfirmedTradeNotice"),
+                    "confirmed financed sales must visibly distinguish the server receipt from a missing printed one");
+            }
+            const string detail = "Repays cargo credit of 8499 local coins.";
+            var saleIds = new uint[] { 402, 403 }; var none = Array.Empty<uint>();
+            var receiptType = p.GetType("SailwindCoop.Net.CargoTradeReceiptMsg", true);
+            var msg = Activator.CreateInstance(receiptType);
+            var notice = p.GetType("SailwindCoop.Runtime.DedicatedCargoTradeModule", true)
+                .GetMethod("ConfirmedTradeNotice", BindingFlags.Static | BindingFlags.NonPublic);
+            string Notice(uint[] granted, uint[] sold, string explanation, bool captured, bool lost)
+            {
+                receiptType.GetField("GrantedIds").SetValue(msg, granted); receiptType.GetField("SoldIds").SetValue(msg, sold);
+                receiptType.GetField("Detail").SetValue(msg, explanation);
+                return (string)notice.Invoke(null, new object[] { msg, captured, lost });
+            }
+            var root = Path.Combine(dir, "credit-receipt-notice"); var world = Guid.NewGuid(); var owner = Guid.NewGuid();
+            CargoTradeIntent Open() => CargoTradeIntent.Open(root, 1, world, owner, 1);
+            // Both a mixed sale and two financed crates return one adjusted net, not individual gross prices.
+            foreach (var total in new[] { -5501, -9580 })
+            {
+                var id = Guid.NewGuid();
+                Assert(Open().Record(id, Guid.NewGuid(), total) && Open().FinishConfirmed(id, 17, total,
+                    none, saleIds, true, _ => throw new Exception("do not print a net wallet change as a cargo price")) &&
+                    !Open().FinishConfirmed(id, 17, total, none, saleIds, true, _ => false), "settles only once on status/duplicate");
+                string message = Notice(none, saleIds, total == -5501 ? detail : "Repays cargo credit of 4420 local coins.", false, false);
+                Assert(message.StartsWith("Trade confirmed.", StringComparison.Ordinal) && message.Contains("No printed receipt"),
+                    "the successful sale must explicitly explain the missing printed check");
+            }
+            Assert(Notice(none, none, detail, false, false) == "Loan repaid. Your crate is still sealed." &&
+                Notice(none, saleIds, "", true, false) == "Trade confirmed by the server." &&
+                Notice(none, saleIds, "", true, true).Contains("could not be saved") &&
+                Notice(new uint[] { 920 }, none, "", false, false).Contains("No printed receipt"),
+                "payoff, an ordinary itemized sale, failed book storage and a legacy purchase have distinct notices");
+        }));
         Test(prefix + "native CloseUI preserves selected market, AddTransaction reads it and Print settles the draft", () =>
         {
             string file = Path.Combine(ResolveGameRootDir(FindRepoRoot()), "Sailwind_Data", "Managed", "Assembly-CSharp.dll");
