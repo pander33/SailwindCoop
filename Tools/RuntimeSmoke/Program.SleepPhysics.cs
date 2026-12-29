@@ -13,6 +13,20 @@ internal static partial class Program
         Test("Sun rate times the physics rate always equals the server clock rate", TestSleepSunRate);
         Test("Sleep physics is wired before pause, released on teardown and never sets native sleep flags", VerifySleepPhysicsWiring);
         Test("Groundings and strong impacts wake a sleeping crew", VerifySleepHullAlarms);
+        Test("Grounding on one hull does not silence another hull after boarding it", () =>
+        {
+            var alarms = new HullGroundingCooldown();
+            Assert(alarms.Ready(10, 0), "first scrape must be reported");
+            alarms.MarkSent(10, 0);
+            Assert(!alarms.Ready(10, 5), "the same scrape must not be repeated");
+            Assert(alarms.Ready(11, 5), "a scrape on hull A silenced newly boarded hull B");
+            Assert(alarms.Ready(11, 6), "an unsuccessful wake must not arm a timer");
+            alarms.MarkSent(11, 6);
+            Assert(!alarms.Ready(10, 59) && alarms.Ready(10, 60), "hull A's minute moved after hull B scraped");
+            Assert(!alarms.Ready(11, 65) && alarms.Ready(11, 66), "hull B must have its own full minute");
+            alarms.Clear();
+            Assert(alarms.Ready(11, 2), "another session inherited the old hull timer");
+        });
         Test("A player counts as away only after twenty minutes without input", TestSleepAfkThreshold);
     }
 

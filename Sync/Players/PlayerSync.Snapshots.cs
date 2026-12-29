@@ -362,7 +362,7 @@ namespace SailwindCoop.Sync
             {
                 RemoteAvatar a = kv.Value;
                 if (a.Go == null || a.WaitingForFirstPose || !a.Go.activeInHierarchy) continue;
-                float angle = AimAngleToRemote(cam, a, out float distance);
+                float angle = AimAngleToRemote(cam, a, out float distance, maxDistance);
                 if (distance > maxDistance || angle >= maxAngleDeg ||
                     netId != 0 && !AvatarPoseMath.AimsBetter(angle, distance, best, bestDistance)) continue;
                 best = angle;
@@ -374,7 +374,7 @@ namespace SailwindCoop.Sync
 
         // The avatar root is the network pose, about 0.6 m above the soles, so the drawn body is measured instead.
         // While seated, Body is shifted ~0.7–0.8 m below the deck to plant Hips on the seat, so use Hips/deck height.
-        private static float AimAngleToRemote(Camera cam, RemoteAvatar a, out float distance)
+        private static float AimAngleToRemote(Camera cam, RemoteAvatar a, out float distance, float reach = float.PositiveInfinity)
         {
             Vector3 eye = cam.transform.position, look = cam.transform.forward;
             Transform root = a.Go.transform;
@@ -389,7 +389,7 @@ namespace SailwindCoop.Sync
             return AvatarPoseMath.AimAngleToBody(
                 new AvatarPoseMath.Vec3(look.x, look.y, look.z),
                 new AvatarPoseMath.Vec3(feet.x, feet.y, feet.z),
-                new AvatarPoseMath.Vec3(head.x, head.y, head.z), out distance);
+                new AvatarPoseMath.Vec3(head.x, head.y, head.z), reach, out distance);
         }
 
         /// <summary>Distance from the local camera to a remote player's body, or -1 when it is not drawn.</summary>

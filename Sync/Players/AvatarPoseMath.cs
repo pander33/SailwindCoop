@@ -90,6 +90,9 @@ namespace SailwindCoop.Sync
         /// face and the belt of the same person are more than 40 degrees apart.
         /// </summary>
         public static float AimAngleToBody(in Vec3 look, in Vec3 feet, in Vec3 head, out float distance)
+            => AimAngleToBody(look, feet, head, float.PositiveInfinity, out distance);
+
+        internal static float AimAngleToBody(in Vec3 look, in Vec3 feet, in Vec3 head, float reach, out float distance)
         {
             var line = new Vec3(head.X - feet.X, head.Y - feet.Y, head.Z - feet.Z);
             float lineLook = Dot(line, look), lineLine = Dot(line, line);
@@ -98,13 +101,27 @@ namespace SailwindCoop.Sync
             Vec3 nearest = Vec3.Lerp(feet, head, lineLine > 1e-8f ? -feetLine / lineLine : 0f);
             distance = (float)Math.Sqrt(Dot(nearest, nearest));
 
-            float angle = Math.Min(AngleDeg(look, feet), AngleDeg(look, head));
+            if (!(distance <= reach)) return 180f;
+            float first = 0f, last = 1f;
+            if (lineLine > 1e-8f && (Dot(feet, feet) > reach * reach || Dot(head, head) > reach * reach))
+            {
+                // Clip the body line to the reach sphere before measuring aim. The closest part
+                // may be in reach while the only part in the view cone is outside it.
+                double centre = -feetLine / (double)lineLine;
+                double x = feet.X + centre * line.X, y = feet.Y + centre * line.Y, z = feet.Z + centre * line.Z;
+                double span = Math.Sqrt(Math.Max(0.0, ((double)reach * reach - x * x - y * y - z * z) / lineLine));
+                first = Clamp01((float)(centre - span));
+                last = Clamp01((float)(centre + span));
+            }
+
+            float angle = Math.Min(AngleDeg(look, Vec3.Lerp(feet, head, first)),
+                                   AngleDeg(look, Vec3.Lerp(feet, head, last)));
             // The angle along a line has one stationary point.
             float denominator = lineLook * feetLine - feetLook * lineLine;
             if (Math.Abs(denominator) > 1e-8f)
             {
                 float t = (feetLook * feetLine - lineLook * Dot(feet, feet)) / denominator;
-                angle = Math.Min(angle, AngleDeg(look, Vec3.Lerp(feet, head, t)));
+                angle = Math.Min(angle, AngleDeg(look, Vec3.Lerp(feet, head, Math.Max(first, Math.Min(last, t)))));
             }
             return angle;
         }

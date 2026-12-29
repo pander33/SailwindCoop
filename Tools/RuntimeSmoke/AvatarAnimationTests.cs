@@ -63,6 +63,19 @@ namespace SailwindCoop.RuntimeSmoke
                 assert(!float.IsNaN(overlap) && overlap > 89f && overlapDist < 1e-3f,
                     "overlapping body broke aim: angle=" + overlap + " dist=" + overlapDist);
             });
+            test("A money handoff must aim at a point of the body within reach", () =>
+            {
+                var feet = new AvatarPoseMath.Vec3(0f, -1.7f, 2.95f);
+                var head = new AvatarPoseMath.Vec3(0f, 0.1f, 2.95f);
+                float above = AvatarPoseMath.AimAngleToBody(new AvatarPoseMath.Vec3(0f, -1.1f, 1f), feet, head, 3f, out float distance);
+                assert(distance < 3f && above > 25f, "a far foot supplied the aim while the near torso supplied reach: angle=" + above + " distance=" + distance);
+                float near = AvatarPoseMath.AimAngleToBody(new AvatarPoseMath.Vec3(0f, -0.18f, 1f), feet, head, 3f, out _);
+                assert(near < 1f, "the reachable part of the torso must still be selectable");
+                var a = new AvatarPoseMath.Vec3(0f, -1f, 3f);
+                var b = new AvatarPoseMath.Vec3(0f, 1f, 3f);
+                assert(AvatarPoseMath.AimAngleToBody(new AvatarPoseMath.Vec3(0f, 0f, 1f), a, b, 3f, out _) < 1f,
+                    "both endpoints can be outside reach while the middle touches the sphere");
+            });
             test("Of two players in line the nearer one is aimed at, not the one behind", () =>
             {
                 assert(AvatarPoseMath.AimsBetter(5.7f, 1f, 2f, 2.8f) && !AvatarPoseMath.AimsBetter(2f, 2.8f, 5.7f, 1f), "the player behind won");

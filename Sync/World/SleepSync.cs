@@ -26,7 +26,6 @@ namespace SailwindCoop.Sync
 		/// <summary>Sleep meter values at or above this threshold mark the player as rested.</summary>
 		private const float NeedsSleepBelow = 99f;
 		private const float AlarmPeriod = 10f;
-		private const float GroundingAlarmPeriod = 60f;
 		// The first crewmate up ends the shared sleep, and the others may not have felt the bottom yet.
 		private const float SailedAsleepGrace = 3f;
 		private const float DeferredEntranceRetryPeriod = 1f;
@@ -46,11 +45,12 @@ namespace SailwindCoop.Sync
 		private readonly List<string> _appliedEntrances = new List<string>();
 		private readonly Dictionary<GPButtonOnsenEntrance, string> _savedEntranceTexts = new Dictionary<GPButtonOnsenEntrance, string>();
 		private readonly Dictionary<int, float> _alarmAt = new Dictionary<int, float>();
+		private readonly HullGroundingCooldown _groundingAlarms = new HullGroundingCooldown();
 		private SleepRequestMsg _pendingEntrance;
 		private uint _nextRequest;
 		private float _entranceRetryAt, _entrancePendingAge, _deferredEntranceRetryAt;
 		private float _presenceAt, _presenceResendAt, _personalAge, _recoveryAge;
-		private float _groundingAlarmAt, _sailedAsleepAt = float.NegativeInfinity;
+		private float _sailedAsleepAt = float.NegativeInfinity;
 		private int _sentPresence = -1;
 		private bool _personal, _applying, _recovery, _restoreLookAfterMenu;
 		private float _secondsSinceLocalInput;
@@ -171,11 +171,12 @@ namespace SailwindCoop.Sync
 		/// </summary>
 		internal void GroundingAlarm(Transform body)
 		{
-			if (!SailsAsleep(body)) return;
+			if (body == null || !SailsAsleep(body)) return;
 			float now = Time.realtimeSinceStartup;
-			if (now < _groundingAlarmAt) return;
+			int hull = body.GetInstanceID();
+			if (!_groundingAlarms.Ready(hull, now)) return;
 			if (SessionGateway.IsBubbleLeader() ? BoatAlarm(body) : WakeFromHull(body))
-				_groundingAlarmAt = now + GroundingAlarmPeriod;
+				_groundingAlarms.MarkSent(hull, now);
 		}
 
 		/// <summary>Only the leader's hulls are dynamic and collide, so it reports hits for every crew.</summary>
@@ -689,7 +690,7 @@ namespace SailwindCoop.Sync
 			_appliedEntrances.Clear();
 			_deferredEntranceRetryAt = 0f;
 			_alarmAt.Clear();
-			_groundingAlarmAt = 0f;
+			_groundingAlarms.Clear();
 			_sailedAsleepAt = float.NegativeInfinity;
 			_pendingEntrance = null;
 			_nextRequest = 0;
