@@ -65,6 +65,7 @@ namespace SailwindCoop.Runtime
             Telemetry.MarkPublishedPlaying(ticket);
             RestoreBootstrapMushroom();
             _lastScopedRun = Guid.Empty;
+            PublishTradeReceipts(ticket);
             ReportJoinResult(ready);
             CompletePublishedLegacyGuestPersonalSource(ticket);
             if (!IsPublishedJoin(ticket)) return;

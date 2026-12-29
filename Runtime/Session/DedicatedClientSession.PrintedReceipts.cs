@@ -1,0 +1,174 @@
+using System;
+using SailwindCoop.Sync;
+
+namespace SailwindCoop.Runtime
+{
+    public sealed partial class DedicatedClientSession
+    {
+        private long _receiptTicket, _confirmedReceiptTicket;
+        private EconomyUIReceiptScribe _receiptScribe;
+        private bool _draftDisplayPending;
+
+        private PrintedReceiptBook CurrentReceiptBook()
+        {
+            if (_stopping || _disposed || !IsPublishedJoin(JoinTicket) ||
+                !LocalInstanceSlot.IsActiveOwnerLease(Bootstrap.ProfileLease)) return null;
+            var book = Bootstrap.ReceiptBook;
+            return book != null && book.Matches(Bootstrap.ProfileLease.Slot, WorldId, WorldEpoch, PlayerId) ? book : null;
+        }
+
+        // All three grant routes call this before publishing callbacks. A reset profile cannot reuse an old lease.
+        private void PublishTradeReceipts(long ticket)
+        {
+            try
+            {
+                lock (LocalInstanceSlot.Gate)
+                {
+                    if (ticket != JoinTicket) return;
+                    var book = CurrentReceiptBook();
+                    if (book == null || _receiptTicket == ticket) return;
+                    _receiptTicket = ticket;
+                    _receiptScribe = null;
+                    _draftDisplayPending = false;
+                    var ui = TradeReceiptsUI.instance;
+                    if (ui != null && book.HasState) ui.LoadData(book.OverlayRows(ui.GetData()));
+                    var scribe = EconomyUIReceiptScribe.instance;
+                    if (scribe != null) BindReceiptScribe(book, scribe, Bootstrap.PreserveNativeReceiptDraft);
+                }
+            }
+            catch (Exception e) { WarnReceipt(e); }
+        }
+
+        // A join-finished callback may synchronously abandon an otherwise ready join. Only now may
+        // a first bound import become durable and native input begin updating this profile.
+        private void ConfirmTradeReceipts(long ticket)
+        {
+            try
+            {
+                lock (LocalInstanceSlot.Gate)
+                {
+                    if (ticket != JoinTicket || _receiptTicket != ticket) return;
+                    var book = CurrentReceiptBook();
+                    if (book == null) return;
+                    _confirmedReceiptTicket = ticket;
+                    book.SaveSeed();
+                }
+            }
+            catch (Exception e) { WarnReceipt(e); }
+        }
+
+        private void BindReceiptScribe(PrintedReceiptBook book, EconomyUIReceiptScribe scribe, bool keepNativeDraft)
+        {
+            var draft = book.Draft;
+            if (draft != null || !keepNativeDraft) scribe.currentReceipt = draft ?? new TradeReceipt();
+            _receiptScribe = scribe;
+            _draftDisplayPending = false;
+        }
+
+        internal void OnReceiptScribeAwake(EconomyUIReceiptScribe scribe)
+        {
+            lock (LocalInstanceSlot.Gate)
+            {
+                var book = CurrentReceiptBook();
+                if (book != null && _receiptTicket == JoinTicket && ReferenceEquals(scribe, EconomyUIReceiptScribe.instance))
+                    BindReceiptScribe(book, scribe, false);
+            }
+        }
+
+        internal void OnReceiptListOpened(TradeReceiptsUI ui)
+        {
+            lock (LocalInstanceSlot.Gate)
+            {
+                var book = CurrentReceiptBook();
+                if (book == null || _receiptTicket != JoinTicket || !ReferenceEquals(ui, TradeReceiptsUI.instance)) return;
+                // OnEnable refreshes the text and clears the selected page itself.
+                if (book.HasState) ui.LoadData(book.OverlayRows(ui.GetData()));
+                if (_confirmedReceiptTicket == JoinTicket) book.SaveSeed();
+            }
+        }
+
+        internal long NativeReceiptTicket(TradeReceiptsUI ui)
+        {
+            lock (LocalInstanceSlot.Gate)
+                return GameState.playing && !GameState.currentlyLoading && _confirmedReceiptTicket == JoinTicket &&
+                    ReferenceEquals(ui, TradeReceiptsUI.instance) && CurrentReceiptBook() != null
+                    ? JoinTicket : 0;
+        }
+
+        internal void OnNativeReceiptPrinted(TradeReceiptsUI ui, TradeReceipt row, long ticket)
+        {
+            lock (LocalInstanceSlot.Gate)
+            {
+                if (ticket <= 0 || ticket != JoinTicket || !ReferenceEquals(ui, TradeReceiptsUI.instance)) return;
+                var book = CurrentReceiptBook();
+                if (book == null || row == null) return;
+                var scribe = EconomyUIReceiptScribe.instance;
+                bool fromCurrentDraft = scribe != null && ReferenceEquals(scribe, _receiptScribe) && ReferenceEquals(scribe.currentReceipt, row);
+                ApplyNativePrint(book, ui, row, fromCurrentDraft);
+                if (ui.isActiveAndEnabled) ui.RefreshList();
+            }
+        }
+
+        // The native ReceiveReceipt did the actual print. Keep its one new row even when a
+        // partially loaded UI happened to hold an incomplete list. No value-based deduplication.
+        private static void ApplyNativePrint(PrintedReceiptBook book, TradeReceiptsUI ui, TradeReceipt row, bool fromCurrentDraft)
+        {
+            book.Printed(row, fromCurrentDraft);
+            ui.LoadData(book.OverlayRows(ui.GetData()));
+        }
+
+        internal void OnNativeDraftChanged(EconomyUIReceiptScribe scribe)
+        {
+            lock (LocalInstanceSlot.Gate)
+            {
+                var book = CurrentReceiptBook();
+                if (GameState.playing && !GameState.currentlyLoading && book != null && book.HasDraft && _confirmedReceiptTicket == JoinTicket && scribe != null &&
+                    ReferenceEquals(scribe, _receiptScribe) && ReferenceEquals(scribe, EconomyUIReceiptScribe.instance))
+                    book.TrackDraft(scribe.currentReceipt);
+            }
+        }
+
+        private partial void ProjectTradeReceiptCore(Guid requestId, Func<TradeReceipt[], TradeReceipt, TradeReceipt> project,
+            ref bool first, ref bool ok)
+        {
+            try
+            {
+                lock (LocalInstanceSlot.Gate)
+                {
+                    var book = CurrentReceiptBook();
+                    if (book == null || _confirmedReceiptTicket != JoinTicket) return;
+                    var scribe = EconomyUIReceiptScribe.instance;
+                    bool bound = scribe != null && ReferenceEquals(_receiptScribe, scribe);
+                    var current = bound ? scribe.currentReceipt : book.Draft;
+                    ok = CommitAndPresent(book, requestId, current, project, draftChanged =>
+                    {
+                        if (draftChanged) _draftDisplayPending = true;
+                        // Never replace an unrelated, newer native draft on duplicate ACK.
+                        if (bound && _draftDisplayPending) BindReceiptScribe(book, scribe, false);
+                        var ui = TradeReceiptsUI.instance;
+                        if (ui != null)
+                        {
+                            ui.LoadData(book.OverlayRows(ui.GetData()));
+                            if (ui.isActiveAndEnabled) ui.RefreshList();
+                        }
+                    }, out first);
+                }
+            }
+            catch (Exception e) { WarnReceipt(e); }
+        }
+
+        // Opening the list or rejoining restores durable rows even if the native UI throws now.
+        // This is a presentation failure, never a reason to keep a settled financial intent pending.
+        private static bool CommitAndPresent(PrintedReceiptBook book, Guid request, TradeReceipt native,
+            Func<TradeReceipt[], TradeReceipt, TradeReceipt> project, Action<bool> present, out bool first)
+        {
+            first = book.Project(request, native, project, out bool draftChanged);
+            try { present(draftChanged); }
+            catch (Exception e) { WarnReceipt(e); }
+            return true;
+        }
+
+        internal static void WarnReceipt(Exception e) =>
+            Plugin.Logger?.LogWarning("[Trade receipts] Could not update local receipt display: " + e.Message);
+    }
+}

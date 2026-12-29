@@ -87,6 +87,7 @@ internal static partial class Program
 
     private static void RunAuthoritativeCargoTests(string dir)
     {
+        RunCargoReceiptProjectionTests(dir);
         string game = ResolveGameRootDir(FindRepoRoot());
         Test("Range guard binds vanilla FixedUpdate and declines ambiguous removal", () => VerifyRangeEvictionRewrite(game, null));
         string eo = Path.Combine(game, "BepInEx", "plugins", "EconomyOverhaul", "EconomyOverhaul.dll");

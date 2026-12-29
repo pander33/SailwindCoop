@@ -273,6 +273,32 @@ namespace SailwindCoop.Sync
         internal string StagedLoadPath { get; private set; }
         internal string StagedSlotTargetPath { get; private set; }
         internal LocalInstanceSlot.Lease ProfileLease { get; private set; }
+        internal PrintedReceiptBook ReceiptBook { get; private set; }
+        internal bool PreserveNativeReceiptDraft { get; private set; }
+
+        private void PrepareReceiptBook(JoinBootstrapData decoded, TradeReceipt[] boundImport, bool inPlace)
+        {
+            PreserveNativeReceiptDraft = inPlace;
+            try
+            {
+                lock (LocalInstanceSlot.Gate)
+                {
+                    if (decoded?.Player?.PlayerId == Guid.Empty || decoded?.Player?.PlayerId != _expectedPlayerId ||
+                        !MatchesDedicatedBootstrap(decoded, _expectedWorldId, _expectedWorldEpoch) ||
+                        !LocalInstanceSlot.IsActiveOwnerLease(ProfileLease)) { ReceiptBook = null; return; }
+                    if (ReceiptBook == null || !ReceiptBook.Matches(ProfileLease.Slot, _expectedWorldId, _expectedWorldEpoch, _expectedPlayerId))
+                        ReceiptBook = PrintedReceiptBook.Open(ReceiptDirectory(), ProfileLease.Slot,
+                            _expectedWorldId, _expectedWorldEpoch, _expectedPlayerId);
+                    ReceiptBook.Seed(boundImport);
+                }
+            }
+            catch (Exception e) { ReceiptBook = null; DedicatedClientSession.WarnReceipt(e); }
+        }
+
+        // A managed offline bootstrap has no Unity internal-call implementation. Do not let
+        // the CLR bind this ECall while JIT-compiling a bootstrap with no leased profile.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static string ReceiptDirectory() => Application.persistentDataPath;
 
         internal void BindProfile(LocalInstanceSlot.Lease lease)
         {
@@ -282,6 +308,7 @@ namespace SailwindCoop.Sync
             {
                 // A stale path belongs to the old lease, even if its slot number was reused.
                 StagedLoadPath = StagedSlotTargetPath = null;
+                ReceiptBook = null;
                 ProfileLease = lease;
             }
         }
@@ -744,6 +771,7 @@ namespace SailwindCoop.Sync
             if (projectionError != null) { LastError = projectionError; SendBootstrapFailure(send); return false; }
             LastBootstrap = decoded;
             _deferredSceneItems = null;
+            PrepareReceiptBook(decoded, ownerSource?.tradeReceipts ?? legacyGuestSource?.Snapshot.TradeReceipts, skipDiskStage);
 
             LastSynthesizedSaveBytes = null;
             // Embedded hosting and in-place reconnect already have a scene to reconcile.
@@ -762,7 +790,7 @@ namespace SailwindCoop.Sync
                     }
                     else if (legacyGuestSource != null)
                         legacyGuestSource.Snapshot.ApplyTo(synthesizedContainer);
-                    synthesized = CompleteJoinSaveBytes(synthesizedContainer, deferred, ownerSource);
+                    synthesized = CompleteJoinSaveBytes(synthesizedContainer, deferred, ownerSource, ReceiptBook);
                     _deferredSceneItems = deferred;
                 }
                 catch (Exception e)
@@ -838,11 +866,12 @@ namespace SailwindCoop.Sync
 
         // Shared by the actual cold join and the offline byte-identity check, with no Unity scene or disk access.
         private static byte[] CompleteJoinSaveBytes(SaveContainer container, List<ItemRecord> deferred,
-            SaveContainer ownerSource)
+            SaveContainer ownerSource, PrintedReceiptBook receiptBook)
         {
             if (deferred.Count > JoinBootstrapCodec.MaxItems)
                 throw new InvalidDataException("Deferred item count exceeds the bootstrap item limit.");
             OwnerPersonalOverlay.Apply(container, ownerSource);
+            receiptBook?.RestoreCold(container);
             return SerializeContainer(container);
         }
         internal static bool MatchesDedicatedBootstrap(JoinBootstrapData decoded, string worldId, ulong epoch)
@@ -2494,6 +2523,9 @@ namespace SailwindCoop.Sync
 
         public void Reset()
         {
+            // Retry only already-dirty native events; never snapshot a departing/empty scene.
+            try { lock (LocalInstanceSlot.Gate) if (LocalInstanceSlot.IsActiveOwnerLease(ProfileLease)) ReceiptBook?.Depart(); }
+            catch (Exception e) { DedicatedClientSession.WarnReceipt(e); }
             ClearOwnerPersonalSource();
             _templateChunks.Clear();
             _bootstrapChunks.Clear();
