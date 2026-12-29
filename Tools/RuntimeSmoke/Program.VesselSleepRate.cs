@@ -72,7 +72,7 @@ internal static partial class Program
 
     private static void TestVesselAngularSleepRate() => WithRuntimeAssembly(asm => {
         var stream = new VesselRateFixture(asm);
-        foreach (var rates in new[]{new[]{4f,1f},new[]{1f,4f}})
+        foreach (var rates in new[]{new[]{4f,1f},new[]{1f,4f},new[]{4f,8f},new[]{8f,12f},new[]{12f,16f},new[]{16f,1f}})
         {
             float a=rates[0], b=rates[1];
             stream.Clear(); stream.Push(950,0,0,a); stream.Push(1000,0,0,a);
@@ -86,6 +86,15 @@ internal static partial class Program
             stream.Clear(); stream.Push(1000,0,0,a); stream.Push(1050,0,0,b);
             Assert(stream.AngularScale(1060,1070,b,1)==0, "extrapolating the last mixed pair is not a trusted turn");
         }
+        // Steady 16x cruise with minor measurement jitter (within 2%) must preserve angular handoff and late packets.
+        stream.Clear();
+        stream.Push(1000, 32f, 0f, 15.998f);
+        stream.Push(1050, 32f, 0f, 15.912f);
+        stream.Push(1100, 32f, 0f, 16.000f);
+        Assert(Math.Abs(stream.AngularScale(1000, 1050, 16f, 1f) - 1f / 16f) < 0.0001f,
+            "minor 16x measurement jitter must not zero AngularHandoffScale");
+        stream.Push(1025, 32f, 0f, 16f);
+        stream.Expect(1025, 32f / 15.998f, 0f, 15.998f);
     });
 
     private static void VerifyVesselRateWiring()

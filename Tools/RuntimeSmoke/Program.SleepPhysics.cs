@@ -96,13 +96,27 @@ internal static partial class Program
         Assert(SleepPhysicsPolicy.IsHeavyStorm(10f, 0f, 8000f, 0.03f), "flooding hull is heavy storm");
 
         // ProximityCap
-        Assert(SleepPhysicsPolicy.ComputeProximityCap(2500f, 1000f, false, false) == 16, "open ocean = 16x");
+        Assert(SleepPhysicsPolicy.ComputeProximityCap(2500f, 1000f, false, false) == (byte)WorldClockRates.HardMaxSeaSleep, "open ocean = HardMaxSeaSleep");
         Assert(SleepPhysicsPolicy.ComputeProximityCap(800f, 1000f, false, false) == 8, "600..1000m = 8x");
         Assert(SleepPhysicsPolicy.ComputeProximityCap(500f, 1000f, false, false) == 4, "300..600m = 4x");
         Assert(SleepPhysicsPolicy.ComputeProximityCap(200f, 1000f, false, false) == 2, "<300m = 2x");
         Assert(SleepPhysicsPolicy.ComputeProximityCap(2500f, 60f, false, false) == 2, "<80m to vessel = 2x");
         Assert(SleepPhysicsPolicy.ComputeProximityCap(2500f, 1000f, true, false) == 4, "heavy storm = 4x");
         Assert(SleepPhysicsPolicy.ComputeProximityCap(2500f, 1000f, false, true) == 4, "unsettled hull = 4x");
+
+        // LeaderPhysicsRate retains recent sea ceiling briefly across server rate drops (handover hold / wake)
+        // so in-flight 16x leader packets are not divided by 1x, while failing closed once leader slows or goes silent.
+        Assert(SleepPhysicsPolicy.LeaderPhysicsRate(16f, 16f, 16f, true) == 16f, "steady 16x cruise");
+        Assert(SleepPhysicsPolicy.LeaderPhysicsRate(16f, 1f, 16f, true) == 16f, "handover hold/wake drop must keep 16x while leader HostTimeScale is still 16x");
+        Assert(SleepPhysicsPolicy.LeaderPhysicsRate(16f, 2f, 16f, true) == 16f, "proximity drop to 2x must keep 16x for in-flight packets until leader slows");
+        Assert(SleepPhysicsPolicy.LeaderPhysicsRate(2f, 2f, 16f, true) == 2f, "once leader reports 2x, LeaderPhysicsRate drops immediately to 2x");
+        Assert(SleepPhysicsPolicy.LeaderPhysicsRate(1f, 1f, 16f, true) == 1f, "once leader reports 1x, LeaderPhysicsRate drops immediately to 1x");
+        Assert(SleepPhysicsPolicy.LeaderPhysicsRate(16f, 1f, 1f, true) == 1f, "after ceiling decay expires, LeaderPhysicsRate fails closed to 1x");
+        Assert(SleepPhysicsPolicy.LeaderPhysicsRate(16f, 16f, 16f, false) == 1f, "silent leader (!hasRecentHostState) must fail closed to 1x");
+
+        // SharedSleepTiming.EffectiveScale snaps minor steady-state jitter (>= 98% of nominal) to nominal.
+        Assert(SharedSleepTiming.EffectiveScale(16f, 3.98f, 0.25f) == 16f, "99.5% of 16x must snap cleanly to 16x");
+        Assert(Math.Abs(SharedSleepTiming.EffectiveScale(16f, 3.2f, 0.25f) - 12.8f) < 0.001f, "real CPU saturation must still report measured scale");
 
         // SunRate invariant across all new rungs
         foreach (float server in new[] { 1f, 2f, 4f, 6f, 8f, 12f, 16f, 144f })

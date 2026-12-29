@@ -37,11 +37,6 @@ namespace ProtocolSmoke
             }
 
             // Reject invalid WarpMode > 2 and WarpActive/WarpMode mismatch on wire.
-            var baseClock = Protocol.Write(new WorldClockStateMsg
-            {
-                ServerLogicClockMs = 100L, GameDay = 1, GlobalTimeOfDay = 6f, TimeScale = 1f, WarpActive = false,
-            }).CopyData();
-
             void CheckBadClock(bool warpActive, byte rawMode, string label)
             {
                 var w = new NetDataWriter();

@@ -55,15 +55,19 @@ namespace SailwindCoop.Sync
         internal bool HasDedicatedWorldClock => _hasDedicatedWorldClock;
         private float _worldClockStamp = float.NegativeInfinity;
         internal float SecondsSinceWorldClock => Time.unscaledTime - _worldClockStamp;
+        private float _recentSeaSleepCeiling = 1f;
+        private float _recentSeaSleepCeilingUntil = float.NegativeInfinity;
+        private const float SeaSleepCeilingDecaySeconds = 2f;
+        private float ActiveSeaSleepCeiling => Time.unscaledTime <= _recentSeaSleepCeilingUntil ? _recentSeaSleepCeiling : 1f;
         /// <summary>Above 1 only while the crew sleeps at sea: how fast the bubble leader sails.</summary>
         internal float SeaSleepRate => SleepPhysicsPolicy.Scale(DedicatedWarpMode, DedicatedClockTimeScale,
             leader: true, ready: true, SecondsSinceWorldClock);
         /// <summary>Client: streamed hull velocities are per real second. Divide by this to get the body's own
-        /// velocity. Uses the leader's reported <see cref="HostTimeScale"/> clamped to <see cref="SeaSleepRate"/>
-        /// so local safety/storm/CPU slowdowns on the leader stay aligned with follower grounding and handover math.</summary>
-        internal float LeaderPhysicsRate => HostTimeScale > 1f && SeaSleepRate > 1f
-            ? Mathf.Clamp(HostTimeScale, 1f, SeaSleepRate)
-            : 1f;
+        /// velocity. Uses the leader's reported <see cref="HostTimeScale"/> clamped to the active or recently
+        /// decayed sea-sleep ceiling so in-flight 16x packets arriving after a server rate drop/handover hold
+        /// still normalize accurately until the leader slows down.</summary>
+        internal float LeaderPhysicsRate => SleepPhysicsPolicy.LeaderPhysicsRate(
+            HostTimeScale, SeaSleepRate, ActiveSeaSleepCeiling, HasRecentHostState);
         internal float SecondsSinceHostState => Time.unscaledTime - _receivedStamp;
         // The slowest supported snapshot interval is two seconds. Allow one missed sample.
         internal bool HasRecentHostState => SecondsSinceHostState < 5f;
@@ -369,6 +373,8 @@ namespace SailwindCoop.Sync
                 (msg.WarpActive && Math.Abs(DedicatedClockTimeScale - msg.TimeScale) > 0.01f))
                 Plugin.Logger.LogInfo("[SleepSync] server clock day=" + msg.GameDay + " hour=" + msg.GlobalTimeOfDay.ToString("F3") +
                     " mode=" + effectiveMode + " rate=" + msg.TimeScale + " sleeping=" + msg.SleepingCount + "/" + msg.EligibleCount);
+            float prevDirectSea = SeaSleepRate;
+            float prevActiveCeiling = ActiveSeaSleepCeiling;
             _hasDedicatedWorldClock = true;
             _worldClockStamp = Time.unscaledTime;
             DedicatedAuthoritativeDay = msg.GameDay;
@@ -380,6 +386,20 @@ namespace SailwindCoop.Sync
             DedicatedSleepingCount = msg.SleepingCount;
             DedicatedEligibleCount = msg.EligibleCount;
             DedicatedAfkCount = msg.AfkCount;
+
+            float nextSeaRate = SeaSleepRate;
+            if (prevDirectSea > nextSeaRate && prevDirectSea > 1f)
+            {
+                // Server just dropped/ended sea sleep: hold the higher ceiling briefly (non-renewing)
+                // so in-flight leader boat packets still normalize by the leader's reported scale.
+                _recentSeaSleepCeiling = Mathf.Max(prevDirectSea, prevActiveCeiling);
+                _recentSeaSleepCeilingUntil = Time.unscaledTime + SeaSleepCeilingDecaySeconds;
+            }
+            else if (nextSeaRate > 1f && nextSeaRate >= prevActiveCeiling)
+            {
+                _recentSeaSleepCeiling = nextSeaRate;
+                _recentSeaSleepCeilingUntil = Time.unscaledTime + SeaSleepCeilingDecaySeconds;
+            }
 
             bool skipDayRollback = !firstClock && msg.GameDay == GameState.day - 1 && msg.GlobalTimeOfDay > 23.5f;
             var sun = Sun.sun;
@@ -464,6 +484,15 @@ namespace SailwindCoop.Sync
             Crest?.SetHostTimeScale(HostTimeScale);
         }
 
+        /// <summary>Called whenever local <see cref="SleepPhysics.Scale"/> changes: resets the rate averaging
+        /// window so the next EnvState reports the exact new nominal rate instead of blending across rungs,
+        /// and forces an immediate EnvState broadcast.</summary>
+        internal void FlushPhysicsScaleChange()
+        {
+            _rateRealStamp = 0f;
+            _sendStamp = float.NegativeInfinity;
+        }
+
         /// <summary>Drives the Sun at the server rate. Called on every clock message and whenever this client's
         /// physics rate changes, because the game multiplies the two.</summary>
         internal void ApplySunRate()
@@ -526,6 +555,8 @@ namespace SailwindCoop.Sync
             DedicatedWarpActive = false;
             DedicatedWarpMode = SleepWarpMode.None;
             DedicatedClockTimeScale = 1f;
+            _recentSeaSleepCeiling = 1f;
+            _recentSeaSleepCeilingUntil = float.NegativeInfinity;
             DedicatedSleepingCount = 0;
             DedicatedEligibleCount = 0;
             DedicatedAfkCount = 0;

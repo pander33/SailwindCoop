@@ -513,7 +513,7 @@ namespace SailwindCoop.Sync
 			// A house bed sleeps like a tavern night in the game (Sleep.Update: no waking when
 			// rested, morning between 7 and 10); the flag only asks the host for that ending.
 			if (GameState.sleepingInTavern || (inBed && GameState.currentHouse != null)) flags |= SleepPresenceMsg.Tavern;
-			if (GameState.sleepingInTavern || GameState.currentBoat == null || CurrentBoatMoored())
+			if (GameState.sleepingInTavern || GameState.currentBoat == null || CurrentBoatMoored() || CurrentBoatIsUnownedShowroom())
 				flags |= SleepPresenceMsg.Timeskip;
 			if (Sun.sun != null && Sun.sun.localTime >= 7f && Sun.sun.localTime < 10f)
 				flags |= SleepPresenceMsg.MorningWindow;
@@ -870,11 +870,23 @@ namespace SailwindCoop.Sync
 
 		private static bool CurrentBoatMoored() => Moored(GameState.currentBoat != null ? GameState.currentBoat.parent : null);
 
+		private static bool CurrentBoatIsUnownedShowroom()
+		{
+			Transform body = GameState.currentBoat != null ? GameState.currentBoat.parent : null;
+			Rigidbody rb = body != null ? body.GetComponent<Rigidbody>() : null;
+			if (rb == null) return false;
+			if (VesselBodyHoldTable.Instance.GetOwner(rb) == BodyHoldOwner.Showroom) return true;
+			return ShowroomBoatGuard.IsUnownedShowroomBody(CoopBehaviour.Instance, body, rb, out _);
+		}
+
 		/// <param name="body">The boat's root, which carries its ropes and BoatDamage.</param>
 		private static bool Moored(Transform body)
 		{
-			BoatMooringRopes ropes = body != null ? body.GetComponent<BoatMooringRopes>() : null;
-			return ropes != null && ropes.AnyRopeMoored();
+			if (body == null) return false;
+			BoatMooringRopes ropes = body.GetComponent<BoatMooringRopes>() ?? body.GetComponentInChildren<BoatMooringRopes>(true);
+			if (ropes == null) return false;
+			MooringSync.PopulateRopesFromMooringSet(ropes);
+			return ropes.AnyRopeMoored();
 		}
 
 		private static void SetNativeField(string name, float value)

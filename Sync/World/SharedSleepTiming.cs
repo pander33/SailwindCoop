@@ -30,7 +30,12 @@ namespace SailwindCoop.Sync
 			=> System.Math.Min(normalBudget, fixedStep * MaxFixedSteps);
 
 		internal static float EffectiveScale(float nominal, float simulated, float real)
-			=> simulated > 0f && real > 0f ? System.Math.Min(nominal, simulated / real) : nominal;
+		{
+			if (!(simulated > 0f) || !(real > 0f)) return nominal;
+			float measured = simulated / real;
+			if (measured >= nominal * 0.98f) return nominal;
+			return System.Math.Min(nominal, measured);
+		}
 
 		internal bool LostHostClock(float secondsSinceSnapshot)
 			=> _realAge >= HostSnapshotTimeout && secondsSinceSnapshot >= HostSnapshotTimeout;
