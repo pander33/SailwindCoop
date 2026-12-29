@@ -19,11 +19,21 @@ namespace SailwindCoop.Sync
         /// <summary>The server sends its clock every second. A silent one must not leave the ship racing.</summary>
         internal const float ClockTimeout = 5f;
 
-        /// <summary>Phase-0 empirical storm thresholds (Sailwind 1.0.7 Wind / WavesInertia / BoatDamage).</summary>
-        internal const float HeavyStormWavesMagnitude = 22f;
+        /// <summary>
+        /// Calibrated Sailwind 1.0.7 storm thresholds (Wind.SetNewWindTarget / WavesInertia / WeatherStorms / BoatDamage).
+        /// Clear open-ocean trade winds (>4 km from land) reach windMag/wavesMag ~26-30 with weather="clear" and zero rain,
+        /// while storms (radius 3000 m, +20 storm wind bonus) push wavesMag to 36+ alongside rain > 0.25 and storm weather.
+        /// </summary>
+        internal const float HeavyStormWavesMagnitude = 36f;
         internal const float HeavyStormRainIntensity = 0.25f;
-        internal const float HeavyStormDistance = 3000f;
+        internal const float HeavyStormDistance = 4000f;
         internal const float HeavyStormWaterLevel = 0.02f;
+
+        /// <summary>Calmer Schmitt-trigger exit thresholds to prevent storm-boundary chatter.</summary>
+        internal const float HeavyStormExitWavesMagnitude = 32f;
+        internal const float HeavyStormExitRainIntensity = 0.15f;
+        internal const float HeavyStormExitDistance = 4600f;
+        internal const float HeavyStormExitWaterLevel = 0.01f;
 
         /// <summary>
         /// Only the bubble leader with at least one unmoored simulated hull speeds physics up, and only during
@@ -69,33 +79,75 @@ namespace SailwindCoop.Sync
 
         /// <summary>
         /// True when sea conditions risk deck overflow (BoatDamage.Overflow) and require real Crest waves + <= 4x.
+        /// When <paramref name="currentlyInStorm"/> is true, calmer exit thresholds apply to prevent boundary chatter.
         /// </summary>
+        internal static bool IsHeavyStorm(
+            float wavesMagnitude,
+            float rainIntensity,
+            float stormDistance,
+            float maxWaterLevel,
+            bool currentlyInStorm,
+            bool weatherReportsStorm = false)
+        {
+            if (weatherReportsStorm)
+                return true;
+            if (currentlyInStorm)
+            {
+                return wavesMagnitude >= HeavyStormExitWavesMagnitude ||
+                       rainIntensity > HeavyStormExitRainIntensity ||
+                       (stormDistance > 0f && stormDistance < HeavyStormExitDistance) ||
+                       maxWaterLevel > HeavyStormExitWaterLevel;
+            }
+            return wavesMagnitude >= HeavyStormWavesMagnitude ||
+                   rainIntensity > HeavyStormRainIntensity ||
+                   (stormDistance > 0f && stormDistance < HeavyStormDistance) ||
+                   maxWaterLevel > HeavyStormWaterLevel;
+        }
+
         internal static bool IsHeavyStorm(float wavesMagnitude, float rainIntensity, float stormDistance, float maxWaterLevel)
-            => wavesMagnitude >= HeavyStormWavesMagnitude ||
-               rainIntensity > HeavyStormRainIntensity ||
-               (stormDistance > 0f && stormDistance < HeavyStormDistance) ||
-               maxWaterLevel > HeavyStormWaterLevel;
+            => IsHeavyStorm(wavesMagnitude, rainIntensity, stormDistance, maxWaterLevel, currentlyInStorm: false);
 
         /// <summary>
         /// Computes the safe sea-sleep speed ceiling from land/vessel proximity, storm severity and hull readiness.
+        /// Tightening is always immediate; relaxing above <paramref name="previousCap"/> requires clearing a spatial
+        /// hysteresis margin so cruising along a distance boundary does not oscillate between speed rungs.
         /// </summary>
         internal static byte ComputeProximityCap(
             float minDistanceToLand,
             float minDistanceToOtherVessel,
             bool heavyStorm,
-            bool anyHullUnsettled)
+            bool anyHullUnsettled,
+            byte previousCap)
         {
             if (anyHullUnsettled) return 4;
             bool validLand = !float.IsNaN(minDistanceToLand) && !float.IsInfinity(minDistanceToLand);
             bool validVessel = !float.IsNaN(minDistanceToOtherVessel) && !float.IsInfinity(minDistanceToOtherVessel);
-            if ((validLand && minDistanceToLand < 300f) || (validVessel && minDistanceToOtherVessel < 80f))
+
+            float land2 = previousCap <= 2 ? 380f : 300f;
+            float vessel2 = previousCap <= 2 ? 110f : 80f;
+            if ((validLand && minDistanceToLand < land2) || (validVessel && minDistanceToOtherVessel < vessel2))
                 return 2;
-            if (heavyStorm || (validLand && minDistanceToLand < 600f) || (validVessel && minDistanceToOtherVessel < 200f))
+
+            float land4 = previousCap <= 4 ? 700f : 600f;
+            float vessel4 = previousCap <= 4 ? 240f : 200f;
+            if (heavyStorm || (validLand && minDistanceToLand < land4) || (validVessel && minDistanceToOtherVessel < vessel4))
                 return 4;
-            if ((validLand && minDistanceToLand < 1000f) || (validVessel && minDistanceToOtherVessel < 400f))
+
+            float land8 = previousCap <= 8 ? 1150f : 1000f;
+            float vessel8 = previousCap <= 8 ? 460f : 400f;
+            if ((validLand && minDistanceToLand < land8) || (validVessel && minDistanceToOtherVessel < vessel8))
                 return 8;
+
             return (byte)WorldClockRates.HardMaxSeaSleep;
         }
+
+        internal static byte ComputeProximityCap(
+            float minDistanceToLand,
+            float minDistanceToOtherVessel,
+            bool heavyStorm,
+            bool anyHullUnsettled)
+            => ComputeProximityCap(minDistanceToLand, minDistanceToOtherVessel, heavyStorm, anyHullUnsettled,
+                previousCap: (byte)WorldClockRates.HardMaxSeaSleep);
 
         /// <summary>
         /// Follower-side divisor for streamed leader hull velocities. Retains <paramref name="recentCeiling"/>
@@ -182,6 +234,17 @@ namespace SailwindCoop.Sync
                 _accumReal = 0f;
                 _accumSim = 0f;
                 _frames = 0;
+                // When physics drops down (e.g. storm or land proximity), pull SustainableSeaRate back to at most
+                // one rung above the new scale so recovery ramps smoothly (4->8->12->16) instead of jumping 4->16.
+                if (currentScale < _windowScale)
+                {
+                    float stepAbove = currentScale <= 4.01f
+                        ? Math.Min(maxCap, 8f)
+                        : WorldClockRates.NextSeaStep(currentScale, maxCap);
+                    int capAfterDrop = Math.Max(4, (int)Math.Round(stepAbove));
+                    if (SustainableSeaRate > capAfterDrop)
+                        SustainableSeaRate = (byte)capAfterDrop;
+                }
                 _windowScale = currentScale;
             }
 
@@ -221,6 +284,69 @@ namespace SailwindCoop.Sync
             }
             if (SustainableSeaRate > maxCap)
                 SustainableSeaRate = maxCap;
+        }
+    }
+
+    /// <summary>
+    /// Pure storm hysteresis tracker: enters heavy storm immediately on any danger threshold, and requires
+    /// all signals to remain below the calmer exit thresholds continuously for <see cref="ClearHoldSeconds"/>
+    /// before clearing, preventing BlackoutCruise &lt;-&gt; CruiseRendered chatter along storm boundaries.
+    /// </summary>
+    internal sealed class SleepStormHysteresis
+    {
+        internal const float ClearHoldSeconds = 6f;
+
+        private float _calmSince = float.NaN;
+
+        public bool Active { get; private set; }
+
+        public void Reset()
+        {
+            Active = false;
+            _calmSince = float.NaN;
+        }
+
+        public bool Update(
+            float nowUnscaled,
+            float wavesMagnitude,
+            float rainIntensity,
+            float stormDistance,
+            float maxWaterLevel,
+            bool weatherReportsStorm = false)
+        {
+            if (float.IsNaN(nowUnscaled) || float.IsInfinity(nowUnscaled))
+                return Active;
+
+            if (!Active)
+            {
+                if (SleepPhysicsPolicy.IsHeavyStorm(wavesMagnitude, rainIntensity, stormDistance, maxWaterLevel,
+                    currentlyInStorm: false, weatherReportsStorm: weatherReportsStorm))
+                {
+                    Active = true;
+                    _calmSince = float.NaN;
+                }
+                return Active;
+            }
+
+            if (SleepPhysicsPolicy.IsHeavyStorm(wavesMagnitude, rainIntensity, stormDistance, maxWaterLevel,
+                currentlyInStorm: true, weatherReportsStorm: weatherReportsStorm))
+            {
+                _calmSince = float.NaN;
+                return true;
+            }
+
+            if (float.IsNaN(_calmSince) || nowUnscaled < _calmSince)
+            {
+                _calmSince = nowUnscaled;
+                return true;
+            }
+
+            if (nowUnscaled - _calmSince >= ClearHoldSeconds)
+            {
+                Active = false;
+                _calmSince = float.NaN;
+            }
+            return Active;
         }
     }
 

@@ -25,10 +25,12 @@ namespace SailwindCoop.Sync
         private readonly List<bool> _moored = new List<bool>(8);
         private readonly Dictionary<int, BoatImpactSounds> _impactSoundsCache = new Dictionary<int, BoatImpactSounds>(8);
         private readonly RaycastHit[] _rayHits = new RaycastHit[8];
+        private readonly SleepStormHysteresis _stormHysteresis = new SleepStormHysteresis();
         private int _groundingMask;
         private WavesInertia _waves;
         private float _nextWavesLookup;
         private float _lastSampleUnscaledTime = float.NegativeInfinity;
+        private bool _hasPreviousProximityCap;
 
         public bool HasUnmooredSimulatedBoat { get; private set; }
         public float MinDistanceToLand { get; private set; } = float.PositiveInfinity;
@@ -45,7 +47,9 @@ namespace SailwindCoop.Sync
             _bodies.Clear();
             _moored.Clear();
             _impactSoundsCache.Clear();
+            _stormHysteresis.Reset();
             _lastSampleUnscaledTime = float.NegativeInfinity;
+            _hasPreviousProximityCap = false;
             HasUnmooredSimulatedBoat = false;
             MinDistanceToLand = float.PositiveInfinity;
             MinDistanceToOtherVessel = float.PositiveInfinity;
@@ -140,19 +144,25 @@ namespace SailwindCoop.Sync
                     }
                 }
 
-                _lastSampleUnscaledTime = Time.unscaledTime;
+                float nowUnscaled = Time.unscaledTime;
+                _lastSampleUnscaledTime = nowUnscaled;
 
                 float wavesMag = ReadWavesMagnitude();
                 float stormDist = WeatherStorms.currentStormDistance;
-                bool heavyStorm = SleepPhysicsPolicy.IsHeavyStorm(wavesMag, GameState.rainIntensity, stormDist, maxWaterLevel);
+                bool weatherStorm = WeatherStorms.instance != null &&
+                    string.Equals(WeatherStorms.instance.outCurrentWeather, "storm", StringComparison.OrdinalIgnoreCase);
+                bool heavyStorm = _stormHysteresis.Update(
+                    nowUnscaled, wavesMag, GameState.rainIntensity, stormDist, maxWaterLevel, weatherStorm);
                 bool anyUnsettled = isLeader && boats != null && boats.HasAnyUnsettledSimulatedBoat();
 
+                byte prevCap = _hasPreviousProximityCap ? ProximityCapRate : (byte)WorldClockRates.HardMaxSeaSleep;
                 HasUnmooredSimulatedBoat = anyUnmoored;
                 MinDistanceToLand = minLand;
                 MinDistanceToOtherVessel = minVesselDist;
                 HeavyStorm = heavyStorm;
                 AnyHullUnsettled = anyUnsettled;
-                ProximityCapRate = SleepPhysicsPolicy.ComputeProximityCap(minLand, minVesselDist, heavyStorm, anyUnsettled);
+                ProximityCapRate = SleepPhysicsPolicy.ComputeProximityCap(minLand, minVesselDist, heavyStorm, anyUnsettled, prevCap);
+                _hasPreviousProximityCap = true;
 
                 byte flags = 0;
                 if (!float.IsNaN(minLand) && minLand < 1000f) flags |= SleepPresenceMsg.HazardNearLand;
