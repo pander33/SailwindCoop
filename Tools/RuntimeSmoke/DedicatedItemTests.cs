@@ -48,6 +48,30 @@ internal static class DedicatedItemTests
 
     internal static void Run(Action<string, Action> test)
     {
+        test("A stored crate or cart replica completes collision suppression when its native body starts late", () =>
+        {
+            string game = typeof(DedicatedItemTests).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
+                .Cast<System.Reflection.AssemblyMetadataAttribute>().First(x => x.Key == "GameDir").Value;
+            using var vanilla = AssemblyDefinition.ReadAssembly(System.IO.Path.Combine(game, "Sailwind_Data", "Managed", "Assembly-CSharp.dll"));
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var nativeStart = vanilla.MainModule.GetType("ItemRigidbody").Methods.Single(m => m.Name == "Start");
+            var sync = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+            MethodDefinition Method(string name) => sync.Methods.SingleOrDefault(m => m.Name == name);
+            bool Calls(MethodDefinition m, string name) => m != null &&
+                m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == name);
+            Check(nativeStart.Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stfld &&
+                      i.Operand is FieldReference f && f.Name == "rigidbody") && Calls(nativeStart, "AddCollider"),
+                "native Start must still create the delayed body and its collision shapes");
+            var finish = Method("FinishStoredReplicaStart");
+            Check(Calls(Method("OnItemRigidbodyStart"), "FinishStoredReplicaStart") &&
+                Calls(finish, "TryGetValue") && Calls(finish, "CrateIdOf") && Calls(finish, "CargoPortOf") &&
+                finish.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "NativeContainerReplica") &&
+                Calls(finish, "ApplyNativeContainerReplica"),
+                "the new rigidbody never resumes its already-accepted native container projection");
+            var apply = Method("ApplyNativeContainerReplica");
+            Check(Calls(apply, "SetKinematic") && Calls(apply, "set_detectCollisions") && Calls(apply, "ToggleCollider"),
+                "the resumed path must suppress the real body and proxy colliders, not just the item renderer");
+        });
         test("Given deck restoration consumes canonical body pose before native hull projection", () =>
         {
             using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());

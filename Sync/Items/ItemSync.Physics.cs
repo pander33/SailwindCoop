@@ -341,6 +341,7 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogWarning("[ItemSync] OnItemRigidbodyStart: " + e.Message); }
             ReleaseGivenItem(proxy);
             PuppetStarted(proxy);
+            FinishStoredReplicaStart(proxy);
         }
 
         private static void ReleaseGivenItem(ItemRigidbody proxy)

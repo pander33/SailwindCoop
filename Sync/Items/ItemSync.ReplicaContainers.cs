@@ -49,6 +49,19 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        // An already-inserted native item can match its crate/cart before the proxy's Start
+        // creates a Rigidbody. The ordinary unchanged-membership fast path will not run
+        // this setup again. Finish it once, only for this still-stored tracked item.
+        private static void FinishStoredReplicaStart(ItemRigidbody proxy)
+        {
+            var sync = Instance;
+            if (sync == null) return;
+            var item = proxy.GetShipItem();
+            if (item == null || !sync._byItem.TryGetValue(item, out var entry) ||
+                !entry.NativeContainerReplica || item.itemRigidbodyC != proxy) return;
+            sync.ApplyNativeContainerReplica(entry, CrateIdOf(item), CargoPortOf(item), membershipChanged: true);
+        }
+
         // Undo the collider and proxy-collision suppression applied while an item rested
         // inside a crate or cart replica. Vanilla CrateInventory.WithdrawItem only resets
         // layer/flags and never re-enables a root collider or Rigidbody.detectCollisions.
