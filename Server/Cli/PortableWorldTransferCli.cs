@@ -81,6 +81,8 @@ namespace SailwindCoop.Server
                 throw new InvalidDataException("The selected player must match the configured ImportOwnerPlayerId.");
             var snapshot = PortableWorldTransfer.ReadSnapshot(source, config);
             var db = snapshot.Database;
+            if ((db.RequiredDurableFeatures & RentalWal.Feature) != 0)
+                throw new InvalidDataException("Portable JSON cannot preserve rental leases, hulls and payments; use a full WorldPack.");
             if ((db.RequiredDurableFeatures & DurableWorldFeatures.SwapLureV1) != 0)
                 throw new InvalidDataException("Portable JSON cannot preserve the atomic lure slot and receipt history; use a full WorldPack.");
             if ((db.RequiredDurableFeatures & DurableWorldFeatures.SealCrateV1) != 0)

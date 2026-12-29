@@ -411,6 +411,7 @@ internal static partial class Program
         Test("Dedicated pending takeover fences deck routing until commit", () => TestPendingDeckAuthority(tempRoot));
         Test("EO open world rental qualified live FX and stale offers", () => TestOpenWorldRentalLiveFx(tempRoot));
         Test("EO open world rental 1.0.7 two ports and cold restart", () => TestOpenWorldRental107(tempRoot));
+        Test("EO open world rental physical downgrade and WorldPack boundaries", () => TestOpenWorldRentalTransfers(tempRoot));
         Test("EO dedicated rental ledger, defaults and replay", () => TestRentalLedger(tempRoot));
         Test("EO dedicated rental offer, confirmation, clock and observer projection", () => TestRentalCheckout(tempRoot));
         Test("Embedded owner reset protection preserves allowed guest resets", () => TestEmbeddedOwnerResetProtection(tempRoot));
@@ -872,6 +873,7 @@ internal static partial class Program
         Test("Dedicated pending takeover fences deck routing until commit", () => TestPendingDeckAuthority(tempRoot));
         Test("EO open world rental qualified live FX and stale offers", () => TestOpenWorldRentalLiveFx(tempRoot));
         Test("EO open world rental 1.0.7 two ports and cold restart", () => TestOpenWorldRental107(tempRoot));
+        Test("EO open world rental physical downgrade and WorldPack boundaries", () => TestOpenWorldRentalTransfers(tempRoot));
         Test("EO dedicated rental ledger, defaults and replay", () => TestRentalLedger(tempRoot));
         Test("EO dedicated rental offer, confirmation, clock and observer projection", () => TestRentalCheckout(tempRoot));
                 Test("Crew-scoped 5-slot missions isolation, cargo reward, and restart persistence", () => TestCrewScopedMissionsPersistenceAndIsolation(tempRoot));

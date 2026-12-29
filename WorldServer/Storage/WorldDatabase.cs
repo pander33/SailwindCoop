@@ -1089,6 +1089,7 @@ namespace SailwindCoop.WorldServer
         public byte[] SerializeWorldState()
         {
             if (WorldEpoch == 0) throw new InvalidDataException("World epoch must be nonzero.");
+            RentalWal.RequireMarkedCheckpoint(this);
             PersistSpawnSidecar();
             PersistHousesSidecar();
             SaveMushroomDoses();
@@ -1258,6 +1259,7 @@ namespace SailwindCoop.WorldServer
                 NativeLampSocketOwnership.Restore(RequiresNativeLampSockets ? Items.Values : (IEnumerable<ItemRecord>)Array.Empty<ItemRecord>());
                 if (formatVersion >= 6 && ms.Position != ms.Length)
                     throw new InvalidDataException("Unexpected trailing bytes after the world-state trailer.");
+                RentalWal.RequireMarkedCheckpoint(this);
                 RestoreSpawnSidecar();
                 RestoreHousesSidecar();
                 LoadMushroomDoses();

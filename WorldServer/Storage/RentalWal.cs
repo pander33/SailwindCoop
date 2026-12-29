@@ -12,6 +12,21 @@ namespace SailwindCoop.WorldServer
     internal sealed class RentalWal : IWalRecordHandler
     {
         private const byte Tag = 253;
+        internal const DurableWorldFeatures Feature = DurableWorldFeatures.OpenWorldRentalsV1;
+        internal static bool IsReserved(string key) =>
+            key != null && key.StartsWith(RentalLease.Prefix, StringComparison.OrdinalIgnoreCase);
+        internal static bool NeedsModernFence(byte[] facts) =>
+            facts != null && facts.Length >= 2 && facts[0] == Tag && facts[1] != 1;
+        internal static void RequireMarkedCheckpoint(WorldDatabase db)
+        {
+            // The archive reader normally supplies a verified marker. A stray modern sidecar
+            // in a WST7/unpromoted WST8 copy must not be copied as ordinary opaque metadata.
+            foreach (var pair in db.Sidecars)
+                if (pair.Key.StartsWith(RentalLease.Prefix, StringComparison.Ordinal) &&
+                    (pair.Value?.Length ?? 0) > 0 && pair.Value[0] != 1 &&
+                    (db.RequiredDurableFeatures & Feature) == 0)
+                    throw new InvalidDataException("A modern rental checkpoint is missing its storage fence.");
+        }
         private readonly WalTransactionService _tx;
         private WorldDatabase Db => _tx.Database;
         internal RentalWal(WalTransactionService tx) => _tx = tx;
@@ -261,6 +276,9 @@ namespace SailwindCoop.WorldServer
                     _tx.TryGetCachedReceiptLocked(next.Payer, request, nowMs, out var cached) ? cached : null;
             if (next.Day != Db.GameDay || !Prepare(next, false, out int debit, out var apply) ||
                 debit != acceptedDebit) return null;
+            if (next.Terms.DurableProfile != 1 &&
+                ((Db.RequiredDurableFeatures & Feature) == 0 || _tx.Wal?.CanWriteDurableFeature(Feature) != true))
+                return null; // No wallet/deposit/clone WAL without a published, qualified layout.
             byte[] facts = new byte[receipt.Length + 1];
             facts[0] = Tag;
             Buffer.BlockCopy(receipt, 0, facts, 1, receipt.Length);
@@ -281,9 +299,16 @@ namespace SailwindCoop.WorldServer
                     record.Receipt == null || !record.Facts.Skip(1).SequenceEqual(record.Receipt))
                     throw new InvalidDataException("Invalid rental WAL record.");
                 var next = RentalLease.Decode(record.Receipt.Take(RentalLease.Size).ToArray());
-                if (next.Payer != record.PlayerId || !Prepare(next, true, out int debit, out var apply) ||
+                bool modern = next.Terms.DurableProfile != 1;
+                if ((modern && (!Db.IsDurableCommandWorld ||
+                    (Db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) != 0)) ||
+                    next.Payer != record.PlayerId || !Prepare(next, true, out int debit, out var apply) ||
                     !record.Receipt.SequenceEqual(Receipt(next, debit)))
                     throw new InvalidDataException("Inconsistent rental WAL transition.");
+                // Live/offline journal scanners verified the physical marker. A crash may
+                // have left the checkpoint one feature behind the first post-fence frame.
+                if (modern && (Db.RequiredDurableFeatures & Feature) == 0)
+                    Db.Sidecars[DurableWorldLayout.FeatureSidecar] = DurableWorldLayout.Encode(Db.RequiredDurableFeatures | Feature);
                 apply();
                 _tx.Receipts.Add(new OperationReceiptRecord
                 {

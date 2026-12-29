@@ -35,6 +35,7 @@ namespace SailwindCoop.WorldServer
         AdminLabV1 = 2097152, // genesis-only; never promotable into an ordinary world.
         AdminPlayerVesselMoveV1 = 4194304,
         AdminWalletV1 = 8388608,
+        OpenWorldRentalsV1 = 1u << 28,
     }
 
     /// <summary>
@@ -85,17 +86,20 @@ namespace SailwindCoop.WorldServer
             new FeatureStamp(DurableWorldFeatures.AdminLabV1, "LAB-1\n"),
             new FeatureStamp(DurableWorldFeatures.AdminPlayerVesselMoveV1, "APVM1\n"),
             new FeatureStamp(DurableWorldFeatures.AdminWalletV1, "AWL1\n"),
+            new FeatureStamp(DurableWorldFeatures.OpenWorldRentalsV1, "RNT1\n"),
         };
 
         // Features that may first be elected on an already playable world, in any order. The disk downgrade
         // fence may lead an older checkpoint by any of them, but never trail a checkpoint.
-        internal const DurableWorldFeatures Promotable = DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.DiceMatchesV1 | DurableWorldFeatures.SwapLureV1 | DurableWorldFeatures.SealCrateV1 | DurableWorldFeatures.AdminWorkbenchV1 | DurableWorldFeatures.AdminQuarantineV1 | DurableWorldFeatures.AdminPlayerVesselMoveV1 | DurableWorldFeatures.AdminWalletV1;
+        internal const DurableWorldFeatures Promotable = DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.DiceMatchesV1 | DurableWorldFeatures.SwapLureV1 | DurableWorldFeatures.SealCrateV1 | DurableWorldFeatures.AdminWorkbenchV1 | DurableWorldFeatures.AdminQuarantineV1 | DurableWorldFeatures.AdminPlayerVesselMoveV1 | DurableWorldFeatures.AdminWalletV1 | DurableWorldFeatures.OpenWorldRentalsV1;
 
         internal static bool MarkerCovers(DurableWorldFeatures marker, DurableWorldFeatures checkpoint) =>
             (marker & checkpoint) == checkpoint && (marker & ~checkpoint & ~Promotable) == 0;
 
         internal static byte[] Encode(DurableWorldFeatures features)
         {
+            if ((features & DurableWorldFeatures.OpenWorldRentalsV1) != 0 && (features & DurableWorldFeatures.AtomicIntentV1) != 0)
+                throw new InvalidDataException("Open World rentals and the experimental intent layout cannot share a writer.");
             if ((features & DurableWorldFeatures.SwapLureV1) != 0 && (features & DurableWorldFeatures.AtomicIntentV1) != 0)
                 throw new InvalidDataException("Swap lure and the experimental intent layout cannot share a writer.");
             if ((features & (DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.AtomicIntentV1)) ==
