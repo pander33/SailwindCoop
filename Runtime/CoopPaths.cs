@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Threading;
 using BepInEx;
 
@@ -222,11 +223,12 @@ namespace SailwindCoop.Runtime
                 // A previously used destination may have preferences but no key. Keep its files
                 // (including unrelated files) and fill only the gaps from the allowlisted source.
                 bool existed = Directory.Exists(target);
-                if (existed) StageEntry(target, stage);
+                var inputs = new MigrationInputs();
+                if (existed) StageEntry(target, stage, inputs);
                 foreach (string item in legacy.Personal)
                 {
                     string to = Path.Combine(stage, item);
-                    if (!File.Exists(to)) StageEntry(Path.Combine(source, item), to);
+                    if (!File.Exists(to)) StageEntry(Path.Combine(source, item), to, inputs);
                 }
 
                 var ready = Inspect(stage);
@@ -237,6 +239,7 @@ namespace SailwindCoop.Runtime
                     legacy.Personal.Except(ready.Personal, StringComparer.OrdinalIgnoreCase).Any())
                     throw new IOException("Incomplete profile migration.");
 
+                inputs.RequireUnchanged();
                 if (existed)
                 {
                     var current = Inspect(target);
@@ -259,14 +262,43 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        private static void StageEntry(string from, string to)
+        // Migration only runs at startup. Recheck both the selected legacy files and the
+        // destination preferences we kept: names and timestamps do not identify their bytes.
+        private sealed class MigrationInputs
+        {
+            internal readonly Dictionary<string, string[]> Directories = new Dictionary<string, string[]>();
+            internal readonly Dictionary<string, string> Files = new Dictionary<string, string>();
+
+            internal void RequireUnchanged()
+            {
+                foreach (var dir in Directories)
+                {
+                    RequireUnlinked(dir.Key);
+                    if (!new HashSet<string>(dir.Value, StringComparer.Ordinal).SetEquals(Directory.GetFileSystemEntries(dir.Key)))
+                        throw new IOException("Profile changed during migration.");
+                }
+                using var sha = SHA256.Create();
+                foreach (var file in Files)
+                {
+                    RequireUnlinked(file.Key);
+                    using var current = new FileStream(file.Key, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    using var staged = new FileStream(file.Value, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    if (current.Length != staged.Length || !sha.ComputeHash(current).SequenceEqual(sha.ComputeHash(staged)))
+                        throw new IOException("Profile changed during migration.");
+                }
+            }
+        }
+
+        private static void StageEntry(string from, string to, MigrationInputs inputs)
         {
             RequireUnlinked(from);
             if (Directory.Exists(from))
             {
                 Directory.CreateDirectory(to);
-                foreach (string child in Directory.GetFileSystemEntries(from))
-                    StageEntry(child, Path.Combine(to, Path.GetFileName(child)));
+                string[] children = Directory.GetFileSystemEntries(from);
+                inputs.Directories.Add(from, children);
+                foreach (string child in children)
+                    StageEntry(child, Path.Combine(to, Path.GetFileName(child)), inputs);
                 return;
             }
 
@@ -277,6 +309,7 @@ namespace SailwindCoop.Runtime
             input.CopyTo(output);
             output.Flush(true);
             if (output.Length != input.Length) throw new IOException("Incomplete profile copy.");
+            inputs.Files.Add(from, to);
         }
 
         private static bool SamePath(string a, string b)

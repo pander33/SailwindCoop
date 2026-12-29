@@ -401,6 +401,52 @@ internal static partial class Program
             Assert(p.Resolve() == p.Target && p.Read("SailwindCoop/known_servers.txt") == "added-late" &&
                 p.Read("SailwindCoop.hosts.txt") == "previous", "retry uses both complete inputs");
         });
+        Test("Profile migration refuses a changed character file with the same name and length", () =>
+        {
+            var p = new ProfileFixture(workRoot);
+            p.Put("SailwindCoop/coop_identity.key", "old1");
+            p.Put("SailwindCoop/coop_identity.1.key", "old2");
+            string copied = null;
+            bool changed = false;
+            CoopPaths.ProbeWrite = path =>
+            {
+                if (!path.StartsWith(p.Target + ".stage-", StringComparison.Ordinal)) return;
+                if (copied == null) { copied = Path.Combine("SailwindCoop", Path.GetFileName(path)); return; }
+                string source = Path.Combine(p.Config, copied);
+                DateTime stamp = File.GetLastWriteTimeUtc(source);
+                p.Put(copied, "next");
+                File.SetLastWriteTimeUtc(source, stamp);
+                changed = true;
+            };
+            try
+            {
+                Assert(p.Resolve() == p.Config && changed && !Directory.Exists(p.Target), "published the earlier character bytes");
+            }
+            finally { CoopPaths.ProbeWrite = null; }
+            Assert(p.Resolve() == p.Target && p.Read(copied) == "next", "retry publishes the current character");
+        });
+
+        Test("Profile migration preserves a preference created in the destination during copy", () =>
+        {
+            var p = new ProfileFixture(workRoot);
+            p.Put("SailwindCoop/coop_identity.key", "owner");
+            Directory.CreateDirectory(p.Target);
+            File.WriteAllText(Path.Combine(p.Target, "SailwindCoop.hosts.txt"), "bookmarks");
+            string preference = Path.Combine(p.Target, "late-setting.txt");
+            CoopPaths.ProbeWrite = path =>
+            {
+                if (Path.GetFileName(path) == "coop_identity.key") File.WriteAllText(preference, "mine");
+            };
+            try
+            {
+                Assert(p.Resolve() == p.Config && File.ReadAllText(preference) == "mine" &&
+                    !File.Exists(Path.Combine(p.Target, "SailwindCoop/coop_identity.key")), "a newer preference was parked and hidden");
+            }
+            finally { CoopPaths.ProbeWrite = null; }
+            Assert(p.Resolve() == p.Target && File.ReadAllText(preference) == "mine" &&
+                p.Read("SailwindCoop/coop_identity.key") == "owner", "retry merges both inputs");
+        });
+
         Test("Two populated mod packs remain independent of each other and the shared profile", () =>
         {
             var p = new ProfileFixture(workRoot);
