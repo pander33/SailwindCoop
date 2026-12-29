@@ -45,7 +45,9 @@ namespace SailwindCoop.WorldServer
     internal static class DurableWorldLayout
     {
         internal const string FeatureSidecar = "wst8_features";
-        internal const int MaxMarkerBytes = 256;
+        // Keep the verified on-disk read bounded as more short optional feature stamps coexist.
+        // Historical bytes and feature values do not change; old readers refuse newer stamps.
+        internal const int MaxMarkerBytes = 512;
         private const string Baseline = "WST8\n";
         private const string Rescue = "DURABLE-RESCUE-1\n";
         private const string NativeLampSockets = "NATIVE-LAMP-SOCKETS-1\n";

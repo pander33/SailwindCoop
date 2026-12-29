@@ -26,6 +26,8 @@ internal static partial class Program
     private static void RunDiceMatchStorageTests(string root)
     {
         Test("Storage features above 16 bits keep every older marker, manifest and mask byte-exact", TestWideFeatureCodec);
+        if (StoppedWorldPackProof.SupportsActivationVolume(root))
+            Test("Storage: complete optional markers survive physical reads, ZIP and stopped World Pack copy", () => TestCombinedDurableMarkers(root));
         Test("Dice storage promotion recovers at each boundary and never drops another promotion", () => TestDiceLayoutPromotion(root));
         Test("Dice journal without its marker, and unknown feature masks, fail closed", () => TestDiceLayoutRefusals(root));
         Test("Official backup and restore accept an interrupted promotion", () => TestInterruptedPromotionBackup(root));

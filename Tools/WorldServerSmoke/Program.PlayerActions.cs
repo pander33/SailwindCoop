@@ -238,7 +238,7 @@ internal static partial class Program
         // Another concurrent implementation reserves bit 22 for group vessel movement.
         // On integration exercise that exact full marker too, without depending on its branch.
         if(Enum.IsDefined(typeof(DurableWorldFeatures),(DurableWorldFeatures)(1u<<22)))
-            Assert((all&(DurableWorldFeatures)(1u<<22))!=0&&stamp.Length<=256,"wallet and move fit together");
+            Assert((all&(DurableWorldFeatures)(1u<<22))!=0&&stamp.Length<=DurableWorldLayout.MaxMarkerBytes,"wallet and move fit together");
 
         string world=NewPlayableWorld(root,"wallet-legacy64-to-fenced66");
         Guid playerId;string legacyOp=NewOp(),legacyFingerprint;ulong oldCut;
