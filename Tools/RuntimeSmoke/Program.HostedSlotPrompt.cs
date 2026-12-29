@@ -122,6 +122,49 @@ internal static partial class Program
                 "Your last hosted game was not written back to this save.\nThis save was also played alone since then: day 14 here, day 9 in the hosted game.\nContinuing opens it to LAN and Steam friends.",
                 "diverged text: " + TextOf(asked, null));
 
+            // Exercise the real Continue read after the hosting recorder has made two cuts.
+            var journalType = asm.GetType("SailwindCoop.Runtime.OwnerPersonalJournal", true);
+            object JournalCall(string method, params object[] args) => journalType.GetMethod(method, AnyMember).Invoke(null, args);
+            string personalPath = (string)JournalCall("PathFor", f.ConfigPath, number, profile, cut.World);
+            object PersonalCut(int quest)
+            {
+                object p = FormatterServices.GetUninitializedObject(save);
+                save.GetField("quests").SetValue(p, new[] { quest });
+                return p;
+            }
+            int ReadQuest() => ((int[])save.GetField("quests").GetValue(type.GetMethod("ReadPersonal", AnyMember).Invoke(asked, null)))?.FirstOrDefault() ?? -1;
+            JournalCall("Write", personalPath, cut.World, PersonalCut(20));
+            JournalCall("Write", personalPath, cut.World, PersonalCut(30));
+            byte[] recentBackup = File.ReadAllBytes(personalPath + ".bak"), recentPrimary = File.ReadAllBytes(personalPath);
+            Assert(ReadQuest() == 30, "Continue uses the newest verified cut");
+            Assert(System.Text.Encoding.ASCII.GetString(recentPrimary, 0, 5) == "SWOJ1", "existing journal format remains readable");
+            Assert(Open(who: 0) == null, "another profile does not adopt this journal");
+            // A transient refusal while writing must leave both verified cuts alone.
+            using (File.Open(personalPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                Throws<IOException>(() => JournalCall("Write", personalPath, cut.World, PersonalCut(50)));
+            Assert(File.ReadAllBytes(personalPath).SequenceEqual(recentPrimary) &&
+                File.ReadAllBytes(personalPath + ".bak").SequenceEqual(recentBackup), "refused replacement changed journal evidence");
+            File.WriteAllBytes(personalPath, new byte[] { 1, 2, 3 });
+            Assert(ReadQuest() == 20, "a torn owner journal must recover its previous verified cut");
+            Assert(File.ReadAllBytes(personalPath + ".bak").SequenceEqual(recentBackup), "reading does not alter recovery evidence");
+            File.Delete(personalPath);
+            Assert(ReadQuest() == 20, "missing owner journal must recover its previous verified cut");
+            // An unrecognized backup must never replace reviewed native data.
+            Guid foreignWorld = Guid.NewGuid();
+            string otherJournal = (string)JournalCall("PathFor", f.ConfigPath, number, profile, foreignWorld);
+            JournalCall("Write", otherJournal, foreignWorld, PersonalCut(400));
+            File.Copy(otherJournal, personalPath + ".bak", true);
+            int soloQuest = ((int[])save.GetField("quests").GetValue(solo))?.FirstOrDefault() ?? -1;
+            Assert(ReadQuest() == soloQuest, "a different world journal must not recover this save");
+            File.WriteAllBytes(personalPath + ".bak", new byte[] { 4, 5, 6 });
+            Assert(ReadQuest() == soloQuest, "two invalid cuts fall back to the unchanged reviewed slot");
+            File.WriteAllBytes(personalPath + ".bak", recentBackup);
+            // Healing a torn primary must never overwrite the existing verified backup with a bad cut.
+            File.WriteAllBytes(personalPath, new byte[] { 1, 2, 3 });
+            JournalCall("Write", personalPath, cut.World, PersonalCut(40));
+            Assert(ReadQuest() == 40 && File.ReadAllBytes(personalPath + ".bak").SequenceEqual(recentBackup),
+                "a verified replacement preserves the old recovery point");
+            File.WriteAllBytes(personalPath, recentPrimary);
             // Only day 14 was reviewed: a replacement while the question is open must never
             // become the target of Save and stop, even if it is also a diverged save.
             object reviewed = type.GetMethod("ReadPersonal", AnyMember).Invoke(asked, null);
@@ -345,14 +388,21 @@ internal static partial class Program
         Case("Save and stop removes the journal, a refused stop keeps it", () => WithVanillaSaveTypes((asm, save) =>
         {
             using var f = new HostedSlotFixture(asm, save, Path.Combine(root, Guid.NewGuid().ToString("N")));
-            string path = Path.Combine(f.Config, "SailwindCoop", "host-links", "slot3-p0.journal.personal");
+            Guid world = Guid.NewGuid();
+            var journal = asm.GetType("SailwindCoop.Runtime.OwnerPersonalJournal", true);
+            string path = (string)journal.GetMethod("PathFor", AnyMember).Invoke(null, new object[] { f.Config, 3, 0, world });
             f.Personal = Activator.CreateInstance(asm.GetType("SailwindCoop.Runtime.OwnerPersonalRecorder", true), AnyMember, null,
-                new object[] { path, Guid.NewGuid() }, null);
-            f.Personal.GetType().GetMethod("Offer", AnyMember).Invoke(f.Personal, new[] { f.ReadSlot(), true });
+                new object[] { path, world }, null);
+            object first = f.ReadSlot(), second = f.ReadSlot();
+            save.GetField("quests").SetValue(first, new[] { 20 });
+            save.GetField("quests").SetValue(second, new[] { 30 });
+            f.Personal.GetType().GetMethod("Offer", AnyMember).Invoke(f.Personal, new[] { first, true });
+            f.Personal.GetType().GetMethod("Offer", AnyMember).Invoke(f.Personal, new[] { second, true });
+            Assert(File.Exists(path + ".bak"), "two changed cuts make an atomic backup");
             f.BuildFailure = new IOException("injected build failure");
-            Assert(!f.Stop(out _) && File.Exists(path), "a refused stop lost the journal");
+            Assert(!f.Stop(out _) && File.Exists(path) && File.Exists(path + ".bak"), "a refused stop lost journal evidence");
             f.BuildFailure = null;
-            Assert(f.Stop(out string error) && !File.Exists(path), "journal left after the write-back: " + error);
+            Assert(f.Stop(out string error) && !File.Exists(path) && !File.Exists(path + ".bak"), "journal left after the write-back: " + error);
         }));
 
         Case("compiled title menu asks before the load and leaves the slot list to the game", () =>

@@ -42,6 +42,7 @@ internal static partial class Program
                 else api.Call(link, "Abandon");
                 api.Call(link, "Write", f.ConfigPath);
                 File.WriteAllText(Journal(world), "journal");
+                File.WriteAllText(Journal(world) + ".bak", "previous cut");
             }
             void Run() => type.GetMethod("Run", AnyMember).Invoke(null, new object[] { f.ConfigPath, slot, profile, worlds, f.Key });
             List<Guid> Known() => api.Field<List<Guid>>(api.Read(f.ConfigPath, slot, profile), "CreatedWorlds");
@@ -83,8 +84,16 @@ internal static partial class Program
             Assert(Directory.Exists(Folder(ids[0])) && File.ReadAllBytes(pointer).SequenceEqual(manifest), "an open file stops the removal before anything is deleted");
             Directory.Move(Folder(ids[0]), Removing(ids[0]));
             File.Delete(Path.Combine(Removing(ids[0]), "current.manifest"));
+            // The world can be removed while a scanner holds the journal's backup.
+            // The next traversal must retry the remaining owner files, not forget the world first.
+            using (File.Open(Journal(ids[0]) + ".bak", FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Run();
+                Assert(!Directory.Exists(Removing(ids[0])) && File.Exists(Journal(ids[0]) + ".bak"),
+                    "only journal cleanup stays pending");
+            }
             Run();
-            Assert(!Directory.Exists(Removing(ids[0])) && !File.Exists(Journal(ids[0])), "an interrupted removal is finished");
+            Assert(!Directory.Exists(Removing(ids[0])) && !File.Exists(Journal(ids[0])) && !File.Exists(Journal(ids[0]) + ".bak"), "an interrupted removal is finished");
             Run();
             Assert(!Known().Contains(ids[0]) && Known().Contains(ids[1]), "a removed world is forgotten at the next stop");
 

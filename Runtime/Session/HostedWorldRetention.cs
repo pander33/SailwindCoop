@@ -63,11 +63,21 @@ namespace SailwindCoop.Runtime
             if (link == null) return new Guid[0];
             if (link.State == HostedSlotState.Closed && link.WorldId == link.WrittenBackWorldId) RecordEnd(configRoot, slot, profile, root, link.WorldId);
             var old = Select(link);
-            var gone = old.Where(id => !Directory.Exists(Folder(root, id)) && !Directory.Exists(Removing(root, id))).ToList();
+            // If cleanup stopped after removing a world but before deleting its personal files,
+            // the completion marker keeps the task retryable. Treat inaccessible as unknown, not absent.
+            var gone = old.Where(id => IsMissing(Folder(root, id)) && IsMissing(Removing(root, id)) &&
+                IsMissing(EndPath(configRoot, slot, profile, id))).ToList();
             if (gone.Count == 0) return old;
             link.Forget(gone);
             link.Write(configRoot);
             return old.Except(gone).ToList();
+        }
+
+        private static bool IsMissing(string path)
+        {
+            try { File.GetAttributes(path); return false; }
+            catch (FileNotFoundException) { return true; }
+            catch (DirectoryNotFoundException) { return true; }
         }
 
         // Before anybody can open the world again. Without the record the world is kept.
@@ -89,15 +99,17 @@ namespace SailwindCoop.Runtime
                     EmbeddedOwnedWorld.RequireUnlinkedDirectory(root, allowMissing: false);
                     string end = EndPath(configRoot, slot, profile, id);
                     string folder = Folder(root, id), removing = Removing(root, id);
-                    if (Directory.Exists(removing)) DeleteTree(removing); // interrupted last time, already checked
-                    if (Directory.Exists(folder))
+                    bool interrupted = !IsMissing(removing);
+                    if (interrupted) DeleteTree(removing); // interrupted last time, already checked
+                    if (!IsMissing(folder))
                     {
-                        if (!File.Exists(end)) continue; // never written back: no save holds what was done there
+                        if (IsMissing(end)) continue; // never written back: no save holds what was done there
                         if (!RequireOwnStoppedWorld(folder, id, key, File.ReadAllText(end))) continue; // played since
                         Directory.Move(folder, removing); // fails while anything inside is open
                         DeleteTree(removing);
                     }
-                    File.Delete(OwnerPersonalJournal.PathFor(configRoot, slot, profile, id));
+                    else if (!interrupted && IsMissing(end)) continue; // no proof of completed world removal
+                    OwnerPersonalJournal.Delete(OwnerPersonalJournal.PathFor(configRoot, slot, profile, id), id);
                     File.Delete(end);
                     Log("Removed the old hosted world " + id.ToString("N") + ".");
                 }
