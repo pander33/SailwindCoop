@@ -1,4 +1,4 @@
-﻿param(
+param(
     [int]$HostPort = 7778,
     [int]$ClientPort = 7779,
     [string]$SailwindDir = "D:\SteamLibrary\steamapps\common\Sailwind",
@@ -805,6 +805,8 @@ $body
 }
 
 if ($CompileCheckOnly) {
+    # Manual evidence fixture only: never query a game automatically as part of the smoke run.
+    $Snippets['ReadEoRentalSign'] = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'acceptance/read-eo-rental-sign.cs.txt'))
     $csc = Get-CscPath
     $refs = Get-DevCompilerRefs
     $work = Join-Path ([IO.Path]::GetTempPath()) ("coop-smoke-compile-" + [Guid]::NewGuid().ToString("N"))

@@ -322,6 +322,8 @@ namespace SailwindCoop.WorldServer
             if (record?.OpKind == (ushort)WalOpKind.CargoCheckout && record.Facts != null && record.Facts.Length >= 2 &&
                 record.Facts[0] == EconomyEngine.CargoCheckoutWalTag && record.Facts[1] == EconomyEngine.CreditBatchFactsVersion)
                 return DurableWorldFeatures.CargoBatchCreditV1;
+            if (record?.OpKind == (ushort)WalOpKind.EconomyRental && RentalWal.NeedsModernFence(record.Facts))
+                return RentalWal.Feature;
             if (record != null && record.OpKind == (ushort)WalOpKind.CrewMutation && record.Facts != null && record.Facts.Length >= 2 && record.Facts[0] == 11 &&
                 ((record.Facts[1] >= 60 && record.Facts[1] <= 62) || record.Facts[1] == 65 || record.Facts[1] == 66))
             {

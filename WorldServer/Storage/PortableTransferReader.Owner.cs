@@ -44,6 +44,8 @@ namespace SailwindCoop.WorldServer
                 "Invalid required world features.");
             Require((RequiredFeatures & DurableWorldFeatures.GalleyPotV1) == 0, "Portable JSON cannot preserve galley serving receipts; use a full WorldPack.");
             Require((RequiredFeatures & DurableWorldFeatures.PlayerHomeDeedsV1) == 0, PlayerHomeDeeds.PortableRefusal);
+            Require((RequiredFeatures & RentalWal.Feature) == 0,
+                "Portable JSON cannot preserve rental leases, hulls and payments; use a full WorldPack.");
             Require((RequiredFeatures & DurableWorldFeatures.SwapLureV1) == 0,
                 "Portable JSON cannot preserve the atomic lure slot and receipt history; use a full WorldPack.");
             Require((RequiredFeatures & DurableWorldFeatures.CargoBatchCreditV1) == 0, EconomyEngine.BatchCreditTransferRefusal);

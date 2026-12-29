@@ -38,6 +38,7 @@ namespace SailwindCoop.WorldServer
         GalleyPotV1 = 1u << 24,
         CargoBatchCreditV1 = 1u << 26,
         PlayerHomeDeedsV1 = 1u << 27,
+        OpenWorldRentalsV1 = 1u << 28,
     }
 
     /// <summary>
@@ -93,11 +94,12 @@ namespace SailwindCoop.WorldServer
             new FeatureStamp(DurableWorldFeatures.GalleyPotV1, "GAL1\n"),
             new FeatureStamp(DurableWorldFeatures.CargoBatchCreditV1, "CB1\n"),
             new FeatureStamp(DurableWorldFeatures.PlayerHomeDeedsV1, "PHD1\n"),
+            new FeatureStamp(DurableWorldFeatures.OpenWorldRentalsV1, "RNT1\n"),
         };
 
         // Features that may first be elected on an already playable world, in any order. The disk downgrade
         // fence may lead an older checkpoint by any of them, but never trail a checkpoint.
-        internal const DurableWorldFeatures Promotable = DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.DiceMatchesV1 | DurableWorldFeatures.SwapLureV1 | DurableWorldFeatures.SealCrateV1 | DurableWorldFeatures.AdminWorkbenchV1 | DurableWorldFeatures.AdminQuarantineV1 | DurableWorldFeatures.AdminPlayerVesselMoveV1 | DurableWorldFeatures.AdminWalletV1 | DurableWorldFeatures.GalleyPotV1 | DurableWorldFeatures.CargoBatchCreditV1 | DurableWorldFeatures.PlayerHomeDeedsV1;
+        internal const DurableWorldFeatures Promotable = DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.DiceMatchesV1 | DurableWorldFeatures.SwapLureV1 | DurableWorldFeatures.SealCrateV1 | DurableWorldFeatures.AdminWorkbenchV1 | DurableWorldFeatures.AdminQuarantineV1 | DurableWorldFeatures.AdminPlayerVesselMoveV1 | DurableWorldFeatures.AdminWalletV1 | DurableWorldFeatures.GalleyPotV1 | DurableWorldFeatures.CargoBatchCreditV1 | DurableWorldFeatures.PlayerHomeDeedsV1 | DurableWorldFeatures.OpenWorldRentalsV1;
 
         internal static bool MarkerCovers(DurableWorldFeatures marker, DurableWorldFeatures checkpoint) =>
             (marker & checkpoint) == checkpoint && (marker & ~checkpoint & ~Promotable) == 0;
@@ -108,6 +110,8 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("Galley pot consumption requires complete native consumption.");
             if ((features & DurableWorldFeatures.PlayerHomeDeedsV1) != 0 && (features & DurableWorldFeatures.ModWorldOperationsV1) == 0)
                 throw new InvalidDataException("Player Home deeds need durable mod operations.");
+            if ((features & DurableWorldFeatures.OpenWorldRentalsV1) != 0 && (features & DurableWorldFeatures.AtomicIntentV1) != 0)
+                throw new InvalidDataException("Open World rentals and the experimental intent layout cannot share a writer.");
             if ((features & DurableWorldFeatures.SwapLureV1) != 0 && (features & DurableWorldFeatures.AtomicIntentV1) != 0)
                 throw new InvalidDataException("Swap lure and the experimental intent layout cannot share a writer.");
             if ((features & (DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.AtomicIntentV1)) ==

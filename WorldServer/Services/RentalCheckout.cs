@@ -56,7 +56,7 @@ namespace SailwindCoop.WorldServer
         bool IsLive(WorldClientSession session);
         bool IsReady { get; }
         bool VerifySign(WorldClientSession session, int scene, int port, int berth, int observedDay,
-            string settingsDigest, Guid returningVessel, uint generation);
+            byte releaseProfile, string settingsDigest, Guid returningVessel, uint generation);
     }
 
     // Candidate workflow. No host instantiates this until the native authority and
@@ -72,10 +72,12 @@ namespace SailwindCoop.WorldServer
             internal RentalOffer Offer;
             internal long ExpiresAt;
             internal uint Generation;
+            internal ulong Epoch;
         }
 
         private readonly WalTransactionService _tx;
         private readonly RentalWal _ledger;
+        private readonly ServerModCompatCoordinator _market;
         private readonly IRentalNativeAuthority _native;
         private readonly Dictionary<int, RentalTariff124> _approved = new Dictionary<int, RentalTariff124>();
         private readonly Dictionary<uint, Pending> _pending = new Dictionary<uint, Pending>();
@@ -89,12 +91,14 @@ namespace SailwindCoop.WorldServer
         private readonly Queue<Due> _due = new Queue<Due>();
         private int _scheduledDay;
 
-        internal RentalCheckout(WalTransactionService tx, IRentalNativeAuthority authority, IEnumerable<RentalTariff124> tariffs)
+        internal RentalCheckout(WalTransactionService tx, IRentalNativeAuthority authority, IEnumerable<RentalTariff124> tariffs,
+            ServerModCompatCoordinator market = null)
         {
             _tx = tx ?? throw new ArgumentNullException(nameof(tx));
             _native = authority ?? throw new ArgumentNullException(nameof(authority));
             if (tx.IsReadOnly) throw new InvalidOperationException("Rental checkout requires a writable WAL.");
             _ledger = new RentalWal(tx);
+            _market = market;
             foreach (var t in tariffs ?? throw new ArgumentNullException(nameof(tariffs)))
             {
                 if (t == null || !t.Verified(out _) || _approved.ContainsKey(t.Scene))
@@ -106,10 +110,21 @@ namespace SailwindCoop.WorldServer
         private static string Key(int id) => RentalLease.Prefix + id.ToString(CultureInfo.InvariantCulture);
         private WorldDatabase Db => _tx.Database;
 
+        private bool TryGetCurrentTerms(RentalTariff124 source, out RentalTariff124 terms)
+        {
+            if (_market != null) return _market.TryPriceOpenWorldRental(Db, source, out terms);
+            terms = source;
+            return terms.FxDay == Db.GameDay;
+        }
+
+        private bool StillPriced(RentalLease l) => l.Change == RentalChange.Return ||
+            _approved.TryGetValue(l.Terms.Scene, out var source) && TryGetCurrentTerms(source, out var terms) &&
+            terms.FxDay == l.Terms.FxDay && terms.GoldRate == l.Terms.GoldRate && terms.HomeRate == l.Terms.HomeRate;
+
         private void Expire(long now)
         {
             foreach (var pair in _pending)
-                if (pair.Value.ExpiresAt <= now || pair.Value.Lease.Day != Db.GameDay || !_native.IsLive(pair.Value.Actor))
+                if (pair.Value.Epoch != Db.WorldEpoch || pair.Value.ExpiresAt <= now || pair.Value.Lease.Day != Db.GameDay || !_native.IsLive(pair.Value.Actor))
                     _expired.Add(pair.Key);
             foreach (uint id in _expired) _pending.Remove(id);
             _expired.Clear();
@@ -127,9 +142,13 @@ namespace SailwindCoop.WorldServer
                 Expire(now);
                 if (_pending.TryGetValue(session.SessionId, out var prior))
                 {
-                    if (prior.Offer.Request != intent.Request || prior.Actor != session || !intent.Matches(prior.Lease)) return false;
-                    offer = prior.Offer;
-                    return true;
+                    if (StillPriced(prior.Lease))
+                    {
+                        if (prior.Offer.Request != intent.Request || prior.Actor != session || !intent.Matches(prior.Lease)) return false;
+                        offer = prior.Offer;
+                        return true;
+                    }
+                    _pending.Remove(session.SessionId);
                 }
 
                 var lease = Db.Sidecars.TryGetValue(Key(intent.Scene), out var raw) ? RentalLease.Decode(raw) : null;
@@ -140,7 +159,7 @@ namespace SailwindCoop.WorldServer
                 {
                     if (lease == null || !lease.Active || lease.Payer != session.PlayerId ||
                         lease.Terms.Port != tariff.Port || lease.Terms.Berth != tariff.Berth ||
-                        lease.Terms.SettingsDigest != tariff.SettingsDigest ||
+                        lease.Terms.DurableProfile != tariff.DurableProfile || lease.Terms.SettingsDigest != tariff.SettingsDigest ||
                         !Db.Vessels.TryGetValue(lease.Vessel, out var ship)) return false;
                     generation = ship.Generation;
                     next = lease.Copy();
@@ -148,7 +167,7 @@ namespace SailwindCoop.WorldServer
                 }
                 else
                 {
-                    if (lease?.Active == true || tariff.FxDay != Db.GameDay) return false;
+                    if (lease?.Active == true || !TryGetCurrentTerms(tariff, out tariff)) return false;
                     next = new RentalLease
                     {
                         Terms = tariff, Vessel = Guid.NewGuid(), Boat = Db.AllocateClonedBoatIndex(),
@@ -162,7 +181,7 @@ namespace SailwindCoop.WorldServer
                     return false;
                 offer = new RentalOffer(intent.Request, Guid.NewGuid(), next.Day, debit, next);
                 _pending.Add(session.SessionId, new Pending { Actor = session, Lease = next, Offer = offer,
-                    Generation = generation, ExpiresAt = now >= long.MaxValue - OfferLifetimeMs ? long.MaxValue : now + OfferLifetimeMs });
+                    Epoch = Db.WorldEpoch, Generation = generation, ExpiresAt = now >= long.MaxValue - OfferLifetimeMs ? long.MaxValue : now + OfferLifetimeMs });
                 return true;
             }
         }
@@ -172,7 +191,7 @@ namespace SailwindCoop.WorldServer
             var t = lease.Terms;
             bool returning = lease.Change == RentalChange.Return;
             return (!returning || Db.Vessels.TryGetValue(lease.Vessel, out var v) && v.Generation == generation) &&
-                _native.VerifySign(player, t.Scene, t.Port, t.Berth, lease.Day, t.SettingsDigest,
+                _native.VerifySign(player, t.Scene, t.Port, t.Berth, lease.Day, t.DurableProfile, t.SettingsDigest,
                     returning ? lease.Vessel : Guid.Empty, generation);
         }
 
@@ -192,6 +211,7 @@ namespace SailwindCoop.WorldServer
                     acceptedDebit != p.Offer.Debit || !SignMatches(session, p.Lease, p.Generation))
                     return null;
                 _pending.Remove(session.SessionId);
+                if (!StillPriced(p.Lease)) return null;
                 var result = _ledger.Confirm(session, intent.Request, p.Lease, acceptedDebit, now);
                 if (result != null) view = new RentalView(p.Lease);
                 return result;
@@ -228,8 +248,10 @@ namespace SailwindCoop.WorldServer
         internal RentalView[] Baseline()
         {
             lock (_tx.SyncRoot)
-                return _native.IsReady ? Leases().Where(l => l.Active).OrderBy(l => l.Terms.Scene)
-                    .Select(l => new RentalView(l)).ToArray() : Array.Empty<RentalView>();
+                // Observer state is authoritative storage, not evidence that the observer can rent.
+                // Rejoining before a native sign loads must not make an already paid ship vanish.
+                return Leases().Where(l => l.Active).OrderBy(l => l.Terms.Scene)
+                    .Select(l => new RentalView(l)).ToArray();
         }
 
         // Called by the host clock lane, with no client-supplied day. Each tick
@@ -240,7 +262,9 @@ namespace SailwindCoop.WorldServer
             view = default;
             lock (_tx.SyncRoot)
             {
-                if (!_native.IsReady || now < 0) return false;
+                // The sign authority gates NEW player actions, not installments of an
+                // already signed contract. An empty world can advance its server day, too.
+                if (now < 0) return false;
                 if (_scheduledDay != Db.GameDay)
                 {
                     _due.Clear();
@@ -251,8 +275,11 @@ namespace SailwindCoop.WorldServer
                 }
                 while (_due.Count > 0)
                 {
-                    var target = _due.Dequeue();
+                    var target = _due.Peek();
                     var result = _ledger.Collect(Guid.NewGuid(), target.Scene, target.Revision, now);
+                    // Do not discard the due revision before a pre-commit failure. The
+                    // underlying WAL still dictates recovery for an ambiguous write.
+                    _due.Dequeue();
                     if (result == null) continue;
                     var updated = RentalLease.Decode(result.ResultPayload.Take(RentalLease.Size).ToArray());
                     view = new RentalView(updated);
