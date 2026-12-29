@@ -419,7 +419,7 @@ namespace SailwindCoop.Sync
                 SpringJoint ropeSj = ropeObj.GetComponent<SpringJoint>();
                 if (ropeSj != null) UnityEngine.Object.DestroyImmediate(ropeSj);
                 Rigidbody ropeRb = ropeObj.GetComponent<Rigidbody>();
-                if (ropeRb != null)
+                if (ropeRb != null && !ropeRb.isKinematic)
                 {
                     ropeRb.velocity = Vector3.zero;
                     ropeRb.angularVelocity = Vector3.zero;

@@ -193,10 +193,10 @@ namespace SailwindCoop.Sync {
  private const float IdlePosEpsilon=0.02f, IdleRotEpsilonDeg=0.15f;
  private LinkStub _net; private readonly LinkStub.ClockStub _clock;private HashSet<ushort> _warnedUnknown=new HashSet<ushort>();
  private Dictionary<ushort,ClientBoat> _clientBoats=new Dictionary<ushort,ClientBoat>();
- public BoatSync(LinkStub net, LinkStub.ClockStub clock){_net=net;_clock=clock;} private bool ShouldSlaveBoat(ushort id)=>_net.Role==LinkRole.Follower; private bool InWorld()=>true;public int Tracked=>_clientBoats.Count;
- public class PoseSpy { public void Observe(long a,double b,double c){} public void ObserveIdle(long a,double b,double c){} public void Push(long a,Vector3 b,Quaternion c,Vector3 d){} public void Push(long a,float b){} }
+ public BoatSync(LinkStub net, LinkStub.ClockStub clock){_net=net;_clock=clock;} private bool ShouldSlaveBoat(ushort id)=>_net.Role==LinkRole.Follower; private bool InWorld()=>true;public int Tracked=>_clientBoats.Count;public float SourceRate(ushort id)=>_clientBoats[id].Net.LastRate;
+ public class PoseSpy { public float LastRate; public void Observe(long a,double b,double c){} public void ObserveIdle(long a,double b,double c){} public void Push(long a,Vector3 b,Quaternion c,Vector3 d,float rate){LastRate=rate;} public void Push(long a,float b){} }
  public struct RemotePoseStub { public void Receive(long tick){} }
- public class ClientBoat { public Transform Boat;public PoseSpy Playback=new PoseSpy(),Net=new PoseSpy(),Waves=new PoseSpy();public RemotePoseStub RemotePose;public Vector3 LastRecvPos;public Quaternion LastRecvRot;public long LastRecvTick;public bool HaveRecvPose;public float StreamRate=1f; }
+ public class ClientBoat { public Transform Boat;public PoseSpy Playback=new PoseSpy(),Net=new PoseSpy(),Waves=new PoseSpy();public RemotePoseStub RemotePose;public Vector3 LastRecvPos;public Quaternion LastRecvRot;public long LastRecvTick;public bool HaveRecvPose; }
  private ClientBoat EnsureClientBoat(ushort id,uint netId,Transform boat){ClientBoat c;if(!_clientBoats.TryGetValue(id,out c))_clientBoats[id]=c=new ClientBoat{Boat=boat};return c;}
  private void RestoreClientBoat(ClientBoat c){}
  }
@@ -974,19 +974,19 @@ public static class CompatChecks {
  EconomyOverhaulCompat.Continuation=null;SessionGateway.IsDedicatedPlaying=false;SessionGateway.DedicatedEconomyAuthority=false;
  var boatNet=new LinkStub{Role=LinkRole.Follower};var boats=new BoatSync(boatNet,boatNet.Clock);
  var save=new SaveableObject{extraSetting=true};var root=new Transform{Purchase=new PurchasableBoat{Save=save}};BoatLocator.Boat=root;
- var pose=new BoatStateMsg{BoatIndex=10,NetId=12,Tick=1};boats.OnBoatState(pose,null);
- Check(boats.Tracked==1,"owned hull enters the client pose stream");
+ CoopBehaviour.Instance=new CoopBehaviour{Env=new CoopBehaviour.EnvStub{LeaderPhysicsRate=4f}};var pose=new BoatStateMsg{BoatIndex=10,NetId=12,Tick=1};boats.OnBoatState(pose,null);
+ Check(boats.Tracked==1 && boats.SourceRate(10)==4f,"owned hull enters the client pose stream with its observed rate");
  save.extraSetting=false;boats.ReleaseBoat(root);boats.OnBoatState(pose,null);pose.Tick=2;boats.OnBoatState(pose,null);
  Check(boats.Tracked==0,"two late production BoatState callbacks cannot recapture released hull");
- save.extraSetting=true;pose.Tick=3;boats.OnBoatState(pose,null);
- Check(boats.Tracked==1,"repurchased hull accepts production BoatState again");
+ save.extraSetting=true;CoopBehaviour.Instance.Env.LeaderPhysicsRate=1f;pose.Tick=3;boats.OnBoatState(pose,null);
+ Check(boats.Tracked==1 && boats.SourceRate(10)==1f,"repurchased hull accepts production BoatState with a new observed rate");
  boats.ReleaseBoat(root);root.Purchase=null;boats.OnBoatState(pose,null);
  Check(boats.Tracked==1,"non-purchasable mod hull remains eligible for host poses");
  boats.ReleaseBoat(root);boats.Scoped.PendingScopedBoat=10;pose.Tick=4;boats.OnBoatState(pose,null);
  Check(boats.Tracked==0,"scoped staging blocks a late near pose from recreating its remote stream");
  boats.Scoped.PendingScopedBoat=0;pose.Tick=5;boats.OnBoatState(pose,null);
  Check(boats.Tracked==1,"when no scoped staging is pending the legacy receive path remains available");
- Console.WriteLine("Compatibility logic: "+passed+" passed (stub game/transport; Unity acceptance remains open)");
+ CoopBehaviour.Instance=null;Console.WriteLine("Compatibility logic: "+passed+" passed (stub game/transport; Unity acceptance remains open)");
  }
 }
 '@

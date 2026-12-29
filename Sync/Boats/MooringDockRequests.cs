@@ -61,7 +61,16 @@ namespace SailwindCoop.Sync
         private Vector3 _pendingBerthPose;
         private float _nextInitialMooringRetry;
         private float _kinematicHoldDeadline;
-        private bool _heldKinematicForMooring;
+        private Rigidbody _heldKinematicForMooring;
+
+        internal static bool HoldsDockBody(Rigidbody body)
+        {
+            var contexts = Instance?._fleet?.Existing;
+            if (contexts == null || body == null) return false;
+            foreach (var context in contexts)
+                if (context._heldKinematicForMooring == body) return true;
+            return false;
+        }
         private static string DockIdentity(GPButtonDockMooring dock)
         {
             if (dock == null) return "";
@@ -519,8 +528,25 @@ namespace SailwindCoop.Sync
             var mooredBollards = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < bm.ropes.Length; i++)
             {
-                if (bm.ropes[i] == null || !bm.ropes[i].IsMoored()) continue;
-                GPButtonDockMooring existingDock = DockFor(bm.ropes[i]);
+                var rope = bm.ropes[i];
+                if (rope == null || !rope.IsMoored()) continue;
+                var spring = GetMooredSpring(rope);
+                if (spring == null) continue;
+                if (spring.connectedBody == null || spring.connectedBody != rope.GetBoatRigidbody())
+                {
+                    // A dangling reference is not a secured bollard. Return the
+                    // endpoint to the pool used by TryMoorClosestFreeRope below.
+                    if (rope.held == null && !HasPendingThrow((ushort)i))
+                    {
+                        using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                        {
+                            rope.Unmoor();
+                            rope.ResetRopePos();
+                        }
+                    }
+                    continue;
+                }
+                GPButtonDockMooring existingDock = DockFor(rope);
                 if (existingDock != null && _pendingStarterBerth.MatchesBollard(existingDock.name))
                     mooredBollards.Add(existingDock.name);
             }
@@ -568,7 +594,8 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < ropes.Length; i++)
             {
                 PickupableBoatMooringRope r = ropes[i];
-                if (r == null || r.IsMoored() || r.held != null) continue;
+                if (r == null || r.IsMoored() || r.held != null || r.GetBoatRigidbody() == null ||
+                    r.GetBoatRigidbody() != BoatSync.FindBody(_boundBoat)) continue;
                 float d = (dock.transform.position - r.transform.position).sqrMagnitude;
                 if (chosen == null || d < bestDist)
                 {
@@ -596,8 +623,10 @@ namespace SailwindCoop.Sync
             }
             finally { _applying = false; }
 
-            if (chosen.IsMoored() && chosenIndex >= 0)
+            if (chosen.IsMoored() && chosenIndex >= 0 && GetMooredSpring(chosen) == dock.spring &&
+                dock.spring.connectedBody == chosen.GetBoatRigidbody())
             {
+                CancelHandoverRetry(chosenIndex);
                 SendRopeState((ushort)chosenIndex);
                 Remember("starter Moor #" + chosenIndex);
                 Plugin.Logger.LogInfo("[MooringSync] Initial starter dock moor applied boat=" + _boatId + " rope #" + chosenIndex);
@@ -608,7 +637,11 @@ namespace SailwindCoop.Sync
 
         private void HoldKinematicWhileWaitingDock()
         {
-            if (_boundBoat == null || !SessionGateway.SimulatesBoat(_boatId)) return;
+            if (_boundBoat == null || !SessionGateway.SimulatesBoat(_boatId))
+            {
+                if (_heldKinematicForMooring) ReleaseMooringKinematicHold();
+                return;
+            }
             bool waiting = _pendingHandoverMoorings.Count > 0 ||
                            (_pendingInitialMooringDeadline > 0f && Time.unscaledTime < _pendingInitialMooringDeadline);
             if (!waiting)
@@ -627,11 +660,12 @@ namespace SailwindCoop.Sync
                 return;
             }
             Rigidbody rb = BoatSync.FindBody(_boundBoat);
-            if (rb != null && (!rb.isKinematic || _heldKinematicForMooring))
+            if (rb != null && !rb.isKinematic && !VesselBodyHoldTable.Instance.IsHeld(rb) &&
+                !ShipyardSync.HoldsPierBody(rb))
             {
                 if (rb.velocity.sqrMagnitude < 0.25f)
                 {
-                    _heldKinematicForMooring = true;
+                    _heldKinematicForMooring = rb;
                     rb.velocity = Vector3.zero;
                     rb.angularVelocity = Vector3.zero;
                     rb.isKinematic = true;
@@ -641,37 +675,45 @@ namespace SailwindCoop.Sync
 
         private void ReleaseMooringKinematicHold()
         {
-            if (!_heldKinematicForMooring) return;
-            if (_boundBoat == null || !SessionGateway.SimulatesBoat(_boatId))
-            {
-                _kinematicHoldDeadline = 0f;
-                _heldKinematicForMooring = false;
+            var rb = _heldKinematicForMooring;
+            _heldKinematicForMooring = null;
+            _kinematicHoldDeadline = 0f;
+            if (rb == null || VesselBodyHoldTable.Instance.IsHeld(rb) || ShipyardSync.HoldsPierBody(rb))
                 return;
-            }
-            Rigidbody rb = BoatSync.FindBody(_boundBoat);
-            if (rb == null)
-            {
-                _kinematicHoldDeadline = 0f;
-                _heldKinematicForMooring = false;
-                return;
-            }
+            // The context can be invalidated during relocation, a sale or a
+            // rebuild. Never unfreeze a replacement body or bypass native gates.
+            NpcBoatPatches.ClearCooldown(rb.GetComponentInChildren<BoatHorizon>(true));
+            if (_boundBoat == null || BoatSync.FindBody(_boundBoat) != rb || !SessionGateway.SimulatesBoat(_boatId) ||
+                GameState.recovering || GameState.currentlyLoading || GameState.currentShipyard != null) return;
             BoatLocalItems localItems = rb.GetComponent<BoatLocalItems>();
             if (localItems != null && !localItems.SafeToEnableBoatPhysics()) return;
-            _kinematicHoldDeadline = 0f;
-            _heldKinematicForMooring = false;
             rb.isKinematic = false;
+            BoatSync.ResetSafetyMonitor(rb.transform);
+            MooringSpringRebinder.RebindForBody(rb);
         }
 
         internal void CancelHandoverRetry(int idx)
         {
-            if (idx >= 0) _pendingHandoverMoorings.Remove((ushort)idx);
+            if (idx >= 0) _pendingHandoverMoorings.Supersede((ushort)idx);
         }
 
         internal void ApplyHandoverMoorings(ushort boatIndex, MooringLinkDto[] moorings)
         {
             if (_fleet != null)
             {
+                // A context constructor ticks immediately. It must not retry the
+                // outgoing leader's ledger while the new snapshot is being installed.
+                var recovery = RecoveryFor(boatIndex);
+                recovery.Replace(null);
                 var c = _fleet.Get(boatIndex);
+                // A continuing pier preview deliberately suspends the normal
+                // contexts. Reconcile its lines before ReleasePier enables physics.
+                if (c == null && ShipyardSync.IsLocalPierPreview(boatIndex))
+                {
+                    var hull = BoatLocator.FindByIndex(boatIndex);
+                    if (hull != null && ShipyardSync.HoldsPierBody(BoatSync.FindBody(hull)))
+                        c = new MooringSync(_clock, hull, boatIndex, recovery);
+                }
                 if (c == null)
                 {
                     BoatLocator.ForceRescan();
@@ -679,10 +721,12 @@ namespace SailwindCoop.Sync
                     c = _fleet.Get(boatIndex);
                 }
                 if (c != null) c.ApplyHandoverMoorings(boatIndex, moorings);
-                else RecoveryFor(boatIndex).Replace(moorings);
+                else recovery.Defer(moorings);
                 return;
             }
             if (boatIndex != _boatId) return;
+            bool deferred = _pendingHandoverMoorings.NeedsProjection;
+            var changedSinceSnapshot = _pendingHandoverMoorings.ChangedSinceSnapshot;
             _pendingHandoverMoorings.Replace(moorings);
             _kinematicHoldDeadline = 0f;
             _nextHandoverRetry = Time.unscaledTime + DockRetrySeconds;
@@ -698,7 +742,11 @@ namespace SailwindCoop.Sync
                 RefetchBoat();
                 ropes = _bm != null ? _bm.ropes : null;
             }
-            if (ropes == null || ropes.Length == 0) return;
+            if (ropes == null || ropes.Length == 0)
+            {
+                _pendingHandoverMoorings.Defer(moorings);
+                return;
+            }
             PopulateRopesFromMooringSet(_bm);
 
             bool[] active = new bool[ropes.Length];
@@ -721,17 +769,21 @@ namespace SailwindCoop.Sync
                     }
 
                     GPButtonDockMooring dock = FindHandoverDock(entry, ref sceneDocks, rope, _boundBoat);
-                    if (dock != null) ApplyHandoverLink(index, entry, rope, dock);
+                    if (dock != null && (!deferred || WithinRetryReach(entry, rope, dock)))
+                        ApplyHandoverLink(index, entry, rope, dock);
                 }
             }
 
             if (_pendingHandoverMoorings.Count > 0)
                 HoldKinematicWhileWaitingDock();
 
-            // Clear any locally moored ropes omitted or marked inactive in the authoritative snapshot.
+            // Promotion has just reactivated the old springs. A still-pending
+            // replacement must not pull the new leader back to its previous dock
+            // after the short physics hold expires. Keep the saved link for retry.
             for (int i = 0; i < ropes.Length; i++)
             {
-                if (active[i]) continue;
+                if (changedSinceSnapshot?.Contains((ushort)i) == true ||
+                    (active[i] && !_pendingHandoverMoorings.ContainsKey((ushort)i))) continue;
                 var rope = ropes[i];
                 if (rope == null || !rope.IsMoored() || rope.held != null || HasPendingThrow((ushort)i)) continue;
                 _applying = true;
@@ -745,13 +797,14 @@ namespace SailwindCoop.Sync
                     Plugin.Logger.LogWarning("[MooringSync] ApplyHandoverMoorings unmoor boat=" + _boatId + " rope #" + i + ": " + e.Message);
                 }
                 finally { _applying = false; }
-                SendRopeState((ushort)i);
+                if (!active[i]) SendRopeState((ushort)i);
             }
         }
 
         private void RetryHandoverMoorings()
         {
-            if (_pendingHandoverMoorings.Count == 0 || !SessionGateway.IsConnected()) return;
+            if (!_pendingHandoverMoorings.NeedsProjection && _pendingHandoverMoorings.Count == 0) return;
+            if (!SessionGateway.IsConnected()) return;
             if (!SessionGateway.SimulatesBoat(_boatId)) return;
             if (Time.unscaledTime < _nextHandoverRetry) return;
             // Back off expensive scene scans, not the saved link itself.
@@ -759,7 +812,12 @@ namespace SailwindCoop.Sync
 
             var ropes = _bm != null ? _bm.ropes : null;
             if (ropes == null) { RefetchBoat(); ropes = _bm != null ? _bm.ropes : null; }
-            if (ropes == null) return;
+            if (ropes == null || ropes.Length == 0) return;
+            if (_pendingHandoverMoorings.NeedsProjection)
+            {
+                ApplyHandoverMoorings(_boatId, _pendingHandoverMoorings.PendingLinks());
+                return;
+            }
             PopulateRopesFromMooringSet(_bm);
 
             _handoverRetryScratch.Clear();
@@ -779,23 +837,24 @@ namespace SailwindCoop.Sync
                     continue;
                 }
                 GPButtonDockMooring dock = FindHandoverDock(pending, ref sceneDocks, rope, _boundBoat);
-                if (dock == null) continue;
-                // The boat may have sailed away while waiting. Never yank it back
-                // with a short spring to a dock that streamed in much later.
-                if (TryGetRopeAnchorPos(rope, _boundBoat, out Vector3 anchor, out bool exact))
-                {
-                    float reach = Mathf.Max(0f, pending.SpringLength) + (exact ? 6f : 22f);
-                    if ((dock.transform.position - anchor).sqrMagnitude > reach * reach) continue;
-                }
+                if (dock == null || !WithinRetryReach(pending, rope, dock)) continue;
                 ApplyHandoverLink(idx, pending, rope, dock);
             }
             _handoverRetryScratch.Clear();
         }
 
+        // The hull or the dock may have moved while either end was unavailable.
+        private bool WithinRetryReach(MooringLinkDto pending, PickupableBoatMooringRope rope, GPButtonDockMooring dock)
+        {
+            if (!TryGetRopeAnchorPos(rope, _boundBoat, out Vector3 anchor, out bool exact)) return true;
+            float reach = Mathf.Max(0f, pending.SpringLength) + (exact ? 6f : 22f);
+            return (dock.transform.position - anchor).sqrMagnitude <= reach * reach;
+        }
+
         private void ApplyHandoverLink(ushort index, MooringLinkDto entry, PickupableBoatMooringRope rope, GPButtonDockMooring dock)
         {
-            if (MooringCarryPatches.UsesVerifiedNativeThrow && SessionGateway.IsDedicatedPlaying &&
-                !MooringCarryPatches.DockAvailable(dock, rope)) return;
+            if (dock == null || dock.spring == null || rope == null || rope.GetBoatRigidbody() == null ||
+                rope.GetBoatRigidbody() != BoatSync.FindBody(_boundBoat) || !MooringCarryPatches.DockAvailable(dock, rope)) return;
             float springLen = (!float.IsNaN(entry.SpringLength) && !float.IsInfinity(entry.SpringLength) && entry.SpringLength >= 0f)
                 ? entry.SpringLength
                 : 0f;
@@ -823,13 +882,22 @@ namespace SailwindCoop.Sync
                     var ropeCol = rope.GetComponent<Collider>();
                     if (ropeCol != null) ropeCol.enabled = true;
                 }
-                if (rope.IsMoored() && DockFor(rope) != dock)
+                // IsMoored only checks the rope's spring reference. A free
+                // spring needs the native attachment before restoring its length.
+                if (rope.IsMoored() && (DockFor(rope) != dock || dock.spring.connectedBody == null))
                     rope.Unmoor();
                 if (!rope.IsMoored())
                 {
                     if (ItemComponents.Read<bool>(rope, "throwing")) StopRopeMotion(rope);
                     rope.MoorTo(dock);
+                    if (!rope.IsMoored() || GetMooredSpring(rope) != dock.spring ||
+                        dock.spring.connectedBody != rope.GetBoatRigidbody()) return;
                     RememberDock(dock);
+                }
+                else if (DockFor(rope) == dock)
+                {
+                    // The handover snapshot can be applied before the new lease is published.
+                    MooringSpringRebinder.RebindSpringJoint(dock.spring, rope.GetBoatRigidbody());
                 }
                 ApplyLength(rope, lengthSq);
             }
@@ -839,7 +907,8 @@ namespace SailwindCoop.Sync
                 return;
             }
             finally { _applying = false; }
-            if (!rope.IsMoored() || DockFor(rope) != dock) return;
+            if (!rope.IsMoored() || DockFor(rope) != dock || dock.spring == null ||
+                dock.spring.connectedBody == null || dock.spring.connectedBody != rope.GetBoatRigidbody()) return;
             CancelHandoverRetry(index);
             Remember("handover Moor #" + index);
             SendRopeState(index);

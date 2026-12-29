@@ -13,8 +13,6 @@ namespace SailwindCoop.Server
 {
     internal static class WorldBackupRestoreCli
     {
-        private const long MaxFileBytes = 128L * 1024 * 1024;
-
         internal static int Run(ServerCliOptions options)
         {
             try
@@ -60,17 +58,8 @@ namespace SailwindCoop.Server
                 throw new IOException("The archive must not be a link.");
 
             using var zip = ZipFile.OpenRead(archivePath);
-            if (zip.Entries.Count < 7 || zip.Entries.Count > 11 + AtomicCatalogCheckpoint.MaxReferences)
-                throw new InvalidDataException("This is not a single-checkpoint server backup.");
-            var rows = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
-            foreach (var e in zip.Entries)
-            {
-                int unixType = (e.ExternalAttributes >> 16) & 0xF000;
-                if (e.Length <= 0 || e.Length > MaxFileBytes || unixType == 0xA000 ||
-                    !rows.TryAdd(e.FullName, e))
-                    throw new InvalidDataException("Invalid or duplicate backup entry.");
-            }
-            if (!rows.TryGetValue("current.manifest", out var pointer) || pointer.Length > 64 * 1024)
+            var rows = WorldBackupArchiveContract.ReadEntryTable(zip);
+            if (!rows.TryGetValue("current.manifest", out var pointer))
                 throw new InvalidDataException("Invalid backup manifest.");
             byte[] pointerBytes;
             using (var stream = pointer.Open())
@@ -119,8 +108,7 @@ namespace SailwindCoop.Server
             bool hasAtomicCatalog = AtomicCatalogCheckpoint.IsRequired(manifest.RequiredDurableFeatures);
             if ((!hasAtomicCatalog && rows.Keys.Any(name => !permitted.Contains(name))) ||
                 required.Any(name => !rows.ContainsKey(name)) ||
-                rows[prefix + "manifest.json"].Length != pointerBytes.Length ||
-                rows.TryGetValue(CheckpointWriter.DurableCommandArchiveMarker, out var marker) && marker.Length > 1024)
+                rows[prefix + "manifest.json"].Length != pointerBytes.Length)
                 throw new InvalidDataException("Unexpected or missing backup entry.");
 
             // Copy only fixed checkpoint names until the verified generation
@@ -197,7 +185,9 @@ namespace SailwindCoop.Server
                                     AtomicCatalogPackStore.ReadSelected(stage, reference.Revision, reference.Pin));
                         writer.WriteAdminBaseline(fork, savedReceipts);
                     }
-                    if (!CheckpointWriter.TryLoadCurrentValidReadOnly(forkDir, out var published, out _, out var fresh) ||
+                    // The ZIP input is already verified within the transfer cap. The local fork
+                    // legitimately adds parent provenance to its now larger checkpoint.
+                    if (!CheckpointWriter.TryLoadActivatedCurrentReadOnly(forkDir, out var published, out _, out var fresh) ||
                         published.LastOperationId != verified.LastOperationId || published.WorldId != db.WorldId || published.WorldEpoch != db.WorldEpoch ||
                         AtomicIntentWal.ReadLineage(published) != AtomicIntentWal.ReadLineage(fork) ||
                         !AtomicIntentWal.TryReadParent(published, AtomicIntentWal.ReadLineage(fork), out var parentCut) ||

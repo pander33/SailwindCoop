@@ -70,10 +70,28 @@ internal static partial class Program
             string subdir = Path.Combine(folder, "slot1-20200101-000000-000-1234abcd.save");
             Directory.CreateDirectory(subdir);
             File.WriteAllText(Path.Combine(subdir, "keep"), "keep");
-            HostedSlotBackup.Prune(cfg, 1);
+            HostedSlotBackup.Prune(cfg, 1, Path.Combine(folder, owned[5]));
             Assert(HostedSlotBackup.Keep == 5 && !File.Exists(Path.Combine(folder, owned[0])) &&
                 owned.Skip(1).Concat(foreign).All(n => File.ReadAllText(Path.Combine(folder, n)) == n) &&
                 File.Exists(Path.Combine(subdir, "keep")), "prune touched the wrong entries");
+        });
+        Test("HostThisGame T04 keeps the actual backup when different saves share one timestamp", () =>
+        {
+            string cfg = NewBackupFixture(root), source = Path.Combine(cfg, "slot1.save");
+            var stamp = new DateTime(2026, 12, 24, 2, 3, 4, 567, DateTimeKind.Utc);
+            var contents = Enumerable.Range(0, HostedSlotBackup.Keep + 1).Select(i => new byte[] { (byte)i })
+                .OrderBy(b => BackupDigest(b), StringComparer.OrdinalIgnoreCase).ToArray();
+            var paths = contents.Select(b =>
+            {
+                File.WriteAllBytes(source, b);
+                return HostedSlotBackup.CreateAt(cfg, 1, source, stamp);
+            }).ToArray();
+            // The final publication sorts last by digest and would otherwise be evicted in a tie.
+            HostedSlotBackup.Prune(cfg, 1, paths.Last());
+            Assert(Directory.GetFiles(Path.GetDirectoryName(paths[0])).Length == HostedSlotBackup.Keep &&
+                !File.Exists(paths[paths.Length - 2]) && File.ReadAllBytes(paths.Last()).SequenceEqual(contents.Last()) &&
+                paths.Take(4).Select((p, i) => File.ReadAllBytes(p).SequenceEqual(contents[i])).All(b => b),
+                "equal timestamps must not replace the exact current recovery point");
         });
         Test("HostThisGame T04 prune tolerates a locked old backup and can retry later", () =>
         {
@@ -81,13 +99,15 @@ internal static partial class Program
             File.WriteAllBytes(source, new byte[] { 1, 2 });
             var first = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
             var files = Enumerable.Range(0, 7).Select(i => HostedSlotBackup.CreateAt(cfg, 1, source, first.AddDays(i))).ToArray();
+            HostedSlotBackup.Prune(cfg, 1, Path.Combine(cfg, "missing.save"));
+            Assert(files.All(File.Exists), "a missing current backup must not rotate earlier recovery points");
             using (File.OpenRead(files[0]))
             {
-                HostedSlotBackup.Prune(cfg, 1);
+                HostedSlotBackup.Prune(cfg, 1, files[6]);
                 Assert(File.Exists(files[0]) && !File.Exists(files[1]) && files.Skip(2).All(File.Exists),
                     "prune failure should not stop other eligible removals or replace the newest five");
             }
-            HostedSlotBackup.Prune(cfg, 1);
+            HostedSlotBackup.Prune(cfg, 1, files[6]);
             Assert(!File.Exists(files[0]) && files.Skip(2).All(File.Exists), "prune did not recover");
         });
         Test("HostThisGame T04 missing and locked sources leave no partial file", () =>
@@ -132,7 +152,7 @@ internal static partial class Program
             {
                 try { HostedSlotBackup.Create(cfg, slot, Path.Combine(cfg, "missing")); throw new Exception("Create accepted invalid slot"); }
                 catch (ArgumentOutOfRangeException) { }
-                try { HostedSlotBackup.Prune(cfg, slot); throw new Exception("Prune accepted invalid slot"); }
+                try { HostedSlotBackup.Prune(cfg, slot, null); throw new Exception("Prune accepted invalid slot"); }
                 catch (ArgumentOutOfRangeException) { }
             }
             Assert(!Directory.EnumerateFileSystemEntries(cfg).Any(), "invalid slot left files");

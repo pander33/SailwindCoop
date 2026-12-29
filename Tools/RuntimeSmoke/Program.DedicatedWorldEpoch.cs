@@ -181,7 +181,10 @@ internal static partial class Program
             var body = synth.Methods.Single(m => m.Name == "OnJoinBootstrapEnd" && m.Parameters.Count == 4).Body.Instructions;
             bool Calls(Instruction i, string name) => i.Operand is MethodReference call && call.Name == name;
             var gate = body.Single(i => Calls(i, "MatchesDedicatedBootstrap"));
-            Assert(body.IndexOf(gate) > body.IndexOf(body.Single(i => Calls(i, "Decode"))),
+            var decode = body.Single(i => Calls(i, "DecodeForPeer"));
+            Assert(decode.Previous.Operand is FieldReference budget && budget.Name == "_largeWorldBootstrap",
+                "validate with the negotiated peer item limit");
+            Assert(body.IndexOf(gate) > body.IndexOf(decode),
                 "validate the decoded JBOT, not a local default");
             Instruction branch = gate.Next;
             Assert(branch.OpCode.Code == Code.Brtrue || branch.OpCode.Code == Code.Brtrue_S ||

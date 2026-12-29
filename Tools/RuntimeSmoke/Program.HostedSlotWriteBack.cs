@@ -41,6 +41,29 @@ internal static partial class Program
             Assert(!f.Running && f.Drained, "the session is stopped");
         });
 
+        foreach (bool rollback in new[] { false, true })
+        {
+            Case("retains the exact pre-stop backup across a retry " + (rollback ? "after clock rollback" : "with normal time"), f =>
+            {
+                string stagedSource = Path.Combine(f.Config, "prior-slot.save");
+                var start = DateTime.UtcNow.Date.AddYears(rollback ? 1 : -1);
+                var prior = Enumerable.Range(0, HostedSlotBackup.Keep).Select(i =>
+                {
+                    File.WriteAllBytes(stagedSource, new byte[] { (byte)i, 255 });
+                    return HostedSlotBackup.CreateAt(f.Config, 3, stagedSource, start.AddMinutes(i));
+                }).ToArray();
+                f.Publishing = _ => throw new IOException("injected link failure");
+                Assert(!f.Stop(out _) && File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && prior.All(File.Exists),
+                    "a failed replacement may create a backup but cannot prune or change the slot");
+                string current = f.Backups().Except(prior).Single();
+                f.Publishing = null;
+                Assert(f.Stop(out string why), "retry: " + why);
+                Assert(f.Backups().Length == HostedSlotBackup.Keep && File.ReadAllBytes(current).SequenceEqual(f.Original) &&
+                    !File.Exists(prior[0]) && prior.Skip(1).Select((p, i) => File.ReadAllBytes(p).SequenceEqual(new byte[] { (byte)(i + 1), 255 })).All(b => b) &&
+                    !File.ReadAllBytes(f.Slot).SequenceEqual(f.Original), "wrong recovery point(s) after confirmed slot replacement");
+            });
+        }
+
         Case("the written save holds the owner's game and nothing of an online guest", f =>
         {
             Assert(f.Stop(out string error), "stop: " + error);
@@ -64,6 +87,34 @@ internal static partial class Program
             Assert((bool)f.Static("SailwindCoop.WorldServer.HostLeftBehind", "TryRead", left) &&
                 ((Guid[])left[1]).SequenceEqual(new[] { f.GuestBoat }) && ((uint[])left[2]).SequenceEqual(new[] { 801u }),
                 "the world remembers what stayed behind");
+        });
+
+        Case("Large-world bootstrap: actual client receives modern initial and refresh cuts; old connection rejects both", TestLargeClientBootstrap);
+        Case("Large-world bootstrap: hosted and ordinary owner export retain 65537 visible items", f =>
+        {
+            var items = (IDictionary)f.Get(f.Database, "Items");
+            // Four original items belong in this owner's export; the guest's item does not.
+            for (uint id = 10000; id < 10000 + 65533; id++)
+            {
+                object row = f.NewCore("ItemRecord");
+                f.Set(row, "ItemId", id); f.Set(row, "PrefabIndex", 8);
+                items.Add(id, row);
+            }
+            byte[] hosted = f.Build(f.View());
+            byte[] ordinary = (byte[])f.Static("SailwindCoop.Sync.WorldPackExporter", "SynthesizeSaveBytesFromDatabase",
+                new object[] { f.Database, null, f.Owner, f.Original, null });
+            foreach (var bytes in new[] { hosted, ordinary })
+            {
+                using var input = new MemoryStream(bytes, false);
+                object saved = new BinaryFormatter().Deserialize(input);
+                var ids = new HashSet<int>(((IEnumerable)f.Get(saved, "savedPrefabs")).Cast<object>().Select(p => (int)f.Get(p, "instanceId")));
+                Assert(ids.Count == 65537 && ids.Contains(701) && ids.Contains(75532) && !ids.Contains(801),
+                    "the last shore item and owner's belt are present; the guest's cargo stays out: " + ids.Count);
+            }
+            Assert(File.ReadAllBytes(f.Slot).SequenceEqual(f.Original), "export did not publish over the synthetic slot");
+            Assert(f.Stop(out string why), "actual Save and stop must stage, verify and publish the complete slot: " + why);
+            Assert(f.Backups().Length == 1 && File.ReadAllBytes(f.Backups()[0]).SequenceEqual(f.Original) && !f.Running,
+                "stop did not preserve the synthetic pre-host slot");
         });
 
         Case("old missions of the slot do not return when the owner has none", f =>

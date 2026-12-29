@@ -56,6 +56,7 @@ namespace SailwindCoop.Sync
                 SaveableObject clonedSaveable = clonedBody.GetComponent<SaveableObject>();
                 if (clonedSaveable == null)
                     throw new InvalidOperationException("Prototype hull missing SaveableObject.");
+                ClearBoatPhysicsPaused(clonedSaveable);
                 clonedSaveable.sceneIndex = cloneSceneIndex;
                 clonedSaveable.extraSetting = false;
                 ResetSaveableFlags(clonedSaveable);
@@ -158,6 +159,7 @@ namespace SailwindCoop.Sync
                 }
 
                 BoatHorizon clonedHorizon = clonedBody.GetComponentInChildren<BoatHorizon>(true);
+                ResetCloneHorizon(clonedHorizon);
                 clonedBody.SetActive(false);
                 clonedBody.transform.SetParent(shiftingWorld, true);
                 clonedBody.SetActive(true);
@@ -365,6 +367,9 @@ namespace SailwindCoop.Sync
                 if (clonedSaveable == null)
                     throw new InvalidOperationException("Template hull missing SaveableObject.");
 
+                // A live template can be held by Showroom or BoatSync. Instantiate
+                // copies the disabled switcher and its public paused flag too.
+                ClearBoatPhysicsPaused(clonedSaveable);
                 clonedSaveable.sceneIndex = cloneSceneIndex;
                 clonedSaveable.extraSetting = false;
                 ResetSaveableFlags(clonedSaveable);
@@ -654,6 +659,7 @@ namespace SailwindCoop.Sync
                 }
 
                 BoatHorizon clonedHorizon = clonedBody.GetComponentInChildren<BoatHorizon>(true);
+                ResetCloneHorizon(clonedHorizon);
                 if (clonedHorizon != null && clonedHorizon.sails != null)
                 {
                     // Awake reads all joints except the trailing slot before registering BoatLocalItems.
@@ -785,6 +791,16 @@ namespace SailwindCoop.Sync
             int count = Math.Min(src.childCount, dst.childCount);
             for (int i = 0; i < count; i++)
                 MapHierarchyRecursive(src.GetChild(i), dst.GetChild(i), map);
+        }
+
+        // Both public distance fields are serialized by Instantiate. The switcher
+        // can run before the clone's first Update and hide it at the template's port.
+        private static void ResetCloneHorizon(BoatHorizon horizon)
+        {
+            if (horizon == null) return;
+            horizon.distanceToPlayer = 0f;
+            horizon.closeToPlayer = false;
+            NpcBoatPatches.ClearCooldown(horizon);
         }
 
         private static void RegisterHorizonInSwitcher(BoatHorizon horizon)

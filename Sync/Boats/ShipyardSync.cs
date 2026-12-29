@@ -83,6 +83,7 @@ namespace SailwindCoop.Sync
                     _ownership[msg.SceneIndex] = false;
                     BoatLocator.Invalidate();
                     Runtime.CoopBehaviour.Instance?.Boats?.ReleaseBoat(so.transform);
+                    ShowroomBoatGuard.EnsureHeldIfShowroom(Runtime.CoopBehaviour.Instance, so.transform, so.GetComponent<UnityEngine.Rigidbody>());
                     Plugin.Logger.LogInfo("[ShipyardSync] in boat no longer owned sceneIndex=" + msg.SceneIndex);
                     return;
                 }
@@ -102,6 +103,7 @@ namespace SailwindCoop.Sync
                     Plugin.Logger.LogInfo("[ShipyardSync] in purchase sceneIndex=" + msg.SceneIndex + " (extraSetting directly)");
                 }
 
+                if (so != null) ShowroomBoatGuard.ReleaseShowroomIfHeld(so.GetComponent<UnityEngine.Rigidbody>());
                 // The boat set just grew — force a fresh enumeration before it is addressed by index.
                 BoatLocator.Invalidate();
                 _ownership[msg.SceneIndex] = true;
@@ -135,6 +137,7 @@ namespace SailwindCoop.Sync
                 bool owned = so.extraSetting;
                 if (_ownership.TryGetValue(i, out bool known) && known == owned) continue;
                 _ownership[i] = owned;
+                if (owned) ShowroomBoatGuard.ReleaseShowroomIfHeld(so.GetComponent<UnityEngine.Rigidbody>());
                 if (!_ownershipPrimed) continue; // the first pass only learns: clients loaded the same save
                 changed = true;
                 BoatLocator.Invalidate();
@@ -262,7 +265,7 @@ namespace SailwindCoop.Sync
                 if (so == null) return;
                 if (__instance.isHouse
                     ? HouseOwnershipSync.IsAnyCrewOwned(so.sceneIndex)
-                    : DynamicBoatCloneManager.IsClonedSceneIndex(so.sceneIndex) ||
+                    : so.extraSetting || DynamicBoatCloneManager.IsClonedSceneIndex(so.sceneIndex) ||
                       DynamicBoatCloneManager.IsHiddenStoredVanillaBoat(so.sceneIndex))
                 {
                     ui.SetActive(false);
@@ -278,6 +281,7 @@ namespace SailwindCoop.Sync
             try
             {
                 if (ShipyardSync.Instance == null || __instance == null || !__instance.isPurchased()) return;
+                ShowroomBoatGuard.ReleaseShowroomIfHeld(__instance.GetComponent<UnityEngine.Rigidbody>());
                 var so = __instance.GetComponent<SaveableObject>();
                 if (so != null) ShipyardSync.Instance.NotifyPurchase(so.sceneIndex);
             }

@@ -12,12 +12,13 @@ namespace SailwindCoop.Sync
         Staging = 2,
         HorizonIdle = 3,
         HorizonRemote = 4,
+        Showroom = 5,
     }
 
     /// <summary>
-    /// Single source of truth for kinematic physics ownership of remote/staged vessel Rigidbodies.
+    /// Single source of truth for kinematic physics ownership of vessel Rigidbodies.
     /// Captures native kinematic, interpolation and BoatPhysicsSwitcher flags exactly once and transfers
-    /// ownership seamlessly across Slaved, Staging, HorizonIdle and HorizonRemote without ever dropping
+    /// ownership seamlessly across remote, staged and showroom holds without ever dropping
     /// back to vanilla dynamic physics in between.
     /// </summary>
     internal sealed class VesselBodyHoldTable
@@ -89,13 +90,13 @@ namespace SailwindCoop.Sync
             if (body == null || owner == BodyHoldOwner.None) return false;
             if (!_byBody.TryGetValue(body, out var entry))
             {
-                bool pierHeld = ShipyardSync.HoldsPierBody(body);
+                bool temporaryHold = ShipyardSync.HoldsPierBody(body) || MooringSync.HoldsDockBody(body);
                 entry = new HoldEntry
                 {
                     Body = body,
                     BoatIndex = boatIndex,
                     Owner = owner,
-                    OriginalKinematic = ResolveOriginalKinematic(body.isKinematic, pierHeld),
+                    OriginalKinematic = ResolveOriginalKinematic(body.isKinematic, temporaryHold),
                     OriginalInterp = body.interpolation,
                     Switcher = FindSwitcher(body, hull),
                 };
@@ -113,9 +114,7 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            if (!body.isKinematic) body.isKinematic = true;
-            if (body.interpolation != RigidbodyInterpolation.None) body.interpolation = RigidbodyInterpolation.None;
-            if (entry.Switcher is Behaviour beh && beh != null && beh.enabled) beh.enabled = false;
+            EnforceHold(entry);
             return true;
         }
 
@@ -125,9 +124,46 @@ namespace SailwindCoop.Sync
             if (!_byBody.TryGetValue(body, out var entry) || entry.Owner != expectedOwner) return;
             entry.BoatIndex = boatIndex;
             entry.Owner = nextOwner;
-            if (!body.isKinematic) body.isKinematic = true;
+            EnforceHold(entry);
+        }
+
+        internal bool ReassertShowroom(Rigidbody body)
+        {
+            if (body == null || !_byBody.TryGetValue(body, out var entry) || entry.Owner != BodyHoldOwner.Showroom)
+                return false;
+            EnforceHold(entry);
+            return true;
+        }
+
+        private static void EnforceHold(HoldEntry entry)
+        {
+            Rigidbody body = entry.Body;
+            if (!body.isKinematic)
+            {
+                body.velocity = Vector3.zero;
+                body.angularVelocity = Vector3.zero;
+                body.isKinematic = true;
+            }
             if (body.interpolation != RigidbodyInterpolation.None) body.interpolation = RigidbodyInterpolation.None;
             if (entry.Switcher is Behaviour beh && beh != null && beh.enabled) beh.enabled = false;
+        }
+
+        internal bool TryGetOriginalKinematic(Rigidbody body, out bool originalKinematic)
+        {
+            originalKinematic = false;
+            if (body == null || !_byBody.TryGetValue(body, out var entry)) return false;
+            originalKinematic = entry.OriginalKinematic;
+            return true;
+        }
+
+        internal bool TryReleaseOwner(Rigidbody body, BodyHoldOwner expectedOwner, out bool originalKinematic)
+        {
+            originalKinematic = false;
+            if (body == null || !_byBody.TryGetValue(body, out var entry) || entry.Owner != expectedOwner)
+                return false;
+            originalKinematic = entry.OriginalKinematic;
+            ReleaseToNative(body);
+            return true;
         }
 
         public void ReleaseToNative(Rigidbody body, bool applyVelocity = false, Vector3 velocity = default, Vector3 angularVelocity = default)
@@ -135,12 +171,14 @@ namespace SailwindCoop.Sync
             if (body == null || !_byBody.TryGetValue(body, out var entry)) return;
             _byBody.Remove(body);
             RestoreEntry(entry, applyVelocity, velocity, angularVelocity);
+            MooringSpringRebinder.RebindForBody(body);
         }
 
         public void ReleaseForPromotion(Rigidbody body)
         {
             if (body == null) return;
             _byBody.Remove(body);
+            MooringSpringRebinder.RebindForBody(body);
         }
 
         // After a split there may be no near or far renderer entry left to
@@ -156,7 +194,7 @@ namespace SailwindCoop.Sync
                     (removed ??= new List<HoldEntry>()).Add(entry);
             if (removed == null) return;
             foreach (var entry in removed)
-                if (_byBody.Remove(entry.Body)) RestoreEntry(entry, false, default, default);
+                ReleaseToNative(entry.Body);
         }
 
         public void Clear()
@@ -165,7 +203,10 @@ namespace SailwindCoop.Sync
             var entries = new List<HoldEntry>(_byBody.Values);
             _byBody.Clear();
             for (int i = 0; i < entries.Count; i++)
+            {
                 RestoreEntry(entries[i], applyVelocity: false, default, default);
+                MooringSpringRebinder.RebindForBody(entries[i].Body);
+            }
         }
 
         public void PruneDestroyed()
@@ -194,11 +235,17 @@ namespace SailwindCoop.Sync
                 }
                 if (entry.Switcher != null)
                 {
+                    // An enabled switcher's paused flag replays an absolute position
+                    // and velocity from before takeover, possibly across an origin shift.
                     if (entry.HasPhysicsPaused)
-                        SetPhysicsPaused(entry.Switcher, entry.OriginalPhysicsPaused);
+                        SetPhysicsPaused(entry.Switcher, entry.OriginalPhysicsPaused && !entry.OriginalSwitcherEnabled);
                     if (entry.Switcher is Behaviour beh)
                         beh.enabled = entry.OriginalSwitcherEnabled;
                 }
+                // DistanceCheck may have deferred the next native decision for 10–20 s.
+                // Recheck actual distance, cargo and shipyard gates on the next native update.
+                if (entry.Owner == BodyHoldOwner.Showroom || entry.OriginalKinematic)
+                    NpcBoatPatches.ClearCooldown(entry.Body.GetComponentInChildren<BoatHorizon>(true));
             }
             catch { }
         }

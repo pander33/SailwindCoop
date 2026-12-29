@@ -21,6 +21,7 @@ namespace SailwindCoop.Runtime
         {
             if (JoinTicket == ticket && HasPublishedWorldSession)
             {
+                ConfirmTradeReceipts(ticket);
                 Bootstrap.ClearLegacyGuestPersonalSource(WorldId, WorldEpoch, PlayerId);
             }
         }

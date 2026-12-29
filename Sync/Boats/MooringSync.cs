@@ -82,7 +82,7 @@ namespace SailwindCoop.Sync
             _pendingHandoverMoorings = recovery;
             _clock = clock; _boundBoat = boat; _boatId = id;
             _applyClientMsg = msg => Apply(msg.Index, msg.Kind, msg.DockReal, msg.LengthSq, "in", recordInteraction: msg.IsInteraction, dockId: msg.DockId);
-            Tick(0f);
+            if (!ShipyardSync.Suspended(id)) Tick(0f);
         }
 
         public string MooringText
@@ -172,7 +172,7 @@ namespace SailwindCoop.Sync
             RebuildIndex();
         }
 
-        private static void PopulateRopesFromMooringSet(BoatMooringRopes bm)
+        internal static void PopulateRopesFromMooringSet(BoatMooringRopes bm)
         {
             if (bm == null || bm.ropes == null || bm.mooringSet == null || bm.mooringSet.ropes == null) return;
             int count = Math.Min(bm.ropes.Length, bm.mooringSet.ropes.Length);
@@ -392,7 +392,7 @@ namespace SailwindCoop.Sync
                 if (kind == MooringKind.Moor || kind == MooringKind.Unmoor)
                 {
                     _pendingLength.Remove((ushort)idx);
-                    _pendingHandoverMoorings.Remove((ushort)idx);
+                    CancelHandoverRetry(idx);
                     if (kind == MooringKind.Unmoor) CancelInitialMooring();
                 }
                 _remoteTargetLengthSq.Remove((ushort)idx);
@@ -515,7 +515,8 @@ namespace SailwindCoop.Sync
             if (_dockRequests.TryGetValue(index, out var waiting)) { if (!periodic) SendWaitingDock(waiting.Request, waiting.Actor); return; }
             var dock = DockFor(rope);
             bool moored = rope.IsMoored();
-            if (_pendingHandoverMoorings.ContainsKey(index) ||
+            if ((_pendingHandoverMoorings.NeedsProjection && _pendingHandoverMoorings.ChangedSinceSnapshot?.Contains(index) != true) ||
+                _pendingHandoverMoorings.ContainsKey(index) ||
                 (!moored && _pendingInitialMooringDeadline > 0f && Time.unscaledTime < _pendingInitialMooringDeadline))
                 return;
             if (moored && dock == null && CoordSpace.Ready) dock = FindDockNear(CoordSpace.LocalToReal(rope.transform.position));
@@ -586,7 +587,7 @@ namespace SailwindCoop.Sync
                 else if (kind == MooringKind.Moor)
                 {
                     var dock = FindDock(dockId, dockReal);
-                    if (dock == null)
+                    if (dock == null || dock.spring == null)
                     {
                         if (_missingApplyDock.Add(index))
                         {
@@ -598,8 +599,11 @@ namespace SailwindCoop.Sync
                         }
                         return false;
                     }
-                    if (MooringCarryPatches.UsesVerifiedNativeThrow && SessionGateway.IsDedicatedPlaying &&
-                        !MooringCarryPatches.DockAvailable(dock, rope))
+                    // The native throw hook is build-specific. Applying a network
+                    // link must respect the spring's actual owner on every build.
+                    if (rope.GetBoatRigidbody() == null || rope.GetBoatRigidbody() != BoatSync.FindBody(_boundBoat))
+                        return false;
+                    if (!MooringCarryPatches.DockAvailable(dock, rope))
                     {
                         // Reject a competing request, even if it is our own other rope.
                         // A replica need not lose its existing link while waiting for the authoritative fix.
@@ -609,7 +613,11 @@ namespace SailwindCoop.Sync
                     }
                     _missingApplyDock.Remove(index);
                     bool wasMoored = rope.IsMoored();
-                    if (wasMoored && DockFor(rope) != dock) { rope.Unmoor(); wasMoored = false; }
+                    if (wasMoored && (DockFor(rope) != dock || dock.spring.connectedBody == null))
+                    {
+                        rope.Unmoor();
+                        wasMoored = false;
+                    }
                     if (rope.held == null)
                     {
                         if (rope.gameObject.layer == 2) rope.gameObject.layer = 0;
@@ -620,7 +628,13 @@ namespace SailwindCoop.Sync
                     {
                         if (ItemComponents.Read<bool>(rope, "throwing")) StopRopeMotion(rope);
                         rope.MoorTo(dock);
+                        if (!rope.IsMoored() || GetMooredSpring(rope) != dock.spring ||
+                            dock.spring.connectedBody != rope.GetBoatRigidbody()) return false;
                         changed = true;
+                    }
+                    else if (wasMoored && SessionGateway.SimulatesBoat(_boatId))
+                    {
+                        MooringSpringRebinder.RebindSpringJoint(dock.spring, rope.GetBoatRigidbody());
                     }
                     // Moor requests run vanilla's distance calculation; host states restore its result.
                     if (applyMoorLength)
@@ -681,6 +695,9 @@ namespace SailwindCoop.Sync
         private static void ApplyLength(PickupableBoatMooringRope rope, float lengthSq)
         {
             if (float.IsNaN(lengthSq) || float.IsInfinity(lengthSq)) return;
+            var spring = GetMooredSpring(rope);
+            // A delayed length message can outlive the spring's previous owner.
+            if (spring == null || spring.connectedBody == null || spring.connectedBody != rope.GetBoatRigidbody()) return;
             float length = Mathf.Sqrt(Mathf.Max(0f, lengthSq));
             if (Runtime.NativeSailwindBuild.SavesMooringLength)
             {
@@ -694,8 +711,7 @@ namespace SailwindCoop.Sync
                 return;
             }
             rope.currentRopeLengthSquared = lengthSq;
-            var spring = GetMooredSpring(rope);
-            if (spring != null) spring.maxDistance = length;
+            spring.maxDistance = length;
         }
 
         // Helpers
@@ -800,6 +816,7 @@ namespace SailwindCoop.Sync
             if (boat != null)
             {
                 _bm = boat.GetComponentInChildren<BoatMooringRopes>(true);
+                if (_bm == null) _bm = BoatSync.ResolveSaveableBody(boat).GetComponent<BoatMooringRopes>();
                 if (_bm == null) _bm = boat.GetComponentInParent<BoatMooringRopes>();
                 RebuildIndex();
             }
@@ -826,6 +843,15 @@ namespace SailwindCoop.Sync
         {
             _lastAction = text;
             _lastActionTick = _clock.ServerTick;
+        }
+
+        // Hull rebuilds keep their recovery ledger. A sale or storage retires
+        // the vessel itself, even when its Unity object is already gone.
+        internal void RetireVessel(ushort boat)
+        {
+            _fleet?.Invalidate(boat);
+            _recoveries.Remove(boat);
+            ForgetIncomingMoorings(boat);
         }
 
         public void InvalidateHull(ushort boat)

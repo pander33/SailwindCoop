@@ -11,6 +11,7 @@ namespace SailwindCoop.Runtime
     {
         private readonly DedicatedClientSession _session;
         private CargoTradeIntent _intent;
+        private readonly CargoReceiptRetry _receiptRetry = new CargoReceiptRetry();
         private Guid _intentScope, _intentPlayer;
         private int _intentSlot;
         private float _nextOpen, _nextStatus;
@@ -29,8 +30,7 @@ namespace SailwindCoop.Runtime
         private readonly CargoMarketView _book = new CargoMarketView();
         private float _nextQuery;
         private int _selectedGood;
-        private Guid _receiptRequest;
-        private int _receiptGood, _receiptPort, _receiptCurrency;
+
         public override string ModuleId => "core.cargo_trade";
 
         internal DedicatedCargoTradeModule(DedicatedClientSession session) => _session = session;
@@ -229,17 +229,11 @@ namespace SailwindCoop.Runtime
         {
             if (_quote == null || _input == null || _intent == null) return;
             var quote = _quote;
-            if (_session.SupportsVanillaWarehouseCheckout)
-            {
-                _receiptRequest = quote.RequestId;
-                _receiptGood = _selectedGood;
-                _receiptPort = _input.PortId;
-                _receiptCurrency = _input.Currency;
-            }
+            var presentation = CaptureReceiptTerms(quote);
             ClearQuote();
             try
             {
-                if (!_intent.Record(quote.RequestId, quote.QuoteId, quote.NetCost)) return;
+                if (!_intent.Record(quote.RequestId, quote.QuoteId, quote.NetCost, presentation)) return;
             }
             catch (Exception e)
             {
@@ -273,11 +267,17 @@ namespace SailwindCoop.Runtime
                 _statusRequested = false;
                 if (++_notFound < 2) return;
             }
-            if (msg.Code == CargoTxCode.Ok && (msg.OperationId == 0 || msg.NetCost != _intent.NetCost)) return;
             _statusRequested = false;
+            var terms = _intent.Presentation;
+            bool first = false, unsaved = _intent.LostPresentation;
             try
             {
-                if (!_intent.Resolve(msg.RequestId)) return;
+                if (msg.Code == CargoTxCode.Ok)
+                {
+                    if (!_intent.FinishConfirmed(msg.RequestId, msg.OperationId, msg.NetCost, msg.GrantedIds, msg.SoldIds,
+                        !string.IsNullOrEmpty(msg.Detail), t => TryProjectReceipt(msg, t, out first, out unsaved))) return;
+                }
+                else if (!_intent.Resolve(msg.RequestId)) return;
             }
             catch (Exception e)
             {
@@ -285,38 +285,80 @@ namespace SailwindCoop.Runtime
                 return;
             }
             _nextQuery = 0f;
-            if (_receiptRequest == msg.RequestId && _session.SupportsVanillaWarehouseCheckout)
-            {
-                _receiptRequest = Guid.Empty;
-                if (msg.Code == CargoTxCode.Ok) ShowWarehouseReceipt(msg);
-            }
+            if (first && _session.SupportsVanillaWarehouseCheckout) ShowWarehouseFeedback(msg, terms);
             // A receipt confirms the outcome only. Normal server wallet, market and item
             // snapshots project all state, including after reconnect. Never run the vanilla action.
             AuthoritativeCargoTradePatches.Notify(msg.Code == CargoTxCode.Ok
                 ? (msg.GrantedIds.Length == 0 && msg.SoldIds.Length == 0
-                    ? "Loan repaid. Your crate is still sealed." : "Trade confirmed by the server.")
+                    ? "Loan repaid. Your crate is still sealed." : unsaved
+                        ? "Trade confirmed, but the receipt could not be saved or displayed." : "Trade confirmed by the server.")
                 : msg.Code == CargoTxCode.NotFound ? "No completed trade was found. Request a fresh quote if needed."
                 : "Trade not completed: " + msg.Detail);
             if (EconomyUI.instance != null && EconomyUI.instance.uiActive)
                 EconomyUI.instance.RefreshPage();
         }
 
-        // Cosmetic projection only, after terminal intent resolution. Recovered
-        // intents lack a current UI selection and must not write another receipt.
-        private void ShowWarehouseReceipt(CargoTradeReceiptMsg msg)
+        private CargoReceiptTerms CaptureReceiptTerms(CargoTradeQuoteMsg quote)
+        {
+            if (_input.IsStandalonePayoff || _ui == null) return null;
+            try
+            {
+                var market = AuthoritativeCargoTradePatches.ReadSelectedMarket(_ui);
+                if (market == null || _ui.currentSelectedGood != _selectedGood) return null;
+                return CargoScribeProjection.Describe(_input, quote, market.GetPortIndex(), market.GetPortName(),
+                    GameState.day, _selectedGood);
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger?.LogWarning("[Cargo trade] Could not capture native receipt terms: " + e.Message);
+                return null; // a missing cosmetic adapter is not authority to change or cancel a trade
+            }
+        }
+
+        private bool TryProjectReceipt(CargoTradeReceiptMsg msg, CargoReceiptTerms terms, out bool first, out bool unsaved)
+        {
+            bool added = false;
+            bool Store()
+            {
+                try
+                {
+                    // Native CloseUI does not clear the selected market. Keeping the original
+                    // book's draft works even if the player closed it while awaiting the ACK.
+                    int port = -1;
+                    try
+                    {
+                        var market = AuthoritativeCargoTradePatches.ReadSelectedMarket(EconomyUI.instance);
+                        if (market != null) port = market.GetPortIndex();
+                    }
+                    catch (Exception) { /* Stale/unloaded scene: prefer a print at the captured port. */ }
+                    int day = GameState.day;
+                    return _session.TryProjectTradeReceipt(msg.RequestId, (printed, draft) =>
+                        CargoScribeProjection.Apply(printed, draft, terms, msg.NetCost, port, day), out added);
+                }
+                catch (Exception ex)
+                {
+                    Plugin.Logger?.LogWarning("[Cargo trade] Could not store the receipt: " + ex.Message);
+                    return false;
+                }
+            }
+
+            bool complete = _receiptRetry.Complete(msg.RequestId, Time.unscaledTime, Store, out unsaved);
+            first = added && !unsaved;
+            return complete;
+        }
+
+        private static void ShowWarehouseFeedback(CargoTradeReceiptMsg msg, CargoReceiptTerms terms)
         {
             try
             {
-                var item = PrefabsDirectory.instance?.GetGood(_receiptGood);
-                if (item != null) DayLogs.instance?.dayLogs[_receiptCurrency].LogTransaction(-msg.NetCost, item);
+                if (GameState.day != terms.Day) return; // don't record yesterday's settlement in today's DayLogs
+                var item = PrefabsDirectory.instance?.GetGood(terms.Good);
+                if (item != null) DayLogs.instance?.dayLogs[terms.Currency].LogTransaction(-msg.NetCost, item);
                 var ui = EconomyUI.instance;
-                if (ui == null || !ui.uiActive ||
-                    AuthoritativeCargoTradePatches.ReadSelectedMarket(ui)?.GetPortIndex() != _receiptPort) return;
-                EconomyUIReceiptScribe.instance?.AddTransaction(_receiptGood, msg.GrantedIds.Length == 1 ? 1 : -1,
-                    Math.Abs(msg.NetCost), _receiptCurrency);
-                UISoundPlayer.instance?.PlayGoldSound();
+                if (ui != null && ui.uiActive && AuthoritativeCargoTradePatches.ReadSelectedMarket(ui)?.GetPortIndex() == terms.Port)
+                    UISoundPlayer.instance?.PlayGoldSound();
             }
-            catch (Exception ex) { Plugin.Logger?.LogWarning("[Cargo trade] Could not display receipt: " + ex.Message); }
+            catch (Exception ex) { Plugin.Logger?.LogWarning("[Cargo trade] Could not display feedback: " + ex.Message); }
         }
 
         private void TickMarketBook()
@@ -420,7 +462,8 @@ namespace SailwindCoop.Runtime
             _book.Close();
             _nextQuery = 0f;
             _intent = null;
-            _intentScope = _intentPlayer = _receiptRequest = Guid.Empty;
+            _intentScope = _intentPlayer = Guid.Empty;
+
             _nextOpen = _nextStatus = 0f;
             _statusRequested = false;
             _notFound = 0;

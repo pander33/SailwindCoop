@@ -35,6 +35,8 @@
     <Compile Include="..\..\Sync\Save\AtomicOperationPendingJournal.cs" Link="Sync\Save\AtomicOperationPendingJournal.cs" />
     <Compile Include="..\..\Sync\Save\AtomicSaveFile.cs" Link="AtomicSaveFile.cs" />
     <Compile Include="..\..\Sync\Save\HostedSlotBackup.cs" Link="HostedSlotBackup.cs" />
+    <Compile Include="..\..\Net\Primitives\Crc32.cs" Link="Net\Primitives\Crc32.cs" />
+    <Compile Include="..\..\Sync\Save\CargoReceiptPresentation.cs" Link="CargoReceiptPresentation.cs" />
     <Compile Include="..\..\Sync\Save\CargoTradeIntent.cs" Link="CargoTradeIntent.cs" />
     <Compile Include="..\..\Sync\Save\CarrierIntent.cs" Link="CarrierIntent.cs" />
     <Compile Include="..\..\Sync\Save\TradeWorldIdentity.cs" Link="TradeWorldIdentity.cs" />
@@ -202,6 +204,9 @@
     <Compile Include="..\..\ModApi\ModFaultTracker.cs" Link="ModApi\ModFaultTracker.cs" />
     <Compile Include="..\..\ModApi\ModVesselBodyWatches.cs" Link="ModApi\ModVesselBodyWatches.cs" />
     <Compile Include="..\..\Sync\Boats\Clones\BoatClonePolicy.cs" Link="Sync\Boats\Clones\BoatClonePolicy.cs" />
+    <Compile Include="..\..\Sync\Boats\MooringSpringRebinder.cs" Link="Sync\Boats\MooringSpringRebinder.cs" />
+    <Compile Include="..\..\Sync\Boats\ShowroomBoatGuard.cs" Link="Sync\Boats\ShowroomBoatGuard.cs" />
+    <Compile Include="..\..\Sync\Boats\VesselBodyHoldTable.cs" Link="Sync\Boats\VesselBodyHoldTable.cs" />
     <Compile Include="..\..\Sync\Items\ClientItemLedger.cs" Link="Sync\Items\ClientItemLedger.cs" />
     <Reference Include="LiteNetLib"><HintPath>..\..\libs\LiteNetLib.dll</HintPath></Reference>
     <Reference Include="System.IO.Compression" />

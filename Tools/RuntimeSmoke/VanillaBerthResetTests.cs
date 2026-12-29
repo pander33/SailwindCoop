@@ -11,6 +11,14 @@ internal static class VanillaBerthResetTests
 {
     public static void Run(Action<string, Action> test)
     {
+        MooringPhysicsTests.Run(test);
+        test("mooring wake: SetHidden installs stateful prefix and postfix, same-dock leader apply rebinds in place", TestWakeHooks);
+        test("mooring handover: deferred snapshots replace stale dock and ship links even when empty",
+            () => Program.WithRuntimeAssembly(TestDeferredLinks));
+        test("mooring sale: a reused slot cannot retry the previous vessel's deferred snapshot",
+            () => Program.WithRuntimeAssembly(TestRetiredMoorings));
+        test("NPC handover: a paused join baseline preserves physical velocity",
+            () => Program.WithRuntimeAssembly(TestPausedNpcBaseline));
         test("vanilla sale: missing home or failed placement anchors locally, successful placement stows detached anchor before mooring",
             () => Program.WithRuntimeAssembly(asm => TestHomePlacement(asm, false)));
         test("vanilla refresh: a departing loaded hull keeps the adjacent stock berth clear across fast reconnect",
@@ -250,6 +258,10 @@ internal static class VanillaBerthResetTests
                     FindCalls(unhide, "SetHorizonManaged").Select(c => LastBoolArg(unhide, c)).SequenceEqual(new bool?[] { true }) &&
                     FindCalls(restoreAll, "SetHorizonManaged").Select(c => LastBoolArg(restoreAll, c)).SequenceEqual(new bool?[] { true }) &&
                     Calls(horizon, "RegisterHorizonInSwitcher") && Calls(horizon, "PruneHorizonSwitcher") &&
+                    Calls(restoreAll, "RestoreVanillaToHomeBerthAndMoor") &&
+                    Calls(restoreAll, "HasLiveBerthConflict") &&
+                    FindCalls(Method(cloneMgr, "ClearAllClones"), "RestoreAllHiddenStoredVanillaVessels")
+                        .All(c => LastBoolArg(Method(cloneMgr, "ClearAllClones"), c) == true) &&
                     WritesField(horizon, "distanceToPlayer") &&
                     CalledBefore(horizon, "ClearCooldown", "RegisterHorizonInSwitcher"),
                 "Hidden hulls must leave the native horizon switcher and reset stale distance/cooldown when rejoining it");
@@ -278,6 +290,9 @@ internal static class VanillaBerthResetTests
             // JoinRefresh must also wake hidden stock hulls in Moved/Equal and drop stale storage hides.
             var joinRefresh = Method(cloneMgr, "ReconcileJoinRefreshInPlace");
             Require(Calls(joinRefresh, "IsHiddenStoredVanillaBoat") &&
+                    FindCalls(joinRefresh, "NeedsOwnershipRestore").Count == 2 &&
+                    joinRefresh.Body.Instructions.TakeWhile(i => i.OpCode != OpCodes.Ret)
+                        .Any(i => i.Operand is MethodReference m && m.Name == "get_Equal") &&
                     Calls(joinRefresh, "get_Equal") &&
                     FindCalls(joinRefresh, "ApplyJoinRefreshRebuildSet").Count >= 3 &&
                     joinRefresh.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_hiddenStoredVanillaBoats"),
@@ -310,6 +325,9 @@ internal static class VanillaBerthResetTests
                 "ApplyManifestToVanillaVesselIfLoaded must unhide without restoring to home berth");
 
             var joinRebuild = Method(cloneMgr, "ApplyJoinRefreshRebuildSet");
+            Require(CalledBefore(joinRebuild, "get_IsStored", "HideStoredVanillaVessel") &&
+                    CalledBefore(joinRebuild, "HideStoredVanillaVessel", "UnhideStoredVanillaVessel"),
+                "Refresh must keep stored stock hulls hidden even if their snapshot is unchanged");
             var rebuildUnhide = FindCalls(joinRebuild, "UnhideStoredVanillaVessel");
             Require(rebuildUnhide.Count == 1 && LastBoolArg(joinRebuild, rebuildUnhide[0]) == false,
                 "ApplyJoinRefreshRebuildSet must unhide owned vessels without restoring to home berth");
@@ -372,6 +390,118 @@ internal static class VanillaBerthResetTests
 
     // Execute the built restore/binder branches headlessly. Substitute engine calls only
     // in this in-memory copy, keeping the production pose lookup and controller resolution.
+    private static void TestWakeHooks()
+    {
+        using var dll = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        TypeDefinition Sync(string name) => dll.MainModule.GetType("SailwindCoop.Sync." + name);
+        var activity = Sync("BoatActivityPatches");
+        var install = Method(activity, "Apply").Body.Instructions;
+        var target = install.Single(i => i.OpCode == OpCodes.Ldstr && (string)i.Operand == "SetHidden");
+        var hook = install.SkipWhile(i => i != target).TakeWhile(i => !(i.Operand is MethodReference m && m.Name == "Install")).ToList();
+        var callback = (MethodDefinition)hook.Single(i => i.OpCode == OpCodes.Ldftn).Operand;
+        Require(target.Previous.Previous.Operand is TypeReference t && t.Name == "BoatHorizonPerformanceSwitcher" &&
+                hook.Where(i => i.OpCode == OpCodes.Ldtoken).Select(i => ((TypeReference)i.Operand).Name)
+                    .SequenceEqual(new[] { "BoatHorizon", "Boolean" }) &&
+                callback.Body.Instructions.Where(i => i.OpCode == OpCodes.Ldstr).Select(i => (string)i.Operand)
+                    .SequenceEqual(new[] { "PreSetHidden", "PostSetHidden" }) && Calls(callback, "Patch"),
+            "SetHidden(BoatHorizon, bool) must install both hook methods in the same patch");
+        var pre = Method(activity, "PreSetHidden");
+        var post = Method(activity, "PostSetHidden");
+        Require(pre.Parameters.Select(p => p.Name + "/" + p.ParameterType.Name)
+                    .SequenceEqual(new[] { "horizon/BoatHorizon", "newState/Boolean&", "__state/Boolean&" }) &&
+                pre.Parameters.Last().IsOut && Calls(pre, "get_activeSelf") &&
+                post.Parameters.Select(p => p.Name + "/" + p.ParameterType.Name)
+                    .SequenceEqual(new[] { "horizon/BoatHorizon", "__state/Boolean" }) &&
+                CalledBefore(post, "get_activeInHierarchy", "RebindForBody") &&
+                pre.Body.HasExceptionHandlers && post.Body.HasExceptionHandlers, "Wake hook must check the actual activation transition");
+        var apply = Method(Sync("MooringSync"), "Apply");
+        var rebind = FindCalls(apply, "RebindSpringJoint").Single();
+        Require(((MethodReference)rebind.Operand).DeclaringType.Name == "MooringSpringRebinder" &&
+                CalledBefore(apply, "DockFor", "MoorTo") && CalledBefore(apply, "MoorTo", "RebindSpringJoint") &&
+                apply.Body.Instructions.SkipWhile(i => i != FindCalls(apply, "MoorTo").Single()).TakeWhile(i => i != rebind)
+                    .Any(i => i.Operand is MethodReference m && m.Name == "SimulatesBoat"),
+            "The same-dock rebind must be gated on simulation after the new mooring branch");
+        var handover = Method(Sync("MooringSync"), "ApplyHandoverLink");
+        foreach (var link in new[] { apply, handover })
+            Require(!Calls(link, "get_UsesVerifiedNativeThrow") &&
+                    CalledBefore(link, "FindBody", "DockAvailable") &&
+                    CalledBefore(link, "DockAvailable", "MoorTo") &&
+                    CalledBefore(link, "MoorTo", "GetMooredSpring") && CalledBefore(link, "GetMooredSpring", "ApplyLength"),
+                "A network mooring must validate the hull, occupied cleat and completed attachment on every game build");
+        var takeover = Method(Sync("MooringSync"), "ApplyHandoverMoorings");
+        Require(CalledBefore(Method(Sync("MooringSync"), "ApplyLength"), "get_connectedBody", "Invoke") &&
+                CalledBefore(Method(Sync("MooringSync"), "TryAttachStarterDockMoorings"), "get_connectedBody", "ResetRopePos") &&
+                CalledBefore(Method(Sync("MooringSync"), "TryMoorClosestFreeRope"), "GetMooredSpring", "SendRopeState"),
+            "Neither a starter berth nor a delayed length update can rely on a dangling rope reference");
+        Require(Calls(takeover, "IsLocalPierPreview") && Calls(takeover, "HoldsPierBody") && Calls(takeover, "Defer") &&
+                Calls(Method(Sync("MooringSync"), "RetryHandoverMoorings"), "ApplyHandoverMoorings") &&
+                Calls(Method(Sync("MooringSync"), "SendRopeState"), "get_NeedsProjection"),
+            "Suspended previews and delayed hulls must retain the full handover before periodic publication");
+        var promotion = Method(Sync("BoatSync"), "PromoteToDynamicLeader");
+        var releaseDock = Method(Sync("MooringSync"), "ReleaseMooringKinematicHold");
+        Require(CalledBefore(handover, "MoorTo", "RebindSpringJoint") &&
+                CalledBefore(handover, "RebindSpringJoint", "ApplyLength") &&
+                CalledBefore(promotion, "set_position", "set_isKinematic") &&
+                CalledBefore(promotion, "set_rotation", "set_isKinematic") &&
+                CalledBefore(promotion, "set_isKinematic", "set_velocity") &&
+                CalledBefore(promotion, "set_angularVelocity", "ReleaseForPromotion") &&
+                CalledBefore(promotion, "ReleaseForPromotion", "ResetSafetyMonitor") &&
+                CalledBefore(releaseDock, "IsHeld", "set_isKinematic") &&
+                CalledBefore(releaseDock, "HoldsPierBody", "set_isKinematic") &&
+                CalledBefore(releaseDock, "set_isKinematic", "RebindForBody"),
+            "Handover must reconnect retained links and rebind after the promotion physics transition");
+        var npc = Method(Sync("NpcBoatSync"), "ApplyRemote");
+        Require(Calls(Method(Sync("NpcBoatSync"), "Capture"), "CaptureMotionRate"),
+            "The join baseline must preserve velocity at zero time scale");
+        var receive = Method(Sync("NpcBoatSync"), "OnNpcBoatState");
+        var resume = Method(Sync("NpcBoatSync"), "ReleaseSlavedBoat");
+        Require(!Calls(npc, "get_timeScale") && !npc.Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld &&
+                    i.Operand is FieldReference f && (f.Name == "Velocity" || f.Name == "MotionRate")) &&
+                receive.Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld && i.Operand is FieldReference f &&
+                    f.Name == "Velocity" && i.Previous.Operand is FieldReference source && source.Name == "RealVel") &&
+                receive.Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld && i.Operand is FieldReference f && f.Name == "MotionRate") &&
+                resume.Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld && i.Operand is FieldReference f &&
+                    f.Name == "paused" && i.Previous.OpCode == OpCodes.Ldc_I4_0) &&
+                CalledBefore(resume, "set_isKinematic", "set_velocity") && Calls(resume, "ClearCooldown") &&
+                CalledBefore(Method(Sync("BoatSync"), "SetMotion"), "HoldsScopedNearBoat", "set_velocity") &&
+                CalledBefore(Method(Sync("BoatSync"), "SetMotion"), "IsHeldBy", "set_velocity"),
+            "Pause must preserve the sample, and staging must not publish slaved motion");
+        Require(!Calls(Method(Sync("NpcBoatSync"), "ApplyRemote"), "set_velocity") &&
+                !Calls(Method(Sync("NpcBoatSync"), "ApplyRemote"), "set_angularVelocity") &&
+                Method(Sync("ShipyardPatches"), "PostRegisterUI").Body.Instructions.Any(i =>
+                    i.OpCode == OpCodes.Ldfld && i.Operand is FieldReference f && f.Name == "extraSetting"),
+            "Replica velocity must stay managed and late purchase UI must respect ownership");
+        var manager = Sync("DynamicBoatCloneManager");
+        var coop = dll.MainModule.GetType("SailwindCoop.Runtime.CoopBehaviour");
+        Require(Method(coop, "CompleteDedicatedJoin").Body.Instructions.Any(i => i.OpCode == OpCodes.Ldftn &&
+                i.Operand is MethodDefinition callbackMethod && Calls(callbackMethod, "HoldAfterJoin")),
+            "The committed join must guard the loaded fleet before resuming play");
+        Require(FindCalls(Method(Sync("BubbleClientController"), "RemoveVessel"), "RemoveVessel")
+                .Any(i => ((MethodReference)i.Operand).DeclaringType.Name == "CoopSessionContext"),
+            "Removal must retire the matching authority assignment");
+        Require(CalledBefore(Method(Sync("BubbleClientController"), "RemoveVessel"), "RetireVessel", "RemoveVessel") &&
+                Calls(Method(Sync("MooringSync"), "RetireVessel"), "Invalidate"),
+            "Retire the mooring context and its dock hold before revoking simulation");
+        foreach (var builder in new[] { "CloneTemplateCore", "CloneFromPrototype" })
+            Require(CalledBefore(Method(manager, builder), "ClearBoatPhysicsPaused", "RegisterHorizonInSwitcher") &&
+                    CalledBefore(Method(manager, builder), "ResetCloneHorizon", "RegisterHorizonInSwitcher"),
+                "A clone must reset the template's switcher and distance before registration");
+        Require(Calls(Method(Sync("NpcBoatPatches"), "PreUpdateKinematic"), "HoldsDockBody") &&
+                Calls(Method(Sync("NpcBoatPatches"), "PostUpdateKinematic"), "HoldsDockBody") &&
+                CalledBefore(releaseDock, "FindBody", "set_isKinematic") && Calls(releaseDock, "ClearCooldown"),
+            "BoatHorizon must not undo the dock wait, and release must target the original body");
+        Require(CalledBefore(Method(Sync("ShipyardSync"), "ReleasePier"), "set_isKinematic", "RebindForBody") &&
+                CalledBefore(Method(Sync("ShipyardSync"), "OnBoatPurchase"), "ReleaseBoat", "EnsureHeldIfShowroom") &&
+                CalledBefore(handover, "get_connectedBody", "Unmoor") && CalledBefore(apply, "DockFor", "get_connectedBody"),
+            "Pier releases, sale and orphaned dock references need a physics transition");
+        Require(CalledBefore(Method(manager, "ResetVanillaVesselCore"), "UnownSceneVessel", "EnsureHeldIfShowroom") &&
+                Calls(Method(manager, "ApplyVesselAppearanceAndDamage"), "ReleaseShowroomIfHeld") &&
+                Calls(Method(manager, "RestoreAllHiddenStoredVanillaVessels"), "RebindForBody") &&
+                Calls(Method(Sync("ShipyardSync"), "OnBoatPurchase"), "ReleaseShowroomIfHeld") &&
+                CalledBefore(Method(Sync("NpcBoatPatches"), "PreUpdateKinematic"), "EnsureHeldIfShowroom", "IsHeld"),
+            "Showroom ownership must follow horizon, sale, manifest and purchase transitions");
+    }
+
     private static void TestHomePlacement(Assembly _, bool refreshOnly)
     {
         using var resolver = new DefaultAssemblyResolver();
@@ -424,17 +554,25 @@ internal static class VanillaBerthResetTests
         var complete = Method(binder, "HomeMooringComplete");
         var live = Method(manager, "ReevaluateConflictHiddenVanillaVesselsLive");
         var unhide = Method(manager, "UnhideStoredVanillaVessel");
+        var hide = Method(manager, "HideStoredVanillaVessel");
         var incoming = Method(module.GetType("SailwindCoop.Sync.MooringSync"), "ReleaseRopesTo");
+        var handover = Method(incoming.DeclaringType, "ApplyHandoverMoorings");
+        var retryLinks = Method(incoming.DeclaringType, "RetryHandoverMoorings");
+        var retryReach = Method(incoming.DeclaringType, "WithinRetryReach");
         var snapshot = Method(manager, "HasActiveStarterConflict");
         var periodic = Method(manager, "HasLiveBerthConflict");
-        var nativeCalls = new List<MethodDefinition> { restore, moor, fallback, resolve, complete, live, unhide, incoming, snapshot, periodic };
+        var activity = module.GetType("SailwindCoop.Sync.BoatActivityPatches");
+        var pre = Method(activity, "PreSetHidden");
+        var post = Method(activity, "PostSetHidden");
+        var ownership = Method(manager, "NeedsOwnershipRestore");
+        var nativeCalls = new List<MethodDefinition> { restore, moor, fallback, resolve, complete, live, hide, unhide, incoming, handover, retryLinks, retryReach, snapshot, periodic, pre, post, ownership };
         nativeCalls.AddRange(manager.Methods.Where(m => m.Name == "GetLoadedBerthBody" || m.Name == "LoadedHullBlocksBerth"));
         foreach (var method in nativeCalls)
         {
             Stub(method, "op_Equality", (il, _) => { il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Ceq); });
             Stub(method, "op_Inequality", (il, _) => { il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Cgt_Un); });
             foreach (string name in new[] { "GetComponent", "GetComponentInChildren", "GetAnchorController", "get_position",
-                                          "get_Ready", "get_transform", "RegisteredObject", "GetMooredSpring" })
+                                          "get_Ready", "get_transform", "get_parent", "RegisteredObject", "GetMooredSpring" })
                 Stub(method, name, (il, stub) => il.Emit(OpCodes.Ldsfld, Field(stub.ReturnType.Name, stub.ReturnType)));
             Stub(method, "get_gameObject", (il, _) => il.Emit(OpCodes.Ldnull));
             Stub(method, "get_activeSelf", (il, _) =>
@@ -455,6 +593,10 @@ internal static class VanillaBerthResetTests
                 Record(il, "anchor ");
             });
         }
+        Stub(ownership, "IsHeldBy", (il, _) => il.Emit(OpCodes.Ldc_I4_0));
+        Stub(post, "get_activeInHierarchy", (il, _) => il.Emit(OpCodes.Ldsfld, Field("active", module.TypeSystem.Boolean)));
+        Stub(post, "EnsureHeldIfShowroom", (il, _) => { Record(il, "guard "); il.Emit(OpCodes.Ldc_I4_0); });
+        Stub(post, "RebindForBody", (il, _) => { Record(il, "wake "); il.Emit(OpCodes.Ldc_I4_1); });
         foreach (var method in new[] { snapshot, periodic })
             Stub(method, "HasHomeBollardConflict", (il, _) => il.Emit(OpCodes.Ldc_I4_0));
         foreach (var method in nativeCalls.Where(m => m.Name == "LoadedHullBlocksBerth"))
@@ -465,13 +607,57 @@ internal static class VanillaBerthResetTests
         Stub(live, "BerthSceneReady", (il, _) => il.Emit(OpCodes.Ldc_I4_1));
         Stub(live, "HasLiveBerthConflict", (il, _) => il.Emit(OpCodes.Ldsfld, Field("occupied", module.TypeSystem.Boolean)));
         Stub(live, "SetPurchaseUiVisible", (il, _) => Record(il, "sale "));
-        foreach (string name in new[] { "ReleaseIncomingMoorings", "UnmoorAndResetAnchor", "ReefAllSails", "set_isKinematic", "SetHorizonManaged" })
+        foreach (string name in new[] { "ResetVanillaVesselCore", "SetPurchaseUiVisible", "SetHorizonManaged",
+                                      "set_velocity", "set_angularVelocity", "set_isKinematic" })
+            Stub(hide, name, (il, _) => { });
+        Stub(hide, "get_isKinematic", (il, _) => il.Emit(OpCodes.Ldc_I4_1));
+        Stub(hide, "TryReleaseOwner", (il, _) =>
+        {
+            // The held body reads true, but its original flag was false.
+            il.Emit(OpCodes.Ldarg_3);
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Stind_I1);
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Ldc_I4_5);
+            il.Emit(OpCodes.Ceq);
+        });
+        foreach (string name in new[] { "ReleaseIncomingMoorings", "UnmoorAndResetAnchor", "ReefAllSails", "SetHorizonManaged" })
             Stub(unhide, name, (il, _) => { });
+        Stub(unhide, "set_isKinematic", (il, _) =>
+        {
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Stsfld, Field("restoredKinematic", module.TypeSystem.Boolean));
+        });
+        Stub(unhide, "EnsureHeldIfShowroom", (il, _) => { Record(il, "hold "); il.Emit(OpCodes.Ldc_I4_1); });
+        Stub(unhide, "RebindForBody", (il, _) => { Record(il, "rebind "); il.Emit(OpCodes.Ldc_I4_1); });
         Stub(incoming, "IsMoored", (il, _) => il.Emit(OpCodes.Ldc_I4_1));
         Stub(incoming, "DockFor", (il, _) => il.Emit(OpCodes.Ldnull));
         Stub(incoming, "IsChildOf", (il, _) => { il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Ceq); });
         Stub(incoming, "Unmoor", (il, _) => Record(il, "release "));
         Stub(incoming, "ResetRopePos", (il, _) => Record(il, "deck "));
+        var contextCtor = incoming.DeclaringType.Methods.Single(m => m.IsConstructor && m.Parameters.Count == 4);
+        Stub(contextCtor, "Suspended", (il, _) => il.Emit(OpCodes.Ldc_I4_1));
+        Stub(retryLinks, "IsConnected", (il, _) => il.Emit(OpCodes.Ldc_I4_1));
+        Stub(retryLinks, "SimulatesBoat", (il, _) => il.Emit(OpCodes.Ldc_I4_1));
+        Stub(retryLinks, "get_unscaledTime", (il, _) => il.Emit(OpCodes.Ldc_R4, 10f));
+        Stub(handover, "get_unscaledTime", (il, _) => il.Emit(OpCodes.Ldc_R4, 1f));
+        Stub(handover, "PopulateRopesFromMooringSet", (il, _) => { });
+        Stub(handover, "FindHandoverDock", (il, stub) => il.Emit(OpCodes.Ldsfld, Field("retryDock", stub.ReturnType)));
+        Stub(handover, "ApplyHandoverLink", (il, _) => Record(il, "attach "));
+        Stub(retryReach, "TryGetRopeAnchorPos", (il, stub) =>
+        {
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Initobj, stub.Parameters[2].ParameterType.GetElementType());
+            il.Emit(OpCodes.Ldarg_3);
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Stind_I1);
+            il.Emit(OpCodes.Ldc_I4_1);
+        });
+        Stub(handover, "HoldKinematicWhileWaitingDock", (il, _) => Record(il, "wait "));
+        Stub(handover, "IsMoored", (il, _) => il.Emit(OpCodes.Ldc_I4_1));
+        Stub(handover, "Unmoor", (il, _) => Record(il, "release "));
+        Stub(handover, "ResetRopePos", (il, _) => Record(il, "deck "));
+        Stub(handover, "SendRopeState", (il, _) => Record(il, "publish "));
         Stub(restore, "get_isKinematic", (il, _) => il.Emit(OpCodes.Ldc_I4_1));
         foreach (string name in new[] { "set_velocity", "set_angularVelocity" })
             Stub(restore, name, (il, _) => { });
@@ -516,6 +702,29 @@ internal static class VanillaBerthResetTests
         var detached = Fake("Anchor");
         var run = mgr.GetMethod(restore.Name, Hidden);
         var hull = Fake("SaveableObject");
+        var patchType = runtime.GetType(activity.FullName, true);
+        var prefix = patchType.GetMethod(pre.Name, Hidden);
+        var postfix = patchType.GetMethod(post.Name, Hidden);
+        var horizon = FormatterServices.GetUninitializedObject(prefix.GetParameters()[0].ParameterType);
+        foreach (bool wasActive in new[] { false, true })
+        foreach (bool active in new[] { false, true })
+        {
+            Set("asleep", !wasActive);
+            Set("active", active);
+            Set("trace", "");
+            var args = new object[] { horizon, active, null };
+            prefix.Invoke(null, args);
+            postfix.Invoke(null, new object[] { horizon, args[2] });
+            Require((bool)args[2] == wasActive && (string)Get("trace") == (!wasActive && active ? "guard wake " : ""),
+                "Only a real inactive-to-active transition may reconnect a hull");
+        }
+        var objects = Array.CreateInstance(hull.GetType(), 2);
+        objects.SetValue(hull, 1);
+        bool NeedsRestore() => (bool)mgr.GetMethod(ownership.Name, Hidden).Invoke(null, new object[] { objects, (ushort)1 });
+        Require(NeedsRestore(), "A sale remains visible to equal-snapshot refresh after the hold table clears");
+        hull.GetType().GetField("extraSetting").SetValue(hull, true);
+        Require(!NeedsRestore(), "An unchanged owned hull should not be rebuilt");
+        hull.GetType().GetField("extraSetting").SetValue(hull, false);
         var pending = (HashSet<ushort>)mgr.GetField("_pendingHomeMoorings", Hidden).GetValue(null);
         const ushort slot = 270;
         void Check(string expected, bool anchored, bool retry)
@@ -534,6 +743,7 @@ internal static class VanillaBerthResetTests
         var rotation = Activator.CreateInstance(setPose.GetParameters()[2].ParameterType, 0f, 0f, 0f, 1f);
         var home = Activator.CreateInstance(setPose.GetParameters()[1].ParameterType, 9000f, 0f, 0f);
         setPose.Invoke(pool, new object[] { (int)slot, home, rotation });
+        const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
         if (refreshOnly)
         {
             var coopType = runtime.GetType("SailwindCoop.Runtime.CoopBehaviour", true);
@@ -542,7 +752,6 @@ internal static class VanillaBerthResetTests
             var bubblesType = session.GetType().GetProperty("Bubbles").PropertyType;
             var ctor = bubblesType.GetConstructors().Single(c => c.GetParameters().Length == 2);
             var bubbles = ctor.Invoke(new[] { FormatterServices.GetUninitializedObject(ctor.GetParameters()[0].ParameterType), null });
-            const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
             session.GetType().GetField("<Bubbles>k__BackingField", instance).SetValue(session, bubbles);
             coopType.GetProperty("Dedicated").SetValue(coop, session);
             coopType.GetProperty("Instance").SetValue(null, coop);
@@ -649,21 +858,25 @@ internal static class VanillaBerthResetTests
             "Retry must attach once home bollards become available");
         Check("move sync anchor rope rope ", false, false);
 
-        Fake("PurchasableBoat");
+        var purchasable = Fake("PurchasableBoat");
+        Fake("Rigidbody");
         var hidden = (Dictionary<ushort, bool>)mgr.GetField("_conflictHiddenStarters", Hidden).GetValue(null);
-        hidden.Add(slot, false);
+        mgr.GetMethod("HideForBerthConflict", Hidden).Invoke(null, new object[] { slot, hull, purchasable, null, false });
+        Require(!hidden[slot], "Conflict hide must record the original dynamic flag from Showroom");
+        Set("restoredKinematic", true);
         Set("trace", "");
         Set("occupied", true);
         mgr.GetMethod(live.Name, Hidden).Invoke(null, null);
         Require(hidden.ContainsKey(slot) && (string)Get("trace") == "", "Do not wake into an occupied berth");
         Set("occupied", false);
         mgr.GetMethod(live.Name, Hidden).Invoke(null, null);
-        Require(!hidden.ContainsKey(slot) && (string)Get("trace") == "move sync anchor rope rope sale ",
+        Require(!hidden.ContainsKey(slot) && !(bool)Get("restoredKinematic") &&
+                (string)Get("trace") == "move sync anchor rope rope hold sale ",
             "Departure must restore and moor the hidden hull before displaying the purchase sign");
 
         Set("trace", "");
         Set("asleep", true);
-        Require((bool)mgr.GetMethod(unhide.Name, Hidden).Invoke(null, new object[] { slot, hull, true }) && (string)Get("trace") == "",
+        Require((bool)mgr.GetMethod(unhide.Name, Hidden).Invoke(null, new object[] { slot, hull, true }) && (string)Get("trace") == "rebind ",
             "A hull disabled only by distance must keep its native berth moorings on reconnect");
 
         Fake("SpringJoint");
@@ -676,6 +889,51 @@ internal static class VanillaBerthResetTests
         Require((string)Get("trace") == "", "An unrelated spring must remain attached");
         release.Invoke(null, new object[] { ropes, bow });
         Require((string)Get("trace") == "release deck ", "An incoming spring must be released and returned to its deck");
+
+        var sync = runtime.GetType(incoming.DeclaringType.FullName);
+        var recovery = runtime.GetType("SailwindCoop.Sync.MooringRecovery");
+        var ledger = Activator.CreateInstance(recovery);
+        var context = Activator.CreateInstance(sync, instance, null, new object[] { null, bow, slot, ledger }, null);
+        gear.GetType().GetField("ropes").SetValue(gear, ropes);
+        sync.GetField("_bm", instance).SetValue(context, gear);
+        var apply = sync.GetMethod(handover.Name, instance);
+        var link = apply.GetParameters()[1].ParameterType.GetElementType();
+        var target = Activator.CreateInstance(link);
+        var links = Array.CreateInstance(link, 1);
+        links.SetValue(target, 0);
+        foreach (bool active in new[] { true, false })
+        {
+            link.GetField("IsActive").SetValue(target, active);
+            Set("trace", "");
+            apply.Invoke(context, new object[] { slot, links });
+            Require((string)Get("trace") == (active ? "wait release deck " : "release deck publish ") &&
+                    (bool)recovery.GetMethod("ContainsKey", instance).Invoke(ledger, new object[] { (ushort)0 }) == active,
+                "A missing replacement dock must drop the stale spring locally and retain the saved link without sending an unmoor");
+            recovery.GetMethod("Defer", instance).Invoke(ledger, new object[] { links });
+            Set("trace", "");
+            sync.GetMethod(retryLinks.Name, instance).Invoke(context, null);
+            Require((string)Get("trace") == (active ? "wait release deck " : "release deck publish ") &&
+                    !(bool)recovery.GetMethod("get_NeedsProjection", instance).Invoke(ledger, null),
+                "The first tick after suspension must also remove omitted links, including an empty snapshot");
+            recovery.GetMethod("Defer", instance).Invoke(ledger, new object[] { links });
+            sync.GetMethod("CancelHandoverRetry", instance).Invoke(context, new object[] { 0 });
+            Set("trace", "");
+            sync.GetMethod(retryLinks.Name, instance).Invoke(context, null);
+            Require((string)Get("trace") == "" && !(bool)recovery.GetMethod("get_NeedsProjection", instance).Invoke(ledger, null),
+                "A new mooring accepted before retry must survive a delayed full or empty snapshot");
+        }
+        Fake("retryDock");
+        link.GetField("IsActive").SetValue(target, true);
+        link.GetField("SpringLength").SetValue(target, 2f);
+        foreach (float distance in new[] { 40f, 4f })
+        {
+            Set("Vector3", Activator.CreateInstance(home.GetType(), distance, 0f, 0f));
+            recovery.GetMethod("Defer", instance).Invoke(ledger, new object[] { links });
+            Set("trace", "");
+            sync.GetMethod(retryLinks.Name, instance).Invoke(context, null);
+            Require(((string)Get("trace")).Contains("attach ") == (distance == 4f),
+                "The first deferred retry must not attach a short spring to a dock the vessel has left");
+        }
     }
 
     private static void TestConflictLifetime(Assembly asm)
@@ -707,6 +965,75 @@ internal static class VanillaBerthResetTests
         object[] take = { slot, null };
         Require((bool)Call("TakeHiddenVanillaState", take) && !(bool)take[1] && temporary.Count == 0 &&
                 stored[40] && !(bool)Call("BerthCheckDue", 3f), "Restoration must retire just the temporary hide");
+    }
+
+    private static void TestPausedNpcBaseline(Assembly asm)
+    {
+        var rate = asm.GetType("SailwindCoop.Sync.NpcBoatSync", true).GetMethod("CaptureMotionRate", Hidden);
+        float Velocity(float scale) => 3f * (float)rate.Invoke(null, new object[] { scale });
+        Require(Velocity(0f) == 3f && Velocity(1f) == 3f && Velocity(4f) == 12f,
+            "A paused baseline erased momentum or changed the running simulation rate");
+    }
+
+    private static void TestRetiredMoorings(Assembly asm)
+    {
+        const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+        var sync = asm.GetType("SailwindCoop.Sync.MooringSync", true);
+        var singleton = sync.GetProperty("Instance");
+        var previous = singleton.GetValue(null);
+        try
+        {
+            var fleet = Activator.CreateInstance(sync, Activator.CreateInstance(asm.GetType("SailwindCoop.Net.NetClock", true)));
+            object Ledger(ushort slot) => sync.GetMethod("RecoveryFor", instance).Invoke(fleet, new object[] { slot });
+            var old = Ledger(10020);
+            var other = Ledger(10030);
+            old.GetType().GetMethod("Defer", instance).Invoke(old, new object[] { null });
+            sync.GetMethod("RetireVessel", instance).Invoke(fleet, new object[] { (ushort)10020 });
+            var replacement = Ledger(10020);
+            Require(replacement != old && Ledger(10030) == other &&
+                    !(bool)replacement.GetType().GetMethod("get_NeedsProjection", instance).Invoke(replacement, null),
+                "An unloaded sale must retire only the removed vessel's recovery");
+        }
+        finally { singleton.SetValue(null, previous); }
+    }
+
+    private static void TestDeferredLinks(Assembly asm)
+    {
+        const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+        var recovery = asm.GetType("SailwindCoop.Sync.MooringRecovery", true);
+        var ledger = Activator.CreateInstance(recovery);
+        var link = asm.GetType("SailwindCoop.Net.MooringLinkDto", true);
+        var capture = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(link));
+        var saved = Activator.CreateInstance(link);
+        link.GetField("IsActive").SetValue(saved, true);
+        link.GetField("IsVesselTarget").SetValue(saved, true);
+        link.GetField("MooringIndex").SetValue(saved, (byte)2);
+        object Call(string method, params object[] args) => recovery.GetMethod(method, instance).Invoke(ledger, args);
+        foreach (int count in new[] { 1, 0 })
+        {
+            var links = Array.CreateInstance(link, count);
+            if (count != 0) links.SetValue(saved, 0);
+            Call("Defer", links);
+            capture.Add(Activator.CreateInstance(link));
+            Call("MergeInto", capture);
+            var pending = (Array)Call("PendingLinks");
+            Require((bool)Call("get_NeedsProjection") && capture.Count == count && pending.Length == count &&
+                    (count == 0 || capture[0] == saved && pending.GetValue(0) == saved),
+                "A stale local spring escaped into a checkpoint before the deferred handover");
+            Call("Replace", pending);
+            Require(!(bool)Call("get_NeedsProjection"), "A consumed snapshot would replay on the next retry");
+            Call("Defer", links);
+            Call("Supersede", (ushort)2);
+            capture.Clear();
+            capture.Add(Activator.CreateInstance(link));
+            capture.Add(saved);
+            Call("MergeInto", capture);
+            Require(capture.Count == 1 && capture[0] == saved && ((Array)Call("PendingLinks")).Length == 0,
+                "A newer mooring must survive checkpoint capture without reviving an unrelated line");
+            Call("Defer", null as object);
+            Call("MergeInto", capture);
+            Require(capture.Count == 0, "A later handover inherited an earlier rope exception");
+        }
     }
 
     private static void TestIncomingMoorings(Assembly asm)

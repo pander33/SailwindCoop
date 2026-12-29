@@ -214,6 +214,17 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        // A sale can arrive before the next bubble assignment. A replacement in
+        // the same slot must not inherit the removed vessel's grant or staging.
+        internal void RemoveVessel(ushort boat)
+        {
+            _simulatedBoats.Remove(boat);
+            _slavedBoats.Remove(boat);
+            _simulatedSinceEpoch.Remove(boat);
+            _activeScopedLeases.Remove(boat);
+            _serverFencedBoats.Remove(boat);
+        }
+
         public void Reset()
         {
             _hasBubbleAssignment = false;

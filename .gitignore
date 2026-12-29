@@ -206,6 +206,8 @@ server_identity.key*
 /docs/dedicated/HOST_THIS_GAME_PLAN.md
 /docs/dedicated/SLEEP_WARP_PHYSICS_DESIGN.md
 /docs/dedicated/SLEEP_WARP_PHYSICS_PLAN.md
+/docs/dedicated/FAST_SLEEP_ACCELERATION_DESIGN.md
+/docs/dedicated/FAST_SLEEP_ACCELERATION_PLAN.md
 /docs/dedicated/LEADER_CONTINUITY_DESIGN.md
 /docs/dedicated/host-this-game/
 /docs/RUNTIME_REFERENCE.md
@@ -214,5 +216,5 @@ server_identity.key*
 /docs/DISCORD_OPEN_WORLD_ANNOUNCEMENT.md
 /docs/FLOATING_CARGO_FOLLOWUP_PLAN.md
 /docs/dedicated/PLAYER_SYNC_RELIABILITY_PLAN.md
-/docs/dedicated/FAST_SLEEP_ACCELERATION_DESIGN.md
-/docs/dedicated/FAST_SLEEP_ACCELERATION_PLAN.md
+/docs/dedicated/MOORING_SPRINGS_AND_SHOWROOM_DESIGN.md
+/docs/dedicated/MOORING_SPRINGS_AND_SHOWROOM_PLAN.md

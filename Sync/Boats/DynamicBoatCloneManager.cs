@@ -146,7 +146,7 @@ namespace SailwindCoop.Sync
             _anySaveLoadedInScene = true;
         }
 
-        public static void RestoreAllHiddenStoredVanillaVessels()
+        public static void RestoreAllHiddenStoredVanillaVessels(bool returningToSolo = false)
         {
             _pendingHomeMoorings.Clear();
             _berthCheckElapsed = 0f;
@@ -166,11 +166,22 @@ namespace SailwindCoop.Sync
                     if (so != null)
                     {
                         SetHorizonManaged(so, true);
-                        if (!so.gameObject.activeSelf)
+                        bool activated = !so.gameObject.activeSelf;
+                        if (activated)
                             so.gameObject.SetActive(true);
                         Rigidbody rb = so.GetComponent<Rigidbody>();
                         if (rb != null)
                             rb.isKinematic = kv.Value;
+                        // Storage explicitly unmoors the hull. A rebind alone cannot
+                        // recover those lines when play continues in this same scene.
+                        if (returningToSolo && !so.extraSetting && GameState.playing &&
+                            !GameState.currentlyLoading && CoordSpace.Ready &&
+                            !BoatCloneMooringAnchorBinder.IsSecured(so) && !HasLiveBerthConflict(kv.Key, so))
+                        {
+                            RestoreVanillaToHomeBerthAndMoor(kv.Key, so);
+                            _pendingHomeMoorings.Remove(kv.Key);
+                        }
+                        else if (activated) MooringSpringRebinder.RebindForBody(rb);
                         if (!so.extraSetting)
                             ShipyardSync.SetPurchaseUiVisible(so.GetComponent<PurchasableBoat>(), true);
                     }
@@ -219,28 +230,26 @@ namespace SailwindCoop.Sync
             if (!restoreToHomeBerth) _pendingHomeMoorings.Remove(boatIndex);
             if (so == null) return false;
             bool wasTracked = TakeHiddenVanillaState(boatIndex, out bool prevKinematic);
-            bool changed = wasTracked;
-            if (!so.gameObject.activeSelf)
-            {
-                so.gameObject.SetActive(true);
-                changed = true;
-            }
+            bool activated = !so.gameObject.activeSelf;
+            if (activated) so.gameObject.SetActive(true);
+            Rigidbody rb = wasTracked || activated ? so.GetComponent<Rigidbody>() : null;
             if (wasTracked)
             {
                 SetHorizonManaged(so, true);
-                Rigidbody rb = so.GetComponent<Rigidbody>();
                 if (rb != null)
                     rb.isKinematic = prevKinematic;
             }
-            // A hull disabled only by distance never left its berth: keep its native moorings.
             if (wasTracked && restoreToHomeBerth)
             {
                 MooringSync.ReleaseIncomingMoorings(boatIndex, so.transform);
                 BoatCloneMooringAnchorBinder.UnmoorAndResetAnchor(boatIndex, so);
                 ReefAllSails(so);
                 RestoreVanillaToHomeBerthAndMoor(boatIndex, so);
+                ShowroomBoatGuard.EnsureHeldIfShowroom(Runtime.CoopBehaviour.Instance, so.transform, rb);
             }
-            return changed;
+            else if (activated)
+                MooringSpringRebinder.RebindForBody(rb);
+            return wasTracked || activated;
         }
 
         private static HashSet<ushort> VanillaBerthCandidates()
@@ -407,7 +416,11 @@ namespace SailwindCoop.Sync
             ResetVanillaVesselCore(boatIndex, so, pb, shipyard, notifyNetwork: notifyNetwork, restoreToHomeBerth: false);
             ShipyardSync.SetPurchaseUiVisible(pb, false);
             Rigidbody rb = so.GetComponent<Rigidbody>();
-            bool prevKinematic = rb != null && rb.isKinematic;
+            // A showroom hold temporarily forces true. Keep the pre-hold flag across storage.
+            var holds = VesselBodyHoldTable.Instance;
+            if (!holds.TryReleaseOwner(rb, BodyHoldOwner.Showroom, out bool prevKinematic) &&
+                !holds.TryGetOriginalKinematic(rb, out prevKinematic))
+                prevKinematic = rb != null && rb.isKinematic;
             if (rb != null)
             {
                 if (!rb.isKinematic)
@@ -760,6 +773,8 @@ namespace SailwindCoop.Sync
                 EnsureStockRigCaptured(boatIndex, saveable);
             }
             saveable.extraSetting = true;
+            if (!IsClonedSceneIndex(boatIndex))
+                ShowroomBoatGuard.ReleaseShowroomIfHeld(saveable.GetComponent<Rigidbody>());
             if (hidePurchaseUi && purchasable != null)
             {
                 try

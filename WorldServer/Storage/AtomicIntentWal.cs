@@ -77,9 +77,11 @@ namespace SailwindCoop.WorldServer
             db.Sidecars.Add(LineageKey, Guid.NewGuid().ToByteArray());
         }
 
-        internal static Guid ReadLineage(WorldDatabase db)
+        internal static Guid ReadLineage(WorldDatabase db) => ReadLineage(db.Sidecars);
+
+        private static Guid ReadLineage(IReadOnlyDictionary<string, byte[]> sidecars)
         {
-            if (!db.Sidecars.TryGetValue(LineageKey, out var bytes) || bytes == null || bytes.Length != 16)
+            if (!sidecars.TryGetValue(LineageKey, out var bytes) || bytes == null || bytes.Length != 16)
                 throw AtomicIntentCodec.Bad();
             var id = new Guid(bytes);
             if (id == Guid.Empty) throw AtomicIntentCodec.Bad();

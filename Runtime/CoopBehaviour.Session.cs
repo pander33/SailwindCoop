@@ -956,6 +956,7 @@ namespace SailwindCoop.Runtime
             _fastReconnectInFlight = false;
             if (_loadedDedicatedWorldCopy && !_bubbleStayInOwnWorld && !Dedicated.SkipDiskStageForLocalHost)
                 Guarded("Reconciling Economy Overhaul after catch-up", EconomyOverhaulCompat.OnGuestWorldLoaded);
+            Guarded("Holding unowned boats after catch-up", () => ShowroomBoatGuard.HoldAfterJoin(this));
             _hasSessionLostRealtime = false;
             if (!IsBubbleHosting && !IsInOwnHostedBubbleWorld && Dedicated != null)
             {

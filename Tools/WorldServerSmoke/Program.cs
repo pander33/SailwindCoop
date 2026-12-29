@@ -129,6 +129,7 @@ internal static partial class Program
         Test("Private Embedded owner reaches canonical spawn commit without scene readiness", () => TestEmbeddedOwnerSpawnCut(tempRoot));
         RunEmbeddedWorldOriginTests();
         RunEmbeddedOwnedWorldTests(tempRoot);
+        RunLargeWorldBootstrapTests(tempRoot);
         RunStorageRegressionTests(tempRoot);
         RunBackgroundCheckpointTests(tempRoot);
         Test("Dedicated server loop waits 1 ms on Windows instead of a 15 ms timer step", TestWindowsTimerPeriod);
@@ -594,7 +595,7 @@ internal static partial class Program
         bool parityOnly = args.Contains("--dedicated-parity-only");
         bool economyOverhaulOnly = args.Contains("--economy-overhaul-only");
         if (!authorExampleOnly && !modOperationOnly && !atomicIntentOnly && !atomicBoundMissionOnly && !auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly &&
-            !args.Contains("--house-doors-only") && !args.Contains("--worldserver-dice-only") && !args.Contains("--player-pose-routing-only") && !args.Contains("--forage-only") && !args.Contains("--npc-routing-only") && !args.Contains("--worldserver-sleep-only") && !args.Contains("--playable-startup-only") && !args.Contains("--crew-backup-only") &&
+            !args.Contains("--house-doors-only") && !args.Contains("--worldserver-dice-only") && !args.Contains("--player-pose-routing-only") && !args.Contains("--forage-only") && !args.Contains("--npc-routing-only") && !args.Contains("--worldserver-sleep-only") && !args.Contains("--playable-startup-only") && !args.Contains("--crew-backup-only") && !args.Contains("--backup-size-boundary-only") && !args.Contains("--backup-fork-capacity-only") &&
             !args.Contains("--mod-bonds-only") && !args.Contains("--atomic-catalog-closure-only") && !args.Contains("--atomic-catalog-promotion-only") &&
             !args.Contains("--embedded-menu-exit-only") && !args.Contains("--pro6-only") &&
             !args.Contains("--native-shipyard-only") && !args.Contains("--native-onsen-only") && !args.Contains("--chart-snapshot-only") && !vesselPricesOnly && !nativeConsumptionOnly && !nativeCharacterStreamsOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
@@ -670,6 +671,20 @@ internal static partial class Program
                 RunAtomicCatalogPromotionTests(tempRoot);
                 Console.WriteLine("Atomic catalog promotion: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
+            }
+            if (args.Contains("--backup-size-boundary-only"))
+            {
+                Test("Dedicated backups preserve the last restorable ZIP at the 128 MiB boundary", () => TestDedicatedBackupSizeBoundary(tempRoot, false));
+                Test("AtomicIntent backups can restore a local historical fork at the 128 MiB archive boundary", () => TestDedicatedBackupSizeBoundary(tempRoot, true));
+                Console.WriteLine("Backup size boundary: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 && _passed == 2 ? 0 : 1;
+            }
+            if (args.Contains("--backup-fork-capacity-only"))
+            {
+                Test("AtomicIntent backups reserve capacity for the historical parent sidecar", () => TestAtomicBackupForkCapacity(tempRoot, false));
+                Test("AtomicIntent backups preserve the last restorable ZIP when lineage depth is exhausted", () => TestAtomicBackupForkCapacity(tempRoot, true));
+                Console.WriteLine("Backup fork capacity: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 && _passed == 2 ? 0 : 1;
             }
             if (args.Contains("--crew-backup-only"))
             {
@@ -5334,6 +5349,7 @@ internal static partial class Program
     private sealed class CapturingTransport : IWorldServerTransport, IInMemoryPaidVesselFixtureTransport
     {
         public bool AllowsPaidVesselFixture { get; set; }
+        public Action<uint, RejectReason, string> ObserveRefusal;
         public bool CaptureEnvelopePayload { get; set; }
         public struct CapturedPacket { public uint SessionId; public byte Channel; public DeliveryMethod Method; public INetMessage Msg; }
         public readonly List<CapturedPacket> Sent = new List<CapturedPacket>();
@@ -5347,7 +5363,7 @@ internal static partial class Program
         public void SendRawDirect(uint peerSessionId, byte channel, DeliveryMethod method, MsgType msgType, ArraySegment<byte> payload)
             => Sent.Add(new CapturedPacket { SessionId = peerSessionId, Channel = channel, Method = method, Msg = Protocol.ReadBody(msgType, new NetDataReader(payload.Array ?? Array.Empty<byte>(), payload.Offset, payload.Offset + payload.Count)) });
 
-        public void DisconnectPeer(uint peerSessionId, RejectReason reason, string detail) { }
+        public void DisconnectPeer(uint peerSessionId, RejectReason reason, string detail) => ObserveRefusal?.Invoke(peerSessionId, reason, detail);
     }
 
     private static void PumpTicks(WorldServerHost host, TestUdpClient c1, TestUdpClient c2, TestUdpClient c3, int ticks)

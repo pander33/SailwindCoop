@@ -12,6 +12,8 @@ namespace SailwindCoop.Runtime
 {
     public sealed partial class DedicatedClientSession
     {
+        private bool _offeredLargeWorldBootstrap;
+
         public void NotifyWorldSceneLoaded() => NotifyWorldSceneLoaded(JoinTicket);
 
         internal void NotifyWorldSceneLoaded(long ticket)
@@ -63,6 +65,7 @@ namespace SailwindCoop.Runtime
             Telemetry.MarkPublishedPlaying(ticket);
             RestoreBootstrapMushroom();
             _lastScopedRun = Guid.Empty;
+            PublishTradeReceipts(ticket);
             ReportJoinResult(ready);
             CompletePublishedLegacyGuestPersonalSource(ticket);
             if (!IsPublishedJoin(ticket)) return;
@@ -627,6 +630,7 @@ namespace SailwindCoop.Runtime
                     (ack.ServerFlags & (uint)HelloExtServerFlags.AuthoritativeCargoCarrierFees) != 0 &&
                     EconomyOverhaulCompat.TryCarrierFeeIdentity(out carrierGame, out carrierEo, out carrierSettings);
                 var coreFeatures = cargoAge ? HelloExtClientFeatures.CargoStorageAge : HelloExtClientFeatures.None;
+                _offeredLargeWorldBootstrap = (ack.EffectiveModFeatures & HelloExtMsg.LargeWorldOffer) != 0;
                 _offeredScopedItemStreams = ack.ScopedItemStreamsV1;
                 _offeredWorldContentScrollPresentation = ack.OffersWorldContentScrollPresentation;
                 _offeredAdminWorkbenchV1 = ack.AdminWorkbenchV1;
@@ -804,6 +808,7 @@ namespace SailwindCoop.Runtime
                     ProtocolVersion = Protocol.Version,
                     RequestedMode = requestedMode,
                     CoreFeatures = coreFeatures,
+                    LargeWorldBootstrap = _offeredLargeWorldBootstrap,
                     DeckCharts = DeckCharts,
                     CompleteNativeConsumption = _offeredCompleteNativeConsumption,
                     NativeWaterReceiptV3 = RequiresAtomicNativeWater,
@@ -861,6 +866,11 @@ namespace SailwindCoop.Runtime
                 !ack.HandTransfersV1 || !ack.ScopedItemStreamsV1 || !HasRequiredDedicatedProfileFlags(ack.ServerFlags))
             {
                 EndLink("dedicated-world-grant-mismatch", "The server did not grant the required Dedicated gameplay capabilities.");
+                return;
+            }
+            if (((ack.EffectiveModFeatures & HelloExtMsg.LargeWorldOffer) != 0) != _offeredLargeWorldBootstrap)
+            {
+                EndLink("large-bootstrap-grant-mismatch", "World snapshot limits changed during join. Reconnect to the server.");
                 return;
             }
             if (!ack.MatchesScrollPresentationGrant(_offeredWorldContentScrollPresentation))
@@ -1006,6 +1016,7 @@ namespace SailwindCoop.Runtime
             _acceptedNativeGrants = ack.EffectiveModApis;
             Bootstrap.OnHelloExtAck(ack, Send);
             if (StopOnTransferError()) return;
+            CoopBehaviour.Instance?.Items?.SetWorldSnapshotItemBudget(_offeredLargeWorldBootstrap);
             SailwindCoop.ModApi.ModApiRuntime.OnWorldContentHandshake(ack.EffectiveModApis, ack.ServerFlags);
             SailwindCoop.ModApi.ModApiRuntime.OnDedicatedHandshakeAck(ack.EffectiveModApis, AssignedNetId, PlayerId);
             Telemetry.MarkHandshakeAck(JoinTicket);
@@ -1022,7 +1033,7 @@ namespace SailwindCoop.Runtime
 
         private void ApplyWorldServerModGrant(HelloExtAckMsg grant)
         {
-            EffectiveModFeatures = (ModFeatures)grant.EffectiveModFeatures;
+            EffectiveModFeatures = (ModFeatures)(grant.EffectiveModFeatures & ~HelloExtMsg.LargeWorldOffer);
             if ((grant.ServerFlags & (uint)HelloExtServerFlags.EoMarketSettings) == 0)
                 EffectiveModFeatures &= ~ModFeatures.EoMarketContinuation124;
         }

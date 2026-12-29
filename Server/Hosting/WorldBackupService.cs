@@ -73,7 +73,15 @@ namespace SailwindCoop.Server
 
                 string pointer = Path.Combine(world, "current.manifest");
                 RequireRegular(pointer);
-                byte[] bytes = File.ReadAllBytes(pointer);
+                byte[] bytes;
+                using (var source = File.OpenRead(pointer))
+                {
+                    long length = source.Length;
+                    WorldBackupArchiveContract.RequireEntrySize("current.manifest", length);
+                    bytes = new byte[checked((int)length)];
+                    source.ReadExactly(bytes);
+                    if (source.ReadByte() != -1) throw new InvalidDataException("Checkpoint manifest changed during backup.");
+                }
                 var manifest = GenerationManifest.FromJson(Encoding.UTF8.GetString(bytes));
                 if (manifest.Generation != generation || manifest.WorldId != _host.Database.WorldId ||
                     manifest.SchemaVersion != _host.Database.SchemaVersion ||
@@ -85,25 +93,31 @@ namespace SailwindCoop.Server
                 RequireRegular(Path.Combine(world, prefix.TrimEnd('/')));
                 RequireRegular(Path.Combine(world, prefix + "sidecars"));
 
+                void AddInput(string entryName, Stream source, string hash)
+                {
+                    inputs.Add((entryName, source, hash)); // release it on a failed preflight too
+                    WorldBackupArchiveContract.RequireEntrySize(entryName, source.Length);
+                }
+
                 void Capture(string name, string hash)
                 {
                     string file = Path.Combine(world, name);
                     RequireRegular(file);
                     var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-                    inputs.Add((name, stream, hash));
+                    AddInput(name, stream, hash);
                 }
 
                 string pointerHash = Convert.ToHexString(SHA256.HashData(bytes));
-                inputs.Add(("current.manifest", new MemoryStream(bytes, false), pointerHash));
-                inputs.Add((prefix + "manifest.json", new MemoryStream(bytes, false), pointerHash));
+                AddInput("current.manifest", new MemoryStream(bytes, false), pointerHash);
+                AddInput(prefix + "manifest.json", new MemoryStream(bytes, false), pointerHash);
                 if (_host.Database.IsDurableCommandWorld)
                 {
                     byte[] marker = CheckpointWriter.ReadVerifiedDurableCommandMarker(world);
                     // An interrupted promotion legitimately leaves the marker ahead of this cut.
                     if (!DurableWorldLayout.MarkerCovers(DurableWorldLayout.Decode(marker), manifest.RequiredDurableFeatures))
                         throw new InvalidDataException("Layout marker changed during backup.");
-                    inputs.Add((CheckpointWriter.DurableCommandArchiveMarker, new MemoryStream(marker, false),
-                        Convert.ToHexString(SHA256.HashData(marker))));
+                    AddInput(CheckpointWriter.DurableCommandArchiveMarker, new MemoryStream(marker, false),
+                        Convert.ToHexString(SHA256.HashData(marker)));
                 }
                 Capture(Path.GetFileName(CheckpointWriter.TemplatePath(world)), manifest.TemplateSha256);
                 Capture(prefix + "world-state.bin", manifest.WorldStateSha256);
@@ -114,6 +128,9 @@ namespace SailwindCoop.Server
                 // Only whitelisted catalogs pinned by this checkpoint belong in the ZIP.
                 // The live DB may have advanced since the file cut was published.
                 var sidecars = CheckpointWriter.ReadPinnedCheckpointSidecars(world, manifest);
+                if ((manifest.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) != 0)
+                    AtomicIntentWal.RequireHistoricalForkCapacity(manifest.WorldId, _host.Database.WorldEpoch,
+                        manifest.LastOperationId, sidecars);
                 void CaptureCatalog(string key, string file, bool binaryPin = false)
                 {
                     if (!sidecars.TryGetValue(key, out byte[] pin)) return;
@@ -133,10 +150,11 @@ namespace SailwindCoop.Server
                     foreach (var reference in atomic.References)
                     {
                         byte[] pack = AtomicCatalogCheckpoint.ReadVerifiedPack(world, reference);
-                        inputs.Add((reference.RelativePath, new MemoryStream(pack, false), reference.Pin));
+                        AddInput(reference.RelativePath, new MemoryStream(pack, false), reference.Pin);
                     }
                 }
 
+                WorldBackupArchiveContract.RequireEntryCount(inputs.Count);
                 int keep = Math.Max(1, _host.Config.BackupKeepCount);
                 string owner = "SailwindCoop.Server:backup:v1:" +
                     Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(manifest.WorldId))) + ":";
@@ -194,9 +212,12 @@ namespace SailwindCoop.Server
                     file.Flush(true);
                     file.Position = 0;
                     using var check = new ZipArchive(file, ZipArchiveMode.Read, leaveOpen: true);
+                    var rows = WorldBackupArchiveContract.ReadEntryTable(check);
+                    if (rows.Count != inputs.Count)
+                        throw new InvalidDataException("Unexpected backup entry count.");
                     foreach (var input in inputs)
                     {
-                        using var data = check.GetEntry(input.Name).Open();
+                        using var data = rows[input.Name].Open();
                         string hash = Convert.ToHexString(SHA256.HashData(data));
                         if (!hash.Equals(input.Hash, StringComparison.OrdinalIgnoreCase))
                             throw new InvalidDataException("Backup checksum mismatch: " + input.Name);

@@ -34,15 +34,30 @@ namespace SailwindCoop.WorldServer
     {
         public const uint Magic = 0x4A424F54u;
         public const int MaxVessels = WorldDatabase.MaxVesselRecords;
-        public const int MaxItems = 65536;
+        // JBOT already has Int32 counts. Never send more than LegacyMaxItems without an explicit peer offer.
+        public const int LegacyMaxItems = 65536;
+        public const int MaxItems = 262144;
+        public const int MaxPackedBytes = 128 * 1024 * 1024;
+        public const int MaxRawBytes = 256 * 1024 * 1024;
+        private const int MinItemBytes = 167; // schema 1 with all strings empty; subsequent layouts only append fields.
+        internal static int ItemLimit(bool largeWorld) => largeWorld ? MaxItems : LegacyMaxItems;
+        internal static void RequireItemCount(int count, int limit)
+        {
+            if (count > limit) throw new BootstrapLimitException("World snapshot exceeds the " + limit +
+                (limit == LegacyMaxItems ? "-item limit of this client. Update SailwindCoop to join this world." :
+                                           "-item limit. No partial snapshot was sent."));
+        }
         public const int MaxHouses = VesselLifecycleStateMsg.MaxHouses;
         private const uint MushroomDoseTag = 0x31304d4eu; // NM01; precedes the optional EO item trailer.
 
-        public static byte[] Encode(JoinBootstrapData data)
+        public static byte[] Encode(JoinBootstrapData data) => EncodeForPeer(data, true);
+
+        internal static byte[] EncodeForPeer(JoinBootstrapData data, bool largeWorld)
         {
             if (data == null) throw new ArgumentNullException(nameof(data));
 
-            using (var ms = new MemoryStream(4096))
+            RequireItemCount(data.Items?.Count ?? 0, ItemLimit(largeWorld));
+            using (var ms = new BoundedBootstrapWriter(MaxRawBytes))
             using (var bw = new BinaryWriter(ms, Encoding.UTF8, true))
             {
                 bw.Write(Magic);
@@ -97,7 +112,33 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private static void ValidateHouses(ushort[] all, ushort[] local, Guid[] owners, Guid crew, int version)
+        internal static bool FitsTransfer(long packed, long raw) =>
+            packed > 0 && packed <= MaxPackedBytes && raw >= packed && raw <= MaxRawBytes;
+
+        internal static byte[] PackForTransfer(byte[] raw, int packedLimit = MaxPackedBytes, Action<byte[], Stream> compress = null)
+        {
+            if (raw == null || raw.Length == 0) throw new InvalidDataException("Empty world snapshot.");
+            if (raw.Length > MaxRawBytes || packedLimit <= 0 || packedLimit > MaxPackedBytes)
+                throw new BootstrapLimitException("World snapshot exceeds the supported transfer bounds.");
+            // Incompressible worlds must not transiently allocate a compressed buffer larger than the
+            // peer can accept. If raw fits, fall back exactly as the original transfer did.
+            using (var packed = new BoundedBootstrapWriter(packedLimit, "transfer"))
+            {
+                if (compress == null) compress = SaveCompression.WriteCompressed;
+                try { compress(raw, packed); }
+                catch (BootstrapLimitException) { if (raw.Length <= packedLimit) return raw; throw; }
+                catch (Exception e) when (e is IOException || e is NotSupportedException || e is InvalidOperationException ||
+                    e is DllNotFoundException || e is EntryPointNotFoundException)
+                {
+                    if (raw.Length <= packedLimit) return raw;
+                    throw new BootstrapLimitException("World snapshot could not be compressed to the " + packedLimit +
+                        "-byte transfer limit. No partial snapshot was sent.", e);
+                }
+                return packed.Length < raw.Length ? packed.ToArray() : raw;
+            }
+        }
+
+        internal static void ValidateHouses(ushort[] all, ushort[] local, Guid[] owners, Guid crew, int version)
         {
             // Legacy snapshots could omit the owner map, but never part of it.
             VesselLifecycleStateMsg.ValidateHouseOwners(all, owners, legacyWithoutOwners: version < 7);
@@ -117,8 +158,12 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("Unknown crew house in JoinBootstrap.");
         }
 
-        public static JoinBootstrapData Decode(byte[] raw)
+        public static JoinBootstrapData Decode(byte[] raw) => DecodeForPeer(raw, true);
+
+        internal static JoinBootstrapData DecodeForPeer(byte[] raw, bool largeWorld)
         {
+            if (raw != null && raw.Length > MaxRawBytes)
+                throw new InvalidDataException("World snapshot exceeds its raw byte limit.");
             if (raw == null || raw.Length < 20)
                 throw new InvalidDataException("Empty or truncated JoinBootstrap payload.");
 
@@ -147,7 +192,7 @@ namespace SailwindCoop.WorldServer
                     vessels.Add(WorldDatabase.ReadVessel(br, version));
 
                 int iCount = br.ReadInt32();
-                if (iCount < 0 || iCount > MaxItems || iCount > ms.Length - ms.Position)
+                if (iCount < 0 || iCount > ItemLimit(largeWorld) || (long)iCount * MinItemBytes > ms.Length - ms.Position)
                     throw new InvalidDataException("Invalid item count in JoinBootstrap: " + iCount);
                 var items = new List<ItemRecord>(iCount);
                 for (int i = 0; i < iCount; i++)
