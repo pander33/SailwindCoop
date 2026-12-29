@@ -770,6 +770,10 @@ namespace SailwindCoop.WorldServer
                         if (RequiresScopedAuthorityV1)
                         {
                             if (vr == null) continue;
+                            if (ongoing == null && missingScopedLease && !replacingHandover &&
+                                _sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leaderSess) &&
+                                leaderSess.IsScopedBoatBackedOff(boatIdx, nowMs))
+                                continue;
                             ScopedLease? continuingSource = stillRetained ? retained : null;
                             uint sourceNetId = stillRetained ? retainedHolder.NetId : 0u;
                             if (!stillRetained && prevScoped.TryGetValue(boatIdx, out var previous) &&

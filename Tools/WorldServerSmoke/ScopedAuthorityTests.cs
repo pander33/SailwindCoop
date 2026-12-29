@@ -64,6 +64,8 @@ internal static partial class Program
         Test("Bad link stand: loses requests or replies on command and routes a reconnect anew", TestBadLinkProxy);
         Test("Scoped join survives refused mod operations of another player", () => TestScopedJoinDuringModRefusals(tempRoot));
         Test("Scoped lease preparation retries once, then expires without enabling a writer", TestScopedPrepareTimeout);
+        Test("Sole bubble leader keeps healthy boat active when a second parked boat times out",
+            () => TestSoleLeaderKeepsHealthyBoatWhenParkedBoatTimesOut(tempRoot));
         Test("Scoped manifests distinguish an exact deck limit from an omitted tail row", () => TestScopedDeckLimit(tempRoot));
         Test("Scoped continuing transfer has a hard Final deadline and a finite fresh recovery", TestScopedFinalDeadline);
         Test("Scoped UDP handover fences controls and stale pose across reacquisition and source disconnect",
@@ -1154,5 +1156,48 @@ internal static partial class Program
             "no retry loop");
         Assert(c.PollScopedTimeouts(15011, 1500, db, out expired).Count == 0 && expired.Count == 1 &&
             !c.HasActiveHandover(ship.BoatIndex), "expired offer releases dependency without granting authority");
+    }
+
+    private static void TestSoleLeaderKeepsHealthyBoatWhenParkedBoatTimesOut(string root)
+    {
+        var wire = new CapturingTransport();
+        var cfg = new ServerConfig
+        {
+            WorldId = "scoped-sole-leader-isolation", Port = 0, RequireScopedAuthorityV1 = true,
+            UseRealStarterWorld = true,
+        };
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), wire, cfg);
+        host.Tick(50);
+        var ownShip = host.Database.Vessels.Values.Single();
+        var parked = host.Database.AddStarterVessel(10060, ownShip.RealPos + new Vector3(250f, 0f, 0f));
+
+        var key = ScopedBegin(host, cfg, wire, 91, ownShip.RealPos, ownShip);
+        ScopedSceneReady(host, key);
+        var fence = ScopedFence(wire, key);
+        ScopedSend(host, key.Session, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, fence));
+        host.Tick(200);
+        host.Tick(2000);
+
+        Assert(host.Sessions.TryGetBySessionId(key.Session, out var skipper), "sole leader session exists");
+        var offers = ScopedSent(wire, key.Session, ScopedAuthorityOp.LeasePrepare)
+            .Select(e => { ScopedAuthorityWire.TryLease(e, out var l); return l; }).ToList();
+        var ownOffer = offers.Single(l => l.Boat == ownShip.BoatIndex);
+        Assert(offers.Any(l => l.Boat == parked.BoatIndex), "nearby parked boat was also offered");
+
+        // Skipper prepares and confirms their own healthy ship, while ignoring the broken parked ship.
+        ScopedSend(host, key.Session, ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, ownOffer));
+        Assert(host.CanPublishScopedVessel(skipper, ownShip.BoatIndex), "healthy ship is actively leased");
+
+        Assert(host.Handovers.TryGetActive(parked.BoatIndex, out var blocked), "parked boat handover is pending");
+        long afterTimeout = blocked.SnapshotAtMs + HandoverCoordinator.ScopedPrepareTimeoutMs + 100;
+        host.Tick(afterTimeout);
+        Assert(host.CanPublishScopedVessel(skipper, ownShip.BoatIndex),
+            "sole leader must keep simulating their own healthy ship when another boat times out");
+        Assert(skipper.ScopedLeaseBackoffUntilMs <= afterTimeout,
+            "session-wide leader backoff must not strip the sole leader's other active boats");
+        Assert(skipper.IsScopedBoatBackedOff(parked.BoatIndex, afterTimeout),
+            "the timed-out boat receives a per-boat cooldown");
+        Assert(!host.Handovers.HasActiveHandover(parked.BoatIndex),
+            "the timed-out boat does not immediately restart handover during cooldown");
     }
 }

@@ -426,14 +426,57 @@ namespace SailwindCoop.WorldServer
                 }
                 if (_sessionsByNetId.TryGetValue(old.NewLeaderNetId, out var candidate))
                 {
-                    candidate.ScopedLeaseBackoffUntilMs = nowMs + ScopedLeaseBackoffMs;
-                    EmitLog("Scoped vessel preparation timed out for boat #" + old.BoatIndex +
-                        "; closing that authority offer and choosing a ready leader.");
+                    bool preserveSoleLeader =
+                        Clusterer.CurrentBubbles.TryGetValue(old.NewBubbleId, out var bubble) &&
+                        !HasAlternativeScopedLeader(bubble, candidate.NetId, nowMs) &&
+                        HasOtherActiveScopedLease(bubble, candidate.NetId, old.BoatIndex);
+                    if (preserveSoleLeader)
+                    {
+                        candidate.ScopedBoatBackoffUntilMs[old.BoatIndex] = nowMs + ScopedLeaseBackoffMs;
+                        EmitLog("Scoped vessel preparation timed out for boat #" + old.BoatIndex +
+                            "; pausing offers for that boat while keeping the sole leader's other vessels active.");
+                    }
+                    else
+                    {
+                        candidate.ScopedLeaseBackoffUntilMs = nowMs + ScopedLeaseBackoffMs;
+                        EmitLog("Scoped vessel preparation timed out for boat #" + old.BoatIndex +
+                            "; closing that authority offer and choosing a ready leader.");
+                    }
                 }
             }
             if (expired.Count != 0)
                 StepClustering(nowMs, forceRun: true);
             DispatchHandoverSnapshots(next);
+        }
+
+        private bool HasAlternativeScopedLeader(ActiveBubble bubble, uint currentLeaderNetId, long nowMs)
+        {
+            if (bubble == null || bubble.MemberNetIds == null) return false;
+            for (int i = 0; i < bubble.MemberNetIds.Count; i++)
+            {
+                uint netId = bubble.MemberNetIds[i];
+                if (netId == 0u || netId == currentLeaderNetId) continue;
+                if (!_sessionsByNetId.TryGetValue(netId, out var member) || member == null) continue;
+                if (member.Stage == PeerJoinStage.Playing && member.ScopedGrantSent && !member.ScopedResnapshotSent &&
+                    member.AdminBodyFlight == null && member.AdminDeckTravelBoatIndex == 0 &&
+                    !member.AwaitingPanelLanding && nowMs >= member.ScopedLeaseBackoffUntilMs)
+                    return true;
+            }
+            return false;
+        }
+
+        private bool HasOtherActiveScopedLease(ActiveBubble bubble, uint leaderNetId, ushort excludedBoat)
+        {
+            if (bubble == null || bubble.LeaderNetId != leaderNetId || bubble.SimulatedBoatIndices == null) return false;
+            for (int i = 0; i < bubble.SimulatedBoatIndices.Count; i++)
+            {
+                ushort otherBoat = bubble.SimulatedBoatIndices[i];
+                if (otherBoat == 0 || otherBoat == excludedBoat) continue;
+                if (Database.TryGetVesselByBoatIndex(otherBoat, out var other) && !other.IsStored &&
+                    ScopedLeaseStillOwns(other, bubble))
+                    return true;
+            }
+            return false;
         }
     }
 }

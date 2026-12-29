@@ -105,6 +105,9 @@ namespace SailwindCoop.WorldServer
         internal Vector3 NativeLampPose;
         internal int ScopedQueueBytes;
         internal long ScopedLeaseBackoffUntilMs;
+        internal readonly Dictionary<ushort, long> ScopedBoatBackoffUntilMs = new Dictionary<ushort, long>();
+        internal bool IsScopedBoatBackedOff(ushort boat, long nowMs) =>
+            ScopedBoatBackoffUntilMs.TryGetValue(boat, out long until) && nowMs < until;
         public uint LastWalletDeltaSeq;
         internal uint LastQueuedWalletSeq;
         internal struct PendingWalletDelta
