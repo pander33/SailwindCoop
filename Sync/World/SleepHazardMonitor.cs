@@ -103,11 +103,14 @@ namespace SailwindCoop.Sync
                     }
                 }
 
-                if (_bodies.Count == 0 && isLeader)
+                if (_bodies.Count == 0 && isLeader && !BoatLocator.IndicesAuthoritative)
                 {
-                    // Fallback when _hostBoats has not populated yet (first frames of a session).
+                    // Fallback only before authoritative boat indices load (first frames of a session);
+                    // never treat kinematic/held showroom hulls as unmoored simulated vessels.
                     Transform curBody = GameState.currentBoat != null ? GameState.currentBoat.parent : null;
-                    anyUnmoored = curBody != null && !IsMoored(curBody);
+                    Rigidbody curRb = curBody != null ? curBody.GetComponent<Rigidbody>() : null;
+                    bool isHeld = curRb != null && VesselBodyHoldTable.Instance.IsHeld(curRb);
+                    anyUnmoored = curBody != null && !isHeld && (curRb == null || !curRb.isKinematic) && !IsMoored(curBody);
                     if (anyUnmoored)
                     {
                         minLand = localDistToLand;
@@ -249,8 +252,11 @@ namespace SailwindCoop.Sync
 
         private static bool IsMoored(Transform body)
         {
-            var ropes = body != null ? body.GetComponent<BoatMooringRopes>() : null;
-            return ropes != null && ropes.AnyRopeMoored();
+            if (body == null) return false;
+            var ropes = body.GetComponent<BoatMooringRopes>() ?? body.GetComponentInChildren<BoatMooringRopes>(true);
+            if (ropes == null) return false;
+            MooringSync.PopulateRopesFromMooringSet(ropes);
+            return ropes.AnyRopeMoored();
         }
     }
 }

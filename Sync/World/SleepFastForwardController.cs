@@ -71,7 +71,7 @@ namespace SailwindCoop.Sync
             bool sheddingCfg = Plugin.Cfg?.SleepRenderShedding?.Value != false;
             if (!sheddingCfg || !SleepRenderShedder.CrestPatchInstalled || !SleepWaterCollProvider.IsSupported)
                 return 8;
-            return (byte)WorldClockRates.DefaultMaxSeaSleep;
+            return (byte)WorldClockRates.HardMaxSeaSleep;
         }
 
         internal static void MarkOriginShiftedDuringBlackout()
@@ -157,8 +157,10 @@ namespace SailwindCoop.Sync
                 {
                     // Swap CollisionProvider on BOTH leader and follower whenever SkipCrestRender will run,
                     // so follower-side water queries (floaters, probes, showroom boats) never hit stalled GPU readbacks.
+                    // Only leaders actively sailing unmoored boats need 240 FPS + sail Cloth shedding.
                     bool waterOk = _water.Activate();
-                    bool shedOk = _shedder.Activate(isLeader, skipCrest: waterOk);
+                    bool fastPhysicsLeader = isLeader && _hazards.HasUnmooredSimulatedBoat;
+                    bool shedOk = _shedder.Activate(fastPhysicsLeader, skipCrest: waterOk);
                     if (!shedOk)
                         RestoreVisualsAndWater(isLeader);
                 }

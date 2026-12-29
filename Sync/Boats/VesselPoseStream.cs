@@ -20,6 +20,9 @@ namespace SailwindCoop.Sync
         internal bool HasData => _pose.HasData;
         internal int SampleCount => _pose.SampleCount;
 
+        private static bool SameRate(float a, float b)
+            => Mathf.Abs(a - b) <= 0.02f * Mathf.Max(1f, Mathf.Max(a, b));
+
         internal void Push(long tick, Vector3 position, Quaternion rotation, Vector3 wireVelocity, float observedRate = 1f)
         {
             if (_motion.Count != 0 && tick < _motion[0].Tick) return;
@@ -39,7 +42,7 @@ namespace SailwindCoop.Sync
                 {
                     if (i + 1 == _motion.Count) break; // forward delivery: use its observed basis
                     var b = _motion[i + 1];
-                    if (a.Inferred || b.Inferred || a.Rate != b.Rate)
+                    if (a.Inferred || b.Inferred || !SameRate(a.Rate, b.Rate))
                     {
                         // This protocol does not stamp a rate on a late packet. Between different
                         // known rates we cannot safely divide it by either. Its wire pose is still
@@ -98,7 +101,7 @@ namespace SailwindCoop.Sync
                 bool tail = i == _motion.Count - 1 && to > b.Tick;
                 if (!tail && b.Tick <= from) break;
                 if (a.Tick >= to) continue;
-                if (a.Inferred || b.Inferred || a.Rate != renderedRate || b.Rate != renderedRate) return 0f;
+                if (a.Inferred || b.Inferred || !SameRate(a.Rate, renderedRate) || !SameRate(b.Rate, renderedRate)) return 0f;
                 matched = true;
             }
             return matched ? localRate / renderedRate : 0f;

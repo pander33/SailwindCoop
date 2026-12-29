@@ -136,6 +136,7 @@ namespace SailwindCoop.Sync
             _startedSimulated = Time.time;
             Scale = next;
             coop?.Env?.ApplySunRate();
+            coop?.Env?.FlushPhysicsScaleChange();
         }
     }
 }

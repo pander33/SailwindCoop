@@ -94,7 +94,31 @@ namespace SailwindCoop.Sync
                 return 4;
             if ((validLand && minDistanceToLand < 1000f) || (validVessel && minDistanceToOtherVessel < 400f))
                 return 8;
-            return 16;
+            return (byte)WorldClockRates.HardMaxSeaSleep;
+        }
+
+        /// <summary>
+        /// Follower-side divisor for streamed leader hull velocities. Retains <paramref name="recentCeiling"/>
+        /// briefly after server rate drops (e.g. handover hold or wake) so in-flight high-rate leader packets
+        /// are still normalized by the leader's reported <paramref name="hostTimeScale"/> instead of dividing
+        /// 16x wire velocity by 1x, while failing closed to 1x once the leader goes silent or slows down.
+        /// </summary>
+        internal static float LeaderPhysicsRate(
+            float hostTimeScale,
+            float seaSleepRate,
+            float recentCeiling,
+            bool hasRecentHostState)
+        {
+            if (!hasRecentHostState || float.IsNaN(hostTimeScale) || float.IsInfinity(hostTimeScale) || hostTimeScale <= 1f)
+                return 1f;
+            float validSea = !float.IsNaN(seaSleepRate) && !float.IsInfinity(seaSleepRate) ? seaSleepRate : 1f;
+            float validRecent = !float.IsNaN(recentCeiling) && !float.IsInfinity(recentCeiling) ? recentCeiling : 1f;
+            float ceiling = Math.Max(validSea, validRecent);
+            if (ceiling <= 1f)
+                return 1f;
+            if (ceiling > WorldClockRates.HardMaxSeaSleep)
+                ceiling = WorldClockRates.HardMaxSeaSleep;
+            return Math.Min(hostTimeScale, ceiling);
         }
 
         /// <summary>
