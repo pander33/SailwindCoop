@@ -83,12 +83,12 @@ internal static partial class Program
         Directory.CreateDirectory(dir);
         string path = Path.Combine(dir, "server.config.json");
         var disk = new ServerConfig { WorldId = Guid.NewGuid().ToString("N"), WorldDirectory = "current-world",
-            Port = 7811, ShareMods = false, Passcode = "current" };
+            Port = 7811, ShareMods = false, Passcode = "current", MissionTimerMode = ServerConfig.CrewOnlineTime };
         disk.RequiredModGuids.Add("example.current");
         var stale = new ServerConfig { WorldId = disk.WorldId, WorldDirectory = "stale-world",
             Port = 7911, ShareMods = true, Passcode = "backup" };
         stale.RequiredModGuids.Add("example.backup");
-        File.WriteAllText(path, disk.ToJson().Insert(1, "\"MissionTimerMode\":\"retired\",\"CustomSetting\":{\"nested\":42},"));
+        File.WriteAllText(path, disk.ToJson().Insert(1, "\"SpawnPolicy\":\"retired\",\"CustomSetting\":{\"nested\":42},"));
         File.WriteAllText(path + ".bak", stale.ToJson());
 
         var options = new ServerCliOptions { ConfigArg = path, BaseDir = dir };
@@ -110,7 +110,8 @@ internal static partial class Program
         var saved = ServerConfig.FromJson(savedText);
         Assert(saved.AdminIds.Contains(granted) && saved.Port == disk.Port && saved.WorldDirectory == disk.WorldDirectory &&
             saved.Passcode == disk.Passcode && !saved.ShareMods && saved.RequiredModGuids.Contains("example.current") &&
-            savedText.Contains("CustomSetting") && savedText.Contains("nested") && !savedText.Contains("MissionTimerMode"),
+            saved.MissionTimerMode == ServerConfig.CrewOnlineTime &&
+            savedText.Contains("CustomSetting") && savedText.Contains("nested") && !savedText.Contains("SpawnPolicy"),
             "admin command keeps current operator fields/extensions, not backup values or CLI overrides");
     }
 

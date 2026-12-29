@@ -10,7 +10,7 @@ namespace SailwindCoop.WorldServer
             "RequireScopedAuthorityV1", "AtomicNativeWater", "NativeOnsenPurchases", "AuthoritativeCargoTrade",
             "VanillaWarehouseCheckout", "AtomicNativeShipyard", "AuthoritativeCargoCarrierFees", "VanillaShelfReservations",
             "OwnerBoundFinancedCargo", "AllowCargoMarketReseed", "CrewMode", "SharedCrewWalletDefault", "SpawnPolicy",
-            "MissionTimerMode", "AllowAllOnlineSleepFastForward",
+            "AllowAllOnlineSleepFastForward",
         };
 
         internal static void RemoveRetiredKeys(System.Collections.Generic.Dictionary<string, object> fields,
@@ -48,7 +48,6 @@ namespace SailwindCoop.WorldServer
             config.CrewMode = ServerConfig.CrewModeSoloTeams;
             config.SharedCrewWalletDefault = false;
             config.SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice;
-            config.MissionTimerMode = ServerConfig.WorldTime;
             config.AllowAllOnlineSleepFastForward = true;
         }
     }

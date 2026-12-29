@@ -30,7 +30,7 @@ internal static partial class Program
                 cfg.VanillaShelfReservations = cfg.AllowCargoMarketReseed = true;
                 cfg.CrewMode = ServerConfig.CrewModeSingleCrew;
                 cfg.SpawnPolicy = ServerConfig.SpawnPolicyServerRegion;
-                cfg.MissionTimerMode = ServerConfig.NoDeadline;
+                cfg.MissionTimerMode = ServerConfig.CrewOnlineTime; // An explicit server gameplay policy, not a retired protocol switch.
                 cfg.AllowAllOnlineSleepFastForward = false;
                 cfg.Port = 17777;
                 cfg.LockVesselsToCrew = true; // An explicit server access policy, not a second protocol.
@@ -47,14 +47,16 @@ internal static partial class Program
                     !cfg.AuthoritativeCargoTrade && !cfg.AuthoritativeCargoCarrierFees && !cfg.OwnerBoundFinancedCargo &&
                     !cfg.VanillaShelfReservations && !cfg.AllowCargoMarketReseed &&
                     cfg.CrewMode == ServerConfig.CrewModeSoloTeams && cfg.SpawnPolicy == ServerConfig.SpawnPolicyPlayerChoice &&
-                    cfg.MissionTimerMode == ServerConfig.WorldTime && cfg.AllowAllOnlineSleepFastForward,
+                    cfg.AllowAllOnlineSleepFastForward,
                     "copied settings cannot select an alternative gameplay path");
                 string rendered = cfg.ToJson();
-                Assert(!rendered.Contains("CrewMode") && !rendered.Contains("MissionTimerMode") &&
+                Assert(!rendered.Contains("CrewMode") &&
                     !rendered.Contains("SpawnPolicy") && !rendered.Contains("DurableNativeConsumptionV1") &&
+                    rendered.Contains("MissionTimerMode") &&
                     rendered.Contains("Port"), "current config output contains operator controls, not retired gameplay switches");
                 if (copiedOldSettings)
-                    Assert(cfg.Port == 17777 && cfg.LockVesselsToCrew, "operator and access settings remain effective");
+                    Assert(cfg.Port == 17777 && cfg.LockVesselsToCrew && cfg.MissionTimerMode == ServerConfig.CrewOnlineTime,
+                        "operator and access settings remain effective");
             }
             using (var reopened = Open(world, cfg))
                 Assert(reopened.Database.RequiredDurableFeatures == standardFeatures && reopened.RequiresScopedAuthorityV1 && reopened.WorldBootstrapOrigin.StartsWith("checkpoint-gen-"),

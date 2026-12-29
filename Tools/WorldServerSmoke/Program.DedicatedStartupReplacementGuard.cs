@@ -71,7 +71,7 @@ internal static partial class Program
             !Directory.Exists(Path.Combine(root, "mixed")),
             "mixed cargo modes fail during startup reading, before rewriting config or creating a world");
 
-        const string retiredFields = "\"MissionTimerMode\":\"retired-custom-rule\"," +
+        const string retiredFields = "\"SpawnPolicy\":\"retired-custom-rule\"," +
             "\"DurableCommandWorld\":\"experimental\",\"DurableHandTransfersV1\":[],\"DurableNativeConsumptionV1\":{},\"DurableRescueV1\":true,";
         const string ordinary = "{" + retiredFields + "\"WorldDirectory\":\"real-current\",\"WorldId\":\"\",\"Port\":18777}";
         const string fallback = "{\"WorldDirectory\":\"stale-backup\",\"WorldId\":\"\",\"Port\":17777}";
@@ -81,7 +81,7 @@ internal static partial class Program
         var config = DedicatedServerApp.ResolveStartupConfig(new ServerCliOptions { BaseDir = root, ConfigArg = retiredConfig },
             out _, out _, out var selected, out _);
         Assert(selected == Path.Combine(root, "real-current") && config.Port == 18777 &&
-            config.MissionTimerMode == ServerConfig.WorldTime &&
+            config.SpawnPolicy == ServerConfig.SpawnPolicyPlayerChoice &&
             File.ReadAllText(retiredConfig) == ordinary && File.ReadAllText(retiredConfig + ".bak") == fallback,
             "a retired setting must not discard the current operator config or rewrite it during preflight");
         bool offlineStillStrict = false;

@@ -187,7 +187,7 @@ internal static partial class Program
         }
 
         string ConfigFor(string route) => "{\"WorldId\":\"" + cfg.WorldId + "\",\"WorldDirectory\":\"" + route +
-            "\",\"MissionTimerMode\":\"retired\"}";
+            "\",\"SpawnPolicy\":\"retired\"}";
         File.WriteAllText(cfgPath, ConfigFor("missing"));
         // Marker selection must use the explicit world, not the config's stale route.
         var reset = RunServerCliProcess("--config \"" + cfgPath + "\" --world \"" + world +
