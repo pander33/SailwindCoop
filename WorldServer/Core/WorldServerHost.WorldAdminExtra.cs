@@ -908,6 +908,9 @@ namespace SailwindCoop.WorldServer
             string op = Field(req, "operationId");
             string expected = Field(req, "fingerprint");
 
+            if (action == "move.with.vessel" || mode == "move.vessels")
+                return host==null?AdminError("onlineOnly"):host.PlayerMoveRpc(req,mode);
+
             if (mode == "apply")
             {
                 if (!Guid.TryParseExact(op, "N", out _)) return AdminError("operation");

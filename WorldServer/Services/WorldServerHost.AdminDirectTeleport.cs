@@ -44,7 +44,7 @@ namespace SailwindCoop.WorldServer
         }
         private bool DirectPair(WorldClientSession a,WorldClientSession b,bool checkWork=true)
         {
-            if(!SupportOperator(a)||!SupportShore(a,allowDirectPending:true,checkWork:checkWork)||a==b||!DirectTarget(b))return false;
+            if(a.AdminPlayerMoveToken!=Guid.Empty||a.AdminPlayerMoveLanding||b?.AdminPlayerMoveToken!=Guid.Empty||b?.AdminPlayerMoveLanding==true||!SupportOperator(a)||!SupportShore(a,allowDirectPending:true,checkWork:checkWork)||a==b||!DirectTarget(b))return false;
             // SupportSceneKey is a saved join hint, not a current scene witness.
             // Current shared bubble and native loaded geometry prove this short move.
             return a.Routing.BubbleId==b.Routing.BubbleId&&a.Routing.BubbleEpoch==b.Routing.BubbleEpoch&&

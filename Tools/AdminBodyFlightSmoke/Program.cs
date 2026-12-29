@@ -50,6 +50,14 @@ internal static class Program
                 i.Operand is FieldReference f&&f.Name=="currentBoat")&&
                 M(embark,"LateUpdate").Body.Instructions.Any(i=>i.Operand is MethodReference r&&r.Name=="SyncToWalkCol"),
                 "native disembark can retain an old EmbarkBoat shadow frame");
+            var nativeItem=game.MainModule.GetType("ShipItem");var nativeProxy=game.MainModule.GetType("ItemRigidbody");
+            Check(Calls(M(nativeItem,"EnterBoat"),"ItemRigidbody","EnterBoat")&&
+                M(nativeItem,"EnterBoat").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="currentActualBoat")&&
+                M(nativeProxy,"EnterBoat").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="currentWalkCol")&&
+                M(nativeItem,"ExtraFixedUpdate").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="attached")&&
+                M(nativeProxy,"FixedUpdate").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="attached")&&
+                Calls(M(nativeProxy,"FixedUpdate"),"Rigidbody","set_isKinematic"),
+                "native attached item retains boat parent, exact walk proxy and kinematic physics rather than loose dynamic body");
         }
         foreach(bool oldFlag in new[]{false,true})
         {
@@ -109,6 +117,62 @@ internal static class Program
                 Calls(fallback,"AdminDeckGeometryPolicy","NativeSupportedDeck")&&Calls(fallback,"Vector3","Dot"),
                 "unavailable wave fallback independently validates target standing and candidate on same native support plane");
             var client=types.Single(t=>t.Name=="DedicatedClientSession");
+            var moveTick=M(client,"TickAdminPlayerMoveCore");
+            Check(Calls(moveTick,"AdminPlayerMoveControl","QueryDecision")&&Calls(moveTick,"DedicatedClientSession","MoveUncertain")&&
+                Calls(moveTick,"DedicatedClientSession","TryReprojectCommittedMove"),"combined move has bounded exact decision/reproof and enters authoritative reconnect on uncertainty");
+            var moveRetry=M(client,"TryReprojectCommittedMove");
+            Check(!Calls(moveRetry,"VesselRelocationRunner","StartVesselRelocation")&&
+                Calls(moveRetry,"DedicatedClientSession","MoveSettlementContext")&&
+                Calls(M(client,"MoveArrivalProved"),"DedicatedClientSession","MoveSettlementContext"),
+                "late combined move reproof cannot relocate an already sailing hull and keeps exact current settlement context");
+            var riderSupport=M(deck,"TryObserveAdminRiderSupport");var preserved=M(deck,"PreservesAdminRiderSupport");
+            Check(Calls(riderSupport,"CharacterController","get_isGrounded")&&Calls(riderSupport,"BoatTeleport","ProvesAdminDeckLanding")&&
+                Calls(riderSupport,"Physics","RaycastNonAlloc")&&Calls(riderSupport,"BoatTeleport","Self")&&
+                Calls(riderSupport,"AdminDeckGeometryPolicy","ExistingRiderSupport")&&
+                Calls(preserved,"BoatTeleport","TryObserveAdminRiderSupport")&&Calls(preserved,"AdminDeckGeometryPolicy","PreservedRiderSupport")&&
+                !Calls(riderSupport,"CharacterController","Move")&&!Calls(riderSupport,"Physics","OverlapCapsuleNonAlloc"),
+                "existing moved rider uses actual grounded same-walk floor and captured native clearance, never new landing correction");
+            Check(Calls(M(client,"HoldMoveParticipant"),"BoatTeleport","TryObserveAdminRiderSupport")&&
+                Calls(M(client,"MoveSourceProved"),"BoatTeleport","PreservesAdminRiderSupport")&&
+                Calls(M(client,"MoveArrivalProved"),"BoatTeleport","PreservesAdminRiderSupport")&&
+                !Calls(M(client,"MoveArrivalProved"),"BoatTeleport","TryAdminDeckFloor")&&
+                Calls(moveRetry,"BoatTeleport","TryAdminDeckFloor"),
+                "source and postfixed arrival preserve exact native support; corrective placement still requires strict fresh candidate");
+            var moveFrame=M(client,"MoveKnownHull");
+            Check(Calls(moveFrame,"CoopSessionContext","IsServerBoatFenced")&&Calls(moveFrame,"CoopSessionContext","SimulatesBoat")&&
+                Calls(moveFrame,"CoopSessionContext","DrivesRemoteBoat")&&Calls(moveFrame,"BoatTeleport","TryAdminDeckFrame"),
+                "combined movement requires an unfenced active native simulator or remote driver, not generation alone");
+            var itemSync=types.Single(t=>t.Name=="ItemSync");var boundChart=M(itemSync,"TryObserveAdminBoundChart");
+            Check(Calls(boundChart,"DeckChartWire","Native")&&Calls(boundChart,"ItemSync","TryObserveRetainedEmbeddedWall")&&
+                Calls(boundChart,"ItemSync","CanPublishRestoredWallPose")&&Calls(boundChart,"ClientItemLedger","TryGet")&&
+                Calls(boundChart,"ItemRigidbody","GetBody")&&Calls(boundChart,"SaveablePrefab","PrepareSaveData")&&
+                boundChart.Body.Instructions.Any(i=>i.Operand is TypeReference r&&r.Name=="ShipItemFoldable")&&
+                !Calls(boundChart,"ItemSync","SetPuppet")&&!Calls(boundChart,"Transform","SetPositionAndRotation"),
+                "bound chart cut requires native exact canonical static witness, never fake dynamic pose or puppet");
+            Check(Calls(M(client,"MoveSourceProved"),"ItemSync","AdminMoveBoundChartsStillCurrent")&&
+                Calls(M(client,"HoldMoveProducer"),"ItemSync","CaptureAdminMoveBoundCharts")&&
+                Calls(M(itemSync,"AdminMoveBoundChartsStillCurrent"),"ItemSync","TryObserveAdminBoundChart")&&
+                Calls(M(itemSync,"ReleaseAdminMoveDeckItems"),"ItemSync","ApplyHandoverDeckItems")&&
+                !M(itemSync,"ReleaseAdminMoveDeckItems").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="_items"),
+                "bound chart proof repeated on fixed frame, only explicitly held dynamic cargo released");
+            var moveHold=M(client,"HoldMoveProducer");
+            var finalAt=moveHold.Body.Instructions.ToList().FindIndex(i=>i.Operand is FieldReference f&&f.Name=="_moveFinal"&&i.OpCode.Code==Mono.Cecil.Cil.Code.Stfld);
+            var applyAt=moveHold.Body.Instructions.ToList().FindIndex(i=>i.Operand is MethodReference r&&r.Name=="ApplyHandoverDeckItems");
+            Check(finalAt>=0&&applyAt>finalAt,"source cargo facts captured before any partial native puppet apply");
+            var releaseDeck=M(itemSync,"ReleaseAdminMoveDeckItems");
+            var applyDeck=M(itemSync,"ApplyHandoverDeckItems");
+            var releaseCallers=client.Methods.Concat(client.NestedTypes.SelectMany(t=>t.Methods))
+                .Where(m=>m.HasBody&&Calls(m,"ItemSync","ReleaseAdminMoveDeckItems")).ToArray();
+            Check(applyDeck.ReturnType.MetadataType==MetadataType.Boolean&&applyDeck.Parameters.Any(p=>p.IsOut&&p.ParameterType.FullName=="System.String&")&&
+                releaseDeck.ReturnType.MetadataType==MetadataType.Boolean&&releaseDeck.Parameters.Any(p=>p.IsOut&&p.ParameterType.FullName=="System.String&")&&
+                releaseCallers.Length==1&&releaseCallers[0].Body.Instructions.Any(i=>i.OpCode.Code==Mono.Cecil.Cil.Code.Throw)&&
+                Calls(M(client,"ReceiveAdminPlayerMove"),"DedicatedClientSession","MoveUncertain"),
+                "combined move observes current native deck hold/release results and refuses uncertain restoration");
+            Check(Calls(M(anchor,"TrySettleMovedShore"),"CharacterController","Move")&&Calls(M(anchor,"TrySettleMovedShore"),"AdminBodyShoreAnchor","TrySurface")&&
+                Calls(M(client,"MoveArrivalProved"),"AdminBodyShoreAnchor","MovedShoreStillGrounded"),"actual bounded native shore grounding and later fixed proof");
+            var bubbleClient=types.Single(t=>t.Name=="BubbleClientController");
+            Check(Calls(M(bubbleClient,"SendFarBoatStatesNow"),"DedicatedClientSession","PlayerMoveHoldsBoat")&&
+                Calls(M(bubbleClient,"CaptureCheckpoint"),"DedicatedClientSession","PlayerMoveHoldsBoat"),"held selected hull alone is skipped by far pose and periodic checkpoint capture");
             var deckTick=M(client,"TickAdminDeckTeleport");
             Check(Calls(deckTick,"SampleHeightHelper","Sample")&&Calls(deckTick,"AdminDeckGeometryPolicy","DryBySample")&&
                 Calls(deckTick,"DedicatedClientSession","ProvesNativeDeckWithoutSample")&&Calls(deckTick,"BoatTeleport","AdminDeckWaterPoint"),

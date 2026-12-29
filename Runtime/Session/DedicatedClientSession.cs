@@ -452,10 +452,12 @@ namespace SailwindCoop.Runtime
                 SendWorkbenchEnvelope(AdminBodyFlightWire.PeerHello())) _bodyPresentationTicket=JoinTicket;
             TickAdminWeather();
             TickAdminSupport();
+            TickAdminPlayerMove();
             TickAdminDirectTeleport();
             TickAdminDeckTeleport();
             if(ticket!=JoinTicket||!IsActive)return;
             TickItemTemplates();
+            TickGiveVesselWitness();
             TickSteamInvite();
             TickNativeRescue();
             TickHandTransfer();
@@ -1103,6 +1105,11 @@ namespace SailwindCoop.Runtime
                     !IsModWorldOperationReceiptLane(channelNumber, deliveryMethod)) return;
                 if (msg is OperationReceiptMsg opReceipt && opReceipt.ClientRequestGuid != Guid.Empty)
                     Telemetry.CompleteOperation(opReceipt.ClientRequestGuid, opReceipt.Status);
+                if(msg is WorldAdminEnvelopeMsg move&&AdminPlayerMoveControl.IsSubtype(move.SubType)){
+                    if(IsServerPeer(peer)&&reader.EndOfData&&channelNumber==PeerExt.InteractiveChannel&&deliveryMethod==DeliveryMethod.ReliableOrdered&&SupportsAdminWorkbenchV1&&HasPublishedWorldSession)
+                        ReceiveAdminPlayerMove(move);
+                    return;
+                }
                 if(msg is WorldAdminEnvelopeMsg deck&&AdminDeckTeleportWire.IsSubtype(deck.SubType)){
                     if(deck.SubType!=AdminDeckTeleportWire.AckSubtype&&deck.SubType!=AdminDeckTeleportWire.DrainSubtype&&IsServerPeer(peer)&&reader.EndOfData&&
                         channelNumber==PeerExt.InteractiveChannel&&deliveryMethod==DeliveryMethod.ReliableOrdered&&SupportsAdminWorkbenchV1&&HasPublishedWorldSession)
@@ -1147,7 +1154,9 @@ namespace SailwindCoop.Runtime
                     if (workbench.SubType == AdminWorkbenchWire.ReplySubtype && reader.EndOfData &&
                         channelNumber == PeerExt.InteractiveChannel && deliveryMethod == DeliveryMethod.ReliableOrdered &&
                         SupportsAdminWorkbenchV1 && HasPublishedWorldSession)
-                        AdminWorkbench.Receive(workbench);
+                    {
+                        if(!ReceiveGiveVesselWitness(workbench)) AdminWorkbench.Receive(workbench);
+                    }
                     return; // Separate typed lane, not the legacy F8 reply history or replay buffers.
                 }
                 if (msg is WorldAdminEnvelopeMsg weather && weather.SubType == AdminWeatherWire.DirectiveSubtype)

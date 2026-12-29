@@ -173,6 +173,7 @@ internal static partial class Program
             WithVanillaSaveTypes((plugin, save) => VerifyPortableOwnerCopy(plugin, save, dir)));
         Test("F8 admin reply history and native Dedicated menus", TestDedicatedAdminMenuParity);
         Test("Admin window native entry and isolated rendering", TestAdminWindowSurface);
+        Test("Admin player card quick actions use negotiated target operations", TestAdminPlayerCardUI);
         Test("Admin roster preview native pagination", TestAdminRosterPreviewNativePaging);
         Test("Admin workbench client lifecycle and lost ACK", TestAdminWorkbenchClientLifecycle);
         Test("Admin free flight rejected Apply rollback", TestAdminFreeFlightRejectedApply);
@@ -260,6 +261,21 @@ internal static partial class Program
             Assert(!Proof(false,true,true,true,.2f,.02f)&&!Proof(false,true,true,true,.01f,-.2f)&&
                 !Proof(false,true,true,true,float.NaN,.02f)&&!Proof(false,true,true,true,.01f,float.PositiveInfinity),
                 "another plane, candidate below target's support or invalid geometry refused");
+        });
+        Test("Admin moved rider preserves actual native grounded support instead of fresh landing search",()=>{
+            // Actual c810 QA guest D native controller root .3305786,
+            // same walk hull floor -.448166, upward normal .998, grounded;
+            // fresh candidate search false despite unchanged native support.
+            const float gap=.3305786f-(-.448166f);
+            bool Observe(bool grounded=true,bool exactWalk=true,bool floor=true,float rootGap=gap,float max=2f,float up=.998f)=>
+                SailwindCoop.Sync.AdminDeckGeometryPolicy.ExistingRiderSupport(grounded,exactWalk,floor,rootGap,max,up);
+            bool Same(bool collider=true,float pointSq=.00001f,float gapChange=.001f,float normals=.999f)=>
+                SailwindCoop.Sync.AdminDeckGeometryPolicy.PreservedRiderSupport(collider,pointSq,gapChange,normals);
+            Assert(Observe()&&Same(),"measured existing grounded Dhow rider gap is native support, not a new corrected landing");
+            Assert(!Observe(grounded:false)&&!Observe(exactWalk:false)&&!Observe(floor:false)&&!Observe(rootGap:3f)&&
+                !Observe(rootGap:-.4f)&&!Observe(up:.3f)&&!Observe(rootGap:float.NaN),"airborne, wrong hull/frame, obstruction, deep or invalid floor cannot prove arrival");
+            Assert(!Same(collider:false)&&!Same(pointSq:.25f)&&!Same(gapChange:.4f)&&!Same(normals:.4f)&&
+                !Same(pointSq:float.NaN),"changed actual support collider, local floor, root clearance or normal refused");
         });
         Test("Admin direct teleport dry landing search reaches later safe candidate", TestAdminDirectLandingSearch);
         Test("Profile availability and save-transfer reset do not require a Classic transport", VerifyM2ProfileSaveRoute);

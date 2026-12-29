@@ -114,4 +114,44 @@ internal static partial class Program
             Do(Request(AdminWorkbenchPhase.Status),64_009).Code==AdminWorkbenchCode.Unknown && applied==6,
             "changed LAB mode cannot finalize; one effect per operation");
     }
+    private static void TestAdminV2LongNativeReceipt()
+    {
+        var registry=new AdminWorkbenchRegistry();int applied=0;
+        registry.AddWrite(AdminPlayerMoveWire.Action,false,
+            (s,r)=>new AdminWorkbenchPrepared(new AdminWorkbenchReply(AdminWorkbenchCode.Prepared)),
+            (s,r,o)=>{applied++;return new AdminWorkbenchReply(AdminWorkbenchCode.Pending);},
+            waitForNativeAck:true,receiptOnly:true,nativeAckLifetimeMs:90_000);
+        var c=new AdminWorkbenchController(registry);
+        var actor=new WorldClientSession{PlayerId=Guid.NewGuid(),IdentityPubKeyHex=new string('a',64),SessionId=1};
+        var grant=c.Handle(actor,AdminWorkbenchRole.Operator,false,1,0,
+            new AdminWorkbenchRequest{RequestId=Guid.NewGuid(),Phase=AdminWorkbenchPhase.Discover});
+        Guid operation=Guid.Empty;
+        AdminWorkbenchRequest Request(AdminWorkbenchPhase phase,Guid preview=default)=>
+            new AdminWorkbenchRequest{RequestId=Guid.NewGuid(),Phase=phase,ActionId=AdminPlayerMoveWire.Action,
+                RunId=grant.RunId,OperationId=operation,PreviewId=preview};
+        AdminWorkbenchReply Do(AdminWorkbenchRequest r,long now)=>c.Handle(actor,AdminWorkbenchRole.Operator,false,1,now,r);
+        AdminWorkbenchRequest Begin(long now)
+        {
+            operation=AdminWorkbenchWire.NewOperationId(grant.RunId);var preview=Do(Request(AdminWorkbenchPhase.Prepare),now);
+            Assert(preview.Code==AdminWorkbenchCode.Prepared,"exact move preview");
+            var apply=Request(AdminWorkbenchPhase.Apply,preview.PreviewId);
+            Assert(Do(apply,now+1).Code==AdminWorkbenchCode.Pending,"exact move remains pending");
+            return apply;
+        }
+        var original=Begin(1);
+        Assert(Do(Request(AdminWorkbenchPhase.Status),31_000).Code==AdminWorkbenchCode.Pending,
+            "combined move stays pending beyond ordinary 30s native deadline");
+        Assert(c.TryResolvePending(grant.RunId,operation,actor,AdminPlayerMoveWire.Action,89_000,
+            AdminWorkbenchRole.Operator,false,1,new AdminWorkbenchReply(AdminWorkbenchCode.Applied,"Native arrival proved")),
+            "same exact move actor may confirm the bounded longer native arrival");
+        Assert(Do(Request(AdminWorkbenchPhase.Status),89_001).Code==AdminWorkbenchCode.Applied&&
+            Do(original,89_002).Code==AdminWorkbenchCode.Applied&&applied==1,
+            "late native ACK finalizes exact receipt without repeated relocation");
+        var expired=Begin(100_000);
+        Assert(Do(Request(AdminWorkbenchPhase.Status),190_001).Code==AdminWorkbenchCode.Unknown&&
+            !c.TryResolvePending(grant.RunId,operation,actor,AdminPlayerMoveWire.Action,190_002,
+                AdminWorkbenchRole.Operator,false,1,new AdminWorkbenchReply(AdminWorkbenchCode.Applied))&&
+            Do(expired,190_003).Code==AdminWorkbenchCode.Unknown&&applied==2,
+            "bounded move receipt expires at 90s, never replays or accepts a later ACK");
+    }
 }

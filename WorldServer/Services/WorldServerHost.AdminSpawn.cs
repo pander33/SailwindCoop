@@ -227,6 +227,11 @@ namespace SailwindCoop.WorldServer
             foreach(uint id in ids)
             {
                 var item=Database.Items[id];
+                // This is a signed server restore snapshot, NOT a leader's
+                // live item pose. ItemSync queues it as an ItemRecord, then
+                // bootstrap reconciliation converts the canonical saveable
+                // BODY-local pose into the actual native hull frame once.
+                // Keep BuildDirectItemSpawnMsg's saved position/rotation intact.
                 var spawn=BuildDirectItemSpawnMsg(item,vessel);
                 spawn.Given=true;
                 spawn.Tick=Database.ServerTick;

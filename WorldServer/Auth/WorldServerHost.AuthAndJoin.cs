@@ -1342,6 +1342,9 @@ namespace SailwindCoop.WorldServer
             session.SupportsWorldContentScrollPresentation = session.OfferedWorldContentScrollPresentation &&
                 (flags & (uint)HelloExtServerFlags.WorldContent) != 0 && hello.RequestsWorldContentScrollPresentation;
             session.SupportsAdminWorkbenchV1 = hello.AdminWorkbenchV1;
+            // Match the exact admitted game version; neither Hello nor the hull witness attests the loaded scene.
+            session.AdminGiveNativeBuild107 = string.Equals(hello.GameBuild,"1.0.7",StringComparison.Ordinal);
+            session.AdminGiveHullMask = 0;
             session.SupportsAdminQuarantine = session.OfferedAdminQuarantine && hello.AdminWorkbenchV1 && hello.AdminQuarantineV1;
             session.SupportsBubbleModProducers = (hello.CoreFeatures & HelloExtClientFeatures.BubbleModProducers) != 0;
             if (session.SupportsBubbleModProducers) flags |= (uint)HelloExtServerFlags.BubbleModProducers;
@@ -1805,7 +1808,7 @@ namespace SailwindCoop.WorldServer
             if (!ContinueEmbeddedReadyJoin(session)) return;
             if (_embeddedGuestAdmission == null ||
                 !_embeddedGuestAdmission.TryGetPublishedOwnerForGuest(session, out var owner) ||
-                owner.AdminDeckTravelFence || owner.PendingTeleportVesselId != Guid.Empty || owner.PendingTeleportGuardUntilMs > logicNowMs ||
+                owner.AdminDeckTravelFence || owner.AdminPlayerMoveToken!=Guid.Empty || owner.AdminPlayerMoveLanding || owner.PendingTeleportVesselId != Guid.Empty || owner.PendingTeleportGuardUntilMs > logicNowMs ||
                 !Database.Players.TryGetValue(owner.PlayerId, out var ownerProfile) ||
                 (owner.AboardBoatIndex != ownerProfile.SupportBoatIndex&&!FreeBodySupportHeld(owner)))
             {

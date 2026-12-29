@@ -14,11 +14,12 @@ namespace SailwindCoop.WorldServer
         internal string Fingerprint;
         internal AdminNativeVesselSpawn Request;
         internal VesselSpawnPlan Plan;
+        internal bool IsGift;
     }
 
     public sealed partial class WorldServerHost
     {
-        private bool TryRosterSpawnPlan(AdminNativeVesselSpawn d,out VesselSpawnPlan plan,out string error)
+        private bool TryRosterSpawnPlan(AdminNativeVesselSpawn d,out VesselSpawnPlan plan,out string error,bool gift=false)
         {
             plan=default;error="";
             if(RequiresStorageRecovery || IsDraining)
@@ -28,8 +29,13 @@ namespace SailwindCoop.WorldServer
             // The requester attests the exact live registry scene and observed stock module; the
             // server independently allows only canonical native sale/starter definitions.
             // No modded hull is admitted by number, name, or a world catalog override.
-            if(d.GameBuild!="1.0.7" || !string.Equals(d.AssemblyHash,SailwindBuildProfile.Assembly107,StringComparison.OrdinalIgnoreCase) ||
-                d.TemplateSceneIndex!=d.PrefabIndex || !AdminNativeVesselSpawnWire.NativeHullIds.Contains(d.PrefabIndex) ||
+            if(gift)
+            {
+                error=GiftHullBlocker(d.PrefabIndex);
+                if(error.Length!=0)return false;
+            }
+            if(!gift&&(d.GameBuild!="1.0.7" || !string.Equals(d.AssemblyHash,SailwindBuildProfile.Assembly107,StringComparison.OrdinalIgnoreCase) ||
+                d.TemplateSceneIndex!=d.PrefabIndex) || !AdminNativeVesselSpawnWire.NativeHullIds.Contains(d.PrefabIndex) ||
                 !VesselCatalogService.Default.TryGetVessel(d.PrefabIndex,out var stock) ||
                 !VesselCatalog.TryGetVessel(d.PrefabIndex,out var live) || !stock.Equals(live) ||
                 !VesselCatalog.CanBuyShipSceneIndex((ushort)d.PrefabIndex))
@@ -37,7 +43,7 @@ namespace SailwindCoop.WorldServer
             if(d.OwnerId==Guid.Empty || d.CrewId==Guid.Empty || !Database.Players.TryGetValue(d.OwnerId,out var owner) ||
                 owner.CrewId!=d.CrewId || !Database.Crews.TryGetValue(d.CrewId,out var crew) || !crew.MemberPlayerIds.Contains(d.OwnerId))
             {error="owner/crew not found or changed";return false;}
-            if(!Ports.HasSurveyedAnchorage(d.PortIndex) ||
+            if((gift&&!Ports.TryGetPort(d.PortIndex,out _))||!Ports.HasSurveyedAnchorage(d.PortIndex) ||
                 !VesselSpawnService.TryFindSurveyedAnchoragePose(Database,d.PortIndex,
                     stock.AnchorageClearanceMeters,out Vector3 pos,out Quaternion rot,portCatalog:Ports,vesselCatalog:VesselCatalog) ||
                 !IsFinite(pos) || !IsFinite(rot) || pos==Vector3.zero)
@@ -81,13 +87,13 @@ namespace SailwindCoop.WorldServer
             string prior=EconomyEngine.FindAdminReceipt(Database,p.Operation.ToString("N"));
             if(prior!=null)return prior.StartsWith("spawn/"+p.Fingerprint+"/",StringComparison.Ordinal)?
                 new AdminRosterResult{Applied=true,Message=SpawnReceiptMessage(prior)}:Fail("operation conflict");
-            if(!TryRosterSpawnPlan(p.Request,out var current,out string error) || !SameRosterPlan(current,p.Plan))
+            if(!TryRosterSpawnPlan(p.Request,out var current,out string error,p.IsGift) || !SameRosterPlan(current,p.Plan))
                 return Fail(error.Length==0?"anchorage changed":error);
             // Extensibility hooks can deny the operation, but cannot move the confirmed
             // admin spawn to a location not included in its preview.
             if(!Economy.TryRunVesselSpawnPlanningHook(ref current,p.Request.PrefabIndex,false,out _) ||
                 !SameRosterPlan(current,p.Plan) ||
-                !TryRosterSpawnPlan(p.Request,out var afterHook,out error) || !SameRosterPlan(afterHook,p.Plan))
+                !TryRosterSpawnPlan(p.Request,out var afterHook,out error,p.IsGift) || !SameRosterPlan(afterHook,p.Plan))
                 return Fail("spawn plan changed or denied");
             string receipt; VesselRecord vessel;
             lock(Economy.TxSyncRoot)
@@ -95,7 +101,7 @@ namespace SailwindCoop.WorldServer
                 // Ensure owner/crew graph and the exact pre-spawn state survive a crash before
                 // the new WAL record is replayed. A failed baseline never creates a vessel.
                 if(WriteAndPruneCheckpoint(adminBaseline:true)==null)return Fail("checkpoint failed");
-                if(!TryRosterSpawnPlan(p.Request,out var beforeCommit,out error) || !SameRosterPlan(beforeCommit,p.Plan))
+                if(!TryRosterSpawnPlan(p.Request,out var beforeCommit,out error,p.IsGift) || !SameRosterPlan(beforeCommit,p.Plan))
                     return Fail("spawn dependencies changed");
                 Checkpoints.FenceOptionalFeature(Database,DurableWorldFeatures.AdminWorkbenchV1);
                 if(!Wal.CanWriteDurableFeature(DurableWorldFeatures.AdminWorkbenchV1))return Fail("durable admin feature unavailable");
@@ -123,6 +129,7 @@ namespace SailwindCoop.WorldServer
 
         private void RegisterNativeRosterSpawn(AdminWorkbenchRegistry registry)
         {
+            RegisterGiftVessel(registry);
             registry.AddWrite("vessels.spawn",true,(s,r)=>
             {
                 try

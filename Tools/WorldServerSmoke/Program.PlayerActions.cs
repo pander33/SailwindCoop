@@ -184,12 +184,162 @@ internal static partial class Program
         Assert(Applied(PanelCall(host, "apply", "wallet", offline.PlayerId, Money(2, 40), NewOp(), (string)preview["fingerprint"])), "applied");
         Assert(crew.Treasury[2] == 50 && offline.Currencies[2] == 7, "only the treasury changes");
         Assert(transport.Sent.Any(s => s.SessionId == 92 && s.Msg is WalletStateMsg w && w.Shared && w.Currency[2] == 50), "the online crewmate sees the new balance");
+        Assert(transport.Sent.Any(s=>s.SessionId==92&&s.Msg is CrewRosterStateMsg roster&&roster.Treasury[2]==50),
+            "ordinary crew UI sees the updated treasury even if the selected recipient was offline");
 
         // Leaving the shared treasury between preview and confirmation is another wallet.
         preview = PanelCall(host, "preview", "wallet", offline.PlayerId, Money(2, 1));
         crew.UseSharedTreasury = false; offline.Currencies[2] = 50;
         Assert(ErrorOf(PanelCall(host, "apply", "wallet", offline.PlayerId, Money(2, 1), NewOp(), (string)preview["fingerprint"])) == "conflict" &&
             offline.Currencies[2] == 50, "the wallet kind is part of the confirmation");
+    }
+
+    private static void TestPlayerWalletReceiptCapacity(string tempRoot)
+    {
+        string world=NewPlayableWorld(tempRoot,"wallet-receipt-capacity");
+        using var host=M5OrdinaryStartup(world).Open(new NullTransport());
+        var db=host.Database;
+        var player=AddShorePlayer(host,"Selected player",EconomyEngine.MerchantAnchor(0));
+        var crew=new CrewRecord{CrewId=Guid.NewGuid(),Name="Shared crew",IsExplicitTeam=true,UseSharedTreasury=true,LeaderPlayerId=player.PlayerId};
+        crew.MemberPlayerIds.Add(player.PlayerId);db.Crews.Add(crew.CrewId,crew);player.CrewId=crew.CrewId;crew.Treasury[1]=100;
+        int filled=0;
+        while(CheckpointWriter.HasSidecarRoom(db,2))db.Sidecars.Add("receipt-capacity-"+filled++,Array.Empty<byte>());
+        Assert(!db.Sidecars.ContainsKey(EconomyEngine.AdminReceiptHistoryKey)&&CheckpointWriter.HasSidecarRoom(db,1)&&
+            !CheckpointWriter.HasSidecarRoom(db,2),"one exact receipt sidecar slot remains");
+        var target=Money(1,7);var preview=PanelCall(host,"preview","wallet",player.PlayerId,target);
+        Assert(IsClear(preview)&&SimpleJson.GetBool(preview,"shared",false),"shared wallet has a valid preview");
+        db.Sidecars.Add("receipt-last-slot-fixture",Array.Empty<byte>());
+        ulong before=db.LastOperationId;
+        string op=NewOp(),fingerprint=(string)preview["fingerprint"];
+        Row Apply()=>PanelCall(host,"apply","wallet",player.PlayerId,target,op,fingerprint);
+        Assert(!Applied(Apply())&&crew.Treasury[1]==100&&db.LastOperationId==before&&
+            !db.Sidecars.ContainsKey(EconomyEngine.AdminReceiptHistoryKey)&&CheckpointWriter.HasSidecarRoom(db,0),
+            "an intervening sidecar reservation refuses a new money mutation before committing WAL");
+        Assert(host.WriteEmbeddedCheckpoint()!=null,"full but valid world can still checkpoint");
+        Assert(db.Sidecars.Remove("receipt-last-slot-fixture"),"release only the fixture slot");
+        preview=PanelCall(host,"preview","wallet",player.PlayerId,target);fingerprint=(string)preview["fingerprint"];
+        Assert(Applied(Apply())&&crew.Treasury[1]==107&&db.Sidecars.ContainsKey(EconomyEngine.AdminReceiptHistoryKey),
+            "new receipt uses its one available slot");
+        before=db.LastOperationId;
+        Assert(!CheckpointWriter.HasSidecarRoom(db,1)&&Applied(Apply())&&crew.Treasury[1]==107&&db.LastOperationId==before,
+            "known receipt answers repeat even when no extra sidecars fit");
+        Assert(host.Economy.CommitAdminWallet(op,fingerprint,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),player.PlayerId,1,7,out _)&&
+            crew.Treasury[1]==107&&db.LastOperationId==before,"direct reducer entry resolves prior receipt before attempting a new WAL mutation");
+        Assert(host.WriteEmbeddedCheckpoint()!=null,"receipt in reserved slot leaves save valid");
+    }
+
+    private static void TestPlayerWalletDowngradeFence(string root)
+    {
+        const DurableWorldFeatures feature=DurableWorldFeatures.AdminWalletV1;
+        var plain=DedicatedWorldProfile.RequiredFeatures;
+        var all=plain|DurableWorldLayout.Promotable|DurableWorldFeatures.AdminLabV1;
+        var stamp=DurableWorldLayout.Encode(all);
+        Assert(DurableWorldLayout.Decode(stamp)==all&&stamp.Length<=DurableWorldLayout.MaxMarkerBytes,"all wallet/admin/LAB features fit marker cap");
+        // Another concurrent implementation reserves bit 22 for group vessel movement.
+        // On integration exercise that exact full marker too, without depending on its branch.
+        if(Enum.IsDefined(typeof(DurableWorldFeatures),(DurableWorldFeatures)(1u<<22)))
+            Assert((all&(DurableWorldFeatures)(1u<<22))!=0&&stamp.Length<=256,"wallet and move fit together");
+
+        string world=NewPlayableWorld(root,"wallet-legacy64-to-fenced66");
+        Guid playerId;string legacyOp=NewOp(),legacyFingerprint;ulong oldCut;
+        using(var host=M5OrdinaryStartup(world).Open(new NullTransport()))
+        {
+            var player=AddShorePlayer(host,"Wallet recipient",EconomyEngine.MerchantAnchor(0));
+            playerId=player.PlayerId;player.Currencies[1]=100;
+            Assert(host.WriteEmbeddedCheckpoint()!=null,"legacy checkpoint before money mutation");
+            oldCut=host.Database.LastOperationId;
+            var oldPreview=PanelCall(host,"preview","wallet",playerId,Money(1,7));
+            legacyFingerprint=(string)oldPreview["fingerprint"];
+            long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            using var stream=new MemoryStream();
+            using(var w=new BinaryWriter(stream,System.Text.Encoding.UTF8,true))
+            {
+                // Exact released CrewMutation tag 11 / wallet subtype 64.
+                w.Write((byte)11);w.Write((byte)64);w.Write(legacyOp);w.Write(legacyFingerprint);w.Write(now);
+                w.Write(playerId.ToByteArray());w.Write(Guid.Empty.ToByteArray());w.Write(1);w.Write(7);
+            }
+            var legacyRecord=new WalRecord{OperationId=oldCut+1,OpKind=(ushort)WalOpKind.CrewMutation,PlayerId=playerId,UtcMs=now,Facts=stream.ToArray()};
+            Assert(WalJournal.RequiredFeatureFor(legacyRecord)==DurableWorldFeatures.None,"released unmarked64 remains readable");
+            host.Wal.Append(legacyRecord);
+            host.SimulateCrashDispose();
+        }
+        ulong newCut;string newOp=NewOp();
+        using(var host=M5OrdinaryStartup(world).Open(new NullTransport()))
+        {
+            var db=host.Database;var player=db.Players[playerId];
+            Assert(player.Currencies[1]==107&&DiskMarker(world)==plain&&
+                EconomyEngine.FindAdminReceipt(db,legacyOp)==legacyFingerprint,
+                "old unmarked wallet WAL replay and receipt survive without a retroactive marker");
+            Assert(host.WriteEmbeddedCheckpoint()!=null,"checkpoint to isolate a fenced66 crash-cut");
+            newCut=db.LastOperationId;
+            var intended=Money(1,9);var preview=PanelCall(host,"preview","wallet",playerId,intended);
+            Row Apply()=>PanelCall(host,"apply","wallet",playerId,intended,newOp,(string)preview["fingerprint"]);
+            var callback=host.Economy.FenceAdminWallet;
+            host.Economy.FenceAdminWallet=_=>throw new IOException("injected marker publication failure");
+            Assert(!Applied(Apply())&&player.Currencies[1]==107&&db.LastOperationId==newCut&&
+                host.Wal.LastOperationId==newCut&&DiskMarker(world)==plain&&
+                db.RequiredDurableFeatures==plain&&EconomyEngine.FindAdminReceipt(db,newOp)==null,
+                "failed marker write leaves money, WAL, marker and receipts untouched");
+            // If marker publication already survived, never remove it to fake a rollback.
+            host.Economy.FenceAdminWallet=state=>{callback(state);throw new IOException("after irreversible marker cut");};
+            Assert(!Applied(Apply())&&player.Currencies[1]==107&&db.LastOperationId==newCut&&
+                host.Wal.LastOperationId==newCut&&DiskMarker(world)==(plain|feature)&&
+                db.RequiredDurableFeatures==(plain|feature)&&EconomyEngine.FindAdminReceipt(db,newOp)==null,
+                "marker-only cut is legitimate but no wallet operation committed");
+            host.Economy.FenceAdminWallet=callback;
+            bool markerBeforeFrame=false;
+            host.Wal.AfterFrameFlushForTest=()=>markerBeforeFrame=(DiskMarker(world)&feature)!=0;
+            Assert(Applied(Apply())&&markerBeforeFrame&&player.Currencies[1]==116,
+                "new wallet delta is applied only once the real physical marker precedes its journal frame");
+            host.Wal.AfterFrameFlushForTest=null;
+            host.SimulateCrashDispose();
+        }
+        WalJournal.ScanReadOnly(world,newCut,out var records);
+        var walletRecords=records.Where(r=>r.Facts.Length>=2&&r.Facts[0]==11&&r.Facts[1]==66).ToArray();
+        Assert(walletRecords.Length==1&&WalJournal.RequiredFeatureFor(walletRecords[0])==feature&&
+            records.All(r=>r.Facts.Length<2||r.Facts[0]!=11||r.Facts[1]!=64),
+            "new wallet uses explicit fenced subtype66: "+string.Join(",",records.Select(r=>r.OperationId+"/"+r.OpKind+"/"+string.Join(".",r.Facts.Take(2)))));
+
+        string old=Environment.GetEnvironmentVariable("SAILWIND_WALLET_BASELINE_DLL");
+        void RefuseOldReader()
+        {
+            if(string.IsNullOrEmpty(old))return;
+            foreach(string[] command in new[]{SmokeBoot(world),new[]{"--inspect-world-json",world,"--no-pause"}})
+            {
+                var before=M4FileSnapshot(world);
+                Assert(RunOldServer(old,out string output,command)!=0,"previous binary must refuse protected wallet state: "+output);
+                Assert(string.IsNullOrEmpty(ChangedFiles(world,before)),"previous binary cannot change protected wallet files");
+            }
+        }
+        if(!string.IsNullOrEmpty(old))
+        {
+            string control=NewPlayableWorld(root,"wallet-old-reader-control");
+            Assert(RunOldServer(old,out string output,SmokeBoot(control))==0,"old reader opens exact ordinary layout: "+output);
+            RefuseOldReader();
+        }
+        else Console.WriteLine("SKIP actual old wallet reader binary: SAILWIND_WALLET_BASELINE_DLL is not set");
+        using(var host=M5OrdinaryStartup(world).Open(new NullTransport()))
+        {
+            Assert(host.Database.Players[playerId].Currencies[1]==116&&host.Database.RequiredDurableFeatures==(plain|feature)&&
+                EconomyEngine.FindAdminReceipt(host.Database,newOp)!=null,"fenced wallet crash replay restores exact money and result");
+            Assert(host.WriteEmbeddedCheckpoint()!=null,"new checkpoint retains fenced feature");
+            host.SimulateCrashDispose();
+        }
+        RefuseOldReader();
+
+        string unmarked=NewPlayableWorld(root,"wallet-unmarked-new-record");
+        CheckpointWriter.TryLoadLatestValidReadOnly(unmarked,out _,out _,out var cut);
+        using(var wal=new WalJournal(unmarked))
+        {
+            wal.OpenAndScan(cut.LastOperationId,out _);
+            wal.BindDurableCommandGate(()=>true,()=>plain|feature);
+            wal.Append(new WalRecord{OpKind=(ushort)WalOpKind.CrewMutation,Facts=new byte[]{11,66},UtcMs=1});
+        }
+        var snapshot=M4FileSnapshot(Path.Combine(unmarked,"operations"));
+        AssertLayoutRefused(()=>{using var host=M5OrdinaryStartup(unmarked).Open(new NullTransport());});
+        AssertLayoutRefused(()=>WalJournal.ScanReadOnly(unmarked,0,out _));
+        AssertLayoutRefused(()=>WalJournal.ScanReadOnlyForTransfer(unmarked,cut.LastOperationId));
+        Assert(M4SameFiles(Path.Combine(unmarked,"operations"),snapshot),"all readers preserve a WAL lacking its exact marker");
     }
 
     private static void TestPlayerWalletRestart(string tempRoot)
@@ -421,15 +571,19 @@ internal static partial class Program
         var at = new Vector3(3, 1.5f, -2);
         float Flat(Vector3 a, Vector3 b) => new Vector3(a.x - b.x, 0, a.z - b.z).magnitude;
         bool Apart(Vector3[] all) => all.Select((p, i) => all.Take(i).All(q => (p - q).magnitude >= 0.8f)).All(ok => ok);
-        var deck = AdminSpawnLayout.Find(at, true, 10, 0.4f, _ => false);
-        Assert(deck.Length == 10 && deck.All(p => Flat(p, at) < 1f && p.y > at.y) && Apart(deck), "ten items stay beside the player on a small deck");
-        var first = AdminSpawnLayout.Find(at, true, 4, 0.4f, _ => false);
-        var second = AdminSpawnLayout.Find(at, true, 4, 0.4f, p => first.Any(q => (p - q).magnitude < 0.8f));
-        Assert(second.Length == 4 && Apart(first.Concat(second).ToArray()) && second.All(p => Flat(p, at) < 1f), "a second grant finds other places");
-        Assert(AdminSpawnLayout.Find(at, true, 9, 0.4f, p => first.Contains(p)) == null && AdminSpawnLayout.Find(at, false, 1, 0.4f, _ => true) == null, "no room gives no places");
-        Assert(Flat(AdminSpawnLayout.Find(at, true, 1, 5f, _ => false)[0], at) < 1f, "one large item does not land outside the deck");
-        var beds = AdminSpawnLayout.Find(at, true, 4, 2.06f, _ => false);
-        Assert(beds != null && beds.Length == 4 && beds.All(p => Flat(p, at) < 1f && p.y > at.y) && Apart(beds), "medium furniture stays inboard on a small deck");
+        var deck = AdminSpawnLayout.Find(at,true,3,0.4f,_=>false);
+        Assert(deck.Length==3&&deck.All(p=>Flat(p,at)==0&&p.y>at.y&&p.y<=at.y+2.301f)&&Apart(deck),
+            "deck gift candidates only use the accepted support column and low height envelope");
+        var first=AdminSpawnLayout.Find(at,true,1,0.4f,_=>false);
+        var second=AdminSpawnLayout.Find(at,true,2,0.4f,p=>first.Any(q=>(p-q).magnitude<0.8f));
+        Assert(second.Length==2&&Apart(first.Concat(second).ToArray())&&second.All(p=>Flat(p,at)==0),"second gift uses only remaining supported column slots");
+        Assert(AdminSpawnLayout.Find(at,true,4,0.4f,_=>false)==null&&
+            AdminSpawnLayout.Find(at,true,1,0.4f,p=>deck.Any(q=>(p-q).magnitude<0.8f))==null&&
+            AdminSpawnLayout.Find(at,false,1,0.4f,_=>true)==null,
+            "refuse insufficient deck room instead of an off-hull corner or high stack");
+        Assert(Flat(AdminSpawnLayout.Find(at,true,1,5f,_=>false)[0],at)==0,"a single large item uses the exact support column");
+        var beds=AdminSpawnLayout.Find(at,true,3,2.06f,_=>false);
+        Assert(beds!=null&&beds.Length==3&&beds.All(p=>Flat(p,at)==0&&p.y>at.y)&&Apart(beds),"medium furniture uses the same bounded deck column");
         var shore = AdminSpawnLayout.Find(at, false, 10, 2.5f, _ => false);
         Assert(shore.Length == 10 && Apart(shore) && shore.All(p => Flat(p, at) >= 1.2f), "ashore the items lie around the player");
         Assert(AdminSpawnLayout.Find(at, false, 10, 0.4f, _ => false).All(p => Flat(p, at) < 4f), "small items stay close ashore");
@@ -630,6 +784,60 @@ internal static partial class Program
             f.Session.AwaitingPanelLanding&&f.Session.PlayerPoseEpoch!=epoch,"a different explicit operation is allowed once landed");
     }
 
+    private static void TestPlayerGiftDeckWireFrame(string root)
+    {
+        using var f=new GrantFixture(root,"gift-wire-deck-frame");
+        // Captured grounded QAD pose on the actual Dhow10 in Unity QA c2d440ce,
+        // not an arbitrary point chosen for this assertion.
+        var hull=new Vector3(3.47623825f,0.7345581f,-0.864285469f);
+        var vessel=f.Board(hull);
+        Assert(WorldPortCatalog.ConvertHullLocalToBodyLocal(vessel.PrefabIndex,hull,Quaternion.identity,out var body,out _),
+            "surveyed native Dhow hull in body");
+        // This legacy transport fixture does not negotiate native food support;
+        // the qualified hammer uses the identical physical gift projection path.
+        var preview=f.Preview(HammerKey,1);
+        Assert(IsClear(preview)&&SimpleJson.GetString(preview,"place","")=="deck","actual supported deck gift: "+SimpleJson.SerializeObject(preview));
+        f.Transport.Sent.Clear();
+        var result=f.Apply(preview,NewOp(),HammerKey,1);
+        Assert(Applied(result),"gift commits one ID");
+        uint id=ItemIds(result).Single();
+        var item=f.Host.Database.Items[id];
+        var spawn=f.Transport.Sent.Where(s=>s.SessionId==f.Session.SessionId).Select(s=>s.Msg).OfType<SpawnObjectMsg>()
+            .Single(s=>unchecked((uint)s.InstanceId)==id&&s.Given);
+        Assert(item.Placement==ItemPlacementKind.VesselDeck&&item.VesselId==vessel.VesselId&&
+            WorldPortCatalog.ConvertBodyLocalToHullLocal(vessel.PrefabIndex,item.LocalPos,item.LocalRot,out _,out _),
+            "canonical item stays in saveable BODY-local frame");
+        Assert(spawn.Frame==CoordFrame.Boat&&spawn.BoatIndex==vessel.BoatIndex&&
+            spawn.IsBaselineItem&&spawn.IsSnapshot&&spawn.Kind==(byte)NetObjKind.Item&&spawn.AuthorRequester==0,
+            "Given is a direct server restore, not a live leader pose");
+        var packet=new LiteNetLib.Utils.NetDataReader(Protocol.Write(spawn).CopyData());
+        var decoded=(SpawnObjectMsg)Protocol.ReadBody((MsgType)packet.GetByte(),packet);
+        Assert(decoded!=null&&decoded.Given&&decoded.IsBaselineItem&&decoded.IsSnapshot,
+            "the actual protocol retains the direct restore shape");
+        // Exercise the production client mapper called by FlushRestoredItems,
+        // not an independently invented interpretation of CoordFrame.Boat.
+        var restored=SailwindCoop.Sync.DirectItemRestoreRecord.FromSnapshot(decoded,ItemPlacementKind.VesselDeck);
+        Assert(restored.ItemId==item.ItemId&&restored.PrefabIndex==item.PrefabIndex&&restored.ItemRevision==item.ItemRevision&&
+            (restored.LocalPos-item.LocalPos).sqrMagnitude<0.000001f&&restored.LocalRot.Equals(item.LocalRot),
+            "signed restore carries BODY position AND rotation into the record; HULL here would be converted twice");
+        // This is the surveyed native transform used by bootstrap reconciliation
+        // (RuntimeSmoke pins the actual client call path). The Dhow's saveable
+        // body is translated and yawed relative to the hull, so a confused lane
+        // cannot accidentally pass an identity-frame test.
+        Assert(WorldPortCatalog.ConvertBodyLocalToHullLocal(vessel.PrefabIndex,restored.LocalPos,restored.LocalRot,out var hullPos,out var hullRot)&&
+            (hullPos-restored.LocalPos).sqrMagnitude>1f&&Quaternion.Angle(hullRot,restored.LocalRot)>45f,
+            "native Dhow restoration really converts a nonidentity body transform");
+        Assert(WorldPortCatalog.ConvertHullLocalToBodyLocal(vessel.PrefabIndex,hullPos,hullRot,out var roundtrip,out var roundtripRot)&&
+            (roundtrip-item.LocalPos).sqrMagnitude<0.000001f&&Quaternion.Angle(roundtripRot,item.LocalRot)<0.05f,
+            "native hull still maps back to durable body position and rotation");
+        // The native ray survey on the same live Dhow confirmed this vertical
+        // column has a real walk/physical hit, whereas the old first corner
+        // (4.101,1.035,-1.489) misses both. Do not invent lateral floor geometry.
+        Assert(Math.Abs(hullPos.x-hull.x)<0.001f&&Math.Abs(hullPos.z-hull.z)<0.001f&&
+            Math.Abs(hullPos.y-hull.y-0.3f)<0.001f,
+            "first unoccupied gift restores into exact measured support column, not an unsurveyed horizontal corner");
+    }
+
     private static void TestPlayerGrantBlocked(string tempRoot)
     {
         using var f = new GrantFixture(tempRoot, "player-card-grant-blocked");
@@ -655,16 +863,21 @@ internal static partial class Program
         f.Player.HasCompletedInitialSpawn = true;
 
         var ashore = f.Preview(HammerKey);
-        var vessel = f.Board(new Vector3(12, 0, 0));
+        var testedHull=new Vector3(3.47623825f,0.7345581f,-0.864285469f);
+        var vessel = f.Board(testedHull);
         Assert(ErrorOf(f.Apply(ashore, NewOp(), HammerKey)) == "conflict", "the player boarded a boat after the preview");
-        var deck = f.Preview(HammerKey, 10);
+        int beforeDeck=db.Items.Count;
+        var tooManyPlaces=f.Preview(HammerKey,4);
+        Assert(Blocked(tooManyPlaces,"space")&&!Applied(f.Apply(tooManyPlaces,NewOp(),HammerKey,4))&&db.Items.Count==beforeDeck,
+            "a batch wider than the qualified support column is refused before allocation");
+        var deck = f.Preview(HammerKey, 1);
         Assert(IsClear(deck) && (string)deck["place"] == "deck", "on deck: " + string.Join(",", ((System.Collections.IEnumerable)deck["blocked"]).Cast<object>()));
-        var body = new Vector3(0, 1.55f, 12); // The same point in the frame of the boat's items; see TestAdminEditorDeckFrames.
-        var reply = f.Apply(deck, NewOp(), HammerKey, 10);
+        Assert(WorldPortCatalog.ConvertHullLocalToBodyLocal(vessel.PrefabIndex,testedHull,Quaternion.identity,out var body,out _),"actual support column body coordinates");
+        var reply = f.Apply(deck, NewOp(), HammerKey, 1);
         Assert(Applied(reply) && ItemIds(reply).All(id => db.Items[id] is ItemRecord item && item.Placement == ItemPlacementKind.VesselDeck && item.VesselId == vessel.VesselId &&
-            new Vector3(item.LocalPos.x - body.x, 0, item.LocalPos.z - body.z).magnitude < 1f), "items on deck stay within a metre");
-        Assert(Applied(f.Apply(f.Preview(HammerKey, 2), NewOp(), HammerKey, 2)), "two more places are free");
-        Assert(Blocked(f.Preview(HammerKey, 1), "space"), "a full place is reported");
+            new Vector3(item.LocalPos.x - body.x, 0, item.LocalPos.z - body.z).sqrMagnitude<0.000001f), "items on deck stay in the exact support column");
+        Assert(Applied(f.Apply(f.Preview(HammerKey, 2), NewOp(), HammerKey, 2)), "two more low column slots are free");
+        Assert(Blocked(f.Preview(HammerKey, 1), "space"), "a full support column is reported");
 
         f.Host.EnvironmentService.SetPaused(true);
         var paused = f.Preview(HammerKey);

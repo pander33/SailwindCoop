@@ -6,8 +6,17 @@ namespace SailwindCoop.WorldServer
     public sealed partial class EconomyEngine
     {
         // ------------------------------------------------------------------
-        // AdminWallet (CrewMutationSubOp = 64): money given or taken by the operator
+        // Legacy subtype 64 is replay-only; new wallet changes use fenced subtype 66.
         // ------------------------------------------------------------------
+
+        internal Action<WorldDatabase> FenceAdminWallet;
+        internal bool CanPrepareAdminWallet => _db.IsDurableCommandWorld &&
+            (_db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) == 0 &&
+            _wal?.CanWriteDurableCommands == true &&
+            (_wal.CanWriteDurableFeature(DurableWorldFeatures.AdminWalletV1) || FenceAdminWallet != null);
+
+        internal bool AdminWalletReceiptRoom => CheckpointWriter.HasSidecarRoom(_db,
+            (_db.Sidecars.ContainsKey(AdminReceiptHistoryKey)?0:1)+(_db.Sidecars.ContainsKey(DurableWorldLayout.FeatureSidecar)?0:1));
 
         /// <summary>
         /// Changes one balance and records the receipt in one journal record. The journal names the wallet:
@@ -19,7 +28,16 @@ namespace SailwindCoop.WorldServer
             error = "";
             lock (_txLock)
             {
-                if (string.IsNullOrEmpty(operation) || currency < 0 || currency >= 4 || delta == 0 ||
+                // Resolve existing receipts before checking current wallet value or
+                // capacity; a retry must not append another WAL or reserve a slot.
+                if (string.IsNullOrEmpty(operation) || string.IsNullOrEmpty(fingerprint))
+                { error="invalid";return false; }
+                string prior=FindAdminReceipt(_db,operation);
+                if(prior!=null)
+                { if(prior==fingerprint)return true;error="conflict";return false; }
+                if (!CanPrepareAdminWallet) { error="world";return false; }
+                if (!AdminWalletReceiptRoom) { error="receiptsFull";return false; }
+                if (currency < 0 || currency >= 4 || delta == 0 ||
                     !_db.Players.TryGetValue(playerId, out PlayerRecord player) || player == null)
                 {
                     error = "invalid";
@@ -42,7 +60,17 @@ namespace SailwindCoop.WorldServer
                     w.Write(currency);
                     w.Write(delta);
                 });
-                ulong opId = CommitCrewMutation(playerId, CrewMutationSubOp.AdminWallet, nowUtcMs, w => w.Write(facts), () =>
+                // Last reversible check before any new durable frame. A marker
+                // may survive a failed/uncertain directory sync; never erase it.
+                if(!_wal.CanWriteDurableFeature(DurableWorldFeatures.AdminWalletV1))
+                {
+                    try { FenceAdminWallet(_db); }
+                    catch(Exception ex) when(ex is IOException||ex is UnauthorizedAccessException||ex is InvalidDataException||ex is InvalidOperationException)
+                    {error="storage";return false;}
+                }
+                if(!_wal.CanWriteDurableFeature(DurableWorldFeatures.AdminWalletV1)||!AdminWalletReceiptRoom)
+                {error="storage";return false;}
+                ulong opId = CommitCrewMutation(playerId, CrewMutationSubOp.AdminWalletFenced, nowUtcMs, w => w.Write(facts), () =>
                 {
                     using (var reader = new BinaryReader(new MemoryStream(facts)))
                         ApplyAdminWallet(reader);

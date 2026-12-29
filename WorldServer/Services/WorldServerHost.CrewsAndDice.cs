@@ -220,7 +220,7 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
-        private void BroadcastWalletStateToCrew(Guid playerId, uint excludeSessionId = 0u)
+        private void BroadcastWalletStateToCrew(Guid playerId, uint excludeSessionId = 0u, bool refreshRoster = false)
         {
             if (!Database.Players.TryGetValue(playerId, out PlayerRecord pr))
                 return;
@@ -235,6 +235,7 @@ namespace SailwindCoop.WorldServer
                         mSess.Stage == PeerJoinStage.Playing)
                     {
                         SendPersonalWalletSnapshot(mSess);
+                        if (refreshRoster) SendCrewRosterToSession(mSess);
                     }
                 }
             }
@@ -244,6 +245,7 @@ namespace SailwindCoop.WorldServer
                      pSess.Stage == PeerJoinStage.Playing)
             {
                 SendPersonalWalletSnapshot(pSess);
+                if (refreshRoster) SendCrewRosterToSession(pSess);
             }
         }
 
@@ -259,7 +261,7 @@ namespace SailwindCoop.WorldServer
 
         private void HandleCrewActionRequest(WorldClientSession session, CrewActionRequestMsg req, long logicNowMs, long wallNowMs)
         {
-            if (session.Stage != PeerJoinStage.Playing || req == null || session.AdminDirectTeleportPending && req.Action == CrewActionKind.TeleportToCrewVessel)
+            if (session.Stage != PeerJoinStage.Playing || req == null || (session.AdminDirectTeleportPending||session.AdminPlayerMoveToken!=Guid.Empty||session.AdminPlayerMoveLanding) && req.Action == CrewActionKind.TeleportToCrewVessel)
                 return;
             if (!Database.Players.TryGetValue(session.PlayerId, out PlayerRecord actor))
                 return;

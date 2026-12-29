@@ -65,12 +65,16 @@ internal static partial class Program
         var grant=Grant(70);
         Assert(grant.Role==AdminWorkbenchRole.Operator && grant.Actions.Contains("workbench.audit"),"authenticated operator receives own allowed capabilities");
         Assert(!grant.IsLab && grant.Actions.Contains(AdminSpawnWire.Spawn),"operator creates items in an ordinary world");
+        Assert(grant.Actions.Contains(AdminGiveVesselWire.GiveAction) && grant.Actions.Contains(AdminGiveVesselWire.CatalogAction),"LIVE operator can select a qualified gift hull");
+        Assert(!grant.Actions.Contains("vessels.spawn"),"legacy LAB vessel spawn remains separately fenced");
         var observerGrant=Grant(72);
         Assert(observerGrant.Role==AdminWorkbenchRole.Observer && !observerGrant.Actions.Contains("workbench.audit"),"observer role does not leak operator-only actions");
         Assert(!observerGrant.Actions.Contains(AdminSpawnWire.Spawn) && observerGrant.Actions.Contains(AdminSpawnWire.List),"observer only reads the spawn catalog");
+        Assert(!observerGrant.Actions.Contains(AdminGiveVesselWire.GiveAction),"observer cannot give a boat");
         var testerGrant=Grant(73);
         Assert(testerGrant.Role==AdminWorkbenchRole.Tester && !testerGrant.IsLab && !testerGrant.Actions.Contains("workbench.audit"),"tester is not a live operator");
         Assert(!testerGrant.Actions.Contains(AdminSpawnWire.Spawn),"tester cannot create items in an ordinary world");
+        Assert(!testerGrant.Actions.Contains(AdminGiveVesselWire.GiveAction),"tester cannot give a LIVE boat");
         AdminWorkbenchReply Audit(uint sid) => Send(sid,new AdminWorkbenchRequest {Phase=AdminWorkbenchPhase.Query,
             RunId=grant.RunId,ActionId="workbench.audit" });
         ulong before=host.Database.LastOperationId;

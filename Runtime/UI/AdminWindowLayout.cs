@@ -23,6 +23,11 @@ namespace SailwindCoop.Runtime
             float width=Math.Min(sw-2*margin,1560f*scale),height=Math.Min(sh-2*margin,860f*scale);
             return new AdminWindowLayout((sw-width)*.5f,(sh-height)*.5f,width,height,scale,width/scale<1060f || height/scale<620f);
         }
+        internal static void PlayerCardSplit(float width,float height,float gap,out float rosterWidth,out float detailsHeight)
+        {
+            rosterWidth=Math.Max(1f,(width-gap)*.31f);
+            detailsHeight=Math.Max(1f,Math.Min(205f,height*.37f));
+        }
         internal static string SectionLabel(AdminWindowSection section)
         {
             switch(section)

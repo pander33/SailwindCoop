@@ -5,8 +5,9 @@ using UnityEngine;
 namespace SailwindCoop.WorldServer
 {
     /// <summary>
-    /// Where items given by an operator appear: close to the player on a deck, so that nothing goes overboard,
-    /// and in rows around the player ashore. The server knows other items there, not walls or terrain.
+    /// Where items given by an operator appear: directly above the accepted player's support column
+    /// on a deck, and in rows around the player ashore. The headless server knows item occupancy,
+    /// not arbitrary native walk-collider floor geometry.
     /// </summary>
     internal static class AdminSpawnLayout
     {
@@ -15,10 +16,12 @@ namespace SailwindCoop.WorldServer
         /// <summary>Null when fewer than <paramref name="count"/> places are free.</summary>
         internal static Vector3[] Find(Vector3 anchor, bool deck, int count, float footprint, Func<Vector3, bool> taken)
         {
-            // On a deck, keep small items tightly grouped around the player and stack wider furniture vertically
-            // at the player's spot so multi-item grants never extend past a narrow hull's rail.
+            // Even a small horizontal offset can cross a tapering bow or rail.
+            // Keep the accepted player's support X/Z, and use only the previous
+            // low three-layer approach. If that column is full, refuse the batch
+            // rather than extrapolating a floor or creating a high falling tower.
             float step = Math.Max(MinStep, footprint + Gap);
-            var candidates = deck ? (footprint > 1f ? DeckStacked() : Deck(MinStep)) : Shore(step);
+            var candidates = deck ? DeckColumn() : Shore(step);
             var found = new List<Vector3>(count);
             foreach (var offset in candidates)
             {
@@ -29,16 +32,9 @@ namespace SailwindCoop.WorldServer
             return found.Count == count ? found.ToArray() : null;
         }
 
-        private static IEnumerable<Vector3> Deck(float step)
+        private static IEnumerable<Vector3> DeckColumn()
         {
             for (int layer = 0; layer < 3; layer++)
-                for (int cell = 0; cell < 4; cell++)
-                    yield return new Vector3((cell & 1) == 0 ? step / 2 : -step / 2, Height + layer, cell < 2 ? step / 2 : -step / 2);
-        }
-
-        private static IEnumerable<Vector3> DeckStacked()
-        {
-            for (int layer = 0; layer < 6; layer++)
                 yield return new Vector3(0f, Height + layer, 0f);
         }
 

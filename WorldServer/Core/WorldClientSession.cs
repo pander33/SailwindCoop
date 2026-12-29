@@ -28,6 +28,14 @@ namespace SailwindCoop.WorldServer
         internal long AdminWorkbenchBudgetAtMs;
         internal int AdminWorkbenchBudgetCount;
         internal bool AdminSupportReady, AdminSupportHelp, AdminDirectTeleportPending;
+        internal bool AdminPlayerMoveReady, AdminPlayerMoveLanding;
+        internal Guid AdminPlayerMoveToken,AdminPlayerMoveDecisionToken;
+        internal long AdminPlayerMoveDecisionUntil;
+        internal WorldAdminEnvelopeMsg AdminPlayerMoveDecision;
+        internal VesselLifecycleStateMsg AdminPlayerMoveProjection,AdminPlayerMoveShoreProjection;
+        internal ushort AdminPlayerMoveLandingBoat;
+        internal uint AdminPlayerMoveLandingGeneration;
+        internal Vector3 AdminPlayerMoveLandingPos;
         internal long NextAdminSupportConsentAt, NextAdminSupportControlAt;
         // Items of this client that differ from the unmodified game; null until its whole report has arrived.
         internal Dictionary<int, ItemTemplate> ItemTemplates, PendingItemTemplates;
@@ -202,6 +210,8 @@ namespace SailwindCoop.WorldServer
         internal ushort AdminDeckTravelBoatIndex; internal Vector3 AdminDeckTravelRoutePos; internal bool AdminDeckTravelFence;
         internal bool IsRelocating => PendingTeleportVesselId != Guid.Empty || AwaitingPanelLanding || AdminDeckTravelFence;
         internal bool CanAcceptLivePanelEvacuation => Stage == PeerJoinStage.Playing || Stage == PeerJoinStage.WaitingCatchUpAck;
+        internal byte AdminGiveHullMask;
+        internal bool AdminGiveNativeBuild107;
         internal bool AdminBodyFlightReceiver;
         internal AdminBodyFlightLease AdminBodyFlight;
         internal AdminFreeBodyFlightLease AdminFreeBodyFlight;
