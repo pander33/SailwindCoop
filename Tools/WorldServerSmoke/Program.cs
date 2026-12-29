@@ -300,6 +300,8 @@ internal static partial class Program
         Test("WorldServer adaptive sea sleep ramps 4x->16x, ignores moored bubble, and drops on proximity", () => TestWorldServerAdaptiveSeaSleep(tempRoot));
         Test("Sleep completion events", () => TestSleepCompletionEvents(tempRoot));
         Test("WorldServer owns sleep across awake joins, departures, and pending crew invitations", () => TestWorldServerSleepAdmission(tempRoot));
+        Test("Legacy sea sleep completes while a live vessel transfer is still pending", () => TestLegacySleepCompletesDuringHandover(tempRoot));
+        Test("Scoped sea sleep counts canonical hours during a 1x live transfer hold", () => TestScopedSleepCountsHeldClock(tempRoot));
         Test("WorldServer preserves absolute house door targets through ordinary scoped join and checkpoint", () => TestWorldServerHouseDoors(tempRoot));
         Test("D4-1 Verified Steam account blacklist is separated from native UDP and passcode", TestVerifiedSteamAdmission);
         Test("WST1вЂ“7 world, PRO5 profiles and epoch/bootstrap migration", TestWorldSchema7Migration);
@@ -881,9 +883,11 @@ internal static partial class Program
                 Test("Vanilla world clock and shared sleep rates", () => TestVanillaWorldClockRate(tempRoot));
                 Test("Three sleepers at sea", () => TestThreeSleepersAtSea(tempRoot));
                 Test("Sleep clock pacer closed-loop pacing, safety caps and hysteresis", TestSleepClockPacer);
-        Test("WorldServer adaptive sea sleep ramps 4x->16x, ignores moored bubble, and drops on proximity", () => TestWorldServerAdaptiveSeaSleep(tempRoot));
-        Test("Sleep completion events", () => TestSleepCompletionEvents(tempRoot));
+                Test("WorldServer adaptive sea sleep ramps 4x->16x, ignores moored bubble, and drops on proximity", () => TestWorldServerAdaptiveSeaSleep(tempRoot));
+                Test("Sleep completion events", () => TestSleepCompletionEvents(tempRoot));
                 Test("WorldServer owns sleep across awake joins, departures, and pending crew invitations", () => TestWorldServerSleepAdmission(tempRoot));
+                Test("Legacy sea sleep completes while a live vessel transfer is still pending", () => TestLegacySleepCompletesDuringHandover(tempRoot));
+                Test("Scoped sea sleep counts canonical hours during a 1x live transfer hold", () => TestScopedSleepCountsHeldClock(tempRoot));
                 return _failed == 0 ? 0 : 1;
             }
             if (args.Contains("--worldserver-dice-only"))

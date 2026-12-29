@@ -828,7 +828,9 @@ namespace SailwindCoop.WorldServer
                 Database.TimeOfDay = _clockProjection = (float)nextHour;
                 _clockRemainder = nextHour - _clockProjection;
                 _clockProjectionDay = Database.GameDay;
-                if (_serverSleepWarpActive && _clockWarpMultiplier > 1.001f)
+                // Shared sleep also progresses at normal speed while a live handover holds the warp.
+                // Accrue the canonical calendar delta, not the presence of acceleration.
+                if (_serverSleepWarpActive)
                     _warpSleptGameHours += deltaHours;
                 while (Database.TimeOfDay >= 24f)
                 {
@@ -856,7 +858,7 @@ namespace SailwindCoop.WorldServer
                         });
                     }
                 }
-                if (_serverSleepWarpActive && _clockWarpMultiplier > 1.001f)
+                if (_serverSleepWarpActive)
                     CheckServerSleepWarpCompletion(logicNowMs, prevTimeOfDay, sleepAllRested, sleepAllMorningWindow, ref sleepStateChanged);
             }
 
