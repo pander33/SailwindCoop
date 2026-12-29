@@ -88,14 +88,27 @@ internal static partial class Program
         Assert(SleepPhysicsPolicy.FixedStepMultiplier(6f) == 2f && SleepPhysicsPolicy.FixedStepMultiplier(8f) == 2f, "step mult 6x..8x");
         Assert(SleepPhysicsPolicy.FixedStepMultiplier(12f) == 3f && SleepPhysicsPolicy.FixedStepMultiplier(16f) == 3f, "step mult 12x..16x");
 
-        // Storm thresholds (Phase 0 Sailwind 1.0.7 empirical)
-        Assert(!SleepPhysicsPolicy.IsHeavyStorm(12f, 0f, 8000f, 0f), "normal breeze is not heavy storm");
-        Assert(SleepPhysicsPolicy.IsHeavyStorm(22f, 0f, 8000f, 0f), "high wave magnitude is heavy storm");
+        // Storm thresholds + Schmitt-trigger exit hysteresis + calm hold timer (prevents boundary chatter)
+        Assert(!SleepPhysicsPolicy.IsHeavyStorm(28f, 0f, 30000f, 0f), "clear open-ocean trade winds (~28 wavesMag) must NOT trigger heavy storm");
+        Assert(SleepPhysicsPolicy.IsHeavyStorm(36f, 0f, 8000f, 0f), "extreme gale wave magnitude (>=36) is heavy storm");
         Assert(SleepPhysicsPolicy.IsHeavyStorm(10f, 0.3f, 8000f, 0f), "heavy rain is heavy storm");
-        Assert(SleepPhysicsPolicy.IsHeavyStorm(10f, 0f, 2500f, 0f), "close storm is heavy storm");
+        Assert(SleepPhysicsPolicy.IsHeavyStorm(10f, 0f, 3500f, 0f), "close storm (<4000m) is heavy storm");
         Assert(SleepPhysicsPolicy.IsHeavyStorm(10f, 0f, 8000f, 0.03f), "flooding hull is heavy storm");
+        Assert(SleepPhysicsPolicy.IsHeavyStorm(10f, 0f, 8000f, 0f, currentlyInStorm: false, weatherReportsStorm: true), "WeatherStorms='storm' is heavy storm");
 
-        // ProximityCap
+        var storm = new SleepStormHysteresis();
+        Assert(!storm.Update(0f, 30.0f, 0f, 8000f, 0f), "clear open-ocean breeze stays calm");
+        Assert(storm.Update(1f, 36.1f, 0f, 8000f, 0f), "crossing enter threshold triggers storm immediately");
+        Assert(storm.Update(2f, 34.0f, 0f, 8000f, 0f), "dipping to 34.0 (above exit 32.0) stays in storm");
+        Assert(storm.Update(10f, 33.0f, 0f, 8000f, 0f), "staying above exit threshold never starts calm hold");
+        Assert(storm.Update(11f, 31.0f, 0f, 8000f, 0f), "dropping below exit threshold begins 6s calm hold");
+        Assert(storm.Update(16.5f, 31.0f, 0f, 8000f, 0f), "still held in storm at 5.5s calm");
+        Assert(storm.Update(16.6f, 32.5f, 0f, 8000f, 0f), "gust back above exit threshold resets calm hold");
+        Assert(storm.Update(17f, 30.0f, 0f, 8000f, 0f), "new calm hold starts at t=17");
+        Assert(storm.Update(22.9f, 30.0f, 0f, 8000f, 0f), "still in storm at 5.9s of new hold");
+        Assert(!storm.Update(23.0f, 30.0f, 0f, 8000f, 0f), "exits storm cleanly after 6.0s continuous calm");
+
+        // ProximityCap + spatial hysteresis when relaxing a tighter cap
         Assert(SleepPhysicsPolicy.ComputeProximityCap(2500f, 1000f, false, false) == (byte)WorldClockRates.HardMaxSeaSleep, "open ocean = HardMaxSeaSleep");
         Assert(SleepPhysicsPolicy.ComputeProximityCap(800f, 1000f, false, false) == 8, "600..1000m = 8x");
         Assert(SleepPhysicsPolicy.ComputeProximityCap(500f, 1000f, false, false) == 4, "300..600m = 4x");
@@ -103,6 +116,11 @@ internal static partial class Program
         Assert(SleepPhysicsPolicy.ComputeProximityCap(2500f, 60f, false, false) == 2, "<80m to vessel = 2x");
         Assert(SleepPhysicsPolicy.ComputeProximityCap(2500f, 1000f, true, false) == 4, "heavy storm = 4x");
         Assert(SleepPhysicsPolicy.ComputeProximityCap(2500f, 1000f, false, true) == 4, "unsettled hull = 4x");
+        Assert(SleepPhysicsPolicy.ComputeProximityCap(340f, 1000f, false, false, previousCap: 2) == 2, "relaxing from 2x holds until >=380m");
+        Assert(SleepPhysicsPolicy.ComputeProximityCap(390f, 1000f, false, false, previousCap: 2) == 4, "past 380m relaxes from 2x to 4x");
+        Assert(SleepPhysicsPolicy.ComputeProximityCap(650f, 1000f, false, false, previousCap: 4) == 4, "relaxing from 4x holds until >=700m");
+        Assert(SleepPhysicsPolicy.ComputeProximityCap(1080f, 1000f, false, false, previousCap: 8) == 8, "relaxing from 8x holds until >=1150m");
+        Assert(SleepPhysicsPolicy.ComputeProximityCap(1160f, 1000f, false, false, previousCap: 8) == (byte)WorldClockRates.HardMaxSeaSleep, "past 1150m relaxes from 8x to open ocean");
 
         // LeaderPhysicsRate retains recent sea ceiling briefly across server rate drops (handover hold / wake)
         // so in-flight 16x leader packets are not divided by 1x, while failing closed once leader slows or goes silent.
@@ -136,6 +154,16 @@ internal static partial class Program
         Assert(est.SustainableSeaRate == 12, "headroom at 8x promotes to 12x without skipping, got " + est.SustainableSeaRate);
         for (int i = 0; i < 60; i++) est.Sample(0.01f, 0.12f, 12f, 16); // 100 FPS at 12x -> promotes to 16x
         Assert(est.SustainableSeaRate == 16, "headroom at 12x promotes to 16x, got " + est.SustainableSeaRate);
+        // When a storm/proximity drop pulls physics back to 4x, SustainableSeaRate must re-clamp to <= 8x
+        // so recovery ramps smoothly (4 -> 8 -> 12 -> 16) instead of jumping straight 4 -> 16.
+        est.Sample(0.01f, 0.04f, 4f, 16);
+        Assert(est.SustainableSeaRate == 8, "drop from 16x to 4x must re-clamp SustainableSeaRate to 8x, got " + est.SustainableSeaRate);
+        for (int i = 0; i < 60; i++) est.Sample(0.01f, 0.04f, 4f, 16);
+        Assert(est.SustainableSeaRate == 8, "sustained 4x after drop stays capped at 8x until promoted, got " + est.SustainableSeaRate);
+        for (int i = 0; i < 60; i++) est.Sample(0.01f, 0.08f, 8f, 16);
+        Assert(est.SustainableSeaRate == 12, "recovery at 8x promotes to 12x, got " + est.SustainableSeaRate);
+        for (int i = 0; i < 60; i++) est.Sample(0.01f, 0.12f, 12f, 16);
+        Assert(est.SustainableSeaRate == 16, "recovery at 12x promotes back to 16x, got " + est.SustainableSeaRate);
         for (int i = 0; i < 10; i++) est.Sample(0.06f, 0.54f, 16f, 16); // 9x effective < 16*0.9 -> backs off
         Assert(est.SustainableSeaRate <= 8, "CPU saturation backs off from 16x, got " + est.SustainableSeaRate);
 
