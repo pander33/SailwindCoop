@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using SailwindCoop.Sync;
+using SailwindCoop.WorldServer;
 
 namespace SailwindCoop.Runtime
 {
@@ -17,12 +18,38 @@ namespace SailwindCoop.Runtime
         private const int MaxPayloadBytes = 64 * 1024 * 1024;
         private static readonly byte[] Tag = Encoding.ASCII.GetBytes("SWOJ1");
 
-        internal static string PathFor(string configRoot, int slot, int profile, Guid world) =>
-            Path.Combine(configRoot, "SailwindCoop", "host-links",
-                string.Format(CultureInfo.InvariantCulture, "slot{0}-p{1}.{2:N}.personal", slot, profile, world));
+        private static string Leaf(int slot, int profile, Guid world) =>
+            string.Format(CultureInfo.InvariantCulture, "slot{0}-p{1}.{2:N}.personal", slot, profile, world);
+
+        internal static string PathFor(string configRoot, int slot, int profile, Guid world)
+        {
+            if (slot < 1 || slot > 6 || profile < 0 || profile >= EmbeddedLocalProfilePaths.SlotCount || world == Guid.Empty)
+                throw new ArgumentException("Missing hosted journal scope.");
+            return Path.Combine(configRoot, "SailwindCoop", "host-links", Leaf(slot, profile, world));
+        }
+
+        // SWOJ1 has the world GUID in its checked header. Its slot and profile
+        // are the canonical path selected by the already verified hosted slot link.
+        // Never search other paths or infer a selected scope from backup contents.
+        private static bool IsCanonicalPath(string path, Guid world)
+        {
+            if (string.IsNullOrEmpty(path) || world == Guid.Empty) return false;
+            string leaf = Path.GetFileName(path);
+            string suffix = "." + world.ToString("N") + ".personal";
+            if (!leaf.StartsWith("slot", StringComparison.Ordinal) || !leaf.EndsWith(suffix, StringComparison.Ordinal))
+                return false;
+            string scope = leaf.Substring(4, leaf.Length - 4 - suffix.Length);
+            string[] parts = scope.Split(new[] { "-p" }, StringSplitOptions.None);
+            if (parts.Length != 2 || !int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out int slot) ||
+                !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int profile) ||
+                slot < 1 || slot > 6 || profile < 0 || profile >= EmbeddedLocalProfilePaths.SlotCount || leaf != Leaf(slot, profile, world))
+                return false;
+            string parent = Path.GetDirectoryName(path);
+            return Path.GetFileName(parent) == "host-links" && Path.GetFileName(Path.GetDirectoryName(parent)) == "SailwindCoop";
+        }
 
         internal static void Write(string path, Guid world, SaveContainer personalFieldsOnly) =>
-            WriteBytes(path, Pack(world, personalFieldsOnly));
+            WriteBytes(path, world, Pack(world, personalFieldsOnly));
 
         internal static byte[] Pack(Guid world, SaveContainer personalFieldsOnly)
         {
@@ -33,6 +60,7 @@ namespace SailwindCoop.Runtime
             using (var sha = SHA256.Create())
             {
                 new BinaryFormatter().Serialize(payload, personalFieldsOnly);
+                if (payload.Length <= 0 || payload.Length > MaxPayloadBytes) throw new InvalidDataException("Owner journal exceeds its storage limit.");
                 writer.Write(Tag);
                 writer.Write(world.ToByteArray());
                 writer.Write(checked((int)payload.Length));
@@ -44,20 +72,37 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        internal static void WriteBytes(string path, byte[] packed)
+        internal static void WriteBytes(string path, Guid world, byte[] packed)
         {
+            if (!IsCanonicalPath(path, world)) throw new InvalidDataException("Invalid owner journal scope.");
             Directory.CreateDirectory(Path.GetDirectoryName(path));
-            AtomicSaveFile.Write(path, stream => stream.Write(packed, 0, packed.Length));
+            // A recovered backup may be the only good previous cut. Replacing a
+            // damaged primary must not rotate those bad bytes over it.
+            bool preserveBackup = ReadOne(path, world) == null;
+            AtomicSaveFile.Write(path, stream => stream.Write(packed, 0, packed.Length), preserveBackup);
         }
 
-        // Null: missing, torn, changed or of another world. The slot's own data is used then.
+        // Null: neither the primary nor the verified previous cut belongs to
+        // this selected world. Only then fall back to the slot's own data.
         internal static SaveContainer TryRead(string path, Guid world)
+        {
+            if (!IsCanonicalPath(path, world)) return null;
+            return ReadOne(path, world) ?? ReadOne(path + ".bak", world);
+        }
+
+        private static SaveContainer ReadOne(string path, Guid world)
         {
             try
             {
                 if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return null;
-                byte[] bytes = File.ReadAllBytes(path);
                 int header = Tag.Length + 16 + 4;
+                byte[] bytes;
+                using (var file = File.OpenRead(path))
+                {
+                    if (file.Length < header + 32 || file.Length > header + MaxPayloadBytes + 32L) return null;
+                    using (var reader = new BinaryReader(file, Encoding.UTF8, leaveOpen: true))
+                        bytes = reader.ReadBytes((int)file.Length);
+                }
                 if (bytes.Length < header + 32 || !bytes.Take(Tag.Length).SequenceEqual(Tag)) return null;
                 int length = BitConverter.ToInt32(bytes, Tag.Length + 16);
                 if (length <= 0 || length > MaxPayloadBytes || bytes.Length != header + length + 32 ||
@@ -73,6 +118,15 @@ namespace SailwindCoop.Runtime
                 Plugin.Logger?.LogWarning("[Hosted slot] Could not read the owner's saved journal: " + e.Message);
                 return null;
             }
+        }
+
+        internal static void Delete(string path, Guid world)
+        {
+            if (!IsCanonicalPath(path, world)) throw new InvalidDataException("Invalid owner journal scope.");
+            // The slot already holds this progress. Delete the older cut first:
+            // if a refusal interrupts cleanup, the latest primary still exists.
+            File.Delete(path + ".bak");
+            File.Delete(path);
         }
 
         // The personal data for continuing a hosted world. A field the journal does not have comes from the slot.
@@ -123,7 +177,7 @@ namespace SailwindCoop.Runtime
                     if (_closed || number <= _done) return;
                     _done = number;
                     if (_written != null && _written.SequenceEqual(packed)) return;
-                    OwnerPersonalJournal.WriteBytes(_path, packed);
+                    OwnerPersonalJournal.WriteBytes(_path, _world, packed);
                     _written = packed;
                 }
             }
@@ -136,7 +190,7 @@ namespace SailwindCoop.Runtime
             lock (_gate)
             {
                 _closed = true;
-                File.Delete(_path);
+                OwnerPersonalJournal.Delete(_path, _world);
             }
         }
     }
