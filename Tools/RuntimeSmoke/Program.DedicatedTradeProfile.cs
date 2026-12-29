@@ -111,6 +111,46 @@ internal static partial class Program
                 HasCargo(Cargo(replaced, "NeedsReconciliation"), older) &&
                 HasCargo(Cargo(replaced, "NeedsReconciliation"), next) &&
                 Sales(replaced, "NeedsReconciliation").Contains(pendingSale), "Replacement preserves pending data as review only");
+            // FishCatch is interactive; a wallet sale can use the market lane before the leader
+            // has seen the authored purchase. There is deliberately no retry after a real send.
+            object walletStore = Open(epoch2);
+            Assert(Observe(walletStore, 3, 1, 7), "verified wallet authority");
+            Guid author = Guid.NewGuid(), saleId = Guid.NewGuid();
+            object WalletSale(Guid auth)
+            {
+                object sale = NewSale(epoch2);
+                saleType.GetField("Author", members).SetValue(sale, auth);
+                saleType.GetField("Prefab", members).SetValue(sale, 82);
+                saleType.GetField("WalletTrade", members).SetValue(sale, true);
+                return sale;
+            }
+            bool BindWallet(Guid auth, int prefab, int instance) => (bool)storeType
+                .GetMethod("BindWalletSale", members).Invoke(walletStore, new object[] { auth, prefab, instance });
+            object walletSale = WalletSale(author);
+            Sales(walletStore, "Pending").Add(saleId, walletSale);
+            Assert(!Dispatch(walletStore, saleId, 10f) && !Dispatch(walletStore, saleId, 11f),
+                "wallet sale left the outbox before its authored purchase received its real item ID");
+            var authored = new ItemAuthoring<object>();
+            var localItem = new object();
+            authored.Add(18, localItem, 82, author);
+            Assert(authored.MarkSoldBeforeBind(localItem, 82, true, out var sold) && sold == author &&
+                !authored.TakeSoldBeforeBind(5, 3, 18, 82, 402, out _, out _) &&
+                !authored.TakeSoldBeforeBind(3, 3, 18, 83, 402, out _, out _) &&
+                authored.TakeSoldBeforeBind(3, 3, 18, 82, 402, out bool durable, out var granted) &&
+                durable && granted == author, "an unrelated grant must not release the sold local item");
+            Assert(!BindWallet(Guid.NewGuid(), 82, 402) && !BindWallet(author, 83, 402) && !BindWallet(author, 82, 0)
+                && BindWallet(author, 82, 402) && (int)Field(walletSale, "Instance") == 402,
+                "only the corresponding purchase grant binds a pre-sold wallet item");
+            Assert(Dispatch(walletStore, saleId, 20f) && !BindWallet(author, 82, 402)
+                && !Dispatch(walletStore, saleId, 21f) && !Expire(walletStore, 41f),
+                "exact grant releases one send and duplicate grants cannot re-arm it or reuse the waiting deadline");
+            Guid absentGrant = Guid.NewGuid(), missingAuthor = Guid.NewGuid();
+            Sales(walletStore, "Pending").Add(absentGrant, WalletSale(missingAuthor));
+            Assert(!Dispatch(walletStore, absentGrant, 41f) && Expire(walletStore, 72f)
+                && Sales(walletStore, "NeedsReconciliation").Contains(absentGrant)
+                && !BindWallet(missingAuthor, 82, 403) && !Dispatch(walletStore, absentGrant, 73f),
+                "missing or late grant ends in existing reconciliation, never an unknown money redelivery");
+
             Guid rotated = Guid.NewGuid();
             Assert(Observe(replaced, 3, 1, 7), "First verified assignment can start trade");
             Cargo(replaced, "Pending").Add(NewTrade(epoch2, rotated));
@@ -139,6 +179,11 @@ internal static partial class Program
 
         using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
         {
+            var spawns = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemSync").Methods
+                .Where(m => m.Name == "OnSpawnObject" && m.HasBody).SelectMany(m => m.Body.Instructions)
+                .Select(i => i.Operand as MethodReference).Where(m => m != null).Select(m => m.Name).ToList();
+            Assert(spawns.IndexOf("TakeSoldBeforeBind") >= 0 && spawns.IndexOf("BindWalletSale") > spawns.IndexOf("TakeSoldBeforeBind"),
+                "the verified local author grant must release the wallet sale at the actual spawn entry point");
             var route = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.WorldServer.WorldServerHost")
                 .Methods.Single(m => m.Name == "OnPacketReceived");
             Assert(route.Body.Instructions.Count(i => i.Operand is MethodReference m && m.Name == "MatchesDedicated") == 2,

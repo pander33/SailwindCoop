@@ -221,8 +221,8 @@ namespace SailwindCoop.Sync
             if (!TradeSaleJournal.IsComplete(data, world, msg.Sale))
             {
                 int id = msg.Author != Guid.Empty ? TradeSaleJournal.FindAuthor(data, world, msg.Author) : msg.Instance;
-                // InteractiveChannel FishCatchMsg and MarketChannel TradeSaleMsg can cross.
-                // Let the client's durable journal retry until the purchase has spawned and bound.
+                // An authored wallet sale is single-shot. Current senders wait for the real
+                // purchase grant; an unbound message is not proof of an item to remove.
                 if (msg.Author != Guid.Empty && id == 0 && msg.WalletTrade) return;
                 if (id > 0 && (!ItemOwnership.CanSellFor(SessionGateway.SenderNetId(), id) || !ConsumeTradedItem(id, msg.Prefab, msg.WalletTrade))) return;
                 if (msg.Author != Guid.Empty) TradeSaleJournal.RecordAuthor(data, world, msg.Author, -1);

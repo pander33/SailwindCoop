@@ -81,11 +81,17 @@ namespace SailwindCoop.Sync
             => TakeSoldBeforeBind(requester, localPlayer, request, prefab, hostId, out _);
 
         internal bool TakeSoldBeforeBind(uint requester, uint localPlayer, uint request, int prefab, int hostId, out bool durableSale)
+            => TakeSoldBeforeBind(requester, localPlayer, request, prefab, hostId, out durableSale, out _);
+
+        internal bool TakeSoldBeforeBind(uint requester, uint localPlayer, uint request, int prefab, int hostId,
+            out bool durableSale, out Guid author)
         {
             durableSale = false;
+            author = Guid.Empty;
             if (requester != localPlayer || request == 0 || hostId <= 0 ||
                 !requests.TryGetValue(request, out var pending) || !pending.Sold || pending.Prefab != prefab) return false;
             durableSale = pending.DurableSale;
+            author = pending.TradeAuthor;
             return requests.Remove(request);
         }
 

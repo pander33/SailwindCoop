@@ -97,15 +97,33 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        // Record at the application send boundary, before calling the transport. Even its
-        // failure cannot prove a previous leader did not receive the operation.
+        // Bind only the local purchase's confirmed author/prefab. Authority changes and cold
+        // starts already move unresolved sales to review, where a late grant cannot re-arm them.
+        internal bool BindWalletSale(Guid author, int prefab, int instance)
+        {
+            if (author == Guid.Empty || instance <= 0) return false;
+            foreach (var row in Sales.Pending)
+            {
+                var sale = row.Value;
+                if (sale.World != Scope || !sale.WalletTrade || sale.Author != author ||
+                    sale.Prefab != prefab || sale.Instance != 0) continue;
+                sale.Instance = instance;
+                _dispatchAttempts.Remove(row.Key); // Only a binding wait, never an actual send.
+                return true;
+            }
+            return false;
+        }
+
+        // Real sends are single-shot: transport failure cannot prove that a leader did not
+        // receive the operation. For an unbound wallet sale the same 30s deadline bounds the
+        // wait for its grant instead. No message is sent or automatically redelivered.
         internal bool TryBeginDispatch(Guid trade, float now)
         {
             if (trade == Guid.Empty || _authorityBubble == 0 || _dispatchAttempts.ContainsKey(trade)) return false;
             bool pendingSale = Sales.Pending.TryGetValue(trade, out var sale) && sale.World == Scope;
             if (!pendingSale && !Cargo.Pending.Exists(row => row.Trade == trade && row.World == Scope)) return false;
             _dispatchAttempts.Add(trade, now + ReviewAfterSeconds);
-            return true;
+            return !pendingSale || !sale.WalletTrade || sale.Author == Guid.Empty || sale.Instance > 0;
         }
 
         internal void CompleteDispatch(Guid trade) => _dispatchAttempts.Remove(trade);

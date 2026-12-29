@@ -414,7 +414,7 @@ namespace SailwindCoop.Sync
                 msg.PrefabIndex, msg.InstanceId);
             if (!ReferenceEquals(tradeItem, null)) WalletSync.Instance?.BindTradeItem(tradeItem, msg.InstanceId);
             if (_pendingClientItems.TakeSoldBeforeBind(msg.AuthorRequester, myNetId, msg.AuthorRequestId,
-                msg.PrefabIndex, msg.InstanceId, out bool durableSale))
+                msg.PrefabIndex, msg.InstanceId, out bool durableSale, out Guid soldAuthor))
             {
                 // This is the receipt for a purchase already sold locally. Suppress the echo before
                 // binding or spawning. A journalled sale already names the original author.
@@ -424,6 +424,11 @@ namespace SailwindCoop.Sync
                 _pendingStates.Remove(msg.InstanceId);
                 _spawnWait.Remove(msg.InstanceId);
                 if (!durableSale) SendSold(msg.InstanceId, msg.PrefabIndex, IsWalletTrade(tradeItem, true));
+                else if (_dedicatedTradeProfile?.BindWalletSale(soldAuthor, msg.PrefabIndex, msg.InstanceId) == true)
+                {
+                    _tradeProfileDirty = true;
+                    _nextTradeRetry = 0f;
+                }
                 return;
             }
             bool sceneWasDeferred = _pendingDedicatedBootstrapSpawns.TryGet(msg.InstanceId, out var stored);
