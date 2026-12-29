@@ -17,6 +17,8 @@ internal static partial class Program
         Test("Clone rollback reopens the pinned cargo trade catalog", () => TestCloneRollbackCatalog(root, CargoTradeCatalog.FileName));
         Test("Clone rollback reopens the pinned carrier fee catalog", () => TestCloneRollbackCatalog(root, CargoCarrierFeeCatalog.FileName));
         Test("Clone rollback preserves all reachable atomic packs but no other staged pack", () => TestRollbackAtomicFallback(root));
+        Test("Cached rollback must retain each independently readable fallback pointer", () => TestRollbackCacheFallback(root, false));
+        Test("Cached rollback must retain each independently readable fallback generation", () => TestRollbackCacheFallback(root, true));
         Test("Large fleet and house ownership survive checkpoint and chunked join", TestLargeWorldJoin);
         Test("House snapshots preserve the full scene range and reject damaged rows", TestHouseSnapshotBounds);
         Test("House purchase broadcasts beyond the ordinary UDP envelope", () => TestLargeHousePurchaseUdp(root));

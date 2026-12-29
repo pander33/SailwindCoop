@@ -271,9 +271,9 @@ namespace SailwindCoop.WorldServer
 
         // The checkpoint is named by its manifest; the operations after it are only in the journal files.
         private static string StoredStateKey(string world, GenerationManifest checkpoint,
-            IReadOnlyDictionary<string, string> dependencies)
+            IReadOnlyDictionary<string, string> dependencies, string recoveryPointers)
         {
-            var state = new StringBuilder(checkpoint.DurableFingerprint());
+            var state = new StringBuilder(checkpoint.DurableFingerprint()).Append('\n').Append(recoveryPointers);
             string journal = Path.Combine(world, "operations");
             if (Directory.Exists(journal))
                 foreach (string file in Directory.GetFiles(journal).OrderBy(f => f, StringComparer.Ordinal))
@@ -285,13 +285,17 @@ namespace SailwindCoop.WorldServer
             return CheckpointWriter.ComputeSha256Hex(Encoding.UTF8.GetBytes(state.ToString())).Substring(0, 32);
         }
 
-        private static bool IsRollbackCut(string copy, GenerationManifest expected, IReadOnlyDictionary<string, string> dependencies)
+        private static bool IsRollbackCut(string copy, GenerationManifest expected, string expectedPointers)
         {
-            if (!CheckpointWriter.TryLoadLatestValidReadOnly(copy, out _, out _, out var verified) ||
+            if (!CheckpointWriter.TryLoadLatestValidReadOnly(copy, out var world, out _, out var verified) ||
                 verified.DurableFingerprint() != expected.DurableFingerprint() ||
-                verified.VerifiedWorldStateVersion != expected.VerifiedWorldStateVersion ||
-                !CheckpointWriter.CatalogFilesMatch(copy, dependencies)) return false;
-            try { CheckpointWriter.ReadCheckpointTemplate(copy, verified, out _); return true; }
+                verified.VerifiedWorldStateVersion != expected.VerifiedWorldStateVersion) return false;
+            try
+            {
+                CheckpointWriter.ReadCheckpointTemplate(copy, verified, out _);
+                CheckpointWriter.RollbackCatalogFiles(copy, world, verified, out var actualPointers);
+                return actualPointers == expectedPointers;
+            }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is InvalidDataException) { return false; }
         }
 
@@ -309,14 +313,20 @@ namespace SailwindCoop.WorldServer
             if (!CheckpointWriter.TryLoadLatestValidReadOnly(source, out var saved, out _, out var selected) ||
                 selected.DurableFingerprint() != expected.DurableFingerprint())
                 throw new IOException("Cannot verify the checkpoint to be backed up before upgrade.");
-            var dependencies = CheckpointWriter.RollbackCatalogFiles(source, saved, selected);
+            var dependencies = CheckpointWriter.RollbackCatalogFiles(source, saved, selected, out var recoveryPointers);
             if (reason != null)
             {
                 // A start that fails later runs again and again: copy each state of the world once.
-                string key = StoredStateKey(source, expected, dependencies);
-                string known = Path.Combine(Path.GetDirectoryName(target), name + key);
-                if (!Directory.Exists(known)) target = known;
-                else if (IsRollbackCut(known, expected, dependencies) && StoredStateKey(known, expected, dependencies) == key) return;
+                string key = StoredStateKey(source, expected, dependencies, recoveryPointers);
+                string prefix = Path.Combine(Path.GetDirectoryName(target), name + key);
+                for (int replacement = 0; ; ++replacement)
+                {
+                    string known = replacement == 0 ? prefix : prefix + ".repair-" +
+                        replacement.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    if (!Directory.Exists(known) && !File.Exists(known)) { target = known; break; }
+                    if (Directory.Exists(known) && IsRollbackCut(known, expected, recoveryPointers) &&
+                        StoredStateKey(known, expected, dependencies, recoveryPointers) == key) return;
+                }
             }
             string[] rootFiles = { "current.manifest", "current.manifest.bak", "previous.manifest", "previous.manifest.bak", "template.save", CheckpointWriter.Pro6TemplateName };
             Directory.CreateDirectory(staging);
@@ -365,7 +375,7 @@ namespace SailwindCoop.WorldServer
                     Directory.CreateDirectory(Path.GetDirectoryName(dest));
                     CopyFile(Path.Combine(source, relative), dest);
                 }
-                if (!IsRollbackCut(staging, expected, dependencies))
+                if (!IsRollbackCut(staging, expected, recoveryPointers))
                     throw new InvalidDataException("Pre-upgrade backup must reopen the same checkpoint, template and pinned catalogs.");
                 AtomicSaveFile.MoveDirectory(staging, target);
             }

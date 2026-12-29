@@ -66,9 +66,8 @@ internal static partial class Program
         Assert(restored.Database.Vessels[vessel].BoatIndex == 10000, "backup opens and upgrades on its own");
     }
 
-    private static void TestRollbackAtomicFallback(string root)
+    private static GenerationManifest SeedRollbackPacks(string world, out GenerationManifest old)
     {
-        string world = Path.Combine(root, "rollback-packs");
         var db = WorldDatabase.CreateDefault(Guid.NewGuid().ToString("N"));
         db.InitializeDurableCommandWorld(CatalogClosureFeatures);
         using var writer = new CheckpointWriter(world);
@@ -80,9 +79,41 @@ internal static partial class Program
         AtomicCatalogPackStore.Stage(world, two);
         AtomicCatalogPackStore.Stage(world, MakeClosurePack(3)); // staged only, never pinned
         db.Sidecars[AtomicCatalogCheckpoint.SidecarKey] = AtomicCatalogCheckpoint.Encode(1, Ref(one));
-        var old = writer.WriteCheckpoint(db, Array.Empty<OperationReceiptRecord>());
+        old = writer.WriteCheckpoint(db, Array.Empty<OperationReceiptRecord>());
         db.Sidecars[AtomicCatalogCheckpoint.SidecarKey] = AtomicCatalogCheckpoint.Encode(2, Ref(two));
-        var current = writer.WriteCheckpoint(db, Array.Empty<OperationReceiptRecord>());
+        return writer.WriteCheckpoint(db, Array.Empty<OperationReceiptRecord>());
+    }
+
+    private static void TestRollbackCacheFallback(string root, bool damageGeneration)
+    {
+        string world = Path.Combine(root, "rollback-cache-" + (damageGeneration ? "generation" : "pointer"));
+        var current = SeedRollbackPacks(world, out var old);
+        string pattern = Path.GetFileName(world) + ".before-reuse-*";
+        string[] Copies() => Directory.GetDirectories(root, pattern);
+        WorldStorageService.BackupBeforeUpgrade(world, current, "reuse");
+        string first = Copies().Single();
+        string damaged = damageGeneration
+            ? Path.Combine(first, "generations", old.Generation.ToString("D6"), "markets.bin")
+            : Path.Combine(first, "previous.manifest");
+        File.Delete(damaged);
+        Assert(CheckpointWriter.TryLoadLatestValidReadOnly(first, out _, out _, out var live) &&
+            live.DurableFingerprint() == current.DurableFingerprint() &&
+            Directory.GetFiles(Path.Combine(first, "content")).Length == 2, "current and both packs are still available");
+        WorldStorageService.BackupBeforeUpgrade(world, current, "reuse");
+        Assert(Copies().Length == 2, "do not reuse a copy with a lost independently verified fallback");
+        string good = Copies().Single(path => path != first);
+        WorldStorageService.BackupBeforeUpgrade(world, current, "reuse");
+        Assert(Copies().Length == 2, "a repeated retry should reuse the verified replacement, not recopy indefinitely");
+        File.Delete(Path.Combine(good, "current.manifest"));
+        File.Delete(Path.Combine(good, "current.manifest.bak"));
+        Assert(CheckpointWriter.TryLoadLatestValidReadOnly(good, out _, out _, out var previous) &&
+            previous.DurableFingerprint() == old.DurableFingerprint(), "the replacement really opens on its independent old cut");
+    }
+
+    private static void TestRollbackAtomicFallback(string root)
+    {
+        string world = Path.Combine(root, "rollback-packs");
+        var current = SeedRollbackPacks(world, out var old);
         WorldStorageService.BackupBeforeUpgrade(world, current, "packs");
         string backup = Directory.GetDirectories(root, "rollback-packs.before-packs-*").Single();
         Assert(Directory.GetFiles(Path.Combine(backup, "content")).Select(Path.GetFileName)
