@@ -17,4 +17,7 @@ if ([Convert]::ToBase64String($legacy) -cne [Convert]::ToBase64String($normal)) 
 if (!([GalleyOld.Gate]::Accepts($normal))) { throw 'Old reader rejected vanilla stamp' }
 if ([GalleyOld.Gate]::Accepts($galley)) { throw 'Old reader accepted GAL1 stamp' }
 if (!([GalleyNew.Gate]::Accepts($galley))) { throw 'New reader rejected GAL1 stamp' }
-'Galley downgrade marker: 4 passed, 0 failed (original reader 5676f37f).'
+$recipe=[GalleyNew.Gate]::Encode([uint32](1 -shl 29))
+if ([GalleyOld.Gate]::Accepts($recipe)) { throw 'Old reader accepted VIT1 stamp' }
+if (!([GalleyNew.Gate]::Accepts($recipe))) { throw 'New reader rejected VIT1 stamp' }
+'Galley downgrade marker: 6 passed, 0 failed (original reader 5676f37f).'

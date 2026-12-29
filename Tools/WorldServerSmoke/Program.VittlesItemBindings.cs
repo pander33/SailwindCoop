@@ -1,11 +1,76 @@
 using System;
 using System.Linq;
+using System.IO;
 using SailwindCoop.Net;
 using SailwindCoop.WorldServer;
 using UnityEngine;
 
 internal partial class Program
 {
+    private static void TestGalleyOldBinary(string root, string old)
+    {
+        string control=NewPlayableWorld(root,"vittles-old-control");
+        Assert(RunOldServer(old,out string controlOutput,SmokeBoot(control))==0,"unchanged world opens in the old binary: "+controlOutput);
+        foreach(bool checkpoint in new[]{false,true})
+        {
+            string world=NewPlayableWorld(root,checkpoint?"vittles-old-checkpoint":"vittles-old-wal");
+            using(var h=M5OrdinaryStartup(world).Open(new NullTransport()))
+            {
+                const uint item=71256; h.Database.Items[item]=new ItemRecord{ItemId=item,PrefabIndex=156};h.Database.NextItemId=item+1;
+                Assert(h.WriteEmbeddedCheckpoint()!=null,"pre-commit checkpoint has physical pot but no recipe");
+                Assert(h.ModApi.TryWriteState(GalleyScopedItem.ModId,ModStateScope.Item,GalleyScopedItem.Key,Guid.Empty,item,"",GalleyScopedItem.Pack(156,4f,0,new byte[]{1,2,3}),
+                    ModVisibility.Public,ModWritePolicy.ScopeAuthorityOnly,true,false,out _),"VIT1 before the first recipe append");
+                Assert((h.Database.RequiredDurableFeatures & DurableWorldFeatures.GalleyPotV1)==0,"no galley drinking happened");
+                if(checkpoint) Assert(h.WriteEmbeddedCheckpoint()!=null,"publish recipe checkpoint");
+                h.SimulateCrashDispose();
+            }
+            var before=M4FileSnapshot(world);string json=Path.Combine(root,Guid.NewGuid().ToString("N")+".json");
+            Assert(RunOldServer(old,out var boot,SmokeBoot(world))!=0 && ChangedFiles(world,before)=="","old actual server does not modify the recipe world: "+boot);
+            Assert(RunOldServer(old,out var export,"--export-transfer",json,"--world-only","--world",world,"--no-pause")!=0 && !File.Exists(json) && ChangedFiles(world,before)=="",
+                "old actual exporter cannot bypass the VIT1 stamp: "+export);
+            using var restored=M5OrdinaryStartup(world).Open(new NullTransport());
+            Assert((restored.Database.RequiredDurableFeatures & DurableWorldFeatures.VittlesScopedItemsV1)!=0 && restored.ModApi.TryGetItem(71256,GalleyScopedItem.ModId,GalleyScopedItem.Key,out _,out _),"current server can still open and retain the same recipe");
+        }
+    }
+
+    private static void TestGalleyAdmission(string root)
+    {
+        var cfg = new ServerConfig { WorldId = "vittles-admission-" + Guid.NewGuid().ToString("N"), PinFirstClientMods = false, DurableCommandWorld = true };
+        ModRegistrationRecord Bound()
+        {
+            var r=MakeModRec(GalleyScopedItem.Guid,ModRequirementPolicy.ClientOptional);
+            r.ModVersion="1.0.80"; r.Flags=ModScopeWire.ScopeAwareRegistration; return r;
+        }
+        var caps = new[] { V5Cap("com.dixiecapt.sailwind.vittles","1.0.80",(ulong)ModFeatures.VittlesSoup) };
+        var legacy=IdentityCrypto.GenerateIdentity(); var owner=IdentityCrypto.GenerateIdentity();
+        var tx = new ModApiSmokeTransport();
+        uint Join(WorldServerHost h,ModApiSmokeTransport t,uint sid,ClientIdentity who,bool bound, bool native,out string why) => V5Join(h,t,sid,who,bound ? new[]{Bound()} : Array.Empty<ModRegistrationRecord>(),native ? caps : null,out why);
+        using(var host = V5Host(root,tx,null,cfg))
+        {
+            Assert(Join(host,tx,11,legacy,false,true,out var why)==0 && why.Contains("Vittles"), "old Vittles peer cannot take authority even before a binding has been written");
+            Assert(Join(host,tx,12,owner,true,true,out why)!=0,"new scope-aware owner enters: "+why);
+            Assert(Join(host,tx,13,legacy,false,false,out why)==0 && why.Contains("Vittles"),"unscoped client cannot subsequently become leader in a mixed mod world");
+            uint pot=71256; host.Database.Items[pot]=HeldConsume(pot,156,owner.PlayerId,2,4);
+            Assert(host.ModApi.TryWriteState(GalleyScopedItem.ModId,ModStateScope.Item,GalleyScopedItem.Key,Guid.Empty,pot,"",GalleyScopedItem.Pack(156,4,0,new byte[]{1,2,3}),
+                ModVisibility.Public,ModWritePolicy.ScopeAuthorityOnly,true,false,out _),"recipe-only checkpoint");
+            Assert(host.WriteEmbeddedCheckpoint()!=null,"checkpoint");
+        }
+        var tx2=new ModApiSmokeTransport();
+        using(var host=V5Host(root,tx2,null,cfg))
+        {
+            Assert((host.Database.RequiredDurableFeatures & DurableWorldFeatures.GalleyPotV1)==0 && (host.Database.RequiredDurableFeatures & DurableWorldFeatures.VittlesScopedItemsV1)!=0,"no serving marker: only recipe exists and VIT1 is fenced");
+            Assert(Join(host,tx2,14,legacy,false,true,out var why)==0 && why.Contains("Vittles"),"legacy mod peer refused at restart");
+            Assert(Join(host,tx2,15,legacy,false,false,out why)==0 && why.Contains("Vittles"),"plain client cannot replace preserved recipe after restart");
+            Assert(Join(host,tx2,16,owner,true,true,out why)!=0,"matched registration succeeds: "+why);
+        }
+        var plainCfg = new ServerConfig { WorldId="plain-"+Guid.NewGuid().ToString("N"), PinFirstClientMods=false };
+        var tx3=new ModApiSmokeTransport(); using(var host=V5Host(root,tx3,null,plainCfg))
+        {
+            Assert(Join(host,tx3,17,legacy,false,false,out var why)!=0,"plain unmodded worlds are unaffected: "+why);
+            Assert(Join(host,tx3,18,owner,true,true,out why)==0 && why.Contains("Vittles"),"do not admit the first Vittles actor alongside an already unqualified simulator");
+        }
+    }
+
     private static void TestGalleyItemGroups(string root)
     {
         const string name = "galley-two-groups"; const uint pot = 71056, jar = 71057;
@@ -37,6 +102,9 @@ internal partial class Program
             world.Host.Database.Items[carried]=HeldConsume(carried,156,id[(int)buddy-10].PlayerId,2,4);
             Assert(Put(buddy,carried,p0) && !Put(left,carried,p1), "a non-leader may persist the pot in their own hand; another player's simulator cannot overwrite it");
             Assert(Put(left,pot,p0)&&Put(right,jar,j0),"both elected simulator scopes accept persistent values");
+            Assert((world.Host.Database.RequiredDurableFeatures & DurableWorldFeatures.VittlesScopedItemsV1) != 0 &&
+                (DurableWorldLayout.Decode(CheckpointWriter.ReadVerifiedDurableCommandMarker(System.IO.Path.Combine(root,name))) & DurableWorldFeatures.VittlesScopedItemsV1) != 0,
+                "the physical VIT1 stamp predates checkpoint and survives before any serving");
             Assert(!Put(left,jar,j1)&&!Put(right,pot,p1),"neither distant group can overwrite the other");
             world.Leave(left);world.Step(12);
             Assert(Put(world.Leader(left==10?11u:10u),pot,p1),"successor continues the exact pot: "+world.LastError);
@@ -45,7 +113,8 @@ internal partial class Program
         }
         using (var restored = new V5World(root,name,GalleyScopedItem.Guid))
         {
-            Assert(restored.Host.ReplayedWalRecords>0,"restart through the WAL, not a clean save");
+            Assert(restored.Host.ReplayedWalRecords>0 && (restored.Host.Database.RequiredDurableFeatures & DurableWorldFeatures.VittlesScopedItemsV1) != 0,
+                "restart through VIT1 WAL, not a clean save");
             restored.Join(14,id[4],a,Mod());
             var entries=restored.T.Sent.Where(s=>s.SessionId==14).Select(s=>s.Msg).OfType<ModStateBaselineMsg>()
                 .SelectMany(m=>m.Entries).Where(e=>e.ModId==restored.ModId&&e.KeyId==GalleyScopedItem.Key).ToArray();

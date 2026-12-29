@@ -111,6 +111,13 @@ internal static partial class Program
             });
         }
 
+        Case("Vittles item binding refuses native Save and stop before replacing the slot", f =>
+        {
+            f.SeedVittlesBinding(701u);
+            Assert(!f.Stop(out string why) && why.IndexOf("full WorldPack", StringComparison.OrdinalIgnoreCase) >= 0, "explicit guidance when native save cannot represent the retained recipe: " + why);
+            Assert(f.Running && !f.Drained && File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && f.Backups().Length == 0,
+                "a refused export leaves the actual synthetic slot and running world intact");
+        }, durable: true);
         Case("the written save holds the owner's game and nothing of an online guest", f =>
         {
             Assert(f.Stop(out string error), "stop: " + error);
@@ -529,6 +536,17 @@ internal static partial class Program
             Set(_controller, "_running", true);
         }
 
+        internal void SeedVittlesBinding(uint item)
+        {
+            uint mod=(uint)Static("SailwindCoop.Net.ModIdHasher","ComputeModId",new object[] { "com.pander33.sailwind.vittles.item" });
+            // Prepare a real persistent ModApi key in the actual running synthetic host.
+            object state=Get(_host,"ModApi"); Type scope=Core("ModStateStore").GetMethod("TryWriteState").GetParameters()[1].ParameterType;
+            var parameters=Core("ModStateStore").GetMethod("TryWriteState").GetParameters();
+            object[] args={ mod, Enum.Parse(scope,"Item"),(ushort)1,Guid.Empty,item,"",new byte[]{1,2,3},
+                Enum.Parse(parameters[7].ParameterType,"Public"),Enum.Parse(parameters[8].ParameterType,"ScopeAuthorityOnly"),true,false,0u };
+            Assert((bool)Core("ModStateStore").GetMethod("TryWriteState").Invoke(state,args),"write real recipe binding");
+            // No checkpoint or manual sidecar flush. The owner export capture must include the live write.
+        }
         internal object Database => Get(_host, "Database");
         internal IDictionary Sidecars => (IDictionary)Get(Database, "Sidecars");
         internal bool Running => (bool)Get(_controller, "IsRunning");

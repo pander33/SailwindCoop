@@ -24,7 +24,10 @@ internal static partial class Program
         private readonly Dictionary<uint, uint> _nets = new Dictionary<uint, uint>();
         private long _now = 100000L;
 
-        internal V5World(string tempRoot, string name, string modGuid = V5Guid) { ModId = ModIdHasher.ComputeModId(modGuid); Host = V5Host(tempRoot, name, T, null); }
+        internal V5World(string tempRoot, string name, string modGuid = V5Guid) {
+            ModId = ModIdHasher.ComputeModId(modGuid);
+            Host = ModId == GalleyScopedItem.ModId ? V5Host(tempRoot,T,null,new ServerConfig {WorldId=name,WorldName=name,Port=0,UseRealStarterWorld=false,ShareMods=false,DurableCommandWorld=true}) : V5Host(tempRoot,name,T,null);
+        }
 
         internal string LastError = ""; // Why the server refused the last write.
 

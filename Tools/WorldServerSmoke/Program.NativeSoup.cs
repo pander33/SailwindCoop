@@ -96,6 +96,7 @@ internal static partial class Program
         using var eater = new TestUdpClient
         {
             PendingCompleteNativeConsumption = true, PendingDeckCharts = true, PendingGameBuild = "1.0.4",
+            PendingClientModApis = vittles ? new[]{ new ModRegistrationRecord { ModGuid=GalleyScopedItem.Guid,ModId=GalleyScopedItem.ModId,ModVersion="1.0.80",SchemaVersion=1,Requirement=ModRequirementPolicy.ClientOptional,Flags=ModScopeWire.ScopeAwareRegistration } } : Array.Empty<ModRegistrationRecord>(),
             PendingCoreFeatures = ScopedTestFeatures | HelloExtClientFeatures.NativeConsumptionV1 |
                 HelloExtClientFeatures.AtomicNativeWaterV1 | HelloExtClientFeatures.HandTransfersV1 |
                 HelloExtClientFeatures.ExactMoneyOffers | HelloExtClientFeatures.ScopedItemStreamsV1,

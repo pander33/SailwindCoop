@@ -90,7 +90,7 @@ namespace SailwindCoop.WorldServer
             {
                 Database = db, Manifest = manifest, ThroughOperationId = through,
                 // The very first recipe may predate any galley consumption marker. Inspect the replayed state, not just its checkpoint.
-                HasVittlesItemBindings = modApi.EnumerateKeys(ModIdHasher.ComputeModId(GalleyScopedItem.Guid), ModStateScope.Item)
+                HasVittlesItemBindings = (db.RequiredDurableFeatures & DurableWorldFeatures.VittlesScopedItemsV1) != 0 || modApi.EnumerateKeys(ModIdHasher.ComputeModId(GalleyScopedItem.Guid), ModStateScope.Item)
                     .Exists(k => k.Persistent && k.KeyId == GalleyScopedItem.Key),
                 CheckpointReceipts = includeCatalogEvidence ? savedReceipts.AsReadOnly() : null,
                 HasCurrentOpenAtomicIntent = includeCatalogEvidence &&

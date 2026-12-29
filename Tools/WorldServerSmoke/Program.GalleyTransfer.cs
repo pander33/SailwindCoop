@@ -37,7 +37,7 @@ internal partial class Program
             using(var t=StoppedWorldPackPreparation.CreateVerifiedStage(f.Source,stage,target,StoppedWorldPackPreparation.TargetShell.Dedicated,f.Fingerprint,f.OwnerKey)) t.ConfirmPreparation(t.Preview);
             Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(stage,out var db,out var receipts,out _), "full pack restored");
             if (withServing) Assert((db.RequiredDurableFeatures & DurableWorldFeatures.GalleyPotV1) != 0 && receipts.Any(r=>r.OperationId == serving), "full copy retains serving receipt and downgrade fence");
-            else { var state = new ModStateStore(db,null,null,null); Assert(state.TryGetItem(item,mod,GalleyScopedItem.Key,out var value,out _) && value.SequenceEqual(detail), "full copy keeps exact scoped recipe"); }
+            else { var state = new ModStateStore(db,null,null,null); Assert((db.RequiredDurableFeatures & DurableWorldFeatures.VittlesScopedItemsV1) != 0 && state.TryGetItem(item,mod,GalleyScopedItem.Key,out var value,out _) && value.SequenceEqual(detail), "full copy keeps exact scoped recipe"); }
         }
     }
 }

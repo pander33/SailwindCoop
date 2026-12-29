@@ -314,14 +314,20 @@ internal static partial class Program
 
         // 6. Vittles and Player Home are no longer refused by name.
         t = new ModApiSmokeTransport();
-        using (WorldServerHost host = V5Host(tempRoot, "v5-policy-unblocked", t, null))
+        using (WorldServerHost host = V5Host(tempRoot, t, null, new ServerConfig { WorldId="v5-policy-unblocked-vittles", ShareMods=false, DurableCommandWorld=true }))
         {
             Assert(!host.Config.AllowUnsupportedDedicatedMods, "The override stays off");
+            var galley=MakeModRec(GalleyScopedItem.Guid,ModRequirementPolicy.ClientOptional);galley.ModVersion="1.0.80";galley.Flags=ModScopeWire.ScopeAwareRegistration;
+            Assert(V5Join(host,t,10,a,new[]{galley},new[]{V5Cap("com.dixiecapt.sailwind.vittles","1.0.80",(ulong)ModFeatures.VittlesSoup)},out string reject)!=0,
+                "Current scoped Vittles joins: "+reject);
+        }
+        t = new ModApiSmokeTransport();
+        using(WorldServerHost host=V5Host(tempRoot,"v5-policy-unblocked-home",t,null))
+        {
             var deeds=MakeModRec(PlayerHomeDeed.Adapter,ModRequirementPolicy.ClientOptional);
             deeds.SchemaVersion=PlayerHomeDeed.Schema; deeds.Flags|=ModWorldOperationWire.RegistrationFlag|PlayerHomeDeed.Flag;
-            Assert(V5Join(host, t, 10, a, new[]{deeds},
-                new[] { V5Cap("com.dixiecapt.sailwind.vittles"), V5Cap("com.yourname.playerhome") }, out string reject) != 0,
-                "Vittles and Player Home join: " + reject);
+            Assert(V5Join(host,t,10,a,new[]{deeds},new[]{V5Cap("com.yourname.playerhome")},out string reject)!=0,
+                "Player Home joins: "+reject);
         }
 
         // 7. The built-in adapter handler refuses a mod that is inactive here.
