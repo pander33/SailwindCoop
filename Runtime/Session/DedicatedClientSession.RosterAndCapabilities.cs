@@ -84,7 +84,8 @@ namespace SailwindCoop.Runtime
                     return baseFlags;
                 }
                 if (string.Equals(guid, BetterStovesCompat.Guid, StringComparison.OrdinalIgnoreCase))
-                    return BetterStovesCompat.SyncEnabled ? (ulong)BetterStovesCompat.Feature : 0UL;
+                    return BetterStovesCompat.SyncEnabled ? (ulong)(BetterStovesCompat.Feature |
+                        (GalleyPotCompat.Qualified ? ModFeatures.GalleyPotV1 : ModFeatures.None)) : 0UL;
                 if (string.Equals(guid, WorldContentCompat.BetterPortsGuid, StringComparison.OrdinalIgnoreCase))
                     return BetterPortsDockSync.Ready ? (ulong)ModFeatures.BetterPorts : 0UL;
                 if (string.Equals(guid, RadioCompat.Guid, StringComparison.OrdinalIgnoreCase))

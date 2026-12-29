@@ -10,9 +10,10 @@ namespace SailwindCoop.Runtime
         private ShipItemSoup _soupPot;
         private readonly NativeSoupFrameBatch _soupFrames = new NativeSoupFrameBatch();
         private int _soupFrame = -1;
+        private float _galleyWait;
 
         private void ResetSoupFrames()
-        { _soupFrames.Clear(); _soupPot = null; _soupFrame = -1; }
+        { _soupFrames.Clear(); _soupPot = null; _soupFrame = -1; _galleyWait = 0f; }
 
         internal bool HasQueuedSoup(ShipItem item) => item != null && item == _soupPot && _soupFrames.HasFrames;
         internal void QueueSoupFrame(ShipItemSoup pot)
@@ -55,7 +56,19 @@ namespace SailwindCoop.Runtime
             }
             if (!shouldFlush) return;
             float[] frames = _soupFrames.Peek();
-            if (TryBeginNativeConsumption(_soupPot, NativeEatDrinkKind.Soup, id, revision, out string beginReason, frames))
+            bool modded = GalleyPotCompat.Installed;
+            GalleyPotProfile profile = default;
+            if (modded && (EffectiveModFeatures & ModFeatures.GalleyPotV1) == 0) { ResetSoupFrames(); return; }
+            // Acknowledging the recipe may take longer than one frame. Do not lose the sampled sip or act locally.
+            if (modded && !GalleyPotCompat.TryRead(_soupPot, out profile))
+            {
+                if (_galleyWait == 0f) _galleyWait = Time.realtimeSinceStartup;
+                else if (Time.realtimeSinceStartup - _galleyWait >= 8f)
+                { ResetSoupFrames(); NotifyConsumption("The pot recipe hasn't finished syncing. No soup was consumed."); }
+                return;
+            }
+            _galleyWait = 0f;
+            if (TryBeginNativeConsumption(_soupPot, modded ? NativeEatDrinkKind.GalleySoup : NativeEatDrinkKind.Soup, id, revision, out string beginReason, frames, profile))
                 _soupFrames.Remove(frames.Length);
             else
             {

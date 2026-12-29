@@ -7,10 +7,20 @@ using SailwindCoop.WorldServer;
 
 internal static partial class Program
 {
-    private static void TestSoupWal(string tempRoot)
+    private static void TestGalleyItemCodec()
+    {
+
+        byte[] source = Enumerable.Range(0, 8192).Select(i => (byte)(i % 95)).ToArray();
+        byte[] raw = GalleyScopedItem.Pack(156, 4f, 19u, source);
+        Assert(GalleyScopedItem.Unpack(raw, 156, out float water, out uint rev).SequenceEqual(source) && water == 4f && rev == 19u && raw.Length <= 8183, "maximum captured recipe, water and revision survive the real v5 limit");
+        try { GalleyScopedItem.Unpack(raw, 44, out _, out _); throw new Exception("old prefab accepted"); }
+        catch (InvalidDataException) { }
+    }
+
+    private static void TestSoupWal(string tempRoot, bool galley = false)
     {
         Guid actor = Guid.NewGuid(); string id = Guid.NewGuid().ToString("N");
-        string dir = Path.Combine(tempRoot, "soup-crash");
+        string dir = Path.Combine(tempRoot, galley ? "galley-crash" : "soup-crash");
         var cfg = new ServerConfig { WorldId = id, Port = 0, ShareMods = false };
         WorldServerHost Open() => new WorldServerHost(dir, new NullTransport(), cfg,
             prelockedCheckpoints: null, standardStandaloneWorlds: true);
@@ -22,10 +32,10 @@ internal static partial class Program
             Assert(host.WriteEmbeddedCheckpoint() != null, "pre-action checkpoint");
             var pot = HeldConsume(10156, 156, actor, 2, 4);
             pot.ExtraValues = new float[] { 2, 0, .1f, 4, 8 }; host.Database.Items[pot.ItemId] = pot;
-            request = new NativeConsumptionWire.Request(NativeEatDrinkKind.Soup, Guid.NewGuid(),
+            request = new NativeConsumptionWire.Request(galley ? NativeEatDrinkKind.GalleySoup : NativeEatDrinkKind.Soup, Guid.NewGuid(),
                 host.Database.WorldEpoch, 21, 0, 1, pot.ItemId, 1, 2, 4, NativeConsumeBefore,
                 Enumerable.Repeat(1f / 1024, NativeSoupSlice.MaxFrames).ToArray());
-            var store = new NativeConsumptionWal(host.WalTx);
+            var store = new NativeConsumptionWal(host.WalTx, fence: host.Checkpoints.FenceOptionalFeature);
             bool interrupted = false;
             host.Wal.AfterFrameFlushForTest = () => throw new IOException("injected soup crash before apply");
             try { store.TryCommit(actor, request, pot, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
@@ -38,6 +48,7 @@ internal static partial class Program
         using (var host = Open())
         {
             var row = host.Database.Items[10156]; var player = host.Database.Players[actor];
+            if (galley) Assert((host.Database.RequiredDurableFeatures & DurableWorldFeatures.GalleyPotV1) != 0 && DurableWorldLayout.Encode(host.Database.RequiredDurableFeatures).Length <= 256, "physical downgrade fence survived uncertain append");
             Assert(host.ReplayedWalRecords > 0 && row.Health == 3.5f && row.Amount == 1.75f &&
                 row.ExtraValues.SequenceEqual(new[]{1.75f,0,.1f,3.5f,7}) && player.Water == 40f &&
                 player.Food == 40.421875f, "crash replays all recipe fields and the owner's needs");
@@ -45,15 +56,42 @@ internal static partial class Program
                 NativeConsumptionWal.TryRecall(receipt, request, out var raw) &&
                 NativeConsumptionWire.TryResult(raw, out _, out _, out _, out var pr, out _) &&
                 pr.SoupExtras.SequenceEqual(row.ExtraValues), "replay retained exact request and acknowledgement");
+            if (galley) Assert(host.WriteEmbeddedCheckpoint() != null, "checkpoint the committed typed receipt and remaining pot");
+        }
+        if (galley)
+        {
+            using var cold = Open();
+            byte[] marker = CheckpointWriter.ReadVerifiedDurableCommandMarker(dir);
+            Assert((DurableWorldLayout.Decode(marker) & DurableWorldFeatures.GalleyPotV1) != 0 &&
+                (cold.Database.RequiredDurableFeatures & DurableWorldFeatures.GalleyPotV1) != 0 && cold.Database.Items[10156].Health == 3.5f &&
+                cold.Receipts.TryGet(actor, request.Id, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out var receipt) &&
+                NativeConsumptionWal.TryRecall(receipt, request, out _), "the physical gate, exact serving and receipt survive a full cold checkpoint");
         }
     }
 
-    private static void TestWideSoupUdp(string tempRoot)
+    private static void TestGalleyProfiles()
+    {
+        var before = new ConsumeVitals(10,10,30,30,30,10); const float water0=4, energy0=2;
+        float[] recipe = {0,0,0,4,8}, dt={.5f};
+        float w=water0, e=energy0;
+        var mix=new GalleyPotProfile(1,.5f,4f,-4f,.1f,.5f,71);
+        var req = new NativeConsumptionWire.Request(NativeEatDrinkKind.GalleySoup,Guid.NewGuid(),1,12,0,1,123,1,e,w,before,dt,mix);
+        Assert(NativeConsumptionWire.TryRequest(req.Encode(),out var read)&&read.Galley.StateRevision==71&&read.Galley.Mode==1,"explicit distinct schema with projected source revision");
+        Assert(NativeSoupSlice.Drain(ref w,ref e,recipe,before,dt,out var served,mix)&&w==3&&e==1.5f&&served.Water==18&&served.Alcohol==12&&
+            Math.Abs(served.Food-11.0125f)<.00001f&&Math.Abs(served.Protein-32.7f)<.0001f,"Vittles mixed drink and culinary bonuses apply once per committed sip");
+        w=.5f;e=0;recipe=new float[]{0,0,7900,0,0};
+        Assert(NativeSoupSlice.Drain(ref w,ref e,recipe,before,dt,out served,new GalleyPotProfile(3,0,0,0,0,0))&&
+            w==0&&recipe[2]==0&&served.Alcohol==12.25f&&served.Water==14&&served.Vitamins==30.5f,"empty grog clears salted sentinel and projects water, alcohol, lime");
+        byte[] raw=req.Encode();raw[NativeConsumptionWire.IntentBytes]=200;
+        Assert(!NativeConsumptionWire.TryRequest(raw,out _),"unknown schema does not become vanilla");
+    }
+
+    private static void TestWideSoupUdp(string tempRoot, bool galley = false, bool vittles = false)
     {
         var cfg = new ServerConfig { WorldId = Guid.NewGuid().ToString("N"), UseRealStarterWorld = false, ShareMods = false };
         using var tx = new LiteNetLibWorldTransport(10, 10000);
         Assert(tx.Start("127.0.0.1", 0, 4), "bind isolated UDP");
-        using var host = new WorldServerHost(Path.Combine(tempRoot, "wide-soup-udp"), tx, cfg,
+        using var host = new WorldServerHost(Path.Combine(tempRoot, vittles ? "wide-vittles-udp" : galley ? "wide-galley-udp" : "wide-soup-udp"), tx, cfg,
             prelockedCheckpoints: null, standardStandaloneWorlds: true);
         using var eater = new TestUdpClient
         {
@@ -70,7 +108,8 @@ internal static partial class Program
         void Wait(Func<bool> done) => PumpUntilAll(done, 6000, host, eater);
         eater.Connect(tx.BoundPort, cfg.WorldId, "Sailor");
         Wait(() => eater.Peer?.ConnectionState == ConnectionState.Connected);
-        eater.SendHello(cfg.WorldId, "Sailor", host.Checkpoints.TemplateSha256);
+        eater.SendHello(cfg.WorldId, "Sailor", host.Checkpoints.TemplateSha256, capabilities: galley ? new[] { new ModCapabilityEntry {
+            Guid = "com.dixiecapt.sailwind.betterstoves", Version = "1.0.20", FeatureFlags = (ulong)(ModFeatures.BetterStoves | ModFeatures.GalleyPotV1 | (vittles ? ModFeatures.VittlesSoup : 0)) } } : null);
         Wait(() => eater.BootstrapEnds == 1 && Event(ScopedAuthorityOp.JoinBegin) != null);
         Assert(ScopedAuthorityWire.TryKey(Event(ScopedAuthorityOp.JoinBegin), out var key), "scope key");
         eater.Send(new ClientBootstrapReadyMsg { SessionId = key.Session, SceneLoadOk = true, AppliedBaselineTick = key.Tick });
@@ -81,6 +120,7 @@ internal static partial class Program
         var actor = host.Sessions.ById.Values.Single(p => p.PlayerId == eater.Identity.PlayerId);
         Wait(() => host.Clusterer.CurrentBubbles.Values.Any(b => b.MemberNetIds.Contains(actor.NetId)));
 
+        if (galley) Assert((actor.ModFeatures & ModFeatures.GalleyPotV1) != 0, "scoped client negotiated the galley capability");
         var pot = HeldConsume(12156, 156, actor.PlayerId, 2, 4);
         pot.ExtraValues = new float[] { 2, .5f, .1f, 4, 8 };
         host.Database.Items[pot.ItemId] = pot;
@@ -94,9 +134,36 @@ internal static partial class Program
         Assert(ReadConsumeReceipt(eater, stale.Id, out var refused, out _) &&
             refused == NativeConsumptionWire.Outcome.Refused && actor.LastSoupSampleMs == 0,
             "a stale-revision soup request does not reserve the player's legitimate input budget");
-        var intent = new NativeConsumptionWire.Request(NativeEatDrinkKind.Soup, Guid.NewGuid(), host.Database.WorldEpoch,
-            actor.SessionId, 0, 2, pot.ItemId, 1, 2, 4, NativeConsumeBefore,
-            Enumerable.Repeat(1f / 1024, NativeSoupSlice.MaxFrames).ToArray());
+        if (!galley)
+        {
+            var unnegotiated = new NativeConsumptionWire.Request(NativeEatDrinkKind.GalleySoup, Guid.NewGuid(), host.Database.WorldEpoch,
+                actor.SessionId, 0, 2, pot.ItemId, 1, 2, 4, NativeConsumeBefore, new[] { .1f });
+            eater.Peer.Send(Protocol.WriteShared(ConsumeIntent(unnegotiated)), PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered);
+            Wait(() => ReadConsumeReceipt(eater, unnegotiated.Id, out _, out _));
+            Assert(ReadConsumeReceipt(eater, unnegotiated.Id, out var denied, out _) && denied == NativeConsumptionWire.Outcome.Refused &&
+                pot.ItemRevision == 1 && pot.Health == 4 && actor.LastSoupSampleMs == 0 && (host.Database.RequiredDurableFeatures & DurableWorldFeatures.GalleyPotV1) == 0,
+                "a peer without the negotiated capability cannot consume, spend a time budget or promote the world");
+        }
+        GalleyPotProfile profile = default;
+        if (vittles)
+        {
+            Assert((actor.ModFeatures & ModFeatures.VittlesSoup) != 0, "client negotiated Vittles semantics");
+            profile = new GalleyPotProfile(1, 0, 0, 0, 0, 0);
+            var model = GalleyScopedItem.Pack(156, 4f, 0, new byte[] { 1, 5 }, profile);
+            var stamped = new byte[9+model.Length]; stamped[0]=1; model.CopyTo(stamped,9);
+            Assert(host.ModApi.TryWriteState(GalleyScopedItem.ModId,ModStateScope.Item,GalleyScopedItem.Key,Guid.Empty,pot.ItemId,"",stamped,ModVisibility.Public,ModWritePolicy.ScopeAuthorityOnly,true,false,out uint v), "canonical held recipe");
+            profile = profile.WithRevision(v);
+            var other = new GalleyPotProfile(1, 0, 0, 0, .4f, 0, v);
+            var mismatch = new NativeConsumptionWire.Request(NativeEatDrinkKind.GalleySoup,Guid.NewGuid(),host.Database.WorldEpoch,actor.SessionId,0,2,pot.ItemId,1,2,4,NativeConsumeBefore,new[] { .1f },other);
+            eater.Peer.Send(Protocol.WriteShared(ConsumeIntent(mismatch)),PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered);
+            Wait(() => ReadConsumeReceipt(eater,mismatch.Id,out _,out _));
+            Assert(ReadConsumeReceipt(eater,mismatch.Id,out var mismatchStatus,out _) && mismatchStatus == NativeConsumptionWire.Outcome.Refused &&
+                pot.ItemRevision == 1 && actor.LastSoupSampleMs == 0 && !GalleyScopedItem.VerifiedServing(stamped,3f,profile), "same revision with different serving or water basis cannot charge pot, actor or input budget");
+        }
+        var intent = new NativeConsumptionWire.Request(galley ? NativeEatDrinkKind.GalleySoup : NativeEatDrinkKind.Soup, Guid.NewGuid(), host.Database.WorldEpoch,
+            actor.SessionId, 0, 3, pot.ItemId, 1, 2, 4, NativeConsumeBefore,
+            Enumerable.Repeat(1f / 1024, NativeSoupSlice.MaxFrames).ToArray(), profile);
+        if (galley) Assert(intent.IsValid, "negotiated ordinary-pot action must be encodable");
         var envelope = ConsumeIntent(intent);
         eater.Peer.Send(Protocol.WriteShared(envelope), PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered);
         Wait(() => ReadConsumeReceipt(eater, intent.Id, out _, out _));
@@ -105,6 +172,7 @@ internal static partial class Program
             host.Database.Items[pot.ItemId].ItemRevision == 2 && host.Database.Items[pot.ItemId].Health == 3.5f &&
             player.Water == 40f && actor.LastSoupSampleMs != 0 && actor.SoupBudgetSeconds == .75,
             "a maximum-frame soup intent commits once and charges only the confirmed batch over the real numbered lane");
+        if (galley) Assert(Math.Abs(host.Database.Items[pot.ItemId].ExtraValues[1] - .4375f) < 1e-5f, "a real Better Stoves drink keeps the same spoiled share");
         Assert(lastPublicCopy.Revision == 2 && lastPublicCopy.Details?.RecipeKind == 1 && lastPublicCopy.Details.Water == 3.5f,
             "a reconnecting observer's public hand retains the canonical soup ingredients even without an older details extension");
     }

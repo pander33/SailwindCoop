@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
+using SailwindCoop.Net;
 
 namespace SailwindCoop.WorldServer
 {
@@ -18,6 +19,7 @@ namespace SailwindCoop.WorldServer
             public ulong ThroughOperationId { get; set; }
             internal IReadOnlyList<OperationReceiptRecord> CheckpointReceipts { get; set; }
             internal bool HasCurrentOpenAtomicIntent { get; set; }
+            internal bool HasVittlesItemBindings { get; set; }
         }
 
         public static Snapshot ReadSnapshot(string sourceWorldDir, ServerConfig config)
@@ -84,6 +86,9 @@ namespace SailwindCoop.WorldServer
             return new Snapshot
             {
                 Database = db, Manifest = manifest, ThroughOperationId = through,
+                // The very first recipe may predate any galley consumption marker. Inspect the replayed state, not just its checkpoint.
+                HasVittlesItemBindings = modApi.EnumerateKeys(ModIdHasher.ComputeModId(GalleyScopedItem.Guid), ModStateScope.Item)
+                    .Exists(k => k.Persistent && k.KeyId == GalleyScopedItem.Key),
                 CheckpointReceipts = includeCatalogEvidence ? savedReceipts.AsReadOnly() : null,
                 HasCurrentOpenAtomicIntent = includeCatalogEvidence &&
                     AtomicCatalogCheckpoint.IsRequired(db.RequiredDurableFeatures) &&

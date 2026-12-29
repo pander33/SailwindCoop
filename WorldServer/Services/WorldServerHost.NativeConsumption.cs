@@ -55,7 +55,7 @@ namespace SailwindCoop.WorldServer
                     float green = ClampFiniteNeed(state.TobaccoGreen, 0f, 200f, owner.TobaccoGreen);
                     float black = ClampFiniteNeed(state.TobaccoBlack, 0f, 200f, owner.TobaccoBlack);
                     float sleep = ClampFiniteNeed(state.Sleep, 0f, 200f, owner.Sleep);
-                    var store = _nativeConsumptionWal ?? (_nativeConsumptionWal = new NativeConsumptionWal(WalTx));
+                    var store = _nativeConsumptionWal ?? (_nativeConsumptionWal = new NativeConsumptionWal(WalTx, fence: Checkpoints.FenceOptionalFeature));
                     if (!store.TryCommitProgress(player, state.MushroomOperation, state.MushroomRemaining,
                         green, black, sleep, utcMs, out ulong operation)) return false;
                     Economy.ObservePrivateMushroomProgress(operation, player);
@@ -71,6 +71,12 @@ namespace SailwindCoop.WorldServer
             // needs without ever treating an untagged sample as mushroom completion.
             return prior.HasBeenObserved && utcMs >= prior.RecoverUntilUtcMs &&
                 state.MushroomOperation == 0 && state.MushroomRemaining == 0;
+        }
+
+        private bool GalleyRecipeMatches(NativeConsumptionWire.Request request)
+        {
+            return ModApi != null && ModApi.TryGetItem(request.Item, GalleyScopedItem.ModId, GalleyScopedItem.Key, out var value, out uint revision) &&
+                revision != 0 && revision == request.Galley.StateRevision && GalleyScopedItem.VerifiedServing(value, request.Health, request.Galley);
         }
 
         private static bool TryComputeSoupBudget(WorldClientSession session, float[] frames, long monotonicMs,
@@ -228,7 +234,7 @@ namespace SailwindCoop.WorldServer
             // never turn into a live action on a later duplicate.
             session.ConsumeRequestSequence = request.Sequence;
             uint bubbleId = session.Routing.BubbleId;
-            bool soup = request.Kind == NativeEatDrinkKind.Soup;
+            bool soup = request.IsSoup;
             long logicMs = CurrentLogicMs();
             double soupBudgetAfter = 0d;
             if (request.ObservedOperation < session.ConsumeOperation)
@@ -239,7 +245,9 @@ namespace SailwindCoop.WorldServer
             if (request.ObservedOperation != session.ConsumeOperation) preRefusal = $"op-mismatch(obs={request.ObservedOperation},srv={session.ConsumeOperation})";
             else if (IsPaused || IsDraining) preRefusal = IsPaused ? "paused" : "draining";
             else if ((byte)request.Kind > (byte)NativeEatDrinkKind.Drink && !CompleteNativeConsumptionEnabled) preRefusal = "complete-disabled";
-            else if (soup && (session.ModFeatures & (ModFeatures.BetterStoves | ModFeatures.VittlesSoup)) != 0) preRefusal = "modded-soup";
+            else if (request.Kind == NativeEatDrinkKind.Soup && (session.ModFeatures & (ModFeatures.BetterStoves | ModFeatures.VittlesSoup)) != 0) preRefusal = "modded-soup";
+            else if (request.Kind == NativeEatDrinkKind.GalleySoup && ((session.ModFeatures & ModFeatures.GalleyPotV1) == 0 ||
+                ((session.ModFeatures & ModFeatures.VittlesSoup) != 0) != (request.Galley.Mode != 0))) preRefusal = "galley-capability";
             else if (!Clusterer.CurrentBubbles.TryGetValue(bubbleId, out bubble) || !IsPlayingHandScope(session, bubble) || !bubble.MemberNetIds.Contains(session.NetId))
                 preRefusal = "bubble-scope";
             else if (session.PendingTeleportVesselId != Guid.Empty || session.PendingTeleportGuardUntilMs > logicMs) preRefusal = "teleport-guard";
@@ -251,6 +259,7 @@ namespace SailwindCoop.WorldServer
             else if (IsManagedCarrierItem((int)request.Item)) preRefusal = "managed-carrier";
             else if (IsManagedConsumablePrefab(session, source.PrefabIndex)) preRefusal = $"managed-consumable(prefab={source.PrefabIndex})";
             else if (Economy.IsBoundFreightItem(source)) preRefusal = "bound-freight";
+            else if (request.Kind == NativeEatDrinkKind.GalleySoup && request.Galley.Mode != 0 && !GalleyRecipeMatches(request)) preRefusal = "galley-recipe-revision";
             else if (soup && !TryComputeSoupBudget(session, request.SoupFrames, logicMs, out soupBudgetAfter)) preRefusal = "soup-budget";
 
             if (preRefusal != null)
@@ -265,7 +274,7 @@ namespace SailwindCoop.WorldServer
             byte[] payload;
             try
             {
-                var store = _nativeConsumptionWal ?? (_nativeConsumptionWal = new NativeConsumptionWal(WalTx));
+                var store = _nativeConsumptionWal ?? (_nativeConsumptionWal = new NativeConsumptionWal(WalTx, fence: Checkpoints.FenceOptionalFeature));
                 if (!store.TryCommit(session.PlayerId, request, source, utc, out operation, out after, out _, out payload, out string commitRefusal))
                 {
                     LogConsumeRefusal(session, request.Kind, request.Item, source.PrefabIndex, commitRefusal ?? "commit-refused", logicMs);
@@ -315,7 +324,7 @@ namespace SailwindCoop.WorldServer
                         sample.State.Revision = after.ItemRevision;
                         sample.State.Health = after.Health;
                         sample.State.Amount = after.Amount;
-                        if (request.Kind == NativeEatDrinkKind.Soup)
+                        if (request.IsSoup)
                         {
                             if (sample.State.Details == null) sample.State.Details = new ItemDetails();
                             NativeSoupSlice.CopyRecipe(sample.State.Details, after.Amount, after.Health, after.ExtraValues);

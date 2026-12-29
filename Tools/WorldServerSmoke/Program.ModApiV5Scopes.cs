@@ -20,11 +20,11 @@ internal static partial class Program
     {
         internal readonly ModApiSmokeTransport T = new ModApiSmokeTransport();
         internal readonly WorldServerHost Host;
-        internal readonly uint ModId = ModIdHasher.ComputeModId(V5Guid);
+        internal readonly uint ModId;
         private readonly Dictionary<uint, uint> _nets = new Dictionary<uint, uint>();
         private long _now = 100000L;
 
-        internal V5World(string tempRoot, string name) => Host = V5Host(tempRoot, name, T, null);
+        internal V5World(string tempRoot, string name, string modGuid = V5Guid) { ModId = ModIdHasher.ComputeModId(modGuid); Host = V5Host(tempRoot, name, T, null); }
 
         internal string LastError = ""; // Why the server refused the last write.
 
@@ -73,14 +73,14 @@ internal static partial class Program
         }
 
         internal OperationReceiptStatus Write(uint sid, ModStateScope scope, byte value, string scene = "", uint item = 0,
-            Guid entity = default, ModWritePolicy policy = ModWritePolicy.ScopeAuthorityOnly, ushort key = 1, uint? expected = null)
+            Guid entity = default, ModWritePolicy policy = ModWritePolicy.ScopeAuthorityOnly, ushort key = 1, uint? expected = null, byte[] raw = null)
         {
             Guid request = Guid.NewGuid();
             SendModWireMsg(Host, sid, new ModStateWriteMsg
             {
                 ModId = ModId, ClientRequestGuid = request, WriteMode = ModStateWriteMode.DurableWalTransaction,
                 Ops = new[] { new ModStateWriteOp { Scope = scope, KeyId = key, EntityUInt = item, EntityGuid = entity, EntitySceneKey = scene,
-                    WritePolicy = policy, Value = new[] { value }, ExpectedRevision = expected ?? 0u,
+                    WritePolicy = policy, Value = raw ?? new[] { value }, ExpectedRevision = expected ?? 0u,
                     OpFlags = ModStateOpFlags.Persistent | (expected.HasValue ? ModStateOpFlags.CheckExpectedRevision : 0) } },
             });
             OperationReceiptMsg receipt = T.Sent.Select(p => p.Msg).OfType<OperationReceiptMsg>().Last(r => r.ClientRequestGuid == request);

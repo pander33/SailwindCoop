@@ -87,6 +87,8 @@ namespace SailwindCoop.Server
                 throw new InvalidDataException("Portable JSON cannot preserve atomic seal receipts; use a full WorldPack.");
             if ((db.RequiredDurableFeatures & DurableWorldFeatures.AdminWorkbenchV1) != 0)
                 throw new InvalidDataException("Portable JSON cannot preserve admin workbench receipts and provenance; use a full WorldPack.");
+            if (snapshot.HasVittlesItemBindings || (db.RequiredDurableFeatures & DurableWorldFeatures.GalleyPotV1) != 0)
+                throw new InvalidDataException("Portable JSON cannot preserve Vittles item details or galley serving receipts; use a full WorldPack.");
             var owner = requestedOwner == Guid.Empty ? null : new OwnerSelection(db, requestedOwner);
             bool v2 = owner != null || db.IsDurableCommandWorld;
             string format = v2 ? Format2 : Format;

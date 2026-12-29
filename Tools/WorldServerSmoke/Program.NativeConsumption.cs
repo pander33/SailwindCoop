@@ -12,8 +12,15 @@ internal static partial class Program
     private static void RunNativeConsumptionTests(string tempRoot)
     {
         Test("Standalone gameplay accepts only the current complete profile; old worlds remain untouched", () => TestStandardStandaloneConsumption(tempRoot));
+        Test("Galley pot: first sip promotes the disk, survives post-flush crash and gives one receipt", () => TestSoupWal(tempRoot, true));
+        Test("Galley pot: Vittles recipe, grog and legacy feature absence keep their own semantics", TestGalleyProfiles);
         Test("Soup survives an uncertain flush as one recipe and one private effect", () => TestSoupWal(tempRoot));
         Test("Soup input keeps real frames under 200-350ms acknowledgements at 60-480 FPS", TestSoupFrameBatch);
+        Test("Vittles item binding follows two distant groups through handoff, restart and late join", () => TestGalleyItemGroups(tempRoot));
+        Test("Vittles item binding has an exact prefab-checked portable codec for late joins", TestGalleyItemCodec);
+        Test("Galley pot: portable JSON cannot drop a scoped Vittles recipe or serving receipt; full pack preserves both", () => TestGalleyPortablePolicy(tempRoot));
+        Test("Galley pot: negotiated consumption over scoped UDP preserves the remaining spoiled share", () => TestWideSoupUdp(tempRoot, true));
+        Test("Galley pot: a live Vittles client must match the persisted serving profile, not just its revision", () => TestWideSoupUdp(tempRoot, true, true));
         Test("A full soup batch commits over real scoped Dedicated UDP", () => TestWideSoupUdp(tempRoot));
         Test("Soup replays the original 16-frame WAL and rejects a wide v2 row", () => TestLegacySoupWal(tempRoot));
         Test("Strange mushroom lost reply, partial restart, private projection and fixed expiry", () => TestStrangeMushroomLostResult(tempRoot));

@@ -1195,6 +1195,11 @@ namespace SailwindCoop.WorldServer
                 flags |= (uint)HelloExtServerFlags.EoMarketSettings;
             }
             else capsMask &= ~(ModFeatures.EoMarketContinuation124 | ModFeatures.EoTraderFleet124);
+            bool galleyPot = (capsMask & ModFeatures.GalleyPotV1) != 0 && CompleteNativeConsumptionEnabled &&
+                Array.Exists(normalizedCaps, c => c != null && string.Equals(c.Guid, "com.dixiecapt.sailwind.betterstoves", StringComparison.OrdinalIgnoreCase) &&
+                    (c.Version == "1.0.20" || c.Version == "1.0.20.0")) &&
+                !Array.Exists(normalizedCaps, c => c != null && string.Equals(c.Guid, "com.dixiecapt.sailwind.vittles", StringComparison.OrdinalIgnoreCase) &&
+                    c.Version != "1.0.80" && c.Version != "1.0.80.0");
             bool climateLease = (capsMask & ClimateStateMsg.LeaseFeature) == ClimateStateMsg.LeaseFeature;
             ModFeatures perPeerEconomy = capsMask & perPeerEconomyFeatures;
             if (_cargoTradeCatalog?.Credit?.Native != true)
@@ -1203,7 +1208,8 @@ namespace SailwindCoop.WorldServer
             if (Config.PinFirstClientMods && ModCompat != null)
                 capsMask &= ModCompat.GetEffectiveModFeatures();
             capsMask |= perPeerEconomy;
-            capsMask &= ~ModFeatures.ClimateWriterLease;
+            capsMask &= ~(ModFeatures.GalleyPotV1 | ModFeatures.ClimateWriterLease);
+            if (galleyPot && (capsMask & (ModFeatures.BetterStoves | ModFeatures.VittlesSoup)) != 0) capsMask |= ModFeatures.GalleyPotV1;
             if (climateLease && (capsMask & ModFeatures.Climate)!=0) capsMask |= ModFeatures.ClimateWriterLease;
             // A strict grid requires the adapter independently of the general
             // mod pin. Its build/settings handshake has already checked the bit.
@@ -1394,6 +1400,7 @@ namespace SailwindCoop.WorldServer
             if (_cargoTradeCatalog?.Credit?.Native == true)
                 effectiveModFeatures |= ModFeatures.EconomyNativeCredit124;
             effectiveModFeatures = (effectiveModFeatures & ~perPeerEconomyFeatures) | perPeerEconomy;
+            effectiveModFeatures = (effectiveModFeatures & ~ModFeatures.GalleyPotV1) | (capsMask & ModFeatures.GalleyPotV1);
             effectiveModFeatures = (effectiveModFeatures & ~ModFeatures.ClimateWriterLease) | (capsMask & ModFeatures.ClimateWriterLease);
 
             _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new HelloExtAckMsg
