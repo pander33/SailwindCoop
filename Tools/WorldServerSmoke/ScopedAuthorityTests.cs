@@ -89,6 +89,12 @@ internal static partial class Program
             () => TestScopedYieldRetainsLiveSource(tempRoot, forwarded: true, timeout: true));
         Test("Scoped prepare failover requests the real writer when a cold fallback was offered but never granted",
             () => TestScopedYieldRetainsLiveSource(tempRoot, coldOffered: true));
+        Test("Scoped prepare failover falls back to DB if an unanswered source still cannot answer Freeze",
+            () => TestScopedUnansweredFreezeFallsBackInsteadOfLocking(tempRoot, coldOffered: false));
+        Test("Scoped prepare failover falls back to DB after cold-offered unanswered Freeze",
+            () => TestScopedUnansweredFreezeFallsBackInsteadOfLocking(tempRoot, coldOffered: true));
+        Test("Scoped prepare failover never sends repeated Freezes to a former holder who left the bubble",
+            () => TestScopedDepartedSourceDoesNotReceiveRepeatedFreezes(tempRoot));
         Test("Scoped prepare failover keeps a valid offer when only its source departs",
             () => TestScopedFailoverCanFinishAuthorizedOffer(tempRoot));
         foreach (var why in new[] { "offline", "rejoin", "refit", "canonical", "same-tick-pose" })

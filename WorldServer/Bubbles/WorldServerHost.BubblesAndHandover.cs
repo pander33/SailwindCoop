@@ -809,14 +809,18 @@ namespace SailwindCoop.WorldServer
                             }
 
                             // A receiver who never committed was not the writer. Ask the same live
-                            // holder again, on a fresh transfer, instead of restoring an older DB pose.
+                            // holder again (while still in this bubble), on a fresh transfer, instead
+                            // of restoring an older DB pose. Only lock out DB fallback when the former
+                            // holder actually delivered an uncommitted Final; if it never answered Freeze,
+                            // keep the normal 1.5 s fallback so the boat cannot deadlock forever.
                             if (sourceNetId == 0u && Handovers.TryGetUncommittedSource(boatIdx, ongoing, out var former) &&
                                 TryGetScopedFinalSource(former.Lease, vr, out var formerHolder) &&
+                                bubble.MemberNetIds.Contains(formerHolder.NetId) &&
                                 (former.Basis == null || MatchesFinalSourceBasis(former.Basis, former.CheckpointTick, vr, out _)))
                             {
                                 sourceNetId = formerHolder.NetId;
                                 outgoingSource = former.Lease;
-                                if (sourceNetId == bubble.LeaderNetId) continuingSource = former.Lease;
+                                if (former.HasFinal && sourceNetId == bubble.LeaderNetId) continuingSource = former.Lease;
                             }
                             ForgetScopedLease(boatIdx);
                             // A refit can change generation without changing

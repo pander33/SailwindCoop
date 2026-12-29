@@ -55,8 +55,9 @@ namespace SailwindCoop.WorldServer
             internal readonly ScopedLease Lease;
             internal readonly long CheckpointTick;
             internal readonly byte[] Basis;
-            internal UncommittedFinalSource(ScopedLease lease, long tick, byte[] basis)
-            { Lease = lease; CheckpointTick = tick; Basis = basis; }
+            internal readonly bool HasFinal;
+            internal UncommittedFinalSource(ScopedLease lease, long tick, byte[] basis, bool hasFinal)
+            { Lease = lease; CheckpointTick = tick; Basis = basis; HasFinal = hasFinal; }
         }
         private readonly Dictionary<ushort, UncommittedFinalSource> _waitingFinalSources = new Dictionary<ushort, UncommittedFinalSource>();
         private uint _nextHandoverId = 1;
@@ -153,7 +154,11 @@ namespace SailwindCoop.WorldServer
                  (pending.Stage == HandoverStage.SnapshotForwarded || pending.Stage == HandoverStage.FailedOver) &&
                  pending.ScopedOffer.HasValue && !pending.ScopedManifestOverflow))
             {
-                source = new UncommittedFinalSource(lease, pending.CheckpointTickAtOffer, pending.ScopedVesselBasis);
+                source = new UncommittedFinalSource(
+                    lease,
+                    pending.CheckpointTickAtOffer,
+                    pending.ScopedVesselBasis,
+                    pending.Stage == HandoverStage.SnapshotForwarded);
                 return true;
             }
             source = default;

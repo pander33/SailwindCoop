@@ -42,8 +42,11 @@ internal static partial class Program
         Advance(host, 250);
         Assert(host.Handovers.TryGetActive(healthy.BoatIndex, out var returning) &&
             returning.HandoverId != interrupted.HandoverId && returning.OldLeaderNetId == original.NetId &&
-            returning.NewLeaderNetId == original.NetId && returning.ScopedContinuingSource.HasValue &&
-            returning.ScopedContinuingSource.Value.Equals(lease), "a new Freeze requests the actual last source, not a cold saved pose");
+            returning.NewLeaderNetId == original.NetId &&
+            (forwarded
+                ? returning.ScopedContinuingSource.HasValue && returning.ScopedContinuingSource.Value.Equals(lease)
+                : !returning.ScopedContinuingSource.HasValue),
+            "a new Freeze requests the actual last source, locking DB fallback only when a real Final was forwarded");
         ScopedSend(host, 90, new VesselHandoverSnapshotMsg { HandoverId = interrupted.HandoverId,
             NewEpoch = interrupted.NewEpoch, BoatIndex = healthy.BoatIndex, Generation = healthy.Generation,
             Tick = 20001, RealPos = new Vector3(500, 0, 10), Rot = Quaternion.identity });
@@ -169,5 +172,64 @@ internal static partial class Program
             0, attempt.NewLeaderNetId, host.CurrentLogicMsExternal(), null);
         Assert(!host.Handovers.TryGetUncommittedSource(ship.BoatIndex, null, out _),
             end + " releases the deferred witness even when no preparation remains");
+    }
+
+    private static void TestScopedUnansweredFreezeFallsBackInsteadOfLocking(string root, bool coldOffered)
+    {
+        var wire = new CapturingTransport();
+        using var host = StartTwoBoatWorld(root, "scoped-unanswered-freeze-" + coldOffered, wire, out var cfg, out var healthy, out var broken);
+        JoinScopedWorld(host, cfg, wire, 90, healthy.RealPos, healthy);
+        var original = host.Sessions.ById[90];
+        AcquireScopedLease(host, wire, 90, healthy.BoatIndex);
+        JoinScopedWorld(host, cfg, wire, 91, healthy.RealPos, healthy);
+        ExpirePreparation(host, broken);
+        Assert(host.Handovers.TryGetActive(healthy.BoatIndex, out var interrupted) && interrupted.OldLeaderNetId == original.NetId,
+            "original holder asked to freeze before receiver departure");
+        if (coldOffered)
+        {
+            for (int n = 0; n < 20 && !interrupted.ScopedOffer.HasValue; n++) Advance(host, 250);
+            Assert(interrupted.Stage == HandoverStage.FailedOver && interrupted.ScopedOffer.HasValue,
+                "receiver received cold fallback offer after unanswered freeze");
+        }
+        host.OnPeerDisconnected(91, "receiver disconnected before Ready");
+        Advance(host, 250);
+        Assert(host.Handovers.TryGetActive(healthy.BoatIndex, out var returning) &&
+            returning.OldLeaderNetId == original.NetId && returning.NewLeaderNetId == original.NetId &&
+            !returning.ScopedContinuingSource.HasValue,
+            "unanswered source is still asked first without disabling DB fallback");
+        // Original holder never answers Freeze: must fall back to DB within 1.5 s instead of locking forever.
+        for (int n = 0; n < 12 && !returning.ScopedOffer.HasValue; n++) Advance(host, 250);
+        Assert(returning.Stage == HandoverStage.FailedOver && returning.ScopedOffer.HasValue,
+            "returning holder receives DB fallback offer when Freeze goes unanswered");
+        ScopedSend(host, 90, ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, returning.ScopedOffer.Value));
+        Assert(host.CanPublishScopedVessel(original, healthy.BoatIndex),
+            "boat recovers cleanly instead of staying permanently fenced");
+    }
+
+    private static void TestScopedDepartedSourceDoesNotReceiveRepeatedFreezes(string root)
+    {
+        var wire = new CapturingTransport();
+        using var host = StartTwoBoatWorld(root, "scoped-departed-source-no-repeat-freeze", wire, out var cfg, out var ship, out var broken);
+        JoinScopedWorld(host, cfg, wire, 90, ship.RealPos, ship);
+        var original = host.Sessions.ById[90];
+        AcquireScopedLease(host, wire, 90, ship.BoatIndex);
+        JoinScopedWorld(host, cfg, wire, 91, ship.RealPos, ship);
+        ExpirePreparation(host, broken);
+        Assert(host.Handovers.TryGetActive(ship.BoatIndex, out var first) && first.OldLeaderNetId == original.NetId,
+            "initial handoff asks original holder to freeze");
+        ScopedSend(host, 90, new VesselHandoverSnapshotMsg { HandoverId = first.HandoverId,
+            NewEpoch = first.NewEpoch, BoatIndex = ship.BoatIndex, Generation = ship.Generation,
+            Tick = 19999, RealPos = new Vector3(31, 0, 10), Rot = Quaternion.identity });
+        // Original holder sails far away into a separate bubble while B repeatedly fails to prepare ship.
+        original.AboardBoatIndex = 0;
+        original.Routing.RealPos = new Vector3(50000, 0, 50000);
+        for (int n = 0; n < 120 && original.Routing.BubbleId == host.Sessions.ById[91].Routing.BubbleId; n++)
+            Advance(host, 250);
+        Assert(original.Routing.BubbleId != host.Sessions.ById[91].Routing.BubbleId,
+            "original holder moved into a separate bubble");
+        wire.Sent.RemoveAll(p => p.SessionId == 90 && p.Msg is VesselHandoverFreezeMsg);
+        for (int n = 0; n < 400; n++) Advance(host, 250); // 100 s across multiple preparation timeouts & retries
+        int extraFreezes = wire.Sent.Count(p => p.SessionId == 90 && p.Msg is VesselHandoverFreezeMsg);
+        Assert(extraFreezes == 0, "departed holder in another bubble must not receive repeated Freeze requests (got " + extraFreezes + ")");
     }
 }

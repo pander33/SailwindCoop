@@ -115,7 +115,10 @@ namespace SailwindCoop.Runtime
         private SaveContainer ReadReviewedSlot()
         {
             using var primary = PreparedSoloWorldImport.OpenPrimary(_slotPath);
-            return WorldPackExporter.ReadTrustedLocalSave(PreparedSoloWorldImport.ReadApprovedBytes(primary, _reviewedDigest));
+            byte[] bytes;
+            try { bytes = PreparedSoloWorldImport.ReadApprovedBytes(primary, _reviewedDigest); }
+            catch (InvalidDataException e) { throw new InvalidDataException("This save changed. Open Continue again.", e); }
+            return WorldPackExporter.ReadTrustedLocalSave(bytes);
         }
 
         internal SaveContainer ReadPersonal() => OwnerPersonalJournal.ForContinue(

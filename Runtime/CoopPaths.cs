@@ -232,7 +232,9 @@ namespace SailwindCoop.Runtime
 
         private static void Publish(string source, Profile legacy, string target, string previous, string pending)
         {
-            bool existed = Directory.Exists(target), parked = false;
+            bool existed = EntryExists(target), parked = false;
+            if (existed && !Directory.Exists(target))
+                throw new IOException("Profile destination is not a directory.");
             // Keep an older backup, but never confuse it with the original for this attempt.
             if (existed && EntryExists(previous))
                 Directory.Move(previous, previous + "-" + Guid.NewGuid().ToString("N"));

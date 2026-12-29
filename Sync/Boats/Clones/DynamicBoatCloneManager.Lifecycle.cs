@@ -378,7 +378,7 @@ namespace SailwindCoop.Sync
                 if (!returningStock) continue;
                 // The first fast-reconnect projection precedes RegisterBootstrapVessels. Use the
                 // new snapshot even without an old body; the ordinary berth tick rechecks it live.
-                if (SnapshotNeedsClearance(dx, dz, other.AnchorSet, other.Moorings))
+                if (SnapshotNeedsClearance(dx, dz, other.AnchorSet, other.Moorings, other.NeedsInitialDockMooring))
                     return true;
 
                 // The refresh can restore the stock hull before it has moved the other bodies.
@@ -395,9 +395,9 @@ namespace SailwindCoop.Sync
             return false;
         }
 
-        private static bool SnapshotNeedsClearance(float dx, float dz, bool anchorSet, IList<MooringLinkDto> moorings)
+        private static bool SnapshotNeedsClearance(float dx, float dz, bool anchorSet, IList<MooringLinkDto> moorings, bool needsInitialDockMooring = false)
         {
-            if (!WithinDepartureClearance(dx, dz) || anchorSet) return false;
+            if (!WithinDepartureClearance(dx, dz) || anchorSet || needsInitialDockMooring) return false;
             if (moorings != null)
                 foreach (var line in moorings)
                     if (line != null && line.IsActive) return false;
@@ -446,7 +446,7 @@ namespace SailwindCoop.Sync
                     // A periodic check can run before a deferred cold wake. The manifest
                     // remains our evidence until the actual body is eligible for sampling.
                     float dx = other.RealPos.x - homeReal.x, dz = other.RealPos.z - homeReal.z;
-                    if (SameStarterBerth(dx, dz) || SnapshotNeedsClearance(dx, dz, other.Anchor?.Set == true, other.Moorings))
+                    if (SameStarterBerth(dx, dz) || SnapshotNeedsClearance(dx, dz, other.Anchor?.Set == true, other.Moorings, other.NeedsInitialDockMooring))
                         return true;
                 }
             }
