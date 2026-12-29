@@ -451,15 +451,20 @@ internal static class VanillaBerthResetTests
                 CalledBefore(releaseDock, "set_isKinematic", "RebindForBody"),
             "Handover must reconnect retained links and rebind after the promotion physics transition");
         var npc = Method(Sync("NpcBoatSync"), "ApplyRemote");
-        Require(Calls(Method(Sync("NpcBoatSync"), "Capture"), "CaptureMotionRate"),
-            "The join baseline must preserve velocity at zero time scale");
+        Require(Calls(Method(Sync("NpcBoatSync"), "Capture"), "get_velocity") &&
+                !Calls(Method(Sync("NpcBoatSync"), "Capture"), "CaptureMotionRate") &&
+                Calls(Method(Sync("NpcBoatSync"), "SendNpcBatch"), "CaptureMotionRate") &&
+                Calls(Method(Sync("NpcBoatSync"), "DrainNpcBaseline"), "CaptureMotionRate"),
+            "The join baseline must preserve native velocity even when its separate presentation rate is zero");
         var receive = Method(Sync("NpcBoatSync"), "OnNpcBoatState");
         var resume = Method(Sync("NpcBoatSync"), "ReleaseSlavedBoat");
         Require(!Calls(npc, "get_timeScale") && !npc.Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld &&
                     i.Operand is FieldReference f && (f.Name == "Velocity" || f.Name == "MotionRate")) &&
                 receive.Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld && i.Operand is FieldReference f &&
                     f.Name == "Velocity" && i.Previous.Operand is FieldReference source && source.Name == "RealVel") &&
-                receive.Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld && i.Operand is FieldReference f && f.Name == "MotionRate") &&
+                receive.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldfld && i.Operand is FieldReference f && f.Name == "MotionRate") &&
+                !resume.Body.Instructions.Any(i => i.OpCode == OpCodes.Div ||
+                    i.Operand is FieldReference f && f.Name == "MotionRate") &&
                 resume.Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld && i.Operand is FieldReference f &&
                     f.Name == "paused" && i.Previous.OpCode == OpCodes.Ldc_I4_0) &&
                 CalledBefore(resume, "set_isKinematic", "set_velocity") && Calls(resume, "ClearCooldown") &&
@@ -969,10 +974,31 @@ internal static class VanillaBerthResetTests
 
     private static void TestPausedNpcBaseline(Assembly asm)
     {
-        var rate = asm.GetType("SailwindCoop.Sync.NpcBoatSync", true).GetMethod("CaptureMotionRate", Hidden);
-        float Velocity(float scale) => 3f * (float)rate.Invoke(null, new object[] { scale });
-        Require(Velocity(0f) == 3f && Velocity(1f) == 3f && Velocity(4f) == 12f,
-            "A paused baseline erased momentum or changed the running simulation rate");
+        var rate = asm.GetType("SailwindCoop.Net.WorldClockRates", true).GetMethod("CaptureMotionRate", Hidden);
+        var vec = asm.GetType("UnityEngine.Vector3") ?? Assembly.Load("UnityEngine.CoreModule").GetType("UnityEngine.Vector3", true);
+        var msgType = asm.GetType("SailwindCoop.Net.NpcBoatStateMsg", true);
+        var entryType = msgType.GetNestedType("Entry");
+        foreach (float scale in new[] { 0f, 1f, 4f })
+        {
+            float motionRate = (float)rate.Invoke(null, new object[] { scale, scale * 0.02f, 0.02f });
+            object entry = Activator.CreateInstance(entryType);
+            entryType.GetField("RealVel").SetValue(entry, Activator.CreateInstance(vec, 3f, 0f, 0f));
+            var entries = Array.CreateInstance(entryType, 1);
+            entries.SetValue(entry, 0);
+            object sent = Activator.CreateInstance(msgType);
+            msgType.GetField("Boats").SetValue(sent, entries);
+            msgType.GetField("MotionRate").SetValue(sent, motionRate);
+            var writer = new LiteNetLib.Utils.NetDataWriter();
+            msgType.GetMethod("Serialize").Invoke(sent, new object[] { writer });
+            var reader = new LiteNetLib.Utils.NetDataReader(writer.CopyData());
+            object received = Activator.CreateInstance(msgType);
+            msgType.GetMethod("Deserialize").Invoke(received, new object[] { reader });
+            object decoded = ((Array)msgType.GetField("Boats").GetValue(received)).GetValue(0);
+            float native = (float)vec.GetField("x").GetValue(entryType.GetField("RealVel").GetValue(decoded));
+            float rendered = native * (float)msgType.GetField("MotionRate").GetValue(received);
+            Require(native == 3f && rendered == 3f * scale,
+                "A paused baseline erased native momentum or failed to stop wall-clock presentation");
+        }
     }
 
     private static void TestRetiredMoorings(Assembly asm)

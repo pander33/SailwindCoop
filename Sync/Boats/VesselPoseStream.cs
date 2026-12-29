@@ -19,6 +19,8 @@ namespace SailwindCoop.Sync
         private readonly SnapshotBuffer<Motion> _motion = new SnapshotBuffer<Motion>(s => s.Tick, NetTransform.HistoryCapacity);
         internal bool HasData => _pose.HasData;
         internal int SampleCount => _pose.SampleCount;
+        private Vector3 _latestRealPos;
+        private Quaternion _latestRotation;
 
         private static bool SameRate(float a, float b)
             => Mathf.Abs(a - b) <= 0.02f * Mathf.Max(1f, Mathf.Max(a, b));
@@ -27,9 +29,30 @@ namespace SailwindCoop.Sync
         {
             if (_motion.Count != 0 && tick < _motion[0].Tick) return;
             float rate = WorldClockRates.ValidMotionRate(motionRate) ? motionRate : 1f;
+            if (_motion.Count == 0 || tick >= _motion[_motion.Count - 1].Tick)
+            {
+                _latestRealPos = position;
+                _latestRotation = rotation;
+            }
             // Each reordered/duplicate sample has its own basis; never guess one from EnvState.
             _pose.Push(tick, position, rotation, nativeVelocity * rate);
             _motion.Push(new Motion { Tick = tick, Physical = nativeVelocity, Rate = rate });
+        }
+
+        // Presentation may be frozen before the newest reliable stop reaches the render cursor.
+        // Borrow its native velocity only if it still describes the current logical hull pose.
+        // A late stop, a resumed sample or a different pose must keep the rendered physical basis.
+        internal bool TryGetPausedPhysicsAtPose(double renderedTick, Vector3 realPos, Quaternion rotation, out Vector3 velocity)
+        {
+            velocity = Vector3.zero;
+            if (_motion.Count == 0) return false;
+            var latest = _motion[_motion.Count - 1];
+            // Match BoatSync's ordinary idle-pose tolerance, in origin-stable coordinates.
+            if (latest.Rate != 0f || !(latest.Tick >= renderedTick) || !BoatAuthority.Finite(latest.Physical) ||
+                !((_latestRealPos - realPos).sqrMagnitude <= 0.03f * 0.03f) ||
+                !(Quaternion.Angle(_latestRotation, rotation) <= 0.15f)) return false;
+            velocity = latest.Physical;
+            return true;
         }
 
         private static Motion Interpolate(Motion a, Motion b, double time, long tick)

@@ -499,8 +499,9 @@ namespace SailwindCoop.Sync
                 {
                     if (!ShouldSlaveBoat(cb.Index) || cb.Boat == null || !cb.Engaged || ShipyardSync.Suspended(cb.Index)) continue;
                     if (HoldsScopedNearBoat(cb.Index)) PinScopedNearBody(cb);
-                    cb.PhysicalVelocity = cb.Velocity = Vector3.zero;
-                    cb.PhysicalAngularVelocity = cb.AngularVelocity = Vector3.zero;
+                    // Pause stops presentation, not the native velocity of the rendered pose.
+                    cb.Velocity = Vector3.zero;
+                    cb.AngularVelocity = Vector3.zero;
                     SetMotion(cb);
                 }
                 return;
@@ -676,8 +677,9 @@ namespace SailwindCoop.Sync
                 if (!cb.Engaged || !ShouldSlaveBoat(cb.Index) || cb.Boat == null || ShipyardSync.Suspended(cb.Index)) continue;
                 if (paused)
                 {
-                    cb.PhysicalVelocity = cb.Velocity = Vector3.zero;
-                    cb.PhysicalAngularVelocity = cb.AngularVelocity = Vector3.zero;
+                    // Pause stops presentation, not the native velocity of the rendered pose.
+                    cb.Velocity = Vector3.zero;
+                    cb.AngularVelocity = Vector3.zero;
                 }
                 SetMotion(cb);
             }
@@ -1071,9 +1073,19 @@ namespace SailwindCoop.Sync
             cb.VisualYOffset = 0f;
         }
 
+        private void AdoptPausedNativeMotion(ClientBoat cb)
+        {
+            if (!CoordSpace.Ready || !cb.Engaged || !cb.OwnsBody || cb.Rb == null || cb.Boat == null || !cb.Rb.isKinematic ||
+                !VesselBodyHoldTable.Instance.IsHeldBy(cb.Rb, BodyHoldOwner.Slaved) || HoldsScopedNearBoat(cb.Index)) return;
+            if (cb.Net.TryGetPausedPhysicsAtPose(cb.RenderTick, LogicalRealPosition(cb.Boat, cb.Rb),
+                cb.Boat.rotation, out Vector3 physical))
+                cb.PhysicalVelocity = physical;
+        }
+
         private void RestoreClientBoat(ClientBoat cb)
         {
             if (cb == null) return;
+            AdoptPausedNativeMotion(cb);
             RestoreLogicalY(cb);
 
             // Nothing was taken over if we never engaged — restoring would clobber vanilla state.
@@ -1300,6 +1312,7 @@ namespace SailwindCoop.Sync
             if (rb != null && rb.isKinematic && _clientBoats.TryGetValue(boatIndex, out ClientBoat engagedCb) &&
                 engagedCb.Engaged && engagedCb.Rb == rb)
             {
+                AdoptPausedNativeMotion(engagedCb);
                 linVel = engagedCb.PhysicalVelocity;
                 angVel = engagedCb.PhysicalAngularVelocity;
             }
@@ -1667,6 +1680,22 @@ namespace SailwindCoop.Sync
             if (hull == null) return null;
             Rigidbody rb = FindBody(hull);
             return rb != null ? rb.transform : hull;
+        }
+
+        internal bool TryGetRenderedPhysicalVelocity(Rigidbody body, out Vector3 velocity)
+        {
+            velocity = Vector3.zero;
+            if (body == null) return false;
+            foreach (var cb in _clientBoats.Values)
+            {
+                if (!cb.Engaged || !cb.OwnsBody || cb.Rb != body || !ShouldSlaveBoat(cb.Index) || HoldsScopedNearBoat(cb.Index) ||
+                    !VesselBodyHoldTable.Instance.IsHeldBy(body, BodyHoldOwner.Slaved)) continue;
+                // No grounding alarm for an immobile paused presentation, even if its native momentum is retained.
+                if (cb.Velocity.sqrMagnitude > 0f && Runtime.CoopBehaviour.Instance?.HostPause?.Frozen != true && Time.timeScale > 0f)
+                    velocity = cb.PhysicalVelocity;
+                return true;
+            }
+            return false;
         }
 
         internal Vector3 GetAuthoritativeVelocity(ushort boatIndex)

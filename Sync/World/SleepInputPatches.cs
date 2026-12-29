@@ -168,8 +168,15 @@ namespace SailwindCoop.Sync
             try
             {
                 if ((object)__result == null || !Active || ___boat == null) return;
-                // A follower's hull shows the leader's speed per real second.
-                float speed = ScrapeSpeed * (___boat.isKinematic ? CoopBehaviour.Instance?.Env?.LeaderPhysicsRate ?? 1f : 1f);
+                // A managed follower's Rigidbody exposes presentation speed scaled for its LOCAL
+                // clock. Compare the native velocity of the exact rendered packet, not live EnvState.
+                var coop = CoopBehaviour.Instance;
+                if (___boat.isKinematic && coop?.Boats?.TryGetRenderedPhysicalVelocity(___boat, out Vector3 physical) == true)
+                {
+                    if (physical.sqrMagnitude > ScrapeSpeed * ScrapeSpeed) SleepSync.Instance.GroundingAlarm(___boat.transform);
+                    return;
+                }
+                float speed = ScrapeSpeed * (___boat.isKinematic ? coop?.Env?.LeaderPhysicsRate ?? 1f : 1f);
                 if (___boat.velocity.sqrMagnitude > speed * speed) SleepSync.Instance.GroundingAlarm(___boat.transform);
             }
             catch (Exception error) { Warn(nameof(PostScrape), error); }

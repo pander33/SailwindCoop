@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Reflection;
 using Mono.Cecil;
+using Mono.Cecil.Cil;
 
 internal static partial class Program
 {
@@ -26,6 +27,17 @@ internal static partial class Program
             new object[]{tick,Activator.CreateInstance(_vec),Activator.CreateInstance(_rot,new object[]{0f,0f,0f,1f}),
                 Activator.CreateInstance(_vec,new object[]{x,y,0f}),rate});
         internal void Clear() => _type.GetMethod("Clear",Methods).Invoke(_stream,null);
+        internal bool PausedAt(double renderedTick, float positionX, out float physicalX, bool turned = false)
+        {
+            var method = _type.GetMethod("TryGetPausedPhysicsAtPose", Methods);
+            Assert(method != null, "paused handoff must be able to consume the latest coherent stamped stop pose");
+            object[] args = { renderedTick, Activator.CreateInstance(_vec, positionX, 0f, 0f),
+                turned ? Activator.CreateInstance(_rot, 0f, 0.7071068f, 0f, 0.7071068f) :
+                    Activator.CreateInstance(_rot, 0f, 0f, 0f, 1f), Activator.CreateInstance(_vec) };
+            bool found = (bool)method.Invoke(_stream, args);
+            physicalX = (float)_vec.GetField("x").GetValue(args[3]);
+            return found;
+        }
         internal float AngularScale(double from, double to, float renderedRate, float localRate)
         {
             return (float)_type.GetMethod("AngularHandoffScale", Methods)
@@ -93,6 +105,55 @@ internal static partial class Program
         stream.Push(150,2,8,0f); stream.Expect(150,2,8,0f); // paused state preserves native velocity
         stream.ExpectPresentation(150,0f);
     });
+
+    private static void VerifyPausedPlayerNativeHandoff()
+    {
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            MethodDefinition Find(string name, string method) => plugin.MainModule.Types
+                .Single(t => t.Name == name).Methods.Single(m => m.Name == method);
+            bool Calls(MethodDefinition m, string name) => m.Body.Instructions.Any(i => i.Operand is MethodReference r && r.Name == name);
+            foreach (string method in new[] { "ApplyRemote", "AfterPhysicsStep" })
+            {
+                var pause = Find("BoatSync", method);
+                Assert(!pause.Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld && i.Operand is FieldReference f &&
+                    (f.Name == "PhysicalVelocity" || f.Name == "PhysicalAngularVelocity")),
+                    method + " stops presentation, not the native velocity retained for release");
+                Assert(Calls(pause, "SetMotion"), "pause still applies zero presentation motion to the body");
+            }
+            var resolve = Find("BoatSync", "AdoptPausedNativeMotion");
+            Assert(Calls(resolve, "HoldsScopedNearBoat") && Calls(resolve, "IsHeldBy") && Calls(resolve, "TryGetPausedPhysicsAtPose"),
+                "pending scoped grants must remain pinned; only a coherent paused sample may be adopted");
+            Assert(Calls(Find("BoatSync", "RestoreClientBoat"), "AdoptPausedNativeMotion") &&
+                Calls(Find("BoatSync", "TryGetSimulatedBodyPose"), "AdoptPausedNativeMotion"),
+                "ordinary release and handoff capture must both use the same physical stop evidence");
+            Assert(Find("BoatSync", "PromoteToDynamicLeader").Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld &&
+                i.Operand is FieldReference f && f.Name == "OwnsBody" && i.Previous.OpCode == OpCodes.Ldc_I4_0),
+                "canonical promotion takes the exact body without a preliminary native release");
+            var scrape = Find("SleepPatches", "PostScrape");
+            var nativeFollower = Find("BoatSync", "TryGetRenderedPhysicalVelocity");
+            Assert(Calls(scrape, "TryGetRenderedPhysicalVelocity") &&
+                nativeFollower.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "PhysicalVelocity") &&
+                nativeFollower.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "Velocity") &&
+                Calls(nativeFollower, "IsHeldBy"), "managed follower grounding compares the same rendered native sample, not the independent clock");
+        }
+        WithRuntimeAssembly(asm => {
+            var stream = new VesselRateFixture(asm);
+            stream.Push(100, 2, 0, 4f);
+            stream.Push(200, 3, 0, 0f);
+            Assert(stream.PausedAt(150, 0f, out float native) && native == 3f,
+                "newest paused baseline can supply native velocity before playback if pose agrees");
+            Assert(!stream.PausedAt(150, 1f, out _), "cannot pair a stop velocity with a mismatched physical pose");
+            Assert(!stream.PausedAt(150, 0f, out _, turned: true), "mismatched hull rotation cannot borrow a stopped pose's velocity");
+            Assert(!stream.PausedAt(201, 0f, out _), "cannot adopt a pause packet older than the rendered pose");
+            stream.Push(180, 99, 0, 0f);
+            Assert(stream.PausedAt(150, 0f, out native) && native == 3f, "late stop must not replace the newest sample");
+            stream.Push(220, 4, 0, 1f);
+            Assert(!stream.PausedAt(200, 0f, out _), "newest resumed sample supersedes the earlier pause evidence");
+            stream.Clear();
+            Assert(!stream.PausedAt(0, 0f, out _), "reset cannot carry an old stop across a grant");
+        });
+    }
 
     private static void TestVesselAngularSleepRate() => WithRuntimeAssembly(asm => {
         var stream = new VesselRateFixture(asm);

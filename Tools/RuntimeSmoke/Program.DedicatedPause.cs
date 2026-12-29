@@ -51,7 +51,10 @@ internal static partial class Program
             Assert(Calls(boat, "JoinPause", "get_Active") && Calls(boat, "HostPauseSync", "get_Frozen") &&
                 Calls(boat, "BoatSync", "FlushPausedBoats") && Calls(boat, "BoatSync", "ClearPublishedPauseSnapshots") &&
                 Calls(pausedFlush, "BoatPauseSnapshot", "ShouldSend") && Calls(pausedFlush, "BoatPauseSnapshot", "MarkSent") &&
-                Calls(pausedFlush, "BoatSync", "EmitBoatState") && Calls(pausedFlush, "Vector3", "get_zero"),
+                Calls(pausedFlush, "BoatSync", "EmitBoatState") && Calls(pausedFlush, "BoatSync", "NativeBodyVelocity") &&
+                pausedFlush.Body.Instructions.Any(i => i.OpCode == Mono.Cecil.Cil.OpCodes.Stfld &&
+                    i.Operand is FieldReference f && f.Name == "MotionRate" && i.Previous.OpCode == Mono.Cecil.Cil.OpCodes.Ldc_R4 &&
+                    (float)i.Previous.Operand == 0f),
                 "pause must publish one stationary pose per eligible vessel, including late arrivals");
             var hold = Find("Runtime.CoopBehaviour", "TickHostPause");
             Assert(Calls(hold, "CoopSessionContext", "get_IsBubbleLeader") && Calls(hold, "JoinPause", "SetManual") &&
