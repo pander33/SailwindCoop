@@ -5,9 +5,22 @@ using UnityEngine;
 
 namespace SailwindCoop.WorldServer
 {
+    // Session-local projection of the current routing audience, never a persisted history.
+    internal sealed class CargoAgeAudienceCursor
+    {
+        internal readonly Dictionary<int, CargoStorageAgeMsg.Row> Known = new Dictionary<int, CargoStorageAgeMsg.Row>();
+        internal Vector3 Viewer;
+        internal bool HasViewer;
+        internal uint GridVersion;
+    }
+
     public sealed partial class WorldServerHost
     {
         private const float StorageAudienceMeters = 4500f;
+        // Keeping an already-sent row just beyond the entry radius prevents boundary oscillation.
+        private const float CargoAgeRetainMeters = StorageAudienceMeters + 100f;
+        private Dictionary<long, List<uint>> _cargoAgeRouteGrid;
+        private uint _cargoAgeRouteGridVersion;
 
         // Native cart IDs are not market IDs. Count only standalone canonical
         // carrier placements, not house slots, belts or children of containers.
@@ -67,19 +80,14 @@ namespace SailwindCoop.WorldServer
 
         private void SendCargoAgeBaseline(WorldClientSession peer, IEnumerable<ItemRecord> stored = null)
         {
-            if (!peer.SupportsCargoStorageAge ||
-                (peer.Stage != PeerJoinStage.Playing && peer.Stage != PeerJoinStage.LoadingBootstrap &&
-                 peer.Stage != PeerJoinStage.WaitingCatchUpAck)) return;
+            if (!CargoAgePeerReceives(peer)) return;
             Vector3 center = peer.Routing.RealPos;
             if (!IsReasonablePos(center)) return;
             var rows = new List<CargoStorageAgeMsg.Row>();
             foreach (var item in stored ?? Database.Items.Values)
             {
-                int carrier = CargoCarrierIndex(item);
-                if (carrier < 0 || item.ItemId == 0 || item.ItemId > int.MaxValue || item.PrefabIndex <= 0 ||
-                    !TryGetCargoCarrierShoreAnchor(item, out var pos)) continue;
-                float dx = pos.x - center.x, dz = pos.z - center.z;
-                if (dx * dx + dz * dz > StorageAudienceMeters * StorageAudienceMeters) continue;
+                if (!TryCargoAgeRouteAnchor(item, out int carrier, out var pos) ||
+                    !WithinCargoAgeAudience(pos, center, StorageAudienceMeters)) continue;
                 rows.Add(CargoAgeRow(item, carrier));
                 if (rows.Count != CargoStorageAgeMsg.Limit) continue;
                 SendCargoAge(peer, new CargoStorageAgeMsg { Rows = rows.ToArray() });
@@ -88,10 +96,126 @@ namespace SailwindCoop.WorldServer
             if (rows.Count != 0) SendCargoAge(peer, new CargoStorageAgeMsg { Rows = rows.ToArray() });
         }
 
+        private static bool CargoAgePeerReceives(WorldClientSession peer) =>
+            peer.SupportsCargoStorageAge && (peer.Stage == PeerJoinStage.Playing ||
+                peer.Stage == PeerJoinStage.LoadingBootstrap || peer.Stage == PeerJoinStage.WaitingCatchUpAck);
+
+        private static bool WithinCargoAgeAudience(Vector3 pos, Vector3 viewer, float radius)
+        {
+            float dx = pos.x - viewer.x, dz = pos.z - viewer.z;
+            return dx * dx + dz * dz <= radius * radius;
+        }
+
+        private static bool TryCargoAgeRouteAnchor(ItemRecord item, out int carrier, out Vector3 pos)
+        {
+            pos = default;
+            carrier = CargoCarrierIndex(item);
+            return carrier >= 0 && item.ItemId <= int.MaxValue && item.PrefabIndex > 0 &&
+                TryGetCargoCarrierShoreAnchor(item, out pos);
+        }
+
+        private static int CargoAgeCell(float value) => (int)Math.Floor(value / CargoAgeRetainMeters);
+
+        // Re-use the existing shore-hydration scan. Do not schedule another
+        // world-wide item traversal just because a viewer sailed across a cell.
+        private void BeginCargoAgeRouteGrid()
+        {
+            _cargoAgeRouteGrid = null;
+            foreach (var session in _sessionsByNetId.Values)
+            {
+                if (session.Stage != PeerJoinStage.Playing || !session.SupportsCargoStorageAge) continue;
+                _cargoAgeRouteGrid = new Dictionary<long, List<uint>>();
+                break;
+            }
+            unchecked { _cargoAgeRouteGridVersion++; }
+        }
+
+        private void IndexCargoAgeRouteItem(ItemRecord item)
+        {
+            if (_cargoAgeRouteGrid == null || !TryCargoAgeRouteAnchor(item, out _, out var pos)) return;
+            long key = HydrationCellKey(CargoAgeCell(pos.x), CargoAgeCell(pos.z));
+            if (!_cargoAgeRouteGrid.TryGetValue(key, out var ids))
+                _cargoAgeRouteGrid[key] = ids = new List<uint>();
+            ids.Add(item.ItemId);
+        }
+
+        private static bool SameCargoAgeProjection(CargoStorageAgeMsg.Row a, CargoStorageAgeMsg.Row b) =>
+            a.PrefabIndex == b.PrefabIndex && a.Carrier == b.Carrier && a.Days == b.Days && a.Revision == b.Revision;
+
+        private void PumpCargoAgeRouting()
+        {
+            if (_cargoAgeRouteGrid == null) return;
+            bool activeViewer = false;
+            foreach (var peer in _sessionsByNetId.Values)
+            {
+                if (peer.Stage != PeerJoinStage.Playing || !peer.SupportsCargoStorageAge) continue;
+                activeViewer = true;
+                Vector3 viewer = peer.Routing.RealPos;
+                if (!IsReasonablePos(viewer)) continue;
+                var cursor = peer.CargoAgeAudience ??= new CargoAgeAudienceCursor();
+                if (cursor.HasViewer && cursor.GridVersion == _cargoAgeRouteGridVersion &&
+                    cursor.Viewer.x == viewer.x && cursor.Viewer.z == viewer.z) continue;
+                cursor.HasViewer = true;
+                cursor.Viewer = viewer;
+                cursor.GridVersion = _cargoAgeRouteGridVersion;
+
+                // Only retain rows in the current audience (plus hysteresis).
+                // Check the database, not the cached cell, so withdrawals and
+                // record replacements can never replay a stale carrier stay.
+                List<int> departed = null;
+                foreach (var pair in cursor.Known)
+                {
+                    if (Database.Items.TryGetValue((uint)pair.Key, out var item) &&
+                        TryCargoAgeRouteAnchor(item, out _, out var pos) &&
+                        WithinCargoAgeAudience(pos, viewer, CargoAgeRetainMeters)) continue;
+                    (departed ??= new List<int>()).Add(pair.Key);
+                }
+                if (departed != null)
+                    foreach (int id in departed) cursor.Known.Remove(id);
+
+                List<CargoStorageAgeMsg.Row> pending = null;
+                int x = CargoAgeCell(viewer.x), z = CargoAgeCell(viewer.z);
+                for (int dx = -1; dx <= 1; dx++)
+                    for (int dz = -1; dz <= 1; dz++)
+                    {
+                        if (!_cargoAgeRouteGrid.TryGetValue(HydrationCellKey(x + dx, z + dz), out var ids)) continue;
+                        foreach (uint id in ids)
+                        {
+                            if (!Database.Items.TryGetValue(id, out var item) ||
+                                !TryCargoAgeRouteAnchor(item, out int carrier, out var pos) ||
+                                !WithinCargoAgeAudience(pos, viewer, StorageAudienceMeters)) continue;
+                            var row = CargoAgeRow(item, carrier);
+                            if (cursor.Known.TryGetValue(row.ItemId, out var prior) && SameCargoAgeProjection(prior, row)) continue;
+                            (pending ??= new List<CargoStorageAgeMsg.Row>(CargoStorageAgeMsg.Limit)).Add(row);
+                            if (pending.Count != CargoStorageAgeMsg.Limit) continue;
+                            SendCargoAge(peer, new CargoStorageAgeMsg { Rows = pending.ToArray() });
+                            pending.Clear();
+                        }
+                    }
+                if (pending != null && pending.Count != 0)
+                    SendCargoAge(peer, new CargoStorageAgeMsg { Rows = pending.ToArray() });
+            }
+            if (!activeViewer) _cargoAgeRouteGrid = null;
+        }
+
         private void SendCargoAge(WorldClientSession peer, CargoStorageAgeMsg message)
         {
-            if (peer.SupportsCargoStorageAge)
-                SendItemMessageToPeer(peer, message, null);
+            if (!CargoAgePeerReceives(peer)) return;
+            SendItemMessageToPeer(peer, message, null);
+            // The forced join/refresh/materialization and calendar baselines
+            // keep their original reliability. Record those publications too,
+            // so the movement sweep will not echo the same projection.
+            var known = (peer.CargoAgeAudience ??= new CargoAgeAudienceCursor()).Known;
+            foreach (var row in message.Rows)
+            {
+                if (row.Carrier >= 0 && Database.Items.TryGetValue((uint)row.ItemId, out var item) &&
+                    TryCargoAgeRouteAnchor(item, out _, out var pos) &&
+                    IsReasonablePos(peer.Routing.RealPos) &&
+                    WithinCargoAgeAudience(pos, peer.Routing.RealPos, CargoAgeRetainMeters))
+                    known[row.ItemId] = row;
+                else
+                    known.Remove(row.ItemId);
+            }
         }
     }
 }
