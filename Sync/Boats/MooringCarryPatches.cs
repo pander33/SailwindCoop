@@ -32,7 +32,22 @@ namespace SailwindCoop.Sync
         private static bool NativeThrowReady => _nativeThrowBound && _nativeDropBound && _nativeSequenceBound && NativeMoorToBound;
         private static bool GuardNativeThrow => UsesVerifiedNativeThrow && SessionGateway.IsDedicatedPlaying;
 
+        // A missing single hook disables the affected throw: another intercepted entry can
+        // still refuse it. Only a raw verified path with neither entry nor factory is unsafe.
+        private static bool NeedsNativeThrowBlock(bool qualified, bool dropBound, bool throwBound, bool sequenceBound)
+            => qualified && !sequenceBound && (!dropBound || !throwBound);
+
         internal static void Apply(Harmony harmony)
+        {
+            try { Install(harmony); }
+            finally
+            {
+                if (NeedsNativeThrowBlock(UsesVerifiedNativeThrow, _nativeDropBound, _nativeThrowBound, _nativeSequenceBound))
+                    PatchHealth.Block("Mooring: native rope throw cannot be guarded. Check the mooring hooks in BepInEx/LogOutput.log");
+            }
+        }
+
+        private static void Install(Harmony harmony)
         {
             var hooks = new PatchHookCatalog();
             hooks.Install(typeof(GoPointer), "PickUpItem", new[] { typeof(PickupableItem) }, m => harmony.Patch(m,

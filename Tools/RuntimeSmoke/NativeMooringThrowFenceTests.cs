@@ -149,6 +149,34 @@ internal static partial class Program
             "a newly held endpoint cannot be overwritten by the old native finalizer");
     }
 
+    private static void VerifyNativeMooringGuardInstall()
+    {
+        WithRuntimeAssembly(asm => {
+            var patch = asm.GetType("SailwindCoop.Sync.MooringCarryPatches", true);
+            var rule = patch.GetMethod("NeedsNativeThrowBlock", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            foreach (bool verified in new[]{false,true})
+            foreach (bool drop in new[]{false,true})
+            foreach (bool click in new[]{false,true})
+            foreach (bool iterator in new[]{false,true})
+            {
+                bool blocked = rule != null && (bool)rule.Invoke(null, new object[]{verified,drop,click,iterator});
+                bool uncovered = verified && ((!drop && !iterator) || (!click && !iterator));
+                Assert(blocked == uncovered, "uncovered direct spring writer or needless session block: verified="+
+                    verified+" OnDrop="+drop+" ThrowRopeTo="+click+" factory="+iterator);
+            }
+        });
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var apply = plugin.MainModule.GetType("SailwindCoop.Sync.MooringCarryPatches").Methods.Single(m => m.Name=="Apply");
+        bool Calls(string name) => apply.Body.Instructions.Any(i => i.Operand is MethodReference r && r.Name==name);
+        Assert(apply.Body.ExceptionHandlers.Any(h=>h.HandlerType==Mono.Cecil.Cil.ExceptionHandlerType.Finally) &&
+            Calls("NeedsNativeThrowBlock") && Calls("Block"), "partial/throwing hook installation must reach the existing session blocker");
+        var coop = plugin.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
+        bool Checks(string entry, string callee) => coop.Methods.Where(m => m.Name == entry && m.HasBody)
+            .Any(m => m.Body.Instructions.Any(i => i.Operand is MethodReference f && f.Name == callee));
+        Assert(Checks("SessionBlocked", "get_Blocker") && Checks("StartDedicatedClientSessionCore", "SessionBlocked") &&
+            Checks("CanStartOwner", "SessionBlocked"), "ordinary Join and Embedded host must honor the same blocker");
+    }
+
     private static void VerifyCursorMooring()
     {
         using var game = AssemblyDefinition.ReadAssembly(GameAssemblyPath());
