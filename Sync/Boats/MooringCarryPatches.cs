@@ -27,9 +27,9 @@ namespace SailwindCoop.Sync
 
         internal static bool UsesVerifiedNativeThrow { get; } =
             IsVerifiedDirectThrowModule(typeof(PickupableBoatMooringRope).Module.ModuleVersionId);
-        private static bool _nativeSequenceBound;
+        private static bool _nativeThrowBound, _nativeDropBound, _nativeSequenceBound;
         internal static bool NativeMoorToBound { private get; set; }
-        private static bool NativeThrowReady => _nativeSequenceBound && NativeMoorToBound;
+        private static bool NativeThrowReady => _nativeThrowBound && _nativeDropBound && _nativeSequenceBound && NativeMoorToBound;
         private static bool GuardNativeThrow => UsesVerifiedNativeThrow && SessionGateway.IsDedicatedPlaying;
 
         internal static void Apply(Harmony harmony)
@@ -38,8 +38,8 @@ namespace SailwindCoop.Sync
             hooks.Install(typeof(GoPointer), "PickUpItem", new[] { typeof(PickupableItem) }, m => harmony.Patch(m,
                 prefix: Callback(nameof(PrePickup)), postfix: Callback(nameof(PostPickup))));
             hooks.Install(typeof(GoPointer), "DropItem", Type.EmptyTypes, m => harmony.Patch(m, prefix: Callback(nameof(PreDrop)), postfix: Callback(nameof(PostDrop))));
-            hooks.Install(typeof(PickupableBoatMooringRope), "ThrowRopeTo", new[] { typeof(GPButtonDockMooring) }, m => harmony.Patch(m,
-                prefix: Callback(nameof(PreThrow)), postfix: Callback(nameof(PostThrow))));
+            _nativeThrowBound = hooks.Install(typeof(PickupableBoatMooringRope), "ThrowRopeTo", new[] { typeof(GPButtonDockMooring) }, m => harmony.Patch(m,
+                prefix: Callback(nameof(PreThrow)), postfix: Callback(nameof(PostThrow)), finalizer: Callback(nameof(FinishThrow))));
             hooks.Install(typeof(GPButtonDockMooring), "OnItemClick", new[] { typeof(PickupableItem) }, m => harmony.Patch(m, prefix: Callback(nameof(PreDockItemClick))));
             hooks.Install(typeof(MooringRopeLengthAdjuster), "OnAltActivate", new[] { typeof(GoPointer) }, m => harmony.Patch(m, prefix: Callback(nameof(PreAdjusterAltActivate))));
             hooks.Install(typeof(MooringRopeLengthAdjuster), "OnScroll", new[] { typeof(float) }, m => harmony.Patch(m, prefix: Callback(nameof(PreAdjusterAltActivate))));
@@ -50,7 +50,7 @@ namespace SailwindCoop.Sync
                 _returnRope = AccessTools.Method(typeof(PickupableBoatMooringRope), "ThrowRopeSequenceLocal", new[] { typeof(Vector3) });
                 _justUnmoored = AccessTools.Field(typeof(PickupableBoatMooringRope), "justUnmoored");
                 _maxLength = AccessTools.Field(typeof(PickupableBoatMooringRope), "maxLength");
-                hooks.Install(typeof(PickupableBoatMooringRope), "OnDrop", Type.EmptyTypes, m =>
+                _nativeDropBound = hooks.Install(typeof(PickupableBoatMooringRope), "OnDrop", Type.EmptyTypes, m =>
                 {
                     if (_returnRope == null) throw new MissingMethodException("PickupableBoatMooringRope.ThrowRopeSequenceLocal");
                     harmony.Patch(m, prefix: Callback(nameof(PreRopeDrop)));
@@ -76,8 +76,7 @@ namespace SailwindCoop.Sync
             => PatchGuard.Prefix(() =>
             {
                 if (!InteractionContext.Suppressed)
-                    return (!(GuardNativeThrow && __0 is PickupableBoatMooringRope rope) ||
-                        NativeThrowReady && DockAvailable(__instance, rope)) &&
+                    return (!(__0 is PickupableBoatMooringRope rope) || CanStartNativeThrow(__instance, rope)) &&
                         DedicatedBoatAccess.CanUseDockMooring(__instance, __0);
                 return true;
             }, Report);
@@ -98,10 +97,52 @@ namespace SailwindCoop.Sync
         }
         private static void PostDrop(PickupableItem __state)
             => PatchGuard.Run(() => { if (__state != null && __state.held == null) MooringSync.Instance?.NotifyCarry(__state, false); }, Report);
-        private static bool PreThrow(PickupableBoatMooringRope __instance, GPButtonDockMooring __0)
-            => PatchGuard.Prefix(() => InteractionContext.Suppressed ||
-                ((!GuardNativeThrow || NativeThrowReady && DockAvailable(__0, __instance)) &&
-                    DedicatedBoatAccess.CanUseDockMooring(__0, __instance)), Report);
+        // MouseButtonPointer calls OnItemClick / OnDrop before GoPointer clears the hand,
+        // outside GoPointer's ordinary input scope. Recognize only that exact tracked endpoint.
+        private static InteractionContext.Scope BeginHeldThrowInput(PickupableBoatMooringRope rope)
+        {
+            if (InteractionContext.Suppressed || InteractionContext.HasInput) return default;
+            bool qualified = GuardNativeThrow;
+            bool exactHand = qualified && rope != null && rope.held != null && rope.held.GetHeldItem() == rope;
+            return BeginKnownHandInput(qualified, exactHand, exactHand && IsTrackedNativeRope(rope));
+        }
+
+        private static bool IsTrackedNativeRope(PickupableBoatMooringRope rope)
+        {
+            if (rope == null) return false;
+            bool mapped = false;
+            MooringSync.Instance?.CaptureNativeThrowScope(rope, out _, out mapped);
+            return mapped || BelongsToKnownVessel(rope);
+        }
+
+        private static bool CanStartNativeThrow(GPButtonDockMooring dock, PickupableBoatMooringRope rope)
+        {
+            // An unregistered vanilla endpoint does not participate in co-op authority.
+            return !GuardNativeThrow || NativeThrowReady && DockAvailable(dock, rope) || !IsTrackedNativeRope(rope);
+        }
+
+        private static InteractionContext.Scope BeginKnownHandInput(bool qualified, bool exactHand, bool tracked)
+            => qualified && exactHand && tracked && !InteractionContext.HasInput && !InteractionContext.Suppressed
+                ? InteractionContext.Begin(InteractionSource.LocalInput) : default;
+
+        private static bool PreThrow(PickupableBoatMooringRope __instance, GPButtonDockMooring __0, out InteractionContext.Scope __state)
+        {
+            __state = default;
+            try
+            {
+                __state = BeginHeldThrowInput(__instance);
+                return InteractionContext.Suppressed || (CanStartNativeThrow(__0, __instance) &&
+                    DedicatedBoatAccess.CanUseDockMooring(__0, __instance));
+            }
+            catch (Exception ex) { Report(ex); return !GuardNativeThrow; }
+        }
+
+        // Keep the scope through PostThrow so a follower sends its deferred Moor before Drop.
+        private static Exception FinishThrow(Exception __exception, InteractionContext.Scope __state)
+        {
+            __state.Dispose();
+            return __exception;
+        }
         private static void PostThrow(PickupableBoatMooringRope __instance, GPButtonDockMooring mooring, bool __runOriginal)
             => PatchGuard.Run(() =>
             {
@@ -113,15 +154,20 @@ namespace SailwindCoop.Sync
             ref IEnumerator __result)
         {
             if (__result == null || __instance == null || __1 == null || !SessionGateway.IsDedicatedPlaying ||
-                !InteractionContext.HasInput || InteractionContext.Suppressed) return;
+                InteractionContext.Suppressed) return;
             try
             {
+                using var input = BeginHeldThrowInput(__instance);
+                if (!InteractionContext.HasInput) return;
                 var sync = MooringSync.Instance;
                 bool remote = false, mapped = false;
                 var scope = sync?.CaptureNativeThrowScope(__instance, out remote, out mapped);
                 // An unresolved tracked boat is not permission to fall back to
                 // a native write. Untracked/solo ropes keep the game's path.
                 if (scope == null && !mapped && !BelongsToKnownVessel(__instance)) return;
+                // If an entry hook was not installed, the stock OnDrop may still reach
+                // this factory. Never execute its native tail with incomplete fencing.
+                if (!NativeThrowReady) scope = null;
                 NativeMooringThrowFence fence = null;
                 bool IsLatest() => NativeThrows.TryGetValue(__instance, out var latest) && ReferenceEquals(latest, fence);
                 fence = new NativeMooringThrowFence(__result, __instance, __1, () => IsLatest() && scope?.Invoke() == true,
@@ -202,8 +248,9 @@ namespace SailwindCoop.Sync
 
         private static bool PreRopeDrop(PickupableBoatMooringRope __instance)
         {
-            return PatchGuard.Prefix(() =>
+            try
             {
+                using var input = BeginHeldThrowInput(__instance);
                 bool remote = InteractionContext.Suppressed;
                 bool guest = MooringSync.Instance?.SuppressCarryTrigger(__instance) == true;
                 bool dedicatedInput = SessionGateway.IsDedicatedPlaying && InteractionContext.HasInput;
@@ -230,7 +277,8 @@ namespace SailwindCoop.Sync
                         __instance.ThrowRopeTo(dock);
                 }
                 return false;
-            }, Report);
+            }
+            catch (Exception ex) { Report(ex); return !GuardNativeThrow; }
         }
         private static GPButtonDockMooring FindDropBollard(PickupableBoatMooringRope rope, Vector3 initialPosition)
         {

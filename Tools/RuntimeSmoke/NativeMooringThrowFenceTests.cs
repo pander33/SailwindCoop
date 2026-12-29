@@ -149,6 +149,63 @@ internal static partial class Program
             "a newly held endpoint cannot be overwritten by the old native finalizer");
     }
 
+    private static void VerifyCursorMooring()
+    {
+        using var game = AssemblyDefinition.ReadAssembly(GameAssemblyPath());
+        var id = game.MainModule.Mvid;
+        Console.WriteLine("Cursor mooring native fixture: " + id);
+        // This is an exact ABI check, not a claim about a different installed game.
+        if (id != new Guid("49688f5d-3fcb-4006-adf8-11d16422a6c2") &&
+            id != new Guid("4faf6eb3-f8f7-4713-af9c-79463d20a494"))
+        { Console.WriteLine("Cursor mooring direct-commit ABI: unqualified"); return; }
+        MethodDefinition Native(string t, string n) => game.MainModule.GetType(t).Methods.Single(m => m.Name == n);
+        string[] Called(MethodDefinition m) => m.Body.Instructions.Where(i => i.Operand is MethodReference)
+            .Select(i => ((MethodReference)i.Operand).Name).ToArray();
+        var cursor = Called(Native("MouseButtonPointer", "LateUpdate"));
+        int click = Array.IndexOf(cursor, "OnItemClick"), drop = Array.IndexOf(cursor, "OnDrop");
+        Assert(click >= 0 && drop > click && cursor[click-1] == "GetHeldItem" && cursor[drop-1] == "GetHeldItem" &&
+            Array.IndexOf(cursor,"DropItem") > drop, "native cursor clicks and drops the real held item before clearing the hand");
+        Assert(Called(Native("PickupableBoatMooringRope","OnDrop")).Contains("ThrowRopeSequence") &&
+            Called(Native("GPButtonDockMooring","OnItemClick")).Contains("ThrowRope") &&
+            Called(Native("GPButtonDockMooring","ThrowRope")).Contains("ThrowRopeTo"),
+            "both exact native UI routes must reach the deferred spring writer");
+
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var patch = plugin.MainModule.GetType("SailwindCoop.Sync.MooringCarryPatches");
+        MethodDefinition P(string n) => patch.Methods.Single(m => m.Name == n);
+        Assert(Called(P("PreRopeDrop")).Contains("BeginHeldThrowInput") &&
+            Called(P("PreThrow")).Contains("BeginHeldThrowInput") &&
+            Called(P("PostNativeThrowSequence")).Contains("BeginHeldThrowInput"),
+            "unscoped cursor auto-drop and direct click on the leader must both capture the tracked hand, not run the native iterator raw");
+        Assert(Called(P("BeginHeldThrowInput")).Contains("GetHeldItem") &&
+            Called(P("BeginHeldThrowInput")).Contains("IsTrackedNativeRope") &&
+            Called(P("IsTrackedNativeRope")).Contains("BelongsToKnownVessel") &&
+            Called(P("IsTrackedNativeRope")).Contains("CaptureNativeThrowScope") &&
+            Called(P("FinishThrow")).Contains("Dispose"),
+            "input proof must resolve the actual hand and tracked boat, then restore context after the native call");
+        Assert(Called(P("PostNativeThrowSequence")).Contains("get_NativeThrowReady") &&
+            new[]{"_nativeDropBound","_nativeThrowBound","_nativeSequenceBound"}.All(n =>
+                P("get_NativeThrowReady").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == n)) &&
+            Called(P("get_NativeThrowReady")).Contains("get_NativeMoorToBound"),
+            "failure of either entry hook, the iterator wrapper or final MoorTo must not grant an unguarded commit");
+        WithRuntimeAssembly(asm => {
+            const System.Reflection.BindingFlags Hidden = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+            var context = asm.GetType("SailwindCoop.Sync.InteractionContext", true);
+            var begin = asm.GetType(patch.FullName, true).GetMethod("BeginKnownHandInput", Hidden);
+            bool Input() => (bool)context.GetProperty("HasInput", Hidden).GetValue(null);
+            IDisposable Begin(bool qualified, bool hand, bool known) => (IDisposable)begin.Invoke(null,new object[]{qualified,hand,known});
+            Assert(!Input(),"baseline cursor has no GoPointer input scope");
+            foreach (var c in new[]{new[]{false,true,true},new[]{true,false,true},new[]{true,true,false}})
+                using(Begin(c[0],c[1],c[2])) Assert(!Input(),"solo/unknown, wrong hand, or untracked rope must stay native");
+            using(Begin(true,true,true)) Assert(Input(),"tracked physical hand must arm both fenced throws and the guest request");
+            Assert(!Input(),"input must end with the call");
+            var remote=Enum.Parse(asm.GetType("SailwindCoop.Sync.InteractionSource",true),"RemoteApply");
+            using((IDisposable)context.GetMethod("Begin",Hidden).Invoke(null,new[]{remote}))
+                using(Begin(true,true,true)) Assert(!Input(),"replicated application cannot become local input");
+        });
+        VerifyNativeMooringThrowFence(); // the selected iterator must stop before MoorTo if the role changes
+    }
+
     private static void VerifyNativeMooringThrowWiring()
     {
         using var game = AssemblyDefinition.ReadAssembly(GameAssemblyPath());
