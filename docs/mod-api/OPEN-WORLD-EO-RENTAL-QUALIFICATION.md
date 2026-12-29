@@ -25,7 +25,12 @@ hull privately owned or clear the player's solo rental if the hull is absent.
   substitutes. The old 1.0.2/v1 fixture keeps its original prices and byte representation.
 * WAL 27 still commits money, lease, hull identity and receipt together. Current profiles
   are stored in the existing fixed-size row; earlier readers do **not** understand the new
-  profile bytes. If activated in a future release, downgrade using a verified pre-activation
+  profile bytes. Modern WAL/profile writes require the physical RNT1 marker (bit 28).
+  The previous main reader refuses boot, inspect and portable export both before and
+  after the first post-promotion checkpoint, without changing the source. World-only
+  and owner-copy JSON refuse these worlds; the current import reader also refuses a
+  checksummed JSON that claims the feature. A complete WorldPack preserves wallet, hull,
+  lease and receipt byte-for-byte both ways. Downgrade using a verified pre-activation
   backup, not by opening a modern rental with an old reader. Missing sign evidence blocks
   new actions, but does not erase observer state or suspend already signed installments
   while no clients are online.
@@ -33,6 +38,27 @@ hull privately owned or clear the player's solo rental if the hull is absent.
   scheduler, but substitute a surveyed sign witness. Coverage includes two crews/ports
   per release, a lost reply, offline 20-day installments, cold replay, daily and intraday
   FX changes, epoch changes, and a return under the wrong release profile.
+
+## Read-only evidence for the next acceptance
+
+`Tools/DevConsole/acceptance/read-eo-rental-sign.cs.txt` is an optional manual fixture:
+it observes the one bound hull on the **visible native EO panel** or returns no evidence;
+it never searches for a neighboring boat. It reports sign identity, native home port,
+currency, cleats/mooring and actual clean/hull/sail fee inputs, without reading a player's
+wallet or private collateral state. The optional Sail Damage adapter must be available;
+an unavailable adapter is **unknown**, not zero. Nothing here confirms a rental, alters
+a hull, sends an operation or produces an authoritative bill. Use only on a disposable
+world, when game testing is authorized. `Tools/DevConsole/run-coop-smoke.ps1 -CompileCheckOnly`
+compiles it without connecting to a game. No live result is claimed.
+
+The current server has hull damage and water values, but the mesh's current native dirt
+textures are not a persisted lease witness. Sail damage samples do not supply native
+installed sail price, sail area and the exact optional repair configuration. An EO cargo
+credit record is not a ship's Bottomry collateral. Neither zero fees nor a clean return
+may be inferred when these observations are unavailable. A trustworthy native observation
+must be bound to the correct vessel, current elected authority and generation, recomputed
+after actions/handover, then checked by a server-owned settlement. No untrusted fee from
+the signing player's UI can substitute for that contract.
 
 ## Remaining work before enabling the sign
 

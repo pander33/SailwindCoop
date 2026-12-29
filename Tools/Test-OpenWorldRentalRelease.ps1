@@ -75,6 +75,40 @@ foreach ($dll in $EconomyDll) {
             foreach ($field in 'rent','repair','sails','clean','deposit') {
                 Require (@($bill | Where-Object { $_.OpCode.Name -ceq 'stfld' -and $_.Operand.Name -ceq $field }).Count -eq 1) "Return bill includes $field."
             }
+            # Current sign identity, physical evidence and exact cash settlement come from
+            # different native sources. Verify the actual release implementation, not a DTO.
+            foreach ($member in 'Instance','root','boat') {
+                Require (@($panel.Fields | Where-Object Name -ceq $member).Count -eq 1) "Read-only qualification: active sign $member."
+            }
+            $ret = @(Body $r 'Return')
+            $settlement = @($ret | Where-Object { $_.Operand -is [Mono.Cecil.MethodReference] -and $_.Operand.Name -ceq 'BillFor' })
+            Require ($settlement.Count -eq 1 -and $settlement[0].Previous.OpCode.Name -ceq 'ldc.i4.0') 'Settlement bypasses cached PanelClean.'
+            foreach ($fee in 'RepairFee','CleaningFee') {
+                $site = @($bill | Where-Object { $_.Operand -is [Mono.Cecil.MethodReference] -and $_.Operand.DeclaringType.FullName -ceq $r.FullName -and $_.Operand.Name -ceq $fee })
+                Require ($site.Count -eq 1 -and $site[0].Next.OpCode.Name -ceq 'mul' -and
+                    $site[0].Previous.Previous.Previous.Previous.OpCode.Name -ceq 'ldc.i4.2') "Twice the $fee on an actual return."
+            }
+            $sails = @($bill | Where-Object { $_.OpCode.Name -ceq 'stfld' -and $_.Operand.Name -ceq 'sails' })[0]
+            Require ($sails.Previous.OpCode.Name -ceq 'mul.ovf' -and $sails.Previous.Previous.Previous.OpCode.Name -ceq 'ldc.i4.2') 'Checked twice the optional sail bill.'
+            $total = @(Body ($m.GetType('EconomyOverhaul.Rentals/Bill')) 'get_Total')
+            Require (($total.OpCode.Name -join ' ') -ceq 'ldarg.0 ldfld ldarg.0 ldfld add ldarg.0 ldfld add ldarg.0 ldfld add ldarg.0 ldfld sub ret' -and
+                (@($total | Where-Object { $_.OpCode.Name -ceq 'ldfld' } | ForEach-Object {$_.Operand.Name}) -join ',') -ceq 'rent,repair,sails,clean,deposit') 'Actual return ledger: add all costs, subtract the deposit.'
+            $clean = @(Body $r 'Clean')
+            Require ((Calls $clean 'UnityEngine.Texture CleanableObject::GetCurrentDirtTex()') -and
+                (Calls $clean 'System.Double EconomyOverhaul.RentalDirt::CleanShare(UnityEngine.Texture)') -and
+                @($clean | Where-Object { $_.OpCode.Name -ceq 'ldc.r8' -and $_.Operand -eq 0.95 }).Count -eq 1) 'Real surface texture and native cleaning threshold, not a saved scalar.'
+            $sailFee = @(Body ($m.GetType('EconomyOverhaul.SailDamageCompatibility')) 'RepairFee')
+            Require ((Calls $sailFee 'System.Single Sail::GetSailPrice()') -and
+                @($sailFee | Where-Object { $_.OpCode.Name -ceq 'ldfld' -and $_.Operand.FullName -ceq 'System.Single Sail::sailArea' }).Count -gt 0 -and
+                @($sailFee | Where-Object { $_.OpCode.Name -ceq 'ldsfld' -and $_.Operand.Name -ceq 'share' }).Count -gt 0) 'Optional sail fee needs installed sail price, area and mod configuration.'
+            $block = @(Body $r 'ReturnRefusal')
+            Require ((Calls $block 'System.Collections.Generic.IEnumerable`1<EconomyOverhaul.BottomryLoan> EconomyOverhaul.Bottomry::On(System.Int32)') -and
+                (Calls $block 'System.Boolean EconomyOverhaul.Rentals::Moored(PurchasableBoat)')) 'Return requires unpledged ship and native mooring.'
+            $moored = @(Body $r 'Moored')
+            $near = @($moored | Where-Object { $_.Operand -is [Mono.Cecil.MethodReference] -and $_.Operand.Name -ceq 'NearBerth' })
+            Require ((Calls $moored 'System.Boolean EconomyOverhaul.Rentals::AtHomeCleats(PurchasableBoat)') -and
+                $near.Count -eq 1 -and $near[0].Previous.Operand -eq 25 -and (Calls $moored 'System.Boolean BoatMooringRopes::AnyRopeMoored()') -and
+                (Calls $moored 'System.Boolean Anchor::IsSet()')) 'Native fallback is within 25m and physically held by rope or anchor.'
             $day = @(Body $r 'AdvanceDay')
             Require (Calls $day 'System.Void EconomyOverhaul.Rentals::ChargeLoans(System.Int32)') 'Unpaid rental first settles vessel loans.'
             Require (@($day | Where-Object { $_.Operand -is [Mono.Cecil.MethodReference] -and $_.Operand.Name -ceq 'ForcedEnd' }).Count -eq 1) 'Unpaid rental goes through native forced recovery.'

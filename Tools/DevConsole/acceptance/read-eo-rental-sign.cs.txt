@@ -1,0 +1,53 @@
+// Manual fixture for disposable acceptance worlds. Never attach based on a nearby hull:
+// the evidence belongs to the exact sign the operator opened. No server message or wallet read.
+if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue("DogEggz.EconomyOverhaul", out var info) || !info.Instance)
+    return "No Economy Overhaul sign.";
+var asm = info.Instance.GetType().Assembly;
+string Hash(System.Reflection.Assembly a) {
+    using (var stream = System.IO.File.OpenRead(a.Location))
+    using (var hash = System.Security.Cryptography.SHA256.Create())
+        return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "");
+}
+var eo = Hash(asm);
+if ((eo != "77E199FBDC1F6C2C292D213BC62CF548FA330E27CBF841363D5A2649AFCBB31F" &&
+    eo != "428AAF5168C69E8097678ECF25442588D716D767A96A65BCFA7BC127F1A69EC2") ||
+    Hash(typeof(PurchasableBoat).Assembly) != "87D95676A47E1F31361F7EF46D9E319F38A00DFEF46E77CA9768260D2C96CDE8")
+    return "No qualified Sailwind/EO pair.";
+const System.Reflection.BindingFlags f = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic |
+    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.DeclaredOnly;
+var panels = asm.GetType("EconomyOverhaul.RentalPanel", true);
+var panel = (UnityEngine.Object)panels.GetField("Instance", f).GetValue(null);
+if (!panel) return "No rental panel.";
+var root = (GameObject)panels.GetField("root", f).GetValue(panel);
+var boat = (PurchasableBoat)panels.GetField("boat", f).GetValue(panel);
+if (!root || !root.activeInHierarchy || !boat) return "No active sign with a live hull.";
+var save = boat.GetComponent<SaveableObject>();
+if (!save || boat.isHouse) return "Not a ship sign with a native scene identity.";
+var rentals = asm.GetType("EconomyOverhaul.Rentals", true);
+object Read(Type type, string name, params object[] args) => type.GetMethod(name, f).Invoke(null,args);
+var home = (Port)Read(rentals,"HomePort",boat);
+if (!home) return "The sign has no native home port.";
+var region = (int)Read(rentals,"HomeRegion",boat);
+var currency = (int)Read(rentals,"Currency",region);
+if (currency < 0 || currency > 3) return "No home currency.";
+var clean = (bool)Read(rentals,"Clean",boat); // actual surface(s), not the cached panel preview.
+var repaired = (bool)Read(rentals,"Repaired",boat);
+var result = new Dictionary<string,object> {
+    {"source","local visible sign; never authority for settlement"}, {"eoVersion", asm.GetName().Version.ToString()},
+    {"scene",save.sceneIndex}, {"goldPrice",boat.price}, {"home",home.name}, {"homeCurrency",currency},
+    {"hasNativeCleats",Read(rentals,"HasCleats",boat)}, {"mooredAtHome",Read(rentals,"Moored",boat)},
+    {"clean",clean},{"repaired",repaired},{"nativeHullFeeBeforeReturnMultiplier",repaired ? 0 : (int)Read(rentals,"RepairFee",boat,currency)},
+    {"nativeCleaningFeeBeforeReturnMultiplier",clean ? 0 : (int)Read(rentals,"CleaningFee",boat,currency)},
+    {"collateral","unknown; intentionally not read from a solo loan save"}
+};
+var sails = asm.GetType("EconomyOverhaul.SailDamageCompatibility",true);
+if (!(bool)Read(sails,"get_Present")) result["sailDamage"] = "not installed";
+else if (Read(sails,"Model") == null || (bool)sails.GetField("warned",f).GetValue(null))
+    result["sailDamage"] = "installed, adapter unavailable; fee unknown";
+else {
+    object[] args = { boat, Read(rentals,"Rate",currency), false };
+    int fee = (int)Read(sails,"RepairFee",args);
+    if ((bool)sails.GetField("warned",f).GetValue(null)) result["sailDamage"] = "adapter fault; fee unknown";
+    else { result["nativeSailFeeBeforeReturnMultiplier"] = fee; result["anyTorn"] = args[2]; }
+}
+return result;
