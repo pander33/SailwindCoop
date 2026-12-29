@@ -61,12 +61,12 @@ namespace SailwindCoop.Net
             internal Action Kind;
             internal uint Revision;
             internal Guid LastRosterRequest;
-            internal int PaidDay=-1, LastShareDay=-1, UnpaidDays;
+            internal int PaidDay=-1, UnpaidDays;
             internal int[] Salaries=new int[4];
             internal byte[] Roster=Array.Empty<byte>();
         }
         // Roster is a list of native crewman JSON entries with stable IDs, followed by a single native
-        // JSON object for vessel postings, profit/share records and related persistent roster state.
+        // JSON object for vessel postings. No trade or wallet data is accepted from a client.
         internal static byte[] PackRoster(IList<KeyValuePair<string,string>> members,string extra)
         {
             return EncodeImage(new Image{Members=new List<KeyValuePair<string,string>>(members),Extra=extra});
@@ -77,12 +77,12 @@ namespace SailwindCoop.Net
         }
         internal static byte[] Encode(Data d)=>Write(w=>{w.Write((byte)d.Kind);w.Write(d.Revision);
             if(d.Kind==Action.Query)return;
-            if(d.Kind!=Action.Replace){w.Write(d.LastRosterRequest.ToByteArray());w.Write(d.LastShareDay);w.Write(d.PaidDay);w.Write(d.UnpaidDays);foreach(var x in d.Salaries)w.Write(x);}
+            if(d.Kind!=Action.Replace){w.Write(d.LastRosterRequest.ToByteArray());w.Write(d.PaidDay);w.Write(d.UnpaidDays);foreach(var x in d.Salaries)w.Write(x);}
             w.Write(d.Roster.Length);w.Write(d.Roster);});
         internal static Data Decode(byte[] body)=>Read(body,r=>{var d=new Data{Kind=(Action)r.ReadByte(),Revision=r.ReadUInt32()};if((byte)d.Kind>5)throw Bad();
             if(d.Kind==Action.Query)return d;
-            if(d.Kind!=Action.Replace){d.LastRosterRequest=new Guid(Exact(r,16));d.LastShareDay=r.ReadInt32();d.PaidDay=r.ReadInt32();d.UnpaidDays=r.ReadInt32();for(int i=0;i<4;i++){d.Salaries[i]=r.ReadInt32();if(d.Salaries[i]<0)throw Bad();}
-                if(d.PaidDay< -1||d.LastShareDay< -1||d.UnpaidDays<0)throw Bad();}
+            if(d.Kind!=Action.Replace){d.LastRosterRequest=new Guid(Exact(r,16));d.PaidDay=r.ReadInt32();d.UnpaidDays=r.ReadInt32();for(int i=0;i<4;i++){d.Salaries[i]=r.ReadInt32();if(d.Salaries[i]<0)throw Bad();}
+                if(d.PaidDay< -1||d.UnpaidDays<0)throw Bad();}
             int n=r.ReadInt32();if(n<0||n>MaxBody-64||d.Kind==Action.Replace&&n==0)throw Bad();d.Roster=Exact(r,n);
             if(n!=0)UnpackRoster(d.Roster,null,out _);return d;});
         internal static byte[] Write(System.Action<BinaryWriter> write){using(var s=new MemoryStream()){using(var w=new BinaryWriter(s,Encoding.UTF8,true))write(w);if(s.Length>MaxBody+256)throw Bad();return s.ToArray();}}

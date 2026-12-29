@@ -31,7 +31,6 @@ namespace SailwindCoop.WorldServer
                 result=wal.Get(s.PlayerId);result.Kind=Wire.Action.RetryUpgrade;
             }
             else result=wal.Update(s.PlayerId,page.Exchange,req,Math.Max(0,Database.GameDay),DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),Checkpoints.FenceOptionalFeature,Economy);
-            if(req.Kind==Wire.Action.Replace&&result.Kind==Wire.Action.Current)BroadcastWalletStateToCrew(s.PlayerId);
             if(req.Kind==Wire.Action.Query&&req.Revision==result.Revision)result.Roster=Array.Empty<byte>();
             s.VirtualCrewReply=Wire.Pages(Database.WorldEpoch,page.Exchange,Wire.Encode(result)).GetEnumerator();
             _vcOutbound.Add(s);

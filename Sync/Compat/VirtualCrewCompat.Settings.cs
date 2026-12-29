@@ -7,6 +7,7 @@ namespace SailwindCoop.Sync
 {
     internal static partial class VirtualCrewCompat
     {
+        private static bool _vcMissingLocal;
         private static string _vcSettingsLoaded, _vcPreserveSettingsBackup, _vcPreviousSettings;
         private static string VcSettingsPath()
         {
@@ -22,7 +23,7 @@ namespace SailwindCoop.Sync
             if(result==VirtualCrewProfileFile.ReadResult.Damaged){VirtualCrewProfileFile.SetAside(path);Plugin.Logger.LogWarning("[Virtual Crew] Damaged local settings preserved. The server roster was not changed.");}
             _vcPreserveSettingsBackup=recovered?path:null;
             if(_vcPreviousSettings==null&&_vc.Manager!=null)_vcPreviousSettings=_vc.CaptureLocalSettings();
-            _vcSettingsLoaded=path;return local;
+            _vcMissingLocal=local==null;_vcSettingsLoaded=path;return local;
         }
         // Normal mod load consumes the ordinary settings/services as before. If auth finished later
         // than that load, apply these once before hydrating the server roster; never read the solo path.
@@ -34,9 +35,14 @@ namespace SailwindCoop.Sync
         }
         private static void VcEnsureLocal()
         {
-            string path=VcSettingsPath();if(path==null||path==_vcSettingsLoaded)return;
-            string local=VcLoadLocal(path);
-            if(local!=null)try{_vc.RestoreLocalSettings(local);}catch{_vcSettingsLoaded=null;throw;}
+            string path=VcSettingsPath();if(path==null)return;
+            if(path!=_vcSettingsLoaded)
+            {
+                string local=VcLoadLocal(path);
+                if(local!=null)try{_vc.RestoreLocalSettings(local);}catch{_vcSettingsLoaded=null;throw;}
+            }
+            // Do not leak the solo trade book into the new world's first local vendor profile.
+            if(_vcMissingLocal){_vc.ResetLocalTrade(_vc.Manager);_vcMissingLocal=false;}
         }
         private static void VcSaveLocal()
         {

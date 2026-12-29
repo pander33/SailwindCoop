@@ -77,21 +77,20 @@ internal static partial class Program
             Assert(Wire.DecodeImage(service.Get(a.PlayerId).Roster).Members.Count==2&&service.Get(a.PlayerId).Revision==1,"lost ACK, claimed actor or direct relay cannot change another roster");
             Send(80,nb,CrewOffer(0,CrewImage("friend")),Guid.NewGuid());Assert(service.Get(b.PlayerId).Revision==1,"distant player independent of host bubble");
         });
-        Test("Virtual Crew 0.4.3: rebuying the same native instance with identical market terms creates a fresh commission, once", () =>
+        Test("Virtual Crew 0.4.3: an unconfirmed sale cannot charge a captain through the roster endpoint", () =>
         {
-            var cfg=CrewConfig("virtual-crew-rebuy");using var h=new WorldServerHost(Path.Combine(root,cfg.WorldId),new NullTransport(),cfg);
-            var p=h.Database.GetOrCreatePlayer(Guid.NewGuid(),"Trader","");p.Currencies=new[]{100,0,0,0};
-            var wal=new VirtualCrewPayrollWal(h.WalTx);var a=CrewImage("ana");var g=new Wire.Good{Id=7,Purchase=Guid.NewGuid(),Day=9,Price=5,BoughtIn=0,Prefab=89,Currency=0,Paid=7,Sold=true,Native="{}"};a.Goods.Add(g);
-            var paid=wal.Update(p.PlayerId,Guid.NewGuid(),CrewOffer(0,a),9,10,h.Checkpoints.FenceOptionalFeature,h.Economy);
-            Assert(paid.Revision==1&&p.Currencies[0]==93,"first charge");
-            var firstBytes=Wire.EncodeImage(a);g.Sold=false;g.Paid=0;g.Purchase=Guid.NewGuid();
-            Assert(Wire.WouldLoseSale(firstBytes,Wire.EncodeImage(a)),"the client must retain the first unacknowledged sale");
-            var rebuy=wal.Update(p.PlayerId,Guid.NewGuid(),CrewOffer(1,a),9,11,h.Checkpoints.FenceOptionalFeature,h.Economy);
-            Assert(rebuy.Kind==Wire.Action.Current&&rebuy.Revision==2,"legitimate second purchase, same cargo and price");
-            g.Sold=true;g.Paid=7;var req=Guid.NewGuid();var offer=CrewOffer(2,a);
-            wal.Update(p.PlayerId,req,offer,9,12,h.Checkpoints.FenceOptionalFeature,h.Economy);
-            wal.Update(p.PlayerId,req,offer,9,13,h.Checkpoints.FenceOptionalFeature,h.Economy);
-            Assert(p.Currencies[0]==86&&Wire.DecodeImage(wal.Get(p.PlayerId).Roster).Shares[0]==14,"second working sale with one charge, not a replay");
+            var cfg=CrewConfig("virtual-crew-no-sale");using var h=new WorldServerHost(Path.Combine(root,cfg.WorldId),new NullTransport(),cfg);
+            var p=h.Database.GetOrCreatePlayer(Guid.NewGuid(),"Trader","");p.Currencies=new[]{100,0,0,0};var wal=new VirtualCrewPayrollWal(h.WalTx);
+            // Old prototype: a peer claimed an actual/pending fee in a self-reported cargo record.
+            // Neither a valid hire nor a malformed sale proposal is an accepted checkout.
+            byte[] invented=Wire.Write(w=>{void Str(string x){var b=System.Text.Encoding.UTF8.GetBytes(x);w.Write(b.Length);w.Write(b);}
+                w.Write((ushort)1);Str("ana");Str("{\"id\":\"ana\"}");Str("{}");for(int i=0;i<4;i++)w.Write(0);
+                w.Write((ushort)1);w.Write(7);w.Write(Guid.NewGuid().ToByteArray());w.Write(9);w.Write(5);w.Write(0);w.Write(89);w.Write(0);w.Write(7);w.Write(true);Str("{}");});
+            try{wal.Update(p.PlayerId,Guid.NewGuid(),new Wire.Data{Kind=Wire.Action.Replace,Revision=0,Roster=invented},9,10,h.Checkpoints.FenceOptionalFeature,h.Economy);}catch(InvalidDataException){}
+            Assert(p.Currencies[0]==100&&wal.Get(p.PlayerId).Revision==0,"a rejected/late sale neither bills the wallet nor finalizes a roster");
+            var req=Guid.NewGuid();var hire=CrewOffer(0,CrewImage("ana"));wal.Update(p.PlayerId,req,hire,9,11,h.Checkpoints.FenceOptionalFeature,h.Economy);
+            wal.Update(p.PlayerId,req,hire,9,12,h.Checkpoints.FenceOptionalFeature,h.Economy);
+            Assert(p.Currencies[0]==100&&wal.Get(p.PlayerId).Revision==1,"native hiring has no fee or second cargo debit");
         });
         Test("Virtual Crew 0.4.3: partial portable export refuses roster loss; full Embedded to Dedicated World Pack retains payroll and membership", () =>
         {
@@ -133,29 +132,23 @@ internal static partial class Program
             Assert(ended.Revision==2&&wal.Get(player.PlayerId).Roster.SequenceEqual(ended.Roster),"explicit fire persisted");
             h.Database.GameDay=20;h.Tick(h.ClockMs+2000);Assert(!wal.PayOneDay(player.PlayerId,20,110,h.Economy,h.Checkpoints.FenceOptionalFeature),"empty roster never charged");
         });
-        Test("Virtual Crew 0.4.3: WAL crash replay preserves same accounts, last day, vessel posting and partial cargo commission, retry never bills twice", () =>
+        Test("Virtual Crew 0.4.3: WAL crash replay preserves the exact captain, paid day and vessel posting; retry never bills twice", () =>
         {
             var cfg=CrewConfig("virtual-crew-replay");string world=Path.Combine(root,cfg.WorldId);Guid actor=Guid.NewGuid(),id=Guid.NewGuid();
-            var img=CrewImage("ana");img.Goods.Add(new Wire.Good{Id=8,Purchase=Guid.NewGuid(),Day=9,Price=5,BoughtIn=0,Prefab=89,Currency=0,Paid=8,Sold=true,Native="{}"});
-            var q=CrewOffer(0,img);
+            var img=CrewImage("ana");var q=CrewOffer(0,img);
             using(var h=new WorldServerHost(world,new NullTransport(),cfg))
             {
                 var p=h.Database.GetOrCreatePlayer(actor,"Captain","");p.Currencies=new[]{3,0,22,0};h.Database.GameDay=10;
                 Assert(h.WriteEmbeddedCheckpoint()!=null,"predecessor checkpoint");
-                var wal=new VirtualCrewPayrollWal(h.WalTx);var a=wal.Update(actor,id,q,10,10,h.Checkpoints.FenceOptionalFeature,h.Economy);var goods=Wire.DecodeImage(a.Roster);
-                Assert(goods.Shares[0]==3&&goods.Goods.Single().Paid==3&&p.Currencies[0]==0,"server clamps estimate and commits exact sale/charge");
-                Assert(wal.PayOneDay(actor,11,11,h.Economy,h.Checkpoints.FenceOptionalFeature)&&p.Currencies[2]==2,"different native salary currency chosen");
-                wal.Update(actor,id,q,11,12,h.Checkpoints.FenceOptionalFeature,h.Economy);
-                Assert(wal.Get(actor).Revision==1&&p.Currencies[0]==0,"lost ACK does not repeat sale");
-                h.SimulateCrashDispose();
+                var wal=new VirtualCrewPayrollWal(h.WalTx);wal.Update(actor,id,q,10,10,h.Checkpoints.FenceOptionalFeature,h.Economy);
+                Assert(p.Currencies[0]==3&&wal.PayOneDay(actor,11,11,h.Economy,h.Checkpoints.FenceOptionalFeature)&&p.Currencies[2]==2,"only the actual payday debits the native salary currency");
+                wal.Update(actor,id,q,11,12,h.Checkpoints.FenceOptionalFeature,h.Economy);h.SimulateCrashDispose();
             }
             using(var h=new WorldServerHost(world,new NullTransport(),cfg))
             {
                 var wal=new VirtualCrewPayrollWal(h.WalTx);var dto=wal.Get(actor);var saved=Wire.DecodeImage(dto.Roster);
-                Assert(h.ReplayedWalRecords==2&&dto.Revision==1&&dto.LastRosterRequest==id&&dto.LastShareDay==10&&dto.PaidDay==11&&dto.Salaries[2]==20&&saved.Shares[0]==3&&saved.Extra==img.Extra&&h.Database.Players[actor].Currencies.SequenceEqual(new[]{0,0,2,0}),"after crash: exact same row and wallet");
-                Assert(!wal.PayOneDay(actor,11,20,h.Economy,h.Checkpoints.FenceOptionalFeature),"duplicate midnight after reload no effect");
-                var newTerms=CrewOffer(1,CrewImage("ana","lee"));var next=wal.Update(actor,Guid.NewGuid(),newTerms,11,21,h.Checkpoints.FenceOptionalFeature,h.Economy);
-                Assert(Wire.DecodeImage(next.Roster).Goods.Single().Paid==3,"existing paid good cannot be removed and billed again by a stale native projection");
+                Assert(h.ReplayedWalRecords==2&&dto.Revision==1&&dto.LastRosterRequest==id&&dto.PaidDay==11&&dto.Salaries[2]==20&&saved.Extra==img.Extra&&h.Database.Players[actor].Currencies.SequenceEqual(new[]{3,0,2,0}),"exact same profile and wallet after crash");
+                Assert(!wal.PayOneDay(actor,11,20,h.Economy,h.Checkpoints.FenceOptionalFeature),"duplicate midnight after reload has no effect");
             }
         });
     }
