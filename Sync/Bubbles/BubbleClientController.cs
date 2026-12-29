@@ -280,6 +280,8 @@ namespace SailwindCoop.Sync
         {
             SyncWorldVesselSlotsTicket();
             _worldVesselSlots[boatIndex] = true;
+            MooringSync.Instance?.RetireVessel(boatIndex);
+            _authority.RemoveVessel(boatIndex);
             _vesselIdsByBoat.Remove(boatIndex);
             _knownVesselStates.Remove(boatIndex);
             _simulatedBoats.Remove(boatIndex);

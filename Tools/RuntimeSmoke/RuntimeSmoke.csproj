@@ -202,6 +202,9 @@
     <Compile Include="..\..\ModApi\ModFaultTracker.cs" Link="ModApi\ModFaultTracker.cs" />
     <Compile Include="..\..\ModApi\ModVesselBodyWatches.cs" Link="ModApi\ModVesselBodyWatches.cs" />
     <Compile Include="..\..\Sync\Boats\Clones\BoatClonePolicy.cs" Link="Sync\Boats\Clones\BoatClonePolicy.cs" />
+    <Compile Include="..\..\Sync\Boats\MooringSpringRebinder.cs" Link="Sync\Boats\MooringSpringRebinder.cs" />
+    <Compile Include="..\..\Sync\Boats\ShowroomBoatGuard.cs" Link="Sync\Boats\ShowroomBoatGuard.cs" />
+    <Compile Include="..\..\Sync\Boats\VesselBodyHoldTable.cs" Link="Sync\Boats\VesselBodyHoldTable.cs" />
     <Compile Include="..\..\Sync\Items\ClientItemLedger.cs" Link="Sync\Items\ClientItemLedger.cs" />
     <Reference Include="LiteNetLib"><HintPath>..\..\libs\LiteNetLib.dll</HintPath></Reference>
     <Reference Include="System.IO.Compression" />

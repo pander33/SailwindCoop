@@ -104,8 +104,6 @@ namespace SailwindCoop.Sync
             public Vector3 Velocity;
             /// <summary>The leader's simulated seconds per real second behind <see cref="Velocity"/>.</summary>
             public float MotionRate = 1f;
-            /// <summary>The leader's rate when the newest pose arrived. A silent server ends the sleep rate, not the pose's speed.</summary>
-            public float StreamRate = 1f;
             public SlavedSail[] Sails;
             public Vector3 LastPos;
             public Quaternion LastRot;
@@ -122,7 +120,6 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<int, ClientBoat> _client = new Dictionary<int, ClientBoat>();
         private readonly List<int> _staleSlots = new List<int>();
         private readonly Dictionary<int, long> _expiredTicks = new Dictionary<int, long>();
-        private Coroutine _afterPhysicsRoutine;
         private int _engagedLogged = -1;
         private Runtime.CoopLog.Repeat _hostReport;
         private Runtime.CoopLog.Repeat _clientReport;
@@ -352,6 +349,10 @@ namespace SailwindCoop.Sync
         private static bool NeedsSend(HostEntry prev, NPCBoatController c)
             => prev == null || Time.unscaledTime - prev.Stamp >= KeepaliveSec || HasMotionOrAiChange(prev, c);
 
+        // A join baseline can be sent while paused. The receiver uses a unit
+        // rate in that case, so preserve the velocity needed for promotion.
+        private static float CaptureMotionRate(float scale) => scale <= 0.0001f ? 1f : scale;
+
         private NpcBoatStateMsg.Entry Capture(int index, NPCBoatController c, bool remember = true)
         {
             Transform t = c.transform;
@@ -382,7 +383,7 @@ namespace SailwindCoop.Sync
                 Rot = t.rotation,
                 // Скорость — величина разностная, сдвиг плавающего начала координат в неё не входит,
                 // поэтому переводить её в реальное пространство не нужно.
-                RealVel = rb != null && !rb.isKinematic ? rb.velocity * Mathf.Max(0f, Time.timeScale) : Vector3.zero,
+                RealVel = rb != null && !rb.isKinematic ? rb.velocity * CaptureMotionRate(Time.timeScale) : Vector3.zero,
                 TargetIndex = ToShort(c.currentTargetIndex),
                 DockIndex = ToShort(c.currentDockIndex),
                 ParkedTimer = c.parkedTimer,
@@ -419,7 +420,10 @@ namespace SailwindCoop.Sync
 
                     cb.Net.Push(msg.Tick, e.RealPos, e.Rot, e.RealVel);
                     if (msg.Tick <= cb.LatestTick) continue;
-                    cb.StreamRate = Runtime.CoopBehaviour.Instance?.Env?.LeaderPhysicsRate ?? 1f;
+                    // Handover can precede playback or arrive while paused. Keep the
+                    // velocity with its own rate, never with a delayed render sample.
+                    cb.Velocity = e.RealVel;
+                    cb.MotionRate = Runtime.CoopBehaviour.Instance?.Env?.LeaderPhysicsRate ?? 1f;
                     bool keepalive = false;
                     if (cb.HasLastSample)
                     {
@@ -505,15 +509,7 @@ namespace SailwindCoop.Sync
             }
             cb.Engaged = true;
             _client[index] = cb;
-            EnsureAfterPhysicsCoroutine();
             return cb;
-        }
-
-        private void EnsureAfterPhysicsCoroutine()
-        {
-            if (_afterPhysicsRoutine != null) return;
-            var coop = Runtime.CoopBehaviour.Instance;
-            if (coop != null) _afterPhysicsRoutine = coop.StartCoroutine(AfterPhysicsLoop());
         }
 
         private static bool PauseRemoteMotion()
@@ -522,27 +518,6 @@ namespace SailwindCoop.Sync
             // Pure Settling still allows hull convergence, as for player boats.
             return Time.timeScale <= 0.0001f || (pause?.Frozen == true &&
                 (!pause.HasState || (pause.Reasons & ~WorldPauseReason.Settling) != WorldPauseReason.None));
-        }
-
-        private System.Collections.IEnumerator AfterPhysicsLoop()
-        {
-            var wait = new WaitForFixedUpdate();
-            while (SessionGateway.IsBubbleMember() && SessionGateway.IsConnected() && _client.Count > 0)
-            {
-                yield return wait;
-                if (!SessionGateway.IsBubbleMember() || !SessionGateway.IsConnected() || _client.Count == 0) break;
-                if (!NpcBoatLocator.TryNetworkBoats(out var boats)) continue;
-                bool paused = PauseRemoteMotion();
-                foreach (var binding in _client)
-                {
-                    var cb = binding.Value;
-                    if (!cb.Engaged || cb.Rb == null || !cb.Rb.isKinematic ||
-                        !NpcBoatLocator.OwnsSlot(boats, binding.Key, cb.Controller)) continue;
-                    cb.Rb.velocity = paused ? Vector3.zero : cb.Velocity;
-                    if (paused) cb.Rb.angularVelocity = Vector3.zero;
-                }
-            }
-            _afterPhysicsRoutine = null;
         }
 
         private static void RestoreSails(ClientBoat cb)
@@ -634,33 +609,18 @@ namespace SailwindCoop.Sync
                 _client.Remove(index);
             }
             _staleSlots.Clear();
-            if (_client.Count == 0 || !CoordSpace.Ready) return;
-            if (paused)
-            {
-                foreach (var cb in _client.Values)
-                {
-                    if (!cb.Engaged) continue;
-                    cb.Velocity = Vector3.zero;
-                    if (cb.Rb == null || !cb.Rb.isKinematic) continue;
-                    cb.Rb.velocity = Vector3.zero;
-                    cb.Rb.angularVelocity = Vector3.zero;
-                }
-                return;
-            }
+            // A paused presentation is not an authoritative stop. Preserve the
+            // last sample and its rate if leadership changes during the pause.
+            if (_client.Count == 0 || paused) return;
 
-            EnsureAfterPhysicsCoroutine();
             double localNow = _clock.LocalTimeMs;
             double serverNow = localNow + _clock.OffsetMs;
-            float invScale = 1f / Mathf.Max(Time.timeScale, 0.0001f);
             foreach (var cb in _client.Values)
             {
                 if (cb.Controller == null || !cb.Net.HasData) continue;
                 double renderTick = cb.Playback.AdvanceExact(serverNow, localNow, MinimumPlaybackDelay);
-                if (!cb.Net.SampleAt(renderTick, out Vector3 pos, out Quaternion rot, out Vector3 vel, usePositionRecovery: true)) continue;
+                if (!cb.Net.SampleAt(renderTick, out Vector3 pos, out Quaternion rot, out _, usePositionRecovery: true)) continue;
                 cb.Controller.transform.SetPositionAndRotation(pos, rot);
-                cb.Velocity = vel * invScale;
-                cb.MotionRate = cb.StreamRate;
-                if (cb.Rb != null && cb.Rb.isKinematic) cb.Rb.velocity = cb.Velocity;
             }
         }
 
@@ -682,12 +642,6 @@ namespace SailwindCoop.Sync
 
         private void ReleaseSlavedBoats()
         {
-            if (_afterPhysicsRoutine != null)
-            {
-                try { Runtime.CoopBehaviour.Instance?.StopCoroutine(_afterPhysicsRoutine); }
-                catch { }
-                _afterPhysicsRoutine = null;
-            }
             foreach (var cb in _client.Values) ReleaseSlavedBoat(cb, inheritVelocity: true);
             NpcBoatPatches.ClearSlavedSailBodies();
             _client.Clear();
@@ -700,10 +654,20 @@ namespace SailwindCoop.Sync
             if (!cb.Engaged || cb.Rb == null) return;
             try
             {
+                // A pause captured before Engage must not replay an old absolute
+                // position on the first FixedUpdate after a world shift.
+                var switcher = cb.Rb.GetComponent<BoatPhysicsSwitcher>();
+                if (switcher != null) switcher.paused = false;
                 cb.Rb.isKinematic = cb.PrevKinematic;
                 cb.Rb.interpolation = cb.PrevInterp;
-                if (inheritVelocity && !cb.Rb.isKinematic && cb.Velocity.sqrMagnitude > 0f)
+                if (inheritVelocity && !cb.Rb.isKinematic)
+                {
+                    // Capture sent real seconds. Undo only the sender's rate,
+                    // including a zero sample for a ship stopped at a dock.
                     cb.Rb.velocity = cb.Velocity / cb.MotionRate;
+                    cb.Rb.angularVelocity = Vector3.zero;
+                }
+                NpcBoatPatches.ClearCooldown(cb.Rb.GetComponentInChildren<BoatHorizon>(true));
             }
             catch { }
         }
@@ -783,7 +747,7 @@ namespace SailwindCoop.Sync
                 _cooldownField = AccessTools.Field(typeof(BoatHorizon), "updateCooldown");
                 _cooldownRef = AccessTools.FieldRefAccess<BoatHorizon, float>("updateCooldown");
             }
-            catch { _cooldownField = null; _cooldownRef = null; }
+            catch { _cooldownRef = null; } // Mono may still support the FieldInfo fallback.
 
             Plugin.Logger.LogInfo("[NpcBoatPatches] NPC & BoatHorizon patches: " + ok + "/4");
             Runtime.PatchHealth.Report("NpcBoat", ok, 4);
@@ -880,9 +844,13 @@ namespace SailwindCoop.Sync
         private static Rigidbody CachedBody(Transform parent)
         {
             if (parent == null) return null;
-            if (BodyCache.TryGetValue(parent, out var cached) && cached != null) return cached;
+            if (BodyCache.TryGetValue(parent, out var cached))
+            {
+                if (cached != null) return cached;
+                BodyCache.Remove(parent);
+            }
             var body = parent.GetComponent<Rigidbody>();
-            if (body != null) BodyCache.GetValue(parent, _ => body);
+            if (body != null) BodyCache.Add(parent, body);
             return body;
         }
 
@@ -909,6 +877,7 @@ namespace SailwindCoop.Sync
                 var boats = coop?.Boats;
                 if ((boats != null && boats.DrivesBody(body)) ||
                     VesselBodyHoldTable.Instance.IsHeld(body) ||
+                    MooringSync.HoldsDockBody(body) ||
                     (coop?.Dedicated != null && coop.Dedicated.FarBoats.DrivesBody(parent)) ||
                     NpcBoatSync.Instance?.IsSlaved(parent) == true ||
                     BetterNpcBoatsCompat.IsSlaved(parent))
@@ -916,8 +885,7 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                Plugin.Logger.ReportError("[NpcBoatPatches] UpdateKinematic postfix failed", e.Message,
-                                          ref _patchReport);
+                try { Plugin.Logger?.ReportError("[NpcBoatPatches] UpdateKinematic postfix failed", e, ref _patchReport); } catch { }
             }
         }
 
@@ -932,17 +900,17 @@ namespace SailwindCoop.Sync
                 Transform body = __instance.transform.parent;
                 var sync = NpcBoatSync.Instance;
                 if ((sync != null && sync.IsSlaved(body)) || BetterNpcBoatsCompat.IsSlaved(body)) return false;
+                var rb = CachedBody(body);
+                if (ShowroomBoatGuard.EnsureHeldIfShowroom(coop, body, rb)) return false;
                 if (coop.Dedicated != null && coop.Dedicated.FarBoats.DrivesBody(body)) return false;
                 // Лодка игроков у клиента или в HorizonIdle/Staging/Far: её тело держит мод, кинематика — его.
                 var boats = coop.Boats;
-                var rb = CachedBody(body);
-                if (rb != null && VesselBodyHoldTable.Instance.IsHeld(rb)) return false;
+                if (rb != null && (VesselBodyHoldTable.Instance.IsHeld(rb) || MooringSync.HoldsDockBody(rb))) return false;
                 return boats == null || rb == null || !boats.DrivesBody(rb);
             }
             catch (Exception e)
             {
-                Plugin.Logger.ReportError("[NpcBoatPatches] UpdateKinematic prefix failed", e.Message,
-                                          ref _patchReport);
+                try { Plugin.Logger?.ReportError("[NpcBoatPatches] UpdateKinematic prefix failed", e, ref _patchReport); } catch { }
                 return true;
             }
         }

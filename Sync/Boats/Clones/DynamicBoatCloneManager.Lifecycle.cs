@@ -229,7 +229,9 @@ namespace SailwindCoop.Sync
         internal static void ReconcileJoinRefreshInPlace(IList<VesselRecord> vessels, Runtime.JoinRefreshPlan plan)
         {
             bool hasHiddenVanilla = _hiddenStoredVanillaBoats.Count > 0 || _conflictHiddenStarters.Count > 0;
-            if (!plan.HasAnyBoatChange && !hasHiddenVanilla)
+            // Equal compares two server snapshots. Local sales and a cleared hold table
+            // on reconnect can still leave an unowned copy of an unchanged vessel.
+            if (!plan.HasAnyBoatChange && !hasHiddenVanilla && plan.Equal.Count == 0)
                 return;
             if (SaveLoadManager.instance == null || !GameState.playing || GameState.currentlyLoading || !CoordSpace.Ready)
                 throw new InvalidOperationException("Cannot reconcile boats without a loaded scene.");
@@ -308,33 +310,35 @@ namespace SailwindCoop.Sync
                 // Hide conflicting unowned starter vanilla hulls before spawning newly added clones into those berths.
                 HideConflictingUnownedStarterVanillaVessels(vessels);
 
-                // A stock hull hidden mid-session (stored or conflict-hidden) and restored before refresh
-                // can appear in Moved or Equal relative to the initial bootstrap and needs a full wake.
-                List<ushort> hiddenActive = null;
+                // A sold or hidden hull can be owned again yet still look Equal or Moved
+                // relative to the initial bootstrap. Reapply ownership before the pose-only pass.
+                List<ushort> wakeActive = null;
                 for (int i = 0; i < plan.Moved.Count; i++)
                 {
                     ushort idx = plan.Moved[i];
-                    if (byBoatIndex.TryGetValue(idx, out VesselRecord vr) && !vr.IsDynamicClone && IsHiddenStoredVanillaBoat(idx))
-                        (hiddenActive ?? (hiddenActive = new List<ushort>())).Add(idx);
+                    if (byBoatIndex.TryGetValue(idx, out VesselRecord vr) && !vr.IsDynamicClone &&
+                        (vr.IsStored || IsHiddenStoredVanillaBoat(idx) || NeedsOwnershipRestore(objs, idx)))
+                        (wakeActive ??= new List<ushort>()).Add(idx);
                 }
                 for (int i = 0; i < plan.Equal.Count; i++)
                 {
                     ushort idx = plan.Equal[i];
-                    if (byBoatIndex.TryGetValue(idx, out VesselRecord vr) && !vr.IsDynamicClone && IsHiddenStoredVanillaBoat(idx))
-                        (hiddenActive ?? (hiddenActive = new List<ushort>())).Add(idx);
+                    if (byBoatIndex.TryGetValue(idx, out VesselRecord vr) && !vr.IsDynamicClone &&
+                        (vr.IsStored || IsHiddenStoredVanillaBoat(idx) || NeedsOwnershipRestore(objs, idx)))
+                        (wakeActive ??= new List<ushort>()).Add(idx);
                 }
 
                 // 2. Added, Changed, and hidden-active vanilla boats: full reconcile using existing helpers.
                 ApplyJoinRefreshRebuildSet(plan.Added, byBoatIndex, objs);
                 ApplyJoinRefreshRebuildSet(plan.Changed, byBoatIndex, objs);
-                if (hiddenActive != null)
-                    ApplyJoinRefreshRebuildSet(hiddenActive, byBoatIndex, objs);
+                if (wakeActive != null)
+                    ApplyJoinRefreshRebuildSet(wakeActive, byBoatIndex, objs);
 
                 // 3. Moved-only boats: update pose without rebuilding appearance or rig.
                 for (int i = 0; i < plan.Moved.Count; i++)
                 {
                     ushort idx = plan.Moved[i];
-                    if (hiddenActive != null && hiddenActive.Contains(idx))
+                    if (wakeActive != null && wakeActive.Contains(idx))
                         continue;
                     VesselRecord vr = byBoatIndex[idx];
                     SaveableObject so = RegisteredObject(idx);
@@ -453,6 +457,11 @@ namespace SailwindCoop.Sync
             return false;
         }
 
+        private static bool NeedsOwnershipRestore(SaveableObject[] objects, ushort index)
+            => objects != null && index < objects.Length && objects[index] != null &&
+               (!objects[index].extraSetting ||
+                VesselBodyHoldTable.Instance.IsHeldBy(objects[index].GetComponent<Rigidbody>(), BodyHoldOwner.Showroom));
+
         private static void ApplyJoinRefreshRebuildSet(IReadOnlyList<ushort> indices,
             Dictionary<ushort, VesselRecord> byBoatIndex, SaveableObject[] objs)
         {
@@ -480,6 +489,11 @@ namespace SailwindCoop.Sync
                 SaveableObject so = objs != null && idx < objs.Length ? objs[idx] : null;
                 PurchasableBoat pb = so != null ? so.GetComponent<PurchasableBoat>() : null;
                 if (pb == null || pb.isHouse) throw new InvalidOperationException("Missing vanilla boat " + idx);
+                if (vr.IsStored)
+                {
+                    HideStoredVanillaVessel(idx, so, pb, Runtime.CoopBehaviour.Instance?.Shipyard, notifyNetwork: false);
+                    continue;
+                }
                 UnhideStoredVanillaVessel(idx, so);
                 ApplyVesselAppearanceAndDamage(
                     so,
@@ -558,7 +572,12 @@ namespace SailwindCoop.Sync
             if (shipyard != null)
                 shipyard.UnownSceneVessel(so, pb);
             else
+            {
                 so.extraSetting = false;
+                ShipyardSync.SetPurchaseUiVisible(pb, restoreToHomeBerth);
+            }
+            if (restoreToHomeBerth)
+                ShowroomBoatGuard.EnsureHeldIfShowroom(Runtime.CoopBehaviour.Instance, so.transform, so.GetComponent<Rigidbody>());
             BoatGenerationBook.Session.Set(boatIndex, 0u);
         }
 
@@ -1064,12 +1083,14 @@ namespace SailwindCoop.Sync
 
         public static void ClearAllClones()
         {
-            RestoreAllHiddenStoredVanillaVessels();
             ExpectedClones.Clear();
             ReportedConflicts.Clear();
             BoatLocator.Invalidate();
             if (_clones.Count == 0)
+            {
+                RestoreAllHiddenStoredVanillaVessels(returningToSolo: true);
                 return;
+            }
 
             EnsureReflection();
             SaveLoadManager slm = SaveLoadManager.instance;
@@ -1089,6 +1110,8 @@ namespace SailwindCoop.Sync
             _clones.Clear();
             _nextOverflowChildSlot = OverflowChildSlotStart;
             PruneHorizonSwitcher(removedHorizons);
+            // A clone may have occupied the original bollards until its destruction.
+            RestoreAllHiddenStoredVanillaVessels(returningToSolo: true);
             BoatLocator.ForceRescan();
             Plugin.Logger?.LogInfo("[BoatClone] Cleared all dynamic boat clones.");
         }

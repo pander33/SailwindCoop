@@ -44,7 +44,9 @@ namespace SailwindCoop.Sync
 
             hooks.Install(typeof(BoatHorizonPerformanceSwitcher), "SetHidden",
                 new[] { typeof(BoatHorizon), typeof(bool) },
-                m => harmony.Patch(m, prefix: new HarmonyMethod(typeof(BoatActivityPatches), nameof(PreSetHidden))));
+                m => harmony.Patch(m,
+                    prefix: new HarmonyMethod(typeof(BoatActivityPatches), nameof(PreSetHidden)),
+                    postfix: new HarmonyMethod(typeof(BoatActivityPatches), nameof(PostSetHidden))));
 
             var horizonBody = typeof(BoatHorizon).GetField("rigidbody", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly);
             if (horizonBody?.FieldType == typeof(Rigidbody))
@@ -157,20 +159,42 @@ namespace SailwindCoop.Sync
             return coverage.Granted;
         }
 
-        private static void PreSetHidden(BoatHorizon horizon, ref bool newState)
+        private static void PreSetHidden(BoatHorizon horizon, ref bool newState, out bool __state)
         {
+            __state = true;
             try
             {
+                Transform parent = horizon != null ? horizon.transform.parent : null;
+                __state = parent != null && parent.gameObject.activeSelf;
                 var runtime = CoopBehaviour.Instance;
                 if (runtime == null || horizon == null || newState || GameState.currentlyLoading || !GameState.playing)
                     return;
 
-                Transform root = horizon.transform.parent != null ? horizon.transform.parent : horizon.transform;
+                Transform root = parent != null ? parent : horizon.transform;
                 if (ShouldKeepHorizonAwake(runtime, root)) newState = true;
             }
             catch (Exception e)
             {
                 try { Plugin.Logger?.ReportError("[BoatActivity] PreSetHidden failed", e, ref _errors); } catch { }
+            }
+        }
+
+        private static void PostSetHidden(BoatHorizon horizon, bool __state)
+        {
+            try
+            {
+                if (__state || horizon == null) return;
+                Transform parent = horizon.transform.parent;
+                if (parent != null && parent.gameObject.activeInHierarchy)
+                {
+                    var body = parent.GetComponent<Rigidbody>();
+                    ShowroomBoatGuard.EnsureHeldIfShowroom(CoopBehaviour.Instance, parent, body);
+                    MooringSpringRebinder.RebindForBody(body);
+                }
+            }
+            catch (Exception e)
+            {
+                try { Plugin.Logger?.ReportError("[BoatActivity] PostSetHidden failed", e, ref _errors); } catch { }
             }
         }
 

@@ -601,9 +601,11 @@ namespace SailwindCoop.Sync
         /// <summary>A kinematic body reports zero velocity after every physics step, and a velocity set
         /// on it moves nothing (checked in game 0.39). It is set again after each step, so every
         /// reader in FixedUpdate, Update and LateUpdate sees the host's motion.</summary>
-        private static void SetMotion(ClientBoat cb)
+        private void SetMotion(ClientBoat cb)
         {
-            if (cb.Rb == null || !cb.OwnsBody || !cb.Rb.isKinematic) return;
+            if (cb.Rb == null || !cb.OwnsBody || !cb.Rb.isKinematic ||
+                !VesselBodyHoldTable.Instance.IsHeldBy(cb.Rb, BodyHoldOwner.Slaved) ||
+                HoldsScopedNearBoat(cb.Index)) return;
             cb.Rb.velocity = cb.Velocity;
             cb.Rb.angularVelocity = cb.AngularVelocity;
         }
@@ -648,6 +650,11 @@ namespace SailwindCoop.Sync
                 if (cb.Engaged && cb.Rb == body) return true;
             return false;
         }
+
+        // A leader never appears in DrivesBody. A stale host registry entry alone
+        // must not prevent a sold hull from returning to the showroom.
+        internal bool HasVesselAuthority(ushort index) =>
+            CanSimulateBoat(index) || ShouldSlaveBoat(index) || HoldsScopedNearBoat(index);
 
         /// <summary>One line per placed boat for the debug panel.</summary>
         public void DescribeClientBoats(List<string> lines)
@@ -1444,10 +1451,14 @@ namespace SailwindCoop.Sync
             // A transfer can time out before the island loads. Complete the network handover,
             // but leave the body to BoatHorizon until BoatLocalItems has unpacked its cache.
             bool waitForCargo = WaitingForCargo(boat);
+            Rigidbody rb = FindBody(boat);
+            // Transfer this exact body directly. Restoring it to vanilla first would
+            // apply the replica velocity and rebind its springs at the old pose.
+            if (previous != null && rb != null && previous.Rb == rb)
+                previous.OwnsBody = false;
             DisengageSlave(boatIndex);
 
             Vector3 targetLocalPos = CoordSpace.RealToLocal(realPos);
-            Rigidbody rb = FindBody(boat);
             bool bodyDrivenByOther = false;
             if (rb != null)
             {
@@ -1463,9 +1474,12 @@ namespace SailwindCoop.Sync
 
             if (rb != null && !bodyDrivenByOther)
             {
-                VesselBodyHoldTable.Instance.ReleaseForPromotion(rb);
                 Transform body = rb.transform;
                 TryCacheHullInBody(boatIndex, boat, body);
+                // The safety monitor and native joints read the physics pose before
+                // the final SyncTransforms. A Transform write alone can still be queued.
+                rb.position = targetLocalPos;
+                rb.rotation = rot;
                 body.SetPositionAndRotation(targetLocalPos, rot);
 
                 if (_physSwitcherType == null)
@@ -1494,6 +1508,7 @@ namespace SailwindCoop.Sync
                     rb.velocity = linVel;
                     rb.angularVelocity = angVel;
                 }
+                VesselBodyHoldTable.Instance.ReleaseForPromotion(rb);
                 ResetSafetyMonitor(body);
                 var horizon = boat.GetComponentInChildren<BoatHorizon>(true) ?? rb.GetComponentInChildren<BoatHorizon>(true);
                 if (horizon != null)
