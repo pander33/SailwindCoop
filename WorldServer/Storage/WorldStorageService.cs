@@ -90,7 +90,7 @@ namespace SailwindCoop.WorldServer
         {
             internal CapturedCheckpoint Cut;
             internal GenerationManifest Manifest;
-            internal Exception Failure, RetentionFailure;
+            internal Exception Failure, RetentionFailure, RecoverableFailure;
             internal ulong MinRetainedOperation;
             internal long Written, Pruned, WriteVerificationTicks;
         }
@@ -135,26 +135,40 @@ namespace SailwindCoop.WorldServer
                 if (Database == null || Checkpoints == null || _disposed) return true;
                 long start = Stopwatch.GetTimestamp();
                 var cut = Capture(config, modApi, beforeWriteCallback, null, CheckpointKind.Ordinary);
-                _periodic = Task.Factory.StartNew(() => Publish(cut), CancellationToken.None,
+                _periodic = Task.Factory.StartNew(() => Publish(cut, periodic: true), CancellationToken.None,
                     TaskCreationOptions.LongRunning, TaskScheduler.Default);
                 _periodicBlockedTicks = Stopwatch.GetTimestamp() - start;
                 return true;
             }
         }
 
-        /// <summary>Applies a finished periodic save, or returns null. Throws what the save failed with.</summary>
-        internal GenerationManifest TakeFinishedPeriodicCheckpoint()
+        /// <summary>Applies a finished save. Only a proven, unchanged recovery cut may fail softly.</summary>
+        internal GenerationManifest TakeFinishedPeriodicCheckpoint() => TakeFinishedPeriodicCheckpoint(out _);
+
+        internal GenerationManifest TakeFinishedPeriodicCheckpoint(out bool retryDeferred)
         {
             lock (_snapshotSync)
-                return _periodic != null && _periodic.IsCompleted ? SettlePeriodic() : null;
+            {
+                retryDeferred = false;
+                return _periodic != null && _periodic.IsCompleted ? SettlePeriodic(out retryDeferred) : null;
+            }
         }
 
-        private GenerationManifest SettlePeriodic()
+        private GenerationManifest SettlePeriodic(out bool retryDeferred)
         {
             long start = Stopwatch.GetTimestamp();
             var published = _periodic.Result; // Waits for a running save. Publish itself never throws.
             _periodic = null;
-            Settle(published);
+            retryDeferred = false;
+            if (published.RecoverableFailure != null)
+            {
+                Wal?.EnsureCheckpointable();
+                if (Database == null || Wal == null || Wal.LastOperationId != Database.LastOperationId)
+                    throw new InvalidOperationException("Cannot continue with an unapplied WAL operation.", published.RecoverableFailure);
+                Log("[Save] Periodic checkpoint failed before publication; will retry: " + published.RecoverableFailure.Message);
+                retryDeferred = true;
+            }
+            else Settle(published);
             Performance.RecordCheckpointBlocked(_periodicBlockedTicks + Stopwatch.GetTimestamp() - start);
             return published.Manifest;
         }
@@ -168,7 +182,7 @@ namespace SailwindCoop.WorldServer
             lock (_snapshotSync)
             {
                 if (_periodic == null) return null;
-                try { return SettlePeriodic(); }
+                try { return SettlePeriodic(out _); }
                 catch (Exception e) when (!(e is WalRecoveryRequiredException) && !(e is CheckpointPublicationUncertainException))
                 {
                     Log("[Save] Periodic checkpoint failed: " + e.Message);
@@ -199,7 +213,7 @@ namespace SailwindCoop.WorldServer
         }
 
         // May run on another thread: it uses the cut and the checkpoint files, never the live world, the WAL or the log.
-        private PublishedCheckpoint Publish(CapturedCheckpoint cut)
+        private PublishedCheckpoint Publish(CapturedCheckpoint cut, bool periodic = false)
         {
             var result = new PublishedCheckpoint { Cut = cut };
             try
@@ -207,7 +221,9 @@ namespace SailwindCoop.WorldServer
                 long previousVerifyTicks = Checkpoints.VerificationTicks;
                 result.Manifest = cut.Kind == CheckpointKind.AdminBaseline ? Checkpoints.WriteAdminBaseline(cut.World, cut.Receipts) :
                     cut.Kind == CheckpointKind.EmbeddedStop ? Checkpoints.WriteEmbeddedMenuStopCheckpoint(cut.World, cut.Receipts) :
+                    periodic ? Checkpoints.WritePeriodicCheckpoint(cut.World, cut.Receipts, out result.RecoverableFailure) :
                     Checkpoints.WriteCheckpoint(cut.World, cut.Receipts);
+                if (result.RecoverableFailure != null) return result; // No retention/prune without a publication.
                 result.Written = result.Pruned = Stopwatch.GetTimestamp();
                 // Retention also verifies generations. Its verification belongs in
                 // prune time, not in the write-phase subtraction.
@@ -254,16 +270,33 @@ namespace SailwindCoop.WorldServer
         }
 
         // The checkpoint is named by its manifest; the operations after it are only in the journal files.
-        private static string StoredStateKey(string world, GenerationManifest checkpoint)
+        private static string StoredStateKey(string world, GenerationManifest checkpoint,
+            IReadOnlyDictionary<string, string> dependencies, string recoveryPointers)
         {
-            var state = new StringBuilder(checkpoint.DurableFingerprint());
+            var state = new StringBuilder(checkpoint.DurableFingerprint()).Append('\n').Append(recoveryPointers);
             string journal = Path.Combine(world, "operations");
             if (Directory.Exists(journal))
                 foreach (string file in Directory.GetFiles(journal).OrderBy(f => f, StringComparer.Ordinal))
                     using (var stream = File.OpenRead(file))
                     using (var hash = SHA256.Create())
                         state.Append('\n').Append(Path.GetFileName(file)).Append(' ').Append(IdentityCrypto.ToHex(hash.ComputeHash(stream)));
+            foreach (var dependency in dependencies.OrderBy(p => p.Key, StringComparer.Ordinal))
+                state.Append('\n').Append(dependency.Key).Append(' ').Append(dependency.Value);
             return CheckpointWriter.ComputeSha256Hex(Encoding.UTF8.GetBytes(state.ToString())).Substring(0, 32);
+        }
+
+        private static bool IsRollbackCut(string copy, GenerationManifest expected, string expectedPointers)
+        {
+            if (!CheckpointWriter.TryLoadLatestValidReadOnly(copy, out var world, out _, out var verified) ||
+                verified.DurableFingerprint() != expected.DurableFingerprint() ||
+                verified.VerifiedWorldStateVersion != expected.VerifiedWorldStateVersion) return false;
+            try
+            {
+                CheckpointWriter.ReadCheckpointTemplate(copy, verified, out _);
+                CheckpointWriter.RollbackCatalogFiles(copy, world, verified, out var actualPointers);
+                return actualPointers == expectedPointers;
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is InvalidDataException) { return false; }
         }
 
         internal static void BackupBeforeUpgrade(string world, GenerationManifest expected, string reason = null)
@@ -277,17 +310,43 @@ namespace SailwindCoop.WorldServer
             string unique = Guid.NewGuid().ToString("N");
             string target = Path.Combine(CheckpointWriter.UpgradeBackupParent(source), name + unique);
             string staging = target + ".partial";
+            if (!CheckpointWriter.TryLoadLatestValidReadOnly(source, out var saved, out _, out var selected) ||
+                selected.DurableFingerprint() != expected.DurableFingerprint())
+                throw new IOException("Cannot verify the checkpoint to be backed up before upgrade.");
+            var dependencies = CheckpointWriter.RollbackCatalogFiles(source, saved, selected, out var recoveryPointers);
             if (reason != null)
             {
                 // A start that fails later runs again and again: copy each state of the world once.
-                string known = Path.Combine(Path.GetDirectoryName(target), name + StoredStateKey(source, expected));
-                if (!Directory.Exists(known)) target = known;
-                else if (CheckpointWriter.TryLoadLatestValidReadOnly(known, out _, out _, out var copied) &&
-                    copied.DurableFingerprint() == expected.DurableFingerprint() &&
-                    StoredStateKey(known, expected) == StoredStateKey(source, expected)) return;
+                string key = StoredStateKey(source, expected, dependencies, recoveryPointers);
+                string prefix = Path.Combine(Path.GetDirectoryName(target), name + key);
+                for (int replacement = 0; ; ++replacement)
+                {
+                    string known = replacement == 0 ? prefix : prefix + ".repair-" +
+                        replacement.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    if (!Directory.Exists(known) && !File.Exists(known)) { target = known; break; }
+                    if (Directory.Exists(known) && IsRollbackCut(known, expected, recoveryPointers) &&
+                        StoredStateKey(known, expected, dependencies, recoveryPointers) == key) return;
+                }
             }
             string[] rootFiles = { "current.manifest", "current.manifest.bak", "previous.manifest", "previous.manifest.bak", "template.save", CheckpointWriter.Pro6TemplateName };
             Directory.CreateDirectory(staging);
+
+            void CopyFile(string file, string dest)
+            {
+                if (!CheckpointWriter.IsRegularCheckpointEntry(file))
+                    throw new IOException("Cannot verify linked checkpoint or operations file.");
+                using (var a = File.OpenRead(file))
+                using (var b = new FileStream(dest, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.WriteThrough))
+                using (var hash = SHA256.Create())
+                {
+                    a.CopyTo(b);
+                    b.Flush(true);
+                    a.Position = 0;
+                    b.Position = 0;
+                    if (!hash.ComputeHash(a).SequenceEqual(hash.ComputeHash(b)))
+                        throw new IOException("Pre-upgrade backup checksum mismatch.");
+                }
+            }
 
             void Copy(string dir, string dest)
             {
@@ -296,20 +355,7 @@ namespace SailwindCoop.WorldServer
                 foreach (string file in Directory.GetFiles(dir))
                 {
                     if (dir == source && !rootFiles.Contains(Path.GetFileName(file))) continue;
-                    if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
-                        throw new IOException("Cannot verify linked checkpoint or operations file.");
-                    string copy = Path.Combine(dest, Path.GetFileName(file));
-                    using (var a = File.OpenRead(file))
-                    using (var b = new FileStream(copy, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.WriteThrough))
-                    using (var hash = SHA256.Create())
-                    {
-                        a.CopyTo(b);
-                        b.Flush(true);
-                        a.Position = 0;
-                        b.Position = 0;
-                        if (!hash.ComputeHash(a).SequenceEqual(hash.ComputeHash(b)))
-                            throw new IOException("Pre-upgrade backup checksum mismatch.");
-                    }
+                    CopyFile(file, Path.Combine(dest, Path.GetFileName(file)));
                 }
                 foreach (string child in Directory.GetDirectories(dir))
                 {
@@ -323,18 +369,14 @@ namespace SailwindCoop.WorldServer
             try
             {
                 Copy(source, staging);
-                if (!CheckpointWriter.TryLoadLatestValidReadOnly(staging, out _, out _, out var verified) ||
-                    verified.Generation != expected.Generation || verified.WorldId != expected.WorldId ||
-                    verified.VerifiedWorldStateVersion != expected.VerifiedWorldStateVersion ||
-                    verified.LastOperationId != expected.LastOperationId)
-                    throw new InvalidDataException("Pre-upgrade copy must load the same checkpoint.");
-                if (!string.IsNullOrEmpty(verified.TemplateSha256))
+                foreach (string relative in dependencies.Keys)
                 {
-                    using var file = File.OpenRead(CheckpointWriter.TemplatePath(staging));
-                    using var hash = SHA256.Create();
-                    if (!string.Equals(IdentityCrypto.ToHex(hash.ComputeHash(file)), verified.TemplateSha256, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidDataException("Pre-upgrade template checksum mismatch.");
+                    string dest = Path.Combine(staging, relative);
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                    CopyFile(Path.Combine(source, relative), dest);
                 }
+                if (!IsRollbackCut(staging, expected, recoveryPointers))
+                    throw new InvalidDataException("Pre-upgrade backup must reopen the same checkpoint, template and pinned catalogs.");
                 AtomicSaveFile.MoveDirectory(staging, target);
             }
             catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException)
