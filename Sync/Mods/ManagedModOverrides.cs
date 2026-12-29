@@ -25,6 +25,21 @@ namespace SailwindCoop.Sync
         // A self-update is prepared on a worker thread while the game thread may install mods.
         private static readonly object IndexGate = new object();
 
+        // The preloader, client, self-updater and detached PowerShell applier can belong
+        // to different processes using the same profile. Keep the lock outside pruned trees.
+        internal static IDisposable LockProfile(string operationRoot)
+        {
+            if (string.IsNullOrEmpty(operationRoot)) return null;
+            string dir = Path.GetDirectoryName(Full(operationRoot));
+            Directory.CreateDirectory(dir);
+            string path = Path.Combine(dir, ".modsync.lock");
+            for (int attempt = 0; ; ++attempt)
+            {
+                try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+                catch (IOException) when (attempt < 200) { System.Threading.Thread.Sleep(50); }
+            }
+        }
+
         private sealed class Row
         {
             public string Path;     // relative to the plugins folder, with '/'
@@ -161,6 +176,7 @@ namespace SailwindCoop.Sync
         /// </summary>
         internal static int Apply(string root, string pluginsRoot, Action<string> log)
         {
+            using var lease = LockProfile(root);
             List<Group> groups;
             try { groups = Read(root); }
             catch (Exception e) when (e is InvalidDataException || e is IOException || e is UnauthorizedAccessException)

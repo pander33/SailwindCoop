@@ -541,6 +541,24 @@ internal static class ModSharingTests
             Assert(again[0].Files.All(f => !f.Path.EndsWith(ModCatalog.MarkerFile)), "marker shared onward");
         }));
 
+        test("mod download protects hidden DLLs at commit even if the missing mod uses a different folder", () => WithDirs((host, client, staging) => {
+            var mods = ModCatalog.Build(host, HostFixture(host), new[] { "personal.translator" }, null);
+            var wanted = mods.Select((m, i) => new KeyValuePair<int, ModEntry>(i, m));
+            using var download = new ModDownload(staging, client, wanted);
+            Transfer(download, host, mods, null);
+            string path = Path.Combine(client, "Hidden.dll");
+            File.WriteAllText(path, "hidden");
+            var hidden = new ModSessionFilter.SuppressedPluginLocation { Guid = mods[1].Plugins[0].Guid, FullPath = path };
+            ModSessionFilter.PublishActivation(true, "Test", new[] { hidden.Guid }, new[] { hidden }, null);
+            try
+            {
+                Assert(ModCatalog.UnloadedDiskCollisionProblem(mods[1], client) != null, "must reject hidden GUID during planning");
+                ExpectFailure(() => download.Commit("host"));
+                Assert(!download.AnyCommitted && File.ReadAllText(path) == "hidden", "validate all targets before moving any DLL");
+            }
+            finally { ModSessionFilter.PublishActivation(false, "", null, null, null); }
+        }));
+
         test("mod download rejects corrupt or tampered transfers and leaves plugins untouched", () => WithDirs((host, client, staging) => {
             List<ModEntry> mods = ModCatalog.Build(host, HostFixture(host), new[] { "personal.translator" }, null);
             var wanted = mods.Select((m, i) => new KeyValuePair<int, ModEntry>(i, m)).ToList();
@@ -864,6 +882,25 @@ internal static class ModSharingTests
                     string psExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
                     if (!File.Exists(psExe)) psExe = "powershell.exe";
 
+                    // Capture the real PS 5.1 splat at the launch boundary without starting a game.
+                    string token = ModSessionFilter.NewToken();
+                    string stageDir = Directory.CreateDirectory(Path.Combine(pendingDir, "session-filter-staged")).FullName;
+                    string other = Path.Combine(stageDir, "other.tsv");
+                    File.WriteAllText(other, "another process");
+                    string filter = Path.Combine(stageDir, "staged filter [1].tsv");
+                    string targetFilter = ModSessionFilter.TokenFilePath(Path.Combine(pendingDir, "filters [1]"), token);
+                    ModSessionFilter.WriteStagedFilter(filter, token, "Server", new[] { "local" }, null,
+                        ModSessionFilter.UtcNowUnixSeconds(), false);
+                    string report = Path.Combine(pendingDir, "args.txt");
+                    string script = File.ReadAllText(scriptPath);
+                    File.WriteAllText(scriptPath, script.Replace("Start-Process @start",
+                        "[IO.File]::WriteAllLines((Join-Path $PendingDir 'args.txt'), [string[]]@($env:SAILWINDCOOP_MOD_SESSION, $start.ArgumentList))"));
+                    string preserved = ModPendingUpdates.CollectPreservedRelaunchArgs(
+                        new[] { "game", "-coop-profile", "3", "-coop-name", "Captain Jack", "-coop-fresh" });
+                    string filterArgs = " -RelaunchExe \"" + psExe + "\" -SessionToken \"" + token +
+                        "\" -StagedSessionFilter \"" + filter + "\" -SessionFilterTarget \"" + targetFilter + "\"" +
+                        ModPendingUpdates.EncodeRelaunchArgs(preserved);
+
                     // First run: LockedMod is held open -> BracketMod [v2] applies, LockedMod stays in ops.tsv (pruned to 1 line).
                     using (var hold = new FileStream(Path.Combine(lockedFolder, "Locked.dll"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                     {
@@ -873,7 +910,7 @@ internal static class ModSharingTests
                             Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + scriptPath +
                                         "\" -TargetPid 0 -OpsFile \"" + opsPath + "\" -PluginsRoot \"" +
                                         Path.GetFullPath(client).TrimEnd('\\', '/') + "\" -PendingDir \"" +
-                                        Path.GetFullPath(pendingDir).TrimEnd('\\', '/') + "\"",
+                                        Path.GetFullPath(pendingDir).TrimEnd('\\', '/') + "\"" + filterArgs,
                             UseShellExecute = false,
                             CreateNoWindow = true,
                         });
@@ -881,6 +918,8 @@ internal static class ModSharingTests
                     }
                     Assert(File.ReadAllText(Path.Combine(bracketFolder, "Mod.dll")) == "v2", "BracketMod [v2] should be applied by apply.ps1");
                     Assert(ModPendingUpdates.HasPending(pendingDir), "ops.tsv must remain with the locked mod");
+                    Assert(File.Exists(filter) && !File.Exists(targetFilter) && !File.Exists(report),
+                        "remaining ops must not activate a filter or launch the game");
                     string[] remainingAfterRun1 = File.ReadAllLines(opsPath);
                     Assert(remainingAfterRun1.Length == 1 && remainingAfterRun1[0].Contains("op_c"),
                         "ops.tsv must be pruned to only the failed op, got: " + string.Join("|", remainingAfterRun1));
@@ -892,7 +931,7 @@ internal static class ModSharingTests
                         Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + scriptPath +
                                     "\" -TargetPid 0 -OpsFile \"" + opsPath + "\" -PluginsRoot \"" +
                                     Path.GetFullPath(client).TrimEnd('\\', '/') + "\" -PendingDir \"" +
-                                    Path.GetFullPath(pendingDir).TrimEnd('\\', '/') + "\"",
+                                    Path.GetFullPath(pendingDir).TrimEnd('\\', '/') + "\"" + filterArgs,
                         UseShellExecute = false,
                         CreateNoWindow = true,
                     });
@@ -900,6 +939,14 @@ internal static class ModSharingTests
                     Assert(File.ReadAllText(Path.Combine(lockedFolder, "Locked.dll")) == "c-new", "LockedMod should be applied on run 2");
                     Assert(!ModPendingUpdates.HasPending(pendingDir), "ops.tsv must be deleted after all ops succeed");
                     Assert(!Directory.Exists(Path.Combine(pendingDir, "staged")), "staged dir must be cleaned up");
+                    Assert(File.Exists(targetFilter) && !File.Exists(filter) && File.Exists(other),
+                        "only the current copy's filter may be promoted");
+                    Assert(File.ReadAllLines(report).SequenceEqual(new[] { token, "-coop-profile 3 -coop-name \"Captain Jack\"" }),
+                        "PS 5.1 must preserve the token, profile and quoted name");
+                    File.Delete(report);
+                    using var retry = System.Diagnostics.Process.Start(p2.StartInfo);
+                    Assert(retry.WaitForExit(30000) && retry.ExitCode == 0 && !File.Exists(report) && File.Exists(other),
+                        "an absent staged filter must never launch a stale token or touch another copy's staged filter");
                 }
             }
             finally

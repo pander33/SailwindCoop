@@ -201,6 +201,9 @@ namespace SailwindCoop.Runtime
         internal MainMenuExitApproval PreviewScope => _previewScope;
         internal bool PreviewStopping => _previewStop != null;
         internal bool CanOfferHostPreview => !IsolatedUnityQa.FixtureBuild && !GameState.playing &&
+#if !THUNDERSTORE
+            !Sync.ModSessionFilter.IsActive &&
+#endif
             !GameState.currentlyLoading && !_coop.HasPendingWorldJoin && !_coop.LeavingWorld &&
             _coop.Dedicated?.State == DedicatedClientState.Idle && _coop.EmbeddedHost?.RetainsHostedWorld == false &&
             !_coop.EmbeddedHost.RecoveryRequired && LocalInstanceSlot.ReadActiveOwnerLease() != null;

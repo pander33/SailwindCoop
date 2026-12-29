@@ -250,6 +250,8 @@ namespace SailwindCoop.Runtime
             if (!ModVersions.IsPlainReleaseVersion(targetVersion))
                 throw new InvalidDataException("Invalid SailwindCoop version: " + targetVersion);
 
+            using var lease = ManagedModOverrides.LockProfile(pendingRoot);
+
             string pluginsFull = Path.GetFullPath(pluginsRoot)
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
             string targetFull = Path.GetFullPath(currentPluginDir)
@@ -286,6 +288,12 @@ namespace SailwindCoop.Runtime
                             "Cannot auto-update: SailwindCoop folder also contains another mod (" + otherName + "). Update manually.");
                     }
                 }
+            }
+            if (ModSessionFilter.TryFindSuppressedPluginInside(targetFull, out var suppressedSibling))
+            {
+                throw new InvalidDataException(
+                    "Cannot auto-update: SailwindCoop folder also contains a temporarily suppressed mod (" +
+                    suppressedSibling.Guid + "). Restore all mods and update again.");
             }
 
             string stagedRoot = Path.Combine(pendingRoot, "staged");
@@ -373,7 +381,7 @@ namespace SailwindCoop.Runtime
                         throw new InvalidDataException("Release archive is missing " + required + ".");
                 }
                 var kept = ManagedModOverrides.TryPrepare(overridesRoot, pluginsRoot, targetFull, targetFull, stagedDir, log);
-                ModPendingUpdates.WritePending(pendingRoot, new List<ModPendingOp>
+                ModPendingUpdates.WritePendingLocked(pendingRoot, new List<ModPendingOp>
                 {
                     new ModPendingOp
                     {

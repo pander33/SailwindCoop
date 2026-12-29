@@ -14,8 +14,10 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\Sync\Mods\ManagedModOverrides.cs" Link="ManagedModOverrides.cs" />
+    <Compile Include="..\Sync\Mods\ModSessionFilter.cs" Link="ModSessionFilter.cs" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <Reference Include="BepInEx"><HintPath>$(BepInExCore)\BepInEx.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="0Harmony"><HintPath>$(BepInExCore)\0Harmony.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Mono.Cecil"><HintPath>$(BepInExCore)\Mono.Cecil.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 </Project>

@@ -13,7 +13,8 @@ public static class ThunderstoreMetadataGuard
     private const string Marker = "RestartRequired";
     private const string SteamNamespace = "SailwindCoop.Net";
     private static readonly string[] Forbidden = {
-        "Download", "Upload", "ModFile", "ModTransfer", "ShareMods", "InstalledNames"
+        "Download", "Upload", "ModFile", "ModTransfer", "ShareMods", "InstalledNames",
+        "ModSessionFilter", "SessionFilter"
     };
 
     public static void Validate(string path)

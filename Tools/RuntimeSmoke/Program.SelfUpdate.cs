@@ -247,6 +247,13 @@ internal static partial class Program
             catch (InvalidDataException) { sharedThrew = true; }
             Assert(sharedThrew, "must refuse auto-update when another loaded plugin shares the SailwindCoop folder");
             Assert(!ModPendingUpdates.HasPending(pendingRoot), "shared-folder refusal must not queue pending ops");
+            ModSessionFilter.PublishActivation(true, "Server", new[] { "other" },
+                new[] { new ModSessionFilter.SuppressedPluginLocation { Guid = "other", FullPath = sharedPlugins[1].Location } }, null);
+            bool protectedSibling = false;
+            try { SelfUpdater.StageFromZip(goodZip, version, pluginsRoot, currentPlugin, pendingRoot); }
+            catch (InvalidDataException e) { protectedSibling = e.Message.Contains("suppressed"); }
+            finally { ModSessionFilter.PublishActivation(false, "", null, null, null); }
+            Assert(protectedSibling && !ModPendingUpdates.HasPending(pendingRoot), "suppressed self-update sibling was not protected");
 
             // Refuse flat installation directly inside BepInEx/plugins/.
             bool flatThrew = false;

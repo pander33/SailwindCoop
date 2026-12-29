@@ -51,6 +51,12 @@ namespace SailwindCoop.Runtime
         private bool _restartPending;
         private bool _viewCanRestart;
         private string _restartMods = "";
+        private int _restartSuppressedCount;
+        private string _restartSuppressedServer = "";
+        private string _restartPartialNote = "";
+        private int _activeSuppressedCount;
+        private string _activeSuppressedServer = "";
+        private bool _canAutoRelaunch;
 #endif
 
         // Steam section. Everything the layout depends on is snapshotted once per Layout pass.
@@ -384,13 +390,7 @@ namespace SailwindCoop.Runtime
                 _viewVisible = _visible;
                 _viewAvatarOpen = _coop.AvatarMenuOpen;
 #if !THUNDERSTORE
-                // Snapshot once per layout pass: the banner adds controls to the window.
-                _viewSelfUpdate = SelfUpdater.GetSnapshot();
-                bool pending = _coop.Mods.RestartRequired || _viewSelfUpdate.IsReadyToRestart;
-                if (pending && !_restartPending) _scroll = Vector2.zero; // the banner sits at the top
-                _restartPending = pending;
-                _restartMods = _coop.Mods.InstalledNames ?? "";
-                _restartSelfUpdateVersion = _viewSelfUpdate.StagedVersion ?? "";
+                SnapshotRestart();
 #endif
             }
 
@@ -416,25 +416,49 @@ namespace SailwindCoop.Runtime
         }
 
 #if !THUNDERSTORE
-        /// <summary>Mods or a SailwindCoop version switch were staged: the join stopped on purpose and
-        /// nothing else on screen says why. Large, coloured, and with the one action that moves the player forward.</summary>
+        /// <summary>Both menus use the same restart state even when the F8 window is closed.</summary>
+        private void SnapshotRestart()
+        {
+            _viewSelfUpdate = SelfUpdater.GetSnapshot();
+            bool pending = _coop.Mods.RestartRequired || _viewSelfUpdate.IsReadyToRestart;
+            if (pending && !_restartPending) _scroll = Vector2.zero;
+            _restartPending = pending;
+            _restartMods = _coop.Mods.InstalledNames ?? "";
+            _restartSuppressedCount = _coop.Mods.RestartSuppressedCount;
+            _restartSuppressedServer = _coop.Mods.RestartSuppressedServer ?? "";
+            _restartPartialNote = _coop.Mods.RestartPartialNote ?? "";
+            _restartSelfUpdateVersion = _viewSelfUpdate.StagedVersion ?? "";
+            _activeSuppressedCount = ModSessionFilter.IsActive ? ModSessionFilter.ActiveSuppressedGuids.Length : 0;
+            _activeSuppressedServer = ModSessionFilter.IsActive ? ModSessionFilter.ActiveServer : "";
+            _canAutoRelaunch = (_restartPending || _activeSuppressedCount > 0) && ModSync.CanAutoRelaunch;
+        }
+
+        internal void QuitForModChanges(bool relaunch, bool restore = false)
+        {
+            // A scroll callback can outlive the snapshot that created it.
+            if (!_viewCanRestart || SelfUpdater.GetSnapshot().IsBusy || _coop.IsDedicatedActive ||
+                _coop.Dedicated?.IsActive == true || _coop.IsDedicatedPlaying || _coop.IsBubbleHosting ||
+                _coop.SavingBeforeJoin || _coop.LeavingWorld || GameState.playing || GameState.currentlyLoading ||
+                GameState.recovering || _coop.Mods.IsDownloading) return;
+            try
+            {
+                relaunch &= ModSync.CanAutoRelaunch;
+                if (restore) ModSync.PrepareRestoreAllMods(relaunch);
+                else if (relaunch) ModSync.RequestRelaunchOnExit();
+                else ModSync.SwitchArmedFilterToManualForQuit();
+                Application.Quit();
+            }
+            catch (Exception e) { Status = "Could not prepare restart. " + e.Message; }
+        }
+
+        internal string RestartSummaryShort => ModSessionFilter.RestartSummary(
+            _restartSelfUpdateVersion, _restartMods, _restartSuppressedCount, _restartPartialNote);
+
         private void DrawRestartBanner()
         {
             GUILayout.BeginVertical(_alertBox);
-            GUILayout.Label("RESTART TO APPLY UPDATES", _alertTitle);
-            string summary;
-            if (_restartSelfUpdateVersion.Length > 0 && _restartMods.Length > 0)
-            {
-                summary = "SailwindCoop v" + _restartSelfUpdateVersion + " and host mods (" + _restartMods + ") are ready to apply.\n";
-            }
-            else if (_restartSelfUpdateVersion.Length > 0)
-            {
-                summary = "SailwindCoop v" + _restartSelfUpdateVersion + " was downloaded from GitHub and staged.\n";
-            }
-            else
-            {
-                summary = "The host's mods were downloaded: " + _restartMods + ".\n";
-            }
+            GUILayout.Label("RESTART TO APPLY CHANGES", _alertTitle);
+            string summary = BuildRestartBannerSummary();
             if (!_viewCanRestart)
             {
                 GUILayout.Label(summary + (_viewSelfUpdate.IsBusy
@@ -443,23 +467,83 @@ namespace SailwindCoop.Runtime
                 GUILayout.EndVertical();
                 return;
             }
-            GUILayout.Label(summary +
-                            "Press Restart game now, or quit and start Sailwind again, then open this menu (" +
-                            _viewMenuKeyLabel + ") and press Join.", _alertText);
+            string actionHint = _canAutoRelaunch
+                ? "Press Restart game now or use Quit game below and start Sailwind again. Then open this menu (" +
+                  _viewMenuKeyLabel + ") and press Join."
+                : "Quit Sailwind, start it again via your mod manager or Steam, then open this menu (" +
+                  _viewMenuKeyLabel + ") and press Join.";
+            GUILayout.Label(summary + actionHint, _alertText);
             GUILayout.Space(4f);
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Restart game now", _primaryButton, GUILayout.Width(Split(2)), GUILayout.Height(ButtonHeight)))
+            if (_canAutoRelaunch)
             {
-                Plugin.Logger.LogInfo("[Mods] role=Client restarting from the restart notice");
-                ModSync.RequestRelaunchOnExit();
-                Application.Quit();
+                if (GUILayout.Button("Restart game now", _primaryButton, GUILayout.Width(Split(2)), GUILayout.Height(ButtonHeight)))
+                {
+                    Plugin.Logger.LogInfo("[Mods] role=Client restarting from the restart notice");
+                    QuitForModChanges(true);
+                }
+                if (GUILayout.Button("Quit game", _button, GUILayout.Width(Split(2)), GUILayout.Height(ButtonHeight)))
+                {
+                    Plugin.Logger.LogInfo("[Mods] role=Client quitting from the restart notice");
+                    QuitForModChanges(false);
+                }
             }
-            if (GUILayout.Button("Quit game", _button, GUILayout.Width(Split(2)), GUILayout.Height(ButtonHeight)))
+            else if (GUILayout.Button("Quit game", _primaryButton, GUILayout.Height(ButtonHeight)))
             {
-                Plugin.Logger.LogInfo("[Mods] role=Client quitting from the restart notice");
-                Application.Quit();
+                Plugin.Logger.LogInfo("[Mods] role=Client quitting from the restart notice (manual relaunch)");
+                QuitForModChanges(false);
             }
             GUILayout.EndHorizontal();
+            GUILayout.EndVertical();
+        }
+
+        internal string BuildRestartBannerSummary()
+        {
+            var sb = new System.Text.StringBuilder();
+            if (_restartSelfUpdateVersion.Length > 0 && _restartMods.Length > 0)
+                sb.Append("SailwindCoop v").Append(_restartSelfUpdateVersion).Append(" and host mods (").Append(_restartMods).Append(") are ready to apply.\n");
+            else if (_restartSelfUpdateVersion.Length > 0)
+                sb.Append("SailwindCoop v").Append(_restartSelfUpdateVersion).Append(" was downloaded from GitHub and staged.\n");
+            else if (_restartMods.Length > 0)
+                sb.Append("The host's mods are ready: ").Append(_restartMods).Append(".\n");
+
+            if (_restartSuppressedCount > 0)
+            {
+                sb.Append("Temporary server mod filter for ")
+                  .Append(string.IsNullOrEmpty(_restartSuppressedServer) ? "the server" : _restartSuppressedServer)
+                  .Append(": ").Append(_restartSuppressedCount)
+                  .Append(_restartSuppressedCount == 1 ? " extra mod" : " extra mods")
+                  .Append(" will be skipped on next launch (your mod pack files stay untouched).\n");
+            }
+            if (_restartPartialNote.Length > 0)
+                sb.Append(_restartPartialNote).Append('\n');
+            if (sb.Length == 0)
+                sb.Append("Pending mod changes are ready to apply on restart.\n");
+            return sb.ToString();
+        }
+
+        private void DrawActiveSessionFilterBanner()
+        {
+            GUILayout.BeginVertical(_card);
+            GUILayout.Label("SERVER MOD MODE ACTIVE", _caption);
+            string server = string.IsNullOrEmpty(_activeSuppressedServer) ? "the server" : _activeSuppressedServer;
+            GUILayout.Label(
+                _activeSuppressedCount + (_activeSuppressedCount == 1 ? " extra mod is" : " extra mods are") +
+                " temporarily disabled for " + server + ". Your full mod pack returns automatically on the next launch.",
+                _notice);
+            if (!_viewCanRestart)
+            {
+                GUILayout.Label("Save and return to the title screen to restore all mods now.", _muted);
+            }
+            else
+            {
+                string label = _canAutoRelaunch ? "Restore all mods & restart" : "Quit to restore all mods";
+                if (GUILayout.Button(label, _button, GUILayout.Height(ButtonHeight)))
+                {
+                    Plugin.Logger.LogInfo("[Mods] role=Client restoring full mod pack");
+                    QuitForModChanges(_canAutoRelaunch, restore: true);
+                }
+            }
             GUILayout.EndVertical();
         }
 
@@ -469,10 +553,9 @@ namespace SailwindCoop.Runtime
             float w = Mathf.Min(560f, Screen.width - 20f);
             var rect = new Rect((Screen.width - w) * 0.5f, 18f, w, 58f);
             GUI.Box(rect, GUIContent.none, _alertBox);
-            GUI.Label(new Rect(rect.x + 10f, rect.y + 6f, rect.width - 20f, 24f), "RESTART TO APPLY UPDATES", _alertTitle);
-            string reminderText = _restartSelfUpdateVersion.Length > 0
-                ? "SailwindCoop v" + _restartSelfUpdateVersion + " is ready. Restart the game (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + " for details)."
-                : "Mods from the host are installed. Quit and start the game again (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + " for details).";
+            GUI.Label(new Rect(rect.x + 10f, rect.y + 6f, rect.width - 20f, 24f), "RESTART TO APPLY CHANGES", _alertTitle);
+            string key = CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value);
+            string reminderText = RestartSummaryShort.Replace('\n', ' ') + " (" + key + " for details)";
             GUI.Label(new Rect(rect.x + 10f, rect.y + 30f, rect.width - 20f, 22f), reminderText, _alertText);
         }
 
@@ -899,7 +982,8 @@ namespace SailwindCoop.Runtime
             _viewUpdateVersion = UpdateChecker.HasUpdate ? (UpdateChecker.LatestVersion ?? "") : "";
             _viewUpdateUrl = UpdateChecker.ReleaseUrl ?? "";
             _viewCanRestart = !_viewSelfUpdate.IsBusy && !_viewIsDedicated && !_viewIsBubbleHosting &&
-                !_viewSavingBeforeJoin && !_viewLeavingWorld && !GameState.playing && !GameState.currentlyLoading;
+                !_viewSavingBeforeJoin && !_viewLeavingWorld && !GameState.playing && !GameState.currentlyLoading &&
+                !GameState.recovering && !_coop.Mods.IsDownloading;
 #endif
             RefreshHostAddresses();
             _viewInWorld = GameState.playing && !GameState.currentlyLoading;
@@ -1024,6 +1108,11 @@ namespace SailwindCoop.Runtime
                 if (_restartPending)
                 {
                     DrawRestartBanner();
+                    GUILayout.Space(8f);
+                }
+                else if (_activeSuppressedCount > 0)
+                {
+                    DrawActiveSessionFilterBanner();
                     GUILayout.Space(8f);
                 }
                 if (_viewSelfUpdate.IsBusy)
@@ -1952,6 +2041,11 @@ namespace SailwindCoop.Runtime
                     if (GUILayout.Button("Leave and switch to v" + _modView.CoopTarget + " (GitHub)", _primaryButton, GUILayout.Height(ButtonHeight)))
                         SwitchOnJoin();
                     GUI.enabled = true;
+                }
+                if (_modView.CanMatchServerMods && !string.IsNullOrEmpty(_modView.MatchServerModsLabel))
+                {
+                    if (GUILayout.Button(_modView.MatchServerModsLabel, _primaryButton, GUILayout.Height(ButtonHeight)))
+                        _coop.Mods.MatchServerMods();
                 }
                 float third = Split(3);
                 GUILayout.BeginHorizontal();

@@ -65,6 +65,8 @@
     <Compile Include="..\..\Sync\Compat\PostalLetterLayout.cs" Link="PostalLetterLayout.cs" />
     <Compile Include="..\..\Sync\Mods\ModTransfer.cs" Link="ModTransfer.cs" />
     <Compile Include="..\..\Sync\Mods\ManagedModOverrides.cs" Link="ManagedModOverrides.cs" />
+    <Compile Include="..\..\Sync\Mods\ModSessionFilter.cs" Link="ModSessionFilter.cs" />
+    <Compile Include="..\..\Patcher\ServerModVersions.cs" Link="ServerModVersions.cs" />
     <Compile Include="..\..\Runtime\CoopPaths.cs" Link="CoopPaths.cs" />
     <Compile Include="..\..\Sync\Save\SaveCompression.cs" Link="SaveCompression.cs" />
     <Compile Include="..\..\Sync\Economy\WalletShare.cs" Link="WalletShare.cs" />

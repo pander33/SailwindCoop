@@ -21,6 +21,9 @@ namespace SailwindCoop.Sync
 #if !THUNDERSTORE
         public bool CanDownload;
         public string DownloadLabel;
+        public bool CanMatchServerMods;
+        public string MatchServerModsLabel;
+        public string SessionFilterProblem;
 #endif
     }
 
@@ -53,6 +56,7 @@ namespace SailwindCoop.Sync
             Plugin.Guid,
             "com.sailwind.coop.devconsole",
             HelmVRCompat.Guid,
+            "raicuparta.uuvr-legacy",
             "com.skeptic043.sailwind.dropsafety",
             "com.skeptic043.sailwind.easysweeper",
             "skeptic043.sailwind.receiptalert",
@@ -76,6 +80,8 @@ namespace SailwindCoop.Sync
 #if !THUNDERSTORE
         private bool _downloadAllowed;
         private string _installedNames = "";
+        private DedicatedManifestMeta.ProhibitedModsManifest _prohibitedMods;
+        private List<string> _serverCatalogGuids = new List<string>();
 #endif
         private bool _dedicatedClientActive;
         private string _dedicatedHostLabel = "";
@@ -143,6 +149,10 @@ namespace SailwindCoop.Sync
 #if !THUNDERSTORE
             DropDownload();
             InvalidateDownloadPlanCache();
+            InvalidateSessionFilterPlanCache();
+            ClearPendingFilterArm();
+            _prohibitedMods = null;
+            _serverCatalogGuids = new List<string>();
 #endif
             ClearDedicatedContext();
             _dedicatedLocalMods.Clear();
@@ -179,6 +189,7 @@ namespace SailwindCoop.Sync
             if (_dedicatedClientActive && _dedicatedIsConnected != null && _dedicatedIsConnected()) return true;
 #if !THUNDERSTORE
             DropDownload();
+            ClearPendingFilterArm();
 #endif
             ClearDedicatedContext();
             _phase = Phase.Idle;
@@ -226,7 +237,7 @@ namespace SailwindCoop.Sync
 #if EMBEDDED_OWNER_UNITY_QA
             _cleanDedicatedQaManifest = false;
 #endif
-            if (msg == null) return;
+            if (msg == null || KeepsPhase) return;
             _dedicatedLocalMods.Clear();
             _dedicatedClientActive = true;
             _dedicatedIsConnected = isConnected;
@@ -267,6 +278,24 @@ namespace SailwindCoop.Sync
             try
             {
                 var rawMods = msg.Mods ?? new ModEntry[0];
+#if !THUNDERSTORE
+                _prohibitedMods = DedicatedManifestMeta.ReadProhibitedMods(_remoteSettings);
+                _serverCatalogGuids = new List<string>();
+                foreach (var api in msg.HostModApis ?? Array.Empty<ModRegistrationRecord>())
+                    if (!string.IsNullOrWhiteSpace(api?.ModGuid)) _serverCatalogGuids.Add(api.ModGuid.Trim());
+                _serverCatalogGuids.AddRange(_prohibitedMods.KeepGuids);
+                for (int i = 0; i < rawMods.Length; i++)
+                {
+                    ModPlugin[] rawPlugins = rawMods[i]?.Plugins;
+                    if (rawPlugins == null) continue;
+                    for (int p = 0; p < rawPlugins.Length; p++)
+                    {
+                        string g = rawPlugins[p]?.Guid?.Trim();
+                        if (!string.IsNullOrEmpty(g)) _serverCatalogGuids.Add(g);
+                    }
+                }
+                InvalidateSessionFilterPlanCache();
+#endif
                 var excludedSet = new HashSet<string>(Excluded(), StringComparer.OrdinalIgnoreCase);
                 var mods = new List<ModEntry>(rawMods.Length);
                 var rawIndices = new List<int>(rawMods.Length);
@@ -309,6 +338,9 @@ namespace SailwindCoop.Sync
                 _otherLocalOnly = rawMods.Length == 0 ? new List<string>() : ModCatalog.LocalOnly(mods, local, named);
                 var localSettings = ReadSettings("Client");
                 _settingDiffs = ModCatalog.CompareSettings(_remoteSettings, localSettings);
+#if !THUNDERSTORE
+                foreach (var diff in _settingDiffs) _serverCatalogGuids.Add(diff.Rule.Guid);
+#endif
                 _ruleProof = ModSyncResultMsg.BuildRuleProof(_remoteSettings, guid => ModCatalog.RuleDigest(guid, localSettings), out string profileProblem);
                 if (_clientSimulationProblem == null && profileProblem != null)
                 {
@@ -427,6 +459,7 @@ namespace SailwindCoop.Sync
             if (!CanAnswer || _clientSimulationProblem != null) return;
 #if !THUNDERSTORE
             DropDownload();
+            ClearPendingFilterArm();
 #endif
             Count(out int missing, out int different);
             if (!SendResult(ModSyncDecision.Proceed)) return;
@@ -458,6 +491,7 @@ namespace SailwindCoop.Sync
             if (!CanAnswer) return;
 #if !THUNDERSTORE
             DropDownload();
+            ClearPendingFilterArm();
 #endif
             _phase = Phase.Idle;
             _message = "";
@@ -522,7 +556,12 @@ namespace SailwindCoop.Sync
             if (_phase == Phase.RestartRequired)
             {
                 // The restart notice at the top of the menu carries the instructions.
-                view.Text = "Installed, waiting for a game restart: " + _installedNames;
+                view.Text = _restartPartialNote.Length > 0 ? _restartPartialNote
+                    : !string.IsNullOrEmpty(_installedNames) && _restartSuppressedCount > 0
+                    ? "Ready to apply on restart: " + _installedNames + " + temporarily disable " + _restartSuppressedCount + " extra mod(s)."
+                    : _restartSuppressedCount > 0
+                        ? "Server mod filter ready for " + _restartSuppressedServer + " (" + _restartSuppressedCount + " extra mod(s)). Restart to apply."
+                        : "Installed, waiting for a game restart: " + _installedNames;
                 return view;
             }
 #endif
@@ -619,12 +658,13 @@ namespace SailwindCoop.Sync
                     : !_downloadAllowed ? "\nThe host does not offer downloads (ShareMods is off on the host)."
                     : "\nDownloads are disabled in your config (AllowModDownload).");
             }
+            PopulateSessionFilterView(ref view, text, mods);
 #endif
             view.Text = text.ToString();
             view.ScrollText = BuildScrollPromptText(
                 view.CanJoinAnyway
 #if !THUNDERSTORE
-                , view.CanDownload, mods
+                , view.CanDownload, mods, view.CanMatchServerMods
 #endif
             );
             return view;
@@ -633,7 +673,7 @@ namespace SailwindCoop.Sync
         private string BuildScrollPromptText(
             bool canJoinAnyway
 #if !THUNDERSTORE
-            , bool canDownload, int installableMods
+            , bool canDownload, int installableMods, bool canMatchServerMods
 #endif
             )
         {
@@ -660,6 +700,14 @@ namespace SailwindCoop.Sync
             {
                 lines.Add(FormatCompactList(canJoinAnyway ? "Not verified: " : "Not allowed: ", _unknownMods, maxWidth));
                 lines.Add(coop.Length > 0 ? coop : canJoinAnyway ? "This server does not know these mods." : "This server refuses mods it does not know.");
+#if !THUNDERSTORE
+                if (canMatchServerMods)
+                {
+                    lines.Add("Disable extra mods for this session below");
+                    lines.Add("and restart; your full pack stays intact.");
+                    return string.Join("\n", lines.ToArray());
+                }
+#endif
                 lines.Add(canJoinAnyway ? "Others may not see what they change, and what" : "Remove them, restart and join again,");
                 lines.Add(canJoinAnyway ? "they add may be lost when you leave." : "or ask the server operator for approval.");
                 return string.Join("\n", lines.ToArray());
@@ -740,6 +788,11 @@ namespace SailwindCoop.Sync
                 {
                     lines.Add("Trust host only; restart after (F8: details).");
                 }
+            }
+            else if (canMatchServerMods)
+            {
+                lines.Add("Disable extras for one launch and restart.");
+                if (twoFooterLines) lines.Add("Your full pack returns on the next start.");
             }
             else if (installableMods > 0 && !_downloadAllowed)
             {
@@ -1050,6 +1103,45 @@ namespace SailwindCoop.Sync
             }
             return list;
         }
+
+#if !THUNDERSTORE
+        internal static List<ModSessionFilter.DiscoveredPluginMeta> LoadedPluginMetas()
+        {
+            var list = new List<ModSessionFilter.DiscoveredPluginMeta>();
+            foreach (var pair in BepInEx.Bootstrap.Chainloader.PluginInfos)
+            {
+                BepInEx.PluginInfo info = pair.Value;
+                if (info == null || info.Metadata == null || string.IsNullOrEmpty(info.Location)) continue;
+                var meta = new ModSessionFilter.DiscoveredPluginMeta
+                {
+                    Guid = info.Metadata.GUID ?? "",
+                    Name = info.Metadata.Name ?? "",
+                    Version = info.Metadata.Version != null ? info.Metadata.Version.ToString() : "",
+                    AssemblyPath = info.Location,
+                };
+                if (info.Dependencies != null)
+                {
+                    foreach (BepInEx.BepInDependency dep in info.Dependencies)
+                    {
+                        if (dep == null) continue;
+                        if ((dep.Flags & BepInEx.BepInDependency.DependencyFlags.HardDependency) == 0) continue;
+                        string depGuid = (dep.DependencyGUID ?? "").Trim();
+                        if (depGuid.Length > 0) meta.HardDependencies.Add(depGuid);
+                    }
+                }
+                if (info.Incompatibilities != null)
+                {
+                    foreach (BepInEx.BepInIncompatibility inc in info.Incompatibilities)
+                    {
+                        string incGuid = (inc?.IncompatibilityGUID ?? "").Trim();
+                        if (incGuid.Length > 0) meta.Incompatibilities.Add(incGuid);
+                    }
+                }
+                list.Add(meta);
+            }
+            return list;
+        }
+#endif
 
         /// <summary>GUIDs that are never listed, compared or offered: this mod itself and the
         /// personal ones named in the config (a UI translator is nobody else's business).</summary>
