@@ -96,6 +96,7 @@ namespace SailwindCoop.Server
             EconomyEngine.RequireNativeCreditExportable(db, Guid.Empty, projected: false); // A legacy single loan has no CB1 marker either.
             if ((db.RequiredDurableFeatures & RentalWal.Feature) != 0)
                 throw new InvalidDataException("Portable JSON cannot preserve rental leases, hulls and payments; use a full WorldPack.");
+            DurableWorldLayout.RequireRepresentableCrew(db.RequiredDurableFeatures);
             if ((db.RequiredDurableFeatures & DurableWorldFeatures.SwapLureV1) != 0)
                 throw new InvalidDataException("Portable JSON cannot preserve the atomic lure slot and receipt history; use a full WorldPack.");
             if ((db.RequiredDurableFeatures & DurableWorldFeatures.SealCrateV1) != 0)

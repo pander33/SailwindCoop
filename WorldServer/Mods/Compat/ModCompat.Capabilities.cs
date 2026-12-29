@@ -155,6 +155,14 @@ namespace SailwindCoop.WorldServer
                 validatedList.Add(clean);
             }
 
+            bool needsServerCrew = ((_db?.RequiredDurableFeatures ?? DurableWorldFeatures.None) & DurableWorldFeatures.VirtualCrewPayrollV1) != 0 &&
+                VirtualCrewPayrollWire.HasVendor(capabilities);
+            if (needsServerCrew && (!incomingById.TryGetValue(VirtualCrewPayrollWire.Mod, out var crewRow) || !VirtualCrewPayrollWire.Matches(crewRow, capabilities)))
+            {
+                reason=RejectReason.ModVersionMismatch;
+                detail="This world pays Virtual Crew on the server. Update the co-op adapter and Virtual Crew 0.4.3, or join without Virtual Crew.";
+                return false;
+            }
             if (((_db?.RequiredDurableFeatures ?? DurableWorldFeatures.None) & DurableWorldFeatures.SealCrateV1) != 0 && HasBetterFishing(capabilities) &&
                 (!SealCrateNativeReady || !ExactBetterFishing(capabilities) || !incomingById.TryGetValue(SealCrateWire.ModId,out var seal) || !SealCrateWire.IsCompatible(seal)))
             {
@@ -320,6 +328,7 @@ namespace SailwindCoop.WorldServer
                         }
                         statuses[i] = ModWorldStatus.Inactive;
                     }
+                    if(needsServerCrew&&c.ModId==VirtualCrewPayrollWire.Mod&&statuses[i]==ModWorldStatus.Inactive){reason=RejectReason.ModVersionMismatch;detail="This world requires the active server payroll adapter when using Virtual Crew.";return false;}
                     if (adapterRuns && statuses[i] == ModWorldStatus.Required)
                     {
                         reason = RejectReason.ModVersionMismatch;
@@ -409,9 +418,7 @@ namespace SailwindCoop.WorldServer
                     if (c.ModId == KemyNavigationWire.ModId && exactKemy && statuses[i] == ModWorldStatus.Required)
                         nFlags |= KemyNavigationWire.Flag;
                     if (CompatibleLureAdapter(c)) nFlags |= SwapLureWire.Flag;
-                    if (c.ModId==VirtualCrewPayrollWire.Mod && c.ModGuid==VirtualCrewPayrollWire.GuidName && c.ModVersion==VirtualCrewPayrollWire.Version &&
-                        c.SchemaVersion==VirtualCrewPayrollWire.Schema && c.Requirement==ModRequirementPolicy.ClientOptional && (c.Flags&VirtualCrewPayrollWire.Flag)!=0 &&
-                        _db?.IsDurableCommandWorld==true && capabilities!=null && Array.Exists(capabilities,cap=>cap!=null && cap.Guid==VirtualCrewPayrollWire.Vendor && cap.Version==VirtualCrewPayrollWire.Version))
+                    if (_db?.IsDurableCommandWorld==true && VirtualCrewPayrollWire.Matches(c,capabilities))
                         nFlags |= VirtualCrewPayrollWire.Flag;
                     if (SealCrateNativeReady && SealCrateWire.IsCompatible(c) && ExactBetterFishing(capabilities) && _db?.RequiresNativeConsumption==true &&
                         (_db.RequiredDurableFeatures&DurableWorldFeatures.AtomicIntentV1)==0) nFlags |= SealCrateWire.Flag;

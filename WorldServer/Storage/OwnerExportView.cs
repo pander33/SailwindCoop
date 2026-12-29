@@ -41,6 +41,7 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("Player Home deeds cannot be written into this solo slot. Your save was not overwritten. Keep the co-op world or transfer it as a full World Pack.");
             if ((source.RequiredDurableFeatures & RentalWal.Feature) != 0)
                 throw new InvalidDataException("A solo save cannot preserve server rental contracts, their vessels or payments. Keep the complete WorldPack.");
+            DurableWorldLayout.RequireRepresentableCrew(source.RequiredDurableFeatures);
             if (AdminQuarantineVault.Active(source))
                 throw new InvalidDataException("Restore quarantined items before Save and stop or Solo export. Keep the complete stopped LAB backup.");
         }

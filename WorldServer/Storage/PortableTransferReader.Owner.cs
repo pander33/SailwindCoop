@@ -47,6 +47,7 @@ namespace SailwindCoop.WorldServer
             Require((RequiredFeatures & DurableWorldFeatures.PlayerHomeDeedsV1) == 0, PlayerHomeDeeds.PortableRefusal);
             Require((RequiredFeatures & RentalWal.Feature) == 0,
                 "Portable JSON cannot preserve rental leases, hulls and payments; use a full WorldPack.");
+            DurableWorldLayout.RequireRepresentableCrew(RequiredFeatures);
             Require((RequiredFeatures & DurableWorldFeatures.SwapLureV1) == 0,
                 "Portable JSON cannot preserve the atomic lure slot and receipt history; use a full WorldPack.");
             Require((RequiredFeatures & DurableWorldFeatures.CargoBatchCreditV1) == 0, EconomyEngine.BatchCreditTransferRefusal);

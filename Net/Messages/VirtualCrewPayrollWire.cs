@@ -13,6 +13,10 @@ namespace SailwindCoop.Net
         internal const uint Flag=0x100000;
         internal static readonly uint Mod=ModIdHasher.ComputeModId(GuidName);
         internal const int MaxBody=512*1024, PartBytes=12*1024;
+        internal static bool HasVendor(ModCapabilityEntry[] caps)=>caps!=null&&Array.Exists(caps,c=>c!=null&&string.Equals(c.Guid,Vendor,StringComparison.OrdinalIgnoreCase));
+        internal static bool Matches(ModRegistrationRecord row, ModCapabilityEntry[] caps)=>row!=null&&row.ModId==Mod&&row.ModGuid==GuidName&&row.ModVersion==Version&&row.SchemaVersion==Schema&&
+            row.Requirement==ModRequirementPolicy.ClientOptional&&(row.Flags&Flag)!=0&&caps!=null&&Array.Exists(caps,c=>c!=null&&c.Guid==Vendor&&c.Version==Version);
+        internal static bool Negotiated(NegotiatedModApiEntry[] rows)=>rows!=null&&Array.Exists(rows,r=>r!=null&&r.ModId==Mod&&(r.NegotiatedFlags&Flag)!=0);
         internal sealed class Page
         {
             internal Guid Exchange;
@@ -51,7 +55,7 @@ namespace SailwindCoop.Net
                 if(p.Epoch==0||p.Exchange==Guid.Empty||p.Total<=0||p.Total>MaxBody||p.Offset<0||p.Offset>=p.Total||p.Offset%PartBytes!=0)throw Bad();
                 p.Data=Exact(r,Math.Min(PartBytes,p.Total-p.Offset));return p;});return true;}catch(InvalidDataException){return false;}catch(EndOfStreamException){return false;}
         }
-        internal enum Action : byte { Query=0, Replace=1, Current=2, Conflict=3, RetryPayday=4 }
+        internal enum Action : byte { Query=0, Replace=1, Current=2, Conflict=3, RetryPayday=4, RetryUpgrade=5 }
         internal sealed class Data
         {
             internal Action Kind;
@@ -75,7 +79,7 @@ namespace SailwindCoop.Net
             if(d.Kind==Action.Query)return;
             if(d.Kind!=Action.Replace){w.Write(d.LastRosterRequest.ToByteArray());w.Write(d.LastShareDay);w.Write(d.PaidDay);w.Write(d.UnpaidDays);foreach(var x in d.Salaries)w.Write(x);}
             w.Write(d.Roster.Length);w.Write(d.Roster);});
-        internal static Data Decode(byte[] body)=>Read(body,r=>{var d=new Data{Kind=(Action)r.ReadByte(),Revision=r.ReadUInt32()};if((byte)d.Kind>4)throw Bad();
+        internal static Data Decode(byte[] body)=>Read(body,r=>{var d=new Data{Kind=(Action)r.ReadByte(),Revision=r.ReadUInt32()};if((byte)d.Kind>5)throw Bad();
             if(d.Kind==Action.Query)return d;
             if(d.Kind!=Action.Replace){d.LastRosterRequest=new Guid(Exact(r,16));d.LastShareDay=r.ReadInt32();d.PaidDay=r.ReadInt32();d.UnpaidDays=r.ReadInt32();for(int i=0;i<4;i++){d.Salaries[i]=r.ReadInt32();if(d.Salaries[i]<0)throw Bad();}
                 if(d.PaidDay< -1||d.LastShareDay< -1||d.UnpaidDays<0)throw Bad();}
