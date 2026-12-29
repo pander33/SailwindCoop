@@ -422,6 +422,48 @@ namespace SailwindCoop.WorldServer
         public GenerationManifest WriteCheckpoint(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts) =>
             WriteCheckpointCore(snapshot, receipts, verifyEmbeddedStop: false);
 
+        // Periodic saves may fail soft only when a still-valid literal primary proves
+        // that no new recovery cut was published. An unknown rename is a storage fault.
+        internal GenerationManifest WritePeriodicCheckpoint(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts,
+            out Exception recoverableFailure)
+        {
+            lock (_filesGate)
+            {
+                recoverableFailure = null;
+                long beforeGeneration = CurrentGeneration;
+                byte[] before;
+                try { before = ReadCurrentPointerOrMissing(); }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is InvalidDataException)
+                {
+                    throw LatchPointerUncertainty(new GenerationManifest { LastOperationId = snapshot.LastOperationId }, e);
+                }
+                try { return WriteCheckpointLocked(snapshot, receipts, verifyEmbeddedStop: false, periodic: true, periodicBefore: before); }
+                catch (Exception e) when ((e is IOException || e is UnauthorizedAccessException) &&
+                    !(e is CheckpointPublicationUncertainException) && !(e is WalRecoveryRequiredException))
+                {
+                    if (!CanRetryPeriodicCheckpoint(before, beforeGeneration, snapshot))
+                        throw LatchPointerUncertainty(new GenerationManifest { LastOperationId = snapshot.LastOperationId }, e);
+                    recoverableFailure = e;
+                    return null;
+                }
+            }
+        }
+
+        private bool CanRetryPeriodicCheckpoint(byte[] before, long generation, WorldDatabase snapshot)
+        {
+            if (before == null || generation <= 0 || CurrentGeneration != generation || !CurrentPointerStillMatches(before) ||
+                !TryLoadActivatedCurrentReadOnly(_worldDir, out var saved, out _, out var manifest) ||
+                manifest.Generation != generation || saved.WorldId != snapshot.WorldId ||
+                saved.WorldEpoch != snapshot.WorldEpoch || saved.LastOperationId > snapshot.LastOperationId) return false;
+            try
+            {
+                ReadCheckpointTemplate(_worldDir, manifest, out _);
+                return CatalogFilesMatch(_worldDir, PinnedCatalogFiles(saved)) && CurrentPointerStillMatches(before);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException)
+            { return false; }
+        }
+
         internal GenerationManifest WriteEmbeddedMenuStopCheckpoint(WorldDatabase snapshot,
             IReadOnlyList<OperationReceiptRecord> receipts) =>
             WriteCheckpointCore(snapshot, receipts, verifyEmbeddedStop: true);
@@ -433,7 +475,7 @@ namespace SailwindCoop.WorldServer
         }
 
         private GenerationManifest WriteCheckpointLocked(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts,
-            bool verifyEmbeddedStop)
+            bool verifyEmbeddedStop, bool periodic = false, byte[] periodicBefore = null)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(CheckpointWriter));
             if (_catalogPublicationFailure != null) throw _catalogPublicationFailure;
@@ -589,9 +631,10 @@ namespace SailwindCoop.WorldServer
                 if (_soloGenesis != null)
                     AtomicSaveFile.WriteNew(_currentManifestPath, s => s.Write(jsonBytes, 0, jsonBytes.Length),
                         () => RequireSoloGenesisMutation(snapshot));
-                else if (requiresCatalogCut || verifyEmbeddedStop || _soloContinue != null)
+                else if (requiresCatalogCut || verifyEmbeddedStop || _soloContinue != null || periodic)
                     PublishVerifiedCurrentPointer(manifest, jsonBytes, !primaryWasGood, requiresCatalogCut,
-                        verifyEmbeddedStop, stoppedBefore, _soloContinue != null ? () => VerifySoloWriterProofForStartup(snapshot) : (Action)null);
+                        verifyEmbeddedStop, periodic ? periodicBefore : stoppedBefore,
+                        _soloContinue != null ? () => VerifySoloWriterProofForStartup(snapshot) : (Action)null, periodic);
                 else
                     AtomicSaveFile.Write(_currentManifestPath, s => s.Write(jsonBytes, 0, jsonBytes.Length),
                         preserveBackup: !primaryWasGood);
@@ -627,7 +670,7 @@ namespace SailwindCoop.WorldServer
             _catalogPublicationFailure ??= new CheckpointPublicationUncertainException(manifest, cause);
 
         private void PublishVerifiedCurrentPointer(GenerationManifest manifest, byte[] bytes, bool preserveBackup,
-            bool catalog, bool verifyEmbeddedStop, byte[] stoppedBefore, Action beforeCommit = null)
+            bool catalog, bool verifyEmbeddedStop, byte[] stoppedBefore, Action beforeCommit = null, bool periodic = false)
         {
             // The common staged file is flushed before the single rename
             // boundary. A stopped Embedded world cannot retry an unknown rename,
@@ -635,13 +678,14 @@ namespace SailwindCoop.WorldServer
             AtomicSaveFile.WriteStaged(_currentManifestPath, s => s.Write(bytes, 0, bytes.Length), staged =>
             {
                 beforeCommit?.Invoke();
-                byte[] original = verifyEmbeddedStop ? stoppedBefore : ReadCurrentPointerOrMissing();
-                if (verifyEmbeddedStop && !CurrentPointerStillMatches(original))
-                    throw LatchPointerUncertainty(manifest, new IOException("The hosted current pointer changed before publication."));
+                bool guardOriginal = verifyEmbeddedStop || periodic;
+                byte[] original = guardOriginal ? stoppedBefore : ReadCurrentPointerOrMissing();
+                if (guardOriginal && !CurrentPointerStillMatches(original))
+                    throw LatchPointerUncertainty(manifest, new IOException("The current pointer changed before publication."));
                 beforeCommit?.Invoke();
                 try
                 {
-                    if (verifyEmbeddedStop)
+                    if (guardOriginal)
                         AtomicSaveFile.CommitUnchanged(staged, _currentManifestPath, preserveBackup, replaceExisting: original != null,
                             () => { beforeCommit?.Invoke(); return CurrentPointerStillMatches(original); });
                     else
@@ -662,8 +706,8 @@ namespace SailwindCoop.WorldServer
                         // sync after publication and before rotating fallback.
                         SyncStorageDirectory(_worldDir);
                     }
-                    if (verifyEmbeddedStop && !CurrentPointerStillMatches(bytes))
-                        throw new IOException("The published hosted current pointer did not read back exactly.");
+                    if (guardOriginal && !CurrentPointerStillMatches(bytes))
+                        throw new IOException("The published current pointer did not read back exactly.");
                 }
                 catch (Exception ex)
                 {

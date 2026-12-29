@@ -90,7 +90,7 @@ namespace SailwindCoop.WorldServer
         {
             internal CapturedCheckpoint Cut;
             internal GenerationManifest Manifest;
-            internal Exception Failure, RetentionFailure;
+            internal Exception Failure, RetentionFailure, RecoverableFailure;
             internal ulong MinRetainedOperation;
             internal long Written, Pruned, WriteVerificationTicks;
         }
@@ -135,26 +135,40 @@ namespace SailwindCoop.WorldServer
                 if (Database == null || Checkpoints == null || _disposed) return true;
                 long start = Stopwatch.GetTimestamp();
                 var cut = Capture(config, modApi, beforeWriteCallback, null, CheckpointKind.Ordinary);
-                _periodic = Task.Factory.StartNew(() => Publish(cut), CancellationToken.None,
+                _periodic = Task.Factory.StartNew(() => Publish(cut, periodic: true), CancellationToken.None,
                     TaskCreationOptions.LongRunning, TaskScheduler.Default);
                 _periodicBlockedTicks = Stopwatch.GetTimestamp() - start;
                 return true;
             }
         }
 
-        /// <summary>Applies a finished periodic save, or returns null. Throws what the save failed with.</summary>
-        internal GenerationManifest TakeFinishedPeriodicCheckpoint()
+        /// <summary>Applies a finished save. Only a proven, unchanged recovery cut may fail softly.</summary>
+        internal GenerationManifest TakeFinishedPeriodicCheckpoint() => TakeFinishedPeriodicCheckpoint(out _);
+
+        internal GenerationManifest TakeFinishedPeriodicCheckpoint(out bool retryDeferred)
         {
             lock (_snapshotSync)
-                return _periodic != null && _periodic.IsCompleted ? SettlePeriodic() : null;
+            {
+                retryDeferred = false;
+                return _periodic != null && _periodic.IsCompleted ? SettlePeriodic(out retryDeferred) : null;
+            }
         }
 
-        private GenerationManifest SettlePeriodic()
+        private GenerationManifest SettlePeriodic(out bool retryDeferred)
         {
             long start = Stopwatch.GetTimestamp();
             var published = _periodic.Result; // Waits for a running save. Publish itself never throws.
             _periodic = null;
-            Settle(published);
+            retryDeferred = false;
+            if (published.RecoverableFailure != null)
+            {
+                Wal?.EnsureCheckpointable();
+                if (Database == null || Wal == null || Wal.LastOperationId != Database.LastOperationId)
+                    throw new InvalidOperationException("Cannot continue with an unapplied WAL operation.", published.RecoverableFailure);
+                Log("[Save] Periodic checkpoint failed before publication; will retry: " + published.RecoverableFailure.Message);
+                retryDeferred = true;
+            }
+            else Settle(published);
             Performance.RecordCheckpointBlocked(_periodicBlockedTicks + Stopwatch.GetTimestamp() - start);
             return published.Manifest;
         }
@@ -168,7 +182,7 @@ namespace SailwindCoop.WorldServer
             lock (_snapshotSync)
             {
                 if (_periodic == null) return null;
-                try { return SettlePeriodic(); }
+                try { return SettlePeriodic(out _); }
                 catch (Exception e) when (!(e is WalRecoveryRequiredException) && !(e is CheckpointPublicationUncertainException))
                 {
                     Log("[Save] Periodic checkpoint failed: " + e.Message);
@@ -199,7 +213,7 @@ namespace SailwindCoop.WorldServer
         }
 
         // May run on another thread: it uses the cut and the checkpoint files, never the live world, the WAL or the log.
-        private PublishedCheckpoint Publish(CapturedCheckpoint cut)
+        private PublishedCheckpoint Publish(CapturedCheckpoint cut, bool periodic = false)
         {
             var result = new PublishedCheckpoint { Cut = cut };
             try
@@ -207,7 +221,9 @@ namespace SailwindCoop.WorldServer
                 long previousVerifyTicks = Checkpoints.VerificationTicks;
                 result.Manifest = cut.Kind == CheckpointKind.AdminBaseline ? Checkpoints.WriteAdminBaseline(cut.World, cut.Receipts) :
                     cut.Kind == CheckpointKind.EmbeddedStop ? Checkpoints.WriteEmbeddedMenuStopCheckpoint(cut.World, cut.Receipts) :
+                    periodic ? Checkpoints.WritePeriodicCheckpoint(cut.World, cut.Receipts, out result.RecoverableFailure) :
                     Checkpoints.WriteCheckpoint(cut.World, cut.Receipts);
+                if (result.RecoverableFailure != null) return result; // No retention/prune without a publication.
                 result.Written = result.Pruned = Stopwatch.GetTimestamp();
                 // Retention also verifies generations. Its verification belongs in
                 // prune time, not in the write-phase subtraction.

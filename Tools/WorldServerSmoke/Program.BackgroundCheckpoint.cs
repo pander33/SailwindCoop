@@ -17,8 +17,11 @@ internal static partial class Program
             () => TestPeriodicSaveInterrupted(root));
         Test("Requested save waits for the periodic one and publishes a newer cut",
             () => TestRequestedSaveAfterPeriodic(root));
-        Test("Periodic save failure reaches the next tick and the world can still be saved",
+        Test("Periodic save reports a recoverable failure once and retries after a full interval",
             () => TestPeriodicSaveFailure(root));
+        Test("Dedicated update loop survives a pre-publication I/O failure", () => TestDedicatedLoopPeriodicIo(root));
+        Test("Periodic save detects an unexpected change to the primary before publication", () => TestPeriodicChangedPointer(root));
+        Test("Periodic save cannot continue without its original template", () => TestPeriodicMissingTemplate(root));
         Test("Uncertain periodic publication stops the world for recovery",
             () => TestPeriodicSaveUncertain(root));
         Test("Closing the world waits for the periodic save before releasing its lock",
@@ -163,17 +166,95 @@ internal static partial class Program
     {
         using var f = new PeriodicSaveWorld(root, "periodic-save-failure");
         long generation = f.Host.Checkpoints.CurrentGeneration;
-        f.AtPublication = () => throw new IOException("injected periodic save failure");
+        int attempts = 0, logged = 0;
+        f.Host.LogSink = s => { if (s.Contains("injected periodic save failure")) ++logged; };
+        f.AtPublication = () =>
+        {
+            if (Interlocked.Increment(ref attempts) == 1) throw new IOException("injected periodic save failure");
+        };
+        f.StartPeriodicSave();
+        f.Pay(); // committed after the captured cut
+        f.Tick(120000); // the slow writer has missed an entire interval when the error arrives
+        f.Release.Set();
+        f.TickUntil(() => logged != 0, "the periodic I/O error is visible to the operator");
+        Assert(logged == 1 && f.Written.Count == 0 && !f.Host.RequiresStorageRecovery &&
+            f.Host.Checkpoints.CurrentGeneration == generation, "no publication or false recovery");
+        f.Tick(30000);
+        Assert(f.Host.Storage.CompletePeriodicCheckpoint() == null && attempts == 1,
+            "a slow failed writer must not immediately retry or publish before its normal interval");
+        f.Pay();
+        f.Tick(40000);
+        f.TickUntil(() => f.Written.Count != 0, "the next periodic cut succeeds");
+        Assert(attempts == 2 && logged == 1 && f.Written.Count == 1 &&
+            CheckpointWriter.TryLoadLatestValidReadOnly(f.Folder, out var saved, out _, out var current) &&
+            current.Generation > generation && saved.LastOperationId == f.Host.Database.LastOperationId &&
+            PeriodicSaveCoins(saved, f.Payer) == 97, "one successful later cut contains both committed operations");
+    }
+
+    private static void TestPeriodicChangedPointer(string root)
+    {
+        using var f = new PeriodicSaveWorld(root, "periodic-save-changed");
+        string path = Path.Combine(f.Folder, "current.manifest");
+        long oldGeneration = f.Host.Checkpoints.CurrentGeneration;
+        f.AtPublication = () => File.WriteAllText(path, "unexpected new pointer");
         f.StartPeriodicSave();
         f.Release.Set();
-        string failure = null;
-        try { f.TickUntil(() => false, "a failed save must not pass silently"); }
-        catch (IOException e) { failure = e.Message; }
-        Assert(failure == "injected periodic save failure" && f.Host.Checkpoints.CurrentGeneration == generation &&
-            !f.Host.RequiresStorageRecovery && f.Written.Count == 0, "the tick reports the original failure once");
-        f.Pay();
-        f.AtPublication = null;
-        Assert(f.Host.WriteEmbeddedCheckpoint().LastOperationId == f.Host.Database.LastOperationId, "the next save succeeds");
+        bool fenced = false;
+        try { f.TickUntil(() => f.Written.Count != 0, "changed pointer must stop the writer"); }
+        catch (WalRecoveryRequiredException) { fenced = true; }
+        Assert(fenced && f.Host.RequiresStorageRecovery && f.Written.Count == 0 &&
+            f.Host.Checkpoints.CurrentGeneration == oldGeneration && File.ReadAllText(path) == "unexpected new pointer",
+            "a changed pointer is not replaced or mistaken for a proven pre-publication I/O error");
+    }
+
+    private static void TestPeriodicMissingTemplate(string root)
+    {
+        using var f = new PeriodicSaveWorld(root, "periodic-save-missing-template");
+        f.AtPublication = () =>
+        {
+            File.Delete(CheckpointWriter.TemplatePath(f.Folder));
+            throw new IOException("injected pre-publication I/O with missing original template");
+        };
+        f.StartPeriodicSave();
+        f.Release.Set();
+        bool fenced = false, retried = false;
+        f.Host.LogSink = s => { if (s.Contains("will retry")) retried = true; };
+        try { f.TickUntil(() => retried, "cannot certify the old recovery point without its template"); }
+        catch (WalRecoveryRequiredException) { fenced = true; }
+        Assert(!retried && fenced && f.Host.RequiresStorageRecovery && f.Written.Count == 0,
+            "an unchanged pointer without the original world template is not a recoverable cut");
+    }
+
+    private static void TestDedicatedLoopPeriodicIo(string root)
+    {
+        using var f = new PeriodicSaveWorld(root, "dedicated-periodic-recoverable-io");
+        string failure = "transient I/O before pointer publication";
+        int injected = 0, logged = 0, status = 0;
+        f.Host.LogSink = s => { if (s.Contains(failure)) ++logged; };
+        f.AtPublication = () => { if (Interlocked.Exchange(ref injected, 1) == 0) throw new IOException(failure); };
+        long generation = f.Host.Checkpoints.CurrentGeneration;
+        f.StartPeriodicSave();
+        f.Release.Set();
+        using var logger = new SailwindCoop.Server.ServerLogger(Path.Combine(root, "loop-logs"));
+        using var backups = new SailwindCoop.Server.WorldBackupService(f.Host, logger.Info, logger.Error);
+        var loop = typeof(SailwindCoop.Server.DedicatedServerApp).GetMethod("RunInteractiveLoop",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        var savedInput = Console.In;
+        Console.SetIn(new StringReader(""));
+        try
+        {
+            loop.Invoke(null, new object[] { f.Host, 20, logger, backups, (Action)(() =>
+            {
+                if (status++ != 0) return; // callback also fires on final drain
+                Assert(logged == 1 && f.Written.Count == 0 && !f.Host.RequiresStorageRecovery &&
+                    f.Host.Checkpoints.CurrentGeneration == generation, "the actual Dedicated tick loop survived the failed cut");
+                f.Pay();
+                f.Host.DrainAndSave();
+            }) });
+        }
+        finally { Console.SetIn(savedInput); }
+        Assert(status >= 1 && injected == 1 && f.Written.Count == 1 &&
+            f.Written[0].LastOperationId == f.Host.Database.LastOperationId, "normal service and final save after the tick failure");
     }
 
     private static void TestPeriodicSaveUncertain(string root)
