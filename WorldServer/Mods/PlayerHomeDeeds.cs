@@ -9,6 +9,7 @@ namespace SailwindCoop.WorldServer
 {
     internal static class PlayerHomeDeeds
     {
+        internal const string PortableRefusal = "Portable JSON cannot preserve Player Home deeds. Use a full World Pack.";
         internal const DurableWorldFeatures Features = DurableWorldFeatures.PlayerHomeDeedsV1 | DurableWorldFeatures.ModWorldOperationsV1;
 
         // Old SMC1 lists contain neither a buyer nor item payloads. Treat the entire legacy file as

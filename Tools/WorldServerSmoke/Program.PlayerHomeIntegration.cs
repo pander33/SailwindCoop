@@ -121,6 +121,16 @@ internal static partial class Program
             if(packet==null || !Wire.TryRead(packet.Payload,out Wire.Reply result)) throw new Exception("No deed receipt.");
             return result;
         }
+        void CheckLegacyBuyer(uint sid)
+        {
+            var legacyClient=IdentityCrypto.GenerateIdentity();
+            AuthenticateModClient(host,t,sid,legacyClient,"Old deed reader",Array.Empty<ModRegistrationRecord>(),out bool oldDenied,
+                new[]{V5Cap(PlayerHomeDeed.Vendor,"1.0.0",(ulong)ModFeatures.PlayerHome)},gameVersion:"1.0.7",
+                coreFeatures:HelloExtClientFeatures.NativeConsumptionV1,nativeDomains:NativeDomainContract.Meals);
+            Assert(oldDenied && !host.Sessions.ById.Values.Any(p=>p.Stage==PeerJoinStage.Playing && p.PlayerId==legacyClient.PlayerId)
+                && t.Disconnects.Any(d=>d.Detail.Contains("stores Player Home deeds")),
+                "Even on a fresh world an older local-only buyer must be stopped before it can charge.");
+        }
         void HasTitle(string id,Guid owner)
         {
             Assert(host.ModApi.TryGetScene(PlayerHomeDeed.Scene(id),PlayerHomeDeed.Mod,PlayerHomeDeed.Key,out byte[] value,out var rev) &&
@@ -130,6 +140,9 @@ internal static partial class Program
         {
             host.Database.Sidecars[ServerModCompatCoordinator.SidecarPlayerHome]=original;
             host.ModCompat.BindDatabase(host.Database,cfg);
+            CheckLegacyBuyer(9);
+            Assert((host.Database.RequiredDurableFeatures & DurableWorldFeatures.PlayerHomeDeedsV1)==0,
+                "Preflight alone neither mutates wallets nor promotes a layout.");
             uint x=Join(10,a,pos), y=Join(11,b,pos+new Vector3(20000,0,0));
             for(int i=0;i<16;++i)host.StepClustering(500000L+i*250L,true);
             Assert(host.Clusterer.CurrentBubbles.Count>=2,"Two independent spatial groups.");
@@ -193,12 +206,11 @@ internal static partial class Program
                 .SelectMany(m=>m.Entries).Any(e=>e.ModId==PlayerHomeDeed.Mod&&e.EntitySceneKey==PlayerHomeDeed.Scene(home)&&
                     PlayerHomeDeed.Read(e.Value,out _,out var buyer,out _,out _)&&buyer==a.PlayerId),
                 "Cold reconnect delivered the purchased title on the joining client's actual state baseline.");
-            var legacyClient=IdentityCrypto.GenerateIdentity();
-            AuthenticateModClient(host,t,22,legacyClient,"Old deed reader",Array.Empty<ModRegistrationRecord>(),out bool oldDenied,
-                new[]{V5Cap(PlayerHomeDeed.Vendor,"1.0.0",(ulong)ModFeatures.PlayerHome)},gameVersion:"1.0.7",
-                coreFeatures:HelloExtClientFeatures.NativeConsumptionV1,nativeDomains:NativeDomainContract.Meals);
-            Assert(oldDenied && t.Disconnects.Any(d=>d.Detail.Contains("stores Player Home deeds")),
-                "A client with the old local-only buyer must not silently debit again after canonical purchase.");
+            CheckLegacyBuyer(22);
+            var unmodded=IdentityCrypto.GenerateIdentity();
+            var plainNet=AuthenticateModClient(host,t,23,unmodded,"No house mod",Array.Empty<ModRegistrationRecord>(),out var plainDenied,
+                Array.Empty<ModCapabilityEntry>(),gameVersion:"1.0.7",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1,nativeDomains:NativeDomainContract.Meals);
+            Assert(!plainDenied && plainNet!=0,"A player without the mod is not required to install it.");
             var storage=host.Database.Items[item];
             Assert(storage.Placement==ItemPlacementKind.WorldShore&&storage.LastConfirmedPos==pos&&storage.Amount==3&&
                 storage.Health==.625f&&host.Database.Items.Values.Count(it=>it.ItemId==item)==1,

@@ -15,13 +15,30 @@ internal static partial class Program
 
     private static void RunHostedSlotWriteBackTests(string root)
     {
-        void Case(string name, Action<HostedSlotFixture> body) =>
+        void Case(string name, Action<HostedSlotFixture> body, bool durable = false) =>
             Test("HostThisGame T05: " + name, () => WithVanillaSaveTypes((plugin, save) =>
             {
-                using var f = new HostedSlotFixture(plugin, save, Path.Combine(root, "host-t05-" + Guid.NewGuid().ToString("N")));
+                using var f = new HostedSlotFixture(plugin, save, Path.Combine(root, "host-t05-" + Guid.NewGuid().ToString("N")), durable);
                 body(f);
             }));
 
+        Case("Player Home deeds keep both solo files untouched on Save and stop", f =>
+        {
+            f.PromoteDeeds();
+            var external=Path.Combine(Path.GetDirectoryName(f.Slot),"slot3","com.yourname.playerhome.save");
+            Directory.CreateDirectory(Path.GetDirectoryName(external));
+            var originalSidecar=new byte[]{11,24,71,0,45}; File.WriteAllBytes(external,originalSidecar);
+            var prior=HostedSlotBackup.Create(f.Config,3,f.Slot);
+            bool published=false; f.Publishing=_=>published=true;
+            Assert(!f.Stop(out var reason) && reason.Contains("Player Home") && reason.Contains("World Pack"),
+                "Decline the native slot before publishing a wallet without its purchased deed: "+reason);
+            Assert(f.Running && !f.Drained && !f.Recovery && !published && File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) &&
+                File.ReadAllBytes(external).SequenceEqual(originalSidecar) && f.Backups().SequenceEqual(new[]{prior}) &&
+                File.ReadAllBytes(prior).SequenceEqual(f.Original), "Keep the playable world, original .save, separate mod file and previous backup.");
+            var saved=f.ReadWorld();
+            Assert(!f.HasLeftBehind(saved) && f.Get(saved,"RequiredDurableFeatures").ToString().Contains("PlayerHomeDeedsV1"),
+                "The continuing checkpoint retains the deed fence and no completed stop.");
+        }, durable:true);
         Case("the slot is replaced once, after the backup and the verified checkpoint", f =>
         {
             var order = new List<string>();
@@ -406,7 +423,7 @@ internal static partial class Program
         private readonly Type _save;
         private readonly object _host, _transport, _controller;
 
-        internal HostedSlotFixture(Assembly plugin, Type save, string root)
+        internal HostedSlotFixture(Assembly plugin, Type save, string root, bool durable = false)
         {
             _plugin = plugin;
             _save = save;
@@ -429,6 +446,7 @@ internal static partial class Program
             string worldId = Guid.NewGuid().ToString("N");
             object config = NewCore("ServerConfig");
             Set(config, "WorldId", worldId);
+            if(durable) Set(config, "DurableCommandWorld", true);
             _transport = Activator.CreateInstance(Core("LiteNetLibWorldTransport"), 15, 45000, 0);
             _host = Activator.CreateInstance(Core("WorldServerHost"), World, _transport, config);
             Set(_host, "EmbeddedOwnerPlayerId", Owner);
@@ -563,6 +581,11 @@ internal static partial class Program
             ((IDictionary)Get(Database, "Items")).Remove(704u);
         }
 
+        internal void PromoteDeeds()
+        {
+            var fs=Core("DurableWorldFeatures"); var required=Enum.Parse(fs,"ModWorldOperationsV1, PlayerHomeDeedsV1");
+            Invoke(Get(_host,"Checkpoints"),"FenceOptionalFeature",Database,required);
+        }
         internal void RequireFeature(params string[] names)
         {
             Type features = Core("DurableWorldFeatures");

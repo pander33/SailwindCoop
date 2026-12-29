@@ -28,6 +28,7 @@ internal static partial class Program
         Test("Player Home: state-only deeds also work on durable worlds without native consumption", () => PlayerHomeServerRoundTrip(tempRoot, false));
         Test("Player Home: legacy schema recovers no partial property and changes no funds", PlayerHomeLegacyProof);
         Test("Player Home: an offline buyer retains title when changing crews", PlayerHomeCrewAccess);
+        Test("Player Home: partial JSON cannot drop canonical house titles", () => TestPlayerHomePortableLayout(tempRoot));
         Test("Mod API v5: durable world operations", () => TestModApiV5WorldOperation(tempRoot));
         if (StoppedWorldPackProof.SupportsActivationVolume(tempRoot))
         {
@@ -315,7 +316,9 @@ internal static partial class Program
         using (WorldServerHost host = V5Host(tempRoot, "v5-policy-unblocked", t, null))
         {
             Assert(!host.Config.AllowUnsupportedDedicatedMods, "The override stays off");
-            Assert(V5Join(host, t, 10, a, Array.Empty<ModRegistrationRecord>(),
+            var deeds=MakeModRec(PlayerHomeDeed.Adapter,ModRequirementPolicy.ClientOptional);
+            deeds.SchemaVersion=PlayerHomeDeed.Schema; deeds.Flags|=ModWorldOperationWire.RegistrationFlag|PlayerHomeDeed.Flag;
+            Assert(V5Join(host, t, 10, a, new[]{deeds},
                 new[] { V5Cap("com.dixiecapt.sailwind.vittles"), V5Cap("com.yourname.playerhome") }, out string reject) != 0,
                 "Vittles and Player Home join: " + reject);
         }

@@ -169,8 +169,9 @@ namespace SailwindCoop.WorldServer
                 string.Equals(row.ModGuid, PlayerHomeDeed.Adapter, StringComparison.Ordinal) && row.SchemaVersion == PlayerHomeDeed.Schema &&
                 (row.Flags & (PlayerHomeDeed.Flag | ModWorldOperationWire.RegistrationFlag)) == (PlayerHomeDeed.Flag | ModWorldOperationWire.RegistrationFlag) &&
                 !SynchronizesItself(incoming, PlayerHomeDeed.Vendor) && HasPlayerHome();
-            if (((_db?.RequiredDurableFeatures ?? DurableWorldFeatures.None) & DurableWorldFeatures.PlayerHomeDeedsV1) != 0 &&
-                HasPlayerHome() && !validatedList.Exists(CompatibleDeeds))
+            // Even before the first deed, the old adapter would debit locally and only then
+            // report an ownerless list. Stop that specific mismatched client before gameplay.
+            if (HasPlayerHome() && !validatedList.Exists(CompatibleDeeds))
             {
                 reason = RejectReason.ModVersionMismatch;
                 detail = "This world stores Player Home deeds on the server. Update the co-op adapter before joining with Player Home.";
