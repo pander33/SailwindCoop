@@ -247,19 +247,41 @@ internal static class VanillaBerthResetTests
             Require(FindCalls(hideStored, "SetHorizonManaged").Select(c => LastBoolArg(hideStored, c)).SequenceEqual(new bool?[] { false }) &&
                     FindCalls(unhide, "SetHorizonManaged").Select(c => LastBoolArg(unhide, c)).SequenceEqual(new bool?[] { true }) &&
                     FindCalls(restoreAll, "SetHorizonManaged").Select(c => LastBoolArg(restoreAll, c)).SequenceEqual(new bool?[] { true }) &&
-                    Calls(horizon, "RegisterHorizonInSwitcher") && Calls(horizon, "PruneHorizonSwitcher"),
-                "Hidden hulls must leave the native horizon switcher and rejoin it on every wake path");
+                    Calls(horizon, "RegisterHorizonInSwitcher") && Calls(horizon, "PruneHorizonSwitcher") &&
+                    WritesField(horizon, "distanceToPlayer") &&
+                    CalledBefore(horizon, "ClearCooldown", "RegisterHorizonInSwitcher"),
+                "Hidden hulls must leave the native horizon switcher and reset stale distance/cooldown when rejoining it");
 
             // BoatLocator also finds inactive hulls, so finding one does not mean it is awake.
             var bubbles = dll.MainModule.GetType("SailwindCoop.Sync.BubbleClientController");
-            foreach (string name in new[] { "EnsureAssignedClones", "ProcessPendingColdWakeups" })
+            foreach (string name in new[] { "EnsureAssignedClones", "ProcessPendingColdWakeups", "UpdateRelocatedVesselInPlace" })
                 Require(CalledBefore(Method(bubbles, name), "IsHiddenStoredVanillaBoat", "ApplyManifestToVanillaVesselIfLoaded"),
                     name + " must wake a registered stock hull that was hidden when this peer was far away");
+
+            var regPurchase = Method(bubbles, "RegisterPurchasedVessel");
+            Require(CalledBefore(regPurchase, "OnVanillaVesselRegistered", "ApplyManifestToVanillaVesselIfLoaded") &&
+                    !regPurchase.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                        mr.DeclaringType.Name == "BoatGenerationBook" &&
+                        i.Offset < regPurchase.Body.Instructions.First(x => x.Operand is MethodReference m && m.Name == "EnsureVesselFromManifest").Offset),
+                "RegisterPurchasedVessel must apply manifests to stock hulls regardless of distance so hidden hulls rejoin the horizon switcher");
 
             // Storage is confirmed again by the server after each join. A sale missed offline is not.
             Require(!Method(cloneMgr, "ReconcileVanillaVesselsInPlace").Body.Instructions.Any(i =>
                     i.Operand is FieldReference f && f.Name == "_hiddenStoredVanillaBoats"),
                 "An in-place reconnect must not keep a stale storage hide for an unregistered hull");
+
+            // JoinRefresh must also wake hidden stock hulls in Moved/Equal and drop stale storage hides.
+            var joinRefresh = Method(cloneMgr, "ReconcileJoinRefreshInPlace");
+            Require(Calls(joinRefresh, "IsHiddenStoredVanillaBoat") &&
+                    Calls(joinRefresh, "get_Equal") &&
+                    FindCalls(joinRefresh, "ApplyJoinRefreshRebuildSet").Count >= 3 &&
+                    joinRefresh.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_hiddenStoredVanillaBoats"),
+                "ReconcileJoinRefreshInPlace must wake hidden active stock hulls in Moved/Equal and drop stale storage hides");
+
+            // Retiring a clone must also release incoming boat-to-boat mooring ropes from live hulls.
+            var destroyClone = Method(cloneMgr, "DestroyCloneEntry");
+            Require(CalledBefore(destroyClone, "EvacuateAndDisembarkVessel", "ReleaseIncomingMoorings"),
+                "DestroyCloneEntry must release incoming mooring ropes before destroying the clone hull");
 
             Require(CalledBefore(unhide, "SetActive", "RestoreVanillaToHomeBerthAndMoor") &&
                     Calls(unhide, "UnmoorAndResetAnchor") &&

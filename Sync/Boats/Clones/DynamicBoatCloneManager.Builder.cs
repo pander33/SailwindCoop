@@ -819,7 +819,15 @@ namespace SailwindCoop.Sync
             if (!managed)
                 PruneHorizonSwitcher(new HashSet<BoatHorizon>(horizons));
             else
-                foreach (BoatHorizon horizon in horizons) RegisterHorizonInSwitcher(horizon);
+                foreach (BoatHorizon horizon in horizons)
+                {
+                    if (horizon == null) continue;
+                    // While unlisted, BoatHorizon.Update() never ran; clear stale distance and
+                    // cooldown so the hull does not re-hide, stay sunk, or stay kinematic for up to 20 s.
+                    horizon.distanceToPlayer = 0f;
+                    NpcBoatPatches.ClearCooldown(horizon);
+                    RegisterHorizonInSwitcher(horizon);
+                }
         }
 
         private static void PruneHorizonSwitcher(HashSet<BoatHorizon> removedHorizons)

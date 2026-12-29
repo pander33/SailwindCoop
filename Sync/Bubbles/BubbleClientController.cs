@@ -234,7 +234,10 @@ namespace SailwindCoop.Sync
             _knownVesselStates[manifest.BoatIndex] = manifest;
             _pendingColdWakeupDeadlines.Remove(manifest.BoatIndex);
             _freshColdWakeupBoats.Remove(manifest.BoatIndex);
-            DynamicBoatCloneManager.AdvanceAppliedGeneration(manifest.BoatIndex, Math.Max(1u, manifest.Generation));
+            if (!manifest.IsDynamicClone && DynamicBoatCloneManager.IsHiddenStoredVanillaBoat(manifest.BoatIndex))
+                DynamicBoatCloneManager.ApplyManifestToVanillaVesselIfLoaded(manifest);
+            else
+                DynamicBoatCloneManager.AdvanceAppliedGeneration(manifest.BoatIndex, Math.Max(1u, manifest.Generation));
         }
 
         public void RegisterPurchasedVessel(VesselManifestDto manifest, bool instantiateNow)
@@ -246,10 +249,7 @@ namespace SailwindCoop.Sync
             if (!manifest.IsDynamicClone)
             {
                 DynamicBoatCloneManager.OnVanillaVesselRegistered(manifest.BoatIndex);
-                if (instantiateNow)
-                    DynamicBoatCloneManager.ApplyManifestToVanillaVesselIfLoaded(manifest);
-                else
-                    BoatGenerationBook.Session.Set(manifest.BoatIndex, Math.Max(1u, manifest.Generation));
+                DynamicBoatCloneManager.ApplyManifestToVanillaVesselIfLoaded(manifest);
             }
             else if (instantiateNow &&
                 manifest.PrefabIndex > 0 &&

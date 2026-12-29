@@ -228,7 +228,8 @@ namespace SailwindCoop.Sync
 
         internal static void ReconcileJoinRefreshInPlace(IList<VesselRecord> vessels, Runtime.JoinRefreshPlan plan)
         {
-            if (!plan.HasAnyBoatChange)
+            bool hasHiddenVanilla = _hiddenStoredVanillaBoats.Count > 0 || _conflictHiddenStarters.Count > 0;
+            if (!plan.HasAnyBoatChange && !hasHiddenVanilla)
                 return;
             if (SaveLoadManager.instance == null || !GameState.playing || GameState.currentlyLoading || !CoordSpace.Ready)
                 throw new InvalidOperationException("Cannot reconcile boats without a loaded scene.");
@@ -254,6 +255,9 @@ namespace SailwindCoop.Sync
             try
             {
                 // 1. Removed boats: destroy clones or unown/hide vanilla hulls.
+                // Also drop stale storage hides for unregistered hulls that may have been sold while offline;
+                // the server names every hull still stored again once the join completes.
+                var removedVanilla = new List<ushort>(plan.Removed.Count + _hiddenStoredVanillaBoats.Count);
                 for (int i = 0; i < plan.Removed.Count; i++)
                 {
                     ushort idx = plan.Removed[i];
@@ -263,9 +267,29 @@ namespace SailwindCoop.Sync
                         ExpectClone(idx, false);
                         continue;
                     }
-                    SaveableObject so = objs != null && idx < objs.Length ? objs[idx] : null;
+                    removedVanilla.Add(idx);
+                }
+                int requiredRemovedCount = removedVanilla.Count;
+                if (_hiddenStoredVanillaBoats.Count > 0)
+                {
+                    foreach (ushort idx in new List<ushort>(_hiddenStoredVanillaBoats.Keys))
+                    {
+                        if (!byBoatIndex.ContainsKey(idx) && !removedVanilla.Contains(idx))
+                            removedVanilla.Add(idx);
+                    }
+                }
+                for (int i = 0; i < removedVanilla.Count; i++)
+                {
+                    ushort idx = removedVanilla[i];
+                    SaveableObject so = i < requiredRemovedCount
+                        ? (objs != null && idx < objs.Length ? objs[idx] : null)
+                        : RegisteredObject(idx);
                     PurchasableBoat pb = so != null ? so.GetComponent<PurchasableBoat>() : null;
-                    if (pb == null || pb.isHouse) throw new InvalidOperationException("Missing vanilla boat " + idx);
+                    if (pb == null || pb.isHouse)
+                    {
+                        if (i < requiredRemovedCount) throw new InvalidOperationException("Missing vanilla boat " + idx);
+                        continue;
+                    }
                     bool conflict = HasActiveStarterConflict(idx, so, vessels);
                     if (conflict)
                     {
@@ -284,14 +308,34 @@ namespace SailwindCoop.Sync
                 // Hide conflicting unowned starter vanilla hulls before spawning newly added clones into those berths.
                 HideConflictingUnownedStarterVanillaVessels(vessels);
 
-                // 2. Added and Changed boats: full reconcile using existing clone/vanilla helpers.
+                // A stock hull hidden mid-session (stored or conflict-hidden) and restored before refresh
+                // can appear in Moved or Equal relative to the initial bootstrap and needs a full wake.
+                List<ushort> hiddenActive = null;
+                for (int i = 0; i < plan.Moved.Count; i++)
+                {
+                    ushort idx = plan.Moved[i];
+                    if (byBoatIndex.TryGetValue(idx, out VesselRecord vr) && !vr.IsDynamicClone && IsHiddenStoredVanillaBoat(idx))
+                        (hiddenActive ?? (hiddenActive = new List<ushort>())).Add(idx);
+                }
+                for (int i = 0; i < plan.Equal.Count; i++)
+                {
+                    ushort idx = plan.Equal[i];
+                    if (byBoatIndex.TryGetValue(idx, out VesselRecord vr) && !vr.IsDynamicClone && IsHiddenStoredVanillaBoat(idx))
+                        (hiddenActive ?? (hiddenActive = new List<ushort>())).Add(idx);
+                }
+
+                // 2. Added, Changed, and hidden-active vanilla boats: full reconcile using existing helpers.
                 ApplyJoinRefreshRebuildSet(plan.Added, byBoatIndex, objs);
                 ApplyJoinRefreshRebuildSet(plan.Changed, byBoatIndex, objs);
+                if (hiddenActive != null)
+                    ApplyJoinRefreshRebuildSet(hiddenActive, byBoatIndex, objs);
 
                 // 3. Moved-only boats: update pose without rebuilding appearance or rig.
                 for (int i = 0; i < plan.Moved.Count; i++)
                 {
                     ushort idx = plan.Moved[i];
+                    if (hiddenActive != null && hiddenActive.Contains(idx))
+                        continue;
                     VesselRecord vr = byBoatIndex[idx];
                     SaveableObject so = RegisteredObject(idx);
                     if (vr.IsDynamicClone && !OwnsRoot(idx, so))
@@ -865,6 +909,9 @@ namespace SailwindCoop.Sync
                 entry.Body != null ? entry.Body.transform : null,
                 entry.WalkCol != null ? entry.WalkCol.transform : null,
                 notifyNetwork: notifyNetwork);
+            MooringSync.ReleaseIncomingMoorings(
+                (ushort)entry.SceneIndex,
+                entry.Body != null ? entry.Body.transform : null);
 
             if (entry.Body != null)
             {
