@@ -154,7 +154,13 @@ internal static partial class Program
                storm.Update(2f, 28f, 0f, 999999f, 0f), "begin a calm hold after storm");
         storm.InterruptCalm();
         Assert(storm.Update(20f, 28f, 0f, 999999f, 0f) &&
-              !storm.Update(26.1f, 28f, 0f, 999999f, 0f), "unknown wave readings cannot count as calm elapsed");
+               storm.Update(26.1f, 28f, 0f, 999999f, 0f),
+            "unknown or unobserved wave readings cannot count as calm elapsed");
+        // Resume at the ordinary 250ms telemetry cadence. A single sparse sample above is not a
+        // continuous calm interval, while a full six observed seconds must release the storm latch.
+        for (int i = 1; i < 24; i++)
+            Assert(storm.Update(26.1f + i * 0.25f, 28f, 0f, 999999f, 0f), "storm remains held until observed calm is complete");
+        Assert(!storm.Update(32.2f, 28f, 0f, 999999f, 0f), "fresh continuous calm must release storm hysteresis");
         var ctx = new SailwindCoop.Sync.CoopSessionContext();
         ctx.ApplyBubbleAssign(1, 1, 2, 2, new ushort[] { 10, 11 }, Array.Empty<ushort>(), true);
         ctx.ConfigureScopedLeases(true, null);
