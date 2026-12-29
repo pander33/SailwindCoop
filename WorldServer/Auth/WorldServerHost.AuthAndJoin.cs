@@ -142,6 +142,7 @@ namespace SailwindCoop.WorldServer
             long logicNowMs = CurrentLogicMs();
 
             _sessionsById.Remove(sessionId);
+            if (session.ScopedJoin.IsValid) Handovers.ForgetFinalSource(session.ScopedJoin);
             if (session.SupportsHorizonVisual) _horizonVisualPeerCount--;
             if (session.PlayerId != Guid.Empty) Economy.ClearCargoQuote(session.PlayerId);
 #if !THUNDERSTORE

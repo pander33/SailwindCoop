@@ -82,6 +82,19 @@ internal static partial class Program
         Test("Three players pass an unprepared boat to the third candidate instead of bouncing back to the first",
             () => TestThreePlayerUnpreparedBoatReachesThirdCandidate(tempRoot));
         Test("A recovered player can retake the only boat its leader keeps failing", () => TestRecoveredPlayerRetakesBoat(tempRoot));
+        Test("Scoped prepare failover preserves the departing transfer's original live hull", () => TestScopedYieldRetainsLiveSource(tempRoot));
+        Test("Scoped prepare failover rejects a stale Final after the first snapshot was forwarded",
+            () => TestScopedYieldRetainsLiveSource(tempRoot, forwarded: true));
+        Test("Scoped prepare failover keeps the original live hull when a connected receiver times out",
+            () => TestScopedYieldRetainsLiveSource(tempRoot, forwarded: true, timeout: true));
+        Test("Scoped prepare failover requests the real writer when a cold fallback was offered but never granted",
+            () => TestScopedYieldRetainsLiveSource(tempRoot, coldOffered: true));
+        Test("Scoped prepare failover keeps a valid offer when only its source departs",
+            () => TestScopedFailoverCanFinishAuthorizedOffer(tempRoot));
+        foreach (var why in new[] { "offline", "rejoin", "refit", "canonical", "same-tick-pose" })
+            Test("Scoped prepare failover ignores superseded live source: " + why, () => TestScopedFailoverColdBoundary(tempRoot, why));
+        foreach (var why in new[] { "cancel", "refit", "replacement", "disconnect" })
+            Test("Scoped prepare failover retires deferred writer on " + why, () => TestScopedFailoverRetiresWitness(tempRoot, why));
         Test("Scoped manifests distinguish an exact deck limit from an omitted tail row", () => TestScopedDeckLimit(tempRoot));
         Test("Scoped continuing transfer has a hard Final deadline and a finite fresh recovery", TestScopedFinalDeadline);
         Test("Scoped UDP handover fences controls and stale pose across reacquisition and source disconnect",
@@ -1459,9 +1472,14 @@ internal static partial class Program
         Assert(first.IsScopedBoatBackedOff(broken, host.CurrentLogicMsExternal()) &&
             !host.Handovers.HasActiveHandover(broken.BoatIndex),
             "broken boat still respects the first player's 30s per-boat cooldown");
+        Assert(host.Handovers.TryGetActive(healthy.BoatIndex, out var returning) &&
+            returning.OldLeaderNetId == first.NetId, "returning live captain is asked for a fresh Final");
+        ScopedSend(host, 90, new VesselHandoverSnapshotMsg { HandoverId = returning.HandoverId, NewEpoch = returning.NewEpoch,
+            BoatIndex = healthy.BoatIndex, Generation = healthy.Generation, Tick = 19999,
+            RealPos = new Vector3(32, 0, 10), Rot = Quaternion.identity });
         AcquireScopedLease(host, wire, 90, healthy.BoatIndex);
-        Assert(host.CanPublishScopedVessel(first, healthy.BoatIndex),
-            "healthy boat resumes immediately under the returning sole leader");
+        Assert(host.CanPublishScopedVessel(first, healthy.BoatIndex) && healthy.RealPos.x == 32,
+            "healthy boat resumes immediately at its actual position under the returning sole leader");
     }
 
     private static void TestThreePlayerUnpreparedBoatReachesThirdCandidate(string root)

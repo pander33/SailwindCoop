@@ -785,11 +785,13 @@ namespace SailwindCoop.WorldServer
                         {
                             if (vr == null) continue;
                             ScopedLease? continuingSource = stillRetained ? retained : null;
+                            ScopedLease? outgoingSource = continuingSource;
                             uint sourceNetId = stillRetained ? retainedHolder.NetId : 0u;
                             if (!stillRetained && prevScoped.TryGetValue(boatIdx, out var previous) &&
                                 TryGetScopedFinalSource(previous, vr, out var previousHolder))
                             {
                                 sourceNetId = previousHolder.NetId;
+                                outgoingSource = previous;
                                 if (sourceNetId == bubble.LeaderNetId) continuingSource = previous;
                             }
                             // A boat with a live simulator still has to be frozen for its last pose.
@@ -800,17 +802,27 @@ namespace SailwindCoop.WorldServer
                             {
                                 if (ongoing != null)
                                 {
-                                    Handovers.CancelBoat(boatIdx);
+                                    Handovers.RetireUnprepared(ongoing);
                                     ForgetScopedLease(boatIdx);
                                 }
                                 continue;
                             }
 
+                            // A receiver who never committed was not the writer. Ask the same live
+                            // holder again, on a fresh transfer, instead of restoring an older DB pose.
+                            if (sourceNetId == 0u && Handovers.TryGetUncommittedSource(boatIdx, ongoing, out var former) &&
+                                TryGetScopedFinalSource(former.Lease, vr, out var formerHolder) &&
+                                (former.Basis == null || MatchesFinalSourceBasis(former.Basis, former.CheckpointTick, vr, out _)))
+                            {
+                                sourceNetId = formerHolder.NetId;
+                                outgoingSource = former.Lease;
+                                if (sourceNetId == bubble.LeaderNetId) continuingSource = former.Lease;
+                            }
                             ForgetScopedLease(boatIdx);
                             // A refit can change generation without changing
                             // topology. Still publish the pending fence first.
                             AddScopedPendingTransition(step, bubble);
-                            BeginScopedVesselHandover(vr, bubble, nowMs, sourceNetId, continuingSource);
+                            BeginScopedVesselHandover(vr, bubble, nowMs, sourceNetId, continuingSource, outgoingSource);
                             continue;
                         }
                         VesselHandoverFreezeMsg freeze = Handovers.BeginHandover(

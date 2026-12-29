@@ -179,16 +179,16 @@ namespace SailwindCoop.WorldServer
         }
 
         private void BeginScopedVesselHandover(VesselRecord vessel, ActiveBubble bubble, long nowMs, uint oldLeader,
-            ScopedLease? continuingSource)
+            ScopedLease? continuingSource, ScopedLease? outgoingSource = null)
         {
             // Even a same-epoch reacquisition creates a different grant. A refit
             // authorized for the previous holder must not survive the transfer.
             // A paid candidate must install the last accepted canonical vessel/deck
             // cut. Do not request a Final from the holder whose cut was just retired.
-            if (_paidMaterializations.ContainsKey(vessel.VesselId)) { oldLeader = 0u; continuingSource = null; }
+            if (_paidMaterializations.ContainsKey(vessel.VesselId)) { oldLeader = 0u; continuingSource = outgoingSource = null; }
             InvalidateRefitLeasesForBoat(vessel.BoatIndex);
             var freeze = Handovers.BeginScopedHandover(vessel.BoatIndex, vessel.VesselId, bubble.BubbleId,
-                bubble.BubbleEpoch, oldLeader, bubble.LeaderNetId, nowMs, continuingSource);
+                bubble.BubbleEpoch, oldLeader, bubble.LeaderNetId, nowMs, continuingSource, outgoingSource);
             if (oldLeader != 0u && _sessionsByNetId.TryGetValue(oldLeader, out var previousHolder))
                 _transport.SendToPeer(previousHolder.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, freeze);
         }
@@ -268,17 +268,18 @@ namespace SailwindCoop.WorldServer
 
         private bool ScopedVesselBasisUnchanged(PendingHandover pending, VesselRecord vessel)
         {
-            if (pending.ScopedVesselBasis == null || pending.CheckpointTickAtOffer != vessel.LastCheckpointTick)
-                return false;
-            var manifest = BuildVesselManifest(vessel, out bool truncatedDeck);
-            // A new tail item can leave all serialized prefix rows identical.
-            // That is not the same vessel basis: the candidate cannot reconcile it.
-            if (truncatedDeck)
-            {
-                pending.ScopedManifestOverflow = true;
-                return false;
-            }
-            return System.Linq.Enumerable.SequenceEqual(pending.ScopedVesselBasis, DigestScopedVesselBasis(vessel, manifest));
+            bool unchanged = MatchesFinalSourceBasis(pending.ScopedVesselBasis, pending.CheckpointTickAtOffer, vessel, out bool overflow);
+            if (overflow) pending.ScopedManifestOverflow = true;
+            return unchanged;
+        }
+
+        private bool MatchesFinalSourceBasis(byte[] basis, long tick, VesselRecord vessel, out bool overflow)
+        {
+            overflow = false;
+            if (basis == null || tick != vessel.LastCheckpointTick) return false;
+            var manifest = BuildVesselManifest(vessel, out overflow);
+            // A new tail can leave every serialized prefix row unchanged.
+            return !overflow && System.Linq.Enumerable.SequenceEqual(basis, DigestScopedVesselBasis(vessel, manifest));
         }
 
         private void HandleScopedLeaseReady(WorldClientSession s, BubbleControlEnvelopeMsg env)

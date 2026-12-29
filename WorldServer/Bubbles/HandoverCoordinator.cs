@@ -30,6 +30,8 @@ namespace SailwindCoop.WorldServer
         internal ScopedLease? ScopedOffer;
         internal byte[] ScopedVesselBasis;
         internal VesselManifestDto ScopedManifest;
+        // Last granted writer while we are still waiting for a different receiver.
+        internal ScopedLease? ScopedOutgoingSource;
         // A continuing, exact source cannot be replaced with a persisted pose.
         internal ScopedLease? ScopedContinuingSource;
         internal bool ScopedFreshFinalRetried;
@@ -46,6 +48,17 @@ namespace SailwindCoop.WorldServer
     {
         private readonly Dictionary<ushort, PendingHandover> _activeByBoat = new Dictionary<ushort, PendingHandover>();
         private readonly Dictionary<uint, PendingHandover> _activeById = new Dictionary<uint, PendingHandover>();
+        // Only the source identity and a comparison with the offered basis survive a failed
+        // preparation. Do not retain the old Final/Ready, a lease, or a hard dependency.
+        internal readonly struct UncommittedFinalSource
+        {
+            internal readonly ScopedLease Lease;
+            internal readonly long CheckpointTick;
+            internal readonly byte[] Basis;
+            internal UncommittedFinalSource(ScopedLease lease, long tick, byte[] basis)
+            { Lease = lease; CheckpointTick = tick; Basis = basis; }
+        }
+        private readonly Dictionary<ushort, UncommittedFinalSource> _waitingFinalSources = new Dictionary<ushort, UncommittedFinalSource>();
         private uint _nextHandoverId = 1;
 
         public int ActiveCount => _activeById.Count;
@@ -105,7 +118,7 @@ namespace SailwindCoop.WorldServer
             foreach (var h in expired)
             {
                 if (h.ScopedContinuingSource.HasValue) h.ScopedRetired = true;
-                else CancelBoat(h.BoatIndex);
+                else RetireUnprepared(h);
             }
             return sends;
         }
@@ -132,8 +145,53 @@ namespace SailwindCoop.WorldServer
         internal bool TryGetActive(ushort boatIndex, out PendingHandover handover) =>
             _activeByBoat.TryGetValue(boatIndex, out handover);
 
+        internal bool TryGetUncommittedSource(ushort boat, PendingHandover pending, out UncommittedFinalSource source)
+        {
+            if (pending == null) return _waitingFinalSources.TryGetValue(boat, out source);
+            if (pending.ScopedOutgoingSource is ScopedLease lease &&
+                (pending.Stage == HandoverStage.FreezeSent ||
+                 (pending.Stage == HandoverStage.SnapshotForwarded || pending.Stage == HandoverStage.FailedOver) &&
+                 pending.ScopedOffer.HasValue && !pending.ScopedManifestOverflow))
+            {
+                source = new UncommittedFinalSource(lease, pending.CheckpointTickAtOffer, pending.ScopedVesselBasis);
+                return true;
+            }
+            source = default;
+            return false;
+        }
+
+        // Retiring the offer prevents a delayed Ready from ever granting it. When its
+        // actual writer is still in the world we can request a NEW Final on the next handoff.
+        internal void RetireUnprepared(PendingHandover h)
+        {
+            if (!_activeByBoat.TryGetValue(h.BoatIndex, out var active) || !ReferenceEquals(active, h)) return;
+            // If neither peer answered (source missed Freeze, receiver missed the cold
+            // Prepare), there is no evidence of a live cut to retain through backoff.
+            // A real forwarded Final is different: do not hand the former writer a stale DB pose.
+            var source = default(UncommittedFinalSource);
+            bool hadSource = h.Stage != HandoverStage.FailedOver && TryGetUncommittedSource(h.BoatIndex, h, out source);
+            CancelBoat(h.BoatIndex);
+            if (hadSource) _waitingFinalSources[h.BoatIndex] = source;
+        }
+
+        internal void ForgetFinalSource(ScopedJoinKey departed)
+        {
+            // Offers to another receiver may remain valid, but this exact connection
+            // can no longer be the producer for another Freeze, even if its id is reused.
+            foreach (var active in _activeByBoat.Values)
+                if (active.ScopedOutgoingSource is ScopedLease lease && lease.Holder.Equals(departed))
+                    active.ScopedOutgoingSource = null;
+            List<ushort> remove = null;
+            foreach (var entry in _waitingFinalSources)
+                if (entry.Value.Lease.Holder.Equals(departed))
+                    (remove ?? (remove = new List<ushort>())).Add(entry.Key);
+            if (remove != null)
+                foreach (ushort boat in remove) _waitingFinalSources.Remove(boat);
+        }
+
         public bool CancelBoat(ushort boatIndex)
         {
+            _waitingFinalSources.Remove(boatIndex);
             if (!_activeByBoat.TryGetValue(boatIndex, out PendingHandover h))
                 return false;
             _activeByBoat.Remove(boatIndex);
@@ -144,22 +202,18 @@ namespace SailwindCoop.WorldServer
 
         public int PurgeMissingVessels(WorldDatabase db)
         {
-            if (db == null || _activeByBoat.Count == 0) return 0;
+            if (db == null || (_activeByBoat.Count == 0 && _waitingFinalSources.Count == 0)) return 0;
             var removeBoats = new List<ushort>();
+            foreach (var kv in _waitingFinalSources)
+                if (!db.TryGetVesselByBoatIndex(kv.Key, out var vessel) || vessel.IsStored ||
+                    vessel.Generation != kv.Value.Lease.Generation || vessel.VesselId != kv.Value.Lease.Vessel)
+                    removeBoats.Add(kv.Key);
             foreach (var kv in _activeByBoat)
             {
                 if (!db.TryGetVesselByBoatIndex(kv.Key, out VesselRecord hv) || hv == null || hv.IsStored)
                     removeBoats.Add(kv.Key);
             }
-            for (int i = 0; i < removeBoats.Count; i++)
-            {
-                ushort b = removeBoats[i];
-                if (_activeByBoat.TryGetValue(b, out PendingHandover h))
-                {
-                    _activeByBoat.Remove(b);
-                    if (h != null) _activeById.Remove(h.HandoverId);
-                }
-            }
+            foreach (ushort boat in removeBoats) CancelBoat(boat);
             return removeBoats.Count;
         }
 
@@ -188,14 +242,16 @@ namespace SailwindCoop.WorldServer
                 newLeaderNetId, nowMs, inheritLegacySource: true, continuingSource: null);
 
         internal VesselHandoverFreezeMsg BeginScopedHandover(ushort boatIndex, Guid vesselId, uint newBubbleId,
-            uint newEpoch, uint oldLeaderNetId, uint newLeaderNetId, long nowMs, ScopedLease? continuingSource)
+            uint newEpoch, uint oldLeaderNetId, uint newLeaderNetId, long nowMs, ScopedLease? continuingSource,
+            ScopedLease? outgoingSource = null)
             => BeginHandoverCore(boatIndex, vesselId, newBubbleId, newEpoch, oldLeaderNetId, newLeaderNetId,
-                nowMs, inheritLegacySource: false, continuingSource: continuingSource);
+                nowMs, inheritLegacySource: false, continuingSource: continuingSource, outgoingSource: outgoingSource);
 
         private VesselHandoverFreezeMsg BeginHandoverCore(ushort boatIndex, Guid vesselId, uint newBubbleId,
             uint newEpoch, uint oldLeaderNetId, uint newLeaderNetId, long nowMs,
-            bool inheritLegacySource, ScopedLease? continuingSource)
+            bool inheritLegacySource, ScopedLease? continuingSource, ScopedLease? outgoingSource = null)
         {
+            _waitingFinalSources.Remove(boatIndex);
             if (_activeByBoat.TryGetValue(boatIndex, out PendingHandover prev))
             {
                 if (inheritLegacySource && prev.OldLeaderNetId != 0u && prev.OldLeaderNetId != newLeaderNetId)
@@ -221,6 +277,7 @@ namespace SailwindCoop.WorldServer
                 Stage = HandoverStage.FreezeSent,
                 StartedAtMs = nowMs,
                 ScopedContinuingSource = continuingSource,
+                ScopedOutgoingSource = outgoingSource ?? continuingSource,
             };
 
             _activeByBoat[boatIndex] = entry;
