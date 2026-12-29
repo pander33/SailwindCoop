@@ -358,7 +358,7 @@ namespace SailwindCoop.WorldServer
             if(!_livePlayerMoves.Remove(p.Token))return;
             foreach(var peer in p.Peers.Values)
             {
-                if(!p.Committed&&code!=AdminWorkbenchCode.Unknown)
+                if(!p.Committed&&code!=AdminWorkbenchCode.Unknown&&ReferenceEquals(RosterPlayingPeer(peer.Session.PlayerId),peer.Session))
                 {
                     var s=peer.Session;s.AdminPlayerMoveDecisionToken=p.Token;s.AdminPlayerMoveDecisionUntil=ClockMs+90000;_moveDecisionPeers.Add(s);
                     s.AdminPlayerMoveDecision=AdminPlayerMoveControl.Decision(p.Token,false,0);

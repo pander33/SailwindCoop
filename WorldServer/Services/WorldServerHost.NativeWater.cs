@@ -65,8 +65,36 @@ namespace SailwindCoop.WorldServer
 
         private readonly Dictionary<uint, NativeWaterFlight> _nativeWaterFlights = new Dictionary<uint, NativeWaterFlight>();
         private readonly Dictionary<uint, NativeWaterFence> _nativeWaterFences = new Dictionary<uint, NativeWaterFence>();
+        private struct NativeWaterRefusalStamp
+        {
+            internal long LogicMs;
+            internal uint Source, Target;
+            internal string Reason;
+        }
+        private readonly Dictionary<uint, NativeWaterRefusalStamp> _nativeWaterRefusalLogs = new Dictionary<uint, NativeWaterRefusalStamp>();
 
         private NativeWaterWal _nativeWaterWal;
+
+        private void LogNativeWaterRefusal(WorldClientSession session, string stage, uint sourceId, uint targetId, string reason, long logicMs)
+        {
+            if (session == null) return;
+            long stamp = Math.Max(1L, logicMs);
+            if (_nativeWaterRefusalLogs.Count > 256)
+                _nativeWaterRefusalLogs.Clear();
+            if (_nativeWaterRefusalLogs.TryGetValue(session.SessionId, out var prev))
+            {
+                bool same = prev.Source == sourceId && prev.Target == targetId &&
+                    string.Equals(prev.Reason, reason, StringComparison.Ordinal);
+                long minGapMs = same ? 2500L : 500L;
+                if (prev.LogicMs > 0 && stamp - prev.LogicMs < minGapMs)
+                    return;
+            }
+            _nativeWaterRefusalLogs[session.SessionId] = new NativeWaterRefusalStamp
+            {
+                LogicMs = stamp, Source = sourceId, Target = targetId, Reason = reason
+            };
+            EmitLog($"[Native water] Refused {stage} for \"{SanitizeForLog(session.PlayerName)}\" src=#{sourceId} dst=#{targetId}: {reason}");
+        }
 
         // Being in a bubble does not imply public visibility (notably PlayerBelt).
         private static bool IsPublicNativeWaterPlacement(ItemRecord item) =>
@@ -85,15 +113,22 @@ namespace SailwindCoop.WorldServer
         }
 
         private bool TryGetNativeWaterEnds(NativeWaterCommitWire.Intent intent, ActiveBubble bubble, WorldClientSession actor,
-            out ItemRecord source, out ItemRecord target, out float capacity)
+            out ItemRecord source, out ItemRecord target, out float capacity, out string refusalReason)
         {
             source = target = null;
+            refusalReason = null;
             capacity = NativeWaterWal.Capacity(intent.TargetPrefab);
-            return Database.Items.TryGetValue(intent.Source, out source) && source.PrefabIndex == intent.SourcePrefab &&
-                Database.Items.TryGetValue(intent.Target, out target) && target.PrefabIndex == intent.TargetPrefab &&
-                NativeWaterWal.CanUse(actor.PlayerId, source, target) &&
-                IsItemInBubbleScope(source, bubble) && IsItemInBubbleScope(target, bubble) &&
-                !IsDeckAuthorityPending(itemId: intent.Source) && !IsDeckAuthorityPending(itemId: intent.Target);
+            if (!Database.Items.TryGetValue(intent.Source, out source) || source == null || source.PrefabIndex != intent.SourcePrefab)
+            { refusalReason = "missing-source"; return false; }
+            if (!Database.Items.TryGetValue(intent.Target, out target) || target == null || target.PrefabIndex != intent.TargetPrefab)
+            { refusalReason = "missing-target"; return false; }
+            if (!NativeWaterWal.CanUse(actor.PlayerId, source, target))
+            { refusalReason = $"custody(src={source.Placement},dst={target.Placement})"; return false; }
+            if (!IsItemInBubbleScope(source, bubble) || !IsItemInBubbleScope(target, bubble))
+            { refusalReason = "out-of-bubble-scope"; return false; }
+            if (IsDeckAuthorityPending(itemId: intent.Source) || IsDeckAuthorityPending(itemId: intent.Target))
+            { refusalReason = "deck-authority-pending"; return false; }
+            return true;
         }
 
         internal void HandleNativeWater(WorldClientSession session, WorldAdminEnvelopeMsg message)
@@ -148,13 +183,30 @@ namespace SailwindCoop.WorldServer
                 foreach (uint actorId in expired) _nativeWaterFlights.Remove(actorId);
             }
             if (_nativeWaterFlights.Count > 128 && message.SubType == NativeWaterCommitWire.IntentSubtype) return;
-            if (NativeWaterCommitWire.TryIntent(message, out var intent) && intent.Actor == session.NetId &&
-                TryGetNativeWaterMembers(session, intent.Authority, out var bubble) &&
-                _sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leader) && leader.ScopedGrantSent &&
-                TryGetNativeWaterEnds(intent, bubble, session, out _, out _, out _))
+            if (NativeWaterCommitWire.TryIntent(message, out var intent))
             {
-                if (!IsNewNativeWaterOperation(session, intent.Operation) ||
-                    _nativeWaterFlights.TryGetValue(session.NetId, out var old) && now < old.Until) return;
+                if (intent.Actor != session.NetId ||
+                    !TryGetNativeWaterMembers(session, intent.Authority, out var bubble) ||
+                    !_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leader) || !leader.ScopedGrantSent)
+                {
+                    LogNativeWaterRefusal(session, "intent", intent.Source, intent.Target, "bubble-scope", now);
+                    return;
+                }
+                if (!TryGetNativeWaterEnds(intent, bubble, session, out _, out _, out _, out string endsRefusal))
+                {
+                    LogNativeWaterRefusal(session, "intent", intent.Source, intent.Target, endsRefusal, now);
+                    return;
+                }
+                if (!IsNewNativeWaterOperation(session, intent.Operation))
+                {
+                    LogNativeWaterRefusal(session, "intent", intent.Source, intent.Target, "stale-op", now);
+                    return;
+                }
+                if (_nativeWaterFlights.TryGetValue(session.NetId, out var old) && now < old.Until)
+                {
+                    LogNativeWaterRefusal(session, "intent", intent.Source, intent.Target, "flight-in-progress", now);
+                    return;
+                }
                 _nativeWaterFlights[session.NetId] = new NativeWaterFlight
                 {
                     Intent = intent, ActorSession = session.SessionId, LeaderSession = leader.SessionId, Until = now + 5000,
@@ -166,25 +218,45 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            if (!NativeWaterCommitWire.TryProposal(message, out var proposal) ||
-                !TryGetNativeWaterMembers(session, proposal.Authority, out var current) || current.LeaderNetId != session.NetId ||
+            if (!NativeWaterCommitWire.TryProposal(message, out var proposal))
+                return;
+            if (!TryGetNativeWaterMembers(session, proposal.Authority, out var current) || current.LeaderNetId != session.NetId ||
                 !_nativeWaterFlights.TryGetValue(proposal.Actor, out var flight) || flight.LeaderSession != session.SessionId ||
                 !flight.Intent.Matches(proposal) || now >= flight.Until ||
                 !_sessionsByNetId.TryGetValue(proposal.Actor, out var actor) || actor.SessionId != flight.ActorSession ||
                 !TryGetNativeWaterMembers(actor, proposal.Authority, out _) ||
-                !TryGetNativeWaterEnds(flight.Intent, current, actor, out var source, out var target, out float capacity) ||
                 (proposal.Target.Prefab >= 382) != proposal.Heat.HasValue)
+            {
+                LogNativeWaterRefusal(session, "proposal", proposal.Source.Instance, proposal.Target.Instance, "flight-or-scope", now);
                 return;
+            }
+            if (!TryGetNativeWaterEnds(flight.Intent, current, actor, out var source, out var target, out float capacity, out string propRefusal))
+            {
+                LogNativeWaterRefusal(actor, "proposal", proposal.Source.Instance, proposal.Target.Instance, propRefusal, now);
+                return;
+            }
             _nativeWaterFlights.Remove(proposal.Actor);
             ulong operationKey = NativeWaterKey(proposal.Actor, proposal.Operation);
-            if (!IsNewNativeWaterOperation(actor, proposal.Operation) || _pendingNativeWaterEchoes.Count >= 128 ||
-                _nativeWaterFences.TryGetValue(source.ItemId, out var oldSourceFence) && (oldSourceFence.Producer != 0 || oldSourceFence.AwaitingRoute) ||
-                _nativeWaterFences.TryGetValue(target.ItemId, out var oldTargetFence) && (oldTargetFence.Producer != 0 || oldTargetFence.AwaitingRoute))
+            if (!IsNewNativeWaterOperation(actor, proposal.Operation) || _pendingNativeWaterEchoes.Count >= 128)
+            {
+                LogNativeWaterRefusal(actor, "proposal", source.ItemId, target.ItemId, "op-or-echo-cap", now);
                 return;
+            }
+            if (_nativeWaterFences.TryGetValue(source.ItemId, out var oldSourceFence) && (oldSourceFence.Producer != 0 || oldSourceFence.AwaitingRoute) ||
+                _nativeWaterFences.TryGetValue(target.ItemId, out var oldTargetFence) && (oldTargetFence.Producer != 0 || oldTargetFence.AwaitingRoute))
+            {
+                LogNativeWaterRefusal(actor, "proposal", source.ItemId, target.ItemId, "water-fence-active", now);
+                return;
+            }
             if (!TryCommit(proposal, proposal.Authority,
                     new Endpoint(source.ItemId, source.PrefabIndex, source.ItemRevision, source.Health),
                     new Endpoint(target.ItemId, target.PrefabIndex, target.ItemRevision, target.Health),
-                    capacity, false, out var accepted)) return;
+                    capacity, false, out var accepted))
+            {
+                LogNativeWaterRefusal(actor, "proposal", source.ItemId, target.ItemId,
+                    $"commit-mismatch(srcRev={proposal.Source.Revision}/{source.ItemRevision},dstRev={proposal.Target.Revision}/{target.ItemRevision},srcH={proposal.Source.Water:0.##}/{source.Health:0.##},dstH={proposal.Target.Water:0.##}/{target.Health:0.##})", now);
+                return;
+            }
 
             // The protected layout flushes one pair before either after-image
             // can be echoed. Legacy opt-in worlds keep the original checkpoint semantics.

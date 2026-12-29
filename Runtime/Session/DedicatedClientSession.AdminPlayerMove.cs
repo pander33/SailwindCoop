@@ -344,9 +344,14 @@ namespace SailwindCoop.Runtime
             }
             if(releaseMotor)
             {
+                bool heldMotor=_moveHoldMotor;
                 Release(ref _moveHoldMotor,()=>{if(_moveMotor==null)throw new InvalidOperationException();_moveMotor.enabled=true;});
                 Release(ref _moveHoldClimb,()=>{if(_moveClimb==null)throw new InvalidOperationException();_moveClimb.enabled=true;});
                 Release(ref _moveHoldSwim,()=>{if(_moveSwim==null)throw new InvalidOperationException();_moveSwim.enabled=true;});
+                if(heldMotor&&_moveMotor!=null&&_moveMotor.enabled)
+                {
+                    try{_moveMotor.Stop();}catch{ok=false;}
+                }
             }
             bool frozen=_moveFrozen;_moveFrozen=false; // exclude our own hold from ordinary handover check
             bool ownsSource=d!=null&&c?.Authority!=null&&c.Authority.SimulatesBoat(d.Boat)&&
@@ -370,10 +375,19 @@ namespace SailwindCoop.Runtime
         }
         private void ResetAdminPlayerMove()
         {
-            if(_moveDirective==null)return;
-            ReleaseMoveHolds();_moveDirective=null;_moveHull=_moveWalk=_moveObserver=null;_moveBody=null;_moveMotor=null;_moveClimb=null;_moveSwim=null;
-            _moveFinal=null;_moveBoundCharts=null;_moveBoatBody=null;_moveShoreProof=null;_moveRiderSupport=default;_moveCargoHeld=false;_moveRetryAttempted=false;_moveProbeAttempts=0;
+            if(_moveDirective==null)
+            {
+                _moveHoldMotor=_moveHoldClimb=_moveHoldSwim=_moveFrozen=_moveCargoHeld=false;
+                return;
+            }
+            bool committed=_moveCommitted;
+            bool released=ReleaseMoveHolds();
+            _moveDirective=null;_moveHull=_moveWalk=_moveObserver=null;_moveBody=null;_moveMotor=null;_moveClimb=null;_moveSwim=null;
+            _moveFinal=null;_moveBoundCharts=null;_moveBoatBody=null;_moveShoreProof=null;_moveRiderSupport=default;
+            _moveHoldMotor=_moveHoldClimb=_moveHoldSwim=_moveFrozen=_moveCargoHeld=false;
+            _moveRetryAttempted=false;_moveProbeAttempts=0;
             _moveReady=_moveCommitted=_movePreparedOk=false;_moveEpoch=_moveGeneration=0;
+            if(!released||committed)CoopBehaviour.Instance?.InvalidateLoadedHostWorld();
         }
     }
 }

@@ -418,6 +418,7 @@ namespace SailwindCoop.WorldServer
                         vessel.LastCheckpointTick = 0L;
                         vessel.AssignedBubbleId = 0u;
                         vessel.SimState = VesselSimState.Parked;
+                        vessel.AnchorHeld = false;
                     }
                     checkpointOpId = loadedManifest.LastOperationId;
                     if (Database.LastOperationId != checkpointOpId)
