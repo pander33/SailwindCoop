@@ -57,8 +57,8 @@ host and join, the main settings, troubleshooting. Gameplay detail goes to `MULT
     Doorstop source must be of the version the loader carries (`.doorstop_version`); the script
     fails when it is not, so changing `$bepInExVersion` means replacing that source archive too.
     "Full" names the edition of the code, not a kind of archive.
-    **Dedicated server packaging:** `pwsh Tools/pack-server.ps1` publishes `Server\SailwindCoop.Server.csproj` (.NET 10) and stages `README-SERVER.md`, `server.config.example.json`, `start-server.bat`, `start-server.sh`, and `LICENSE` (use `Server/Dockerfile` directly from the repository root via `docker build -f Server/Dockerfile -t sailwindcoop-server .`). `server.config.json` is intentionally not bundled (and `pack-server.ps1` fails if found in staging) so the server generates it on first launch and updates never overwrite user configuration. Key flags: `-Configuration` (`Release`/`Debug`), `-Runtime` (`win-x64` default, `linux-x64`, `osx-arm64`, `portable`, etc.), `-SelfContained` (names the archive `SailwindCoop-Server-X.Y.Z-<runtime>-selfcontained.zip`/`.tar.gz`), `-OutputDirectory` (default `dist\server`, or `dist\` when called from `pack.ps1`), `-Format` (`Zip`/`TarGz`), `-NoZip`, and `-Version` override. Each server archive also writes `<archive>.sha256` and updates `SHA256SUMS`. `pack.ps1` forwards `-ServerRuntime`, `-ServerSelfContained`, and `-ServerFormat` when `-Edition Server` or `-IncludeServer` is used.
-    **Where each archive goes:** the full archive (the install bundle) and any `SailwindCoop-Server-*.zip` archives go to GitHub only; the
+    **Dedicated server packaging:** `pwsh Tools/pack-server.ps1` publishes `Server\SailwindCoop.Server.csproj` (.NET 10) and stages `README-SERVER.md`, `server.config.example.json`, `start-server.bat`, `start-server.sh`, and `LICENSE` (use `Server/Dockerfile` directly from the repository root via `docker build -f Server/Dockerfile -t sailwindcoop-server .`). `server.config.json` is intentionally not bundled (and `pack-server.ps1` fails if found in staging) so the server generates it on first launch and updates never overwrite user configuration. Key flags: `-Configuration` (`Release`/`Debug`), `-Runtime` (`win-x64` default, `linux-x64`, `osx-arm64`, `portable`, etc.), `-SelfContained` (names the archive `SailwindCoop-Server-X.Y.Z-<runtime>-selfcontained.zip`/`.tar.gz`), `-OutputDirectory` (default `dist\server`, or `dist\` when called from `pack.ps1`), `-Format` (`Zip`/`TarGz`), `-NoZip`, and `-Version` override. Each server archive also records `<archive>.identity.json` and updates `SHA256SUMS` locally for verification (no per-archive `<archive>.sha256` sidecars). `pack.ps1` forwards `-ServerRuntime`, `-ServerSelfContained`, and `-ServerFormat` when `-Edition Server` or `-IncludeServer` is used.
+    **Where each archive goes:** the full archive (the install bundle) and the `SailwindCoop-Server-*.zip`/`.tar.gz` archives go to GitHub only; the
     Thunderstore archive goes to Thunderstore, Nexus Mods and anywhere else. There is no archive
     of the plugin alone, and the bundle is not uploaded to Nexus Mods (its automated checks
     quarantine it). Packaging-only replacement:
@@ -76,12 +76,16 @@ host and join, the main settings, troubleshooting. Gameplay detail goes to `MULT
    section of `CHANGELOG.md`: what is new, what changed, what was fixed, whether everyone must
    update, and that the attached archive is the full edition.
 
-7. **GitHub release.** The assets go to GitHub only (`dist/SailwindCoop-X.Y.Z.zip` plus any dedicated server archives `dist/SailwindCoop-Server-X.Y.Z-*.zip`):
+7. **GitHub release.** The assets go to GitHub only (`dist/SailwindCoop-X.Y.Z.zip` plus the dedicated server archives):
     `gh release create vX.Y.Z dist/SailwindCoop-X.Y.Z.zip dist/SailwindCoop-X.Y.Z.zip.identity.json --title "Sailwind Open World & Co-op X.Y.Z" --notes-file dist/release-notes-X.Y.Z.md`.
-   The pushed tag starts `server-release.yml`. After its tests it checks the client archive of the release
-   against the server builds and attaches the self-contained server archives (win-x64, linux-x64, linux-arm64) with
-   `SHA256SUMS`. If the client files were attached too late, rerun the workflow. If it fails for another reason,
-   add locally packed server archives with `gh release upload`.
+   The pushed tag starts `server-release.yml`. After its tests it verifies the local `SHA256SUMS` and `.identity.json`
+   files against the release's client archive and uploads only the three self-contained server archives (`win-x64`
+   `.zip`, `linux-x64` `.tar.gz`, `linux-arm64` `.tar.gz`). Do not upload server `.identity.json`, `.sha256`, or
+   `SHA256SUMS` files to the release page: GitHub exposes a native `sha256:` digest per asset (which `SelfUpdater`
+   verifies for the client), and the workflow summary lists the verified server checksums. Keep
+   `SailwindCoop-X.Y.Z.zip.identity.json` on the release so `server-release.yml` can verify pairing on reruns.
+   If the client files were attached too late, rerun the workflow. If it fails for another reason,
+   add locally packed server archives with `gh release upload` (archives only).
    The client archive must come first: Dizzy Mod Synchronizer gives every `SailwindCoop*.zip` the same score and takes
    the first asset of the release, so a server archive listed first would be installed as the mod.
    Check it with `gh release view vX.Y.Z`: the tag points at the release commit, expected assets attached, the

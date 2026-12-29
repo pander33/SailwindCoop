@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Builds a release archive of one or both editions (and optionally the dedicated server) into dist\.
 
@@ -311,7 +311,7 @@ else {
             if ($_ -eq 'Full') { "SailwindCoop-$version.zip" } else { "SailwindCoop-$version-thunderstore.zip" }
         })
         $files = @($clientNames | ForEach-Object { $_; "$_.identity.json" }) +
-            @($serverName, "$serverName.identity.json", "$serverName.sha256", 'SHA256SUMS')
+            @($serverName, "$serverName.identity.json", 'SHA256SUMS')
         # All archives are first built on the destination volume at exact filenames. Only a
         # successful Pair check across EVERY client edition and the server allows promotion.
         New-CheckedReleaseSet $releaseOutputDirectory $files {

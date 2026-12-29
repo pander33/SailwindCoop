@@ -240,7 +240,7 @@ else {
     $archiveName = "SailwindCoop-Server-$resolvedVersion-$suffix$ext"
     $archivePath = Join-Path $outDir $archiveName
     $identity = Join-Path $PSScriptRoot 'check-release-identity.ps1'
-    New-CheckedReleaseSet $outDir @($archiveName, "$archiveName.identity.json", "$archiveName.sha256", "SHA256SUMS") {
+    New-CheckedReleaseSet $outDir @($archiveName, "$archiveName.identity.json", "SHA256SUMS") {
         param($candidateDirectory)
         $candidate = Join-Path $candidateDirectory $archiveName
         if ($Format -eq 'TarGz' -and $runtimeLabel.StartsWith('linux-', [StringComparison]::OrdinalIgnoreCase) -and
@@ -255,8 +255,6 @@ else {
         else { [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $candidate) }
         & $identity -Mode Record -Role server -Archive $candidate
         $shaLower = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant()
-        $checksumLine = "$shaLower  $archiveName`n"
-        [IO.File]::WriteAllText("$candidate.sha256", $checksumLine, [Text.UTF8Encoding]::new($false))
 
         $sumsPath = Join-Path $checksumBase 'SHA256SUMS'
         $sumsLines = New-Object 'System.Collections.Generic.SortedDictionary[string,string]' ([StringComparer]::Ordinal)

@@ -112,6 +112,12 @@ jobs:
           }
           Write-Host "Verified all 3 archives and SHA256SUMS:"
           $sums | ForEach-Object { Write-Host "  $_" }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            "### Verified server archive SHA-256" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            '```text' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            $sums | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            '```' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
 
       # Linux runners have no licensed game assemblies. The maintainer attaches the actual Full
       # client ZIP and the packer-generated identity sidecar first; absence is a publication block.
@@ -146,5 +152,6 @@ jobs:
           tag_name: ${{ steps.ver.outputs.tag }}
           prerelease: ${{ contains(steps.ver.outputs.version, '-') }}
           files: |
-            dist/server/SailwindCoop-Server-*
-            dist/server/SHA256SUMS
+            dist/server/SailwindCoop-Server-${{ steps.ver.outputs.version }}-win-x64-selfcontained.zip
+            dist/server/SailwindCoop-Server-${{ steps.ver.outputs.version }}-linux-x64-selfcontained.tar.gz
+            dist/server/SailwindCoop-Server-${{ steps.ver.outputs.version }}-linux-arm64-selfcontained.tar.gz
