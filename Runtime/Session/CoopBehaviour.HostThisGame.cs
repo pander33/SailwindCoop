@@ -126,7 +126,7 @@ namespace SailwindCoop.Runtime
     // The target does not keep the scene, import, native SaveContainer or callback owner alive.
     internal sealed class HostThisGameLink
     {
-        private readonly string _config, _path;
+        private readonly string _config, _path, _reviewedDigest;
         private readonly int _slot, _profile;
         private readonly HostedSlotLink _link;
         private bool _reopenIdentical;
@@ -135,8 +135,11 @@ namespace SailwindCoop.Runtime
             new HostThisGameLink(scope.ConfigRoot, HostThisGameFlow.NumberedSlot(scope.Slot), scope.Lease.Slot, scope.SlotPath);
 
         internal HostThisGameLink(string config, int slot, int profile, string path)
+            : this(config, slot, profile, path, null) { }
+
+        internal HostThisGameLink(string config, int slot, int profile, string path, string reviewedDigest)
         {
-            _config = config; _path = path; _slot = slot; _profile = profile;
+            _config = config; _path = path; _slot = slot; _profile = profile; _reviewedDigest = reviewedDigest;
             _link = HostedSlotLink.Read(config, slot, profile) ?? new HostedSlotLink(slot, profile);
         }
 
@@ -215,6 +218,9 @@ namespace SailwindCoop.Runtime
                 continueWorld == null || host == null || host.RetainsHostedWorld || host.RecoveryRequired) return false;
             using var primary = PreparedSoloWorldImport.OpenPrimary(_path);
             string digest = PreparedSoloWorldImport.ReadSourceDigest(primary);
+            // Consent to replacing a diverged save is for the bytes shown, not every later version.
+            if (!string.Equals(digest, _reviewedDigest, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("This save changed. Open Continue again.");
             var decision = _link.WorldId == world ? _link.Decide(digest) : HostedSlotDecision.None;
             if (decision == HostedSlotDecision.None)
                 throw new InvalidOperationException("The last hosted game of this save changed. Open Continue again.");

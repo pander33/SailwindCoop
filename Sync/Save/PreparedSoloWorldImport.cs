@@ -198,7 +198,7 @@ namespace SailwindCoop.Sync
                         return path;
                     }
 
-                    byte[] bytes = ReadApprovedBytes();
+                    byte[] bytes = ReadApprovedBytes(_primary, Preview.SourceDigest);
                     var trustedLocal = WorldPackExporter.ReadTrustedLocalSave(bytes);
                     void Reserve() { RecheckSelection(); CreateFencedStage(path); }
                     string expectedConfig;
@@ -380,15 +380,15 @@ namespace SailwindCoop.Sync
             return IdentityCrypto.ToHex(hash);
         }
 
-        private byte[] ReadApprovedBytes()
+        internal static byte[] ReadApprovedBytes(FileStream primary, string digest)
         {
-            RequireSourceLength(_primary);
-            _primary.Position = 0;
-            using var reader = new BinaryReader(_primary, Encoding.UTF8, leaveOpen: true);
-            int length = checked((int)_primary.Length);
+            RequireSourceLength(primary);
+            primary.Position = 0;
+            using var reader = new BinaryReader(primary, Encoding.UTF8, leaveOpen: true);
+            int length = checked((int)primary.Length);
             byte[] bytes = reader.ReadBytes(length);
-            if (bytes.Length != length || _primary.ReadByte() != -1 ||
-                CheckpointWriter.ComputeSha256Hex(bytes) != Preview.SourceDigest)
+            if (bytes.Length != length || primary.ReadByte() != -1 ||
+                !string.Equals(CheckpointWriter.ComputeSha256Hex(bytes), digest, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("The held native slot differs from the approved Solo snapshot.");
             return bytes;
         }

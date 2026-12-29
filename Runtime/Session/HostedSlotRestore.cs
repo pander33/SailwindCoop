@@ -19,7 +19,7 @@ namespace SailwindCoop.Runtime
         internal const string PlayOldWarning = "Everyone's progress from that hosted game will be left out.";
         internal const string ReplaceWarning = "The solo progress will be replaced when you save and stop. A backup is kept.";
 
-        private readonly string _config, _slotPath, _privateRoot, _identity;
+        private readonly string _config, _slotPath, _privateRoot, _identity, _reviewedDigest;
         private readonly HostedSlotLink _link;
         private volatile Result _result;
 
@@ -43,10 +43,10 @@ namespace SailwindCoop.Runtime
         internal bool CanContinue => _result != null && _result.Unavailable == null && !NeverPlayed;
         internal bool Diverged => Decision == HostedSlotDecision.OfferRestoreDiverged;
 
-        private HostedSlotRestore(string config, string slotPath, int nativeSlot, int profile, HostedSlotLink link, HostedSlotDecision decision)
+        private HostedSlotRestore(string config, string slotPath, int nativeSlot, int profile, HostedSlotLink link, HostedSlotDecision decision, string reviewedDigest)
         {
             _config = config; _slotPath = slotPath; NativeSlot = nativeSlot; Profile = profile;
-            _link = link; World = link.WorldId; Decision = decision;
+            _link = link; World = link.WorldId; Decision = decision; _reviewedDigest = reviewedDigest;
             _privateRoot = EmbeddedLocalProfilePaths.WorldsUnder(config);
             _identity = Path.Combine(config, "SailwindCoop", EmbeddedLocalProfilePaths.FormatSlotFileName("coop_identity.key", profile));
         }
@@ -63,7 +63,7 @@ namespace SailwindCoop.Runtime
                 if (link.CompleteIfPublished(digest)) { link.Write(configRoot); return null; }
                 var decision = link.Decide(digest);
                 if (decision == HostedSlotDecision.None) return null;
-                var restore = new HostedSlotRestore(configRoot, slotPath, nativeSlot, profile, link, decision);
+                var restore = new HostedSlotRestore(configRoot, slotPath, nativeSlot, profile, link, decision, digest);
                 ThreadPool.QueueUserWorkItem(_ => restore.Inspect());
                 return restore;
             }
@@ -81,7 +81,7 @@ namespace SailwindCoop.Runtime
             catch (Exception e) { result.Unavailable = e.Message; }
             if (result.Unavailable != null && result.Unavailable.Length == 0) result.Unavailable = "The hosted world cannot be read.";
             if (Diverged)
-                try { result.SoloDay = Math.Max(0, WorldPackExporter.ReadTrustedLocalSave(File.ReadAllBytes(_slotPath)).day); }
+                try { result.SoloDay = Math.Max(0, ReadReviewedSlot().day); }
                 catch (Exception e) { Warn("Could not read the day of this save: " + e.Message); }
             _result = result;
         }
@@ -112,12 +112,18 @@ namespace SailwindCoop.Runtime
             }
         }
 
+        private SaveContainer ReadReviewedSlot()
+        {
+            using var primary = PreparedSoloWorldImport.OpenPrimary(_slotPath);
+            return WorldPackExporter.ReadTrustedLocalSave(PreparedSoloWorldImport.ReadApprovedBytes(primary, _reviewedDigest));
+        }
+
         internal SaveContainer ReadPersonal() => OwnerPersonalJournal.ForContinue(
             OwnerPersonalJournal.TryRead(OwnerPersonalJournal.PathFor(_config, HostThisGameFlow.NumberedSlot(NativeSlot), Profile, World), World),
-            WorldPackExporter.ReadTrustedLocalSave(File.ReadAllBytes(_slotPath)));
+            ReadReviewedSlot());
 
         internal HostThisGameLink OpenLink() =>
-            new HostThisGameLink(_config, HostThisGameFlow.NumberedSlot(NativeSlot), Profile, _slotPath);
+            new HostThisGameLink(_config, HostThisGameFlow.NumberedSlot(NativeSlot), Profile, _slotPath, _reviewedDigest);
 
         // An accepted new vanilla game takes the slot over, also after an ordinary Save and stop.
         internal static void AbandonForNewGame(string configRoot, int nativeSlot, int profile)

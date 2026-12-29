@@ -122,6 +122,27 @@ internal static partial class Program
                 "Your last hosted game was not written back to this save.\nThis save was also played alone since then: day 14 here, day 9 in the hosted game.\nContinuing opens it to LAN and Steam friends.",
                 "diverged text: " + TextOf(asked, null));
 
+            // Only day 14 was reviewed: a replacement while the question is open must never
+            // become the target of Save and stop, even if it is also a diverged save.
+            object reviewed = type.GetMethod("ReadPersonal", AnyMember).Invoke(asked, null);
+            object binding = type.GetMethod("OpenLink", AnyMember).Invoke(asked, null);
+            var startLinked = binding.GetType().GetMethod("StartLinked", AnyMember);
+            bool started = false;
+            Func<object, int, bool> start = (s, n) => { started = true; return true; };
+            object callback = Activator.CreateInstance(typeof(T08Continue<>).MakeGenericType(reviewed.GetType()), new object[] { start });
+            object controller = Activator.CreateInstance(asm.GetType("SailwindCoop.Runtime.EmbeddedHostController", true));
+            byte[] linkBefore = File.ReadAllBytes(linkFile);
+            save.GetField("day").SetValue(solo, 15);
+            using (var file = File.Create(f.Primary)) new BinaryFormatter().Serialize(file, solo);
+            byte[] replacement = File.ReadAllBytes(f.Primary);
+            Throws<InvalidDataException>(() => startLinked.Invoke(binding, new[] { cut.World, true, reviewed, 7,
+                Delegate.CreateDelegate(startLinked.GetParameters()[4].ParameterType, callback, "Invoke"), controller }));
+            Assert(!started && File.ReadAllBytes(linkFile).SequenceEqual(linkBefore) &&
+                File.ReadAllBytes(f.Primary).SequenceEqual(replacement), "stale confirmation changed the slot, link, or host");
+            Throws<InvalidDataException>(() => type.GetMethod("ReadPersonal", AnyMember).Invoke(asked, null));
+            asked = Open();
+            Assert(Of<int>(asked, "SoloDay") == 15, "the newer save needs a new review");
+
             // An answer which could not be stored must not let the game load.
             var abandon = type.GetMethod("TryAbandon", AnyMember);
             var args = new object[] { null };
@@ -244,7 +265,7 @@ internal static partial class Program
                 var type = asm.GetType("SailwindCoop.Runtime.HostThisGameLink", true);
                 body(asm, f, new SlotLinkApi(asm), (world, replace, start, controller) =>
                 {
-                    object binding = Activator.CreateInstance(type, AnyMember, null, new object[] { f.Config, 3, 0, f.Slot }, null);
+                    object binding = Activator.CreateInstance(type, AnyMember, null, new object[] { f.Config, 3, 0, f.Slot, f.SourceDigest }, null);
                     var method = type.GetMethod("StartLinked", AnyMember);
                     object personal = f.ReadSlot();
                     var box = Activator.CreateInstance(typeof(T08Continue<>).MakeGenericType(personal.GetType()), new object[] { start });
