@@ -75,7 +75,8 @@ namespace SailwindCoop.Sync
             public Vector3 AngularVelocity;
             // Transfer in native body units, not presentation speed on the kinematic follower.
             public Vector3 PhysicalVelocity;
-            public float AngularMotionRate = 1f;
+            public Vector3 PhysicalAngularVelocity;
+            public double LastRotationTick;
             public Quaternion LastBodyRot;
             public bool HaveLastRot;
             public Vector3 LastRecvPos;
@@ -450,7 +451,7 @@ namespace SailwindCoop.Sync
                     if (!ShouldSlaveBoat(cb.Index) || cb.Boat == null || !cb.Engaged || ShipyardSync.Suspended(cb.Index)) continue;
                     if (HoldsScopedNearBoat(cb.Index)) PinScopedNearBody(cb);
                     cb.PhysicalVelocity = cb.Velocity = Vector3.zero;
-                    cb.AngularVelocity = Vector3.zero;
+                    cb.PhysicalAngularVelocity = cb.AngularVelocity = Vector3.zero;
                     SetMotion(cb);
                 }
                 return;
@@ -566,8 +567,12 @@ namespace SailwindCoop.Sync
             cb.Velocity = vel / localScale;
             cb.PhysicalVelocity = physicalVelocity;
             cb.AngularVelocity = AngularVelocity(cb, bodyRot);
-            // AngularVelocity is measured per *local* scaled second from the displayed rotation.
-            cb.AngularMotionRate = sampledRate / localScale;
+            // Keep presentation motion. Hand the turn to physics only if its entire measured
+            // interval had a known rate; the local scaled frame duration is not the source clock.
+            cb.PhysicalAngularVelocity = cb.AngularVelocity.sqrMagnitude > 0f
+                ? cb.AngularVelocity * cb.Net.AngularHandoffScale(cb.LastRotationTick, cb.RenderTick, sampledRate, localScale)
+                : Vector3.zero;
+            cb.LastRotationTick = cb.RenderTick;
             SetMotion(cb);
         }
 
@@ -620,7 +625,7 @@ namespace SailwindCoop.Sync
                 if (paused)
                 {
                     cb.PhysicalVelocity = cb.Velocity = Vector3.zero;
-                    cb.AngularVelocity = Vector3.zero;
+                    cb.PhysicalAngularVelocity = cb.AngularVelocity = Vector3.zero;
                 }
                 SetMotion(cb);
             }
@@ -822,7 +827,7 @@ namespace SailwindCoop.Sync
             cb.Rb = FindBody(boat);
             cb.OwnsBody = false;
             cb.HaveLastRot = false;
-            cb.PhysicalVelocity = cb.Velocity = cb.AngularVelocity = Vector3.zero;
+            cb.PhysicalVelocity = cb.Velocity = cb.PhysicalAngularVelocity = cb.AngularVelocity = Vector3.zero;
             TryClaimBody(cb);
             cb.Engaged = true;
 
@@ -1021,7 +1026,7 @@ namespace SailwindCoop.Sync
                 {
                     SnapDetachedAnchorIfStretched(cb.Boat, cb.Rb.transform);
                     VesselBodyHoldTable.Instance.ReleaseToNative(cb.Rb, applyVelocity: true,
-                        cb.PhysicalVelocity, cb.AngularVelocity / cb.AngularMotionRate);
+                        cb.PhysicalVelocity, cb.PhysicalAngularVelocity);
                 }
                 cb.Engaged = false;
             }
@@ -1239,7 +1244,7 @@ namespace SailwindCoop.Sync
                 engagedCb.Engaged && engagedCb.Rb == rb)
             {
                 linVel = engagedCb.PhysicalVelocity;
-                angVel = engagedCb.AngularVelocity / engagedCb.AngularMotionRate;
+                angVel = engagedCb.PhysicalAngularVelocity;
             }
             else
             {
@@ -1294,8 +1299,7 @@ namespace SailwindCoop.Sync
             cb.RemotePose = default;
             cb.HaveLastRot = false;
             cb.PhysicalVelocity = cb.Velocity = linVel;
-            cb.AngularVelocity = angVel;
-            cb.AngularMotionRate = 1f;
+            cb.PhysicalAngularVelocity = cb.AngularVelocity = angVel;
             TryClaimBody(cb);
             cb.Engaged = true;
             if (scoped) PinScopedNearBody(cb);
@@ -1321,6 +1325,7 @@ namespace SailwindCoop.Sync
                 if (cb.Rb != null)
                 {
                     cb.LastBodyRot = cb.Rb.transform.rotation;
+                    cb.LastRotationTick = seedTick;
                     cb.HaveLastRot = true;
                 }
             }
@@ -1355,7 +1360,7 @@ namespace SailwindCoop.Sync
             cb.Net.Clear();
             cb.Playback.Reset();
             cb.PhysicalVelocity = cb.Velocity = Vector3.zero;
-            cb.AngularVelocity = Vector3.zero;
+            cb.PhysicalAngularVelocity = cb.AngularVelocity = Vector3.zero;
             cb.LastRecvPos = CoordSpace.LocalToReal(hull.position);
             cb.LastRecvRot = hull.rotation;
             cb.LastRecvTick = snap.Tick;
@@ -1546,7 +1551,7 @@ namespace SailwindCoop.Sync
                 cb.VisualYOffset = 0f;
                 cb.LogicalY = localPos.y;
                 cb.PhysicalVelocity = cb.Velocity = Vector3.zero;
-                cb.AngularVelocity = Vector3.zero;
+                cb.PhysicalAngularVelocity = cb.AngularVelocity = Vector3.zero;
                 cb.LastRecvPos = realPos;
                 cb.LastRecvRot = rot;
                 cb.LastRecvTick = seedTick;
@@ -1560,6 +1565,7 @@ namespace SailwindCoop.Sync
                     cb.Rb.rotation = rot;
                     cb.Rb.transform.SetPositionAndRotation(localPos, rot);
                     cb.LastBodyRot = rot;
+                    cb.LastRotationTick = seedTick;
                     cb.HaveLastRot = true;
                     ResetSafetyMonitor(cb.Rb.transform);
                 }

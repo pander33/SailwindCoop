@@ -16,7 +16,7 @@ namespace SailwindCoop.Sync
         }
 
         private readonly NetTransform _pose = new NetTransform { SmoothUnderruns = true };
-        private readonly SnapshotBuffer<Motion> _motion = new SnapshotBuffer<Motion>(s => s.Tick, 32);
+        private readonly SnapshotBuffer<Motion> _motion = new SnapshotBuffer<Motion>(s => s.Tick, NetTransform.HistoryCapacity);
         internal bool HasData => _pose.HasData;
         internal int SampleCount => _pose.SampleCount;
 
@@ -82,6 +82,26 @@ namespace SailwindCoop.Sync
                     next = previous;
                 }
             velocity = next.Physical; rate = next.Rate;
+        }
+
+        // A rendered angular velocity is a difference across TWO frames. When the source
+        // changes rate between them, the wire has no transition instant. Do not inject a
+        // guessed turn at handoff. This does not change the visual rotation or its velocity.
+        internal float AngularHandoffScale(double from, double to, float renderedRate, float localRate)
+        {
+            if (_motion.Count < 2 || !(to > from) || from < _motion[0].Tick || !(renderedRate > 0f)) return 0f;
+            bool matched = false;
+            for (int i = _motion.Count - 1; i > 0; i--)
+            {
+                var a = _motion[i - 1]; var b = _motion[i];
+                // Extrapolation also derives its rotation from the newest pair.
+                bool tail = i == _motion.Count - 1 && to > b.Tick;
+                if (!tail && b.Tick <= from) break;
+                if (a.Tick >= to) continue;
+                if (a.Inferred || b.Inferred || a.Rate != renderedRate || b.Rate != renderedRate) return 0f;
+                matched = true;
+            }
+            return matched ? localRate / renderedRate : 0f;
         }
 
         internal void Clear() { _pose.Clear(); _motion.Clear(); }

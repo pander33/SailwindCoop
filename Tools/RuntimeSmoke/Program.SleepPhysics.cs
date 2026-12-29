@@ -14,6 +14,7 @@ internal static partial class Program
         Test("Vessel sleep-rate: release uses the two physical snapshot velocities, in both transition directions", TestVesselSleepRateSamples);
         Test("Vessel sleep-rate: late packets, rest, reset and the buffer window keep their units", TestVesselSleepRateOrder);
         Test("Vessel sleep-rate: player and NPC takeover consume the same rendered physical sample", VerifyVesselRateWiring);
+        Test("Vessel sleep-rate: a measured turn spanning an uncertain rate transition cannot kick a released hull", TestVesselAngularSleepRate);
         Test("Sleep physics is wired before pause, released on teardown and never sets native sleep flags", VerifySleepPhysicsWiring);
         Test("Groundings and strong impacts wake a sleeping crew", VerifySleepHullAlarms);
         Test("Grounding on one hull does not silence another hull after boarding it", () =>

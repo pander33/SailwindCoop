@@ -23,6 +23,12 @@ internal static partial class Program
             new object[]{tick,Activator.CreateInstance(_vec),Activator.CreateInstance(_rot,new object[]{0f,0f,0f,1f}),
                 Activator.CreateInstance(_vec,new object[]{x,y,0f}),rate});
         internal void Clear() => _type.GetMethod("Clear",Methods).Invoke(_stream,null);
+        internal float AngularScale(double from, double to, float renderedRate, float localRate)
+        {
+            return (float)_type.GetMethod("AngularHandoffScale", Methods)
+                .Invoke(_stream, new object[]{from,to,renderedRate,localRate});
+        }
+
         internal void Expect(double tick,float x,float y,float rate)
         {
             var args = new object[]{tick,null,0f};
@@ -64,6 +70,24 @@ internal static partial class Program
         stream.Push(150,0,8,1); stream.Expect(150,0,2,4); // late but both neighbors prove the same basis
     });
 
+    private static void TestVesselAngularSleepRate() => WithRuntimeAssembly(asm => {
+        var stream = new VesselRateFixture(asm);
+        foreach (var rates in new[]{new[]{4f,1f},new[]{1f,4f}})
+        {
+            float a=rates[0], b=rates[1];
+            stream.Clear(); stream.Push(950,0,0,a); stream.Push(1000,0,0,a);
+            stream.Push(1050,0,0,b); stream.Push(1100,0,0,b);
+            Assert(stream.AngularScale(1000,1050,b,1)==0 && stream.AngularScale(990,1060,b,1)==0,
+                "a two-frame turn with an unknown clock boundary must not be handed to native physics");
+            Assert(stream.AngularScale(950,1000,a,1)==1/a && stream.AngularScale(1050,1100,b,2)==2/b,
+                "ordinary turns in a uniform interval retain physical units independently of follower timeScale");
+            Assert(stream.AngularScale(1100,1150,b,1)==1/b && stream.AngularScale(900,990,a,1)==0 &&
+                stream.AngularScale(1100,1090,b,1)==0, "bounded extrapolation, missing history or backwards render clock");
+            stream.Clear(); stream.Push(1000,0,0,a); stream.Push(1050,0,0,b);
+            Assert(stream.AngularScale(1060,1070,b,1)==0, "extrapolating the last mixed pair is not a trusted turn");
+        }
+    });
+
     private static void VerifyVesselRateWiring()
     {
         using var plugin=AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
@@ -82,7 +106,9 @@ internal static partial class Program
             Calls(M("VesselPoseStream","SampleAt"),"VesselPoseStream","SamplePhysics"),
             "draw the original timed wire pose and velocity: only the stored transfer units change");
         foreach(var n in new[]{"TryGetSimulatedBodyPose","RestoreClientBoat"})
-            Assert(Uses(M("BoatSync",n),"PhysicalVelocity"),"player boat "+n+" must use native body units");
+            Assert(Uses(M("BoatSync",n),"PhysicalVelocity") && Uses(M("BoatSync",n),"PhysicalAngularVelocity"),
+                "player boat "+n+" must use native body units for both linear and angular motion");
+        Assert(Calls(M("BoatSync","Place"),"VesselPoseStream","AngularHandoffScale"),"angular handoff must cover both render frames");
         Assert(Uses(M("NpcBoatSync","ReleaseSlavedBoat"),"PhysicalVelocity"),"NPC promotion must bypass wire velocity");
     }
 }
