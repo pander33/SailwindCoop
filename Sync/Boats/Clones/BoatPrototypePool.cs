@@ -5,6 +5,12 @@ using UnityEngine;
 
 namespace SailwindCoop.Sync
 {
+    internal struct VanillaHomePose
+    {
+        public Vector3 RealPos;
+        public Quaternion Rot;
+    }
+
     internal sealed class StockRigSnapshot
     {
         public NetSailConfiguration[] Sails;
@@ -39,10 +45,23 @@ namespace SailwindCoop.Sync
     {
         private readonly Dictionary<int, StockRigSnapshot> _stockRigs = new Dictionary<int, StockRigSnapshot>();
         private readonly Dictionary<int, HullPrototype> _prototypes = new Dictionary<int, HullPrototype>();
+        private readonly Dictionary<int, VanillaHomePose> _vanillaHomePoses = new Dictionary<int, VanillaHomePose>();
         private GameObject _prototypeRoot;
 
         public int PrototypeCount => _prototypes.Count;
         public int StockRigCount => _stockRigs.Count;
+        public int VanillaHomePoseCount => _vanillaHomePoses.Count;
+
+        public bool HasVanillaHomePose(int sceneIndex) => _vanillaHomePoses.ContainsKey(sceneIndex);
+
+        public bool TryGetVanillaHomePose(int sceneIndex, out VanillaHomePose pose)
+            => _vanillaHomePoses.TryGetValue(sceneIndex, out pose);
+
+        public void SetVanillaHomePose(int sceneIndex, Vector3 realPos, Quaternion rot)
+        {
+            if (sceneIndex <= 0) return;
+            _vanillaHomePoses[sceneIndex] = new VanillaHomePose { RealPos = realPos, Rot = rot };
+        }
 
         public bool HasStockRig(int prefabIndex) => _stockRigs.ContainsKey(prefabIndex);
 
@@ -88,11 +107,19 @@ namespace SailwindCoop.Sync
         {
             _stockRigs.Clear();
             _prototypes.Clear();
-            if (_prototypeRoot != null)
+            _vanillaHomePoses.Clear();
+            if (!ReferenceEquals(_prototypeRoot, null))
             {
-                UnityEngine.Object.Destroy(_prototypeRoot);
+                DestroyPrototypeRoot();
                 _prototypeRoot = null;
             }
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private void DestroyPrototypeRoot()
+        {
+            if (_prototypeRoot != null)
+                UnityEngine.Object.Destroy(_prototypeRoot);
         }
     }
 }

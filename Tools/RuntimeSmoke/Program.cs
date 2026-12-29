@@ -739,6 +739,14 @@ internal static partial class Program
                 Console.WriteLine("Fast reconnect: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
+            if (args.Contains("--vanilla-berth-only"))
+            {
+                RecoveryHandReleaseTests.Run(Test);
+                VanillaBerthResetTests.Run(Test);
+                RunJoinRefreshClientTests();
+                Console.WriteLine("Vanilla berth reset: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 && _passed > 0 ? 0 : 1;
+            }
             if (args.Contains("--m2-world-interactions-only"))
             {
                 Test("World interactions retain current door routes and fail closed for detached decks", VerifyM2WorldInteractions);

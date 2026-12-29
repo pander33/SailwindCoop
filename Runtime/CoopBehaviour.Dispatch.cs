@@ -605,6 +605,7 @@ namespace SailwindCoop.Runtime
                     {
                         DynamicBoatCloneManager.EvacuateAndDisembarkVessel(msg.BoatIndex, soldBody, null, notifyNetwork: true);
                     }
+                    DynamicBoatCloneManager.ReevaluateConflictHiddenVanillaVesselsLive();
                     BoatLocator.ForceRescan();
                     if (!string.Equals(msg.ErrorReason, "reset", System.StringComparison.OrdinalIgnoreCase) &&
                         !string.Equals(msg.ErrorReason, "stored", System.StringComparison.OrdinalIgnoreCase))

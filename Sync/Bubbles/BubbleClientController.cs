@@ -282,6 +282,8 @@ namespace SailwindCoop.Sync
         internal bool TryGetKnownVesselState(ushort boatIndex, out VesselManifestDto state)
             => _knownVesselStates.TryGetValue(boatIndex, out state);
 
+        internal ICollection<VesselManifestDto> KnownVesselStates => _knownVesselStates.Values;
+
         internal void RememberShipyardOrder(ShipyardOrderWire.Reply applied, bool repair)
         {
             if (!_knownVesselStates.TryGetValue(applied.Boat, out var state) || state == null ||

@@ -14,6 +14,7 @@ internal static class ItemReliabilityTests
         PendingDropContactTests.Run(test);
         LeaderPromotionPhysicsTests.Run(test);
         RecoveryHandReleaseTests.Run(test);
+        VanillaBerthResetTests.Run(test);
         OrphanHandWatchdogTests.Run(test);
         VerifyDepartedRemoteHandParking(test);
         test("legacy candle receipt waits for the paper lantern projection before advancing its gate", () => {

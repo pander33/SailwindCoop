@@ -168,6 +168,65 @@ namespace SailwindCoop.Sync
                 AnchorSync.ApplyHandoverAnchorState(anc, false);
         }
 
+        public static bool HasHomeBollardConflict(SaveableObject so)
+        {
+            if (so == null) return false;
+            BoatMooringRopes ropes = so.GetComponent<BoatMooringRopes>();
+            if (ropes == null) ropes = so.GetComponentInChildren<BoatMooringRopes>(true);
+            if (ropes == null) return false;
+            Rigidbody ownRb = so.GetComponent<Rigidbody>();
+            return IsBollardOccupiedByOtherHull(ropes.mooringFront, ownRb) ||
+                   IsBollardOccupiedByOtherHull(ropes.mooringBack, ownRb);
+        }
+
+        public static bool MoorToNativeHomeBerthOrAnchor(ushort boatIndex, SaveableObject so)
+        {
+            _ = boatIndex;
+            if (so == null) return false;
+            BoatMooringRopes ropes = so.GetComponent<BoatMooringRopes>();
+            if (ropes == null) ropes = so.GetComponentInChildren<BoatMooringRopes>(true);
+
+            bool moored = false;
+            if (ropes != null)
+            {
+                using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                {
+                    if (ropes.mooringFront != null)
+                    {
+                        try { ropes.MoorClosestRope(ropes.mooringFront); } catch { }
+                    }
+                    if (ropes.mooringBack != null)
+                    {
+                        try { ropes.MoorClosestRope(ropes.mooringBack); } catch { }
+                    }
+                }
+                try { moored = ropes.AnyRopeMoored(); } catch { moored = false; }
+            }
+
+            if (!moored)
+            {
+                ResolveAnchorComponents(so, ropes, out RopeControllerAnchor anchorCtrl, out Anchor anc);
+                if (anc != null || anchorCtrl != null)
+                {
+                    using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                    {
+                        AnchorSync.ApplyAuthoritativeAnchorState(so.transform, anc, anchorCtrl, set: true, length: 0.35f);
+                    }
+                }
+            }
+
+            return moored;
+        }
+
+        private static bool IsBollardOccupiedByOtherHull(Transform bollard, Rigidbody ownRb)
+        {
+            if (bollard == null) return false;
+            GPButtonDockMooring dock = bollard.GetComponent<GPButtonDockMooring>();
+            if (dock == null || dock.spring == null) return false;
+            Rigidbody connected = dock.spring.connectedBody;
+            return connected != null && connected != ownRb;
+        }
+
         private static void ResolveAnchorComponents(SaveableObject so, BoatMooringRopes ropes, out RopeControllerAnchor anchorCtrl, out Anchor anc)
         {
             anchorCtrl = ropes != null ? ropes.GetAnchorController() : null;

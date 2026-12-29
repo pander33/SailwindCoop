@@ -170,7 +170,35 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static bool UnhideStoredVanillaVessel(ushort boatIndex, SaveableObject so)
+        internal static bool TryGetVanillaHomePose(int sceneIndex, out VanillaHomePose pose)
+            => _prototypePool.TryGetVanillaHomePose(sceneIndex, out pose);
+
+        private static bool TryResolveVanillaHomeRealPos(ushort sceneIdx, SaveableObject so, out Vector3 homeRealPos)
+        {
+            if (_prototypePool.TryGetVanillaHomePose(sceneIdx, out VanillaHomePose home))
+            {
+                homeRealPos = home.RealPos;
+                return true;
+            }
+            if (!ReferenceEquals(so, null))
+                return TryResolveLiveSaveableRealPos(so, out homeRealPos);
+            homeRealPos = Vector3.zero;
+            return false;
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static bool TryResolveLiveSaveableRealPos(SaveableObject so, out Vector3 realPos)
+        {
+            if (so != null && CoordSpace.Ready)
+            {
+                realPos = CoordSpace.LocalToReal(so.transform.position);
+                return true;
+            }
+            realPos = Vector3.zero;
+            return false;
+        }
+
+        private static bool UnhideStoredVanillaVessel(ushort boatIndex, SaveableObject so, bool restoreToHomeBerth = false)
         {
             _conflictHiddenStarters.Remove(boatIndex);
             bool wasTracked = _hiddenStoredVanillaBoats.TryGetValue(boatIndex, out bool prevKinematic);
@@ -190,6 +218,12 @@ namespace SailwindCoop.Sync
                     if (rb != null)
                         rb.isKinematic = prevKinematic;
                 }
+                if (changed && restoreToHomeBerth)
+                {
+                    BoatCloneMooringAnchorBinder.UnmoorAndResetAnchor(boatIndex, so);
+                    ReefAllSails(so);
+                    RestoreVanillaToHomeBerthAndMoor(boatIndex, so);
+                }
             }
             return changed;
         }
@@ -204,24 +238,25 @@ namespace SailwindCoop.Sync
             {
                 if (sceneIdx == excludeBoatIndex)
                     continue;
-                SaveableObject so = SaveLoadManager.instance.GetObject(sceneIdx);
+                SaveableObject so = RegisteredObject(sceneIdx);
                 if (so == null || !so.gameObject.activeSelf || so.extraSetting)
                     continue;
                 PurchasableBoat pb = so.GetComponent<PurchasableBoat>();
                 if (pb != null && pb.isHouse)
                     continue;
-                Vector3 vanillaReal = CoordSpace.LocalToReal(so.transform.position);
+                if (!TryResolveVanillaHomeRealPos(sceneIdx, so, out Vector3 vanillaReal))
+                    continue;
                 float dx = realPos.x - vanillaReal.x;
                 float dz = realPos.z - vanillaReal.z;
                 // Only hide when occupying the same pier berth (< 7m); Neverdin Berth 0 & 1 are 8.1m apart across the pier.
                 if (SameStarterBerth(dx, dz))
-                    HideForStarterConflict(sceneIdx, so, pb, shipyard);
+                    HideForBerthConflict(sceneIdx, so, pb, shipyard);
             }
         }
 
         private static bool SameStarterBerth(float dx, float dz) => dx * dx + dz * dz < 7f * 7f;
 
-        private static void HideForStarterConflict(ushort index, SaveableObject so, PurchasableBoat pb, ShipyardSync shipyard, bool notifyNetwork = true)
+        private static void HideForBerthConflict(ushort index, SaveableObject so, PurchasableBoat pb, ShipyardSync shipyard, bool notifyNetwork = true)
         {
             if (_hiddenStoredVanillaBoats.ContainsKey(index)) return;
             HideStoredVanillaVessel(index, so, pb, shipyard, notifyNetwork);
@@ -242,19 +277,49 @@ namespace SailwindCoop.Sync
             }
             var coopInst = Runtime.CoopBehaviour.Instance;
             var shipyard = coopInst != null ? coopInst.Shipyard : null;
-            foreach (ushort sceneIdx in StarterIndices)
+            var candidates = new HashSet<ushort>(StarterIndices);
+            foreach (ushort hiddenIdx in _conflictHiddenStarters)
+                candidates.Add(hiddenIdx);
+            foreach (ushort sceneIdx in candidates)
             {
                 if (activeVanilla.Contains(sceneIdx))
                     continue;
-                SaveableObject so = SaveLoadManager.instance.GetObject(sceneIdx);
+                SaveableObject so = RegisteredObject(sceneIdx);
                 if (so == null) continue;
                 PurchasableBoat pb = so.GetComponent<PurchasableBoat>();
                 if (pb != null && pb.isHouse) continue;
                 bool conflict = HasActiveStarterConflict(sceneIdx, so, vessels);
                 if (conflict && so.gameObject.activeSelf)
-                    HideForStarterConflict(sceneIdx, so, pb, shipyard, notifyNetwork: false);
-                else if (!conflict && _conflictHiddenStarters.Contains(sceneIdx) && UnhideStoredVanillaVessel(sceneIdx, so))
+                    HideForBerthConflict(sceneIdx, so, pb, shipyard, notifyNetwork: false);
+                else if (!conflict && _conflictHiddenStarters.Contains(sceneIdx) &&
+                         UnhideStoredVanillaVessel(sceneIdx, so, restoreToHomeBerth: true))
                     ShipyardSync.SetPurchaseUiVisible(pb, true);
+            }
+        }
+
+        internal static void ReevaluateConflictHiddenVanillaVesselsLive()
+        {
+            if (_conflictHiddenStarters.Count == 0 || SaveLoadManager.instance == null ||
+                !GameState.playing || GameState.currentlyLoading || !CoordSpace.Ready)
+                return;
+            var bubbles = Runtime.CoopBehaviour.Instance?.Dedicated?.Bubbles;
+            var candidates = new List<ushort>(_conflictHiddenStarters);
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                ushort sceneIdx = candidates[i];
+                if (bubbles != null && bubbles.TryGetKnownVesselState(sceneIdx, out _))
+                    continue;
+                SaveableObject so = RegisteredObject(sceneIdx);
+                if (so == null || so.extraSetting)
+                    continue;
+                PurchasableBoat pb = so.GetComponent<PurchasableBoat>();
+                if (pb != null && pb.isHouse)
+                    continue;
+                if (!HasLiveBerthConflict(sceneIdx, so) &&
+                    UnhideStoredVanillaVessel(sceneIdx, so, restoreToHomeBerth: true))
+                {
+                    ShipyardSync.SetPurchaseUiVisible(pb, true);
+                }
             }
         }
 
@@ -266,14 +331,17 @@ namespace SailwindCoop.Sync
             if (so == null || boatIndex == 0 || IsClonedSceneIndex(boatIndex))
                 return;
             _conflictHiddenStarters.Remove(boatIndex);
-            UnownAndResetVanillaVessel(boatIndex, so, pb, shipyard, notifyNetwork: notifyNetwork);
+            ResetVanillaVesselCore(boatIndex, so, pb, shipyard, notifyNetwork: notifyNetwork, restoreToHomeBerth: false);
             ShipyardSync.SetPurchaseUiVisible(pb, false);
             Rigidbody rb = so.GetComponent<Rigidbody>();
             bool prevKinematic = rb != null && rb.isKinematic;
             if (rb != null)
             {
-                rb.velocity = Vector3.zero;
-                rb.angularVelocity = Vector3.zero;
+                if (!rb.isKinematic)
+                {
+                    rb.velocity = Vector3.zero;
+                    rb.angularVelocity = Vector3.zero;
+                }
                 rb.isKinematic = true;
             }
             if (so.gameObject.activeSelf)
@@ -304,12 +372,14 @@ namespace SailwindCoop.Sync
 
             int scannedBoats = 0;
             bool anyDeferred = false;
+            bool coordReady = CoordSpace.Ready;
             for (int sceneIdx = 1; sceneIdx < limit; sceneIdx++)
             {
                 if (objs[sceneIdx] == null || IsClonedSceneIndex(sceneIdx)) continue;
                 bool haveRig = _prototypePool.HasStockRig(sceneIdx);
                 bool haveProto = _prototypePool.HasValidPrototype(sceneIdx);
-                if (haveRig && haveProto)
+                bool haveHomePose = _prototypePool.HasVanillaHomePose(sceneIdx);
+                if (haveRig && haveProto && haveHomePose)
                 {
                     scannedBoats++;
                     continue;
@@ -319,6 +389,17 @@ namespace SailwindCoop.Sync
                 if (pb != null && pb.isHouse) continue;
                 if (pb == null && so.GetComponent<BoatRefs>() == null) continue;
                 scannedBoats++;
+                if (!haveHomePose)
+                {
+                    if (coordReady)
+                    {
+                        _prototypePool.SetVanillaHomePose(sceneIdx, CoordSpace.LocalToReal(so.transform.position), so.transform.rotation);
+                    }
+                    else
+                    {
+                        anyDeferred = true;
+                    }
+                }
                 if (!forceImmediate && HasPendingMastStartSails(so))
                 {
                     anyDeferred = true;
