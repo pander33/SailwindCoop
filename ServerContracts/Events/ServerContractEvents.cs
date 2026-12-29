@@ -178,7 +178,10 @@ namespace SailwindCoop.Server.Contracts
         public byte EligibleCount;
         public byte AfkCount;
         public bool IsTavernWarp;
+        /// <summary>Stable v1 request kind: 4 at sea, 144 for a stationary time skip. Not the current adaptive rate.</summary>
         public float RequestedMultiplier;
+        /// <summary>The adjustable rate ceiling, initially the configured sea maximum or 144 for a time skip.
+        /// A plugin may lower it to limit the shared clock, or to 1 to suppress acceleration.</summary>
         public float MaxAllowedMultiplier;
         public PluginHookVerdict Verdict;
     }

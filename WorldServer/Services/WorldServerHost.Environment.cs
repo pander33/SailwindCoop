@@ -213,7 +213,9 @@ namespace SailwindCoop.WorldServer
                     EligibleCount = (byte)Math.Min(255, eligibleCount),
                     AfkCount = (byte)Math.Min(255, afkCount),
                     IsTavernWarp = anyTavernOrHouse && allTimeskip,
-                    RequestedMultiplier = maxAllowedWarpMult,
+                    // Preserve the published v1 sea/timeskip discriminator independently of the adaptive ceiling.
+                    // A legacy plugin may deny a 4x sea request or explicitly lower MaxAllowedMultiplier to 4x.
+                    RequestedMultiplier = allTimeskip ? WorldClockRates.TimeskipSleep : WorldClockRates.SeaSleep,
                     MaxAllowedMultiplier = maxAllowedWarpMult,
                 };
                 Events.Publish(warpEvt);

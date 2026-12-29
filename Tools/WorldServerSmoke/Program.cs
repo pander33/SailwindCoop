@@ -298,6 +298,8 @@ internal static partial class Program
         Test("WorldServer replays collected forage cooldowns without creating items", () => TestWorldServerForage(tempRoot));
         Test("Sleep clock pacer closed-loop pacing, safety caps and hysteresis", TestSleepClockPacer);
         Test("WorldServer adaptive sea sleep ramps 4x->16x, ignores moored bubble, and drops on proximity", () => TestWorldServerAdaptiveSeaSleep(tempRoot));
+        Test("Server Contracts v1 sleep sea-only denial and capped timeskip", () => TestSleepWarpPluginContract(tempRoot, denySea: true));
+        Test("Server Contracts v1 sleep observer and explicit cap", () => TestSleepWarpPluginContract(tempRoot, denySea: false));
         Test("Sleep completion events", () => TestSleepCompletionEvents(tempRoot));
         Test("WorldServer owns sleep across awake joins, departures, and pending crew invitations", () => TestWorldServerSleepAdmission(tempRoot));
         Test("Legacy sea sleep completes while a live vessel transfer is still pending", () => TestLegacySleepCompletesDuringHandover(tempRoot));
@@ -884,6 +886,8 @@ internal static partial class Program
                 Test("Three sleepers at sea", () => TestThreeSleepersAtSea(tempRoot));
                 Test("Sleep clock pacer closed-loop pacing, safety caps and hysteresis", TestSleepClockPacer);
                 Test("WorldServer adaptive sea sleep ramps 4x->16x, ignores moored bubble, and drops on proximity", () => TestWorldServerAdaptiveSeaSleep(tempRoot));
+                Test("Server Contracts v1 sleep sea-only denial and capped timeskip", () => TestSleepWarpPluginContract(tempRoot, denySea: true));
+                Test("Server Contracts v1 sleep observer and explicit cap", () => TestSleepWarpPluginContract(tempRoot, denySea: false));
                 Test("Sleep completion events", () => TestSleepCompletionEvents(tempRoot));
                 Test("WorldServer owns sleep across awake joins, departures, and pending crew invitations", () => TestWorldServerSleepAdmission(tempRoot));
                 Test("Legacy sea sleep completes while a live vessel transfer is still pending", () => TestLegacySleepCompletesDuringHandover(tempRoot));
