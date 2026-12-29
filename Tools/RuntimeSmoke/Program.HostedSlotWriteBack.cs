@@ -22,6 +22,36 @@ internal static partial class Program
                 body(f);
             }));
 
+        Case("authoritative cargo credit cannot disappear in an ordinary or hosted Solo save", f =>
+        {
+            const string key = "cargo.v1.credit";
+            byte[] Loan(uint item, Guid debtor)
+            {
+                using var buffer = new MemoryStream(); using var writer = new BinaryWriter(buffer);
+                writer.Write(item); writer.Write(debtor.ToByteArray()); writer.Write(0); writer.Write(100); writer.Write(12); writer.Write((byte)0);
+                return buffer.ToArray();
+            }
+            bool Refuses(Action action)
+            {
+                try { action(); } catch (Exception ex) { return ex.ToString().Contains("outstanding cargo credit"); }
+                return false;
+            }
+            byte[] Ordinary(Guid player) => (byte[])f.Static("SailwindCoop.Sync.WorldPackExporter", "SynthesizeSaveBytesFromDatabase",
+                new object[] { f.Database, null, player, f.Original, null });
+            f.Sidecars[key] = Loan(702u, f.Owner);
+            Assert(Refuses(() => Ordinary(f.Owner)) && Refuses(() => Ordinary(Guid.Empty)),
+                "neither owner nor whole-world authoring may erase a personal loan");
+            Assert(!f.Stop(out string why) && f.Running && !f.Drained && File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) &&
+                f.Backups().Length == 0, "failed Save and stop must leave the session and slot recoverable: " + why);
+            f.Sidecars[key] = Loan(702u, f.Guest);
+            Assert(Refuses(() => f.Build(f.View())), "a guest's collateral still cannot leave inside the owner's projection");
+            f.Sidecars[key] = Loan(801u, f.Guest);
+            Assert(f.Build(f.View()).Length > 0 && Refuses(() => Ordinary(Guid.Empty)),
+                "a guest-only debt can stay in the hosted world but not in an unfiltered Solo export");
+            f.Sidecars.Remove(key);
+            Assert(f.Stop(out why) && !f.Running && f.Backups().Length == 1, "repayment allows the same slot to be published: " + why);
+        });
+
         Case("the slot is replaced once, after the backup and the verified checkpoint", f =>
         {
             var order = new List<string>();

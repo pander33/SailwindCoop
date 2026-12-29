@@ -485,7 +485,7 @@ namespace SailwindCoop.Sync
                             return false;
                         }
                     }
-                    Notify("Economy Overhaul bulk trades, carts and loans are not supported by this server's cargo market.");
+                    Notify("This order is not supported by the selected server cargo profile.");
                     return false;
                 }
                 if (!AllowLiveMarketTrade(__args?.Length > 0 ? __args[0] as EconomyUI : null)) return false;

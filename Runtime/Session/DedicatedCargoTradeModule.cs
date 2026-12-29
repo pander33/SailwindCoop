@@ -109,6 +109,10 @@ namespace SailwindCoop.Runtime
                 return;
             }
             int requestedQuantity = quantity > 0 ? quantity : 1;
+            if (buy && requestedQuantity > 1 && (economyOverhaul || betterTradeBook))
+            {
+                ClearQuote(); AuthoritativeCargoTradePatches.Notify(CargoTxWire.BulkPlacementRefusal); return;
+            }
             if (!ReadSelection(ui, buy, economyOverhaul, betterTradeBook, requestedQuantity, out var input, out int price, out string error))
             {
                 ClearQuote();
@@ -178,7 +182,7 @@ namespace SailwindCoop.Runtime
                 try
                 {
                     if (ui == null || BetterTradeBookCompat.Book == null ||
-                        !AuthoritativeModTradeBook.CanQuoteWarehouse(BetterTradeBookCompat.Book.IsCartSelected(ui), quantity)) return false;
+                        !AuthoritativeModTradeBook.CanQuoteWarehouse(buy, BetterTradeBookCompat.Book.IsCartSelected(ui), quantity)) return false;
                 }
                 catch (Exception ex) { Plugin.Logger?.LogWarning("[Cargo trade] Could not read the delivery mode: " + ex.Message); return false; }
             }
@@ -415,7 +419,7 @@ namespace SailwindCoop.Runtime
                 _expires > Time.unscaledTime && _quote.PortRevision >= _book.Revision;
             void UpdateButton(EconomyUIButton button, bool buying)
             {
-                bool active = allowed && (!buying || row.CurrentPrice != MarketGoodsDto.UnavailablePrice);
+                bool active = allowed && (!buying || (quantity == 1 && row.CurrentPrice != MarketGoodsDto.UnavailablePrice));
                 string label = buying ? "Buy" : "Sell";
                 if (quantity > 1) label += " " + quantity;
                 // MarketSnapshot only carries float buy prices. Never use a rounded
@@ -425,19 +429,19 @@ namespace SailwindCoop.Runtime
                 else if (buying && quantity == 1 && row.CurrentPrice < 16777216f) label += " (" + (int)row.CurrentPrice + ")";
                 else label += " (quote)";
                 button.unclickable = !active;
-                button.description = detail;
+                button.description = buying && quantity > 1 ? CargoTxWire.BulkPlacementRefusal : detail;
                 button.SetButtonText(label);
                 if (materials != null && materials.Length >= 2) button.SetButtonMaterial(materials[active ? 0 : 1]);
             }
             UpdateButton(buy, true);
             UpdateButton(sell, false);
-            bool lend = _session.SupportsAtomicCargoCredit && allowed && (quantity == 1 || _session.SupportsNativeCargoQuotes) &&
+            bool lend = _session.SupportsAtomicCargoCredit && allowed && quantity == 1 &&
                 row.CurrentPrice != MarketGoodsDto.UnavailablePrice;
             bool confirmLoan = lend && quoted && _input.Borrow;
             if (loan != null)
             {
                 loan.unclickable = !lend;
-                loan.description = !lend ? "Loan unavailable." : confirmLoan ? _quote.Detail : "Request a cargo credit quote.";
+                loan.description = quantity > 1 ? CargoTxWire.BulkPlacementRefusal : !lend ? "Loan unavailable." : confirmLoan ? _quote.Detail : "Request a cargo credit quote.";
             }
             if (loanText != null)
                 loanText.text = !lend ? "Loan unavailable" : confirmLoan ? "Confirm (" + _quote.NetCost + ")" : "Loan (quote)";

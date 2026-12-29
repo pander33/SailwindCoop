@@ -402,6 +402,8 @@ internal static partial class Program
         Test("Vanilla NPC round robin, stamped authority, reliable ready and legacy relay", () => TestNpcRouting(tempRoot));
         Test("Dedicated EO collateral ownership, receipts and restart", () => TestOwnerBoundCargo(tempRoot));
         Test("Dedicated Economy Overhaul native reference bulk checkout", () => TestEoNativeQuotes(tempRoot));
+        Test("EO batch mixed sale: ordinary crate and exact outstanding debt after cold replay", () => TestNativeCargoCredit(tempRoot, true, true, true, true));
+        Test("EO batch collateral sale: exact settlements, no partial surrender, cold replay", () => TestNativeCargoCredit(tempRoot, true, true, true));
         Test("EO batch cargo credit: native per-crate interest, retry, downgrade and crash recovery", () => TestNativeCargoCredit(tempRoot, true, true));
         Test("Dedicated native EO credit with native quotes, authoritative funds and replay", () => TestNativeCargoCredit(tempRoot));
         Test("Dedicated EO standalone repayment, damaged cargo and crash recovery", () => TestNativeCargoCredit(tempRoot, true));
@@ -859,8 +861,10 @@ internal static partial class Program
                 Test("EO 1.2.4 cargo condition authority, legacy framing, restart and late join", TestEoCargoCondition);
                 Test("Dedicated opt-in cargo price grid, strict admission, quote and settlement", () => TestCargoPriceGrid(tempRoot));
                 Test("Dedicated EO atomic credit, owner-bound collateral, wallet and WAL replay", () => TestAtomicCargoCredit(tempRoot));
+                Test("EO batch mixed sale: ordinary crate and exact outstanding debt after cold replay", () => TestNativeCargoCredit(tempRoot, true, true, true, true));
+                Test("EO batch collateral sale: exact settlements, no partial surrender, cold replay", () => TestNativeCargoCredit(tempRoot, true, true, true));
                 Test("EO batch cargo credit: native per-crate interest, retry, downgrade and crash recovery", () => TestNativeCargoCredit(tempRoot, true, true));
-        Test("Dedicated native EO credit with native quotes, authoritative funds and replay", () => TestNativeCargoCredit(tempRoot));
+                Test("Dedicated native EO credit with native quotes, authoritative funds and replay", () => TestNativeCargoCredit(tempRoot));
                 Test("Dedicated EO standalone repayment, damaged cargo and crash recovery", () => TestNativeCargoCredit(tempRoot, true));
                 Test("EO 1.2.4 NPC traders: scoped two-client replication, late join and authority handoff", TestEoTraderVisual);
         Test("EO 1.2.4 global fleet: leased market atomicity and crash restart", () => TestEoPairedFleet(tempRoot));

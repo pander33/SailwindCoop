@@ -38,8 +38,10 @@ internal static partial class Program
         {
             var t = plugin.GetType("SailwindCoop.Sync.AuthoritativeModTradeBook", true);
             var method = t.GetMethod("CanQuoteWarehouse", BindingFlags.Static | BindingFlags.NonPublic);
-            bool Quote(bool cart, int n) => (bool)method.Invoke(null, new object[] { cart, n });
-            Assert(new[]{1,5,10,20}.All(n => Quote(false, n) && !Quote(true,n)) && !Quote(false,0) && !Quote(false,21),
+            bool Quote(bool buy, bool? cart, int n) => (bool)method.Invoke(null, new object[] { buy, cart, n });
+            Assert(Quote(true,false,1) && new[]{5,10,20}.All(n => !Quote(true,false,n)) &&
+                new[]{1,5,10,20}.All(n => Quote(false,false,n) && !Quote(false,true,n) && !Quote(false,null,n)) &&
+                !Quote(true,null,1) && !Quote(false,false,0) && !Quote(false,false,21),
                 "single and modifiers, explicit delivery target and upper/lower bounds");
         }));
     }

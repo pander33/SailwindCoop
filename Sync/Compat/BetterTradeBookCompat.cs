@@ -2,6 +2,7 @@ using System;
 using BepInEx.Bootstrap;
 using HarmonyLib;
 using SailwindCoop.Runtime;
+using SailwindCoop.Net;
 
 namespace SailwindCoop.Sync
 {
@@ -49,10 +50,10 @@ namespace SailwindCoop.Sync
             {
                 bool buy = string.Equals(__1?.ToString(), "Buy", StringComparison.Ordinal);
                 bool allowed = SessionGateway.IsDedicatedPlaying && CoopBehaviour.Instance?.Dedicated?.SupportsAuthoritativeCargoTrade == true &&
-                    !EconomyOverhaulCompat.Present && AuthoritativeModTradeBook.CanQuoteWarehouse(Book.IsCartSelected(___ui), __2);
+                    !EconomyOverhaulCompat.Present && AuthoritativeModTradeBook.CanQuoteWarehouse(buy, Book.IsCartSelected(___ui), __2);
                 __0.unclickable = !allowed;
                 __0.SetButtonText((buy ? "Buy " : "Sell ") + __2 + (allowed ? " (quote)" : " (unavailable)"));
-                __0.description = allowed ? "Request the server price for this order." : "Select the local warehouse for server trading.";
+                __0.description = allowed ? "Request the server price for this order." : buy && __2 > 1 ? CargoTxWire.BulkPlacementRefusal : "Select the local warehouse for server trading.";
             }
             catch (Exception ex) { __0.unclickable = true; PatchGuard.Fail(CargoTradeCapture.Report, ex); }
             return false;

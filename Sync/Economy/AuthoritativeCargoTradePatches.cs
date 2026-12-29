@@ -105,7 +105,8 @@ namespace SailwindCoop.Sync
                 return true;
             }
             int quantity = explicitQuantity ?? book.Quantity(ui, buy);
-            if (!AuthoritativeModTradeBook.CanQuoteWarehouse(book.IsCartSelected(ui), quantity) ||
+            if (buy && quantity > 1) { Notify(CargoTxWire.BulkPlacementRefusal); return true; }
+            if (!AuthoritativeModTradeBook.CanQuoteWarehouse(buy, book.IsCartSelected(ui), quantity) ||
                 (eo && quantity != 1 && !session.SupportsNativeCargoQuotes))
             {
                 Notify("Select a supported order size and the local warehouse for server trading.");

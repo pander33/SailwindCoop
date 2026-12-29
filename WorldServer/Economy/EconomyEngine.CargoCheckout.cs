@@ -26,7 +26,9 @@ namespace SailwindCoop.WorldServer
             public int WalletAtQuote, WalletAfter, NetCost;
             public int NewPrincipal, NewInterest, Repaid;
             public List<CreditUnit> Grants; // same order as the canonical granted item IDs; loans only
-            public bool BatchCredit => Grants != null && Grants.Count > 1;
+            public List<CreditUnit> Releases; // one row per sold ID (zero for ordinary cargo in a mixed sale)
+            public List<CreditUnit> CreditRows => Grants ?? Releases;
+            public bool BatchCredit => ChangesCredit && CreditRows?.Count > 1;
             public bool ChangesCredit => NewPrincipal > 0 || Repaid > 0;
             public string FinanceDetail = "";
             public uint Revision, WarehouseWriter;
@@ -230,11 +232,12 @@ namespace SailwindCoop.WorldServer
                     w.Write((byte)granted.Count); foreach (var item in granted) WorldDatabase.WriteItem(w, item, 7);
                     if (plan.BatchCredit)
                     {
-                        w.Write((byte)plan.Grants.Count);
-                        for (int i = 0; i < plan.Grants.Count; i++)
+                        var collateral = plan.Request.Borrow ? granted : sold;
+                        w.Write((byte)plan.CreditRows.Count);
+                        for (int i = 0; i < plan.CreditRows.Count; i++)
                         {
-                            w.Write(granted[i].ItemId);
-                            w.Write(plan.Grants[i].Principal); w.Write(plan.Grants[i].Interest);
+                            w.Write(collateral[i].ItemId);
+                            w.Write(plan.CreditRows[i].Principal); w.Write(plan.CreditRows[i].Interest);
                         }
                     }
                     else if (plan.ChangesCredit) { w.Write(plan.NewPrincipal); w.Write(plan.NewInterest); }
@@ -245,7 +248,7 @@ namespace SailwindCoop.WorldServer
                     didApply = true;
                     ApplyCargoCheckout(actor, op, commit.QuoteId, plan.TreasuryId, plan.Port.Currency,
                         plan.Port.Id, plan.WalletAfter, stock, sold, granted, result, receiptBody, catalog.PriceGrid != null,
-                        plan.NewPrincipal, plan.NewInterest, plan.ChangesCredit, payoff, catalog.LiveWarehouse, plan.BatchCredit ? plan.Grants : null);
+                        plan.NewPrincipal, plan.NewInterest, plan.ChangesCredit, payoff, catalog.LiveWarehouse, plan.BatchCredit ? plan.CreditRows : null);
                     if (catalog.LiveWarehouse) markets.PublishWarehouse(projection);
                 }
 
@@ -346,13 +349,15 @@ namespace SailwindCoop.WorldServer
                 TreasuryId = treasury?.CrewId ?? Guid.Empty, WalletAtQuote = wallet[port.Currency] };
             long net = 0;
             var seen = new HashSet<uint>();
+            bool multiSale = native && catalog.Credit?.Native == true && request.Sales.Length > 1 && CanPrepareBulkCargoCredit;
+            if (multiSale) result.Releases = new List<CreditUnit>(request.Sales.Length);
             foreach (var line in request.Sales)
             {
                 loans.TryGetValue(line.ItemId, out var credit);
                 if (grid && !paidCargo.Contains(line.ItemId))
                 { detail = "Only cargo acquired in this pilot can be sold here."; return false; }
                 if (credit != null && (catalog.Credit == null || credit.Port != port.Id || credit.Currency != port.Currency ||
-                    credit.Owner != actor || result.TreasuryId != Guid.Empty || request.Buys.Length != 0 || request.Sales.Length != 1))
+                    credit.Owner != actor || result.TreasuryId != Guid.Empty || request.Buys.Length != 0 || (request.Sales.Length != 1 && !multiSale)))
                 { detail = "Only the borrower can settle this cargo credit at its originating warehouse."; return false; }
                 if (!seen.Add(line.ItemId) || !_db.Items.TryGetValue(line.ItemId, out var item) ||
                     item.ItemId == 0 || item.ItemId > int.MaxValue || line.Revision != item.ItemRevision ||
@@ -386,10 +391,12 @@ namespace SailwindCoop.WorldServer
                 { detail = "This item cannot be priced at the current stock."; return false; }
                 if (credit != null)
                 {
-                    result.Repaid = credit.Due;
+                    if ((long)result.Repaid + credit.Due > int.MaxValue) { detail = "Bulk repayment exceeds the wallet limit."; return false; }
+                    result.Repaid += credit.Due;
                     net += credit.Due;
-                    result.FinanceDetail = "Repays cargo credit of " + credit.Due + " local coins.";
+                    result.FinanceDetail = "Repays cargo credit of " + result.Repaid + " local coins.";
                 }
+                result.Releases?.Add(credit == null ? default : new CreditUnit(credit.Principal, credit.Interest));
                 state[good.Id] = next; net -= price; result.Sales.Add(item);
             }
             foreach (var line in request.Buys)
@@ -608,18 +615,28 @@ namespace SailwindCoop.WorldServer
             if (multi)
             {
                 int count = r.ReadByte();
-                if (count < 2 || count > CargoTxWire.NativeLimit || granted.Count != count || sold.Count != 0 ||
-                    !intent.Borrow || intent.Buys.Length != 1 || intent.Buys[0].Quantity != count || intent.Sales.Length != 0)
+                bool borrow = intent.Borrow;
+                if (count < 2 || count > CargoTxWire.NativeLimit ||
+                    (borrow ? granted.Count != count || sold.Count != 0 || intent.Buys.Length != 1 ||
+                        intent.Buys[0].Quantity != count || intent.Sales.Length != 0 :
+                        sold.Count != count || granted.Count != 0 || intent.Sales.Length != count || intent.Buys.Length != 0))
                     throw new InvalidDataException("Invalid bulk credit checkout.");
                 batch = new List<CreditUnit>(count);
+                var collateral = borrow ? granted : sold;
                 for (int i = 0; i < count; i++)
                 {
                     uint id = r.ReadUInt32();
                     var unit = new CreditUnit(r.ReadInt32(), r.ReadInt32());
-                    if (id != granted[i].ItemId || !unit.Valid || (long)principal + unit.Principal > int.MaxValue ||
-                        (long)interest + unit.Interest > int.MaxValue)
+                    if (id != collateral[i].ItemId || (!borrow && intent.Sales[i].ItemId != id) ||
+                        (!unit.Valid && (borrow || unit.Principal != 0 || unit.Interest != 0)))
                         throw new InvalidDataException("Invalid per-crate credit terms.");
-                    batch.Add(unit); principal += unit.Principal; interest += unit.Interest;
+                    batch.Add(unit);
+                    if (borrow)
+                    {
+                        if ((long)principal + unit.Principal > int.MaxValue || (long)interest + unit.Interest > int.MaxValue)
+                            throw new InvalidDataException("Invalid bulk credit totals.");
+                        principal += unit.Principal; interest += unit.Interest;
+                    }
                 }
             }
             else if (credit) { principal = r.ReadInt32(); interest = r.ReadInt32(); }

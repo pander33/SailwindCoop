@@ -158,7 +158,7 @@ namespace SailwindCoop.Sync
                 return "This market does not allow that order size.";
             var market = AuthoritativeCargoTradePatches.ReadSelectedMarket(ui);
             if (market == null || !(_pilotOffice.Invoke(null, new object[] { ui }) is int office) || office != 0 ||
-                Book == null || Book.IsCartSelected(ui))
+                Book == null || Book.IsCartSelected(ui) != false)
                 return "This market supports the local warehouse only, without an office or cart delivery.";
             // EO can override a port's settlement currency independently of its
             // vanilla region. Never silently settle that trade in vanilla coins.

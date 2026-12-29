@@ -13,6 +13,7 @@ namespace SailwindCoop.Net
     {
         public const int Limit = 12;
         public const int NativeLimit = 20;
+        internal const string BulkPlacementRefusal = "Bulk purchase needs verified warehouse placement for every crate. Buy one at a time.";
         public static void End(NetDataReader r)
         {
             if (r.AvailableBytes != 0) throw new FormatException("Unexpected cargo data.");

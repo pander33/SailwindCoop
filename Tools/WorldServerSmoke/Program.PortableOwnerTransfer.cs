@@ -188,6 +188,7 @@ internal static partial class Program
         Reject("\"PrefabIndex\":370", "\"PrefabIndex\":169");
         Reject("\"PrefabIndex\":370", "\"PrefabIndex\":800");
         Reject("\"GoodPrefabIndex\":10", "\"GoodPrefabIndex\":370");
+        Reject("\"requiredFeatures\":3", "\"requiredFeatures\":" + (uint)(features | DurableWorldFeatures.CargoBatchCreditV1)); // A well-formed old partial transfer cannot represent per-crate balances.
         Reject("\"requiredFeatures\":3", "\"requiredFeatures\":1024"); // Native shelf checkout requires scoped authority.
         Reject("\"requiredFeatures\":3", "\"requiredFeatures\":4096"); // First unassigned feature bit.
         Reject("\"requiredFeatures\":3", "\"requiredFeatures\":131075"); // Unknown wide bit; must not wrap to 3.

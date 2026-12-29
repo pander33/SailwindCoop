@@ -30,10 +30,10 @@ namespace SailwindCoop.Sync
             return new AuthoritativeModTradeBook(ui, count, cart, buy, sell);
         }
 
-        internal bool IsCartSelected(EconomyUI ui)
+        internal bool? IsCartSelected(EconomyUI ui)
         {
             var book = ui.GetComponent(_ui);
-            return book != null && (bool)_cart.Invoke(book, null);
+            return book == null ? (bool?)null : (bool)_cart.Invoke(book, null);
         }
 
         internal int Quantity(EconomyUI ui, bool buy)
@@ -42,7 +42,7 @@ namespace SailwindCoop.Sync
             return button == null ? 0 : (int)_quantity.Invoke(null, new object[] { button });
         }
 
-        internal static bool CanQuoteWarehouse(bool cartSelected, int quantity) =>
-            !cartSelected && quantity >= 1 && quantity <= CargoTxWire.NativeLimit;
+        internal static bool CanQuoteWarehouse(bool buy, bool? cartSelected, int quantity) =>
+            cartSelected == false && quantity >= 1 && quantity <= CargoTxWire.NativeLimit && (!buy || quantity == 1);
     }
 }
