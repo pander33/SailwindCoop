@@ -172,7 +172,15 @@ internal static partial class Program
             "a hull rubbing the quay must not end a time skip");
         Assert(Calls(Find("SleepSync", "Tick"), "SailedAsleep"),
             "the rest of the crew must still notice the bottom just after the first one up ended the sleep");
-        Assert(Calls(Find("SleepSync", "GroundingAlarm"), "WakeFromHull"), "a crew without the leader aboard must notice the bottom");
+        var scrape = Find("SleepSync", "GroundingAlarm").Body.Instructions;
+        int CallOffset(string type, string name) => scrape.Single(i =>
+            i.Operand is MethodReference m && m.Name == name && m.DeclaringType.Name == type).Offset;
+        int ready = CallOffset("HullGroundingCooldown", "Ready"), sent = CallOffset("HullGroundingCooldown", "MarkSent");
+        int wake = CallOffset("SleepSync", "WakeFromHull"), notify = CallOffset("SleepSync", "BoatAlarm");
+        Assert(CallOffset("Object", "GetInstanceID") < ready && ready < Math.Min(wake, notify) &&
+            scrape.Any(i => i.Offset > Math.Max(wake, notify) && i.Offset < sent &&
+                i.OpCode.FlowControl == FlowControl.Cond_Branch && i.Operand is Instruction target && target.Offset > sent),
+            "the live hull's cooldown must be checked before either wake and armed only after a successful wake");
         Assert(!Find("SleepPatches", "PostStrongImpact").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "lastBoat"),
             "the leader must report hits of hulls it is not aboard");
         Assert(Calls(Find("SleepPatches", "PostScrape"), "get_LeaderPhysicsRate"),

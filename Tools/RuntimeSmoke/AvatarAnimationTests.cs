@@ -75,6 +75,17 @@ namespace SailwindCoop.RuntimeSmoke
                 var b = new AvatarPoseMath.Vec3(0f, 1f, 3f);
                 assert(AvatarPoseMath.AimAngleToBody(new AvatarPoseMath.Vec3(0f, 0f, 1f), a, b, 3f, out _) < 1f,
                     "both endpoints can be outside reach while the middle touches the sphere");
+
+                using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+                var player = plugin.MainModule.Types.Single(type => type.Name == "PlayerSync");
+                var aim = player.Methods.Single(method => method.Name == "TryAimedRemote").Body.Instructions.Single(
+                    ins => ins.Operand is MethodReference call && call.Name == "AimAngleToRemote");
+                var body = player.Methods.Single(method => method.Name == "AimAngleToRemote").Body.Instructions.Single(
+                    ins => ins.Operand is MethodReference call && call.Name == "AimAngleToBody");
+                assert(aim.Previous.OpCode.Code == Mono.Cecil.Cil.Code.Ldarg_1 &&
+                    body.Previous.Previous.OpCode.Code == Mono.Cecil.Cil.Code.Ldarg_3 &&
+                    ((MethodReference)body.Operand).Parameters.Count == 5,
+                    "live player selection must forward its own maxDistance to the range-limited body test");
             });
             test("Of two players in line the nearer one is aimed at, not the one behind", () =>
             {
