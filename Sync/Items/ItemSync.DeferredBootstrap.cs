@@ -19,7 +19,7 @@ namespace SailwindCoop.Sync
         }
 
         private readonly DeferredBootstrapSpawns<DeferredBootstrapItem> _pendingDedicatedBootstrapSpawns =
-            new DeferredBootstrapSpawns<DeferredBootstrapItem>(JoinBootstrapCodec.MaxItems);
+            new DeferredBootstrapSpawns<DeferredBootstrapItem>(JoinBootstrapCodec.LegacyMaxItems);
         private float _nextBootstrapSpawnCheck;
         private bool _bootstrapOverflowPending;
 

@@ -7,6 +7,12 @@ namespace SailwindCoop.WorldServer
     {
         private void SendScopedJoinRefresh(WorldClientSession s, ScopedJoinFence applied)
         {
+            try { SendScopedJoinRefreshCore(s, applied); }
+            catch (BootstrapLimitException e) { RefuseBootstrapLimit(s, e); }
+        }
+
+        private void SendScopedJoinRefreshCore(WorldClientSession s, ScopedJoinFence applied)
+        {
             long logicNowMs = CurrentLogicMs();
             PlayerRecord joinPlayer = null;
             lock (WalTx.SyncRoot)
@@ -36,14 +42,6 @@ namespace SailwindCoop.WorldServer
                         return;
                     }
 
-                    // Send native lamp baseline before step 3a (JoinRefresh) so a baseline failure
-                    // restarts cleanly without leaving a partially sent JoinRefresh on the wire.
-                    if (NativeLampSocketRuntime && !SendNativeLampBaseline(s, refreshFence.Bubble, refreshFence.Epoch))
-                    {
-                        RequestScopedResnapshot(s, "native-lamp-refresh");
-                        return;
-                    }
-
                     // Resolve support and shore item relevance against the same detached view.
                     // Keep the live player and the fence route unchanged through LiveGranted.
                     if (!Database.Players.TryGetValue(s.PlayerId, out var player))
@@ -53,6 +51,15 @@ namespace SailwindCoop.WorldServer
                     }
                     joinPlayer = player.Clone();
                     TryFallbackToStarterPier(joinPlayer);
+
+                    // Prepare first. If this cut grew beyond the peer's limits, do not send a refresh
+                    // fence, update membership, enqueue any barriers, or grant live authority.
+                    byte[] packed = PrepareJoinBootstrap(s, Database.ServerTick, joinPlayer, out int rawBytes, out uint crc32, out var visible);
+                    if (NativeLampSocketRuntime && !SendNativeLampBaseline(s, refreshFence.Bubble, refreshFence.Epoch))
+                    {
+                        RequestScopedResnapshot(s, "native-lamp-refresh");
+                        return;
+                    }
 
                     s.CatchUpBarrierMaxSeq = seq2;
                     s.ScopedFence = refreshFence;
@@ -64,7 +71,7 @@ namespace SailwindCoop.WorldServer
                         ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinRefresh, refreshFence));
 
                     // b. Current snapshot on the bulk lane, replacing ScopedJoinItems. No journal writes.
-                    SendCommittedJoinBootstrap(s, Database.ServerTick, joinPlayer);
+                    SendPreparedJoinBootstrap(s, Database.ServerTick, packed, rawBytes, crc32, visible);
 
                     // c. Three new barriers, one per lane.
                     _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,

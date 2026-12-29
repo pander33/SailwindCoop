@@ -129,6 +129,7 @@ internal static partial class Program
         Test("Private Embedded owner reaches canonical spawn commit without scene readiness", () => TestEmbeddedOwnerSpawnCut(tempRoot));
         RunEmbeddedWorldOriginTests();
         RunEmbeddedOwnedWorldTests(tempRoot);
+        RunLargeWorldBootstrapTests(tempRoot);
         RunStorageRegressionTests(tempRoot);
         RunBackgroundCheckpointTests(tempRoot);
         Test("Dedicated server loop waits 1 ms on Windows instead of a 15 ms timer step", TestWindowsTimerPeriod);
@@ -5330,6 +5331,7 @@ internal static partial class Program
     private sealed class CapturingTransport : IWorldServerTransport, IInMemoryPaidVesselFixtureTransport
     {
         public bool AllowsPaidVesselFixture { get; set; }
+        public Action<uint, RejectReason, string> ObserveRefusal;
         public bool CaptureEnvelopePayload { get; set; }
         public struct CapturedPacket { public uint SessionId; public byte Channel; public DeliveryMethod Method; public INetMessage Msg; }
         public readonly List<CapturedPacket> Sent = new List<CapturedPacket>();
@@ -5343,7 +5345,7 @@ internal static partial class Program
         public void SendRawDirect(uint peerSessionId, byte channel, DeliveryMethod method, MsgType msgType, ArraySegment<byte> payload)
             => Sent.Add(new CapturedPacket { SessionId = peerSessionId, Channel = channel, Method = method, Msg = Protocol.ReadBody(msgType, new NetDataReader(payload.Array ?? Array.Empty<byte>(), payload.Offset, payload.Offset + payload.Count)) });
 
-        public void DisconnectPeer(uint peerSessionId, RejectReason reason, string detail) { }
+        public void DisconnectPeer(uint peerSessionId, RejectReason reason, string detail) => ObserveRefusal?.Invoke(peerSessionId, reason, detail);
     }
 
     private static void PumpTicks(WorldServerHost host, TestUdpClient c1, TestUdpClient c2, TestUdpClient c3, int ticks)

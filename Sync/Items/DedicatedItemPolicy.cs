@@ -145,7 +145,13 @@ namespace SailwindCoop.Sync
     internal sealed class DeferredBootstrapSpawns<T>
     {
         // The source format bounds distinct IDs. Allocate only for rows actually deferred.
-        internal readonly int Capacity;
+        internal int Capacity;
+        internal void SetCapacity(int capacity)
+        {
+            if (capacity <= 0) throw new System.ArgumentOutOfRangeException(nameof(capacity));
+            if (_byId.Count > capacity) Clear(); // a smaller connection must not inherit the previous larger cut
+            Capacity = capacity;
+        }
         internal DeferredBootstrapSpawns(int capacity)
         {
             if (capacity <= 0) throw new System.ArgumentOutOfRangeException(nameof(capacity));

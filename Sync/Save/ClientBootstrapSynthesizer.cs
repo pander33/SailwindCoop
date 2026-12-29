@@ -237,8 +237,9 @@ namespace SailwindCoop.Sync
 
         // Match the P2P save ceiling, while bounding wire payloads independently.
         internal const int MaxTemplateBytes = 128 * 1024 * 1024;
-        internal const int MaxPackedBytes = 128 * 1024 * 1024;
-        internal const int MaxRawBytes = 256 * 1024 * 1024;
+        private bool _largeWorldBootstrap;
+        internal const int MaxPackedBytes = JoinBootstrapCodec.MaxPackedBytes;
+        internal const int MaxRawBytes = JoinBootstrapCodec.MaxRawBytes;
         private readonly JoinChunkBuffer _templateChunks = new JoinChunkBuffer();
         private readonly JoinChunkBuffer _bootstrapChunks = new JoinChunkBuffer();
         private string _expectedTemplateSha = "";
@@ -446,6 +447,7 @@ namespace SailwindCoop.Sync
             _expectedWorldId = ack.WorldId ?? "";
             _expectedPlayerId = ack.PlayerId;
             _bootstrapSessionId = ack.SessionId;
+            _largeWorldBootstrap = ack.Mode == 1 && (ack.EffectiveModFeatures & HelloExtMsg.LargeWorldOffer) != 0;
             _bootstrapChunks.Clear();
             _templateChunks.Clear();
             _cachedTemplateBytes = null;
@@ -532,8 +534,7 @@ namespace SailwindCoop.Sync
         {
             if (msg == null || msg.SessionId != _bootstrapSessionId || !TemplateReady ||
                 BootstrapReady || _bootstrapChunks.Active ||
-                msg.TotalBytes <= 0 || msg.TotalBytes > MaxPackedBytes ||
-                msg.RawBytes < msg.TotalBytes || msg.RawBytes > MaxRawBytes ||
+                !JoinBootstrapCodec.FitsTransfer(msg.TotalBytes, msg.RawBytes) ||
                 !JoinChunkBuffer.ValidCount(msg.TotalBytes, msg.ChunkCount))
             {
                 _bootstrapChunks.Clear();
@@ -561,8 +562,7 @@ namespace SailwindCoop.Sync
         {
             if (msg == null || msg.SessionId != _bootstrapSessionId || !TemplateReady ||
                 !BootstrapReady || _refreshReceived || _bootstrapChunks.Active ||
-                msg.TotalBytes <= 0 || msg.TotalBytes > MaxPackedBytes ||
-                msg.RawBytes < msg.TotalBytes || msg.RawBytes > MaxRawBytes ||
+                !JoinBootstrapCodec.FitsTransfer(msg.TotalBytes, msg.RawBytes) ||
                 !JoinChunkBuffer.ValidCount(msg.TotalBytes, msg.ChunkCount))
             {
                 _bootstrapChunks.Clear();
@@ -627,7 +627,7 @@ namespace SailwindCoop.Sync
 
             try
             {
-                decoded = JoinBootstrapCodec.Decode(raw);
+                decoded = JoinBootstrapCodec.DecodeForPeer(raw, _largeWorldBootstrap);
             }
             catch (Exception e)
             {
@@ -719,7 +719,7 @@ namespace SailwindCoop.Sync
             JoinBootstrapData decoded;
             try
             {
-                decoded = JoinBootstrapCodec.Decode(raw);
+                decoded = JoinBootstrapCodec.DecodeForPeer(raw, _largeWorldBootstrap);
             }
             catch (Exception e)
             {
@@ -2502,6 +2502,7 @@ namespace SailwindCoop.Sync
             _expectedWorldId = "";
             _expectedPlayerId = Guid.Empty;
             _bootstrapSessionId = 0UL;
+            _largeWorldBootstrap = false;
             _bootstrapBaselineTick = 0L;
             _cachedTemplateBytes = null;
             _bootstrapRawBytes = 0;

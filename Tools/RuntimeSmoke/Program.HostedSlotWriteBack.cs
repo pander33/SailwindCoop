@@ -66,6 +66,34 @@ internal static partial class Program
                 "the world remembers what stayed behind");
         });
 
+        Case("Large-world bootstrap: actual client receives modern initial and refresh cuts; old connection rejects both", TestLargeClientBootstrap);
+        Case("Large-world bootstrap: hosted and ordinary owner export retain 65537 visible items", f =>
+        {
+            var items = (IDictionary)f.Get(f.Database, "Items");
+            // Four original items belong in this owner's export; the guest's item does not.
+            for (uint id = 10000; id < 10000 + 65533; id++)
+            {
+                object row = f.NewCore("ItemRecord");
+                f.Set(row, "ItemId", id); f.Set(row, "PrefabIndex", 8);
+                items.Add(id, row);
+            }
+            byte[] hosted = f.Build(f.View());
+            byte[] ordinary = (byte[])f.Static("SailwindCoop.Sync.WorldPackExporter", "SynthesizeSaveBytesFromDatabase",
+                new object[] { f.Database, null, f.Owner, f.Original, null });
+            foreach (var bytes in new[] { hosted, ordinary })
+            {
+                using var input = new MemoryStream(bytes, false);
+                object saved = new BinaryFormatter().Deserialize(input);
+                var ids = new HashSet<int>(((IEnumerable)f.Get(saved, "savedPrefabs")).Cast<object>().Select(p => (int)f.Get(p, "instanceId")));
+                Assert(ids.Count == 65537 && ids.Contains(701) && ids.Contains(75532) && !ids.Contains(801),
+                    "the last shore item and owner's belt are present; the guest's cargo stays out: " + ids.Count);
+            }
+            Assert(File.ReadAllBytes(f.Slot).SequenceEqual(f.Original), "export did not publish over the synthetic slot");
+            Assert(f.Stop(out string why), "actual Save and stop must stage, verify and publish the complete slot: " + why);
+            Assert(f.Backups().Length == 1 && File.ReadAllBytes(f.Backups()[0]).SequenceEqual(f.Original) && !f.Running,
+                "stop did not preserve the synthetic pre-host slot");
+        });
+
         Case("old missions of the slot do not return when the owner has none", f =>
         {
             Assert(((Array)f.Get(f.ReadSlot(), "savedMissions")).GetValue(4) != null, "fixture slot has an old mission");

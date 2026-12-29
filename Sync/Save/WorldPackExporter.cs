@@ -778,8 +778,7 @@ namespace SailwindCoop.Sync
             if (!db.Players.TryGetValue(owner, out PlayerRecord player))
                 throw new InvalidDataException("The hosted world has no record of its owner.");
             db.Crews.TryGetValue(player.CrewId, out CrewRecord crew);
-            JoinBootstrapData bootstrap = JoinBootstrapCodec.Decode(
-                db.BuildJoinBootstrapRaw(owner, db.ServerTick, fullWorldExport: true));
+            JoinBootstrapData bootstrap = db.CreateSoloExportProjection(owner);
             return ClientBootstrapSynthesizer.SynthesizeSaveBytesForExportFromDatabase(templateBytes, bootstrap,
                 currentSlot, liveOverlay, VanillaExportState.ReadModData(db), db.CurrencyRates,
                 VanillaExportState.HasImportedCurrencyRates(db), crew?.SavedMissions ?? new List<MissionEntry>(),
@@ -832,8 +831,7 @@ namespace SailwindCoop.Sync
                 ? OwnerExportView.Create(db, targetPlayerId).Database
                 : db;
 
-            byte[] bootstrapRaw = exportDb.BuildJoinBootstrapRaw(player, exportDb.ServerTick, fullWorldExport: true);
-            JoinBootstrapData bootstrap = JoinBootstrapCodec.Decode(bootstrapRaw);
+            JoinBootstrapData bootstrap = exportDb.CreateSoloExportProjection(player);
             List<MissionEntry> journal = null;
             if (bootstrap.Player != null && exportDb.Crews.TryGetValue(bootstrap.Player.CrewId, out CrewRecord crew) &&
                 crew.SavedMissions != null && crew.SavedMissions.Count > 0)

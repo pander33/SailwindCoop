@@ -200,6 +200,11 @@ namespace SailwindCoop.Net
         internal bool AdminWorkbenchV1, AdminQuarantineV1;
         private const uint AdminQuarantineProofTag=0x31515741u; // AWQ1 includes AWB1; one tail word per profile.
         private const uint AdminWorkbenchProofTag = 0x31425741u; // AWB1; echo only after a CAP1/27 challenge.
+        // A transport capability, not a mod: a challenge with this otherwise unused bit
+        // permits the final login to echo LJB1. Unmodified peers keep their original bytes.
+        internal const ulong LargeWorldOffer = 1UL << 58;
+        private const uint LargeWorldTag = 0x31424a4cu; // LJB1, negotiated JBOT item count.
+        internal bool LargeWorldBootstrap;
         private const uint ScrollPresentationTag = 0x31505357u; // WSP1; echo only after a CAP1/25 challenge.
         private bool IsWorldContentProof => (RequestedMode & (1 | ModeFlagWorldContent)) == (1 | ModeFlagWorldContent) &&
             CoreFeatures != HelloExtClientFeatures.None;
@@ -317,6 +322,7 @@ namespace SailwindCoop.Net
                 }
                 if (StampedBoatState) w.Put(BoatRouteTag);
                 if (RequestsWorldContentScrollPresentation) w.Put(ScrollPresentationTag);
+                if ((RequestedMode & 1) != 0 && LargeWorldBootstrap) w.Put(LargeWorldTag);
                 if (AdminWorkbenchV1) w.Put(AdminQuarantineV1 ? AdminQuarantineProofTag : AdminWorkbenchProofTag);
             }
         }
@@ -352,7 +358,7 @@ namespace SailwindCoop.Net
             }
             EoMarketSettings = "";
             NativeRescueGameAssembly = NativeRescueSceneDigest = NativeOnsenGameAssembly = NativeOnsenSceneDigest = "";
-            AdminQuarantineV1 = AdminWorkbenchV1 = StampedBoatState = WorldContentScrollPresentation = DeckCharts = CompleteNativeConsumption = NativeWaterReceiptV3 = false;
+            LargeWorldBootstrap = AdminQuarantineV1 = AdminWorkbenchV1 = StampedBoatState = WorldContentScrollPresentation = DeckCharts = CompleteNativeConsumption = NativeWaterReceiptV3 = false;
             NativeDomains = NativeDomainContract.None;
             NativeCaulkCatalogDigest = "";
             CoreFeatures = HelloExtClientFeatures.None;
@@ -401,6 +407,8 @@ namespace SailwindCoop.Net
                     StampedBoatState = r.GetUInt() == BoatRouteTag;
                 if (IsWorldContentProof && r.AvailableBytes >= sizeof(uint) && r.PeekUInt() == ScrollPresentationTag)
                     WorldContentScrollPresentation = r.GetUInt() == ScrollPresentationTag;
+                if ((RequestedMode & 1) != 0 && r.AvailableBytes >= sizeof(uint) && r.PeekUInt() == LargeWorldTag)
+                    LargeWorldBootstrap = r.GetUInt() == LargeWorldTag;
                 if (r.AvailableBytes == sizeof(uint) && r.PeekUInt() == AdminQuarantineProofTag)
                     AdminQuarantineV1 = AdminWorkbenchV1 = r.GetUInt() == AdminQuarantineProofTag;
                 else if (r.AvailableBytes == sizeof(uint) && r.PeekUInt() == AdminWorkbenchProofTag)
