@@ -27,8 +27,8 @@ The goal is that no mod is blocked and no mod action is refused in the Open Worl
 |---|---|
 | **Better Fishing** | Live gameplay acceptance of negotiated lure swaps and hand restoration. The released 1.7.2 adapter already swaps lures; older fitted rods with no canonical slot cannot return an unknown lure. |
 | **RadRefinements** | The old 1.10.0 knife conversion still needs an atomic exchange that preserves the source owner and native wood state. In 1.11.0 the mod removed the knife; use the game's hatchet. |
-| **Better Stoves**, **Vittles** | Drinking straight from an ordinary pot |
-| **Vittles** | Keeping all item details when several groups of players are far apart |
+| **Better Stoves**, **Vittles** | Accept ordinary-pot drinking in-game for Better Stoves 1.0.20 with and without Vittles 1.0.80; atomic serving logic and server tests are implemented. Qualify additional versions. |
+| **Vittles** | Verify in-game multi-group handover, rejoin and item interactions. The item-scoped server persistence is implemented for 1.0.80; a full World Pack carries it, but native Solo/hosted Save and stop and partial JSON cannot yet preserve it. |
 | **Player Home** | Carry deeds safely between a hosted world and the original solo slot. Full World Pack preserves the deed, wallet and floor items; solo write-back does not. Verify two-group room access and placement in-game. |
 | **Virtual Crew** | Server roster and payroll are implemented for 0.4.3; verification inside the game and qualification of other mod versions are still open. |
 | **Economy Overhaul** | Renting ships; bulk trades, carts and loans on servers with the server-owned cargo market |
