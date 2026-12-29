@@ -229,6 +229,7 @@ namespace SailwindCoop.Runtime {
    internal bool HasNativeShelfCooldown => false;
    internal bool NativeShelfIsCooling(int prefabIndex, Vector3 realPos) => throw new InvalidOperationException("The market fixture does not negotiate native shelf cooldowns");
    internal void CancelShelfPanel() {}
+   internal bool PlayerMoveHoldsBoat(ushort index) => false;
   }
   internal sealed class CargoTradeStub {
    internal int PayoffRequests;
