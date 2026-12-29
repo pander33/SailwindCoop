@@ -112,7 +112,7 @@ namespace SailwindCoop.WorldServer
         internal long NativeLampPoseAt, NativeLampPoseTick = long.MinValue;
         internal Vector3 NativeLampPose;
         internal int ScopedQueueBytes;
-        internal long ScopedLeaseBackoffUntilMs;
+        internal long ScopedLeaseBackoffUntilMs { get; set; }
         internal sealed class ScopedBoatFailure
         {
             internal ScopedLease Offer;

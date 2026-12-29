@@ -784,11 +784,6 @@ namespace SailwindCoop.WorldServer
                         if (RequiresScopedAuthorityV1)
                         {
                             if (vr == null) continue;
-                            // A boat that was live until this step still has to be frozen for its last pose.
-                            if (ongoing == null && missingScopedLease && !prevScoped.ContainsKey(boatIdx) &&
-                                _sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leaderSess) &&
-                                leaderSess.IsScopedBoatBackedOff(vr, nowMs))
-                                continue;
                             ScopedLease? continuingSource = stillRetained ? retained : null;
                             uint sourceNetId = stillRetained ? retainedHolder.NetId : 0u;
                             if (!stillRetained && prevScoped.TryGetValue(boatIdx, out var previous) &&
@@ -796,6 +791,19 @@ namespace SailwindCoop.WorldServer
                             {
                                 sourceNetId = previousHolder.NetId;
                                 if (sourceNetId == bubble.LeaderNetId) continuingSource = previous;
+                            }
+                            // A boat with a live simulator still has to be frozen for its last pose.
+                            // Otherwise, drop any stale unleased offer and respect the leader's per-boat cooldown.
+                            if (sourceNetId == 0u &&
+                                _sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leaderSess) &&
+                                leaderSess.IsScopedBoatBackedOff(vr, nowMs))
+                            {
+                                if (ongoing != null)
+                                {
+                                    Handovers.CancelBoat(boatIdx);
+                                    ForgetScopedLease(boatIdx);
+                                }
+                                continue;
                             }
 
                             ForgetScopedLease(boatIdx);

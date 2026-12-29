@@ -184,15 +184,20 @@ internal static class HandoffProductionTests
             var eject = Find("EjectMisplacedFuel");
             var rehang = Find("RehangDeckLamps");
             int restore = Index(reconcile, "ReconcileColdWakeupDeckItems");
-            foreach (string early in new[] { "PurgeStaleHolders", "TryMatchDeckFuel", "EjectMisplacedFuel", "ClearUnbackedNativeLampClaim" })
+            int refresh = Index(reconcile, "RefreshItems");
+            assert(refresh >= 0 && refresh < Index(reconcile, "PurgeStaleHolders"),
+                "RefreshItems must run before pre-reconcile fuel/lamp checks so newly unpacked items are indexed");
+            foreach (string early in new[] { "PurgeStaleHolders", "TryMatchDeckFuel", "EjectMisplacedFuel", "ClearUnbackedNativeLampClaim", "HasStaleLampHangFlags" })
                 assert(Index(reconcile, early) >= 0 && Index(reconcile, early) < restore, early + " must run before the saved poses are restored");
             assert(Index(reconcile, "RehangDeckLamps") > restore && Calls(rehang, "TryReplayVanillaLampSocket") &&
-                items.NestedTypes.SelectMany(n => n.Methods).Any(m => m.Name.Contains("<RehangDeckLamps>") && Calls(m, "RepeatsStationaryDeckRow")) && Calls(Find("FindSavedLampHook"), "MatchesDeckSupport"),
-                "a lamp may only return to a verified hook at its saved position");
+                items.NestedTypes.SelectMany(n => n.Methods).Any(m => m.Name.Contains("<RehangDeckLamps>") && Calls(m, "RepeatsStationaryDeckRow")) &&
+                Calls(Find("FindSavedLampHook"), "MatchesDeckSupport") && Calls(Find("FindSavedLampHook"), "GetComponent"),
+                "a lamp may only return to a free verified hook at its saved position");
             assert(Index(eject, "MatchesFuelSocket") >= 0 && Index(eject, "MatchesFuelSocket") < Index(eject, "Apply") &&
+                Calls(eject, "Begin") && Calls(eject, "MoveProxyToItem") &&
                 eject.Body.Instructions.Any(i => Equals(i.Operand, "enteredTrigger")) &&
                 Calls(Find("HandoverDeckReady"), "EjectMisplacedFuel") && Calls(Find("HandoverDeckReady"), "PurgeStaleHolders"),
-                "a log could be ejected from its saved socket, or slip back into the stove");
+                "a log could be ejected from its saved socket, mutate outside baseline context, or slip back into the stove");
         });
         test("HooksHangMore entries of destroyed or reused hooks release their items before a handover", () =>
             Program.WithRuntimeAssembly(asm =>
@@ -244,8 +249,10 @@ internal static class HandoffProductionTests
                 var replaced = Item(out var replacedProxy); entries.Add(replaced, Holder(hung));
                 var nailed = Item(out var nailedProxy); entries.Add(nailed, Holder(nailed, alive: false));
                 shipItem.GetField("nailed", Any).SetValue(nailed, true);
+                var destroyedItem = Fake(shipItem, alive: false); entries.Add(destroyedItem, Holder(destroyedItem, alive: true));
                 purge.Invoke(null, null);
                 assert(entries.Count == 1 && entries.Contains(hung) && Attached(hungProxy), "a real hook lost its item");
+                assert(!entries.Contains(destroyedItem), "a destroyed item stayed in HooksHangMore's holder map");
                 assert(!Attached(orphanProxy) && !Attached(replacedProxy),
                     "an item stays frozen in the air, and blocks the handover, after its hook is gone");
                 assert(Attached(nailedProxy), "purging a hook entry loosened a nailed item");

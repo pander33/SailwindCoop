@@ -77,6 +77,10 @@ internal static partial class Program
         Test("An unprepared boat leaves the leader's other transfer in progress", () => TestUnpreparedBoatKeepsPendingTransfer(tempRoot));
         Test("A refit ends the wait for an unprepared boat", () => TestRefitClearsBoatBackoff(tempRoot));
         Test("A late exact Ready reopens the boat; another transfer's Ready does not", () => TestLateReadyReopensBoat(tempRoot));
+        Test("Yielding leader immediately reclaims healthy boat if successor disconnects while broken boat waits",
+            () => TestYieldedLeaderRecoversOnSuccessorDisconnect(tempRoot));
+        Test("Three players pass an unprepared boat to the third candidate instead of bouncing back to the first",
+            () => TestThreePlayerUnpreparedBoatReachesThirdCandidate(tempRoot));
         Test("Scoped manifests distinguish an exact deck limit from an omitted tail row", () => TestScopedDeckLimit(tempRoot));
         Test("Scoped continuing transfer has a hard Final deadline and a finite fresh recovery", TestScopedFinalDeadline);
         Test("Scoped UDP handover fences controls and stale pose across reacquisition and source disconnect",
@@ -1429,5 +1433,63 @@ internal static partial class Program
         Advance(host, 250L);
         var lease = AcquireScopedLease(host, wire, 90, broken.BoatIndex);
         Assert(lease.Transfer != late.Transfer && host.CanPublishScopedVessel(leader, healthy.BoatIndex), "both boats are simulated");
+    }
+
+    private static void TestYieldedLeaderRecoversOnSuccessorDisconnect(string root)
+    {
+        var wire = new CapturingTransport();
+        using var host = StartTwoBoatWorld(root, "scoped-yield-disconnect", wire, out var cfg, out var healthy, out var broken);
+        JoinScopedWorld(host, cfg, wire, 90, healthy.RealPos, healthy);
+        AcquireScopedLease(host, wire, 90, healthy.BoatIndex);
+        JoinScopedWorld(host, cfg, wire, 91, healthy.RealPos, healthy);
+        var first = host.Sessions.ById[90];
+        var second = host.Sessions.ById[91];
+
+        ExpirePreparation(host, broken);
+        Assert(host.Clusterer.CurrentBubbles.Values.Single().LeaderNetId == second.NetId,
+            "second player takes over after first fails broken boat");
+
+        // Second disconnects right away (well inside the 30s per-boat backoff window).
+        Advance(host, 1000L);
+        host.OnPeerDisconnected(91u, "disconnect");
+        Advance(host, 250L);
+        Assert(host.Clusterer.CurrentBubbles.Values.Single().LeaderNetId == first.NetId,
+            "first player immediately leads again when successor disconnects instead of freezing the bubble for 30s");
+        Assert(first.IsScopedBoatBackedOff(broken, host.CurrentLogicMsExternal()) &&
+            !host.Handovers.HasActiveHandover(broken.BoatIndex),
+            "broken boat still respects the first player's 30s per-boat cooldown");
+        AcquireScopedLease(host, wire, 90, healthy.BoatIndex);
+        Assert(host.CanPublishScopedVessel(first, healthy.BoatIndex),
+            "healthy boat resumes immediately under the returning sole leader");
+    }
+
+    private static void TestThreePlayerUnpreparedBoatReachesThirdCandidate(string root)
+    {
+        var wire = new CapturingTransport();
+        using var host = StartTwoBoatWorld(root, "scoped-three-player-unprepared", wire, out var cfg, out var healthy, out var broken);
+        JoinScopedWorld(host, cfg, wire, 90, healthy.RealPos, healthy);
+        AcquireScopedLease(host, wire, 90, healthy.BoatIndex);
+        JoinScopedWorld(host, cfg, wire, 91, healthy.RealPos, healthy);
+        var first = host.Sessions.ById[90];
+        var second = host.Sessions.ById[91];
+
+        // First fails broken boat and yields to second.
+        ExpirePreparation(host, broken);
+        Assert(host.Clusterer.CurrentBubbles.Values.Single().LeaderNetId == second.NetId, "second takes over from first");
+        // Second also fails broken boat while only first and second are present (keeps bubble).
+        ExpirePreparation(host, broken);
+        Assert(host.Clusterer.CurrentBubbles.Values.Single().LeaderNetId == second.NetId, "second keeps bubble when first already failed");
+
+        // Wait past first's 30s cooldown, then a fresh third player joins with worse ping than first.
+        Advance(host, 31_000L);
+        JoinScopedWorld(host, cfg, wire, 92, healthy.RealPos, healthy);
+        var third = host.Sessions.ById[92];
+        third.PingMs = 150;
+        first.PingMs = 10;
+
+        // Second fails broken boat again; handoff must go to third (who never failed broken), not back to first.
+        ExpirePreparation(host, broken);
+        Assert(host.Clusterer.CurrentBubbles.Values.Single().LeaderNetId == third.NetId,
+            "third player must receive the handoff instead of bouncing back to first who already failed the hull");
     }
 }

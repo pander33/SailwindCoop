@@ -12,6 +12,7 @@ namespace SailwindCoop.WorldServer
         // A grant admits the new producer. Member item requests have to wait for its
         // first stamped sample, otherwise they can reach a still-staged Unity body.
         private readonly Dictionary<ushort, ScopedLease> _deckAwaitingPose = new Dictionary<ushort, ScopedLease>();
+        private HashSet<uint> _scopedYieldingNetIds;
         private const long ScopedLeaseBackoffMs = 30_000;
 
         private bool ScopedLeaseStillOwns(VesselRecord vessel, ActiveBubble bubble)
@@ -378,7 +379,7 @@ namespace SailwindCoop.WorldServer
         // The expired transfer cannot be granted, but its exact Ready proves the client can load this hull after all.
         private bool NoteLateScopedReady(WorldClientSession s, ScopedLease ready)
         {
-            if (!Database.TryGetVesselByBoatIndex(ready.Boat, out var vessel) ||
+            if (!Database.TryGetVesselByBoatIndex(ready.Boat, out var vessel) || vessel.IsStored ||
                 !s.TryGetScopedBoatFailure(vessel, out var failure) || !failure.Unprepared ||
                 !failure.Offer.Equals(ready)) return false;
             failure.Unprepared = false;
@@ -428,6 +429,7 @@ namespace SailwindCoop.WorldServer
                     EmitLog("Awaiting the continuing simulator's final sample for boat #" + held.BoatIndex +
                         "; keeping the hull fenced rather than using its old saved pose.");
                 }
+            HashSet<uint> yieldedLeaders = null;
             foreach (var old in expired)
             {
                 if (old.ScopedContinuingSource.HasValue)
@@ -442,10 +444,14 @@ namespace SailwindCoop.WorldServer
                     continue;
                 }
                 if (_sessionsByNetId.TryGetValue(old.NewLeaderNetId, out var candidate))
-                    NoteScopedPrepareTimeout(candidate, old, nowMs);
+                    NoteScopedPrepareTimeout(candidate, old, nowMs, ref yieldedLeaders);
             }
             if (expired.Count != 0)
-                StepClustering(nowMs, forceRun: true);
+            {
+                _scopedYieldingNetIds = yieldedLeaders;
+                try { StepClustering(nowMs, forceRun: true); }
+                finally { _scopedYieldingNetIds = null; }
+            }
             DispatchHandoverSnapshots(next);
         }
 
@@ -454,7 +460,8 @@ namespace SailwindCoop.WorldServer
         /// somebody else may still manage that boat, and only once per player. Otherwise just this boat waits:
         /// the leader keeps its other leases and transfers in progress.
         /// </summary>
-        private void NoteScopedPrepareTimeout(WorldClientSession candidate, PendingHandover old, long nowMs)
+        private void NoteScopedPrepareTimeout(WorldClientSession candidate, PendingHandover old, long nowMs,
+            ref HashSet<uint> yieldedLeaders)
         {
             if (!Database.TryGetVesselByBoatIndex(old.BoatIndex, out var vessel) || vessel.VesselId != old.VesselId)
                 return;
@@ -472,10 +479,19 @@ namespace SailwindCoop.WorldServer
             if (failure.Offer.Generation != vessel.Generation) return;
 
             if (!failure.YieldedLead && Clusterer.CurrentBubbles.TryGetValue(old.NewBubbleId, out var bubble) &&
-                bubble.LeaderNetId == candidate.NetId && HasAlternativeScopedLeader(bubble, candidate, vessel, nowMs))
+                bubble.LeaderNetId == candidate.NetId && HasAlternativeScopedLeader(bubble, candidate, vessel, nowMs, yieldedLeaders))
             {
                 failure.YieldedLead = true;
-                candidate.ScopedLeaseBackoffUntilMs = failure.RetryAtMs;
+                if (yieldedLeaders == null) yieldedLeaders = new HashSet<uint>();
+                bool alreadyYielding = !yieldedLeaders.Add(candidate.NetId);
+                if (!alreadyYielding)
+                {
+                    // Keep other members who already failed this hull from taking the handoff ahead of a fresh candidate.
+                    foreach (uint netId in bubble.MemberNetIds)
+                        if (netId != candidate.NetId && _sessionsByNetId.TryGetValue(netId, out var member) &&
+                            member.HasFailedScopedBoat(vessel))
+                            yieldedLeaders.Add(netId);
+                }
                 EmitLog("Scoped vessel preparation timed out for boat #" + old.BoatIndex +
                     "; closing that authority offer and choosing a ready leader.");
                 return;
@@ -484,10 +500,12 @@ namespace SailwindCoop.WorldServer
                 "; pausing offers for that boat while its leader keeps the other vessels.");
         }
 
-        private bool HasAlternativeScopedLeader(ActiveBubble bubble, WorldClientSession current, VesselRecord vessel, long nowMs)
+        private bool HasAlternativeScopedLeader(ActiveBubble bubble, WorldClientSession current, VesselRecord vessel,
+            long nowMs, HashSet<uint> excluded = null)
         {
             foreach (uint netId in bubble.MemberNetIds)
-                if (netId != current.NetId && _sessionsByNetId.TryGetValue(netId, out var member) &&
+                if (netId != current.NetId && (excluded == null || !excluded.Contains(netId)) &&
+                    _sessionsByNetId.TryGetValue(netId, out var member) &&
                     CanTakeOverBubble(member, nowMs) && !member.HasFailedScopedBoat(vessel))
                     return true;
             return false;
@@ -497,7 +515,8 @@ namespace SailwindCoop.WorldServer
         private bool CannotLeadBubble(WorldClientSession s, long nowMs) =>
             s.AdminBodyFlight != null || s.AdminDeckTravelBoatIndex != 0 || s.AwaitingPanelLanding ||
             (RequiresScopedAuthorityV1 && (!s.ScopedGrantSent || s.Stage != PeerJoinStage.Playing ||
-                nowMs < s.ScopedLeaseBackoffUntilMs));
+                nowMs < s.ScopedLeaseBackoffUntilMs ||
+                (_scopedYieldingNetIds != null && _scopedYieldingNetIds.Contains(s.NetId))));
 
         // The election falls back to loading, degraded or yielding players; none of them is worth a transfer.
         private bool CanTakeOverBubble(WorldClientSession s, long nowMs) =>

@@ -496,7 +496,7 @@ namespace SailwindCoop.Sync
         /// forever, and the attached flag it left would freeze the item where the hook used to be.</summary>
         internal static void PurgeStaleHolders()
         {
-            if (!SyncEnabled) return;
+            if (!SyncEnabled || _attachedItems == null || _attachedItem == null) return;
             try
             {
                 var dictionary = AttachedDictionary();
@@ -504,26 +504,29 @@ namespace SailwindCoop.Sync
                 List<DictionaryEntry> stale = null;
                 foreach (DictionaryEntry entry in dictionary)
                 {
-                    var item = (PickupableItem)entry.Key;
+                    var item = entry.Key as PickupableItem;
                     var holder = entry.Value as Component;
-                    if (holder == null || _attachedItem.GetValue(holder, null) as PickupableItem != item)
+                    if (item == null || holder == null || _attachedItem.GetValue(holder, null) as PickupableItem != item)
                         (stale ?? (stale = new List<DictionaryEntry>())).Add(entry);
                 }
                 if (stale == null) return;
                 foreach (var entry in stale)
                 {
                     dictionary.Remove(entry.Key);
-                    var proxy = (PickupableItem)entry.Key is ShipItem ship && ship != null && !ship.nailed ? ship.itemRigidbodyC : null;
-                    if (proxy != null && !proxy.inStove && proxy.GetCurrentBox() == null) proxy.attached = false;
+                    var proxy = entry.Key is ShipItem ship && ship != null && !ship.nailed ? ship.itemRigidbodyC : null;
+                    if (proxy != null && !proxy.inStove && proxy.GetCurrentBox() == null &&
+                        proxy.GetCurrentInventorySlot() == null)
+                        proxy.attached = false;
                 }
                 foreach (var entry in stale)
-                    if ((PickupableItem)entry.Key != null) ForgetHolder((PickupableItem)entry.Key, entry.Value);
+                    if (entry.Key is PickupableItem item && item != null) ForgetHolder(item, entry.Value);
             }
             catch (Exception error) { PatchGuard.Fail(Report, error); }
         }
 
         private static void ForgetHolder(PickupableItem item, object holder)
         {
+            if (item == null || _attachableType == null || _holder == null) return;
             var attachable = item.GetComponent(_attachableType);
             if (attachable != null && ReferenceEquals(_holder.GetValue(attachable, null), holder))
                 _holder.SetValue(attachable, null, null);
@@ -532,7 +535,8 @@ namespace SailwindCoop.Sync
         // A dictionary entry alone can survive a destroyed or replaced holder.
         internal static ShipItemLampHook VerifiedHook(ShipItem item)
         {
-            if (!Active || item == null) return null;
+            if (!Active || item == null || _attachedItems == null || _attachedItem == null ||
+                _attachableType == null || _holder == null) return null;
             try
             {
                 var holder = AttachedDictionary()?[item] as Component;
