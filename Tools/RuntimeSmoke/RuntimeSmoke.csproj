@@ -35,6 +35,8 @@
     <Compile Include="..\..\Sync\Save\AtomicOperationPendingJournal.cs" Link="Sync\Save\AtomicOperationPendingJournal.cs" />
     <Compile Include="..\..\Sync\Save\AtomicSaveFile.cs" Link="AtomicSaveFile.cs" />
     <Compile Include="..\..\Sync\Save\HostedSlotBackup.cs" Link="HostedSlotBackup.cs" />
+    <Compile Include="..\..\Net\Primitives\Crc32.cs" Link="Net\Primitives\Crc32.cs" />
+    <Compile Include="..\..\Sync\Save\CargoReceiptPresentation.cs" Link="CargoReceiptPresentation.cs" />
     <Compile Include="..\..\Sync\Save\CargoTradeIntent.cs" Link="CargoTradeIntent.cs" />
     <Compile Include="..\..\Sync\Save\CarrierIntent.cs" Link="CarrierIntent.cs" />
     <Compile Include="..\..\Sync\Save\TradeWorldIdentity.cs" Link="TradeWorldIdentity.cs" />
