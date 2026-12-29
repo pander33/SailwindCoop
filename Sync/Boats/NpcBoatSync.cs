@@ -102,17 +102,15 @@ namespace SailwindCoop.Sync
             public RigidbodyInterpolation PrevInterp;
             public bool Engaged;
             public Vector3 Velocity;
-            /// <summary>The leader's simulated seconds per real second behind <see cref="Velocity"/>.</summary>
-            public float MotionRate = 1f;
-            /// <summary>The leader's rate when the newest pose arrived. A silent server ends the sleep rate, not the pose's speed.</summary>
-            public float StreamRate = 1f;
+            public Vector3 PhysicalVelocity;
+            public bool HasPhysicalVelocity;
             public SlavedSail[] Sails;
             public Vector3 LastPos;
             public Quaternion LastRot;
             public bool HasLastSample;
             public float LastRecvUnscaled = float.NegativeInfinity;
             public float SilentSeconds;
-            public readonly NetTransform Net = new NetTransform { SmoothUnderruns = true };
+            public readonly VesselPoseStream Net = new VesselPoseStream();
             public PlayerPlaybackClock Playback;
             public long LatestTick = long.MinValue;
             public int Target = int.MinValue;
@@ -417,9 +415,8 @@ namespace SailwindCoop.Sync
                     var cb = Engage(boats, e.Index);
                     if (cb == null) continue;
 
-                    cb.Net.Push(msg.Tick, e.RealPos, e.Rot, e.RealVel);
+                    cb.Net.Push(msg.Tick, e.RealPos, e.Rot, e.RealVel, Runtime.CoopBehaviour.Instance?.Env?.LeaderPhysicsRate ?? 1f);
                     if (msg.Tick <= cb.LatestTick) continue;
-                    cb.StreamRate = Runtime.CoopBehaviour.Instance?.Env?.LeaderPhysicsRate ?? 1f;
                     bool keepalive = false;
                     if (cb.HasLastSample)
                     {
@@ -640,7 +637,7 @@ namespace SailwindCoop.Sync
                 foreach (var cb in _client.Values)
                 {
                     if (!cb.Engaged) continue;
-                    cb.Velocity = Vector3.zero;
+                    cb.PhysicalVelocity = cb.Velocity = Vector3.zero;
                     if (cb.Rb == null || !cb.Rb.isKinematic) continue;
                     cb.Rb.velocity = Vector3.zero;
                     cb.Rb.angularVelocity = Vector3.zero;
@@ -656,10 +653,12 @@ namespace SailwindCoop.Sync
             {
                 if (cb.Controller == null || !cb.Net.HasData) continue;
                 double renderTick = cb.Playback.AdvanceExact(serverNow, localNow, MinimumPlaybackDelay);
-                if (!cb.Net.SampleAt(renderTick, out Vector3 pos, out Quaternion rot, out Vector3 vel, usePositionRecovery: true)) continue;
+                if (!cb.Net.SampleAt(renderTick, out Vector3 pos, out Quaternion rot, out Vector3 vel,
+                    out Vector3 physicalVelocity, out _)) continue;
                 cb.Controller.transform.SetPositionAndRotation(pos, rot);
                 cb.Velocity = vel * invScale;
-                cb.MotionRate = cb.StreamRate;
+                cb.PhysicalVelocity = physicalVelocity;
+                cb.HasPhysicalVelocity = true;
                 if (cb.Rb != null && cb.Rb.isKinematic) cb.Rb.velocity = cb.Velocity;
             }
         }
@@ -702,8 +701,8 @@ namespace SailwindCoop.Sync
             {
                 cb.Rb.isKinematic = cb.PrevKinematic;
                 cb.Rb.interpolation = cb.PrevInterp;
-                if (inheritVelocity && !cb.Rb.isKinematic && cb.Velocity.sqrMagnitude > 0f)
-                    cb.Rb.velocity = cb.Velocity / cb.MotionRate;
+                if (inheritVelocity && !cb.Rb.isKinematic && cb.HasPhysicalVelocity)
+                    cb.Rb.velocity = cb.PhysicalVelocity; // a sampled rest is meaningful, unlike no sample
             }
             catch { }
         }

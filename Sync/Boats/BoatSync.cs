@@ -53,7 +53,7 @@ namespace SailwindCoop.Sync
         {
             public ushort Index;
             public Transform Boat;
-            public readonly NetTransform Net = new NetTransform { SmoothUnderruns = true };
+            public readonly VesselPoseStream Net = new VesselPoseStream();
             public readonly PlayerPlaybackClock Playback = new PlayerPlaybackClock();
             public RemotePoseReadiness RemotePose;
             public double RenderTick;
@@ -73,11 +73,9 @@ namespace SailwindCoop.Sync
             /// game reads it for the wake, foam, hull sounds and apparent wind.</summary>
             public Vector3 Velocity;
             public Vector3 AngularVelocity;
-            /// <summary>How many simulated seconds of the leader the two velocities above cover per second.
-            /// Kept with them: a body that starts simulating here must not inherit the sleep rate.</summary>
-            public float MotionRate = 1f;
-            /// <summary>The leader's rate when the newest pose arrived. A silent server ends the sleep rate, not the pose's speed.</summary>
-            public float StreamRate = 1f;
+            // Transfer in native body units, not presentation speed on the kinematic follower.
+            public Vector3 PhysicalVelocity;
+            public float AngularMotionRate = 1f;
             public Quaternion LastBodyRot;
             public bool HaveLastRot;
             public Vector3 LastRecvPos;
@@ -422,7 +420,6 @@ namespace SailwindCoop.Sync
                 cb.LastRecvPos = msg.RealPos;
                 cb.LastRecvRot = msg.Rot;
                 cb.LastRecvTick = msg.Tick;
-                cb.StreamRate = Runtime.CoopBehaviour.Instance?.Env?.LeaderPhysicsRate ?? 1f;
                 cb.HaveRecvPose = true;
 
                 if (stationaryKeepalive)
@@ -430,7 +427,7 @@ namespace SailwindCoop.Sync
                 else
                     cb.Playback.Observe(msg.Tick, serverNow, localNow);
             }
-            cb.Net.Push(msg.Tick, msg.RealPos, msg.Rot, msg.RealVel);
+            cb.Net.Push(msg.Tick, msg.RealPos, msg.Rot, msg.RealVel, Runtime.CoopBehaviour.Instance?.Env?.LeaderPhysicsRate ?? 1f);
             cb.Waves.Push(msg.Tick, BoatStateMsg.DecodeSimWaveY(msg.SimWaveYmm));
         }
 
@@ -452,7 +449,7 @@ namespace SailwindCoop.Sync
                 {
                     if (!ShouldSlaveBoat(cb.Index) || cb.Boat == null || !cb.Engaged || ShipyardSync.Suspended(cb.Index)) continue;
                     if (HoldsScopedNearBoat(cb.Index)) PinScopedNearBody(cb);
-                    cb.Velocity = Vector3.zero;
+                    cb.PhysicalVelocity = cb.Velocity = Vector3.zero;
                     cb.AngularVelocity = Vector3.zero;
                     SetMotion(cb);
                 }
@@ -522,7 +519,8 @@ namespace SailwindCoop.Sync
         /// </summary>
         private void Place(ClientBoat cb, Transform localBoat)
         {
-            if (!cb.Net.SampleAt(cb.RenderTick, out Vector3 hullPos, out Quaternion hullRot, out Vector3 vel))
+            if (!cb.Net.SampleAt(cb.RenderTick, out Vector3 hullPos, out Quaternion hullRot, out Vector3 vel,
+                out Vector3 physicalVelocity, out float sampledRate))
                 return;
 
             if (cb.Rb == null)
@@ -564,9 +562,12 @@ namespace SailwindCoop.Sync
 
             // RealVel is per second of the host's clock (real time); a body's velocity is per second of
             // local game time. The host can warp its clock during shared sleep while ours stays normal.
-            cb.Velocity = vel / Mathf.Max(Time.timeScale, 0.0001f);
+            float localScale = Mathf.Max(Time.timeScale, 0.0001f);
+            cb.Velocity = vel / localScale;
+            cb.PhysicalVelocity = physicalVelocity;
             cb.AngularVelocity = AngularVelocity(cb, bodyRot);
-            cb.MotionRate = cb.StreamRate;
+            // AngularVelocity is measured per *local* scaled second from the displayed rotation.
+            cb.AngularMotionRate = sampledRate / localScale;
             SetMotion(cb);
         }
 
@@ -618,7 +619,7 @@ namespace SailwindCoop.Sync
                 if (!cb.Engaged || !ShouldSlaveBoat(cb.Index) || cb.Boat == null || ShipyardSync.Suspended(cb.Index)) continue;
                 if (paused)
                 {
-                    cb.Velocity = Vector3.zero;
+                    cb.PhysicalVelocity = cb.Velocity = Vector3.zero;
                     cb.AngularVelocity = Vector3.zero;
                 }
                 SetMotion(cb);
@@ -821,7 +822,7 @@ namespace SailwindCoop.Sync
             cb.Rb = FindBody(boat);
             cb.OwnsBody = false;
             cb.HaveLastRot = false;
-            cb.Velocity = cb.AngularVelocity = Vector3.zero;
+            cb.PhysicalVelocity = cb.Velocity = cb.AngularVelocity = Vector3.zero;
             TryClaimBody(cb);
             cb.Engaged = true;
 
@@ -1020,7 +1021,7 @@ namespace SailwindCoop.Sync
                 {
                     SnapDetachedAnchorIfStretched(cb.Boat, cb.Rb.transform);
                     VesselBodyHoldTable.Instance.ReleaseToNative(cb.Rb, applyVelocity: true,
-                        cb.Velocity / cb.MotionRate, cb.AngularVelocity / cb.MotionRate);
+                        cb.PhysicalVelocity, cb.AngularVelocity / cb.AngularMotionRate);
                 }
                 cb.Engaged = false;
             }
@@ -1237,8 +1238,8 @@ namespace SailwindCoop.Sync
             if (rb != null && rb.isKinematic && _clientBoats.TryGetValue(boatIndex, out ClientBoat engagedCb) &&
                 engagedCb.Engaged && engagedCb.Rb == rb)
             {
-                linVel = engagedCb.Velocity / engagedCb.MotionRate;
-                angVel = engagedCb.AngularVelocity / engagedCb.MotionRate;
+                linVel = engagedCb.PhysicalVelocity;
+                angVel = engagedCb.AngularVelocity / engagedCb.AngularMotionRate;
             }
             else
             {
@@ -1292,10 +1293,9 @@ namespace SailwindCoop.Sync
             cb.Waves.Clear();
             cb.RemotePose = default;
             cb.HaveLastRot = false;
-            cb.Velocity = linVel;
+            cb.PhysicalVelocity = cb.Velocity = linVel;
             cb.AngularVelocity = angVel;
-            cb.MotionRate = 1f;
-            cb.StreamRate = Mathf.Max(1f, Time.timeScale);
+            cb.AngularMotionRate = 1f;
             TryClaimBody(cb);
             cb.Engaged = true;
             if (scoped) PinScopedNearBody(cb);
@@ -1310,7 +1310,7 @@ namespace SailwindCoop.Sync
                 Vector3 hullRealVel = linVel * Mathf.Max(0f, Time.timeScale);
                 cb.Net.Clear();
                 cb.Playback.Reset();
-                cb.Net.Push(seedTick, hullRealPos, hullRot, hullRealVel);
+                cb.Net.Push(seedTick, hullRealPos, hullRot, hullRealVel, Time.timeScale);
                 cb.Waves.Push(seedTick, 0f);
                 cb.Playback.Observe(seedTick, serverNow, localNow);
                 cb.LastRecvPos = hullRealPos;
@@ -1354,7 +1354,7 @@ namespace SailwindCoop.Sync
             // kinematic representation to the staged baseline until Grant.
             cb.Net.Clear();
             cb.Playback.Reset();
-            cb.Velocity = Vector3.zero;
+            cb.PhysicalVelocity = cb.Velocity = Vector3.zero;
             cb.AngularVelocity = Vector3.zero;
             cb.LastRecvPos = CoordSpace.LocalToReal(hull.position);
             cb.LastRecvRot = hull.rotation;
@@ -1545,7 +1545,7 @@ namespace SailwindCoop.Sync
                 cb.Waves.Clear();
                 cb.VisualYOffset = 0f;
                 cb.LogicalY = localPos.y;
-                cb.Velocity = Vector3.zero;
+                cb.PhysicalVelocity = cb.Velocity = Vector3.zero;
                 cb.AngularVelocity = Vector3.zero;
                 cb.LastRecvPos = realPos;
                 cb.LastRecvRot = rot;

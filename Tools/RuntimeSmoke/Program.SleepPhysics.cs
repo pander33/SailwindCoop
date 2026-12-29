@@ -11,6 +11,9 @@ internal static partial class Program
     {
         Test("Only a sleeping crew's bubble leader speeds physics up, and only at the sea rate", TestSleepPhysicsScale);
         Test("Sun rate times the physics rate always equals the server clock rate", TestSleepSunRate);
+        Test("Vessel sleep-rate: release uses the two physical snapshot velocities, in both transition directions", TestVesselSleepRateSamples);
+        Test("Vessel sleep-rate: late packets, rest, reset and the buffer window keep their units", TestVesselSleepRateOrder);
+        Test("Vessel sleep-rate: player and NPC takeover consume the same rendered physical sample", VerifyVesselRateWiring);
         Test("Sleep physics is wired before pause, released on teardown and never sets native sleep flags", VerifySleepPhysicsWiring);
         Test("Groundings and strong impacts wake a sleeping crew", VerifySleepHullAlarms);
         Test("Grounding on one hull does not silence another hull after boarding it", () =>
@@ -141,7 +144,7 @@ internal static partial class Program
                 i.Operand is FieldReference f && f.Name == "_rateRealStamp" && i.Previous.OpCode == OpCodes.Ldc_R4),
                 "a new leader must not report a rate measured since the game started");
         foreach (string member in new[] { "BoatSync.RestoreClientBoat", "BoatSync.TryGetSimulatedBodyPose", "NpcBoatSync.ReleaseSlavedBoat" })
-            Assert(Find(member.Split('.')[0], member.Split('.')[1]).Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "MotionRate"),
+            Assert(Find(member.Split('.')[0], member.Split('.')[1]).Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "PhysicalVelocity"),
                 member + " would release a hull at four times its speed");
 
         // With these flags the game freezes other players' boats and lets its own WakeUp take the clock.
