@@ -20,6 +20,7 @@ namespace SailwindCoop.WorldServer
     public sealed partial class EconomyEngine
     {
         internal Action<WorldDatabase> FenceModOperations;
+        internal Action<WorldDatabase> FencePlayerHomeDeeds;
         internal struct ModWorldUpdatedHolder
         {
             internal uint ItemId;
@@ -112,6 +113,7 @@ namespace SailwindCoop.WorldServer
                 // A refusal by the selected rule is terminal too. Record it only after confirming
                 // the same session, recipe and inputs. A status query must never re-run the rule.
                 recordable=true;
+                if (mod == PlayerHomeDeed.Mod && PlayerHomeDeeds.Check(_db, actor, schema, request) is string deedError) return Deny(deedError);
                 if (!authorized) return Deny("The world rule does not authorize these terms.");
                 foreach(var src in request.Consumed.Concat(request.Updated))
                 {
@@ -233,8 +235,14 @@ namespace SailwindCoop.WorldServer
                     return FinishRefusal(Deny("World state changed while preparing this operation.",OperationReceiptStatus.Conflict));
                 var result=new Wire.Reply {Id=request.Id, Status=OperationReceiptStatus.Applied, Durable=true,Intent=(byte[])f.Hash.Clone(),Created=f.Created};
                 var facts=EncodeModWorldFacts(f);
-                if((_db.RequiredDurableFeatures & DurableWorldFeatures.ModWorldOperationsV1)==0) FenceModOperations(_db);
-                if(!_wal.CanWriteDurableFeature(DurableWorldFeatures.ModWorldOperationsV1)) return Deny("World storage cannot commit this operation.");
+                var required=f.Mod==PlayerHomeDeed.Mod ? PlayerHomeDeeds.Features : DurableWorldFeatures.ModWorldOperationsV1;
+                if((_db.RequiredDurableFeatures & required)!=required)
+                {
+                    var fence=f.Mod==PlayerHomeDeed.Mod ? FencePlayerHomeDeeds : FenceModOperations;
+                    if(fence==null) return Deny("World storage cannot commit this operation.");
+                    fence(_db);
+                }
+                if(!_wal.CanWriteDurableFeature(required)) return Deny("World storage cannot commit this operation.");
                 var effects=new ModWorldChange();
                 foreach(var x in request.Consumed)
                     if(_db.Items.TryGetValue(x.Id,out var pre) && pre.Placement==ItemPlacementKind.PlayerHand && pre.HolderPlayerId!=Guid.Empty)
@@ -313,7 +321,7 @@ namespace SailwindCoop.WorldServer
                         (long)f.WalletAfter+q.ChargeAmount>int.MaxValue) throw new InvalidDataException("Mod operation wallet preimage differs.");
                 }
                 else if(f.WalletAfter!=0 || f.WalletCrew!=Guid.Empty) throw new InvalidDataException("Unexpected wallet facts.");
-                _db.Sidecars[DurableWorldLayout.FeatureSidecar]=DurableWorldLayout.Encode(_db.RequiredDurableFeatures|DurableWorldFeatures.ModWorldOperationsV1);
+                _db.Sidecars[DurableWorldLayout.FeatureSidecar]=DurableWorldLayout.Encode(_db.RequiredDurableFeatures|WalJournal.RequiredFeatureFor(r));
                 ApplyModWorldFacts(r.PlayerId,r.UtcMs,f,applyState,null,true);
             }
         }

@@ -12,6 +12,13 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class ServerModCompatCoordinator
     {
+        private bool HasPlayerHomeReader(Guid playerId)
+        {
+            lock (_modApiLock)
+                return _activeSessionApis.TryGetValue(playerId, out var mods) && Array.Exists(mods,
+                    x => x.ModId == PlayerHomeDeed.Mod && x.SchemaVersion == PlayerHomeDeed.Schema && (x.Flags & PlayerHomeDeed.Flag) != 0);
+        }
+
         public IReadOnlyList<ModCompatBaselineItem> BuildBaselineMessages(ModFeatures peerFeatures = ~ModFeatures.None, uint bubbleId = 0u)
             => BuildBaselineMessages(peerFeatures, Guid.Empty, bubbleId);
 
@@ -119,7 +126,7 @@ namespace SailwindCoop.WorldServer
                 AddBaseline(list, new SailDamageMsg { ReplaceAll = true, Entries = entries });
             }
 
-            if ((peerFeatures & ModFeatures.PlayerHome) != 0 && (_hasPlayerHomeBaseline || _playerHomes.Count > 0))
+            if ((peerFeatures & ModFeatures.PlayerHome) != 0 && _hasPlayerHomeBaseline && HasPlayerHomeReader(playerId))
             {
                 var ids = new string[Math.Min(_playerHomes.Count, PlayerHomeStateMsg.MaxIds)];
                 int idx = 0;

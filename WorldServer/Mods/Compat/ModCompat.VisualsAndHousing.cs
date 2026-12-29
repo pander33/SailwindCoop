@@ -250,46 +250,6 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        private bool HandlePlayerHome(PlayerHomeStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
-        {
-            if ((sender.ModFeatures & ModFeatures.PlayerHome) == 0 || msg.OwnedIds == null || msg.OwnedIds.Length > PlayerHomeStateMsg.MaxIds)
-                return false;
-            if (msg.ReplaceAll && !sender.IsBubbleLeader)
-                return false;
-
-            if (msg.ReplaceAll)
-            {
-                if (_hasPlayerHomeBaseline && _playerHomes.Count > 0) return false;
-                _playerHomes.Clear();
-                _hasPlayerHomeBaseline = true;
-            }
-
-            var added = new List<string>(msg.OwnedIds.Length);
-            for (int i = 0; i < msg.OwnedIds.Length; i++)
-            {
-                string id = msg.OwnedIds[i];
-                if (string.IsNullOrWhiteSpace(id) || id.Length > 128) continue;
-                if (_playerHomes.Count < PlayerHomeStateMsg.MaxIds && _playerHomes.Add(id))
-                    added.Add(id);
-            }
-
-            if (msg.ReplaceAll || added.Count > 0)
-            {
-                _hasPlayerHomeBaseline = true;
-                SavePlayerHomes();
-            }
-
-            if (msg.ReplaceAll)
-                Broadcast(transport, peers, sender.NetId, ModFeatures.PlayerHome, msg);
-            else if (added.Count > 0)
-                Broadcast(transport, peers, sender.NetId, ModFeatures.PlayerHome, new PlayerHomeStateMsg
-                {
-                    ReplaceAll = false,
-                    OwnedIds = added.ToArray(),
-                });
-            return true;
-        }
-
         private bool HandleTarp(TarpStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
         {
             if ((sender.ModFeatures & ModFeatures.TentandPlank) == 0 || msg.Payload == null)
@@ -585,23 +545,12 @@ namespace SailwindCoop.WorldServer
             if (_sailDamage.Count > 0) _hasSailDamageBaseline = true;
         });
 
-        private void SavePlayerHomes() => WriteSidecar(SidecarPlayerHome, w =>
+        private void LoadPlayerHomes()
         {
-            w.Write(_hasPlayerHomeBaseline);
-            w.Write(_playerHomes.Count);
-            foreach (string id in _playerHomes) w.Write(id);
-        });
-
-        private void LoadPlayerHomes() => ReadSidecar(SidecarPlayerHome, r =>
-        {
-            _hasPlayerHomeBaseline = r.ReadBoolean();
-            int count = ReadBoundedCount(r, PlayerHomeStateMsg.MaxIds);
-            for (int i = 0; i < count; i++)
-            {
-                string id = r.ReadString();
-                if (!string.IsNullOrEmpty(id)) _playerHomes.Add(id);
-            }
-        });
+            _hasPlayerHomeBaseline = PlayerHomeDeeds.ReadLegacy(_db, out var ids);
+            _playerHomes.Clear();
+            if (_hasPlayerHomeBaseline) _playerHomes.UnionWith(ids);
+        }
 
         private void SaveAlarmClocks() => WriteSidecar(SidecarAlarmClock, w =>
         {

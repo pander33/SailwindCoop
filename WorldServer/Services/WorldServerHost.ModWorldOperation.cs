@@ -12,7 +12,7 @@ namespace SailwindCoop.WorldServer
         {
             if (session?.Stage != PeerJoinStage.Playing || q==null || q.Attempt==Guid.Empty) return;
             var elected=Array.Find(session.EffectiveModApis,m=>m!=null && m.ModId==mod && (m.NegotiatedFlags&Wire.NegotiatedFlag)!=0);
-            if(elected==null) return;
+            if(elected==null || mod == PlayerHomeDeed.Mod && (elected.NegotiatedFlags & PlayerHomeDeed.Flag) == 0) return;
             Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId,out var bubble);
             bool Active() => session.Stage==PeerJoinStage.Playing && _sessionsById.TryGetValue(session.SessionId,out var live) &&
                 ReferenceEquals(live,session) && Array.Exists(session.ModApis,m=>m!=null && m.ModId==mod) &&

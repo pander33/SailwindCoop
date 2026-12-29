@@ -12,24 +12,14 @@ using UnityEngine;
 
 namespace SailwindCoop.Sync
 {
-    /// <summary>
-    /// PlayerHome (com.yourname.playerhome) stores owned homes/taverns and warehouse item blobs in a
-    /// sidecar file via SailwindModdingHelper.ModSave (slotN/com.yourname.playerhome.save).
-    /// In co-op:
-    /// - Host owns the sidecar file and item capture/restore (restored ShipItems replicate via ItemSync).
-    /// - Guests suppress local ModSave load/save and local item capture/restore so stale slot5 data
-    ///   never destroys unclaimed taverns or spawns duplicate unsynced items.
-    /// - Ownership (baseline + live HomeBuyButton claims) syncs via PlayerHomeStateMsg.
-    /// </summary>
-    public static class PlayerHomeCompat
+    /// <summary>Player Home adapter: the WorldServer owns deeds; warehouse items remain ordinary world items.</summary>
+    public static partial class PlayerHomeCompat
     {
         public const string Guid = "com.yourname.playerhome";
         private const string AssemblyName = "PlayerHome";
 
         private static bool ClientActive => SyncEnabled && SessionGateway.IsGuestWorld();
-        private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState() &&
-            SessionGateway.HasRemoteModFeature(ModFeatures.PlayerHome);
-        private static bool CanSend => Active && SessionGateway.IsGameplayConnected();
+
 
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get => _syncEnabled && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _syncEnabled = value; }
@@ -56,12 +46,6 @@ namespace SailwindCoop.Sync
         private static MethodInfo _mOnGameSave;
         private static MethodInfo _mModSaveLoad;
         private static MethodInfo _mModSaveSave;
-
-        private static readonly HashSet<string> _targetOwnedIds = new HashSet<string>(StringComparer.Ordinal);
-        private static bool _hasBaseline;
-        private static bool _pendingApply;
-        private static bool _applying;
-        private static float _nextRetryAt;
 
         public static void Init()
         {
@@ -126,8 +110,14 @@ namespace SailwindCoop.Sync
                     });
                 }
 
+                _price = AccessTools.Field(defType, "price");
+                _tavern = AccessTools.Field(homeType, "tavern");
                 _syncEnabled = _fInstance != null && _fHomes != null && _fSave != null && _fOwnedIds != null &&
-                              _fHomeDef != null && _fHomeOwned != null && _fDefId != null && _mTryBuy != null;
+                    _fHomeDef != null && _fHomeOwned != null && _fDefId != null && _mTryBuy != null &&
+                    _mDisableTavernBusiness != null && _mRestoreItemsFor != null && _mCaptureItemsFor != null &&
+                    _mModSaveLoad != null && _mModSaveSave != null && _mOnGameSave != null &&
+                    _price?.FieldType == typeof(int) && _tavern?.FieldType == typeof(Tavern);
+                if (_syncEnabled) RegisterDeeds();
                 if (_syncEnabled)
                     Plugin.Logger.LogInfo("[PlayerHomeCompat] PlayerHome detected; ownership sync enabled.");
                 else
@@ -145,9 +135,9 @@ namespace SailwindCoop.Sync
             if (!_syncEnabled) return;
             try
             {
-                harmony.Patch(_mTryBuy,
-                    prefix: new HarmonyMethod(typeof(PlayerHomeCompat), nameof(PreTryBuy)),
-                    postfix: new HarmonyMethod(typeof(PlayerHomeCompat), nameof(PostTryBuy)));
+                harmony.Patch(_mTryBuy, prefix: new HarmonyMethod(typeof(PlayerHomeCompat), nameof(PreTryBuy)));
+                harmony.Patch(_mDisableTavernBusiness, prefix: new HarmonyMethod(typeof(PlayerHomeCompat), nameof(PreDisableTavernBusiness)));
+                harmony.Patch(AccessTools.Method(typeof(Tavern), "ClickSleepButton"), prefix: new HarmonyMethod(typeof(PlayerHomeCompat), nameof(PreTavernRest)));
                 if (_mRestoreItemsFor != null)
                     harmony.Patch(_mRestoreItemsFor,
                         prefix: new HarmonyMethod(typeof(PlayerHomeCompat), nameof(PreGuestZeroInt)));
@@ -172,15 +162,6 @@ namespace SailwindCoop.Sync
                 _syncEnabled = false;
                 Plugin.Logger.LogWarning("[PlayerHomeCompat] Patching threw: " + e.Message);
             }
-        }
-
-        public static void Reset()
-        {
-            _targetOwnedIds.Clear();
-            _hasBaseline = false;
-            _pendingApply = false;
-            _applying = false;
-            _nextRetryAt = 0f;
         }
 
         private static bool PreModSaveLoad(PluginInfo __0, ref object __1, ref bool __result)
@@ -219,141 +200,6 @@ namespace SailwindCoop.Sync
         }
 
         private static bool PreGuestSkip() => !ClientActive;
-
-        private static void PreTryBuy(object __0, out bool __state)
-        {
-            __state = false;
-            try
-            {
-                if (__0 != null && _fHomeOwned != null)
-                    __state = (bool)_fHomeOwned.GetValue(__0);
-            }
-            catch { __state = false; }
-        }
-
-        private static void PostTryBuy(object __0, bool __state)
-        {
-            try
-            {
-                if (_applying || !CanSend || __0 == null || __state) return;
-                if (!(bool)_fHomeOwned.GetValue(__0)) return;
-                string id = IdOf(__0);
-                if (string.IsNullOrEmpty(id)) return;
-                _targetOwnedIds.Add(id);
-                SessionGateway.SendMod(new PlayerHomeStateMsg
-                {
-                    ReplaceAll = false,
-                    OwnedIds = new[] { id },
-                }, ModFeatures.PlayerHome, DeliveryMethod.ReliableOrdered);
-            }
-            catch (Exception e)
-            {
-                Plugin.Logger.LogWarning("[PlayerHomeCompat] PostTryBuy: " + e.Message);
-            }
-        }
-
-        public static void OnRemote(PlayerHomeStateMsg msg, NetPeer fromPeer)
-        {
-            if (!Active || msg == null) return;
-            try
-            {
-                if (msg.ReplaceAll)
-                {
-                    _targetOwnedIds.Clear();
-                    _hasBaseline = true;
-                }
-                if (msg.OwnedIds != null)
-                {
-                    for (int i = 0; i < msg.OwnedIds.Length; i++)
-                        if (!string.IsNullOrEmpty(msg.OwnedIds[i])) _targetOwnedIds.Add(msg.OwnedIds[i]);
-                }
-                _pendingApply = true;
-                TryApplyTargets();
-            }
-            catch (Exception e)
-            {
-                Plugin.Logger.LogWarning("[PlayerHomeCompat] OnRemote: " + e.Message);
-            }
-        }
-
-        public static void Tick()
-        {
-            if (!Active || !_pendingApply) return;
-            if (Time.unscaledTime < _nextRetryAt) return;
-            _nextRetryAt = Time.unscaledTime + 0.5f;
-            TryApplyTargets();
-        }
-
-        private static void TryApplyTargets()
-        {
-            try
-            {
-                var plugin = _fInstance.GetValue(null);
-                if (plugin == null) return;
-                if (_fWorldReady != null && !(bool)_fWorldReady.GetValue(plugin)) return;
-
-                var save = _fSave.GetValue(plugin);
-                var ownedList = save != null ? _fOwnedIds.GetValue(save) as List<string> : null;
-                if (ownedList != null && _hasBaseline)
-                {
-                    ownedList.Clear();
-                    foreach (string id in _targetOwnedIds) ownedList.Add(id);
-                }
-
-                foreach (string id in _targetOwnedIds)
-                    ApplyClaimLocally(id);
-
-                _pendingApply = false;
-            }
-            catch (Exception e)
-            {
-                Plugin.Logger.LogWarning("[PlayerHomeCompat] TryApplyTargets: " + e.Message);
-            }
-        }
-
-        private static bool ApplyClaimLocally(string id)
-        {
-            var plugin = _fInstance.GetValue(null);
-            if (plugin == null || string.IsNullOrEmpty(id)) return false;
-
-            bool changed = false;
-            var save = _fSave.GetValue(plugin);
-            var ownedList = save != null ? _fOwnedIds.GetValue(save) as List<string> : null;
-            if (ownedList != null && !ownedList.Contains(id))
-            {
-                ownedList.Add(id);
-                changed = true;
-            }
-
-            var homes = _fHomes.GetValue(plugin) as IList;
-            if (homes == null) return changed;
-
-            _applying = true;
-            try
-            {
-                for (int i = 0; i < homes.Count; i++)
-                {
-                    var home = homes[i];
-                    if (home == null || !string.Equals(IdOf(home), id, StringComparison.Ordinal)) continue;
-                    bool already = (bool)_fHomeOwned.GetValue(home);
-                    if (already) continue;
-
-                    _fHomeOwned.SetValue(home, true);
-                    changed = true;
-                    if (_fHomeIsClaimedTavern != null && (bool)_fHomeIsClaimedTavern.GetValue(home) &&
-                        _mDisableTavernBusiness != null)
-                        _mDisableTavernBusiness.Invoke(plugin, new[] { home });
-
-                    var buyBtn = _fHomeBuyButton?.GetValue(home) as Component;
-                    if (buyBtn != null) buyBtn.gameObject.SetActive(false);
-
-                    var restBtn = _fHomeRestButton?.GetValue(home) as GoPointerButton;
-                    if (restBtn != null) restBtn.unclickable = false;
-                }
-            }
-            finally { _applying = false; }
-            return changed;
-        }
 
         private static string IdOf(object home)
         {

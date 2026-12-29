@@ -769,6 +769,12 @@ namespace SailwindCoop.WorldServer
                 return false;
             }
 
+            // The paid deed namespace has one writer: the coupled wallet + state transaction.
+            if (msg.ModId == PlayerHomeDeed.Mod)
+            {
+                receipt = MakeReceipt(msg.ClientRequestGuid, OperationReceiptStatus.Rejected, "Home deeds require a purchase or adoption.");
+                return false;
+            }
             for (int i = 0; i < msg.Ops.Length; i++)
             {
                 ModStateWriteOp checkOp = msg.Ops[i];
