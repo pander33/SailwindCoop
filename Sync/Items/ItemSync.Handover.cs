@@ -259,7 +259,7 @@ namespace SailwindCoop.Sync
                 // Capture before the reconciler can overwrite either endpoint's revision.
                 if (TryMatchDeckFuel(entry, index, boat, row, rows, out var proof, requireRevision: false))
                     fuelProofs.Add(row.ItemId, proof);
-                else if (!EjectMisplacedFuel(entry, body, row, rows))
+                else if (!EjectMisplacedFuel(entry, index, boat, body, row, rows, FindFuelPose(poses, row.ItemId)))
                     return DeckBlocked(out reason, "unverified fuel/stove binding", row.ItemId);
             }
             foreach (var row in deck)
@@ -326,15 +326,9 @@ namespace SailwindCoop.Sync
                 if (_tombstones.Contains(id) || ConfirmedHandoverRevision(id) > pose.ItemRevision) continue;
                 if (!_byInstanceId.TryGetValue(id, out var entry) || entry?.Item == null)
                     return DeckBlocked(out reason, "missing replica", pose.ItemId);
-                if (reconciled.Fuel.TryGetValue(pose.ItemId, out var proof))
-                {
-                    // The DB fallback may repeat the original stationary row, but it must
-                    // never promote the already proven native child into a loose body.
-                    if (!pose.RepeatsStationaryDeckRow(proof.FuelRow))
-                        return DeckBlocked(out reason, "conflicting fuel pose", pose.ItemId);
-                    continue;
-                }
-                if (CanApplyDeckPose(entry, pose)) continue;
+                bool seated = reconciled.Fuel.TryGetValue(pose.ItemId, out var proof);
+                if (seated && pose.RepeatsStationaryDeckRow(proof.FuelRow)) continue;
+                if (!seated && CanApplyDeckPose(entry, pose)) continue;
                 if (!reconciled.Rows.TryGetValue(pose.ItemId, out var row))
                     return DeckBlocked(out reason, "non-loose item conflicts with overlay", pose.ItemId);
                 bool stationary = pose.RepeatsStationaryDeckRow(row);
@@ -344,10 +338,16 @@ namespace SailwindCoop.Sync
                 {
                     if (stationary && TryMatchDeckFuel(entry, reconciled.BoatIndex, boat, row, reconciled.Rows, out proof))
                         reconciled.Fuel.Add(row.ItemId, proof);
-                    else if (!EjectMisplacedFuel(entry, body, row, reconciled.Rows) || !CanApplyDeckPose(entry, pose))
-                        return DeckBlocked(out reason, "late fuel binding unverified", pose.ItemId);
+                    else
+                    {
+                        if (!EjectMisplacedFuel(entry, reconciled.BoatIndex, boat, body, row, reconciled.Rows, pose))
+                            return DeckBlocked(out reason, seated ? "conflicting fuel pose" : "late fuel binding unverified", pose.ItemId);
+                        reconciled.Fuel.Remove(row.ItemId); // A not-yet-started proxy can still require another retry.
+                        if (!CanApplyDeckPose(entry, pose)) return DeckBlocked(out reason, "loose fuel proxy not ready", pose.ItemId);
+                    }
                     continue;
                 }
+                if (seated) return DeckBlocked(out reason, "conflicting fuel pose", pose.ItemId);
                 // A cook slot takes a pot that touches it in the same way.
                 if (ReleaseMisplacedAttachment(entry, body, row, pose) && CanApplyDeckPose(entry, pose)) continue;
                 if (!stationary) return DeckBlocked(out reason, "non-loose item conflicts with overlay", pose.ItemId);
@@ -453,11 +453,34 @@ namespace SailwindCoop.Sync
         private static Vector3 SavedFuelSocket(ItemManifestDto fuel, ItemManifestDto stove) =>
             Quaternion.Inverse(WorldPortCatalog.NormalizeOrIdentity(stove.LocalRot)) * (fuel.LocalPos - stove.LocalPos);
 
-        /// <summary>StoveFuel inserts any log that touches the stove, also one that only passed it while loading.
-        /// If the saved position is not in that stove, takes the log out so that it is restored as a loose item.
-        /// Returns false when the binding may be real or cannot be undone.</summary>
-        private bool EjectMisplacedFuel(ItemEntry entry, Transform body, ItemManifestDto row,
-            Dictionary<uint, ItemManifestDto> rows)
+        private static DeckItemPoseDto FindFuelPose(DeckItemPoseDto[] poses, uint id)
+        {
+            if (poses != null)
+                foreach (var pose in poses)
+                    if (pose != null && pose.ItemId == id) return pose;
+            return null;
+        }
+
+        // Database fallbacks never carry velocity. A matching, displaced, moving Final therefore came
+        // from the previous simulator's loose-body capture, not from inference about a nearby stove.
+        private bool ShowsMovingFuel(ItemEntry entry, ushort index, Transform boat, ShipItemStove stove,
+            ItemManifestDto row, Dictionary<uint, ItemManifestDto> rows, DeckItemPoseDto pose)
+        {
+            if (pose == null || row.ItemRevision == 0 || row.Nailed || entry.Item.nailed ||
+                pose.ItemId != row.ItemId || pose.PrefabIndex != row.PrefabIndex || pose.ItemRevision != row.ItemRevision ||
+                DedicatedItemPolicy.DeckPositionMatches((pose.LocalPos - row.LocalPos).sqrMagnitude) ||
+                !LeaderPromotionPhysicsPolicy.HasHandoverVelocity(pose.LinearVel.sqrMagnitude, pose.AngularVel.sqrMagnitude) ||
+                entry.AppliedRemoteState?.Revision > row.ItemRevision || entry.LastSemantic?.Revision > row.ItemRevision ||
+                !MatchesDeckReplica(entry, row, requireRevision: false) ||
+                !MatchesDeckSupport(stove, boat, rows, out _, out var stoveRow, requireRevision: false)) return false;
+            var ledger = Runtime.CoopBehaviour.Instance?.Dedicated?.ItemLedger;
+            return !LedgerContradictsDeck(ledger, index, row) && !LedgerContradictsDeck(ledger, index, stoveRow);
+        }
+
+        /// <summary>Undo native self-insertion on load when the saved row is outside the socket, or
+        /// when an exact moving Final disproves an otherwise plausible saved socket.</summary>
+        private bool EjectMisplacedFuel(ItemEntry entry, ushort index, Transform boat, Transform body, ItemManifestDto row,
+            Dictionary<uint, ItemManifestDto> rows, DeckItemPoseDto pose)
         {
             var item = entry.Item;
             if (entry.PrefabIndex != row.PrefabIndex || item.held != null || LocalHand(item) ||
@@ -466,8 +489,14 @@ namespace SailwindCoop.Sync
             Vector3 saved = rows.TryGetValue((uint)Math.Max(0, InstanceIdOf(stove)), out var stoveRow)
                 ? SavedFuelSocket(row, stoveRow)
                 : stove.transform.InverseTransformPoint(body.TransformPoint(row.LocalPos));
-            if (ItemComponents.MatchesFuelSocket(stove, saved)) return false;
+            bool moving = ShowsMovingFuel(entry, index, boat, stove, row, rows, pose);
+            if (ItemComponents.MatchesFuelSocket(stove, saved) && !moving) return false;
+            return ReleaseFuelAt(entry, body, moving ? pose.LocalPos : row.LocalPos, moving ? pose.LocalRot : row.LocalRot);
+        }
 
+        private static bool ReleaseFuelAt(ItemEntry entry, Transform body, Vector3 localPos, Quaternion localRot)
+        {
+            var item = entry.Item;
             using (InteractionContext.Begin(InteractionSource.Baseline))
             {
                 var details = ItemComponents.Capture(item);
@@ -478,12 +507,12 @@ namespace SailwindCoop.Sync
                 // The remembered contact would insert it again before physics reports the exit.
                 ItemComponents.Set(fuel, "enteredTrigger", null);
                 ItemComponents.Set(fuel, "clickedTrigger", null);
-                // Move out of the stove trigger right away so physics cannot re-insert it during retries.
-                item.transform.SetPositionAndRotation(body.TransformPoint(row.LocalPos),
-                    body.rotation * WorldPortCatalog.NormalizeOrIdentity(row.LocalRot));
+                // Stay out of the socket while another item or the physics proxy is still loading.
+                item.transform.SetPositionAndRotation(body.TransformPoint(localPos),
+                    body.rotation * WorldPortCatalog.NormalizeOrIdentity(localRot));
                 MoveProxyToItem(item, kinematic: true, Vector3.zero);
             }
-            // The saved row wins. States about the removed binding must not demand it on the next try.
+            // States about the removed binding must not demand it on the next try.
             entry.AppliedRemoteState = entry.LastSemantic = null;
             return !ItemComponents.InStove(item);
         }

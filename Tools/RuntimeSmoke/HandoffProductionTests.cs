@@ -182,6 +182,7 @@ internal static class HandoffProductionTests
                 i.Operand is MethodReference call && call.Name == name);
             var reconcile = Find("ReconcileHandoverDeck");
             var eject = Find("EjectMisplacedFuel");
+            var release = Find("ReleaseFuelAt");
             var rehang = Find("RehangDeckLamps");
             int restore = Index(reconcile, "ReconcileColdWakeupDeckItems");
             int refresh = Index(reconcile, "RefreshItems");
@@ -193,9 +194,9 @@ internal static class HandoffProductionTests
                 items.NestedTypes.SelectMany(n => n.Methods).Any(m => m.Name.Contains("<RehangDeckLamps>") && Calls(m, "RepeatsStationaryDeckRow")) &&
                 Calls(Find("FindSavedLampHook"), "MatchesDeckSupport") && Calls(Find("FindSavedLampHook"), "GetComponent"),
                 "a lamp may only return to a free verified hook at its saved position");
-            assert(Index(eject, "MatchesFuelSocket") >= 0 && Index(eject, "MatchesFuelSocket") < Index(eject, "Apply") &&
-                Calls(eject, "Begin") && Calls(eject, "MoveProxyToItem") &&
-                eject.Body.Instructions.Any(i => Equals(i.Operand, "enteredTrigger")) &&
+            assert(Index(eject, "MatchesFuelSocket") >= 0 && Index(eject, "MatchesFuelSocket") < Index(eject, "ReleaseFuelAt") &&
+                Calls(release, "Begin") && Calls(release, "MoveProxyToItem") &&
+                release.Body.Instructions.Any(i => Equals(i.Operand, "enteredTrigger")) &&
                 Calls(Find("HandoverDeckReady"), "EjectMisplacedFuel") && Calls(Find("HandoverDeckReady"), "PurgeStaleHolders"),
                 "a log could be ejected from its saved socket, mutate outside baseline context, or slip back into the stove");
         });
@@ -315,6 +316,7 @@ internal static class HandoffProductionTests
                     "an item stays frozen in the air, and blocks the handover, after its hook is gone");
                 assert(Attached(nailedProxy), "purging a hook entry loosened a nailed item");
             }));
+        test("cold stove fuel distinguishes a moving loose Final from a log seated in its old saved socket", () => HandoffFuelOverlayTests.Run(assert));
         test("cold stove fuel requires matching bootstrap roots and a frozen native child before and after reconcile", () =>
         {
             var ledger = new ClientItemLedger();
