@@ -270,6 +270,8 @@ internal static partial class Program
         Test("Catch-up enqueue stamps a fresh backlog and its committed status is read only", () => TestRealCatchUpQueueTelemetry(tempRoot));
         Test("Managed carrier fee profile exact native rounding, pin and admission", () => TestCarrierFeeProfile(tempRoot));
         Test("Dedicated carrier ages agree in warm state, cold bootstrap and restart", () => TestCanonicalCargoAge(tempRoot));
+        Test("Dedicated carrier ages follow same-bubble routing into the port", () => TestCargoAgeRouteEntry(tempRoot));
+        Test("Dedicated carrier ages are replayed after scoped refresh without route echoes", () => TestCargoAgeRouteRefresh(tempRoot));
         Test("Dedicated stale loose-item poses cannot undo a newer anchor", () => TestLooseItemPoseOrder(tempRoot));
         Test("Dedicated public hand identity survives rejoin, merge and belt withdrawal", () => TestDedicatedPublicHands(tempRoot));
         Test("Leaderless shore release self receipt needs the exact native witness", TestLeaderlessShoreWitness);

@@ -1360,8 +1360,10 @@ namespace SailwindCoop.WorldServer
         private Dictionary<long, List<ItemRecord>> BuildShoreHydrationGrid()
         {
             var grid = new Dictionary<long, List<ItemRecord>>();
+            BeginCargoAgeRouteGrid();
             foreach (var item in Database.Items.Values)
             {
+                IndexCargoAgeRouteItem(item);
                 if (!IsLooseShoreHydrationRoot(item)) continue;
                 long key = HydrationCellKey(HydrationCell(item.LocalPos.x), HydrationCell(item.LocalPos.z));
                 if (!grid.TryGetValue(key, out var rows)) grid[key] = rows = new List<ItemRecord>();
@@ -1448,6 +1450,7 @@ namespace SailwindCoop.WorldServer
                     sent++;
                 }
             }
+            PumpCargoAgeRouting();
         }
 
         private void ReplayBubbleWorldState(WorldClientSession session, long logicNowMs)

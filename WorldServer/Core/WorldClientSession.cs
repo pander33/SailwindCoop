@@ -190,6 +190,7 @@ namespace SailwindCoop.WorldServer
         public bool SupportsCrestVisual;
         internal bool SupportsCrestAtomicFollowerClock;
         public bool SupportsCargoStorageAge;
+        internal CargoAgeAudienceCursor CargoAgeAudience;
         public bool SupportsAuthoritativeCargoCarrierFees;
         public string EoMarketSettings = "";
         public bool SupportsStampedNpcBoats;
