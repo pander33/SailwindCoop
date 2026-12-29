@@ -191,6 +191,10 @@ Common multiplayer bugs in Sailwind come from four engine quirks. The SDK wraps 
 - **`ToBoatLocal(ushort boatIndex, Vector3 worldPos, Quaternion worldRot)` / `TryToBoatWorld(BoatLocalPose pose, out Vector3 worldPos, out Quaternion worldRot)`:** transform coordinates into the hull's physics body (`Rigidbody` parent in Sailwind 0.39+/1.0, immune to origin shifts and wave bobbing).
 - **`CreateInterpolator(ModTransformSpace space, float bufferSeconds = 0.10f)`:** wraps [NetTransform.cs](../../Sync/Core/NetTransform.cs) and `NetClock` — giving mod companions, pets, or grappling hooks buffered `100 ms` interpolation and bounded extrapolation without hand-rolled `Vector3.Lerp`.
 
+The source bridge adds `TryToBoatLocal(ushort slot, Vector3 pos, Quaternion rot, out Vector3 localPos, out Quaternion localRot)` using the existing ABI 1 body lookup. The older void helper echoes its inputs if the frame is missing. Prefer the boolean helper and skip failed samples. On the typed API check for `BoatLocalPose.BoatIndex == ushort.MaxValue` before transmission.
+
+Call `BindBoat(slot)` before sampling a boat-local interpolator. Sampling without a resolved frame returns false. Changing from one bound slot to another clears the buffer. Dispose the old interpolator on body replacement even if the slot stays the same. See [routing a deck action](AUTHOR-GUIDE.md#route-a-deck-action).
+
 ### Entity discovery
 
 On a runtime with discovery, `handle.Entities` also implements this separate interface. The source bridge exposes player and item queries through `CoopModBridge.HasEntityDiscovery` and ship queries through `CoopModBridge.HasVesselDiscovery`.

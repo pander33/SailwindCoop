@@ -146,6 +146,8 @@ public sealed class BrewBarrelNetSync
 ### Recipe 3. 20 Hz Pet / Grappling Hook with `NetTransform` & Bubble Link Lease (`FurstMate` / `ThrowingHooks` pattern)
 **Goal:** Smoothly sync an entity moving across a rocking deck (immune to floating origin shifts) and prevent bubble splitting while tethered to another vessel.
 
+This example tracks one companion for the plugin lifetime. Supply a function that resolves its current vessel slot on each peer. Use a separate buffer per companion when supporting many. Schema 2 adds the vessel GUID to the pose packet.
+
 Use the direct-DLL API `CoopModApi.TryGetNetworkTimeMs(out long tickMs)` on the game thread to timestamp snapshots. It uses the same WorldServer timeline as `ModNetInterpolator.Sample()`, not wall-clock time. Skip the snapshot when it returns `false`: the current session is not ready or its clock has not synchronized yet. Rebuild older integrations that read `CoopBehaviour.Instance.Net.Clock`; normal WorldServer sessions no longer allocate that Classic transport. Mods targeting an older Co-op DLL must not call this new method unless that DLL provides it.
 
 For mods built without a reference to the Co-op DLL, the source SDK offers the same optional query: `CoopModBridge.TryGetNetworkTimeMs(out tickMs)`. It returns `false` with `tickMs` set to zero if an older runtime does not expose the clock entry. See the [SDK timestamp example](../../Tools/ModApiSdk/README-SDK-PACKAGE.md#timestamping-multiplayer-snapshots).
@@ -164,26 +166,35 @@ public sealed class TetherOrPetSync
     private ModBubbleLinkLease _activeTetherLease;
     private float _sendTimer;
 
-    public TetherOrPetSync(Transform petVisualTransform)
+    private System.Guid _boundVessel;
+
+    public TetherOrPetSync(Transform petVisualTransform, System.Func<ushort> resolveOwnerBoatIndex)
     {
         _mod = CoopModApi.RegisterMod(new ModRegistrationSpec
         {
             ModGuid = "com.example.sailwind.companion",
             DisplayName = "Deck Companion",
-            ModVersion = "1.1.0",
-            SchemaVersion = 1,
+            ModVersion = "2.0.0",
+            SchemaVersion = 2,
             Requirement = ModRequirementPolicy.ClientOptional,
         });
 
         // Buffered interpolation (~100 ms) transformed onto the target boat hull:
         _interp = _mod.Coords.CreateInterpolator(ModTransformSpace.BoatLocal, bufferSeconds: 0.10f);
+        _mod.SessionEnded += _ => { ResetPose(); OnHookReleased(); };
+        _mod.VesselSimulationAcquired += ctx => { if (ctx.VesselId == _boundVessel) ResetPose(); };
 
         _mod.Net.RegisterUnreliableHandler(MsgPoseUnreliable, (ctx, r) =>
         {
             ushort boatIdx = r.ReadUShort();
+            var vessel = r.ReadGuid();
+            if (boatIdx != resolveOwnerBoatIndex() || _mod.Authority.SimulatesBoat(boatIdx) ||
+                !_mod.Entities.TryGetVesselId(boatIdx, out var current) || vessel != current) return;
             long sampleTickMs = r.ReadLong(); // Sender time from CoopModApi.TryGetNetworkTimeMs
             Vector3 localPos = r.ReadVector3();
             Quaternion localRot = r.ReadQuaternion();
+            if (_boundVessel != vessel) ResetPose();
+            _boundVessel = vessel;
             _interp.BindBoat(boatIdx);
             _interp.PushSnapshot(sampleTickMs, localPos, localRot);
         });
@@ -191,7 +202,8 @@ public sealed class TetherOrPetSync
         _mod.NetworkTick += dt =>
         {
             if (!_mod.Authority.IsInSession) return;
-            ushort hostBoatIdx = ResolveOwnerBoatIndex();
+            ushort hostBoatIdx = resolveOwnerBoatIndex();
+            if (!_mod.Entities.TryGetVesselId(hostBoatIdx, out var vessel)) return;
             if (_mod.Authority.SimulatesBoat(hostBoatIdx))
             {
                 _sendTimer += dt;
@@ -200,9 +212,11 @@ public sealed class TetherOrPetSync
                     if (!CoopModApi.TryGetNetworkTimeMs(out long sampleTickMs)) return;
                     _sendTimer = 0f;
                     BoatLocalPose pose = _mod.Coords.ToBoatLocal(hostBoatIdx, petVisualTransform.position, petVisualTransform.rotation);
-                    _mod.Net.BroadcastToBoatSimulators(hostBoatIdx, MsgPoseUnreliable, w =>
+                    if (pose.BoatIndex != hostBoatIdx) return;
+                    _mod.Net.BroadcastToBubbleMembers(MsgPoseUnreliable, w =>
                     {
                         w.WriteUShort(hostBoatIdx);
+                        w.WriteGuid(vessel);
                         // Same session timeline as ModNetInterpolator.Sample(), not UTC.
                         w.WriteLong(sampleTickMs);
                         w.WriteVector3(pose.LocalPosition);
@@ -210,7 +224,7 @@ public sealed class TetherOrPetSync
                     }, reliable: false);
                 }
             }
-            else if (_interp.Sample(out Vector3 worldPos, out Quaternion worldRot))
+            else if (_boundVessel == vessel && _interp.Sample(out Vector3 worldPos, out Quaternion worldRot))
             {
                 petVisualTransform.SetPositionAndRotation(worldPos, worldRot);
             }
@@ -229,7 +243,11 @@ public sealed class TetherOrPetSync
         _activeTetherLease = null;
     }
 
-    private ushort ResolveOwnerBoatIndex() => 0;
+    private void ResetPose()
+    {
+        _boundVessel = System.Guid.Empty;
+        _interp.Reset();
+    }
 }
 ```
 
@@ -286,7 +304,10 @@ public sealed class ArtworkNetSync
 
 ---
 
-### Recipe 5. `.NET 10` Dedicated Server Anti-Grief / Audit Plugin (`ISailwindServerPlugin`)
+### Recipe 5. Legacy Dedicated server plugin (`ISailwindServerPlugin`)
+
+This example maintains the legacy v3 interface. For a new plugin, use the [Contracts v1 template](../../Tools/ServerPluginTemplate/README.md).
+
 **Goal:** Rate-cap suspicious economy deltas and protect ships' cargo from non-crew griefing without modifying any client installation.
 
 ```csharp

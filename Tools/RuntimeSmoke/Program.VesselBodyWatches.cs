@@ -80,6 +80,17 @@ internal static partial class Program
         Assert(attaches == 1 && releases == 1 && later == 2 && !watches.HasSubscribers &&
             bad.TotalErrors == 4 && good.TotalErrors == 0, "Reentrant disposal and faults stay local");
 
+        int bound = 0, detached = 0;
+        using (watches.Subscribe(good, (slot, id, type, clone, root) => bound++,
+            (slot, id) => { if (++detached == 1) watches.EndSession(); }, 0))
+        {
+            watches.Reconcile(live);
+            live[303] = new Watches.Body(Guid.NewGuid(), 303, false, live[303].Root);
+            watches.Reconcile(live);
+            Assert(bound == 2 && detached == 2 && watches.NeedsSnapshot,
+                "Disconnect during detach must release the other body and cancel the replacement");
+        }
+
         using var close = watches.Subscribe(good, (slot, id, type, clone, root) => watches.EndSession(),
             (slot, id) => releases++, 0);
         using var skipped = watches.Subscribe(good, (slot, id, type, clone, root) => later++, null, 0);

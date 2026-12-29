@@ -169,6 +169,8 @@ By contrast, a mod **usually needs `SailwindCoop.ModApi` integration (Section 4)
 
 ## 4. Building Co-op Native Mods (`SailwindCoop.ModApi` v1, Dedicated protocol 156)
 
+The [mod author guide](docs/mod-api/AUTHOR-GUIDE.md) describes the work needed for each mod type. For a new ship, start with [hull registration and copies](docs/mod-api/AUTHOR-GUIDE.md#connect-a-new-ship), then handle each custom action. Automatic hull discovery does not synchronize custom weapons, tenders or controls.
+
 With **Dedicated protocol 156** (`ModApi v1`, `CoopModBridge ABI 1`, `Server.Contracts v1`), external BepInEx mods do not require bespoke adapters inside `SailwindCoop.dll` to replicate custom state, custom RPCs/messages, world content, or media in Dedicated sessions. See [docs/MOD_API_GUIDE.md](docs/MOD_API_GUIDE.md), [docs/mod-api/README.md](docs/mod-api/README.md), and [Tools/ModApiSdk/README-SDK-PACKAGE.md](Tools/ModApiSdk/README-SDK-PACKAGE.md) for the complete SDK reference across all three integration tiers:
 
 1. **Tier 1 — Zero-dependency session awareness (`Tools/ModApiSdk/CoopModBridge.cs` ABI 1 & `CoopStatus`)**:

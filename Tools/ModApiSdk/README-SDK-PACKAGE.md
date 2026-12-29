@@ -3,8 +3,12 @@
 This is a developer bundle, not a game mod or a server distribution. It contains the
 C# 5 source bridge (ABI 1), a client starter, the `OpenWorldSample`, `DeckMechanicSample`,
 and `LanternCrate` client samples, and the .NET 10 server starter and its compile-only
-Contracts reference. See [SDK versions](VERSIONS.md) and [the manifest](sdk-manifest.json)
-for the exact source contract included.
+Contracts reference. See [SDK versions](../../docs/mod-api/VERSIONS.md) and the bundled
+`sdk-manifest.json` for the source revision, checksums and builds.
+
+**Start with the [mod author guide](../../docs/mod-api/AUTHOR-GUIDE.md)** to decide which changes your
+mod needs for ships, equipment, items, buildings or player progression. The published 0.20.1
+client predates the discovery and ship body callbacks. Check the installed capabilities.
 
 ## Client: no SailwindCoop DLL needed to build
 
@@ -277,6 +281,6 @@ separate from purchased vessel ownership. Do not mark a mod self-synchronizing b
 
 From a SailwindCoop checkout, run `pwsh -File Tools/ModApiSdk/Pack-Sdk.ps1 -GameDir "PATH_TO_SAILWIND"`.
 The archive defaults to `dist/sdk`; pass `-OutputDirectory` for another destination. The
-packager allowlists inputs, builds both unpacked starters and LanternCrate, and prints the archive SHA-256.
-`-SkipClientBuild` produces an archive without verifying the client starter; the manifest
-records the distinction. No game, BepInEx or Coop runtime files are included.
+packager checks local documentation links, builds both starters and all four samples, and prints the archive SHA-256.
+`-SkipClientBuild` skips the client starter and client samples. The manifest lists the builds performed.
+No game, BepInEx or Coop runtime files are included.

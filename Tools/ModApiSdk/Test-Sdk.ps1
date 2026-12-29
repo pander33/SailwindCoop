@@ -22,6 +22,8 @@ try {
 $required = @(
     'LICENSE',
     'README.md',
+    'AUTHOR-GUIDE.md',
+    'VESSEL-ITEM-FIXTURES.md',
     'VERSIONS.md',
     'CoopModBridge.cs',
     'New-WorldContentManifest.ps1',

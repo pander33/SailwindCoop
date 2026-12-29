@@ -119,6 +119,29 @@ internal static partial class ScopeBridgeSmoke
             mod != null && mod.ModId != 0, "registered once, returned existing lifecycle handle");
         Check(B.HasEntityDiscovery && mod.GetBubblePeerNetIds().Length == 0 && mod.GetTrackedItemIds().Length == 0,
             "entity discovery binds before joining without claiming a live world");
+        UnityEngine.Vector3 pos;
+        UnityEngine.Quaternion rot;
+        Check(!mod.TryToBoatLocal(ushort.MaxValue, UnityEngine.Vector3.one, UnityEngine.Quaternion.identity,
+            out pos, out rot) && pos.x == 0, "missing frame cannot publish world coordinates as a boat pose");
+        uint unbound = B.CreateInterpolator(1, 0.1f);
+        B.PushInterpolatorSnapshot(unbound, 1000, UnityEngine.Vector3.one, UnityEngine.Quaternion.identity);
+        Check(unbound != 0 && !B.SampleInterpolator(unbound, out pos, out rot),
+            "boat-local samples wait for an explicit body binding");
+        var interpolators = (IDictionary)plugin.GetType("SailwindCoop.ModApi.CoopModApiBridgeEntry", true)
+            .GetField("BridgeInterps", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+        object adapter = interpolators[unbound];
+        object buffer = adapter.GetType().GetField("_inner", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(adapter);
+        Func<bool> buffered = () => (bool)buffer.GetType().GetProperty("HasData").GetValue(buffer, null);
+        B.BindInterpolatorBoat(unbound, 10000);
+        B.BindInterpolatorBoat(unbound, 10000);
+        Check(buffered(), "binding the first slot and repeating it preserves boat-local snapshots");
+        B.BindInterpolatorBoat(unbound, 10010);
+        Check(!buffered(), "changing vessels drops the previous slot's samples");
+        B.BindInterpolatorBoat(unbound, 0);
+        B.PushInterpolatorSnapshot(unbound, 1100, UnityEngine.Vector3.one, UnityEngine.Quaternion.identity);
+        B.BindInterpolatorBoat(unbound, 10010);
+        Check(!buffered(), "switching from world to deck cannot reuse world-space samples");
+        B.DisposeInterpolator(unbound);
         object[] lookup = { Id, null };
         var api = plugin.GetType("SailwindCoop.ModApi.CoopModApi", true);
         Check((bool)api.GetMethod("TryGetModHandle").Invoke(null, lookup), "typed runtime knows the caller");

@@ -12,8 +12,7 @@ namespace SailwindCoop.ModApi
         private readonly NetTransform _inner;
         private ModTransformSpace _space;
         private ushort _boatIndex;
-        private Transform _cachedBoat;
-        private int _cachedEpoch = -1;
+        private Transform _sampleBody;
 
         public ModNetInterpolator(ModTransformSpace space, float bufferSeconds)
         {
@@ -28,10 +27,12 @@ namespace SailwindCoop.ModApi
 
         public void BindBoat(ushort boatIndex)
         {
+            var space = boatIndex != 0 && boatIndex != BoatLocator.NoBoat ? ModTransformSpace.BoatLocal : ModTransformSpace.RealWorld;
+            if (_space != space || (space == ModTransformSpace.BoatLocal && _boatIndex != 0 && _boatIndex != boatIndex))
+                _inner.Clear();
             _boatIndex = boatIndex;
-            _cachedBoat = null;
-            _cachedEpoch = -1;
-            _space = boatIndex != 0 && boatIndex != BoatLocator.NoBoat ? ModTransformSpace.BoatLocal : ModTransformSpace.RealWorld;
+            _sampleBody = null;
+            _space = space;
             ConfigureSpaceDelegates();
         }
 
@@ -42,6 +43,17 @@ namespace SailwindCoop.ModApi
 
         public bool Sample(out Vector3 worldPos, out Quaternion worldRot)
         {
+            // A boat-local snapshot has no world-space interpretation without its frame.
+            if (_space == ModTransformSpace.BoatLocal)
+            {
+                _sampleBody = _boatIndex == 0 ? null : ModCoordService.ResolveBoatBody(_boatIndex);
+                if (_sampleBody == null)
+                {
+                    worldPos = default;
+                    worldRot = Quaternion.identity;
+                    return false;
+                }
+            }
             double nowMs = ModApiRuntime.CurrentInterpClockMs();
             return _inner.Sample(nowMs, out worldPos, out worldRot, out _);
         }
@@ -65,29 +77,9 @@ namespace SailwindCoop.ModApi
             }
         }
 
-        private Transform ResolveBoatBody()
-        {
-            int epoch = BoatLocator.SetEpoch;
-            if (_cachedBoat != null && _cachedEpoch == epoch)
-                return _cachedBoat;
-            _cachedEpoch = epoch;
-            CoopBehaviour coop = CoopBehaviour.Instance;
-            BoatSync boats = coop != null ? coop.Boats : null;
-            _cachedBoat = boats != null ? boats.TryGetBoatBodyTransform(_boatIndex) : BoatLocator.FindByIndex(_boatIndex);
-            return _cachedBoat;
-        }
+        private Vector3 BoatLocalToWorldPos(Vector3 localPos) => _sampleBody.TransformPoint(localPos);
 
-        private Vector3 BoatLocalToWorldPos(Vector3 localPos)
-        {
-            Transform body = ResolveBoatBody();
-            return body != null ? body.TransformPoint(localPos) : CoordSpace.RealToLocal(localPos);
-        }
-
-        private Quaternion BoatLocalToWorldRot(Quaternion localRot)
-        {
-            Transform body = ResolveBoatBody();
-            return body != null ? body.rotation * localRot : localRot;
-        }
+        private Quaternion BoatLocalToWorldRot(Quaternion localRot) => _sampleBody.rotation * localRot;
     }
 
     internal sealed class ModCoordService : IModCoordService
@@ -127,9 +119,11 @@ namespace SailwindCoop.ModApi
         public IModNetInterpolator CreateInterpolator(ModTransformSpace space, float bufferSeconds = 0.10f)
             => new ModNetInterpolator(space, bufferSeconds);
 
-        private static Transform ResolveBoatBody(ushort boatIndex)
+        internal static Transform ResolveBoatBody(ushort boatIndex)
         {
-            if (boatIndex == BoatLocator.NoBoat) return null;
+            if (boatIndex == 0 || boatIndex == BoatLocator.NoBoat) return null;
+            if (ModApiRuntime.TryGetVesselInfo(boatIndex, out _, out int prefab, out bool clone))
+                return ModApiRuntime.ResolveManifestBody(boatIndex, prefab, clone, BoatLocator.FindByIndex(boatIndex));
             CoopBehaviour coop = CoopBehaviour.Instance;
             BoatSync boats = coop != null ? coop.Boats : null;
             if (boats != null)
@@ -137,7 +131,10 @@ namespace SailwindCoop.ModApi
                 Transform body = boats.TryGetBoatBodyTransform(boatIndex);
                 if (body != null) return body;
             }
-            return BoatLocator.FindByIndex(boatIndex);
+            var hull = BoatLocator.FindByIndex(boatIndex);
+            if (hull == null) return null;
+            var rb = BoatSync.FindBody(hull);
+            return rb != null ? rb.transform : hull;
         }
     }
 
@@ -197,11 +194,7 @@ namespace SailwindCoop.ModApi
 
         public bool TryGetBoatBody(ushort boatIndex, out Transform boatBody)
         {
-            boatBody = null;
-            if (boatIndex == BoatLocator.NoBoat) return false;
-            CoopBehaviour coop = CoopBehaviour.Instance;
-            BoatSync boats = coop != null ? coop.Boats : null;
-            boatBody = boats != null ? boats.TryGetBoatBodyTransform(boatIndex) : BoatLocator.FindByIndex(boatIndex);
+            boatBody = ModCoordService.ResolveBoatBody(boatIndex);
             return boatBody != null;
         }
 

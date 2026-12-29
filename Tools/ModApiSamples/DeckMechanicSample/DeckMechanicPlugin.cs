@@ -25,7 +25,8 @@ namespace DeckMechanicSample
         private CoopModBridge _bridge;
         private IDisposable _bodyWatch;
         private readonly Dictionary<ushort, Guid> _loaded = new Dictionary<ushort, Guid>();
-        private readonly Dictionary<Guid, int> _vesselCounters = new Dictionary<Guid, int>();
+        // Only bridge the gap between a local increment and its echo in the state mirror.
+        private readonly Dictionary<Guid, int> _pendingCounters = new Dictionary<Guid, int>();
         private sealed class BoatVisual
         {
             public Guid VesselId;
@@ -57,6 +58,7 @@ namespace DeckMechanicSample
             _bridge.SessionEnded += OnSessionEnded;
             _bridge.BubbleAuthorityChanged += OnBubbleAuthorityChanged;
             _bridge.VesselSimulationAcquired += OnVesselAcquired;
+            _bridge.VesselSimulationReleased += OnVesselReleased;
             _bridge.StateChanged += OnStateChanged;
             _bridge.RegisterRpcHandler(RpcToggleWinch, HandleToggleWinchRpc);
             _bodyWatch = _bridge.WatchVesselBodies(AttachBody, DetachBody);
@@ -73,6 +75,7 @@ namespace DeckMechanicSample
                 _bridge.SessionEnded -= OnSessionEnded;
                 _bridge.BubbleAuthorityChanged -= OnBubbleAuthorityChanged;
                 _bridge.VesselSimulationAcquired -= OnVesselAcquired;
+                _bridge.VesselSimulationReleased -= OnVesselReleased;
                 _bridge.StateChanged -= OnStateChanged;
             }
         }
@@ -103,6 +106,11 @@ namespace DeckMechanicSample
         private void DetachBody(ushort slot, Guid vesselId)
         {
             _loaded.Remove(slot);
+            DropVisual(slot, vesselId);
+        }
+
+        private void DropVisual(ushort slot, Guid vesselId)
+        {
             BoatVisual visual;
             if (!_visuals.TryGetValue(slot, out visual) || visual.VesselId != vesselId) return;
             _visuals.Remove(slot);
@@ -112,7 +120,7 @@ namespace DeckMechanicSample
         private void ClearSession()
         {
             _loaded.Clear();
-            _vesselCounters.Clear();
+            _pendingCounters.Clear();
             foreach (BoatVisual visual in _visuals.Values)
                 CoopModBridge.DisposeInterpolator(visual.Handle);
             _visuals.Clear();
@@ -150,7 +158,7 @@ namespace DeckMechanicSample
         private int ReadCounter(ushort slot, Guid id)
         {
             int cached;
-            if (id != Guid.Empty && _vesselCounters.TryGetValue(id, out cached)) return cached;
+            if (id != Guid.Empty && _pendingCounters.TryGetValue(id, out cached)) return cached;
             byte[] raw;
             uint revision;
             if (!_bridge.TryGetState(CoopModBridge.ScopeVessel, StateKeyDeckCounter, out raw, out revision, boatIndex: slot) ||
@@ -169,16 +177,22 @@ namespace DeckMechanicSample
             if (!Matches(slot, id) || !_bridge.SimulatesBoat(slot) ||
                 !_bridge.SetState(CoopModBridge.ScopeVessel, StateKeyDeckCounter, value, boatIndex: slot))
                 return false;
-            if (id != Guid.Empty) _vesselCounters[id] = next;
+            if (id != Guid.Empty && !_bridge.GetSessionCapabilities().CanRunSolo) _pendingCounters[id] = next;
             return true;
+        }
+
+        private void OnVesselReleased(ushort boatIndex, Guid vesselId, string reason)
+        {
+            _pendingCounters.Remove(vesselId);
         }
 
         private void OnVesselAcquired(ushort boatIndex, Guid vesselId, byte reason, double elapsedGameHours, double elapsedRealSec)
         {
+            DropVisual(boatIndex, vesselId);
             if (!Matches(boatIndex, vesselId) || !_bridge.SimulatesBoat(boatIndex)) return;
             // A different leader may have advanced the counter while this hull was away.
             // Read the new baseline before applying elapsed time or the next command.
-            _vesselCounters.Remove(vesselId);
+            _pendingCounters.Remove(vesselId);
             int next;
             if (elapsedGameHours >= 1.0)
                 TryIncrement(boatIndex, vesselId, (int)Math.Floor(elapsedGameHours), out next);
@@ -195,11 +209,14 @@ namespace DeckMechanicSample
             if (deleted)
             {
                 // An anonymous tombstone cannot identify the former occupant of a reused slot.
-                if (vesselId == current) _vesselCounters.Remove(current);
+                if (vesselId == current) _pendingCounters.Remove(current);
                 return;
             }
-            if (value != null && value.Length == 20 && ReadId(value, 0) == current)
-                _vesselCounters[current] = BitConverter.ToInt32(value, 16);
+            // Two commands can arrive before the first echo. Echo 1 must not undo command 2.
+            int pending;
+            if (_pendingCounters.TryGetValue(current, out pending) && value != null && value.Length == 20 &&
+                ReadId(value, 0) == current && BitConverter.ToInt32(value, 16) == pending)
+                _pendingCounters.Remove(current);
         }
 
         private byte[] HandleToggleWinchRpc(uint senderNetId, ushort messageId, byte[] request)
@@ -230,15 +247,27 @@ namespace DeckMechanicSample
             _bridge.SendRpcToBubbleLeader(RpcToggleWinch, request, delegate(byte[] resp)
             {
                 if (resp != null && resp.Length == 4 && Matches(boatIndex, id))
-                    Logger.LogInfo("Leader confirmed deck counter = " + BitConverter.ToInt32(resp, 0));
+                    Logger.LogInfo("Leader queued deck counter = " + BitConverter.ToInt32(resp, 0));
             }, 4000L);
         }
 
-        public void SampleVisualPose(ushort boatIndex, Vector3 latestLocalPos, Quaternion latestLocalRot)
+        // Call on the simulator. Send all four outputs alongside the slot in your pose packet.
+        public bool TryCaptureVisualPose(ushort boatIndex, Transform part, out Guid id, out long tickMs,
+            out Vector3 localPos, out Quaternion localRot)
         {
-            Guid id;
-            long tickMs;
-            if (!TryResolve(boatIndex, out id) || !CoopModBridge.TryGetNetworkTimeMs(out tickMs)) return;
+            id = Guid.Empty;
+            tickMs = 0;
+            localPos = Vector3.zero;
+            localRot = Quaternion.identity;
+            return part != null && TryResolve(boatIndex, out id) && id != Guid.Empty &&
+                _bridge.SimulatesBoat(boatIndex) && CoopModBridge.TryGetNetworkTimeMs(out tickMs) &&
+                _bridge.TryToBoatLocal(boatIndex, part.position, part.rotation, out localPos, out localRot);
+        }
+
+        // Call once per received snapshot. Preserve the sender's sample time across network jitter.
+        public void PushVisualPose(ushort boatIndex, Guid id, long tickMs, Vector3 latestLocalPos, Quaternion latestLocalRot)
+        {
+            if (id == Guid.Empty || !Matches(boatIndex, id) || _bridge.SimulatesBoat(boatIndex)) return;
             Guid loadedId;
             if (_bodyWatch != null && (!_loaded.TryGetValue(boatIndex, out loadedId) || loadedId != id)) return;
             BoatVisual visual;
@@ -256,9 +285,17 @@ namespace DeckMechanicSample
                 _visuals[boatIndex] = visual;
             }
             CoopModBridge.PushInterpolatorSnapshot(visual.Handle, tickMs, latestLocalPos, latestLocalRot);
-            Vector3 pos;
-            Quaternion rot;
-            CoopModBridge.SampleInterpolator(visual.Handle, out pos, out rot);
+        }
+
+        // Call each render tick for the intended vessel, independently of packet arrival.
+        public bool TrySampleVisualPose(ushort boatIndex, Guid id, out Vector3 pos, out Quaternion rot)
+        {
+            pos = Vector3.zero;
+            rot = Quaternion.identity;
+            BoatVisual visual;
+            return _visuals.TryGetValue(boatIndex, out visual) && visual.VesselId == id &&
+                Matches(boatIndex, id) && !_bridge.SimulatesBoat(boatIndex) &&
+                CoopModBridge.SampleInterpolator(visual.Handle, out pos, out rot);
         }
     }
 }

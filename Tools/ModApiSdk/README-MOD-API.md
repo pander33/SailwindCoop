@@ -1,5 +1,7 @@
 # SailwindCoop Mod Network SDK (`Tools/ModApiSdk`)
 
+Read the [mod author guide](../../docs/mod-api/AUTHOR-GUIDE.md) for a checklist by mod type, a ship integration example and a plan for supporting older clients.
+
 This folder contains the zero-dependency drop-in bridge ([`CoopModBridge.cs`](CoopModBridge.cs)) for third-party BepInEx mods that want SailwindCoop multiplayer synchronization without taking a hard compile-time reference on `SailwindCoop.dll`.
 
 > For full reference documentation, server plugin details, and engine pitfalls, see [`docs/MOD_API_GUIDE.md`](../../docs/MOD_API_GUIDE.md) and the full [Mod Network API Specification & Cookbook](../../docs/mod-api/README.md).
@@ -17,7 +19,7 @@ Use the archive's Test-Sdk.ps1 to check its hashes and local build prerequisites
 For world-changing mods, require the specific capability and initial baseline before
 writes. Never substitute a local action for a rejected or unavailable multiplayer operation.
 
-## Physical SignalFlares (optional API 3 extension)
+## Physical SignalFlares (optional consumables extension)
 
 This is a fixed product contract, not an arbitrary currency or spawn API. Use matching
 SailwindCoop builds on the Dedicated server and clients. Register
@@ -120,5 +122,5 @@ through the game or run on players' computers.
 ## Quick Rules Checklist
 1. Never reference `SailwindCoop.WorldServer` server internals or `ServerPluginLoader` from client BepInEx mods.
 2. Never put executable or archive headers (`MZ`, `ELF`, `Mach-O`, `PK`, `Rar!`, `7z`, `GZip`, `XZ`, `BZip2`, `Zstd`, `ar`, `TAR`) into `SendMediaStream` — media streams only accept verified non-executable payloads (`PNG`, `JPEG`, `WebP`, `OggVorbis`, `Utf8Json`, `RawNonExec` <= `1 MB`).
-3. Always use `TrySetItemPoseSafe` when moving a `ShipItem` (keeps both `ShipItem.transform` and `ItemRigidbody.transform` synchronized), and convert ocean/deck positions with Tier 1 `CoopModBridge.ToRealPos` / `CoopModBridge.ToLocalPos` / `bridge.ToBoatLocal` or Tier 2 `handle.Coords.ToReal` / `handle.Coords.ToLocal` / `handle.Coords.ToBoatLocal`.
+3. Use `TrySetItemPoseSafe` to move both the `ShipItem` and its physics proxy. Convert ocean coordinates with `CoopModBridge.ToRealPos` and `CoopModBridge.ToLocalPos`. On deck, skip the snapshot if `bridge.TryToBoatLocal` fails or the typed `handle.Coords.ToBoatLocal` returns `BoatIndex == ushort.MaxValue`.
 4. Always use `GetLocalPlayerRenderBody()` (`playerObserver`) instead of `playerController` for visuals attached to the local player.

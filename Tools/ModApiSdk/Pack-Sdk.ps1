@@ -29,6 +29,8 @@ $utf8 = [Text.UTF8Encoding]::new($false)
 $files = [ordered]@{
     'LICENSE' = 'LICENSE'
     'README.md' = 'Tools/ModApiSdk/README-SDK-PACKAGE.md'
+    'AUTHOR-GUIDE.md' = 'docs/mod-api/AUTHOR-GUIDE.md'
+    'VESSEL-ITEM-FIXTURES.md' = 'docs/mod-api/VESSEL-ITEM-FIXTURES.md'
     'VERSIONS.md' = 'docs/mod-api/VERSIONS.md'
     'CoopModBridge.cs' = 'Tools/ModApiSdk/CoopModBridge.cs'
     'New-WorldContentManifest.ps1' = 'Tools/ModApiSdk/New-WorldContentManifest.ps1'
@@ -75,15 +77,18 @@ try {
         $dst = Join-Path $stage $path
         [IO.Directory]::CreateDirectory((Split-Path -Parent $dst)) | Out-Null
         $text = [IO.File]::ReadAllText((Join-Path $repo $files[$path])) -replace "\r\n", [string][char]10
-        if ($path -ceq 'README.md') {
-            # The author README is also browsed in the source tree. Translate its
-            # local links from the source paths to the allowlisted bundle paths.
-            foreach ($target in @('Samples/LanternCrate/README.md', 'ServerPluginTemplate/README.md', 'Samples/OpenWorldSample/README.md', 'Samples/DeckMechanicSample/README.md')) {
-                $sourcePath = $files[$target].Substring('Tools/'.Length)
-                $sourceLink = "](../$sourcePath)"
-                if (!$text.Contains($sourceLink)) { throw "SDK README source link is missing: $sourcePath" }
-                $text = $text.Replace($sourceLink, "]($target)")
-            }
+        if ($path.EndsWith('.md')) {
+            # Resolve links in the checkout, then point them at the corresponding SDK files.
+            $sourceDir = Split-Path -Parent (Join-Path $repo $files[$path])
+            $bundleDir = Split-Path -Parent $dst
+            $text = [regex]::Replace($text, '\]\((?!https?://|#)([^)#]+)(#[^)]*)?\)', {
+                param($link)
+                $source = [IO.Path]::GetRelativePath($repo, (Join-Path $sourceDir $link.Groups[1].Value)).Replace('\', '/')
+                $target = $files.Keys | Where-Object { $files[$_] -ceq $source } | Select-Object -First 1
+                if (!$target) { throw "Missing SDK link target from $path to $source" }
+                $relative = [IO.Path]::GetRelativePath($bundleDir, (Join-Path $stage $target)).Replace('\', '/')
+                return '](' + $relative + $link.Groups[2].Value + ')'
+            })
         }
         [IO.File]::WriteAllText($dst, $text, $utf8)
     }
@@ -145,7 +150,14 @@ try {
         schema = 1
         sourceBaseCommit = $sourceCommit
         versions = $versions
-        verification = [ordered]@{ clientStarterBuilt = !$SkipClientBuild; serverStarterBuilt = $true; lanternCrateBuilt = !$SkipClientBuild; openWorldSampleBuilt = !$SkipClientBuild }
+        verification = [ordered]@{
+            clientStarterBuilt = !$SkipClientBuild
+            serverStarterBuilt = $true
+            lanternCrateBuilt = !$SkipClientBuild
+            openWorldSampleBuilt = !$SkipClientBuild
+            deckMechanicSampleBuilt = !$SkipClientBuild
+            serverCompanionSampleBuilt = $true
+        }
         files = $hashes
     }
     $json = ($info | ConvertTo-Json -Depth 8) -replace "\r\n", [string][char]10

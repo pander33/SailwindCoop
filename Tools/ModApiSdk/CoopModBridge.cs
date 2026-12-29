@@ -1224,6 +1224,21 @@ namespace SailwindCoop.ModBridge
             return EnsureBound() ? _toLocalPos(realPos) : realPos;
         }
 
+        // The original void method echoes world coordinates when the body is missing.
+        // Check the frame first so callers can skip this snapshot on any ABI 1 runtime.
+        public bool TryToBoatLocal(ushort boatIndex, Vector3 worldPos, Quaternion worldRot, out Vector3 localPos, out Quaternion localRot)
+        {
+            Transform body;
+            if (boatIndex == 0 || boatIndex == ushort.MaxValue || !TryGetBoatBody(boatIndex, out body))
+            {
+                localPos = Vector3.zero;
+                localRot = Quaternion.identity;
+                return false;
+            }
+            ToBoatLocal(boatIndex, worldPos, worldRot, out localPos, out localRot);
+            return true;
+        }
+
         public void ToBoatLocal(ushort boatIndex, Vector3 worldPos, Quaternion worldRot, out Vector3 localPos, out Quaternion localRot)
         {
             if (EnsureBound())

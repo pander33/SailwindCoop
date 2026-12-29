@@ -1,6 +1,10 @@
 # SailwindCoop Mod Network API Guide
 
-## Ship save indices (protocol 154)
+**[Start here if you maintain a mod](mod-api/AUTHOR-GUIDE.md)**. The author guide explains which
+behaviors to implement, how to support older clients and what to verify for each kind of mod.
+The [version table](mod-api/VERSIONS.md) covers the client API, bridge and server contracts.
+
+## Ship save indices (since protocol 154)
 
 Use an unused native `SaveableObject.sceneIndex` from **1 through 9999** for each ship and its saveable parts. Check the game and other installed mods for conflicts. The primary hull keeps its full scene index as its boat index, including slots above 255. No Co-op allowlist or ship-specific version check is needed for discovery.
 
@@ -22,7 +26,7 @@ On earlier clients `CoopModBridge.HasVesselBodyEvents` is false and the method r
 
 `SailwindCoop.ModApi` lets mods synchronize their own mechanics in **Embedded** and **Dedicated** worlds. Both use WorldServer. Check session capabilities before enabling gameplay or falling back to Solo. See [SDK and wire versions](mod-api/VERSIONS.md) and the [migration quickstart](../Tools/ModApiSdk/README-SDK-PACKAGE.md#migrating-an-existing-mod-to-dedicated).
 
-Both client distributions of `SailwindCoop.dll` (**Full** and **Thunderstore**) expose the **exact same public `SailwindCoop.ModApi` API surface and wire protocol**. Only state, lifecycle events, and verified non-executable media streams travel over the network — mods are never transferred between peers.
+Both client distributions of `SailwindCoop.dll` expose the same public `SailwindCoop.ModApi` surface and wire protocol. The API carries messages, state and non-executable media. Mod installation is separate.
 
 > For wire packet layouts (`MsgType 223..228`), `ModStateStore` internals (`SMA1`, `WalOpKind 18`), and five complete C# cookbook recipes, see the [Mod Network API Specification (`docs/mod-api/`)](mod-api/README.md) and [Modder Cookbook](mod-api/05-MODDER-COOKBOOK-AND-COMPAT-MAPPING.md).
 
@@ -40,14 +44,15 @@ Both client distributions of `SailwindCoop.dll` (**Full** and **Thunderstore**) 
 
 ## 2. Mod Registration & Compatibility Policies
 
-Decorate your BepInEx plugin with `[BepInDependency("com.sailwind.coop", BepInDependency.DependencyFlags.SoftDependency)]` (or `HardDependency`) so `SailwindCoop` initializes first, and call `CoopModApi.RegisterMod(ModRegistrationSpec)` once in `Awake()` or `Start()` (before joining a session):
+Use a hard dependency for the typed example below. Call `CoopModApi.RegisterMod(ModRegistrationSpec)` once before joining a session. For an optional dependency, use the [source bridge starter](../Tools/ModApiSdk/ClientStarter/SailwindModStarter.cs).
 
 ```csharp
 using BepInEx;
 using SailwindCoop.ModApi;
 using SailwindCoop.Net;
 
-[BepInDependency("com.sailwind.coop", BepInDependency.DependencyFlags.SoftDependency)]
+[BepInPlugin("com.example.myboatmod", "My Boat Mod", "1.2.0")]
+[BepInDependency("com.sailwind.coop", BepInDependency.DependencyFlags.HardDependency)]
 public sealed class MyBoatModPlugin : BaseUnityPlugin
 {
     private ICoopModHandle _handle;
@@ -239,7 +244,7 @@ An input item that is already gone does not stop a repeat, since the first reque
 
 1. **Floating Origin (`IModCoordService`):** `FloatingOriginManager` shifts world coordinates continuously as players sail. Never send raw `transform.position` over the wire!
    - Use `handle.Coords.ToReal(localPos)` / `handle.Coords.ToLocal(realPos)` for world positions.
-   - For objects riding on a ship deck, use `handle.Coords.ToBoatLocal(boatIndex, worldPos, worldRot)` and `handle.Coords.TryToBoatWorld(...)` (resolves via `BoatSync`'s hull body `Transform`, immune to origin shifts and hull wave bobbing).
+   - On deck, use `bridge.TryToBoatLocal(...)` and `bridge.TryToBoatWorld(...)`. Skip a failed conversion. Typed callers should discard a `handle.Coords.ToBoatLocal(...)` result with `BoatIndex == ushort.MaxValue`.
    - Use `handle.Coords.CreateInterpolator(ModTransformSpace.BoatLocal, 0.10f)` for smooth `100 ms` buffered interpolation (`NetTransform`).
 2. **Dual-Transform `ShipItem` (`IModEntityService.TrySetItemPoseSafe`):** Every Sailwind `ShipItem` maintains both visual `ShipItem.transform` (under `currentActualBoat`) and physics proxy `ItemRigidbody.transform` (under `currentWalkCol`). Always call `TrySetItemPoseSafe(itemId, worldPos, worldRot, kinematic)` rather than setting `item.transform.position` directly.
 3. **Player Render Body & Layers (`GetLocalPlayerRenderBody`, `TryGetPlayer`):** `playerController` sits at an offset (~250 units) from visible `playerObserver`. Always attach third-person visuals to `GetLocalPlayerRenderBody()` and check `ModPlayerInfo.RenderLayer`.
@@ -259,7 +264,7 @@ For custom paintings, chart overlays, or audio clips (`<= 1 MB`, `8 KB` chunks):
 
 ## 8. Dedicated `.NET 10` Server Plugins (`SailwindCoop.Server.Contracts`, API v1)
 
-Create a `.NET 10` library (`<TargetFramework>net10.0</TargetFramework>`) referencing **`SailwindCoop.Server.Contracts.dll`** (`<Private>false</Private>`) — zero compile-time dependency on `SailwindCoop.Server.dll` — and inherit from `ServerPluginBase` (or implement `IServerPlugin`, `PluginMetadata.CurrentApiVersion == 4`). See the ready-to-build starter template in [`Tools/ServerPluginTemplate/`](../Tools/ServerPluginTemplate/README.md).
+Create a `.NET 10` library (`<TargetFramework>net10.0</TargetFramework>`) referencing **`SailwindCoop.Server.Contracts.dll`** (`<Private>false</Private>`). Inherit from `ServerPluginBase` or implement `IServerPlugin`. Set `ApiVersion` to `PluginMetadata.CurrentApiVersion` (currently 1). See the [server starter template](../Tools/ServerPluginTemplate/README.md).
 
 ### Deployment & Fail-Closed Permissions (`<Plugin>.plugin.json`)
 - Place the compiled `<Plugin>.dll` alongside a companion **`<Plugin>.plugin.json`** manifest inside `server_plugins/` (configured by `ServerPluginsDirectory`, default `"server_plugins"`, confined strictly inside the server root without symlinks/UNC paths, enabled via `"EnableServerPlugins": true`).

@@ -55,9 +55,13 @@ namespace SailwindCoop.Sync
 
         internal static bool IsExpectedClone(int slot) => ExpectedClones.Contains(slot);
 
-        internal static bool IsLoadedTemplate(int slot, int prefab) =>
-            _clones.TryGetValue(slot, out var clone) && clone.PrefabIndex == prefab &&
-            OwnsRoot(slot, RegisteredObject(slot));
+        internal static bool IsLoadedTemplate(int slot, int prefab, Transform hull)
+        {
+            if (!_clones.TryGetValue(slot, out var clone) || clone.PrefabIndex != prefab ||
+                clone.Body == null) return false;
+            var root = RegisteredObject(slot);
+            return root != null && OwnsRoot(slot, root) && hull.IsChildOf(root.transform);
+        }
 
         // SaveLoadManager.GetObject indexes the native array without checking its length.
         internal static SaveableObject RegisteredObject(int slot)
@@ -347,7 +351,14 @@ namespace SailwindCoop.Sync
             EnsureReflection();
             EnsureRegistryCapacity(cloneSceneIndex + ClonedSceneStride + 4);
             var current = SaveLoadManager.instance.GetObject(cloneSceneIndex);
-            if (current != null && OwnsRoot(cloneSceneIndex, current)) return true;
+            if (current != null && OwnsRoot(cloneSceneIndex, current))
+            {
+                var loaded = _clones[cloneSceneIndex];
+                if (loaded.PrefabIndex == templatePrefabIndex && loaded.Body != null) return true;
+                // A reused slot needs a fresh hull before applying the new manifest.
+                RemoveClone(cloneSceneIndex, notifyNetwork: false);
+                current = RegisteredObject(cloneSceneIndex);
+            }
             if (current != null)
             {
                 if (ReportedConflicts.Add(cloneSceneIndex))
@@ -387,11 +398,12 @@ namespace SailwindCoop.Sync
             if (manifest == null || !manifest.IsDynamicClone || manifest.PrefabIndex <= 0)
                 return false;
 
-            bool existed = _clones.TryGetValue(manifest.BoatIndex, out CloneEntry entry) && entry != null && entry.Body != null;
+            _clones.TryGetValue(manifest.BoatIndex, out CloneEntry previous);
             if (!EnsureClone(manifest.BoatIndex, manifest.PrefabIndex, manifest.RealPos, manifest.Rot,
                     suppressDefaultSails: manifest.HasCustomRig))
                 return false;
-            _clones.TryGetValue(manifest.BoatIndex, out entry);
+            _clones.TryGetValue(manifest.BoatIndex, out var entry);
+            bool existed = entry != null && ReferenceEquals(previous, entry) && entry.Body != null;
 
             SaveableObject clonedSaveable = RegisteredObject(manifest.BoatIndex);
             if (clonedSaveable == null || !OwnsRoot(manifest.BoatIndex, clonedSaveable))

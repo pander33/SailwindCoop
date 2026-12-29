@@ -48,12 +48,22 @@ namespace SailwindCoop.ModApi
                 ushort slot = BoatLocator.IndexOf(hull);
                 if (BoatLocator.FindByIndex(slot) != hull ||
                     !TryGetVesselInfo(slot, out var vessel, out int prefab, out bool clone)) continue;
-                // A reused slot may still hold the previous template while the new clone is pending.
-                if (clone && !DynamicBoatCloneManager.IsLoadedTemplate(slot, prefab)) continue;
-                var rb = BoatSync.FindBody(hull);
+                Transform body = ResolveManifestBody(slot, prefab, clone, hull);
+                if (body == null) continue;
                 VisibleVessels[slot] = new ModVesselBodyWatches<Transform>.Body(
-                    vessel, prefab, clone, rb != null ? rb.transform : hull);
+                    vessel, prefab, clone, body);
             }
+        }
+
+        internal static Transform ResolveManifestBody(ushort slot, int prefab, bool clone, Transform hull)
+        {
+            if (hull == null) return null;
+            // A reused slot can still contain the previous clone, even in the native scene range.
+            if (clone && !DynamicBoatCloneManager.IsLoadedTemplate(slot, prefab, hull)) return null;
+            if (!clone && slot >= Net.BoatSlots.LegacyStart &&
+                DynamicBoatCloneManager.OwnsRoot(slot, DynamicBoatCloneManager.RegisteredObject(slot))) return null;
+            var rb = BoatSync.FindBody(hull);
+            return rb != null ? rb.transform : hull;
         }
     }
 }
