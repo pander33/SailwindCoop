@@ -21,15 +21,16 @@ hull privately owned or clear the player's solo rental if the hull is absent.
   elected EO market. Use smoothed rates for the current server day: hull gold price divided
   by the smooth gold rate, multiplied by the smooth home-currency rate. EO rounds the 20%
   deposit and 5% daily fee to nearest even. Spot rates, display quotes, vanilla markets,
-  static cargo grids, unmatched EO versions, stale days and stale confirmations are not
-  substitutes. The old 1.0.2/v1 fixture keeps its original prices and byte representation.
+  static sign rows, legacy market snapshots without authenticated EO settings, static cargo
+  grids, unmatched EO versions, stale days and stale confirmations are not substitutes. The old 1.0.2/v1 fixture keeps its original prices and byte representation.
 * WAL 27 still commits money, lease, hull identity and receipt together. Current profiles
   are stored in the existing fixed-size row; earlier readers do **not** understand the new
   profile bytes. Modern WAL/profile writes require the physical RNT1 marker (bit 28).
   The previous main reader refuses boot, inspect and portable export both before and
   after the first post-promotion checkpoint, without changing the source. World-only
   and owner-copy JSON refuse these worlds; the current import reader also refuses a
-  checksummed JSON that claims the feature. A complete WorldPack preserves wallet, hull,
+  checksummed JSON that claims the feature. Solo export and Hosted Save and stop likewise
+  refuse before a replacement slot can be staged. A complete WorldPack preserves wallet, hull,
   lease and receipt byte-for-byte both ways. Downgrade using a verified pre-activation
   backup, not by opening a modern rental with an old reader. Missing sign evidence blocks
   new actions, but does not erase observer state or suspend already signed installments

@@ -20,25 +20,50 @@ internal static partial class Program
             (scene == 20 && port == 0 || scene == 70 && port == 9) && (vessel == Guid.Empty || generation > 0);
     }
 
+    private static EconomyStateMsg RentalFx(int day, ulong revision, double home, string settings)
+    {
+        return new EconomyStateMsg { MarketRevision = revision,
+            HasFx = true, FxDay = day, Rates = new[] { 1d, 2d, 3d, 4d }, Basis = new[] { 1d, 2d, 3d, 4d },
+            Smooth = new[] { home, 1.9d, 0.5d, 0.006d }, Closes = new[] {1d,2d,3d,4d}, HasDemand = true,
+            Ports = new short[] {0,9}.Select(p => new MarketPort {Port=p,Supply=new[]{1f},Bonus=10f}).ToArray(),
+            NativeContinuation = settings == null ? null : new EoMarketContinuation {
+                SettingsSha256 = settings, Clocks = new short[] {0,9}.Select(p => new EoMarketContinuation.Clock {Port=p}).ToArray() } };
+    }
+
+    private static ServerModCompatCoordinator RentalFixtureMarket(WorldDatabase db, bool release133, string settings)
+    {
+        var cfg = new ServerConfig {WorldId=db.WorldId, UseRealStarterWorld=false};
+        cfg.RequiredModGuids.Add(ModCatalog.EconomyOverhaulGuid + (release133 ? "@1.3.3" : "@1.2.4"));
+        var result = new ServerModCompatCoordinator(db,cfg);
+        var leader = new ModCompatSenderContext { IsPlaying=true, IsBubbleLeader=true, NetId=83, SessionId=74, BubbleId=1,
+            BubbleEpoch=2, ModFeatures=ModFeatures.SharedMarkets | ModFeatures.EconomyOverhaul |
+                (settings==null ? ModFeatures.None : ModFeatures.EoMarketContinuation124), EoMarketSettings=settings };
+        result.SetPrimaryEconomyLeader(leader.NetId);
+        Assert(result.HandleModMessage(RentalFx(db.GameDay,0,0.22,settings),leader,new ModApiSmokeTransport(),new[]{leader}),
+            "accepted current fixture FX from elected producer");
+        return result;
+    }
+
     private static void TestOpenWorldRentalLiveFx(string root)
     {
-        const ModFeatures features = ModFeatures.SharedMarkets | ModFeatures.EconomyOverhaul;
+        const ModFeatures features = ModFeatures.SharedMarkets | ModFeatures.EconomyOverhaul | ModFeatures.EoMarketContinuation124;
         var cfg = new ServerConfig { WorldId = Guid.NewGuid().ToString("N"), UseRealStarterWorld = false };
         cfg.RequiredModGuids.Add(ModCatalog.EconomyOverhaulGuid + "@1.3.3");
         var db = new WorldDatabase { WorldId = cfg.WorldId, GameDay = 7 };
         var compat = new ServerModCompatCoordinator(db, cfg);
         var authority = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, SessionId = 51, NetId = 2,
-            BubbleId = 1, BubbleEpoch = 5, ModFeatures = features };
+            BubbleId = 1, BubbleEpoch = 5, ModFeatures = features, EoMarketSettings = new string('b',64) };
         var peers = new[] { authority };
         var transport = new ModApiSmokeTransport();
-        EconomyStateMsg Fx(int day, ulong rev, double home) => new EconomyStateMsg { MarketRevision = rev,
-            HasFx = true, FxDay = day, Rates = new[] { 1d, 2d, 3d, 4d }, Basis = new[] { 1d, 2d, 3d, 4d },
-            Smooth = new[] { home, 1.9d, 0.5d, 0.006d }, HasDemand = true,
-            Ports = new[] { new MarketPort { Port = 0, Supply = new[] { 1f }, Bonus = 10f } } };
+        EconomyStateMsg Fx(int day, ulong rev, double home) => RentalFx(day,rev,home,authority.EoMarketSettings);
         var row = new RentalTariff124 { Scene = 20, Price = 75, Currency = 0, Port = 0, HomeRate = 0.22, Daily = 138,
             Deposit = 550, GoldRate = 0.006, FxDay = 1, SettingsDigest = new string('b', 64),
             EconomyDigest = ModCatalog.EconomyOverhaul133Digest, GameDigest = SailwindBuildProfile.Assembly107 };
         Assert(row.Verified(out var home), "survey input");
+        var oldDb = new WorldDatabase { WorldId = Guid.NewGuid().ToString("N"), GameDay=db.GameDay };
+        var settingsUnknown = RentalFixtureMarket(oldDb,true,null);
+        Assert(!settingsUnknown.TryPriceOpenWorldRental(oldDb,row,out _),
+            "legacy elected FX snapshot without its authenticated settings is insufficient for a modern rental");
         var actor = new PlayerRecord { PlayerId = Guid.NewGuid(), CrewId = Guid.NewGuid(), IsOnline = true,
             CurrentNetId = 12, SupportPos = home.PlayerDockPos };
         actor.Currencies[0] = 90000; actor.Reputation[0] = 3600;
@@ -123,7 +148,7 @@ internal static partial class Program
             var s = new WorldClientSession { NetId = 18, SessionId = 19, PlayerId = payer,
                 Stage = PeerJoinStage.Playing, IdentityPubKeyHex = new string('a',64) };
             var signs = new RentalSigns(); signs.Peers.Add(s);
-            var api = new RentalCheckout(host.WalTx,signs,new[] { t });
+            var api = new RentalCheckout(host.WalTx,signs,new[] { t },RentalFixtureMarket(db,true,t.SettingsDigest));
             var q = new RentalIntent(request, t.Scene,false);
             host.Checkpoints.FenceOptionalFeature(db, RentalWal.Feature);
             long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -151,6 +176,10 @@ internal static partial class Program
         foreach (string dir in new[] {leased.Source,dedicated,embedded}) {
             Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(dir,out var db,out var receipts,out _) &&
                 (db.RequiredDurableFeatures & RentalWal.Feature) != 0, "RNT1 survives both pack directions");
+            bool stopRefused = false;
+            try { OwnerExportView.Create(db,payer); }
+            catch (InvalidDataException ex) { stopRefused = ex.Message.IndexOf("rental",StringComparison.OrdinalIgnoreCase) >= 0; }
+            Assert(stopRefused,"native Solo/hosted Save and stop must not publish the rented hull without its lease");
             byte[] raw = db.Sidecars[RentalLease.Prefix+"70"]; var lease = RentalLease.Decode(raw);
             byte[] receipt = receipts.Single(r => r.PlayerId == payer && r.ClientRequestGuid == request).ResultPayload;
             if (expected.Count == 0) { expected.Add(raw); expected.Add(receipt); }
@@ -225,7 +254,11 @@ internal static partial class Program
             wal.OpenAndScan(0, out _);
             wal.BindDurableCommandGate(() => true, () => db.RequiredDurableFeatures);
             var tx = WalTransactionService.CreateStandardReplayRouter(db, wal, new ReceiptCache(), null, null);
-            var checkout = new RentalCheckout(tx, signs, rows);
+            var checkout = new RentalCheckout(tx, signs, rows,
+                RentalFixtureMarket(db,signs.Release == 3,rows[0].SettingsDigest));
+            var unbound = new RentalCheckout(tx, signs, rows);
+            Assert(!unbound.TryOffer(signs.Peers.First(s => s.NetId == 20), new RentalIntent(Guid.NewGuid(),20,false),995,out _) &&
+                wal.LastOperationId == 0, "a current-day approved static survey is not actual server FX, even if its rounded charge matches");
             foreach (var row in rows)
             {
                 var s = signs.Peers.Single(peer => peer.NetId == row.Scene);

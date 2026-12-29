@@ -112,7 +112,10 @@ namespace SailwindCoop.WorldServer
 
         private bool TryGetCurrentTerms(RentalTariff124 source, out RentalTariff124 terms)
         {
-            if (_market != null) return _market.TryPriceOpenWorldRental(Db, source, out terms);
+            terms = null;
+            if (source.DurableProfile != 1)
+                return _market != null && _market.TryPriceOpenWorldRental(Db, source, out terms);
+            // Historical 1.0.2 authored-price workflow only.
             terms = source;
             return terms.FxDay == Db.GameDay;
         }

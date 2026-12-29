@@ -17,7 +17,7 @@ namespace SailwindCoop.WorldServer
                 _eoFleetInvalid || CargoPriceGridActive || !_hasMarket || _marketVanillaStock || !_marketHasFx ||
                 _primaryEconomyNetId == 0 || _marketRevision == 0 || _marketFxDay != _db.GameDay ||
                 !IsValidPositiveRates(_marketSmooth) || !_marketPorts.ContainsKey((short)sign.Port) ||
-                !sign.Verified(out _) || _marketContinuation != null && _marketContinuation.SettingsSha256 != sign.SettingsDigest)
+                !sign.Verified(out _) || _marketContinuation == null || _marketContinuation.SettingsSha256 != sign.SettingsDigest)
                 return false;
             string version = sign.DurableProfile == 2 ? ModCatalog.EconomyOverhaul124Version : ModCatalog.EconomyOverhaul133Version;
             string id = ModCatalog.EconomyOverhaulGuid;
