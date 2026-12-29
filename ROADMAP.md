@@ -30,7 +30,7 @@ The goal is that no mod is blocked and no mod action is refused in the Open Worl
 | **Better Stoves**, **Vittles** | Drinking straight from an ordinary pot |
 | **Vittles** | Keeping all item details when several groups of players are far apart |
 | **Player Home** | Keeping the house and its storage fully on the server |
-| **Virtual Crew** | Server roster and payroll are implemented for 0.4.3; verification inside the game and qualification of other mod versions are still open. |
+| **Virtual Crew** | Server roster and daily wages are implemented for 0.4.3. Automatic Supercargo sales and per-item profit shares on the server-owned market, in-game verification and qualification of other versions remain open. |
 | **Economy Overhaul** | Renting ships; bulk trades, carts and loans on servers with the server-owned cargo market |
 | **BetterTradeBook** | Bulk trades on servers with the server-owned cargo market |
 

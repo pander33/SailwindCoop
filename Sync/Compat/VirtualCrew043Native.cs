@@ -16,13 +16,10 @@ namespace SailwindCoop.Sync
         private readonly MethodInfo serialize, deserialize, toSave, restoreCrew, restorePay, getCargo;
         private readonly PropertyInfo instance, roster, all, vessels, payroll, salary, shares, unpaid, lastShare;
         private readonly MethodInfo nativeCapture,nativeToJson,nativeFromJson,nativeRestore;
-        private readonly Dictionary<int,Guid> purchases=new Dictionary<int,Guid>();
-        internal void NewPurchase(int id)=>purchases[id]=Guid.NewGuid();
-        private Guid PurchaseKey(int id){if(!purchases.TryGetValue(id,out var key))purchases[id]=key=Guid.NewGuid();return key;}
         private readonly FieldInfo dataId;
         private readonly PropertyInfo memberId;
         private readonly FieldInfo[] postings;
-        internal readonly MethodInfo SalaryHook, HireHook, CanHireHook, PostHook, PurchaseHook, FireHook, SaleHook, PurseTake, PurseBalance, PurseRecord, SaveHook, LoadHook;
+        internal readonly MethodInfo SalaryHook, HireHook, CanHireHook, PostHook, FireHook, PurseRecord, SaveHook, LoadHook;
         private static Type Need(Assembly a,string name)=>a.GetType("SailwindVirtualCrew."+name,true);
         private static MethodInfo Method(Type t,string n,params Type[] args)=>AccessTools.DeclaredMethod(t,n,args)??throw new MissingMethodException(t.FullName,n);
         private static PropertyInfo Prop(Type t,string name)=>AccessTools.Property(t,name)??throw new MissingMemberException(t.FullName,name);
@@ -40,12 +37,11 @@ namespace SailwindCoop.Sync
             getCargo=Method(manager,"GetCargoPayRecordsSnapshot");restorePay=Method(manager,"RestorePayData",typeof(int),typeof(int[]),typeof(int[]),cargoDict,typeof(int),typeof(int?));
             salary=Prop(pay,"TotalSalaryPaidByCurrency");shares=Prop(pay,"TotalSharePaidByCurrency");unpaid=Prop(pay,"UnpaidDays");lastShare=Prop(pay,"LastShareDay");
             postings=new[]{Field(vesselData,"postedCrewIds"),Field(vesselData,"inactiveCrewIds"),Field(vesselData,"crewRestLocations")};
-            PurchaseHook=Method(pay,"RecordPurchase",typeof(int),typeof(int),typeof(int),typeof(int),typeof(int),typeof(string));
             memberId=Prop(member,"Id");CanHireHook=Method(manager,"CanHireCrew",member,typeof(string).MakeByRefType(),typeof(string));
             PostHook=Method(manager,"PostCrew",member,typeof(string),typeof(string).MakeByRefType());
             HireHook=Method(manager,"HireCrew",member,typeof(string));FireHook=Method(manager,"FireCrew",member);
-            SalaryHook=Method(pay,"PayDailySalaries",typeof(int));SaleHook=Method(pay,"RecordSale",typeof(int),typeof(int),typeof(int),typeof(int),typeof(IEnumerable<int>));
-            PurseTake=Method(Need(a,"GameMoney"),"Take",typeof(int),typeof(int));PurseBalance=Method(Need(a,"GameMoney"),"Balance",typeof(int));PurseRecord=Method(Need(a,"GameMoney"),"Record",typeof(int),typeof(int));
+            SalaryHook=Method(pay,"PayDailySalaries",typeof(int));
+            PurseRecord=Method(Need(a,"GameMoney"),"Record",typeof(int),typeof(int));
             Type io=Need(a,"ModSaveIO"),save=Need(a,"VirtualCrewSaveData");
             nativeCapture=Method(io,"Capture");nativeToJson=Method(io,"ToJson",save);
             nativeFromJson=Method(io,"FromJson",typeof(string));nativeRestore=Method(io,"Restore",save);
@@ -61,7 +57,9 @@ namespace SailwindCoop.Sync
             if(envelope==null||!Equals(envelope["format"],"SailwindVirtualCrew")||Convert.ToInt32(envelope["version"])!=2||!(envelope["data"] is IDictionary sections))throw Wire.Bad();
             // The mod also saves maps, settings, port pools, trade book and third-party sections.
             // These are normal local preferences/world data, not a second authority for hiring or pay.
-            sections.Remove("payroll");
+            if(sections["payroll"] is IDictionary pay)
+                foreach(var k in new[]{"totalSalaryPay","totalSalaryPayByCurrency","payUnpaidDays"})pay.Remove(k);
+            // Cargo purchases, profit, sale receipts and last sale day belong to native trade settlement.
             if(sections["roster"] is IDictionary rosterSection)rosterSection.Remove("shipCrew");
             if(sections["vessels"] is IDictionary vesselSection && vesselSection["vessels"] is IDictionary ships)
                 foreach(object ship in ships.Values)if(ship is IDictionary fields)foreach(var f in postings)fields.Remove(f.Name);
@@ -81,26 +79,12 @@ namespace SailwindCoop.Sync
                 foreach(var f in postings){var value=f.GetValue(entry.Value);if(value is ICollection items && items.Count>0)fields[f.Name]=Json(value);}
                 if(fields.Count>0)ship[(string)entry.Key]=fields;
             }
-            var p=payroll.GetValue(m);
-            var img=new Wire.Image {Members=members,Shares=(int[])((int[])shares.GetValue(p)).Clone(),
-                Extra=Json(new Dictionary<string,string>{{"v",Json(ship)}})};
-            foreach(DictionaryEntry entry in (IDictionary)getCargo.Invoke(m,null))
-            {
-                object raw=entry.Value;
-                int I(string name)=>(int)Field(cargoData,name).GetValue(raw);
-                var good=new Wire.Good{Id=I("instanceId"),Day=I("purchaseDay"),Price=I("purchasePrice"),BoughtIn=I("purchaseCurrency"),Prefab=I("prefabIndex"),
-                    Currency=I("saleCurrency"),Paid=I("sharePaid"),Sold=(bool)Field(cargoData,"sold").GetValue(raw)};
-                good.Purchase=PurchaseKey(good.Id);
-                // GetCargoPayRecordsSnapshot returns detached save records; put the server-correctable scalar in one field only.
-                Field(cargoData,"sharePaid").SetValue(raw,0);good.Native=Json(raw);img.Goods.Add(good);
-            }
-            var live=new HashSet<int>(img.Goods.Select(g=>g.Id));foreach(var id in purchases.Keys.Where(id=>!live.Contains(id)).ToArray())purchases.Remove(id);
-            return Wire.EncodeImage(img);
+            return Wire.PackRoster(members,Json(new Dictionary<string,string>{{"v",Json(ship)}}));
         }
         internal Wire.Data CaptureOriginal(object m)
         {
             var p=payroll.GetValue(m);
-            return new Wire.Data{Roster=Capture(m),Salaries=(int[])((int[])salary.GetValue(p)).Clone(),UnpaidDays=(int)unpaid.GetValue(p),LastShareDay=(int)lastShare.GetValue(p)};
+            return new Wire.Data{Roster=Capture(m),Salaries=(int[])((int[])salary.GetValue(p)).Clone(),UnpaidDays=(int)unpaid.GetValue(p)};
         }
         internal void Restore(object m,Wire.Data data)
         {
@@ -113,23 +97,16 @@ namespace SailwindCoop.Sync
             // Decode all values before mutating the manager; preserve noncrew settings on every vessel.
             var assignments=new Dictionary<string,object[]>();
             foreach(var entry in owned)assignments[entry.Key]=postings.Select(f=>entry.Value.TryGetValue(f.Name,out var text)?From(text,f.FieldType):null).ToArray();
-            var image=data.Roster.Length>0?Wire.DecodeImage(data.Roster):new Wire.Image();
-            var cr=(IDictionary)Activator.CreateInstance(getCargo.ReturnType);
-            foreach(var good in image.Goods){var raw=From(good.Native,cargoData);if((int)Field(cargoData,"instanceId").GetValue(raw)!=good.Id)throw Wire.Bad();
-                Field(cargoData,"sharePaid").SetValue(raw,good.Paid);cr[good.Id]=raw;}
             var dict=(IDictionary)vessels.GetValue(m);
             foreach(DictionaryEntry entry in dict)foreach(var f in postings)if(f.GetValue(entry.Value) is IList l)l.Clear();else if(f.GetValue(entry.Value) is IDictionary d)d.Clear();
             foreach(var entry in assignments){if(!dict.Contains(entry.Key))dict[entry.Key]=Activator.CreateInstance(vesselData);for(int i=0;i<postings.Length;i++)if(entry.Value[i]!=null)postings[i].SetValue(dict[entry.Key],entry.Value[i]);}
             restoreCrew.Invoke(m,new object[]{crewList});
-            purchases.Clear();foreach(var good in image.Goods)purchases[good.Id]=good.Purchase;
-            restorePay.Invoke(m,new object[]{data.Salaries[0],(int[])data.Salaries.Clone(),image.Shares,cr,data.UnpaidDays,(int?)data.LastShareDay});
+            RestorePayOnly(m,data);
         }
         internal void NotifyPaid(Wire.Data before,Wire.Data after)
         {
             if(before==null||after==null)return;
-            var old=before.Roster.Length>0?Wire.DecodeImage(before.Roster).Shares:new int[4];
-            var current=after.Roster.Length>0?Wire.DecodeImage(after.Roster).Shares:old;
-            for(int i=0;i<4;i++){long n=(long)current[i]-old[i]+after.Salaries[i]-before.Salaries[i];
+            for(int i=0;i<4;i++){long n=(long)after.Salaries[i]-before.Salaries[i];
                 if(n>0)PurseRecord.Invoke(Activator.CreateInstance(PurseRecord.DeclaringType,true),new object[]{-(int)Math.Min(int.MaxValue,n),i});}
         }
         internal bool IsHired(object m,object candidate)
@@ -138,31 +115,17 @@ namespace SailwindCoop.Sync
             var id=(string)memberId.GetValue(candidate);
             return ((IEnumerable)all.GetValue(roster.GetValue(m))).Cast<object>().Any(c=>string.Equals(id,(string)memberId.GetValue(c),StringComparison.Ordinal));
         }
-        internal int[] ApplySaleReceipt(object m,Wire.Data cut)
+        internal void ResetLocalTrade(object m)
         {
-            var known=Wire.DecodeImage(cut.Roster);
-            var received=known.Goods.ToDictionary(x=>x.Id);
-            var cargo=(IDictionary)getCargo.Invoke(m,null);int[] reserved=new int[4];
-            foreach(DictionaryEntry e in cargo)
-            {
-                object raw=e.Value;int I(string name)=>(int)Field(cargoData,name).GetValue(raw);
-                if(!(bool)Field(cargoData,"sold").GetValue(raw))continue;
-                int id=I("instanceId"),cc=I("saleCurrency"),local=I("sharePaid");
-                if(received.TryGetValue(id,out var g)&&g.Sold&&g.Purchase==PurchaseKey(id)&&g.Day==I("purchaseDay")&&g.Price==I("purchasePrice")&&g.BoughtIn==I("purchaseCurrency")&&g.Prefab==I("prefabIndex"))
-                    Field(cargoData,"sharePaid").SetValue(raw,g.Paid);
-                else if(local>0&&cc>=0&&cc<4)reserved[cc]=checked(reserved[cc]+local);
-            }
-            var sh=(int[])known.Shares.Clone();for(int i=0;i<4;i++)sh[i]=checked(sh[i]+reserved[i]);
-            var p=payroll.GetValue(m);
-            restorePay.Invoke(m,new object[]{cut.Salaries[0],(int[])cut.Salaries.Clone(),sh,cargo,cut.UnpaidDays,(int?)cut.LastShareDay});
-            return reserved;
+            var p=payroll.GetValue(m);var s=(int[])((int[])salary.GetValue(p)).Clone();
+            restorePay.Invoke(m,new object[]{s[0],s,new int[4],Activator.CreateInstance(getCargo.ReturnType),(int)unpaid.GetValue(p),(int?)-1});
         }
         internal void RestorePayOnly(object m,Wire.Data cut)
         {
             // Do not tear down jobs, models or local cargo/purchases for an unchanged roster on payday.
             var p=payroll.GetValue(m);
             restorePay.Invoke(m,new object[]{cut.Salaries[0],(int[])cut.Salaries.Clone(),((int[])shares.GetValue(p)).Clone(),
-                getCargo.Invoke(m,null),cut.UnpaidDays,(int?)cut.LastShareDay});
+                getCargo.Invoke(m,null),cut.UnpaidDays,(int?)(int)lastShare.GetValue(p)});
         }
     }
 }

@@ -73,15 +73,17 @@ internal static class VirtualCrew043NativeTests
                 var coreAsm=Assembly.LoadFrom(core);var vendor=Assembly.LoadFrom(mod);
                 var a=Assembly.Load(File.ReadAllBytes(ItemReliabilityTests.PluginPath()));var t=a.GetType("SailwindCoop.Sync.VirtualCrew043Native",true);
                 var adapter=Activator.CreateInstance(t,Any,null,new object[]{vendor},null);
+                var compat=a.GetType("SailwindCoop.Sync.VirtualCrewCompat",true);
+                if(compat.GetMethod("VcPurseTake",Any)!=null)throw new Exception("Do not independently debit native cargo commission before checkout");
                 var actual=t.GetField("SalaryHook",Any).GetValue(adapter) as MethodInfo;
                 if(actual==null||actual.DeclaringType.Assembly!=coreAsm||actual.GetParameters().Single().ParameterType!=typeof(int))throw new Exception("wrong payroll");
-                string src="{\"format\":\"SailwindVirtualCrew\",\"version\":2,\"data\":{\"roster\":{\"shipCrew\":[{}],\"panicRemainingSeconds\":3},\"payroll\":{\"totalSalaryPay\":9},\"vessels\":{\"vessels\":{\"dhow\":{\"postedCrewIds\":[\"ana\"],\"inactiveCrewIds\":[\"bob\"],\"crewRestLocations\":{},\"keptCargoInstanceIds\":[711]}}},\"future-option\":{\"color\":\"amber\"}}}";
+                string src="{\"format\":\"SailwindVirtualCrew\",\"version\":2,\"data\":{\"roster\":{\"shipCrew\":[{}],\"panicRemainingSeconds\":3},\"payroll\":{\"totalSalaryPay\":9,\"totalSharePaidByCurrency\":[13,0,0,0],\"cargoPayRecords\":{},\"payLastShareDay\":7},\"vessels\":{\"vessels\":{\"dhow\":{\"postedCrewIds\":[\"ana\"],\"inactiveCrewIds\":[\"bob\"],\"crewRestLocations\":{},\"keptCargoInstanceIds\":[711]}}},\"future-option\":{\"color\":\"amber\"}}}";
                 var sections=t.GetMethod("LocalSections",Any);if(sections==null)throw new Exception("native settings save currently disappears");
                 string remainder=(string)sections.Invoke(adapter,new object[]{src});
                 if(remainder.Contains("shipCrew")||remainder.Contains("totalSalaryPay")||remainder.Contains("postedCrewIds")||remainder.Contains("inactiveCrewIds")||
-                    remainder.Contains("crewRestLocations")||!remainder.Contains("amber")||!remainder.Contains("711")||!remainder.Contains("panicRemainingSeconds"))
+                    remainder.Contains("crewRestLocations")||!remainder.Contains("totalSharePaidByCurrency")||!remainder.Contains("cargoPayRecords")||!remainder.Contains("payLastShareDay")||!remainder.Contains("amber")||!remainder.Contains("711")||!remainder.Contains("panicRemainingSeconds"))
                     throw new Exception("native settings did not round-trip separately from server roster/payroll");
-                foreach(var n in new[]{"HireHook","CanHireHook","PostHook","FireHook","PurseTake","PurseBalance","PurseRecord","SaveHook","LoadHook"})
+                foreach(var n in new[]{"HireHook","CanHireHook","PostHook","FireHook","PurseRecord","SaveHook","LoadHook"})
                     if(((MethodInfo)t.GetField(n,Any).GetValue(adapter)).Module.Assembly!=vendor)throw new Exception("unqualified vendor hook: "+n);
             }
             finally{AppDomain.CurrentDomain.AssemblyResolve-=resolver;}

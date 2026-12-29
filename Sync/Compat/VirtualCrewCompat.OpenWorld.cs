@@ -28,13 +28,9 @@ namespace SailwindCoop.Sync
         private static float _vcNextPage,_vcNextRead,_vcNextOffer,_vcNextSample,_vcReplyUntil;
         private static string _vcPendingPath;
         private static float _vcBindAfter;
-        [ThreadStatic] private static int _vcInSale;
-        private static bool VcPurseRecord()=>_vcInSale==0;
         private static Guid _vcIntent;
         private static uint _vcExpected;
         private static byte[] _vcDesired,_vcNext,_vcObserved;
-        private static readonly Queue<byte[]> _vcPendingSales=new Queue<byte[]>();
-        private const int VcMaxPendingSales=64,VcMaxPendingBytes=8*1024*1024;
         private static bool VcNegotiated=>_vcHandle!=null&&AdapterOn&&ModApiRuntime.IsVirtualCrewPayrollNegotiated();
         private static bool VcWorld=>VcNegotiated&&CoopBehaviour.Instance?.Dedicated?.IsActive==true;
         private static void InstallOpenWorldCrew(Harmony harmony,Assembly assembly)
@@ -47,13 +43,8 @@ namespace SailwindCoop.Sync
             harmony.Patch(_vc.SalaryHook,prefix:Hook(nameof(VcBeforeSalary)));
             harmony.Patch(_vc.CanHireHook,prefix:Hook(nameof(VcCanHire)));
             harmony.Patch(_vc.PostHook,postfix:Hook(nameof(VcChanged)));
-            harmony.Patch(_vc.PurchaseHook,postfix:Hook(nameof(VcPurchased)));
             harmony.Patch(_vc.HireHook,postfix:Hook(nameof(VcChanged)));
             harmony.Patch(_vc.FireHook,postfix:Hook(nameof(VcChanged)));
-            harmony.Patch(_vc.SaleHook,prefix:Hook(nameof(VcEnterSale)),finalizer:Hook(nameof(VcLeaveSale)));
-            harmony.Patch(_vc.PurseTake,prefix:Hook(nameof(VcPurseTake)));
-            harmony.Patch(_vc.PurseRecord,prefix:Hook(nameof(VcPurseRecord)));
-            harmony.Patch(_vc.PurseBalance,postfix:Hook(nameof(VcPurseBalance)));
             _vcHandle=CoopModApi.RegisterMod(new ModRegistrationSpec{ModGuid=Wire.GuidName,DisplayName="Virtual Crew: server roster",ModVersion=Wire.Version,
                 SchemaVersion=Wire.Schema,Requirement=ModRequirementPolicy.ClientOptional,Flags=Wire.Flag});
             _vcHandle.Net.RegisterReliableHandler(Wire.Egress,(ctx,r)=>{if(ctx.Reliable&&ctx.SenderNetId==1)VcReceive(r.ReadRemainingBytes());});
@@ -67,19 +58,6 @@ namespace SailwindCoop.Sync
             if(_vcReady&&!_vc.IsHired(__instance,__0))return true;
             __1=_vcReady?"Already hired.":"Loading the crew roster.";__result=false;return false;
         }
-        private static void VcPurchased(int __0,int __2,int __3)
-        {
-            if(VcWorld&&_vcReady&&!_vcInRestore&&__0>0&&__2>0&&__3>=0&&__3<4){_vc.NewPurchase(__0);VcChanged();}
-        }
-        private static void VcEnterSale(out bool __state){__state=VcWorld&&_vcReady&&!_vcInRestore;if(__state)_vcInSale++;}
-        private static void VcLeaveSale(bool __state){if(__state){_vcInSale--;VcChanged();}}
-        private static bool VcPurseTake(int __0,int __1)
-        {
-            if(_vcInSale<=0)return true;
-            return false; // Native records the profit, but only the authoritative WAL moves the actual money.
-        }
-        private static void VcPurseBalance(int __0,ref int __result)
-        {if(_vcInSale>0&&__0>=0&&__0<4)__result=int.MaxValue;} // Determine the native amount due, not one clamped by a stale local wallet.
         private static bool VcBeforeSave(){if(!VcWorld)return true;VcChanged();if(_vcReady&&!_vcInRestore)VcSafe(VcSaveLocal);return false;}
         private static bool VcBeforeSalary()=>!VcWorld;
         private static void VcChanged(){if(_vcInRestore||!VcWorld)return;_vcCaptureSoon=true;if(_vcReady&&_vcManager!=null)VcSafe(VcSample);}
@@ -130,16 +108,7 @@ namespace SailwindCoop.Sync
             byte[] body=_vc.Capture(_vcManager);
             if(_vcObserved!=null&&body.SequenceEqual(_vcObserved))return;
             if(_vcDesired==null){_vcExpected=_vcCut.Revision;_vcDesired=body;_vcIntent=Guid.NewGuid();}
-            else
-            {
-                if(_vcNext!=null&&Wire.WouldLoseSale(_vcNext,body))
-                {
-                    if(_vcPendingSales.Count>=VcMaxPendingSales||_vcPendingSales.Sum(x=>(long)x.Length)+_vcNext.Length>VcMaxPendingBytes)
-                        throw new IOException("Unconfirmed Virtual Crew sales are waiting for the server.");
-                    _vcPendingSales.Enqueue(_vcNext);
-                }
-                _vcNext=body;
-            }
+            else _vcNext=body;
             VcWritePending();_vcObserved=body;
         }
         private static void VcReceive(byte[] bytes)
@@ -160,7 +129,6 @@ namespace SailwindCoop.Sync
                 {
                     bool accepted=_vcDesired!=null&&result.Roster.Length>0&&(result.Roster.SequenceEqual(_vcDesired)||
                         result.LastRosterRequest==_vcIntent&&result.Revision==_vcExpected+1);
-                    bool adjusted=accepted&&!result.Roster.SequenceEqual(_vcDesired);
                     bool conflict=_vcDesired!=null&&!accepted&&(result.Revision!=_vcExpected||result.Kind==Wire.Action.Conflict);
                     if(!wasReady||conflict||result.Roster.Length>0&&_vcCut!=null&&result.Revision!=_vcCut.Revision&&!accepted)
                     {
@@ -168,16 +136,14 @@ namespace SailwindCoop.Sync
                         _vcObserved=_vc.Capture(_vcManager);
                     }
                     else if(_vcCut==null||result.PaidDay!=_vcCut.PaidDay)_vc.RestorePayOnly(_vcManager,result);
-                    if(accepted){_vc.ApplySaleReceipt(_vcManager,result);
-                        if(adjusted&&wasReady){_vcObserved=_vc.Capture(_vcManager);if(_vcNext!=null)_vcNext=_vcObserved;}}
-                    if(conflict){Plugin.Logger.LogWarning("[Virtual Crew] The server roster changed before this update; the server copy was restored.");_vcDesired=_vcNext=null;_vcPendingSales.Clear();VcWritePending();}
+                    if(conflict){Plugin.Logger.LogWarning("[Virtual Crew] The server roster changed before this update; the server copy was restored.");_vcDesired=_vcNext=null;VcWritePending();}
                     else if(accepted)
                     {
-                        if(_vcPendingSales.Count>0)_vcDesired=_vcPendingSales.Dequeue();else{_vcDesired=_vcNext;_vcNext=null;}_vcExpected=result.Revision;_vcIntent=_vcDesired==null?Guid.Empty:Guid.NewGuid();VcWritePending();
+                        _vcDesired=_vcNext;_vcNext=null;_vcExpected=result.Revision;_vcIntent=_vcDesired==null?Guid.Empty:Guid.NewGuid();VcWritePending();
                     }
                     if(!wasReady&&_vcDesired!=null&&!conflict)
                     {
-                        var local=new Wire.Data{Roster=_vcNext??_vcDesired,Salaries=result.Salaries,UnpaidDays=result.UnpaidDays,LastShareDay=result.LastShareDay};
+                        var local=new Wire.Data{Roster=_vcNext??_vcDesired,Salaries=result.Salaries,UnpaidDays=result.UnpaidDays};
                         _vc.Restore(_vcManager,local);_vcObserved=_vc.Capture(_vcManager);
                     }
                     if(result.Roster.Length==0&&_vcCut!=null&&result.Revision==_vcCut.Revision)result.Roster=_vcCut.Roster;
@@ -191,15 +157,14 @@ namespace SailwindCoop.Sync
         {
             _vcJournalReady=false;
             if(string.IsNullOrEmpty(_vcPendingPath))throw Wire.Bad();
-            // Current command, its latest coalesced successor, and only intermediate unsent sales that native reused an item ID for.
+            // Only the pending roster command and its latest coalesced successor.
             // A stale journal can never overwrite a later server revision.
             if(_vcDesired==null){if(File.Exists(_vcPendingPath))File.Delete(_vcPendingPath);if(File.Exists(_vcPendingPath+".bak"))File.Delete(_vcPendingPath+".bak");_vcJournalReady=true;return;}
             using var payload=new MemoryStream();
             using(var w=new BinaryWriter(payload,System.Text.Encoding.UTF8,true))
             {
-                w.Write((byte)1);w.Write(_vcIntent.ToByteArray());w.Write(_vcExpected);w.Write(_vcDesired.Length);w.Write(_vcDesired);
-                w.Write(_vcNext?.Length??0);if(_vcNext!=null)w.Write(_vcNext);w.Write(_vcPendingSales.Count);
-                foreach(var sale in _vcPendingSales){w.Write(sale.Length);w.Write(sale);}
+                w.Write((byte)2);w.Write(_vcIntent.ToByteArray());w.Write(_vcExpected);w.Write(_vcDesired.Length);w.Write(_vcDesired);
+                w.Write(_vcNext?.Length??0);if(_vcNext!=null)w.Write(_vcNext);
             }
             byte[] body=payload.ToArray();using var digest=System.Security.Cryptography.SHA256.Create();byte[] sum=digest.ComputeHash(body);
             AtomicSaveFile.Write(_vcPendingPath,stream=>{stream.Write(sum,0,sum.Length);stream.Write(body,0,body.Length);},preserveBackup:false);_vcJournalReady=true;
@@ -221,27 +186,26 @@ namespace SailwindCoop.Sync
         private static bool VcReadPendingAt(string path)
         {
             using(var file=OpenPending(path)){if(file==null)return false;
-                if(file.Length<=32||file.Length>Wire.MaxBody*2L+VcMaxPendingBytes+4*VcMaxPendingSales+128)throw Wire.Bad();
+                if(file.Length<=32||file.Length>Wire.MaxBody*2L+96)throw Wire.Bad();
                 byte[] body,stored;
                 using(var raw=new BinaryReader(file)){stored=Wire.Exact(raw,32);body=Wire.Exact(raw,(int)(file.Length-file.Position));}
                 using(var sha=System.Security.Cryptography.SHA256.Create())if(!stored.SequenceEqual(sha.ComputeHash(body)))throw Wire.Bad();
-                using(var f=new MemoryStream(body,false))using(var r=new BinaryReader(f)){if(r.ReadByte()!=1)throw Wire.Bad();
+                using(var f=new MemoryStream(body,false))using(var r=new BinaryReader(f)){if(r.ReadByte()!=2)throw Wire.Bad();
                     Guid id=new Guid(Wire.Exact(r,16));uint rev=r.ReadUInt32();byte[] desired=Wire.Exact(r,r.ReadInt32());var next=Wire.Exact(r,r.ReadInt32());
-                    var saved=new List<byte[]>();int n=r.ReadInt32();if(n<0||n>VcMaxPendingSales)throw Wire.Bad();long sum=0;for(int i=0;i<n;i++){var x=Wire.Exact(r,r.ReadInt32());sum+=x.Length;if(sum>VcMaxPendingBytes)throw Wire.Bad();Wire.UnpackRoster(x,null,out _);saved.Add(x);}
-                    if(saved.Count>0&&next.Length==0||id==Guid.Empty||f.Position!=f.Length)throw Wire.Bad();Wire.UnpackRoster(desired,null,out _);if(next.Length!=0)Wire.UnpackRoster(next,null,out _);
-                    _vcPendingSales.Clear();foreach(var s in saved)_vcPendingSales.Enqueue(s);_vcIntent=id;_vcExpected=rev;_vcDesired=desired;_vcNext=next.Length==0?null:next;return true;}}
+                    if(id==Guid.Empty||f.Position!=f.Length)throw Wire.Bad();Wire.UnpackRoster(desired,null,out _);if(next.Length!=0)Wire.UnpackRoster(next,null,out _);
+                    _vcIntent=id;_vcExpected=rev;_vcDesired=desired;_vcNext=next.Length==0?null:next;return true;}}
         }
         private static FileStream OpenPending(string path)
         {try{return File.OpenRead(path);}catch(FileNotFoundException){return null;}catch(DirectoryNotFoundException){return null;}}
         private static void VcEnd()
         {
             if(_vcManager!=null&&_vcOriginal!=null&&_vcTouchedNative){
-                if(_vcReady&&VcWorld&&_vcClient==CoopBehaviour.Instance?.Dedicated&&_vcSession==_vcClient.SessionId&&_vcTicket==_vcClient.JoinTicket&&ReferenceEquals(_vcManager,_vc.Manager)&&GameState.playing&&!GameState.currentlyLoading)VcSafe(VcSample);
+                if(_vcReady&&VcWorld&&_vcClient==CoopBehaviour.Instance?.Dedicated&&_vcSession==_vcClient.SessionId&&_vcTicket==_vcClient.JoinTicket&&ReferenceEquals(_vcManager,_vc.Manager)&&GameState.playing&&!GameState.currentlyLoading){VcSafe(VcSample);VcSafe(VcSaveLocal);}
                 VcSafe(()=>{_vcInRestore=true;try{if(_vcPreviousSettings!=null&&ReferenceEquals(_vcManager,_vc.Manager))_vc.RestoreLocalSettings(_vcPreviousSettings);_vc.Restore(_vcManager,_vcOriginal);}finally{_vcInRestore=false;}});}
-            _vcSettingsLoaded=_vcPreserveSettingsBackup=_vcPreviousSettings=null;
+            _vcMissingLocal=false;_vcSettingsLoaded=_vcPreserveSettingsBackup=_vcPreviousSettings=null;
             _vcManager=null;_vcOriginal=_vcCut=null;_vcClient=null;_vcReady=_vcInRestore=_vcLogFailure=_vcCaptureSoon=_vcJournalReady=_vcTouchedNative=false;
             _vcSession=0;_vcTicket=0;_vcSend?.Dispose();_vcSend=null;_vcBindAfter=_vcNextRead=_vcNextPage=_vcNextOffer=_vcNextSample=_vcReplyUntil=0;
-            _vcPendingSales.Clear();_vcInSale=0;_vcDesired=_vcNext=_vcObserved=null;_vcIntent=_vcAwait=Guid.Empty;_vcPendingPath=null;_vcExpected=0;
+            _vcDesired=_vcNext=_vcObserved=null;_vcIntent=_vcAwait=Guid.Empty;_vcPendingPath=null;_vcExpected=0;
         }
     }
 }

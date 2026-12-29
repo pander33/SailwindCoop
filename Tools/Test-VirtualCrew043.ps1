@@ -16,9 +16,9 @@ try {
     $m=Method $va 'SailwindVirtualCrew.VirtualCrewManager' 'OnNewDay' 0
     Check (Calls $m 'CrewPayroll::PayDailySalaries(System.Int32)') 'native midnight calls the actual intercepted salary method'
     $m=Method $va 'SailwindVirtualCrew.VirtualCrewManager' 'RecordCargoSale' 3
-    Check (Calls $m 'CrewPayroll::RecordSale(') 'native sale calls the intercepted profit-share method'
+    Check (Calls $m 'CrewPayroll::RecordSale(') 'native sale remains on the original profit-share method'
     $m=Method $ca 'SailwindVirtualCrew.Core.CrewPayroll' 'RecordSale' 5
-    Check (Calls $m 'IPurse::Take(System.Int32,System.Int32)') 'commission debit uses the wrapped purse port'
+    Check (Calls $m 'IPurse::Take(System.Int32,System.Int32)') 'native commission uses its own purse debit as part of the trade'
     $m=Method $va 'SailwindVirtualCrew.SaveLoadPatches' 'DoLoad' 0
     Check (Calls $m 'ModSaveBackups.ModSave::Load<') 'save-load admission sees the released mod sidecar call'
     $m=Method $va 'SailwindVirtualCrew.SaveLoadPatches' 'DoSave' 0
@@ -33,6 +33,7 @@ try {
     $t=$out.MainModule.GetType('SailwindCoop.Sync.VirtualCrewCompat')
     $hook=Method $out $t.FullName 'InstallOpenWorldCrew' 2
     Check ($m.HasBody -and (Calls $hook 'CoopModApi::RegisterMod(')) 'actual shipping plugin has the optional owner-scoped endpoint'
+    Check (@($t.Methods|Where-Object {$_.Name -in @('VcPurseTake','VcPurseBalance','VcEnterSale')}).Count -eq 0) 'the shipping adapter never suppresses a native sale or separately charges its profit share'
     $m=Method $va 'SailwindVirtualCrew.SupercargoTradeService' 'TrySellCargoAtPort' 3
     Check ($m.ReturnType.FullName -eq 'System.Boolean') 'existing supercargo sale entry retained'
 } finally {$va.Dispose();$ca.Dispose();$out.Dispose()}
