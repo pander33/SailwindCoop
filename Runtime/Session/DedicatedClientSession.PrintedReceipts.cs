@@ -73,6 +73,28 @@ namespace SailwindCoop.Runtime
             catch (Exception e) { WarnReceipt(e); }
         }
 
+        // Final slot export precedes Bootstrap.Reset/Depart. Recheck the
+        // locally leased and published book before taking that irreversible
+        // personal-data cut; a cold view may have been loaded while it was busy.
+        internal TradeReceipt[] CaptureTradeReceiptRowsForSave(TradeReceipt[] nativeRows)
+        {
+            if (!IsActive) return nativeRows; // ordinary Solo: no scoped receipt store
+            lock (LocalInstanceSlot.Gate)
+            {
+                var book = CurrentReceiptBook();
+                if (book == null || _confirmedReceiptTicket != JoinTicket) return null;
+                return CaptureScopedTradeReceiptRowsForSave(book, nativeRows);
+            }
+        }
+
+        private static TradeReceipt[] CaptureScopedTradeReceiptRowsForSave(PrintedReceiptBook book, TradeReceipt[] nativeRows)
+        {
+            // One existing bounded attempt only. If the read is still deferred
+            // don't replace the reviewed slot's receipts with an unknown/stale UI.
+            RetryReceiptDisplaySave(book);
+            if (!book.IsLoaded) return null; // absent field preserves the source slot
+            return book.HasState ? book.OverlayRows(nativeRows) : nativeRows;
+        }
         private void BindReceiptScribe(PrintedReceiptBook book, EconomyUIReceiptScribe scribe, bool keepNativeDraft)
         {
             var draft = book.Draft;
