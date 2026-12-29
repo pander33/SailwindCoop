@@ -82,8 +82,17 @@ internal static partial class Program
         walls.VesselByBoatIndex.Add(1000, hull.VesselId);
         walls.Items.Add(5, new ItemRecord { ItemId = 5, VesselId = hull.VesselId,
             NativeWall = new NativeWallMountMark(default, hull.VesselId, 1, 5, 12, 1, 1000, 10) });
+        // Imported items can name their boat only inside the scene key. 1500 is a mod's own hull, 1010 is no ship here.
+        walls.Vessels.Add(moddedAtThousands, new VesselRecord { VesselId = moddedAtThousands, BoatIndex = 1500, PrefabIndex = 1500 });
+        walls.VesselByBoatIndex.Add(1500, moddedAtThousands);
+        walls.Items.Add(6, new ItemRecord { ItemId = 6, SceneKey = "parent:1000;inv:1000", LastConfirmedSceneKey = "Port_2;parent:1000" });
+        walls.Items.Add(7, new ItemRecord { ItemId = 7, SceneKey = "parent:1500", LastConfirmedSceneKey = "parent:1010" });
         LegacyCloneSlots.Move(walls);
         Assert(walls.Items[5].NativeWall.Value.Boat == 10000, "a wall fixture follows its ship");
+        Assert(walls.Items[6].SceneKey == "parent:10000;inv:1000" && walls.Items[6].LastConfirmedSceneKey == "Port_2;parent:10000",
+            "an item placed on a ship through its scene key follows the ship: " + walls.Items[6].SceneKey + " " + walls.Items[6].LastConfirmedSceneKey);
+        Assert(walls.Items[7].SceneKey == "parent:1500" && walls.Items[7].LastConfirmedSceneKey == "parent:1010",
+            "other parents keep their number");
 
         Dictionary<Guid, ushort> moved;
         using (var host = new WorldServerHost(world, new NullTransport(), cfg))
