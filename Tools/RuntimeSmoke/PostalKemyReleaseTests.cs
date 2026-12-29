@@ -128,8 +128,12 @@ internal static partial class Program
         var plugin = Mono.Cecil.ModuleDefinition.ReadModule(path).GetType("KemyFurniture.FurniturePlugin").CustomAttributes
             .Single(a => a.AttributeType.Name == "BepInPlugin");
         var version = new Version((string)plugin.ConstructorArguments[2].Value);
-        Assert(KemyShopMeshContract.IsReleasedBuild(version, vendor.ManifestModule.ModuleVersionId, path), version + " is not a known release");
-        Assert(!KemyShopMeshContract.IsReleasedBuild(new Version(1, 8, 9), vendor.ManifestModule.ModuleVersionId, path), "version must match its DLL");
+        Assert(KemyShopMeshContract.IsReleasedBuild(version, vendor.ManifestModule.ModuleVersionId, path), version + " does not have a usable installed DLL");
+        // Admission no longer pins third-party release numbers or MVIDs. The bundle and actual
+        // shop method shape below still have to qualify, regardless of the advertised version.
+        Assert(KemyShopMeshContract.IsReleasedBuild(new Version(1, 8, 9), Guid.Empty, path), "do not gate on a hardcoded release");
+        Assert(!KemyShopMeshContract.IsReleasedBuild(null, Guid.Empty, path) &&
+            !KemyShopMeshContract.IsReleasedBuild(version, Guid.Empty, path + ".not-installed"), "an installed version and DLL are required");
         Assert(KemyPublishedContent.MatchesSiblingBundle(path), "asset bundle");
         var spawner = AccessTools.Method(vendor.GetType("KemyFurniture.ShopStallInjection"), "CreateShopItemSpawner");
         var parameters = spawner.GetParameters();
