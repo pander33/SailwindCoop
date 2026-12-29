@@ -121,7 +121,8 @@ namespace SailwindCoop.Sync
                 bool clientAsleep = sleep != null && sleep.ClientAsleep;
 
                 // Sample hazards while in bed/asleep or actively warping at sea so proximity & mooring are fresh.
-                if (ready && (seaWarpActive || clientAsleep || GameState.inBed != null))
+                if (ready && (seaWarpActive || clientAsleep || GameState.inBed != null) &&
+                    _hazards.ShouldSampleWhenActive(Time.unscaledTime))
                     _hazards.Sample(isLeader, checkMultiHullGrounding: isLeader && SleepPhysics.Active);
 
                 bool paused = coop?.Pause?.Active == true || coop?.HostPause?.Frozen == true || Time.timeScale <= 0.0001f;

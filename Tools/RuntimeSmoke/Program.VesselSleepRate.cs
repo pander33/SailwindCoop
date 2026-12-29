@@ -154,7 +154,13 @@ internal static partial class Program
                storm.Update(2f, 28f, 0f, 999999f, 0f), "begin a calm hold after storm");
         storm.InterruptCalm();
         Assert(storm.Update(20f, 28f, 0f, 999999f, 0f) &&
-              !storm.Update(26.1f, 28f, 0f, 999999f, 0f), "unknown wave readings cannot count as calm elapsed");
+               storm.Update(26.1f, 28f, 0f, 999999f, 0f),
+            "unknown or unobserved wave readings cannot count as calm elapsed");
+        // Resume at the ordinary 250ms telemetry cadence. A single sparse sample above is not a
+        // continuous calm interval, while a full six observed seconds must release the storm latch.
+        for (int i = 1; i < 24; i++)
+            Assert(storm.Update(26.1f + i * 0.25f, 28f, 0f, 999999f, 0f), "storm remains held until observed calm is complete");
+        Assert(!storm.Update(32.2f, 28f, 0f, 999999f, 0f), "fresh continuous calm must release storm hysteresis");
         var ctx = new SailwindCoop.Sync.CoopSessionContext();
         ctx.ApplyBubbleAssign(1, 1, 2, 2, new ushort[] { 10, 11 }, Array.Empty<ushort>(), true);
         ctx.ConfigureScopedLeases(true, null);
@@ -202,15 +208,23 @@ internal static partial class Program
             var monitor = Activator.CreateInstance(monitorType,true);
             monitorType.GetField("_lastValidCap",members).SetValue(monitor,(byte)2);
             monitorType.GetField("_hasPreviousProximityCap",members).SetValue(monitor,true);
-            monitorType.GetField("_lastSampleUnscaledTime",members).SetValue(monitor,100f);
+            monitorType.GetField("_lastSampleUnscaledTime",members).SetValue(monitor,99f);
+            monitorType.GetField("_lastAttemptUnscaledTime",members).SetValue(monitor,100f);
             var cap=monitorType.GetProperty("ProximityCapRate",members);
             Assert((byte)cap.GetValue(monitor)==2, "last valid cap remains 2");
             monitorType.GetField("_sampleFaulted",members).SetValue(monitor,true);
+            var poll = monitorType.GetMethod("NeedsFreshSample",members);
+            var activePoll = monitorType.GetMethod("ShouldSampleWhenActive",members);
             Assert((byte)cap.GetValue(monitor)==1 &&
-                (bool)monitorType.GetMethod("NeedsFreshSample",members).Invoke(monitor,new object[]{100.01f}),
-                "unknown geometry must lower the cap and invalidate freshness immediately");
+                                !(bool)poll.Invoke(monitor,new object[]{100.01f}) &&
+                !(bool)activePoll.Invoke(monitor,new object[]{100.01f}) &&
+                (bool)poll.Invoke(monitor,new object[]{100.25f}) &&
+                (bool)activePoll.Invoke(monitor,new object[]{100.25f}),
+                "unknown geometry must lower the cap immediately while retrying at most every 250ms");
             monitorType.GetField("_sampleFaulted",members).SetValue(monitor,false);
-            Assert((byte)cap.GetValue(monitor)==2, "fault must not corrupt last valid hysteresis");
+            Assert((byte)cap.GetValue(monitor)==2 &&
+                (bool)activePoll.Invoke(monitor,new object[]{100.01f}),
+                "fault must not corrupt last valid hysteresis; valid active samples remain per-frame");
         });
         Assert(Calls(M("EnvironmentSync","Tick"), "EnvironmentSync", "ApplySunRate") &&
             Uses(M("EnvironmentSync","ApplySunRate"), "_staleClockRateApplied"),

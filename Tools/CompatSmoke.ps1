@@ -23,7 +23,7 @@ namespace UnityEngine {
   public static T[] FindObjectsOfType<T>()=>Areas.OfType<T>().ToArray();
   public static void Destroy(object item) { ((ShipItem)item).Destroyed=true; }
  }
- public struct Vector3 { public float x,y,z; public static Vector3 zero=>default; public static float Distance(Vector3 a,Vector3 b)=>(float)Math.Sqrt((a-b).sqrMagnitude); public float sqrMagnitude => x*x+y*y+z*z; public static Vector3 operator -(Vector3 a, Vector3 b) => new Vector3 { x=a.x-b.x, y=a.y-b.y, z=a.z-b.z }; }
+ public struct Vector3 { public float x,y,z; public static Vector3 zero=>default; public static float Distance(Vector3 a,Vector3 b)=>(float)Math.Sqrt((a-b).sqrMagnitude); public float sqrMagnitude => x*x+y*y+z*z; public static Vector3 operator -(Vector3 a, Vector3 b) => new Vector3 { x=a.x-b.x, y=a.y-b.y, z=a.z-b.z }; public static Vector3 operator *(Vector3 a,float rate)=>new Vector3{x=a.x*rate,y=a.y*rate,z=a.z*rate}; }
  public struct Quaternion { public static float Angle(Quaternion a, Quaternion b) => 0f; }
  public class Collider { public ShipItem Item; public T GetComponent<T>() where T:class=>Item as T; }
  public class Transform {
@@ -125,7 +125,7 @@ namespace SailwindCoop.Net {
  public class FinancedCargoMsg { public const int Limit=1024; public bool Enabled; public int[] InstanceIds=new int[0]; public ulong Revision,WorldEpoch; public CargoLoanTerms[] Owned=new CargoLoanTerms[0], Closed=new CargoLoanTerms[0]; }
  public class OfficeStateMsg { public const int MaxBytes=65536; public byte[] Data; }
  public class ShopTakenMsg { public const int RespawnMs=120000; public int PrefabIndex,RemainingMs=RespawnMs; public Vector3 Pos; }
- public class BoatStateMsg { public ushort BoatIndex; public uint NetId; public long Tick; public Vector3 RealPos,RealVel; public Quaternion Rot; public short SimWaveYmm; public static float DecodeSimWaveY(short mm)=>mm*0.001f; }
+ public class BoatStateMsg { public ushort BoatIndex; public uint NetId; public long Tick; public Vector3 RealPos,RealVel; public float MotionRate=1f; public Quaternion Rot; public short SimWaveYmm; public static float DecodeSimWaveY(short mm)=>mm*0.001f; }
 }
 namespace SailwindCoop.Sync {
  // This fixture covers market/finance and ordinary office snapshot mirroring.
@@ -974,14 +974,14 @@ public static class CompatChecks {
  EconomyOverhaulCompat.Continuation=null;SessionGateway.IsDedicatedPlaying=false;SessionGateway.DedicatedEconomyAuthority=false;
  var boatNet=new LinkStub{Role=LinkRole.Follower};var boats=new BoatSync(boatNet,boatNet.Clock);
  var save=new SaveableObject{extraSetting=true};var root=new Transform{Purchase=new PurchasableBoat{Save=save}};BoatLocator.Boat=root;
- CoopBehaviour.Instance=new CoopBehaviour{Env=new CoopBehaviour.EnvStub{LeaderPhysicsRate=4f}};var pose=new BoatStateMsg{BoatIndex=10,NetId=12,Tick=1};boats.OnBoatState(pose,null);
- Check(boats.Tracked==1 && boats.SourceRate(10)==4f,"owned hull enters the client pose stream with its observed rate");
+ CoopBehaviour.Instance=new CoopBehaviour{Env=new CoopBehaviour.EnvStub{LeaderPhysicsRate=16f}};var pose=new BoatStateMsg{BoatIndex=10,NetId=12,Tick=1,MotionRate=4f};boats.OnBoatState(pose,null);
+ Check(boats.Tracked==1 && boats.SourceRate(10)==4f,"owned hull enters the client pose stream with its own stamped rate despite unrelated EnvState");
  save.extraSetting=false;boats.ReleaseBoat(root);boats.OnBoatState(pose,null);pose.Tick=2;boats.OnBoatState(pose,null);
  Check(boats.Tracked==0,"two late production BoatState callbacks cannot recapture released hull");
- save.extraSetting=true;CoopBehaviour.Instance.Env.LeaderPhysicsRate=1f;pose.Tick=3;boats.OnBoatState(pose,null);
- Check(boats.Tracked==1 && boats.SourceRate(10)==1f,"repurchased hull accepts production BoatState with a new observed rate");
- boats.ReleaseBoat(root);root.Purchase=null;boats.OnBoatState(pose,null);
- Check(boats.Tracked==1,"non-purchasable mod hull remains eligible for host poses");
+ save.extraSetting=true;CoopBehaviour.Instance.Env.LeaderPhysicsRate=1f;pose.Tick=3;pose.MotionRate=.5f;boats.OnBoatState(pose,null);
+ Check(boats.Tracked==1 && boats.SourceRate(10)==.5f,"repurchased hull accepts production BoatState with a new stamped subunit rate");
+ boats.ReleaseBoat(root);root.Purchase=null;pose.MotionRate=0f;boats.OnBoatState(pose,null);
+ Check(boats.Tracked==1 && boats.SourceRate(10)==0f,"non-purchasable mod hull accepts paused presentation stamp zero");
  boats.ReleaseBoat(root);boats.Scoped.PendingScopedBoat=10;pose.Tick=4;boats.OnBoatState(pose,null);
  Check(boats.Tracked==0,"scoped staging blocks a late near pose from recreating its remote stream");
  boats.Scoped.PendingScopedBoat=0;pose.Tick=5;boats.OnBoatState(pose,null);
