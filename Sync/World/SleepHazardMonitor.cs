@@ -29,7 +29,9 @@ namespace SailwindCoop.Sync
         private int _groundingMask;
         private WavesInertia _waves;
         private float _nextWavesLookup;
+        private const float SampleInterval = 0.25f;
         private float _lastSampleUnscaledTime = float.NegativeInfinity;
+        private float _lastAttemptUnscaledTime = float.NegativeInfinity;
         private bool _hasPreviousProximityCap;
         private byte _lastValidCap = (byte)WorldClockRates.SeaSleep;
         private bool _sampleFaulted;
@@ -45,7 +47,17 @@ namespace SailwindCoop.Sync
         public byte ProximityCapRate => _sampleFaulted ? (byte)1 : _lastValidCap;
         public byte HazardFlags { get; private set; }
 
-        public bool NeedsFreshSample(float nowUnscaled) => _sampleFaulted || nowUnscaled - _lastSampleUnscaledTime >= 0.25f;
+        public bool NeedsFreshSample(float nowUnscaled)
+        {
+            // A failed attempt invalidates the safe sample, but is still an attempt.
+            // Repeated native failures must not turn awake telemetry into a per-frame scan.
+            float stamp = _sampleFaulted ? _lastAttemptUnscaledTime : _lastSampleUnscaledTime;
+            return nowUnscaled < stamp || nowUnscaled - stamp >= SampleInterval;
+        }
+
+        // Valid active sleep samples remain per-frame for safety. Once a sample has failed,
+        // physics is already at 1x and real rendering restored; retry on the normal cadence.
+        internal bool ShouldSampleWhenActive(float nowUnscaled) => !_sampleFaulted || NeedsFreshSample(nowUnscaled);
 
         public void Reset()
         {
@@ -54,6 +66,7 @@ namespace SailwindCoop.Sync
             _impactSoundsCache.Clear();
             _stormHysteresis.Reset();
             _lastSampleUnscaledTime = float.NegativeInfinity;
+            _lastAttemptUnscaledTime = float.NegativeInfinity;
             _hasPreviousProximityCap = false;
             HasUnmooredSimulatedBoat = false;
             MinDistanceToLand = float.PositiveInfinity;
@@ -69,6 +82,8 @@ namespace SailwindCoop.Sync
         {
             try
             {
+                float nowUnscaled = Time.unscaledTime;
+                _lastAttemptUnscaledTime = nowUnscaled;
                 var coop = CoopBehaviour.Instance;
                 var boats = coop?.Boats;
                 if (isLeader && boats != null)
@@ -173,9 +188,6 @@ namespace SailwindCoop.Sync
                         }
                     }
                 }
-
-                float nowUnscaled = Time.unscaledTime;
-
 
                 float wavesMag = ReadWavesMagnitude();
                 float stormDist = WeatherStorms.currentStormDistance;

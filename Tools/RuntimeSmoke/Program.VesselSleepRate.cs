@@ -208,15 +208,23 @@ internal static partial class Program
             var monitor = Activator.CreateInstance(monitorType,true);
             monitorType.GetField("_lastValidCap",members).SetValue(monitor,(byte)2);
             monitorType.GetField("_hasPreviousProximityCap",members).SetValue(monitor,true);
-            monitorType.GetField("_lastSampleUnscaledTime",members).SetValue(monitor,100f);
+            monitorType.GetField("_lastSampleUnscaledTime",members).SetValue(monitor,99f);
+            monitorType.GetField("_lastAttemptUnscaledTime",members).SetValue(monitor,100f);
             var cap=monitorType.GetProperty("ProximityCapRate",members);
             Assert((byte)cap.GetValue(monitor)==2, "last valid cap remains 2");
             monitorType.GetField("_sampleFaulted",members).SetValue(monitor,true);
+            var poll = monitorType.GetMethod("NeedsFreshSample",members);
+            var activePoll = monitorType.GetMethod("ShouldSampleWhenActive",members);
             Assert((byte)cap.GetValue(monitor)==1 &&
-                (bool)monitorType.GetMethod("NeedsFreshSample",members).Invoke(monitor,new object[]{100.01f}),
-                "unknown geometry must lower the cap and invalidate freshness immediately");
+                                !(bool)poll.Invoke(monitor,new object[]{100.01f}) &&
+                !(bool)activePoll.Invoke(monitor,new object[]{100.01f}) &&
+                (bool)poll.Invoke(monitor,new object[]{100.25f}) &&
+                (bool)activePoll.Invoke(monitor,new object[]{100.25f}),
+                "unknown geometry must lower the cap immediately while retrying at most every 250ms");
             monitorType.GetField("_sampleFaulted",members).SetValue(monitor,false);
-            Assert((byte)cap.GetValue(monitor)==2, "fault must not corrupt last valid hysteresis");
+            Assert((byte)cap.GetValue(monitor)==2 &&
+                (bool)activePoll.Invoke(monitor,new object[]{100.01f}),
+                "fault must not corrupt last valid hysteresis; valid active samples remain per-frame");
         });
         Assert(Calls(M("EnvironmentSync","Tick"), "EnvironmentSync", "ApplySunRate") &&
             Uses(M("EnvironmentSync","ApplySunRate"), "_staleClockRateApplied"),
