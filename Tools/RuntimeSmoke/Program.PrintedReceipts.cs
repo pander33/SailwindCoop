@@ -60,6 +60,97 @@ internal static partial class Program
             Assert(File.ReadAllBytes(path).SequenceEqual(new byte[]{42}) &&
                 File.ReadAllBytes(path+".bak").SequenceEqual(new byte[]{7}),"bad files replaced");
         });
+        Case("temporary primary sharing violation retains the latest print and queued native events", f =>
+        {
+            var book=f.Open();
+            f.Call(book,"Printed",f.Receipt(11),false);
+            f.Call(book,"Printed",f.Receipt(22),false);
+            string path=Directory.GetFiles(f.Root,"*.dat",SearchOption.AllDirectories).Single();
+            byte[] goodPrimary=File.ReadAllBytes(path);
+            object delayed;
+            using(var reader=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.None))
+            {
+                delayed=f.Open();
+                Assert(f.Rows(delayed).GetValue(0)==null,"unavailable primary is not an authoritative older backup");
+                var ui=f.UI(Array.CreateInstance(f.RowType,12));
+                var row=f.Receipt(33);
+                f.Print(ui,row);
+                ExpectFailure(()=>f.ApplyNativePrint(delayed,ui,row,false));
+                Assert(f.Day((Array)ui.GetType().GetMethod("GetData").Invoke(ui,null),0)==33,
+                    "failed write must leave live native receipt visible");
+            }
+            Assert(goodPrimary.SequenceEqual(File.ReadAllBytes(path)),"busy read must not change any committed bytes");
+            f.Call(delayed,"SaveSeed"); f.Call(delayed,"SaveSeed");
+            var rows=f.ColdRows(f.Open());
+            Assert(f.Day(rows,0)==33 && f.Day(rows,1)==22 && f.Day(rows,2)==11 && rows.GetValue(3)==null,
+                "recover latest primary before merging queued native prints exactly once");
+        });
+        Case("temporary primary-only interruption and bounded duplicate-looking native prints", f =>
+        {
+            f.Call(f.Open(),"Printed",f.Receipt(1),false);
+            string path=Directory.GetFiles(f.Root,"*.dat",SearchOption.AllDirectories).Single();
+            Assert(!File.Exists(path+".bak"),"first write is primary only");
+            object delayed;
+            using(var reader=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.None))
+            {
+                delayed=f.Open();
+                Assert(f.Rows(delayed).GetValue(0)==null,"do not adopt provisional rows");
+                // Each represents its own real native print, even identical-looking rows.
+                foreach(int d in Enumerable.Range(2,13).Concat(new[]{14}))
+                    ExpectFailure(()=>f.Call(delayed,"Printed",f.Receipt(d),false));
+            }
+            f.Call(delayed,"SaveSeed"); f.Call(delayed,"SaveSeed");
+            var rows=f.ColdRows(f.Open());
+            Assert(rows.Length==12 && f.Day(rows,0)==14 && f.Day(rows,1)==14 && f.Day(rows,11)==4,
+                "deferred native events preserve the original order, repeats and twelve-print bound");
+        });
+        Case("temporary sharing interruption retains prior committed projection marker and does not settle without a book", f =>
+        {
+            var book=f.Open(); var previous=Guid.NewGuid(); var next=Guid.NewGuid(); int builds=0;
+            var projection=f.Projector((rows,draft)=>{builds++;return f.Receipt(7);});
+            Assert(f.Project(book,previous,null,projection) && builds==1,"prior projection commit");
+            string path=Directory.GetFiles(f.Root,"*.dat",SearchOption.AllDirectories).Single();
+            object delayed;
+            using(var reader=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.None))
+            {
+                delayed=f.Open();
+                ExpectFailure(()=>f.Project(delayed,previous,null,projection));
+                ExpectFailure(()=>f.Project(delayed,next,null,projection));
+                ExpectFailure(()=>f.Call(delayed,"Printed",f.Receipt(8),false));
+                Assert(builds==1,"no projection or settlement may run against an unknown base");
+            }
+            f.Call(delayed,"SaveSeed");
+            Assert(!f.Project(delayed,previous,f.Draft(delayed),projection) && builds==1 && f.Day(f.Draft(delayed))==7,
+                "recover exactly the prior cursor and draft, not a duplicate projection");
+            Assert(f.Project(delayed,next,f.Draft(delayed),projection) && builds==2 && !f.Project(f.Open(),next,null,projection),
+                "fresh projection after recovery is durable once");
+            Assert(f.Day(f.Rows(f.Open()),0)==8,"outstanding native print survives deferred projection");
+        });
+        Case("temporary read failure preserves scoped import isolation and permits retry on departure", f =>
+        {
+            f.Call(f.Open(),"Printed",f.Receipt(11),false);
+            string path=Directory.GetFiles(f.Root,"*.dat",SearchOption.AllDirectories).Single();
+            object delayed;
+            using(var reader=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.None))
+            {
+                delayed=f.Open();
+                // A failed provisional join may have a bound import but must not publish it.
+                var imported=Array.CreateInstance(f.RowType,12); imported.SetValue(f.Receipt(99),0);
+                f.Call(delayed,"Seed",imported);
+                var overlay=(Array)f.Call(delayed,"OverlayRows",imported);
+                Assert(ReferenceEquals(overlay,imported),"unknown store may not overlay an authenticated live/owner list");
+                f.Call(delayed,"Depart");
+                // The second join reaches publication while the existing primary is still busy.
+                // A genuine native print is retained; departure warns by throwing if it is still unsaved.
+                ExpectFailure(()=>f.Call(delayed,"SaveSeed"));
+                ExpectFailure(()=>f.Call(delayed,"Printed",f.Receipt(22),false));
+                ExpectFailure(()=>f.Call(delayed,"Depart"));
+            }
+            f.Call(delayed,"SaveSeed"); f.Call(delayed,"Depart"); // same-profile in-place recovery
+            var rows=f.ColdRows(f.Open());
+            Assert(f.Day(rows,0)==22 && f.Day(rows,1)==11 && rows.GetValue(2)==null,
+                "neither abandoned seed nor duplicate print may escape to the recovered file");
+        });
         Case("wider modded owner source and live list retain every slot after twelve", f =>
         {
             var book=f.Open(); var wide=Array.CreateInstance(f.RowType,14);

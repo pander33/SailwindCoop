@@ -30,6 +30,7 @@ namespace SailwindCoop.Runtime
                     _receiptTicket = ticket;
                     _receiptScribe = null;
                     _draftDisplayPending = false;
+                    if (!book.IsLoaded) return; // still publish the scoped ticket, not an unknown list/draft
                     var ui = TradeReceiptsUI.instance;
                     if (ui != null && book.HasState) ui.LoadData(book.OverlayRows(ui.GetData()));
                     var scribe = EconomyUIReceiptScribe.instance;
@@ -51,9 +52,24 @@ namespace SailwindCoop.Runtime
                     var book = CurrentReceiptBook();
                     if (book == null) return;
                     _confirmedReceiptTicket = ticket;
-                    book.SaveSeed();
+                    bool deferred = !book.IsLoaded;
+                    RetryReceiptDisplaySave(book);
+                    if (deferred && book.IsLoaded)
+                    {
+                        var ui = TradeReceiptsUI.instance;
+                        if (ui != null && book.HasState) ui.LoadData(book.OverlayRows(ui.GetData()));
+                        BindRecoveredReceiptScribe(book, EconomyUIReceiptScribe.instance);
+                    }
                 }
             }
+            catch (Exception e) { WarnReceipt(e); }
+        }
+
+        private static void RetryReceiptDisplaySave(PrintedReceiptBook book)
+        {
+            // A recovered in-memory list is useful even if its follow-up write is still blocked.
+            // An unresolved read, by contrast, has no authoritative rows to publish.
+            try { book.SaveSeed(); }
             catch (Exception e) { WarnReceipt(e); }
         }
 
@@ -65,12 +81,22 @@ namespace SailwindCoop.Runtime
             _draftDisplayPending = false;
         }
 
+        private void BindRecoveredReceiptScribe(PrintedReceiptBook book, EconomyUIReceiptScribe scribe)
+        {
+            if (!book.IsLoaded || scribe == null || ReferenceEquals(scribe, _receiptScribe)) return;
+            // Native trading may already have resumed while the receipt file was unavailable.
+            // Never replace a live unrelated draft with an older projected one. The durable draft
+            // remains in the book and can be restored when that native draft is blank again.
+            if (book.HasDraft && scribe.currentReceipt != null && scribe.currentReceipt.day >= 0) return;
+            BindReceiptScribe(book, scribe, true);
+        }
+
         internal void OnReceiptScribeAwake(EconomyUIReceiptScribe scribe)
         {
             lock (LocalInstanceSlot.Gate)
             {
                 var book = CurrentReceiptBook();
-                if (book != null && _receiptTicket == JoinTicket && ReferenceEquals(scribe, EconomyUIReceiptScribe.instance))
+                if (book != null && book.IsLoaded && _receiptTicket == JoinTicket && ReferenceEquals(scribe, EconomyUIReceiptScribe.instance))
                     BindReceiptScribe(book, scribe, false);
             }
         }
@@ -81,9 +107,14 @@ namespace SailwindCoop.Runtime
             {
                 var book = CurrentReceiptBook();
                 if (book == null || _receiptTicket != JoinTicket || !ReferenceEquals(ui, TradeReceiptsUI.instance)) return;
-                // OnEnable refreshes the text and clears the selected page itself.
+                // Retry a deferred read before publishing the list, not after. OnEnable refreshes the
+                // text and clears the selected page itself; an unavailable book leaves its live list alone.
+                if (_confirmedReceiptTicket == JoinTicket)
+                {
+                    RetryReceiptDisplaySave(book);
+                    BindRecoveredReceiptScribe(book, EconomyUIReceiptScribe.instance);
+                }
                 if (book.HasState) ui.LoadData(book.OverlayRows(ui.GetData()));
-                if (_confirmedReceiptTicket == JoinTicket) book.SaveSeed();
             }
         }
 
@@ -137,7 +168,11 @@ namespace SailwindCoop.Runtime
                 {
                     var book = CurrentReceiptBook();
                     if (book == null || _confirmedReceiptTicket != JoinTicket) return;
+                    // Read the latest book/cursor before choosing the draft and projecting the ACK.
+                    // Unavailability uses the existing bounded status retry; never project against empty state.
+                    book.SaveSeed();
                     var scribe = EconomyUIReceiptScribe.instance;
+                    BindRecoveredReceiptScribe(book, scribe);
                     bool bound = scribe != null && ReferenceEquals(_receiptScribe, scribe);
                     var current = bound ? scribe.currentReceipt : book.Draft;
                     ok = CommitAndPresent(book, requestId, current, project, draftChanged =>

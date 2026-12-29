@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -23,6 +24,12 @@ namespace SailwindCoop.Sync
         private TradeReceipt _draft;
         private Guid _last;
         private bool _preserveBackup, _dirty, _provisionalSeed;
+        // A temporary read error is not proof that the primary is corrupt. Keep native events
+        // only in memory until the latest valid base can be read; never publish an empty book as that base.
+        private bool _awaitingRead, _pendingDraftRetired;
+        private TradeReceipt[] _pendingSeed;
+        private readonly List<TradeReceipt> _pendingPrints = new List<TradeReceipt>(Capacity);
+        internal bool IsLoaded => !_awaitingRead;
 
         private PrintedReceiptBook(string path, int slot, string world, ulong epoch, Guid player)
         { _path = path; _slot = slot; _world = world; _epoch = epoch; _player = player; }
@@ -46,24 +53,86 @@ namespace SailwindCoop.Sync
                 string path = Path.Combine(directory, "SailwindCoop-Receipts",
                     slot.ToString(CultureInfo.InvariantCulture) + "-" + key + ".dat");
                 var book = new PrintedReceiptBook(path, slot, world, epoch, player);
-                if (Missing(path) && Missing(path + ".bak")) return book;
-                AtomicSaveFile.Read(path, stream => { book.Read(stream); return true; }, out book._preserveBackup);
-                book.HasState = true;
+                book._awaitingRead = !book.TryLoadLatest();
                 return book;
             }
         }
 
-        // File.Exists returns false on access denied. Do not initialize a fresh ledger in that case.
-        private static bool Missing(string path)
+        private enum ReadResult { Missing, Invalid, Unavailable, Loaded }
+
+        private ReadResult ReadFile(string path)
         {
-            try { File.GetAttributes(path); return false; }
-            catch (FileNotFoundException) { return true; }
-            catch (DirectoryNotFoundException) { return true; }
+            // File.Exists hides access errors. A sharing violation (or other unavailable
+            // file) must never be treated like a missing/invalid primary or selected over its backup.
+            FileStream stream;
+            try { stream = File.OpenRead(path); }
+            catch (FileNotFoundException) { return ReadResult.Missing; }
+            catch (DirectoryNotFoundException) { return ReadResult.Missing; }
+            catch (IOException) { return ReadResult.Unavailable; }
+            catch (UnauthorizedAccessException) { return ReadResult.Unavailable; }
+            using (stream)
+            {
+                try { Read(stream); return ReadResult.Loaded; }
+                catch (InvalidDataException) { return ReadResult.Invalid; }
+                catch (EndOfStreamException) { return ReadResult.Invalid; }
+                catch (ArgumentException) { return ReadResult.Invalid; }
+                catch (IOException) { return ReadResult.Unavailable; }
+                catch (UnauthorizedAccessException) { return ReadResult.Unavailable; }
+            }
+        }
+
+        private bool TryLoadLatest()
+        {
+            ReadResult primary = ReadFile(_path);
+            if (primary == ReadResult.Unavailable) return false;
+            if (primary == ReadResult.Loaded)
+            {
+                HasState = true;
+                _preserveBackup = false;
+                return true;
+            }
+            // Only confirmed invalid/missing bytes justify recovery from the previous snapshot.
+            ReadResult backup = ReadFile(_path + ".bak");
+            if (backup == ReadResult.Unavailable) return false;
+            if (backup == ReadResult.Loaded)
+            {
+                HasState = _preserveBackup = true;
+                return true;
+            }
+            if (primary == ReadResult.Missing && backup == ReadResult.Missing) return true;
+            throw new InvalidDataException("Receipt store and backup are invalid or missing.");
+        }
+
+        private void ResolvePendingRead()
+        {
+            if (!_awaitingRead) return;
+            if (!TryLoadLatest()) throw new IOException("Local receipt store is temporarily unavailable; pending prints are not saved yet.");
+            _awaitingRead = false;
+            if (!HasState && _pendingSeed != null)
+            {
+                _rows = _pendingSeed;
+                HasState = _dirty = true;
+            }
+            _pendingSeed = null;
+            // Queue in chronological order; trim the oldest events because the native list is
+            // twelve entries. These are distinct print events, even when their values are identical.
+            foreach (var row in _pendingPrints) AppendPrint(row);
+            _pendingPrints.Clear();
+            if (_pendingDraftRetired) _draft = null;
+            _pendingDraftRetired = false;
         }
 
         internal void Seed(TradeReceipt[] scopedImport)
         {
             if (HasState || scopedImport == null || !scopedImport.Take(Capacity).Any(r => r != null && r.day >= 0)) return;
+            if (_awaitingRead)
+            {
+                // The imported save is permitted only as a first seed, never a replacement
+                // for a durable book that happens to be temporarily unavailable.
+                _pendingSeed = CopyRows(scopedImport);
+                _provisionalSeed = true;
+                return;
+            }
             _rows = CopyRows(scopedImport);
             HasState = _dirty = _provisionalSeed = true;
         }
@@ -75,6 +144,7 @@ namespace SailwindCoop.Sync
             if (_provisionalSeed)
             {
                 _rows = new TradeReceipt[Capacity];
+                _pendingSeed = null;
                 HasState = _dirty = _provisionalSeed = false;
             }
             else SaveSeed();
@@ -84,6 +154,7 @@ namespace SailwindCoop.Sync
         // its authenticated source / UI buffer, and do not adopt those extra positions into this cache.
         internal TradeReceipt[] OverlayRows(TradeReceipt[] current)
         {
+            if (_awaitingRead) return current;
             var rows = Rows;
             if (current == null || current.Length <= Capacity) return rows;
             var wider = (TradeReceipt[])current.Clone();
@@ -98,8 +169,9 @@ namespace SailwindCoop.Sync
         // of a failed write. A blank/partially loaded Unity list can never replace an existing snapshot.
         internal void SaveSeed()
         {
-            if (!_dirty) return;
             _provisionalSeed = false;
+            ResolvePendingRead();
+            if (!_dirty) return;
             Write(_rows, _draft, _last);
             _dirty = false;
         }
@@ -108,11 +180,25 @@ namespace SailwindCoop.Sync
         {
             if (printed == null) return;
             var row = Copy(printed);
+            if (_awaitingRead)
+            {
+                if (_pendingPrints.Count == Capacity) _pendingPrints.RemoveAt(0);
+                _pendingPrints.Add(row);
+                _pendingDraftRetired |= fromCurrentDraft;
+            }
+            else
+            {
+                AppendPrint(row);
+                if (fromCurrentDraft) _draft = null;
+            }
+            SaveSeed(); // If I/O fails, retain the native event in memory for the next event/teardown.
+        }
+
+        private void AppendPrint(TradeReceipt row)
+        {
             Array.Copy(_rows, 0, _rows, 1, Capacity - 1);
             _rows[0] = row;
-            if (fromCurrentDraft) _draft = null;
             HasState = _dirty = true;
-            SaveSeed(); // If I/O fails, retain the native event in memory for the next event/teardown.
         }
 
         internal void TrackDraft(TradeReceipt current)
@@ -136,6 +222,7 @@ namespace SailwindCoop.Sync
         {
             draftChanged = false;
             if (request == Guid.Empty || project == null) throw new ArgumentException("Missing confirmed receipt identity.");
+            if (_awaitingRead) SaveSeed(); // Must establish the prior cursor before deciding that this receipt is new.
             if (_last == request) { SaveSeed(); return false; }
             var rows = Rows;
             var original = nativeDraft != null && nativeDraft.day >= 0 ? Copy(nativeDraft) : null;
