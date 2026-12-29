@@ -21,7 +21,11 @@ namespace SailwindCoop.Sync
         internal static bool FreezeCargoActive => Active && (Scale > 4.01f || Time.fixedDeltaTime > _baseFixedDeltaTime * 1.05f);
 
         /// <summary>This frame's real time in simulated seconds, for code that reads the Sun rate.</summary>
-        internal static float SimulatedUnscaledDelta => Time.unscaledDeltaTime * Scale;
+        internal static float SimulatedUnscaledDelta => Time.unscaledDeltaTime * CalendarEngineScale;
+
+        // Needs and calendar normalization share the native positive engine rate, including
+        // a pre-existing non-unit rate after our temporary sleep ownership is released.
+        internal static float CalendarEngineScale => WorldClockRates.PositiveEngineScale(Time.timeScale, Scale);
 
         private static float _baseFixedDeltaTime = DefaultBaseFixedDeltaTime;
         private static bool _baseFixedCaptured;

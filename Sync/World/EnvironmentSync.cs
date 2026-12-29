@@ -511,7 +511,7 @@ namespace SailwindCoop.Sync
             if (!sun.initialTimescale.Equals(_appliedInitialTimescale)) _localInitialTimescale = sun.initialTimescale;
             _staleClockRateApplied = !(SecondsSinceWorldClock < SleepPhysicsPolicy.ClockTimeout);
             float clockRate = WorldClockRates.CalendarPlaybackRate(DedicatedClockTimeScale, SecondsSinceWorldClock, SleepPhysicsPolicy.ClockTimeout);
-            _appliedEngineTimeScale = WorldClockRates.PositiveEngineScale(Time.timeScale, SleepPhysics.Scale);
+            _appliedEngineTimeScale = SleepPhysics.CalendarEngineScale;
             float rate = SleepPhysicsPolicy.SunRate(clockRate, _appliedEngineTimeScale);
             _appliedInitialTimescale = sun.initialTimescale = sun.timescale = rate;
         }

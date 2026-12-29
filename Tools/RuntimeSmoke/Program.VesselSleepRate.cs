@@ -215,5 +215,10 @@ internal static partial class Program
         Assert(Calls(M("EnvironmentSync","Tick"), "EnvironmentSync", "ApplySunRate") &&
             Uses(M("EnvironmentSync","ApplySunRate"), "_staleClockRateApplied"),
             "both leader and follower need safe calendar expiry independent of physical-rate transition");
+        Assert(Calls(M("SleepPhysics","get_CalendarEngineScale"),"WorldClockRates","PositiveEngineScale") &&
+            Calls(M("EnvironmentSync","ApplySunRate"),"SleepPhysics","get_CalendarEngineScale") &&
+            Calls(M("SleepPhysics","get_SimulatedUnscaledDelta"),"SleepPhysics","get_CalendarEngineScale") &&
+            Calls(M("NeedsFrameRatePatches","FoodDebtStep"),"SleepPhysics","get_CalendarEngineScale"),
+            "calendar divisor, personal needs numerator and food debt step must share the same engine rate");
     }
 }
