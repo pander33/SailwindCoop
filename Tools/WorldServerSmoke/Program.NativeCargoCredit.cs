@@ -7,11 +7,11 @@ using UnityEngine;
 
 internal static partial class Program
 {
-    private static void TestNativeCargoCredit(string temp, bool standalone = false, bool batch = false, bool batchSale = false, bool mixedSale = false)
+    private static void TestNativeCargoCredit(string temp, bool standalone = false, bool batch = false, bool batchSale = false, bool mixedSale = false, bool viaSingleLoans = false)
     {
         const string assembly = CargoPriceGridProvider.ReleasedEoDigest;
         const string settings = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
-        string world = Path.Combine(temp, batch ? (mixedSale ? "native-batch-mixed-sale" : batchSale ? "native-batch-pledge-sale" : "native-batch-loan") : standalone ? "native-payoff" : "native-cargo-credit");
+        string world = Path.Combine(temp, batch ? (viaSingleLoans ? "native-original-singles-to-bulk-sale" : mixedSale ? "native-batch-mixed-sale" : batchSale ? "native-batch-pledge-sale" : "native-batch-loan") : standalone ? "native-payoff" : "native-cargo-credit");
         Directory.CreateDirectory(world);
         string file = Path.Combine(world, CargoTradeCatalog.FileName);
         // Synthetic exact-format EO 1.2.4 terms. Near a rounding boundary the
@@ -130,6 +130,51 @@ internal static partial class Program
                     CopyFixture(control);
                     Assert(RunOldServer(old, out string baseline, "--inspect-world-json", control, "--no-pause") == 0,
                         "the actual old binary can inspect the identical unpromoted provider: " + baseline);
+                }
+                if (viaSingleLoans)
+                {
+                    bool Fenced() => (DurableWorldLayout.Decode(CheckpointWriter.ReadVerifiedDurableCommandMarker(world)) &
+                        DurableWorldFeatures.CargoBatchCreditV1) != 0;
+                    var ids = new uint[2];
+                    for (int i = 0; i < ids.Length; i++)
+                    {
+                        var single = Buy(true);
+                        SendModWireMsg(server,81,single);
+                        var quoteOne = tx.Sent.Select(p => p.Msg).OfType<CargoTradeQuoteMsg>().Last();
+                        Assert(quoteOne.Code == CargoTxCode.Ok && quoteOne.NetCost == (i == 0 ? 0 : 201), "old single-loan admission remains available");
+                        SendModWireMsg(server,81,Confirm(server,quoteOne));
+                        var receiptOne = tx.Sent.Select(p => p.Msg).OfType<CargoTradeReceiptMsg>().Last();
+                        Assert(receiptOne.Code == CargoTxCode.Ok && receiptOne.ChangedCredit && receiptOne.GrantedIds.Length == 1, "one legacy loan");
+                        ids[i] = receiptOne.GrantedIds[0];
+                        var crate = server.Database.Items[ids[i]];
+                        crate.LocalPos = port.Warehouse;
+                        crate.ExtraValues = new EoCargoCondition(100,0,0,0).Append(crate.ExtraValues);
+                    }
+                    Assert(!Fenced() && ids.Distinct().Count() == 2 && ids.All(server.Economy.IsCargoCreditCollateral) &&
+                        Wallet(server,first)[0] == 9799, "two single checkouts still use the legacy layout");
+                    var sale = new CargoTradeQuoteRequestMsg { RequestId = Guid.NewGuid(), PortId = port.Id, Currency = port.Currency,
+                        Sales = ids.Select(id => new CargoSellLine { ItemId = id, Revision = server.Database.Items[id].ItemRevision }).ToArray() };
+                    SendModWireMsg(server,82,sale);
+                    Assert(tx.Sent.Select(p => p.Msg).OfType<CargoTradeQuoteMsg>().Last().Code != CargoTxCode.Ok, "other player cannot sell either lien");
+                    sale.RequestId = Guid.NewGuid(); SendModWireMsg(server,81,sale);
+                    var bulkSaleQuote = tx.Sent.Select(p => p.Msg).OfType<CargoTradeQuoteMsg>().Last();
+                    Assert(bulkSaleQuote.Code == CargoTxCode.Ok && bulkSaleQuote.NetCost == -5501 && !Fenced(), "merely quoting the sale does not elect a new layout");
+                    var accept = Confirm(server,bulkSaleQuote);
+                    SendModWireMsg(server,81,accept);
+                    var sold = tx.Sent.Select(p => p.Msg).OfType<CargoTradeReceiptMsg>().Last();
+                    Assert(sold.Code == CargoTxCode.Ok && sold.SoldIds.SequenceEqual(ids) && sold.ChangedCredit && Fenced() &&
+                        !ids.Any(server.Economy.IsCargoCreditCollateral) && Wallet(server,first)[0] == 15300,
+                        "the first operation electing CB1 can be the sale of two existing singly financed crates");
+                    tx.Sent.Clear(); SendModWireMsg(server,81,accept);
+                    Assert(tx.Sent.Select(p => p.Msg).OfType<CargoTradeReceiptMsg>().Single().OperationId == sold.OperationId &&
+                        Wallet(server,first)[0] == 15300, "wire repeat of the sale settles neither debt twice");
+                    server.SimulateCrashDispose();
+                    server = new WorldServerHost(world,new ModApiSmokeTransport(),cfg);
+                    var receiptAfterRestart = server.Economy.CargoStatus(first.PlayerId,accept.WorldEpoch,accept.RequestId);
+                    Assert(receiptAfterRestart.OperationId == sold.OperationId && receiptAfterRestart.SoldIds.SequenceEqual(ids) &&
+                        Wallet(server,first)[0] == 15300 && Wallet(server,second)[0] == 10000 &&
+                        !ids.Any(server.Economy.IsCargoCreditCollateral), "cold replay handles legacy v3 + v3 + persisted v6 sale");
+                    return;
                 }
                 var promoteCredit = server.Economy.FenceBulkCargoCredit;
                 server.Economy.FenceBulkCargoCredit = _ => throw new IOException("fixture cannot persist marker");
