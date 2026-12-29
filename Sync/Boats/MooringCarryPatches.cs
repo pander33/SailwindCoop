@@ -16,12 +16,17 @@ namespace SailwindCoop.Sync
         private static readonly ConditionalWeakTable<PickupableBoatMooringRope, NativeMooringThrowFence> NativeThrows =
             new ConditionalWeakTable<PickupableBoatMooringRope, NativeMooringThrowFence>();
 
-        // The stock 1.0.3 iterator calls MoorTo directly. Older builds rely
-        // on OnTriggerEnter and keep their existing interaction path.
-        private static readonly Guid VerifiedDirectThrowModule = new Guid("4faf6eb3-f8f7-4713-af9c-79463d20a494");
+        // Stock 1.0.3 and 1.0.7 independently verified: ThrowRopeTo starts the
+        // exact two-argument iterator, whose tail directly commits MoorTo.
+        // Leave unqualified assemblies on their existing interaction path.
+        private static readonly Guid DirectThrow103 = new Guid("4faf6eb3-f8f7-4713-af9c-79463d20a494");
+        private static readonly Guid DirectThrow107 = new Guid("49688f5d-3fcb-4006-adf8-11d16422a6c2");
+
+        internal static bool IsVerifiedDirectThrowModule(Guid module) =>
+            module == DirectThrow103 || module == DirectThrow107;
 
         internal static bool UsesVerifiedNativeThrow { get; } =
-            typeof(PickupableBoatMooringRope).Module.ModuleVersionId == VerifiedDirectThrowModule;
+            IsVerifiedDirectThrowModule(typeof(PickupableBoatMooringRope).Module.ModuleVersionId);
         private static bool _nativeSequenceBound;
         internal static bool NativeMoorToBound { private get; set; }
         private static bool NativeThrowReady => _nativeSequenceBound && NativeMoorToBound;

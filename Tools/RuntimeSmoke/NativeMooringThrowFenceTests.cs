@@ -152,7 +152,24 @@ internal static partial class Program
     private static void VerifyNativeMooringThrowWiring()
     {
         using var game = AssemblyDefinition.ReadAssembly(GameAssemblyPath());
-        if (game.MainModule.Mvid != new Guid("4faf6eb3-f8f7-4713-af9c-79463d20a494")) return;
+        var supportedModules = new[] { new Guid("4faf6eb3-f8f7-4713-af9c-79463d20a494"),
+            new Guid("49688f5d-3fcb-4006-adf8-11d16422a6c2") };
+        // Exercise the runtime gate, not only the wrapper's existence in the DLL.
+        if (!supportedModules.Contains(game.MainModule.Mvid)) return;
+        WithRuntimeAssembly(asm =>
+        {
+            var patch = asm.GetType("SailwindCoop.Sync.MooringCarryPatches", true);
+            var active = patch.GetProperty("UsesVerifiedNativeThrow",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            Assert((bool)active.GetValue(null), "known direct-commit native iterator must select the scoped throw fence");
+            var qualifies = patch.GetMethod("IsVerifiedDirectThrowModule",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            bool Qualifies(Guid id) => (bool)qualifies.Invoke(null, new object[] { id });
+            Assert(supportedModules.All(Qualifies), "both verified exact modules must use the fence");
+            Assert(!Qualifies(Guid.Empty) && !Qualifies(new Guid("13f021ee-fed6-4005-b1a5-d0f7dbe59990")) &&
+                !Qualifies(new Guid("d0072d93-2cdf-400d-b2f6-6a194a0bc024")),
+                "unknown or unqualified adjacent modules must not be granted an unverified ABI");
+        });
         var rope = game.MainModule.GetType("PickupableBoatMooringRope");
         Assert(rope.Methods.Any(m => m.Name == "ThrowRopeSequence" &&
             m.Parameters.Select(p => p.ParameterType.Name).SequenceEqual(new[] { "Vector3", "GPButtonDockMooring" })),
@@ -161,7 +178,15 @@ internal static partial class Program
         bool Calls(MethodDefinition m, string target) => m.Body.Instructions.Any(
             i => i.Operand is MethodReference call && call.Name == target);
         Assert(Calls(state.Methods.Single(m => m.Name == "MoveNext"), "MoorTo"),
-            "stock 1.0.3 finalizes the exact coroutine directly, not through the guarded legacy trigger");
+            "the native iterator finalizes directly, not through the guarded legacy trigger");
+        var throwTo = rope.Methods.Single(m => m.Name == "ThrowRopeTo");
+        Assert(Calls(throwTo, "ThrowRopeSequence") && Calls(throwTo, "StartCoroutine"),
+            "the native click launches this exact deferred iterator");
+        var moorTo = rope.Methods.Single(m => m.Name == "MoorTo");
+        Assert(Calls(moorTo, "set_connectedBody") &&
+            moorTo.Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stfld &&
+                i.Operand is FieldReference f && f.DeclaringType.Name == "SaveableObject" && f.Name == "extraSetting"),
+            "deferred MoorTo mutates both the physical spring and the save flag");
 
         using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
         MethodDefinition Find(string type, string method) => plugin.MainModule.Types.Single(t => t.Name == type)
