@@ -163,6 +163,7 @@ namespace SailwindCoop.Sync
             if (personalSlot >= 0)
             {
                 // Item dropped into a personal belt slot → it becomes player-local (see ClaimItemToBelt).
+                _pendingPickupReassert.Remove(item);
                 ForgetOrphanHandItem(item);
                 ClaimItemToBelt(item, personalSlot);
                 return;
@@ -175,6 +176,7 @@ namespace SailwindCoop.Sync
                 if (isMember && _pendingClientItems.Contains(item))
                     PreparePendingBeforeBindDrop(item);
                 _localHeld.Remove(item);
+                _pendingPickupReassert.Remove(item);
                 ForgetOrphanHandItem(item);
                 return;
             }
@@ -195,6 +197,7 @@ namespace SailwindCoop.Sync
             int personalSlot = PersonalInventorySlotOf(item);
             if (personalSlot >= 0)
             {
+                _pendingPickupReassert.Remove(item);
                 ClaimItemToBelt(item, personalSlot);
                 return;
             }
@@ -206,6 +209,7 @@ namespace SailwindCoop.Sync
                 if (isMember && _pendingClientItems.Contains(item))
                     PreparePendingBeforeBindDrop(item);
                 _localHeld.Remove(item);
+                _pendingPickupReassert.Remove(item);
                 return;
             }
 

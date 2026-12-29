@@ -1343,6 +1343,7 @@ namespace SailwindCoop.Sync
 
         internal static Transform ResolvePlayerColliderHull(Collider collider)
         {
+            if (collider == null) return null;
             var clean = collider.GetComponent<CleanableObjectCollider>();
             return ResolveBoatHullFromTransform(clean != null && clean.parentCleanable != null
                 ? clean.parentCleanable.transform : collider.transform);

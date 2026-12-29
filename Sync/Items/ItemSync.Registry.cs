@@ -238,6 +238,7 @@ namespace SailwindCoop.Sync
             if (e.Item != null)
             {
                 _localHeld.Remove(e.Item);
+                _pendingPickupReassert.Remove(e.Item);
                 _authoredIdentity.Remove(e.Item);
                 _baselineItems.Remove(e.Item);
                 _hiddenVisuals.Remove(e.Item);
@@ -632,6 +633,7 @@ namespace SailwindCoop.Sync
                     {
                         _byItem.Remove(claimed.Item);
                         _localHeld.Remove(claimed.Item);
+                        _pendingPickupReassert.Remove(claimed.Item);
                         _baselineItems.Remove(claimed.Item);
                         RestoreHiddenVisualsOnly(claimed.Item, restoreScale: false);
                         _solidCargo.Remove(claimed.Item);
@@ -759,6 +761,7 @@ namespace SailwindCoop.Sync
                 _destroyingItems.Add(item);
                 _byItem.Remove(item);
                 _localHeld.Remove(item);
+                _pendingPickupReassert.Remove(item);
                 _authoredIdentity.Remove(item);
                 _baselineItems.Remove(item);
                 _hiddenVisuals.Remove(item);
@@ -1440,6 +1443,7 @@ namespace SailwindCoop.Sync
                     // Re-belted before host SpawnObject arrived: immediately claim/consume the new host id
                     // so the local belt item survives without spawning a shared duplicate.
                     if (wasPendingHeld) _pendingHeldItem = null;
+                    _pendingPickupReassert.Remove(pending);
                     _pendingBeltWithdrawals.Remove(pending);
                     _droppedBeforeBind.Remove(pending);
                     RemapLocalItem(pending, instanceId);
@@ -1474,6 +1478,7 @@ namespace SailwindCoop.Sync
                 if (fr != null && fr.Item != null)
                 {
                     if (wasPendingHeld) _pendingHeldItem = null;
+                    _pendingPickupReassert.Remove(pending);
                     _pendingBeltWithdrawals.Remove(pending);
                     _droppedBeforeBind.Remove(pending);
                     if (LocalHand(pending))

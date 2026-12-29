@@ -43,7 +43,15 @@ internal static partial class Program
 
             MethodDefinition Patch(string type, string method) => Find(plugin, type, method);
             var sync = plugin.MainModule.Types.Single(t => t.Name == "ItemSync");
-            var identity = sync.Methods.Single(m => m.Name == "TryNativeConsumptionIdentity" && m.Parameters.Count == 4);
+            var identity = sync.Methods.Single(m => m.Name == "TryNativeConsumptionIdentity" && m.Parameters.Count == 5);
+            var consumable = Patch("ItemSync", "IsNativeConsumableItem");
+            var consumableTypes = consumable.Body.Instructions
+                .Where(i => i.OpCode.Code == Code.Isinst && i.Operand is TypeReference)
+                .Select(i => ((TypeReference)i.Operand).Name)
+                .ToArray();
+            foreach (string typeName in new[] { "ShipItemFood", "ShipItemBottle", "ShipItemElixir", "ShipItemRandomElixir", "ShipItemSoup" })
+                Assert(consumableTypes.Contains(typeName),
+                    "leader reliable hand publication must cover native consumable " + typeName);
             var capture = Patch("ItemSync", "CaptureOperationState");
             var build = Patch("ItemSync", "BuildStateInto");
             var revisionWrite = build.Body.Instructions.ToList().FindIndex(i => i.OpCode.Code == Code.Stfld &&
@@ -56,11 +64,66 @@ internal static partial class Program
                 build.Body.Instructions.Skip(Call(build, "GetTrackedRevision")).Take(revisionWrite - Call(build, "GetTrackedRevision"))
                     .Any(i => i.OpCode.Code == Code.Ret),
                 "member delta snapshots return before simulator revision authorship, including whole-registry scans");
-            Assert(Call(identity, "get_IsHostSession") >= 0 && Call(identity, "Send") > Call(identity, "get_IsHostSession") &&
-                Call(identity, "GetTrackedRevision") > Call(identity, "Send") &&
+            int preBuild = Call(identity, "BuildStateInto");
+            int deckGate = Enumerable.Range(0, identity.Body.Instructions.Count)
+                .FirstOrDefault(i => identity.Body.Instructions[i].Operand is MethodReference mr &&
+                    mr.Name == "DeckAuthorityHeld" && mr.Parameters.Count == 1 && mr.Parameters[0].ParameterType.Name == "UInt16");
+            int blockHandover = Call(identity, "BlockHandoverItemMessage");
+            int identityRevWrite = identity.Body.Instructions.ToList().FindIndex(i => i.OpCode.Code == Code.Stfld &&
+                i.Operand is FieldReference f && f.Name == "Revision" && f.DeclaringType.Name == "ItemEntry");
+            int identitySend = Call(identity, "Send");
+            Assert(preBuild > 0 &&
+                Call(identity, "IsNativeConsumableItem") >= 0 &&
+                Call(identity, "get_IsHostSession") >= 0 &&
+                Call(identity, "CrateIdOf") >= 0 && Call(identity, "CrateIdOf") < preBuild &&
+                Call(identity, "PersonalInventorySlotOf") >= 0 && Call(identity, "PersonalInventorySlotOf") < preBuild &&
+                Call(identity, "CargoPortOf") >= 0 && Call(identity, "CargoPortOf") < preBuild &&
+                deckGate > preBuild && blockHandover > preBuild &&
+                identityRevWrite > deckGate && identityRevWrite > blockHandover &&
+                identitySend > identityRevWrite &&
+                Call(identity, "GetTrackedRevision") > identitySend &&
                 Call(Patch("DedicatedClientSession", "HandleNativeConsumptionPacket"), "ReconcileRefusedConsumption") >= 0 &&
                 Call(Patch("ItemSync", "ReconcileRefusedConsumption"), "CanReconcileHand") >= 0,
-                "leader publishes the held food first and a refused exact hand can repair its speculative revision");
+                "leader validates custody before BuildStateInto, checks handover gating before bumping revision/sending, and refused hands can repair downward");
+
+            var queueSoup = Patch("DedicatedClientSession", "QueueSoupFrame");
+            int queueIdCall = Call(queueSoup, "TryNativeConsumptionIdentity");
+            Assert(queueIdCall > 0 && queueSoup.Body.Instructions[queueIdCall - 1].OpCode.Code == Code.Ldc_I4_0,
+                "QueueSoupFrame never publishes a leader hand snapshot every input frame");
+            var flushSoup = Patch("DedicatedClientSession", "FlushSoupFrames");
+            int flushCheck = Call(flushSoup, "ShouldFlush");
+            int flushIdCall = Call(flushSoup, "TryNativeConsumptionIdentity");
+            Assert(flushCheck >= 0 && flushIdCall > flushCheck,
+                "FlushSoupFrames checks ShouldFlush before passing publishLeaderHand to TryNativeConsumptionIdentity");
+
+            bool RemovesPendingReassert(MethodDefinition m, int beforeIndex = int.MaxValue)
+            {
+                var ins = m.Body.Instructions;
+                for (int i = 0; i < ins.Count && i < beforeIndex; i++)
+                {
+                    if (ins[i].OpCode.Code == Code.Ldfld && ins[i].Operand is FieldReference f &&
+                        f.Name == "_pendingPickupReassert")
+                    {
+                        for (int j = i + 1; j < ins.Count && j < i + 6 && j < beforeIndex; j++)
+                            if (ins[j].Operand is MethodReference mr && mr.Name == "Remove")
+                                return true;
+                    }
+                }
+                return false;
+            }
+            var claimBelt = Patch("ItemSync", "ClaimItemToBelt");
+            Assert(RemovesPendingReassert(Patch("ItemSync", "DestroyClientEntry")) &&
+                RemovesPendingReassert(claimBelt, Call(claimBelt, "SyncServerBeltTransition")) &&
+                RemovesPendingReassert(Patch("ItemSync", "OnLocalInventory")) &&
+                RemovesPendingReassert(Patch("ItemSync", "NotifyDrop")) &&
+                RemovesPendingReassert(Patch("ItemSync", "NotifyForcedLocalDrop")),
+                "_pendingPickupReassert is cleaned up on destroy and belt/early-return drop paths");
+
+            var resolveHull = Patch("PlayerEmbarkGuard", "ResolvePlayerColliderHull");
+            int getComp = Call(resolveHull, "GetComponent");
+            int nullEq = Call(resolveHull, "op_Equality");
+            Assert(getComp > 0 && nullEq >= 0 && nullEq < getComp,
+                "ResolvePlayerColliderHull guards against null collider before calling GetComponent");
             var stream = Patch("ItemSync", "StreamLocalPose");
             Assert(Call(Patch("ItemSync", "BuildRequest"), "get_LeaderNetId") >= 0 &&
                 Call(stream, "get_LeaderNetId") >= 0 && Call(stream, "SendRequest") > Call(stream, "get_LeaderNetId"),

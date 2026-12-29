@@ -221,10 +221,15 @@ namespace SailwindCoop.Sync
                 session.SendNativeCoconutPickup((uint)entry.InstanceId, held.Revision, held.Pos, held.Rot);
         }
 
-        internal bool TryNativeConsumptionIdentity(ShipItem item, out uint id, out uint revision)
-            => TryNativeConsumptionIdentity(item, out id, out revision, out _);
+        private static bool IsNativeConsumableItem(ShipItem item) =>
+            item is ShipItemFood || item is ShipItemBottle || item is ShipItemElixir ||
+            item is ShipItemRandomElixir || item is ShipItemSoup;
 
-        internal bool TryNativeConsumptionIdentity(ShipItem item, out uint id, out uint revision, out string reason)
+        internal bool TryNativeConsumptionIdentity(ShipItem item, out uint id, out uint revision)
+            => TryNativeConsumptionIdentity(item, out id, out revision, out _, publishLeaderHand: true);
+
+        internal bool TryNativeConsumptionIdentity(ShipItem item, out uint id, out uint revision, out string reason,
+            bool publishLeaderHand = true)
         {
             id = revision = 0;
             reason = null;
@@ -238,14 +243,29 @@ namespace SailwindCoop.Sync
             if (_localClaimed.Contains(entry.InstanceId)) { reason = "local-claimed"; return false; }
             if (_tombstones.Contains(entry.InstanceId)) { reason = "tombstoned"; return false; }
             // WithdrawItem can publish the loose item before PickUpItem. Ordinary
-            // held poses are unreliable. Order this leader's food hand before
+            // held poses are unreliable. Order this leader's consumable hand before
             // its intent on Interactive, even if the pose has already been sent.
-            if (item is ShipItemFood && IsHostSession)
+            if (publishLeaderHand && IsNativeConsumableItem(item) && IsHostSession)
             {
-                var held = BuildState(entry, _clock.ServerTick);
-                if (held.HolderNetId != SessionGateway.LocalNetId() || held.InventorySlot >= 0 ||
-                    held.CrateId != 0 || held.CargoPort >= 0)
+                if (CrateIdOf(entry) != 0 || PersonalInventorySlotOf(item) >= 0 || CargoPortOf(item) >= 0 ||
+                    entry.InventorySlot >= 0 || IsBeltProjectionPending(entry.InstanceId) ||
+                    (entry.HolderNetId != 0 && entry.HolderNetId != SessionGateway.LocalNetId()))
                 { reason = "hand-not-ready"; return false; }
+                var held = BuildStateInto(entry, _clock.ServerTick, new ItemStateMsg(), allowReuse: false,
+                    includePose: true, authorRevision: false);
+                ushort heldBoat = held.Frame == CoordFrame.Boat ? held.BoatIndex : BoatLocator.NoBoat;
+                if (held.HolderNetId != SessionGateway.LocalNetId() || held.InventorySlot >= 0 ||
+                    held.CrateId != 0 || held.CargoPort >= 0 ||
+                    DeckAuthorityHeld(heldBoat) || BlockHandoverItemMessage(held))
+                { reason = "hand-not-ready"; return false; }
+                if (!IsBeltProjectionPending(entry.InstanceId) && !DeckAuthorityHeld(entry) &&
+                    !ItemSemanticState.Settled(entry.LastSemantic, held, LampFull(entry)))
+                {
+                    if (++entry.Revision == 0) ++entry.Revision;
+                    entry.LastSemantic = held;
+                }
+                held.Revision = entry.Revision;
+                entry.InstrumentEpoch.Observe(held.Revision, held.Requester, held.RequestId);
                 SessionGateway.Send(held, LiteNetLib.DeliveryMethod.ReliableOrdered);
             }
             uint tracked = GetTrackedRevision(entry.InstanceId);
@@ -278,7 +298,8 @@ namespace SailwindCoop.Sync
                 gate.Revision = hint.Revision;
                 entry.Gate.Commit(gate);
             }
-            entry.Revision = hint.Revision;
+            if (entry.Revision > hint.Revision)
+                entry.Revision = hint.Revision;
         }
 
         internal void ProjectNativeConsumption(NativeConsumptionWire.ItemProjection projection)

@@ -110,7 +110,7 @@ namespace SailwindCoop.Net
             hint.Operation == 0 && hint.Epoch == request.Epoch && hint.Item == request.Item &&
             hint.Prefab == prefab && !hint.Retired && IsRequestItemReady(hint.Item, hint.Revision) &&
             hint.Health == request.Health && hint.Amount == request.Amount &&
-            tracked == request.Revision && hint.Revision != tracked &&
+            tracked == request.Revision && hint.Revision < tracked &&
             gate <= tracked && hint.Revision >= seeded && hint.Revision >= consumed;
 
         internal static bool TryRequest(byte[] raw, out Request request)

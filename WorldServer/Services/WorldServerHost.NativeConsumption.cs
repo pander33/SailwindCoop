@@ -269,11 +269,14 @@ namespace SailwindCoop.WorldServer
                 if (!store.TryCommit(session.PlayerId, request, source, utc, out operation, out after, out _, out payload, out string commitRefusal))
                 {
                     LogConsumeRefusal(session, request.Kind, request.Item, source.PrefabIndex, commitRefusal ?? "commit-refused", logicMs);
-                    // Private retry hint only for the same, already committed
-                    // hand. Do not turn a guessed revision into a pickup or a debit.
-                    var hint = source.ItemRevision != request.Revision &&
+                    // Private retry hint only to lower a speculative revision on the same,
+                    // already committed hand. Never pull a stale client upward past server state.
+                    var hint = source.ItemRevision > 0 && source.ItemRevision < request.Revision &&
+                        source.ItemRevision < uint.MaxValue &&
                         source.Placement == ItemPlacementKind.PlayerHand && source.HolderPlayerId == session.PlayerId &&
-                        source.ParentItemId == 0 && source.IsSold && source.Health == request.Health && source.Amount == request.Amount
+                        !source.Nailed && source.ParentItemId == 0 && source.MissionIndex == -1 && source.IsSold &&
+                        source.NativeSocket == NativeSocketKind.None && !source.NativeWall.HasValue &&
+                        source.Health == request.Health && source.Amount == request.Amount
                         ? new NativeConsumptionWire.ItemProjection(request.Epoch, 0, source.ItemId, source.ItemRevision,
                             source.PrefabIndex, source.Amount, source.Health, false)
                         : default;

@@ -343,18 +343,49 @@ internal static partial class Program
             host.Sessions.TryGetByNetId(net, out var session);
             session.Routing.IsBubbleLeader = false;
         }
-        var stale = EatDrink(NativeEatDrinkKind.Eat, epoch, sid, 0, 2, proposed);
+        uint seq = 2;
+        source.ItemRevision = 18;
+        Assert(Refuse(EatDrink(NativeEatDrinkKind.Eat, epoch, sid, 0, seq++, proposed)).Item == 0,
+            "a server hand ahead of the client must not emit an upward revision hint");
+        source.ItemRevision = 16;
+
+        source.Nailed = true;
+        Assert(Refuse(EatDrink(NativeEatDrinkKind.Eat, epoch, sid, 0, seq++, proposed)).Item == 0,
+            "a nailed hand cannot emit a revision repair hint");
+        source.Nailed = false;
+
+        source.MissionIndex = 2;
+        Assert(Refuse(EatDrink(NativeEatDrinkKind.Eat, epoch, sid, 0, seq++, proposed)).Item == 0,
+            "a mission-bound hand cannot emit a revision repair hint");
+        source.MissionIndex = -1;
+
+        source.NativeSocket = NativeSocketKind.VanillaLamp;
+        Assert(Refuse(EatDrink(NativeEatDrinkKind.Eat, epoch, sid, 0, seq++, proposed)).Item == 0,
+            "a socket-mounted hand cannot emit a revision repair hint");
+        source.NativeSocket = NativeSocketKind.None;
+
+        source.NativeWall = new NativeWallMountMark();
+        Assert(Refuse(EatDrink(NativeEatDrinkKind.Eat, epoch, sid, 0, seq++, proposed)).Item == 0,
+            "a wall-mounted hand cannot emit a revision repair hint");
+        source.NativeWall = null;
+
+        var stale = EatDrink(NativeEatDrinkKind.Eat, epoch, sid, 0, seq++, proposed);
         float food = player.Food;
         var repair = Refuse(stale);
         bool Accept(uint tracked, uint gate, uint seed, uint consumed, int prefab = 41) =>
             NativeConsumptionWire.CanReconcileHand(stale, repair, prefab, tracked, seed, gate, consumed);
+        var upwardHint = new NativeConsumptionWire.ItemProjection(epoch, 0, id, 18, 41, 1, 2, false);
+        var equalHint = new NativeConsumptionWire.ItemProjection(epoch, 0, id, 17, 41, 1, 2, false);
+        Assert(!NativeConsumptionWire.CanReconcileHand(stale, upwardHint, 41, 17, 15, 16, 0) &&
+            !NativeConsumptionWire.CanReconcileHand(stale, equalHint, 41, 17, 15, 16, 0),
+            "CanReconcileHand rejects upward (18 vs 17) and equal (17 vs 17) revision hints");
         Assert(repair.Revision == 16 && Accept(17, 16, 15, 0) && Accept(17, 17, 15, 0) && !Accept(18, 16, 15, 0) &&
             !Accept(17, 18, 15, 0) && !Accept(17, 16, 17, 0) && !Accept(17, 16, 15, 17) &&
             !Accept(17, 16, 15, 0, 43) && !NativeConsumptionWire.CanReconcileHand(stale, default, 41, 17, 15, 16, 0) &&
             player.Food == food && source.Health == 2 && source.ItemRevision == 16,
             "only a still-current speculative revision is repairable, with no side effects on refusal");
         proposed.ItemRevision = repair.Revision;
-        var retry = EatDrink(NativeEatDrinkKind.Eat, epoch, sid, 0, 3, proposed);
+        var retry = EatDrink(NativeEatDrinkKind.Eat, epoch, sid, 0, seq++, proposed);
         SendConsumeOnMock(host, sid, ConsumeIntent(retry));
         float fed = player.Food;
         SendConsumeOnMock(host, sid, ConsumeIntent(retry));

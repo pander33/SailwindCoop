@@ -21,7 +21,7 @@ namespace SailwindCoop.Runtime
                 !GameState.playing || GameState.currentlyLoading || GameState.recovering) return;
             var sync = ItemSync.Instance;
             string idReason = "no-sync";
-            if (sync == null || !sync.TryNativeConsumptionIdentity(pot, out _, out _, out idReason))
+            if (sync == null || !sync.TryNativeConsumptionIdentity(pot, out _, out _, out idReason, publishLeaderHand: false))
             {
                 string reason = idReason ?? "no-sync";
                 int rawId = pot != null && pot.GetComponent<SaveablePrefab>() is SaveablePrefab sp ? sp.instanceId : 0;
@@ -40,9 +40,11 @@ namespace SailwindCoop.Runtime
             if (!_soupFrames.HasFrames || _awaitConsume.Id != Guid.Empty) return;
             if (!SupportsCompleteNativeConsumption || _soupPot == null || _soupPot.currentWater <= 0)
             { ResetSoupFrames(); return; }
+            bool shouldFlush = _soupFrames.ShouldFlush(inputContinues: Time.frameCount - _soupFrame <= 1);
             var sync = ItemSync.Instance;
             string idReason = "no-sync";
-            if (sync == null || !sync.TryNativeConsumptionIdentity(_soupPot, out uint id, out uint revision, out idReason))
+            if (sync == null || !sync.TryNativeConsumptionIdentity(_soupPot, out uint id, out uint revision, out idReason,
+                publishLeaderHand: shouldFlush))
             {
                 string reason = idReason ?? "no-sync";
                 int rawId = _soupPot.GetComponent<SaveablePrefab>() is SaveablePrefab sp ? sp.instanceId : 0;
@@ -51,7 +53,7 @@ namespace SailwindCoop.Runtime
                 ResetSoupFrames();
                 return;
             }
-            if (!_soupFrames.ShouldFlush(inputContinues: Time.frameCount - _soupFrame <= 1)) return;
+            if (!shouldFlush) return;
             float[] frames = _soupFrames.Peek();
             if (TryBeginNativeConsumption(_soupPot, NativeEatDrinkKind.Soup, id, revision, out string beginReason, frames))
                 _soupFrames.Remove(frames.Length);

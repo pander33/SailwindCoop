@@ -699,6 +699,7 @@ namespace SailwindCoop.Sync
             if (ItemOperationCapture.Absorb()) return;
             if (!IsConnectedSession || item == null) return;
             int slot = PersonalInventorySlotOf(item);
+            if (slot >= 0) _pendingPickupReassert.Remove(item);
 
             int id = InstanceIdOf(item);
             // SaveablePrefab.PutInInventory can complete after catch-up. Do not
@@ -757,6 +758,7 @@ namespace SailwindCoop.Sync
                 ItemComponents.ResetTotemCasting(totem);
             }
             if (_pendingHeldItem == item) _pendingHeldItem = null;
+            _pendingPickupReassert.Remove(item);
             _pendingBeltWithdrawals.Remove(item);
             _droppedBeforeBind.Remove(item);
             if (SyncServerBeltTransition(item, slot))
@@ -791,6 +793,7 @@ namespace SailwindCoop.Sync
         // Classic P2P and locally-only belts retain their save-profile flow.
         private bool SyncServerBeltTransition(ShipItem item, int slot)
         {
+            if (slot >= 0) _pendingPickupReassert.Remove(item);
             int id = InstanceIdOf(item);
             bool adoptDedicatedBelt = SessionGateway.IsDedicatedPlaying && slot >= 0 && id > 0 && item.sold;
             if (!SessionGateway.IsDedicatedPlaying || (!IsServerBeltIdentity(id) && !adoptDedicatedBelt))
