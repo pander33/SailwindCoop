@@ -7,7 +7,7 @@ namespace SailwindCoop.Net
 {
     internal static class NpcBoatRouting
     {
-        private const int BodyHeader = sizeof(long) + sizeof(byte);
+        private const int BodyHeader = sizeof(long) + sizeof(byte) + sizeof(float);
         private const int EntryBytes = 50;
         internal const int MaxBodyBytes = BodyHeader + NpcBoatStateMsg.MaxPerPacket * EntryBytes;
         internal const int EnvelopeHeaderBytes = 3 * sizeof(uint) + sizeof(byte) + sizeof(int);

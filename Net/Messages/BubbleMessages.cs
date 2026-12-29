@@ -1110,7 +1110,8 @@ namespace SailwindCoop.Net
         public long Tick;
         public Vector3 RealPos;
         public Quaternion Rot = Quaternion.identity;
-        public Vector3 RealVel;
+        public Vector3 RealVel; // native velocity, also used in durable server vessel records
+        public float MotionRate = 1f;
         public byte[] SailUnrollCompact = Array.Empty<byte>();
         public short SimWaveYmm;
 
@@ -1126,6 +1127,7 @@ namespace SailwindCoop.Net
             w.PutVector3(RealVel);
             BubbleWire.PutBytesInt(w, SailUnrollCompact, MaxSailBytes);
             w.Put(SimWaveYmm);
+            w.Put(MotionRate);
         }
 
         public void Deserialize(NetDataReader r)
@@ -1138,6 +1140,8 @@ namespace SailwindCoop.Net
             RealVel = r.GetVector3();
             SailUnrollCompact = BubbleWire.ReadBytesInt(r, MaxSailBytes);
             SimWaveYmm = r.GetShort();
+            MotionRate = r.GetFloat();
+            if (!WorldClockRates.ValidMotionRate(MotionRate)) throw new InvalidDataException("Invalid far boat motion rate");
         }
     }
 

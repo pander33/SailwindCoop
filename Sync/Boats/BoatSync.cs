@@ -213,7 +213,10 @@ namespace SailwindCoop.Sync
 
         internal bool HasAnyUnsettledSimulatedBoat()
         {
-            if (!IsAuthoringAny || _hostBoats.Count == 0) return false;
+            if (!IsAuthoringAny) return false;
+            // Do not filter pending roster members through CanSimulateBoat: their lease is precisely
+            // what prevents simulation, and some may not have a native hull yet (cold wakeup).
+            if ((Auth as CoopSessionContext)?.HasPendingScopedVessel() == true) return true;
             foreach (var hb in _hostBoats.Values)
             {
                 if (hb.Boat == null || !CanSimulateBoat(hb.Index)) continue;
@@ -253,6 +256,16 @@ namespace SailwindCoop.Sync
 
         /// <summary>No boat moves this fast (m/s); a sample-to-sample speed above it is a teleport.</summary>
         private const float TeleportSpeed = 200f;
+
+        // Sample the sender's own clock, independently of server calendar/EnvState arrival order.
+        internal static float CaptureMotionRate()
+        {
+            if (Runtime.CoopBehaviour.Instance?.HostPause?.Frozen == true) return 0f;
+            return WorldClockRates.CaptureMotionRate(Time.timeScale, Time.deltaTime, Time.unscaledDeltaTime);
+        }
+
+        private static Vector3 NativeBodyVelocity(Rigidbody rb)
+            => rb != null && !rb.isKinematic && BoatAuthority.Finite(rb.velocity) ? rb.velocity : Vector3.zero;
         private const int ActiveSnapshotHz = 30;
         private const float IdleKeepaliveSec = 0.5f;
         private const float ActiveTailSec = 1.5f;
@@ -280,7 +293,8 @@ namespace SailwindCoop.Sync
                 _outboundMsg.Tick = _clock.ServerTick;
                 _outboundMsg.RealPos = pauseReal;
                 _outboundMsg.Rot = pauseRot;
-                _outboundMsg.RealVel = Vector3.zero;
+                _outboundMsg.RealVel = NativeBodyVelocity(hb.Rb);
+                _outboundMsg.MotionRate = 0f;
                 _outboundMsg.SimWaveYmm = BoatStateMsg.EncodeSimWaveY(OceanSurfaceEvaluator.GetLastSimWaveY(hb.Index));
                 EmitBoatState(_outboundMsg, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 hb.PauseSnapshot.MarkSent(bubbleId, bubbleEpoch);
@@ -335,6 +349,7 @@ namespace SailwindCoop.Sync
             long tick = _clock.ServerTick;
             double nowMs = _clock.LocalTimeMs;
             float unscaledNow = Time.unscaledTime;
+            float motionRate = paused ? 0f : CaptureMotionRate();
             Transform hostBoat = LocalBoatProvider != null ? LocalBoatProvider() : null;
             Transform hostPlayer = LocalPlayerProvider != null ? LocalPlayerProvider() : null;
 
@@ -370,19 +385,19 @@ namespace SailwindCoop.Sync
                 hb.LastRealTimeMs = nowMs;
                 hb.HaveLast = true;
 
-                Vector3 vel = paused ? Vector3.zero : diffVel;
-                if (!paused && !teleport && hb.Rb != null && !hb.Rb.isKinematic)
+                // Native linear velocity is never multiplied by world/sleep scale for transfer.
+                // Keep the displacement fallback only for visual/native motion without a usable Rigidbody.
+                Vector3 nativeVel = !paused && !teleport && motionRate >= 0.01f ? diffVel / motionRate : Vector3.zero;
+                if (!teleport && hb.Rb != null && !hb.Rb.isKinematic)
                 {
-                    // RealVel is per second of real host time; Rigidbody.velocity is the body's linear
-                    // motion per second of scaled game time (without rotational ω × r offset).
-                    Vector3 physVel = hb.Rb.velocity * Mathf.Max(0f, Time.timeScale);
-                    if (BoatAuthority.Finite(physVel) && physVel.sqrMagnitude <= teleportLimitSq &&
-                        (physVel.sqrMagnitude > 0.0001f || diffVel.sqrMagnitude <= 0.01f))
-                        vel = physVel;
+                    Vector3 native = NativeBodyVelocity(hb.Rb);
+                    Vector3 wall = native * motionRate;
+                    if (wall.sqrMagnitude <= teleportLimitSq)
+                        nativeVel = native;
                 }
 
                 bool moving = !hb.HaveSent || teleport ||
-                    vel.sqrMagnitude > 0.0025f ||
+                    (nativeVel * motionRate).sqrMagnitude > 0.0025f ||
                     (real - hb.LastSentPos).sqrMagnitude > IdlePosEpsilon * IdlePosEpsilon ||
                     Quaternion.Angle(rot, hb.LastSentRot) > IdleRotEpsilonDeg;
                 bool crewed = (hostBoat != null && (hostBoat == hb.Boat || hostBoat.IsChildOf(hb.Boat))) ||
@@ -404,7 +419,8 @@ namespace SailwindCoop.Sync
                 _outboundMsg.Tick = tick;
                 _outboundMsg.RealPos = real;
                 _outboundMsg.Rot = rot;
-                _outboundMsg.RealVel = vel;
+                _outboundMsg.RealVel = nativeVel;
+                _outboundMsg.MotionRate = motionRate;
                 _outboundMsg.SimWaveYmm = BoatStateMsg.EncodeSimWaveY(OceanSurfaceEvaluator.GetLastSimWaveY(hb.Index));
                 EmitBoatState(_outboundMsg, LiteNetLib.DeliveryMethod.Unreliable);
             }
@@ -439,16 +455,16 @@ namespace SailwindCoop.Sync
             var cb = EnsureClientBoat(msg.BoatIndex, msg.NetId, boat);
             double localNow = _clock.LocalTimeMs;
             double serverNow = localNow + _clock.OffsetMs;
-            if (msg.Tick > cb.LastRecvTick)
+            if (!cb.HaveRecvPose || msg.Tick > cb.LastRecvTick)
             {
                 cb.RemotePose.Receive(msg.Tick);
                 long tickGap = cb.HaveRecvPose ? msg.Tick - cb.LastRecvTick : 0L;
                 bool stationaryKeepalive = cb.HaveRecvPose && (
-                    (msg.RealVel.sqrMagnitude <= 0.0025f &&
+                    ((msg.RealVel * msg.MotionRate).sqrMagnitude <= 0.0025f &&
                      (msg.RealPos - cb.LastRecvPos).sqrMagnitude <= IdlePosEpsilon * IdlePosEpsilon &&
                      Quaternion.Angle(msg.Rot, cb.LastRecvRot) <= IdleRotEpsilonDeg) ||
                     (tickGap >= 400L &&
-                     msg.RealVel.sqrMagnitude < 0.04f &&
+                     (msg.RealVel * msg.MotionRate).sqrMagnitude < 0.04f &&
                      (msg.RealPos - cb.LastRecvPos).sqrMagnitude < 1f &&
                      Quaternion.Angle(msg.Rot, cb.LastRecvRot) < 15f));
                 cb.LastRecvPos = msg.RealPos;
@@ -461,7 +477,7 @@ namespace SailwindCoop.Sync
                 else
                     cb.Playback.Observe(msg.Tick, serverNow, localNow);
             }
-            cb.Net.Push(msg.Tick, msg.RealPos, msg.Rot, msg.RealVel, Runtime.CoopBehaviour.Instance?.Env?.LeaderPhysicsRate ?? 1f);
+            cb.Net.Push(msg.Tick, msg.RealPos, msg.Rot, msg.RealVel, msg.MotionRate);
             cb.Waves.Push(msg.Tick, BoatStateMsg.DecodeSimWaveY(msg.SimWaveYmm));
         }
 
@@ -1352,10 +1368,10 @@ namespace SailwindCoop.Sync
                 double serverNow = localNow + _clock.OffsetMs;
                 Vector3 hullRealPos = LogicalRealPosition(boat, cb.Rb);
                 Quaternion hullRot = boat.rotation;
-                Vector3 hullRealVel = linVel * Mathf.Max(0f, Time.timeScale);
+                float motionRate = CaptureMotionRate();
                 cb.Net.Clear();
                 cb.Playback.Reset();
-                cb.Net.Push(seedTick, hullRealPos, hullRot, hullRealVel, Time.timeScale);
+                cb.Net.Push(seedTick, hullRealPos, hullRot, linVel, motionRate);
                 cb.Waves.Push(seedTick, 0f);
                 cb.Playback.Observe(seedTick, serverNow, localNow);
                 cb.LastRecvPos = hullRealPos;

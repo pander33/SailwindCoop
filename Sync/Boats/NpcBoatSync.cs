@@ -102,8 +102,6 @@ namespace SailwindCoop.Sync
             public RigidbodyInterpolation PrevInterp;
             public bool Engaged;
             public Vector3 Velocity;
-            /// <summary>The leader's simulated seconds per real second behind <see cref="Velocity"/>.</summary>
-            public float MotionRate = 1f;
             public SlavedSail[] Sails;
             public Vector3 LastPos;
             public Quaternion LastRot;
@@ -227,6 +225,7 @@ namespace SailwindCoop.Sync
             var arr = _batchArrays[count] ?? (_batchArrays[count] = new NpcBoatStateMsg.Entry[count]);
             _batch.CopyTo(arr);
             _outboundNpc.Tick = _clock.ServerTick;
+            _outboundNpc.MotionRate = BoatSync.CaptureMotionRate();
             _outboundNpc.Boats = arr;
             PublishNpcState(_outboundNpc, DeliveryMethod.Unreliable);
         }
@@ -284,7 +283,7 @@ namespace SailwindCoop.Sync
                     if (boat != null) _batch.Add(Capture(index, boat, remember: false));
                 }
                 if (_batch.Count == 0) continue;
-                var baseline = new NpcBoatStateMsg { Tick = _clock.ServerTick, Boats = _batch.ToArray() };
+                var baseline = new NpcBoatStateMsg { Tick = _clock.ServerTick, Boats = _batch.ToArray(), MotionRate = BoatSync.CaptureMotionRate() };
                 PublishNpcState(baseline, DeliveryMethod.ReliableOrdered);
                 --budget;
             }
@@ -349,10 +348,6 @@ namespace SailwindCoop.Sync
         private static bool NeedsSend(HostEntry prev, NPCBoatController c)
             => prev == null || Time.unscaledTime - prev.Stamp >= KeepaliveSec || HasMotionOrAiChange(prev, c);
 
-        // A join baseline can be sent while paused. The receiver uses a unit
-        // rate in that case, so preserve the velocity needed for promotion.
-        private static float CaptureMotionRate(float scale) => scale <= 0.0001f ? 1f : scale;
-
         private NpcBoatStateMsg.Entry Capture(int index, NPCBoatController c, bool remember = true)
         {
             Transform t = c.transform;
@@ -383,7 +378,7 @@ namespace SailwindCoop.Sync
                 Rot = t.rotation,
                 // Скорость — величина разностная, сдвиг плавающего начала координат в неё не входит,
                 // поэтому переводить её в реальное пространство не нужно.
-                RealVel = rb != null && !rb.isKinematic ? rb.velocity * CaptureMotionRate(Time.timeScale) : Vector3.zero,
+                RealVel = rb != null && !rb.isKinematic ? rb.velocity : Vector3.zero,
                 TargetIndex = ToShort(c.currentTargetIndex),
                 DockIndex = ToShort(c.currentDockIndex),
                 ParkedTimer = c.parkedTimer,
@@ -418,19 +413,20 @@ namespace SailwindCoop.Sync
                     var cb = Engage(boats, e.Index);
                     if (cb == null) continue;
 
-                    cb.Net.Push(msg.Tick, e.RealPos, e.Rot, e.RealVel);
-                    if (msg.Tick <= cb.LatestTick) continue;
+                    if (cb.HasLastSample && msg.Tick == cb.LatestTick) continue; // same authoritative sample
+                    cb.Net.Push(msg.Tick, e.RealPos, e.Rot, e.RealVel * msg.MotionRate);
+                    if (cb.HasLastSample && msg.Tick <= cb.LatestTick) continue;
                     // Handover can precede playback or arrive while paused. Keep the
                     // velocity with its own rate, never with a delayed render sample.
                     cb.Velocity = e.RealVel;
-                    cb.MotionRate = Runtime.CoopBehaviour.Instance?.Env?.LeaderPhysicsRate ?? 1f;
+
                     bool keepalive = false;
                     if (cb.HasLastSample)
                     {
                         float gapMs = Mathf.Max((Time.unscaledTime - cb.LastRecvUnscaled) * 1000f, msg.Tick - cb.LatestTick);
                         bool smallDelta = (e.RealPos - cb.LastPos).sqrMagnitude <= 0.04f &&
                             Quaternion.Angle(e.Rot, cb.LastRot) <= 1.5f;
-                        bool lowVel = e.RealVel.sqrMagnitude <= 0.04f;
+                        bool lowVel = (e.RealVel * msg.MotionRate).sqrMagnitude <= 0.04f;
                         if (gapMs >= 350f && smallDelta && lowVel) keepalive = true;
                     }
                     cb.LastPos = e.RealPos;
@@ -662,9 +658,8 @@ namespace SailwindCoop.Sync
                 cb.Rb.interpolation = cb.PrevInterp;
                 if (inheritVelocity && !cb.Rb.isKinematic)
                 {
-                    // Capture sent real seconds. Undo only the sender's rate,
-                    // including a zero sample for a ship stopped at a dock.
-                    cb.Rb.velocity = cb.Velocity / cb.MotionRate;
+                    // Native velocity survives a zero presentation rate during pause.
+                    cb.Rb.velocity = cb.Velocity;
                     cb.Rb.angularVelocity = Vector3.zero;
                 }
                 NpcBoatPatches.ClearCooldown(cb.Rb.GetComponentInChildren<BoatHorizon>(true));

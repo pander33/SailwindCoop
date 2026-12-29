@@ -94,6 +94,15 @@ namespace SailwindCoop.Sync
             IsBubbleLeader && _simulatedBoats.Contains(boat) &&
             lease.Bubble == _activeBubbleId && lease.Epoch == _activeBubbleEpoch;
 
+        // The assignment may arrive before the native hull exists or before its lease is active.
+        internal bool HasPendingScopedVessel()
+        {
+            if (!_requiresScopedLeases || !IsBubbleLeader) return false;
+            foreach (ushort boat in _simulatedBoats)
+                if (IsScopedLeasePending(boat)) return true;
+            return false;
+        }
+
         internal bool IsScopedLeasePending(ushort boat) => _requiresScopedLeases &&
             _simulatedBoats.Contains(boat) && !TryGetActiveScopedLease(boat, out _);
 

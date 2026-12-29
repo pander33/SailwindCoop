@@ -16,6 +16,9 @@ internal static partial class Program
             _type = asm.GetType("SailwindCoop.Sync.VesselPoseStream");
             Assert(_type != null, "handoff still pairs a buffered velocity with the newest packet's rate");
             _stream = Activator.CreateInstance(_type,true);
+            var pose = _type.GetField("_pose",Methods).GetValue(_stream);
+            pose.GetType().GetField("ToWorldPos").SetValue(pose,null);
+            pose.GetType().GetField("ToWorldRot").SetValue(pose,null);
             var push = _type.GetMethod("Push", Methods);
             _vec = push.GetParameters()[1].ParameterType; _rot=push.GetParameters()[2].ParameterType;
         }
@@ -29,7 +32,26 @@ internal static partial class Program
                 .Invoke(_stream, new object[]{from,to,renderedRate,localRate});
         }
 
-        internal void Expect(double tick,float x,float y,float rate)
+        internal void ExpectPresentation(long tick,float wall)
+        {
+            // NetTransform.SampleAt calls Unity-native quaternion interpolation on CLR.
+            // Inspect the actual buffered vector consumed by that method instead.
+            const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+            var pose = _type.GetField("_pose",Methods).GetValue(_stream);
+            var buffer = pose.GetType().GetField("_buf",members).GetValue(pose);
+            var t = buffer.GetType();
+            int count = (int)t.GetProperty("Count",members).GetValue(buffer);
+            for (int i=0;i<count;i++)
+            {
+                var sample=t.GetProperty("Item",members).GetValue(buffer,new object[]{i});
+                var st=sample.GetType();
+                if ((long)st.GetField("Tick",members).GetValue(sample)!=tick) continue;
+                float got=(float)_vec.GetField("x").GetValue(st.GetField("RealVel",members).GetValue(sample));
+                Assert(Math.Abs(got-wall)<.0001f,"wall velocity="+got+" expected "+wall);
+                return;
+            }
+            Assert(false,"pose missing at "+tick);
+        }        internal void Expect(double tick,float x,float y,float rate)
         {
             var args = new object[]{tick,null,0f};
             _type.GetMethod("SamplePhysics",Methods).Invoke(_stream,args);
@@ -41,33 +63,35 @@ internal static partial class Program
 
     private static void TestVesselSleepRateSamples() => WithRuntimeAssembly(asm => {
         var stream=new VesselRateFixture(asm);
-        foreach (var rates in new[]{new[]{4f,1f},new[]{1f,4f},new[]{1f,1f},new[]{4f,4f}})
+        foreach (var rates in new[]{new[]{4f,1f},new[]{1f,4f},new[]{1f,1f},new[]{4f,4f},new[]{16f,8f},new[]{8f,16f},new[]{0.5f,0f},new[]{0f,1f}})
         {
             stream.Clear(); float a=rates[0], b=rates[1];
-            stream.Push(1000,2*a,0,a); stream.Push(1050,2*b,0,b);
+            stream.Push(1000,2,0,a); stream.Push(1050,2,0,b);
             stream.Expect(900,2,0,a); stream.Expect(1000,2,0,a); stream.Expect(1025,2,0,(a+b)*.5f);
             stream.Expect(1050,2,0,b); stream.Expect(1600,2,0,b);
+            stream.ExpectPresentation(1000,2*a); stream.ExpectPresentation(1050,2*b);
             // After a real change in direction and speed, dividing interpolated wire vectors
             // by an averaged rate would NOT equal these physical endpoint velocities.
-            stream.Clear(); stream.Push(1000,2*a,0,a); stream.Push(1050,0,6*b,b);
+            stream.Clear(); stream.Push(1000,2,0,a); stream.Push(1050,0,6,b);
             stream.Expect(1025,1,3,(a+b)*.5f);
         }
     });
 
     private static void TestVesselSleepRateOrder() => WithRuntimeAssembly(asm => {
         var stream=new VesselRateFixture(asm);
-        stream.Expect(1,0,0,1); stream.Push(100,8,0,4); stream.Push(200,2,0,1);
+        stream.Expect(1,0,0,1); stream.Push(100,2,0,4); stream.Push(200,2,0,1);
         stream.Push(50,99,99,1); stream.Expect(50,2,0,4); // before buffer: ignore
-        stream.Push(100,12,0,1); stream.Expect(100,3,0,4); // duplicate cannot change existing units
-        stream.Push(150,0,8,1); stream.Expect(150,2.5f,0,2.5f); // ambiguous late transition: keep bounded physics
-        stream.Push(150,500,500,1); stream.Expect(150,2.5f,0,2.5f); // duplicate cannot overwrite unknown units
+        stream.Push(100,3,0,1); stream.Expect(100,3,0,1); // replace the complete stamp
+        stream.Push(150,0,8,0.5f); stream.Expect(150,0,8,0.5f); // exact late sample despite transition
+        stream.Push(150,0,8,0.5f); stream.Expect(150,0,8,0.5f); // identical duplicate
         stream.Push(220,0,0,1); stream.Expect(1000,0,0,1);
         stream.Clear(); stream.Expect(1000,0,0,1);
         for(int i=1;i<=39;i++) stream.Push(i,2*i,0,1);
-        stream.Expect(1,16,0,1); stream.Expect(8,16,0,1); stream.Expect(39,78,0,1); // same 32-slot cap
+        stream.Expect(1,16,0,1); stream.Expect(8,16,0,1); stream.Expect(39,78,0,1);
         stream.Clear(); stream.Push(100,2,0,float.NaN); stream.Expect(100,2,0,1);
-        stream.Clear(); stream.Push(100,8,0,4); stream.Push(200,8,0,4);
-        stream.Push(150,0,8,1); stream.Expect(150,0,2,4); // late but both neighbors prove the same basis
+        stream.Clear(); stream.Push(100,2,0,4); stream.Push(200,2,0,4);
+        stream.Push(150,2,8,0f); stream.Expect(150,2,8,0f); // paused state preserves native velocity
+        stream.ExpectPresentation(150,0f);
     });
 
     private static void TestVesselAngularSleepRate() => WithRuntimeAssembly(asm => {
@@ -94,7 +118,7 @@ internal static partial class Program
         Assert(Math.Abs(stream.AngularScale(1000, 1050, 16f, 1f) - 1f / 16f) < 0.0001f,
             "minor 16x measurement jitter must not zero AngularHandoffScale");
         stream.Push(1025, 32f, 0f, 16f);
-        stream.Expect(1025, 32f / 15.998f, 0f, 15.998f);
+        stream.Expect(1025, 32f, 0f, 16f);
     });
 
     private static void VerifyVesselRateWiring()
@@ -104,12 +128,12 @@ internal static partial class Program
         bool Calls(MethodDefinition m,string t,string n) => m.Body.Instructions.Any(i=>i.Operand is MethodReference r && r.DeclaringType.Name==t && r.Name==n);
         bool Uses(MethodDefinition m,string n)=>m.Body.Instructions.Any(i=>i.Operand is FieldReference f && f.Name==n);
         var receive=M("BoatSync","OnBoatState"); var render=M("BoatSync","Place");
-        Assert(Calls(receive,"VesselPoseStream","Push") && Calls(receive,"EnvironmentSync","get_LeaderPhysicsRate") &&
+        Assert(Calls(receive,"VesselPoseStream","Push") && Uses(receive,"MotionRate") && !Calls(receive,"EnvironmentSync","get_LeaderPhysicsRate") &&
             Calls(render,"VesselPoseStream","SampleAt") && Uses(render,"PhysicalVelocity") && !Uses(render,"StreamRate"),
             "player hull must render wire motion but retain the matching physical sample");
         // NPCs now promote from the newest authoritative packet, not delayed playback.
         var npcReceive=M("NpcBoatSync","OnNpcBoatState"); var npcRender=M("NpcBoatSync","ApplyRemote");
-        Assert(Calls(npcReceive,"EnvironmentSync","get_LeaderPhysicsRate") && Uses(npcReceive,"Velocity") &&
+        Assert(!Calls(npcReceive,"EnvironmentSync","get_LeaderPhysicsRate") && Uses(npcReceive,"Velocity") &&
             Uses(npcReceive,"MotionRate") && !Uses(npcRender,"MotionRate") && !Uses(npcRender,"Velocity") &&
             !Calls(npcRender,"EnvironmentSync","get_LeaderPhysicsRate"),
             "NPC promotion must retain velocity and rate from the same authoritative packet across pause and playback");
@@ -121,6 +145,75 @@ internal static partial class Program
             Assert(Uses(M("BoatSync",n),"PhysicalVelocity") && Uses(M("BoatSync",n),"PhysicalAngularVelocity"),
                 "player boat "+n+" must use native body units for both linear and angular motion");
         Assert(Calls(M("BoatSync","Place"),"VesselPoseStream","AngularHandoffScale"),"angular handoff must cover both render frames");
-        Assert(Uses(M("NpcBoatSync","ReleaseSlavedBoat"),"Velocity") && Uses(M("NpcBoatSync","ReleaseSlavedBoat"),"MotionRate"),"NPC promotion must normalize its authoritative packet velocity");
+        Assert(Uses(M("NpcBoatSync","ReleaseSlavedBoat"),"Velocity") && !Uses(M("NpcBoatSync","ReleaseSlavedBoat"),"MotionRate"),"NPC promotion must normalize its authoritative packet velocity");
+    }
+    private static void TestVesselSafetySeams()
+    {
+        var storm = new SailwindCoop.Sync.SleepStormHysteresis();
+        Assert(storm.Update(1f, 40f, 0f, 999999f, 0f) &&
+               storm.Update(2f, 28f, 0f, 999999f, 0f), "begin a calm hold after storm");
+        storm.InterruptCalm();
+        Assert(storm.Update(20f, 28f, 0f, 999999f, 0f) &&
+              !storm.Update(26.1f, 28f, 0f, 999999f, 0f), "unknown wave readings cannot count as calm elapsed");
+        var ctx = new SailwindCoop.Sync.CoopSessionContext();
+        ctx.ApplyBubbleAssign(1, 1, 2, 2, new ushort[] { 10, 11 }, Array.Empty<ushort>(), true);
+        ctx.ConfigureScopedLeases(true, null);
+        ctx.RecordActivatedScopedLease(new SailwindCoop.Sync.LocalScopedVesselLease(Guid.NewGuid(), 10, 1, 1, 1, 1));
+        Assert(ctx.HasPendingScopedVessel() && !ctx.SimulatesBoat(11), "assigned unresolved hull must remain visible to safety before body creation");
+        ctx.RecordActivatedScopedLease(new SailwindCoop.Sync.LocalScopedVesselLease(Guid.NewGuid(), 11, 1, 1, 1, 2));
+        Assert(!ctx.HasPendingScopedVessel() && ctx.SimulatesBoat(11), "fully granted roster must no longer cap");
+        ctx.ApplyBubbleAssign(1, 2, 3, 2, Array.Empty<ushort>(), new ushort[] { 11 }, true);
+        Assert(!ctx.HasPendingScopedVessel(), "follower does not author local hazard eligibility");
+        Assert(SailwindCoop.Net.WorldClockRates.CaptureMotionRate(16f, 0.1f, 0.0125f) == 8f &&
+            SailwindCoop.Net.WorldClockRates.CaptureMotionRate(1f, 0.005f, 0.01f) == 0.5f &&
+            SailwindCoop.Net.WorldClockRates.CaptureMotionRate(0f, 0f, 1f) == 0f &&
+            SailwindCoop.Net.WorldClockRates.CaptureMotionRate(16f, 0.24f, 0.01f) == 16f,
+            "motion basis must be the sender's actual scale, bounded by nominal and allow pause/stall");
+
+        Assert(SailwindCoop.Net.WorldClockRates.CalendarPlaybackRate(16f, 4.99f, 5f) == 16f &&
+            SailwindCoop.Net.WorldClockRates.CalendarPlaybackRate(16f, 5f, 5f) == 1f &&
+            SailwindCoop.Net.WorldClockRates.CalendarPlaybackRate(144f, 7f, 5f) == 1f &&
+            SailwindCoop.Net.WorldClockRates.CalendarPlaybackRate(0f, 1f, 5f) == 0f,
+            "expired calendar must run normally even on a 1x follower; valid pause remains paused");
+        foreach(float engine in new[]{.5f, 1f, 2f, 16f})
+        {
+            float basis=SailwindCoop.Net.WorldClockRates.PositiveEngineScale(engine,1f);
+            float sun=SailwindCoop.Sync.SleepPhysicsPolicy.SunRate(1f,basis);
+            Assert(Math.Abs(basis*sun - 1f/125f)<1e-6f,
+                "calendar after restoring external engine "+engine+" must advance at shared 1x");
+        }
+        Assert(SailwindCoop.Net.WorldClockRates.PositiveEngineScale(0f,2f)==2f &&
+            SailwindCoop.Net.WorldClockRates.PositiveEngineScale(0f,0f)==1f, "pause has a positive division basis");
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        MethodDefinition M(string t,string m) => plugin.MainModule.Types.Single(type=>type.Name==t).Methods.Single(method=>method.Name==m);
+        bool Calls(MethodDefinition m,string t,string n) => m.Body.Instructions.Any(i=>i.Operand is MethodReference r && r.DeclaringType.Name==t && r.Name==n);
+        bool Uses(MethodDefinition m,string n)=>m.Body.Instructions.Any(i=>i.Operand is FieldReference f && f.Name==n);
+        Assert(Calls(M("BoatSync","HasAnyUnsettledSimulatedBoat"), "CoopSessionContext", "HasPendingScopedVessel"),
+            "hazard readiness must include pending roster before looking at instantiated hulls");
+        var sample = M("SleepHazardMonitor","Sample");
+        Assert(Calls(sample,"NpcBoatLocator","TryNetworkBoats") && Calls(sample,"Rigidbody","get_detectCollisions") &&
+            Uses(sample,"_lastValidCap") && Uses(sample,"_sampleFaulted"),
+            "native NPC obstacles and previous successful cap must reach actual hazard path");
+        Assert(sample.Body.ExceptionHandlers.Count >= 2 && Uses(M("SleepHazardMonitor","get_ProximityCapRate"),"_sampleFaulted"),
+            "grounding alarm fault must not overwrite a successful sample; hazard failure stops acceleration");
+        WithRuntimeAssembly(asm => {
+            var monitorType=asm.GetType("SailwindCoop.Sync.SleepHazardMonitor");
+            const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+            var monitor = Activator.CreateInstance(monitorType,true);
+            monitorType.GetField("_lastValidCap",members).SetValue(monitor,(byte)2);
+            monitorType.GetField("_hasPreviousProximityCap",members).SetValue(monitor,true);
+            monitorType.GetField("_lastSampleUnscaledTime",members).SetValue(monitor,100f);
+            var cap=monitorType.GetProperty("ProximityCapRate",members);
+            Assert((byte)cap.GetValue(monitor)==2, "last valid cap remains 2");
+            monitorType.GetField("_sampleFaulted",members).SetValue(monitor,true);
+            Assert((byte)cap.GetValue(monitor)==1 &&
+                (bool)monitorType.GetMethod("NeedsFreshSample",members).Invoke(monitor,new object[]{100.01f}),
+                "unknown geometry must lower the cap and invalidate freshness immediately");
+            monitorType.GetField("_sampleFaulted",members).SetValue(monitor,false);
+            Assert((byte)cap.GetValue(monitor)==2, "fault must not corrupt last valid hysteresis");
+        });
+        Assert(Calls(M("EnvironmentSync","Tick"), "EnvironmentSync", "ApplySunRate") &&
+            Uses(M("EnvironmentSync","ApplySunRate"), "_staleClockRateApplied"),
+            "both leader and follower need safe calendar expiry independent of physical-rate transition");
     }
 }

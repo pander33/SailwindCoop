@@ -77,7 +77,7 @@ internal static partial class Program
             Index = 143, RealPos = new Vector3(150, 2, 173), Rot = Quaternion.identity, RealVel = new Vector3(2f, 0, 0),
             TargetIndex = 5, DockIndex = -1, ParkedTimer = 4
         };
-        var state = new NpcBoatStateMsg { Tick = host.CurrentLogicMsExternal(), Boats = new[] { row } };
+        var state = new NpcBoatStateMsg { Tick = host.CurrentLogicMsExternal(), MotionRate = 8f, Boats = new[] { row } };
         var body = Bytes(state);
         var packet = new RelayStampedEnvelopeMsg
         {
@@ -118,7 +118,9 @@ internal static partial class Program
         var after = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(late));
         Assert(replay.Method == DeliveryMethod.ReliableOrdered && replay.Msg is RelayStampedEnvelopeMsg ready &&
             NpcBoatRouting.MatchesRoute(ready, after.BubbleId, after.BubbleEpoch, after.LeaderNetId) &&
-            NpcBoatRouting.ReadBody(new ArraySegment<byte>(ready.InnerPayload)).Tick == state.Tick,
+            NpcBoatRouting.ReadBody(new ArraySegment<byte>(ready.InnerPayload)).Tick == state.Tick &&
+            NpcBoatRouting.ReadBody(new ArraySegment<byte>(ready.InnerPayload)).MotionRate == 8f &&
+            NpcBoatRouting.ReadBody(new ArraySegment<byte>(ready.InnerPayload)).Boats.Single().RealVel.x == 2f,
             "actually ready late join gets ordered current-leader baseline without inventing capture time");
 
         Assert(after.BubbleEpoch == packet.BubbleEpoch,
@@ -192,7 +194,7 @@ internal static partial class Program
         packet.TrueSenderNetId = active.LeaderNetId;
         row.Index = 153;
         row.RealPos = new Vector3(9f, 4f, 2f);
-        packet.InnerPayload = Bytes(new NpcBoatStateMsg { Tick = host.CurrentLogicMsExternal(), Boats = new[] { row } });
+        packet.InnerPayload = Bytes(new NpcBoatStateMsg { Tick = host.CurrentLogicMsExternal(), MotionRate = .5f, Boats = new[] { row } });
         SendModWireMsg(host, sessions[active.LeaderNetId], packet);
         Assert(transport.Sent.Any(p => p.SessionId == sessions[newcomer] && p.Msg is RelayStampedEnvelopeMsg live &&
             NpcBoatRouting.MatchesRoute(live, active.BubbleId, active.BubbleEpoch, active.LeaderNetId)),
@@ -203,7 +205,8 @@ internal static partial class Program
         var rebuilt = transport.Sent.Single(p => p.SessionId == sessions[rejoin] && IsNpc(p.Msg));
         Assert(rebuilt.Method == DeliveryMethod.ReliableOrdered && rebuilt.Msg is RelayStampedEnvelopeMsg frame &&
             NpcBoatRouting.MatchesRoute(frame, rejoined.BubbleId, rejoined.BubbleEpoch, active.LeaderNetId) &&
-            NpcBoatRouting.ReadBody(new ArraySegment<byte>(frame.InnerPayload)).Boats.Single().Index == row.Index,
+            NpcBoatRouting.ReadBody(new ArraySegment<byte>(frame.InnerPayload)).Boats.Single().Index == row.Index &&
+            NpcBoatRouting.ReadBody(new ArraySegment<byte>(frame.InnerPayload)).MotionRate == .5f,
             "a new ready follower sees only the replacement leader's baseline");
         TestNpcLegacyPublisher(tempRoot);
         TestNpcLiveLease();

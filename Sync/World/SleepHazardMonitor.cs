@@ -31,16 +31,21 @@ namespace SailwindCoop.Sync
         private float _nextWavesLookup;
         private float _lastSampleUnscaledTime = float.NegativeInfinity;
         private bool _hasPreviousProximityCap;
+        private byte _lastValidCap = (byte)WorldClockRates.SeaSleep;
+        private bool _sampleFaulted;
+        private CoopLog.Repeat _sampleErrors, _groundingErrors;
 
         public bool HasUnmooredSimulatedBoat { get; private set; }
         public float MinDistanceToLand { get; private set; } = float.PositiveInfinity;
         public float MinDistanceToOtherVessel { get; private set; } = float.PositiveInfinity;
         public bool HeavyStorm { get; private set; }
+        // Keep real Crest/normal rendering when local obstacle/weather data is unknown.
+        internal bool RequiresRenderedCruise => HeavyStorm || _sampleFaulted;
         public bool AnyHullUnsettled { get; private set; }
-        public byte ProximityCapRate { get; private set; } = (byte)WorldClockRates.SeaSleep;
+        public byte ProximityCapRate => _sampleFaulted ? (byte)1 : _lastValidCap;
         public byte HazardFlags { get; private set; }
 
-        public bool NeedsFreshSample(float nowUnscaled) => nowUnscaled - _lastSampleUnscaledTime >= 0.25f;
+        public bool NeedsFreshSample(float nowUnscaled) => _sampleFaulted || nowUnscaled - _lastSampleUnscaledTime >= 0.25f;
 
         public void Reset()
         {
@@ -55,7 +60,8 @@ namespace SailwindCoop.Sync
             MinDistanceToOtherVessel = float.PositiveInfinity;
             HeavyStorm = false;
             AnyHullUnsettled = false;
-            ProximityCapRate = (byte)WorldClockRates.SeaSleep;
+            _lastValidCap = (byte)WorldClockRates.SeaSleep;
+            _sampleFaulted = false;
             HazardFlags = 0;
         }
 
@@ -118,6 +124,7 @@ namespace SailwindCoop.Sync
                     if (anyUnmoored)
                     {
                         minLand = localDistToLand;
+                        if (curRb != null) { _bodies.Add(curRb); _moored.Add(false); }
                         var dmg = curBody.GetComponent<BoatDamage>();
                         if (dmg != null && dmg.waterLevel > maxWaterLevel) maxWaterLevel = dmg.waterLevel;
                     }
@@ -144,40 +151,82 @@ namespace SailwindCoop.Sync
                     }
                 }
 
+                // Native NPCs are collision obstacles but are not player-owned/leased hulls.
+                // Kinematic NPCs may still collide. Exclude inactive or collision-disabled bodies.
+                if (isLeader && anyUnmoored && NpcBoatLocator.TryNetworkBoats(out var npcBoats))
+                {
+                    for (int n = 0; n < npcBoats.Length; n++)
+                    {
+                        var npc = NpcBoatLocator.At(npcBoats, n);
+                        if (npc == null || !npc.gameObject.activeInHierarchy) continue;
+                        var obstacle = npc.GetComponent<Rigidbody>();
+                        if (obstacle == null || !obstacle.detectCollisions) continue;
+                        Vector3 pj = obstacle.position;
+                        for (int i = 0; i < _bodies.Count; i++)
+                        {
+                            var rb = _bodies[i];
+                            if (rb == null || rb == obstacle || _moored[i]) continue;
+                            Vector3 pi = rb.position;
+                            float dx = pi.x - pj.x, dz = pi.z - pj.z;
+                            float dist = Mathf.Sqrt(dx * dx + dz * dz);
+                            if (dist < minVesselDist) minVesselDist = dist;
+                        }
+                    }
+                }
+
                 float nowUnscaled = Time.unscaledTime;
-                _lastSampleUnscaledTime = nowUnscaled;
+
 
                 float wavesMag = ReadWavesMagnitude();
                 float stormDist = WeatherStorms.currentStormDistance;
+                float rain = GameState.rainIntensity;
+                if (WeatherStorms.instance == null || float.IsNaN(minLand) || float.IsNaN(minVesselDist) ||
+                    float.IsNaN(localDistToLand) || float.IsNaN(wavesMag) || float.IsInfinity(wavesMag) ||
+                    float.IsNaN(rain) || float.IsInfinity(rain) ||
+                    float.IsNaN(stormDist) || float.IsInfinity(stormDist))
+                    throw new InvalidOperationException("Native hazard readings are not available");
                 bool weatherStorm = WeatherStorms.instance != null &&
                     string.Equals(WeatherStorms.instance.outCurrentWeather, "storm", StringComparison.OrdinalIgnoreCase);
-                bool heavyStorm = _stormHysteresis.Update(
-                    nowUnscaled, wavesMag, GameState.rainIntensity, stormDist, maxWaterLevel, weatherStorm);
                 bool anyUnsettled = isLeader && boats != null && boats.HasAnyUnsettledSimulatedBoat();
+                bool heavyStorm = _stormHysteresis.Update(
+                    nowUnscaled, wavesMag, rain, stormDist, maxWaterLevel, weatherStorm);
 
-                byte prevCap = _hasPreviousProximityCap ? ProximityCapRate : (byte)WorldClockRates.HardMaxSeaSleep;
+
+                byte prevCap = _hasPreviousProximityCap ? _lastValidCap : (byte)WorldClockRates.HardMaxSeaSleep;
+                byte cap = SleepPhysicsPolicy.ComputeProximityCap(minLand, minVesselDist, heavyStorm, anyUnsettled, prevCap);
+                byte flags = 0;
+                if (!float.IsNaN(minLand) && minLand < 1000f) flags |= SleepPresenceMsg.HazardNearLand;
+                if (!float.IsNaN(minVesselDist) && minVesselDist < 400f) flags |= SleepPresenceMsg.HazardNearVessel;
+                if (heavyStorm) flags |= SleepPresenceMsg.HazardHeavyStorm;
+
+                // Commit the completed sample together. No native calls may throw between these assignments.
                 HasUnmooredSimulatedBoat = anyUnmoored;
                 MinDistanceToLand = minLand;
                 MinDistanceToOtherVessel = minVesselDist;
                 HeavyStorm = heavyStorm;
                 AnyHullUnsettled = anyUnsettled;
-                ProximityCapRate = SleepPhysicsPolicy.ComputeProximityCap(minLand, minVesselDist, heavyStorm, anyUnsettled, prevCap);
-                _hasPreviousProximityCap = true;
-
-                byte flags = 0;
-                if (!float.IsNaN(minLand) && minLand < 1000f) flags |= SleepPresenceMsg.HazardNearLand;
-                if (!float.IsNaN(minVesselDist) && minVesselDist < 400f) flags |= SleepPresenceMsg.HazardNearVessel;
-                if (heavyStorm) flags |= SleepPresenceMsg.HazardHeavyStorm;
                 HazardFlags = flags;
-
-                if (checkMultiHullGrounding && isLeader && _bodies.Count > 0)
-                    CheckMultiHullGrounding();
+                _lastValidCap = cap;
+                _hasPreviousProximityCap = true;
+                _lastSampleUnscaledTime = nowUnscaled;
+                _sampleFaulted = false;
             }
             catch (Exception e)
             {
-                Plugin.Logger?.LogWarning("[SleepHazardMonitor] Sample failed: " + e.Message);
-                ProximityCapRate = 4;
+                // Preserve last good geometry and its hysteresis, but stop accelerated physics until a fresh sample.
+                _sampleFaulted = true;
+                _stormHysteresis.InterruptCalm();
+                Plugin.Logger?.ReportError("[SleepHazardMonitor] Sample failed", e.Message, ref _sampleErrors);
+                return;
             }
+
+            // An alarm failure is independent of hazard sampling; it must not overwrite its valid, tighter cap.
+            if (checkMultiHullGrounding && isLeader && _bodies.Count > 0)
+                try { CheckMultiHullGrounding(); }
+                catch (Exception e)
+                {
+                    Plugin.Logger?.ReportError("[SleepHazardMonitor] Grounding check failed", e.Message, ref _groundingErrors);
+                }
         }
 
         private int ResolveGroundingMask()
@@ -257,7 +306,7 @@ namespace SailwindCoop.Sync
                 _nextWavesLookup = Time.unscaledTime + 2f;
                 _waves = UnityEngine.Object.FindObjectOfType<WavesInertia>();
             }
-            return _waves != null ? _waves.currentMagnitude : 0f;
+            return _waves != null ? _waves.currentMagnitude : float.NaN;
         }
 
         private static bool IsMoored(Transform body)

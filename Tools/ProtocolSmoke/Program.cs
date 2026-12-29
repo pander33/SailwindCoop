@@ -658,10 +658,10 @@ namespace ProtocolSmoke
                 Math.Abs(BoatStateMsg.DecodeSimWaveY(BoatStateMsg.EncodeSimWaveY(-1.425f)) - (-1.425f)) < 0.002f,
                 "SimWaveY fixed-point codec must clamp extremes and preserve millimeter precision");
 
-            var bs = new BoatStateMsg { NetId = 3, BoatIndex = 1000, Tick = 100, SimWaveYmm = BoatStateMsg.EncodeSimWaveY(1.234f) };
+            var bs = new BoatStateMsg { NetId = 3, BoatIndex = 1000, Tick = 100, MotionRate = 8f, SimWaveYmm = BoatStateMsg.EncodeSimWaveY(1.234f) };
             byte[] bsBytes = Protocol.Write(bs).CopyData();
             var bsDec = Protocol.ReadBody(MsgType.BoatState, new NetDataReader(bsBytes, 1, bsBytes.Length)) as BoatStateMsg;
-            Assert(bsDec != null && bsDec.SimWaveYmm == 1234, "BoatStateMsg SimWaveYmm must round-trip");
+            Assert(bsDec != null && bsDec.SimWaveYmm == 1234 && bsDec.MotionRate == 8f, "BoatStateMsg SimWaveYmm must round-trip");
             INetMessage BoatRoundTrip(INetMessage message)
             {
                 var bytes = Protocol.Write(message).CopyData();
@@ -704,10 +704,10 @@ namespace ProtocolSmoke
             var firstB = BoatStateMsg.ReadCurrentRelay(RelayPose(1125, 9, 42), 7, 9, 42);
             Assert(firstB?.Tick == 1125 && firstB.RealPos.x == 42, "R06 accept first B below delayed A tick");
 
-            var fbs = new FarBoatStateMsg { BoatIndex = 10, Generation = 1, Tick = 200, SimWaveYmm = BoatStateMsg.EncodeSimWaveY(-2.345f) };
+            var fbs = new FarBoatStateMsg { BoatIndex = 10, Generation = 1, Tick = 200, MotionRate = 2f, SimWaveYmm = BoatStateMsg.EncodeSimWaveY(-2.345f) };
             byte[] fbsBytes = Protocol.Write(fbs).CopyData();
             var fbsDec = Protocol.ReadBody(MsgType.FarBoatState, new NetDataReader(fbsBytes, 1, fbsBytes.Length)) as FarBoatStateMsg;
-            Assert(fbsDec != null && fbsDec.SimWaveYmm == -2345, "FarBoatStateMsg SimWaveYmm must round-trip");
+            Assert(fbsDec != null && fbsDec.SimWaveYmm == -2345 && fbsDec.MotionRate == 2f, "FarBoatStateMsg SimWaveYmm must round-trip");
         }
 
         private static void TestWalletTradeWire(List<string> failures)
@@ -749,7 +749,7 @@ namespace ProtocolSmoke
             NativeShelfCheckoutWireTests.Run(failures);
             TestWalletTradeWire(failures);
             int wireVersion = Protocol.Version;
-            if (wireVersion != 157) failures.Add("the WorldServer protocol is 157");
+            if (wireVersion != 158) failures.Add("the WorldServer protocol is 158");
             TestDeckFenceAndAnchorWire(failures);
             TestLegacyCharacterWire(failures);
             TestFastSleep157Wire(failures);
@@ -2470,6 +2470,7 @@ namespace ProtocolSmoke
             var npc3 = new NpcBoatStateMsg
             {
                 Tick = 3000,
+                MotionRate = 8f,
                 Boats = new[]
                 {
                     new NpcBoatStateMsg.Entry { Index = 1, RealPos = new UnityEngine.Vector3(1f, 0f, 2f), Rot = UnityEngine.Quaternion.identity, RealVel = new UnityEngine.Vector3(0.5f, 0f, 0f), TargetIndex = 3, DockIndex = -1, ParkedTimer = 1.5f },
@@ -2480,21 +2481,22 @@ namespace ProtocolSmoke
             var npc1 = new NpcBoatStateMsg
             {
                 Tick = 3100,
+                MotionRate = 0f,
                 Boats = new[] { new NpcBoatStateMsg.Entry { Index = 9, RealPos = new UnityEngine.Vector3(9f, 0f, 9f), Rot = UnityEngine.Quaternion.identity, TargetIndex = 7, DockIndex = -1, ParkedTimer = 0f } }
             };
             var npc0 = new NpcBoatStateMsg { Tick = 3200, Boats = Array.Empty<NpcBoatStateMsg.Entry>() };
             var npA = RoundTripPooled(npc3) as NpcBoatStateMsg;
             var arr3First = npA?.Boats;
-            if (npA == null || !Protocol.IsPooledScratch(npA) || npA.Boats.Length != 3 || npA.Boats[2].Index != 5)
+            if (npA == null || !Protocol.IsPooledScratch(npA) || npA.Boats.Length != 3 || npA.Boats[2].Index != 5 || npA.MotionRate != 8f)
                 failures.Add("NpcBoatStateMsg: pooled 3-entry decode failed");
             var npB = RoundTripPooled(npc1) as NpcBoatStateMsg;
-            if (!ReferenceEquals(npA, npB) || npB.Boats.Length != 1 || npB.Boats[0].Index != 9 || npB.Tick != 3100)
+            if (!ReferenceEquals(npA, npB) || npB.Boats.Length != 1 || npB.Boats[0].Index != 9 || npB.Tick != 3100 || npB.MotionRate != 0f)
                 failures.Add("NpcBoatStateMsg: pooled 1-entry decode failed");
             var npC = RoundTripPooled(npc0) as NpcBoatStateMsg;
-            if (!ReferenceEquals(npA, npC) || npC.Boats.Length != 0 || npC.Tick != 3200)
+            if (!ReferenceEquals(npA, npC) || npC.Boats.Length != 0 || npC.Tick != 3200 || npC.MotionRate != 1f)
                 failures.Add("NpcBoatStateMsg: pooled 0-entry decode failed");
             var npD = RoundTripPooled(npc3) as NpcBoatStateMsg;
-            if (!ReferenceEquals(npA, npD) || !ReferenceEquals(arr3First, npD.Boats) || npD.Boats.Length != 3 || npD.Boats[1].Index != 2)
+            if (!ReferenceEquals(npA, npD) || !ReferenceEquals(arr3First, npD.Boats) || npD.Boats.Length != 3 || npD.Boats[1].Index != 2 || npD.MotionRate != 8f)
                 failures.Add("NpcBoatStateMsg: pooled 3-entry array was not reused");
             var badNpc = Protocol.Write(npc3);
             if (Protocol.ReadBodyPooled(MsgType.NpcBoatState, new NetDataReader(badNpc.Data, 1, badNpc.Length - 5)) != null)

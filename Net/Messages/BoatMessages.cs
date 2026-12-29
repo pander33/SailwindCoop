@@ -16,7 +16,8 @@ namespace SailwindCoop.Net
         public long Tick;
         public Vector3 RealPos;   // CoordSpace.LocalToReal(boat.position)
         public Quaternion Rot;    // boat world rotation
-        public Vector3 RealVel;   // real-space velocity for extrapolation (may be zero)
+        public Vector3 RealVel;   // Native velocity: metres per simulated second
+        public float MotionRate = 1f; // Simulated seconds per wall second for this pose (0 at pause)
         public short SimWaveYmm; // leader's mean Crest vertical wave displacement at force points (mm)
 
         public static short EncodeSimWaveY(float meters)
@@ -52,6 +53,7 @@ namespace SailwindCoop.Net
             w.PutQuaternion(Rot);
             w.PutVector3(RealVel);
             w.Put(SimWaveYmm);
+            w.Put(MotionRate);
         }
 
         public void Deserialize(NetDataReader r)
@@ -63,6 +65,8 @@ namespace SailwindCoop.Net
             Rot = r.GetQuaternion();
             RealVel = r.GetVector3();
             SimWaveYmm = r.GetShort();
+            MotionRate = r.GetFloat();
+            if (!WorldClockRates.ValidMotionRate(MotionRate)) throw new System.IO.InvalidDataException("Invalid boat motion rate");
         }
     }
 
@@ -883,13 +887,14 @@ namespace SailwindCoop.Net
             public ushort Index;      // позиция в массиве SaveLoadManager.npcBoats
             public Vector3 RealPos;   // CoordSpace.LocalToReal(boat.position)
             public Quaternion Rot;
-            public Vector3 RealVel;   // для экстраполяции; скорость от сдвига начала координат не зависит
+            public Vector3 RealVel;   // Native velocity: metres per simulated second
             public short TargetIndex; // NPCBoatController.currentTargetIndex, -1 = нет цели
             public short DockIndex;   // NPCBoatController.currentDockIndex, -1 = не пришвартован
             public float ParkedTimer;
         }
 
         public long Tick;
+        public float MotionRate = 1f; // all NPC entries in this capture share one rate
         public Entry[] Boats = System.Array.Empty<Entry>();
         private Entry[][] _pool;
 
@@ -901,6 +906,7 @@ namespace SailwindCoop.Net
             int count = Boats != null ? Boats.Length : 0;
             if (count > byte.MaxValue) count = byte.MaxValue;
             w.Put((byte)count);
+            w.Put(MotionRate);
             for (int i = 0; i < count; i++)
             {
                 var e = Boats[i];
@@ -922,6 +928,8 @@ namespace SailwindCoop.Net
         {
             Tick = r.GetLong();
             int count = r.GetByte();
+            MotionRate = r.GetFloat();
+            if (!WorldClockRates.ValidMotionRate(MotionRate)) throw new System.IO.InvalidDataException("Invalid NPC motion rate");
             if (count * 50 > r.AvailableBytes)
                 throw new System.IO.InvalidDataException("Truncated NPC boat entries");
             Entry[] entries;
