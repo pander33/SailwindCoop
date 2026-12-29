@@ -156,6 +156,29 @@ namespace SailwindCoop.RuntimeSmoke
                     "fallback restore does not repeat");
             });
 
+            test("A saturated winch pool does not rescan all audio owners every frame", () =>
+            {
+                int count = 0, pool = 0;
+                float at = float.NegativeInfinity;
+                for (int frame = 0; frame < 120; frame++)
+                    for (int winch = 0; winch < 4; winch++)
+                        if (AmbientSoundGuardMath.MayInspectWinchOwners(10, frame / 120f, ref pool, ref at)) count++;
+                assert(count == 4, "480 exhausted requests in one second triggered " + count + " scene-wide scans; expected 4");
+                assert(AmbientSoundGuardMath.MayInspectWinchOwners(11, 0.9f, ref pool, ref at), "a replacement pool must scan immediately");
+                assert(AmbientSoundGuardMath.MayInspectWinchOwners(11, 0.1f, ref pool, ref at), "clock reset must not postpone recovery");
+                assert(AmbientSoundGuardMath.MayInspectWinchOwners(11, 0.35f, ref pool, ref at), "a newly orphaned slot must be retryable after a quarter-second");
+
+                using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+                var hook = plugin.MainModule.Types.Single(type => type.Name == "WindSoundPatches").Methods.Single(m => m.Name == "PostGetFreeAudio");
+                var calls = hook.Body.Instructions.Where(i => i.Operand is MethodReference).ToArray();
+                var budget = calls.Single(i => ((MethodReference)i.Operand).Name == "MayInspectWinchOwners");
+                var scans = calls.Where(i => ((MethodReference)i.Operand).Name == "FindObjectsOfType").ToArray();
+                assert(scans.Length == 2 && scans.All(i => i.Offset > budget.Offset) &&
+                    calls.Any(i => i.Offset < budget.Offset && ((MethodReference)i.Operand).Name == "ResetPoolSlot") &&
+                    hook.Body.Instructions.Any(i => i.Offset < budget.Offset && i.OpCode.Code == Mono.Cecil.Cil.Code.Ret),
+                    "a free or damaged slot must be handled without throttling; only global owner scans wait");
+            });
+
             test("Ambient sound guards are wired across WindSoundPatches, CoopBehaviour, EnvironmentSync, and boat clones", () =>
             {
                 using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))

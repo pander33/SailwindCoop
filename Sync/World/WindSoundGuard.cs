@@ -35,6 +35,8 @@ namespace SailwindCoop.Sync
         private static bool _winchBrokenSeen;
         private static bool _winchPoolExhaustedSeen;
         private static bool _winchReclaimedSeen;
+        private static int _winchOwnersPool;
+        private static float _winchOwnersAt = float.NegativeInfinity;
         private static bool _sawSleepOrRecovery;
 
         private static volatile bool _audioResetPending;
@@ -92,6 +94,7 @@ namespace SailwindCoop.Sync
             }
             _audioResetPending = false;
             _audioResetDeviceChanged = false;
+            _winchOwnersAt = float.NegativeInfinity;
             _sawSleepOrRecovery = false;
         }
 
@@ -103,6 +106,7 @@ namespace SailwindCoop.Sync
 
             _audioResetPending = false;
             bool deviceChanged = _audioResetDeviceChanged;
+            _winchOwnersAt = float.NegativeInfinity;
 
             try
             {
@@ -621,6 +625,8 @@ namespace SailwindCoop.Sync
                 if (_winchAudioRef == null || _mooringAudioRef == null)
                     return;
 
+                if (!AmbientSoundGuardMath.MayInspectWinchOwners(__instance.GetInstanceID(), Time.realtimeSinceStartup,
+                    ref _winchOwnersPool, ref _winchOwnersAt)) return;
                 var inUse = new HashSet<AudioSource>();
                 var winches = UnityEngine.Object.FindObjectsOfType<GPButtonRopeWinch>();
                 for (int i = 0; i < winches.Length; i++)
@@ -645,6 +651,9 @@ namespace SailwindCoop.Sync
                     if (src == null || inUse.Contains(src)) continue;
                     ResetPoolSlot(src);
                     __result = src;
+                    // There may be several orphaned loops. Let the next caller recover another
+                    // immediately; throttle only unsuccessful sweeps on a genuinely occupied pool.
+                    _winchOwnersAt = float.NegativeInfinity;
                     LogWinchReclaimedOnce("orphaned slot");
                     return;
                 }

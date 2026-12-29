@@ -12,6 +12,16 @@ namespace SailwindCoop.Sync
         internal const float DefaultMinWindSqrMagnitude = 1e-4f;
         internal const float MinValidPitch = 0.01f;
 
+        // Only the last-resort search for an orphaned playing sound needs this budget.
+        // An actually free pool slot is still returned by the native lookup immediately.
+        internal static bool MayInspectWinchOwners(int pool, float now, ref int lastPool, ref float lastAt)
+        {
+            if (!IsFinite(now) || (pool == lastPool && now >= lastAt && now - lastAt < 0.25f)) return false;
+            lastPool = pool;
+            lastAt = now;
+            return true;
+        }
+
         internal static bool IsFinite(float value)
             => !float.IsNaN(value) && !float.IsInfinity(value);
 
