@@ -10,7 +10,7 @@ namespace SailwindCoop.Sync
     /// Zero-latency CPU <see cref="ICollProvider"/> swapped onto <see cref="OceanRenderer"/> during
     /// <see cref="SleepFastForwardPhase.BlackoutCruise"/>. Eliminates the 1-3 frame GPU AsyncGPUReadback
     /// lag from <c>QueryDisplacements</c> and decouples buoyancy from Crest GPU rendering.
-    /// Never calls <c>CleanUp()</c> on the original provider so recovery is instant and allocation-free.
+    /// Returns original providers intact on normal wake; explicitly releases detached resources if Crest tears down.
     /// </summary>
     internal sealed class SleepWaterCollProvider : ICollProvider
     {
@@ -22,7 +22,6 @@ namespace SailwindCoop.Sync
         private OceanRenderer _swappedOcean;
         private ICollProvider _originalColl;
         private IFlowProvider _originalFlow;
-        private bool _flowSwapped;
 
         public bool Active
         {
@@ -39,7 +38,11 @@ namespace SailwindCoop.Sync
         public bool Activate()
         {
             if (Active) return true;
-            if (_swappedOcean != null) Restore();
+            if (!ReferenceEquals(_swappedOcean, null))
+            {
+                Restore();
+                if (!ReferenceEquals(_swappedOcean, null)) return false;
+            }
             if (!IsSupported) return false;
             try
             {
@@ -47,19 +50,20 @@ namespace SailwindCoop.Sync
                 if (ocean == null) return false;
                 var current = ocean.CollisionProvider;
                 if (current == null || ReferenceEquals(current, this)) return false;
+                var flow = ocean.FlowProvider;
+                bool swapFlow = flow != null && !(flow is FlowProviderNull);
+                if (swapFlow && FlowBackingField == null) return false;
 
+                // Record custody before the first mutation so even a partial swap can be rolled back.
+                _swappedOcean = ocean;
                 _originalColl = current;
                 CollBackingField.SetValue(ocean, this);
 
-                if (FlowBackingField != null && ocean.FlowProvider != null &&
-                    !(ocean.FlowProvider is FlowProviderNull))
+                if (swapFlow)
                 {
-                    _originalFlow = ocean.FlowProvider;
+                    _originalFlow = flow;
                     FlowBackingField.SetValue(ocean, FlowProviderNull.Instance);
-                    _flowSwapped = true;
                 }
-
-                _swappedOcean = ocean;
                 return true;
             }
             catch (Exception e)
@@ -72,29 +76,55 @@ namespace SailwindCoop.Sync
 
         public void Restore()
         {
-            if (_swappedOcean == null && _originalColl == null && !_flowSwapped) return;
+            // The captured renderer may still be alive even after Crest changes Instance.
+            var ocean = _swappedOcean;
             try
             {
-                var live = OceanRenderer.Instance;
-                if (_swappedOcean != null && live != null && ReferenceEquals(_swappedOcean, live))
+                var original = _originalColl;
+                if (original != null)
                 {
-                    if (_originalColl != null && ReferenceEquals(live.CollisionProvider, this))
-                        CollBackingField?.SetValue(live, _originalColl);
-                    if (_flowSwapped && _originalFlow != null && ReferenceEquals(live.FlowProvider, FlowProviderNull.Instance))
-                        FlowBackingField?.SetValue(live, _originalFlow);
+                    if (ocean != null && ReferenceEquals(ocean.CollisionProvider, this))
+                        CollBackingField.SetValue(ocean, original);
+                    // Do not overwrite another provider installed by native code or a mod.
+                    bool detached = ocean == null || !ReferenceEquals(ocean.CollisionProvider, original);
+                    _originalColl = null;
+                    if (detached) DisposeCollision(original);
                 }
             }
             catch (Exception e)
             {
-                Plugin.Logger?.LogWarning("[SleepWaterCollProvider] Restore failed: " + e.Message);
+                // Retain custody on an interrupted restoration, allowing a retry or native CleanUp.
+                Plugin.Logger?.LogWarning("[SleepWaterCollProvider] Restore collision failed: " + e.Message);
             }
-            finally
+            try
             {
-                _swappedOcean = null;
-                _originalColl = null;
-                _originalFlow = null;
-                _flowSwapped = false;
+                var original = _originalFlow;
+                if (original != null)
+                {
+                    if (ocean != null && ReferenceEquals(ocean.FlowProvider, FlowProviderNull.Instance))
+                        FlowBackingField.SetValue(ocean, original);
+                    bool detached = ocean == null || !ReferenceEquals(ocean.FlowProvider, original);
+                    _originalFlow = null;
+                    if (detached) DisposeFlow(original);
+                }
             }
+            catch (Exception e)
+            {
+                Plugin.Logger?.LogWarning("[SleepWaterCollProvider] Restore flow failed: " + e.Message);
+            }
+            if (_originalColl == null && _originalFlow == null) _swappedOcean = null;
+        }
+
+        private static void DisposeCollision(ICollProvider provider)
+        {
+            try { provider?.CleanUp(); }
+            catch (Exception e) { Plugin.Logger?.LogWarning("[SleepWaterCollProvider] CleanUp collision failed: " + e.Message); }
+        }
+
+        private static void DisposeFlow(IFlowProvider provider)
+        {
+            try { provider?.CleanUp(); }
+            catch (Exception e) { Plugin.Logger?.LogWarning("[SleepWaterCollProvider] CleanUp flow failed: " + e.Message); }
         }
 
         public int Query(int i_ownerHash, float i_minSpatialLength, Vector3[] i_queryPoints,
@@ -142,6 +172,19 @@ namespace SailwindCoop.Sync
 
         public bool RetrieveSucceeded(int queryStatus) => true;
         public void UpdateQueries() { }
-        public void CleanUp() { }
+        public void CleanUp()
+        {
+            // OceanRenderer.CleanUp calls only its current collision/flow providers, then clears them.
+            // Since we substituted ourselves, Crest cannot reach the original QueryBase resources.
+            // Transfer custody before disposing to keep repeated cleanup calls idempotent.
+            var ocean = _swappedOcean;
+            var coll = _originalColl;
+            var flow = _originalFlow;
+            _originalColl = null;
+            _originalFlow = null;
+            _swappedOcean = null;
+            if (coll != null && (ocean == null || !ReferenceEquals(ocean.CollisionProvider, coll))) DisposeCollision(coll);
+            if (flow != null && (ocean == null || !ReferenceEquals(ocean.FlowProvider, flow))) DisposeFlow(flow);
+        }
     }
 }

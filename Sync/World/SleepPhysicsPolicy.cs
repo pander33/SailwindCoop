@@ -119,7 +119,7 @@ namespace SailwindCoop.Sync
             bool anyHullUnsettled,
             byte previousCap)
         {
-            if (anyHullUnsettled) return 4;
+            // Independent limits compose by their minimum; an unsettled hull may never relax a 2x proximity cap.
             bool validLand = !float.IsNaN(minDistanceToLand) && !float.IsInfinity(minDistanceToLand);
             bool validVessel = !float.IsNaN(minDistanceToOtherVessel) && !float.IsInfinity(minDistanceToOtherVessel);
 
@@ -130,7 +130,7 @@ namespace SailwindCoop.Sync
 
             float land4 = previousCap <= 4 ? 700f : 600f;
             float vessel4 = previousCap <= 4 ? 240f : 200f;
-            if (heavyStorm || (validLand && minDistanceToLand < land4) || (validVessel && minDistanceToOtherVessel < vessel4))
+            if (anyHullUnsettled || heavyStorm || (validLand && minDistanceToLand < land4) || (validVessel && minDistanceToOtherVessel < vessel4))
                 return 4;
 
             float land8 = previousCap <= 8 ? 1150f : 1000f;
@@ -179,6 +179,46 @@ namespace SailwindCoop.Sync
         /// </summary>
         internal static float SunRate(float serverRate, float physicsScale)
             => serverRate / WorldClockRates.SecondsPerGameHour / physicsScale;
+    }
+
+    /// <summary>Tracks the engine values temporarily borrowed by shared sea sleep. Only an observed value
+    /// which still equals the last sleep write can be restored; unrelated changes are left alone.</summary>
+    internal sealed class SleepTimeOwnership
+    {
+        public bool Held { get; private set; }
+        public float BaseScale { get; private set; } = 1f;
+        public float BaseFixedStep { get; private set; } = 0.02222f;
+        public float LastFixedStep { get; private set; }
+
+        public bool TryAcquire(float scale, float fixedStep)
+        {
+            if (Held) return true;
+            if (!PositiveFinite(scale) || !PositiveFinite(fixedStep)) return false;
+            BaseScale = scale;
+            LastFixedStep = BaseFixedStep = fixedStep;
+            Held = true;
+            return true;
+        }
+
+        public void ObserveExternal(float scale, float fixedStep, float appliedScale)
+        {
+            if (!Held) return;
+            if (PositiveFinite(scale) && scale != appliedScale) BaseScale = scale;
+            if (PositiveFinite(fixedStep) && fixedStep != LastFixedStep) BaseFixedStep = fixedStep;
+        }
+
+        public float ActiveStep(float scale)
+        {
+            // Preserve even a mod/native sleep's unusually large baseline on exit, but do not multiply
+            // that value into an unsafe step. Faster-than-vanilla baselines need no such correction.
+            float step = BaseFixedStep < 0.05f ? BaseFixedStep : 0.02222f;
+            return step * SleepPhysicsPolicy.FixedStepMultiplier(scale);
+        }
+        public float RestoredStep(float observed) => Held && observed == LastFixedStep ? BaseFixedStep : observed;
+        public float RestoredScale(float observed, float applied) => Held && observed == applied ? BaseScale : observed;
+        public void SetLastFixedStep(float step) => LastFixedStep = step;
+        public void Release() => Held = false;
+        private static bool PositiveFinite(float value) => value > 0f && !float.IsInfinity(value);
     }
 
     /// <summary>
@@ -296,7 +336,11 @@ namespace SailwindCoop.Sync
     {
         internal const float ClearHoldSeconds = 6f;
 
+        // Awake leader telemetry is sampled every 0.25 s; active sleep samples every frame.
+        // A load, suspension or sampling failure must not count as observed calm.
+        internal const float MaxCalmSampleGapSeconds = 1f;
         private float _calmSince = float.NaN;
+        private float _lastSample = float.NaN;
 
         public bool Active { get; private set; }
 
@@ -304,6 +348,7 @@ namespace SailwindCoop.Sync
         {
             Active = false;
             _calmSince = float.NaN;
+            _lastSample = float.NaN;
         }
 
         public bool Update(
@@ -315,7 +360,14 @@ namespace SailwindCoop.Sync
             bool weatherReportsStorm = false)
         {
             if (float.IsNaN(nowUnscaled) || float.IsInfinity(nowUnscaled))
+            {
+                _calmSince = _lastSample = float.NaN;
                 return Active;
+            }
+            if (float.IsNaN(_lastSample) || nowUnscaled < _lastSample ||
+                nowUnscaled - _lastSample > MaxCalmSampleGapSeconds)
+                _calmSince = float.NaN;
+            _lastSample = nowUnscaled;
 
             if (!Active)
             {
@@ -328,7 +380,8 @@ namespace SailwindCoop.Sync
                 return Active;
             }
 
-            if (SleepPhysicsPolicy.IsHeavyStorm(wavesMagnitude, rainIntensity, stormDistance, maxWaterLevel,
+            if (float.IsNaN(wavesMagnitude) || float.IsNaN(rainIntensity) || float.IsNaN(stormDistance) ||
+                float.IsNaN(maxWaterLevel) || SleepPhysicsPolicy.IsHeavyStorm(wavesMagnitude, rainIntensity, stormDistance, maxWaterLevel,
                 currentlyInStorm: true, weatherReportsStorm: weatherReportsStorm))
             {
                 _calmSince = float.NaN;

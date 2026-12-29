@@ -138,7 +138,8 @@ namespace SailwindCoop.Sync
                 bool sheddingCfg = Plugin.Cfg?.SleepRenderShedding?.Value != false;
                 bool vr = IsVrActive();
                 bool menuOpen = IsBlockingMenuOpen();
-                bool sheddingPermitted = ready && sheddingCfg && !vr && !menuOpen && !paused &&
+                bool sheddingPermitted = ready && sheddingCfg && SleepRenderShedder.CrestPatchInstalled &&
+                                         SleepWaterCollProvider.IsSupported && !vr && !menuOpen && !paused &&
                                          !GameState.recovering && !GameState.currentlyLoading;
                 bool followerEnvSettled = !isLeader && (env == null || !env.HasHostState || env.HostTimeScale <= 1.05f);
 
@@ -158,11 +159,19 @@ namespace SailwindCoop.Sync
                     // Swap CollisionProvider on BOTH leader and follower whenever SkipCrestRender will run,
                     // so follower-side water queries (floaters, probes, showroom boats) never hit stalled GPU readbacks.
                     // Only leaders actively sailing unmoored boats need 240 FPS + sail Cloth shedding.
-                    bool waterOk = _water.Activate();
+                    // A resolved FieldInfo/patch is not proof of actual activation. If either half fails,
+                    // restore both and advertise the conservative fault cap instead of 24x unsupported cruise.
+                    if (!_water.Activate())
+                    {
+                        FaultAndRestore("Could not acquire Crest water provider");
+                        return;
+                    }
                     bool fastPhysicsLeader = isLeader && _hazards.HasUnmooredSimulatedBoat;
-                    bool shedOk = _shedder.Activate(fastPhysicsLeader, skipCrest: waterOk);
-                    if (!shedOk)
-                        RestoreVisualsAndWater(isLeader);
+                    if (!_shedder.Activate(fastPhysicsLeader, skipCrest: true))
+                    {
+                        FaultAndRestore("Could not acquire blackout rendering");
+                        return;
+                    }
                 }
                 else
                 {
@@ -220,6 +229,7 @@ namespace SailwindCoop.Sync
         {
             RestoreVisualsAndWater(SessionGateway.IsHostOrBubbleLeader());
             _state.Reset();
+            _pacing.Reset();
             _originShiftedDuringBlackout = false;
         }
 

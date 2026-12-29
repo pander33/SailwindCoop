@@ -12,30 +12,33 @@ namespace SailwindCoop.Sync
     /// </summary>
     internal static class SleepPhysics
     {
-        private const float DefaultBaseFixedDeltaTime = 0.02222f;
+        private static readonly SleepTimeOwnership _clock = new SleepTimeOwnership();
 
         internal static float Scale { get; private set; } = 1f;
         internal static bool Active => Scale > 1f;
 
         /// <summary>True when leader deck cargo must be explicitly frozen (covers AFK leaders not in bed).</summary>
-        internal static bool FreezeCargoActive => Active && (Scale > 4.01f || Time.fixedDeltaTime > _baseFixedDeltaTime * 1.05f);
+        internal static bool FreezeCargoActive => Active && (Scale > 4.01f || Time.fixedDeltaTime > _clock.BaseFixedStep * 1.05f);
 
         /// <summary>This frame's real time in simulated seconds, for code that reads the Sun rate.</summary>
         internal static float SimulatedUnscaledDelta => Time.unscaledDeltaTime * Scale;
 
-        private static float _baseFixedDeltaTime = DefaultBaseFixedDeltaTime;
-        private static bool _baseFixedCaptured;
         private static float _startedReal, _startedSimulated;
 
         internal static void Tick()
         {
-            CaptureBaseFixedDeltaTime();
             var env = CoopBehaviour.Instance?.Env;
+            if (env == null)
+            {
+                if (Active || SleepFastForwardController.NeedWakeBarrier || SleepFastForwardController.RenderSheddingActive)
+                    Release();
+                return;
+            }
             var sleep = SleepSync.Instance;
-            bool needTick = env != null && (env.DedicatedWarpActive || Active ||
+            bool needTick = env.DedicatedWarpActive || Active ||
                 SleepFastForwardController.NeedWakeBarrier ||
                 SleepFastForwardController.RenderSheddingActive ||
-                (sleep != null && (sleep.ClientAsleep || GameState.inBed != null)));
+                (sleep != null && (sleep.ClientAsleep || GameState.inBed != null));
             if (!needTick) return;
 
             bool ready = GameState.playing && !GameState.currentlyLoading && !GameState.justStarted &&
@@ -72,56 +75,59 @@ namespace SailwindCoop.Sync
             Apply(1f, final: true);
         }
 
-        private static void CaptureBaseFixedDeltaTime()
-        {
-            if (_baseFixedCaptured || Active) return;
-            float dt = Time.fixedDeltaTime;
-            if (dt > 0.005f && dt < 0.05f)
-            {
-                _baseFixedDeltaTime = dt;
-                _baseFixedCaptured = true;
-            }
-        }
-
         private static void RestoreFixedDeltaTime()
         {
-            if (!Mathf.Approximately(Time.fixedDeltaTime, _baseFixedDeltaTime))
-                Time.fixedDeltaTime = _baseFixedDeltaTime;
+            float observed = Time.fixedDeltaTime;
+            // Never claim an external change as our own write on a repeated Release while paused.
+            if (observed != _clock.LastFixedStep) return;
+            float restored = _clock.RestoredStep(observed);
+            if (observed != restored) Time.fixedDeltaTime = restored;
+            _clock.SetLastFixedStep(Time.fixedDeltaTime);
         }
 
         private static void Apply(float next, bool final = false)
         {
-            CaptureBaseFixedDeltaTime();
-            float desiredFixed = next > 1f
-                ? _baseFixedDeltaTime * SleepPhysicsPolicy.FixedStepMultiplier(next)
-                : _baseFixedDeltaTime;
+            // No lease was acquired: waking/rejoining/tearing down an ordinary session owns neither engine value.
+            if (!_clock.Held && next <= 1f) return;
 
             float engine = Time.timeScale;
-            bool fixedMatches = Mathf.Approximately(Time.fixedDeltaTime, desiredFixed);
-            // Also restores the rate/step if other code reset it during the sleep.
-            if (next == Scale && fixedMatches && (!Active || engine <= 0f || engine == next)) return;
+            bool joinPaused = CoopBehaviour.Instance?.Pause?.Active == true;
+            if (!_clock.Held && (joinPaused || !(engine > 0f) || !_clock.TryAcquire(engine, Time.fixedDeltaTime)))
+                return;
 
             var coop = CoopBehaviour.Instance;
-            if (coop?.Pause?.Active == true)
+            if (joinPaused)
             {
-                coop.Pause.SetResumeTimeScale(next);
+                // JoinPause has captured the sleep scale. Update its resume value without unpausing it.
+                coop.Pause.SetResumeTimeScale(next > 1f ? next : _clock.BaseScale);
                 RestoreFixedDeltaTime();
             }
             else if (engine > 0f)
             {
-                Time.fixedDeltaTime = desiredFixed;
-                Time.timeScale = next;
+                if (next > 1f)
+                {
+                    _clock.ObserveExternal(engine, Time.fixedDeltaTime, Scale == 1f ? engine : Scale);
+                    float desiredFixed = _clock.ActiveStep(next);
+                    if (Time.fixedDeltaTime != desiredFixed) Time.fixedDeltaTime = desiredFixed;
+                    _clock.SetLastFixedStep(Time.fixedDeltaTime);
+                    if (engine != next) Time.timeScale = next;
+                }
+                else
+                {
+                    RestoreFixedDeltaTime();
+                    float restored = _clock.RestoredScale(engine, Scale);
+                    if (restored != engine) Time.timeScale = restored;
+                }
             }
-            // Somebody else stopped the clock and may bring back the rate it saved: restore fixed step on final exit.
-            else if (!final)
-            {
-                if (next <= 1f) RestoreFixedDeltaTime();
-                return;
-            }
+            // An unrelated pause owns zero timeScale. Never unpause it; until normal exit or a
+            // non-final Release can observe the resumed clock, retain the previous ownership.
             else
             {
-                RestoreFixedDeltaTime();
+                if (next <= 1f) RestoreFixedDeltaTime();
+                if (!final) return;
             }
+
+            if (next <= 1f) _clock.Release();
 
             if (next == Scale) return;
             if (Active)

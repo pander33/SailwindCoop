@@ -12,6 +12,9 @@ internal static partial class Program
         Test("Only a sleeping crew's bubble leader speeds physics up, and only at the sea rate", TestSleepPhysicsScale);
         Test("Fast sea sleep step sizing, proximity caps, storm thresholds, pacing and phase machine", TestFastSleepPolicies);
         Test("Sun rate times the physics rate always equals the server clock rate", TestSleepSunRate);
+        Test("Sleep clock borrows current engine timing and restores only its own values", TestSleepClockOwnership);
+        Test("Sleep safety limits compose without erasing proximity or treating sample gaps as calm", TestSleepSafetyComposition);
+        Test("Sleep runtime borrows engine, restores native Crest resources and limits presence scans", VerifySleepRuntimeOwnership);
         Test("Vessel sleep-rate: release uses the two physical snapshot velocities, in both transition directions", TestVesselSleepRateSamples);
         Test("Vessel sleep-rate: late packets, rest, reset and the buffer window keep their units", TestVesselSleepRateOrder);
         Test("Vessel sleep-rate: player and NPC takeover consume the same rendered physical sample", VerifyVesselRateWiring);
@@ -102,9 +105,12 @@ internal static partial class Program
         Assert(storm.Update(2f, 34.0f, 0f, 8000f, 0f), "dipping to 34.0 (above exit 32.0) stays in storm");
         Assert(storm.Update(10f, 33.0f, 0f, 8000f, 0f), "staying above exit threshold never starts calm hold");
         Assert(storm.Update(11f, 31.0f, 0f, 8000f, 0f), "dropping below exit threshold begins 6s calm hold");
-        Assert(storm.Update(16.5f, 31.0f, 0f, 8000f, 0f), "still held in storm at 5.5s calm");
+        for (float t = 11.25f; t <= 16.5f; t += 0.25f)
+            Assert(storm.Update(t, 31.0f, 0f, 8000f, 0f), "still held in storm before six seconds, t=" + t);
         Assert(storm.Update(16.6f, 32.5f, 0f, 8000f, 0f), "gust back above exit threshold resets calm hold");
         Assert(storm.Update(17f, 30.0f, 0f, 8000f, 0f), "new calm hold starts at t=17");
+        for (float t = 17.25f; t < 23f; t += 0.25f)
+            Assert(storm.Update(t, 30.0f, 0f, 8000f, 0f), "still in storm before six seconds, t=" + t);
         Assert(storm.Update(22.9f, 30.0f, 0f, 8000f, 0f), "still in storm at 5.9s of new hold");
         Assert(!storm.Update(23.0f, 30.0f, 0f, 8000f, 0f), "exits storm cleanly after 6.0s continuous calm");
 
@@ -184,6 +190,90 @@ internal static partial class Program
         Assert(sm.Step(false, true, true, true, false, false, false, 0.016f) == SleepFastForwardPhase.WakeBarrier, "follower enters WakeBarrier");
         Assert(sm.Step(false, true, true, true, false, false, false, 0.1f) == SleepFastForwardPhase.WakeBarrier, "follower waits if env not settled");
         Assert(sm.Step(false, true, true, true, false, true, false, 0.016f) == SleepFastForwardPhase.Idle, "follower clears once env settled");
+    }
+
+    private static void TestSleepClockOwnership()
+    {
+        var clock = new SleepTimeOwnership();
+        Assert(clock.RestoredStep(0.01f) == 0.01f && clock.RestoredScale(2f, 2f) == 2f,
+            "idle cleanup must not claim engine timing");
+        Assert(!clock.TryAcquire(0f, 0.02f) && !clock.TryAcquire(1f, float.NaN),
+            "paused or broken engine timing cannot be borrowed");
+        Assert(clock.TryAcquire(1f, 0.02f), "running clock can be borrowed");
+        float fast = clock.ActiveStep(16f);
+        Assert(Math.Abs(fast - 0.06f) < 1e-6f, "16x uses three times the borrowed fixed step");
+        clock.SetLastFixedStep(fast);
+        Assert(clock.RestoredStep(fast) == 0.02f && clock.RestoredScale(16f, 16f) == 1f,
+            "normal wake restores both borrowed values");
+        Assert(clock.RestoredStep(0.015f) == 0.015f && clock.RestoredScale(0.5f, 16f) == 0.5f,
+            "foreign changes are never overwritten by release");
+        clock.ObserveExternal(2f, 0.01f, 16f);
+        float updated = clock.ActiveStep(8f);
+        clock.SetLastFixedStep(updated);
+        Assert(Math.Abs(updated - 0.02f) < 1e-6f && clock.RestoredStep(updated) == 0.01f &&
+            clock.RestoredScale(8f, 8f) == 2f, "reapplying warp after external changes preserves the newest baseline");
+        clock.Release();
+        Assert(clock.TryAcquire(0.5f, 0.03f) && clock.BaseScale == 0.5f && clock.BaseFixedStep == 0.03f,
+            "a later sleep borrows current timing rather than the previous session's baseline");
+        clock.Release();
+        Assert(clock.TryAcquire(1f, 0.22222f), "native sleep-sized step is still restorable");
+        float safeStep = clock.ActiveStep(16f);
+        clock.SetLastFixedStep(safeStep);
+        Assert(safeStep < 0.067f && clock.RestoredStep(safeStep) == 0.22222f,
+            "large borrowed step is bounded during sleep and restored exactly afterwards");
+    }
+
+    private static void TestSleepSafetyComposition()
+    {
+        Assert(SleepPhysicsPolicy.ComputeProximityCap(150f, 55f, true, true) == 2,
+            "unsettled hull/storm must not raise a stricter 2x proximity limit");
+        byte cap = SleepPhysicsPolicy.ComputeProximityCap(290f, 1000f, false, false);
+        Assert(cap == 2, "close shoreline enters 2x latch");
+        cap = SleepPhysicsPolicy.ComputeProximityCap(340f, 1000f, false, true, cap);
+        Assert(cap == 2, "unsettled hull may not erase the 2x latch inside its exit margin");
+        Assert(SleepPhysicsPolicy.ComputeProximityCap(340f, 1000f, false, false, cap) == 2,
+            "settled hull leaves the proximity latch unchanged");
+        Assert(SleepPhysicsPolicy.ComputeProximityCap(380f, 1000f, false, false, cap) == 4,
+            "the 2x margin can still release at 380m");
+
+        var storm = new SleepStormHysteresis();
+        Assert(storm.Update(0f, 36f, 0f, 8000f, 0f), "storm enters immediately");
+        Assert(storm.Update(0.25f, 28f, 0f, 8000f, 0f), "first calm sample starts hold");
+        Assert(storm.Update(20f, 28f, 0f, 8000f, 0f), "a suspended client has not observed continuous calm");
+        for (float t = 20.25f; t < 26f; t += 0.25f)
+            Assert(storm.Update(t, 28f, 0f, 8000f, 0f), "new hold must elapse after gap");
+        Assert(!storm.Update(26f, 28f, 0f, 8000f, 0f), "fresh elapsed calm clears storm");
+        storm.Update(27f, 36f, 0f, 8000f, 0f);
+        for (float t = 27.25f; t <= 34f; t += 0.25f)
+            Assert(storm.Update(t, float.NaN, 0f, 8000f, 0f), "missing wave data is not observed calm");
+    }
+
+    private static void VerifySleepRuntimeOwnership()
+    {
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        MethodDefinition Find(string name, string method) => plugin.MainModule.Types
+            .Single(t => t.Name == name).Methods.Single(m => m.Name == method);
+        int Index(MethodDefinition m, Func<Instruction, bool> predicate) => m.Body.Instructions.ToList().FindIndex(i => predicate(i));
+        Func<Instruction, bool> Call(string name) => i => i.Operand is MethodReference r && r.Name == name;
+        var apply = Find("SleepPhysics", "Apply");
+        Assert(Index(apply, Call("TryAcquire")) >= 0 && Index(apply, Call("RestoredScale")) >= 0 && Index(apply, Call("Release")) >= 0,
+            "the live SleepPhysics transition must use the tested ownership policy");
+        var cleanup = Find("SleepWaterCollProvider", "CleanUp");
+        Assert(Index(cleanup, Call("DisposeCollision")) >= 0 && Index(cleanup, Call("DisposeFlow")) >= 0,
+            "native Crest cleanup must reach both detached provider resources");
+        var activate = Find("SleepWaterCollProvider", "Activate");
+        int ownBeforeMutation = Index(activate, i => i.OpCode == OpCodes.Stfld && i.Operand is FieldReference f && f.Name == "_swappedOcean");
+        Assert(ownBeforeMutation >= 0 && ownBeforeMutation < Index(activate, Call("SetValue")),
+            "partial provider activation must have a restoration owner before the first write");
+        var fast = Find("SleepFastForwardController", "Tick");
+        Assert(fast.Body.Instructions.Count(i => Call("FaultAndRestore")(i)) >= 3,
+            "both water and render activation failures must fall back, as well as catch faults");
+        var presence = Find("SleepSync", "TickPresence");
+        int leader = Index(presence, Call("IsHostOrBubbleLeader")), telemetry = Index(presence, Call("FillPresenceTelemetry"));
+        Assert(leader >= 0 && telemetry > leader && presence.Body.Instructions.Skip(leader).Take(telemetry - leader).Any(i => i.OpCode == OpCodes.Ret),
+            "followers return before telemetry until their normal presence interval");
+        Assert(Index(presence, Call("LocalPresence")) > telemetry,
+            "ordinary expensive native presence scan runs only when telemetry or cadence requires it");
     }
 
     private static void TestSleepSunRate()
