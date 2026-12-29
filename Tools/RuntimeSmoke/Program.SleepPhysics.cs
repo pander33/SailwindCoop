@@ -17,6 +17,7 @@ internal static partial class Program
         Test("Sleep runtime borrows engine, restores native Crest resources and limits presence scans", VerifySleepRuntimeOwnership);
         Test("Vessel sleep-rate: release uses the two physical snapshot velocities, in both transition directions", TestVesselSleepRateSamples);
         Test("Vessel sleep-rate: late packets, rest, reset and the buffer window keep their units", TestVesselSleepRateOrder);
+        Test("Vessel sleep-rate: paused presentation preserves the coherent native player handoff", VerifyPausedPlayerNativeHandoff);
         Test("Vessel sleep-rate: player and NPC takeover consume the same rendered physical sample", VerifyVesselRateWiring);
         Test("Vessel sleep-rate: authority roster, NPC obstacles and safe hazard sampling", TestVesselSafetySeams);
         Test("Vessel sleep-rate: a measured turn spanning an uncertain rate transition cannot kick a released hull", TestVesselAngularSleepRate);
