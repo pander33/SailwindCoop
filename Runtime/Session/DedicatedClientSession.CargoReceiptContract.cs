@@ -15,7 +15,7 @@ namespace SailwindCoop.Runtime
             return ok;
         }
 
-        partial void ProjectTradeReceiptCore(Guid requestId, Func<TradeReceipt[], TradeReceipt, TradeReceipt> project,
+        private partial void ProjectTradeReceiptCore(Guid requestId, Func<TradeReceipt[], TradeReceipt, TradeReceipt> project,
             ref bool first, ref bool ok);
     }
 }
