@@ -20,6 +20,9 @@ namespace SailwindCoop.WorldServer
 
     public sealed class WorldClientSession
     {
+        internal SailwindCoop.Net.VirtualCrewPayrollWire.AssemblyBuffer VirtualCrewIngress;
+        internal System.Collections.Generic.IEnumerator<byte[]> VirtualCrewReply;
+        internal long VirtualCrewNextSend;
         public uint SessionId;
         internal bool SupportsLargeWorldBootstrap;
         internal bool SupportsAdminWorkbenchV1;

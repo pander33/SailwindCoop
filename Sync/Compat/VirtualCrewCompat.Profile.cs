@@ -97,6 +97,7 @@ namespace SailwindCoop.Sync
 
         private static bool ReadNative<T>(PluginInfo info, out T data)
         {
+            if(VcWorld)return VcReadLocal(out data);
             if (ProfileReady && SessionGateway.IsGuestWorld())
             {
                 data = default;
@@ -123,6 +124,7 @@ namespace SailwindCoop.Sync
 
         internal static void Tick()
         {
+            if(_vcHandle!=null){VcTick();return;}
             if (!ProfileReady || !GameState.playing || GameState.currentlyLoading) return;
             if (SessionGateway.IsDedicatedActive)
             {
@@ -339,6 +341,7 @@ namespace SailwindCoop.Sync
 
         internal static void OnAuthorityChanged()
         {
+            if(_vcHandle!=null)return; // Player scope is independent of every physics handoff.
             if (_profileReady && _world != Guid.Empty && _previousManager != null)
             {
                 if (_dedicatedSession)
@@ -361,6 +364,7 @@ namespace SailwindCoop.Sync
 
         internal static void Reset()
         {
+            if(_vcHandle!=null)VcEnd();
             if (_dedicatedSession && _profileReady && _world != Guid.Empty && _previousManager != null)
                 PatchGuard.Run(() => SaveDedicatedProfile(_dedicatedProfilePath, Capture(_previousManager)), Report);
             if (_previousManager != null && _previous != null)

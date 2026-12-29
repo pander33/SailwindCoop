@@ -36,6 +36,7 @@ namespace SailwindCoop.WorldServer
         AdminPlayerVesselMoveV1 = 4194304,
         AdminWalletV1 = 8388608,
         GalleyPotV1 = 1u << 24,
+        VirtualCrewPayrollV1 = 1u << 25,
         CargoBatchCreditV1 = 1u << 26,
         PlayerHomeDeedsV1 = 1u << 27,
         OpenWorldRentalsV1 = 1u << 28,
@@ -92,6 +93,7 @@ namespace SailwindCoop.WorldServer
             new FeatureStamp(DurableWorldFeatures.AdminPlayerVesselMoveV1, "APVM1\n"),
             new FeatureStamp(DurableWorldFeatures.AdminWalletV1, "AWL1\n"),
             new FeatureStamp(DurableWorldFeatures.GalleyPotV1, "GAL1\n"),
+            new FeatureStamp(DurableWorldFeatures.VirtualCrewPayrollV1, "VCP1\n"),
             new FeatureStamp(DurableWorldFeatures.CargoBatchCreditV1, "CB1\n"),
             new FeatureStamp(DurableWorldFeatures.PlayerHomeDeedsV1, "PHD1\n"),
             new FeatureStamp(DurableWorldFeatures.OpenWorldRentalsV1, "RNT1\n"),
@@ -99,7 +101,7 @@ namespace SailwindCoop.WorldServer
 
         // Features that may first be elected on an already playable world, in any order. The disk downgrade
         // fence may lead an older checkpoint by any of them, but never trail a checkpoint.
-        internal const DurableWorldFeatures Promotable = DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.DiceMatchesV1 | DurableWorldFeatures.SwapLureV1 | DurableWorldFeatures.SealCrateV1 | DurableWorldFeatures.AdminWorkbenchV1 | DurableWorldFeatures.AdminQuarantineV1 | DurableWorldFeatures.AdminPlayerVesselMoveV1 | DurableWorldFeatures.AdminWalletV1 | DurableWorldFeatures.GalleyPotV1 | DurableWorldFeatures.CargoBatchCreditV1 | DurableWorldFeatures.PlayerHomeDeedsV1 | DurableWorldFeatures.OpenWorldRentalsV1;
+        internal const DurableWorldFeatures Promotable = DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.DiceMatchesV1 | DurableWorldFeatures.SwapLureV1 | DurableWorldFeatures.SealCrateV1 | DurableWorldFeatures.AdminWorkbenchV1 | DurableWorldFeatures.AdminQuarantineV1 | DurableWorldFeatures.AdminPlayerVesselMoveV1 | DurableWorldFeatures.AdminWalletV1 | DurableWorldFeatures.GalleyPotV1 | DurableWorldFeatures.VirtualCrewPayrollV1 | DurableWorldFeatures.CargoBatchCreditV1 | DurableWorldFeatures.PlayerHomeDeedsV1 | DurableWorldFeatures.OpenWorldRentalsV1;
 
         internal static bool MarkerCovers(DurableWorldFeatures marker, DurableWorldFeatures checkpoint) =>
             (marker & checkpoint) == checkpoint && (marker & ~checkpoint & ~Promotable) == 0;

@@ -79,6 +79,7 @@ namespace SailwindCoop.WorldServer
             if (economy != null) walTx.RegisterReplayHandler(new DiceMatchReplay(economy));
             walTx.RegisterReplayHandler(new SealCrateWal(walTx));
             walTx.RegisterReplayHandler(new OfficeWagesWal(walTx));
+            walTx.RegisterReplayHandler(new VirtualCrewPayrollWal(walTx));
             walTx.RegisterReplayHandler(new RentalWal(walTx));
             walTx.RegisterReplayHandler(new PairedMarketWal(walTx));
             walTx.RegisterReplayHandler(new ExchangeWal(db));

@@ -409,6 +409,10 @@ namespace SailwindCoop.WorldServer
                     if (c.ModId == KemyNavigationWire.ModId && exactKemy && statuses[i] == ModWorldStatus.Required)
                         nFlags |= KemyNavigationWire.Flag;
                     if (CompatibleLureAdapter(c)) nFlags |= SwapLureWire.Flag;
+                    if (c.ModId==VirtualCrewPayrollWire.Mod && c.ModGuid==VirtualCrewPayrollWire.GuidName && c.ModVersion==VirtualCrewPayrollWire.Version &&
+                        c.SchemaVersion==VirtualCrewPayrollWire.Schema && c.Requirement==ModRequirementPolicy.ClientOptional && (c.Flags&VirtualCrewPayrollWire.Flag)!=0 &&
+                        _db?.IsDurableCommandWorld==true && capabilities!=null && Array.Exists(capabilities,cap=>cap!=null && cap.Guid==VirtualCrewPayrollWire.Vendor && cap.Version==VirtualCrewPayrollWire.Version))
+                        nFlags |= VirtualCrewPayrollWire.Flag;
                     if (SealCrateNativeReady && SealCrateWire.IsCompatible(c) && ExactBetterFishing(capabilities) && _db?.RequiresNativeConsumption==true &&
                         (_db.RequiredDurableFeatures&DurableWorldFeatures.AtomicIntentV1)==0) nFlags |= SealCrateWire.Flag;
 

@@ -25,7 +25,7 @@ namespace SailwindCoop.WorldServer
             if (feature == DurableWorldFeatures.None || (feature & ~DurableWorldLayout.Promotable) != 0)
                 throw new ArgumentOutOfRangeException(nameof(feature));
             if (_lockStream == null || db == null || !db.IsDurableCommandWorld ||
-                (db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) != 0)
+                (db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) != 0 && feature != DurableWorldFeatures.VirtualCrewPayrollV1)
                 throw new InvalidOperationException("The selected world cannot start " + feature + ".");
             var old = db.RequiredDurableFeatures;
             var onDisk = DurableWorldLayout.Decode(ReadVerifiedDurableCommandMarker(_worldDir));
