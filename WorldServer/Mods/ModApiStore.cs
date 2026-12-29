@@ -350,6 +350,15 @@ namespace SailwindCoop.WorldServer
         internal event Action<ModStateDeltaEntry> ServerPluginDeltaEmitted;
         /// <summary>The NetId responsible for a key, or 0. Without it only the player's own state can be written under ScopeAuthorityOnly.</summary>
         internal Func<ModStateKey, uint> ScopeAuthority;
+        internal Action<WorldDatabase, DurableWorldFeatures> FenceVittlesItems;
+        private bool TryFenceVittlesItems(uint modId)
+        {
+            if (modId != GalleyScopedItem.ModId || _wal == null) return true;
+            if (_wal.CanWriteDurableFeature(DurableWorldFeatures.VittlesScopedItemsV1)) return true;
+            if (!_db.IsDurableCommandWorld || (_db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) != 0) return false;
+            FenceVittlesItems?.Invoke(_db, DurableWorldFeatures.VittlesScopedItemsV1);
+            return _wal.CanWriteDurableFeature(DurableWorldFeatures.VittlesScopedItemsV1);
+        }
 
         public List<StoredModKeyInfo> EnumerateKeys(uint modId, ModStateScope? scope = null)
         {
@@ -481,6 +490,7 @@ namespace SailwindCoop.WorldServer
                     });
                 }
 
+                if (anyPersistent && _wal != null && !TryFenceVittlesItems(modId)) return false;
                 if (anyPersistent && _wal != null)
                     CommitServerWalOpsLocked(modId, prepared, nowUtcMs, emittedDeltas);
                 else
@@ -608,6 +618,7 @@ namespace SailwindCoop.WorldServer
                 bool needsWal = _wal != null && (persistent || (existing != null && existing.Persistent));
                 if (needsWal)
                 {
+                    if (!TryFenceVittlesItems(modId)) return false;
                     uint hw = _highWaterRevisionByMod.TryGetValue(key.ModId, out uint prevHw) ? prevHw : 0u;
                     uint nextRev = Math.Max(hw, existing != null ? existing.Revision : 0u) + 1u;
                     if (nextRev == 0u) nextRev = 1u;
@@ -862,6 +873,11 @@ namespace SailwindCoop.WorldServer
                 if (!TryStageClientOpsLocked(playerId, actorNetId, senderBubble, senderIsBubbleLeader,
                     senderBubbleEpoch, msg, modSchema, durableWal, null, out var prepared, out receipt)) return false;
 
+                if (msg.ModId == GalleyScopedItem.ModId && (!durableWal || !TryFenceVittlesItems(msg.ModId)))
+                {
+                    receipt = MakeReceipt(msg.ClientRequestGuid, OperationReceiptStatus.Rejected, "Vittles item storage requires a durable world.");
+                    return false;
+                }
                 uint[] newRevs = new uint[prepared.Count];
                 for (int i = 0; i < prepared.Count; i++)
                     newRevs[i] = prepared[i].NewRevision;
@@ -1086,7 +1102,10 @@ namespace SailwindCoop.WorldServer
                         if (version == 1)
                         {
                             uint modId = br.ReadUInt32();
+                            strictTransferReplay |= modId == GalleyScopedItem.ModId;
                             int count = br.ReadUInt16();
+                            if (modId == GalleyScopedItem.ModId && (count == 0 || !_db.IsDurableCommandWorld))
+                                throw new InvalidDataException("Invalid Vittles item WAL record.");
                             for (int i = 0; i < count && (strictTransferReplay || ms.Position < ms.Length); i++)
                             {
                                 var scope = (ModStateScope)br.ReadByte();
@@ -1118,6 +1137,8 @@ namespace SailwindCoop.WorldServer
                             }
                             if (strictTransferReplay && ms.Position != ms.Length)
                                 throw new InvalidDataException("A mod operation contains unconsumed facts.");
+                            if (modId == GalleyScopedItem.ModId)
+                                _db.Sidecars[DurableWorldLayout.FeatureSidecar] = DurableWorldLayout.Encode(_db.RequiredDurableFeatures | DurableWorldFeatures.VittlesScopedItemsV1);
                         }
                     }
                 }

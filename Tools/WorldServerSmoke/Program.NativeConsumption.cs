@@ -18,6 +18,9 @@ internal static partial class Program
         Test("Soup input keeps real frames under 200-350ms acknowledgements at 60-480 FPS", TestSoupFrameBatch);
         Test("Vittles item binding follows two distant groups through handoff, restart and late join", () => TestGalleyItemGroups(tempRoot));
         Test("Vittles item binding has an exact prefab-checked portable codec for late joins", TestGalleyItemCodec);
+        Test("Vittles item binding excludes legacy authorities before or after a recipe-only restart", () => TestGalleyAdmission(tempRoot));
+        string oldVittlesReader = Environment.GetEnvironmentVariable("SAILWIND_VITTLES_BASELINE_DLL");
+        if (!string.IsNullOrEmpty(oldVittlesReader)) Test("Vittles item binding fences the previous actual server before WAL replay and after checkpoint", () => TestGalleyOldBinary(tempRoot, oldVittlesReader));
         Test("Galley pot: portable JSON cannot drop a scoped Vittles recipe or serving receipt; full pack preserves both", () => TestGalleyPortablePolicy(tempRoot));
         Test("Galley pot: negotiated consumption over scoped UDP preserves the remaining spoiled share", () => TestWideSoupUdp(tempRoot, true));
         Test("Galley pot: a live Vittles client must match the persisted serving profile, not just its revision", () => TestWideSoupUdp(tempRoot, true, true));

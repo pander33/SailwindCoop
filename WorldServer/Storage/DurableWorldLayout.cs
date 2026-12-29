@@ -36,6 +36,7 @@ namespace SailwindCoop.WorldServer
         AdminPlayerVesselMoveV1 = 4194304,
         AdminWalletV1 = 8388608,
         GalleyPotV1 = 1u << 24,
+        VittlesScopedItemsV1 = 1u << 29,
     }
 
     /// <summary>
@@ -87,17 +88,20 @@ namespace SailwindCoop.WorldServer
             new FeatureStamp(DurableWorldFeatures.AdminPlayerVesselMoveV1, "APVM1\n"),
             new FeatureStamp(DurableWorldFeatures.AdminWalletV1, "AWL1\n"),
             new FeatureStamp(DurableWorldFeatures.GalleyPotV1, "GAL1\n"),
+            new FeatureStamp(DurableWorldFeatures.VittlesScopedItemsV1, "VIT1\n"),
         };
 
         // Features that may first be elected on an already playable world, in any order. The disk downgrade
         // fence may lead an older checkpoint by any of them, but never trail a checkpoint.
-        internal const DurableWorldFeatures Promotable = DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.DiceMatchesV1 | DurableWorldFeatures.SwapLureV1 | DurableWorldFeatures.SealCrateV1 | DurableWorldFeatures.AdminWorkbenchV1 | DurableWorldFeatures.AdminQuarantineV1 | DurableWorldFeatures.AdminPlayerVesselMoveV1 | DurableWorldFeatures.AdminWalletV1 | DurableWorldFeatures.GalleyPotV1;
+        internal const DurableWorldFeatures Promotable = DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.DiceMatchesV1 | DurableWorldFeatures.SwapLureV1 | DurableWorldFeatures.SealCrateV1 | DurableWorldFeatures.AdminWorkbenchV1 | DurableWorldFeatures.AdminQuarantineV1 | DurableWorldFeatures.AdminPlayerVesselMoveV1 | DurableWorldFeatures.AdminWalletV1 | DurableWorldFeatures.GalleyPotV1 | DurableWorldFeatures.VittlesScopedItemsV1;
 
         internal static bool MarkerCovers(DurableWorldFeatures marker, DurableWorldFeatures checkpoint) =>
             (marker & checkpoint) == checkpoint && (marker & ~checkpoint & ~Promotable) == 0;
 
         internal static byte[] Encode(DurableWorldFeatures features)
         {
+            if ((features & DurableWorldFeatures.VittlesScopedItemsV1) != 0 && (features & DurableWorldFeatures.AtomicIntentV1) != 0)
+                throw new InvalidDataException("Vittles item bindings cannot be written in the experimental intent layout.");
             if ((features & DurableWorldFeatures.GalleyPotV1) != 0 && ((features & DurableWorldFeatures.CompleteNativeConsumptionV1) == 0 || (features & DurableWorldFeatures.AtomicIntentV1) != 0))
                 throw new InvalidDataException("Galley pot consumption requires complete native consumption.");
             if ((features & DurableWorldFeatures.SwapLureV1) != 0 && (features & DurableWorldFeatures.AtomicIntentV1) != 0)

@@ -317,6 +317,8 @@ namespace SailwindCoop.WorldServer
         // must still elect a physical downgrade fence before any durable frame is written.
         internal static DurableWorldFeatures RequiredFeatureFor(WalRecord record)
         {
+            if (record?.OpKind == (ushort)WalOpKind.ModStateTransaction && record.Facts?.Length >= 7 && record.Facts[0] == 1 && BitConverter.ToUInt32(record.Facts, 1) == SailwindCoop.Net.GalleyScopedItem.ModId)
+                return DurableWorldFeatures.VittlesScopedItemsV1;
             if (record?.OpKind == (ushort)WalOpKind.NativeConsumptionV1 && record.Facts?.Length > 0 && record.Facts[0] == 8)
                 return DurableWorldFeatures.NativeConsumptionV1 | DurableWorldFeatures.GalleyPotV1;
             if (record != null && record.OpKind == (ushort)WalOpKind.CrewMutation && record.Facts != null && record.Facts.Length >= 2 && record.Facts[0] == 11 &&

@@ -1114,6 +1114,12 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+            if (!TryAdmitVittlesBinding(session, hello, effectiveModApis, out string vittlesProblem))
+            {
+                DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch, vittlesProblem);
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
             if (_embeddedGuestAdmission != null && !ContinueEmbeddedAuthenticatedJoin(session, playerId,
                 IdentityCrypto.ToHex(hello.IdentityPubKey), (hello.RequestedMode & HelloExtMsg.ModeFlagModCheck) != 0, final: true))
                 return;

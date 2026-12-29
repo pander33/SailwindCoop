@@ -535,6 +535,7 @@ namespace SailwindCoop.WorldServer
                 ModApi = new ModStateStore(Database, Economy, Wal, Receipts, Config, PluginHost, EmitLog);
                 ModApi.ServerPluginDeltaEmitted += BroadcastServerPluginDelta;
                 ModApi.ScopeAuthority = ModAuthorityFor;
+                ModApi.FenceVittlesItems = Checkpoints.FenceOptionalFeature;
                 Economy.FenceModOperations = Checkpoints.FenceModWorldOperations;
                 Economy.FenceDiceMatches = Checkpoints.FenceDiceMatches;
                 Economy.FenceAdminWallet = db => Checkpoints.FenceOptionalFeature(db, DurableWorldFeatures.AdminWalletV1);
@@ -1246,7 +1247,10 @@ namespace SailwindCoop.WorldServer
                     throw new InvalidOperationException(shuttingDown
                         ? "Dice funds still await settlement. The hosted checkpoint kept the pending funds; the vanilla save was not replaced."
                         : PendingDiceExportMessage);
-                return Database.CloneCommittedSnapshot();
+                var snapshot = Database.CloneCommittedSnapshot();
+                if (ModApi != null && ModApi.EnumerateKeys(GalleyScopedItem.ModId, ModStateScope.Item).Count != 0)
+                    ModApi.SaveToSidecar(snapshot); // Include the latest bound recipes, not just the previous checkpoint.
+                return snapshot;
             }
         }
 
