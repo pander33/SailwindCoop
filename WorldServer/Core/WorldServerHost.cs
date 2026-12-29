@@ -545,6 +545,7 @@ namespace SailwindCoop.WorldServer
                     SealCrateRequest = HandleSealCrate,
                     ConsumableRequest = HandleConsumableRequest,
                     SwapLureRequest = HandleSwapLurePacket,
+                    VirtualCrewRequest = HandleVirtualCrew,
                     MirrorRequest = HandleMirrorPacket,
                     IsWorldContentMod = modId => _worldContent != null && _worldContent.Mods.ContainsKey(modId),
                     WorldContentRequest = HandleWorldContentRequest,
@@ -858,6 +859,7 @@ namespace SailwindCoop.WorldServer
                         });
                     }
                 }
+                TickVirtualCrew(logicNowMs);
                 if (_serverSleepWarpActive)
                     CheckServerSleepWarpCompletion(logicNowMs, prevTimeOfDay, sleepAllRested, sleepAllMorningWindow, ref sleepStateChanged);
             }

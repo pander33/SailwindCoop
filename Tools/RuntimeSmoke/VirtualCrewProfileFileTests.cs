@@ -11,6 +11,7 @@ internal static class VirtualCrewProfileFileTests
 
     internal static void Run(Action<string, Action> test)
     {
+        VirtualCrew043NativeTests.Run(test);
         test("Virtual Crew profile starts empty only when no file exists", () => InFolder(path =>
             Assert(Read(path, out string value, out bool recovered) == VirtualCrewProfileFile.ReadResult.Missing &&
                 value == null && !recovered, "a new player has no profile yet")));

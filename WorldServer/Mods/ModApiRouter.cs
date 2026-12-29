@@ -54,6 +54,7 @@ namespace SailwindCoop.WorldServer
         internal Action<WorldClientSession, SealCrateWire.Request> SealCrateRequest;
         internal Action<WorldClientSession, ModConsumable.Request> ConsumableRequest;
         internal Action<WorldClientSession, ModPacketReliableMsg> SwapLureRequest;
+        internal Action<WorldClientSession, ModPacketReliableMsg> VirtualCrewRequest;
         internal Action<WorldClientSession, ScopedPageMirrorWire.Frame, long> MirrorRequest;
         internal Func<uint, bool> IsWorldContentMod;
         internal Action<WorldClientSession, uint, ModConsumable.Request> WorldContentRequest;
@@ -413,6 +414,15 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+            if(msg.ModId==VirtualCrewPayrollWire.Mod)
+            {
+                if(msg.MessageId==VirtualCrewPayrollWire.Ingress&&msg.RoutingTarget==ModRoutingTarget.ToWorldServer&&sender.Stage==PeerJoinStage.Playing&&
+                    msg.PeerNetId==sender.NetId&&msg.ScopeRef==0&&msg.Flags==ModPacketReliableMsg.FlagRequireSchemaMatch&&
+                    Array.Exists(sender.EffectiveModApis??Array.Empty<NegotiatedModApiEntry>(),x=>x!=null&&x.ModId==msg.ModId&&(x.NegotiatedFlags&VirtualCrewPayrollWire.Flag)!=0))
+                    VirtualCrewRequest?.Invoke(sender,msg);
+                else DroppedByAuthorityCount++;
+                return; // A captain's profile cannot be relayed to another player or a world-global channel.
+            }
             if (msg.ModId == SwapLureWire.ModId)
             {
                 if (msg.RoutingTarget == ModRoutingTarget.ToWorldServer && sender.Stage == PeerJoinStage.Playing &&
@@ -557,7 +567,7 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            if (msg.ModId == ScopedPageMirrorWire.ModId || msg.ModId == SwapLureWire.ModId || msg.ModId == SealCrateWire.ModId || sender.ReservesWorldOperation(msg.ModId, msg.MessageId))
+            if (msg.ModId == VirtualCrewPayrollWire.Mod || msg.ModId == ScopedPageMirrorWire.ModId || msg.ModId == SwapLureWire.ModId || msg.ModId == SealCrateWire.ModId || sender.ReservesWorldOperation(msg.ModId, msg.MessageId))
             { DroppedByAuthorityCount++; return; }
 
             if ((msg.ModId == ModConsumable.ModId || IsWorldContentMod?.Invoke(msg.ModId) == true) &&

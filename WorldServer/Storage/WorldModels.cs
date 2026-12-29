@@ -76,6 +76,7 @@ namespace SailwindCoop.WorldServer
         DiceMatchV1 = 44,
         SwapLureV1 = 45,
         SealCrateV1 = 46,
+        VirtualCrewPayrollV1 = 48,
     }
 
     public sealed class VesselRecord

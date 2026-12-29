@@ -6,6 +6,7 @@ internal static partial class Program
     private static void RunHostThisGameTests(string root)
     {
         RunHostCrewTests(root);
+        RunVirtualCrew043Tests(root);
         Test("Nearby shore cargo recovery is limited to live current support", TestNearbyShoreHydration);
 
         Test("HostThisGame: private resume restores exact support and consumes once", () => TestHostExactResume(root));
