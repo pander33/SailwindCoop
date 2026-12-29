@@ -249,7 +249,8 @@ namespace SailwindCoop.Net
 
     /// <summary>Client -> host, ReliableOrdered, on change and every 2 s. What the host needs to
     /// decide on the shared sleep: it starts when every loaded player is InBed or Wants, unless all
-    /// are Rested where time cannot be skipped; at sea it ends early when everyone is Rested.</summary>
+    /// are Rested where time cannot be skipped; at sea it ends early when everyone is Rested.
+    /// Optional 4-byte trailer carries bubble-leader pacing telemetry for adaptive sea sleep.</summary>
     public sealed class SleepPresenceMsg : INetMessage
     {
         public const byte InBed = 1;      // lies in a bed
@@ -259,11 +260,77 @@ namespace SailwindCoop.Net
         public const byte Timeskip = 16;  // ashore, in a tavern, or the boat is moored
         public const byte MorningWindow = 32; // local solar time is within vanilla tavern/house morning [7, 10)
         public const byte Afk = 64;           // awake locally with no player input for SharedSleepTiming.AfkThresholdSeconds
+        public const byte BlackoutReady = 128; // blackout fade reached full black (ready for fast blackout cruise)
+
+        public const byte HazardNearLand = 1;
+        public const byte HazardNearVessel = 2;
+        public const byte HazardHeavyStorm = 4;
+        public const byte HazardVrHeadset = 8;
+        public const byte HazardMenuOpen = 16;
+        public const byte HazardRenderSheddingActive = 32;
+        public const byte AllHazardFlagsMask = 63;
+
+        public const byte MaxWireSeaRate = 64;
 
         public byte Flags;
+        public byte MaxSupportedSeaRate;
+        public byte SustainableSeaRate;
+        public byte ProximityCapRate;
+        public byte HazardFlags;
+
+        public bool HasTelemetry =>
+            MaxSupportedSeaRate != 0 || SustainableSeaRate != 0 || ProximityCapRate != 0 || HazardFlags != 0;
+
         public MsgType Type => MsgType.SleepPresence;
-        public void Serialize(NetDataWriter writer) { writer.Put(Flags); }
-        public void Deserialize(NetDataReader reader) { Flags = reader.GetByte(); }
+
+        public void Serialize(NetDataWriter writer)
+        {
+            if (MaxSupportedSeaRate > MaxWireSeaRate ||
+                SustainableSeaRate > MaxWireSeaRate ||
+                ProximityCapRate > MaxWireSeaRate ||
+                (HazardFlags & ~AllHazardFlagsMask) != 0)
+                throw new System.IO.InvalidDataException("SleepPresenceMsg telemetry exceeds wire bounds");
+
+            writer.Put(Flags);
+            if (HasTelemetry)
+            {
+                writer.Put(MaxSupportedSeaRate);
+                writer.Put(SustainableSeaRate);
+                writer.Put(ProximityCapRate);
+                writer.Put(HazardFlags);
+            }
+        }
+
+        public void Deserialize(NetDataReader reader)
+        {
+            if (reader.AvailableBytes < 1)
+                throw new System.IO.InvalidDataException("Truncated SleepPresenceMsg");
+
+            Flags = reader.GetByte();
+            MaxSupportedSeaRate = 0;
+            SustainableSeaRate = 0;
+            ProximityCapRate = 0;
+            HazardFlags = 0;
+
+            if (reader.AvailableBytes == 0)
+                return;
+            if (reader.AvailableBytes != 4)
+                throw new System.IO.InvalidDataException("Invalid SleepPresenceMsg telemetry trailer");
+
+            byte maxRate = reader.GetByte();
+            byte sustRate = reader.GetByte();
+            byte proxRate = reader.GetByte();
+            byte hazards = reader.GetByte();
+            if (maxRate > MaxWireSeaRate || sustRate > MaxWireSeaRate || proxRate > MaxWireSeaRate ||
+                (hazards & ~AllHazardFlagsMask) != 0 ||
+                (maxRate == 0 && sustRate == 0 && proxRate == 0 && hazards == 0))
+                throw new System.IO.InvalidDataException("Invalid SleepPresenceMsg telemetry values");
+
+            MaxSupportedSeaRate = maxRate;
+            SustainableSeaRate = sustRate;
+            ProximityCapRate = proxRate;
+            HazardFlags = hazards;
+        }
     }
 
     /// <summary>Host -> client, ReliableOrdered: full absolute sleep lifecycle and host revision.

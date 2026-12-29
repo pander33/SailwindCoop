@@ -37,6 +37,7 @@ namespace SailwindCoop.Sync
         /// <summary>Пришёл ли хоть один снапшот среды — до него <see cref="HostTimeScale"/> вымышлен.</summary>
         public bool HasHostState { get; private set; }
         public bool DedicatedWarpActive { get; private set; }
+        public SleepWarpMode DedicatedWarpMode { get; private set; }
         public float DedicatedClockTimeScale { get; private set; } = 1f;
         public byte DedicatedSleepingCount { get; private set; }
         public byte DedicatedEligibleCount { get; private set; }
@@ -55,11 +56,14 @@ namespace SailwindCoop.Sync
         private float _worldClockStamp = float.NegativeInfinity;
         internal float SecondsSinceWorldClock => Time.unscaledTime - _worldClockStamp;
         /// <summary>Above 1 only while the crew sleeps at sea: how fast the bubble leader sails.</summary>
-        internal float SeaSleepRate => SleepPhysicsPolicy.Scale(DedicatedWarpActive, DedicatedClockTimeScale,
+        internal float SeaSleepRate => SleepPhysicsPolicy.Scale(DedicatedWarpMode, DedicatedClockTimeScale,
             leader: true, ready: true, SecondsSinceWorldClock);
         /// <summary>Client: streamed hull velocities are per real second. Divide by this to get the body's own
-        /// velocity. An older leader reports normal speed and does not sail faster.</summary>
-        internal float LeaderPhysicsRate => HostTimeScale > 1f ? SeaSleepRate : 1f;
+        /// velocity. Uses the leader's reported <see cref="HostTimeScale"/> clamped to <see cref="SeaSleepRate"/>
+        /// so local safety/storm/CPU slowdowns on the leader stay aligned with follower grounding and handover math.</summary>
+        internal float LeaderPhysicsRate => HostTimeScale > 1f && SeaSleepRate > 1f
+            ? Mathf.Clamp(HostTimeScale, 1f, SeaSleepRate)
+            : 1f;
         internal float SecondsSinceHostState => Time.unscaledTime - _receivedStamp;
         // The slowest supported snapshot interval is two seconds. Allow one missed sample.
         internal bool HasRecentHostState => SecondsSinceHostState < 5f;
@@ -356,15 +360,22 @@ namespace SailwindCoop.Sync
             if (msg.ServerLogicClockMs > _lastWorldClockLogicMs)
                 _lastWorldClockLogicMs = msg.ServerLogicClockMs;
 
-            if (DedicatedWarpActive != msg.WarpActive || (msg.WarpActive && DedicatedClockTimeScale != msg.TimeScale))
+            SleepWarpMode effectiveMode = msg.WarpActive && msg.TimeScale > 1.001f
+                ? (msg.WarpMode != SleepWarpMode.None
+                    ? msg.WarpMode
+                    : (msg.TimeScale <= WorldClockRates.SeaSleep ? SleepWarpMode.SeaPhysics : SleepWarpMode.Timeskip))
+                : SleepWarpMode.None;
+            if (DedicatedWarpActive != msg.WarpActive || DedicatedWarpMode != effectiveMode ||
+                (msg.WarpActive && Math.Abs(DedicatedClockTimeScale - msg.TimeScale) > 0.01f))
                 Plugin.Logger.LogInfo("[SleepSync] server clock day=" + msg.GameDay + " hour=" + msg.GlobalTimeOfDay.ToString("F3") +
-                    " rate=" + msg.TimeScale + " sleeping=" + msg.SleepingCount + "/" + msg.EligibleCount);
+                    " mode=" + effectiveMode + " rate=" + msg.TimeScale + " sleeping=" + msg.SleepingCount + "/" + msg.EligibleCount);
             _hasDedicatedWorldClock = true;
             _worldClockStamp = Time.unscaledTime;
             DedicatedAuthoritativeDay = msg.GameDay;
             var calendarSource = Runtime.CoopBehaviour.Instance?.Dedicated;
             _sharedCalendar.Observe(calendarSource, calendarSource?.JoinTicket ?? 0L, msg.ServerLogicClockMs, msg.GameDay, msg.GlobalTimeOfDay);
             DedicatedWarpActive = msg.WarpActive;
+            DedicatedWarpMode = effectiveMode;
             DedicatedClockTimeScale = msg.TimeScale;
             DedicatedSleepingCount = msg.SleepingCount;
             DedicatedEligibleCount = msg.EligibleCount;
@@ -513,6 +524,7 @@ namespace SailwindCoop.Sync
             _sharedCalendar.Clear();
             _appliedInitialTimescale = 0f;
             DedicatedWarpActive = false;
+            DedicatedWarpMode = SleepWarpMode.None;
             DedicatedClockTimeScale = 1f;
             DedicatedSleepingCount = 0;
             DedicatedEligibleCount = 0;

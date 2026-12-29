@@ -296,6 +296,8 @@ internal static partial class Program
         Test("Vanilla export checkpoint preserves private mod data and authoritative rates", () => TestVanillaExportStateCheckpoint(tempRoot));
         Test("Ephemeral shops, forage and doors survive a checkpoint restart", () => TestEphemeralWorldCheckpoint(tempRoot));
         Test("WorldServer replays collected forage cooldowns without creating items", () => TestWorldServerForage(tempRoot));
+        Test("Sleep clock pacer closed-loop pacing, safety caps and hysteresis", TestSleepClockPacer);
+        Test("WorldServer adaptive sea sleep ramps 4x->16x, ignores moored bubble, and drops on proximity", () => TestWorldServerAdaptiveSeaSleep(tempRoot));
         Test("Sleep completion events", () => TestSleepCompletionEvents(tempRoot));
         Test("WorldServer owns sleep across awake joins, departures, and pending crew invitations", () => TestWorldServerSleepAdmission(tempRoot));
         Test("WorldServer preserves absolute house door targets through ordinary scoped join and checkpoint", () => TestWorldServerHouseDoors(tempRoot));
@@ -878,7 +880,9 @@ internal static partial class Program
             {
                 Test("Vanilla world clock and shared sleep rates", () => TestVanillaWorldClockRate(tempRoot));
                 Test("Three sleepers at sea", () => TestThreeSleepersAtSea(tempRoot));
-                Test("Sleep completion events", () => TestSleepCompletionEvents(tempRoot));
+                Test("Sleep clock pacer closed-loop pacing, safety caps and hysteresis", TestSleepClockPacer);
+        Test("WorldServer adaptive sea sleep ramps 4x->16x, ignores moored bubble, and drops on proximity", () => TestWorldServerAdaptiveSeaSleep(tempRoot));
+        Test("Sleep completion events", () => TestSleepCompletionEvents(tempRoot));
                 Test("WorldServer owns sleep across awake joins, departures, and pending crew invitations", () => TestWorldServerSleepAdmission(tempRoot));
                 return _failed == 0 ? 0 : 1;
             }

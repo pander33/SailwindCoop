@@ -192,6 +192,36 @@ namespace SailwindCoop.Sync
         public uint BoatNetId => _firstBoatNetId;
         public int BoatCount => IsAuthoringAny ? _hostBoats.Count : _clientBoats.Count;
 
+        internal void CopySimulatedBodies(List<Rigidbody> target)
+        {
+            if (target == null) return;
+            target.Clear();
+            if (!IsAuthoringAny || _hostBoats.Count == 0) return;
+            foreach (var hb in _hostBoats.Values)
+            {
+                if (hb.Boat == null || !CanSimulateBoat(hb.Index)) continue;
+                var rb = hb.Rb ?? (hb.Rb = FindBody(hb.Boat));
+                if (rb == null) continue;
+                bool dup = false;
+                for (int i = 0; i < target.Count; i++)
+                {
+                    if (target[i] == rb) { dup = true; break; }
+                }
+                if (!dup) target.Add(rb);
+            }
+        }
+
+        internal bool HasAnyUnsettledSimulatedBoat()
+        {
+            if (!IsAuthoringAny || _hostBoats.Count == 0) return false;
+            foreach (var hb in _hostBoats.Values)
+            {
+                if (hb.Boat == null || !CanSimulateBoat(hb.Index)) continue;
+                if (IsHandoverAwaitingSnapshot(hb.Index) || HoldsScopedNearBoat(hb.Index)) return true;
+            }
+            return false;
+        }
+
         private IAuthorityContext Auth => Runtime.CoopBehaviour.Instance?.Authority;
         private bool IsAuthoringAny => Auth != null && Auth.HasBubbleAssignment && Auth.IsBubbleLeader;
         private bool CanSimulateBoat(ushort index) => Auth != null && Auth.HasBubbleAssignment && Auth.SimulatesBoat(index);
@@ -321,13 +351,16 @@ namespace SailwindCoop.Sync
                 Quaternion rot = hb.Boat.rotation;
                 Vector3 diffVel = Vector3.zero;
                 bool teleport = false;
+                // Scale teleport guard with Time.timeScale so fast vessels sailing at 16x-24x are not treated as teleports.
+                float teleportLimit = TeleportSpeed * Mathf.Max(1f, Time.timeScale);
+                float teleportLimitSq = teleportLimit * teleportLimit;
                 if (hb.HaveLast)
                 {
                     float secs = (float)((nowMs - hb.LastRealTimeMs) * 0.001);
                     if (secs > 0.0001f) diffVel = (real - hb.LastRealPos) / secs;
                     // A teleport, not motion: a client that runs past this sample would
                     // extrapolate the boat by the whole jump.
-                    if (diffVel.sqrMagnitude > TeleportSpeed * TeleportSpeed)
+                    if (diffVel.sqrMagnitude > teleportLimitSq)
                     {
                         diffVel = Vector3.zero;
                         teleport = true;
@@ -343,7 +376,7 @@ namespace SailwindCoop.Sync
                     // RealVel is per second of real host time; Rigidbody.velocity is the body's linear
                     // motion per second of scaled game time (without rotational ω × r offset).
                     Vector3 physVel = hb.Rb.velocity * Mathf.Max(0f, Time.timeScale);
-                    if (BoatAuthority.Finite(physVel) && physVel.sqrMagnitude <= TeleportSpeed * TeleportSpeed &&
+                    if (BoatAuthority.Finite(physVel) && physVel.sqrMagnitude <= teleportLimitSq &&
                         (physVel.sqrMagnitude > 0.0001f || diffVel.sqrMagnitude <= 0.01f))
                         vel = physVel;
                 }
@@ -566,7 +599,7 @@ namespace SailwindCoop.Sync
             float localScale = Mathf.Max(Time.timeScale, 0.0001f);
             cb.Velocity = vel / localScale;
             cb.PhysicalVelocity = physicalVelocity;
-            cb.AngularVelocity = AngularVelocity(cb, bodyRot);
+            cb.AngularVelocity = AngularVelocity(cb, bodyRot, sampledRate);
             // Keep presentation motion. Hand the turn to physics only if its entire measured
             // interval had a known rate; the local scaled frame duration is not the source clock.
             cb.PhysicalAngularVelocity = cb.AngularVelocity.sqrMagnitude > 0f
@@ -579,7 +612,7 @@ namespace SailwindCoop.Sync
         /// <summary>A rotation step faster than this (rad/s) is a teleport, not a turn.</summary>
         private const float MaxAngularSpeed = 10f;
 
-        private static Vector3 AngularVelocity(ClientBoat cb, Quaternion bodyRot)
+        private static Vector3 AngularVelocity(ClientBoat cb, Quaternion bodyRot, float sampledRate)
         {
             Vector3 w = Vector3.zero;
             float dt = Time.deltaTime;
@@ -596,7 +629,8 @@ namespace SailwindCoop.Sync
                 delta.ToAngleAxis(out float degrees, out Vector3 axis);
                 if (degrees > 180f) degrees -= 360f;
                 w = axis * (degrees * Mathf.Deg2Rad / dt);
-                if (float.IsNaN(w.x) || float.IsInfinity(w.x) || w.sqrMagnitude > MaxAngularSpeed * MaxAngularSpeed)
+                float maxAng = MaxAngularSpeed * Mathf.Max(1f, sampledRate);
+                if (float.IsNaN(w.x) || float.IsInfinity(w.x) || w.sqrMagnitude > maxAng * maxAng)
                     w = Vector3.zero;
             }
             cb.LastBodyRot = bodyRot;

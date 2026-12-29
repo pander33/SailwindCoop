@@ -161,7 +161,7 @@ namespace SailwindCoop.WorldServer
                 playing++;
                 if (s.LastSleepPresenceMs > 0L && logicNowMs - s.LastSleepPresenceMs > 12000L && s.SleepPresenceFlags != 0)
                 {
-                    s.SleepPresenceFlags = 0;
+                    s.ClearSleepPresence();
                     stateChanged = true;
                 }
                 byte flags = s.SleepPresenceFlags;
@@ -192,14 +192,19 @@ namespace SailwindCoop.WorldServer
             }
 
             bool prevWarp = _serverSleepWarpActive;
+            SleepWarpMode prevMode = _clockWarpMode;
             float nextMult = 1f;
+            SleepWarpMode nextMode = SleepWarpMode.None;
             bool eligibleAllSleeping = Config.AllowAllOnlineSleepFastForward &&
                                        !_paused &&
                                        eligibleCount > 0 &&
                                        sleepingCount > 0 &&
                                        sleepingCount >= eligibleCount;
 
-            float maxAllowedWarpMult = allTimeskip ? WorldClockRates.TimeskipSleep : WorldClockRates.SeaSleep;
+            float cfgMaxSea = float.IsNaN(Config.MaxSeaSleepRate) || float.IsInfinity(Config.MaxSeaSleepRate)
+                ? WorldClockRates.DefaultMaxSeaSleep
+                : Math.Max(1f, Math.Min(WorldClockRates.HardMaxSeaSleep, Config.MaxSeaSleepRate));
+            float maxAllowedWarpMult = allTimeskip ? WorldClockRates.TimeskipSleep : cfgMaxSea;
             if (eligibleAllSleeping && Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.SleepWarpValidatingEvent>())
             {
                 var warpEvt = new SailwindCoop.Server.Contracts.SleepWarpValidatingEvent
@@ -216,17 +221,24 @@ namespace SailwindCoop.WorldServer
                 {
                     eligibleAllSleeping = false;
                 }
-                else if (warpEvt.MaxAllowedMultiplier >= 1f && warpEvt.MaxAllowedMultiplier < maxAllowedWarpMult)
+                else if (!float.IsNaN(warpEvt.MaxAllowedMultiplier) && !float.IsInfinity(warpEvt.MaxAllowedMultiplier) &&
+                         warpEvt.MaxAllowedMultiplier >= 1f && warpEvt.MaxAllowedMultiplier < maxAllowedWarpMult)
                 {
                     maxAllowedWarpMult = warpEvt.MaxAllowedMultiplier;
                 }
             }
+            float effectiveMax = allTimeskip
+                ? maxAllowedWarpMult
+                : WorldClockRates.QuantizeSeaStep(maxAllowedWarpMult);
+            if (effectiveMax <= 1.001f)
+                eligibleAllSleeping = false;
 
             SailwindCoop.Server.Contracts.SleepWarpCompletedEvent completedWarp = null;
             if (!eligibleAllSleeping)
             {
                 if (_serverSleepWarpActive)
                 {
+                    LogSleepWarpEnded("interrupted", logicNowMs);
                     completedWarp = TakeSleepWarpCompletedEvent();
                     stateChanged = true;
                 }
@@ -238,6 +250,9 @@ namespace SailwindCoop.WorldServer
                     if (!(allRested && !allTimeskip))
                     {
                         _serverSleepWarpActive = true;
+                        _sleepClockPacer.Reset();
+                        _sleepWarpStartedMs = logicNowMs;
+                        _sleepWarpLastLoggedRate = 1f;
                         _warpSleptGameHours = 0.0;
                         _warpTavernMorningReachedPeers.Clear();
                         _warpAllTimeskip = allTimeskip;
@@ -249,7 +264,6 @@ namespace SailwindCoop.WorldServer
                 }
                 if (_serverSleepWarpActive)
                 {
-                    nextMult = maxAllowedWarpMult;
                     _warpAllTimeskip = allTimeskip;
                     bool nextTavern = anyTavernOrHouse && allTimeskip;
                     if (nextTavern && !_warpTavern)
@@ -263,16 +277,61 @@ namespace SailwindCoop.WorldServer
                         _warpTavernMorningReachedPeers.Clear();
                     }
                     _warpTavern = nextTavern;
+
+                    if (allTimeskip)
+                    {
+                        nextMode = SleepWarpMode.Timeskip;
+                        nextMult = maxAllowedWarpMult;
+                        _sleepClockPacer.Reset();
+                    }
+                    else if (Handovers != null && Handovers.HasLiveLeaderHandover)
+                    {
+                        // Hold at 1x while a live vessel handover is in flight; pacer re-ramps after commit.
+                        // Advertise WarpMode=None on the wire so clients restore Crest/visuals during handover.
+                        nextMode = SleepWarpMode.None;
+                        nextMult = 1f;
+                        _sleepClockPacer.Reset();
+                    }
+                    else
+                    {
+                        var seaLeaders = CollectActiveSeaLeaders(logicNowMs, out bool allFollowersBlackoutReady);
+                        nextMult = _sleepClockPacer.Evaluate(
+                            logicNowMs,
+                            Config.EnableAdaptiveSleepPacing,
+                            cfgMaxSea,
+                            Config.MinSeaSleepRate,
+                            maxAllowedWarpMult,
+                            seaLeaders,
+                            allFollowersBlackoutReady);
+                        nextMode = nextMult > 1.001f ? SleepWarpMode.SeaPhysics : SleepWarpMode.None;
+                    }
+
+                    if (!prevWarp)
+                    {
+                        EmitLog(string.Format(CultureInfo.InvariantCulture,
+                            "[SleepWarp] start mode={0} rate={1:0.##}x sleeping={2}/{3} afk={4}",
+                            nextMode, nextMult, sleepingCount, eligibleCount, afkCount));
+                        _sleepWarpLastLoggedRate = nextMult;
+                    }
+                    else if (Math.Abs(nextMult - _sleepWarpLastLoggedRate) > 0.01f || prevMode != nextMode)
+                    {
+                        EmitLog(string.Format(CultureInfo.InvariantCulture,
+                            "[SleepWarp] mode={0} rate {1:0.##}x -> {2:0.##}x (safety={3:0.##}x perf={4:0.##}x)",
+                            nextMode, _sleepWarpLastLoggedRate, nextMult, _sleepClockPacer.LastSafetyCap, _sleepClockPacer.LastPerfCap));
+                        _sleepWarpLastLoggedRate = nextMult;
+                    }
                 }
             }
 
             byte nextSleepingByte = (byte)Math.Min(255, sleepingCount);
             byte nextEligibleByte = (byte)Math.Min(255, eligibleCount);
             byte nextAfkByte = (byte)Math.Min(255, afkCount);
+            SleepWarpMode effectiveMode = _serverSleepWarpActive ? nextMode : SleepWarpMode.None;
             if (_clockSleepingCount != nextSleepingByte ||
                 _clockEligibleCount != nextEligibleByte ||
                 _clockAfkCount != nextAfkByte ||
                 prevWarp != _serverSleepWarpActive ||
+                prevMode != effectiveMode ||
                 Math.Abs(_clockWarpMultiplier - nextMult) > 0.01f)
             {
                 stateChanged = true;
@@ -282,8 +341,79 @@ namespace SailwindCoop.WorldServer
             _clockEligibleCount = nextEligibleByte;
             _clockAfkCount = nextAfkByte;
             _clockWarpMultiplier = nextMult;
+            _clockWarpMode = effectiveMode;
             if (completedWarp != null) Events?.Publish(completedWarp);
             return nextMult;
+        }
+
+        private List<SleepBubbleLeaderSample> CollectActiveSeaLeaders(long logicNowMs, out bool allFollowersBlackoutReady)
+        {
+            var result = new List<SleepBubbleLeaderSample>();
+            allFollowersBlackoutReady = true;
+            foreach (var s in _sessionsById.Values)
+            {
+                if (s.Stage != PeerJoinStage.Playing) continue;
+                bool isSyntheticUnclustered = s.Routing.BubbleId == 0u && s.SleepMaxSupportedRate > 0;
+                bool isLeader = s.Routing.IsBubbleLeader || isSyntheticUnclustered;
+                bool timeskip = (s.SleepPresenceFlags & SleepPresenceMsg.Timeskip) != 0;
+
+                if (!isLeader)
+                {
+                    // Sleeping followers in active sea bubbles hold fadeCap at 4x until their fade completes,
+                    // without ever contributing zeroed leader rates.
+                    bool sleeping = (s.SleepPresenceFlags & (SleepPresenceMsg.InBed | SleepPresenceMsg.Wants)) != 0;
+                    if (sleeping && !timeskip && (s.SleepPresenceFlags & SleepPresenceMsg.BlackoutReady) == 0)
+                        allFollowersBlackoutReady = false;
+                    continue;
+                }
+
+                // A moored/ashore Timeskip bubble does not throttle sea bubbles unless it simulates an unmoored hull.
+                if (timeskip && !BubbleHasUnmooredSimulatedVessel(s.Routing.BubbleId))
+                    continue;
+
+                bool fresh = s.LastSleepTelemetryMs > 0L &&
+                             logicNowMs - s.LastSleepTelemetryMs <= SleepClockPacer.TelemetryFreshMs;
+                bool blackoutReady = (s.SleepPresenceFlags & SleepPresenceMsg.BlackoutReady) != 0;
+                result.Add(new SleepBubbleLeaderSample(
+                    s.SleepMaxSupportedRate,
+                    s.SleepSustainableRate,
+                    s.SleepProximityCapRate,
+                    blackoutReady,
+                    fresh,
+                    s.SleepHazardFlags));
+            }
+            return result;
+        }
+
+        private bool BubbleHasUnmooredSimulatedVessel(uint bubbleId)
+        {
+            if (bubbleId == 0u || Database?.Vessels == null) return false;
+            foreach (var v in Database.Vessels.Values)
+            {
+                if (v == null || v.SimState != VesselSimState.Simulated ||
+                    v.AssignedBubbleId != bubbleId || v.IsStored || v.NeedsInitialDockMooring)
+                    continue;
+                if (!HasActiveMooring(v))
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool HasActiveMooring(VesselRecord v)
+        {
+            if (v.Moorings == null) return false;
+            for (int i = 0; i < v.Moorings.Count; i++)
+                if (v.Moorings[i] != null && v.Moorings[i].IsActive) return true;
+            return false;
+        }
+
+        private void LogSleepWarpEnded(string reason, long logicNowMs)
+        {
+            double realSec = Math.Max(0.0, (logicNowMs - _sleepWarpStartedMs) / 1000.0);
+            double avgRate = realSec > 0.05 ? (_warpSleptGameHours * WorldClockRates.SecondsPerGameHour) / realSec : _clockWarpMultiplier;
+            EmitLog(string.Format(CultureInfo.InvariantCulture,
+                "[SleepWarp] end mode={0} reason=\"{1}\" slept={2:F2}h real={3:F1}s avgRate={4:F1}x",
+                _clockWarpMode, reason ?? "", _warpSleptGameHours, realSec, avgRate));
         }
 
         private static float ComputeLocalSolarHour(float globalTimeOfDay, float realX)
@@ -359,6 +489,9 @@ namespace SailwindCoop.WorldServer
                 SleepingPlayers = _clockSleepingCount,
             };
             _serverSleepWarpActive = false;
+            _clockWarpMode = SleepWarpMode.None;
+            _sleepClockPacer.Reset();
+            _sleepWarpLastLoggedRate = 1f;
             _warpAllTimeskip = false;
             _warpTavern = false;
             _warpTavernStartGameHours = -1.0;
@@ -397,6 +530,7 @@ namespace SailwindCoop.WorldServer
                 return;
 
             string reason = _warpTavern ? "morning" : (allRested ? "crew rested" : "slept long enough");
+            LogSleepWarpEnded(reason, logicNowMs);
             var completedWarp = TakeSleepWarpCompletedEvent();
             _clockSleepingCount = 0;
             _sleepWarpCooldownUntilLogicMs = logicNowMs + 1500L;
@@ -408,7 +542,7 @@ namespace SailwindCoop.WorldServer
                     continue;
                 if ((s.SleepPresenceFlags & (SleepPresenceMsg.InBed | SleepPresenceMsg.Wants)) != 0)
                 {
-                    s.SleepPresenceFlags = 0;
+                    s.ClearSleepPresence();
                     if (s.PlayerId != Guid.Empty && Database.Players.TryGetValue(s.PlayerId, out PlayerRecord spr) && spr != null)
                         spr.IsSleeping = false;
                     _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new GameplayNoticeMsg
@@ -422,17 +556,25 @@ namespace SailwindCoop.WorldServer
             Events?.Publish(completedWarp);
         }
 
-        private WorldClockStateMsg BuildWorldClockStateMsg(long logicNowMs) => new WorldClockStateMsg
+        private WorldClockStateMsg BuildWorldClockStateMsg(long logicNowMs)
         {
-            ServerLogicClockMs = Math.Max(0L, logicNowMs),
-            GameDay = Math.Max(0, Database.GameDay),
-            GlobalTimeOfDay = Math.Max(0f, Math.Min(23.9999f, Database.TimeOfDay)),
-            TimeScale = _clockWarpMultiplier,
-            WarpActive = _serverSleepWarpActive,
-            SleepingCount = _clockSleepingCount,
-            EligibleCount = _clockEligibleCount,
-            AfkCount = _clockAfkCount,
-        };
+            // Keep WarpActive=_serverSleepWarpActive during a 1x handover hold so SleepSync stays in shared-warp
+            // mode (no rested wake flash / PersonalWarp 4x switch), while setting WarpMode=None & TimeScale=1f
+            // so clients drop physics to 1x and restore Crest/visuals during the handover.
+            bool activeMode = _serverSleepWarpActive && _clockWarpMode != SleepWarpMode.None && _clockWarpMultiplier > 1.001f;
+            return new WorldClockStateMsg
+            {
+                ServerLogicClockMs = Math.Max(0L, logicNowMs),
+                GameDay = Math.Max(0, Database.GameDay),
+                GlobalTimeOfDay = Math.Max(0f, Math.Min(23.9999f, Database.TimeOfDay)),
+                TimeScale = activeMode ? _clockWarpMultiplier : 1f,
+                WarpActive = _serverSleepWarpActive,
+                SleepingCount = _clockSleepingCount,
+                EligibleCount = _clockEligibleCount,
+                AfkCount = _clockAfkCount,
+                WarpMode = activeMode ? _clockWarpMode : SleepWarpMode.None,
+            };
+        }
 
         private void SendWorldClockStateToSession(WorldClientSession session, long logicNowMs)
         {

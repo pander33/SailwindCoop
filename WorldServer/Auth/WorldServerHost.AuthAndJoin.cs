@@ -213,10 +213,7 @@ namespace SailwindCoop.WorldServer
                 PluginHost.NotifyPeerLeft(BuildPeerSnapshot(session), string.IsNullOrWhiteSpace(reason) ? "disconnect" : reason);
             }
 
-            session.SleepPresenceFlags = 0;
-            UpdateServerSleepState(out _, out _, out _, out _, out bool sleepChangedOnLeave);
-            if (sleepChangedOnLeave && !_draining)
-                BroadcastWorldClockState(logicNowMs);
+            session.ClearSleepPresence();
 
             if (hadMembership && !_draining)
                 StepClustering(logicNowMs, forceRun: true);
@@ -226,6 +223,11 @@ namespace SailwindCoop.WorldServer
                     oldNetId, logicNowMs, Database, boatIdx => FindReplacementBubble(boatIdx, oldNetId));
                 DispatchHandoverSnapshots(failovers);
             }
+
+            long sleepNowMs = CurrentLogicMs();
+            UpdateServerSleepState(sleepNowMs, out _, out _, out _, out _, out bool sleepChangedOnLeave);
+            if (sleepChangedOnLeave && !_draining)
+                BroadcastWorldClockState(sleepNowMs);
             if (releasedHands != null && releasedHands.Count > 0 && !_draining)
                 PublishReleasedHandsAfterDisconnect(releasedHands);
             if (session.PlayerId != Guid.Empty && !_draining)

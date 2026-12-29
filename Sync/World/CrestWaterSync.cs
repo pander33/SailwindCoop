@@ -839,6 +839,12 @@ namespace SailwindCoop.Sync
             _phaseSendStamp = Time.unscaledTime - PhaseResendSec + JumpResendSec;
         }
 
+        /// <summary>Schedules an immediate wave-phase broadcast on the next tick (e.g. exiting blackout cruise).</summary>
+        public void SendWavePhasesNow()
+        {
+            _phaseSendStamp = float.NegativeInfinity;
+        }
+
         /// <summary>Диагностика: перенимал ли клиент фазы хоста хоть раз.</summary>
         public bool PhasesApplied { get; private set; }
 

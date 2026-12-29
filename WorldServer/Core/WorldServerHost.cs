@@ -58,6 +58,10 @@ namespace SailwindCoop.WorldServer
         private long _sleepWarpCooldownUntilLogicMs;
 
         private bool _serverSleepWarpActive;
+        private SleepWarpMode _clockWarpMode = SleepWarpMode.None;
+        private readonly SleepClockPacer _sleepClockPacer = new SleepClockPacer();
+        private long _sleepWarpStartedMs;
+        private float _sleepWarpLastLoggedRate = 1f;
         private bool _warpAllTimeskip;
         private bool _warpTavern;
         private double _warpTavernStartGameHours = -1.0;
@@ -824,7 +828,7 @@ namespace SailwindCoop.WorldServer
                 Database.TimeOfDay = _clockProjection = (float)nextHour;
                 _clockRemainder = nextHour - _clockProjection;
                 _clockProjectionDay = Database.GameDay;
-                if (_serverSleepWarpActive)
+                if (_serverSleepWarpActive && _clockWarpMultiplier > 1.001f)
                     _warpSleptGameHours += deltaHours;
                 while (Database.TimeOfDay >= 24f)
                 {
@@ -852,7 +856,7 @@ namespace SailwindCoop.WorldServer
                         });
                     }
                 }
-                if (_serverSleepWarpActive)
+                if (_serverSleepWarpActive && _clockWarpMultiplier > 1.001f)
                     CheckServerSleepWarpCompletion(logicNowMs, prevTimeOfDay, sleepAllRested, sleepAllMorningWindow, ref sleepStateChanged);
             }
 
@@ -888,6 +892,11 @@ namespace SailwindCoop.WorldServer
                 _lastClusterTickMs = logicNowMs;
                 if (_pendingCrewInvites.Count > 0) RefreshPendingCrewInvites(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 StepClustering(logicNowMs, forceRun: false);
+                if (_serverSleepWarpActive)
+                {
+                    UpdateServerSleepState(logicNowMs, out _, out _, out _, out _, out bool postClusterSleepChanged);
+                    if (postClusterSleepChanged) sleepStateChanged = true;
+                }
             }
 
             PumpMirror(logicNowMs);

@@ -329,7 +329,23 @@ namespace SailwindCoop.WorldServer
         public long LastCharStateLogicMs = -60000L;
         public long LastRepSyncLogicMs = -60000L;
         public byte SleepPresenceFlags;
+        public byte SleepMaxSupportedRate;
+        public byte SleepSustainableRate;
+        public byte SleepProximityCapRate;
+        public byte SleepHazardFlags;
         public long LastSleepPresenceMs;
+        public long LastSleepTelemetryMs;
+
+        public void ClearSleepPresence()
+        {
+            SleepPresenceFlags = 0;
+            SleepMaxSupportedRate = 0;
+            SleepSustainableRate = 0;
+            SleepProximityCapRate = 0;
+            SleepHazardFlags = 0;
+            LastSleepPresenceMs = 0L;
+            LastSleepTelemetryMs = 0L;
+        }
         public long BubbleCheckpointsApplied;
         public long CharStatesApplied;
 

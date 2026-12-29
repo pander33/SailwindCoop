@@ -748,9 +748,10 @@ namespace SailwindCoop.WorldServer
                 for (int v = 0; v < bubble.SimulatedBoatIndices.Count; v++)
                 {
                     ushort boatIdx = bubble.SimulatedBoatIndices[v];
+                    bool wasSimulated = false;
                     if (Database.TryGetVesselByBoatIndex(boatIdx, out VesselRecord vr))
                     {
-                        bool wasSimulated = vr.SimState == VesselSimState.Simulated;
+                        wasSimulated = vr.SimState == VesselSimState.Simulated;
                         if (!wasSimulated && ModApi != null)
                         {
                             ModApi.ClearVesselParked(vr.VesselId, currentGameHours, wallNowMs, out double elapsedGameHours, out double elapsedRealSec);
@@ -826,9 +827,13 @@ namespace SailwindCoop.WorldServer
                             // A refit can change generation without changing
                             // topology. Still publish the pending fence first.
                             AddScopedPendingTransition(step, bubble);
-                            BeginScopedVesselHandover(vr, bubble, nowMs, sourceNetId, continuingSource, outgoingSource);
+                            bool coldWake = !wasSimulated || (ongoing != null && ongoing.IsColdWakeup && sourceNetId == 0u);
+                            BeginScopedVesselHandover(vr, bubble, nowMs, sourceNetId, continuingSource, outgoingSource, isColdWakeup: coldWake);
+                            if (!coldWake && _sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var newLead))
+                                newLead.LastSleepTelemetryMs = 0L;
                             continue;
                         }
+                        bool legacyColdWake = !wasSimulated || (ongoing != null && ongoing.IsColdWakeup && oldLeader == 0u);
                         VesselHandoverFreezeMsg freeze = Handovers.BeginHandover(
                             boatIdx,
                             vr != null ? vr.VesselId : Guid.Empty,
@@ -836,7 +841,10 @@ namespace SailwindCoop.WorldServer
                             bubble.BubbleEpoch,
                             replacingHandover ? 0u : oldLeader,
                             bubble.LeaderNetId,
-                            nowMs);
+                            nowMs,
+                            isColdWakeup: legacyColdWake);
+                        if (!legacyColdWake && _sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var newLegacyLead))
+                            newLegacyLead.LastSleepTelemetryMs = 0L;
 
                         if (Handovers.TryGetActive(boatIdx, out var current) &&
                             _sessionsByNetId.TryGetValue(current.OldLeaderNetId, out WorldClientSession oldLeaderSess))
@@ -860,6 +868,7 @@ namespace SailwindCoop.WorldServer
                         RefreshScopedAtomicIntentRoute(sess);
                         bool leads = bubble.LeaderNetId == netId;
                         if (sess.Routing.IsBubbleLeader && !leads) sess.LostLeaderAtMs = Math.Max(1L, nowMs);
+                        if (!sess.Routing.IsBubbleLeader && leads) sess.LastSleepTelemetryMs = 0L;
                         sess.Routing.IsBubbleLeader = leads;
                         Dice.ReassignOwnerBubble(sess.PlayerId, netId, bubble.BubbleId, step.BoatToBubbleId);
                     }

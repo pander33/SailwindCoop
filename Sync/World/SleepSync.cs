@@ -52,7 +52,10 @@ namespace SailwindCoop.Sync
 		private float _presenceAt, _presenceResendAt, _personalAge, _recoveryAge;
 		private float _sailedAsleepAt = float.NegativeInfinity;
 		private int _sentPresence = -1;
-		private bool _personal, _applying, _recovery, _restoreLookAfterMenu;
+		private uint _sentTelemetryKey;
+		private byte _sentMaxRate, _sentProxCap, _sentHazardFlags;
+		private float _lastUrgentPresenceSentAt = float.NegativeInfinity;
+		private bool _personal, _applying, _recovery, _restoreLookAfterMenu, _deferredWakeFade;
 		private float _secondsSinceLocalInput;
 		private float _nextPointerScanAt;
 		private GoPointer[] _cachedPointers;
@@ -293,10 +296,16 @@ namespace SailwindCoop.Sync
 				_pendingEntrance = null;
 		}
 
-		internal bool HasPendingCleanup => _restoreLookAfterMenu;
+		internal bool HasPendingCleanup => _restoreLookAfterMenu || _deferredWakeFade;
 
 		internal void TickPendingCleanup()
 		{
+			if (_deferredWakeFade && !SleepFastForwardController.NeedWakeBarrier)
+			{
+				_deferredWakeFade = false;
+				if (!_personal && !GameState.recovering && !RecoveryPatches.PassingOutInPlace)
+					Fade(false);
+			}
 			if (_restoreLookAfterMenu && !MenuTakesInput())
 			{
 				_restoreLookAfterMenu = false;
@@ -448,17 +457,43 @@ namespace SailwindCoop.Sync
 		{
 			_presenceAt += dt;
 			_presenceResendAt += dt;
-			if (_presenceAt < PresencePeriod) return;
-			_presenceAt = 0f;
+			bool isLeader = SessionGateway.IsHostOrBubbleLeader();
 			byte mine = LocalPresence();
-			if (mine != _sentPresence || _presenceResendAt >= PresenceResend)
-				SendPresence(mine);
+			SleepFastForwardController.FillPresenceTelemetry(
+				isLeader, ref mine, out byte maxRate, out byte sustRate, out byte proxCap, out byte hazards);
+
+			bool urgentSafetyDrop = isLeader && Time.unscaledTime - _lastUrgentPresenceSentAt >= 0.05f &&
+				((_sentProxCap > 0 && proxCap > 0 && proxCap < _sentProxCap) ||
+				 (_sentMaxRate > 0 && maxRate > 0 && maxRate < _sentMaxRate) ||
+				 (((hazards & (SleepPresenceMsg.HazardHeavyStorm | SleepPresenceMsg.HazardMenuOpen)) != 0) &&
+				  ((_sentHazardFlags & (SleepPresenceMsg.HazardHeavyStorm | SleepPresenceMsg.HazardMenuOpen)) !=
+				   (hazards & (SleepPresenceMsg.HazardHeavyStorm | SleepPresenceMsg.HazardMenuOpen)))));
+
+			if (!urgentSafetyDrop && _presenceAt < PresencePeriod) return;
+			_presenceAt = 0f;
+			uint telemetryKey = ((uint)maxRate << 24) | ((uint)sustRate << 16) | ((uint)proxCap << 8) | hazards;
+			if (mine != _sentPresence || telemetryKey != _sentTelemetryKey || _presenceResendAt >= PresenceResend)
+			{
+				SendPresence(mine, maxRate, sustRate, proxCap, hazards, telemetryKey);
+				if (urgentSafetyDrop) _lastUrgentPresenceSentAt = Time.unscaledTime;
+			}
 		}
 
-		private void SendPresence(byte flags)
+		private void SendPresence(byte flags, byte maxRate, byte sustRate, byte proxCap, byte hazards, uint telemetryKey)
 		{
-			SessionGateway.Send(new SleepPresenceMsg { Flags = flags }, DeliveryMethod.ReliableOrdered);
+			SessionGateway.Send(new SleepPresenceMsg
+			{
+				Flags = flags,
+				MaxSupportedSeaRate = maxRate,
+				SustainableSeaRate = sustRate,
+				ProximityCapRate = proxCap,
+				HazardFlags = hazards,
+			}, DeliveryMethod.ReliableOrdered);
 			_sentPresence = flags;
+			_sentTelemetryKey = telemetryKey;
+			_sentMaxRate = maxRate;
+			_sentProxCap = proxCap;
+			_sentHazardFlags = hazards;
 			_presenceResendAt = 0f;
 		}
 
@@ -551,6 +586,8 @@ namespace SailwindCoop.Sync
 
 		internal void CancelForPassOut()
 		{
+			_deferredWakeFade = false;
+			SleepFastForwardController.ForceRestoreAll();
 			var behaviour = CoopBehaviour.Instance;
 			if (_fade != null && behaviour != null)
 			{
@@ -655,7 +692,10 @@ namespace SailwindCoop.Sync
 				{
 					if (hadEffects)
 					{
-						Fade(false);
+						if (SleepFastForwardController.TryArmWakeBarrier())
+							_deferredWakeFade = true;
+						else
+							Fade(false);
 						if (GameState.inBed == null)
 						{
 							_restoreLookAfterMenu = MenuTakesInput();
@@ -680,7 +720,12 @@ namespace SailwindCoop.Sync
 
 		public void Clear()
 		{
+			bool hadDeferredFade = _deferredWakeFade;
+			_deferredWakeFade = false;
+			SleepFastForwardController.ForceRestoreAll();
 			EndEffects(false);
+			if (hadDeferredFade && !GameState.recovering && !RecoveryPatches.PassingOutInPlace)
+				Fade(false);
 			foreach (var kv in _savedEntranceTexts)
 				if (kv.Key != null && kv.Key.text != null && (kv.Key.cols == null || kv.Key.cols.activeSelf))
 					kv.Key.text.text = kv.Value;
@@ -695,6 +740,12 @@ namespace SailwindCoop.Sync
 			_pendingEntrance = null;
 			_nextRequest = 0;
 			_sentPresence = -1;
+			_sentTelemetryKey = 0u;
+			_sentMaxRate = 0;
+			_sentProxCap = 0;
+			_sentHazardFlags = 0;
+			_lastUrgentPresenceSentAt = float.NegativeInfinity;
+			_deferredWakeFade = false;
 			_secondsSinceLocalInput = 0f;
 			_personalAge = 0f;
 			_recoveryAge = 0f;

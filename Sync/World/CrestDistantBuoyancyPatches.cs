@@ -87,6 +87,12 @@ namespace SailwindCoop.Sync
                 ushort boatIndex = ResolveBoatIndex(__instance, cache);
                 if (boatIndex == BoatLocator.NoBoat || !SessionGateway.SimulatesBoat(boatIndex)) return;
 
+                if (SleepFastForwardController.RenderSheddingActive || ocean.CollisionProvider is SleepWaterCollProvider)
+                {
+                    OceanSurfaceEvaluator.SetLastSimWaveY(boatIndex, 0f);
+                    return;
+                }
+
                 var points = QueryPointsField.GetValue(__instance) as Vector3[];
                 var disps = QueryDispsField.GetValue(__instance) as Vector3[];
                 var vels = QueryVelsField.GetValue(__instance) as Vector3[];

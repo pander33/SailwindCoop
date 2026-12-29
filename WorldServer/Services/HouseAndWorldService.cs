@@ -84,9 +84,14 @@ namespace SailwindCoop.WorldServer
             if (session.Stage != PeerJoinStage.Playing || sleepPres == null) return;
             byte incomingFlags = sleepPres.Flags;
             if (logicNowMs < _host.SleepWarpCooldownUntilLogicMsInternal)
-                incomingFlags &= unchecked((byte)~(SleepPresenceMsg.InBed | SleepPresenceMsg.Wants));
+                incomingFlags &= unchecked((byte)~(SleepPresenceMsg.InBed | SleepPresenceMsg.Wants | SleepPresenceMsg.BlackoutReady));
             session.SleepPresenceFlags = incomingFlags;
+            session.SleepMaxSupportedRate = sleepPres.MaxSupportedSeaRate;
+            session.SleepSustainableRate = sleepPres.SustainableSeaRate;
+            session.SleepProximityCapRate = sleepPres.ProximityCapRate;
+            session.SleepHazardFlags = sleepPres.HazardFlags;
             session.LastSleepPresenceMs = logicNowMs;
+            session.LastSleepTelemetryMs = sleepPres.HasTelemetry ? logicNowMs : 0L;
             if (_host.UpdateServerSleepStateExternal(logicNowMs))
                 _host.BroadcastWorldClockExternal(logicNowMs);
         }

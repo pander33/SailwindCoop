@@ -67,12 +67,14 @@ namespace SailwindCoop.Sync
             {
                 // A jump is still going on: were the manager to run now, it would start a smooth
                 // shift of one step, and the catch-up would have to wait several seconds for it.
-                if (Plan(__instance, ___shifting || ___shiftingSmoothly, out int x, out int z)) return false;
+                bool blackoutShift = SleepFastForwardController.UseInstantOriginShift;
+                if (Plan(__instance, ___shifting || ___shiftingSmoothly, blackoutShift, out int x, out int z)) return false;
                 if (x == 0 && z == 0) return true;
 
                 // NewShift reads the flag only in the part that runs inside this call.
                 ___instantShifting = true;
-                Shift(__instance, x, z);
+                Shift(__instance, x, z, settle: !blackoutShift);
+                if (blackoutShift) SleepFastForwardController.MarkOriginShiftedDuringBlackout();
             }
             catch (Exception error) { Report(error); }
             ___instantShifting = instant;
@@ -80,7 +82,7 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>The shift to make now, in steps; true when the manager must skip this frame.</summary>
-        private static bool Plan(FloatingOriginManager m, bool shiftingNow, out int x, out int z)
+        private static bool Plan(FloatingOriginManager m, bool shiftingNow, bool blackoutShift, out int x, out int z)
         {
             x = z = 0;
             if (_mShift == null || m == _stuck) return false;
@@ -127,8 +129,9 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            if (Mathf.Abs(p.x) <= step * TriggerSteps && Mathf.Abs(p.z) <= step * TriggerSteps) return false;
-            if (!settled) return true;
+            float trigger = blackoutShift ? 1f : TriggerSteps;
+            if (Mathf.Abs(p.x) <= step * trigger && Mathf.Abs(p.z) <= step * trigger) return false;
+            if (!blackoutShift && !settled) return true;
 
             // Not "the nearest step to zero". The host's wave phases fit a client only at the same
             // origin offset, and a client that joins later gets its offset from the game's own
@@ -261,6 +264,24 @@ namespace SailwindCoop.Sync
             // The hold switches Physics.autoSyncTransforms off, and every collider has just moved.
             Physics.SyncTransforms();
             coop.Pause?.HoldToSettle(SettleSec);
+        }
+
+        /// <summary>Publishes the leader's current origin step offset to followers without a settle pause
+        /// (used when exiting blackout cruise after instant origin shifts).</summary>
+        internal static void BroadcastHostOffsetNoHold()
+        {
+            var coop = CoopBehaviour.Instance;
+            if (coop == null) return;
+            if (!SessionGateway.IsBubbleLeader() || (coop.Dedicated?.Bubbles?.OtherMemberCount ?? 0) <= 0) return;
+            var m = FloatingOriginManager.instance;
+            if (m != null && m.shiftDistance > 0f)
+            {
+                Vector3 offset = m.outCurrentOffset;
+                var inv = System.Globalization.CultureInfo.InvariantCulture;
+                string steps = Mathf.RoundToInt(offset.x / m.shiftDistance).ToString(inv) + "," +
+                               Mathf.RoundToInt(offset.z / m.shiftDistance).ToString(inv);
+                coop.Dedicated.Bubbles.SendNoticeToOtherMembers(GameplayNoticeKind.OriginOffset, steps);
+            }
         }
 
         /// <summary>

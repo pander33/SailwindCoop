@@ -22,6 +22,7 @@ namespace SailwindCoop.WorldServer
         public uint OldLeaderNetId;
         public uint NewLeaderNetId;
         public HandoverStage Stage;
+        public bool IsColdWakeup;
         public long StartedAtMs;
         public long SnapshotAtMs;
         internal VesselHandoverSnapshotMsg OfferedSnapshot;
@@ -63,6 +64,17 @@ namespace SailwindCoop.WorldServer
         private uint _nextHandoverId = 1;
 
         public int ActiveCount => _activeById.Count;
+
+        /// <summary>True while any live vessel takeover/failover handover is in flight (excludes cold wakeups from Parked).</summary>
+        public bool HasLiveLeaderHandover
+        {
+            get
+            {
+                foreach (var h in _activeById.Values)
+                    if (!h.ScopedRetired && !h.IsColdWakeup) return true;
+                return false;
+            }
+        }
         // Experimental opt-in preparation budget; separate from Final/Freeze.
         internal const long ScopedPrepareTimeoutMs = 15_000;
         // A continuing source gets a separate window to Final its current
@@ -243,18 +255,19 @@ namespace SailwindCoop.WorldServer
             uint newEpoch,
             uint oldLeaderNetId,
             uint newLeaderNetId,
-            long nowMs) => BeginHandoverCore(boatIndex, vesselId, newBubbleId, newEpoch, oldLeaderNetId,
-                newLeaderNetId, nowMs, inheritLegacySource: true, continuingSource: null);
+            long nowMs,
+            bool isColdWakeup = false) => BeginHandoverCore(boatIndex, vesselId, newBubbleId, newEpoch, oldLeaderNetId,
+                newLeaderNetId, nowMs, inheritLegacySource: true, continuingSource: null, outgoingSource: null, isColdWakeup: isColdWakeup);
 
         internal VesselHandoverFreezeMsg BeginScopedHandover(ushort boatIndex, Guid vesselId, uint newBubbleId,
             uint newEpoch, uint oldLeaderNetId, uint newLeaderNetId, long nowMs, ScopedLease? continuingSource,
-            ScopedLease? outgoingSource = null)
+            ScopedLease? outgoingSource = null, bool isColdWakeup = false)
             => BeginHandoverCore(boatIndex, vesselId, newBubbleId, newEpoch, oldLeaderNetId, newLeaderNetId,
-                nowMs, inheritLegacySource: false, continuingSource: continuingSource, outgoingSource: outgoingSource);
+                nowMs, inheritLegacySource: false, continuingSource: continuingSource, outgoingSource: outgoingSource, isColdWakeup: isColdWakeup);
 
         private VesselHandoverFreezeMsg BeginHandoverCore(ushort boatIndex, Guid vesselId, uint newBubbleId,
             uint newEpoch, uint oldLeaderNetId, uint newLeaderNetId, long nowMs,
-            bool inheritLegacySource, ScopedLease? continuingSource, ScopedLease? outgoingSource = null)
+            bool inheritLegacySource, ScopedLease? continuingSource, ScopedLease? outgoingSource = null, bool isColdWakeup = false)
         {
             _waitingFinalSources.Remove(boatIndex);
             if (_activeByBoat.TryGetValue(boatIndex, out PendingHandover prev))
@@ -280,6 +293,7 @@ namespace SailwindCoop.WorldServer
                 OldLeaderNetId = oldLeaderNetId,
                 NewLeaderNetId = newLeaderNetId,
                 Stage = HandoverStage.FreezeSent,
+                IsColdWakeup = isColdWakeup,
                 StartedAtMs = nowMs,
                 ScopedContinuingSource = continuingSource,
                 ScopedOutgoingSource = outgoingSource ?? continuingSource,
@@ -380,7 +394,7 @@ namespace SailwindCoop.WorldServer
                     continue;
                 }
                 _activeById.Remove(h.HandoverId);
-                BeginHandover(h.BoatIndex, h.VesselId, h.NewBubbleId, h.NewEpoch, 0u, h.NewLeaderNetId, nowMs);
+                BeginHandover(h.BoatIndex, h.VesselId, h.NewBubbleId, h.NewEpoch, 0u, h.NewLeaderNetId, nowMs, isColdWakeup: h.IsColdWakeup);
                 PendingHandover rebased = _activeByBoat[h.BoatIndex];
                 rebased.Stage = HandoverStage.FailedOver;
                 rebased.SnapshotAtMs = nowMs;
