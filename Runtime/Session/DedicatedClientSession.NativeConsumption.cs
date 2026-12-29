@@ -156,6 +156,8 @@ namespace SailwindCoop.Runtime
             if (outcome == NativeConsumptionWire.Outcome.Refused)
             {
                 if (request.Kind == NativeEatDrinkKind.Soup) ResetSoupFrames();
+                if (accepted.Item != 0)
+                    ItemSync.Instance?.ReconcileRefusedConsumption(heldBeforeProjection, request, accepted);
                 float now = Time.realtimeSinceStartup;
                 if (request.Item != _lastRefusalLogItem || request.Revision != _lastRefusalLogRev || now >= _nextRefusalLogAt)
                 {

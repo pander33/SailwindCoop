@@ -875,6 +875,13 @@ namespace SailwindCoop.Sync
                 if (bestCol != null)
                 {
                     ground = bestCol;
+                    if (bestCol.gameObject.layer == EmbarkStabilityPolicy.HullPlayerColliderLayer)
+                    {
+                        // Vanilla's detached hull mesh has no boat ancestors. A missing
+                        // owner is inconclusive, never proof of land or of the last boat.
+                        deck = PlayerEmbarkGuard.ResolvePlayerColliderHull(bestCol);
+                        return deck != null ? 1 : 0;
+                    }
                     deck = SurfaceHull(bestCol.transform, boat);
                     return deck != null ? 1 : -1;
                 }

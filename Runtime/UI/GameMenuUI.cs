@@ -453,7 +453,6 @@ namespace SailwindCoop.Runtime
                 ReportNativeSettingsFault(new MissingMethodException("StartMenu", "settings page toggles"));
                 return;
             }
-            _worldOpenedViaMenuPause = GameMenuPause.HasOpenWorldMenu(_menu);
             _quitOpenedFromPause = false;
             if (_settingsUI != null) _settingsUI.SetActive(false);
             OpenPausePage();
@@ -1133,6 +1132,10 @@ namespace SailwindCoop.Runtime
             if (_pausePage == null) return;
             ClosePage();
             if (_settings != null && _settings.Open) _settings.ClosePage();
+            // ClosePage resets the previous page's owner. Bind after that
+            // reset, including on Back, so a lost native menu cannot leave
+            // an orphaned pause page consuming the next Escape.
+            _worldOpenedViaMenuPause = GameMenuPause.HasOpenWorldMenu(_menu);
             _confirmMainMenuExit = null;
             _mainMenuPromptError = "";
             _coop.ClearMainMenuExitError();

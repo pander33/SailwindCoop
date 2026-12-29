@@ -187,13 +187,19 @@ internal static partial class Program
                     "PreObserverTriggerExit must be a bool prefix suppressing phantom origin-shift exits");
 
                 var probeDeck = FindMethod("PlayerEmbarkGuard", "ProbeDeckVsLand");
+                var probePlayer = FindType("PlayerSync").Methods.Single(m =>
+                    m.Name == "ProbeStandingSurface" && m.Parameters.Count == 4);
+                var resolveHull = FindMethod("PlayerEmbarkGuard", "ResolvePlayerColliderHull");
                 Assert(probeDeck.Body.Instructions.Any(i => i.Operand is GenericInstanceMethod gim &&
                         gim.GenericArguments.Any(ga => ga.Name == "DockPushCol")) &&
                        probeDeck.Body.Instructions.Any(i => i.Operand is GenericInstanceMethod gim &&
                         gim.GenericArguments.Any(ga => ga.Name == "ItemRigidbody")) &&
-                       probeDeck.Body.Instructions.Any(i => i.Operand is GenericInstanceMethod gim &&
-                        gim.GenericArguments.Any(ga => ga.Name == "CleanableObjectCollider")),
-                    "ProbeDeckVsLand must resolve exact boat identity via CleanableObjectCollider, DockPushCol and ItemRigidbody");
+                       Calls(probeDeck, "ResolvePlayerColliderHull") && Calls(probePlayer, "ResolvePlayerColliderHull") &&
+                       resolveHull.Body.Instructions.Any(i => i.Operand is GenericInstanceMethod gim &&
+                        gim.GenericArguments.Any(ga => ga.Name == "CleanableObjectCollider")) &&
+                       resolveHull.Body.Instructions.Any(i => i.Operand is FieldReference field && field.Name == "parentCleanable") &&
+                       Calls(resolveHull, "ResolveBoatHullFromTransform"),
+                    "both deck probes must follow a detached hull collider to the actual boat, including a neighboring hull");
 
                 var postLate = FindMethod("PlayerEmbarkGuard", "PostLateUpdate");
                 Assert(Calls(postLate, "ProbeDeckVsLand") &&

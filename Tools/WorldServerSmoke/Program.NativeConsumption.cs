@@ -26,6 +26,11 @@ internal static partial class Program
         Test("Vanilla strange mushroom and elixirs: pinned recipes, seven outcomes, receipt and replay", () => TestNativeSpecialMeals(tempRoot));
         Test("Real loopback: either order of consume and departure preserves one atomic pair", () => TestNativeConsumptionUdp(tempRoot));
         Test("Native food uses salting from the ordered operation result before consuming", () => TestNativeSaltBeforeEat(tempRoot));
+        Test("Crate sausage: a correlated refusal repairs 17 vs 16 with or without a leader", () =>
+        {
+            TestNativeRevisionRepair(tempRoot, false);
+            TestNativeRevisionRepair(tempRoot, true);
+        });
         Test("Native coconut must be registered before Eat; stale and duplicate pickups never replace items", () => TestFirstCoconutPickup(tempRoot));
         Test("Native consumption WAL recovers both effects, including an uncheckpointed bottle", () => TestNativeConsumptionCrash(tempRoot));
         Test("Native consumption replay clears the exact stale belt slot for food and a surviving bottle", () => TestNativeConsumeBeltReplay(tempRoot));
@@ -287,6 +292,76 @@ internal static partial class Program
     private static void SendConsumeOnMock(WorldServerHost host, uint session, BubbleControlEnvelopeMsg env) =>
         host.OnPacketReceived(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, env.Type,
             new ArraySegment<byte>(WriteBare(env)));
+
+    private static void TestNativeRevisionRepair(string tempRoot, bool leaderless)
+    {
+        var cfg = NativeConsumeConfig("native-revision-" + (leaderless ? "vacant" : "active"));
+        var identity = IdentityCrypto.GenerateIdentity();
+        var tx = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(tempRoot, cfg.WorldId), tx, cfg);
+        const uint sid = 31, id = 986926305;
+        var player = host.Database.GetOrCreatePlayer(identity.PlayerId, "Sailor", "");
+        var shore = player.SupportPos = WorldServerHost.GoldRockHandInCenter;
+        uint net = AuthenticateModClient(host, tx, sid, identity, "Sailor", null, out bool rejected,
+            gameVersion: "1.0.4", coreFeatures: HelloExtClientFeatures.NativeConsumptionV1);
+        Assert(!rejected && net != 0, "native admission");
+        host.Tick(host.ClockMs + 2000);
+        var bubble = host.Clusterer.CurrentBubbles.Values.Single(b => b.MemberNetIds.Contains(net));
+        var source = host.Database.Items[id] = HeldConsume(id, 41, identity.PlayerId, 1, 2);
+        source.HolderPlayerId = Guid.Empty;
+        source.Placement = ItemPlacementKind.Container;
+        source.ParentItemId = 1008;
+        source.ItemRevision = 15;
+        host.Database.Items[1008] = new ItemRecord { ItemId = 1008, PrefabIndex = 91,
+            Placement = ItemPlacementKind.WorldShore, LocalPos = shore, LocalRot = Quaternion.identity, IsSold = true };
+        ulong epoch = host.Database.WorldEpoch;
+        var proposed = source.Clone();
+        proposed.ItemRevision = 17;
+        NativeConsumptionWire.ItemProjection Refuse(NativeConsumptionWire.Request request)
+        {
+            tx.Sent.Clear();
+            SendConsumeOnMock(host, sid, ConsumeIntent(request));
+            var result = tx.Sent.Where(p => p.SessionId == sid).Select(p => p.Msg)
+                .OfType<BubbleControlEnvelopeMsg>().Single(m => m.SubType == NativeConsumptionWire.Result);
+            Assert(NativeConsumptionWire.TryResult(result.Payload, out var key, out var session, out var status,
+                out var hint, out _) && status == NativeConsumptionWire.Outcome.Refused && key == request.Id && session == sid &&
+                result.Payload.Length == NativeConsumptionWire.EncodeResult(request, status).Payload.Length,
+                "ordinary protocol-156 refusal has no committed operation");
+            return hint;
+        }
+        Assert(Refuse(EatDrink(NativeEatDrinkKind.Eat, epoch, sid, 0, 1, proposed)).Item == 0,
+            "a container is not a hand and cannot supply a revision repair");
+        SendModWireMsg(host, sid, new ItemStateMsg { InstanceId = (int)id, PrefabIndex = 41,
+            Revision = 16, Tick = 60, HolderNetId = net, Frame = CoordFrame.World,
+            BoatIndex = ushort.MaxValue, Pos = shore, Rot = Quaternion.identity, Sold = true,
+            Amount = 1, Health = 2, Details = new ItemDetails { HasFood = true } });
+        Assert(source.Placement == ItemPlacementKind.PlayerHand && source.ParentItemId == 0 &&
+            source.ItemRevision == 16 && source.HolderPlayerId == identity.PlayerId, "leader publishes withdrawal");
+        if (leaderless)
+        {
+            bubble.LeaderNetId = 0;
+            host.Sessions.TryGetByNetId(net, out var session);
+            session.Routing.IsBubbleLeader = false;
+        }
+        var stale = EatDrink(NativeEatDrinkKind.Eat, epoch, sid, 0, 2, proposed);
+        float food = player.Food;
+        var repair = Refuse(stale);
+        bool Accept(uint tracked, uint gate, uint seed, uint consumed, int prefab = 41) =>
+            NativeConsumptionWire.CanReconcileHand(stale, repair, prefab, tracked, seed, gate, consumed);
+        Assert(repair.Revision == 16 && Accept(17, 16, 15, 0) && Accept(17, 17, 15, 0) && !Accept(18, 16, 15, 0) &&
+            !Accept(17, 18, 15, 0) && !Accept(17, 16, 17, 0) && !Accept(17, 16, 15, 17) &&
+            !Accept(17, 16, 15, 0, 43) && !NativeConsumptionWire.CanReconcileHand(stale, default, 41, 17, 15, 16, 0) &&
+            player.Food == food && source.Health == 2 && source.ItemRevision == 16,
+            "only a still-current speculative revision is repairable, with no side effects on refusal");
+        proposed.ItemRevision = repair.Revision;
+        var retry = EatDrink(NativeEatDrinkKind.Eat, epoch, sid, 0, 3, proposed);
+        SendConsumeOnMock(host, sid, ConsumeIntent(retry));
+        float fed = player.Food;
+        SendConsumeOnMock(host, sid, ConsumeIntent(retry));
+        Assert(fed > NativeConsumeBefore.Food && player.Food == fed &&
+            host.Database.Items[id].Placement == ItemPlacementKind.Tombstone && host.Database.Items[id].ItemRevision == 17,
+            "a new intent spends the committed hand once even when the acknowledgement is replayed");
+    }
 
     private static void TestNativeSaltBeforeEat(string tempRoot)
     {

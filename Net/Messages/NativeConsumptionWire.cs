@@ -103,6 +103,16 @@ namespace SailwindCoop.Net
         internal static bool IsRequestItemReady(uint item, uint revision) =>
             item > 0 && item < int.MaxValue && revision > 0 && revision < uint.MaxValue;
 
+        // A Refused receipt already has a fixed-size item slot. Operation zero
+        // is not a commit. Old servers leave the whole slot empty.
+        internal static bool CanReconcileHand(Request request, ItemProjection hint, int prefab,
+            uint tracked, uint seeded, uint gate, uint consumed) =>
+            hint.Operation == 0 && hint.Epoch == request.Epoch && hint.Item == request.Item &&
+            hint.Prefab == prefab && !hint.Retired && IsRequestItemReady(hint.Item, hint.Revision) &&
+            hint.Health == request.Health && hint.Amount == request.Amount &&
+            tracked == request.Revision && hint.Revision != tracked &&
+            gate <= tracked && hint.Revision >= seeded && hint.Revision >= consumed;
+
         internal static bool TryRequest(byte[] raw, out Request request)
         {
             request = default;

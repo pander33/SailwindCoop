@@ -1578,7 +1578,10 @@ namespace SailwindCoop.Sync
                     _pendingPickupReassert.Remove(item);
                 else
                 {
-                    if (DeckAuthorityHeld(pickupBoat) || DeckAuthorityHeld(e)) return;
+                    // There is no recipient during a leader vacancy. Keep the
+                    // request until a real leader can acknowledge this hand.
+                    if (Runtime.CoopBehaviour.Instance?.Authority?.LeaderNetId == 0 ||
+                        DeckAuthorityHeld(pickupBoat) || DeckAuthorityHeld(e)) return;
                     _pendingPickupReassert.Remove(item);
                     SendRequest(e, ItemAction.Pickup, reliable: true);
                     return;
@@ -1678,8 +1681,14 @@ namespace SailwindCoop.Sync
             if (request.IsInteraction)
             {
                 _deferredRejectedDrops.Remove(e.InstanceId);
-                _pendingPickupReassert.Remove(e.Item);
                 var authority = Runtime.CoopBehaviour.Instance?.Authority;
+                // A crate withdrawal and its pickup can arrive in either order.
+                // The live hand is checked again by StreamLocalPose before replay.
+                if (authority?.LeaderNetId == 0 && (action == ItemAction.Pickup ||
+                    action == ItemAction.Crate && request.CrateId == 0 && LocalHand(e.Item)))
+                    _pendingPickupReassert[e.Item] = frame == CoordFrame.Boat ? boatIndex : BoatLocator.NoBoat;
+                else
+                    _pendingPickupReassert.Remove(e.Item);
                 // Keep the actual request. Drop finalizes its throw/placement fields after BuildRequest.
                 e.PendingInteraction = request;
                 e.RequestBubble = authority?.ActiveBubbleId ?? 0;
@@ -1777,7 +1786,8 @@ namespace SailwindCoop.Sync
             state.Vel = vel;
         }
 
-        private ItemStateMsg BuildStateInto(ItemEntry e, long tick, ItemStateMsg state, bool allowReuse, bool includePose = true)
+        private ItemStateMsg BuildStateInto(ItemEntry e, long tick, ItemStateMsg state, bool allowReuse,
+            bool includePose = true, bool authorRevision = true)
         {
             ResolveComponents(e);
             if (includePose)
@@ -1843,6 +1853,11 @@ namespace SailwindCoop.Sync
             }
             state.InventorySlot = inventorySlot;
             state.Attached = IsProxyAttached(e.Item);
+            if (!authorRevision)
+            {
+                state.Revision = GetTrackedRevision(e.InstanceId);
+                return state;
+            }
             // A new revision is what makes SendExtraState send the item. Drying, spoiling, a burning
             // log and a burning lamp move every frame, so compared exactly every such item in the
             // world was sent twice a second for the whole session.

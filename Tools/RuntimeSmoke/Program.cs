@@ -5926,6 +5926,15 @@ internal static partial class Program
 
             var gameMenuUi = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.GameMenuUI");
             var gameMenuTick = gameMenuUi.Methods.Single(m => m.Name == "Tick");
+            var openPause = gameMenuUi.Methods.Single(m => m.Name == "OpenPausePage").Body.Instructions.ToList();
+            int resetPage = openPause.FindIndex(i => i.Operand is MethodReference call && call.Name == "ClosePage");
+            int pauseOwner = openPause.FindIndex(i => i.Operand is MethodReference call && call.Name == "HasOpenWorldMenu");
+            int bindOwner = openPause.FindIndex(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stfld && i.Operand is FieldReference field &&
+                field.Name == "_worldOpenedViaMenuPause");
+            Assert(resetPage >= 0 && pauseOwner > resetPage && bindOwner > pauseOwner &&
+                openPause.FindIndex(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stfld && i.Operand is FieldReference field &&
+                    field.Name == "_pauseOpen") > bindOwner,
+                "reopening Escape after closing Crew must restore the native pause owner after clearing the previous page");
             Assert(gameMenuTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsMenuAnimating"),
                 "GameMenuUI.Tick must check IsMenuAnimating before self-healing title cursor");
             Assert(gameMenuTick.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "changingStartRegion"),

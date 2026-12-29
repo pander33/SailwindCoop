@@ -42,6 +42,29 @@ internal static partial class Program
                 "container clicks write custody before DropItem; a DropItem prefix alone cannot protect them");
 
             MethodDefinition Patch(string type, string method) => Find(plugin, type, method);
+            var sync = plugin.MainModule.Types.Single(t => t.Name == "ItemSync");
+            var identity = sync.Methods.Single(m => m.Name == "TryNativeConsumptionIdentity" && m.Parameters.Count == 4);
+            var capture = Patch("ItemSync", "CaptureOperationState");
+            var build = Patch("ItemSync", "BuildStateInto");
+            var revisionWrite = build.Body.Instructions.ToList().FindIndex(i => i.OpCode.Code == Code.Stfld &&
+                i.Operand is FieldReference f && f.Name == "Revision" && f.DeclaringType.Name == "ItemEntry");
+            Assert(Call(Patch("ItemSync", "CaptureOperationItems"), "CaptureOperationState") >= 0 &&
+                Call(Patch("ItemSync", "CaptureOperationParticipant"), "CaptureOperationState") >= 0 &&
+                Call(Patch("ItemSync", "CaptureOperationItem"), "CaptureOperationState") >= 0 &&
+                Call(capture, "get_IsHostSession") >= 0 && Call(capture, "BuildStateInto") > Call(capture, "get_IsHostSession") &&
+                Call(build, "GetTrackedRevision") >= 0 && revisionWrite > Call(build, "GetTrackedRevision") &&
+                build.Body.Instructions.Skip(Call(build, "GetTrackedRevision")).Take(revisionWrite - Call(build, "GetTrackedRevision"))
+                    .Any(i => i.OpCode.Code == Code.Ret),
+                "member delta snapshots return before simulator revision authorship, including whole-registry scans");
+            Assert(Call(identity, "get_IsHostSession") >= 0 && Call(identity, "Send") > Call(identity, "get_IsHostSession") &&
+                Call(identity, "GetTrackedRevision") > Call(identity, "Send") &&
+                Call(Patch("DedicatedClientSession", "HandleNativeConsumptionPacket"), "ReconcileRefusedConsumption") >= 0 &&
+                Call(Patch("ItemSync", "ReconcileRefusedConsumption"), "CanReconcileHand") >= 0,
+                "leader publishes the held food first and a refused exact hand can repair its speculative revision");
+            var stream = Patch("ItemSync", "StreamLocalPose");
+            Assert(Call(Patch("ItemSync", "BuildRequest"), "get_LeaderNetId") >= 0 &&
+                Call(stream, "get_LeaderNetId") >= 0 && Call(stream, "SendRequest") > Call(stream, "get_LeaderNetId"),
+                "a pickup during a vacancy survives until an elected leader can receive it");
             var bind = Patch("ItemPatches", "BindNativeWallRelease");
             var install = Patch("ItemPatches", "InstallNativeWallInputs");
             Assert(bind.Body.Instructions.Any(i => i.Operand as string == "MainButtonDown") &&

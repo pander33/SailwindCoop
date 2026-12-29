@@ -237,6 +237,17 @@ namespace SailwindCoop.Sync
             if (entry.Gate.Pending) { reason = "gate-pending"; return false; }
             if (_localClaimed.Contains(entry.InstanceId)) { reason = "local-claimed"; return false; }
             if (_tombstones.Contains(entry.InstanceId)) { reason = "tombstoned"; return false; }
+            // WithdrawItem can publish the loose item before PickUpItem. Ordinary
+            // held poses are unreliable. Order this leader's food hand before
+            // its intent on Interactive, even if the pose has already been sent.
+            if (item is ShipItemFood && IsHostSession)
+            {
+                var held = BuildState(entry, _clock.ServerTick);
+                if (held.HolderNetId != SessionGateway.LocalNetId() || held.InventorySlot >= 0 ||
+                    held.CrateId != 0 || held.CargoPort >= 0)
+                { reason = "hand-not-ready"; return false; }
+                SessionGateway.Send(held, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            }
             uint tracked = GetTrackedRevision(entry.InstanceId);
             // Defensive wire bounds only: GetTrackedRevision has a baseline
             // fallback, and fresh native authorship does not always have a
@@ -245,6 +256,29 @@ namespace SailwindCoop.Sync
             id = (uint)entry.InstanceId;
             revision = tracked;
             return true;
+        }
+
+        internal void ReconcileRefusedConsumption(ShipItem held, NativeConsumptionWire.Request request,
+            NativeConsumptionWire.ItemProjection hint)
+        {
+            if (held == null || held != LocalHeldItem || !_byItem.TryGetValue(held, out var entry) ||
+                entry.InstanceId != (int)request.Item || !IsCurrentItemEntry(entry) ||
+                _tombstones.Contains(entry.InstanceId) || _localClaimed.Contains(entry.InstanceId) ||
+                DeckAuthorityHeld(entry) || entry.Gate.Pending) return;
+            _seededServerRevisions.TryGetValue(entry.InstanceId, out uint seeded);
+            if (!NativeConsumptionWire.CanReconcileHand(request, hint, entry.PrefabIndex,
+                GetTrackedRevision(entry.InstanceId), seeded, entry.Gate.Version, entry.NativeConsumeRevision)) return;
+
+            // Both the previous simulator and a relayed peer manifest can be
+            // ahead of the server. Keep pose ordering and never lower a server
+            // seed or committed debit. Do not mark new scalar state as received.
+            var gate = entry.Gate.CaptureSnapshot();
+            if (gate.Revision > hint.Revision)
+            {
+                gate.Revision = hint.Revision;
+                entry.Gate.Commit(gate);
+            }
+            entry.Revision = hint.Revision;
         }
 
         internal void ProjectNativeConsumption(NativeConsumptionWire.ItemProjection projection)

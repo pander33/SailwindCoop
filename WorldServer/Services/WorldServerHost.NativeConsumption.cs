@@ -269,7 +269,15 @@ namespace SailwindCoop.WorldServer
                 if (!store.TryCommit(session.PlayerId, request, source, utc, out operation, out after, out _, out payload, out string commitRefusal))
                 {
                     LogConsumeRefusal(session, request.Kind, request.Item, source.PrefabIndex, commitRefusal ?? "commit-refused", logicMs);
-                    Reply(NativeConsumptionWire.EncodeResult(request, NativeConsumptionWire.Outcome.Refused));
+                    // Private retry hint only for the same, already committed
+                    // hand. Do not turn a guessed revision into a pickup or a debit.
+                    var hint = source.ItemRevision != request.Revision &&
+                        source.Placement == ItemPlacementKind.PlayerHand && source.HolderPlayerId == session.PlayerId &&
+                        source.ParentItemId == 0 && source.IsSold && source.Health == request.Health && source.Amount == request.Amount
+                        ? new NativeConsumptionWire.ItemProjection(request.Epoch, 0, source.ItemId, source.ItemRevision,
+                            source.PrefabIndex, source.Amount, source.Health, false)
+                        : default;
+                    Reply(NativeConsumptionWire.EncodeResult(request, NativeConsumptionWire.Outcome.Refused, hint));
                     return true;
                 }
             }

@@ -165,12 +165,18 @@ namespace SailwindCoop.Sync
                 (_pendingClientItems.Contains(item) || _pendingBeltWithdrawals.Contains(item) ||
                  !_baselineReady || (_baselineItems.Contains(item) && !_hostIds.Contains(InstanceIdOf(item))));
 
+        // A member reports a delta. Comparing its before/after images (sometimes
+        // of every item in the registry) must not mint simulator revisions.
+        private ItemStateMsg CaptureOperationState(ItemEntry entry)
+            => BuildStateInto(entry, _clock.ServerTick, new ItemStateMsg(), allowReuse: false,
+                authorRevision: IsHostSession);
+
         internal Dictionary<ShipItem, ItemStateMsg> CaptureOperationItems()
         {
             RefreshItems(force: true);
             var result = new Dictionary<ShipItem, ItemStateMsg>();
             foreach (var e in _items)
-                if (e.Item != null && (SessionGateway.IsBubbleLeader() || _hostIds.Contains(e.InstanceId))) result[e.Item] = BuildState(e, _clock.ServerTick);
+                if (e.Item != null && (SessionGateway.IsBubbleLeader() || _hostIds.Contains(e.InstanceId))) result[e.Item] = CaptureOperationState(e);
             return result;
         }
         internal Dictionary<ShipItem, ItemStateMsg> CaptureOperationParticipants(ShipItem first, ShipItem second)
@@ -190,14 +196,14 @@ namespace SailwindCoop.Sync
                 if (!_byItem.TryGetValue(item, out entry)) return;
             }
             if (SessionGateway.IsBubbleLeader() || _hostIds.Contains(entry.InstanceId))
-                into[item] = BuildState(entry, _clock.ServerTick);
+                into[item] = CaptureOperationState(entry);
         }
 
-        internal ItemStateMsg CaptureOperationItem(ShipItem item)
+        internal ItemStateMsg CaptureOperationItem(ShipItem item, bool created = false)
         {
             ItemEntry e;
             if (!_byItem.TryGetValue(item, out e)) e = new ItemEntry { Item = item, InstanceId = InstanceIdOf(item), PrefabIndex = PrefabIndexOf(item) };
-            return BuildState(e, _clock.ServerTick);
+            return created ? BuildState(e, _clock.ServerTick) : CaptureOperationState(e);
         }
         internal void SendOperation(Dictionary<ShipItem, ItemStateMsg> before, HashSet<int> consumed,
             HashSet<int> originalObjects, List<DamageRequestMsg> damage, string label, byte worldEffects, float totemAttraction,
@@ -270,7 +276,7 @@ namespace SailwindCoop.Sync
                 foreach (var item in ShipItemRegistry.Active())
                     if (item != null && !originalObjects.Contains(item.GetInstanceID()) && HasStableIdentity(item))
                     {
-                        var state = CaptureOperationItem(item);
+                        var state = CaptureOperationItem(item, created: true);
                         // ChopItem instantiates unparented wood. Until embark detection runs,
                         // it still needs to travel in the source item's moving deck frame.
                         if (state.Frame == CoordFrame.World && sourceBoat != null)

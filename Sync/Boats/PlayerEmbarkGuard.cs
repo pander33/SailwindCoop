@@ -1330,13 +1330,7 @@ namespace SailwindCoop.Sync
             // attaches CleanableObjectCollider.parentCleanable pointing directly to its boat's mesh.
             if (bestCol.gameObject.layer == EmbarkStabilityPolicy.HullPlayerColliderLayer)
             {
-                CleanableObjectCollider cleanCol = bestCol.GetComponent<CleanableObjectCollider>();
-                if (cleanCol != null && cleanCol.parentCleanable != null)
-                {
-                    hitBoatHull = ResolveBoatHullFromTransform(cleanCol.parentCleanable.transform);
-                    return;
-                }
-                hitBoatHull = ResolveBoatHullFromTransform(bestCol.transform);
+                hitBoatHull = ResolvePlayerColliderHull(bestCol);
                 return;
             }
 
@@ -1345,6 +1339,13 @@ namespace SailwindCoop.Sync
                 hitBoatHull = resolvedHull;
             else
                 hitLand = true;
+        }
+
+        internal static Transform ResolvePlayerColliderHull(Collider collider)
+        {
+            var clean = collider.GetComponent<CleanableObjectCollider>();
+            return ResolveBoatHullFromTransform(clean != null && clean.parentCleanable != null
+                ? clean.parentCleanable.transform : collider.transform);
         }
 
         /// <summary>
