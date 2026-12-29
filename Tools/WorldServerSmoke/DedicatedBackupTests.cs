@@ -70,6 +70,21 @@ internal static partial class Program
         }
         Assert(restoredGenerations.Contains(host.Checkpoints.CurrentGeneration), "Newest backup not retained");
 
+        // Keep the accepted archive entry limits fixed on both sides, including exact boundaries.
+        foreach (var row in new[] { ("generations/000002/world-state.bin", 128 * 1024 * 1024),
+            ("current.manifest", 64 * 1024), (CheckpointWriter.DurableCommandArchiveMarker, 1024) })
+        {
+            WorldBackupArchiveContract.RequireEntrySize(row.Item1, 1);
+            WorldBackupArchiveContract.RequireEntrySize(row.Item1, row.Item2);
+            foreach (long invalid in new long[] { 0, (long)row.Item2 + 1 })
+            {
+                bool refused = false;
+                try { WorldBackupArchiveContract.RequireEntrySize(row.Item1, invalid); }
+                catch (InvalidDataException e) { refused = e.Message.Contains(row.Item1); }
+                Assert(refused, "Expected restore bounds for " + row.Item1 + " size " + invalid);
+            }
+        }
+
         // A modified template must not allow publication or pruning of an older backup.
         File.AppendAllText(Path.Combine(world, "template.save"), "synthetic bad template");
         using (var failed = new WorldBackupService(host, _ => { }, errors.Add))
@@ -77,5 +92,59 @@ internal static partial class Program
         Assert(errors.Count == 1 && errors[0].Contains("checksum mismatch") &&
             Directory.GetFiles(dir).Length == 3 && archives.All(File.Exists) && File.Exists(other),
             "Failed backup must leave previous archives intact and clean up its temporary file");
+    }
+
+    // Explicit, disk-heavy test: the writer must preserve a cold-restorable ZIP when an
+    // ordinary checkpoint crosses the transfer cap. Run --backup-size-boundary-only.
+    private static void TestDedicatedBackupSizeBoundary(string root)
+    {
+        const int cap = 128 * 1024 * 1024, count = 1280;
+        string world = Path.Combine(root, "large-backup-world"), dir = Path.Combine(world, "backups");
+        string target = Path.Combine(root, "cold-restore"), archive;
+        var cfg = new ServerConfig { WorldId = Guid.NewGuid().ToString("N"), UseRealStarterWorld = false, BackupKeepCount = 1 };
+        long lastGood;
+        using (var host = new WorldServerHost(world, new NullTransport(), cfg))
+        {
+            // Reserve enough non-sidecar data to keep each of the 8 values below the 16 MiB per-sidecar bound.
+            for (uint i = 1; i <= count; i++)
+                host.Database.Items[i + 10000000] = new ItemRecord { ItemId = i + 10000000, PrefabIndex = 8, Placement = ItemPlacementKind.WorldShore };
+            string Key(int i) => "test:backup-bound:" + i;
+            for (int i = 0; i < 8; i++) host.Database.Sidecars[Key(i)] = Array.Empty<byte>();
+            host.ExecuteAdminCommand("save");
+            string Wst() => Path.Combine(world, "generations", host.Checkpoints.CurrentGeneration.ToString("D6",
+                System.Globalization.CultureInfo.InvariantCulture), "world-state.bin");
+            int payloadBytes = cap - checked((int)new FileInfo(Wst()).Length);
+            var share = new byte[payloadBytes / 8];
+            for (int i = 0; i < 7; i++) host.Database.Sidecars[Key(i)] = share;
+            host.Database.Sidecars[Key(7)] = new byte[payloadBytes - 7 * share.Length];
+
+            var errors = new List<string>();
+            using (var good = new WorldBackupService(host, Console.WriteLine, errors.Add)) good.Request();
+            Assert(errors.Count == 0 && new FileInfo(Wst()).Length == cap, "Exactly 128 MiB: " + string.Join("; ", errors));
+            lastGood = host.Checkpoints.CurrentGeneration;
+            archive = Directory.GetFiles(dir, "*.zip").Single();
+            byte[] fingerprint;
+            using (var original = File.OpenRead(archive)) fingerprint = System.Security.Cryptography.SHA256.HashData(original);
+            var last = host.Database.Sidecars[Key(7)];
+            var extra = new byte[last.Length + 1];
+            extra[extra.Length - 1] = 123;
+            host.Database.Sidecars[Key(7)] = extra;
+            using (var bad = new WorldBackupService(host, Console.WriteLine, errors.Add)) bad.Request();
+            Assert(errors.Count == 1 && errors[0].Contains("world-state.bin has " + (cap + 1) + " bytes") &&
+                errors[0].Contains(cap.ToString()), "Unsupported input not diagnosed: " + string.Join("; ", errors));
+            Assert(host.Checkpoints.CurrentGeneration == lastGood + 1 && new FileInfo(Wst()).Length == (long)cap + 1 &&
+                CheckpointWriter.TryLoadActivatedCurrentReadOnly(world, out var current, out _, out _) &&
+                current.Items.Count == count && current.Sidecars[Key(7)].Last() == 123, "Refusal must not invalidate the ordinary checkpoint");
+            Assert(Directory.GetFiles(dir).SequenceEqual(new[] { archive }), "Rejection rotated the last ZIP or left a staged file");
+            using (var retained = File.OpenRead(archive))
+                Assert(System.Security.Cryptography.SHA256.HashData(retained).SequenceEqual(fingerprint), "Recovery point changed");
+            Console.WriteLine("Oversize rejection: " + errors.Single() + "; retained ZIP byte-identical.");
+        }
+        Assert(ServerCliOptions.TryParse(new[] { "--restore-backup", archive, "--world", target }, out var opts, out _) &&
+            WorldBackupRestoreCli.Run(opts) == 0, "Restoring the retained 128 MiB checkpoint through the operator CLI");
+        Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(target, out var restored, out _, out var manifest) &&
+            manifest.Generation == lastGood && restored.WorldId == cfg.WorldId && restored.Items.Count == count &&
+            restored.Items.ContainsKey(10000000 + count) && restored.Sidecars["test:backup-bound:7"].Last() == 0,
+            "Cold restore lost or silently used the wrong checkpoint");
     }
 }

@@ -329,7 +329,10 @@ The server writes a fresh checkpoint on the host loop, then compresses and verif
 generation in the background. Wait for `Backup complete` before copying a ZIP.
 Files are stored in `<WorldDirectory>/backups/world-YYYYMMDD-HHmm.zip` (UTC;
 another backup in the same minute adds the generation number). Rotation only targets
-archives marked for this world after a new backup is published. A failed backup is logged.
+archives marked for this world after a new backup is published. An ordinary saved checkpoint can
+exceed the ZIP restore limit of 128 MiB per uncompressed component. In that case the checkpoint
+stays in the world directory; the server logs the oversized entry, publishes no ZIP and keeps the
+previous recovery points.
 
 Each ZIP contains the template, current manifest and a single complete checkpoint,
 including player profiles, receipts, markets and packed sidecars. Pinned world content,

@@ -982,6 +982,10 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
+        // Transfer/restore bounds, not a limit on the ordinary world's current checkpoint.
+        internal const int MaxOfflineComponentBytes = 128 * 1024 * 1024;
+        internal const int MaxOfflineManifestBytes = 64 * 1024;
+
         internal static bool TryLoadCurrentValidReadOnly(
             string worldDir, out WorldDatabase db, out List<OperationReceiptRecord> receipts, out GenerationManifest manifest) =>
             TryLoadLiteralCurrentReadOnly(worldDir, out db, out receipts, out manifest, enforceOfflineBounds: true);
@@ -1073,7 +1077,7 @@ namespace SailwindCoop.WorldServer
                 bool parsedPrimary = true;
                 manifest = allowPointerBackup
                     ? ReadManifestShared(pointerPath, out parsedPrimary)
-                    : GenerationManifest.FromJson(Encoding.UTF8.GetString(ReadAllBytesShared(pointerPath, maximumBytes: 64 * 1024)));
+                    : GenerationManifest.FromJson(Encoding.UTF8.GetString(ReadAllBytesShared(pointerPath, maximumBytes: MaxOfflineManifestBytes)));
                 if (manifest == null || manifest.Generation <= 0) return false;
                 string genDir = Path.Combine(worldDir, "generations", manifest.Generation.ToString("D6", CultureInfo.InvariantCulture));
                 string worldPath = Path.Combine(genDir, "world-state.bin");
@@ -1083,7 +1087,7 @@ namespace SailwindCoop.WorldServer
                     return false;
 
                 bool boundedRead = !allowPointerBackup && enforceOfflineBounds;
-                int perFileLimit = boundedRead ? 128 * 1024 * 1024 : int.MaxValue;
+                int perFileLimit = boundedRead ? MaxOfflineComponentBytes : int.MaxValue;
                 if ((boundedRead || requireRegularPaths) && ((File.GetAttributes(Path.GetDirectoryName(genDir)) |
                     File.GetAttributes(genDir)) & FileAttributes.ReparsePoint) != 0)
                     return false;
@@ -1234,7 +1238,7 @@ namespace SailwindCoop.WorldServer
             string genDir = Path.Combine(root, manifest.Generation.ToString("D6", CultureInfo.InvariantCulture));
             if (((File.GetAttributes(root) | File.GetAttributes(genDir)) & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidDataException("Cannot verify sidecars in a linked checkpoint.");
-            return ReadVerifiedSidecars(genDir, manifest, 128 * 1024 * 1024) ??
+            return ReadVerifiedSidecars(genDir, manifest, MaxOfflineComponentBytes) ??
                 throw new InvalidDataException("Missing pinned checkpoint sidecars.");
         }
 
