@@ -14,8 +14,8 @@ internal static partial class Program
         public bool IsReady { get; set; }
         public bool IsLive(WorldClientSession session) => session == Actor && session.Stage == PeerJoinStage.Playing;
         public bool VerifySign(WorldClientSession session, int scene, int port, int berth, int observedDay,
-            string settingsDigest, Guid returningVessel, uint generation) =>
-            Sign && IsLive(session) && scene == 20 && port == 0 && berth == 0 && observedDay > 0 &&
+            byte releaseProfile, string settingsDigest, Guid returningVessel, uint generation) =>
+            Sign && releaseProfile == 1 && IsLive(session) && scene == 20 && port == 0 && berth == 0 && observedDay > 0 &&
             settingsDigest == new string('c', 64) && (returningVessel == Guid.Empty || generation > 0);
     }
 

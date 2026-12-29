@@ -38,7 +38,9 @@ namespace SailwindCoop.WorldServer
         // The existing 176-byte format has a profile byte, so receipts, sidecars and WAL
         // envelopes need no shape change. Never interpret a V1 price as a modern one.
         internal byte DurableProfile =>
-            GameDigest == CargoPriceGridProvider.GameAssemblyDigest && EconomyDigest == CargoPriceGridProvider.ReleasedEoDigest ? (byte)1 :
+            // Original v1 did not store or validate the EO digest. Reopening its exact
+            // historical game/price cohort must not introduce a new admission rule.
+            GameDigest == CargoPriceGridProvider.GameAssemblyDigest ? (byte)1 :
             GameDigest == SailwindBuildProfile.Assembly107 && EconomyDigest == CargoPriceGridProvider.ReleasedEoDigest ? (byte)2 :
             GameDigest == SailwindBuildProfile.Assembly107 && EconomyDigest == ModCatalog.EconomyOverhaul133Digest ? (byte)3 : (byte)0;
 

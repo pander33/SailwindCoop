@@ -409,6 +409,7 @@ internal static partial class Program
         Test("Economy Overhaul office wages validate snapshot and route only to native authority", () => TestEconomyOverhaulOfficeWages(tempRoot));
         Test("Dedicated EO clerk wages: canonical snapshot, handover fencing and WAL receipt", () => TestEconomyOverhaulWageReceipt(tempRoot));
         Test("Dedicated pending takeover fences deck routing until commit", () => TestPendingDeckAuthority(tempRoot));
+        Test("EO open world rental qualified live FX and stale offers", () => TestOpenWorldRentalLiveFx(tempRoot));
         Test("EO open world rental 1.0.7 two ports and cold restart", () => TestOpenWorldRental107(tempRoot));
         Test("EO dedicated rental ledger, defaults and replay", () => TestRentalLedger(tempRoot));
         Test("EO dedicated rental offer, confirmation, clock and observer projection", () => TestRentalCheckout(tempRoot));
@@ -869,6 +870,7 @@ internal static partial class Program
                 Test("Economy Overhaul office wages validate snapshot and route only to native authority", () => TestEconomyOverhaulOfficeWages(tempRoot));
         Test("Dedicated EO clerk wages: canonical snapshot, handover fencing and WAL receipt", () => TestEconomyOverhaulWageReceipt(tempRoot));
         Test("Dedicated pending takeover fences deck routing until commit", () => TestPendingDeckAuthority(tempRoot));
+        Test("EO open world rental qualified live FX and stale offers", () => TestOpenWorldRentalLiveFx(tempRoot));
         Test("EO open world rental 1.0.7 two ports and cold restart", () => TestOpenWorldRental107(tempRoot));
         Test("EO dedicated rental ledger, defaults and replay", () => TestRentalLedger(tempRoot));
         Test("EO dedicated rental offer, confirmation, clock and observer projection", () => TestRentalCheckout(tempRoot));
