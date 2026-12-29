@@ -60,6 +60,199 @@ internal static partial class Program
             Assert(File.ReadAllBytes(path).SequenceEqual(new byte[]{42}) &&
                 File.ReadAllBytes(path+".bak").SequenceEqual(new byte[]{7}),"bad files replaced");
         });
+        Case("temporary primary sharing violation retains the latest print and queued native events", f =>
+        {
+            var book=f.Open();
+            f.Call(book,"Printed",f.Receipt(11),false);
+            f.Call(book,"Printed",f.Receipt(22),false);
+            string path=Directory.GetFiles(f.Root,"*.dat",SearchOption.AllDirectories).Single();
+            byte[] goodPrimary=File.ReadAllBytes(path);
+            object delayed;
+            using(var reader=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.None))
+            {
+                delayed=f.Open();
+                Assert(f.Rows(delayed).GetValue(0)==null,"unavailable primary is not an authoritative older backup");
+                var ui=f.UI(Array.CreateInstance(f.RowType,12));
+                var row=f.Receipt(33);
+                f.Print(ui,row);
+                ExpectFailure(()=>f.ApplyNativePrint(delayed,ui,row,false));
+                Assert(f.Day((Array)ui.GetType().GetMethod("GetData").Invoke(ui,null),0)==33,
+                    "failed write must leave live native receipt visible");
+            }
+            Assert(goodPrimary.SequenceEqual(File.ReadAllBytes(path)),"busy read must not change any committed bytes");
+            f.Call(delayed,"SaveSeed"); f.Call(delayed,"SaveSeed");
+            var rows=f.ColdRows(f.Open());
+            Assert(f.Day(rows,0)==33 && f.Day(rows,1)==22 && f.Day(rows,2)==11 && rows.GetValue(3)==null,
+                "recover latest primary before merging queued native prints exactly once");
+        });
+        Case("temporary primary-only interruption and bounded duplicate-looking native prints", f =>
+        {
+            f.Call(f.Open(),"Printed",f.Receipt(1),false);
+            string path=Directory.GetFiles(f.Root,"*.dat",SearchOption.AllDirectories).Single();
+            Assert(!File.Exists(path+".bak"),"first write is primary only");
+            object delayed;
+            using(var reader=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.None))
+            {
+                delayed=f.Open();
+                Assert(f.Rows(delayed).GetValue(0)==null,"do not adopt provisional rows");
+                // Each represents its own real native print, even identical-looking rows.
+                foreach(int d in Enumerable.Range(2,13).Concat(new[]{14}))
+                    ExpectFailure(()=>f.Call(delayed,"Printed",f.Receipt(d),false));
+            }
+            f.Call(delayed,"SaveSeed"); f.Call(delayed,"SaveSeed");
+            var rows=f.ColdRows(f.Open());
+            Assert(rows.Length==12 && f.Day(rows,0)==14 && f.Day(rows,1)==14 && f.Day(rows,11)==4,
+                "deferred native events preserve the original order, repeats and twelve-print bound");
+        });
+        Case("temporary sharing interruption retains prior committed projection marker and does not settle without a book", f =>
+        {
+            var book=f.Open(); var previous=Guid.NewGuid(); var next=Guid.NewGuid(); int builds=0;
+            var projection=f.Projector((rows,draft)=>{builds++;return f.Receipt(7);});
+            Assert(f.Project(book,previous,null,projection) && builds==1,"prior projection commit");
+            string path=Directory.GetFiles(f.Root,"*.dat",SearchOption.AllDirectories).Single();
+            object delayed;
+            using(var reader=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.None))
+            {
+                delayed=f.Open();
+                ExpectFailure(()=>f.Project(delayed,previous,null,projection));
+                ExpectFailure(()=>f.Project(delayed,next,null,projection));
+                ExpectFailure(()=>f.Call(delayed,"Printed",f.Receipt(8),false));
+                Assert(builds==1,"no projection or settlement may run against an unknown base");
+            }
+            f.Call(delayed,"SaveSeed");
+            Assert(!f.Project(delayed,previous,f.Draft(delayed),projection) && builds==1 && f.Day(f.Draft(delayed))==7,
+                "recover exactly the prior cursor and draft, not a duplicate projection");
+            Assert(f.Project(delayed,next,f.Draft(delayed),projection) && builds==2 && !f.Project(f.Open(),next,null,projection),
+                "fresh projection after recovery is durable once");
+            Assert(f.Day(f.Rows(f.Open()),0)==8,"outstanding native print survives deferred projection");
+        });
+        Case("temporary read failure preserves scoped import isolation and permits retry on departure", f =>
+        {
+            f.Call(f.Open(),"Printed",f.Receipt(11),false);
+            string path=Directory.GetFiles(f.Root,"*.dat",SearchOption.AllDirectories).Single();
+            object delayed;
+            using(var reader=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.None))
+            {
+                delayed=f.Open();
+                // A failed provisional join may have a bound import but must not publish it.
+                var imported=Array.CreateInstance(f.RowType,12); imported.SetValue(f.Receipt(99),0);
+                f.Call(delayed,"Seed",imported);
+                var overlay=(Array)f.Call(delayed,"OverlayRows",imported);
+                Assert(ReferenceEquals(overlay,imported),"unknown store may not overlay an authenticated live/owner list");
+                f.Call(delayed,"Depart");
+                // The second join reaches publication while the existing primary is still busy.
+                // A genuine native print is retained; departure warns by throwing if it is still unsaved.
+                ExpectFailure(()=>f.Call(delayed,"SaveSeed"));
+                ExpectFailure(()=>f.Call(delayed,"Printed",f.Receipt(22),false));
+                ExpectFailure(()=>f.Call(delayed,"Depart"));
+            }
+            f.Call(delayed,"SaveSeed"); f.Call(delayed,"Depart"); // same-profile in-place recovery
+            var rows=f.ColdRows(f.Open());
+            Assert(f.Day(rows,0)==22 && f.Day(rows,1)==11 && rows.GetValue(2)==null,
+                "neither abandoned seed nor duplicate print may escape to the recovered file");
+        });
+        Test("Printed receipts: hosted slot export recovers rows after transient interruption and preserves source if still unavailable", () =>
+            WithVanillaSaveTypes((asm, save) =>
+        {
+            string sub = Path.Combine(root, Guid.NewGuid().ToString("N").Substring(0,8));
+            var receipt = new ReceiptFixture(asm, sub);
+            using var hosted = new HostedSlotFixture(asm, save, Path.Combine(sub, "hosted"));
+            var book = receipt.Open();
+            receipt.Call(book, "Printed", receipt.Receipt(10), false);
+            receipt.Call(book, "Printed", receipt.Receipt(20), false);
+            string path = Directory.GetFiles(sub, "*.dat", SearchOption.AllDirectories)
+                .Single(x => x.Contains("SailwindCoop-Receipts"));
+            byte[] goodPrimary = File.ReadAllBytes(path);
+            Array Rows(int day)
+            {
+                var rows = Array.CreateInstance(receipt.RowType, 12);
+                rows.SetValue(receipt.Receipt(day), 0);
+                return rows;
+            }
+            // Native slot initially knows only its old pre-host receipt. The deferred
+            // cold load has a stale (but nonempty) owner's journal view of another day.
+            var source = hosted.ReadSlot();
+            save.GetField("tradeReceipts").SetValue(source, Rows(1));
+            byte[] sourceBytes;
+            using (var stream = new MemoryStream())
+            {
+                new System.Runtime.Serialization.Formatters.Binary.BinaryFormatter().Serialize(stream, source);
+                sourceBytes = stream.ToArray();
+            }
+            var overlayType = asm.GetType("SailwindCoop.Sync.LiveSceneExportOverlay", true);
+            var exporter = asm.GetType("SailwindCoop.Sync.WorldPackExporter", true);
+            var session = asm.GetType("SailwindCoop.Runtime.DedicatedClientSession", true);
+            var capture = session.GetMethod("CaptureScopedTradeReceiptRowsForSave", AnyMember);
+            Array Export(object deferred, Array live)
+            {
+                // In the old product CapturePersonal simply uses GetData. The new
+                // scoped capture uses the same helper as the real final export.
+                var rows = capture == null ? live : (Array)capture.Invoke(null, new object[] { deferred, live });
+                var overlay = Activator.CreateInstance(overlayType);
+                overlayType.GetField("TradeReceipts").SetValue(overlay, rows);
+                byte[] built = (byte[])exporter.GetMethod("BuildHostedSave", AnyMember)
+                    .Invoke(null, new[] { hosted.View(), hosted.Owner, null, sourceBytes, overlay });
+                object container = exporter.GetMethod("ReadTrustedLocalSave", AnyMember).Invoke(null, new object[] { built });
+                return (Array)save.GetField("tradeReceipts").GetValue(container);
+            }
+            object delayed;
+            Array native;
+            using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                delayed = receipt.Open();
+                native = receipt.ColdRows(delayed, Rows(7));
+                ExpectFailure(() => receipt.Call(delayed, "SaveSeed")); // publication retry still blocked
+            }
+            // The transient lock cleared, but no receipt window or native print was opened.
+            Array exported = Export(delayed, native); // exact hosted save exporter, before Depart
+            receipt.Call(delayed, "Depart");
+            Assert(receipt.Day(receipt.Rows(delayed), 0) == 20, "the newer scoped rows really exist");
+            Assert(receipt.Day(exported, 0) == 20 && receipt.Day(exported, 1) == 10,
+                "Save and stop lost the latest durable receipt rows before slot publication");
+
+            // A permanently unavailable cosmetic book cannot block the stop or overwrite
+            // the already reviewed source with an unverified stale list.
+            using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                var unresolved = receipt.Open();
+                var unavailable = Export(unresolved, receipt.ColdRows(unresolved, Rows(7)));
+                Assert(receipt.Day(unavailable, 0) == 1, "unresolved receipt scope must preserve the prior native slot");
+            }
+            Assert(File.ReadAllBytes(path).SequenceEqual(goodPrimary), "export must not rewrite healthy receipt data");
+
+            // A real native print may be queued while the read was deferred. The
+            // final export resolves the base, prepends it once, and publishes both.
+            object queued;
+            using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                queued = receipt.Open();
+                ExpectFailure(() => receipt.Call(queued, "Printed", receipt.Receipt(30), false));
+            }
+            var withQueued = Export(queued, Rows(30));
+            receipt.Call(queued, "Depart");
+            Assert(receipt.Day(withQueued, 0) == 30 && receipt.Day(withQueued, 1) == 20 &&
+                receipt.Day(withQueued, 2) == 10 && withQueued.GetValue(3) == null,
+                "queued native print must reach the slot once, in newest-first order");
+            var persisted = receipt.Rows(receipt.Open());
+            Assert(receipt.Day(persisted, 0) == 30 && receipt.Day(persisted, 1) == 20 && persisted.GetValue(3) == null,
+                "final capture and departure must not double-print");
+            // The real slot Stage calls CaptureFromLiveSceneCore, and the final-only
+            // capture branch uses the published/session-bound adapter tested above.
+            using var cecil = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var merger = cecil.MainModule.GetType("SailwindCoop.Sync.LiveSceneSaveMerger");
+            var core = merger.Methods.Single(m => m.Name == "CaptureFromLiveSceneCore");
+            var instruction = core.Body.Instructions.Single(i => i.Operand is MethodReference mr && mr.Name == "CapturePersonal");
+            Assert(instruction.Previous.OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I4_1,
+                "final slot export must explicitly request the scoped recovery cut");
+            Assert(merger.Methods.Concat(merger.NestedTypes.SelectMany(t => t.Methods)).Any(m => m.HasBody &&
+                m.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "CaptureTradeReceiptRowsForSave")),
+                "native live capture must use the scoped book rather than a stale UI");
+            var client = cecil.MainModule.GetType("SailwindCoop.Runtime.DedicatedClientSession");
+            var scopeGate = client.Methods.Single(m => m.Name == "CaptureTradeReceiptRowsForSave");
+            Assert(scopeGate.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "CurrentReceiptBook") &&
+                scopeGate.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "_confirmedReceiptTicket"),
+                "owner export must respect the current auth scope and confirmed ticket");
+        }));
         Case("wider modded owner source and live list retain every slot after twelve", f =>
         {
             var book=f.Open(); var wide=Array.CreateInstance(f.RowType,14);

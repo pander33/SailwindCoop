@@ -111,7 +111,7 @@ namespace SailwindCoop.Sync
             return overlay.ToPersonalSave();
         }
 
-        private static void CapturePersonal(LiveSceneExportOverlay overlay)
+        private static void CapturePersonal(LiveSceneExportOverlay overlay, bool finalSlotExport = false)
         {
             TrySafe(() =>
             {
@@ -120,8 +120,10 @@ namespace SailwindCoop.Sync
             });
             TrySafe(() =>
             {
-                if (TradeReceiptsUI.instance != null)
-                    overlay.TradeReceipts = TradeReceiptsUI.instance.GetData();
+                var rows = TradeReceiptsUI.instance != null ? TradeReceiptsUI.instance.GetData() : null;
+                var session = finalSlotExport ? Runtime.CoopBehaviour.Instance?.Dedicated : null;
+                // Do not coalesce an unavailable scoped result back to a live, possibly stale list.
+                overlay.TradeReceipts = session != null ? session.CaptureTradeReceiptRowsForSave(rows) : rows;
             });
             TrySafe(() =>
             {
@@ -173,7 +175,7 @@ namespace SailwindCoop.Sync
                 return null;
 
             var overlay = new LiveSceneExportOverlay();
-            CapturePersonal(overlay);
+            CapturePersonal(overlay, finalSlotExport: true);
 
             TrySafe(() =>
             {
