@@ -23,7 +23,7 @@ namespace SailwindCoop.Runtime
         private ShipItemCrate _pledge;
         private bool _modifierReleased;
         internal static bool PayoffModifier => Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
-        private bool _buy, _economyOverhaul;
+        private bool _buy, _economyOverhaul, _betterTradeBook;
         private int _quantity = 1;
         private int _shownCost;
         private float _expires;
@@ -96,7 +96,7 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        internal void Select(EconomyUI ui, bool buy, bool economyOverhaul = false, bool borrow = false, int quantity = 1)
+        internal void Select(EconomyUI ui, bool buy, bool economyOverhaul = false, bool borrow = false, int quantity = 1, bool betterTradeBook = false)
         {
             if (!CanTradeNow() || !EnsureIntent())
             {
@@ -109,7 +109,11 @@ namespace SailwindCoop.Runtime
                 return;
             }
             int requestedQuantity = quantity > 0 ? quantity : 1;
-            if (!ReadSelection(ui, buy, economyOverhaul, requestedQuantity, out var input, out int price, out string error))
+            if (buy && requestedQuantity > 1 && (economyOverhaul || betterTradeBook))
+            {
+                ClearQuote(); AuthoritativeCargoTradePatches.Notify(CargoTxWire.BulkPlacementRefusal); return;
+            }
+            if (!ReadSelection(ui, buy, economyOverhaul, betterTradeBook, requestedQuantity, out var input, out int price, out string error))
             {
                 ClearQuote();
                 AuthoritativeCargoTradePatches.Notify(error);
@@ -119,7 +123,7 @@ namespace SailwindCoop.Runtime
             if (_input?.IsStandalonePayoff == true) ClearQuote();
             input.Borrow = borrow;
             float now = Time.unscaledTime;
-            if (now < _expires && _ui == ui && _selectedGood == ui.currentSelectedGood && _buy == buy && _economyOverhaul == economyOverhaul && SameSelection(input, _input))
+            if (now < _expires && _ui == ui && _selectedGood == ui.currentSelectedGood && _buy == buy && _economyOverhaul == economyOverhaul && _betterTradeBook == betterTradeBook && SameSelection(input, _input))
             {
                 if (_quote != null) Commit();
                 return;
@@ -131,6 +135,7 @@ namespace SailwindCoop.Runtime
             _ui = ui;
             _buy = buy;
             _economyOverhaul = economyOverhaul;
+            _betterTradeBook = betterTradeBook;
             _quantity = requestedQuantity;
             _shownCost = price;
             _expires = now + 8f;
@@ -165,10 +170,25 @@ namespace SailwindCoop.Runtime
             _pledge != null && _pledge.GetComponent<SaveablePrefab>()?.instanceId == (int)_input.PayoffItemId &&
             FinancedCargoSync.Instance?.Blocks(_pledge) == true;
 
-        private bool ReadSelection(EconomyUI ui, bool buy, bool eo, int quantity, out CargoTradeQuoteRequestMsg request,
-            out int price, out string error) => eo ? EconomyOverhaulCompat.ReadCargoPilotSelection(ui, buy, out request, out price, out error, quantity) :
-                AuthoritativeCargoTradePatches.TryRead(ui, buy, out request, out price, out error,
-                    liveWarehouse: _session.SupportsVanillaWarehouseCheckout);
+        private bool ReadSelection(EconomyUI ui, bool buy, bool eo, bool betterTradeBook, int quantity,
+            out CargoTradeQuoteRequestMsg request, out int price, out string error)
+        {
+            if (eo) return EconomyOverhaulCompat.ReadCargoPilotSelection(ui, buy, out request, out price, out error, quantity);
+            if (betterTradeBook)
+            {
+                request = null; price = 0; error = "Select the local warehouse for server trading.";
+                // A closed/destroyed third-party book can disappear between the quote
+                // request and reply. It must not confirm or throw on the network callback.
+                try
+                {
+                    if (ui == null || BetterTradeBookCompat.Book == null ||
+                        !AuthoritativeModTradeBook.CanQuoteWarehouse(buy, BetterTradeBookCompat.Book.IsCartSelected(ui), quantity)) return false;
+                }
+                catch (Exception ex) { Plugin.Logger?.LogWarning("[Cargo trade] Could not read the delivery mode: " + ex.Message); return false; }
+            }
+            return AuthoritativeCargoTradePatches.TryRead(ui, buy, out request, out price, out error,
+                readDisplayedPrice: !betterTradeBook, quantity: quantity, liveWarehouse: _session.SupportsVanillaWarehouseCheckout);
+        }
 
         private static bool SameSelection(CargoTradeQuoteRequestMsg a, CargoTradeQuoteRequestMsg b) =>
             b != null && a.PortId == b.PortId && a.Currency == b.Currency && a.Borrow == b.Borrow &&
@@ -201,7 +221,7 @@ namespace SailwindCoop.Runtime
                 return;
             }
             // No background confirmations after closing the book or changing selection.
-            if (!CanTradeNow() || !ReadSelection(_ui, _buy, _economyOverhaul, _quantity, out var current, out var price, out _))
+            if (!CanTradeNow() || !ReadSelection(_ui, _buy, _economyOverhaul, _betterTradeBook, _quantity, out var current, out var price, out _))
             {
                 ClearQuote();
                 return;
@@ -218,7 +238,7 @@ namespace SailwindCoop.Runtime
             _expires = Time.unscaledTime + 8f;
             // EO's visible book price and its internal trade batch can differ;
             // require explicit acknowledgement of the exact pilot server amount.
-            if (!_economyOverhaul && msg.NetCost == _shownCost && msg.NetCost == price) Commit();
+            if (!_economyOverhaul && !_betterTradeBook && msg.NetCost == _shownCost && msg.NetCost == price) Commit();
             else AuthoritativeCargoTradePatches.Notify(
                 (msg.NetCost >= 0 ? "Pay " : "Receive ") + Math.Abs((long)msg.NetCost) +
                 (_session.SupportsVanillaWarehouseCheckout ? " in the selected currency. " : " local coins. ") +
@@ -399,7 +419,7 @@ namespace SailwindCoop.Runtime
                 _expires > Time.unscaledTime && _quote.PortRevision >= _book.Revision;
             void UpdateButton(EconomyUIButton button, bool buying)
             {
-                bool active = allowed && (!buying || row.CurrentPrice != MarketGoodsDto.UnavailablePrice);
+                bool active = allowed && (!buying || (quantity == 1 && row.CurrentPrice != MarketGoodsDto.UnavailablePrice));
                 string label = buying ? "Buy" : "Sell";
                 if (quantity > 1) label += " " + quantity;
                 // MarketSnapshot only carries float buy prices. Never use a rounded
@@ -409,7 +429,7 @@ namespace SailwindCoop.Runtime
                 else if (buying && quantity == 1 && row.CurrentPrice < 16777216f) label += " (" + (int)row.CurrentPrice + ")";
                 else label += " (quote)";
                 button.unclickable = !active;
-                button.description = detail;
+                button.description = buying && quantity > 1 ? CargoTxWire.BulkPlacementRefusal : detail;
                 button.SetButtonText(label);
                 if (materials != null && materials.Length >= 2) button.SetButtonMaterial(materials[active ? 0 : 1]);
             }
@@ -421,7 +441,7 @@ namespace SailwindCoop.Runtime
             if (loan != null)
             {
                 loan.unclickable = !lend;
-                loan.description = !lend ? "Loan unavailable." : confirmLoan ? _quote.Detail : "Request a cargo credit quote.";
+                loan.description = quantity > 1 ? CargoTxWire.BulkPlacementRefusal : !lend ? "Loan unavailable." : confirmLoan ? _quote.Detail : "Request a cargo credit quote.";
             }
             if (loanText != null)
                 loanText.text = !lend ? "Loan unavailable" : confirmLoan ? "Confirm (" + _quote.NetCost + ")" : "Loan (quote)";
@@ -453,7 +473,7 @@ namespace SailwindCoop.Runtime
             _ui = null;
             _pledge = null;
             _modifierReleased = false;
-            _buy = _economyOverhaul = false;
+            _buy = _economyOverhaul = _betterTradeBook = false;
             _expires = 0f;
         }
 

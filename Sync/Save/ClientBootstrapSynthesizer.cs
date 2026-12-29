@@ -1511,7 +1511,11 @@ namespace SailwindCoop.Sync
             bool hostedOwner = false,
             ClimateStateMsg climate = null, WorldDatabase managedSave = null)
         {
-            if (managedSave != null) OwnerExportView.RequireSoloExportable(managedSave);
+            if (managedSave != null)
+            {
+                OwnerExportView.RequireSoloExportable(managedSave);
+                EconomyEngine.RequireNativeCreditExportable(managedSave, bootstrap?.Player?.PlayerId ?? Guid.Empty, projected: true);
+            }
             JoinBootstrapData filtered = bootstrap != null ? FilterBootstrapWithoutDynamicClones(bootstrap) : null;
             SaveContainer container = DeserializeOrCreateTemplate(templateBytes);
             // The synthesized savedPrefabs are rebuilt from the checkpoint. Keep the

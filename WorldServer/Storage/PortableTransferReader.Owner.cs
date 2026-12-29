@@ -46,6 +46,7 @@ namespace SailwindCoop.WorldServer
             Require((RequiredFeatures & DurableWorldFeatures.PlayerHomeDeedsV1) == 0, PlayerHomeDeeds.PortableRefusal);
             Require((RequiredFeatures & DurableWorldFeatures.SwapLureV1) == 0,
                 "Portable JSON cannot preserve the atomic lure slot and receipt history; use a full WorldPack.");
+            Require((RequiredFeatures & DurableWorldFeatures.CargoBatchCreditV1) == 0, EconomyEngine.BatchCreditTransferRefusal);
             Require((RequiredFeatures & DurableWorldFeatures.SealCrateV1) == 0, "Portable JSON cannot preserve atomic seal receipts; use a full WorldPack.");
             Require((RequiredFeatures & DurableWorldFeatures.AdminWorkbenchV1) == 0,
                 "Portable JSON cannot preserve admin workbench receipts and provenance; use a full WorldPack.");

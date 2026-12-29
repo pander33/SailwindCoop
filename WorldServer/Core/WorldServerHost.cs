@@ -538,6 +538,7 @@ namespace SailwindCoop.WorldServer
                 Economy.FenceModOperations = Checkpoints.FenceModWorldOperations;
                 Economy.FencePlayerHomeDeeds = db => Checkpoints.FenceOptionalFeature(db, PlayerHomeDeeds.Features);
                 Economy.FenceDiceMatches = Checkpoints.FenceDiceMatches;
+                Economy.FenceBulkCargoCredit = db => Checkpoints.FenceOptionalFeature(db, DurableWorldFeatures.CargoBatchCreditV1);
                 Economy.FenceAdminWallet = db => Checkpoints.FenceOptionalFeature(db, DurableWorldFeatures.AdminWalletV1);
                 Economy.DiceLog = EmitLog;
                 ModRouter = new ModApiRouter(_transport, PluginHost)

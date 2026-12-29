@@ -7,6 +7,41 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class EconomyEngine
     {
+        internal const byte CreditBatchFactsVersion = 6;
+        internal const string BatchCreditTransferRefusal = "Portable JSON cannot preserve bulk cargo credit and its collateral; use a full WorldPack.";
+        internal Action<WorldDatabase> FenceBulkCargoCredit;
+        private bool CanPrepareBulkCargoCredit => _db.IsDurableCommandWorld &&
+            (_db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) == 0 && _wal?.CanWriteDurableCommands == true &&
+            (_wal.CanWriteDurableFeature(DurableWorldFeatures.CargoBatchCreditV1) || FenceBulkCargoCredit != null);
+
+        private bool TryFenceBulkCargoCredit()
+        {
+            if (!CanPrepareBulkCargoCredit) return false;
+            if (!_wal.CanWriteDurableFeature(DurableWorldFeatures.CargoBatchCreditV1))
+            {
+                try { FenceBulkCargoCredit(_db); }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException || ex is InvalidOperationException)
+                { return false; }
+            }
+            return _wal.CanWriteDurableFeature(DurableWorldFeatures.CargoBatchCreditV1);
+        }
+
+        private readonly struct CreditUnit
+        {
+            internal readonly int Principal, Interest;
+            internal CreditUnit(int principal, int interest) { Principal = principal; Interest = interest; }
+            internal bool Valid => Principal > 0 && Interest >= 0 && (long)Principal + Interest <= int.MaxValue;
+        }
+
+        private static bool SameCreditTerms(CargoPlan a, CargoPlan b)
+        {
+            if (a.NewPrincipal != b.NewPrincipal || a.NewInterest != b.NewInterest || a.Repaid != b.Repaid ||
+                (a.CreditRows?.Count ?? 0) != (b.CreditRows?.Count ?? 0)) return false;
+            for (int i = 0; i < (a.CreditRows?.Count ?? 0); i++)
+                if (a.CreditRows[i].Principal != b.CreditRows[i].Principal || a.CreditRows[i].Interest != b.CreditRows[i].Interest) return false;
+            return true;
+        }
+
         private const byte CreditCheckoutFactsVersion = 3, CreditPayoffFactsVersion = 4;
         private const string CreditLedgerKey = "cargo.v1.credit";
         // Same ceiling as the registered price-grid entities.
@@ -32,6 +67,13 @@ namespace SailwindCoop.WorldServer
                 return _creditCache ?? (_creditCache = new SortedDictionary<uint, CargoCreditDebt>());
             }
             if (ReferenceEquals(bytes, _creditCacheBlob) && _creditCache != null) return _creditCache;
+            var ledger = DecodeCreditLedger(bytes);
+            _creditCacheBlob = bytes;
+            return _creditCache = ledger;
+        }
+
+        private static SortedDictionary<uint, CargoCreditDebt> DecodeCreditLedger(byte[] bytes)
+        {
             var result = new SortedDictionary<uint, CargoCreditDebt>();
             if (bytes == null || bytes.Length % CreditRowBytes != 0 || bytes.Length / CreditRowBytes > PriceGridCargoLimit)
                 throw new InvalidDataException("Invalid authoritative cargo credit ledger.");
@@ -47,8 +89,18 @@ namespace SailwindCoop.WorldServer
                     throw new InvalidDataException("Invalid authoritative cargo credit row.");
                 result.Add(debt.ItemId, debt);
             }
-            _creditCacheBlob = bytes;
-            return _creditCache = result;
+            return result;
+        }
+
+        // Native Solo contains no authoritative debt ledger. A guest's unrelated loan may remain in
+        // the retained hosted world, but no owner's debt or projected collateral may be exported free.
+        internal static void RequireNativeCreditExportable(WorldDatabase snapshot, Guid owner, bool projected)
+        {
+            if (!snapshot.Sidecars.TryGetValue(CreditLedgerKey, out byte[] bytes)) return;
+            foreach (var debt in DecodeCreditLedger(bytes).Values)
+                if (owner == Guid.Empty || owner == debt.Owner || (projected && snapshot.Items.TryGetValue(debt.ItemId, out var item) &&
+                    item?.Placement != ItemPlacementKind.Tombstone))
+                    throw new InvalidDataException("Repay outstanding cargo credit before exporting its borrower or collateral to Solo. Keep the complete hosted world.");
         }
 
         private static byte[] EncodeCreditLedger(SortedDictionary<uint, CargoCreditDebt> rows) =>
@@ -146,6 +198,9 @@ namespace SailwindCoop.WorldServer
                 else available -= existing.Principal / lenderRate; // preserve the pinned Format 1 calculation
             }
             if (catalog.Credit.Native) available = Math.Max(0d, available - reserved);
+            // EO subtracts each preceding unit's reservation sequentially from the
+            // same binary64 balance; summing first and dividing once changes boundary cases.
+            if (plan.Grants != null) foreach (var granted in plan.Grants) available -= granted.Principal / lenderRate;
             int principal = (int)Math.Min(price, Math.Max(0.0, Math.Floor(available * lenderRate)));
             long interest = (long)Math.Ceiling(principal * profile.Interest - 1e-8);
             if (principal <= 0 || interest < 0 || principal + interest > int.MaxValue)
@@ -153,9 +208,12 @@ namespace SailwindCoop.WorldServer
                 detail = "No verified remaining cargo credit.";
                 return false;
             }
-            plan.NewPrincipal = principal;
-            plan.NewInterest = (int)interest;
-            plan.FinanceDetail = "Borrow " + principal + "; total repayment " + (principal + interest) + " local coins.";
+            if ((long)plan.NewPrincipal + principal > int.MaxValue || (long)plan.NewInterest + interest > int.MaxValue)
+            { detail = "Bulk cargo credit exceeds the supported total."; return false; }
+            (plan.Grants ??= new List<CreditUnit>()).Add(new CreditUnit(principal, (int)interest));
+            plan.NewPrincipal += principal;
+            plan.NewInterest += (int)interest;
+            plan.FinanceDetail = "Borrow " + plan.NewPrincipal + "; total repayment " + ((long)plan.NewPrincipal + plan.NewInterest) + " local coins.";
             return true;
         }
 
@@ -198,7 +256,7 @@ namespace SailwindCoop.WorldServer
         // Replay the exact committed change, not the current provider inputs or
         // reputation. Apply wallet, collateral and receipt in the same WAL operation.
         private byte[] CreditAfterCheckout(Guid actor, Guid treasury, byte currency, int port,
-            IReadOnlyList<ItemRecord> sold, IReadOnlyList<ItemRecord> granted, int principal, int interest, bool creditFacts, uint payoff, int netCost)
+            IReadOnlyList<ItemRecord> sold, IReadOnlyList<ItemRecord> granted, int principal, int interest, bool creditFacts, uint payoff, int netCost, List<CreditUnit> batch)
         {
             var current = ReadCreditLedger();
             var rows = creditFacts ? new SortedDictionary<uint, CargoCreditDebt>(current) : current;
@@ -212,24 +270,41 @@ namespace SailwindCoop.WorldServer
                 rows.Remove(payoff);
                 changed = true;
             }
-            foreach (var item in sold)
+            if (sold.Count > 0 && batch != null && sold.Count != batch.Count)
+                throw new InvalidDataException("Invalid bulk collateral count.");
+            for (int i = 0; i < sold.Count; i++)
             {
-                if (!rows.TryGetValue(item.ItemId, out var loan)) continue;
+                var item = sold[i];
+                var expected = batch == null ? default : batch[i];
+                if (!rows.TryGetValue(item.ItemId, out var loan))
+                {
+                    if (expected.Principal != 0 || expected.Interest != 0)
+                        throw new InvalidDataException("Missing bulk collateral.");
+                    continue;
+                }
                 if (!creditFacts || principal != 0 || loan.Owner != actor || treasury != Guid.Empty ||
-                    loan.Currency != currency || loan.Port != port || sold.Count != 1 || granted.Count != 0)
+                    loan.Currency != currency || loan.Port != port || (sold.Count != 1 && batch == null) || granted.Count != 0 ||
+                    (batch != null && (expected.Principal != loan.Principal || expected.Interest != loan.Interest)))
                     throw new InvalidDataException("Invalid cargo collateral settlement.");
                 rows.Remove(item.ItemId);
                 changed = true;
             }
             if (principal != 0 || interest != 0)
             {
-                if (!creditFacts || treasury != Guid.Empty || currency > 2 || sold.Count != 0 || granted.Count != 1 ||
-                    principal <= 0 || interest < 0 || principal > int.MaxValue - interest || rows.Count >= PriceGridCargoLimit ||
-                    rows.ContainsKey(granted[0].ItemId))
+                if (!creditFacts || treasury != Guid.Empty || currency > 2 || sold.Count != 0 ||
+                    granted.Count != (batch?.Count ?? 1) || granted.Count == 0 || granted.Count > CargoTxWire.NativeLimit ||
+                    rows.Count + granted.Count > PriceGridCargoLimit)
                     throw new InvalidDataException("Invalid cargo credit grant.");
-                uint id = granted[0].ItemId;
-                rows.Add(id, new CargoCreditDebt { ItemId = id, Owner = actor, Currency = currency, Port = port,
-                    Principal = principal, Interest = interest });
+                for (int i = 0; i < granted.Count; i++)
+                {
+                    uint id = granted[i].ItemId;
+                    var unit = batch == null ? new CreditUnit(principal, interest) : batch[i];
+                    if (rows.ContainsKey(id) || !unit.Valid || id == 0 ||
+                        (batch != null && (granted[i].OwnerPlayerId != actor || granted[i].AccessMode != ItemAccessMode.Personal)))
+                        throw new InvalidDataException("Invalid cargo credit grant.");
+                    rows.Add(id, new CargoCreditDebt { ItemId = id, Owner = actor, Currency = currency, Port = port,
+                        Principal = unit.Principal, Interest = unit.Interest });
+                }
                 changed = true;
             }
             if (creditFacts && !changed) throw new InvalidDataException("Cargo credit facts had no loan change.");

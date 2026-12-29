@@ -79,10 +79,21 @@ namespace SailwindCoop.Server
             string full = ResolveOutput(source, destination);
             if (requestedOwner != Guid.Empty && config?.ImportOwnerPlayerId != requestedOwner)
                 throw new InvalidDataException("The selected player must match the configured ImportOwnerPlayerId.");
-            var snapshot = PortableWorldTransfer.ReadSnapshot(source, config);
+            var snapshot = ReadSource();
+            PortableWorldTransfer.Snapshot ReadSource()
+            {
+                // The physical fence can lead the checkpoint after the first batch. Hold the same
+                // stopped-world lease for this check and snapshot; full WorldPack uses its own path.
+                using var stopped = CheckpointWriter.OpenExistingStoppedWorld(source);
+                if (stopped.HasDurableCommandLayout && (DurableWorldLayout.Decode(CheckpointWriter.ReadVerifiedDurableCommandMarker(source)) &
+                        DurableWorldFeatures.CargoBatchCreditV1) != 0)
+                    throw new InvalidDataException(EconomyEngine.BatchCreditTransferRefusal);
+                return PortableWorldTransfer.ReadSnapshotLocked(stopped, config, includeCatalogEvidence: false);
+            }
             var db = snapshot.Database;
             if ((db.RequiredDurableFeatures & DurableWorldFeatures.PlayerHomeDeedsV1) != 0)
                 throw new InvalidDataException(PlayerHomeDeeds.PortableRefusal);
+            EconomyEngine.RequireNativeCreditExportable(db, Guid.Empty, projected: false); // A legacy single loan has no CB1 marker either.
             if ((db.RequiredDurableFeatures & DurableWorldFeatures.SwapLureV1) != 0)
                 throw new InvalidDataException("Portable JSON cannot preserve the atomic lure slot and receipt history; use a full WorldPack.");
             if ((db.RequiredDurableFeatures & DurableWorldFeatures.SealCrateV1) != 0)

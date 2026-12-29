@@ -78,13 +78,8 @@ namespace SailwindCoop.Sync
                     }
                 }
                 else if (!RequiresAuthoritativeCargo) return AllowFallbackTrade(ui);
-                bool eo = EconomyOverhaulCompat.Present;
-                if (eo && coop.Dedicated?.SupportsCargoPriceGrid != true)
-                {
-                    Notify("This server's cargo trading requires the vanilla economy.");
-                    return false;
-                }
-                coop.Dedicated.CargoTrade.Select(ui, buy, eo);
+                if (SelectModBook(ui, buy)) return false;
+                coop.Dedicated.CargoTrade.Select(ui, buy);
                 return false;
             }
             catch (Exception e)
@@ -93,6 +88,32 @@ namespace SailwindCoop.Sync
                 Notify("This cargo selection is not available for server trading.");
                 return false;
             }
+        }
+
+        // Handles both our Priority.First vanilla hook and direct third-party
+        // BulkTrade.Execute calls. Neither may run the native mutation afterwards.
+        internal static bool SelectModBook(EconomyUI ui, bool buy, int? explicitQuantity = null)
+        {
+            bool eo = EconomyOverhaulCompat.Present;
+            if (!eo && !BetterTradeBookCompat.Present) return false;
+            var session = CoopBehaviour.Instance?.Dedicated;
+            var book = eo ? EconomyOverhaulCompat.Book : BetterTradeBookCompat.Book;
+            if (book == null || (!eo && !BetterTradeBookCompat.Ready) || ui == null || !ui.uiActive ||
+                session?.SupportsAuthoritativeCargoTrade != true || (eo && !session.SupportsCargoPriceGrid))
+            {
+                Notify("This server does not have a matching cargo market for this trade book.");
+                return true;
+            }
+            int quantity = explicitQuantity ?? book.Quantity(ui, buy);
+            if (buy && quantity > 1) { Notify(CargoTxWire.BulkPlacementRefusal); return true; }
+            if (!AuthoritativeModTradeBook.CanQuoteWarehouse(buy, book.IsCartSelected(ui), quantity) ||
+                (eo && quantity != 1 && !session.SupportsNativeCargoQuotes))
+            {
+                Notify("Select a supported order size and the local warehouse for server trading.");
+                return true;
+            }
+            session.CargoTrade.Select(ui, buy, economyOverhaul: eo, quantity: quantity, betterTradeBook: !eo);
+            return true;
         }
 
         private static bool AllowFallbackTrade(EconomyUI ui)

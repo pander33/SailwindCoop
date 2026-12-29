@@ -36,6 +36,7 @@ namespace SailwindCoop.WorldServer
         AdminPlayerVesselMoveV1 = 4194304,
         AdminWalletV1 = 8388608,
         GalleyPotV1 = 1u << 24,
+        CargoBatchCreditV1 = 1u << 26,
         PlayerHomeDeedsV1 = 1u << 27,
     }
 
@@ -90,12 +91,13 @@ namespace SailwindCoop.WorldServer
             new FeatureStamp(DurableWorldFeatures.AdminPlayerVesselMoveV1, "APVM1\n"),
             new FeatureStamp(DurableWorldFeatures.AdminWalletV1, "AWL1\n"),
             new FeatureStamp(DurableWorldFeatures.GalleyPotV1, "GAL1\n"),
+            new FeatureStamp(DurableWorldFeatures.CargoBatchCreditV1, "CB1\n"),
             new FeatureStamp(DurableWorldFeatures.PlayerHomeDeedsV1, "PHD1\n"),
         };
 
         // Features that may first be elected on an already playable world, in any order. The disk downgrade
         // fence may lead an older checkpoint by any of them, but never trail a checkpoint.
-        internal const DurableWorldFeatures Promotable = DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.DiceMatchesV1 | DurableWorldFeatures.SwapLureV1 | DurableWorldFeatures.SealCrateV1 | DurableWorldFeatures.AdminWorkbenchV1 | DurableWorldFeatures.AdminQuarantineV1 | DurableWorldFeatures.AdminPlayerVesselMoveV1 | DurableWorldFeatures.AdminWalletV1 | DurableWorldFeatures.GalleyPotV1 | DurableWorldFeatures.PlayerHomeDeedsV1;
+        internal const DurableWorldFeatures Promotable = DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.DiceMatchesV1 | DurableWorldFeatures.SwapLureV1 | DurableWorldFeatures.SealCrateV1 | DurableWorldFeatures.AdminWorkbenchV1 | DurableWorldFeatures.AdminQuarantineV1 | DurableWorldFeatures.AdminPlayerVesselMoveV1 | DurableWorldFeatures.AdminWalletV1 | DurableWorldFeatures.GalleyPotV1 | DurableWorldFeatures.CargoBatchCreditV1 | DurableWorldFeatures.PlayerHomeDeedsV1;
 
         internal static bool MarkerCovers(DurableWorldFeatures marker, DurableWorldFeatures checkpoint) =>
             (marker & checkpoint) == checkpoint && (marker & ~checkpoint & ~Promotable) == 0;
@@ -134,6 +136,8 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("Incomplete required durable world feature.");
             if ((features & DurableWorldFeatures.NativeConsumptionV1) != 0 && (features & DurableWorldFeatures.RescueV1) != 0)
                 throw new InvalidDataException("Native consumption and staged Native Rescue cannot share a character stream.");
+            if ((features & DurableWorldFeatures.CargoBatchCreditV1) != 0 && (features & DurableWorldFeatures.AtomicIntentV1) != 0)
+                throw new InvalidDataException("Bulk cargo credit and the experimental intent layout cannot share a writer.");
             var stamp = new StringBuilder(Baseline);
             foreach (var marker in Markers)
             {

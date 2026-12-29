@@ -477,14 +477,15 @@ namespace SailwindCoop.Sync
                         (count == 1 || (coop.Dedicated.SupportsNativeCargoQuotes && count > 0 && count <= CargoTxWire.NativeLimit)))
                     {
                         int pilotAction = Convert.ToInt32(action);
-                        bool borrow = pilotAction == TradeLoan && count == 1 && SessionGateway.AtomicCargoCredit;
+                        bool borrow = pilotAction == TradeLoan && SessionGateway.AtomicCargoCredit &&
+                            (count == 1 || coop.Dedicated.SupportsNativeCargoQuotes);
                         if (pilotAction == 0 || pilotAction == TradeSell || borrow)
                         {
                             coop.Dedicated.CargoTrade.Select(ui, buy: pilotAction != TradeSell, economyOverhaul: true, borrow: borrow, quantity: count);
                             return false;
                         }
                     }
-                    Notify("Economy Overhaul bulk trades, carts and loans are not supported by this server's cargo market.");
+                    Notify("This order is not supported by the selected server cargo profile.");
                     return false;
                 }
                 if (!AllowLiveMarketTrade(__args?.Length > 0 ? __args[0] as EconomyUI : null)) return false;

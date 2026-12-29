@@ -1,8 +1,8 @@
 # Economy Overhaul: atomic warehouse cargo credit
 
-Experimental and off by default. This is a separate extension of the [Dedicated cargo price grid](ECONOMY-OVERHAUL-PRICE-GRID-PILOT.md), not a migration or replacement for [delegated owner-bound collateral](ECONOMY-OVERHAUL-CARGO-LOANS.md).
+Experimental provider. Standard Open World startup keeps the protected cargo-market pilot off; this is not an ordinary server configuration recipe. This is a separate extension of the [Dedicated cargo price grid](ECONOMY-OVERHAUL-PRICE-GRID-PILOT.md), not a migration or replacement for [delegated owner-bound collateral](ECONOMY-OVERHAUL-CARGO-LOANS.md).
 
-An opted-in server can issue a single cargo on credit from one lender port, alongside ordinary grid purchases and sales. It commits the down payment, stock decrement, cargo grant, debt and confirmation receipt in one journal entry. The borrower alone can settle by selling that crate back to the same local-currency warehouse. The server computes the quoted payout or shortfall from the approved grid and loan terms. Confirming a prior receipt after a disconnect or journal replay cannot debit twice.
+The original Format 1 profile can issue a single cargo on credit from one lender port, alongside ordinary grid purchases and sales. It commits the down payment, stock decrement, cargo grant, debt and confirmation receipt in one journal entry. The borrower alone can settle by selling that crate back to the same local-currency warehouse. The server computes the quoted payout or shortfall from the approved grid and loan terms. Confirming a prior receipt after a disconnect or journal replay cannot debit twice.
 
 ## Operator-owned terms
 
@@ -14,6 +14,12 @@ Add a top-level `CargoCredit` object to the catalog before the world is pinned:
 - `Ports`: a list with one record containing `PortId`, inclusive `MinimumReputation` and `MaximumReputation` (server player reputation points), `CreditUnits` of credit before other obligations at that level, and the fractional `Interest`
 
 Every player needs the credit-capable SailwindCoop adapter, the pinned EO 1.2.4 DLL/settings, and verified cargo condition. Keep `OwnerBoundFinancedCargo` disabled. Do not enable this on any production or imported campaign.
+
+## Native Format 2: one order, separate collateral
+
+The accounting service in a disposable **durable command world** pinned to Sailwind 1.0.2 / EO 1.2.4 NativeQuotesV2 + CargoCredit Format 2 supports 1–20 units of the same good. **Only one crate may be bought or financed through the upgraded book**: larger purchases still require a physical [warehouse placement witness](ECONOMY-OVERHAUL-PRICE-GRID-PILOT.md#placement-gate-for-purchases). Multi-crate grant/loan tests call the underlying accounting service directly; they do not enable this action on a live server. The server prices each unit at its own stock step, subtracts its exact lender reservation before the next unit, rounds interest per crate and returns one aggregate down-payment quote. Confirming grants all crates or none. Each crate keeps its own loan. The borrower can repay one without releasing another, or sell several eligible crates of the same good at the original warehouse in one transaction. Each pledged crate clears its own original principal and interest; an ordinary crate in the same sale has no debt. A stale or inaccessible crate cancels the entire order. A client on an older server may receive a refusal for a batch. No 1.3.3 pricing or lending profile is implied by a matching trade-book method signature.
+
+A single loan still writes the prior facts format. The first successful **bulk** loan or multi-crate collateral settlement uses a physical `CB1` world marker (feature bit 26) before cargo checkout WAL v6; it stores one identified pair of principal/interest amounts per item (zero for an ordinary item sold alongside collateral). Nothing in the normal world path promotes this feature. Back up the entire stopped pilot world before its first bulk loan: older servers refuse the promoted world rather than ignoring some of its debt. A failed or uncertain fence never permits an unfenced checkout. Partial portable JSON (`--export-transfer`, either mode) and its reader reject this feature: a partial projection has no per-crate loan ledger. Native Solo publication also refuses to export a borrower or collateral with outstanding authoritative debt, including legacy single loans. A guest-only debt whose crate stays in the hosted world does not block the owner; after repayment the owner can publish again. A full stopped-world copy retains its physical marker, pinned cargo catalog, sidecar ledger and journal.
 
 ## Repay without selling (native Format 2 only)
 
@@ -28,7 +34,7 @@ Damage and missing sale-price evidence do not change the recorded repayment amou
 
 ## Where it stops
 
-- The verified path is one pristine crate and personal coins only. No ordinary wallet fallback, shared treasury, converted prices, cart delivery, office credit, or loan migration.
+- Use eligible pristine cargo for warehouse sales and the borrower's personal coins. No ordinary wallet fallback, shared treasury, converted prices, cart delivery, office credit, or loan migration.
 - A sale cannot overdraw the borrower or change reputation; credit is limited to the approved reputation band. The pilot covers immediate same-port loans; it does not simulate EO clocks, credit pauses, insolvency, rentals or defaults.
 - The server's collateral projection prevents using or unsealing the financed crate before settlement. Damage or missing collateral is not treated as repayment. The separate Format 2 action above supports damaged crates that are still present, not lost cargo. Do not use any server administration route to remove the item and clear the debt.
 - The suite covers actual headless joins, quotes, confirmations, replay after forced crash, second-player isolation and replicated collateral. It uses synthetic observations. Before any real use, capture independently verified values and validate the client buttons, layout, borrow/sell flow, synchronization and condition in a disposable two-client Unity session.
