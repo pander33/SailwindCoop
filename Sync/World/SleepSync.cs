@@ -458,9 +458,11 @@ namespace SailwindCoop.Sync
 			_presenceAt += dt;
 			_presenceResendAt += dt;
 			bool isLeader = SessionGateway.IsHostOrBubbleLeader();
-			byte mine = LocalPresence();
+			if (!isLeader && _presenceAt < PresencePeriod) return;
+			// Only hazard telemetry can make a leader send before the ordinary presence period.
+			byte telemetryFlags = 0;
 			SleepFastForwardController.FillPresenceTelemetry(
-				isLeader, ref mine, out byte maxRate, out byte sustRate, out byte proxCap, out byte hazards);
+				isLeader, ref telemetryFlags, out byte maxRate, out byte sustRate, out byte proxCap, out byte hazards);
 
 			bool urgentSafetyDrop = isLeader && Time.unscaledTime - _lastUrgentPresenceSentAt >= 0.05f &&
 				((_sentProxCap > 0 && proxCap > 0 && proxCap < _sentProxCap) ||
@@ -470,6 +472,7 @@ namespace SailwindCoop.Sync
 				   (hazards & (SleepPresenceMsg.HazardHeavyStorm | SleepPresenceMsg.HazardMenuOpen)))));
 
 			if (!urgentSafetyDrop && _presenceAt < PresencePeriod) return;
+			byte mine = (byte)(LocalPresence() | telemetryFlags);
 			_presenceAt = 0f;
 			uint telemetryKey = ((uint)maxRate << 24) | ((uint)sustRate << 16) | ((uint)proxCap << 8) | hazards;
 			if (mine != _sentPresence || telemetryKey != _sentTelemetryKey || _presenceResendAt >= PresenceResend)
