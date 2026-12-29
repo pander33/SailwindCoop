@@ -143,8 +143,16 @@ namespace SailwindCoop.Runtime
         private DedicatedClientSession _confirmEndClient;
         private long _confirmEndJoinTicket;
         private ulong _confirmEndSessionId;
+        private sealed class VersionMismatchPrompt
+        {
+            internal string ServerName = "";
+            internal string Reason = "";
+            internal string TargetVersion = "";
+        }
+
         private bool _serversSubPageOpen;
         private int _serversPageIndex;
+        private VersionMismatchPrompt _versionMismatchPrompt;
         private SteamInvitePicker _steamInvites;
         private int _spawnPageIndex;
         private SpawnOptionsMsg _activeSpawnOptions;
@@ -1405,6 +1413,7 @@ namespace SailwindCoop.Runtime
             if (_settings != null && _settings.Open) _settings.ClosePage();
             _place = place;
             _typing = false;
+            _versionMismatchPrompt = null;
             CloseSubPages();
             ClearEndSessionConfirm();
             _window.ClearStatus();
@@ -1446,6 +1455,19 @@ namespace SailwindCoop.Runtime
             if (_hostControlsOpen) { _hostControlsOpen = false; PlayUiSound(UISounds.buttonBack); Refresh(); return; }
 #endif
             if (_typing) { _typing = false; Refresh(); return; }
+            if (_versionMismatchPrompt != null) { _versionMismatchPrompt = null; PlayUiSound(UISounds.buttonBack); Refresh(); return; }
+            if (_window.ViewMode == CoopMenuUI.Mode.Offline && _window.ViewJoinFailure.Length > 0 &&
+                !_window.ViewNeedsPasscode && !_coop.NeedsPasscodePrompt && !_window.ViewConfirmWorldJoin
+#if !THUNDERSTORE
+                && !_window.ViewRestartPending
+#endif
+                )
+            {
+                _coop.DismissJoinFailure();
+                PlayUiSound(UISounds.buttonBack);
+                Refresh();
+                return;
+            }
             if (_serversSubPageOpen) { _serversSubPageOpen = false; _serversPageIndex = 0; PlayUiSound(UISounds.buttonBack); Refresh(); return; }
             if (_window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt) { CancelPasscodeTyped(); Refresh(); return; }
             if (_window.ViewConfirmWorldJoin) { _coop.CancelWorldJoin(); Refresh(); return; }
@@ -1460,6 +1482,7 @@ namespace SailwindCoop.Runtime
         private void ClosePage()
         {
             _passcodeText = "";
+            _versionMismatchPrompt = null;
             if ((_window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt) && !_coop.IsDedicatedActive)
                 _coop.DismissJoinFailure();
             if (!_presentingJoinPage && (_window.ViewConfirmWorldJoin || _coop.HasPendingWorldJoin) && !_reopenTitle &&
@@ -1682,6 +1705,10 @@ namespace SailwindCoop.Runtime
         }
         private void JoinTyped()
         {
+#if !THUNDERSTORE
+            // Return can submit the text field even when the visible Join button is disabled.
+            if (SelfUpdater.IsBusy || SelfUpdater.IsReadyToRestart || _coop.Mods.RestartRequired) return;
+#endif
             _typing = false;
             string submitted = _typedText;
             _window.UniversalJoinField = string.IsNullOrWhiteSpace(submitted) ? "127.0.0.1" : submitted.Trim();
@@ -1793,10 +1820,18 @@ namespace SailwindCoop.Runtime
             CoopMenuUI.Mode mode = _window.ViewMode;
             if (_confirmEndSession && (!HasCurrentEndSessionTarget() || (mode != CoopMenuUI.Mode.Hosting && mode != CoopMenuUI.Mode.Joined)))
                 ClearEndSessionConfirm();
-            if (mode != CoopMenuUI.Mode.Offline)
+            if (mode != CoopMenuUI.Mode.Offline || _window.ViewJoinFailure.Length > 0 ||
+                _window.ViewConfirmWorldJoin || _window.ViewNeedsPasscode || _coop.NeedsServerKeyPrompt ||
+                _coop.Reconnect.Active || (_window.ViewModsPrompt && _window.ViewMods.Deciding)
+#if !THUNDERSTORE
+                || _window.ViewRestartPending
+#endif
+                )
             {
                 _serversSubPageOpen = false;
                 _serversPageIndex = 0;
+                _versionMismatchPrompt = null;
+                _typing = false;
             }
             if (mode != CoopMenuUI.Mode.Joined && mode != CoopMenuUI.Mode.Hosting)
             {
@@ -1829,7 +1864,7 @@ namespace SailwindCoop.Runtime
                 {
                     body += _window.ViewCanAutoRelaunch
                         ? "Use Restart game now or Quit game below."
-                        : "Quit and launch via Steam or your mod manager.";
+                        : "Quit and reopen via Synchronizer or Steam.";
                     var quit = new Entry("Quit game", () => _window.QuitForModChanges(false));
                     if (_window.ViewCanAutoRelaunch)
                     {
@@ -1935,9 +1970,25 @@ namespace SailwindCoop.Runtime
             }
             else if (mode == CoopMenuUI.Mode.Offline && _window.ViewJoinFailure.Length > 0)
             {
-                body = "Could not join " + _coop.JoinDestination + ".\n" + _window.ViewJoinFailure;
-                rows.Add(new Entry("Back to the list", _coop.DismissJoinFailure));
-                primary = new Entry("Retry", _coop.RetryJoin);
+                if (_window.ViewJoinFailureIsProtocolMismatch)
+                {
+                    body = BuildVersionMismatchPage(new VersionMismatchPrompt
+                    {
+                        ServerName = _coop.JoinDestination,
+                        Reason = _window.ViewJoinFailure,
+                        TargetVersion = _window.ViewServerMismatchVersion,
+                    }, rows, out primary, failedJoin: true);
+                }
+                else
+                {
+                    body = "Could not join " + _coop.JoinDestination + ".\n" + _window.ViewJoinFailure;
+                    rows.Add(new Entry("Back to the list", _coop.DismissJoinFailure));
+                    primary = new Entry("Retry", RetryFailedJoin, _window.ViewCanJoin);
+                }
+            }
+            else if (mode == CoopMenuUI.Mode.Offline && _versionMismatchPrompt != null)
+            {
+                body = BuildVersionMismatchPage(_versionMismatchPrompt, rows, out primary);
             }
             else if (mode == CoopMenuUI.Mode.Offline && _coop.Reconnect.Active)
             {
@@ -2004,7 +2055,8 @@ namespace SailwindCoop.Runtime
             else body = JoinList(rows, out primary, _place == Place.World);
 
             if (!renderedAdmin) CloseAdminTools();
-            string message = renderedAdmin || body.StartsWith("Admin teleport invitation\n",StringComparison.Ordinal) ? "" : _window.ViewMessage;
+            string message = renderedAdmin || _versionMismatchPrompt != null || _window.ViewJoinFailureIsProtocolMismatch ||
+                body.StartsWith("Admin teleport invitation\n",StringComparison.Ordinal) ? "" : _window.ViewMessage;
 #if EMBEDDED_HOST
             if (_hostedSlot != null || _window.ViewHostThisGameConfirmation != null || _window.ViewHostThisGameBusy) message = "";
 #endif
@@ -2181,11 +2233,7 @@ namespace SailwindCoop.Runtime
             if (!world && _window.PreviewSetup != null) return HostSetup(rows, out primary);
             if (!world && _relayJoinWindow != null) return RelayJoinPreview(rows, out primary);
 #endif
-#if !THUNDERSTORE
-            bool canJoin = PatchHealth.Blocker == null && !_coop.LeavingWorld && !_window.ViewRestartPending;
-#else
-            bool canJoin = PatchHealth.Blocker == null && !_coop.LeavingWorld;
-#endif
+            bool canJoin = _window.ViewCanJoin;
             primary = _typing
                 ? new Entry("Join", JoinTyped, canJoin)
                 : new Entry("Join by address", StartTyping, canJoin);
@@ -2214,6 +2262,9 @@ namespace SailwindCoop.Runtime
                     gone.Label.EndsWith(" (gone)", StringComparison.Ordinal) ? gone.Label : Clip(gone.Label, RowWidth - 7) + " (gone)", null, false));
                 PaginateEntries(shown, rows, ref _serversPageIndex, delta => { _serversPageIndex += delta; Refresh(); });
                 primary = new Entry("Join by address", StartTypingFromServers, canJoin);
+#if !THUNDERSTORE
+                if (_window.ViewSelfUpdateBusy) return _window.ViewSelfUpdateStatus;
+#endif
                 return available.Count > 0 ? ServerListHeading(available.Count, unverifiedSavedCount)
                     : "Looking for servers and friends... Use 'Join by address' to connect to a remote server.";
             }
@@ -2266,6 +2317,7 @@ namespace SailwindCoop.Runtime
                 body = _window.ViewHostThisGameStatus + "\n" + body;
 #endif
 #if !THUNDERSTORE
+            if (_window.ViewSelfUpdateBusy) return _window.ViewSelfUpdateStatus;
             if (_window.ViewActiveSuppressedCount > 0)
                 body = "Server mod mode: " + _window.ViewActiveSuppressedCount + " disabled for " +
                     Clip(_window.ViewActiveSuppressedServer, 15) + "\nFull pack returns on next launch.\n" + body;
@@ -2292,8 +2344,17 @@ namespace SailwindCoop.Runtime
                 bool sameProtocol = Protocol.CanJoinAdvertised(host.ProtocolVersion, host.IsDedicated);
                 bool full = host.Players >= host.MaxPlayers;
                 keys.Add(LiveHostKey(host));
-                list.Add(new Entry(FormatLanHostRow(host),
-                                   () => _window.JoinLan(host), canJoin && sameProtocol && host.Accepting && !full));
+                if (!sameProtocol)
+                {
+                    LanHost mismatchHost = host;
+                    list.Add(new Entry(FormatLanHostRow(mismatchHost),
+                                       () => OpenVersionMismatchPrompt(mismatchHost), canJoin));
+                }
+                else
+                {
+                    list.Add(new Entry(FormatLanHostRow(host),
+                                       () => _window.JoinLan(host), canJoin && host.Accepting && !full));
+                }
             }
 
             // 2. Active Steam friends on a Dedicated server
@@ -2315,8 +2376,16 @@ namespace SailwindCoop.Runtime
                     }
                     SteamFriendInfo chosen = friend;
                     keys.Add(rowKey);
-                    list.Add(new Entry(FormatSteamFriendRow(chosen),
-                                       () => _window.JoinFriend(chosen), canJoin && CoopMenuUI.CanJoinSteamFriend(chosen)));
+                    if (!chosen.SameVersion)
+                    {
+                        list.Add(new Entry(FormatSteamFriendRow(chosen),
+                                           () => OpenSteamVersionMismatchPrompt(chosen), canJoin));
+                    }
+                    else
+                    {
+                        list.Add(new Entry(FormatSteamFriendRow(chosen),
+                                           () => _window.JoinFriend(chosen), canJoin && CoopMenuUI.CanJoinSteamFriend(chosen)));
+                    }
                 }
             }
 
@@ -2327,7 +2396,7 @@ namespace SailwindCoop.Runtime
                 if (IsEndpointLive(saved.Address, saved.Port, hosts, _coop.LanSearch)) return true;
                 if (liveFriends == null) return false;
                 foreach (SteamFriendInfo friend in liveFriends)
-                    if (friend.Hosting && friend.IsDedicated && friend.SameVersion &&
+                    if (friend.Hosting && friend.IsDedicated &&
                         friend.DedicatedPort == saved.Port &&
                         string.Equals(friend.DedicatedHost, saved.Address, StringComparison.OrdinalIgnoreCase))
                         return true;
@@ -2345,6 +2414,83 @@ namespace SailwindCoop.Runtime
             }
 
             return list;
+        }
+
+        private void OpenVersionMismatchPrompt(LanHost host)
+        {
+            PlayUiSound(UISounds.buttonClick);
+            string serverName = !string.IsNullOrWhiteSpace(host.HostName) ? host.HostName.Trim() : host.Address;
+            _versionMismatchPrompt = new VersionMismatchPrompt
+            {
+                ServerName = string.IsNullOrWhiteSpace(serverName) ? "Server" : serverName,
+                Reason = "Server protocol " + host.ProtocolVersion + ", yours " + Protocol.Version + ".",
+                TargetVersion = CoopMenuUI.ResolveAdvertisedSwitchVersion(host.ModVersion, Plugin.Version),
+            };
+            Refresh();
+        }
+
+        private void OpenSteamVersionMismatchPrompt(SteamFriendInfo friend)
+        {
+            PlayUiSound(UISounds.buttonClick);
+            _versionMismatchPrompt = new VersionMismatchPrompt
+            {
+                ServerName = string.IsNullOrWhiteSpace(friend.Name) ? "Steam friend" : friend.Name.Trim(),
+                Reason = "This session uses a different SailwindCoop protocol version.",
+                TargetVersion = "",
+            };
+            Refresh();
+        }
+
+        private void RetryFailedJoin()
+        {
+#if !THUNDERSTORE
+            if (SelfUpdater.IsBusy || SelfUpdater.IsReadyToRestart || _coop.Mods.RestartRequired) return;
+#endif
+            if (!_coop.IsDedicatedActive && !_coop.LeavingWorld && !_coop.SavingBeforeJoin) _coop.RetryJoin();
+        }
+
+        private string BuildVersionMismatchPage(VersionMismatchPrompt prompt, List<Entry> rows, out Entry primary,
+            bool failedJoin = false)
+        {
+            _heading = "Version";
+            // The standard four lines truncate the recovery instructions or updater error.
+            // This layout reserves eight lines and still leaves room for two action rows.
+            _legacyPromptLayout = true;
+            string target = prompt.TargetVersion;
+            string server = ModVersions.SanitizeWireToken(AdminAuditText.Clean(prompt.ServerName), LegacyPromptBodyWidth);
+            string reason = ModVersions.SanitizeWireToken(AdminAuditText.Clean(prompt.Reason), 92);
+            string body = server + "\n" + Wrap(reason, LegacyPromptBodyWidth, 2);
+            var back = failedJoin ? new Entry("Back to the list", Back) : new Entry("Back", Back);
+            primary = back;
+            if (!string.IsNullOrEmpty(target))
+                body += "\nServer runs v" + target + " (you have v" + Plugin.Version + ").";
+#if !THUNDERSTORE
+            if (_window.ViewSelfUpdateBusy)
+                return body + "\nUpdating to v" + _window.ViewSelfUpdateActiveVersion + ":\n" + _window.ViewSelfUpdateStatus;
+#endif
+            if (failedJoin) rows.Add(new Entry("Retry join", RetryFailedJoin, _window.ViewCanJoin));
+            if (string.IsNullOrEmpty(target))
+            {
+#if !THUNDERSTORE
+                return body + "\nAsk the host for the matching SailwindCoop build and install it manually.";
+#else
+                return body + "\nInstall the matching SailwindCoop version in your mod manager, then restart.";
+#endif
+            }
+#if !THUNDERSTORE
+            if (_window.ViewSelfUpdateFailed && _window.ViewSelfUpdateActiveVersion == target)
+                body += "\nUpdate failed: " + AdminAuditText.Clean(_window.ViewSelfUpdateError);
+            rows.Add(back);
+            string label = "Switch to v" + target + " (GitHub)";
+            primary = new Entry(label.Length <= RowWidth ? label : "Switch version (GitHub)", () =>
+            {
+                _window.StartVersionSwitch(target);
+                Refresh();
+            });
+            return body;
+#else
+            return body + "\nSwitch to v" + target + " in your mod manager (r2modman / Gale), then restart.";
+#endif
         }
 
         private static string EndpointKey(string address, int port) => (address ?? "").Trim() + ":" + port;

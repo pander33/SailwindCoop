@@ -10,7 +10,7 @@ namespace SailwindCoop
     /// BepInEx entry point. Reads config, then attaches the persistent
     /// <see cref="Runtime.CoopBehaviour"/> that owns the network loop.
     /// </summary>
-    [BepInPlugin(Guid, "Sailwind LAN Co-op", Version)]
+    [BepInPlugin(Guid, DisplayName, Version)]
     [BepInDependency(Sync.EconomyOverhaulCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(Sync.VikingHornCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(Sync.MusicModCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]
@@ -62,6 +62,7 @@ namespace SailwindCoop
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string Guid = "com.sailwind.coop";
+        public const string DisplayName = "Sailwind Open World & Co-op";
         public const string Version = "0.20.2";
         /// <summary>Which of the two builds this is; see the Edition property in SailwindCoop.csproj.</summary>
 #if THUNDERSTORE
@@ -116,7 +117,7 @@ namespace SailwindCoop
                 msg => Logger.LogInfo(msg));
             Avatar.AvatarCatalog.Initialize();
 
-            Logger.LogInfo("Sailwind LAN Co-op " + Version + " (" + Edition + " edition) loading...");
+            Logger.LogInfo(DisplayName + " " + Version + " (" + Edition + " edition) loading...");
 
             var go = new GameObject("SailwindCoop");
             DontDestroyOnLoad(go);
@@ -125,7 +126,7 @@ namespace SailwindCoop
             // nothing but Player.log would say so.
             if (!Runtime.StartupNotice.Start(go, base.Logger)) return;
 
-            Logger.LogInfo("Sailwind LAN Co-op ready. Use the in-game Co-op menu.");
+            Logger.LogInfo(DisplayName + " ready. Use the in-game Co-op menu.");
         }
     }
 

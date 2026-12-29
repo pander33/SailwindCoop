@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="_OwnerQaActualManaged;_OwnerQaExpectedManaged;_OwnerQaActualBepInEx;_OwnerQaExpectedBepInEx">
 
   <!--
-    Sailwind LAN Co-op — BepInEx plugin.
+    Sailwind Open World & Co-op — BepInEx plugin.
     Targets net46 (Unity 2019 Mono / .NET 4.x). Builds never install into the game.
   -->
   <PropertyGroup>

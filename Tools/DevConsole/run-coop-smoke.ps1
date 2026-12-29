@@ -1252,7 +1252,7 @@ if ($matchedLogs.Count -eq 0) {
     }
 }
 
-$logPattern = '(?m)(\[(Error|Fatal)\s*:\s*Sailwind LAN Co-op\][^\r\n]*|(?:NullReferenceException|InvalidOperationException)[^\r\n]*\r?\n(?:\s+at [^\r\n]*\r?\n){0,8}\s+at SailwindCoop\.[^\r\n]*)'
+$logPattern = '(?m)(\[(Error|Fatal)\s*:\s*Sailwind (?:LAN|Open World &) Co-op\][^\r\n]*|(?:NullReferenceException|InvalidOperationException)[^\r\n]*\r?\n(?:\s+at [^\r\n]*\r?\n){0,8}\s+at SailwindCoop\.[^\r\n]*)'
 foreach ($entry in $matchedLogs) {
     $m = [regex]::Matches($entry.Raw, $logPattern)
     if ($m.Count -gt 0) {

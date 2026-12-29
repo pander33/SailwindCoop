@@ -62,6 +62,7 @@ namespace SailwindCoop.Runtime
             Snapshot();
         }
         internal Mode ViewMode => _mode;
+        internal bool ViewCanJoin => _viewCanJoin;
         internal bool ViewInWorld => _viewInWorld;
         internal bool ViewConfirmWorldJoin => _viewConfirmWorldJoin;
         internal bool ViewLeavesHostCopy => _viewLeavesHostCopy;
@@ -73,8 +74,15 @@ namespace SailwindCoop.Runtime
         internal bool ViewCanAutoRelaunch => _canAutoRelaunch;
         internal int ViewActiveSuppressedCount => _activeSuppressedCount;
         internal string ViewActiveSuppressedServer => _activeSuppressedServer;
+        internal bool ViewSelfUpdateBusy => _viewSelfUpdate.IsBusy;
+        internal bool ViewSelfUpdateFailed => _viewSelfUpdate.State == SelfUpdateState.Failed;
+        internal string ViewSelfUpdateActiveVersion => _viewSelfUpdate.ActiveVersion ?? "";
+        internal string ViewSelfUpdateStatus => _viewSelfUpdate.StatusText ?? "";
+        internal string ViewSelfUpdateError => _viewSelfUpdate.ErrorText ?? "";
 #endif
         internal string ViewJoinFailure => _viewJoinFailure;
+        internal string ViewServerMismatchVersion => _viewServerMismatchVersion;
+        internal bool ViewJoinFailureIsProtocolMismatch => _viewJoinFailureIsProtocolMismatch;
         internal bool ViewNeedsPasscode => _viewNeedsPasscode;
         internal bool ViewPasscodeWrong => _viewPasscodeWrong;
         internal string ViewConnectingText => _viewConnectingText;
@@ -233,6 +241,8 @@ namespace SailwindCoop.Runtime
                     JoinFriend(friend);
                 GUI.enabled = true;
                 GUILayout.EndHorizontal();
+                if (friend.Hosting && !friend.SameVersion)
+                    GUILayout.Label(MissingVersionHint, _muted);
             }
         }
 

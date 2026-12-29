@@ -115,8 +115,23 @@ namespace SailwindCoop.Net
             return i == version.Length;
         }
 
-        internal static string SuggestedRelease(string server, string local) =>
-            IsPlainReleaseVersion(server) && !string.Equals(server, local, StringComparison.Ordinal) ? server : "";
+        internal static string SuggestedRelease(string server, string local)
+        {
+            if (!IsPlainReleaseVersion(server) || string.Equals(server, local, StringComparison.Ordinal)) return "";
+            // Release tags use canonical SemVer components (see Tools/ReleaseVersion.ps1).
+            // A padded copy of the running version must not offer a switch to a nonexistent tag.
+            for (int i = 0; i + 1 < server.Length; i++)
+                if ((i == 0 || server[i - 1] == '.') && server[i] == '0' && IsAsciiDigit(server[i + 1])) return "";
+            return server;
+        }
+
+        internal static string SuggestedAdvertisedRelease(string advertised, string local)
+        {
+            string clean = Clean(advertised);
+            if (clean.Length > 1 && (clean[0] == 'v' || clean[0] == 'V'))
+                clean = clean.Substring(1);
+            return SuggestedRelease(clean, local);
+        }
 
         /// <summary>Formats the Dedicated / Embedded protocol mismatch detail, including the server's
         /// SailwindCoop version when known so clients can switch to the exact matching release.</summary>

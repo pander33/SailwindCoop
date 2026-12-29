@@ -52,6 +52,8 @@ namespace SailwindCoop.Runtime
         private const long MaxArchiveBytes = 64L * 1024 * 1024;
         private const int MaxExtractedFiles = 256;
         private const long MaxExtractedBytes = 64L * 1024 * 1024;
+        private const int MaxPatcherBytes = 4 * 1024 * 1024;
+        private const string PatcherEntry = "BepInEx/patchers/SailwindCoop/SailwindCoop.Patcher.dll";
 
         private static readonly object SyncLock = new object();
         private static SelfUpdateState _state = SelfUpdateState.Idle;
@@ -89,7 +91,8 @@ namespace SailwindCoop.Runtime
             string pendingRoot,
             IList<LoadedPlugin> loadedPlugins = null,
             Action<string> log = null,
-            string overridesRoot = null)
+            string overridesRoot = null,
+            string patcherTargetPath = null)
         {
             List<LoadedPlugin> pluginSnapshot;
             lock (SyncLock)
@@ -100,7 +103,7 @@ namespace SailwindCoop.Runtime
                     SetFailed(targetVersion ?? "", "Invalid target version.");
                     return false;
                 }
-                if (string.IsNullOrWhiteSpace(pluginsRoot) || string.IsNullOrWhiteSpace(currentPluginDir) || string.IsNullOrWhiteSpace(pendingRoot))
+                if (!IsAbsoluteDirectory(pluginsRoot) || !IsAbsoluteDirectory(currentPluginDir) || !IsAbsoluteDirectory(pendingRoot))
                 {
                     SetFailed(targetVersion, "Could not resolve SailwindCoop plugin directory.");
                     return false;
@@ -119,8 +122,22 @@ namespace SailwindCoop.Runtime
             }
 
             string userAgent = "SailwindCoop/" + (string.IsNullOrWhiteSpace(currentVersion) ? "0.0.0" : currentVersion.Trim());
-            Task.Run(() => RunUpdateWorker(targetVersion, userAgent, pluginsRoot, currentPluginDir, pendingRoot, pluginSnapshot, log, overridesRoot));
+            Task.Run(() => RunUpdateWorker(targetVersion, userAgent, pluginsRoot, currentPluginDir, pendingRoot,
+                pluginSnapshot, log, overridesRoot, patcherTargetPath));
             return true;
+        }
+
+        internal static bool IsAbsoluteDirectory(string path)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(path) || ContainsUnsupportedControlOrQuote(path)) return false;
+                string normalized = path.Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar)
+                    .TrimEnd(Path.DirectorySeparatorChar);
+                return string.Equals(Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar), normalized,
+                    ModPendingUpdates.PathComparison);
+            }
+            catch { return false; }
         }
 
         private static void RunUpdateWorker(
@@ -131,12 +148,16 @@ namespace SailwindCoop.Runtime
             string pendingRoot,
             List<LoadedPlugin> loadedPlugins,
             Action<string> log,
-            string overridesRoot)
+            string overridesRoot,
+            string patcherTargetPath = null)
         {
-            string tempDir = Path.Combine(pendingRoot, "_selfupdate_tmp");
-            string zipPath = Path.Combine(tempDir, "SailwindCoop-" + targetVersion + "-" + Guid.NewGuid().ToString("N") + ".zip");
+            string tempDir = null, zipPath = null;
             try
             {
+                tempDir = Path.Combine(pendingRoot, "_selfupdate_tmp");
+                if (!ModPendingUpdates.IsUnlinkedPath(tempDir))
+                    throw new InvalidDataException("Unsafe self-update cache directory.");
+                zipPath = Path.Combine(tempDir, "SailwindCoop-" + targetVersion + "-" + Guid.NewGuid().ToString("N") + ".zip");
                 ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
                 if (!TryFindArchive(targetVersion, userAgent, out string archiveUrl,
                     out string checksumUrl, out bool isExactChecksum, out string digest))
@@ -163,7 +184,8 @@ namespace SailwindCoop.Runtime
                 VerifyArchiveChecksum(zipPath, targetVersion, digest, shaText, isExactChecksum);
 
                 SetProgress("Staging SailwindCoop v" + targetVersion + "...", 0.92f);
-                StageFromZip(zipPath, targetVersion, pluginsRoot, currentPluginDir, pendingRoot, loadedPlugins, overridesRoot, log);
+                StageFromZip(zipPath, targetVersion, pluginsRoot, currentPluginDir, pendingRoot, loadedPlugins,
+                    overridesRoot, log, patcherTargetPath);
 
                 log?.Invoke("[SelfUpdate] Staged SailwindCoop v" + targetVersion + " for apply on exit.");
                 lock (SyncLock)
@@ -243,13 +265,32 @@ namespace SailwindCoop.Runtime
             string pendingRoot,
             IList<LoadedPlugin> loadedPlugins = null,
             string overridesRoot = null,
-            Action<string> log = null)
+            Action<string> log = null,
+            string patcherTargetPath = null)
         {
             if (string.IsNullOrWhiteSpace(zipPath) || !File.Exists(zipPath))
                 throw new FileNotFoundException("Release archive not found.", zipPath);
             if (!ModVersions.IsPlainReleaseVersion(targetVersion))
                 throw new InvalidDataException("Invalid SailwindCoop version: " + targetVersion);
+            if (!IsAbsoluteDirectory(pluginsRoot) || !IsAbsoluteDirectory(currentPluginDir) || !IsAbsoluteDirectory(pendingRoot))
+                throw new InvalidDataException("Expected absolute plugin and cache paths.");
 
+            string verifiedPatcherPath = null;
+            if (!string.IsNullOrWhiteSpace(patcherTargetPath))
+            {
+                string requested;
+                try { requested = Path.GetFullPath(patcherTargetPath); }
+                catch (Exception e) { throw new InvalidDataException("Invalid patcher path.", e); }
+                if (!string.IsNullOrEmpty(overridesRoot) || ContainsUnsupportedControlOrQuote(patcherTargetPath) ||
+                    !ModPendingUpdates.TryResolveVerifiedPatcherPath(pluginsRoot, out verifiedPatcherPath) ||
+                    !string.Equals(patcherTargetPath, verifiedPatcherPath, ModPendingUpdates.PathComparison) ||
+                    !string.Equals(requested, verifiedPatcherPath, ModPendingUpdates.PathComparison))
+                    throw new InvalidDataException("Expected the manual SailwindCoop patcher path.");
+            }
+
+            if (!ModPendingUpdates.IsUnlinkedPath(Path.Combine(pendingRoot, "staged")) ||
+                !ModPendingUpdates.IsUnlinkedPath(currentPluginDir))
+                throw new InvalidDataException("Cannot update a linked plugin or staging directory.");
             using var lease = ManagedModOverrides.LockProfile(pendingRoot);
 
             string pluginsFull = Path.GetFullPath(pluginsRoot)
@@ -263,7 +304,7 @@ namespace SailwindCoop.Runtime
                     "SailwindCoop must be in its own subfolder inside BepInEx/plugins to auto-update.");
             }
             if (targetFull.Length <= pluginsFull.Length ||
-                !targetFull.StartsWith(pluginsFull, StringComparison.OrdinalIgnoreCase))
+                !targetFull.StartsWith(pluginsFull, ModPendingUpdates.PathComparison))
             {
                 throw new InvalidDataException("SailwindCoop plugin directory is outside BepInEx/plugins.");
             }
@@ -298,6 +339,7 @@ namespace SailwindCoop.Runtime
 
             string stagedRoot = Path.Combine(pendingRoot, "staged");
             string stagedDir = Path.Combine(stagedRoot, "selfupdate-" + targetVersion + "-" + Guid.NewGuid().ToString("N"));
+            string stagedPatcher = null;
 
             bool success = false;
             try
@@ -321,6 +363,18 @@ namespace SailwindCoop.Runtime
                             throw new InvalidDataException("Archive contains an unsafe path: " + entry.FullName);
                         if (normalized.Length == 0 || normalized.EndsWith("/", StringComparison.Ordinal))
                             continue;
+                        // Always exclude the patcher from the plugin payload, even for flat archives.
+                        if (string.Equals(normalized, PatcherEntry, StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (verifiedPatcherPath == null) continue;
+                            if (stagedPatcher != null)
+                                throw new InvalidDataException("Duplicate SailwindCoop patcher in release archive.");
+                            stagedPatcher = stagedDir + ModPendingUpdates.PatcherSuffix;
+                            long patcherBytes = 0;
+                            ExtractEntry(entry, stagedPatcher, buffer, ref patcherBytes, MaxPatcherBytes);
+                            ValidatePatcher(stagedPatcher);
+                            continue;
+                        }
                         if (prefix.Length > 0 && !normalized.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                             continue;
 
@@ -337,18 +391,7 @@ namespace SailwindCoop.Runtime
                         if (!string.IsNullOrEmpty(destParent))
                             Directory.CreateDirectory(destParent);
 
-                        using (Stream src = entry.Open())
-                        using (var dst = new FileStream(destPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                        {
-                            int read;
-                            while ((read = src.Read(buffer, 0, buffer.Length)) > 0)
-                            {
-                                totalBytes += read;
-                                if (totalBytes > MaxExtractedBytes)
-                                    throw new InvalidDataException("Extracted plugin payload exceeds size limit.");
-                                dst.Write(buffer, 0, read);
-                            }
-                        }
+                        ExtractEntry(entry, destPath, buffer, ref totalBytes, MaxExtractedBytes);
                     }
                 }
 
@@ -381,7 +424,7 @@ namespace SailwindCoop.Runtime
                         throw new InvalidDataException("Release archive is missing " + required + ".");
                 }
                 var kept = ManagedModOverrides.TryPrepare(overridesRoot, pluginsRoot, targetFull, targetFull, stagedDir, log);
-                ModPendingUpdates.WritePendingLocked(pendingRoot, new List<ModPendingOp>
+                var operations = new List<ModPendingOp>
                 {
                     new ModPendingOp
                     {
@@ -391,15 +434,90 @@ namespace SailwindCoop.Runtime
                         TargetPath = targetFull,
                         ReplacePath = targetFull,
                     }
-                });
-                ManagedModOverrides.TryPublish(kept, log);
+                };
+                if (stagedPatcher != null)
+                {
+                    operations.Add(new ModPendingOp
+                    {
+                        IsPatcher = true,
+                        StagedPath = stagedPatcher,
+                        TargetPath = verifiedPatcherPath,
+                        ReplacePath = verifiedPatcherPath,
+                    });
+                }
+                ModPendingUpdates.WritePendingLocked(pendingRoot, operations);
                 success = true;
+                ManagedModOverrides.TryPublish(kept, log);
                 return stagedDir;
             }
             finally
             {
-                if (!success) TryDeleteDirQuiet(stagedDir);
+                if (!success)
+                {
+                    TryDeleteDirQuiet(stagedDir);
+                    TryDeleteQuiet(stagedPatcher);
+                }
             }
+        }
+
+        private static void ExtractEntry(ZipArchiveEntry entry, string path, byte[] buffer, ref long totalBytes, long limit)
+        {
+            using var src = entry.Open();
+            using var dst = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            int read;
+            while ((read = src.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                totalBytes += read;
+                if (totalBytes > limit)
+                    throw new InvalidDataException("Extracted payload exceeds size limit at " + entry.FullName);
+                dst.Write(buffer, 0, read);
+            }
+        }
+
+        private static void ValidatePatcher(string path)
+        {
+            try
+            {
+                using var assembly = Mono.Cecil.AssemblyDefinition.ReadAssembly(path);
+                var type = assembly.MainModule.GetType("SailwindCoop.Patcher.ServerModVersions");
+                if (assembly.Name.Name == "SailwindCoop.Patcher" && type != null && type.IsPublic &&
+                    !type.HasGenericParameters && !type.IsInterface &&
+                    (assembly.MainModule.Attributes & Mono.Cecil.ModuleAttributes.Required32Bit) == 0 &&
+                    (assembly.MainModule.Architecture == Mono.Cecil.TargetArchitecture.I386 ||
+                     assembly.MainModule.Architecture == Mono.Cecil.TargetArchitecture.AMD64))
+                {
+                    // Cecil's HasBody only checks flags. Force lazy decoding of the actual entry points.
+                    bool EntryPoint(Mono.Cecil.MethodDefinition m) =>
+                        m != null && m.IsPublic && m.IsStatic && !m.HasThis && !m.HasGenericParameters &&
+                        m.CallingConvention == Mono.Cecil.MethodCallingConvention.Default &&
+                        m.HasBody && m.RVA != 0 && m.Body.Instructions.Count > 0;
+                    bool initialize = false, patch = false, targetDlls = false;
+                    foreach (var method in type.Methods)
+                    {
+                        if (method.ReturnType.MetadataType != Mono.Cecil.MetadataType.Void) continue;
+                        if (method.Name == "Initialize" && !method.HasParameters && EntryPoint(method)) initialize = true;
+                        if (method.Name == "Patch" && EntryPoint(method) && method.Parameters.Count == 1 &&
+                            method.Parameters[0].ParameterType.FullName == "Mono.Cecil.AssemblyDefinition" &&
+                            method.Parameters[0].ParameterType.Scope is Mono.Cecil.AssemblyNameReference scope &&
+                            scope.Name == "Mono.Cecil")
+                            patch = true;
+                    }
+                    foreach (var property in type.Properties)
+                    {
+                        var getter = property.GetMethod;
+                        if (property.Name == "TargetDLLs" && EntryPoint(getter) && getter.Name == "get_TargetDLLs" &&
+                            !getter.HasParameters && property.PropertyType.FullName == getter.ReturnType.FullName &&
+                            getter.ReturnType.FullName == "System.Collections.Generic.IEnumerable`1<System.String>")
+                            targetDlls = true;
+                    }
+                    if (initialize && patch && targetDlls) return;
+                }
+            }
+            catch (Exception e)
+            {
+                throw new InvalidDataException("Invalid SailwindCoop patcher assembly.", e);
+            }
+            throw new InvalidDataException("Expected SailwindCoop.Patcher with ServerModVersions entry points.");
         }
 
         private static void ValidatePlugin(string path, string version)
@@ -456,7 +574,8 @@ namespace SailwindCoop.Runtime
             string[] parts = s.Split('/');
             for (int i = 0; i < parts.Length; i++)
             {
-                if (parts[i] == "..") return null;
+                if (parts[i].EndsWith(".", StringComparison.Ordinal) || parts[i].EndsWith(" ", StringComparison.Ordinal) ||
+                    (parts[i].Length == 0 && i < parts.Length - 1)) return null;
             }
             return s;
         }
@@ -615,8 +734,12 @@ namespace SailwindCoop.Runtime
         }
 
         private static bool ContainsUnsupportedControlOrQuote(string path)
-            => string.IsNullOrEmpty(path) || path.IndexOf('"') >= 0 || path.IndexOf('\t') >= 0 ||
-               path.IndexOf('\r') >= 0 || path.IndexOf('\n') >= 0;
+        {
+            if (string.IsNullOrEmpty(path)) return true;
+            foreach (char c in path)
+                if (c == '"' || char.IsControl(c)) return true;
+            return false;
+        }
 
         private static void SetProgress(string status, float progress)
         {

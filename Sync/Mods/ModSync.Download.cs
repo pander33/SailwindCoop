@@ -66,6 +66,13 @@ namespace SailwindCoop.Sync
         private static string PendingRoot => Path.Combine(Path.Combine(BepInEx.Paths.CachePath, "SailwindCoop"), "modsync-pending");
         internal static string PendingUpdatesRoot => PendingRoot;
 
+        // Resolve from this running game at both staging and exit. A copied queue
+        // cannot authorize patcher replacement in an external manager profile.
+        internal static string ManualPatcherPath =>
+            !Runtime.CoopPaths.OutsideGameFolder &&
+            ModPendingUpdates.TryResolveManualPatcherPath(BepInEx.Paths.GameRootPath, BepInEx.Paths.BepInExRootPath,
+                PluginsRoot, out string path) ? path : null;
+
         /// <summary>Null when nothing restores the plugins folder at launch.</summary>
         internal static string OverridesRoot => ManagedModOverrides.IsRestoringProfile(BepInEx.Paths.BepInExRootPath)
             ? ManagedModOverrides.RootUnder(BepInEx.Paths.CachePath) : null;
@@ -166,7 +173,8 @@ namespace SailwindCoop.Sync
                 _relaunchOnExit ? _relaunchSessionToken : null,
                 _relaunchStagedFilterPath,
                 _relaunchTargetFilterPath,
-                extraArgs);
+                extraArgs,
+                ManualPatcherPath);
         }
 
         private static int _exitFlushed;

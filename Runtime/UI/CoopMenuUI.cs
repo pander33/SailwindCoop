@@ -153,6 +153,7 @@ namespace SailwindCoop.Runtime
         private bool _viewAutoReconnect;
         private bool _viewConnIndicator;
         private string _viewServerMismatchVersion = "";
+        private bool _viewJoinFailureIsProtocolMismatch;
 #if !THUNDERSTORE
         private string _viewUpdateVersion = "";
         private string _viewUpdateUrl = "";
@@ -470,7 +471,7 @@ namespace SailwindCoop.Runtime
             string actionHint = _canAutoRelaunch
                 ? "Press Restart game now or use Quit game below and start Sailwind again. Then open this menu (" +
                   _viewMenuKeyLabel + ") and press Join."
-                : "Quit Sailwind, start it again via your mod manager or Steam, then open this menu (" +
+                : "Quit Sailwind, start it again via Synchronizer, your mod manager or Steam, then open this menu (" +
                   _viewMenuKeyLabel + ") and press Join.";
             GUILayout.Label(summary + actionHint, _alertText);
             GUILayout.Space(4f);
@@ -592,25 +593,48 @@ namespace SailwindCoop.Runtime
                 _coop.Mods.Cancel();
         }
 
+        internal bool StartVersionSwitch(string targetVersion) =>
+            !SelfUpdater.IsReadyToRestart && !_coop.Mods.RestartRequired && !_coop.IsDedicatedActive &&
+            !_coop.SavingBeforeJoin && !_coop.LeavingWorld && !_coop.HasPendingWorldJoin &&
+            StartSelfUpdate(targetVersion);
+
         private bool StartSelfUpdate(string targetVersion)
         {
             if (IsolatedUnityQa.FixtureBuild) return false;
-            string pluginDir = "";
-            try { pluginDir = System.IO.Path.GetDirectoryName(Plugin.Instance.Info.Location) ?? ""; }
-            catch { pluginDir = ""; }
+            string pluginsRoot = null, pluginDir = null, pendingRoot = null, overridesRoot = null, patcherTargetPath = null;
             System.Collections.Generic.List<LoadedPlugin> loadedPlugins = null;
-            try { loadedPlugins = ModSync.LoadedPlugins(); }
-            catch { loadedPlugins = null; }
+            try
+            {
+                pluginDir = System.IO.Path.GetDirectoryName(Plugin.Instance.Info.Location);
+                pluginsRoot = BepInEx.Paths.PluginPath;
+                pendingRoot = ModSync.PendingUpdatesRoot;
+                overridesRoot = ModSync.OverridesRoot;
+                patcherTargetPath = ModSync.ManualPatcherPath;
+                if (!SelfUpdater.IsAbsoluteDirectory(BepInEx.Paths.GameRootPath) ||
+                    !SelfUpdater.IsAbsoluteDirectory(BepInEx.Paths.BepInExRootPath)) pluginDir = null;
+                loadedPlugins = ModSync.LoadedPlugins();
+            }
+            catch { pluginDir = null; } // Report resolution failures through the shared updater snapshot.
             return SelfUpdater.StartUpdate(
                 targetVersion,
                 Plugin.Version,
-                BepInEx.Paths.PluginPath,
+                pluginsRoot,
                 pluginDir,
-                ModSync.PendingUpdatesRoot,
+                pendingRoot,
                 loadedPlugins,
                 msg => Plugin.Logger?.LogInfo(msg),
-                ModSync.OverridesRoot);
+                overridesRoot,
+                patcherTargetPath);
         }
+#endif
+
+        internal static string ResolveAdvertisedSwitchVersion(string advertisedModVersion, string currentVersion)
+            => ModVersions.SuggestedAdvertisedRelease(advertisedModVersion, currentVersion);
+
+#if !THUNDERSTORE
+        private const string MissingVersionHint = "Ask the host for the matching SailwindCoop build and install it manually.";
+#else
+        private const string MissingVersionHint = "Install the matching SailwindCoop version in your mod manager, then restart the game.";
 #endif
 
         private void DrawVersionSwitchControl(string targetVersion, bool compact)
@@ -631,7 +655,7 @@ namespace SailwindCoop.Runtime
             }
             else if (string.Equals(_viewSelfUpdate.StagedVersion, targetVersion, StringComparison.OrdinalIgnoreCase))
             {
-                GUILayout.Label("v" + targetVersion + " is staged. Use Restart game now above to apply.", _notice);
+                GUILayout.Label("v" + targetVersion + " is staged. Restart the game to apply.", _notice);
             }
             else
             {
@@ -767,7 +791,7 @@ namespace SailwindCoop.Runtime
             _viewSavingBeforeJoin = _coop.SavingBeforeJoin;
             _viewOfflineAvailable = PatchHealth.Blocker == null && !_viewLeavingWorld;
 #if !THUNDERSTORE
-            _viewCanJoin = _viewOfflineAvailable && !_restartPending;
+            _viewCanJoin = _viewOfflineAvailable && !_restartPending && !_viewSelfUpdate.IsBusy;
 #else
             _viewCanJoin = _viewOfflineAvailable;
 #endif
@@ -906,6 +930,7 @@ namespace SailwindCoop.Runtime
                     diagnosticSession?.LastDisconnectReason,
                     _steamReady || _steamMode);
                 bool isProtoMismatch = diagnosticSession != null && diagnosticSession.LastRejectReason == RejectReason.ProtocolMismatch;
+                _viewJoinFailureIsProtocolMismatch = isProtoMismatch;
                 string srvVer = "";
                 if (isProtoMismatch)
                 {
@@ -915,14 +940,13 @@ namespace SailwindCoop.Runtime
                         ModVersions.TryParseServerVersionFromMismatch(diagnosticSession.LastDisconnectReason, out srvVer, out _, out _);
                     }
                 }
-                _viewServerMismatchVersion = !string.IsNullOrEmpty(srvVer) &&
-                    !string.Equals(srvVer, Plugin.Version, StringComparison.OrdinalIgnoreCase)
-                    ? srvVer : "";
+                _viewServerMismatchVersion = ModVersions.SuggestedRelease(srvVer, Plugin.Version);
             }
             else
             {
                 _viewFailureHint = default(ConnectionHint);
                 _viewServerMismatchVersion = "";
+                _viewJoinFailureIsProtocolMismatch = false;
             }
             _viewCrewVolume = Plugin.Cfg.CrewSoundsVolume.Value;
             _viewEmoteVolume = Plugin.Cfg.EmoteVoiceVolume.Value;
@@ -1424,13 +1448,13 @@ namespace SailwindCoop.Runtime
                 GUILayout.EndHorizontal();
                 if (!sameProtocol)
                 {
-                    GUILayout.Label("Cannot join " + (string.IsNullOrEmpty(host.HostName) ? "this host" : host.HostName) + ": " +
-                                    ModVersions.ProtocolMismatch(host.ProtocolVersion, Protocol.Version, host.ModVersion) + ".", _notice);
-                    string advertisedVer = ModVersions.Clean(host.ModVersion);
-                    if (advertisedVer.Length > 1 && (advertisedVer[0] == 'v' || advertisedVer[0] == 'V'))
-                        advertisedVer = advertisedVer.Substring(1);
-                    if (ModVersions.IsPlainReleaseVersion(advertisedVer))
+                    GUILayout.Label("Protocol mismatch. Server protocol " + host.ProtocolVersion +
+                                    ", yours " + Protocol.Version + ".", _notice);
+                    string advertisedVer = ResolveAdvertisedSwitchVersion(host.ModVersion, Plugin.Version);
+                    if (advertisedVer.Length > 0)
                         DrawVersionSwitchControl(advertisedVer, compact: true);
+                    else
+                        GUILayout.Label(MissingVersionHint, _muted);
                 }
             }
             GUILayout.Space(4f);
@@ -1950,13 +1974,20 @@ namespace SailwindCoop.Runtime
                 GUILayout.Label(_viewFailureHint.Text, _notice);
             if (_viewServerMismatchVersion.Length > 0)
                 DrawVersionSwitchControl(_viewServerMismatchVersion, compact: false);
+            else if (_viewJoinFailureIsProtocolMismatch)
+                GUILayout.Label(MissingVersionHint, _notice);
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("Back", _button, GUILayout.Width(Split(2)), GUILayout.Height(ButtonHeight)))
             {
                 _status = "";
                 _coop.DismissJoinFailure();
             }
-            if (GUILayout.Button("Retry", _primaryButton, GUILayout.Width(Split(2)), GUILayout.Height(ButtonHeight))) _coop.RetryJoin();
+#if !THUNDERSTORE
+            GUI.enabled = _viewCanJoin;
+#endif
+            if (GUILayout.Button(_viewJoinFailureIsProtocolMismatch ? "Retry join" : "Retry",
+                _primaryButton, GUILayout.Width(Split(2)), GUILayout.Height(ButtonHeight))) _coop.RetryJoin();
+            GUI.enabled = true;
             GUILayout.EndHorizontal();
             if (_viewFailureHint.SuggestSteam &&
                 GUILayout.Button("Show Steam friends", _button, GUILayout.Height(ButtonHeight)))

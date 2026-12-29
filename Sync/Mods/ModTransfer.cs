@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -815,6 +816,7 @@ namespace SailwindCoop.Sync
     {
         public bool IsFolder;
         public bool IsSelfUpdate;
+        public bool IsPatcher;
         public string StagedPath = "";
         public string TargetPath = "";
         public string ReplacePath = "";
@@ -843,7 +845,8 @@ namespace SailwindCoop.Sync
     [string]$SessionToken = '',
     [string]$StagedSessionFilter = '',
     [string]$SessionFilterTarget = '',
-    [string]$ExtraRelaunchArgs = ''
+    [string]$ExtraRelaunchArgs = '',
+    [string]$ManualPatcherPath = ''
 )
 $ErrorActionPreference = 'Stop'
 $logPath = Join-Path $PendingDir 'apply.log'
@@ -859,6 +862,18 @@ function Remove-PathSafe([string]$p) {
 function Move-PathExact([string]$src, [string]$dst, [bool]$isDir) {
     if ($isDir) { [System.IO.Directory]::Move($src, $dst) }
     else { [System.IO.File]::Move($src, $dst) }
+}
+
+function Test-UnlinkedPath([string]$path) {
+    try {
+        for ($p = [IO.Path]::GetFullPath($path); $p; $p = [IO.Path]::GetDirectoryName($p)) {
+            try {
+                if ([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint) { return $false }
+            } catch [IO.FileNotFoundException] {
+            } catch [IO.DirectoryNotFoundException] { }
+        }
+        return $true
+    } catch { return $false }
 }
 
 if ($TargetPid -gt 0) {
@@ -895,17 +910,46 @@ if ([System.IO.File]::Exists($OpsFile)) {
     $sep = [System.IO.Path]::DirectorySeparatorChar
     $pluginsFull = [System.IO.Path]::GetFullPath($PluginsRoot).TrimEnd('\', '/') + $sep
     $stagedFull = [System.IO.Path]::GetFullPath((Join-Path $PendingDir 'staged')).TrimEnd('\', '/') + $sep
+    $patcherPath = $null
+    $pluginsDir = $PluginsRoot.TrimEnd('\', '/')
+    $bepInExRoot = [System.IO.Path]::GetDirectoryName($pluginsDir)
+    $comparison = [StringComparison]::OrdinalIgnoreCase
+    if ($ManualPatcherPath -and [string]::Equals($pluginsDir, [IO.Path]::GetFullPath($pluginsDir), $comparison) -and
+        [string]::Equals([IO.Path]::GetFileName($pluginsDir), 'plugins', $comparison) -and
+        [string]::Equals([IO.Path]::GetFileName($bepInExRoot), 'BepInEx', $comparison)) {
+        $instance = [IO.Directory]::GetParent($bepInExRoot)
+        if (-not ($instance -and $instance.Parent -and $instance.Name -eq 'instance' -and
+            [IO.File]::Exists([IO.Path]::Combine($instance.Parent.FullName, 'modpack.json')))) {
+            $expected = [IO.Path]::Combine($bepInExRoot, 'patchers\SailwindCoop\SailwindCoop.Patcher.dll')
+            if ([string]::Equals($ManualPatcherPath, $expected, $comparison)) { $patcherPath = $expected }
+        }
+    }
     $lines = [System.IO.File]::ReadAllLines($OpsFile, [System.Text.Encoding]::UTF8)
 
-    foreach ($line in $lines) {
+    for ($index = 0; $index -lt $lines.Length; $index++) {
+        $line = $lines[$index]
         if ([string]::IsNullOrWhiteSpace($line)) { continue }
         $parts = $line.Split([char]9)
-        if ($parts.Length -lt 4 -or $parts[0] -notin 'FILE','FOLDER') { $remaining.Add($line); continue }
-        $isFolder = [string]::Equals($parts[0], 'FOLDER', [System.StringComparison]::OrdinalIgnoreCase)
-        $staged = [System.IO.Path]::GetFullPath($parts[1]).TrimEnd('\', '/')
-        $target = [System.IO.Path]::GetFullPath($parts[2]).TrimEnd('\', '/')
-        $replace = [System.IO.Path]::GetFullPath($parts[3]).TrimEnd('\', '/')
-        $selfUpdate = $isFolder -and $parts.Length -ge 5 -and $parts[4] -eq 'SELF'
+        if ($parts.Length -lt 4 -or $parts[0] -cnotin 'FILE','FOLDER') { $remaining.Add($line); continue }
+        $isFolder = $parts[0] -ceq 'FOLDER'
+        $selfUpdate = $isFolder -and $parts.Length -eq 5 -and $parts[4] -ceq 'SELF'
+        if ($parts.Length -ne 4 -and -not $selfUpdate) { $remaining.Add($line); continue }
+        $companion = $null
+        if ($selfUpdate -and $index + 1 -lt $lines.Length -and
+            $lines[$index + 1].StartsWith(('PATCHER' + [char]9), [StringComparison]::Ordinal)) {
+            $index++
+            $companion = $lines[$index]
+        }
+        try {
+            $staged = [System.IO.Path]::GetFullPath($parts[1]).TrimEnd('\', '/')
+            $target = [System.IO.Path]::GetFullPath($parts[2]).TrimEnd('\', '/')
+            $replace = [System.IO.Path]::GetFullPath($parts[3]).TrimEnd('\', '/')
+        } catch {
+            Write-Log ""Invalid pending update path: $($_.Exception.Message)""
+            $remaining.Add($line)
+            if ($companion) { $remaining.Add($companion) }
+            continue
+        }
         $blocked = $false
         foreach ($path in $protectedPaths) {
             if ($path -eq $target -or $path -eq $replace -or
@@ -915,27 +959,37 @@ if ([System.IO.File]::Exists($OpsFile)) {
                 break
             }
         }
+        $allowed = $target.Length -gt $pluginsFull.Length -and $target.StartsWith($pluginsFull, $comparison) -and
+            $replace.Length -gt $pluginsFull.Length -and $replace.StartsWith($pluginsFull, $comparison) -and
+            (Test-UnlinkedPath $target) -and (Test-UnlinkedPath $replace) -and (Test-UnlinkedPath $staged)
+        if ($companion) {
+            $patch = $companion.Split([char]9)
+            $stagedPatcher = $staged + '.patcher.dll'
+            $allowed = $allowed -and $patch.Length -eq 4 -and $patcherPath -and
+                [string]::Equals($target, $replace, $comparison) -and
+                [string]::Equals($patch[1], $stagedPatcher, $comparison) -and
+                [string]::Equals($patch[2], $patcherPath, $comparison) -and
+                [string]::Equals($patch[3], $patcherPath, $comparison) -and
+                $patcherPath -notin $protectedPaths -and (Test-UnlinkedPath $patcherPath) -and
+                -not [IO.Directory]::Exists($patcherPath) -and [IO.File]::Exists($stagedPatcher) -and
+                (Test-UnlinkedPath $stagedPatcher)
+        }
+        $reason = $null
         if ($blocked) {
-            Write-Log ""Deferred replacement of a temporarily disabled plugin in $replace""
-            $remaining.Add($line)
-            continue
+            $reason = ""Deferred replacement of a temporarily disabled plugin in $replace""
         }
-
-        if ($target.Length -le $pluginsFull.Length -or -not $target.StartsWith($pluginsFull, [System.StringComparison]::OrdinalIgnoreCase) -or
-            $replace.Length -le $pluginsFull.Length -or -not $replace.StartsWith($pluginsFull, [System.StringComparison]::OrdinalIgnoreCase)) {
-            Write-Log ""Refused out-of-root target: $target""
-            $remaining.Add($line)
-            continue
+        elseif (-not $allowed) { $reason = ""Refused out-of-root target: $target or $replace"" }
+        elseif ($staged.Length -le $stagedFull.Length -or -not $staged.StartsWith($stagedFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $reason = ""Refused out-of-staging source: $staged""
         }
-        if ($staged.Length -le $stagedFull.Length -or -not $staged.StartsWith($stagedFull, [System.StringComparison]::OrdinalIgnoreCase)) {
-            Write-Log ""Refused out-of-staging source: $staged""
-            $remaining.Add($line)
-            continue
+        elseif (($isFolder -and -not [System.IO.Directory]::Exists($staged)) -or
+                (-not $isFolder -and -not [System.IO.File]::Exists($staged))) {
+            $reason = ""Missing staged path: $staged""
         }
-        $stagedExists = if ($isFolder) { [System.IO.Directory]::Exists($staged) } else { [System.IO.File]::Exists($staged) }
-        if (-not $stagedExists) {
-            Write-Log ""Missing staged path: $staged""
+        if ($reason) {
+            Write-Log $reason
             $remaining.Add($line)
+            if ($companion) { $remaining.Add($companion) }
             continue
         }
 
@@ -949,7 +1003,11 @@ if ([System.IO.File]::Exists($OpsFile)) {
                     # The main profile can still change after the download, up to OnApplicationQuit.
                     foreach ($pattern in 'selected_avatar.txt', '*.bak') {
                         foreach ($file in [System.IO.Directory]::GetFiles($replace, $pattern)) {
-                            [System.IO.File]::Copy($file, (Join-Path $staged ([System.IO.Path]::GetFileName($file))), $true)
+                            $copyTo = [IO.Path]::Combine($staged, [IO.Path]::GetFileName($file))
+                            if (-not (Test-UnlinkedPath $file) -or -not (Test-UnlinkedPath $copyTo)) {
+                                throw 'Refused linked local settings file.'
+                            }
+                            [IO.File]::Copy($file, $copyTo, $true)
                         }
                     }
                 }
@@ -972,6 +1030,19 @@ if ([System.IO.File]::Exists($OpsFile)) {
                     [System.IO.Directory]::CreateDirectory($parent) | Out-Null
                 }
                 Move-PathExact $staged $target $isFolder
+                if ($companion) {
+                    try {
+                        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($patcherPath)) | Out-Null
+                        if ([IO.File]::Exists($patcherPath)) {
+                            [IO.File]::Replace($stagedPatcher, $patcherPath, [NullString]::Value)
+                        } else {
+                            [IO.File]::Move($stagedPatcher, $patcherPath)
+                        }
+                    } catch {
+                        [IO.Directory]::Move($target, $staged)
+                        throw
+                    }
+                }
                 if ($movedOld) { Remove-PathSafe $backup }
                 $applied = $true
             }
@@ -991,7 +1062,10 @@ if ([System.IO.File]::Exists($OpsFile)) {
                 Start-Sleep -Milliseconds 350
             }
         }
-        if (-not $applied) { $remaining.Add($line) }
+        if (-not $applied) {
+            $remaining.Add($line)
+            if ($companion) { $remaining.Add($companion) }
+        }
     }
 }
 
@@ -1005,7 +1079,16 @@ if ($remaining.Count -eq 0) {
             if ([System.IO.File]::Exists($StagedSessionFilter)) {
                 $targetParent = [System.IO.Path]::GetDirectoryName($SessionFilterTarget)
                 if (-not [string]::IsNullOrEmpty($targetParent)) { [System.IO.Directory]::CreateDirectory($targetParent) | Out-Null }
-                [System.IO.File]::Move($StagedSessionFilter, $SessionFilterTarget)
+                $tempFilter = $SessionFilterTarget + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+                try {
+                    [IO.File]::Copy($StagedSessionFilter, $tempFilter)
+                    if ([IO.File]::Exists($SessionFilterTarget)) {
+                        [IO.File]::Replace($tempFilter, $SessionFilterTarget, [NullString]::Value)
+                    } else {
+                        [IO.File]::Move($tempFilter, $SessionFilterTarget)
+                    }
+                } finally { Remove-PathSafe $tempFilter }
+                Remove-PathSafe $StagedSessionFilter
             }
             else {
                 $filterPublishFailed = $true
@@ -1072,6 +1155,77 @@ else {
         public static bool HasPending(string pendingRoot)
             => !string.IsNullOrEmpty(pendingRoot) && File.Exists(Path.Combine(pendingRoot, OpsFileName));
 
+        internal const string PatcherSuffix = ".patcher.dll";
+        internal static readonly StringComparison PathComparison = Path.DirectorySeparatorChar == '\\'
+            ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+        // A lexical prefix alone does not constrain a move through a junction or symlink.
+        // Check existing ancestors even when the last directories still need to be created.
+        internal static bool IsUnlinkedPath(string path)
+        {
+            try
+            {
+                for (string p = Path.GetFullPath(path); !string.IsNullOrEmpty(p); p = Path.GetDirectoryName(p))
+                {
+                    try { if ((File.GetAttributes(p) & FileAttributes.ReparsePoint) != 0) return false; }
+                    catch (FileNotFoundException) { }
+                    catch (DirectoryNotFoundException) { }
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private static bool IsCanonicalAbsolutePath(string path, out string full)
+        {
+            full = null;
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            string sep = Path.DirectorySeparatorChar.ToString();
+            string normalized = path.Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar)
+                .TrimEnd(Path.DirectorySeparatorChar);
+            string resolved = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar);
+            if (!string.Equals(resolved, normalized, PathComparison)) return false;
+            full = resolved;
+            return !string.IsNullOrEmpty(sep);
+        }
+
+        internal static bool TryResolveManualPatcherPath(string gameRoot, string bepInExRoot, string pluginsRoot, out string path)
+        {
+            path = null;
+            try
+            {
+                if (!IsCanonicalAbsolutePath(gameRoot, out string fullGame) ||
+                    !IsCanonicalAbsolutePath(bepInExRoot, out string fullBep) ||
+                    !IsCanonicalAbsolutePath(pluginsRoot, out string fullPlugins))
+                    return false;
+                string expected = Path.Combine(fullGame, "BepInEx");
+                return string.Equals(fullBep, expected, PathComparison) &&
+                    string.Equals(fullPlugins, Path.Combine(expected, "plugins"), PathComparison) &&
+                    TryResolveVerifiedPatcherPath(fullPlugins, out path);
+            }
+            catch { return false; }
+        }
+
+        internal static bool TryResolveVerifiedPatcherPath(string pluginsRoot, out string patcherPath)
+        {
+            patcherPath = null;
+            if (string.IsNullOrWhiteSpace(pluginsRoot)) return false;
+            try
+            {
+                if (!IsCanonicalAbsolutePath(pluginsRoot, out string pluginsDir) ||
+                    !string.Equals(Path.GetFileName(pluginsDir), "plugins", PathComparison) ||
+                    !IsUnlinkedPath(pluginsDir)) return false;
+                string bepInExRoot = Path.GetDirectoryName(pluginsDir);
+                if (!string.Equals(Path.GetFileName(bepInExRoot), "BepInEx", PathComparison) ||
+                    ManagedModOverrides.IsRestoringProfile(bepInExRoot)) return false;
+                string expected = Path.Combine(bepInExRoot, "patchers", "SailwindCoop", "SailwindCoop.Patcher.dll");
+                if (!IsUnlinkedPath(expected) || Directory.Exists(expected)) return false;
+                patcherPath = expected;
+                return true;
+            }
+            catch { return false; }
+        }
+
         public static void WritePending(string pendingRoot, IList<ModPendingOp> ops)
         {
             using var lease = ManagedModOverrides.LockProfile(pendingRoot);
@@ -1088,8 +1242,10 @@ else {
                     .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
                 var newPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                bool replacesSelf = false;
                 for (int i = 0; i < ops.Count; i++)
                 {
+                    if (ops[i].IsSelfUpdate && ops[i].IsFolder) replacesSelf = true;
                     if (ContainsBadTsvChars(ops[i].StagedPath) ||
                         ContainsBadTsvChars(ops[i].TargetPath) ||
                         ContainsBadTsvChars(ops[i].ReplacePath))
@@ -1115,11 +1271,14 @@ else {
                         string oldStaged = Path.GetFullPath(parts[1]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
                         string oldTarget = Path.GetFullPath(parts[2]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
                         string oldReplace = Path.GetFullPath(parts[3]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                        if (newPaths.Contains(oldTarget) || newPaths.Contains(oldReplace))
+                        // A new release may omit the patcher. Discard its predecessor's companion op too.
+                        if (newPaths.Contains(oldTarget) || newPaths.Contains(oldReplace) ||
+                            (replacesSelf && (parts[0] == "PATCHER" ||
+                                (parts[0] == "FOLDER" && parts.Length == 5 && parts[4] == "SELF"))))
                         {
                             // Superseded by the newer pending update for the same mod path.
                             if (oldStaged.Length > stagedRootFull.Length &&
-                                oldStaged.StartsWith(stagedRootFull, StringComparison.OrdinalIgnoreCase))
+                                oldStaged.StartsWith(stagedRootFull, PathComparison) && IsUnlinkedPath(oldStaged))
                             {
                                 superseded.Add(oldStaged);
                             }
@@ -1133,11 +1292,11 @@ else {
                 {
                     ModPendingOp op = ops[i];
                     mergedLines.Add(
-                        (op.IsFolder ? "FOLDER" : "FILE") + "\t" +
+                        (op.IsPatcher ? "PATCHER" : op.IsFolder ? "FOLDER" : "FILE") + "\t" +
                         Path.GetFullPath(op.StagedPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + "\t" +
                         Path.GetFullPath(op.TargetPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + "\t" +
                         Path.GetFullPath(op.ReplacePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) +
-                        (op.IsSelfUpdate ? "\tSELF" : ""));
+                        (!op.IsPatcher && op.IsSelfUpdate ? "\tSELF" : ""));
                 }
 
                 // Publishing the queue is the commit point. Callers discard the new payload on failure.
@@ -1162,13 +1321,14 @@ else {
         }
 
         /// <summary>Applies pending updates synchronously when files are unlocked (also used by RuntimeSmoke).</summary>
-        public static bool TryApplyPendingNow(string pendingRoot, string pluginsRoot, Action<string> log = null)
+        public static bool TryApplyPendingNow(string pendingRoot, string pluginsRoot, Action<string> log = null,
+            string manualPatcherPath = null)
         {
             using var lease = ManagedModOverrides.LockProfile(pendingRoot);
-            return TryApplyPendingLocked(pendingRoot, pluginsRoot, log);
+            return TryApplyPendingLocked(pendingRoot, pluginsRoot, log, manualPatcherPath);
         }
 
-        private static bool TryApplyPendingLocked(string pendingRoot, string pluginsRoot, Action<string> log)
+        private static bool TryApplyPendingLocked(string pendingRoot, string pluginsRoot, Action<string> log, string manualPatcherPath)
         {
             lock (PendingLock)
             {
@@ -1182,6 +1342,9 @@ else {
                     .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
                 string[] lines = File.ReadAllLines(opsPath, Encoding.UTF8);
                 var remaining = new List<string>();
+                if (!TryResolveVerifiedPatcherPath(pluginsRoot, out string patcherPath) ||
+                    !string.Equals(patcherPath, manualPatcherPath, PathComparison)) patcherPath = null;
+                // A PATCHER is only valid as the immediate companion of its SELF folder.
                 bool appliedAny = false;
 
                 for (int i = 0; i < lines.Length; i++)
@@ -1195,23 +1358,63 @@ else {
                         continue;
                     }
 
-                    bool isFolder = string.Equals(parts[0], "FOLDER", StringComparison.OrdinalIgnoreCase);
-                    string staged = Path.GetFullPath(parts[1]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                    string target = Path.GetFullPath(parts[2]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                    string replace = Path.GetFullPath(parts[3]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-
-                    if (target.Length <= pluginsFull.Length || !target.StartsWith(pluginsFull, StringComparison.OrdinalIgnoreCase) ||
-                        replace.Length <= pluginsFull.Length || !replace.StartsWith(pluginsFull, StringComparison.OrdinalIgnoreCase))
+                    bool isFolder = parts[0] == "FOLDER";
+                    bool selfUpdate = isFolder && parts.Length == 5 && parts[4] == "SELF";
+                    if (parts.Length != 4 && !selfUpdate) { remaining.Add(line); continue; }
+                    string companion = selfUpdate && i + 1 < lines.Length &&
+                        lines[i + 1].StartsWith("PATCHER\t", StringComparison.Ordinal) ? lines[++i] : null;
+                    void Defer()
                     {
-                        log?.Invoke("refused out-of-root pending mod update: " + target);
                         remaining.Add(line);
+                        if (companion != null) remaining.Add(companion);
+                    }
+                    string staged, target, replace;
+                    try
+                    {
+                        staged = Path.GetFullPath(parts[1]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                        target = Path.GetFullPath(parts[2]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                        replace = Path.GetFullPath(parts[3]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    }
+                    catch (Exception e)
+                    {
+                        log?.Invoke("invalid pending update path: " + e.Message);
+                        Defer();
                         continue;
                     }
-                    if (staged.Length <= stagedFull.Length || !staged.StartsWith(stagedFull, StringComparison.OrdinalIgnoreCase))
+                    if (target.Length <= pluginsFull.Length || !target.StartsWith(pluginsFull, PathComparison) ||
+                        replace.Length <= pluginsFull.Length || !replace.StartsWith(pluginsFull, PathComparison) ||
+                        !IsUnlinkedPath(target) || !IsUnlinkedPath(replace))
                     {
-                        log?.Invoke("refused out-of-staging pending mod source: " + staged);
-                        remaining.Add(line);
+                        log?.Invoke("refused unsafe pending mod update: " + target);
+                        Defer();
                         continue;
+                    }
+                    if (staged.Length <= stagedFull.Length || !staged.StartsWith(stagedFull, PathComparison) ||
+                        !IsUnlinkedPath(staged))
+                    {
+                        log?.Invoke("refused unsafe pending mod source: " + staged);
+                        Defer();
+                        continue;
+                    }
+                    string stagedPatcher = staged + PatcherSuffix;
+                    if (companion != null)
+                    {
+                        string[] patch = companion.Split('\t');
+                        if (patch.Length != 4 || patcherPath == null ||
+                            !string.Equals(target, replace, PathComparison) ||
+                            !string.Equals(patch[1], stagedPatcher, PathComparison) ||
+                            !string.Equals(patch[2], patcherPath, PathComparison) ||
+                            !string.Equals(patch[3], patcherPath, PathComparison) ||
+                            !File.Exists(stagedPatcher) || !IsUnlinkedPath(stagedPatcher)
+#if !HEADLESS_SERVER
+                            || ModSessionFilter.TryFindSuppressedPluginInside(patcherPath, out _)
+#endif
+                            )
+                        {
+                            log?.Invoke("refused unsafe or unavailable pending patcher");
+                            Defer();
+                            continue;
+                        }
                     }
                     if ((isFolder && !Directory.Exists(staged)) || (!isFolder && !File.Exists(staged))
 #if !HEADLESS_SERVER
@@ -1220,7 +1423,7 @@ else {
 #endif
                         )
                     {
-                        remaining.Add(line);
+                        Defer();
                         continue;
                     }
 
@@ -1229,11 +1432,16 @@ else {
                     bool oldWasDir = false;
                     try
                     {
-                        if (isFolder && parts.Length >= 5 && parts[4] == "SELF" && Directory.Exists(replace))
+                        if (selfUpdate && Directory.Exists(replace))
                         {
                             foreach (string pattern in new[] { "selected_avatar.txt", "*.bak" })
                                 foreach (string file in Directory.GetFiles(replace, pattern))
-                                    File.Copy(file, Path.Combine(staged, Path.GetFileName(file)), overwrite: true);
+                                {
+                                    string copyTo = Path.Combine(staged, Path.GetFileName(file));
+                                    if (!IsUnlinkedPath(file) || !IsUnlinkedPath(copyTo))
+                                        throw new IOException("Refused linked local settings file.");
+                                    File.Copy(file, copyTo, overwrite: true);
+                                }
                         }
                         if (Directory.Exists(replace)) { Directory.Move(replace, backup); movedOld = true; oldWasDir = true; }
                         else if (File.Exists(replace)) { File.Move(replace, backup); movedOld = true; oldWasDir = false; }
@@ -1248,6 +1456,21 @@ else {
                         if (isFolder) Directory.Move(staged, target);
                         else File.Move(staged, target);
 
+                        if (companion != null)
+                        {
+                            try
+                            {
+                                Directory.CreateDirectory(Path.GetDirectoryName(patcherPath));
+                                if (File.Exists(patcherPath)) File.Replace(stagedPatcher, patcherPath, null);
+                                else File.Move(stagedPatcher, patcherPath);
+                            }
+                            catch
+                            {
+                                // Return the new folder to staging before restoring the old one.
+                                Directory.Move(target, staged);
+                                throw;
+                            }
+                        }
                         TryDeletePathSafe(backup);
                         appliedAny = true;
                     }
@@ -1266,7 +1489,7 @@ else {
                             }
                         }
                         log?.Invoke("pending mod update deferred (" + Path.GetFileName(target) + "): " + e.Message);
-                        remaining.Add(line);
+                        Defer();
                     }
                 }
 
@@ -1286,11 +1509,28 @@ else {
             }
         }
 
+        internal static Func<bool> RelaunchHelperOverride = null;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern IntPtr GetModuleHandleW(string module);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Ansi, ExactSpelling = true)]
+        private static extern IntPtr GetProcAddress(IntPtr module, string name);
+
         internal static bool CanRelaunchHelper()
         {
+            var canRelaunch = RelaunchHelperOverride;
+            if (canRelaunch != null) return canRelaunch();
             if (Environment.OSVersion.Platform != PlatformID.Win32NT) return false;
             try
             {
+                // Wine may expose a powershell.exe stub that cannot run the exit helper.
+                foreach (string name in new[] { "STEAM_COMPAT_DATA_PATH", "PROTON_VERSION", "WINEPREFIX", "WINELOADER" })
+                    if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name))) return false;
+                IntPtr ntdll = GetModuleHandleW("ntdll.dll");
+                if (ntdll != IntPtr.Zero && GetProcAddress(ntdll, "wine_get_version") != IntPtr.Zero)
+                    return false;
+
                 string psExe = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.System),
                     @"WindowsPowerShell\v1.0\powershell.exe");
@@ -1339,7 +1579,8 @@ else {
             string sessionToken = null,
             string stagedSessionFilterPath = null,
             string sessionFilterTargetPath = null,
-            string extraRelaunchArgs = null)
+            string extraRelaunchArgs = null,
+            string manualPatcherPath = null)
         {
             try
             {
@@ -1386,20 +1627,28 @@ else {
                 if (Interlocked.Exchange(ref _exitApplierLaunched, 1) != 0)
                     return;
 
-                // On non-Windows OSes or unlocked files, apply immediately in-process first.
+                // Native Linux and Wine/Proton cannot rely on the Windows exit helper.
                 if (!CanRelaunchHelper())
                 {
                     using var fallbackLease = ManagedModOverrides.LockProfile(pendingRoot);
-                    if (HasPending(pendingRoot)) TryApplyPendingLocked(pendingRoot, pluginsRoot, log);
-                    if (hasStagedFilter && !HasPending(pendingRoot) && File.Exists(cleanStagedFilter))
+                    if (HasPending(pendingRoot)) TryApplyPendingLocked(pendingRoot, pluginsRoot, log, manualPatcherPath);
+                    if (hasStagedFilter && !HasPending(pendingRoot))
                     {
+                        // Replace/rename must be local to the destination volume. Keep the staged
+                        // file and the previous filter intact if publication is denied.
+                        string temp = cleanFilterTarget + "." + Guid.NewGuid().ToString("N") + ".tmp";
                         try
                         {
                             Directory.CreateDirectory(Path.GetDirectoryName(cleanFilterTarget));
-                            File.Move(cleanStagedFilter, cleanFilterTarget);
+                            File.Copy(cleanStagedFilter, temp);
+                            if (File.Exists(cleanFilterTarget)) File.Replace(temp, cleanFilterTarget, null);
+                            else File.Move(temp, cleanFilterTarget);
+                            TryDeletePathSafe(cleanStagedFilter);
                         }
                         catch (Exception e) { log?.Invoke("could not publish session filter: " + e.Message); }
+                        finally { TryDeletePathSafe(temp); }
                     }
+                    Interlocked.Exchange(ref _exitApplierLaunched, 0);
                     return;
                 }
 
@@ -1425,6 +1674,9 @@ else {
                                   " -OpsFile \"" + opsPath + "\"" +
                                   " -PluginsRoot \"" + cleanPlugins + "\"" +
                                   " -PendingDir \"" + cleanPending + "\"";
+                    if (manualPatcherPath != null && TryResolveVerifiedPatcherPath(pluginsRoot, out string verified) &&
+                        string.Equals(verified, manualPatcherPath, PathComparison))
+                        args += " -ManualPatcherPath \"" + verified + "\"";
                     if (wantsRelaunch)
                         args += " -RelaunchExe \"" + cleanExe + "\"";
                     if (wantsRelaunch && !string.IsNullOrEmpty(relaunchPreloader) &&
