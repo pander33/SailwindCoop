@@ -12,7 +12,9 @@ internal static class VanillaBerthResetTests
     public static void Run(Action<string, Action> test)
     {
         test("vanilla sale: missing home or failed placement anchors locally, successful placement stows detached anchor before mooring",
-            () => Program.WithRuntimeAssembly(TestHomePlacement));
+            () => Program.WithRuntimeAssembly(asm => TestHomePlacement(asm, false)));
+        test("vanilla refresh: a departing loaded hull keeps the adjacent stock berth clear across fast reconnect",
+            () => Program.WithRuntimeAssembly(asm => TestHomePlacement(asm, true)));
         test("vanilla conflict: remote restore then sale transfers storage, ordinary departure releases only the temporary hide",
             () => Program.WithRuntimeAssembly(TestConflictLifetime));
         test("vanilla sale: remove incoming vessel targets from saved handovers without touching adjacent boats or pier hashes",
@@ -339,7 +341,9 @@ internal static class VanillaBerthResetTests
                     Calls(liveConflict, "SameStarterBerth"),
                 "HasLiveBerthConflict must check bollards and active Dedicated.Bubbles.KnownVesselStates against HomeRealPos");
             var secured = Method(binder, "IsSecured");
-            Require(CalledBefore(liveConflict, "WithinDepartureClearance", "IsSecured") &&
+            Require(CalledBefore(liveConflict, "GetLoadedBerthBody", "LoadedHullBlocksBerth") &&
+                    CalledBefore(starterConflict, "GetLoadedBerthBody", "LoadedHullBlocksBerth") &&
+                    CalledBefore(Method(cloneMgr, "LoadedHullBlocksBerth"), "WithinDepartureClearance", "IsSecured") &&
                     Calls(secured, "IsMoored") && Calls(secured, "IsSet"),
                 "A loaded hull still casting off must clear the berth before a stock hull wakes on top of it");
 
@@ -365,7 +369,7 @@ internal static class VanillaBerthResetTests
 
     // Execute the built restore/binder branches headlessly. Substitute engine calls only
     // in this in-memory copy, keeping the production pose lookup and controller resolution.
-    private static void TestHomePlacement(Assembly _)
+    private static void TestHomePlacement(Assembly _, bool refreshOnly)
     {
         using var resolver = new DefaultAssemblyResolver();
         resolver.AddSearchDirectory(AppDomain.CurrentDomain.BaseDirectory);
@@ -418,7 +422,11 @@ internal static class VanillaBerthResetTests
         var live = Method(manager, "ReevaluateConflictHiddenVanillaVesselsLive");
         var unhide = Method(manager, "UnhideStoredVanillaVessel");
         var incoming = Method(module.GetType("SailwindCoop.Sync.MooringSync"), "ReleaseRopesTo");
-        foreach (var method in new[] { restore, moor, fallback, resolve, complete, live, unhide, incoming })
+        var snapshot = Method(manager, "HasActiveStarterConflict");
+        var periodic = Method(manager, "HasLiveBerthConflict");
+        var nativeCalls = new List<MethodDefinition> { restore, moor, fallback, resolve, complete, live, unhide, incoming, snapshot, periodic };
+        nativeCalls.AddRange(manager.Methods.Where(m => m.Name == "GetLoadedBerthBody" || m.Name == "LoadedHullBlocksBerth"));
+        foreach (var method in nativeCalls)
         {
             Stub(method, "op_Equality", (il, _) => { il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Ceq); });
             Stub(method, "op_Inequality", (il, _) => { il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Cgt_Un); });
@@ -443,6 +451,13 @@ internal static class VanillaBerthResetTests
                 il.Emit(OpCodes.Stsfld, Field("length", module.TypeSystem.Single));
                 Record(il, "anchor ");
             });
+        }
+        foreach (var method in new[] { snapshot, periodic })
+            Stub(method, "HasHomeBollardConflict", (il, _) => il.Emit(OpCodes.Ldc_I4_0));
+        foreach (var method in nativeCalls.Where(m => m.Name == "LoadedHullBlocksBerth"))
+        {
+            Stub(method, "LocalToReal", (il, _) => il.Emit(OpCodes.Ldarg_0));
+            Stub(method, "IsSecured", (il, _) => il.Emit(OpCodes.Ldsfld, Field("secured", module.TypeSystem.Boolean)));
         }
         Stub(live, "BerthSceneReady", (il, _) => il.Emit(OpCodes.Ldc_I4_1));
         Stub(live, "HasLiveBerthConflict", (il, _) => il.Emit(OpCodes.Ldsfld, Field("occupied", module.TypeSystem.Boolean)));
@@ -516,6 +531,101 @@ internal static class VanillaBerthResetTests
         var rotation = Activator.CreateInstance(setPose.GetParameters()[2].ParameterType, 0f, 0f, 0f, 1f);
         var home = Activator.CreateInstance(setPose.GetParameters()[1].ParameterType, 9000f, 0f, 0f);
         setPose.Invoke(pool, new object[] { (int)slot, home, rotation });
+        if (refreshOnly)
+        {
+            var coopType = runtime.GetType("SailwindCoop.Runtime.CoopBehaviour", true);
+            var coop = FormatterServices.GetUninitializedObject(coopType);
+            var session = FormatterServices.GetUninitializedObject(coopType.GetProperty("Dedicated").PropertyType);
+            var bubblesType = session.GetType().GetProperty("Bubbles").PropertyType;
+            var ctor = bubblesType.GetConstructors().Single(c => c.GetParameters().Length == 2);
+            var bubbles = ctor.Invoke(new[] { FormatterServices.GetUninitializedObject(ctor.GetParameters()[0].ParameterType), null });
+            const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+            session.GetType().GetField("<Bubbles>k__BackingField", instance).SetValue(session, bubbles);
+            coopType.GetProperty("Dedicated").SetValue(coop, session);
+            coopType.GetProperty("Instance").SetValue(null, coop);
+            var states = (System.Collections.IDictionary)bubblesType.GetField("_knownVesselStates", instance).GetValue(bubbles);
+            var recType = runtime.GetType("SailwindCoop.WorldServer.VesselRecord", true);
+            var record = Activator.CreateInstance(recType);
+            var state = Activator.CreateInstance(states.GetType().GetGenericArguments()[1]);
+            var id = Guid.NewGuid();
+            const ushort neighbour = 275;
+            object Position(float dx) => Activator.CreateInstance(home.GetType(), 9000f + dx, 0f, 0f);
+            foreach (var obj in new[] { record, state })
+            {
+                obj.GetType().GetField("BoatIndex").SetValue(obj, neighbour);
+                obj.GetType().GetField("PrefabIndex").SetValue(obj, (int)neighbour);
+                obj.GetType().GetField("VesselId").SetValue(obj, id);
+                obj.GetType().GetField("Generation").SetValue(obj, 1u);
+                obj.GetType().GetField("RealPos").SetValue(obj, Position(60f));
+            }
+            states.Add(neighbour, state);
+            var ownedBody = FormatterServices.GetUninitializedObject(hull.GetType());
+            hull.GetType().GetField("extraSetting").SetValue(ownedBody, true);
+            Set("SaveableObject", ownedBody);
+            Set("Boolean", true);
+            Set("Vector3", Position(12f));
+            var records = Array.CreateInstance(recType, 1);
+            records.SetValue(record, 0);
+            bool Blocked() => (bool)mgr.GetMethod(snapshot.Name, Hidden).Invoke(null, new object[] { slot, hull, records });
+            Require(!Blocked(), "A passing boat outside this berth must not hide an already visible stock hull");
+            var returningStock = (Dictionary<ushort, bool>)mgr.GetField("_conflictHiddenStarters", Hidden).GetValue(null);
+            returningStock.Add(slot, false);
+            Require(Blocked(), "Fast refresh woke a stock hull while an unsecured neighbour was still only 12 m away");
+            Set("secured", true);
+            Require(!Blocked(), "A secured adjacent hull must leave its neighbour's berth available");
+            Set("secured", false);
+            Set("Vector3", Position(20f));
+            Require(!Blocked(), "A departing hull which cleared 20 m must not keep the stock hull hidden");
+            Set("Vector3", Position(12f));
+            // Fast reconnect restores native bodies before RegisterBootstrapVessels fills the new cache.
+            recType.GetField("RealPos").SetValue(record, Position(12f));
+            states.Clear();
+            Require(Blocked(), "Fast refresh woke the hidden hull before its new manifest cache had been seeded");
+            recType.GetField("AnchorSet").SetValue(record, true);
+            Require(!Blocked(), "A secured adjacent hull in the fresh snapshot must not block a cleared berth");
+            recType.GetField("AnchorSet").SetValue(record, false);
+            var moorings = (System.Collections.IList)recType.GetField("Moorings").GetValue(record);
+            var mooring = Activator.CreateInstance(moorings.GetType().GetGenericArguments()[0]);
+            mooring.GetType().GetField("IsActive").SetValue(mooring, true);
+            moorings.Add(mooring);
+            Require(!Blocked(), "An adjacent hull secured with an active line need not clear both berths");
+            mooring.GetType().GetField("IsActive").SetValue(mooring, false);
+            Require(Blocked(), "A released line does not secure a departing hull");
+            recType.GetField("RealPos").SetValue(record, Position(60f));
+            states.Add(neighbour, state);
+            state.GetType().GetField("VesselId").SetValue(state, Guid.NewGuid());
+            Require(!Blocked(), "A stale local slot occupant must not overrule the fresh vessel list");
+            recType.GetField("StorageKind").SetValue(record, (byte)1);
+            recType.GetField("RealPos").SetValue(record, Position(3f));
+            Require(!Blocked(), "A stored vessel does not occupy a berth");
+            recType.GetField("StorageKind").SetValue(record, (byte)0);
+            Require(Blocked(), "Even before its local body exists, a snapshot bound for this berth must keep it clear");
+
+            // The first periodic check (2.5 s) can precede the cold-wake fallback. Execute its
+            // real conflict predicate, not the stubbed high-level scheduler used by the placement test.
+            state.GetType().GetField("VesselId").SetValue(state, id);
+            state.GetType().GetField("RealPos").SetValue(state, Position(12f));
+            var cold = (HashSet<ushort>)bubblesType.GetField("_freshColdWakeupBoats", instance).GetValue(bubbles);
+            cold.Add(neighbour);
+            bool StillBlocked() => (bool)mgr.GetMethod(periodic.Name, Hidden).Invoke(null, new object[] { slot, hull });
+            Require(StillBlocked(), "First periodic check woke the stock hull at 12 m while its neighbour was pending cold wake");
+            cold.Remove(neighbour);
+            Set("SaveableObject", null);
+            Require(StillBlocked(), "An unavailable body cannot cancel clearance from a current unsecured manifest");
+            var anchor = state.GetType().GetField("Anchor").GetValue(state);
+            anchor.GetType().GetField("Set").SetValue(anchor, true);
+            Require(!StillBlocked(), "A secured adjacent manifest must release the berth without waiting for its body");
+            anchor.GetType().GetField("Set").SetValue(anchor, false);
+            var lines = Array.CreateInstance(mooring.GetType(), 1);
+            mooring.GetType().GetField("IsActive").SetValue(mooring, true);
+            lines.SetValue(mooring, 0);
+            state.GetType().GetField("Moorings").SetValue(state, lines);
+            Require(!StillBlocked(), "A current active mooring secures the adjacent missing hull");
+            mooring.GetType().GetField("IsActive").SetValue(mooring, false);
+            state.GetType().GetField("RealPos").SetValue(state, Position(20f));
+            Require(!StillBlocked(), "Periodic clearance ends at 20 m, including before a body wakes");
+            return;
+        }
         Set("Boolean", false);
         Check("anchor ", true, false);
         Set("Boolean", true);

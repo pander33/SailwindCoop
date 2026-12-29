@@ -364,16 +364,62 @@ namespace SailwindCoop.Sync
                 return true;
             if (vessels == null || !TryResolveVanillaHomeRealPos(sceneIdx, so, out Vector3 homeReal))
                 return false;
+            // Clearance is for a hull about to be reset or woken, not a reason to hide
+            // an already visible stock boat when its neighbour merely passes the pier.
+            bool returningStock = so.extraSetting || _conflictHiddenStarters.ContainsKey(sceneIdx) ||
+                                  _hiddenStoredVanillaBoats.ContainsKey(sceneIdx);
+            var bubbles = returningStock ? Runtime.CoopBehaviour.Instance?.Dedicated?.Bubbles : null;
             for (int vi = 0; vi < vessels.Count; vi++)
             {
                 VesselRecord other = vessels[vi];
                 if (other == null || other.IsStored || other.BoatIndex == sceneIdx) continue;
-                float dx = other.RealPos.x - homeReal.x;
-                float dz = other.RealPos.z - homeReal.z;
-                if (SameStarterBerth(dx, dz))
+                float dx = other.RealPos.x - homeReal.x, dz = other.RealPos.z - homeReal.z;
+                if (SameStarterBerth(dx, dz)) return true;
+                if (!returningStock) continue;
+                // The first fast-reconnect projection precedes RegisterBootstrapVessels. Use the
+                // new snapshot even without an old body; the ordinary berth tick rechecks it live.
+                if (SnapshotNeedsClearance(dx, dz, other.AnchorSet, other.Moorings))
                     return true;
+
+                // The refresh can restore the stock hull before it has moved the other bodies.
+                // Keep clearance for a physical neighbour only if it still represents this record.
+                if (bubbles != null && !other.VesselId.Equals(Guid.Empty) &&
+                    bubbles.TryGetKnownVesselState(other.BoatIndex, out VesselManifestDto known) && known != null &&
+                    known.VesselId.Equals(other.VesselId) && known.Generation == other.Generation &&
+                    known.PrefabIndex == other.PrefabIndex)
+                {
+                    SaveableObject loaded = GetLoadedBerthBody(bubbles, known);
+                    if (loaded != null && LoadedHullBlocksBerth(loaded, homeReal)) return true;
+                }
             }
             return false;
+        }
+
+        private static bool SnapshotNeedsClearance(float dx, float dz, bool anchorSet, IList<MooringLinkDto> moorings)
+        {
+            if (!WithinDepartureClearance(dx, dz) || anchorSet) return false;
+            if (moorings != null)
+                foreach (var line in moorings)
+                    if (line != null && line.IsActive) return false;
+            return true;
+        }
+
+        private static SaveableObject GetLoadedBerthBody(BubbleClientController bubbles, VesselManifestDto vessel)
+        {
+            if (!CoordSpace.Ready || bubbles.IsPendingColdWakeup(vessel.BoatIndex)) return null;
+            SaveableObject so = RegisteredObject(vessel.BoatIndex);
+            if (so == null || !so.gameObject.activeSelf) return null;
+            bool ownedBody = vessel.IsDynamicClone ? OwnsRoot(vessel.BoatIndex, so) : so.extraSetting;
+            return ownedBody ? so : null;
+        }
+
+        private static bool LoadedHullBlocksBerth(SaveableObject loaded, Vector3 homeReal)
+        {
+            Vector3 real = CoordSpace.LocalToReal(loaded.transform.position);
+            float dx = real.x - homeReal.x, dz = real.z - homeReal.z;
+            // Neighbouring berths can be just 8 m apart. Only an unsecured hull needs the wider clearance.
+            return SameStarterBerth(dx, dz) ||
+                   (WithinDepartureClearance(dx, dz) && !BoatCloneMooringAnchorBinder.IsSecured(loaded));
         }
 
         private static bool HasLiveBerthConflict(ushort sceneIdx, SaveableObject so)
@@ -390,28 +436,17 @@ namespace SailwindCoop.Sync
             {
                 foreach (VesselManifestDto other in bubbles.KnownVesselStates)
                 {
-                    if (other == null || other.BoatIndex == 0 || other.BoatIndex == sceneIdx)
-                        continue;
-                    Vector3 otherReal = other.RealPos;
-                    SaveableObject loaded = null;
-                    if (CoordSpace.Ready && !bubbles.IsPendingColdWakeup(other.BoatIndex))
+                    if (other == null || other.BoatIndex == 0 || other.BoatIndex == sceneIdx) continue;
+                    SaveableObject loaded = GetLoadedBerthBody(bubbles, other);
+                    if (loaded != null)
                     {
-                        SaveableObject otherSo = RegisteredObject(other.BoatIndex);
-                        if (otherSo != null && otherSo.gameObject.activeSelf &&
-                            (other.IsDynamicClone ? OwnsRoot(other.BoatIndex, otherSo) : otherSo.extraSetting))
-                        {
-                            otherReal = CoordSpace.LocalToReal(otherSo.transform.position);
-                            loaded = otherSo;
-                        }
+                        if (LoadedHullBlocksBerth(loaded, homeReal)) return true;
+                        continue;
                     }
-                    float dx = otherReal.x - homeReal.x;
-                    float dz = otherReal.z - homeReal.z;
-                    if (SameStarterBerth(dx, dz))
-                        return true;
-                    // Hulls are longer than the berth radius. Let a departing vessel clear the pier,
-                    // but accept a neighbour that is already moored or anchored next to it.
-                    if (loaded != null && WithinDepartureClearance(dx, dz) &&
-                        !BoatCloneMooringAnchorBinder.IsSecured(loaded))
+                    // A periodic check can run before a deferred cold wake. The manifest
+                    // remains our evidence until the actual body is eligible for sampling.
+                    float dx = other.RealPos.x - homeReal.x, dz = other.RealPos.z - homeReal.z;
+                    if (SameStarterBerth(dx, dz) || SnapshotNeedsClearance(dx, dz, other.Anchor?.Set == true, other.Moorings))
                         return true;
                 }
             }
