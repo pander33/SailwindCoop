@@ -29,6 +29,8 @@ internal static class HandoffFuelOverlayTests
             return f;
         }
         var released = Field("Released", mod.TypeSystem.Boolean);
+        var proxyReady = Field("ProxyReady", mod.TypeSystem.Boolean);
+        var detachments = Field("Detachments", mod.TypeSystem.Int32);
         var bound = parts.Methods.Single(m => m.Name == "TryGetBoundFuelStove");
         var stove = Field("Stove", ((ByReferenceType)bound.Parameters[1].ParameterType).ElementType);
         void Stub(TypeDefinition t, string name, Action<ILProcessor> emit)
@@ -46,7 +48,11 @@ internal static class HandoffFuelOverlayTests
         Stub(items, "MatchesCapturedFuel", il => il.Emit(OpCodes.Ldc_I4_1));
         Stub(items, "MatchesDeckReplica", il => il.Emit(OpCodes.Ldc_I4_1));
         Stub(items, "MatchesDeckSupport", il => il.Emit(OpCodes.Ldc_I4_1));
-        Stub(items, "CanApplyDeckPose", il => il.Emit(OpCodes.Ldsfld, released));
+        Stub(items, "CanApplyDeckPose", il => {
+            il.Emit(OpCodes.Ldsfld, released); il.Emit(OpCodes.Ldsfld, proxyReady); il.Emit(OpCodes.And);
+        });
+        // A detached log is not a hanging lamp or pot in a cook slot.
+        Stub(items, "ReleaseMisplacedAttachment", il => il.Emit(OpCodes.Ldc_I4_0));
         Stub(items, "LocalHand", il => il.Emit(OpCodes.Ldc_I4_0));
         Stub(items, "InstanceIdOf", il => il.Emit(OpCodes.Ldc_I4_S, (sbyte)22));
         Stub(parts, "InStove", il => { il.Emit(OpCodes.Ldsfld, released); il.Emit(OpCodes.Ldc_I4_0); il.Emit(OpCodes.Ceq); });
@@ -79,6 +85,7 @@ internal static class HandoffFuelOverlayTests
         if (release != null)
             Stub(items, release.Name, il => {
                 il.Emit(OpCodes.Ldarg_2); il.Emit(OpCodes.Stsfld, pos); il.Emit(OpCodes.Ldarg_3); il.Emit(OpCodes.Stsfld, rot);
+                il.Emit(OpCodes.Ldsfld, detachments); il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stsfld, detachments);
                 il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Stsfld, released); il.Emit(OpCodes.Ldc_I4_1);
             });
 
@@ -128,10 +135,13 @@ internal static class HandoffFuelOverlayTests
         var proof = Activator.CreateInstance(proofType, Any, null, new[] { log, oven, row, ovenRow }, null);
         var evidence = Activator.CreateInstance(evidenceType, Any, null, new object[] { (ushort)60, rows, proofs }, null);
         void Case(bool initiallySeated, bool moving, bool semantic, bool succeeds, bool expectRelease, string label,
-            float speed = .4f, float distance = 1f, uint revision = 4, int prefab = 43, bool authored = false)
+            float speed = .4f, float distance = 1f, uint revision = 4, int prefab = 43, bool authored = false,
+            bool delayedProxy = false)
         {
             proofs.Clear(); if (initiallySeated) proofs.Add(11u, proof);
             sceneType.GetField("Released").SetValue(null, false);
+            sceneType.GetField("ProxyReady").SetValue(null, !delayedProxy);
+            sceneType.GetField("Detachments").SetValue(null, 0);
             var state = New(entryType.GetField("AppliedRemoteState", Any).FieldType);
             Put(state, "Revision", 4u);
             var detail = state.GetType().GetField("Details").GetValue(state);
@@ -155,7 +165,18 @@ internal static class HandoffFuelOverlayTests
                 assert(Equals(sceneType.GetField("Destination").GetValue(null), poseType.GetField("LocalPos").GetValue(pose)) &&
                     Equals(sceneType.GetField("Orientation").GetValue(null), poseType.GetField("LocalRot").GetValue(pose)),
                     label + ": the log was put back in the old socket instead of the loose pose");
-                assert(!proofs.Contains(11u) && (bool)ready.Invoke(host, args), label + ": retry retained a stale binding proof");
+                assert(!proofs.Contains(11u), label + ": stale binding proof retained");
+                assert((int)sceneType.GetField("Detachments").GetValue(null) == 1, label + ": initial detach count");
+                if (delayedProxy)
+                {
+                    assert((string)args[3] == "item #11 loose fuel proxy not ready", label + ": detach did not reach proxy wait");
+                    // A second not-ready frame must not recreate its proof or detach it again.
+                    assert(!(bool)ready.Invoke(host, args) && !proofs.Contains(11u) &&
+                        (int)sceneType.GetField("Detachments").GetValue(null) == 1, label + ": second not-ready attempt disturbed the detached log");
+                    sceneType.GetField("ProxyReady").SetValue(null, true);
+                }
+                assert((bool)ready.Invoke(host, args) && !proofs.Contains(11u) &&
+                    (int)sceneType.GetField("Detachments").GetValue(null) == 1, label + ": successful retry must not repeat detach");
             }
         }
         Case(true, false, false, true, false, "DB duplicate must preserve seated fuel");
@@ -168,5 +189,7 @@ internal static class HandoffFuelOverlayTests
         Case(true, true, false, false, false, "unknown newer overlay does not prove this revision's binding", revision: 5);
         Case(true, true, false, true, true, "former leader's moving loose log was captured in the old socket on initial load");
         Case(false, true, false, true, true, "former leader's moving loose log was captured in the old socket during retry");
+        Case(true, true, false, false, true, "initially seated log released before its delayed proxy becomes ready", delayedProxy: true);
+        Case(false, true, false, false, true, "late-seated log released before its delayed proxy becomes ready", delayedProxy: true);
     });
 }
