@@ -185,7 +185,9 @@ namespace SailwindCoop.Server
                                     AtomicCatalogPackStore.ReadSelected(stage, reference.Revision, reference.Pin));
                         writer.WriteAdminBaseline(fork, savedReceipts);
                     }
-                    if (!CheckpointWriter.TryLoadCurrentValidReadOnly(forkDir, out var published, out _, out var fresh) ||
+                    // The ZIP input is already verified within the transfer cap. The local fork
+                    // legitimately adds parent provenance to its now larger checkpoint.
+                    if (!CheckpointWriter.TryLoadActivatedCurrentReadOnly(forkDir, out var published, out _, out var fresh) ||
                         published.LastOperationId != verified.LastOperationId || published.WorldId != db.WorldId || published.WorldEpoch != db.WorldEpoch ||
                         AtomicIntentWal.ReadLineage(published) != AtomicIntentWal.ReadLineage(fork) ||
                         !AtomicIntentWal.TryReadParent(published, AtomicIntentWal.ReadLineage(fork), out var parentCut) ||

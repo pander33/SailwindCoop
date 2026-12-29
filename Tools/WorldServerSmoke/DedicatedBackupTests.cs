@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using SailwindCoop.Server;
+using SailwindCoop.Server.Contracts;
 using SailwindCoop.WorldServer;
 
 internal static partial class Program
@@ -96,15 +97,30 @@ internal static partial class Program
 
     // Explicit, disk-heavy test: the writer must preserve a cold-restorable ZIP when an
     // ordinary checkpoint crosses the transfer cap. Run --backup-size-boundary-only.
-    private static void TestDedicatedBackupSizeBoundary(string root)
+    private static void SeedAtomicBackupWorld(string world, ServerConfig cfg)
+    {
+        var seed = WorldDatabase.CreateDefault(cfg.WorldId);
+        var features = DurableWorldFeatures.ScopedAuthorityV1 | DurableWorldFeatures.AtomicIntentV1;
+        seed.InitializeDurableCommandWorld(features);
+        using var writer = new CheckpointWriter(world);
+        writer.AcquireWorldLock();
+        writer.CreateFreshDurableCommandLayout(features);
+        writer.WriteCheckpoint(seed, Array.Empty<OperationReceiptRecord>());
+    }
+
+    private static void TestDedicatedBackupSizeBoundary(string root, bool atomic)
     {
         const int cap = 128 * 1024 * 1024, count = 1280;
-        string world = Path.Combine(root, "large-backup-world"), dir = Path.Combine(world, "backups");
-        string target = Path.Combine(root, "cold-restore"), archive;
-        var cfg = new ServerConfig { WorldId = Guid.NewGuid().ToString("N"), UseRealStarterWorld = false, BackupKeepCount = 1 };
+        string world = Path.Combine(root, atomic ? "large-atomic-world" : "large-dedicated-world"), dir = Path.Combine(world, "backups");
+        string target = world + "-cold-restore", archive;
+        var cfg = new ServerConfig { WorldId = Guid.NewGuid().ToString("N"), UseRealStarterWorld = false,
+            BackupKeepCount = 1, RequireScopedAuthorityV1 = atomic };
+        Guid originalLineage = Guid.Empty;
+        if (atomic) SeedAtomicBackupWorld(world, cfg);
         long lastGood;
-        using (var host = new WorldServerHost(world, new NullTransport(), cfg))
+        using (var host = new WorldServerHost(world, new NullTransport(), cfg, prelockedCheckpoints: null, standardStandaloneWorlds: !atomic))
         {
+            if (atomic) originalLineage = AtomicIntentWal.ReadLineage(host.Database);
             // Reserve enough non-sidecar data to keep each of the 8 values below the 16 MiB per-sidecar bound.
             for (uint i = 1; i <= count; i++)
                 host.Database.Items[i + 10000000] = new ItemRecord { ItemId = i + 10000000, PrefabIndex = 8, Placement = ItemPlacementKind.WorldShore };
@@ -142,9 +158,83 @@ internal static partial class Program
         }
         Assert(ServerCliOptions.TryParse(new[] { "--restore-backup", archive, "--world", target }, out var opts, out _) &&
             WorldBackupRestoreCli.Run(opts) == 0, "Restoring the retained 128 MiB checkpoint through the operator CLI");
-        Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(target, out var restored, out _, out var manifest) &&
-            manifest.Generation == lastGood && restored.WorldId == cfg.WorldId && restored.Items.Count == count &&
+        Assert(CheckpointWriter.TryLoadActivatedCurrentReadOnly(target, out var restored, out _, out var manifest) &&
+            restored.WorldId == cfg.WorldId && restored.Items.Count == count &&
             restored.Items.ContainsKey(10000000 + count) && restored.Sidecars["test:backup-bound:7"].Last() == 0,
             "Cold restore lost or silently used the wrong checkpoint");
+        if (atomic)
+        {
+            Guid child = AtomicIntentWal.ReadLineage(restored);
+            Assert(child != originalLineage && AtomicIntentWal.TryReadParent(restored, child, out var parent) &&
+                parent.ParentLineage == originalLineage && parent.Generation == lastGood,
+                "historical fork must retain the exact parent provenance at the archive cap");
+        }
+        else Assert(manifest.Generation == lastGood, "ordinary restore retains its generation");
+        using var reopened = new WorldServerHost(target, new NullTransport(), cfg, prelockedCheckpoints: null, standardStandaloneWorlds: !atomic);
+        Assert(reopened.Database.Items.Count == count && reopened.Database.Sidecars["test:backup-bound:7"].Last() == 0,
+            "cold open of restored checkpoint");
+    }
+
+    private static void TestAtomicBackupForkCapacity(string root, bool parentDepth)
+    {
+        // The source is valid and can keep playing at the limit. A portable historical
+        // restore would need one more sidecar or generation in its lineage ancestry.
+        string world = Path.Combine(root, parentDepth ? "fork-depth" : "fork-sidecars");
+        string dir = Path.Combine(world, "backups"), archive;
+        var cfg = new ServerConfig { WorldId = Guid.NewGuid().ToString("N"), UseRealStarterWorld = false,
+            BackupKeepCount = 1, RequireScopedAuthorityV1 = true };
+        SeedAtomicBackupWorld(world, cfg);
+        using (var host = new WorldServerHost(world, new NullTransport(), cfg))
+        {
+            void AdvanceLineage()
+            {
+                var db = host.Database;
+                var fork = AtomicIntentWal.ForkVerifiedHistoricalSnapshot(db, host.Checkpoints.CurrentGeneration, db.LastOperationId);
+                db.Sidecars.Clear();
+                foreach (var kv in fork.Sidecars) db.Sidecars.Add(kv.Key, kv.Value);
+            }
+
+            if (parentDepth)
+            {
+                // A root plus 63 children has room for one more historical restore.
+                for (int i = 0; i < 63; i++) AdvanceLineage();
+            }
+            else
+            {
+                host.ExecuteAdminCommand("save");
+                Assert(CheckpointWriter.TryLoadLatestValidReadOnly(world, out var saved, out _, out _), "initial materialized cut");
+                int add = CheckpointWriter.MaxSidecarEntries - 1 - saved.Sidecars.Count;
+                for (int i = 0; i < add; i++) host.Database.Sidecars.Add("test:fork:" + i, new byte[] { 1 });
+            }
+
+            var errors = new List<string>();
+            // A post-save plugin mutation belongs to the next cut, not the ZIP.
+            using (host.Events.Subscribe<CheckpointWrittenEvent>(_ =>
+            {
+                if (!parentDepth) host.Database.Sidecars.Add("test:one-more", new byte[] { 2 });
+            }))
+            using (var good = new WorldBackupService(host, Console.WriteLine, errors.Add)) good.Request();
+            Assert(errors.Count == 0, "last viable archive: " + string.Join("; ", errors));
+            archive = Directory.GetFiles(dir, "*.zip").Single();
+            byte[] fingerprint;
+            using (var f = File.OpenRead(archive)) fingerprint = System.Security.Cryptography.SHA256.HashData(f);
+            if (parentDepth) AdvanceLineage();
+            long generation = host.Checkpoints.CurrentGeneration;
+            using (host.Events.Subscribe<CheckpointWrittenEvent>(_ => host.Database.Sidecars.Remove("test:one-more")))
+            using (var bad = new WorldBackupService(host, Console.WriteLine, errors.Add)) bad.Request();
+            Assert(host.Checkpoints.CurrentGeneration == generation + 1 &&
+                CheckpointWriter.TryLoadLatestValidReadOnly(world, out var newest, out _, out _) &&
+                (parentDepth || newest.Sidecars.Count == CheckpointWriter.MaxSidecarEntries &&
+                    !host.Database.Sidecars.ContainsKey("test:one-more")),
+                "ordinary local cut remains valid; the preflight sees the persisted cut, not live sidecars");
+            Assert(errors.Count == 1 && errors.Single().Contains(parentDepth ? "lineage" : "sidecar") &&
+                Directory.GetFiles(dir).SequenceEqual(new[] { archive }),
+                "cannot restore another historical fork; must not rotate: " + string.Join("; ", errors));
+            using (var f = File.OpenRead(archive))
+                Assert(System.Security.Cryptography.SHA256.HashData(f).SequenceEqual(fingerprint), "last recovery point changed");
+            Console.WriteLine(errors.Single());
+        }
+        var result = WorldBackupRestoreCli.Restore(archive, world + "-cold");
+        Assert(result.WorldId == cfg.WorldId, "last viable archive still restores with its historical provenance");
     }
 }

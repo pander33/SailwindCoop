@@ -332,7 +332,9 @@ another backup in the same minute adds the generation number). Rotation only tar
 archives marked for this world after a new backup is published. An ordinary saved checkpoint can
 exceed the ZIP restore limit of 128 MiB per uncompressed component. In that case the checkpoint
 stays in the world directory; the server logs the oversized entry, publishes no ZIP and keeps the
-previous recovery points.
+previous recovery points. Historical AtomicIntent archives also require space for one more
+checkpoint sidecar and one lineage ancestor; the server refuses a backup at either exhausted
+limit rather than rotating the last recoverable archive.
 
 Each ZIP contains the template, current manifest and a single complete checkpoint,
 including player profiles, receipts, markets and packed sidecars. Pinned world content,

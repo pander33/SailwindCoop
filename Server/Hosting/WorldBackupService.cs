@@ -128,6 +128,9 @@ namespace SailwindCoop.Server
                 // Only whitelisted catalogs pinned by this checkpoint belong in the ZIP.
                 // The live DB may have advanced since the file cut was published.
                 var sidecars = CheckpointWriter.ReadPinnedCheckpointSidecars(world, manifest);
+                if ((manifest.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) != 0)
+                    AtomicIntentWal.RequireHistoricalForkCapacity(manifest.WorldId, _host.Database.WorldEpoch,
+                        manifest.LastOperationId, sidecars);
                 void CaptureCatalog(string key, string file, bool binaryPin = false)
                 {
                     if (!sidecars.TryGetValue(key, out byte[] pin)) return;
