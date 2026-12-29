@@ -10,6 +10,7 @@ internal static partial class Program
     private static void RunCargoReceiptProjectionTests(string dir)
     {
         const string prefix = "Cargo receipt projection: ";
+        RunIntegratedCargoReceiptTest(dir);
         Test(prefix + "commit durably captures native terms before clearing the book", () =>
         {
             using (var asm = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
