@@ -640,8 +640,10 @@ namespace SailwindCoop.WorldServer
                     return;
                 }
                 List<ModCapabilityEntry> unknownMods = FindUnknownMods(hello, catalog);
+                var prohibitedMods = modCheckRequested && ModCompat != null
+                    ? ModCompat.FindProhibitedClientMods(hello, Config) : new List<string>();
                 if (modCheckRequested && (catalog.Entries.Length > 0 || ruleOffers != null || unknownMods.Count > 0 ||
-                    ModVersions.IsPlainReleaseVersion(Config.ServerModVersion)))
+                    prohibitedMods.Count > 0 || ModVersions.IsPlainReleaseVersion(Config.ServerModVersion)))
                 {
                     var staleModCheckIds = new List<uint>();
                     int activeModChecks = 0;
@@ -686,8 +688,12 @@ namespace SailwindCoop.WorldServer
                         }
                     }
 
-                    if (string.IsNullOrEmpty(compatProblem))
-                        compatProblem = UnknownModRefusal(playerId, unknownMods) ?? "";
+                    string unknownRefusal = UnknownModRefusal(playerId, unknownMods);
+                    bool askUnknown = Config.UnknownModPolicy == ServerConfig.UnknownModsAsk;
+                    bool offerAsk = askUnknown && string.IsNullOrEmpty(compatProblem);
+                    if (unknownRefusal != null || offerAsk)
+                        foreach (var mod in unknownMods) prohibitedMods.Add(mod.Guid);
+                    if (string.IsNullOrEmpty(compatProblem)) compatProblem = unknownRefusal ?? "";
                     if (!string.IsNullOrEmpty(compatProblem))
                         compatProblem = catalog.EnrichProblemText(compatProblem);
 
@@ -713,6 +719,12 @@ namespace SailwindCoop.WorldServer
                     ModRegistrationRecord[] manifestApis = ModCompat != null
                         ? ModCompat.GetPinnedModApisSnapshot()
                         : Array.Empty<ModRegistrationRecord>();
+                    if (prohibitedMods.Count > 0 && manifestApis.Length > 0)
+                    {
+                        var pinnedApis = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var api in manifestApis) pinnedApis.Add(api.ModGuid);
+                        prohibitedMods.RemoveAll(pinnedApis.Contains);
+                    }
 
                     var manifest = new ModManifestMsg
                     {
@@ -721,7 +733,9 @@ namespace SailwindCoop.WorldServer
 #endif
                         Mods = catalog.Entries,
                         Settings = ModSharing.BuildManifestSettings(Config.WorldName, compatProblem, ruleOffers, sourceSettings, catalog,
-                            unknownMods, Config.UnknownModPolicy == ServerConfig.UnknownModsAsk),
+                            unknownMods, askUnknown, prohibitedMods,
+                            offerAsk ? DedicatedManifestMeta.ProhibitedPolicyAsk : DedicatedManifestMeta.ProhibitedPolicyRefuse,
+                            Config.PinFirstClientMods && prohibitedMods.Count > 0 ? ModCompat?.GetPinnedCapabilitiesSnapshot() : null),
                         Features = manifestFeatures,
                         HostModApis = manifestApis,
                     };

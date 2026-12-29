@@ -54,7 +54,13 @@ namespace SailwindCoop.Runtime
         // The co-op page of the game's own menu (GameMenuUI): the same session, read from the same
         // snapshot and changed by the same actions as this window.
 
-        internal void RefreshView() => Snapshot();
+        internal void RefreshView()
+        {
+#if !THUNDERSTORE
+            SnapshotRestart();
+#endif
+            Snapshot();
+        }
         internal Mode ViewMode => _mode;
         internal bool ViewInWorld => _viewInWorld;
         internal bool ViewConfirmWorldJoin => _viewConfirmWorldJoin;
@@ -63,7 +69,10 @@ namespace SailwindCoop.Runtime
         internal Sync.ModSyncView ViewMods => _modView;
 #if !THUNDERSTORE
         internal bool ViewRestartPending => _restartPending;
-        internal string ViewRestartMods => _restartMods;
+        internal bool ViewCanRestart => _viewCanRestart;
+        internal bool ViewCanAutoRelaunch => _canAutoRelaunch;
+        internal int ViewActiveSuppressedCount => _activeSuppressedCount;
+        internal string ViewActiveSuppressedServer => _activeSuppressedServer;
 #endif
         internal string ViewJoinFailure => _viewJoinFailure;
         internal bool ViewNeedsPasscode => _viewNeedsPasscode;

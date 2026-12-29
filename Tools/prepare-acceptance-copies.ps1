@@ -102,6 +102,12 @@ foreach ($client in $clients) {
         Copy-Tree (Join-Path $GameDir $tree) (Join-Path $client.Directory $tree)
     }
     Copy-Tree $PluginDir (Join-Path $client.Directory 'BepInEx\plugins\SailwindCoop')
+    $patcherDll = Join-Path $repoRoot 'bin\Patcher\SailwindCoop.Patcher.dll'
+    if ((Split-Path $PluginDir -Leaf) -ne 'Thunderstore' -and (Test-Path -LiteralPath $patcherDll -PathType Leaf)) {
+        $patcherDst = Join-Path $client.Directory 'BepInEx\patchers\SailwindCoop'
+        New-Item -ItemType Directory -Path $patcherDst -Force | Out-Null
+        Copy-Item -LiteralPath $patcherDll -Destination $patcherDst -Force
+    }
     $consoleDir = Join-Path $client.Directory 'BepInEx\plugins\SailwindCoopDevConsole'
     New-Item -ItemType Directory -Path $consoleDir, (Join-Path $client.Directory 'BepInEx\config') | Out-Null
     Copy-Item -LiteralPath $DevConsoleDll -Destination $consoleDir

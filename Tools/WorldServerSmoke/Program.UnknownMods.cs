@@ -74,6 +74,10 @@ internal static partial class Program
         cfg.UnknownModPolicy = ServerConfig.UnknownModsRefuse;
         Assert(Join(2, UnknownModGuid), "A mod that the world requires cannot be refused as unknown");
         Assert(!Join(3, UnknownModGuid, "com.test.another"), "Another unknown mod is still refused");
+        var extra = ConnectWithMods(host, wire, cfg.WorldId, 4, true, null,
+            new[] { UnknownModGuid, "com.winter.betterports", "com.raddude.climate" });
+        AssertProhibited(extra, "refuse", "com.winter.betterports", "com.raddude.climate");
+        Assert(ExtractDedicatedBlockingProblem(extra).Contains("Extra incompatible mod"), "Pinned simulation extras are blocked");
     }
 
     private static void TestUnknownModManifestRows()
@@ -133,6 +137,7 @@ internal static partial class Program
             "The player is told which mod the server does not know");
         Assert(!DedicatedManifestMeta.AsksAboutUnknownMods(manifest.Settings) &&
             string.IsNullOrEmpty(ExtractDedicatedBlockingProblem(manifest)), "Allow neither asks nor blocks");
+        Assert(!DedicatedManifestMeta.ReadProhibitedMods(manifest.Settings).HasMetadata, "Allow keeps unknown mods informational");
         Proceed(2);
         Assert(Joined(2), "An unknown mod is let in");
         Assert(log.Count(l => l.Contains("Guest2") && l.Contains(UnknownModGuid + " 1.2") && !l.Contains(KnownLocalModGuid)) == 1,
@@ -158,6 +163,7 @@ internal static partial class Program
         manifest = Connect(5, true, null, UnknownModGuid);
         Assert(DedicatedManifestMeta.AsksAboutUnknownMods(manifest.Settings) && string.IsNullOrEmpty(ExtractDedicatedBlockingProblem(manifest)) &&
             !Joined(5), "Ask waits for the player");
+        AssertProhibited(manifest, "ask", UnknownModGuid);
         Proceed(5);
         Assert(Joined(5), "The player may agree");
 
@@ -165,6 +171,7 @@ internal static partial class Program
         manifest = Connect(6, true, null, KnownLocalModGuid, UnknownModGuid);
         string problem = ExtractDedicatedBlockingProblem(manifest);
         Assert(problem.Contains(UnknownModGuid) && !problem.Contains(KnownLocalModGuid), "The refusal names the mod: " + problem);
+        AssertProhibited(manifest, "refuse", UnknownModGuid);
         Proceed(6);
         Assert(!Joined(6) && Refusal(6).Contains(UnknownModGuid), "Proceed cannot bypass the refusal");
         Connect(7, false, null, UnknownModGuid);
@@ -173,6 +180,7 @@ internal static partial class Program
         manifest = Connect(10, true, null, UnknownModGuid);
         nextIsOwner = false;
         Assert(string.IsNullOrEmpty(ExtractDedicatedBlockingProblem(manifest)), "The host is not blocked");
+        Assert(!DedicatedManifestMeta.ReadProhibitedMods(manifest.Settings).HasMetadata, "The owner's own unknown mods are exempt");
         Proceed(10);
         Assert(Joined(10), "The host's own mods cannot lock them out of their world");
         var many = Enumerable.Range(0, 20).Select(i => "com.example.some-author.long-mod-name-" + i).ToArray();

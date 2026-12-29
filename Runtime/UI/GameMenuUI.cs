@@ -1819,10 +1819,25 @@ namespace SailwindCoop.Runtime
 #if !THUNDERSTORE
             if (_window.ViewRestartPending)
             {
-                string installed = (_window.ViewRestartMods ?? "").Trim();
-                body = (installed.Length > 0 ? "Installed: " + Clip(installed, 36) + "\n" : "The host's mods are installed.\n") +
-                       "New mods load only at game startup.\nQuit, start Sailwind again, and join.";
-                primary = new Entry("Quit game", Application.Quit);
+                body = _window.RestartSummaryShort + "\n";
+                if (!_window.ViewCanRestart)
+                {
+                    body += "Wait for updates to finish. Save and return\nto the title screen before restarting.";
+                    primary = new Entry("Back", Back);
+                }
+                else
+                {
+                    body += _window.ViewCanAutoRelaunch
+                        ? "Use Restart game now or Quit game below."
+                        : "Quit and launch via Steam or your mod manager.";
+                    var quit = new Entry("Quit game", () => _window.QuitForModChanges(false));
+                    if (_window.ViewCanAutoRelaunch)
+                    {
+                        rows.Add(quit);
+                        primary = new Entry("Restart game now", () => _window.QuitForModChanges(true));
+                    }
+                    else primary = quit;
+                }
             }
             else
 #endif
@@ -1880,6 +1895,8 @@ namespace SailwindCoop.Runtime
 #if !THUNDERSTORE
                 if (!string.IsNullOrEmpty(_window.ViewMods.CoopTarget))
                     rows.Add(new Entry("Switch to v" + _window.ViewMods.CoopTarget + " (GitHub)", _window.SwitchOnJoin, _window.CanSwitchOnJoin));
+                if (_window.ViewMods.CanMatchServerMods && !string.IsNullOrEmpty(_window.ViewMods.MatchServerModsLabel))
+                    rows.Add(new Entry(_window.ViewMods.MatchServerModsLabel, _coop.Mods.MatchServerMods, true));
                 if (_window.ViewMods.CanDownload || string.IsNullOrEmpty(_window.ViewMods.CoopTarget))
                     rows.Add(new Entry(_window.ViewMods.DownloadLabel, _coop.Mods.Download, _window.ViewMods.CanDownload));
 #endif
@@ -2214,6 +2231,12 @@ namespace SailwindCoop.Runtime
 #if EMBEDDED_HOST
             else
             {
+#if !THUNDERSTORE
+                if (_window.ViewActiveSuppressedCount > 0)
+                    rows.Add(new Entry(_window.ViewCanAutoRelaunch ? "Restore all mods & restart" : "Quit to restore all mods",
+                        () => _window.QuitForModChanges(_window.ViewCanAutoRelaunch, restore: true), _window.ViewCanRestart));
+                else
+#endif
                 rows.Add(new Entry("Host a world", () => { CloseRelayJoinPreview(); _window.OpenHostSetup(); Refresh(); },
                     canJoin && _window.CanOfferHostPreview));
                 if (last.Length > 0) rows.Add(servers);
@@ -2241,6 +2264,11 @@ namespace SailwindCoop.Runtime
             }
             if (_window.ViewHostThisGameStatus.Length != 0)
                 body = _window.ViewHostThisGameStatus + "\n" + body;
+#endif
+#if !THUNDERSTORE
+            if (_window.ViewActiveSuppressedCount > 0)
+                body = "Server mod mode: " + _window.ViewActiveSuppressedCount + " disabled for " +
+                    Clip(_window.ViewActiveSuppressedServer, 15) + "\nFull pack returns on next launch.\n" + body;
 #endif
             return _window.ViewClientSlot > 0
                 ? "[Client #" + (_window.ViewClientSlot + 1) + ": " + _coop.LocalPlayerName + "] " + body : body;

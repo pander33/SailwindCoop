@@ -223,6 +223,9 @@ internal static partial class Program
         Test("Unknown mod policy config", TestUnknownModConfig);
         Test("Every mod with an adapter is known", TestAdaptedModsAreKnown);
         Test("Unknown mod list fits the manifest", TestUnknownModManifestRows);
+        Test("Prohibited mods pack and validate on protocol 156", TestProhibitedModRows);
+        Test("Prohibited mods respect the settings budget and protected plugins", TestProhibitedModBudget);
+        Test("Prohibited mods identify only rejected extras", () => TestProhibitedModAdmission(tempRoot));
         Test("Unknown mods are reported, asked about or refused", () => TestUnknownModAdmission(tempRoot));
         Test("A pinned unknown mod does not lock the world", () => TestPinnedUnknownMod(tempRoot));
         Test("Dedicated backup rotation, restore and first-launch defaults", () => TestDedicatedBackups(tempRoot));

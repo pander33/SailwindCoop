@@ -77,6 +77,19 @@ namespace SailwindCoop.Sync
             ICollection<string> excludedGuids,
             out ModDownloadPlan plan,
             out string problem)
+#if !HEADLESS_SERVER
+            => TryResolveUpdateTarget(diff, pluginsRoot, localPlugins, excludedGuids,
+                ModSessionFilter.ActiveSuppressedPluginPaths(), out plan, out problem);
+
+        internal static bool TryResolveUpdateTarget(
+            ModDiff diff,
+            string pluginsRoot,
+            IList<LoadedPlugin> localPlugins,
+            ICollection<string> excludedGuids,
+            IEnumerable<ModSessionFilter.SuppressedPluginLocation> suppressedPlugins,
+            out ModDownloadPlan plan,
+            out string problem)
+#endif
         {
             plan = null;
             problem = null;
@@ -188,6 +201,24 @@ namespace SailwindCoop.Sync
                 }
             }
 
+#if !HEADLESS_SERVER
+            // Never overwrite a folder or multi-plugin DLL that also holds a temporarily suppressed plugin.
+            if (suppressedPlugins != null)
+            {
+                foreach (ModSessionFilter.SuppressedPluginLocation sp in suppressedPlugins)
+                {
+                    if (sp == null || string.IsNullOrEmpty(sp.FullPath)) continue;
+                    if (!ModCatalog.TryUnit(pluginsRoot, sp.FullPath, out string f, out string r)) continue;
+                    string k = f.Length > 0 ? f + "/" : r;
+                    if (!string.Equals(k, localUnitKey, StringComparison.OrdinalIgnoreCase)) continue;
+                    problem = localIsFolder
+                        ? "folder '" + localFolder + "' also contains a temporarily suppressed plugin (" + sp.Guid + ")"
+                        : "file '" + localRelative + "' also contains a temporarily suppressed plugin (" + sp.Guid + ")";
+                    return false;
+                }
+            }
+#endif
+
             string replacePath;
             string targetPath;
             try
@@ -293,6 +324,7 @@ namespace SailwindCoop.Sync
         public long TotalBytes { get; private set; }
         public long ReceivedBytes { get; private set; }
         public int ModCount => _plans.Count;
+        internal string StagingDirectory => _staging;
         /// <summary>True once <see cref="Commit"/> has moved at least one mod into the plugins folder.</summary>
         public bool AnyCommitted { get; private set; }
 
@@ -440,6 +472,7 @@ namespace SailwindCoop.Sync
             deferredNames = new List<string>();
             if (_mod < _plans.Count) throw new InvalidOperationException("download is not complete");
             CloseStream();
+            using var lease = ManagedModOverrides.LockProfile(pendingRoot ?? overridesRoot);
 
             string pluginsFull = Path.GetFullPath(_plugins).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) +
                                  Path.DirectorySeparatorChar;
@@ -471,6 +504,8 @@ namespace SailwindCoop.Sync
                 {
                     if (ModCatalog.FixedFolderProblem(entry, _plugins) is string problem)
                         throw new IOException(problem);
+                    if (ModCatalog.UnloadedDiskCollisionProblem(entry, _plugins) is string collision)
+                        throw new IOException(collision);
                     if (string.IsNullOrEmpty(entry.Folder))
                     {
                         name = entry.Files[0].Path;
@@ -487,6 +522,11 @@ namespace SailwindCoop.Sync
                     }
                 }
 
+#if !HEADLESS_SERVER
+                if (ModSessionFilter.TryFindSuppressedPluginInside(target, out var suppressed) ||
+                    (plan.IsUpdate && ModSessionFilter.TryFindSuppressedPluginInside(plan.ReplacePath, out suppressed)))
+                    throw new IOException("Cannot overwrite temporarily disabled plugin " + suppressed.Guid + ".");
+#endif
                 for (int j = 0; j < i; j++)
                     if (string.Equals(targets[j], target, StringComparison.OrdinalIgnoreCase))
                         throw new IOException("two mods would install into '" + name + "'");
@@ -618,7 +658,7 @@ namespace SailwindCoop.Sync
                 }
 
                 if (pendingOps.Count > 0)
-                    ModPendingUpdates.WritePending(pendingRoot, pendingOps);
+                    ModPendingUpdates.WritePendingLocked(pendingRoot, pendingOps);
                 foreach (var prepared in pendingOverrides) ManagedModOverrides.TryPublish(prepared, log);
             }
             catch
@@ -799,7 +839,11 @@ namespace SailwindCoop.Sync
     [string]$PluginsRoot,
     [string]$PendingDir,
     [string]$RelaunchExe = '',
-    [string]$RelaunchPreloader = ''
+    [string]$RelaunchPreloader = '',
+    [string]$SessionToken = '',
+    [string]$StagedSessionFilter = '',
+    [string]$SessionFilterTarget = '',
+    [string]$ExtraRelaunchArgs = ''
 )
 $ErrorActionPreference = 'Stop'
 $logPath = Join-Path $PendingDir 'apply.log'
@@ -830,7 +874,23 @@ if ($TargetPid -gt 0) {
     Start-Sleep -Milliseconds 300
 }
 
+$lockPath = Join-Path ([System.IO.Path]::GetDirectoryName($PendingDir.TrimEnd('\','/'))) '.modsync.lock'
+for ($i = 0; ; $i++) {
+    try {
+        $lease = [System.IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+        break
+    } catch [System.IO.IOException] {
+        if ($i -ge 200) { throw }
+        Start-Sleep -Milliseconds 50
+    }
+}
+try {
 $remaining = New-Object System.Collections.Generic.List[string]
+$protectedPaths = @()
+if ($env:SAILWINDCOOP_PROTECTED_PLUGINS) {
+    $protectedPaths = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:SAILWINDCOOP_PROTECTED_PLUGINS)).Split([char]10)
+    Remove-Item Env:\SAILWINDCOOP_PROTECTED_PLUGINS
+}
 if ([System.IO.File]::Exists($OpsFile)) {
     $sep = [System.IO.Path]::DirectorySeparatorChar
     $pluginsFull = [System.IO.Path]::GetFullPath($PluginsRoot).TrimEnd('\', '/') + $sep
@@ -840,25 +900,42 @@ if ([System.IO.File]::Exists($OpsFile)) {
     foreach ($line in $lines) {
         if ([string]::IsNullOrWhiteSpace($line)) { continue }
         $parts = $line.Split([char]9)
-        if ($parts.Length -lt 4) { continue }
+        if ($parts.Length -lt 4 -or $parts[0] -notin 'FILE','FOLDER') { $remaining.Add($line); continue }
         $isFolder = [string]::Equals($parts[0], 'FOLDER', [System.StringComparison]::OrdinalIgnoreCase)
         $staged = [System.IO.Path]::GetFullPath($parts[1]).TrimEnd('\', '/')
         $target = [System.IO.Path]::GetFullPath($parts[2]).TrimEnd('\', '/')
         $replace = [System.IO.Path]::GetFullPath($parts[3]).TrimEnd('\', '/')
         $selfUpdate = $isFolder -and $parts.Length -ge 5 -and $parts[4] -eq 'SELF'
+        $blocked = $false
+        foreach ($path in $protectedPaths) {
+            if ($path -eq $target -or $path -eq $replace -or
+                $path.StartsWith($target + $sep, [StringComparison]::OrdinalIgnoreCase) -or
+                $path.StartsWith($replace + $sep, [StringComparison]::OrdinalIgnoreCase)) {
+                $blocked = $true
+                break
+            }
+        }
+        if ($blocked) {
+            Write-Log ""Deferred replacement of a temporarily disabled plugin in $replace""
+            $remaining.Add($line)
+            continue
+        }
 
         if ($target.Length -le $pluginsFull.Length -or -not $target.StartsWith($pluginsFull, [System.StringComparison]::OrdinalIgnoreCase) -or
             $replace.Length -le $pluginsFull.Length -or -not $replace.StartsWith($pluginsFull, [System.StringComparison]::OrdinalIgnoreCase)) {
             Write-Log ""Refused out-of-root target: $target""
+            $remaining.Add($line)
             continue
         }
         if ($staged.Length -le $stagedFull.Length -or -not $staged.StartsWith($stagedFull, [System.StringComparison]::OrdinalIgnoreCase)) {
             Write-Log ""Refused out-of-staging source: $staged""
+            $remaining.Add($line)
             continue
         }
         $stagedExists = if ($isFolder) { [System.IO.Directory]::Exists($staged) } else { [System.IO.File]::Exists($staged) }
         if (-not $stagedExists) {
-            Write-Log ""Skipping already-applied or missing staged path: $staged""
+            Write-Log ""Missing staged path: $staged""
+            $remaining.Add($line)
             continue
         }
 
@@ -919,20 +996,55 @@ if ([System.IO.File]::Exists($OpsFile)) {
 }
 
 Remove-PathSafe (Join-Path $PendingDir '_trash')
-Remove-PathSafe (Join-Path $PendingDir '_selfupdate_tmp')
+try { [System.IO.Directory]::Delete((Join-Path $PendingDir '_selfupdate_tmp'), $false) } catch { }
 if ($remaining.Count -eq 0) {
-    Remove-PathSafe $OpsFile
-    Remove-PathSafe (Join-Path $PendingDir 'staged')
+    if ([System.IO.File]::Exists($OpsFile)) { [System.IO.File]::Delete($OpsFile) }
+    $filterPublishFailed = $false
+    if (-not [string]::IsNullOrWhiteSpace($StagedSessionFilter) -and -not [string]::IsNullOrWhiteSpace($SessionFilterTarget)) {
+        try {
+            if ([System.IO.File]::Exists($StagedSessionFilter)) {
+                $targetParent = [System.IO.Path]::GetDirectoryName($SessionFilterTarget)
+                if (-not [string]::IsNullOrEmpty($targetParent)) { [System.IO.Directory]::CreateDirectory($targetParent) | Out-Null }
+                [System.IO.File]::Move($StagedSessionFilter, $SessionFilterTarget)
+            }
+            else {
+                $filterPublishFailed = $true
+                Write-Log ""Staged session filter missing: $StagedSessionFilter""
+            }
+        }
+        catch {
+            $filterPublishFailed = $true
+            Write-Log ""Failed to publish session filter: $($_.Exception.Message)""
+        }
+    }
+    # Other copies may still be preparing their own payloads.
+    try { [System.IO.Directory]::Delete((Join-Path $PendingDir 'staged'), $false) } catch { }
     $relaunchFailed = $false
-    if (-not [string]::IsNullOrWhiteSpace($RelaunchExe) -and [System.IO.File]::Exists($RelaunchExe)) {
+    if (-not $filterPublishFailed -and -not [string]::IsNullOrWhiteSpace($RelaunchExe) -and [System.IO.File]::Exists($RelaunchExe)) {
         try {
             $workDir = [System.IO.Path]::GetDirectoryName($RelaunchExe)
             $start = @{ FilePath = $RelaunchExe }
             if (-not [string]::IsNullOrEmpty($workDir)) { $start.WorkingDirectory = $workDir }
+            $argParts = New-Object System.Collections.Generic.List[string]
             if (-not [string]::IsNullOrEmpty($RelaunchPreloader)) {
                 # A mod manager keeps BepInEx outside the game folder. Doorstop 4 and 3 name the options differently.
-                $start.ArgumentList = '--doorstop-enabled true --doorstop-target-assembly ""' + $RelaunchPreloader +
-                    '"" --doorstop-enable true --doorstop-target ""' + $RelaunchPreloader + '""'
+                $argParts.Add('--doorstop-enabled true --doorstop-target-assembly ""' + $RelaunchPreloader +
+                    '"" --doorstop-enable true --doorstop-target ""' + $RelaunchPreloader + '""')
+            }
+            if (-not [string]::IsNullOrWhiteSpace($ExtraRelaunchArgs)) {
+                if ($ExtraRelaunchArgs.StartsWith('b64:')) {
+                    $ExtraRelaunchArgs = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($ExtraRelaunchArgs.Substring(4)))
+                }
+                $argParts.Add($ExtraRelaunchArgs)
+            }
+            if ($argParts.Count -gt 0) {
+                $start.ArgumentList = ($argParts -join ' ')
+            }
+            if (-not [string]::IsNullOrWhiteSpace($SessionToken)) {
+                $env:SAILWINDCOOP_MOD_SESSION = $SessionToken
+            }
+            else {
+                Remove-Item Env:\SAILWINDCOOP_MOD_SESSION -ErrorAction SilentlyContinue
             }
             Start-Process @start
         }
@@ -941,7 +1053,7 @@ if ($remaining.Count -eq 0) {
             Write-Log ""Failed to relaunch $RelaunchExe : $($_.Exception.Message)""
         }
     }
-    if (-not $relaunchFailed) { Remove-PathSafe $logPath }
+    if (-not $relaunchFailed -and -not $filterPublishFailed) { Remove-PathSafe $logPath }
 }
 else {
     $queueTemp = $OpsFile + '.' + [Guid]::NewGuid().ToString('N')
@@ -954,6 +1066,7 @@ else {
         Write-Log ""Could not save remaining updates: $($_.Exception.Message)""
     } finally { Remove-PathSafe $queueTemp }
 }
+} finally { $lease.Dispose() }
 ";
 
         public static bool HasPending(string pendingRoot)
@@ -961,11 +1074,16 @@ else {
 
         public static void WritePending(string pendingRoot, IList<ModPendingOp> ops)
         {
+            using var lease = ManagedModOverrides.LockProfile(pendingRoot);
+            WritePendingLocked(pendingRoot, ops);
+        }
+
+        internal static void WritePendingLocked(string pendingRoot, IList<ModPendingOp> ops)
+        {
             if (string.IsNullOrEmpty(pendingRoot) || ops == null || ops.Count == 0) return;
             lock (PendingLock)
             {
                 Directory.CreateDirectory(pendingRoot);
-                var utf8 = new UTF8Encoding(false);
                 string stagedRootFull = Path.GetFullPath(Path.Combine(pendingRoot, "staged"))
                     .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
@@ -1023,7 +1141,7 @@ else {
                 }
 
                 // Publishing the queue is the commit point. Callers discard the new payload on failure.
-                File.WriteAllText(Path.Combine(pendingRoot, ScriptFileName), ApplyScriptBody, utf8);
+                PublishOperations(Path.Combine(pendingRoot, ScriptFileName), new List<string> { ApplyScriptBody });
                 PublishOperations(opsPath, mergedLines);
                 Interlocked.Exchange(ref _exitApplierLaunched, 0);
                 foreach (string line in mergedLines) superseded.Remove(line.Split('\t')[1]);
@@ -1046,6 +1164,12 @@ else {
         /// <summary>Applies pending updates synchronously when files are unlocked (also used by RuntimeSmoke).</summary>
         public static bool TryApplyPendingNow(string pendingRoot, string pluginsRoot, Action<string> log = null)
         {
+            using var lease = ManagedModOverrides.LockProfile(pendingRoot);
+            return TryApplyPendingLocked(pendingRoot, pluginsRoot, log);
+        }
+
+        private static bool TryApplyPendingLocked(string pendingRoot, string pluginsRoot, Action<string> log)
+        {
             lock (PendingLock)
             {
                 if (!HasPending(pendingRoot) || string.IsNullOrEmpty(pluginsRoot))
@@ -1065,7 +1189,11 @@ else {
                     string line = lines[i];
                     if (string.IsNullOrWhiteSpace(line)) continue;
                     string[] parts = line.Split('\t');
-                    if (parts.Length < 4) continue;
+                    if (parts.Length < 4 || (parts[0] != "FILE" && parts[0] != "FOLDER"))
+                    {
+                        remaining.Add(line);
+                        continue;
+                    }
 
                     bool isFolder = string.Equals(parts[0], "FOLDER", StringComparison.OrdinalIgnoreCase);
                     string staged = Path.GetFullPath(parts[1]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -1076,15 +1204,25 @@ else {
                         replace.Length <= pluginsFull.Length || !replace.StartsWith(pluginsFull, StringComparison.OrdinalIgnoreCase))
                     {
                         log?.Invoke("refused out-of-root pending mod update: " + target);
+                        remaining.Add(line);
                         continue;
                     }
                     if (staged.Length <= stagedFull.Length || !staged.StartsWith(stagedFull, StringComparison.OrdinalIgnoreCase))
                     {
                         log?.Invoke("refused out-of-staging pending mod source: " + staged);
+                        remaining.Add(line);
                         continue;
                     }
-                    if ((isFolder && !Directory.Exists(staged)) || (!isFolder && !File.Exists(staged)))
+                    if ((isFolder && !Directory.Exists(staged)) || (!isFolder && !File.Exists(staged))
+#if !HEADLESS_SERVER
+                        || ModSessionFilter.TryFindSuppressedPluginInside(target, out _)
+                        || ModSessionFilter.TryFindSuppressedPluginInside(replace, out _)
+#endif
+                        )
+                    {
+                        remaining.Add(line);
                         continue;
+                    }
 
                     string backup = Path.Combine(pendingRoot, "_backup_" + i + "_" + Guid.NewGuid().ToString("N"));
                     bool movedOld = false;
@@ -1133,11 +1271,11 @@ else {
                 }
 
                 TryDeletePathSafe(Path.Combine(pendingRoot, "_trash"));
-                TryDeletePathSafe(Path.Combine(pendingRoot, "_selfupdate_tmp"));
+                try { Directory.Delete(Path.Combine(pendingRoot, "_selfupdate_tmp"), false); } catch { }
                 if (remaining.Count == 0)
                 {
                     TryDeletePathSafe(opsPath);
-                    TryDeletePathSafe(Path.Combine(pendingRoot, "staged"));
+                    try { Directory.Delete(Path.Combine(pendingRoot, "staged"), false); } catch { }
                 }
                 else
                 {
@@ -1148,15 +1286,62 @@ else {
             }
         }
 
+        internal static bool CanRelaunchHelper()
+        {
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT) return false;
+            try
+            {
+                string psExe = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.System),
+                    @"WindowsPowerShell\v1.0\powershell.exe");
+                return File.Exists(psExe);
+            }
+            catch { return false; }
+        }
+
+        internal static string CollectPreservedRelaunchArgs(string[] commandLineArgs)
+        {
+            if (commandLineArgs == null || commandLineArgs.Length <= 1) return "";
+            var parts = new List<string>();
+            for (int i = 1; i < commandLineArgs.Length; i++)
+            {
+                string arg = commandLineArgs[i];
+                if (string.IsNullOrEmpty(arg)) continue;
+                if (string.Equals(arg, "-coop-slot", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(arg, "-coop-client", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(arg, "-coop-profile", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(arg, "-coop-name", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (i + 1 >= commandLineArgs.Length || string.IsNullOrEmpty(commandLineArgs[i + 1]) ||
+                        commandLineArgs[i + 1].StartsWith("-", StringComparison.Ordinal)) continue;
+                    string val = commandLineArgs[++i];
+                    if (val.IndexOf('"') >= 0 ||
+                        val.IndexOf('\r') >= 0 || val.IndexOf('\n') >= 0 || val.IndexOf('\t') >= 0)
+                        continue;
+                    if (val.IndexOf(' ') >= 0)
+                    {
+                        int trailing = val.Length - val.TrimEnd('\\').Length;
+                        val = "\"" + val + new string('\\', trailing) + "\"";
+                    }
+                    parts.Add(arg + " " + val);
+                }
+            }
+            return string.Join(" ", parts.ToArray());
+        }
+
         /// <summary>Spawns the detached exit applier (and optional game relauncher) once when <c>Sailwind.exe</c> is shutting down.</summary>
         public static void LaunchOnExit(
             string pendingRoot,
             string pluginsRoot,
             Action<string> log = null,
             string relaunchExe = null,
-            string relaunchPreloader = null)
+            string relaunchPreloader = null,
+            string sessionToken = null,
+            string stagedSessionFilterPath = null,
+            string sessionFilterTargetPath = null,
+            string extraRelaunchArgs = null)
         {
-            lock (PendingLock)
+            try
             {
                 string cleanExe = null;
                 if (!string.IsNullOrWhiteSpace(relaunchExe))
@@ -1170,21 +1355,55 @@ else {
                     catch { cleanExe = null; }
                 }
 
+#if !HEADLESS_SERVER
+                string cleanToken = ModSessionFilter.IsValidToken(sessionToken) ? sessionToken : null;
+#else
+                string cleanToken = null;
+#endif
+                string cleanStagedFilter = null;
+                string cleanFilterTarget = null;
+                if (!string.IsNullOrWhiteSpace(stagedSessionFilterPath) && !string.IsNullOrWhiteSpace(sessionFilterTargetPath))
+                {
+                    try
+                    {
+                        string s = Path.GetFullPath(stagedSessionFilterPath);
+                        string t = Path.GetFullPath(sessionFilterTargetPath);
+                        if (s.IndexOf('"') < 0 && t.IndexOf('"') < 0 && s.IndexOf('\r') < 0 && t.IndexOf('\r') < 0 &&
+                            s.IndexOf('\n') < 0 && t.IndexOf('\n') < 0)
+                        {
+                            cleanStagedFilter = s;
+                            cleanFilterTarget = t;
+                        }
+                    }
+                    catch { }
+                }
+
                 bool hasPending = HasPending(pendingRoot);
+                bool hasStagedFilter = !string.IsNullOrEmpty(cleanStagedFilter) && !string.IsNullOrEmpty(cleanFilterTarget);
                 bool wantsRelaunch = !string.IsNullOrEmpty(cleanExe);
-                if ((!hasPending && !wantsRelaunch) || string.IsNullOrEmpty(pendingRoot) || string.IsNullOrEmpty(pluginsRoot))
+                if ((!hasPending && !wantsRelaunch && !hasStagedFilter) || string.IsNullOrEmpty(pendingRoot) || string.IsNullOrEmpty(pluginsRoot))
                     return;
                 if (Interlocked.Exchange(ref _exitApplierLaunched, 1) != 0)
                     return;
 
                 // On non-Windows OSes or unlocked files, apply immediately in-process first.
-                if (Environment.OSVersion.Platform != PlatformID.Win32NT)
+                if (!CanRelaunchHelper())
                 {
-                    if (hasPending) TryApplyPendingNow(pendingRoot, pluginsRoot, log);
+                    using var fallbackLease = ManagedModOverrides.LockProfile(pendingRoot);
+                    if (HasPending(pendingRoot)) TryApplyPendingLocked(pendingRoot, pluginsRoot, log);
+                    if (hasStagedFilter && !HasPending(pendingRoot) && File.Exists(cleanStagedFilter))
+                    {
+                        try
+                        {
+                            Directory.CreateDirectory(Path.GetDirectoryName(cleanFilterTarget));
+                            File.Move(cleanStagedFilter, cleanFilterTarget);
+                        }
+                        catch (Exception e) { log?.Invoke("could not publish session filter: " + e.Message); }
+                    }
                     return;
                 }
 
-                try
+                using (ManagedModOverrides.LockProfile(pendingRoot))
                 {
                     string cleanPending = Path.GetFullPath(pendingRoot).TrimEnd('\\', '/');
                     string cleanPlugins = Path.GetFullPath(pluginsRoot).TrimEnd('\\', '/');
@@ -1194,12 +1413,11 @@ else {
                         throw new InvalidDataException("unsupported quote character in path");
 
                     Directory.CreateDirectory(cleanPending);
-                    File.WriteAllText(scriptPath, ApplyScriptBody, new UTF8Encoding(false));
+                    PublishOperations(scriptPath, new List<string> { ApplyScriptBody });
 
                     string psExe = Path.Combine(
                         Environment.GetFolderPath(Environment.SpecialFolder.System),
                         @"WindowsPowerShell\v1.0\powershell.exe");
-                    if (!File.Exists(psExe)) psExe = "powershell.exe";
 
                     int pid = Process.GetCurrentProcess().Id;
                     string args = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" +
@@ -1212,6 +1430,12 @@ else {
                     if (wantsRelaunch && !string.IsNullOrEmpty(relaunchPreloader) &&
                         relaunchPreloader.IndexOf('"') < 0 && File.Exists(relaunchPreloader))
                         args += " -RelaunchPreloader \"" + relaunchPreloader + "\"";
+                    if (!string.IsNullOrEmpty(cleanToken))
+                        args += " -SessionToken \"" + cleanToken + "\"";
+                    if (hasStagedFilter)
+                        args += " -StagedSessionFilter \"" + cleanStagedFilter + "\" -SessionFilterTarget \"" + cleanFilterTarget + "\"";
+                    if (wantsRelaunch && !string.IsNullOrWhiteSpace(extraRelaunchArgs))
+                        args += EncodeRelaunchArgs(extraRelaunchArgs);
                     var psi = new ProcessStartInfo
                     {
                         FileName = psExe,
@@ -1219,10 +1443,19 @@ else {
                         UseShellExecute = false,
                         CreateNoWindow = true,
                     };
-                    // Doorstop marks its own process. A game started with the inherited mark would load no mods.
+                    // Doorstop marks its own process, and a previous launch must not leak an old session token.
                     foreach (string name in new System.Collections.ArrayList(psi.EnvironmentVariables.Keys))
-                        if (name.StartsWith("DOORSTOP_", StringComparison.OrdinalIgnoreCase))
+                        if (name.StartsWith("DOORSTOP_", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(name, "SAILWINDCOOP_MOD_SESSION", StringComparison.OrdinalIgnoreCase))
                             psi.EnvironmentVariables.Remove(name);
+#if !HEADLESS_SERVER
+                    const string protectedPaths = "SAILWINDCOOP_PROTECTED_PLUGINS";
+                    psi.EnvironmentVariables.Remove(protectedPaths);
+                    var hidden = ModSessionFilter.ActiveSuppressedPluginPaths();
+                    if (hidden.Count != 0)
+                        psi.EnvironmentVariables[protectedPaths] = Convert.ToBase64String(Encoding.UTF8.GetBytes(
+                            string.Join("\n", hidden.ConvertAll(x => x.FullPath).ToArray())));
+#endif
                     Process.Start(psi);
                     log?.Invoke(!wantsRelaunch
                         ? "scheduled pending mod updates to finish after Sailwind exits"
@@ -1230,13 +1463,18 @@ else {
                             ? "scheduled pending mod updates and game relaunch after Sailwind exits"
                             : "scheduled game relaunch after Sailwind exits");
                 }
-                catch (Exception e)
-                {
-                    Interlocked.Exchange(ref _exitApplierLaunched, 0);
-                    log?.Invoke("failed to launch pending mod update applier: " + e.Message);
-                }
+            }
+            catch (Exception e)
+            {
+                Interlocked.Exchange(ref _exitApplierLaunched, 0);
+                log?.Invoke("failed to launch pending mod update applier: " + e.Message);
             }
         }
+
+        // Windows PowerShell -File interprets a leading '-' as a parameter name, even
+        // when quoted. Keep this a single argument through both command-line parsers.
+        internal static string EncodeRelaunchArgs(string args) =>
+            " -ExtraRelaunchArgs b64:" + Convert.ToBase64String(Encoding.UTF8.GetBytes(args));
 
         private static bool ContainsBadTsvChars(string s)
             => string.IsNullOrEmpty(s) || s.IndexOf('\t') >= 0 || s.IndexOf('\r') >= 0 || s.IndexOf('\n') >= 0;

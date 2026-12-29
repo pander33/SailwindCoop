@@ -116,6 +116,7 @@ namespace SailwindCoop.WorldServer
             "com.sailwind.coop",
             "com.sailwind.coop.devconsole",
             ModCapabilityMap.LegacyHelmVrGuid,
+            "raicuparta.uuvr-legacy",
             "com.skeptic043.sailwind.dropsafety",
             "com.skeptic043.sailwind.easysweeper",
             "skeptic043.sailwind.receiptalert",

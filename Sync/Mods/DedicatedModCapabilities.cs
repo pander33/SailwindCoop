@@ -24,6 +24,7 @@ namespace SailwindCoop.Sync
             // Keep the installed HelmVR GUID in the inventory for existing world pins
             // and explicit server requirements. New server pins treat it as optional.
             ModCapabilityMap.LegacyHelmVrGuid,
+            "raicuparta.uuvr-legacy",
             "com.skeptic043.sailwind.dropsafety",
             "com.skeptic043.sailwind.easysweeper",
             "skeptic043.sailwind.receiptalert",

@@ -133,6 +133,9 @@ namespace SailwindCoop.Runtime
                 throw new ObjectDisposedException(nameof(EmbeddedHostController));
 
             startup = null;
+#if !THUNDERSTORE
+            if (ModSessionFilter.IsActive) { LastError = "Restore all mods before hosting."; return false; }
+#endif
             if (!BetterFishingCompat.TryPrepareCoop(out string betterFishingError)) { LastError=betterFishingError; return false; }
             if (RecoveryRequired || _releasing || _menuStopInProgress) return false;
             try
@@ -155,6 +158,9 @@ namespace SailwindCoop.Runtime
             out EmbeddedStartCandidates.Ticket ticket)
         {
             ticket = null;
+#if !THUNDERSTORE
+            if (ModSessionFilter.IsActive) { LastError = "Restore all mods before hosting."; return false; }
+#endif
             if (!BetterFishingCompat.TryPrepareCoop(out string betterFishingError)) { LastError=betterFishingError; return false; }
             if (_disposed || RecoveryRequired || _releasing || _menuStopInProgress ||
                 _running || _host != null || _transport != null ||
@@ -247,6 +253,9 @@ namespace SailwindCoop.Runtime
             if (_disposed)
                 throw new ObjectDisposedException(nameof(EmbeddedHostController));
             if (RecoveryRequired || _releasing || _menuStopInProgress) return false;
+#if !THUNDERSTORE
+            if (ModSessionFilter.IsActive) { LastError = "Restore all mods before hosting."; return false; }
+#endif
             using var legacyStart = _startCandidates.TryAcquireLegacyStart();
             if (legacyStart == null)
             {

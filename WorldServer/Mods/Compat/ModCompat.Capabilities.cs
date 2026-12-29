@@ -7,7 +7,6 @@ using LiteNetLib;
 using LiteNetLib.Utils;
 using SailwindCoop.Net;
 using ModCatalog = SailwindCoop.Sync.ModCatalog;
-using UnityEngine;
 
 namespace SailwindCoop.WorldServer
 {
@@ -508,6 +507,46 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
+        // Admission reports the first error. The manifest needs every independently disallowed
+        // extra, even when a missing requirement or a different extra is reported first.
+        internal List<string> FindProhibitedClientMods(HelloExtMsg hello, ServerConfig cfg)
+        {
+            var extras = new List<string>();
+            var pinned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (cfg.PinFirstClientMods && _hasPinnedCaps)
+                foreach (var pin in _pinnedCaps) pinned.Add(pin.Guid);
+
+            // An unapproved World Content registration can also mean a wrong version of a
+            // required package. Only consider absent packages with an actual client plugin.
+            var unapproved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in hello.ClientModApis ?? Array.Empty<ModRegistrationRecord>())
+                if (row != null && (row.Flags & ModConsumable.WorldContentRegistrationFlag) != 0 && row.SchemaVersion != 0 &&
+                    ModIdHasher.IsValidModGuid(ModIdHasher.NormalizeGuid(row.ModGuid), allowReservedCoopPrefix: false) &&
+                    WorldContent?.Mods.ContainsKey(row.ModId) != true && row.ModId == ModIdHasher.ComputeModId(row.ModGuid))
+                    unapproved.Add(ModIdHasher.NormalizeGuid(row.ModGuid));
+
+            if (!NormalizeCapabilities(hello.Capabilities, out _, out var normalized, out _)) return extras;
+            foreach (var cap in normalized)
+            {
+                string guid = cap?.Guid?.Trim();
+                if (string.IsNullOrEmpty(guid) || pinned.Contains(guid) || NativeContentAdmission.SdkIdentity(guid)) continue;
+                if (unapproved.Contains(guid) ||
+                    (!cfg.AllowUnsupportedDedicatedMods && UnsupportedClientMod(hello, guid, out _)) ||
+                    (cfg.PinFirstClientMods && _hasPinnedCaps && IsSimulationExtra(guid, cap.FeatureFlags)))
+                {
+                    if (!ConfigNames(cfg, guid) && !(cfg.OwnerBoundFinancedCargo &&
+                        string.Equals(guid, ModCatalog.EconomyOverhaulGuid, StringComparison.OrdinalIgnoreCase))) extras.Add(guid);
+                }
+            }
+            return extras;
+        }
+
+        private static bool UnsupportedClientMod(HelloExtMsg hello, string guid, out string name) =>
+            TryGetUnsupportedDedicatedModName(guid, out name) && !SynchronizesItself(hello.ClientModApis, guid);
+
+        private static bool IsSimulationExtra(string guid, ulong flags) =>
+            WorldCriticalGuids.Contains(guid) || flags != 0UL;
+
         public bool EvaluateCapabilities(
             HelloExtMsg hello,
             ServerConfig config,
@@ -658,8 +697,7 @@ namespace SailwindCoop.WorldServer
                     ModCapabilityEntry entry = normalizedList[i];
                     if (entry == null || string.IsNullOrEmpty(entry.Guid)) continue;
                     if (explicitlyRequired != null && explicitlyRequired.Contains(entry.Guid)) continue;
-                    if (SynchronizesItself(hello.ClientModApis, entry.Guid)) continue;
-                    if (TryGetUnsupportedDedicatedModName(entry.Guid, out string modName))
+                    if (UnsupportedClientMod(hello, entry.Guid, out string modName))
                         (unsupported ?? (unsupported = new List<string>())).Add(modName + " (" + entry.Guid + ")");
                 }
                 if (unsupported != null && unsupported.Count > 0)
@@ -816,7 +854,7 @@ namespace SailwindCoop.WorldServer
             {
                 ModCapabilityEntry c = clientList[i];
                 if (pinnedMap.ContainsKey(c.Guid)) continue;
-                if (c.FeatureFlags != 0UL || WorldCriticalGuids.Contains(c.Guid))
+                if (IsSimulationExtra(c.Guid, c.FeatureFlags))
                 {
                     detail = $"Extra incompatible mod not enabled on server: {c.Guid} ({c.Version}).";
                     return false;

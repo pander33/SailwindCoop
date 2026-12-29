@@ -108,6 +108,35 @@ namespace SailwindCoop.Sync
         public static List<ModEntry> Build(string pluginsRoot, IEnumerable<LoadedPlugin> plugins,
                                            ICollection<string> excludedGuids, Action<string> log)
         {
+#if !THUNDERSTORE && !HEADLESS_SERVER
+            return Build(pluginsRoot, plugins, excludedGuids, log, ReadActiveSuppressedPluginPaths());
+        }
+
+        private static IEnumerable<string> ReadActiveSuppressedPluginPaths()
+        {
+            foreach (var item in ReadActiveSuppressedEntries())
+                yield return item.Value;
+        }
+
+        private static IEnumerable<KeyValuePair<string, string>> ReadActiveSuppressedEntries()
+        {
+            string[] raw = AppDomain.CurrentDomain.GetData("SailwindCoop.Patcher.SuppressedPluginPaths") as string[];
+            if (raw == null || raw.Length == 0) yield break;
+            for (int i = 0; i < raw.Length; i++)
+            {
+                string row = raw[i];
+                if (string.IsNullOrEmpty(row)) continue;
+                int tab = row.IndexOf('\t');
+                if (tab > 0 && tab < row.Length - 1)
+                    yield return new KeyValuePair<string, string>(row.Substring(0, tab), row.Substring(tab + 1));
+            }
+        }
+
+        internal static List<ModEntry> Build(string pluginsRoot, IEnumerable<LoadedPlugin> plugins,
+                                             ICollection<string> excludedGuids, Action<string> log,
+                                             IEnumerable<string> suppressedPluginPaths)
+        {
+#endif
             var units = new SortedDictionary<string, List<LoadedPlugin>>(StringComparer.OrdinalIgnoreCase);
             var excludedUnits = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (LoadedPlugin plugin in plugins)
@@ -118,6 +147,18 @@ namespace SailwindCoop.Sync
                 if (!units.TryGetValue(key, out var list)) units[key] = list = new List<LoadedPlugin>();
                 list.Add(plugin);
             }
+#if !THUNDERSTORE && !HEADLESS_SERVER
+            if (suppressedPluginPaths != null)
+            {
+                foreach (string fullPath in suppressedPluginPaths)
+                {
+                    if (string.IsNullOrEmpty(fullPath)) continue;
+                    if (!TryUnit(pluginsRoot, fullPath, out string folder, out string relative)) continue;
+                    string key = folder.Length > 0 ? folder + "/" : relative;
+                    excludedUnits.Add(key);
+                }
+            }
+#endif
 
             var result = new List<ModEntry>();
             foreach (var unit in units)
@@ -809,6 +850,12 @@ namespace SailwindCoop.Sync
         {
             if (entry == null || string.IsNullOrEmpty(pluginsRoot) || !Directory.Exists(pluginsRoot))
                 return null;
+#if !HEADLESS_SERVER
+            foreach (var hidden in ReadActiveSuppressedEntries())
+                foreach (var plugin in entry.Plugins ?? Array.Empty<ModPlugin>())
+                    if (Same(hidden.Key, plugin?.Guid))
+                        return "restore temporarily disabled plugin '" + hidden.Key + "' before updating it";
+#endif
 
             try
             {

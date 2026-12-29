@@ -155,7 +155,9 @@ namespace SailwindCoop.WorldServer
         }
 
         public ModSetting[] BuildManifestSettings(string serverWorldName, string blockingProblem, ModSetting[] ruleOffers = null, List<ModSetting> sourceSettings = null,
-            ServerModCatalogSnapshot catalog = null, List<ModCapabilityEntry> unknownMods = null, bool askUnknownMods = false)
+            ServerModCatalogSnapshot catalog = null, List<ModCapabilityEntry> unknownMods = null, bool askUnknownMods = false,
+            List<string> prohibitedMods = null, string prohibitedPolicy = DedicatedManifestMeta.ProhibitedPolicyRefuse,
+            ModCapabilityEntry[] pinnedMods = null)
         {
             var list = new List<ModSetting>(4);
             string cleanName = (serverWorldName ?? "").Trim();
@@ -222,15 +224,66 @@ namespace SailwindCoop.WorldServer
             if (catalog != null) list.AddRange(ModCatalog.BuildPlayableOwnerSettings(catalog.Entries));
             var shared = sourceSettings ?? ReadSimulationSettings();
             for (int i = 0; i < shared.Count && list.Count < ModLimits.MaxSettings; ++i) list.Add(shared[i]);
+            // Ask is an admission prompt even on older protocol-156 clients. Those clients
+            // will silently proceed if an optional filter crowds out all UnknownMods rows.
+            if (askUnknownMods && unknownMods != null)
+                foreach (var row in DedicatedManifestMeta.PackUnknownMods(unknownMods.ConvertAll(m => ClipText(m.Guid))))
+                    if (list.Count < ModLimits.MaxSettings) list.Add(row);
+            if (prohibitedMods?.Count > 0)
+                AppendProhibitedMods(list, catalog, prohibitedMods, prohibitedPolicy, pinnedMods);
             // An optional release suggestion must never displace a simulation setting.
             if (ModVersions.IsPlainReleaseVersion(_config.ServerModVersion) && list.Count < ModLimits.MaxSettings)
                 list.Add(new ModSetting { Guid = DedicatedManifestMeta.MetaGuid, Section = DedicatedManifestMeta.Section,
                     Key = DedicatedManifestMeta.CoopVersionKey, Value = _config.ServerModVersion });
             // Last: a long list of unknown mods must not push out the settings that are compared.
-            if (unknownMods != null)
+            if (!askUnknownMods && unknownMods != null)
                 foreach (ModSetting row in DedicatedManifestMeta.PackUnknownMods(unknownMods.ConvertAll(m => ClipText(m.Guid))))
                     if (list.Count < ModLimits.MaxSettings) list.Add(row);
             return list.Count == 0 ? Array.Empty<ModSetting>() : list.ToArray();
+        }
+
+        private void AppendProhibitedMods(List<ModSetting> list, ServerModCatalogSnapshot catalog,
+            List<string> prohibitedMods, string policy, ModCapabilityEntry[] pinnedMods)
+        {
+            var keep = new HashSet<string>(CoreExcludedGuids, StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in catalog?.Entries ?? Array.Empty<ModEntry>())
+                foreach (var plugin in entry?.Plugins ?? Array.Empty<ModPlugin>())
+                    if (plugin?.Guid != null) keep.Add(plugin.Guid.Trim());
+            // These requirements can be absent from the shared catalog. A local
+            // hard-dependency cascade must not turn them into suppression candidates.
+            var protectedExtras = new List<string>();
+            foreach (var pin in pinnedMods ?? Array.Empty<ModCapabilityEntry>())
+                if (!string.IsNullOrWhiteSpace(pin?.Guid) && keep.Add(pin.Guid.Trim())) protectedExtras.Add(pin.Guid.Trim());
+            if (_config.OwnerBoundFinancedCargo && keep.Add(ModCatalog.EconomyOverhaulGuid))
+                protectedExtras.Add(ModCatalog.EconomyOverhaulGuid);
+            foreach (string spec in _config.RequiredModGuids ?? new List<string>())
+            {
+                if (string.IsNullOrWhiteSpace(spec)) continue;
+                ServerModCompatCoordinator.ParseRequiredSpec(spec, out string guid, out _);
+                if (keep.Add(guid)) protectedExtras.Add(guid);
+            }
+            var extras = prohibitedMods.FindAll(g => !string.IsNullOrWhiteSpace(g) && !keep.Contains(g.Trim()));
+            if (extras.Count == 0 || list.Count >= ModLimits.MaxSettings) return;
+
+            var protectedRows = DedicatedManifestMeta.PackProhibitedMods(protectedExtras,
+                Math.Max(0, ModLimits.MaxSettings - list.Count - 3), out _, out bool keepComplete,
+                DedicatedManifestMeta.ProtectedModsKeyPrefix);
+            list.AddRange(protectedRows);
+
+            // Reserve headers before packing. With fewer than three free slots the reader
+            // sees only an incomplete declaration. Never evict a simulation or proof row.
+            ModSetting Header(string key, string value) => new ModSetting
+                { Guid = DedicatedManifestMeta.MetaGuid, Section = DedicatedManifestMeta.Section, Key = key, Value = value };
+            var totalRow = Header(DedicatedManifestMeta.ProhibitedModsTotalKey, "");
+            var completeRow = Header(DedicatedManifestMeta.ProhibitedModsCompleteKey, "false");
+            list.Add(totalRow);
+            if (list.Count < ModLimits.MaxSettings) list.Add(completeRow);
+            if (list.Count < ModLimits.MaxSettings) list.Add(Header(DedicatedManifestMeta.ProhibitedModsPolicyKey, policy));
+            int maxRows = Math.Max(0, ModLimits.MaxSettings - list.Count);
+            var rows = DedicatedManifestMeta.PackProhibitedMods(extras, maxRows, out int total, out bool complete);
+            totalRow.Value = total.ToString(CultureInfo.InvariantCulture);
+            completeRow.Value = complete && keepComplete ? "true" : "false";
+            list.AddRange(rows);
         }
 
         private List<ModSetting> ReadSimulationSettings()

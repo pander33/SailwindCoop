@@ -350,6 +350,13 @@ namespace SailwindCoop.Runtime
 
         internal bool CanHostThisGame(out string reason)
         {
+#if !THUNDERSTORE
+            if (ModSessionFilter.IsActive)
+            {
+                reason = "Restore all mods and restart before hosting.";
+                return false;
+            }
+#endif
             try { reason = _hostThisGame?.Running == true ? "Hosting this game is already in progress." : ObserveSoloHost().Refusal; }
             catch (Exception ex) { reason = "This solo game is not ready to host: " + ex.Message; }
             return string.IsNullOrEmpty(reason);

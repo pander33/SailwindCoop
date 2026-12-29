@@ -4,6 +4,11 @@ using System.Linq;
 using SailwindCoop.Runtime;
 using SailwindCoop.Sync;
 
+[BepInEx.BepInPlugin("smoke.staged", "Staged", "1.0.0")]
+[BepInEx.BepInDependency("smoke.required", "1.1.0")]
+[BepInEx.BepInDependency("smoke.optional", BepInEx.BepInDependency.DependencyFlags.SoftDependency)]
+internal sealed class StagedPluginMetadataFixture { }
+
 internal static partial class Program
 {
     /// <summary>A Sailwind Mod Synchronizer pack: on launch it restores the DLLs of its mods and removes foreign ones from their folders.</summary>
@@ -690,6 +695,260 @@ internal static partial class Program
             Assert(!UpdateVersionCheck.TryParsePreReleaseArchive(list, "0.20", out _, out _, out _, out _) &&
                    !UpdateVersionCheck.TryParsePreReleaseArchive(list, "0.14.5", out _, out _, out _, out _) &&
                    !UpdateVersionCheck.TryParsePreReleaseArchive("{}", "0.20.0", out _, out _, out _, out _), "unrelated versions");
+        });
+        RunSessionFilterTests(workRoot);
+    }
+
+    private static void RunSessionFilterTests(string workRoot)
+    {
+        Test("Session filter patcher inserts exactly one stack-compatible call after plugin discovery", () =>
+        {
+            var find = typeof(BepInEx.Bootstrap.TypeLoader).GetMethods().Single(m =>
+                m.Name == "FindPluginTypes" && m.IsGenericMethod).MakeGenericMethod(typeof(BepInEx.PluginInfo));
+            var call = new HarmonyLib.CodeInstruction(System.Reflection.Emit.OpCodes.Call, find);
+            var instructions = SailwindCoop.Patcher.ServerModVersions.TranspileChainloaderStart(
+                new[] { call, new HarmonyLib.CodeInstruction(System.Reflection.Emit.OpCodes.Pop) }).ToArray();
+            Assert(instructions.Length == 3 && instructions[0] == call &&
+                instructions[1].opcode == System.Reflection.Emit.OpCodes.Call &&
+                instructions[1].operand is System.Reflection.MethodInfo hook && hook.IsStatic &&
+                hook.ReturnType == find.ReturnType && hook.GetParameters().Single().ParameterType == find.ReturnType,
+                "the filter must consume and return exactly the discovery result");
+            foreach (var bad in new[] { Array.Empty<HarmonyLib.CodeInstruction>(), new[] { call, call } })
+            {
+                bool rejected = false;
+                try { SailwindCoop.Patcher.ServerModVersions.TranspileChainloaderStart(bad).ToArray(); }
+                catch (InvalidOperationException) { rejected = true; }
+                Assert(rejected, "ambiguous Chainloader discovery must not be patched");
+            }
+            using var assembly = Mono.Cecil.AssemblyDefinition.ReadAssembly(typeof(Program).Assembly.Location);
+            var init = assembly.MainModule.GetType("SailwindCoop.Patcher.ServerModVersions").Methods.Single(m => m.Name == "Initialize");
+            Assert(!init.Body.Instructions.Any(i => i.Operand is Mono.Cecil.MemberReference member &&
+                (member.FullName.Contains("UnityEngine") || member.FullName.Contains("Bootstrap.Chainloader"))),
+                "Initialize cannot touch the entrypoint before BepInEx patches it");
+        });
+
+        Test("Session filter distinguishes staged hard, versioned and soft dependencies via Cecil", () =>
+        {
+            var staged = ModSessionFilter.InspectAssemblyPlugins(typeof(Program).Assembly.Location)
+                .Single(x => x.Guid == "smoke.staged");
+            Assert(staged.HardDependencies.SequenceEqual(new[] { "smoke.required" }), "soft dependencies must not block a filter");
+        });
+
+        Test("Session filter restart notices cover all combinations and partial success", () =>
+        {
+            for (int mask = 0; mask < 16; ++mask)
+            {
+                string text = ModSessionFilter.RestartSummary((mask & 1) != 0 ? "1.2.3" : "",
+                    (mask & 2) != 0 ? "Herald" : "", mask & 4, (mask & 8) != 0 ? "warning" : "");
+                Assert(text.Length > 0 && text.Contains("1.2.3") == ((mask & 1) != 0) &&
+                    text.Contains("host mods") == ((mask & 2) != 0) && text.Contains("skip") == ((mask & 4) != 0) &&
+                    text.Contains("warning") == ((mask & 8) != 0), "missing restart reason " + mask);
+            }
+        });
+
+        Test("Session filter enforces exclusive token claims, manual fallback isolation, TTL and clock skew", () =>
+        {
+            string root = Path.Combine(workRoot, "sf-" + Guid.NewGuid().ToString("N"));
+            long now = 1_750_000_000L;
+            string tokenA = ModSessionFilter.NewToken();
+            string tokenB = ModSessionFilter.NewToken();
+            ModSessionFilter.WriteTokenFilter(root, tokenA, "Server A", new[] { "com.extra.one", "com.extra.two" }, new[] { "com.server.keep" }, now);
+            ModSessionFilter.WriteManualFilter(root, "Manual Server", new[] { "com.manual.mod" }, null, now);
+
+            // A mismatched token MUST be rejected unconditionally even when a fresh manual file exists.
+            Assert(ModSessionFilter.ClaimForLaunch(root, tokenB, 1001, now + 5, null) == null, "mismatched token must not fall back to manual");
+            Assert(ModSessionFilter.ClaimForLaunch(root, "", 1001, now + 5, null) == null, "an empty environment token must not claim manual mode");
+            Assert(File.Exists(ModSessionFilter.ManualFilePath(root)), "manual file must stay untouched when token is mismatched");
+
+            // Exact token succeeds once and is atomically consumed.
+            var claimedA = ModSessionFilter.ClaimForLaunch(root, tokenA, 1002, now + 10, null);
+            Assert(claimedA != null && claimedA.ServerLabel == "Server A" && claimedA.SuppressGuids.Count == 2 && claimedA.KeepGuids.Count == 1,
+                "valid token claim");
+            Assert(ModSessionFilter.ClaimForLaunch(root, tokenA, 1003, now + 11, null) == null, "second claim of consumed token must fail");
+
+            // Manual launch (empty env token) consumes manual filter once.
+            var claimedManual = ModSessionFilter.ClaimForLaunch(root, null, 1004, now + 12, null);
+            Assert(claimedManual != null && claimedManual.ServerLabel == "Manual Server" && claimedManual.SuppressGuids.Count == 1,
+                "manual claim succeeds once");
+            Assert(ModSessionFilter.ClaimForLaunch(root, null, 1005, now + 13, null) == null, "manual claim is one-shot");
+            ModSessionFilter.WriteTokenFilter(root, tokenB, "B", new[] { "other" }, null, now);
+            ModSessionFilter.WriteTokenFilter(root, tokenA, "A", new[] { "one" }, null, now);
+            int winners = 0;
+            System.Threading.Tasks.Parallel.For(0, 8, i =>
+            {
+                if (ModSessionFilter.ClaimForLaunch(root, tokenA, i, now, null) != null)
+                    System.Threading.Interlocked.Increment(ref winners);
+            });
+            Assert(winners == 1, "concurrent claim winners: " + winners);
+            Assert(ModSessionFilter.ClaimForLaunch(root, tokenB, 42, now, null)?.ServerLabel == "B",
+                "another copy's filter must survive the race");
+            File.WriteAllText(ModSessionFilter.ManualFilePath(root), "bad header");
+            Assert(ModSessionFilter.ClaimForLaunch(root, null, 1, now, null) == null, "corrupt filter must fail open");
+
+            // Expired and future-skewed filters are rejected and cleaned up.
+            string expToken = ModSessionFilter.NewToken();
+            ModSessionFilter.WriteTokenFilter(root, expToken, "Old", new[] { "com.old.mod" }, null, now - ModSessionFilter.TokenTtlSeconds - 5);
+            Assert(ModSessionFilter.ClaimForLaunch(root, expToken, 1006, now, null) == null, "expired token rejected");
+            string futureToken = ModSessionFilter.NewToken();
+            ModSessionFilter.WriteTokenFilter(root, futureToken, "Future", new[] { "com.future.mod" }, null, now + ModSessionFilter.FutureSkewSeconds + 30);
+            Assert(ModSessionFilter.ClaimForLaunch(root, futureToken, 1007, now, null) == null, "future timestamp rejected");
+
+            // InvalidateAllPending clears pending files on restore.
+            string pendingToken = ModSessionFilter.NewToken();
+            ModSessionFilter.WriteTokenFilter(root, pendingToken, "Pending", new[] { "com.pending.mod" }, null, now);
+            ModSessionFilter.WriteManualFilter(root, "PendingManual", new[] { "com.pending.m" }, null, now);
+            ModSessionFilter.InvalidateAllPending(root);
+            Assert(ModSessionFilter.ClaimForLaunch(root, pendingToken, 1008, now, null) == null &&
+                   ModSessionFilter.ClaimForLaunch(root, null, 1009, now, null) == null, "restore invalidates all pending filters");
+        });
+
+        Test("Session filter removes suppressed plugins by dictionary key, protects core plugins and re-checks hard deps", () =>
+        {
+            BepInEx.PluginInfo MakeInfo(string guid, params string[] hardDeps)
+            {
+                var info = new BepInEx.PluginInfo();
+                const System.Reflection.BindingFlags bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+                typeof(BepInEx.PluginInfo).GetProperty("Metadata", bf).SetValue(info, new BepInEx.BepInPlugin(guid, guid, "1.0.0"));
+                typeof(BepInEx.PluginInfo).GetProperty("Dependencies", bf).SetValue(info,
+                    hardDeps.Select(d => new BepInEx.BepInDependency(d, BepInEx.BepInDependency.DependencyFlags.HardDependency)).ToList());
+                return info;
+            }
+
+            string extraPath = Path.Combine(workRoot, "plugins", "ExtraMod", "Extra.dll");
+            string sharedPath = Path.Combine(workRoot, "plugins", "SharedPack", "Shared.dll");
+            string keepPath = Path.Combine(workRoot, "plugins", "ServerMod", "Server.dll");
+            string coopPath = Path.Combine(workRoot, "plugins", "SailwindCoop", "SailwindCoop.dll");
+
+            var discovered = new System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<BepInEx.PluginInfo>>(StringComparer.OrdinalIgnoreCase)
+            {
+                [extraPath] = new System.Collections.Generic.List<BepInEx.PluginInfo> { MakeInfo("com.extra.solo") },
+                [sharedPath] = new System.Collections.Generic.List<BepInEx.PluginInfo> { MakeInfo("com.shared.keep"), MakeInfo("com.shared.drop") },
+                [keepPath] = new System.Collections.Generic.List<BepInEx.PluginInfo> { MakeInfo("com.server.mod") },
+                [coopPath] = new System.Collections.Generic.List<BepInEx.PluginInfo> { MakeInfo(ModSessionFilter.CoopGuid) },
+            };
+
+            var payload = new ModSessionFilter.Payload { ServerLabel = "Test" };
+            payload.SuppressGuids.Add("com.extra.solo");
+            payload.SuppressGuids.Add("com.shared.drop");
+            payload.SuppressGuids.Add(ModSessionFilter.CoopGuid); // core must never be suppressed
+            payload.KeepGuids.Add("com.server.mod");
+
+            var filtered = ModSessionFilter.FilterDiscovered(discovered, payload, out var suppressedPaths, out string err);
+            Assert(string.IsNullOrEmpty(err), "clean filter should not fail: " + err);
+            Assert(!filtered.ContainsKey(extraPath), "empty assembly key must be removed so Chainloader never loads it");
+            Assert(filtered.ContainsKey(sharedPath) && filtered[sharedPath].Count == 1 && filtered[sharedPath][0].Metadata.GUID == "com.shared.keep",
+                "retained sibling in shared DLL must remain");
+            Assert(filtered.ContainsKey(coopPath) && filtered[coopPath].Count == 1, "SailwindCoop must never be suppressed");
+            Assert(suppressedPaths.Length == 2 &&
+                   suppressedPaths.Any(p => p.Guid == "com.extra.solo" && p.FullPath == extraPath) &&
+                   suppressedPaths.Any(p => p.Guid == "com.shared.drop" && p.FullPath == sharedPath),
+                "suppressed plugin paths must be recorded from dictionary keys");
+
+            // Hard-dependency safety re-check aborts cleanly and returns original dictionary unchanged.
+            discovered[keepPath] = new System.Collections.Generic.List<BepInEx.PluginInfo> { MakeInfo("com.server.mod", "com.extra.solo") };
+            var aborted = ModSessionFilter.FilterDiscovered(discovered, payload, out var abortedPaths, out string depErr);
+            Assert(ReferenceEquals(aborted, discovered) && !string.IsNullOrEmpty(depErr) && abortedPaths.Length == 0,
+                "retained hard dependency conflict must abort filtering safely");
+            discovered[keepPath][0] = MakeInfo("com.server.mod", "com.shared.keep");
+            discovered[sharedPath][0] = MakeInfo("com.shared.keep", "com.extra.solo");
+            Assert(ReferenceEquals(discovered, ModSessionFilter.FilterDiscovered(discovered, payload, out _, out depErr)) &&
+                depErr != null, "a new transitive hard dependency must block suppression");
+            payload.KeepGuids.Add("com.shared.drop");
+            Assert(ReferenceEquals(discovered, ModSessionFilter.FilterDiscovered(discovered, payload, out _, out depErr)) &&
+                depErr.Contains("also marked"), "a contradictory KEEP row must abort the whole filter");
+        });
+
+        Test("Session filter planner enforces completeness, hard-dependency closure and exclusion guards", () =>
+        {
+            ModSessionFilter.DiscoveredPluginMeta Meta(string guid, string path, params string[] hardDeps)
+            {
+                var m = new ModSessionFilter.DiscoveredPluginMeta { Guid = guid, Name = guid, Version = "1.0.0", AssemblyPath = path };
+                m.HardDependencies.AddRange(hardDeps);
+                return m;
+            }
+
+            var loaded = new[]
+            {
+                Meta(ModSessionFilter.CoopGuid, Path.Combine(workRoot, "SailwindCoop", "SailwindCoop.dll")),
+                Meta("com.server.req", Path.Combine(workRoot, "ServerReq", "Req.dll")),
+                Meta("com.extra.base", Path.Combine(workRoot, "ExtraBase", "Base.dll")),
+                Meta("com.extra.child", Path.Combine(workRoot, "ExtraChild", "Child.dll"), "com.extra.base"),
+                Meta("com.allowed.opt", Path.Combine(workRoot, "AllowedOpt", "Opt.dll")),
+            };
+
+            // Incomplete server list is refused.
+            var incomplete = ModSessionFilter.BuildPlan(loaded, new[] { "com.extra.base" }, false, 1, new[] { "com.server.req" }, new[] { ModSessionFilter.CoopGuid });
+            Assert(!incomplete.CanSuppress && !string.IsNullOrEmpty(incomplete.Problem), "incomplete list must refuse auto-suppression");
+
+            // Complete list cascades local child dependent while preserving allowed optional mod.
+            var ok = ModSessionFilter.BuildPlan(loaded, new[] { "com.extra.base" }, true, 1, new[] { "com.server.req" }, new[] { ModSessionFilter.CoopGuid });
+            Assert(ok.CanSuppress && ok.SuppressGuids.Count == 2 &&
+                   ok.SuppressGuids.Contains("com.extra.base") && ok.SuppressGuids.Contains("com.extra.child") &&
+                   !ok.SuppressGuids.Contains("com.allowed.opt") && ok.CascadedGuids.Contains("com.extra.child"),
+                "planner must cascade hard-dependent local plugin and keep approved optional mod");
+
+            // Incoming staged server mod depending on prohibited mod blocks suppression.
+            var staged = new[] { Meta("com.server.new", Path.Combine(workRoot, "New.dll"), "com.extra.base") };
+            var conflict = ModSessionFilter.BuildPlan(loaded, new[] { "com.extra.base" }, true, 1, new[] { "com.server.req" }, new[] { ModSessionFilter.CoopGuid }, staged);
+            Assert(!conflict.CanSuppress && conflict.Problem.Contains("com.server.new"), "staged hard dependency conflict must block");
+            var duplicate = ModSessionFilter.BuildPlan(loaded, new[] { "com.extra.base" }, true, 1, null, null,
+                new[] { Meta("com.extra.base", "incidental.dll") });
+            Assert(!duplicate.CanSuppress, "an incoming sibling must not be both kept and disabled");
+            var pin = ModSessionFilter.BuildPlan(loaded, new[] { "com.extra.base" }, true, 1,
+                new[] { "com.extra.child" }, null);
+            Assert(!pin.CanSuppress, "an unshared pinned plugin must not be disabled by a dependency cascade");
+
+            // Prohibited mod in ModSyncExclude is refused with explanation rather than silently overridden.
+            var exclConflict = ModSessionFilter.BuildPlan(loaded, new[] { "com.extra.base" }, true, 1, new[] { "com.server.req" }, new[] { ModSessionFilter.CoopGuid, "com.extra.base" });
+            Assert(!exclConflict.CanSuppress && exclConflict.Problem.Contains("ModSyncExclude"), "excluded prohibited mod must be surfaced as conflict");
+        });
+
+        Test("Cecil verifies Chainloader.Start() in installed BepInEx.dll", () =>
+        {
+            string bepDll = Path.Combine(Path.GetDirectoryName(typeof(BepInEx.Paths).Assembly.Location), "BepInEx.dll");
+            Assert(ModSessionFilter.VerifyChainloaderAssembly(bepDll, out string err),
+                "expected BepInEx.dll Chainloader.Start() verification to pass: " + err);
+        });
+
+        Test("Suppressed plugins protect their folders from overwrite and embedded sharing", () =>
+        {
+            string plugins = Path.Combine(workRoot, "sup-guard-" + Guid.NewGuid().ToString("N"));
+            string sharedDir = Path.Combine(plugins, "SharedPack");
+            Directory.CreateDirectory(sharedDir);
+            string keptDll = Path.Combine(sharedDir, "Kept.dll");
+            string supDll = Path.Combine(sharedDir, "Suppressed.dll");
+            File.WriteAllText(keptDll, "kept-v1");
+            File.WriteAllText(supDll, "suppressed-data");
+
+            var local = new[] { new LoadedPlugin { Guid = "com.shared.kept", Name = "Kept", Version = "1.0.0", Location = keptDll } };
+            var suppressed = new[] { new ModSessionFilter.SuppressedPluginLocation { Guid = "com.shared.sup", FullPath = supDll } };
+
+            // Embedded sharing must omit folders holding suppressed plugins.
+            var built = ModCatalog.Build(plugins, local, Array.Empty<string>(), null, new[] { supDll });
+            Assert(built.Count == 0, "ModCatalog.Build must exclude folder containing a suppressed plugin");
+            string flatDll = Path.Combine(plugins, "Flat.dll");
+            File.WriteAllText(flatDll, "two plugins");
+            var flat = new[] { new LoadedPlugin { Guid = "keep", Location = flatDll } };
+            Assert(ModCatalog.Build(plugins, flat, Array.Empty<string>(), null, new[] { flatDll }).Count == 0,
+                "a root-level DLL shared by two plugins must not be offered");
+
+            // Update target resolution must refuse overwriting a folder holding a suppressed plugin.
+            var entry = new SailwindCoop.Net.ModEntry
+            {
+                Folder = "SharedPack",
+                Complete = true,
+                Plugins = new[] { new SailwindCoop.Net.ModPlugin { Guid = "com.shared.kept", Name = "Kept", Version = "2.0.0" } },
+                Files = new[] { new SailwindCoop.Net.ModListFile { Path = "Kept.dll", Size = 7, Hash = new byte[32] } },
+            };
+            var diff = new ModDiff { Index = 0, Entry = entry, Kind = ModDiffKind.Different, Detail = "version" };
+            bool canUpdate = ModUpdateResolver.TryResolveUpdateTarget(diff, plugins, local, Array.Empty<string>(), suppressed, out _, out string problem);
+            Assert(!canUpdate && !string.IsNullOrEmpty(problem) && problem.Contains("com.shared.sup"),
+                "ModUpdateResolver must refuse replacing a folder containing a suppressed plugin");
+
+            // Relaunch arg preservation keeps slot flags and drops -coop-fresh / unsafe quotes.
+            string preserved = ModPendingUpdates.CollectPreservedRelaunchArgs(
+                new[] { "Sailwind.exe", "-coop-slot", "2", "-coop-fresh", "-coop-name", "Captain", "-coop-profile", "bad\"val" });
+            Assert(preserved == "-coop-slot 2 -coop-name Captain", "unexpected preserved args: " + preserved);
         });
     }
 }

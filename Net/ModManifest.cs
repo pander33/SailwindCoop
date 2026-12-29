@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 
 namespace SailwindCoop.Net
@@ -72,12 +73,110 @@ namespace SailwindCoop.Net
         public const string CatalogOverridesPinKey = "CatalogOverridesPin";
         public const int MaxProblemParts = 8;
         internal const string UnknownModsKeyPrefix = "UnknownMods", AskUnknownModsKey = "AskUnknownMods";
+        internal const string ProhibitedModsKeyPrefix = "ProhibitedMods";
+        internal const string ProtectedModsKeyPrefix = "ProtectedMods";
+        internal const string ProhibitedModsTotalKey = "ProhibitedModsTotal";
+        internal const string ProhibitedModsCompleteKey = "ProhibitedModsComplete";
+        internal const string ProhibitedModsPolicyKey = "ProhibitedModsPolicy";
+        internal const string ProhibitedPolicyRefuse = "refuse";
+        internal const string ProhibitedPolicyAsk = "ask";
         internal const string UnknownModRefusal = "This server does not allow mods it does not know. Remove them or ask the server operator to approve them: ";
         internal const string RuleProfileKey = "RuleProfileV1:";
         internal const string FirstRuleProfile = "first";
         internal const string InvalidRuleProfile = "unreadable";
         internal const string EncounterGuid = "com.raddude.randomencounters", HooksGuid = "com.raddude.hookshangmore";
         internal static readonly string[] RuleProfileGuids = { EncounterGuid, HooksGuid };
+
+        internal sealed class ProhibitedModsManifest
+        {
+            internal readonly List<string> Guids = new List<string>();
+            internal readonly List<string> KeepGuids = new List<string>();
+            internal int Total;
+            internal bool HasMetadata;
+            internal bool Complete;
+            internal string Policy = "";
+            internal bool IsAuthoritativeComplete => HasMetadata && Complete && Total == Guids.Count && Guids.Count > 0;
+        }
+
+        private static readonly char[] ProhibitedGuidSeparators = { '\n', '\r', '\t' };
+
+        // A clipped identity could name a different plugin. Count every distinct identity even
+        // after running out of rows, but never send a partial GUID.
+        internal static List<ModSetting> PackProhibitedMods(IEnumerable<string> guids, int maxRows,
+            out int totalDistinct, out bool complete, string prefix = ProhibitedModsKeyPrefix)
+        {
+            var rows = new List<ModSetting>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            complete = true;
+            foreach (string raw in guids ?? Array.Empty<string>())
+            {
+                string guid = raw?.Trim();
+                if (string.IsNullOrEmpty(guid) || !seen.Add(guid)) continue;
+                if (guid.Length > ModLimits.MaxTextChars || raw.IndexOfAny(ProhibitedGuidSeparators) >= 0)
+                {
+                    complete = false;
+                    continue;
+                }
+                if (rows.Count > 0 && rows[rows.Count - 1].Value.Length + 1 + guid.Length <= ModLimits.MaxTextChars)
+                    rows[rows.Count - 1].Value += "\n" + guid;
+                else if (rows.Count < maxRows)
+                    rows.Add(new ModSetting { Guid = MetaGuid, Section = Section,
+                        Key = prefix + rows.Count.ToString(CultureInfo.InvariantCulture), Value = guid });
+                else complete = false;
+            }
+            totalDistinct = seen.Count;
+            return rows;
+        }
+
+        internal static ProhibitedModsManifest ReadProhibitedMods(ModSetting[] settings)
+        {
+            var result = new ProhibitedModsManifest();
+            var fields = new Dictionary<string, string>(StringComparer.Ordinal);
+            bool valid = true;
+            foreach (var row in settings ?? Array.Empty<ModSetting>())
+            {
+                if (!IsOwnRow(row)) continue;
+                if (row.Key.StartsWith(ProtectedModsKeyPrefix, StringComparison.Ordinal))
+                {
+                    if (string.IsNullOrEmpty(row.Value) || row.Value.Length > ModLimits.MaxTextChars) valid = false;
+                    else result.KeepGuids.AddRange(row.Value.Split('\n'));
+                    continue;
+                }
+                if (!row.Key.StartsWith(ProhibitedModsKeyPrefix, StringComparison.Ordinal)) continue;
+                result.HasMetadata = true;
+                if (fields.TryGetValue(row.Key, out string previous) && previous != row.Value) valid = false;
+                fields[row.Key] = row.Value;
+            }
+            if (!result.HasMetadata) return result;
+            fields.TryGetValue(ProhibitedModsTotalKey, out string total);
+            fields.TryGetValue(ProhibitedModsCompleteKey, out string complete);
+            fields.TryGetValue(ProhibitedModsPolicyKey, out string policy);
+            result.Policy = policy ?? "";
+            if (!int.TryParse(total, NumberStyles.None, CultureInfo.InvariantCulture, out result.Total) ||
+                (policy != ProhibitedPolicyRefuse && policy != ProhibitedPolicyAsk) || complete != "true")
+                valid = false;
+
+            // Require exactly the three headers and contiguous numbered rows. Never allocate
+            // or iterate based on the peer's declared total or a supplied row index.
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < fields.Count - 3; i++)
+            {
+                if (!fields.TryGetValue(ProhibitedModsKeyPrefix + i.ToString(CultureInfo.InvariantCulture), out string value) ||
+                    string.IsNullOrEmpty(value) || value.Length > ModLimits.MaxTextChars)
+                {
+                    valid = false;
+                    continue;
+                }
+                foreach (string guid in value.Split('\n'))
+                {
+                    if (guid.Length == 0 || guid != guid.Trim() || guid.IndexOfAny(ProhibitedGuidSeparators) >= 0 || !seen.Add(guid))
+                        valid = false;
+                    else result.Guids.Add(guid);
+                }
+            }
+            result.Complete = valid && result.Total == result.Guids.Count && !seen.Overlaps(result.KeepGuids);
+            return result;
+        }
 
         /// <summary>The GUIDs of the player's mods that the server does not know, several to a row.</summary>
         internal static List<ModSetting> PackUnknownMods(IEnumerable<string> guids)

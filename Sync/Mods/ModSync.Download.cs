@@ -18,9 +18,35 @@ namespace SailwindCoop.Sync
         private const ushort CancelIndex = ushort.MaxValue;
 
         private ModDownload _download;
+        private string _activeStagingDir;
         private float _lastDataTime;
         private bool _leaveAfterInstall;
         private bool _drainingStale;
+
+        // One-shot session filter state (Full edition only).
+        private ModSessionFilter.FilterPlan _cachedSessionFilterPlan;
+        private bool _sessionFilterPlanValid;
+        private string _sessionFilterExcludeValue = "";
+        private bool _armSessionFilterOnCommit;
+        private string _armedServerLabel = "";
+        private int _restartSuppressedCount;
+        private string _restartSuppressedServer = "";
+        private string _restartPartialNote = "";
+
+        public int RestartSuppressedCount => _restartSuppressedCount;
+        public string RestartSuppressedServer => _restartSuppressedServer;
+        public string RestartPartialNote => _restartPartialNote;
+        public static bool CanAutoRelaunch => ModPendingUpdates.CanRelaunchHelper();
+
+        private static string SessionFiltersRoot => ModSessionFilter.SessionFiltersRoot(BepInEx.Paths.CachePath);
+        private static string StagedSessionFilterRoot => Path.Combine(PendingRoot, "session-filter-staged");
+
+        private static string _relaunchSessionToken;
+        private static string _relaunchStagedFilterPath;
+        private static string _relaunchTargetFilterPath;
+        private static List<string> _relaunchSuppressGuids;
+        private static List<string> _relaunchKeepGuids;
+        private static string _relaunchServerLabel;
 
         private struct DiffActionInfo
         {
@@ -45,41 +71,177 @@ namespace SailwindCoop.Sync
             ? ManagedModOverrides.RootUnder(BepInEx.Paths.CachePath) : null;
 
         private static bool _relaunchOnExit;
+        private static bool _manualFilterOnExit;
 
         public static void RequestRelaunchOnExit()
         {
             _relaunchOnExit = true;
+            _manualFilterOnExit = false;
+        }
+
+        /// <summary>
+        /// Called when the player explicitly clicks "Quit game" instead of "Restart game now" while a
+        /// token-bound session filter was armed, converting it to a manual one-shot filter so starting
+        /// the game via Steam or Dizzy Mod Synchronizer still applies it once.
+        /// </summary>
+        public static void SwitchArmedFilterToManualForQuit()
+        {
+            _relaunchOnExit = false;
+            _manualFilterOnExit = true;
+        }
+
+        public static void PrepareRestoreAllMods(bool relaunch)
+        {
+            // Other copies own their token files. Only a manual filter could be
+            // picked up by our untagged launch.
+            ClearStaticRelaunchFilter();
+            Environment.SetEnvironmentVariable(ModSessionFilter.EnvSessionToken, null);
+            if (Directory.Exists(SessionFiltersRoot))
+            {
+                using var lease = ManagedModOverrides.LockProfile(SessionFiltersRoot);
+                File.Delete(ModSessionFilter.ManualFilePath(SessionFiltersRoot));
+            }
+            _relaunchOnExit = relaunch;
+        }
+
+        private static void ClearStaticRelaunchFilter()
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(_relaunchStagedFilterPath) && File.Exists(_relaunchStagedFilterPath))
+                    File.Delete(_relaunchStagedFilterPath);
+            }
+            catch { }
+            _relaunchSessionToken = null;
+            _relaunchStagedFilterPath = null;
+            _relaunchTargetFilterPath = null;
+            _relaunchSuppressGuids = null;
+            _relaunchKeepGuids = null;
+            _relaunchServerLabel = null;
         }
 
         public static void FlushPendingUpdatesOnExit()
         {
+            if (System.Threading.Interlocked.Exchange(ref _exitFlushed, 1) != 0) return;
             string relaunchExe = null;
             if (_relaunchOnExit)
             {
                 try { relaunchExe = System.Diagnostics.Process.GetCurrentProcess().MainModule?.FileName; }
                 catch { relaunchExe = null; }
             }
+            if (!_relaunchOnExit && !_manualFilterOnExit && CanAutoRelaunch)
+                ClearStaticRelaunchFilter();
+            if (_relaunchStagedFilterPath != null)
+            {
+                try
+                {
+                    // Start the TTL when leaving the game. A player can spend longer than
+                    // the TTL saving a world or waiting for the self-updater.
+                    bool manual = string.IsNullOrEmpty(relaunchExe) || !CanAutoRelaunch;
+                    ModSessionFilter.WriteStagedFilter(_relaunchStagedFilterPath, _relaunchSessionToken,
+                        _relaunchServerLabel, _relaunchSuppressGuids, _relaunchKeepGuids,
+                        ModSessionFilter.UtcNowUnixSeconds(), manual);
+                    _relaunchTargetFilterPath = manual
+                        ? ModSessionFilter.ManualFilePath(SessionFiltersRoot)
+                        : ModSessionFilter.TokenFilePath(SessionFiltersRoot, _relaunchSessionToken);
+                    if (manual) _relaunchSessionToken = null;
+                }
+                catch (Exception e)
+                {
+                    ClearStaticRelaunchFilter();
+                    Plugin.Logger?.LogWarning("[Mods] Could not stage session filter on exit: " + e.Message);
+                }
+            }
             string preloader = Runtime.CoopPaths.OutsideGameFolder
                 ? Path.Combine(Path.Combine(BepInEx.Paths.BepInExRootPath, "core"), "BepInEx.Preloader.dll") : null;
-            ModPendingUpdates.LaunchOnExit(PendingRoot, PluginsRoot, msg => Plugin.Logger?.LogInfo("[Mods] " + msg), relaunchExe, preloader);
+            string extraArgs = _relaunchOnExit
+                ? ModPendingUpdates.CollectPreservedRelaunchArgs(Environment.GetCommandLineArgs())
+                : null;
+            ModPendingUpdates.LaunchOnExit(
+                PendingRoot,
+                PluginsRoot,
+                msg => Plugin.Logger?.LogInfo("[Mods] " + msg),
+                relaunchExe,
+                preloader,
+                _relaunchOnExit ? _relaunchSessionToken : null,
+                _relaunchStagedFilterPath,
+                _relaunchTargetFilterPath,
+                extraArgs);
         }
+
+        private static int _exitFlushed;
 
         /// <summary>Menu: download every missing or updatable differing mod the host offers.</summary>
         public void Download()
+        {
+            ClearPendingFilterArm();
+            StartDownloadInternal(armSessionFilter: false);
+        }
+
+        /// <summary>Menu: suppress server-prohibited extra mods (and sync server mods first if needed).</summary>
+        public void MatchServerMods()
+        {
+            if (_phase != Phase.Deciding && _phase != Phase.Failed) return;
+            EnsureDownloadPlanCache();
+            ModSessionFilter.FilterPlan plan = EnsureSessionFilterPlan();
+            if (plan == null || !plan.CanSuppress || !ModSessionFilter.IsCapabilityReady ||
+                ModSessionFilter.LastError.Length > 0) return;
+
+            bool needsDownload = _cachedPlans.Count > 0 && _downloadAllowed && Plugin.Cfg.AllowModDownload.Value;
+            if (needsDownload)
+            {
+                _armSessionFilterOnCommit = true;
+                _armedServerLabel = ActiveHostLabel;
+                StartDownloadInternal(armSessionFilter: true);
+                return;
+            }
+
+            try
+            {
+                ArmSessionFilterStaged(ActiveHostLabel, plan.SuppressGuids, plan.KeepGuids);
+                _installedNames = "";
+                _restartSuppressedCount = plan.SuppressGuids.Count;
+                _restartSuppressedServer = ActiveHostLabel;
+                _restartPartialNote = "";
+                _phase = Phase.RestartRequired;
+                _message = "Server mod filter ready for " + ActiveHostLabel + " (" + _restartSuppressedCount +
+                           " extra mod(s) will be temporarily disabled on next launch). Restart Sailwind and join again.";
+                Plugin.Logger.LogInfo("[Mods] role=Client " + _message);
+                SendResult(ModSyncDecision.Abort);
+                _dedicatedClientActive = false;
+                _leaveAfterInstall = true;
+            }
+            catch (Exception e)
+            {
+                ClearPendingFilterArm();
+                Fail("Could not prepare server mod filter: " + e.Message);
+            }
+        }
+
+        private void StartDownloadInternal(bool armSessionFilter)
         {
             if (_phase != Phase.Deciding && _phase != Phase.Failed) return;
             InvalidateDownloadPlanCache();
             EnsureDownloadPlanCache();
             if (_cachedPlans.Count == 0 || !_downloadAllowed || !Plugin.Cfg.AllowModDownload.Value)
+            {
+                ClearPendingFilterArm();
                 return;
+            }
+            if (!armSessionFilter) ClearPendingFilterArm();
             try
             {
-                _download = new ModDownload(StagingRoot, PluginsRoot, _cachedPlans);
+                _activeStagingDir = Path.Combine(StagingRoot, Guid.NewGuid().ToString("N"));
+                _download = new ModDownload(_activeStagingDir, PluginsRoot, _cachedPlans);
                 _phase = Phase.Downloading;
                 _message = "";
                 RequestNext();
             }
-            catch (Exception e) { Fail(e.Message); }
+            catch (Exception e)
+            {
+                ClearPendingFilterArm();
+                Fail(e.Message);
+            }
         }
 
         public void OnFileChunk(ModFileChunkMsg msg)
@@ -116,22 +278,76 @@ namespace SailwindCoop.Sync
                 return;
             }
 
+            // In combo mode, inspect staged incoming DLLs before Commit() so any incoming hard dependency
+            // on a suppressed extra mod is caught before arming the session filter.
+            bool armFilter = _armSessionFilterOnCommit;
+            ModSessionFilter.FilterPlan comboPlan = null;
+            string comboRejectReason = null;
+            if (armFilter)
+            {
+                try
+                {
+                    var incomingMetas = CollectStagedIncomingPluginMetas(_download.StagingDirectory);
+                    comboPlan = BuildSessionFilterPlan(incomingMetas);
+                    if (comboPlan == null || !comboPlan.CanSuppress)
+                        comboRejectReason = comboPlan?.Problem ?? "prospective dependency check failed";
+                }
+                catch (Exception e) { comboRejectReason = "could not verify dependencies: " + e.Message; }
+            }
+
+            bool overrideWarning = false;
             List<string> installed = _download.Commit(ActiveHostLabel, PendingRoot, out List<string> deferred,
-                OverridesRoot, msg => Plugin.Logger.LogWarning("[Mods] " + msg));
+                OverridesRoot, msg =>
+                {
+                    overrideWarning = true;
+                    Plugin.Logger.LogWarning("[Mods] " + msg);
+                });
             DropDownload();
             _phase = Phase.RestartRequired;
             var allNames = new List<string>(installed.Count + deferred.Count);
             allNames.AddRange(installed);
             allNames.AddRange(deferred);
             _installedNames = string.Join(", ", allNames.ToArray());
+            _restartSuppressedCount = 0;
+            _restartSuppressedServer = "";
+            _restartPartialNote = "";
+
+            if (armFilter)
+            {
+                if (comboPlan != null && comboPlan.CanSuppress)
+                {
+                    try
+                    {
+                        ArmSessionFilterStaged(_armedServerLabel, comboPlan.SuppressGuids, comboPlan.KeepGuids);
+                        _restartSuppressedCount = comboPlan.SuppressGuids.Count;
+                        _restartSuppressedServer = _armedServerLabel;
+                    }
+                    catch (Exception e)
+                    {
+                        _restartPartialNote = "Server mods were installed, but the extra-mod filter could not be armed: " + e.Message;
+                        Plugin.Logger.LogWarning("[Mods] " + _restartPartialNote);
+                    }
+                }
+                else
+                {
+                    _restartPartialNote = "Server mods were installed, but extra mods were not filtered: " + comboRejectReason;
+                    Plugin.Logger.LogWarning("[Mods] " + _restartPartialNote);
+                }
+            }
+            if (overrideWarning)
+                _restartPartialNote += " Updated versions may be lost on the next launch from the mod manager.";
+            ClearPendingFilterArm();
+
             if (deferred.Count > 0)
             {
                 _message = "Mods ready to apply on exit: " + _installedNames +
+                           (_restartSuppressedCount > 0 ? " (+ temporarily disable " + _restartSuppressedCount + " extra mod(s))" : "") +
                            ". You are not connected yet: quit Sailwind so the update finishes, then start it again and rejoin.";
             }
             else
             {
                 _message = "Mods installed from the host: " + _installedNames +
+                           (_restartSuppressedCount > 0 ? " (+ temporarily disable " + _restartSuppressedCount + " extra mod(s))" : "") +
                            ". You are not connected yet: quit the game, start it again, then join the host again.";
             }
             Plugin.Logger.LogInfo("[Mods] role=Client " + _message);
@@ -155,9 +371,19 @@ namespace SailwindCoop.Sync
                 : "Mod download failed, nothing was installed: ";
             Plugin.Logger.LogError("[Mods] role=Client " + prefix + reason);
             DropDownload(clearStale: false);
+            ClearPendingFilterArm();
             InvalidateDownloadPlanCache();
             _phase = Phase.Failed;
             _message = prefix + reason;
+            if (partialCommit)
+            {
+                _phase = Phase.RestartRequired;
+                _restartPartialNote = _message;
+                SendResult(ModSyncDecision.Abort);
+                _dedicatedClientActive = false;
+                _leaveAfterInstall = true;
+                return;
+            }
             // Stop the host's stream so a retry does not meet chunks of the abandoned file.
             if (wasDownloading)
             {
@@ -170,9 +396,127 @@ namespace SailwindCoop.Sync
         private void DropDownload(bool clearStale = true)
         {
             if (clearStale) _drainingStale = false;
-            if (_download == null) return;
-            _download.Dispose();
-            _download = null;
+            if (_download != null)
+            {
+                _download.Dispose();
+                _download = null;
+            }
+            if (!string.IsNullOrEmpty(_activeStagingDir))
+            {
+                try { if (Directory.Exists(_activeStagingDir)) Directory.Delete(_activeStagingDir, true); } catch { }
+                _activeStagingDir = null;
+            }
+        }
+
+        private void ClearPendingFilterArm()
+        {
+            _armSessionFilterOnCommit = false;
+            _armedServerLabel = "";
+        }
+
+        private void InvalidateSessionFilterPlanCache()
+        {
+            _sessionFilterPlanValid = false;
+            _cachedSessionFilterPlan = null;
+        }
+
+        private ModSessionFilter.FilterPlan EnsureSessionFilterPlan()
+        {
+            string excludeCfg = Plugin.Cfg?.ModSyncExclude?.Value ?? "";
+            if (_sessionFilterPlanValid && string.Equals(_sessionFilterExcludeValue, excludeCfg, StringComparison.Ordinal))
+                return _cachedSessionFilterPlan;
+
+            _cachedSessionFilterPlan = BuildSessionFilterPlan(stagedIncomingPlugins: null);
+            _sessionFilterExcludeValue = excludeCfg;
+            _sessionFilterPlanValid = true;
+            return _cachedSessionFilterPlan;
+        }
+
+        private ModSessionFilter.FilterPlan BuildSessionFilterPlan(
+            IEnumerable<ModSessionFilter.DiscoveredPluginMeta> stagedIncomingPlugins)
+        {
+            if (_prohibitedMods == null || !_prohibitedMods.HasMetadata) return null;
+            if (ModSessionFilter.IsActive)
+                return new ModSessionFilter.FilterPlan
+                {
+                    Problem = "Restore all mods before matching another server. The current list omits temporarily disabled mods."
+                };
+            return ModSessionFilter.BuildPlan(
+                LoadedPluginMetas(),
+                _prohibitedMods.Guids,
+                _prohibitedMods.IsAuthoritativeComplete,
+                _prohibitedMods.Total,
+                _serverCatalogGuids,
+                Excluded(),
+                stagedIncomingPlugins);
+        }
+
+        private void PopulateSessionFilterView(ref ModSyncView view, System.Text.StringBuilder text, int installableMods)
+        {
+            if (_prohibitedMods == null || !_prohibitedMods.HasMetadata)
+            {
+                if (_unknownMods.Count > 0 || (_clientSimulationProblem != null && _localOnly.Count > 0))
+                {
+                    view.SessionFilterProblem = "The server did not send a list of extra mods to disable. Match mods manually.";
+                    text.Append('\n').Append(view.SessionFilterProblem);
+                }
+                return;
+            }
+            ModSessionFilter.FilterPlan plan = EnsureSessionFilterPlan();
+            if (plan == null) return;
+
+            if (plan.CanSuppress && (!ModSessionFilter.IsCapabilityReady || ModSessionFilter.LastError.Length > 0))
+            {
+                view.SessionFilterProblem = ModSessionFilter.LastError.Length > 0
+                    ? "The last session filter failed. " + ModSessionFilter.LastError
+                    : "One-click extra-mod matching requires the updated SailwindCoop patcher. Update SailwindCoop in your mod manager or reinstall the full ZIP.";
+                text.Append('\n').Append(view.SessionFilterProblem);
+                return;
+            }
+
+            if (plan.CanSuppress)
+            {
+                view.CanMatchServerMods = true;
+                int count = plan.SuppressGuids.Count;
+                view.MatchServerModsLabel = view.CanDownload && installableMods > 0
+                    ? "Sync " + installableMods + " + disable " + count
+                    : "Disable " + count + (count == 1 ? " extra mod" : " extra mods");
+                text.Append("\nTemporary server mod mode can disable ").Append(count)
+                    .Append(count == 1 ? " extra mod" : " extra mods")
+                    .Append(" for the next launch without modifying your mod manager pack.");
+                if (plan.CascadedGuids.Count > 0)
+                    text.Append(" (Includes ").Append(plan.CascadedGuids.Count).Append(" dependent local mod(s).)");
+                foreach (string w in plan.Warnings)
+                    text.Append("\nNote: ").Append(w);
+            }
+            else if (!string.IsNullOrEmpty(plan.Problem))
+            {
+                view.SessionFilterProblem = plan.Problem;
+                text.Append('\n').Append(plan.Problem);
+            }
+        }
+
+        private static List<ModSessionFilter.DiscoveredPluginMeta> CollectStagedIncomingPluginMetas(string stagingDir)
+        {
+            var metas = new List<ModSessionFilter.DiscoveredPluginMeta>();
+            foreach (string dll in Directory.GetFiles(stagingDir, "*.dll", SearchOption.AllDirectories))
+                metas.AddRange(ModSessionFilter.InspectAssemblyPlugins(dll));
+            return metas;
+        }
+
+        private static void ArmSessionFilterStaged(string serverLabel, List<string> suppressGuids, List<string> keepGuids)
+        {
+            ClearStaticRelaunchFilter();
+            string token = ModSessionFilter.NewToken();
+            string staged = Path.Combine(StagedSessionFilterRoot, "staged-" + token + ".tsv");
+            ModSessionFilter.WriteStagedFilter(staged, token, serverLabel, suppressGuids, keepGuids,
+                ModSessionFilter.UtcNowUnixSeconds(), manual: false);
+            // Publish state only after the atomic write. Until exit nothing can claim this file.
+            _relaunchSuppressGuids = new List<string>(suppressGuids);
+            _relaunchKeepGuids = new List<string>(keepGuids);
+            _relaunchServerLabel = serverLabel ?? "";
+            _relaunchSessionToken = token;
+            _relaunchStagedFilterPath = staged;
         }
 
         private void InvalidateDownloadPlanCache()
