@@ -172,6 +172,49 @@ internal static partial class Program
             }
             finally { CoopPaths.ProbeWrite = null; }
         });
+        Test("Persistent profile survives mod reinstall, BepInEx wipe, and migrates existing keys safely", () =>
+        {
+            string game = Path.Combine(workRoot, "persist-game");
+            string bepInEx = Path.Combine(game, "BepInEx");
+            string gameConfig = Path.Combine(bepInEx, "config");
+            string pack = Path.Combine(workRoot, "persist-pack", "BepInEx");
+            string packConfig = Path.Combine(pack, "config");
+            string persistent = Path.Combine(workRoot, "persist-localappdata", "SailwindCoop", "profile");
+
+            // 1. Existing manual install migrates non-destructively into persistent root.
+            Directory.CreateDirectory(Path.Combine(gameConfig, "SailwindCoop", "embedded-worlds", "w1"));
+            File.WriteAllText(Path.Combine(gameConfig, "SailwindCoop", "coop_identity.key"), "manual-key");
+            File.WriteAllText(Path.Combine(gameConfig, "SailwindCoop", "known_servers.txt"), "srv1");
+            File.WriteAllText(Path.Combine(gameConfig, "SailwindCoop", "embedded-worlds", "w1", "meta.txt"), "ok");
+            Assert(CoopPaths.Resolve(game, bepInEx, gameConfig, persistent) == persistent, "existing manual profile migrates to persistent root");
+            Assert(File.ReadAllText(Path.Combine(persistent, "SailwindCoop", "coop_identity.key")) == "manual-key", "identity key copied");
+            Assert(File.ReadAllText(Path.Combine(persistent, "SailwindCoop", "known_servers.txt")) == "srv1", "known servers copied");
+            Assert(File.ReadAllText(Path.Combine(persistent, "SailwindCoop", "embedded-worlds", "w1", "meta.txt")) == "ok", "embedded worlds copied");
+            Assert(File.Exists(Path.Combine(gameConfig, "SailwindCoop", "coop_identity.key")), "legacy copy stays intact as backup");
+
+            // 2. Wiping BepInEx or switching to a brand-new mod pack keeps the exact same profile.
+            Directory.Delete(bepInEx, true);
+            Directory.CreateDirectory(Path.Combine(packConfig, "SailwindCoop"));
+            Assert(CoopPaths.Resolve(game, bepInEx, gameConfig, persistent) == persistent, "reinstalled BepInEx still uses persistent profile");
+            Assert(CoopPaths.Resolve(game, pack, packConfig, persistent) == persistent, "fresh mod pack still uses persistent profile");
+            Assert(File.ReadAllText(Path.Combine(persistent, "SailwindCoop", "coop_identity.key")) == "manual-key", "character key survived wipe");
+
+            // 3. Existing 0.20.0 mod-pack profile migrates into a fresh persistent root.
+            string persistentPack = Path.Combine(workRoot, "persist-localappdata-pack", "SailwindCoop", "profile");
+            File.WriteAllText(Path.Combine(packConfig, "SailwindCoop", "coop_identity.key"), "pack-key");
+            Assert(CoopPaths.Resolve(game, pack, packConfig, persistentPack) == persistentPack, "existing mod pack profile migrates to persistent root");
+            Assert(File.ReadAllText(Path.Combine(persistentPack, "SailwindCoop", "coop_identity.key")) == "pack-key", "pack key preserved");
+
+            // 4. Unwritable persistent root falls back to legacy without splitting the character.
+            string persistentRO = Path.Combine(workRoot, "persist-localappdata-ro", "SailwindCoop", "profile");
+            CoopPaths.ProbeWrite = _ => throw new IOException("read-only");
+            try
+            {
+                Assert(CoopPaths.Resolve(game, pack, packConfig, persistentRO) == packConfig, "write failure keeps legacy profile");
+                Assert(!File.Exists(Path.Combine(persistentRO, "SailwindCoop", "coop_identity.key")), "no partial identity marker left");
+            }
+            finally { CoopPaths.ProbeWrite = null; }
+        });
         Test("A version published only as a pre-release is found by its plain number", () =>
         {
             string Entry(string tag, string draft) => "{\"tag_name\":\"" + tag + "\",\"draft\":" + draft + ",\"assets\":[{\"browser_download_url\":" +
