@@ -49,7 +49,8 @@ namespace SailwindCoop.Sync
                 foreach (Transform boat in BoatLocator.FindAllBoats())
                 {
                     if (boat == null || BoatLocator.IndexOf(boat) == target) continue;
-                    ReleaseRopesTo(MooringNodes(boat), retiring);
+                    // The ropes belong to the body. GetComponentInParent skips it while distance-disabled.
+                    ReleaseRopesTo(MooringNodes(BoatSync.ResolveSaveableBody(boat)), retiring);
                 }
             }
         }
@@ -282,6 +283,16 @@ namespace SailwindCoop.Sync
             }
             return closest != null && best <= MaxBollardDistanceSq && !closest.IsMoored() &&
                    closest.held == null && closest.GetBoatRigidbody() == body;
+        }
+
+        internal static bool IsSecured(SaveableObject so)
+        {
+            var ropes = so.GetComponentInChildren<BoatMooringRopes>(true);
+            if (ropes != null && ropes.ropes != null)
+                foreach (var rope in ropes.ropes)
+                    if (rope != null && rope.IsMoored()) return true;
+            ResolveAnchorComponents(so, ropes, out _, out var anchor);
+            return anchor != null && anchor.IsSet();
         }
 
         internal static void AnchorInPlace(SaveableObject so)

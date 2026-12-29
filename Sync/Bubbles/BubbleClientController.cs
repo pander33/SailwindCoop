@@ -684,8 +684,10 @@ namespace SailwindCoop.Sync
         {
             foreach (ushort boatIndex in boats)
             {
+                // The locator also finds inactive hulls. A hidden stock hull still needs its manifest.
                 if (!_knownVesselStates.TryGetValue(boatIndex, out VesselManifestDto manifest) ||
-                    BoatLocator.FindByIndex(boatIndex) != null)
+                    (BoatLocator.FindByIndex(boatIndex) != null &&
+                     !DynamicBoatCloneManager.IsHiddenStoredVanillaBoat(boatIndex)))
                     continue;
                 if (!manifest.IsDynamicClone)
                     DynamicBoatCloneManager.ApplyManifestToVanillaVesselIfLoaded(manifest);
@@ -747,7 +749,8 @@ namespace SailwindCoop.Sync
                 {
                     if (!DynamicBoatCloneManager.EnsureVesselFromManifest(state)) continue;
                 }
-                else if (BoatLocator.FindByIndex(boatIdx) == null)
+                else if (BoatLocator.FindByIndex(boatIdx) == null ||
+                         DynamicBoatCloneManager.IsHiddenStoredVanillaBoat(boatIdx))
                     DynamicBoatCloneManager.ApplyManifestToVanillaVesselIfLoaded(state);
 
                 Transform boat = _boats != null ? _boats.GetBoatByIndex(boatIdx) : BoatLocator.FindByIndex(boatIdx);

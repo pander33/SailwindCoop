@@ -204,6 +204,8 @@ internal static class VanillaBerthResetTests
             var sync = dll.MainModule.GetType("SailwindCoop.Sync.MooringSync");
             var incoming = Method(sync, "ReleaseIncomingMoorings");
             var release = Method(sync, "ReleaseRopesTo");
+            Require(CalledBefore(incoming, "ResolveSaveableBody", "MooringNodes"),
+                "Distance-disabled source hulls keep their ropes on the inactive body, which GetComponentInParent skips");
             Require(CalledBefore(core, "ReleaseIncomingMoorings", "UnmoorAndResetAnchor") &&
                     Calls(incoming, "ForgetIncomingMoorings") && Calls(incoming, "ReleaseRopesTo") &&
                     Calls(release, "GetMooredSpring") && CalledBefore(release, "IsChildOf", "Unmoor") &&
@@ -238,7 +240,27 @@ internal static class VanillaBerthResetTests
                     Calls(hideStored, "SetActive"),
                 "HideStoredVanillaVessel must call ResetVanillaVesselCore(..., restoreToHomeBerth: false) and never moor to pier bollards while inactive");
 
+            // The native switcher calls SetActive(true) every frame for each listed hull within 10 km.
             var unhide = Method(cloneMgr, "UnhideStoredVanillaVessel");
+            var restoreAll = Method(cloneMgr, "RestoreAllHiddenStoredVanillaVessels");
+            var horizon = Method(cloneMgr, "SetHorizonManaged");
+            Require(FindCalls(hideStored, "SetHorizonManaged").Select(c => LastBoolArg(hideStored, c)).SequenceEqual(new bool?[] { false }) &&
+                    FindCalls(unhide, "SetHorizonManaged").Select(c => LastBoolArg(unhide, c)).SequenceEqual(new bool?[] { true }) &&
+                    FindCalls(restoreAll, "SetHorizonManaged").Select(c => LastBoolArg(restoreAll, c)).SequenceEqual(new bool?[] { true }) &&
+                    Calls(horizon, "RegisterHorizonInSwitcher") && Calls(horizon, "PruneHorizonSwitcher"),
+                "Hidden hulls must leave the native horizon switcher and rejoin it on every wake path");
+
+            // BoatLocator also finds inactive hulls, so finding one does not mean it is awake.
+            var bubbles = dll.MainModule.GetType("SailwindCoop.Sync.BubbleClientController");
+            foreach (string name in new[] { "EnsureAssignedClones", "ProcessPendingColdWakeups" })
+                Require(CalledBefore(Method(bubbles, name), "IsHiddenStoredVanillaBoat", "ApplyManifestToVanillaVesselIfLoaded"),
+                    name + " must wake a registered stock hull that was hidden when this peer was far away");
+
+            // Storage is confirmed again by the server after each join. A sale missed offline is not.
+            Require(!Method(cloneMgr, "ReconcileVanillaVesselsInPlace").Body.Instructions.Any(i =>
+                    i.Operand is FieldReference f && f.Name == "_hiddenStoredVanillaBoats"),
+                "An in-place reconnect must not keep a stale storage hide for an unregistered hull");
+
             Require(CalledBefore(unhide, "SetActive", "RestoreVanillaToHomeBerthAndMoor") &&
                     Calls(unhide, "UnmoorAndResetAnchor") &&
                     Calls(unhide, "ReefAllSails"),
@@ -294,6 +316,10 @@ internal static class VanillaBerthResetTests
                     Calls(liveConflict, "get_KnownVesselStates") &&
                     Calls(liveConflict, "SameStarterBerth"),
                 "HasLiveBerthConflict must check bollards and active Dedicated.Bubbles.KnownVesselStates against HomeRealPos");
+            var secured = Method(binder, "IsSecured");
+            Require(CalledBefore(liveConflict, "WithinDepartureClearance", "IsSecured") &&
+                    Calls(secured, "IsMoored") && Calls(secured, "IsSet"),
+                "A loaded hull still casting off must clear the berth before a stock hull wakes on top of it");
 
             var hideNear = Method(cloneMgr, "HideConflictingUnownedVanillaStarterNear");
             Require(Calls(hideNear, "VanillaBerthCandidates") &&
@@ -378,7 +404,12 @@ internal static class VanillaBerthResetTests
                                           "get_Ready", "get_transform", "RegisteredObject", "GetMooredSpring" })
                 Stub(method, name, (il, stub) => il.Emit(OpCodes.Ldsfld, Field(stub.ReturnType.Name, stub.ReturnType)));
             Stub(method, "get_gameObject", (il, _) => il.Emit(OpCodes.Ldnull));
-            Stub(method, "get_activeSelf", (il, _) => il.Emit(OpCodes.Ldc_I4_1));
+            Stub(method, "get_activeSelf", (il, _) =>
+            {
+                il.Emit(OpCodes.Ldsfld, Field("asleep", module.TypeSystem.Boolean));
+                il.Emit(OpCodes.Ldc_I4_0);
+                il.Emit(OpCodes.Ceq);
+            });
             Stub(method, "SetActive", (il, _) => { });
             Stub(method, "ApplyAuthoritativeAnchorState", (il, stub) =>
             {
@@ -394,7 +425,7 @@ internal static class VanillaBerthResetTests
         Stub(live, "BerthSceneReady", (il, _) => il.Emit(OpCodes.Ldc_I4_1));
         Stub(live, "HasLiveBerthConflict", (il, _) => il.Emit(OpCodes.Ldsfld, Field("occupied", module.TypeSystem.Boolean)));
         Stub(live, "SetPurchaseUiVisible", (il, _) => Record(il, "sale "));
-        foreach (string name in new[] { "ReleaseIncomingMoorings", "UnmoorAndResetAnchor", "ReefAllSails", "set_isKinematic" })
+        foreach (string name in new[] { "ReleaseIncomingMoorings", "UnmoorAndResetAnchor", "ReefAllSails", "set_isKinematic", "SetHorizonManaged" })
             Stub(unhide, name, (il, _) => { });
         Stub(incoming, "IsMoored", (il, _) => il.Emit(OpCodes.Ldc_I4_1));
         Stub(incoming, "DockFor", (il, _) => il.Emit(OpCodes.Ldnull));
@@ -495,6 +526,11 @@ internal static class VanillaBerthResetTests
         Require(!hidden.ContainsKey(slot) && (string)Get("trace") == "move sync anchor rope rope sale ",
             "Departure must restore and moor the hidden hull before displaying the purchase sign");
 
+        Set("trace", "");
+        Set("asleep", true);
+        Require((bool)mgr.GetMethod(unhide.Name, Hidden).Invoke(null, new object[] { slot, hull, true }) && (string)Get("trace") == "",
+            "A hull disabled only by distance must keep its native berth moorings on reconnect");
+
         Fake("SpringJoint");
         var release = runtime.GetType(incoming.DeclaringType.FullName).GetMethod(incoming.Name, Hidden);
         var ropeType = release.GetParameters()[0].ParameterType.GetElementType();
@@ -520,6 +556,15 @@ internal static class VanillaBerthResetTests
         Call("HideForBerthConflict", slot, null, null, null, false);
         Require(!stored.ContainsKey(slot) && !temporary[slot] && stored[40],
             "Sale before local wake-up must transfer the pre-storage kinematic state");
+        // Bought and resold by a distant crew while the temporary hide stays in force.
+        var book = asm.GetType("SailwindCoop.Net.BoatGenerationBook", true);
+        var session = book.GetField("Session").GetValue(null);
+        book.GetMethod("Set").Invoke(session, new object[] { slot, 3u });
+        Call("HideForBerthConflict", slot, null, null, null, false);
+        Require(!temporary[slot] && (uint)book.GetMethod("Get").Invoke(session, new object[] { slot }) == 0u,
+            "Resale of a conflict-hidden hull must retire its generation and keep the original kinematic state");
+        Require((bool)Call("WithinDepartureClearance", 7.1f, 0f) && !(bool)Call("WithinDepartureClearance", 20f, 0f),
+            "Departure clearance must cover overlapping hull lengths, not only the berth centre");
         Require(!(bool)Call("BerthCheckDue", 2f) && (bool)Call("BerthCheckDue", 0.5f) &&
                 (bool)Call("SameStarterBerth", 1f, 1f), "An occupied berth must remain hidden on the first scan");
         Require((bool)Call("BerthCheckDue", 2.5f) && !(bool)Call("SameStarterBerth", 8.1f, 0f),

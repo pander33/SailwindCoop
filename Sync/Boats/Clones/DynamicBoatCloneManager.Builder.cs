@@ -810,6 +810,18 @@ namespace SailwindCoop.Sync
             switcher.horizons = next;
         }
 
+        // The native switcher re-enables every listed hull within 10 km each frame, so a
+        // hidden stock hull must leave its list until it is shown again.
+        private static void SetHorizonManaged(SaveableObject so, bool managed)
+        {
+            BoatHorizon[] horizons = so.GetComponentsInChildren<BoatHorizon>(true);
+            if (horizons.Length == 0) return;
+            if (!managed)
+                PruneHorizonSwitcher(new HashSet<BoatHorizon>(horizons));
+            else
+                foreach (BoatHorizon horizon in horizons) RegisterHorizonInSwitcher(horizon);
+        }
+
         private static void PruneHorizonSwitcher(HashSet<BoatHorizon> removedHorizons)
         {
             BoatHorizonPerformanceSwitcher switcher = UnityEngine.Object.FindObjectOfType<BoatHorizonPerformanceSwitcher>();

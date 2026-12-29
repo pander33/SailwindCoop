@@ -165,6 +165,7 @@ namespace SailwindCoop.Sync
                     SaveableObject so = RegisteredObject(kv.Key);
                     if (so != null)
                     {
+                        SetHorizonManaged(so, true);
                         if (!so.gameObject.activeSelf)
                             so.gameObject.SetActive(true);
                         Rigidbody rb = so.GetComponent<Rigidbody>();
@@ -226,11 +227,13 @@ namespace SailwindCoop.Sync
             }
             if (wasTracked)
             {
+                SetHorizonManaged(so, true);
                 Rigidbody rb = so.GetComponent<Rigidbody>();
                 if (rb != null)
                     rb.isKinematic = prevKinematic;
             }
-            if (changed && restoreToHomeBerth)
+            // A hull disabled only by distance never left its berth: keep its native moorings.
+            if (wasTracked && restoreToHomeBerth)
             {
                 MooringSync.ReleaseIncomingMoorings(boatIndex, so.transform);
                 BoatCloneMooringAnchorBinder.UnmoorAndResetAnchor(boatIndex, so);
@@ -281,13 +284,13 @@ namespace SailwindCoop.Sync
         }
 
         private static bool SameStarterBerth(float dx, float dz) => dx * dx + dz * dz < 7f * 7f;
+        private static bool WithinDepartureClearance(float dx, float dz) => dx * dx + dz * dz < 20f * 20f;
 
         private static void HideForBerthConflict(ushort index, SaveableObject so, PurchasableBoat pb, ShipyardSync shipyard, bool notifyNetwork = true)
         {
-            if (_conflictHiddenStarters.ContainsKey(index)) return;
-            // A remote restore can be sold again before this peer wakes the stored body.
-            // Transfer its original kinematic flag without waking it in an occupied berth.
-            if (!_hiddenStoredVanillaBoats.ContainsKey(index))
+            // A remote restore or purchase can be sold again before this peer wakes the hidden body.
+            // Keep its original kinematic flag without waking it in an occupied berth.
+            if (!_hiddenStoredVanillaBoats.ContainsKey(index) && !_conflictHiddenStarters.ContainsKey(index))
                 HideStoredVanillaVessel(index, so, pb, shipyard, notifyNetwork);
             else
             {
@@ -414,6 +417,7 @@ namespace SailwindCoop.Sync
                 }
                 rb.isKinematic = true;
             }
+            SetHorizonManaged(so, false);
             if (so.gameObject.activeSelf)
                 so.gameObject.SetActive(false);
             _hiddenStoredVanillaBoats[boatIndex] = tracked ? originalKinematic : prevKinematic;

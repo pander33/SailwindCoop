@@ -195,7 +195,8 @@ namespace SailwindCoop.Sync
                     }
                     else
                     {
-                        if (_hiddenStoredVanillaBoats.ContainsKey((ushort)sceneIdx)) continue;
+                        // Do not trust an old storage hide: the hull may have been sold while this peer was
+                        // offline. The server names every hull still stored again once the join completes.
                         if (HasActiveStarterConflict((ushort)sceneIdx, so, vessels))
                         {
                             HideForBerthConflict((ushort)sceneIdx, so, pb, shipyard, notifyNetwork: false);
@@ -348,6 +349,7 @@ namespace SailwindCoop.Sync
                     if (other == null || other.BoatIndex == 0 || other.BoatIndex == sceneIdx)
                         continue;
                     Vector3 otherReal = other.RealPos;
+                    SaveableObject loaded = null;
                     if (CoordSpace.Ready && !bubbles.IsPendingColdWakeup(other.BoatIndex))
                     {
                         SaveableObject otherSo = RegisteredObject(other.BoatIndex);
@@ -355,11 +357,17 @@ namespace SailwindCoop.Sync
                             (other.IsDynamicClone ? OwnsRoot(other.BoatIndex, otherSo) : otherSo.extraSetting))
                         {
                             otherReal = CoordSpace.LocalToReal(otherSo.transform.position);
+                            loaded = otherSo;
                         }
                     }
                     float dx = otherReal.x - homeReal.x;
                     float dz = otherReal.z - homeReal.z;
                     if (SameStarterBerth(dx, dz))
+                        return true;
+                    // Hulls are longer than the berth radius. Let a departing vessel clear the pier,
+                    // but accept a neighbour that is already moored or anchored next to it.
+                    if (loaded != null && WithinDepartureClearance(dx, dz) &&
+                        !BoatCloneMooringAnchorBinder.IsSecured(loaded))
                         return true;
                 }
             }
