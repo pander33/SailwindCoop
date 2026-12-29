@@ -31,6 +31,13 @@ internal static partial class Program
             TestNativeRevisionRepair(tempRoot, false);
             TestNativeRevisionRepair(tempRoot, true);
         });
+        Test("Leader hand and its intent must name one tracked revision", () =>
+        {
+            TestLeaderHandRevisionPair(tempRoot, 10, 11, 12, false); // entry behind the gate
+            TestLeaderHandRevisionPair(tempRoot, 10, 6, 10, false);  // entry behind the server seed
+            TestLeaderHandRevisionPair(tempRoot, 10, 12, 12, true);  // entry raised, unchanged scalars
+            TestLeaderHandRevisionPair(tempRoot, 10, 13, 13, true);  // entry raised, then a semantic change
+        });
         Test("Native coconut must be registered before Eat; stale and duplicate pickups never replace items", () => TestFirstCoconutPickup(tempRoot));
         Test("Native consumption WAL recovers both effects, including an uncheckpointed bottle", () => TestNativeConsumptionCrash(tempRoot));
         Test("Native consumption replay clears the exact stale belt slot for food and a surviving bottle", () => TestNativeConsumeBeltReplay(tempRoot));
@@ -392,6 +399,38 @@ internal static partial class Program
         Assert(fed > NativeConsumeBefore.Food && player.Food == fed &&
             host.Database.Items[id].Placement == ItemPlacementKind.Tombstone && host.Database.Items[id].ItemRevision == 17,
             "a new intent spends the committed hand once even when the acknowledgement is replayed");
+    }
+
+    // The leader publishes its hand and names a revision in the intent that follows.
+    // Server custody accepts the pair only when both use the same tracked revision.
+    private static void TestLeaderHandRevisionPair(string tempRoot, uint server, uint published, uint requested, bool accepted)
+    {
+        var cfg = NativeConsumeConfig("native-hand-pair-" + server + "-" + published + "-" + requested);
+        var identity = IdentityCrypto.GenerateIdentity();
+        var tx = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(tempRoot, cfg.WorldId), tx, cfg);
+        const uint sid = 31, id = 986926306;
+        var player = host.Database.GetOrCreatePlayer(identity.PlayerId, "Sailor", "");
+        var shore = player.SupportPos = WorldServerHost.GoldRockHandInCenter;
+        uint net = AuthenticateModClient(host, tx, sid, identity, "Sailor", null, out bool rejected,
+            gameVersion: "1.0.4", coreFeatures: HelloExtClientFeatures.NativeConsumptionV1);
+        Assert(!rejected && net != 0, "native admission");
+        host.Tick(host.ClockMs + 2000);
+        var loose = host.Database.Items[id] = HeldConsume(id, 41, identity.PlayerId, 1, 2);
+        loose.HolderPlayerId = Guid.Empty;
+        loose.Placement = ItemPlacementKind.WorldShore;
+        loose.LocalPos = shore;
+        loose.ItemRevision = server;
+        SendModWireMsg(host, sid, new ItemStateMsg { InstanceId = (int)id, PrefabIndex = 41,
+            Revision = published, Tick = 60, HolderNetId = net, Frame = CoordFrame.World,
+            BoatIndex = ushort.MaxValue, Pos = shore, Rot = Quaternion.identity, Sold = true,
+            Amount = 1, Health = 2, Details = new ItemDetails { HasFood = true } });
+        var eaten = loose.Clone();
+        eaten.ItemRevision = requested;
+        SendConsumeOnMock(host, sid, ConsumeIntent(
+            EatDrink(NativeEatDrinkKind.Eat, host.Database.WorldEpoch, sid, 0, 1, eaten)));
+        Assert((host.Database.Items[id].Placement == ItemPlacementKind.Tombstone) == accepted,
+            "hand at " + published + " and intent at " + requested + " over server revision " + server);
     }
 
     private static void TestNativeSaltBeforeEat(string tempRoot)

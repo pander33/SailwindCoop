@@ -126,6 +126,21 @@ namespace SailwindCoop.Sync
         }
     }
 
+    internal enum PickupReassertChange : byte { Keep, Arm, Cancel }
+
+    /// <summary>Client: what a new request does to a pickup that no leader has acknowledged yet.
+    /// Vanilla picks an item up inside WithdrawItem, so the cargo or belt request can follow the
+    /// Pickup, and the player can drink or use the item during a vacancy. Neither ends the hand.</summary>
+    internal static class PickupReassertPolicy
+    {
+        internal static PickupReassertChange Decide(bool pickup, bool crateWithdrawal, bool releases,
+            bool vacant, bool inHand)
+        {
+            if (vacant && (pickup || crateWithdrawal && inHand)) return PickupReassertChange.Arm;
+            return pickup || releases || !inHand ? PickupReassertChange.Cancel : PickupReassertChange.Keep;
+        }
+    }
+
     /// <summary>Host causal order per item/sender, without ownership or gameplay eligibility checks.</summary>
     internal sealed class ItemRequestOrder
     {

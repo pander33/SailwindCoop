@@ -5,6 +5,7 @@ using System.Reflection;
 using HarmonyLib;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
+using SailwindCoop.Sync;
 
 internal static partial class Program
 {
@@ -81,10 +82,16 @@ internal static partial class Program
                 deckGate > preBuild && blockHandover > preBuild &&
                 identityRevWrite > deckGate && identityRevWrite > blockHandover &&
                 identitySend > identityRevWrite &&
-                Call(identity, "GetTrackedRevision") > identitySend &&
+                Call(identity, "GetTrackedRevision", identitySend) > identitySend &&
                 Call(Patch("DedicatedClientSession", "HandleNativeConsumptionPacket"), "ReconcileRefusedConsumption") >= 0 &&
                 Call(Patch("ItemSync", "ReconcileRefusedConsumption"), "CanReconcileHand") >= 0,
                 "leader validates custody before BuildStateInto, checks handover gating before bumping revision/sending, and refused hands can repair downward");
+            // The request names the tracked revision (seed, entry or gate). The hand published
+            // before it must not carry an older entry revision, or the server refuses one of them.
+            bool ReadsHeldRevision(int at) => identity.Body.Instructions[at].OpCode.Code == Code.Ldfld &&
+                identity.Body.Instructions[at].Operand is FieldReference f && f.Name == "Revision" && f.DeclaringType.Name == "ItemStateMsg";
+            Assert(ReadsHeldRevision(identityRevWrite - 1) && identityRevWrite < Call(identity, "Settled"),
+                "leader hand publication first raises a lagging entry to the tracked revision used by its intent");
 
             var queueSoup = Patch("DedicatedClientSession", "QueueSoupFrame");
             int queueIdCall = Call(queueSoup, "TryNativeConsumptionIdentity");
@@ -118,6 +125,21 @@ internal static partial class Program
                 RemovesPendingReassert(Patch("ItemSync", "NotifyDrop")) &&
                 RemovesPendingReassert(Patch("ItemSync", "NotifyForcedLocalDrop")),
                 "_pendingPickupReassert is cleaned up on destroy and belt/early-return drop paths");
+            // State, AltActivate, RodHook and a cargo or belt withdrawal all leave the item in the hand.
+            foreach (bool vacant in new[] { true, false })
+                Assert(PickupReassertPolicy.Decide(false, false, false, vacant, inHand: true) == PickupReassertChange.Keep &&
+                    PickupReassertPolicy.Decide(false, false, false, vacant, inHand: false) == PickupReassertChange.Cancel &&
+                    PickupReassertPolicy.Decide(false, false, releases: true, vacant: vacant, inHand: true) == PickupReassertChange.Cancel,
+                    "only an action that ends the hand may lose its unacknowledged pickup");
+            Assert(PickupReassertPolicy.Decide(true, false, false, vacant: true, inHand: true) == PickupReassertChange.Arm &&
+                PickupReassertPolicy.Decide(false, true, false, vacant: true, inHand: true) == PickupReassertChange.Arm &&
+                PickupReassertPolicy.Decide(false, true, false, vacant: true, inHand: false) == PickupReassertChange.Cancel &&
+                PickupReassertPolicy.Decide(true, false, false, vacant: false, inHand: true) == PickupReassertChange.Cancel,
+                "a vacancy arms the pickup replay; a pickup sent to a real leader replaces it");
+            Assert(Call(Patch("ItemSync", "BuildRequest"), "Decide") >= 0 &&
+                Call(Patch("ItemSync", "SendLocalHeldPose"), "PruneLocalPickupReasserts") >= 0 &&
+                RemovesPendingReassert(Patch("ItemSync", "PruneLocalPickupReasserts")),
+                "destroyed items and suppressed drops cannot leave a pickup replay that blocks admin flight");
 
             var resolveHull = Patch("PlayerEmbarkGuard", "ResolvePlayerColliderHull");
             int getComp = Call(resolveHull, "GetComponent");

@@ -258,6 +258,10 @@ namespace SailwindCoop.Sync
                     held.CrateId != 0 || held.CargoPort >= 0 ||
                     DeckAuthorityHeld(heldBoat) || BlockHandoverItemMessage(held))
                 { reason = "hand-not-ready"; return false; }
+                // held carries the tracked revision (server seed, entry or gate), which is also what
+                // the intent below names. A handover can leave the entry behind the gate; sending
+                // that older revision makes the server refuse either this hand or the intent.
+                if (held.Revision > entry.Revision) entry.Revision = held.Revision;
                 if (!IsBeltProjectionPending(entry.InstanceId) && !DeckAuthorityHeld(entry) &&
                     !ItemSemanticState.Settled(entry.LastSemantic, held, LampFull(entry)))
                 {

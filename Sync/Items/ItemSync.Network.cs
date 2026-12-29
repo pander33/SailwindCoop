@@ -1558,7 +1558,21 @@ namespace SailwindCoop.Sync
                 }
             }
 
+            PruneLocalPickupReasserts();
             StepOrphanHandWatchdog(held, stepDt);
+        }
+
+        /// <summary>A replay is only for an item still in the hand. Vanilla can destroy the item, and a
+        /// hang or a container can take it, without a drop that reaches <see cref="NotifyDropCore"/>;
+        /// a leftover key would hold <see cref="HasUnsettledAdminBodyFlight"/> for the whole session.</summary>
+        private void PruneLocalPickupReasserts()
+        {
+            if (_pendingPickupReassert.Count == 0) return;
+            _poseScratch.Clear();
+            foreach (var item in _pendingPickupReassert.Keys)
+                if (item == null || !LocalHand(item) || InPersonalInventory(item)) _poseScratch.Add(item);
+            for (int i = 0; i < _poseScratch.Count; i++) _pendingPickupReassert.Remove(_poseScratch[i]);
+            _poseScratch.Clear();
         }
 
         /// <summary>Send one unreliable Pose for a locally-carried item (hand or belt).</summary>
@@ -1686,13 +1700,22 @@ namespace SailwindCoop.Sync
             {
                 _deferredRejectedDrops.Remove(e.InstanceId);
                 var authority = Runtime.CoopBehaviour.Instance?.Authority;
-                // A crate withdrawal and its pickup can arrive in either order.
-                // The live hand is checked again by StreamLocalPose before replay.
-                if (authority?.LeaderNetId == 0 && (action == ItemAction.Pickup ||
-                    action == ItemAction.Crate && request.CrateId == 0 && LocalHand(e.Item)))
-                    _pendingPickupReassert[e.Item] = frame == CoordFrame.Boat ? boatIndex : BoatLocator.NoBoat;
-                else
-                    _pendingPickupReassert.Remove(e.Item);
+                // A withdrawal and its pickup can arrive in either order, and a held item can be
+                // used before a leader acknowledges it. The live hand is checked again by
+                // StreamLocalPose before replay.
+                bool inHand = request.CrateId == 0 && cargoPort < 0 && personalSlot < 0 && LocalHand(e.Item);
+                switch (PickupReassertPolicy.Decide(action == ItemAction.Pickup,
+                    crateWithdrawal: action == ItemAction.Crate,
+                    releases: action == ItemAction.Drop || action == ItemAction.Consume || action == ItemAction.LampHook,
+                    vacant: authority?.LeaderNetId == 0, inHand: inHand))
+                {
+                    case PickupReassertChange.Arm:
+                        _pendingPickupReassert[e.Item] = frame == CoordFrame.Boat ? boatIndex : BoatLocator.NoBoat;
+                        break;
+                    case PickupReassertChange.Cancel:
+                        _pendingPickupReassert.Remove(e.Item);
+                        break;
+                }
                 // Keep the actual request. Drop finalizes its throw/placement fields after BuildRequest.
                 e.PendingInteraction = request;
                 e.RequestBubble = authority?.ActiveBubbleId ?? 0;
