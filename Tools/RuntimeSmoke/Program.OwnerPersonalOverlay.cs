@@ -271,7 +271,7 @@ internal static partial class Program
             var build=synth.GetMethods(All).Single(m=>m.Name=="SynthesizeSaveContainer" && m.GetParameters().Length==3);
             object container=build.Invoke(null,new[]{template,decoded,deferred});
             var complete=synth.GetMethod("CompleteJoinSaveBytes",All);
-            var actual=(byte[])complete.Invoke(null,new[]{container,deferred,source});
+            var actual=(byte[])complete.Invoke(null,new[]{container,deferred,source,null});
             Assert(expected.SequenceEqual(actual),"actual staged guest bootstrap preserves baseline bytes");
         }
         internal byte[] Bytes(object sc){using var stream=new MemoryStream();new BinaryFormatter().Serialize(stream,sc);return stream.ToArray();}

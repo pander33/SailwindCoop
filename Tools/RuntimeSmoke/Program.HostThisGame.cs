@@ -9,6 +9,7 @@ internal static partial class Program
         RunHostThisGameFlowTests(root);
         RunSaveMigrationTests();
         RunOwnerPersonalOverlayTests();
+        RunPrintedReceiptTests(root);
         RunLegacyGuestCharacterTests(root);
         M4OwnerControlsTests.RunHostThisGame(Test);
         EmbeddedRelayGuestRouteTests.RunScope(Test);

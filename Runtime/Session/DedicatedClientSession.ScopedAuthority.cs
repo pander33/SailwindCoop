@@ -436,6 +436,7 @@ namespace SailwindCoop.Runtime
             ObservePrivateQaPublishedJoin(ticket);
 #endif
             ClearInPlaceJoin();
+            PublishTradeReceipts(ticket);
             ReportJoinResult(ready);
             CompletePublishedLegacyGuestPersonalSource(ticket);
             if (!IsPublishedJoin(ticket)) return;

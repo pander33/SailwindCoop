@@ -289,7 +289,7 @@ internal static class DedicatedItemTests
             var deferred = (System.Collections.IList)Activator.CreateInstance(rows.GetType());
             var save = build.Invoke(null, new object[] { template, data, deferred });
             var complete = synth.GetMethod("CompleteJoinSaveBytes", hidden);
-            var bytes = (byte[])complete.Invoke(null, new object[] { save, deferred, null });
+            var bytes = (byte[])complete.Invoke(null, new object[] { save, deferred, null, null });
             Check(bytes.Length > 0 && deferred.Count == count && deferred[count - 1] == rows[count - 1] &&
                   ((System.Collections.IList)save.GetType().GetField("savedPrefabs").GetValue(save)).Count == 0,
                 "stored item lost or passed to the native loader");
@@ -328,7 +328,7 @@ internal static class DedicatedItemTests
             while (deferred.Count <= limit) deferred.Add(rows[0]);
             try
             {
-                complete.Invoke(null, new object[] { save, deferred, null });
+                complete.Invoke(null, new object[] { save, deferred, null, null });
                 Check(false, "deferred list larger than the wire limit was accepted");
             }
             catch (System.Reflection.TargetInvocationException ex) when (ex.InnerException is System.IO.InvalidDataException) { }
