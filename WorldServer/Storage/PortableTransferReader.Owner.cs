@@ -42,6 +42,7 @@ namespace SailwindCoop.WorldServer
             // accepting the projection. No durable world is created from this JSON.
             Require(DurableWorldLayout.Decode(DurableWorldLayout.Encode(RequiredFeatures)) == RequiredFeatures,
                 "Invalid required world features.");
+            DurableWorldLayout.RequireRepresentableCrew(RequiredFeatures);
             Require((RequiredFeatures & DurableWorldFeatures.SwapLureV1) == 0,
                 "Portable JSON cannot preserve the atomic lure slot and receipt history; use a full WorldPack.");
             Require((RequiredFeatures & DurableWorldFeatures.SealCrateV1) == 0, "Portable JSON cannot preserve atomic seal receipts; use a full WorldPack.");

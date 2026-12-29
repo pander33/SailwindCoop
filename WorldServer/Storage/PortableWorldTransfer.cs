@@ -23,10 +23,7 @@ namespace SailwindCoop.WorldServer
         public static Snapshot ReadSnapshot(string sourceWorldDir, ServerConfig config)
         {
             using var stopped = CheckpointWriter.OpenExistingStoppedWorld(sourceWorldDir);
-            var snapshot = ReadSnapshotLocked(stopped, config, includeCatalogEvidence: false);
-            if ((snapshot.Database.RequiredDurableFeatures & DurableWorldFeatures.VirtualCrewPayrollV1) != 0)
-                throw new InvalidDataException("Portable JSON cannot preserve the Virtual Crew roster and payroll; use a full WorldPack.");
-            return snapshot;
+            return ReadSnapshotLocked(stopped, config, includeCatalogEvidence: false);
         }
 
         internal static Snapshot ReadSnapshotLocked(CheckpointWriter stopped, ServerConfig config,

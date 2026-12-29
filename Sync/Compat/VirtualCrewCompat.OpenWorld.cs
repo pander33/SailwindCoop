@@ -150,7 +150,8 @@ namespace SailwindCoop.Sync
             _vcReplyUntil=Time.unscaledTime+15f;
             if(!_vcReply.Receive(page,out var all)||all==null)return;
             Wire.Data result;try{result=Wire.Decode(all);}catch(InvalidDataException){return;}catch(EndOfStreamException){return;}
-            if(result.Kind==Wire.Action.RetryPayday){_vcAwait=Guid.Empty;_vcNextOffer=Time.unscaledTime+2f;return;}
+            if(result.Kind==Wire.Action.RetryUpgrade&&!_vcLogFailure){_vcLogFailure=true;Plugin.Logger.LogWarning("[Virtual Crew] Waiting for the captain with an older Virtual Crew adapter to leave or update. The pending roster has not been charged.");}
+            if(result.Kind==Wire.Action.RetryPayday||result.Kind==Wire.Action.RetryUpgrade){_vcAwait=Guid.Empty;_vcNextOffer=Time.unscaledTime+2f;return;}
             if(result.Kind!=Wire.Action.Current&&result.Kind!=Wire.Action.Conflict)return;
             VcSafe(()=>
             {

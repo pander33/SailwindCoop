@@ -302,6 +302,7 @@ namespace SailwindCoop.WorldServer
                 case WalOpKind.DeckChart: return DurableWorldFeatures.DeckCharts;
                 case WalOpKind.NativeWaterV1: return DurableWorldFeatures.NativeWaterV1;
                 case WalOpKind.NativeShelfCheckoutV1: return DurableWorldFeatures.NativeShelfCheckoutV1;
+                case WalOpKind.VirtualCrewPayrollV1: return DurableWorldFeatures.VirtualCrewPayrollV1;
                 case WalOpKind.ModWorldOperationV1: return DurableWorldFeatures.ModWorldOperationsV1;
                 case WalOpKind.DiceMatchV1: return DurableWorldFeatures.DiceMatchesV1;
                 case WalOpKind.SwapLureV1: return DurableWorldFeatures.SwapLureV1;

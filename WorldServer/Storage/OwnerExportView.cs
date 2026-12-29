@@ -37,6 +37,7 @@ namespace SailwindCoop.WorldServer
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             AdminLabFence.RequireOrdinary(source.RequiredDurableFeatures);
+            DurableWorldLayout.RequireRepresentableCrew(source.RequiredDurableFeatures);
             if (AdminQuarantineVault.Active(source))
                 throw new InvalidDataException("Restore quarantined items before Save and stop or Solo export. Keep the complete stopped LAB backup.");
         }

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using SailwindCoop.Server;
 using System.Linq;
 using System.Collections.Generic;
 using SailwindCoop.Net;
@@ -14,6 +15,41 @@ internal static partial class Program
     private static Wire.Data CrewOffer(uint rev,Wire.Image img)=>new Wire.Data{Kind=Wire.Action.Replace,Revision=rev,Roster=Wire.EncodeImage(img)};
     private static void RunVirtualCrew043Tests(string root)
     {
+        Test("Virtual Crew 0.4.3: first adoption waits for an old crew client, later admission requires the payroll adapter only from crew users", () =>
+        {
+            var cfg=CrewConfig("virtual-crew-admission");var tr=new ModApiSmokeTransport();
+            using var h=new WorldServerHost(Path.Combine(root,cfg.WorldId),tr,cfg);
+            var rec=MakeModRec(Wire.GuidName,ModRequirementPolicy.ClientOptional,Wire.Schema,0u,"0.4.3");rec.Flags=Wire.Flag;
+            var vc=new[]{new ModCapabilityEntry{Guid=Wire.Vendor,Version="0.4.3",FeatureFlags=(ulong)ModFeatures.VirtualCrewTrade}};
+            var captain=IdentityCrypto.GenerateIdentity();var earlier=IdentityCrypto.GenerateIdentity();
+            uint old=AuthenticateModClient(h,tr,90,earlier,"Prior co-op",Array.Empty<ModRegistrationRecord>(),out var denied,capabilities:vc,gameVersion:"1.0.7");
+            Assert(!denied,"fresh old world is still usable");
+            uint net=AuthenticateModClient(h,tr,91,captain,"Qualified",new[]{rec},out denied,capabilities:vc,gameVersion:"1.0.7");
+            var offer=CrewOffer(0,CrewImage("ana"));Guid req=Guid.NewGuid();
+            void Offer(){foreach(var bytes in Wire.Pages(h.Database.WorldEpoch,req,Wire.Encode(offer)))SendModWireMsg(h,91,new ModPacketReliableMsg{RoutingTarget=ModRoutingTarget.ToWorldServer,ModId=Wire.Mod,MessageId=Wire.Ingress,PeerNetId=net,Payload=bytes});}
+            Offer();var wal=new VirtualCrewPayrollWal(h.WalTx);
+            Assert(wal.Get(captain.PlayerId).Revision==0&&(h.Database.RequiredDurableFeatures&DurableWorldFeatures.VirtualCrewPayrollV1)==0,"do not switch a running old client to double payroll");
+            h.OnPeerDisconnected(90,"fixture old client leaves");Offer();Assert(wal.Get(captain.PlayerId).Revision==1,"same pending hire can proceed when all actual crew clients qualify");
+            AuthenticateModClient(h,tr,92,earlier,"Old",Array.Empty<ModRegistrationRecord>(),out denied,capabilities:vc,gameVersion:"1.0.7");Assert(denied,"old co-op plus real vendor cannot run a second payroll");
+            var bad=new[]{new ModCapabilityEntry{Guid=Wire.Vendor,Version="0.4.2",FeatureFlags=(ulong)ModFeatures.VirtualCrewTrade}};
+            AuthenticateModClient(h,tr,93,IdentityCrypto.GenerateIdentity(),"Unknown",new[]{rec},out denied,capabilities:bad,gameVersion:"1.0.7");Assert(denied,"mismatched vendor version cannot use local payroll in canonical world");
+            AuthenticateModClient(h,tr,94,IdentityCrypto.GenerateIdentity(),"No crew",Array.Empty<ModRegistrationRecord>(),out denied,gameVersion:"1.0.7");Assert(!denied,"unmodded guest may join after adoption");
+        });
+        Test("Virtual Crew 0.4.3: WAL admission and physical marker cannot disagree before replay or offline transfer", () =>
+        {
+            string src=NewPlayableWorld(root,"vc-unmarked-wal");Assert(CheckpointWriter.TryLoadLatestValidReadOnly(src,out _,out _,out var cut),"base generation");
+            var feature=DurableWorldFeatures.VirtualCrewPayrollV1;var plain=DedicatedWorldProfile.RequiredFeatures;
+            using(var wal=new WalJournal(src))
+            {
+                wal.OpenAndScan(cut.LastOperationId,out _);wal.BindDurableCommandGate(()=>true,()=>plain);
+                var rec=new WalRecord{OpKind=(ushort)WalOpKind.VirtualCrewPayrollV1,UtcMs=1,Facts=new byte[]{1}};
+                bool refused=false;try{wal.Append(rec);}catch(InvalidOperationException){refused=true;}
+                Assert(refused,"the writer itself refuses the unfenced operation");
+                wal.BindDurableCommandGate(()=>true,()=>plain|feature);wal.Append(rec);
+            }
+            var before=M4FileSnapshot(Path.Combine(src,"operations"));AssertLayoutRefused(()=>WalJournal.ScanReadOnly(src,0,out _));AssertLayoutRefused(()=>WalJournal.ScanReadOnlyForTransfer(src,cut.LastOperationId));
+            AssertLayoutRefused(()=>{using var live=M5OrdinaryStartup(src).Open(new NullTransport());});Assert(M4SameFiles(Path.Combine(src,"operations"),before),"all readers leave evidence intact");
+        });
         Test("Virtual Crew 0.4.3: optional player payroll endpoint is negotiated from the real join; private profile on distant peers", () =>
         {
             var cfg=CrewConfig("virtual-crew-handshake");var transport=new ModApiSmokeTransport();
@@ -69,10 +105,12 @@ internal static partial class Program
                 Assert(w.PayOneDay(owner,day+1,11,h.Economy,h.Checkpoints.FenceOptionalFeature),"actual payday");
                 Assert(h.TryFinalizeShutdown(out var error),"stopped source: "+error);
             }
-            bool refused=false;try{PortableWorldTransfer.ReadSnapshot(source,new ServerConfig{WorldId=choice.WorldId});}
-            catch(InvalidDataException ex){refused=ex.Message.Contains("Virtual Crew");}
-            Assert(refused,"partial portable JSON cannot preserve the paid crew; use full WorldPack");
             Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(source,out var snapshot,out _,out var cut),"checkpoint");
+            bool Refuses(Action f){try{f();return false;}catch(InvalidDataException ex){return ex.Message.Contains("Virtual Crew");}}
+            Assert(Refuses(()=>OwnerExportView.Create(snapshot,owner)),"host Save and stop / managed native copies must refuse before silently projecting a missing roster");
+            var config=new ServerConfig{WorldId=choice.WorldId,ImportOwnerPlayerId=owner};
+            string worldJson=Path.Combine(dir,"partial.json"),ownerJson=Path.Combine(dir,"owner.json");
+            Assert(Refuses(()=>PortableWorldTransferCli.WriteWorldOnly(source,worldJson,config))&&Refuses(()=>PortableWorldTransferCli.WriteCopy(source,ownerJson,config,owner))&&!File.Exists(worldJson)&&!File.Exists(ownerJson),"both actual CLI projection modes refuse without creating output");
             string dest=TransferOwnedModWorld(dir,source,choice.WorldId,cut.DurableFingerprint(),key);
             using var target=M5OrdinaryStartup(dest).Open(new NullTransport());var row=new VirtualCrewPayrollWal(target.WalTx).Get(owner);
             Assert(row.Salaries[0]==10&&Wire.DecodeImage(row.Roster).Members.Single().Key=="ana"&&target.Database.Players[owner].Currencies[0]==15,"same roster, salary ledger and debit after shell change");

@@ -138,6 +138,12 @@ namespace SailwindCoop.WorldServer
             return Encoding.ASCII.GetBytes(stamp.ToString());
         }
 
+        internal static void RequireRepresentableCrew(DurableWorldFeatures features)
+        {
+            if ((features & DurableWorldFeatures.VirtualCrewPayrollV1) != 0)
+                throw new InvalidDataException("A solo save or partial portable JSON cannot preserve the Virtual Crew roster or payroll. Keep the server world or transfer a full WorldPack.");
+        }
+
         internal static DurableWorldFeatures Decode(byte[] marker)
         {
             string stamp = Encoding.ASCII.GetString(marker ?? Array.Empty<byte>());

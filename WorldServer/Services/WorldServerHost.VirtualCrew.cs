@@ -23,7 +23,14 @@ namespace SailwindCoop.WorldServer
             if(req.Kind!=Wire.Action.Query&&req.Kind!=Wire.Action.Replace||req.Kind==Wire.Action.Replace&&(IsDraining||IsPaused))return;
             var wal=new VirtualCrewPayrollWal(WalTx);
             // Never mutate unstaged crew/charge a different crew for missed days. Finish old payroll first.
-            var result=wal.Update(s.PlayerId,page.Exchange,req,Math.Max(0,Database.GameDay),DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),Checkpoints.FenceOptionalFeature,Economy);
+            Wire.Data result;
+            if(req.Kind==Wire.Action.Replace&&(Database.RequiredDurableFeatures&DurableWorldFeatures.VirtualCrewPayrollV1)==0&&
+                _sessionsById.Values.Any(other=>Wire.HasVendor(other.Capabilities)&&!Wire.Negotiated(other.EffectiveModApis)))
+            {
+                // A legacy session is already running local wages. Never silently adopt it into two payroll clocks.
+                result=wal.Get(s.PlayerId);result.Kind=Wire.Action.RetryUpgrade;
+            }
+            else result=wal.Update(s.PlayerId,page.Exchange,req,Math.Max(0,Database.GameDay),DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),Checkpoints.FenceOptionalFeature,Economy);
             if(req.Kind==Wire.Action.Replace&&result.Kind==Wire.Action.Current)BroadcastWalletStateToCrew(s.PlayerId);
             if(req.Kind==Wire.Action.Query&&req.Revision==result.Revision)result.Roster=Array.Empty<byte>();
             s.VirtualCrewReply=Wire.Pages(Database.WorldEpoch,page.Exchange,Wire.Encode(result)).GetEnumerator();
