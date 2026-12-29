@@ -1,6 +1,6 @@
 {
     "name": "SailwindCoop",
-    "version_number": "0.20.1",
+    "version_number": "0.20.2",
     "website_url": "https://github.com/pander33/SailwindCoop",
     "description": "Open World co-op mod for Sailwind over Steam, LAN, VPN or Dedicated Server. Multi-ship bubble worlds, teams & cargo ownership, 3D voice chat, custom sailor avatars, shared wallet, crew sleep and deck dice.",
     "dependencies": [

@@ -4,7 +4,14 @@ All notable user-facing changes are documented in this file.
 
 ## [Unreleased]
 
-- **Admin window:** operators can create items from **Items & objects -> Spawn catalog** in ordinary worlds, not only in a LAB test world. Items of mods that nobody sells can be created too. Only the server needs the update.
+## [0.20.2] - 2026-12-29
+
+Stability update on protocol **156**.
+
+- **Ship stability & handovers:** Stabilized ship handovers after server restarts and when sailing near other vessels, preventing ships from freezing in place.
+- **Eating, drinking & deck items:** Improved item synchronization for food, drinks, and pickups so consumables and deck interactions work reliably.
+- **Player profile persistence:** Your player profile and settings are now stored outside `BepInEx`, so updating or reinstalling the mod no longer resets your character.
+- **Menus, deck detection & reconnects:** Improved Escape menu behavior after teleporting, deck detection on hulls, and overall reconnect and admin tool stability.
 
 ## [0.20.1] - 2026-12-28
 
