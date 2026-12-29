@@ -29,7 +29,7 @@ The goal is that no mod is blocked and no mod action is refused in the Open Worl
 | **RadRefinements** | The old 1.10.0 knife conversion still needs an atomic exchange that preserves the source owner and native wood state. In 1.11.0 the mod removed the knife; use the game's hatchet. |
 | **Better Stoves**, **Vittles** | Drinking straight from an ordinary pot |
 | **Vittles** | Keeping all item details when several groups of players are far apart |
-| **Player Home** | Verify server-owned deeds, crew rest access and stored items in a live two-group session; managed restart and storage tests cover Player Home 1.0.0 |
+| **Player Home** | Carry deeds safely between a hosted world and the original solo slot. Full World Pack preserves the deed, wallet and floor items; solo write-back does not. Verify two-group room access and placement in-game. |
 | **Virtual Crew** | Keeping the hired crew and its payroll on the server |
 | **Economy Overhaul** | Renting ships; bulk trades, carts and loans on servers with the server-owned cargo market |
 | **BetterTradeBook** | Bulk trades on servers with the server-owned cargo market |
