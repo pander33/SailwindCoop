@@ -447,6 +447,115 @@ internal static partial class Program
                 p.Read("SailwindCoop/coop_identity.key") == "owner", "retry merges both inputs");
         });
 
+        Test("Profile migration restores late destination writes from the exact parked directory", () =>
+        {
+            foreach (bool modify in new[] { false, true })
+            {
+                var p = new ProfileFixture(workRoot);
+                p.Put("SailwindCoop/coop_identity.key", "owner");
+                Directory.CreateDirectory(p.Target);
+                string bookmarks = Path.Combine(p.Target, "SailwindCoop.hosts.txt");
+                File.WriteAllText(bookmarks, "old1");
+                string late = modify ? bookmarks : Path.Combine(p.Target, "late-setting.txt");
+                bool injected = false;
+                CoopPaths.ProbeWrite = path =>
+                {
+                    if (path != p.Target + ".previous") return;
+                    File.WriteAllText(late, "new2");
+                    injected = true;
+                };
+                try
+                {
+                    string selected = p.Resolve();
+                    Assert(injected && selected == p.Config && File.ReadAllText(late) == "new2" &&
+                        !File.Exists(Path.Combine(p.Target, "SailwindCoop/coop_identity.key")), "a stale staged profile was published");
+                }
+                finally { CoopPaths.ProbeWrite = null; }
+                Assert(p.Resolve() == p.Target && File.ReadAllText(late) == "new2", "retry uses updated parked preferences");
+            }
+        });
+
+        Test("Profile migration never overwrites a directory recreated while the original is parked", () =>
+        {
+            var p = new ProfileFixture(workRoot);
+            p.Put("SailwindCoop/coop_identity.key", "source");
+            Directory.CreateDirectory(p.Target);
+            const string original = "SailwindCoop.hosts.txt";
+            File.WriteAllText(Path.Combine(p.Target, original), "original");
+            CoopPaths.ProbeWrite = path =>
+            {
+                if (path != p.Target) return;
+                Directory.CreateDirectory(p.Target);
+                File.WriteAllText(Path.Combine(p.Target, "winner.txt"), "winner");
+            };
+            try
+            {
+                string selected = p.Resolve();
+                Assert(selected == p.Config && File.ReadAllText(Path.Combine(p.Target, "winner.txt")) == "winner" &&
+                    File.ReadAllText(Path.Combine(p.Target + ".previous", original)) == "original" && Directory.Exists(p.Target + ".stage-pending") &&
+                    !File.Exists(Path.Combine(p.Target, "SailwindCoop/coop_identity.key")), "overwrote the concurrent destination or lost the original");
+            }
+            finally { CoopPaths.ProbeWrite = null; }
+            Assert(p.Resolve() == p.Config && File.ReadAllText(Path.Combine(p.Target, "winner.txt")) == "winner" &&
+                !File.Exists(Path.Combine(p.Target, "SailwindCoop/coop_identity.key")), "a restart published the competing incomplete destination");
+            Directory.Move(p.Target, p.Target + ".winner");
+            Assert(p.Resolve() == p.Target && File.ReadAllText(Path.Combine(p.Target, original)) == "original" &&
+                File.ReadAllText(Path.Combine(p.Target + ".winner", "winner.txt")) == "winner", "retry after the conflict is resolved loses the original");
+        });
+
+        Test("Profile migration refuses a competing identity after interruption before rollback", () =>
+        {
+            var p = new ProfileFixture(workRoot);
+            var restart = new ProfileFixture(workRoot);
+            const string bookmarks = "SailwindCoop.hosts.txt";
+            p.Put("SailwindCoop/coop_identity.key", "source");
+            restart.Put("SailwindCoop/coop_identity.key", "source");
+            Directory.CreateDirectory(p.Target);
+            File.WriteAllText(Path.Combine(p.Target, bookmarks), "original");
+            bool captured = false;
+            CoopPaths.ProbeWrite = path =>
+            {
+                if (path != p.Target) return;
+                // Snapshot both directories as they would be on disk if the process died here,
+                // before the migration can catch a failed publish or run its cleanup.
+                string parked = Directory.GetDirectories(p.Game, "profile.previous*").Single();
+                string snapshot = restart.Target + parked.Substring(p.Target.Length);
+                Directory.CreateDirectory(snapshot);
+                File.Copy(Path.Combine(parked, bookmarks), Path.Combine(snapshot, bookmarks));
+                foreach (string stage in Directory.GetDirectories(p.Game, "profile.stage-*"))
+                    Directory.CreateDirectory(restart.Target + stage.Substring(p.Target.Length));
+                foreach (string target in new[] { p.Target, restart.Target })
+                {
+                    Directory.CreateDirectory(Path.Combine(target, "SailwindCoop"));
+                    File.WriteAllText(Path.Combine(target, "SailwindCoop", "coop_identity.key"), "other");
+                }
+                captured = true;
+            };
+            try { p.Resolve(); }
+            finally { CoopPaths.ProbeWrite = null; }
+            Assert(captured && restart.Resolve() == restart.Config &&
+                restart.Read("SailwindCoop/coop_identity.key") == "other", "restart selected or replaced the competing identity");
+            Directory.Move(restart.Target, restart.Target + ".winner");
+            Assert(restart.Resolve() == restart.Target && restart.Read(bookmarks) == "original" &&
+                restart.Read("SailwindCoop/coop_identity.key") == "source", "could not retry with the exact parked preferences");
+        });
+
+        Test("Profile migration finalizes an interrupted committed destination without falling back", () =>
+        {
+            var p = new ProfileFixture(workRoot);
+            p.Put("SailwindCoop/coop_identity.key", "source");
+            Directory.CreateDirectory(p.Target + ".previous");
+            File.WriteAllText(Path.Combine(p.Target + ".previous", "SailwindCoop.hosts.txt"), "bookmarks");
+            Directory.CreateDirectory(Path.Combine(p.Target, "SailwindCoop"));
+            File.WriteAllText(Path.Combine(p.Target, "SailwindCoop", "coop_identity.key"), "published");
+            File.WriteAllText(Path.Combine(p.Target, "SailwindCoop.hosts.txt"), "bookmarks");
+            // The final rename removed stage-pending; a preserved .previous alone is not a conflict.
+            Assert(p.Resolve() == p.Target && p.Read("SailwindCoop/coop_identity.key") == "published" &&
+                !Directory.Exists(p.Target + ".stage-pending") &&
+                File.ReadAllText(Path.Combine(p.Target + ".previous", "SailwindCoop.hosts.txt")) == "bookmarks",
+                "a previously committed destination was rejected or overwritten");
+        });
+
         Test("Two populated mod packs remain independent of each other and the shared profile", () =>
         {
             var p = new ProfileFixture(workRoot);

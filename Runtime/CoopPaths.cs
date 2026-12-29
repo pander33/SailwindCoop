@@ -90,7 +90,8 @@ namespace SailwindCoop.Runtime
                 if (SamePath(source, target)) return source;
                 // A published character is complete and is never moved again. Do not let an
                 // unavailable lock send the player back to the old folder with another identity.
-                if (Inspect(target).HasCharacter) return Inspect(source).Hosted ? source : target;
+                string pending = target + ".stage-pending";
+                if (!EntryExists(pending) && Inspect(target).HasCharacter) return Inspect(source).Hosted ? source : target;
                 Directory.CreateDirectory(Path.GetDirectoryName(target));
                 using var held = AcquireLock(target + ".lock");
                 if (outside && Inspect(packConfig).HasCharacter) return packConfig;
@@ -98,11 +99,18 @@ namespace SailwindCoop.Runtime
                 // A crash between parking a preferences-only folder and publishing its replacement
                 // leaves the complete original here. Never infer completion from a staging directory.
                 string previous = target + ".previous";
-                if (!Directory.Exists(target) && Directory.Exists(previous)) Directory.Move(previous, target);
+                bool unfinished = EntryExists(pending);
+                if (unfinished && EntryExists(previous) && EntryExists(target))
+                    // stage-pending was NOT renamed to target: a different writer owns that path.
+                    // Keep both exact inputs untouched, including across restart, until the conflict is resolved.
+                    return Resolve(gameRoot, bepInExRoot, packConfig, null);
+                if (!EntryExists(target) && EntryExists(previous)) Directory.Move(previous, target);
+                // Never publish or delete a partial copy left by another process.
+                if (unfinished) Directory.Move(pending, target + ".stage-" + Guid.NewGuid().ToString("N"));
                 var current = Inspect(target);
                 if (!current.HasIdentity && !current.Hosted && legacy.Personal.Count != 0 &&
                     (legacy.HasIdentity || !current.HasOwnProfile))
-                    Publish(source, legacy, target, previous);
+                    Publish(source, legacy, target, previous, pending);
                 else if (!legacy.Hosted && !current.HasOwnProfile)
                     ProbeWritable(Path.Combine(target, Folder));
 
@@ -214,17 +222,30 @@ namespace SailwindCoop.Runtime
                 throw new IOException("Cannot migrate a linked profile entry.");
         }
 
-        private static void Publish(string source, Profile legacy, string target, string previous)
+        // Directory.Exists returns false on I/O errors; ambiguous migration boundaries must fail closed.
+        private static bool EntryExists(string path)
         {
-            string stage = target + ".stage-" + Guid.NewGuid().ToString("N");
+            try { File.GetAttributes(path); return true; }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+        }
+
+        private static void Publish(string source, Profile legacy, string target, string previous, string pending)
+        {
+            bool existed = Directory.Exists(target), parked = false;
+            // Keep an older backup, but never confuse it with the original for this attempt.
+            if (existed && EntryExists(previous))
+                Directory.Move(previous, previous + "-" + Guid.NewGuid().ToString("N"));
+            // For an existing destination, this name disappears atomically only on successful publish.
+            string stage = existed ? pending : target + ".stage-" + Guid.NewGuid().ToString("N");
             Directory.CreateDirectory(stage);
             try
             {
                 // A previously used destination may have preferences but no key. Keep its files
                 // (including unrelated files) and fill only the gaps from the allowlisted source.
-                bool existed = Directory.Exists(target);
                 var inputs = new MigrationInputs();
-                if (existed) StageEntry(target, stage, inputs);
+                var preferences = new MigrationInputs();
+                if (existed) StageEntry(target, stage, preferences);
                 foreach (string item in legacy.Personal)
                 {
                     string to = Path.Combine(stage, item);
@@ -232,32 +253,50 @@ namespace SailwindCoop.Runtime
                 }
 
                 var ready = Inspect(stage);
-                var latest = Inspect(source);
                 if (ready.Hosted || legacy.HasIdentity != ready.HasIdentity ||
-                    latest.Hosted != legacy.Hosted || latest.Personal.Count != legacy.Personal.Count ||
-                    latest.Personal.Except(legacy.Personal, StringComparer.OrdinalIgnoreCase).Any() ||
                     legacy.Personal.Except(ready.Personal, StringComparer.OrdinalIgnoreCase).Any())
                     throw new IOException("Incomplete profile migration.");
 
-                inputs.RequireUnchanged();
                 if (existed)
                 {
                     var current = Inspect(target);
                     if (current.Hosted || current.HasIdentity) throw new IOException("Profile changed during migration.");
-                    // A previous preferences-only migration can precede recovery of the first key.
-                    if (Directory.Exists(previous)) Directory.Move(previous, previous + "-" + Guid.NewGuid().ToString("N"));
+                    ProbeWrite?.Invoke(previous);
                     Directory.Move(target, previous);
+                    parked = true;
                 }
-                try { Directory.Move(stage, target); }
+                try
+                {
+                    using var pins = new CheckedFiles();
+                    inputs.RequireUnchanged(pins);
+                    if (existed)
+                    {
+                        // The active path could change even after staging was verified. Compare the
+                        // actual directory we parked. A writer recreating target wins, never overwritten.
+                        ProbeWrite?.Invoke(target);
+                        preferences.RequireUnchanged(pins, target, previous);
+                    }
+                    var latest = Inspect(source);
+                    if (latest.Hosted != legacy.Hosted || latest.Personal.Count != legacy.Personal.Count ||
+                        latest.Personal.Except(legacy.Personal, StringComparer.OrdinalIgnoreCase).Any())
+                        throw new IOException("Incomplete profile migration.");
+                    Directory.Move(stage, target);
+                }
                 catch
                 {
-                    if (existed && !Directory.Exists(target)) Directory.Move(previous, target);
+                    // The exact parked preferences remain available even if a different target appeared.
+                    if (parked && !EntryExists(target))
+                    {
+                        Directory.Move(previous, target); // Never replaces a concurrently recreated path.
+                        parked = false;
+                    }
                     throw;
                 }
             }
             finally
             {
-                try { if (Directory.Exists(stage)) Directory.Delete(stage, recursive: true); }
+                // Keep the unresolved stage name beside the original: absence would falsely mean committed.
+                try { if (!parked && Directory.Exists(stage)) Directory.Delete(stage, recursive: true); }
                 catch (Exception) { }
             }
         }
@@ -269,23 +308,44 @@ namespace SailwindCoop.Runtime
             internal readonly Dictionary<string, string[]> Directories = new Dictionary<string, string[]>();
             internal readonly Dictionary<string, string> Files = new Dictionary<string, string>();
 
-            internal void RequireUnchanged()
+            internal void RequireUnchanged(CheckedFiles pins, string original = null, string parked = null)
             {
-                foreach (var dir in Directories)
-                {
-                    RequireUnlinked(dir.Key);
-                    if (!new HashSet<string>(dir.Value, StringComparer.Ordinal).SetEquals(Directory.GetFileSystemEntries(dir.Key)))
-                        throw new IOException("Profile changed during migration.");
-                }
+                string At(string path) => parked == null ? path : path == original ? parked :
+                    Path.Combine(parked, path.Substring(original.Length + 1));
                 using var sha = SHA256.Create();
                 foreach (var file in Files)
                 {
-                    RequireUnlinked(file.Key);
-                    using var current = new FileStream(file.Key, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    string path = At(file.Key);
+                    RequireUnlinked(path);
+                    var current = pins.Open(path);
                     using var staged = new FileStream(file.Value, FileMode.Open, FileAccess.Read, FileShare.Read);
                     if (current.Length != staged.Length || !sha.ComputeHash(current).SequenceEqual(sha.ComputeHash(staged)))
                         throw new IOException("Profile changed during migration.");
                 }
+                foreach (var dir in Directories)
+                {
+                    string path = At(dir.Key);
+                    RequireUnlinked(path);
+                    if (!new HashSet<string>(dir.Value.Select(Path.GetFileName), StringComparer.Ordinal)
+                        .SetEquals(Directory.GetFileSystemEntries(path).Select(Path.GetFileName)))
+                        throw new IOException("Profile changed during migration.");
+                }
+            }
+        }
+
+        // Retain the checked source handles just through the rename, not for the lifetime of the profile.
+        private sealed class CheckedFiles : IDisposable
+        {
+            private readonly List<FileStream> _files = new List<FileStream>();
+            internal FileStream Open(string path)
+            {
+                var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                _files.Add(file);
+                return file;
+            }
+            public void Dispose()
+            {
+                foreach (var file in _files) file.Dispose();
             }
         }
 
