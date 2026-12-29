@@ -629,6 +629,9 @@ namespace SailwindCoop.WorldServer
                             continue;
                         }
                         if (Handovers.HasActiveHandover(boatIdx)) continue;
+                        // Nobody may publish a boat without its lease, so its silence says nothing about the leader.
+                        if (RequiresScopedAuthorityV1 && (!Database.TryGetVesselByBoatIndex(boatIdx, out var leased) ||
+                            !ScopedLeaseStillOwns(leased, active))) continue;
                         expectsCheckpoint = true;
                         break;
                     }
@@ -652,9 +655,7 @@ namespace SailwindCoop.WorldServer
                     IsLoadingOrTeleporting = s.Stage != PeerJoinStage.Playing || s.IsRelocating,
                     VolunteerYield = s.AdminBodyYieldUntil > ClockMs,
                     CanReceiveBodyHandover = s.AdminBodyFlightReceiver && s.Stage==PeerJoinStage.Playing && !s.ScopedResnapshotSent,
-                    CannotLead = s.AdminBodyFlight != null || s.AdminDeckTravelBoatIndex!=0 || (RequiresScopedAuthorityV1 && (!s.ScopedGrantSent ||
-                        s.Stage != PeerJoinStage.Playing || nowMs < s.ScopedLeaseBackoffUntilMs)) ||
-                        s.AwaitingPanelLanding,
+                    CannotLead = CannotLeadBubble(s, nowMs),
                     DegradedHost = s.DegradedHost,
                     SettlingAfterJoin = s.Stage == PeerJoinStage.Playing && s.JoinedPlayingAtMs != 0 && (nowMs - s.JoinedPlayingAtMs) < 5000L,
                     InShipyardPreview = inShipyardPreview,
@@ -783,9 +784,10 @@ namespace SailwindCoop.WorldServer
                         if (RequiresScopedAuthorityV1)
                         {
                             if (vr == null) continue;
-                            if (ongoing == null && missingScopedLease && !replacingHandover &&
+                            // A boat that was live until this step still has to be frozen for its last pose.
+                            if (ongoing == null && missingScopedLease && !prevScoped.ContainsKey(boatIdx) &&
                                 _sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leaderSess) &&
-                                leaderSess.IsScopedBoatBackedOff(boatIdx, nowMs))
+                                leaderSess.IsScopedBoatBackedOff(vr, nowMs))
                                 continue;
                             ScopedLease? continuingSource = stillRetained ? retained : null;
                             uint sourceNetId = stillRetained ? retainedHolder.NetId : 0u;

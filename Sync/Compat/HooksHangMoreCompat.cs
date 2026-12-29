@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using HarmonyLib;
@@ -464,9 +465,7 @@ namespace SailwindCoop.Sync
                 // DetachItem on a different occupant would detach the wrong tool, while doing
                 // nothing makes HHM's next AttachedItems.Add fail with a duplicate key.
                 dictionary.Remove(item);
-                var attachable = item.GetComponent(_attachableType);
-                if (attachable != null && ReferenceEquals(_holder.GetValue(attachable, null), holder))
-                    _holder.SetValue(attachable, null, null);
+                ForgetHolder(item, holder);
                 return;
             }
 
@@ -491,6 +490,43 @@ namespace SailwindCoop.Sync
             if (packet.Kind == HookAttachmentKind.Anchor)
                 return AnchorSync.Instance?.GetAttachmentAnchor(packet.BoatIndex);
             return ItemSync.Instance?.FindSharedItem(packet.ItemId, packet.ItemPrefab);
+        }
+
+        /// <summary>Forgets items whose holder was destroyed or holds something else. HHM keeps such an entry
+        /// forever, and the attached flag it left would freeze the item where the hook used to be.</summary>
+        internal static void PurgeStaleHolders()
+        {
+            if (!SyncEnabled) return;
+            try
+            {
+                var dictionary = AttachedDictionary();
+                if (dictionary == null || dictionary.Count == 0) return;
+                List<DictionaryEntry> stale = null;
+                foreach (DictionaryEntry entry in dictionary)
+                {
+                    var item = (PickupableItem)entry.Key;
+                    var holder = entry.Value as Component;
+                    if (holder == null || _attachedItem.GetValue(holder, null) as PickupableItem != item)
+                        (stale ?? (stale = new List<DictionaryEntry>())).Add(entry);
+                }
+                if (stale == null) return;
+                foreach (var entry in stale)
+                {
+                    dictionary.Remove(entry.Key);
+                    var proxy = (PickupableItem)entry.Key is ShipItem ship && ship != null && !ship.nailed ? ship.itemRigidbodyC : null;
+                    if (proxy != null && !proxy.inStove && proxy.GetCurrentBox() == null) proxy.attached = false;
+                }
+                foreach (var entry in stale)
+                    if ((PickupableItem)entry.Key != null) ForgetHolder((PickupableItem)entry.Key, entry.Value);
+            }
+            catch (Exception error) { PatchGuard.Fail(Report, error); }
+        }
+
+        private static void ForgetHolder(PickupableItem item, object holder)
+        {
+            var attachable = item.GetComponent(_attachableType);
+            if (attachable != null && ReferenceEquals(_holder.GetValue(attachable, null), holder))
+                _holder.SetValue(attachable, null, null);
         }
 
         // A dictionary entry alone can survive a destroyed or replaced holder.

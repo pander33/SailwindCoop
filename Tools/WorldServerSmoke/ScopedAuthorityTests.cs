@@ -66,6 +66,17 @@ internal static partial class Program
         Test("Scoped lease preparation retries once, then expires without enabling a writer", TestScopedPrepareTimeout);
         Test("Sole bubble leader keeps healthy boat active when a second parked boat times out",
             () => TestSoleLeaderKeepsHealthyBoatWhenParkedBoatTimesOut(tempRoot));
+        Test("Two players do not pass the bubble back and forth over a boat neither can prepare",
+            () => TestUnpreparedBoatMovesLeadOnce(tempRoot));
+        Test("A boat's last simulator is frozen even if the next leader failed that boat before",
+            () => TestBackoffKeepsFinalPose(tempRoot));
+        foreach (string state in new[] { "degraded", "relocating", "yielding" })
+            Test("An unprepared boat does not hand the bubble to a " + state + " player",
+                () => TestUnpreparedBoatIgnoresUnfitLeader(tempRoot, state));
+        Test("A waiting boat does not make a leader in shipyard preview look degraded", () => TestWaitingBoatExpectsNoCheckpoint(tempRoot));
+        Test("An unprepared boat leaves the leader's other transfer in progress", () => TestUnpreparedBoatKeepsPendingTransfer(tempRoot));
+        Test("A refit ends the wait for an unprepared boat", () => TestRefitClearsBoatBackoff(tempRoot));
+        Test("A late exact Ready reopens the boat; another transfer's Ready does not", () => TestLateReadyReopensBoat(tempRoot));
         Test("Scoped manifests distinguish an exact deck limit from an omitted tail row", () => TestScopedDeckLimit(tempRoot));
         Test("Scoped continuing transfer has a hard Final deadline and a finite fresh recovery", TestScopedFinalDeadline);
         Test("Scoped UDP handover fences controls and stale pose across reacquisition and source disconnect",
@@ -1195,9 +1206,228 @@ internal static partial class Program
             "sole leader must keep simulating their own healthy ship when another boat times out");
         Assert(skipper.ScopedLeaseBackoffUntilMs <= afterTimeout,
             "session-wide leader backoff must not strip the sole leader's other active boats");
-        Assert(skipper.IsScopedBoatBackedOff(parked.BoatIndex, afterTimeout),
+        Assert(skipper.IsScopedBoatBackedOff(parked, afterTimeout),
             "the timed-out boat receives a per-boat cooldown");
         Assert(!host.Handovers.HasActiveHandover(parked.BoatIndex),
             "the timed-out boat does not immediately restart handover during cooldown");
+    }
+
+    // The host clock is real time. World time only jumps ahead of it when a tick asks for a later moment.
+    private static void Advance(WorldServerHost host, long ms) => host.Tick(host.CurrentLogicMsExternal() + ms);
+
+    private static WorldServerHost StartTwoBoatWorld(string root, string id, CapturingTransport wire, out ServerConfig cfg,
+        out VesselRecord healthy, out VesselRecord broken)
+    {
+        var host = StartContinuityWorld(root, id, wire, out cfg);
+        host.Tick(50);
+        healthy = host.Database.AddStarterVessel(101, new Vector3(10, 0, 10));
+        broken = host.Database.AddStarterVessel(10060, new Vector3(40, 0, 10));
+        return host;
+    }
+
+    // Ticks until the pending preparation of this boat expires. Returns its transfer.
+    private static PendingHandover ExpirePreparation(WorldServerHost host, VesselRecord boat, Action eachTick = null)
+    {
+        for (int i = 0; i < 20 && !(host.Handovers.TryGetActive(boat.BoatIndex, out var p) && p.ScopedOffer.HasValue); i++)
+            Advance(host, 250L);
+        Assert(host.Handovers.TryGetActive(boat.BoatIndex, out var offered) && offered.ScopedOffer.HasValue, "the boat is offered");
+        while (host.Handovers.TryGetActive(boat.BoatIndex, out var current) && ReferenceEquals(current, offered))
+        {
+            Assert(host.CurrentLogicMsExternal() - offered.SnapshotAtMs <= HandoverCoordinator.ScopedPrepareTimeoutMs + 1000L, "the preparation expires");
+            Advance(host, 250L);
+            eachTick?.Invoke();
+        }
+        return offered;
+    }
+
+    private static void FailBoat(WorldClientSession session, VesselRecord boat, long until) =>
+        session.ScopedBoatFailures[boat.BoatIndex] = new WorldClientSession.ScopedBoatFailure
+        {
+            Offer = new ScopedLease(session.ScopedJoin, boat.VesselId, boat.BoatIndex, boat.Generation, 1, 1, 1, 0),
+            RetryAtMs = until, Unprepared = true,
+        };
+
+    private static void TestUnpreparedBoatMovesLeadOnce(string root)
+    {
+        var wire = new CapturingTransport();
+        using var host = StartTwoBoatWorld(root, "scoped-unprepared-pair", wire, out var cfg, out var healthy, out var broken);
+        JoinScopedWorld(host, cfg, wire, 90, healthy.RealPos, healthy);
+        AcquireScopedLease(host, wire, 90, healthy.BoatIndex);
+        JoinScopedWorld(host, cfg, wire, 91, healthy.RealPos, healthy);
+        var sessions = new[] { host.Sessions.ById[90], host.Sessions.ById[91] };
+        uint first = sessions[0].NetId, second = sessions[1].NetId;
+        uint Leader() => host.Clusterer.CurrentBubbles.Values.Single().LeaderNetId;
+        Assert(Leader() == first && host.Handovers.HasActiveHandover(broken.BoatIndex), "the first player leads and prepares the second boat");
+
+        var leaders = new System.Collections.Generic.List<uint> { first };
+        int seen = 0, brokenOffers = 0;
+        long end = host.CurrentLogicMsExternal() + 240_000L, lastLive = 0;
+        while (host.CurrentLogicMsExternal() < end)
+        {
+            Advance(host, 250L);
+            if (Leader() != leaders.Last()) leaders.Add(Leader());
+            // Both clients load the healthy boat at once and never manage the other one.
+            for (; seen < wire.Sent.Count; seen++)
+            {
+                if (!(wire.Sent[seen].Msg is BubbleControlEnvelopeMsg e) || e.SubType != (ushort)ScopedAuthorityOp.LeasePrepare ||
+                    !ScopedAuthorityWire.TryLease(e, out var offer)) continue;
+                if (offer.Boat == broken.BoatIndex) brokenOffers++;
+                else ScopedSend(host, wire.Sent[seen].SessionId, ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, offer));
+            }
+            if (sessions.Any(s => host.CanPublishScopedVessel(s, healthy.BoatIndex))) lastLive = host.CurrentLogicMsExternal();
+            Assert(lastLive == 0 || host.CurrentLogicMsExternal() - lastLive <= 5000L, "the healthy boat stays simulated");
+        }
+        Assert(leaders.SequenceEqual(new[] { first, second }),
+            "the other player gets one chance and then keeps the bubble: " + string.Join(",", leaders));
+        Assert(host.CanPublishScopedVessel(sessions[1], healthy.BoatIndex), "the healthy boat is still leased");
+        Assert(brokenOffers >= 6, "the leader keeps retrying the unprepared boat: " + brokenOffers);
+    }
+
+    private static void TestBackoffKeepsFinalPose(string root)
+    {
+        var wire = new CapturingTransport();
+        using var host = StartContinuityWorld(root, "scoped-backoff-final", wire, out var cfg);
+        host.Tick(50);
+        var ship = host.Database.AddStarterVessel(101, new Vector3(10, 0, 10));
+        JoinScopedWorld(host, cfg, wire, 90, ship.RealPos, ship);
+        AcquireScopedLease(host, wire, 90, ship.BoatIndex);
+        JoinScopedWorld(host, cfg, wire, 91, ship.RealPos, ship);
+        var holder = host.Sessions.ById[90];
+        var next = host.Sessions.ById[91];
+        FailBoat(next, ship, long.MaxValue);
+        FailBoat(holder, ship, long.MaxValue);
+        holder.ScopedLeaseBackoffUntilMs = long.MaxValue;
+        for (int i = 0; i < 8 && host.Clusterer.CurrentBubbles.Values.Single().LeaderNetId != next.NetId; i++) Advance(host, 250L);
+        Assert(host.Clusterer.CurrentBubbles.Values.Single().LeaderNetId == next.NetId, "the other player leads now");
+        Assert(host.Handovers.TryGetActive(ship.BoatIndex, out var transfer) && transfer.OldLeaderNetId == holder.NetId &&
+            wire.Sent.Any(p => p.SessionId == 90 && p.Msg is VesselHandoverFreezeMsg f && f.HandoverId == transfer.HandoverId),
+            "the previous simulator must be asked for the live boat's last pose");
+        ScopedSend(host, 90, new VesselHandoverSnapshotMsg { HandoverId = transfer.HandoverId, NewEpoch = transfer.NewEpoch,
+            BoatIndex = ship.BoatIndex, Generation = ship.Generation, Tick = 20000, RealPos = new Vector3(33, 0, 10), Rot = Quaternion.identity });
+        AcquireScopedLease(host, wire, 91, ship.BoatIndex);
+        Assert(ship.RealPos.x == 33, "the last pose is kept");
+        Assert(holder.ScopedBoatFailures.Count == 0 && next.ScopedBoatFailures.Count == 0, "a granted boat has no failures left for anyone");
+    }
+
+    private static void TestUnpreparedBoatIgnoresUnfitLeader(string root, string state)
+    {
+        var wire = new CapturingTransport();
+        using var host = StartTwoBoatWorld(root, "scoped-unfit-" + state, wire, out var cfg, out var healthy, out var broken);
+        JoinScopedWorld(host, cfg, wire, 90, healthy.RealPos, healthy);
+        AcquireScopedLease(host, wire, 90, healthy.BoatIndex);
+        JoinScopedWorld(host, cfg, wire, 91, healthy.RealPos, healthy);
+        var leader = host.Sessions.ById[90];
+        var other = host.Sessions.ById[91];
+        leader.AdminBodyFlightReceiver = true; // Otherwise the election cancels a yield nobody can take over.
+        if (state == "relocating") other.AdminDeckTravelFence = true;
+        else if (state == "yielding") other.AdminBodyYieldUntil = long.MaxValue;
+        else
+            for (int i = 0; i < 2; i++) // Then silent: heartbeat loss.
+            {
+                Advance(host, 1000L);
+                ScopedSend(host, 91, new TimeSyncMsg { ClientSendTick = host.CurrentLogicMsExternal() }, PeerExt.InteractiveChannel);
+            }
+        ExpirePreparation(host, broken);
+        Assert(state != "degraded" || other.DegradedHost, "the other player is really degraded");
+        Assert(host.Clusterer.CurrentBubbles.Values.Single().LeaderNetId == leader.NetId &&
+            leader.ScopedLeaseBackoffUntilMs == 0 && host.CanPublishScopedVessel(leader, healthy.BoatIndex),
+            "a " + state + " player is no alternative, so the leader keeps the healthy boat");
+        Assert(leader.IsScopedBoatBackedOff(broken, host.CurrentLogicMsExternal()), "only the unprepared boat waits");
+    }
+
+    private static void TestWaitingBoatExpectsNoCheckpoint(string root)
+    {
+        var wire = new CapturingTransport();
+        using var host = StartTwoBoatWorld(root, "scoped-waiting-preview", wire, out var cfg, out var healthy, out var broken);
+        JoinScopedWorld(host, cfg, wire, 90, healthy.RealPos, healthy);
+        var lease = AcquireScopedLease(host, wire, 90, healthy.BoatIndex);
+        var leader = host.Sessions.ById[90];
+        ExpirePreparation(host, broken);
+        void Second(bool checkpoint, bool preview)
+        {
+            Advance(host, 1000L);
+            ScopedSend(host, 90, new TimeSyncMsg { ClientSendTick = host.CurrentLogicMsExternal() }, PeerExt.InteractiveChannel);
+            if (checkpoint)
+                ScopedSend(host, 90, new BubbleCheckpointMsg { BubbleId = lease.Bubble, BubbleEpoch = lease.Epoch, Tick = host.CurrentLogicMsExternal(),
+                    Vessels = new[] { new VesselCheckpointDto { VesselId = healthy.VesselId, BoatIndex = healthy.BoatIndex,
+                        Generation = healthy.Generation, RealPos = healthy.RealPos, Rot = Quaternion.identity } } },
+                    PeerExt.BulkStateChannel, new[] { new ScopedPoseStamp(lease) });
+            if (preview)
+                ScopedSend(host, 90, ShipyardPreviewWire.Encode(lease.Bubble, lease.Epoch, healthy.BoatIndex), PeerExt.InteractiveChannel);
+        }
+        long applied = leader.BubbleCheckpointsApplied;
+        for (int i = 0; i < 3; i++) Second(checkpoint: true, preview: false);
+        Assert(leader.BubbleCheckpointsApplied == applied + 3, "the checkpoint cadence is established");
+        for (int i = 0; i < 12; i++)
+        {
+            Second(checkpoint: false, preview: true);
+            Advance(host, 250L);
+            Assert(leader.IsScopedBoatBackedOff(broken, host.CurrentLogicMsExternal()) && !host.Handovers.HasActiveHandover(broken.BoatIndex),
+                "the second boat still waits");
+            Assert(!leader.DegradedHost, "nobody can send checkpoints for a boat without a lease, second " + i);
+        }
+        // Without the preview the healthy boat is expected again.
+        ScopedSend(host, 90, ShipyardPreviewWire.Encode(lease.Bubble, lease.Epoch, 0), PeerExt.InteractiveChannel);
+        for (int i = 0; i < 8; i++) Second(checkpoint: false, preview: false);
+        Assert(leader.DegradedHost, "a silent leader of a leased boat is still detected");
+    }
+
+    private static void TestUnpreparedBoatKeepsPendingTransfer(string root)
+    {
+        var wire = new CapturingTransport();
+        using var host = StartContinuityWorld(root, "scoped-pending-pair", wire, out var cfg);
+        host.Tick(50);
+        var broken = host.Database.AddStarterVessel(10060, new Vector3(40, 0, 10));
+        JoinScopedWorld(host, cfg, wire, 90, broken.RealPos, broken);
+        var leader = host.Sessions.ById[90];
+        for (int i = 0; i < 32; i++) Advance(host, 250L);
+        var arriving = host.Database.AddStarterVessel(101, new Vector3(10, 0, 10));
+        Advance(host, 300L);
+        Assert(host.Handovers.TryGetActive(arriving.BoatIndex, out var pending), "the second boat is being prepared");
+        ExpirePreparation(host, broken);
+        Assert(host.Clusterer.CurrentBubbles.Values.Single().LeaderNetId == leader.NetId &&
+            host.Handovers.TryGetActive(arriving.BoatIndex, out var still) && ReferenceEquals(still, pending),
+            "the unexpired transfer to the same leader survives the other boat's timeout");
+        AcquireScopedLease(host, wire, 90, arriving.BoatIndex);
+    }
+
+    private static void TestRefitClearsBoatBackoff(string root)
+    {
+        var wire = new CapturingTransport();
+        using var host = StartTwoBoatWorld(root, "scoped-refit-backoff", wire, out var cfg, out var healthy, out var broken);
+        JoinScopedWorld(host, cfg, wire, 90, healthy.RealPos, healthy);
+        AcquireScopedLease(host, wire, 90, healthy.BoatIndex);
+        ExpirePreparation(host, broken);
+        Advance(host, 1000L);
+        Assert(!host.Handovers.HasActiveHandover(broken.BoatIndex), "the boat waits");
+        broken.Generation++;
+        Advance(host, 300L);
+        Assert(host.Handovers.HasActiveHandover(broken.BoatIndex), "the new hull was never offered, so it does not wait");
+        var lease = AcquireScopedLease(host, wire, 90, broken.BoatIndex);
+        Assert(lease.Generation == broken.Generation && host.CanPublishScopedVessel(host.Sessions.ById[90], healthy.BoatIndex),
+            "the refitted boat is simulated together with the first one");
+    }
+
+    private static void TestLateReadyReopensBoat(string root)
+    {
+        var wire = new CapturingTransport();
+        using var host = StartTwoBoatWorld(root, "scoped-late-ready", wire, out var cfg, out var healthy, out var broken);
+        JoinScopedWorld(host, cfg, wire, 90, healthy.RealPos, healthy);
+        AcquireScopedLease(host, wire, 90, healthy.BoatIndex);
+        var leader = host.Sessions.ById[90];
+        var late = ExpirePreparation(host, broken).ScopedOffer.Value;
+        var foreign = new ScopedLease(late.Holder, late.Vessel, late.Boat, late.Generation, late.Bubble, late.Epoch,
+            late.Transfer + 100, late.SampleTick);
+        ScopedSend(host, 90, ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, foreign));
+        Assert(leader.IsScopedBoatBackedOff(broken, host.CurrentLogicMsExternal()) && !host.Handovers.HasActiveHandover(broken.BoatIndex),
+            "a Ready of another transfer proves nothing");
+        ScopedSend(host, 90, ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, late));
+        Assert(!host.CanPublishScopedVessel(leader, broken.BoatIndex), "the expired transfer itself is never granted");
+        Assert(!leader.IsScopedBoatBackedOff(broken, host.CurrentLogicMsExternal()) &&
+            host.Handovers.TryGetActive(broken.BoatIndex, out var again) && again.HandoverId != late.Transfer,
+            "the client can load the boat after all, so it is offered again at once");
+        Advance(host, 250L);
+        var lease = AcquireScopedLease(host, wire, 90, broken.BoatIndex);
+        Assert(lease.Transfer != late.Transfer && host.CanPublishScopedVessel(leader, healthy.BoatIndex), "both boats are simulated");
     }
 }

@@ -227,14 +227,15 @@ namespace SailwindCoop.Sync
             return false;
         }
 
-        internal bool ReconcileHandoverDeck(ushort index, Transform boat, ItemManifestDto[] deck,
+        internal bool ReconcileHandoverDeck(ushort index, Transform boat, ItemManifestDto[] deck, DeckItemPoseDto[] poses,
             out HandoverDeckEvidence reconciled, out string reason)
         {
             reconciled = null;
             reason = null;
             if (deck == null) return DeckBlocked(out reason, "no deck manifest");
             if (!_baselineReady) return DeckBlocked(out reason, "item baseline");
-            if (BoatSync.ResolveSaveableBody(boat) == null) return DeckBlocked(out reason, "saveable body");
+            Transform body = BoatSync.ResolveSaveableBody(boat);
+            if (body == null) return DeckBlocked(out reason, "saveable body");
             if (NativeLampSession?.CanReconcileNativeFixtureDeck == false)
                 return DeckBlocked(out reason, "fixture baseline");
             var rows = new Dictionary<uint, ItemManifestDto>(deck.Length);
@@ -244,21 +245,27 @@ namespace SailwindCoop.Sync
                     return DeckBlocked(out reason, "invalid or duplicate row", row?.ItemId ?? 0);
                 rows.Add(row.ItemId, row);
             }
+            HooksHangMoreCompat.PurgeStaleHolders();
             var fuelProofs = new Dictionary<uint, DeckFuelProof>();
             foreach (var row in deck)
             {
                 int id = (int)row.ItemId;
                 if (_tombstones.Contains(id) || ConfirmedHandoverRevision(id) > row.ItemRevision ||
                     !_byInstanceId.TryGetValue(id, out var entry) || !(entry.Item is ShipItemStoveFuel item) ||
-                    item == null || (!ItemComponents.InStove(item) && entry.AppliedRemoteState?.Details?.FuelInserted != true))
+                    item == null || (!ItemComponents.InStove(item) && !SaysFuelInserted(entry.AppliedRemoteState, row)))
                     continue;
 
                 // Capture before the reconciler can overwrite either endpoint's revision.
-                if (!TryMatchDeckFuel(entry, index, boat, row, rows, out var proof))
+                if (TryMatchDeckFuel(entry, index, boat, row, rows, out var proof)) fuelProofs.Add(row.ItemId, proof);
+                else if (!EjectMisplacedFuel(entry, body, row, rows))
                     return DeckBlocked(out reason, "unverified fuel/stove binding", row.ItemId);
-                fuelProofs.Add(row.ItemId, proof);
             }
+            foreach (var row in deck)
+                if (!BlocksNativeLampLegacyItem((int)row.ItemId) && _byInstanceId.TryGetValue((int)row.ItemId, out var lamp) &&
+                    lamp?.Item != null && lamp.Item.held == null && ClearUnbackedNativeLampClaim(lamp.Item))
+                    ClearStaleHangFlags(lamp.Item);
             ReconcileColdWakeupDeckItems(index, boat, deck, handoverRestore: true);
+            RehangDeckLamps(boat, body, rows, poses);
             foreach (var row in deck)
             {
                 int id = (int)row.ItemId;
@@ -288,6 +295,7 @@ namespace SailwindCoop.Sync
             Transform body = BoatSync.ResolveSaveableBody(boat);
             if (body == null || reconciled == null) return DeckBlocked(out reason, "missing body or reconciliation");
             if ((poses == null || poses.Length == 0) && reconciled.Fuel.Count == 0) return true;
+            HooksHangMoreCompat.PurgeStaleHolders();
             RefreshItems(force: true);
 
             // A real Final may omit all bound fuel from LiveItems. The captured proof still
@@ -322,9 +330,10 @@ namespace SailwindCoop.Sync
                 // StoveFuel.Update can insert a log during a retry for an unrelated item.
                 if (entry.Item is ShipItemStoveFuel && ItemComponents.InStove(entry.Item))
                 {
-                    if (!TryMatchDeckFuel(entry, reconciled.BoatIndex, boat, row, reconciled.Rows, out proof))
+                    if (TryMatchDeckFuel(entry, reconciled.BoatIndex, boat, row, reconciled.Rows, out proof))
+                        reconciled.Fuel.Add(row.ItemId, proof);
+                    else if (!EjectMisplacedFuel(entry, body, row, reconciled.Rows) || !CanApplyDeckPose(entry, pose))
                         return DeckBlocked(out reason, "late fuel binding unverified", pose.ItemId);
-                    reconciled.Fuel.Add(row.ItemId, proof);
                     continue;
                 }
                 if (!MatchesBoundDeckAttachment(entry, boat, body, row, reconciled.Rows, out reason)) return false;
@@ -339,11 +348,39 @@ namespace SailwindCoop.Sync
             prior.FuelId == actual.FuelId && prior.StoveId == actual.StoveId &&
             prior.FuelRevision == actual.FuelRevision && prior.StoveRevision == actual.StoveRevision;
 
-        private static bool MatchesAppliedDeckState(ItemStateMsg state, ushort index, ItemManifestDto row) =>
+        internal enum DeckStateEvidence : byte { Unknown, Confirmed, Conflict }
+
+        private static bool DescribesDeckRow(ItemStateMsg state, ItemManifestDto row) =>
             state != null && row.ItemRevision != 0 && state.InstanceId == (int)row.ItemId &&
-            state.PrefabIndex == row.PrefabIndex && state.Revision == row.ItemRevision &&
-            state.Frame == CoordFrame.Boat && state.BoatIndex == index && state.Sold &&
+            state.PrefabIndex == row.PrefabIndex && state.Revision == row.ItemRevision && state.Sold &&
             state.HolderNetId == 0 && state.InventorySlot < 0 && state.CrateId == 0 && state.CargoPort < 0;
+
+        /// <summary>What an item state says about one saved stove (<paramref name="stoveId"/> 0) or the log in it.
+        /// Only a state of exactly the saved revision counts: a leader keeps the state it received before its own
+        /// newer changes, and those are recorded in the state it authored.</summary>
+        internal static DeckStateEvidence ReadDeckEvidence(ItemStateMsg applied, ItemStateMsg authored, ushort index,
+            ItemManifestDto row, int stoveId)
+        {
+            bool Binds(ItemStateMsg state) => DescribesDeckRow(state, row) && (stoveId == 0
+                ? state.Details?.HasStove == true
+                : SaysFuelInserted(state, row) && state.Details.FuelStoveId == stoveId);
+            if (applied != null && applied.Revision == row.ItemRevision)
+                return Binds(applied) && applied.Frame == CoordFrame.Boat && applied.BoatIndex == index
+                    ? DeckStateEvidence.Confirmed : DeckStateEvidence.Conflict;
+            // The authored state can be a semantic sample without a pose, so its frame proves nothing. The live
+            // support check covers the hull.
+            return Binds(authored) ? DeckStateEvidence.Confirmed : DeckStateEvidence.Unknown;
+        }
+
+        private static bool SaysFuelInserted(ItemStateMsg state, ItemManifestDto row) =>
+            state != null && state.Revision == row.ItemRevision &&
+            state.Details?.HasFuel == true && state.Details.FuelInserted;
+
+        /// <summary>The ledger is not told about this client's own changes, so an older or missing row is normal.
+        /// Only a row of this revision or newer that puts the item elsewhere disproves the saved placement.</summary>
+        internal static bool LedgerContradictsDeck(ClientItemLedger ledger, ushort index, ItemManifestDto row) =>
+            ledger != null && ledger.TryGet(row.ItemId, out var saved) && (saved.IsTombstone ||
+                saved.Revision >= row.ItemRevision && (saved.BoatIndex != index || saved.ParentItemId != 0));
 
         private bool MatchesDeckReplica(ItemEntry entry, ItemManifestDto row)
         {
@@ -383,29 +420,93 @@ namespace SailwindCoop.Sync
             if (proxy == null || proxy.gameObject.activeSelf || proxy.GetCurrentBox() != null ||
                 proxy.GetCurrentInventorySlot() != null) return false;
 
-            var fuelState = entry.AppliedRemoteState;
-            var stoveState = parent.AppliedRemoteState;
-            if (fuelState != null && (!MatchesAppliedDeckState(fuelState, index, row) ||
-                fuelState.Details?.HasFuel != true || !fuelState.Details.FuelInserted ||
-                fuelState.Details.FuelStoveId != parent.InstanceId)) return false;
-            if (stoveState != null && (!MatchesAppliedDeckState(stoveState, index, stoveRow) ||
-                stoveState.Details?.HasStove != true)) return false;
-            if (fuelState == null || stoveState == null)
+            var fuelEvidence = ReadDeckEvidence(entry.AppliedRemoteState, entry.LastSemantic, index, row, parent.InstanceId);
+            var stoveEvidence = ReadDeckEvidence(parent.AppliedRemoteState, parent.LastSemantic, index, stoveRow, 0);
+            if (fuelEvidence == DeckStateEvidence.Conflict || stoveEvidence == DeckStateEvidence.Conflict) return false;
+            if (fuelEvidence == DeckStateEvidence.Unknown || stoveEvidence == DeckStateEvidence.Unknown)
             {
-                // Cold bootstrap carries no binding field. Require independent baseline
-                // evidence for each missing state and the exact native trigger at the
-                // saved socket. Never use proximity to override a conflicting warm link.
+                // Neither a cold bootstrap nor a pose restored by an earlier handover carries
+                // the binding. Both endpoints already have their saved revisions, so accept the
+                // native child only at the saved socket and never against the server ledger.
                 var ledger = Runtime.CoopBehaviour.Instance?.Dedicated?.ItemLedger;
-                Vector3 savedSocket = Quaternion.Inverse(WorldPortCatalog.NormalizeOrIdentity(stoveRow.LocalRot)) *
-                    (row.LocalPos - stoveRow.LocalPos);
-                if (fuelState == null && !DedicatedItemPolicy.ColdDeckBaseline(ledger, index, row.ItemId, row.ItemRevision) ||
-                    stoveState == null && !DedicatedItemPolicy.ColdDeckBaseline(ledger, index, stoveRow.ItemId, stoveRow.ItemRevision) ||
-                    !ItemComponents.MatchesFuelSocket(stove, savedSocket) ||
+                if (LedgerContradictsDeck(ledger, index, row) || LedgerContradictsDeck(ledger, index, stoveRow) ||
+                    !ItemComponents.MatchesFuelSocket(stove, SavedFuelSocket(row, stoveRow)) ||
                     !ItemComponents.MatchesFuelSocket(stove, entry.Item.transform.localPosition)) return false;
             }
 
             proof = new DeckFuelProof(entry.Item, stove, row, stoveRow);
             return true;
+        }
+
+        private static Vector3 SavedFuelSocket(ItemManifestDto fuel, ItemManifestDto stove) =>
+            Quaternion.Inverse(WorldPortCatalog.NormalizeOrIdentity(stove.LocalRot)) * (fuel.LocalPos - stove.LocalPos);
+
+        /// <summary>StoveFuel inserts any log that touches the stove, also one that only passed it while loading.
+        /// If the saved position is not in that stove, takes the log out so that it is restored as a loose item.
+        /// Returns false when the binding may be real or cannot be undone.</summary>
+        private bool EjectMisplacedFuel(ItemEntry entry, Transform body, ItemManifestDto row,
+            Dictionary<uint, ItemManifestDto> rows)
+        {
+            var item = entry.Item;
+            if (entry.PrefabIndex != row.PrefabIndex || item.held != null || LocalHand(item) ||
+                SaysFuelInserted(entry.AppliedRemoteState, row) || SaysFuelInserted(entry.LastSemantic, row) ||
+                !ItemComponents.TryGetBoundFuelStove(item, out var stove)) return false;
+            Vector3 saved = rows.TryGetValue((uint)Math.Max(0, InstanceIdOf(stove)), out var stoveRow)
+                ? SavedFuelSocket(row, stoveRow)
+                : stove.transform.InverseTransformPoint(body.TransformPoint(row.LocalPos));
+            if (ItemComponents.MatchesFuelSocket(stove, saved)) return false;
+
+            var details = ItemComponents.Capture(item);
+            details.FuelInserted = details.FuelLit = false;
+            details.FuelStoveId = 0;
+            ItemComponents.Apply(item, details);
+            var fuel = item.GetComponent<StoveFuel>();
+            // The remembered contact would insert it again before physics reports the exit.
+            ItemComponents.Set(fuel, "enteredTrigger", null);
+            ItemComponents.Set(fuel, "clickedTrigger", null);
+            // The saved row wins. States about the removed binding must not demand it on the next try.
+            entry.AppliedRemoteState = entry.LastSemantic = null;
+            return !ItemComponents.InStove(item);
+        }
+
+        /// <summary>A lamp whose hook pointer had no joint (HangableItem sets it even on an occupied hook) is loose after
+        /// the pointer is cleared. Hangs it on the free hook of its saved position, unless the previous simulator
+        /// reports it elsewhere.</summary>
+        private void RehangDeckLamps(Transform boat, Transform body, Dictionary<uint, ItemManifestDto> rows,
+            DeckItemPoseDto[] poses)
+        {
+            foreach (var row in rows.Values)
+            {
+                int id = (int)row.ItemId;
+                if (BlocksNativeLampLegacyItem(id) || _tombstones.Contains(id) || ConfirmedHandoverRevision(id) > row.ItemRevision ||
+                    !_byInstanceId.TryGetValue(id, out var entry) || entry?.Item == null) continue;
+                var item = entry.Item;
+                if (row.Nailed || item.GetComponent<HangableItem>() == null || !MatchesDeckReplica(entry, row) ||
+                    IsHanging(item) || IsProxyAttached(item) ||
+                    item.currentActualBoat != boat || item.transform.parent != boat ||
+                    HooksHangMoreCompat.VerifiedHook(item) != null ||
+                    poses != null && Array.Exists(poses, p => p != null && p.ItemId == row.ItemId && !p.RepeatsStationaryDeckRow(row)))
+                    continue;
+                var hook = FindSavedLampHook(boat, body, rows, row.LocalPos);
+                if (hook == null) continue;
+                using (InteractionContext.Begin(InteractionSource.Baseline))
+                {
+                    SnapHangableToHook(item, hook);
+                    try { TryReplayVanillaLampSocket(item, hook); }
+                    catch (Exception e) { Plugin.Logger.LogWarning("[ItemSync] Handover lamp #" + id + ": " + e.Message); }
+                }
+            }
+        }
+
+        private ShipItemLampHook FindSavedLampHook(Transform boat, Transform body, Dictionary<uint, ItemManifestDto> rows,
+            Vector3 lampPos)
+        {
+            foreach (var row in rows.Values)
+                if (_byInstanceId.TryGetValue((int)row.ItemId, out var entry) && entry?.Item is ShipItemLampHook hook &&
+                    IsVanillaLampSocket(hook) && MatchesDeckSupport(hook, boat, rows, out _, out _) &&
+                    DedicatedItemPolicy.DeckPositionMatches((body.InverseTransformPoint(NativeHangPosition(hook)) - lampPos).sqrMagnitude))
+                    return hook;
+            return null;
         }
 
         private bool MatchesCookSlot(ShipItem item, Transform boat, Dictionary<uint, ItemManifestDto> rows,
@@ -458,8 +559,8 @@ namespace SailwindCoop.Sync
                     return DeckBlocked(out reason, "cook slot or position", row.ItemId);
                 return true;
             }
-            if (HooksHangMoreCompat.IsAttached(item) &&
-                !MatchesDeckSupport(HooksHangMoreCompat.VerifiedHook(item), boat, rows, out _, out _))
+            var modHook = HooksHangMoreCompat.VerifiedHook(item);
+            if (modHook != null && !MatchesDeckSupport(modHook, boat, rows, out _, out _))
                 return DeckBlocked(out reason, "unverified HooksHangMore holder", row.ItemId);
             if ((!proxy.attached && !HangingHammocksCompat.IsHung(item)) ||
                 !DedicatedItemPolicy.WallProxyAligned(distanceSq,

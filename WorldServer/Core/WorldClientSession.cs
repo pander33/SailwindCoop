@@ -113,9 +113,28 @@ namespace SailwindCoop.WorldServer
         internal Vector3 NativeLampPose;
         internal int ScopedQueueBytes;
         internal long ScopedLeaseBackoffUntilMs;
-        internal readonly Dictionary<ushort, long> ScopedBoatBackoffUntilMs = new Dictionary<ushort, long>();
-        internal bool IsScopedBoatBackedOff(ushort boat, long nowMs) =>
-            ScopedBoatBackoffUntilMs.TryGetValue(boat, out long until) && nowMs < until;
+        internal sealed class ScopedBoatFailure
+        {
+            internal ScopedLease Offer;
+            internal long RetryAtMs;
+            // Cleared by a late Ready. YieldedLead stays, so one boat moves the role off this player only once.
+            internal bool Unprepared, YieldedLead;
+        }
+        // Offers this client let expire, by boat. An entry describes one hull generation in one join.
+        internal readonly Dictionary<ushort, ScopedBoatFailure> ScopedBoatFailures = new Dictionary<ushort, ScopedBoatFailure>();
+        internal bool TryGetScopedBoatFailure(VesselRecord vessel, out ScopedBoatFailure failure)
+        {
+            failure = null;
+            if (vessel == null || !ScopedBoatFailures.TryGetValue(vessel.BoatIndex, out var saved) ||
+                saved.Offer.Vessel != vessel.VesselId || saved.Offer.Generation != vessel.Generation ||
+                !saved.Offer.Holder.Equals(ScopedJoin)) return false;
+            failure = saved;
+            return true;
+        }
+        internal bool HasFailedScopedBoat(VesselRecord vessel) =>
+            TryGetScopedBoatFailure(vessel, out var failure) && failure.Unprepared;
+        internal bool IsScopedBoatBackedOff(VesselRecord vessel, long nowMs) =>
+            HasFailedScopedBoat(vessel) && nowMs < ScopedBoatFailures[vessel.BoatIndex].RetryAtMs;
         public uint LastWalletDeltaSeq;
         internal uint LastQueuedWalletSeq;
         internal struct PendingWalletDelta

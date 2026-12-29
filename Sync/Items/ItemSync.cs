@@ -2329,7 +2329,7 @@ namespace SailwindCoop.Sync
             if (item.held != null) return false;
             if (_byItem.TryGetValue(item, out var e) && (e.HolderNetId != 0 || e.InventorySlot >= 0)) return false;
             if (InPersonalInventory(item) || CrateIdOf(item) != 0 || CargoPortOf(item) >= 0) return false;
-            if (ItemComponents.InStove(item) || IsHanging(item) || HooksHangMoreCompat.IsAttached(item) ||
+            if (ItemComponents.InStove(item) || IsHanging(item) || HooksHangMoreCompat.VerifiedHook(item) != null ||
                 HangingHammocksCompat.IsHung(item)) return false;
             var irb = item.itemRigidbodyC;
             if (irb.attached || irb.inStove || irb.GetCurrentBox() != null || irb.GetCurrentInventorySlot() != null)

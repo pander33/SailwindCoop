@@ -14,6 +14,7 @@ namespace SailwindCoop.Sync
     public sealed partial class VesselHandoverClient
     {
         private const float MaxItemsWaitSec = 3.0f;
+        private const int MaxWaitReports = 4;
 
         private sealed class PendingTakeover
         {
@@ -22,7 +23,9 @@ namespace SailwindCoop.Sync
             public uint BubbleId;
             public uint Generation;
             public float WaitElapsed, RetryAt;
-            public bool Reported, CommitSent;
+            public bool CommitSent;
+            public int WaitReports;
+            public string ReportedWait;
             public Transform ReconciledBoat;
             public ItemSync.HandoverDeckEvidence ReconciledDeck;
             public Rigidbody StagedScopedBody;
@@ -376,7 +379,7 @@ namespace SailwindCoop.Sync
                 return;
             }
             if (Time.unscaledTime < item.RetryAt) return;
-            item.RetryAt = Time.unscaledTime + (item.Reported ? 1f : 0.25f);
+            item.RetryAt = Time.unscaledTime + (item.WaitReports != 0 ? 1f : 0.25f);
 
             bool preservePierPreview = item.ScopedOffer.HasValue && item.Paid == null &&
                 _continuingPierPreviewBoats.Contains(boatIndex) && ShipyardSync.IsLocalPierPreview(boatIndex);
@@ -410,7 +413,8 @@ namespace SailwindCoop.Sync
                     if (_bubbles == null || !_bubbles.TryGetKnownVesselState(boatIndex, out var manifest) || manifest == null)
                         wait = "reconcile missing manifest";
                     else if (manifest.Generation != item.Generation) wait = "reconcile manifest generation";
-                    else if (items.ReconcileHandoverDeck(boatIndex, boat, manifest.DeckItems, out item.ReconciledDeck, out var reason))
+                    else if (items.ReconcileHandoverDeck(boatIndex, boat, manifest.DeckItems, item.Snapshot.LiveItems,
+                        out item.ReconciledDeck, out var reason))
                         item.ReconciledBoat = boat;
                     else wait = "reconcile " + reason;
                 }
@@ -491,8 +495,10 @@ namespace SailwindCoop.Sync
 
         private static void ReportWait(PendingTakeover item, string reason)
         {
-            if (item.Reported || item.WaitElapsed < MaxItemsWaitSec) return;
-            item.Reported = true;
+            // A later gate can block after the first one clears. Name each new blocker, but never flood the log.
+            if (item.WaitElapsed < MaxItemsWaitSec || item.WaitReports >= MaxWaitReports || item.ReportedWait == reason) return;
+            item.WaitReports++;
+            item.ReportedWait = reason;
             Plugin.Logger?.LogWarning("[Handover] Still waiting for authoritative hull and deck of boat #" +
                 item.Snapshot.BoatIndex + " (" + reason + "); item simulation remains frozen.");
         }

@@ -1,5 +1,7 @@
 using System;
 using System.Linq;
+using System.Reflection;
+using System.Reflection.Emit;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 using SailwindCoop.Sync;
@@ -7,6 +9,23 @@ using SailwindCoop.Sync;
 internal static class HandoffProductionTests
 {
     private static bool Calls(MethodDefinition m, string name) => m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == name);
+
+    internal static System.Collections.IDictionary HangEntries { get; private set; }
+
+    // HooksHangMore's holder, without the mod: a Unity behaviour with one public AttachedItem property.
+    private static Type EmitHolder(Type behaviour, Type pickupable)
+    {
+        var type = AppDomain.CurrentDomain.DefineDynamicAssembly(new AssemblyName("FakeHooksHangMore"), AssemblyBuilderAccess.Run)
+            .DefineDynamicModule("main").DefineType("Holder", System.Reflection.TypeAttributes.Public, behaviour);
+        var occupant = type.DefineField("Occupant", pickupable, System.Reflection.FieldAttributes.Public);
+        var getter = type.DefineMethod("get_AttachedItem", System.Reflection.MethodAttributes.Public, pickupable, Type.EmptyTypes);
+        var il = getter.GetILGenerator();
+        il.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+        il.Emit(System.Reflection.Emit.OpCodes.Ldfld, occupant);
+        il.Emit(System.Reflection.Emit.OpCodes.Ret);
+        type.DefineProperty("AttachedItem", System.Reflection.PropertyAttributes.None, pickupable, null).SetGetMethod(getter);
+        return type.CreateType();
+    }
 
     internal static void Run(Action<string, Action> test, Action<bool, string> assert, string gamePath)
     {
@@ -83,12 +102,154 @@ internal static class HandoffProductionTests
                 Calls(Find("MatchesCookSlot"), "GetCurrentCookTrigger") &&
                 Calls(Find("MatchesDeckSupport"), "MatchesDeckReplica"),
                 "inStove alone must never validate a lamp, stove slot or mod holder");
-            assert(Calls(dynamicGate, "IsHanging") && Calls(dynamicGate, "IsAttached") &&
+            assert(Calls(dynamicGate, "IsHanging") && Calls(dynamicGate, "VerifiedHook") && !Calls(dynamicGate, "IsAttached") &&
                 Calls(dynamicGate, "IsHung") && Calls(dynamicGate, "InStove") &&
                 Calls(Find("CanApplyDeckPose"), "CanEnterPendingDynamic") &&
                 Calls(Find("ReleaseHandoverDeckItems"), "ShouldSkipPromotionPhysics"),
                 "an attached item can enter loose capture, pose or velocity playback");
         });
+        test("stove fuel changed in this session is proven by its authored state, not by the join-time ledger", () =>
+            Program.WithRuntimeAssembly(asm =>
+            {
+                const BindingFlags Any = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                const ushort Boat = 10060;
+                const uint Log = 7, Stove = 8;
+                Type T(string name) => asm.GetType("SailwindCoop." + name, true);
+                object New(Type type, params object[] fields)
+                {
+                    var o = Activator.CreateInstance(type, true);
+                    for (int i = 0; i < fields.Length; i += 2)
+                    {
+                        var field = type.GetField((string)fields[i], Any);
+                        field.SetValue(o, field.FieldType.IsEnum ? Enum.ToObject(field.FieldType, fields[i + 1]) : fields[i + 1]);
+                    }
+                    return o;
+                }
+                var details = T("Net.ItemDetails");
+                object State(uint id, uint revision, object info, int frame = 1, ushort boat = Boat) => New(T("Net.ItemStateMsg"),
+                    "InstanceId", (int)id, "PrefabIndex", 43, "Revision", revision, "Sold", true, "InventorySlot", -1,
+                    "CargoPort", -1, "Frame", frame, "BoatIndex", boat, "Details", info);
+                object Burning(int stove) => New(details, "HasFuel", true, "FuelInserted", true, "FuelStoveId", stove);
+                object loose = New(details, "HasFuel", true), stoveInfo = New(details, "HasStove", true);
+                object Row(uint id, uint revision) => New(T("Net.ItemManifestDto"), "ItemId", id, "PrefabIndex", 43, "ItemRevision", revision);
+                var items = T("Sync.ItemSync");
+                assert(Convert.ToInt32(Enum.Parse(T("Net.CoordFrame"), "Boat")) == 1, "fixture frame changed");
+                string Read(object applied, object authored, object row, int stove) =>
+                    items.GetMethod("ReadDeckEvidence", Any).Invoke(null, new[] { applied, authored, Boat, row, stove }).ToString();
+
+                object log = Row(Log, 4), stoveRow = Row(Stove, 6);
+                assert(Read(null, State(Log, 4, Burning((int)Stove)), log, (int)Stove) == "Confirmed",
+                    "a log inserted by the leader itself has no applied state and blocked every later handover");
+                assert(Read(State(Log, 2, loose), State(Log, 4, Burning((int)Stove)), log, (int)Stove) == "Confirmed",
+                    "a state received before the leader's own insertion outranked the insertion");
+                assert(Read(null, State(Stove, 6, stoveInfo, frame: 0, boat: 0), stoveRow, 0) == "Confirmed",
+                    "a stove moved by the leader was not recognized from its semantic sample");
+                assert(Read(State(Log, 4, Burning((int)Stove)), null, log, (int)Stove) == "Confirmed", "received binding lost");
+                assert(Read(State(Log, 4, loose), State(Log, 4, Burning((int)Stove)), log, (int)Stove) == "Conflict" &&
+                    Read(State(Log, 4, Burning(99)), null, log, (int)Stove) == "Conflict" &&
+                    Read(State(Log, 4, Burning((int)Stove), boat: 10061), null, log, (int)Stove) == "Conflict",
+                    "an authoritative state of the saved revision must still disprove another binding");
+                assert(Read(null, null, log, (int)Stove) == "Unknown" &&
+                    Read(null, State(Log, 3, Burning((int)Stove)), log, (int)Stove) == "Unknown" &&
+                    Read(null, State(Log, 4, Burning(99)), log, (int)Stove) == "Unknown" &&
+                    Read(null, State(Log, 4, loose), log, (int)Stove) == "Unknown",
+                    "an old or different authored state must fall back to the socket check, not confirm the binding");
+
+                var ledgerType = T("Sync.ClientItemLedger");
+                object ledger = Activator.CreateInstance(ledgerType);
+                void Accept(uint id, uint revision, ushort boat, uint parent) => assert((bool)ledgerType.GetMethod("TryAcceptSnapshot")
+                    .Invoke(ledger, new object[] { id, revision, boat, parent, true, false }), "ledger fixture refused");
+                bool Contradicts(object row) => (bool)items.GetMethod("LedgerContradictsDeck", Any).Invoke(null, new[] { ledger, Boat, row });
+                assert(!Contradicts(log), "an item the ledger never saw blocked the handover");
+                Accept(Log, 1, 0, 0);
+                assert(!Contradicts(log), "the join-time ledger row blocked a newer saved placement");
+                Accept(Log, 4, Boat, 0);
+                assert(!Contradicts(log), "a matching ledger row was refused");
+                Accept(Log, 4, 10061, 0);
+                assert(Contradicts(log), "current ledger placement on another boat was ignored");
+                Accept(Log, 4, Boat, 5);
+                assert(Contradicts(log), "current ledger container was ignored");
+                Accept(Stove, 2, Boat, 0);
+                ledgerType.GetMethod("MarkTombstone").Invoke(ledger, new object[] { Stove, 2u });
+                assert(Contradicts(stoveRow), "a removed stove was accepted");
+            }));
+        test("handover restores a passing log and an unjointed lamp before it checks the deck", () =>
+        {
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var items = plugin.MainModule.Types.Single(t => t.Name == "ItemSync");
+            MethodDefinition Find(string name) => items.Methods.Single(m => m.Name == name);
+            int Index(MethodDefinition m, string name) => m.Body.Instructions.ToList().FindIndex(i =>
+                i.Operand is MethodReference call && call.Name == name);
+            var reconcile = Find("ReconcileHandoverDeck");
+            var eject = Find("EjectMisplacedFuel");
+            var rehang = Find("RehangDeckLamps");
+            int restore = Index(reconcile, "ReconcileColdWakeupDeckItems");
+            foreach (string early in new[] { "PurgeStaleHolders", "TryMatchDeckFuel", "EjectMisplacedFuel", "ClearUnbackedNativeLampClaim" })
+                assert(Index(reconcile, early) >= 0 && Index(reconcile, early) < restore, early + " must run before the saved poses are restored");
+            assert(Index(reconcile, "RehangDeckLamps") > restore && Calls(rehang, "TryReplayVanillaLampSocket") &&
+                items.NestedTypes.SelectMany(n => n.Methods).Any(m => m.Name.Contains("<RehangDeckLamps>") && Calls(m, "RepeatsStationaryDeckRow")) && Calls(Find("FindSavedLampHook"), "MatchesDeckSupport"),
+                "a lamp may only return to a verified hook at its saved position");
+            assert(Index(eject, "MatchesFuelSocket") >= 0 && Index(eject, "MatchesFuelSocket") < Index(eject, "Apply") &&
+                eject.Body.Instructions.Any(i => Equals(i.Operand, "enteredTrigger")) &&
+                Calls(Find("HandoverDeckReady"), "EjectMisplacedFuel") && Calls(Find("HandoverDeckReady"), "PurgeStaleHolders"),
+                "a log could be ejected from its saved socket, or slip back into the stove");
+        });
+        test("HooksHangMore entries of destroyed or reused hooks release their items before a handover", () =>
+            Program.WithRuntimeAssembly(asm =>
+            {
+                const BindingFlags Any = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                var compat = asm.GetType("SailwindCoop.Sync.HooksHangMoreCompat", true);
+                var purge = compat.GetMethod("PurgeStaleHolders", Any);
+                var shipItem = asm.GetType("SailwindCoop.Sync.ItemSync", true).GetMethod("CanEnterPendingDynamic", Any).GetParameters()[0].ParameterType;
+                var proxyField = shipItem.GetField("itemRigidbodyC", Any);
+                var pickupable = compat.GetMethod("IsAttached", Any).GetParameters()[0].ParameterType;
+                var behaviour = pickupable;
+                while (behaviour.Name != "MonoBehaviour") behaviour = behaviour.BaseType;
+                var unityObject = behaviour;
+                while (unityObject.BaseType != typeof(object)) unityObject = unityObject.BaseType;
+                var native = unityObject.GetField("m_CachedPtr", Any);
+                // An uninitialized Unity object compares equal to null exactly like a destroyed one.
+                object Fake(Type type, bool alive = true)
+                {
+                    var o = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(type);
+                    if (alive) native.SetValue(o, new IntPtr(1));
+                    return o;
+                }
+                var holderType = EmitHolder(behaviour, pickupable);
+                object Item(out object proxy)
+                {
+                    var item = Fake(shipItem);
+                    proxyField.SetValue(item, proxy = Fake(proxyField.FieldType));
+                    proxyField.FieldType.GetField("attached", Any).SetValue(proxy, true);
+                    return item;
+                }
+                bool Attached(object proxy) => (bool)proxyField.FieldType.GetField("attached", Any).GetValue(proxy);
+                object Holder(object occupant, bool alive = true)
+                {
+                    var holder = Fake(holderType, alive);
+                    holderType.GetField("Occupant").SetValue(holder, occupant);
+                    return holder;
+                }
+                var logger = asm.GetType("SailwindCoop.Plugin", true).GetProperty("Logger", Any | BindingFlags.DeclaredOnly);
+                logger.SetValue(null, Activator.CreateInstance(logger.PropertyType, new BepInEx.Logging.ManualLogSource("handover test"), true));
+                var entries = (System.Collections.IDictionary)Activator.CreateInstance(
+                    typeof(System.Collections.Generic.Dictionary<,>).MakeGenericType(pickupable, holderType));
+                HangEntries = entries;
+                compat.GetField("_attachedItems", Any).SetValue(null, typeof(HandoffProductionTests).GetProperty(nameof(HangEntries), Any));
+                compat.GetField("_attachedItem", Any).SetValue(null, holderType.GetProperty("AttachedItem"));
+                compat.GetField("_syncEnabled", Any).SetValue(null, true);
+
+                var hung = Item(out var hungProxy); entries.Add(hung, Holder(hung));
+                var orphan = Item(out var orphanProxy); entries.Add(orphan, Holder(orphan, alive: false));
+                var replaced = Item(out var replacedProxy); entries.Add(replaced, Holder(hung));
+                var nailed = Item(out var nailedProxy); entries.Add(nailed, Holder(nailed, alive: false));
+                shipItem.GetField("nailed", Any).SetValue(nailed, true);
+                purge.Invoke(null, null);
+                assert(entries.Count == 1 && entries.Contains(hung) && Attached(hungProxy), "a real hook lost its item");
+                assert(!Attached(orphanProxy) && !Attached(replacedProxy),
+                    "an item stays frozen in the air, and blocks the handover, after its hook is gone");
+                assert(Attached(nailedProxy), "purging a hook entry loosened a nailed item");
+            }));
         test("cold stove fuel requires matching bootstrap roots and a frozen native child before and after reconcile", () =>
         {
             var ledger = new ClientItemLedger();
@@ -110,15 +271,15 @@ internal static class HandoffProductionTests
             MethodDefinition Find(string name) => items.Methods.Single(m => m.Name == name);
             var fuel = Find("TryMatchDeckFuel");
             assert(Calls(fuel, "TryGetBoundFuelStove") && Calls(fuel, "get_activeSelf") &&
-                Calls(fuel, "MatchesAppliedDeckState") && Calls(fuel, "MatchesFuelSocket") &&
-                Calls(fuel, "ColdDeckBaseline") && Calls(fuel, "MatchesDeckSupport") &&
+                Calls(fuel, "ReadDeckEvidence") && Calls(fuel, "MatchesFuelSocket") && Calls(fuel, "MatchesDeckReplica") &&
+                Calls(fuel, "LedgerContradictsDeck") && Calls(fuel, "MatchesDeckSupport") &&
                 Calls(Find("ReconcileHandoverDeck"), "TryMatchDeckFuel") &&
                 Calls(Find("HandoverDeckReady"), "TryMatchDeckFuel") &&
                 Calls(Find("HandoverDeckReady"), "MatchesCapturedFuel") &&
                 Calls(Find("MatchesCapturedFuel"), "TryMatchDeckFuel"),
                 "cold or late insertion bypasses binding proof, or a stale proof survives takeover");
         });
-        test("handover warning identifies the blocked item and reports once after grace", () =>
+        test("handover warning names the blocked item once, then each new blocker up to a cap", () =>
             Program.WithRuntimeAssembly(assembly =>
             {
                 const System.Reflection.BindingFlags Hidden = System.Reflection.BindingFlags.NonPublic;
@@ -131,16 +292,21 @@ internal static class HandoffProductionTests
                 assert(!(bool)blocked.Invoke(null, failure) && (string)failure[0] == "item #1243940405 lamp joint",
                     "lost deck blocker id or reason");
                 var item = Activator.CreateInstance(pending, true);
-                var reported = pending.GetField("Reported");
-                object[] args = { item, "deck-ready " + failure[0] };
-                report.Invoke(null, args);
-                assert(!(bool)reported.GetValue(item), "reported during grace");
-                pending.GetField("WaitElapsed").SetValue(item, 3f);
                 var snapshot = pending.GetField("Snapshot");
                 snapshot.SetValue(item, Activator.CreateInstance(snapshot.FieldType));
-                report.Invoke(null, args);
-                assert((bool)reported.GetValue(item), "did not mark the takeover as reported");
-                report.Invoke(null, args);
+                int Reports(string reason)
+                {
+                    report.Invoke(null, new[] { item, reason });
+                    return (int)pending.GetField("WaitReports").GetValue(item);
+                }
+                assert(Reports("hull missing") == 0, "reported during grace");
+                pending.GetField("WaitElapsed").SetValue(item, 3f);
+                assert(Reports("hull missing") == 1 && Reports("hull missing") == 1, "the same blocker must be reported once");
+                assert(Reports("deck-ready " + failure[0]) == 2 &&
+                    (string)pending.GetField("ReportedWait").GetValue(item) == "deck-ready item #1243940405 lamp joint",
+                    "the deck item that blocks after the hull was ready stays unnamed");
+                for (int i = 0; i < 20; i++) Reports("reason " + i % 2);
+                assert(Reports("another reason") == 4, "alternating blockers flood the log");
             }));
         test("Bubble producer negotiation gates live adapter suppression and guest loot", () =>
         {
