@@ -31,13 +31,31 @@ internal static partial class Program
             foreach (var c in clients)
                 c.Send(new SleepPresenceMsg { Flags = f, MaxSupportedSeaRate = 16, SustainableSeaRate = 16, ProximityCapRate = 16 });
         }
-        bool Holding(TestUdpClient c) => c.ReceivedWorldClocks.LastOrDefault() is WorldClockStateMsg w &&
-                                         w.WarpActive && w.TimeScale == 1f && w.WarpMode == SleepWarpMode.None;
+        var peers = clients.Select(c => host.Sessions.ById.Values.Single(p => p.NetId == c.AssignedNetId)).ToArray();
+        void ConfirmUnrestedPresence()
+        {
+            // The clients and UDP transport use wall time, but the hold below advances the server's
+            // logic clock artificially. At the higher test rate a queued heartbeat can otherwise
+            // exceed the 12s server TTL before a single ordinary network update has run.
+            var stamps = peers.Select(p => p.LastSleepPresenceMs).ToArray();
+            while (host.CurrentLogicMsExternal() <= stamps.Max()) Thread.Sleep(1);
+            Report(sea);
+            PumpUntilAll(() => peers.Select((p, i) => p.Stage == PeerJoinStage.Playing &&
+                p.SleepPresenceFlags == sea && p.LastSleepPresenceMs > stamps[i]).All(fresh => fresh),
+                5000, host, clients);
+        }
+        bool IsHold(WorldClockStateMsg w) => w != null && w.WarpActive && w.TimeScale == 1f &&
+            w.WarpMode == SleepWarpMode.None && w.SleepingCount == 2 && w.EligibleCount == 2;
+        bool Holding(TestUdpClient c) => IsHold(c.ReceivedWorldClocks.LastOrDefault());
         int WakeNotices(TestUdpClient c) => c.ReceivedAll.OfType<GameplayNoticeMsg>().Count(n => n.Kind == GameplayNoticeKind.SleepEnded);
-        Report(sea);
+        ConfirmUnrestedPresence();
         PumpUntilAll(() => clients.All(c => c.ReceivedWorldClocks.LastOrDefault()?.WarpActive == true), 5000, host, clients);
         float start = host.Database.TimeOfDay;
-        PumpAllClients(host, clients, 160);
+        for (int i = 0; i < 4; i++)
+        {
+            PumpAllClients(host, clients, 40);
+            ConfirmUnrestedPresence();
+        }
         Assert((host.Database.TimeOfDay - start + 24f) % 24f > 0.2f, "crew has slept long enough before the transfer");
 
         // A live receiver may take arbitrarily long to finish loading its hull or canonical deck.
@@ -51,18 +69,31 @@ internal static partial class Program
             source.AssignedNetId, target.AssignedNetId, host.CurrentLogicMsExternal()).HandoverId;
         PumpUntilAll(() => clients.All(Holding), 5000, host, clients);
         long zero = host.CurrentLogicMsExternal();
+        var holdStart = clients.Select(c => c.ReceivedWorldClocks.Count - 1).ToArray();
         for (int i = 1; i <= 240; i++)
         {
-            if (i % 2 == 0) Report(sea);
+            // Synchronize the actual receipt before advancing another two logical seconds.
+            // A delayed client is deliberately *not* acknowledged on the vessel handover lane.
+            if ((i - 1) % 4 == 0) ConfirmUnrestedPresence();
             foreach (var c in clients) c.Net.PollEvents();
             Thread.Sleep(2);
             host.Tick(zero + i * 500L);
             foreach (var c in clients) c.Net.PollEvents();
             Thread.Sleep(2);
         }
-        Assert(host.Handovers.TryGetActive(ship.BoatIndex, out var pending) && id != pending.HandoverId &&
-               clients.All(Holding) && clients.All(c => WakeNotices(c) == 0) && events.Count == 0,
-            "120 seconds of transfer retries must neither speed physics up nor wake an unrested crew prematurely");
+        ConfirmUnrestedPresence();
+        host.Tick(host.CurrentLogicMsExternal() + 1000L);
+        PumpUntilAll(() => clients.All(c => c.ReceivedWorldClocks.Last().ServerLogicClockMs >= zero + 120000L),
+            5000, host, clients);
+        bool hasPending = host.Handovers.TryGetActive(ship.BoatIndex, out var pending);
+        Assert(hasPending && id != pending.HandoverId &&
+               clients.Select((c, i) => c.ReceivedWorldClocks.Skip(holdStart[i]).All(IsHold)).All(held => held) &&
+               clients.All(c => WakeNotices(c) == 0) && events.Count == 0,
+            $"120 seconds of transfer retries must neither speed physics up nor wake an unrested crew prematurely; " +
+            $"pending={hasPending}, initial={id}, current={pending?.HandoverId}, events={events.Count}; " +
+            string.Join("; ", clients.Select((c, i) => $"peer={c.AssignedNetId}, " +
+                $"presenceAge={host.CurrentLogicMsExternal() - peers[i].LastSleepPresenceMs}, " +
+                $"holding={Holding(c)}, notices={WakeNotices(c)}")));
 
         Report((byte)(sea | SleepPresenceMsg.Rested));
         PumpUntilAll(() => clients.All(c => WakeNotices(c) == 1) && events.Count == 1, 5000, host, clients);
