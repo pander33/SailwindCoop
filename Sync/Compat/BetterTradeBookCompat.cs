@@ -11,6 +11,7 @@ namespace SailwindCoop.Sync
         internal static bool Ready { get => _adapterReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _adapterReady = value; }
         private static bool _adapterReady;
         internal static bool Present => Chainloader.PluginInfos.ContainsKey(Guid);
+        internal static AuthoritativeModTradeBook Book { get; private set; }
 
         internal static void Install(Harmony harmony)
         {
@@ -21,6 +22,15 @@ namespace SailwindCoop.Sync
                 "Execute", new[] { typeof(EconomyUI), action, typeof(int) });
             var cycle = AccessTools.DeclaredMethod(typeof(IslandMarket), "EconCycle", Type.EmptyTypes);
             if (trade?.ReturnType != typeof(void) || cycle == null) throw new MissingMethodException("BetterTradeBook trade hooks");
+            var bulkUi = assembly.GetType("BetterTradeBook.BulkTradeUI", false);
+            var bulk = assembly.GetType("BetterTradeBook.BulkTrade", false);
+            var labels = bulkUi == null ? null : AccessTools.DeclaredMethod(bulkUi, "Apply", new[] { typeof(EconomyUIButton), action, typeof(int) });
+            var selector = AuthoritativeModTradeBook.Bind(bulk, bulkUi);
+            if (selector != null && labels?.ReturnType == typeof(void))
+            {
+                harmony.Patch(labels, prefix: Hook(nameof(BeforeOfferLabel)));
+                Book = selector;
+            }
             CargoTradeCapture.Install(harmony);
             harmony.Patch(trade, prefix: Hook(nameof(Begin)), finalizer: Hook(nameof(End)));
             harmony.Patch(cycle, prefix: Hook(nameof(BeforeMarketCycle)));
@@ -29,6 +39,25 @@ namespace SailwindCoop.Sync
         }
 
         private static HarmonyMethod Hook(string name) => new HarmonyMethod(typeof(BetterTradeBookCompat), name);
+        // The native label rejects against local cash/stock. It must not disable
+        // asking the server for its actual price or display that local price as final.
+        private static bool BeforeOfferLabel(EconomyUI ___ui, EconomyUIButton __0, object __1, int __2)
+        {
+            if (!Ready || !AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo) return true;
+            if (__0 == null || ___ui == null) return false;
+            try
+            {
+                bool buy = string.Equals(__1?.ToString(), "Buy", StringComparison.Ordinal);
+                bool allowed = SessionGateway.IsDedicatedPlaying && CoopBehaviour.Instance?.Dedicated?.SupportsAuthoritativeCargoTrade == true &&
+                    !EconomyOverhaulCompat.Present && AuthoritativeModTradeBook.CanQuoteWarehouse(Book.IsCartSelected(___ui), __2);
+                __0.unclickable = !allowed;
+                __0.SetButtonText((buy ? "Buy " : "Sell ") + __2 + (allowed ? " (quote)" : " (unavailable)"));
+                __0.description = allowed ? "Request the server price for this order." : "Select the local warehouse for server trading.";
+            }
+            catch (Exception ex) { __0.unclickable = true; PatchGuard.Fail(CargoTradeCapture.Report, ex); }
+            return false;
+        }
+
         private static bool BeforeMarketCycle()
         {
             try { return !Ready || MarketSync.Instance?.MirrorsVanilla != true; }
@@ -46,12 +75,15 @@ namespace SailwindCoop.Sync
             __state = default;
             try
             {
-                if (!Ready || InteractionContext.Suppressed) return true;
                 if (AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo)
                 {
-                    AuthoritativeCargoTradePatches.Notify("Bulk trading is not supported on this server. Use the vanilla trade book.");
+                    if (__args?.Length == 3 && __args[0] is EconomyUI ui && __args[2] is int count &&
+                        (__args[1]?.ToString() == "Buy" || __args[1]?.ToString() == "Sell"))
+                        AuthoritativeCargoTradePatches.SelectModBook(ui, __args[1].ToString() == "Buy", count);
+                    else AuthoritativeCargoTradePatches.Notify("This bulk order is not available.");
                     return false;
                 }
+                if (!Ready || InteractionContext.Suppressed) return true;
                 if (SessionGateway.IsDedicatedPlaying) ItemOwnership.Refresh();
                 if (ItemSync.Instance?.IsClientSession != true)
                 {
@@ -72,7 +104,11 @@ namespace SailwindCoop.Sync
                 }
                 __state.Capture = CargoTradeCapture.Begin(string.Equals(__args[1]?.ToString(), "Buy", StringComparison.Ordinal), true);
             }
-            catch (Exception error) { PatchGuard.Fail(CargoTradeCapture.Report, error); }
+            catch (Exception error)
+            {
+                PatchGuard.Fail(CargoTradeCapture.Report, error);
+                return !AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo;
+            }
             return true;
         }
 

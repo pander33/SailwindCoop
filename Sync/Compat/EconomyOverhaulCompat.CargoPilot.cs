@@ -16,7 +16,8 @@ namespace SailwindCoop.Sync
         private static bool _pilotBookReady;
         private static System.Reflection.FieldInfo _pilotAmounts, _pilotMaterials, _pilotNotice;
         private static System.Reflection.FieldInfo[] _pilotLocalReports;
-        private static System.Reflection.MethodInfo _pilotCurrency, _pilotOffice, _pilotCart, _pilotQuantity;
+        private static System.Reflection.MethodInfo _pilotCurrency, _pilotOffice, _pilotQuantity;
+        internal static AuthoritativeModTradeBook Book { get; private set; }
 
         internal static void InstallCargoPilotBook(Harmony harmony, bool checkoutReady)
         {
@@ -28,11 +29,11 @@ namespace SailwindCoop.Sync
                 "textProfitPercent", "textDaysAgo" }, name => AccessTools.DeclaredField(typeof(EconomyUI), name));
             _pilotCurrency = AccessTools.DeclaredMethod(T("Fx"), "Currency", new[] { typeof(IslandMarket) });
             _pilotOffice = FindPilotOffice();
-            _pilotCart = FindPilotCart();
+            Book = AuthoritativeModTradeBook.Bind(T("BulkTrade"), T("BulkTradeUI"));
             _pilotQuantity = AccessTools.DeclaredMethod(T("BulkTrade"), "HeldQuantity", Type.EmptyTypes);
             _pilotBookReady = _pilotAmounts != null && _pilotMaterials != null && _pilotNotice != null &&
                 Array.TrueForAll(_pilotLocalReports, f => f != null) && _pilotCurrency != null &&
-                _pilotOffice != null && _pilotCart != null && _pilotQuantity != null &&
+                _pilotOffice != null && Book != null && _pilotQuantity != null &&
                 Patch(harmony, "BulkTradeUI", "RefreshLabels", postfix: nameof(PilotBookLabels));
         }
 
@@ -150,9 +151,6 @@ namespace SailwindCoop.Sync
         private static System.Reflection.MethodInfo FindPilotOffice() =>
             AccessTools.DeclaredMethod(T("OfficeBook"), "Active", new[] { typeof(EconomyUI) });
 
-        private static System.Reflection.MethodInfo FindPilotCart() =>
-            AccessTools.DeclaredMethod(T("CartDelivery"), "Hired", new[] { typeof(IslandMarket), typeof(string).MakeByRefType() });
-
         private static string PilotSelectionError(EconomyUI ui, int quantity = 0)
         {
             if (quantity <= 0) quantity = PilotQuantity();
@@ -160,8 +158,8 @@ namespace SailwindCoop.Sync
                 return "This market does not allow that order size.";
             var market = AuthoritativeCargoTradePatches.ReadSelectedMarket(ui);
             if (market == null || !(_pilotOffice.Invoke(null, new object[] { ui }) is int office) || office != 0 ||
-                (_pilotCart.Invoke(null, new object[] { market, null }) is CargoCarrier carrier && carrier != null))
-                return "This market supports the local warehouse only, without an office or hired cart.";
+                Book == null || Book.IsCartSelected(ui))
+                return "This market supports the local warehouse only, without an office or cart delivery.";
             // EO can override a port's settlement currency independently of its
             // vanilla region. Never silently settle that trade in vanilla coins.
             if (!(_pilotCurrency.Invoke(null, new object[] { market }) is int native) ||
@@ -175,7 +173,7 @@ namespace SailwindCoop.Sync
         {
             request = null;
             displayedPrice = 0;
-            error = "The pilot supports one ordinary cargo at the local trade office, without cart or loan.";
+            error = "Select the local warehouse and an order size supported by the server.";
             if (ui == null || !ui.uiActive) return false;
             try
             {

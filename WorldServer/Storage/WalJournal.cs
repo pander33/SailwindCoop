@@ -317,6 +317,9 @@ namespace SailwindCoop.WorldServer
         // must still elect a physical downgrade fence before any durable frame is written.
         internal static DurableWorldFeatures RequiredFeatureFor(WalRecord record)
         {
+            if (record?.OpKind == (ushort)WalOpKind.CargoCheckout && record.Facts != null && record.Facts.Length >= 2 &&
+                record.Facts[0] == EconomyEngine.CargoCheckoutWalTag && record.Facts[1] == EconomyEngine.CreditBatchFactsVersion)
+                return DurableWorldFeatures.CargoBatchCreditV1;
             if (record != null && record.OpKind == (ushort)WalOpKind.CrewMutation && record.Facts != null && record.Facts.Length >= 2 && record.Facts[0] == 11 &&
                 ((record.Facts[1] >= 60 && record.Facts[1] <= 62) || record.Facts[1] == 65 || record.Facts[1] == 66))
             {

@@ -1,8 +1,10 @@
 # Economy Overhaul 1.2.4: Dedicated cargo pilot
 
-Experimental, disabled by default. This is a fixed price-grid adapter for operator-verified ports and goods. Each transaction is for one ordinary cargo at a native warehouse in the port's local currency. It does not cover trade offices or carts. It is not a port of Economy Overhaul and does not simulate its economy. No third-party code, DLL, catalog or assets are shipped. Do not enable it as a replacement for the existing compatibility adapter on a production world.
+Experimental, disabled by default. This is a fixed price-grid adapter for operator-verified ports and goods. The original PriceGridV1 profile settles one ordinary cargo at a native warehouse in the port's local currency. The qualified NativeQuotesV2 profile can settle a same-good warehouse order of up to 20 units. It does not cover trade offices or carts. It is not a port of Economy Overhaul and does not simulate its economy. No third-party code, DLL, catalog or assets are shipped. Do not enable it as a replacement for the existing compatibility adapter on a production world.
 
 The older compatibility path remains available with `AuthoritativeCargoTrade=false`. Ordinary vanilla authoritative cargo uses the previous catalog when no `Provider` field is present. The pilot additionally requires an operator-supplied catalog, a fresh disposable world, exact reference game version, Economy Overhaul 1.2.4, and matching client DLL and settings SHA-256 digests.
+
+**Trade-book input.** In an isolated provider world, BetterTradeBook 1.0.1 uses the plain server catalog and Economy Overhaul uses its own pinned price provider; their local wallet/stock edits do not run on this route. Buy/Sell use the hovered button's own quantity (the mod's Alt/Ctrl/Shift shortcuts), then a second press confirms the exact server quote. Hiring a cart without selecting cart delivery does not switch the purchase away from the warehouse. Cart contents are never substituted for loose warehouse stock. The legacy native path and standard Open World startup are unchanged; the latter does not activate the pilot by setting the old server flags.
 
 ## Legacy shared Economy Overhaul (outside the pilot)
 

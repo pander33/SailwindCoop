@@ -7,11 +7,11 @@ using UnityEngine;
 
 internal static partial class Program
 {
-    private static void TestNativeCargoCredit(string temp, bool standalone = false)
+    private static void TestNativeCargoCredit(string temp, bool standalone = false, bool batch = false)
     {
         const string assembly = CargoPriceGridProvider.ReleasedEoDigest;
         const string settings = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
-        string world = Path.Combine(temp, standalone ? "native-payoff" : "native-cargo-credit");
+        string world = Path.Combine(temp, batch ? "native-batch-loan" : standalone ? "native-payoff" : "native-cargo-credit");
         Directory.CreateDirectory(world);
         string file = Path.Combine(world, CargoTradeCatalog.FileName);
         // Synthetic exact-format EO 1.2.4 terms. Near a rounding boundary the
@@ -32,6 +32,7 @@ internal static partial class Program
             ""PriceSteps"":[{""Stock"":2,""Buy"":6000,""Sell"":7000},{""Stock"":3,""Buy"":6000,""Sell"":7000},
             {""Stock"":4,""Buy"":6000,""Sell"":7000},{""Stock"":5,""Buy"":6000,""Sell"":7000},
             {""Stock"":6,""Buy"":6000,""Sell"":7000}]}]}]}";
+        if (batch) json = json.Replace(@"""Buy"":6000", @"""Buy"":2600");
         foreach (string invalid in new[]
         {
             json.Replace(@"""CreditUnits"":10000", @"""CreditUnits"":10001"),
@@ -53,6 +54,7 @@ internal static partial class Program
         var port = catalog.Ports[0];
         var cfg = new ServerConfig { WorldId = "native-cargo-credit", Port = 0, ShareMods = false,
             AuthoritativeCargoTrade = true, UseRealStarterWorld = false, PinFirstClientMods = true };
+        if (batch) cfg.DurableCommandWorld = true;
         var first = IdentityCrypto.GenerateIdentity();
         var second = IdentityCrypto.GenerateIdentity();
         var tx = new ModApiSmokeTransport();
@@ -107,6 +109,90 @@ internal static partial class Program
             server.Tick(server.ClockMs + 500L);
             Wallet(server, first)[0] = Wallet(server, second)[0] = 10000;
             var actor = server.Database.Players[first.PlayerId];
+            if (batch)
+            {
+                actor.Reputation[0] = 300;
+                server.Database.Players[second.PlayerId].Reputation[0] = 300;
+                server.WriteEmbeddedCheckpoint();
+                string old = Environment.GetEnvironmentVariable("SAILWIND_BULK_CREDIT_BASELINE_DLL");
+                if (!string.IsNullOrEmpty(old))
+                {
+                    string control = Path.Combine(temp, "before-bulk-credit");
+                    foreach (string from in Directory.EnumerateFiles(world, "*", SearchOption.AllDirectories))
+                    {
+                        if (Path.GetFileName(from) == "world.lock") continue;
+                        string to = Path.Combine(control, Path.GetRelativePath(world, from));
+                        Directory.CreateDirectory(Path.GetDirectoryName(to)); File.Copy(from, to);
+                    }
+                    Assert(RunOldServer(old, out string baseline, "--inspect-world-json", control, "--no-pause") == 0,
+                        "the actual old binary can inspect the identical unpromoted provider: " + baseline);
+                }
+                var promoteCredit = server.Economy.FenceBulkCargoCredit;
+                server.Economy.FenceBulkCargoCredit = _ => throw new IOException("fixture cannot persist marker");
+                var beforeFunds = Wallet(server, first)[0];
+                var beforeOp = server.Database.LastOperationId;
+                var deniedOrder = Buy(true, 2);
+                SendModWireMsg(server,81,deniedOrder);
+                var unfenced = tx.Sent.Select(p => p.Msg).OfType<CargoTradeQuoteMsg>().Last();
+                SendModWireMsg(server,81,Confirm(server,unfenced));
+                Assert(tx.Sent.Select(p => p.Msg).OfType<CargoTradeReceiptMsg>().Last().Code == CargoTxCode.Busy &&
+                    server.Database.LastOperationId == beforeOp && Wallet(server, first)[0] == beforeFunds &&
+                    server.Economy.CargoCreditCollateral().Length == 0,
+                    "failed marker makes zero changes to wallet, stock, WAL or collateral");
+                server.Economy.FenceBulkCargoCredit = promoteCredit;
+                var batchOrder = Buy(true, 2);
+                var otherOrder = Buy(true, 2);
+                SendModWireMsg(server, 81, Buy(true, 3));
+                Assert(tx.Sent.Select(p => p.Msg).OfType<CargoTradeQuoteMsg>().Last().Code != CargoTxCode.Ok,
+                    "no partial loan when third unit has no remaining credit");
+                SendModWireMsg(server, 81, batchOrder);
+                var q = tx.Sent.Select(p => p.Msg).OfType<CargoTradeQuoteMsg>().Last();
+                Assert(q.Code == CargoTxCode.Ok && q.NetCost == 201, "two different native loan principals should be quoted as one order: " + q.Detail);
+                SendModWireMsg(server, 82, otherOrder);
+                var otherQ = tx.Sent.Select(p => p.Msg).OfType<CargoTradeQuoteMsg>().Last();
+                var batchCommit = Confirm(server,q);
+                tx.Sent.Clear();
+                SendModWireMsg(server, 81, batchCommit);
+                var saved = tx.Sent.Select(p => p.Msg).OfType<CargoTradeReceiptMsg>().Single();
+                Assert(saved.Code == CargoTxCode.Ok && saved.ChangedCredit && saved.GrantedIds.Distinct().Count() == 2 &&
+                    saved.GrantedIds.All(server.Economy.IsCargoCreditCollateral) && Wallet(server, first)[0] == 9799,
+                    "two separately identified collateral grants and precise aggregate debit");
+                SendModWireMsg(server, 82, Confirm(server,otherQ));
+                Assert(tx.Sent.Select(p => p.Msg).OfType<CargoTradeReceiptMsg>().Last().Code != CargoTxCode.Ok &&
+                    Wallet(server, second)[0] == 10000, "stale competing batch never debited");
+                tx.Sent.Clear();
+                SendModWireMsg(server, 81, batchCommit);
+                Assert(tx.Sent.Select(p => p.Msg).OfType<CargoTradeReceiptMsg>().Single().OperationId == saved.OperationId &&
+                    Wallet(server, first)[0] == 9799, "retry never issues either collateral again");
+                server.SimulateCrashDispose();
+                if (!string.IsNullOrEmpty(old))
+                {
+                    var before = M4FileSnapshot(world);
+                    Assert(RunOldServer(old, out string output, "--inspect-world-json", world, "--no-pause") != 0 &&
+                        ChangedFiles(world,before).Length == 0, "pre-batch server refuses promoted world without touching it: " + output);
+                    Console.WriteLine("Old reader CB1: ordinary provider accepted; promoted provider refused without writes. " + output.Trim());
+                }
+                server = new WorldServerHost(world, new ModApiSmokeTransport(), cfg);
+                var recoveredBatch = server.Economy.CommitCargo(catalog, first.PlayerId, port.Anchor, batchCommit, 4000, out bool applied, out _, out _);
+                Assert(!applied && recoveredBatch.OperationId == saved.OperationId && recoveredBatch.GrantedIds.SequenceEqual(saved.GrantedIds) &&
+                    Wallet(server, first)[0] == 9799, "restart already knows exact settled batch");
+                for (int i = 0; i < saved.GrantedIds.Length; i++)
+                {
+                    var id = saved.GrantedIds[i];
+                    var item = server.Database.Items[id]; item.LocalPos = port.Warehouse;
+                    var payoff = new CargoTradeQuoteRequestMsg { RequestId = Guid.NewGuid(), PortId = -1, Currency = byte.MaxValue, PayoffItemId = id };
+                    Assert(server.Economy.QuoteCargo(catalog, second.PlayerId, port.Anchor, payoff, 4100+i).Code != CargoTxCode.Ok,
+                        "second player is not the borrower");
+                    var due = server.Economy.QuoteCargo(catalog, first.PlayerId, port.Anchor, payoff, 4200+i);
+                    Assert(due.Code == CargoTxCode.Ok && due.NetCost == (i == 0 ? 4420 : 4079),
+                        "each original crate retains its precise principal and rounded interest: " + due.NetCost);
+                    var paid = server.Economy.CommitCargo(catalog, first.PlayerId, port.Anchor, Confirm(server,due), 4300+i, out applied, out _, out _);
+                    Assert(applied && paid.Code == CargoTxCode.Ok && !server.Economy.IsCargoCreditCollateral(id),
+                        "repaying one crate releases only its own debt");
+                }
+                Assert(Wallet(server, first)[0] == 1300 && Wallet(server, second)[0] == 10000, "final borrower and other wallet exact");
+                return;
+            }
             actor.Reputation[0] = 299;
             server.Database.Players[second.PlayerId].Reputation[0] = 300;
             // A normal client character snapshot is not the world's reputation ledger in a credit world.
