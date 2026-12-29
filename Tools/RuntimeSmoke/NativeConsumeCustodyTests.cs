@@ -136,10 +136,17 @@ internal static partial class Program
                 PickupReassertPolicy.Decide(false, true, false, vacant: true, inHand: false) == PickupReassertChange.Cancel &&
                 PickupReassertPolicy.Decide(true, false, false, vacant: false, inHand: true) == PickupReassertChange.Cancel,
                 "a vacancy arms the pickup replay; a pickup sent to a real leader replaces it");
+            var pruneReasserts = Patch("ItemSync", "PruneLocalPickupReasserts");
             Assert(Call(Patch("ItemSync", "BuildRequest"), "Decide") >= 0 &&
                 Call(Patch("ItemSync", "SendLocalHeldPose"), "PruneLocalPickupReasserts") >= 0 &&
-                RemovesPendingReassert(Patch("ItemSync", "PruneLocalPickupReasserts")),
+                RemovesPendingReassert(pruneReasserts),
                 "destroyed items and suppressed drops cannot leave a pickup replay that blocks admin flight");
+            Assert(Call(Patch("ItemSync", "NotifyBroomActivated"), "BuildRequest") < 0 &&
+                Call(pruneReasserts, "get_PendingRequest") >= 0 &&
+                Call(pruneReasserts, "set_PendingDrop") >= 0 &&
+                pruneReasserts.Body.Instructions.Any(i => i.OpCode.Code == Code.Stfld &&
+                    i.Operand is FieldReference f && f.Name == "PendingInteraction"),
+                "leader broom pulses do not arm member PendingInteraction and expired/rejected interactions cannot lock HasUnsettledAdminBodyFlight");
 
             var resolveHull = Patch("PlayerEmbarkGuard", "ResolvePlayerColliderHull");
             int getComp = Call(resolveHull, "GetComponent");

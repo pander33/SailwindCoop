@@ -891,7 +891,26 @@ namespace SailwindCoop.Sync
 
             if (SessionGateway.IsBubbleLeader())
             {
-                var msg = BuildRequest(e, ItemAction.AltActivate, _clock.ServerTick);
+                BuildPose(e.Item, _clock.ServerTick, out CoordFrame frame, out ushort boatIndex,
+                          out Vector3 pos, out Quaternion rot, out Vector3 vel);
+                var msg = new ItemRequestMsg
+                {
+                    Action = ItemAction.AltActivate,
+                    IsInteraction = false,
+                    Index = e.Index,
+                    InstanceId = e.InstanceId,
+                    PrefabIndex = e.PrefabIndex,
+                    Tick = _clock.ServerTick,
+                    Frame = frame,
+                    BoatIndex = boatIndex,
+                    Pos = pos,
+                    Rot = rot,
+                    Vel = vel,
+                    Amount = FoldableState.Capture(e.Item),
+                    Health = e.Item.health,
+                    Sold = e.Item.sold,
+                    Nailed = e.Item.nailed,
+                };
                 SessionGateway.Send(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 Remember("broom(host) #" + e.Index + " '" + broom.name + "'");
             }

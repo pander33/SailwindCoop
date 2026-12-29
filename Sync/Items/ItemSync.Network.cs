@@ -1564,15 +1564,32 @@ namespace SailwindCoop.Sync
 
         /// <summary>A replay is only for an item still in the hand. Vanilla can destroy the item, and a
         /// hang or a container can take it, without a drop that reaches <see cref="NotifyDropCore"/>;
-        /// a leftover key would hold <see cref="HasUnsettledAdminBodyFlight"/> for the whole session.</summary>
+        /// a leftover key would hold <see cref="HasUnsettledAdminBodyFlight"/> for the whole session.
+        /// Also retires orphaned <see cref="ItemEntry.PendingInteraction"/> (and expired member drop
+        /// flags after promotion to leader) whose state gate already closed without an ItemState ack.</summary>
         private void PruneLocalPickupReasserts()
         {
-            if (_pendingPickupReassert.Count == 0) return;
-            _poseScratch.Clear();
-            foreach (var item in _pendingPickupReassert.Keys)
-                if (item == null || !LocalHand(item) || InPersonalInventory(item)) _poseScratch.Add(item);
-            for (int i = 0; i < _poseScratch.Count; i++) _pendingPickupReassert.Remove(_poseScratch[i]);
-            _poseScratch.Clear();
+            if (_pendingPickupReassert.Count != 0)
+            {
+                _poseScratch.Clear();
+                foreach (var item in _pendingPickupReassert.Keys)
+                    if (item == null || !LocalHand(item) || InPersonalInventory(item)) _poseScratch.Add(item);
+                for (int i = 0; i < _poseScratch.Count; i++) _pendingPickupReassert.Remove(_poseScratch[i]);
+                _poseScratch.Clear();
+            }
+
+            bool isLeader = SessionGateway.IsBubbleLeader();
+            float now = Time.unscaledTime;
+            for (int i = 0; i < _items.Count; i++)
+            {
+                var e = _items[i];
+                if (e == null) continue;
+                if (e.PendingInteraction != null && !_deferredRejectedDrops.ContainsKey(e.InstanceId) &&
+                    (isLeader || e.Gate.PendingRequest != e.PendingInteraction.RequestId))
+                    e.PendingInteraction = null;
+                if (isLeader && (e.PendingDrop || e.PendingDropHandover) && now > e.PendingDropUntil)
+                    e.PendingDrop = e.PendingDropHandover = false;
+            }
         }
 
         /// <summary>Send one unreliable Pose for a locally-carried item (hand or belt).</summary>
