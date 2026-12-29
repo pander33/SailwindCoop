@@ -40,10 +40,16 @@ namespace SailwindCoop.ModApi
 				return view.Valid;
 			}
 
-			public bool RetainsItem(uint item) => _shore.Contains(item) || _owner.Entities.GetItemSupportBoat(item) != BoatLocator.NoBoat;
+			private bool GalleyHand(uint item, out bool self)
+			{
+				self = false;
+				return _owner.ModId == GalleyScopedItem.ModId && ItemSync.Instance != null && ItemSync.Instance.TryGalleyHandAuthority(item, out self);
+			}
+			public bool RetainsItem(uint item) => GalleyHand(item, out _) || _shore.Contains(item) || _owner.Entities.GetItemSupportBoat(item) != BoatLocator.NoBoat;
 
 			public bool ReadItem(uint item, bool explicitInterest)
 			{
+				if (GalleyHand(item, out bool self)) { _shore.Forget(item); return self; }
 				ushort support = _owner.Entities.GetItemSupportBoat(item);
 				if (support != BoatLocator.NoBoat)
 				{

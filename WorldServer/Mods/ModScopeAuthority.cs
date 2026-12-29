@@ -276,6 +276,9 @@ namespace SailwindCoop.WorldServer
         {
             if (ModApi == null || !ModApi.TryResolveItemContext(itemId, out _, out ushort boatIndex, out Guid holder)) return 0u;
             if (shoreOnly && (holder != Guid.Empty || boatIndex != 0)) return 0u;
+            if (holder != Guid.Empty && modId == GalleyScopedItem.ModId && Database.Items.TryGetValue(itemId, out var direct) &&
+                (direct.Placement == ItemPlacementKind.PlayerHand || direct.Placement == ItemPlacementKind.PlayerBelt))
+                return _onlineSessionByPlayerId.TryGetValue(holder, out uint ownId) && _sessionsById.TryGetValue(ownId, out var owner) && owner.Stage == PeerJoinStage.Playing ? owner.NetId : 0u;
             if (holder != Guid.Empty)
                 return _onlineSessionByPlayerId.TryGetValue(holder, out uint sid) && _sessionsById.TryGetValue(sid, out WorldClientSession s) &&
                     Clusterer.CurrentBubbles.TryGetValue(s.Routing.BubbleId, out ActiveBubble group) ? group.LeaderNetId : 0u;

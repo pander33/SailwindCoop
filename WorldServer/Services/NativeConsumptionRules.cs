@@ -169,11 +169,11 @@ namespace SailwindCoop.WorldServer
                 item.TombstoneReason = "NativeConsumptionV1";
                 item.LifecycleRevision++;
             }
-            else if (request.Kind == NativeEatDrinkKind.Soup && NativeSoupSlice.IsPot(source.PrefabIndex))
+            else if (request.IsSoup && NativeSoupSlice.IsPot(source.PrefabIndex))
             {
                 item = source.Clone();
                 if (!NativeSoupSlice.Drain(ref item.Health, ref item.Amount, item.ExtraValues,
-                    before, request.SoupFrames, out vitals)) { item = null; return Fail(out refusalReason, "soup-drain-failed"); }
+                    before, request.SoupFrames, out vitals, request.Kind == NativeEatDrinkKind.GalleySoup ? request.Galley : (GalleyPotProfile?)null)) { item = null; return Fail(out refusalReason, "soup-drain-failed"); }
             }
             else if (request.Kind == NativeEatDrinkKind.Drink && IsBottle(source.PrefabIndex) && IsLiquid(source.Amount))
             {

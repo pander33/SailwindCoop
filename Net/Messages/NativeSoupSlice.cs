@@ -30,11 +30,11 @@ namespace SailwindCoop.Net
         private static float Lerp(float a, float b, float t) => a + (b - a) * Clamp(t, 0, 1);
 
         internal static bool Drain(ref float water, ref float cooked, float[] extra, ConsumeVitals before,
-            float[] frames, out ConsumeVitals after)
+            float[] frames, out ConsumeVitals after, GalleyPotProfile? galley = null)
         {
             after = default;
             if (!ValidFrames(frames) || !ValidRecipe(water, cooked, extra) || water <= 0 || !before.IsValid) return false;
-            float food = before.Food, hydration = before.Water, vitamins = before.Vitamins, protein = before.Protein;
+            float food = before.Food, hydration = before.Water, vitamins = before.Vitamins, protein = before.Protein, alcohol = before.Alcohol;
             foreach (float dt in frames)
             {
                 if (water <= 0) break;
@@ -44,6 +44,11 @@ namespace SailwindCoop.Net
                 float raw = extra[0] / water * sip;
                 float v = extra[3] / water * sip;
                 float p = extra[4] / water * sip;
+                float oldWater = water, taken = sip, oldSpoil = extra[1];
+                float nativeEnergy = energy, nativeV = v, nativeP = p;
+                // BetterStoves 1.0.20 SoupSpoilFix.Before compensates the vanilla subtraction for this frame.
+                if (galley.HasValue && oldSpoil > 0f && energy + raw < .95f)
+                    extra[1] = oldSpoil * (1f - sip / water) / (1f - (energy + raw));
                 water -= sip; cooked -= energy; extra[0] -= raw; extra[3] -= v; extra[4] -= p;
                 extra[1] -= (energy + raw) * extra[1]; // vanilla, not a division by current total
                 float remainingEnergy = cooked + extra[0];
@@ -63,8 +68,32 @@ namespace SailwindCoop.Net
                 food = Clamp(food + energy * 1.5f * bonus, 0, 100);
                 vitamins = Clamp(vitamins + v * bonus, .01f, 100);
                 protein = Clamp(protein + p * bonus, .01f, 100);
+                if (galley is GalleyPotProfile profile)
+                {
+                    if (oldSpoil > 0) extra[1] = oldSpoil * Clamp(water / oldWater, 0, 1);
+                    float corrected = remainingEnergy == 0 ? 0 : extra[1] / remainingEnergy;
+                    if (profile.Mode == 1)
+                    {
+                        alcohol = Clamp(alcohol + profile.AlcoholPerWater * taken * (1f - profile.Done), 0, 100);
+                        if (corrected <= .9f)
+                        {
+                            if (profile.DrinkFraction * oldWater > .01f)
+                                hydration = Clamp(hydration + profile.MeanHydrationDelta * Clamp(profile.DrinkFraction, 0, 1) * taken, 0, 100);
+                            food = Clamp(food + nativeEnergy * 1.5f * profile.DishExtra, 0, 100);
+                            vitamins = Clamp(vitamins + nativeV * profile.DishExtra, .01f, 100);
+                            protein = Clamp(protein + nativeP * profile.DishExtra, .01f, 100);
+                        }
+                    }
+                    if (profile.Mode >= 2)
+                    {
+                        hydration = Clamp(hydration - 2f * taken, 0, 100);
+                        alcohol = Clamp(alcohol + 4.5f * taken, 0, 100);
+                        if (profile.Mode == 3) vitamins = Clamp(vitamins + taken, .01f, 100);
+                        if (water < .001f) { water = 0f; extra[2] = 0f; }
+                    }
+                }
             }
-            after = new ConsumeVitals(food, hydration, before.Sleep, protein, vitamins, before.Alcohol);
+            after = new ConsumeVitals(food, hydration, before.Sleep, protein, vitamins, alcohol);
             return after.IsValid && ValidRecipe(water, cooked, extra);
         }
 

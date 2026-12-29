@@ -76,23 +76,23 @@ namespace SailwindCoop.Sync
                 if (__0) return !session.ConsumptionPending(__instance); // Never apply drinking effects to spills.
                 if (InteractionContext.Suppressed || !__instance.sold || __instance.currentWater <= 0f ||
                     CoopBehaviour.Instance?.Knockdown?.Down == true) return false;
-                if (ReshapesSoup(BetterStovesCompat.Guid) || ReshapesSoup(BetterStovesCompat.VittlesGuid))
+                if (GalleyPotCompat.Installed && ((session.EffectiveModFeatures & ModFeatures.GalleyPotV1) == 0 || !GalleyPotCompat.Qualified))
                 {
                     if (Time.realtimeSinceStartup >= _nextModdedSoupNotice)
                     {
                         _nextModdedSoupNotice = Time.realtimeSinceStartup + 4f;
-                        DedicatedClientSession.NotifyConsumption("Drinking from a vanilla pot is unavailable with Better Stoves or Vittles on this server.");
+                        DedicatedClientSession.NotifyConsumption("This client and server need matching galley pot support to drink from this pot.");
                     }
                     return false;
                 }
+                // Leave brine, rice, dough and cold mixes to the mod's own interaction, never convert them into a drinking action.
+                if (GalleyPotCompat.Installed && !GalleyPotCompat.Ordinary(__instance)) return true;
                 session.QueueSoupFrame(__instance);
             }
             catch (Exception ex) { Plugin.Logger?.LogWarning("[Consumption] Could not queue the native soup drink: " + ex.Message); }
             return false;
         }
 
-        private static bool ReshapesSoup(string guid) =>
-            Chainloader.PluginInfos.TryGetValue(guid, out var mod) && mod?.Instance != null && mod.Instance.enabled;
 
         private static bool BeforeDrop(GoPointer __instance)
         {
@@ -382,10 +382,14 @@ namespace SailwindCoop.Sync
                 ApplyScalarState(entry.Item, projection.Amount, projection.Health, entry.Item.sold, entry.Item.nailed);
                 if (projection.SoupExtras != null && entry.Item is ShipItemSoup pot)
                 {
+                    float beforeWater = pot.currentWater;
+                    bool cupDrinks = pot.currentSalted < 7700f; // Provisions skips the normal drinks map, including the final sip.
                     pot.currentEnergy = projection.Amount; pot.currentWater = projection.Health;
                     var x = projection.SoupExtras;
                     pot.currentUncookedEnergy = x[0]; pot.currentSpoiled = x[1]; pot.currentSalted = x[2];
                     pot.currentVitamins = x[3]; pot.currentProtein = x[4];
+                    // May receive the same receipt and public projection; equal water never scales the recipe twice.
+                    if (cupDrinks) GalleyPotCompat.ProjectDrinks(pot, beforeWater);
                     entry.WaterReceipt.ObserveScalars(projection.Revision);
                     pot.UpdateLookText(); if (pot.itemRigidbodyC != null) pot.itemRigidbodyC.UpdateMass();
                 }

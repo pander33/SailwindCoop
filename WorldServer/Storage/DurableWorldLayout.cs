@@ -35,6 +35,7 @@ namespace SailwindCoop.WorldServer
         AdminLabV1 = 2097152, // genesis-only; never promotable into an ordinary world.
         AdminPlayerVesselMoveV1 = 4194304,
         AdminWalletV1 = 8388608,
+        GalleyPotV1 = 1u << 24,
         PlayerHomeDeedsV1 = 1u << 27,
     }
 
@@ -88,18 +89,21 @@ namespace SailwindCoop.WorldServer
             new FeatureStamp(DurableWorldFeatures.AdminLabV1, "LAB-1\n"),
             new FeatureStamp(DurableWorldFeatures.AdminPlayerVesselMoveV1, "APVM1\n"),
             new FeatureStamp(DurableWorldFeatures.AdminWalletV1, "AWL1\n"),
+            new FeatureStamp(DurableWorldFeatures.GalleyPotV1, "GAL1\n"),
             new FeatureStamp(DurableWorldFeatures.PlayerHomeDeedsV1, "PHD1\n"),
         };
 
         // Features that may first be elected on an already playable world, in any order. The disk downgrade
         // fence may lead an older checkpoint by any of them, but never trail a checkpoint.
-        internal const DurableWorldFeatures Promotable = DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.DiceMatchesV1 | DurableWorldFeatures.SwapLureV1 | DurableWorldFeatures.SealCrateV1 | DurableWorldFeatures.AdminWorkbenchV1 | DurableWorldFeatures.AdminQuarantineV1 | DurableWorldFeatures.AdminPlayerVesselMoveV1 | DurableWorldFeatures.AdminWalletV1 | DurableWorldFeatures.PlayerHomeDeedsV1;
+        internal const DurableWorldFeatures Promotable = DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.DiceMatchesV1 | DurableWorldFeatures.SwapLureV1 | DurableWorldFeatures.SealCrateV1 | DurableWorldFeatures.AdminWorkbenchV1 | DurableWorldFeatures.AdminQuarantineV1 | DurableWorldFeatures.AdminPlayerVesselMoveV1 | DurableWorldFeatures.AdminWalletV1 | DurableWorldFeatures.GalleyPotV1 | DurableWorldFeatures.PlayerHomeDeedsV1;
 
         internal static bool MarkerCovers(DurableWorldFeatures marker, DurableWorldFeatures checkpoint) =>
             (marker & checkpoint) == checkpoint && (marker & ~checkpoint & ~Promotable) == 0;
 
         internal static byte[] Encode(DurableWorldFeatures features)
         {
+            if ((features & DurableWorldFeatures.GalleyPotV1) != 0 && ((features & DurableWorldFeatures.CompleteNativeConsumptionV1) == 0 || (features & DurableWorldFeatures.AtomicIntentV1) != 0))
+                throw new InvalidDataException("Galley pot consumption requires complete native consumption.");
             if ((features & DurableWorldFeatures.PlayerHomeDeedsV1) != 0 && (features & DurableWorldFeatures.ModWorldOperationsV1) == 0)
                 throw new InvalidDataException("Player Home deeds need durable mod operations.");
             if ((features & DurableWorldFeatures.SwapLureV1) != 0 && (features & DurableWorldFeatures.AtomicIntentV1) != 0)

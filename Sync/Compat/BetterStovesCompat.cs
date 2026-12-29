@@ -61,6 +61,7 @@ namespace SailwindCoop.Sync
 
         public static void Init()
         {
+            GalleyPotCompat.Init();
             IsInstalled = false;
             _syncEnabled = false;
             _usesVittles = false;

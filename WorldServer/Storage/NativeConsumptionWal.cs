@@ -13,10 +13,11 @@ namespace SailwindCoop.WorldServer
         private const int MaxFactsBytes = 2048;
         private readonly WalTransactionService _tx;
         private readonly Func<byte> _chooseElixirRoll;
+        private readonly Action<WorldDatabase, DurableWorldFeatures> _fence;
         private static readonly Random ElixirRandom = new Random();
         private static byte ChooseElixirRoll() { lock (ElixirRandom) return (byte)ElixirRandom.Next(1, 8); }
-        internal NativeConsumptionWal(WalTransactionService tx, Func<byte> chooseElixirRoll = null)
-        { _tx = tx; _chooseElixirRoll = chooseElixirRoll ?? ChooseElixirRoll; }
+        internal NativeConsumptionWal(WalTransactionService tx, Func<byte> chooseElixirRoll = null, Action<WorldDatabase, DurableWorldFeatures> fence = null)
+        { _fence = fence; _tx = tx; _chooseElixirRoll = chooseElixirRoll ?? ChooseElixirRoll; }
         public WalOpKind OpKind => WalOpKind.NativeConsumptionV1;
 
         internal bool TryCommit(Guid actor, NativeConsumptionWire.Request request, ItemRecord source,
@@ -61,6 +62,11 @@ namespace SailwindCoop.WorldServer
                 if (facts.Length > MaxFactsBytes) return Fail(out refusalReason, "facts-too-large");
                 item.LastTickUtcMs = utcMs;
                 byte[] payload = Applied(request, item, vitals, nextOp, roll, newDose, priorDose);
+                if (request.Kind == NativeEatDrinkKind.GalleySoup && !_tx.Wal.CanWriteDurableFeature(DurableWorldFeatures.GalleyPotV1))
+                {
+                    _fence?.Invoke(db, DurableWorldFeatures.GalleyPotV1);
+                    if (!_tx.Wal.CanWriteDurableFeature(DurableWorldFeatures.GalleyPotV1)) return Fail(out refusalReason, "galley-fence-unavailable");
+                }
                 _tx.CommitAndReceiptLocked(OpKind, actor, request.Id, utcMs, facts, Receipt(original, payload),
                     _ => Apply(db, player, item, vitals, newDose, green, black));
                 operation = nextOp; after = item; needs = vitals; reply = payload;
@@ -171,7 +177,7 @@ namespace SailwindCoop.WorldServer
                         length = read.ReadByte();
                         if (length > NativeConsumptionWire.IntentBytes + 16 * sizeof(float)) throw Invalid();
                         break;
-                    case 3: length = read.ReadUInt16(); break;
+                    case 3: case 8: length = read.ReadUInt16(); break;
                     default: throw Invalid();
                 }
                 if (length < NativeConsumptionWire.IntentBytes || length > NativeConsumptionWire.MaxIntentBytes)
@@ -179,6 +185,7 @@ namespace SailwindCoop.WorldServer
                 byte[] original = read.ReadBytes(length);
                 if (!NativeConsumptionWire.TryRequest(original, out var request) ||
                     (request.Kind == NativeEatDrinkKind.Soup) != (version == 2 || version == 3) ||
+                    (request.Kind == NativeEatDrinkKind.GalleySoup) != (version == 8) ||
                     (version == 4 || version == 6) && (!db.RequiresMushroomDelivery || request.Kind != NativeEatDrinkKind.StrangeMushroom) ||
                     ((byte)request.Kind > 2 && !db.RequiresCompleteNativeConsumption) ||
                     request.Epoch != db.WorldEpoch || request.Id != record.ClientRequestGuid ||
@@ -216,6 +223,8 @@ namespace SailwindCoop.WorldServer
                 byte[] expect = Receipt(original, Applied(request, item, vitals, record.OperationId, roll, newDose, previous));
                 if (record.Receipt == null || record.Receipt.Length != expect.Length || !StartsWith(record.Receipt, expect))
                     throw Invalid();
+                if (version == 8 && (db.RequiredDurableFeatures & DurableWorldFeatures.GalleyPotV1) == 0)
+                    db.Sidecars[DurableWorldLayout.FeatureSidecar] = DurableWorldLayout.Encode(db.RequiredDurableFeatures | DurableWorldFeatures.GalleyPotV1);
                 Apply(db, player, item, vitals, newDose, green, black);
             }
         }
@@ -269,7 +278,7 @@ namespace SailwindCoop.WorldServer
             using (var stream = new MemoryStream(256))
             using (var writer = new BinaryWriter(stream))
             {
-                if (request[0] == (byte)NativeEatDrinkKind.Soup) { writer.Write((byte)3); writer.Write(checked((ushort)request.Length)); }
+                if (request[0] == (byte)NativeEatDrinkKind.Soup || request[0] == (byte)NativeEatDrinkKind.GalleySoup) { writer.Write(request[0] == (byte)NativeEatDrinkKind.Soup ? (byte)3 : (byte)8); writer.Write(checked((ushort)request.Length)); }
                 else writer.Write((byte)(durableMushroom ? 6 : 1));
                 writer.Write(request);
                 WorldDatabase.WriteItem(writer, item, 7);

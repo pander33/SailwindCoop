@@ -121,6 +121,7 @@ namespace SailwindCoop.Sync
             PatchPrefix(harmony, Method(TypeOf("Hens"), "Tick"), nameof(BeforeWorldTick));
             PatchPrefix(harmony, Method(TypeOf("SaltMeat"), "Tick"), nameof(BeforeWorldTick));
             _adapterReady = true;
+            InstallScopeBinding(mod.Metadata.Version.ToString());
         }
 
         private static void PatchPrefix(Harmony harmony, MethodInfo target, string callback)

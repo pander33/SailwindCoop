@@ -75,6 +75,8 @@ namespace SailwindCoop.Sync
         }
 
         private static StateRecord[] _records;
+        private static HashSet<int> _thin, _drying;
+        private const int LegacyStateRecords = 19;
         private static Type _skillet;
         private static FieldInfo _nativeVersion, _panTrigger, _bakeProgress, _bakeKinds, _jarSealed;
         private static FieldInfo _flockEggs, _sealedFood;
@@ -139,6 +141,10 @@ namespace SailwindCoop.Sync
                 Store("SaltMeat", "_clocks", "state", "hours", "packedDay"),
                 _brineRecord = Store("SaltMeat", "_brine"),
             };
+            _thin = AccessTools.Field(TypeOf("MindVittles"), "_thin")?.GetValue(null) as HashSet<int>;
+            _drying = AccessTools.Field(saltMeat, "_drying")?.GetValue(null) as HashSet<int>;
+            if (_thin != null && _drying != null)
+                _records = _records.Concat(new[] { new StateRecord { Flags = _thin }, new StateRecord { Flags = _drying } }).ToArray();
             _flockEggs = Field(_flockRecord.RecordType, "eggs");
             _sealedFood = Field(_sealedRecord.RecordType, "food");
             _protoOfSealed = Method(saltMeat, "ProtoOf", _sealedRecord.RecordType);
@@ -289,7 +295,7 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        internal static byte[] CaptureState(ShipItem item, int instanceId = 0, byte[] previous = null)
+        internal static byte[] CaptureState(ShipItem item, int instanceId = 0, byte[] previous = null, bool strict = false)
         {
             if (!Ready || item == null) return null;
             int id = instanceId != 0 ? instanceId : (item.GetComponent<SaveablePrefab>()?.instanceId ?? 0);
@@ -304,7 +310,7 @@ namespace SailwindCoop.Sync
                     stream.SetLength(0);
                     stream.Position = 0;
                 }
-                for (int i = 0; i < _records.Length; i++)
+                for (int i = 0; i < (strict ? _records.Length : LegacyStateRecords); i++)
                 {
                     var record = _records[i];
                     if (i == 0 && !(item is ShipItemSoup)) continue;
@@ -331,7 +337,7 @@ namespace SailwindCoop.Sync
                             WriteValue(writer, record.Fields[f].GetValue(value));
                     }
                 }
-                if (mask == 0) return null;
+                if (mask == 0) { if (!strict) NoticeNativeCapture(item, id, null); return null; }
                 if (stream == null)
                 {
                     _captureStream = stream = new MemoryStream(64);
@@ -344,12 +350,13 @@ namespace SailwindCoop.Sync
                 int length = checked((int)stream.Length);
                 if (length > ItemDetails.MaxVittlesData) throw new InvalidDataException("Vittles item exceeds the state limit.");
                 byte[] buffer = stream.GetBuffer();
-                if (previous != null && BytesEqual(buffer, previous, length)) return previous;
+                if (previous != null && BytesEqual(buffer, previous, length)) { if (!strict) NoticeNativeCapture(item, id, previous); return previous; }
                 byte[] result = new byte[length];
                 Buffer.BlockCopy(buffer, 0, result, 0, length);
+                if (!strict) NoticeNativeCapture(item, id, result);
                 return result;
             }
-            catch (Exception error) { Warn(error); return null; }
+            catch (Exception error) { if (strict) throw; Warn(error); return previous; }
             finally
             {
                 if (_captureStream != null)
@@ -360,14 +367,15 @@ namespace SailwindCoop.Sync
             }
         }
 
-        internal static void ApplyState(ShipItem item, byte[] payload)
+        internal static void ApplyState(ShipItem item, byte[] payload, bool bound = false)
         {
-            if (!Ready || !Guest) return;
+            if (!Ready || (!bound && !Guest)) return;
             var save = item.GetComponent<SaveablePrefab>();
             if (save == null || save.instanceId == 0) return;
             try
             {
                 int id = save.instanceId;
+                if (!bound && HasConfirmedBinding(item, id)) return;
                 if (item is ShipItemBottle) BetterStovesCompat.ClearPending(id);
                 using (var stream = new MemoryStream(payload ?? Array.Empty<byte>(), writable: false))
                 using (var reader = new BinaryReader(stream))
@@ -387,6 +395,7 @@ namespace SailwindCoop.Sync
                     for (int i = 0; i < _records.Length; i++)
                     {
                         var record = _records[i];
+                        if (!bound && i >= LegacyStateRecords) continue;
                         bool present = (mask & (1 << i)) != 0;
                         if (record.Flags != null)
                         {
@@ -421,7 +430,7 @@ namespace SailwindCoop.Sync
                     if (item is ShipItemCrate crate) SyncCrateAppearance(crate, id);
                 }
             }
-            catch (Exception error) { Warn(error); }
+            catch (Exception error) { if (bound) throw; Warn(error); }
         }
 
         private static void SetField(FieldInfo field, object target, object value)

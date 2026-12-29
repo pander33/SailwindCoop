@@ -5,7 +5,7 @@ using UnityEngine;
 
 namespace SailwindCoop.Net
 {
-    internal enum NativeEatDrinkKind : byte { Eat = 1, Drink = 2, StrangeMushroom = 3, Elixir = 4, Soup = 5 }
+    internal enum NativeEatDrinkKind : byte { Eat = 1, Drink = 2, StrangeMushroom = 3, Elixir = 4, Soup = 5, GalleySoup = 6 }
 
     // Only the six needs mutated by verified EatFood/Drink. Passive survival
     // and the remainder of PlayerCharacterState retain their existing owner.
@@ -31,7 +31,8 @@ namespace SailwindCoop.Net
         internal const float FreshCoconutHealth = 3f;
         private const int PickupBytes = 4 * sizeof(uint) + 7 * sizeof(float);
         internal const int IntentBytes = 1 + 16 + 3 * sizeof(ulong) + 3 * sizeof(uint) + 8 * sizeof(float);
-        internal const int MaxIntentBytes = IntentBytes + NativeSoupSlice.MaxFrames * sizeof(float);
+        internal const int MaxVanillaSoupBytes = IntentBytes + NativeSoupSlice.MaxFrames * sizeof(float);
+        internal const int MaxIntentBytes = MaxVanillaSoupBytes + GalleyPotProfile.Bytes;
         private const int SampleBytes = 3 * sizeof(ulong) + sizeof(uint) + PlayerCharacterStateMsg.WireBytes;
         private const int EnvelopeHeaderBytes = sizeof(ushort) + sizeof(int);
         private const int PublicBytes = 2 * sizeof(ulong) + 2 * sizeof(uint) + sizeof(int) + 2 * sizeof(float) + 1;
@@ -74,16 +75,18 @@ namespace SailwindCoop.Net
             internal readonly float Amount, Health;
             internal readonly ConsumeVitals Basis;
             internal readonly float[] SoupFrames;
+            internal readonly GalleyPotProfile Galley;
+            internal bool IsSoup => Kind == NativeEatDrinkKind.Soup || Kind == NativeEatDrinkKind.GalleySoup;
             internal Request(NativeEatDrinkKind kind, Guid id, ulong epoch, ulong session, ulong observedOperation,
-                uint sequence, uint item, uint revision, float amount, float health, ConsumeVitals basis, float[] soupFrames = null)
+                uint sequence, uint item, uint revision, float amount, float health, ConsumeVitals basis, float[] soupFrames = null, GalleyPotProfile galley = default)
             {
                 Kind = kind; Id = id; Epoch = epoch; Session = session; ObservedOperation = observedOperation;
-                Sequence = sequence; Item = item; Revision = revision; Amount = amount; Health = health; Basis = basis; SoupFrames = soupFrames;
+                Sequence = sequence; Item = item; Revision = revision; Amount = amount; Health = health; Basis = basis; SoupFrames = soupFrames; Galley = galley;
             }
             internal bool IsValid =>
                 ((Kind == NativeEatDrinkKind.Eat || Kind == NativeEatDrinkKind.Drink ||
                   Kind == NativeEatDrinkKind.StrangeMushroom || Kind == NativeEatDrinkKind.Elixir) ? SoupFrames == null :
-                 Kind == NativeEatDrinkKind.Soup && NativeSoupSlice.ValidFrames(SoupFrames)) &&
+                 IsSoup && (Kind != NativeEatDrinkKind.GalleySoup || Galley.Valid) && NativeSoupSlice.ValidFrames(SoupFrames)) &&
                 Id != Guid.Empty && Epoch != 0 && Session != 0 &&
                 Sequence != 0 && IsRequestItemReady(Item, Revision) &&
                 Finite(Amount) && Finite(Health) && Basis.IsValid;
@@ -94,7 +97,8 @@ namespace SailwindCoop.Net
                 w.Put((byte)Kind); BubbleWire.PutGuid(w, Id);
                 w.Put(Epoch); w.Put(Session); w.Put(ObservedOperation); w.Put(Sequence); w.Put(Item); w.Put(Revision);
                 w.Put(Amount); w.Put(Health); Basis.Write(w);
-                if (Kind == NativeEatDrinkKind.Soup)
+                if (Kind == NativeEatDrinkKind.GalleySoup) Galley.Write(w);
+                if (IsSoup)
                     foreach (float dt in SoupFrames) w.Put(dt);
                 return w.CopyData();
             }
@@ -117,12 +121,20 @@ namespace SailwindCoop.Net
         {
             request = default;
             if (raw == null || raw.Length < IntentBytes || raw.Length > MaxIntentBytes) return false;
-            bool soup = raw[0] == (byte)NativeEatDrinkKind.Soup;
-            int extra = raw.Length - IntentBytes;
+            bool galley = raw[0] == (byte)NativeEatDrinkKind.GalleySoup;
+            bool soup = raw[0] == (byte)NativeEatDrinkKind.Soup || galley;
+            if (galley && (raw.Length <= IntentBytes + GalleyPotProfile.Bytes || raw[IntentBytes] != GalleyPotProfile.Schema)) return false;
+            int extra = raw.Length - IntentBytes - (galley ? GalleyPotProfile.Bytes : 0);
+            if (extra > NativeSoupSlice.MaxFrames * sizeof(float)) return false;
             if (soup ? extra == 0 || extra % sizeof(float) != 0 : extra != 0) return false;
             var r = new NetDataReader(raw);
-            request = new Request((NativeEatDrinkKind)r.GetByte(), BubbleWire.ReadGuid(r), r.GetULong(), r.GetULong(),
-                r.GetULong(), r.GetUInt(), r.GetUInt(), r.GetUInt(), r.GetFloat(), r.GetFloat(), ConsumeVitals.Read(r), soup ? ReadFloats(r, extra / sizeof(float)) : null);
+            var kind = (NativeEatDrinkKind)r.GetByte(); var id = BubbleWire.ReadGuid(r);
+            ulong epoch = r.GetULong(), session = r.GetULong(), observed = r.GetULong();
+            uint seq = r.GetUInt(), item = r.GetUInt(), revision = r.GetUInt(); float a = r.GetFloat(), h = r.GetFloat();
+            var basis = ConsumeVitals.Read(r); var profile = default(GalleyPotProfile);
+            if (galley) { r.GetByte(); profile = GalleyPotProfile.Read(r); }
+            request = new Request(kind, id, epoch, session, observed, seq, item, revision, a, h, basis,
+                soup ? ReadFloats(r, extra / sizeof(float)) : null, profile);
             return request.IsValid;
         }
 
@@ -179,8 +191,10 @@ namespace SailwindCoop.Net
                 case FirstCoconutPickup: return payloadBytes == PickupBytes;
                 case Sample: return ValidSampleBytes(payloadBytes);
                 case Intent:
+                    if (wire.Array[at + EnvelopeHeaderBytes] == (byte)NativeEatDrinkKind.GalleySoup)
+                        return payloadBytes > IntentBytes + GalleyPotProfile.Bytes && payloadBytes <= MaxIntentBytes;
                     return wire.Array[at + EnvelopeHeaderBytes] == (byte)NativeEatDrinkKind.Soup
-                        ? payloadBytes > IntentBytes && payloadBytes <= MaxIntentBytes
+                        ? payloadBytes > IntentBytes && payloadBytes <= MaxVanillaSoupBytes
                         : payloadBytes == IntentBytes;
                 default: return false;
             }

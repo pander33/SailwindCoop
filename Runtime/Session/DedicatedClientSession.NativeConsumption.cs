@@ -33,7 +33,7 @@ namespace SailwindCoop.Runtime
         internal bool TryBeginNativeConsumption(ShipItem item, NativeEatDrinkKind kind, uint id, uint revision, float[] soupFrames = null)
             => TryBeginNativeConsumption(item, kind, id, revision, out _, soupFrames);
 
-        internal bool TryBeginNativeConsumption(ShipItem item, NativeEatDrinkKind kind, uint id, uint revision, out string reason, float[] soupFrames = null)
+        internal bool TryBeginNativeConsumption(ShipItem item, NativeEatDrinkKind kind, uint id, uint revision, out string reason, float[] soupFrames = null, GalleyPotProfile galley = default)
         {
             reason = null;
             if (!SupportsNativeConsumption || !_joinCommitted || State != DedicatedClientState.Playing ||
@@ -51,7 +51,7 @@ namespace SailwindCoop.Runtime
             var pot = item as ShipItemSoup;
             var request = new NativeConsumptionWire.Request(kind, Guid.NewGuid(), WorldEpoch, SessionId, _consumeOperation,
                 _consumeRequestSequence, id, revision, pot != null ? pot.currentEnergy : item.amount,
-                pot != null ? pot.currentWater : item.health, basis, soupFrames);
+                pot != null ? pot.currentWater : item.health, basis, soupFrames, galley);
             if (!request.IsValid) { reason = "invalid-request"; return false; }
             var msg = NativeConsumptionWire.Wrap(NativeConsumptionWire.Intent, request.Encode());
             if (!SendNativeConsumptionEnvelope(msg)) { reason = "send-blocked"; return false; }
@@ -155,7 +155,7 @@ namespace SailwindCoop.Runtime
             _awaitConsume = default; _awaitConsumeItem = null;
             if (outcome == NativeConsumptionWire.Outcome.Refused)
             {
-                if (request.Kind == NativeEatDrinkKind.Soup) ResetSoupFrames();
+                if (request.IsSoup) ResetSoupFrames();
                 if (accepted.Item != 0)
                     ItemSync.Instance?.ReconcileRefusedConsumption(heldBeforeProjection, request, accepted);
                 float now = Time.realtimeSinceStartup;
@@ -216,7 +216,7 @@ namespace SailwindCoop.Runtime
             bool soundReady = PlayerNeeds.instance != null && PlayerNeeds.instance.eatCooldown <= 0f;
             if (request.Kind != NativeEatDrinkKind.Elixir && PlayerNeeds.instance != null) PlayerNeeds.instance.eatCooldown = .5f;
             if (PlayerNeedsUI.instance != null) PlayerNeedsUI.instance.ShowFeedback();
-            if ((request.Kind == NativeEatDrinkKind.Drink || request.Kind == NativeEatDrinkKind.Soup && soundReady) && Refs.playerMouthCol != null)
+            if ((request.Kind == NativeEatDrinkKind.Drink || request.IsSoup && soundReady) && Refs.playerMouthCol != null)
                 Refs.playerMouthCol.PlayDrinkSound();
             return true;
         }
