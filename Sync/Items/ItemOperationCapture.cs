@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using SailwindCoop.Net;
 using SailwindCoop.Runtime;
@@ -38,6 +39,10 @@ namespace SailwindCoop.Sync
         internal static bool Consume(ShipItem item)
         {
             if (_active == null || item == null || !_active.Before.TryGetValue(item, out var before)) return true;
+            // RegisterToSave may have returned without assigning an ID (or another hook may
+            // have removed a product). Do not retire a real source for unaddressable wood.
+            if (_active.Chop != null && before.InstanceId == _active.CreationFrame.InstanceId &&
+                !_active.Chop.AllAddressable(ItemSync.ChopProductId)) return false;
             _active.Dead.Add(before.InstanceId);
             // Leave the guest's source intact until the host confirms its removal.
             if (_active.DeferConsumption) return false;
@@ -66,18 +71,28 @@ namespace SailwindCoop.Sync
                 CreationFrame = requiresTarget ? before[first] : null,
                 DeferConsumption = requiresTarget && ItemSync.Instance.IsClientSession,
             };
-            if (creates)
+            if (requiresTarget && ItemOperationPatches.NativeChopTracking)
+                scope.Chop = new NativeChopBatch<GameObject>();
+            else if (creates)
             {
                 scope.Original = new HashSet<int>();
                 foreach (var item in ShipItemRegistry.Active()) if (item != null) scope.Original.Add(item.GetInstanceID());
             }
             _active = scope; return scope;
         }
+        // Inserted after the native Instantiate<GameObject> call and before the next game or
+        // mod callback. A concurrent/spontaneous spawn is never mistaken for this axe's output.
+        internal static GameObject TrackChopProduct(GameObject product)
+        {
+            _active?.Chop?.Track(product);
+            return product;
+        }
         internal sealed class Scope : IDisposable
         {
             internal string Label;
             internal Dictionary<ShipItem, ItemStateMsg> Before;
             internal ItemStateMsg CreationFrame;
+            internal NativeChopBatch<GameObject> Chop;
             internal ShipItemLight RefuelLamp;
             internal ShipItemLanternFuel RefuelSource;
             internal ShipItemFood SoupIngredient;
@@ -95,8 +110,9 @@ namespace SailwindCoop.Sync
                 if (_disposed) return;
                 _disposed = true;
                 if (_active == this) _active = null;
+                if (Chop != null && !Chop.CanPublish(Dead.Contains(CreationFrame.InstanceId), ItemSync.DiscardInterruptedChop)) return;
                 ItemSync.Instance?.SendOperation(Before, Dead, Original, Hull, Label, WorldEffects, TotemAttraction,
-                    CreationFrame, RefuelLamp, RefuelSource, SoupIngredient, SaltSource, SaltTarget);
+                    CreationFrame, RefuelLamp, RefuelSource, SoupIngredient, SaltSource, SaltTarget, Chop);
             }
         }
     }
@@ -109,7 +125,9 @@ namespace SailwindCoop.Sync
             Install(harmony, hooks, typeof(ShipItemKnife), "CutFood", new[] { typeof(FoodState) });
             Install(harmony, hooks, typeof(ShipItemTobaccoPack), "CutPack", Type.EmptyTypes);
             var axe = typeof(ShipItem).Assembly.GetType("ShipItemAxe");
-            if (axe != null) Install(harmony, hooks, axe, "ChopItem", new[] { typeof(ShipItem) });
+            if (axe != null) hooks.Install(axe, "ChopItem", new[] { typeof(ShipItem) }, m => harmony.Patch(m,
+                prefix: Callback(nameof(PreOperation), Priority.First), postfix: Callback(nameof(FinishOperation), Priority.Last),
+                transpiler: Callback(nameof(CaptureNativeChopCreations), Priority.First), finalizer: Callback(nameof(FinishOperation), Priority.Last), ilmanipulator: null));
             Install(harmony, hooks, typeof(ShipItemElixir), "OnAltActivate", Type.EmptyTypes);
             Install(harmony, hooks, typeof(ShipItemRandomElixir), "OnAltActivate", Type.EmptyTypes);
             Install(harmony, hooks, typeof(ShipItemOakum), "OnAltActivate", Type.EmptyTypes);
@@ -138,6 +156,19 @@ namespace SailwindCoop.Sync
             hooks.Install(typeof(Rainbow), "ForceShowRainbow", Type.EmptyTypes, m => harmony.Patch(m, postfix: Callback(nameof(PostRainbow), Priority.Last)));
             PatchHealth.Report("Item results", hooks);
             Plugin.Logger.LogInfo("[ItemOperationPatches] " + hooks.Detail);
+        }
+        internal static bool NativeChopTracking { get; private set; }
+        private static IEnumerable<CodeInstruction> CaptureNativeChopCreations(IEnumerable<CodeInstruction> instructions)
+        {
+            var code = new List<CodeInstruction>(instructions);
+            bool Clone(CodeInstruction i) => i.opcode == OpCodes.Call && i.operand is MethodInfo m &&
+                m.DeclaringType == typeof(UnityEngine.Object) && m.Name == "Instantiate" && m.IsGenericMethod &&
+                m.ReturnType == typeof(GameObject) && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == typeof(GameObject);
+            int call = code.FindIndex(Clone);
+            NativeChopTracking = call >= 0 && code.FindLastIndex(Clone) == call;
+            if (NativeChopTracking)
+                code.Insert(call + 1, new CodeInstruction(OpCodes.Call, AccessTools.DeclaredMethod(typeof(ItemOperationCapture), nameof(ItemOperationCapture.TrackChopProduct))));
+            return code; // Unknown game/patch layout retains its existing general capture, not guessed ownership.
         }
         internal static bool NativeWaterInterceptionReady { get; private set; }
         private static bool Install(Harmony harmony, PatchHookCatalog hooks, Type type, string name, Type[] args)
