@@ -9,7 +9,7 @@ using Wire = SailwindCoop.Net.ModWorldOperationWire;
 internal static partial class Program
 {
     private static uint AdmitOwnedWorldMod(WorldServerHost host, ModApiSmokeTransport transport, uint sid,
-        ClientIdentity identity, ModRegistrationRecord mod, byte extraMode = 0)
+        ClientIdentity identity, ModRegistrationRecord mod, byte extraMode = 0, ModCapabilityEntry[] capabilities = null, string game = "1.0.5")
     {
         void FinishScopedJoin()
         {
@@ -37,7 +37,7 @@ internal static partial class Program
             Assert(Received(ScopedAuthorityOp.LiveGranted) != null, "The ordinary join publishes a live grant.");
         }
         var net = AuthenticateModClient(host, transport, sid, identity, "World Pack owner", new[] { mod }, out var refused,
-            extraMode: extraMode, gameVersion: "1.0.5", nativeDomains: NativeDomainContract.All, coreFeatures: ScopedTestFeatures |
+            capabilities, extraMode: extraMode, gameVersion: game, nativeDomains: NativeDomainContract.All, coreFeatures: ScopedTestFeatures |
                 HelloExtClientFeatures.NativeConsumptionV1 | HelloExtClientFeatures.AtomicNativeWaterV1 |
                 HelloExtClientFeatures.ExactMoneyOffers | HelloExtClientFeatures.HandTransfersV1 | HelloExtClientFeatures.ScopedItemStreamsV1,
             configureSignedHello: (hello, challenge) =>

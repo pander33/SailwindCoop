@@ -32,6 +32,7 @@ internal static partial class Program
         Test("Mod API v5: durable world operations", () => TestModApiV5WorldOperation(tempRoot));
         if (StoppedWorldPackProof.SupportsActivationVolume(tempRoot))
         {
+            Test("Player Home: full World Pack preserves a paid deed, stored item and receipt", () => TestPlayerHomeFullPack(tempRoot));
             Test("M5/M7: an owned World Pack preserves a mod purchase and its queryable receipt", () => TestModWorldOperationWorldPack(tempRoot));
             Test("M7: one pinned portable repair rule is elected by both game shells", () => TestModWorldOperationPortableRepair(tempRoot));
         }
