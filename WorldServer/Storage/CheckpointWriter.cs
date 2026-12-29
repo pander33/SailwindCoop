@@ -437,12 +437,31 @@ namespace SailwindCoop.WorldServer
                 {
                     throw LatchPointerUncertainty(new GenerationManifest { LastOperationId = snapshot.LastOperationId }, e);
                 }
-                try { return WriteCheckpointLocked(snapshot, receipts, verifyEmbeddedStop: false, periodic: true, periodicBefore: before); }
+                // The normal caller has just captured a healthy, committed WAL cut. A successful
+                // intervening save transfers cleanup back to regular retention.
+                if (_unpublishedPeriodic != null && _unpublishedPeriodic.Baseline != beforeGeneration)
+                    _unpublishedPeriodic = null;
+                if (_unpublishedPeriodic != null)
+                {
+                    if (!SamePointerBytes(_unpublishedPeriodic.Primary, before) || !CanRetryPeriodicCheckpoint(before, beforeGeneration, snapshot))
+                        throw LatchPointerUncertainty(new GenerationManifest { LastOperationId = snapshot.LastOperationId },
+                            new IOException("The original recovery cut no longer verifies."));
+                    if (!_unpublishedPeriodic.TryDiscard(this))
+                    {
+                        recoverableFailure = new IOException("Unpublished generation " + _unpublishedPeriodic.Generation +
+                            " is locked, changed or referenced. Keeping it intact. Automatic retries recheck it; an explicit save can advance the checkpoint.");
+                        return null;
+                    }
+                    _unpublishedPeriodic = null;
+                }
+                var attempt = new PeriodicGeneration(beforeGeneration, before);
+                try { return WriteCheckpointLocked(snapshot, receipts, verifyEmbeddedStop: false, attempt: attempt, periodicBefore: before); }
                 catch (Exception e) when ((e is IOException || e is UnauthorizedAccessException) &&
                     !(e is CheckpointPublicationUncertainException) && !(e is WalRecoveryRequiredException))
                 {
                     if (!CanRetryPeriodicCheckpoint(before, beforeGeneration, snapshot))
                         throw LatchPointerUncertainty(new GenerationManifest { LastOperationId = snapshot.LastOperationId }, e);
+                    if (attempt.Generation > 0) { attempt.Seal(); _unpublishedPeriodic = attempt; }
                     recoverableFailure = e;
                     return null;
                 }
@@ -475,8 +494,9 @@ namespace SailwindCoop.WorldServer
         }
 
         private GenerationManifest WriteCheckpointLocked(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts,
-            bool verifyEmbeddedStop, bool periodic = false, byte[] periodicBefore = null)
+            bool verifyEmbeddedStop, PeriodicGeneration attempt = null, byte[] periodicBefore = null)
         {
+            bool periodic = attempt != null;
             if (_disposed) throw new ObjectDisposedException(nameof(CheckpointWriter));
             if (_catalogPublicationFailure != null) throw _catalogPublicationFailure;
             if (verifyEmbeddedStop && (_lockStream == null || _soloGenesis != null))
@@ -520,19 +540,23 @@ namespace SailwindCoop.WorldServer
             // a generation that the same packed-sidecar reader would reject.
             if (!HasSidecarRoom(snapshot, 0)) throw new InvalidDataException("Invalid checkpoint sidecar count.");
             RequireUniqueStarterProjectionNames(snapshot.Sidecars.Keys);
-            Directory.CreateDirectory(genDir);
+            if (periodic) attempt.Claim(_generationsDir, gen); else Directory.CreateDirectory(genDir);
             Directory.CreateDirectory(sidecarDir);
+            void WriteEntry(string path, byte[] bytes)
+            {
+                if (periodic) attempt.Write(path, bytes); else WriteCheckpointEntry(path, bytes);
+            }
 
-            WriteCheckpointEntry(Path.Combine(genDir, "world-state.bin"), worldBytes);
-            WriteCheckpointEntry(Path.Combine(genDir, "profiles.bin"), profilesBytes);
-            WriteCheckpointEntry(Path.Combine(genDir, "markets.bin"), marketsBytes);
+            WriteEntry(Path.Combine(genDir, "world-state.bin"), worldBytes);
+            WriteEntry(Path.Combine(genDir, "profiles.bin"), profilesBytes);
+            WriteEntry(Path.Combine(genDir, "markets.bin"), marketsBytes);
 
             byte[] sidecarsBytes = SerializeSidecars(snapshot.Sidecars);
-            WriteCheckpointEntry(Path.Combine(sidecarDir, "sidecars.pack"), sidecarsBytes);
+            WriteEntry(Path.Combine(sidecarDir, "sidecars.pack"), sidecarsBytes);
             foreach (var kv in snapshot.Sidecars)
             {
                 string safeName = SanitizeFileName(kv.Key) + ".bin";
-                WriteCheckpointEntry(Path.Combine(sidecarDir, safeName), kv.Value ?? Array.Empty<byte>());
+                WriteEntry(Path.Combine(sidecarDir, safeName), kv.Value ?? Array.Empty<byte>());
             }
 
             var manifest = new GenerationManifest
@@ -553,7 +577,7 @@ namespace SailwindCoop.WorldServer
             string json = manifest.ToJson();
             byte[] jsonBytes = Encoding.UTF8.GetBytes(json);
             string candidatePath = Path.Combine(genDir, "manifest.json");
-            WriteCheckpointEntry(candidatePath, jsonBytes);
+            WriteEntry(candidatePath, jsonBytes);
 
             BeforeStagedVerificationForTest?.Invoke(genDir);
             long verifyStart = System.Diagnostics.Stopwatch.GetTimestamp();

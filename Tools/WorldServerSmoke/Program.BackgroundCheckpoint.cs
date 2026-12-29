@@ -22,6 +22,12 @@ internal static partial class Program
         Test("Dedicated update loop survives a pre-publication I/O failure", () => TestDedicatedLoopPeriodicIo(root));
         Test("Periodic save detects an unexpected change to the primary before publication", () => TestPeriodicChangedPointer(root));
         Test("Periodic save cannot continue without its original template", () => TestPeriodicMissingTemplate(root));
+        Test("Repeated unpublished periodic checkpoints leave at most one candidate and resume automatically",
+            () => TestPeriodicRetrySpace(root));
+        Test("Periodic retry never removes a candidate with foreign contents",
+            () => TestPeriodicRefusesCandidate(root, foreignPointer: false));
+        Test("Periodic retry never removes a candidate named by a recovery pointer",
+            () => TestPeriodicRefusesCandidate(root, foreignPointer: true));
         Test("Uncertain periodic publication stops the world for recovery",
             () => TestPeriodicSaveUncertain(root));
         Test("Closing the world waits for the periodic save before releasing its lock",
@@ -225,6 +231,74 @@ internal static partial class Program
             "an unchanged pointer without the original world template is not a recoverable cut");
     }
 
+    private static void TestPeriodicRetrySpace(string root)
+    {
+        using var f = new PeriodicSaveWorld(root, "periodic-retry-space");
+        string generations = Path.Combine(f.Folder, "generations");
+        var before = Directory.GetDirectories(generations).Select(Path.GetFileName).ToArray();
+        // Pre-existing directories are not the current writer's failed attempt.
+        string untouched = Path.Combine(generations, "006123");
+        Directory.CreateDirectory(untouched);
+        string note = Path.Combine(untouched, "operator-note");
+        File.WriteAllText(note, "keep");
+        int warnings = 0;
+        f.Host.LogSink = s => { if (s.Contains("injected repeat I/O")) ++warnings; };
+        f.AtPublication = () => throw new IOException("injected repeat I/O");
+        for (int attempt = 1; attempt <= 4; ++attempt)
+        {
+            f.Reached.Reset();
+            f.StartPeriodicSave();
+            f.Pay();
+            f.Release.Set();
+            f.TickUntil(() => warnings >= attempt, "bounded retry must still report the periodic I/O error");
+            Assert(Directory.GetDirectories(generations).Length <= before.Length + 2 && File.ReadAllText(note) == "keep" &&
+                f.Written.Count == 0 && !f.Host.RequiresStorageRecovery, "only one unpublished candidate, no loss of existing generations");
+        }
+        f.AtPublication = null;
+        f.Tick(61000);
+        f.TickUntil(() => f.Written.Count != 0, "automatic checkpoint publication resumes without an operator command");
+        Assert(File.Exists(note) && CheckpointWriter.TryLoadLatestValidReadOnly(f.Folder, out var saved, out _, out _) &&
+            saved.LastOperationId == f.Host.Database.LastOperationId && PeriodicSaveCoins(saved, f.Payer) == 95,
+            "WAL operations from every failed interval survive in the next verified cut");
+    }
+
+    private static void TestPeriodicRefusesCandidate(string root, bool foreignPointer)
+    {
+        using var f = new PeriodicSaveWorld(root, "periodic-retry-keep-" + foreignPointer);
+        string folder = null, witness = null;
+        string pointer = Path.Combine(f.Folder, "previous.manifest.bak");
+        byte[] oldPointer = File.Exists(pointer) ? File.ReadAllBytes(pointer) : null;
+        f.Host.Checkpoints.BeforeStagedVerificationForTest = path =>
+        {
+            folder = path;
+            if (foreignPointer) { witness = pointer; File.Copy(Path.Combine(path, "manifest.json"), witness, overwrite: true); }
+            else { witness = Path.Combine(path, "operator-note"); File.WriteAllText(witness, "not owned"); }
+        };
+        bool warned = false;
+        f.Host.LogSink = s => { if (s.Contains("injected refusal")) warned = true; };
+        f.AtPublication = () => throw new IOException("injected refusal");
+        f.StartPeriodicSave();
+        f.Release.Set();
+        f.TickUntil(() => warned, "first failure recorded");
+        f.Host.Checkpoints.BeforeStagedVerificationForTest = null;
+        f.AtPublication = null;
+        int count = Directory.GetDirectories(Path.Combine(f.Folder, "generations")).Length;
+        var unchanged = File.ReadAllBytes(witness);
+        for (int i = 0; i != 3; ++i)
+        {
+            f.Tick(61000);
+            Assert(f.Host.Storage.CompletePeriodicCheckpoint() == null && f.Written.Count == 0 &&
+                Directory.GetDirectories(Path.Combine(f.Folder, "generations")).Length == count &&
+                Directory.Exists(folder) && File.ReadAllBytes(witness).SequenceEqual(unchanged),
+                "no growing retry allocation and no mutation of a foreign or referenced generation");
+        }
+        f.Pay();
+        if (foreignPointer && oldPointer != null) File.WriteAllBytes(pointer, oldPointer); else File.Delete(witness);
+        f.Tick(61000);
+        f.TickUntil(() => f.Written.Count != 0, "removing the obstruction should automatically resume periodic saves");
+        Assert(f.Written.Single().LastOperationId == f.Host.Database.LastOperationId, "continued WAL is saved");
+    }
+
     private static void TestDedicatedLoopPeriodicIo(string root)
     {
         using var f = new PeriodicSaveWorld(root, "dedicated-periodic-recoverable-io");
@@ -240,12 +314,14 @@ internal static partial class Program
         var loop = typeof(SailwindCoop.Server.DedicatedServerApp).GetMethod("RunInteractiveLoop",
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
         var savedInput = Console.In;
+        var timeout = Stopwatch.StartNew();
         Console.SetIn(new StringReader(""));
         try
         {
             loop.Invoke(null, new object[] { f.Host, 20, logger, backups, (Action)(() =>
             {
-                if (status++ != 0) return; // callback also fires on final drain
+                if (f.Host.IsDraining || logged == 0 && timeout.ElapsedMilliseconds < 10000) return;
+                ++status;
                 Assert(logged == 1 && f.Written.Count == 0 && !f.Host.RequiresStorageRecovery &&
                     f.Host.Checkpoints.CurrentGeneration == generation, "the actual Dedicated tick loop survived the failed cut");
                 f.Pay();
