@@ -62,6 +62,29 @@ internal static partial class Program
             Get("Herald/player.json") == "mine";
     }
 
+    private sealed class ProfileFixture
+    {
+        internal readonly string Game, Bep, Config, Target;
+
+        internal ProfileFixture(string root)
+        {
+            Game = Path.Combine(root, Guid.NewGuid().ToString("N"));
+            Bep = Path.Combine(Game, "BepInEx");
+            Config = Path.Combine(Bep, "config");
+            Target = Path.Combine(Game, "profile");
+        }
+
+        internal void Put(string name, string value)
+        {
+            string path = Path.Combine(Config, name);
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllText(path, value);
+        }
+
+        internal string Read(string name) => File.ReadAllText(Path.Combine(Target, name));
+        internal string Resolve() => CoopPaths.Resolve(Game, Bep, Config, Target);
+    }
+
     private static void RunManagedModTests(string workRoot)
     {
         Test("A server's mod version survives the launch of a mod manager that restores its own files", () =>
@@ -172,48 +195,209 @@ internal static partial class Program
             }
             finally { CoopPaths.ProbeWrite = null; }
         });
-        Test("Persistent profile survives mod reinstall, BepInEx wipe, and migrates existing keys safely", () =>
+        Test("Hosted Solo keeps its real activation proof and owner path, with a personal backup after a wipe", () =>
         {
-            string game = Path.Combine(workRoot, "persist-game");
-            string bepInEx = Path.Combine(game, "BepInEx");
-            string gameConfig = Path.Combine(bepInEx, "config");
-            string pack = Path.Combine(workRoot, "persist-pack", "BepInEx");
-            string packConfig = Path.Combine(pack, "config");
-            string persistent = Path.Combine(workRoot, "persist-localappdata", "SailwindCoop", "profile");
-
-            // 1. Existing manual install migrates non-destructively into persistent root.
-            Directory.CreateDirectory(Path.Combine(gameConfig, "SailwindCoop", "embedded-worlds", "w1"));
-            File.WriteAllText(Path.Combine(gameConfig, "SailwindCoop", "coop_identity.key"), "manual-key");
-            File.WriteAllText(Path.Combine(gameConfig, "SailwindCoop", "known_servers.txt"), "srv1");
-            File.WriteAllText(Path.Combine(gameConfig, "SailwindCoop", "embedded-worlds", "w1", "meta.txt"), "ok");
-            Assert(CoopPaths.Resolve(game, bepInEx, gameConfig, persistent) == persistent, "existing manual profile migrates to persistent root");
-            Assert(File.ReadAllText(Path.Combine(persistent, "SailwindCoop", "coop_identity.key")) == "manual-key", "identity key copied");
-            Assert(File.ReadAllText(Path.Combine(persistent, "SailwindCoop", "known_servers.txt")) == "srv1", "known servers copied");
-            Assert(File.ReadAllText(Path.Combine(persistent, "SailwindCoop", "embedded-worlds", "w1", "meta.txt")) == "ok", "embedded worlds copied");
-            Assert(File.Exists(Path.Combine(gameConfig, "SailwindCoop", "coop_identity.key")), "legacy copy stays intact as backup");
-
-            // 2. Wiping BepInEx or switching to a brand-new mod pack keeps the exact same profile.
-            Directory.Delete(bepInEx, true);
-            Directory.CreateDirectory(Path.Combine(packConfig, "SailwindCoop"));
-            Assert(CoopPaths.Resolve(game, bepInEx, gameConfig, persistent) == persistent, "reinstalled BepInEx still uses persistent profile");
-            Assert(CoopPaths.Resolve(game, pack, packConfig, persistent) == persistent, "fresh mod pack still uses persistent profile");
-            Assert(File.ReadAllText(Path.Combine(persistent, "SailwindCoop", "coop_identity.key")) == "manual-key", "character key survived wipe");
-
-            // 3. Existing 0.20.0 mod-pack profile migrates into a fresh persistent root.
-            string persistentPack = Path.Combine(workRoot, "persist-localappdata-pack", "SailwindCoop", "profile");
-            File.WriteAllText(Path.Combine(packConfig, "SailwindCoop", "coop_identity.key"), "pack-key");
-            Assert(CoopPaths.Resolve(game, pack, packConfig, persistentPack) == persistentPack, "existing mod pack profile migrates to persistent root");
-            Assert(File.ReadAllText(Path.Combine(persistentPack, "SailwindCoop", "coop_identity.key")) == "pack-key", "pack key preserved");
-
-            // 4. Unwritable persistent root falls back to legacy without splitting the character.
-            string persistentRO = Path.Combine(workRoot, "persist-localappdata-ro", "SailwindCoop", "profile");
-            CoopPaths.ProbeWrite = _ => throw new IOException("read-only");
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT ||
+                new DriveInfo(Path.GetPathRoot(workRoot)).DriveFormat != "NTFS") return;
+            // The .NET 4.6 stopped-world backup needs room for its generation and sidecar suffixes.
+            string game = Path.Combine(Path.GetTempPath(), "sw-" + Guid.NewGuid().ToString("N").Substring(0, 16));
+            Directory.CreateDirectory(game);
+            try { WithVanillaSaveTypes((plugin, save) =>
+            {
+                string bep = Path.Combine(game, "BepInEx");
+                var f = new M5SoloFixture(plugin, save, bep);
+                var cut = M5SoloMakeDeliveryStage(f);
+                using (var delivery = M5SoloPrepareActivation(f, cut)) f.Deliver(delivery);
+                using (var activation = M5SoloPrepareActivation(f, cut))
+                    Assert(M5SoloActivate(f, activation) == "Activated", "real Solo activation");
+                string target = Path.Combine(workRoot, "host-backup");
+                string key = Path.Combine(target, "SailwindCoop", Path.GetFileName(f.Key));
+                string pack = Path.Combine(workRoot, "fresh-pack", "BepInEx");
+                File.WriteAllText(Path.Combine(f.ConfigPath, "SailwindCoop.hosts.txt"), "crew");
+                string Resolve() => CoopPaths.Resolve(game, bep, f.ConfigPath, target);
+                Assert(Resolve() == f.ConfigPath && Resolve() == f.ConfigPath &&
+                    CoopPaths.Resolve(game, pack, Path.Combine(pack, "config"), target) == f.ConfigPath,
+                    "the presence of a backup must not divert manual or new pack starts");
+                using (var activation = M5SoloPrepareActivation(f, cut))
+                    Assert(M5SoloActivate(f, activation) == "AlreadyActive", "lost reply still reconciles");
+                using (var owner = M5SoloOpenOrdinaryOwner(f, M5SoloPrepareOrdinaryOwner(f, cut)))
+                    Assert(M5SoloFinalizeOwner(owner) > 1, "ordinary Continue must open and save the pinned world");
+                f.AssertOriginals();
+                Assert(!Directory.Exists(Path.Combine(target, "SailwindCoop", "embedded-worlds")) &&
+                    File.ReadAllText(Path.Combine(target, "SailwindCoop.hosts.txt")) == "crew", "only personal files travel");
+                Directory.Delete(bep, true);
+                Assert(Resolve() == target && File.ReadAllBytes(key).SequenceEqual(f.Initial[f.Key]) &&
+                    File.ReadAllBytes(key + ".bak").SequenceEqual(f.Initial[f.Key + ".bak"]), "original owner key survives reinstall");
+            }); }
+            finally { Directory.Delete(game, true); }
+        });
+        Test("World Pack fences, interrupted Solo imports and host links retain their local owner", () =>
+        {
+            foreach (string marker in new[] { "worlds/w/.world-pack-activated", "SailwindCoop/worlds/w/current.manifest",
+                "SailwindCoop/embedded-worlds/w/.world-pack-activation-pending", "solo-import-staging/.world-pack-stage-x/.world-pack-solo-import",
+                "SailwindCoop/.world-pack-staged", ".world-pack-activated", "SailwindCoop/host-links/slot1-p0.json" })
+            {
+                var p = new ProfileFixture(workRoot);
+                p.Put(marker, "proof");
+                p.Put("SailwindCoop/coop_identity.key", "original");
+                Assert(p.Resolve() == p.Config && p.Read("SailwindCoop/coop_identity.key") == "original" &&
+                    !File.Exists(Path.Combine(p.Target, marker)), marker);
+                p.Put("SailwindCoop/coop_identity.key", "changed");
+                Assert(p.Resolve() == p.Config && p.Read("SailwindCoop/coop_identity.key") == "original", "never replace another identity");
+            }
+        });
+        Test("Dedicated-only player migrates all personal files, preserves preferences and survives BepInEx removal", () =>
+        {
+            var p = new ProfileFixture(workRoot);
+            string[] files = { "SailwindCoop.hosts.txt", "SailwindCoop.hosts.txt.bak", "SailwindCoop/coop_identity.key",
+                "SailwindCoop/coop_identity.2.key.bak", "SailwindCoop/known_servers.2.txt", "SailwindCoop/known_servers.txt.bak",
+                "SailwindCoop/player-identity.txt", "SailwindCoop/player-name.2.txt", "SailwindCoop/outfits.txt",
+                "SailwindCoop/voice_peers.txt", "SailwindCoop/selected_avatar.txt", "SailwindCoop/selected_avatar.2.txt",
+                "SailwindCoop/.coop-reset-123/coop_identity.5.key" };
+            foreach (string file in files) p.Put(file, file);
+            p.Put("SailwindCoop/other.cfg", "private");
+            Directory.CreateDirectory(Path.Combine(p.Config, "SailwindCoop", "embedded-worlds"));
+            Assert(p.Resolve() == p.Target && !File.Exists(Path.Combine(p.Target, "SailwindCoop/other.cfg")), "only the personal inventory");
+            foreach (string file in files)
+                Assert(p.Read(file) == file && File.ReadAllText(Path.Combine(p.Config, file)) == file, file);
+            File.WriteAllText(Path.Combine(p.Target, "SailwindCoop.hosts.txt"), "newer");
+            Assert(p.Resolve() == p.Target && p.Read("SailwindCoop.hosts.txt") == "newer", "no stale replay");
+            Directory.Delete(p.Bep, true);
+            Assert(p.Resolve() == p.Target && p.Read(files[2]) == files[2], "same key after a wipe");
+        });
+        Test("New installs, bookmarks, preferences and reset-only profiles choose persistent storage", () =>
+        {
+            var fresh = new ProfileFixture(workRoot);
+            Assert(fresh.Resolve() == fresh.Target && !Directory.Exists(fresh.Bep), "new install never creates a local profile");
+            fresh.Put("SailwindCoop.hosts.txt", "legacy");
+            Assert(fresh.Resolve() == fresh.Target && fresh.Read("SailwindCoop.hosts.txt") == "legacy", "empty destination");
+            File.WriteAllText(Path.Combine(fresh.Target, "SailwindCoop.hosts.txt"), "newer");
+            fresh.Put("SailwindCoop/coop_identity.key", "owner");
+            Assert(fresh.Resolve() == fresh.Target && fresh.Read("SailwindCoop.hosts.txt") == "newer" &&
+                fresh.Read("SailwindCoop/coop_identity.key") == "owner", "recover the login without replacing newer bookmarks");
+            foreach (string file in new[] { "SailwindCoop.hosts.txt", "SailwindCoop/voice_peers.txt", "SailwindCoop/known_servers.txt",
+                "SailwindCoop/selected_avatar.txt", "SailwindCoop/player-identity.txt", "SailwindCoop/.coop-reset-1/coop_identity.key" })
+            {
+                var p = new ProfileFixture(workRoot);
+                p.Put(file, "saved");
+                Assert(p.Resolve() == p.Target && p.Read(file) == "saved", file);
+                p.Put("SailwindCoop/coop_identity.key", "login");
+                Assert(p.Resolve() == p.Target && p.Read(file) == "saved" &&
+                    File.Exists(Path.Combine(p.Target, "SailwindCoop/coop_identity.key")) == !file.Contains(".coop-reset-"),
+                    "only an actual identity or reset blocks recovery: " + file);
+            }
+        });
+        Test("Interrupted staging publishes nothing, preserves other attempts and retries cleanly", () =>
+        {
+            var p = new ProfileFixture(workRoot);
+            p.Put("SailwindCoop/coop_identity.key", "key");
+            p.Put("SailwindCoop.hosts.txt", "hosts");
+            p.Put("SailwindCoop/.coop-reset-1/coop_identity.key", "old");
+            string abandoned = p.Target + ".stage-abandoned";
+            Directory.CreateDirectory(abandoned);
+            int writes = 0;
+            CoopPaths.ProbeWrite = path =>
+            {
+                if (!path.StartsWith(p.Target + ".stage-", StringComparison.Ordinal)) return;
+                if (++writes == 3) throw new IOException("injected mid-copy failure");
+            };
             try
             {
-                Assert(CoopPaths.Resolve(game, pack, packConfig, persistentRO) == packConfig, "write failure keeps legacy profile");
-                Assert(!File.Exists(Path.Combine(persistentRO, "SailwindCoop", "coop_identity.key")), "no partial identity marker left");
+                Assert(p.Resolve() == p.Config && writes == 3 && !Directory.Exists(p.Target), "no partial root");
+                Assert(Directory.GetDirectories(p.Game, "profile.stage-*").Single() == abandoned, "only this attempt is cleaned up");
             }
             finally { CoopPaths.ProbeWrite = null; }
+            Assert(p.Resolve() == p.Target && p.Read("SailwindCoop/coop_identity.key") == "key", "retry from intact source");
+        });
+        Test("Startup restores parked preferences and never publishes a profile that changes during copy", () =>
+        {
+            var p = new ProfileFixture(workRoot);
+            p.Put("SailwindCoop/coop_identity.key", "key");
+            Directory.CreateDirectory(p.Target + ".previous");
+            File.WriteAllText(Path.Combine(p.Target + ".previous", "SailwindCoop.hosts.txt"), "previous");
+            CoopPaths.ProbeWrite = _ => p.Put("SailwindCoop/known_servers.txt", "added-late");
+            try
+            {
+                Assert(p.Resolve() == p.Config && p.Read("SailwindCoop.hosts.txt") == "previous" &&
+                    !File.Exists(Path.Combine(p.Target, "SailwindCoop/coop_identity.key")), "a source change cancels publication");
+            }
+            finally { CoopPaths.ProbeWrite = null; }
+            Assert(p.Resolve() == p.Target && p.Read("SailwindCoop/known_servers.txt") == "added-late" &&
+                p.Read("SailwindCoop.hosts.txt") == "previous", "retry uses both complete inputs");
+        });
+        Test("Two populated mod packs remain independent of each other and the shared profile", () =>
+        {
+            var p = new ProfileFixture(workRoot);
+            void Pack(string id)
+            {
+                string bep = Path.Combine(workRoot, "manager-" + id, "BepInEx");
+                string config = Path.Combine(bep, "config");
+                Directory.CreateDirectory(Path.Combine(config, "SailwindCoop"));
+                string key = Path.Combine(config, "SailwindCoop", "coop_identity.key");
+                if (!File.Exists(key)) File.WriteAllText(key, id);
+                Assert(CoopPaths.Resolve(p.Game, bep, config, p.Target) == config && File.ReadAllText(key) == id, id);
+            }
+            Pack("A"); Pack("B");
+            Assert(!Directory.Exists(p.Target), "neither pack may seed shared storage");
+            p.Put("SailwindCoop/coop_identity.key", "shared");
+            Assert(p.Resolve() == p.Target, "manual profile migrates independently");
+            Pack("B"); Pack("A");
+            Assert(p.Read("SailwindCoop/coop_identity.key") == "shared", "neither pack may replace the shared key");
+        });
+        Test("Startup waits for the profile lock and rechecks the winner before copying", () =>
+        {
+            var p = new ProfileFixture(workRoot);
+            p.Put("SailwindCoop/coop_identity.key", "loser");
+            using var started = new System.Threading.ManualResetEventSlim();
+            System.Threading.Tasks.Task<string> pending;
+            using (new FileStream(p.Target + ".lock", FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            {
+                pending = System.Threading.Tasks.Task.Run(() => { started.Set(); return p.Resolve(); });
+                Assert(started.Wait(2000) && !pending.Wait(150) && !Directory.Exists(p.Target), "exclusive lock blocks publication");
+                Directory.CreateDirectory(Path.Combine(p.Target, "SailwindCoop"));
+                File.WriteAllText(Path.Combine(p.Target, "SailwindCoop", "coop_identity.key"), "winner");
+            }
+            Assert(pending.Wait(4000) && pending.Result == p.Target && p.Read("SailwindCoop/coop_identity.key") == "winner",
+                "the second process must accept the completed profile");
+        });
+        Test("Manual slot zero imports a valid legacy avatar once and saves it in the profile", () => WithRuntimeAssembly(plugin =>
+        {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+            string root = Path.Combine(workRoot, "avatar-profile"), mod = Path.Combine(workRoot, "avatar-plugin");
+            string legacy = Path.Combine(mod, "selected_avatar.txt"), saved = Path.Combine(root, "SailwindCoop", "selected_avatar.txt");
+            Directory.CreateDirectory(mod);
+            File.WriteAllText(legacy, "npc:auto");
+            var paths = plugin.GetType("SailwindCoop.Runtime.CoopPaths", true);
+            paths.GetField("_profileRoot", flags).SetValue(null, root);
+            var avatar = plugin.GetType("SailwindCoop.Avatar.AvatarCatalog", true);
+            avatar.GetField("_modDir", flags).SetValue(null, mod);
+            var slots = plugin.GetType("SailwindCoop.Runtime.LocalInstanceSlot", true);
+            using var lease = (IDisposable)slots.GetMethod("AcquireInDirectory").Invoke(null, new object[] { Path.Combine(root, "locks") });
+            slots.GetField("_processLease", flags).SetValue(null, lease);
+            avatar.GetMethod("LoadSelection", flags).Invoke(null, null);
+            Assert(File.ReadAllText(saved) == "npc:auto", "legacy selection must survive the next reinstall");
+            File.WriteAllText(legacy, "obsolete");
+            avatar.GetMethod("SaveSelection", flags).Invoke(null, null);
+            Assert(File.ReadAllText(legacy) == "obsolete" && File.ReadAllText(saved) == "npc:auto", "plugin folder is read-only");
+        }));
+        Test("Only the retail Unity product uses the production profile", () =>
+        {
+            var p = new ProfileFixture(workRoot);
+            try
+            {
+                foreach (string product in new[] { null, " ", "Unknown" })
+                {
+                    CoopPaths.SetProductName(product);
+                    Assert(CoopPaths.DefaultPersistentRoot() == null &&
+                        CoopPaths.Resolve(p.Game, p.Bep, p.Config, CoopPaths.DefaultPersistentRoot()) == p.Config, "copy-local fallback");
+                }
+                CoopPaths.SetProductName("Sailwind");
+                string retail = CoopPaths.DefaultPersistentRoot();
+                CoopPaths.SetProductName("Sailwind-Acceptance");
+                Assert(retail == Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SailwindCoop", "profile") &&
+                    CoopPaths.DefaultPersistentRoot() != retail, "renamed acceptance game must be isolated");
+            }
+            finally { CoopPaths.SetProductName(null); }
         });
         Test("A version published only as a pre-release is found by its plain number", () =>
         {

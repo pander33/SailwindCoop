@@ -1,19 +1,23 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Threading;
 using BepInEx;
 
 namespace SailwindCoop.Runtime
 {
     /// <summary>
-    /// The folder that holds the player's co-op identity, hosted worlds and other personal files, in a
-    /// "SailwindCoop" subfolder. Stored under LocalAppData outside both the game directory and BepInEx
-    /// so reinstalling the mod, wiping BepInEx, switching mod manager packs, or reinstalling the game
-    /// never alters or erases the player's multiplayer character. Existing profiles found in BepInEx
-    /// config or a mod pack are migrated non-destructively on first launch.
+    /// New profiles live outside BepInEx and Unity's native saves. Existing independent packs and
+    /// hosted worlds retain their original paths (Solo receipts pin both world and owner key).
     /// </summary>
     internal static class CoopPaths
     {
-        private static string _profileRoot;
+        private const string Folder = "SailwindCoop";
+        private const string Bookmarks = "SailwindCoop.hosts.txt";
+        private static string _profileRoot, _productName;
+
+        internal static void SetProductName(string name) => _productName = name;
 
         /// <summary>Replaces <see cref="Paths.ConfigPath"/> for personal files. Fixed for the process.</summary>
         internal static string ProfileRoot => _profileRoot ??
@@ -35,26 +39,17 @@ namespace SailwindCoop.Runtime
 
         internal static string DefaultPersistentRoot()
         {
+            // Only a positively identified retail game may use the player's production profile.
+            string product = _productName;
+            if (string.IsNullOrWhiteSpace(product) || string.Equals(product, "unknown", StringComparison.OrdinalIgnoreCase))
+                return null;
             string localAppData = null;
             try { localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData); }
             catch { }
             if (string.IsNullOrWhiteSpace(localAppData)) return null;
-            string product = TryGetUnityProductName();
-            if (string.IsNullOrWhiteSpace(product) || string.Equals(product, "Sailwind", StringComparison.OrdinalIgnoreCase))
-                return Path.Combine(localAppData, "SailwindCoop", "profile");
-            return Path.Combine(localAppData, "SailwindCoop", "profiles", SanitizeSegment(product));
-        }
-
-        private static string TryGetUnityProductName()
-        {
-            try
-            {
-                Type appType = Type.GetType("UnityEngine.Application, UnityEngine.CoreModule", throwOnError: false)
-                    ?? Type.GetType("UnityEngine.Application, UnityEngine", throwOnError: false);
-                return appType?.GetProperty("productName", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
-                    ?.GetValue(null, null) as string;
-            }
-            catch { return null; }
+            if (string.Equals(product, "Sailwind", StringComparison.OrdinalIgnoreCase))
+                return Path.Combine(localAppData, Folder, "profile");
+            return Path.Combine(localAppData, Folder, "profiles", SanitizeSegment(product));
         }
 
         private static string SanitizeSegment(string value)
@@ -73,57 +68,52 @@ namespace SailwindCoop.Runtime
 
         internal static string Resolve(string gameRoot, string bepInExRoot, string packConfig, string persistentRoot)
         {
-            string legacyRoot = ResolveLegacy(gameRoot, bepInExRoot, packConfig);
-            if (string.IsNullOrWhiteSpace(persistentRoot)) return legacyRoot;
+            string source = packConfig;
             try
             {
-                string persistent = Path.GetFullPath(persistentRoot);
-                string persistentFolder = Path.Combine(persistent, "SailwindCoop");
-                if (HasOwnProfile(persistentFolder)) return persistent;
-
-                string sourceRoot = FindLegacyProfileRoot(gameRoot, bepInExRoot, packConfig);
-                if (sourceRoot != null && !SamePath(sourceRoot, persistent))
+                if (string.IsNullOrWhiteSpace(packConfig)) return packConfig;
+                bool outside = IsOutside(gameRoot, bepInExRoot);
+                if (outside)
                 {
-                    if (TryMigrateProfile(Path.Combine(sourceRoot, "SailwindCoop"), persistentFolder) &&
-                        HasOwnProfile(persistentFolder))
-                        return persistent;
-                    return sourceRoot;
+                    if (Inspect(packConfig).HasOwnProfile) return packConfig;
+                    source = Path.Combine(Path.GetFullPath(gameRoot), "BepInEx", "config");
+                }
+                if (string.IsNullOrWhiteSpace(persistentRoot))
+                {
+                    if (!outside || Inspect(source).HasOwnProfile) return source;
+                    try { ProbeWritable(Path.Combine(source, Folder)); return source; }
+                    catch (Exception) { return packConfig; }
                 }
 
-                ProbeWritable(persistentFolder);
-                return persistent;
+                string target = Path.GetFullPath(persistentRoot).TrimEnd('\\', '/');
+                if (SamePath(source, target)) return source;
+                Directory.CreateDirectory(Path.GetDirectoryName(target));
+                using var held = AcquireLock(target + ".lock");
+                if (outside && Inspect(packConfig).HasOwnProfile) return packConfig;
+                var legacy = Inspect(source);
+                // A crash between parking a preferences-only folder and publishing its replacement
+                // leaves the complete original here. Never infer completion from a staging directory.
+                string previous = target + ".previous";
+                if (!Directory.Exists(target) && Directory.Exists(previous)) Directory.Move(previous, target);
+                var current = Inspect(target);
+                if (!current.HasIdentity && !current.Hosted && legacy.Personal.Count != 0 &&
+                    (legacy.HasIdentity || !current.HasOwnProfile))
+                    Publish(source, legacy, target, previous);
+                else if (!legacy.Hosted && !current.HasOwnProfile)
+                    ProbeWritable(Path.Combine(target, Folder));
+
+                return legacy.Hosted ? source : target;
             }
-            catch (Exception) { return legacyRoot; }
+            catch (Exception) { return source; }
         }
 
-        private static string ResolveLegacy(string gameRoot, string bepInExRoot, string packConfig)
+        private static FileStream AcquireLock(string path)
         {
-            try
+            for (int attempt = 0; ; attempt++)
             {
-                if (string.IsNullOrWhiteSpace(packConfig) || !IsOutside(gameRoot, bepInExRoot) ||
-                    HasOwnProfile(Path.Combine(packConfig, "SailwindCoop"))) return packConfig;
-                string shared = Path.Combine(Path.Combine(Path.GetFullPath(gameRoot), "BepInEx"), "config");
-                string folder = Path.Combine(shared, "SailwindCoop");
-                // Checked first: one failed write must not start a second character inside the pack.
-                if (HasOwnProfile(folder)) return shared;
-                ProbeWritable(folder);
-                return shared;
+                try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+                catch (IOException) when (attempt < 80) { Thread.Sleep(25); }
             }
-            // A read-only game folder: keep working inside the pack.
-            catch (Exception) { return packConfig; }
-        }
-
-        private static string FindLegacyProfileRoot(string gameRoot, string bepInExRoot, string packConfig)
-        {
-            if (!string.IsNullOrWhiteSpace(packConfig) && HasOwnProfile(Path.Combine(packConfig, "SailwindCoop")))
-                return packConfig;
-            if (!string.IsNullOrWhiteSpace(gameRoot) && IsOutside(gameRoot, bepInExRoot))
-            {
-                string shared = Path.Combine(Path.Combine(Path.GetFullPath(gameRoot), "BepInEx"), "config");
-                if (HasOwnProfile(Path.Combine(shared, "SailwindCoop")))
-                    return shared;
-            }
-            return null;
         }
 
         private static void ProbeWritable(string folder)
@@ -135,81 +125,149 @@ namespace SailwindCoop.Runtime
             File.Delete(probe);
         }
 
-        // Non-destructive copy: legacy files stay intact as a backup, and identity/reset markers are
-        // copied last so a partial copy never looks like a completed migration.
-        private static bool TryMigrateProfile(string sourceFolder, string targetFolder)
+        private sealed class Profile
         {
+            internal readonly List<string> Personal = new List<string>();
+            internal bool HasIdentity, Hosted;
+            internal bool HasOwnProfile => Hosted || Personal.Count != 0;
+        }
+
+        private static Profile Inspect(string root)
+        {
+            var profile = new Profile();
+            InspectFolder(root, false);
+            InspectFolder(Path.Combine(root, Folder), true);
+            return profile;
+
+            void InspectFolder(string path, bool nested)
+            {
+                // Directory.Exists also returns false on access errors. An unreadable profile
+                // must not be mistaken for an empty one.
+                try { RequireUnlinked(path); }
+                catch (FileNotFoundException) { return; }
+                catch (DirectoryNotFoundException) { return; }
+                foreach (string entry in Directory.GetFileSystemEntries(path))
+                {
+                    string name = Path.GetFileName(entry);
+                    if (name.StartsWith(".world-pack-", StringComparison.OrdinalIgnoreCase) ||
+                        name.StartsWith(".solo-", StringComparison.OrdinalIgnoreCase))
+                    {
+                        profile.Hosted = true;
+                        continue;
+                    }
+                    if (Is(name, "embedded-worlds") || Is(name, "worlds") || Is(name, "solo-import-staging") ||
+                        Is(name, "host-links"))
+                    {
+                        RequireUnlinked(entry);
+                        profile.Hosted |= Directory.EnumerateFileSystemEntries(entry).Any();
+                        continue;
+                    }
+                    if (!nested)
+                    {
+                        if (Is(name, Bookmarks) || Is(name, Bookmarks + ".bak")) profile.Personal.Add(name);
+                        continue;
+                    }
+
+                    // A reset archive deliberately suppresses reimport of the old key. The classic
+                    // player-identity GUID is display history and cannot replace a server login key.
+                    bool reset = name.StartsWith(".coop-reset-", StringComparison.OrdinalIgnoreCase);
+                    bool identity = Family(name, "coop_identity", ".key") || reset;
+                    if (identity || Family(name, "player-identity") || Family(name, "player-name") ||
+                        Family(name, "known_servers") || Family(name, "outfits") ||
+                        Family(name, "voice_peers") || Family(name, "selected_avatar"))
+                    {
+                        if (Directory.Exists(entry) != reset) throw new IOException("Unexpected personal file type.");
+                        profile.Personal.Add(Path.Combine(Folder, name));
+                        profile.HasIdentity |= identity;
+                    }
+                }
+            }
+        }
+
+        private static bool Is(string name, string expected) =>
+            string.Equals(name, expected, StringComparison.OrdinalIgnoreCase);
+
+        private static bool Family(string name, string stem, string extension = ".txt")
+        {
+            if (!name.StartsWith(stem + ".", StringComparison.OrdinalIgnoreCase)) return false;
+            if (name.EndsWith(".bak", StringComparison.OrdinalIgnoreCase)) name = Path.GetFileNameWithoutExtension(name);
+            if (!Is(Path.GetExtension(name), extension)) return false;
+            string key = Path.GetFileNameWithoutExtension(name);
+            return Is(key, stem) || key.Length > stem.Length + 1 &&
+                key.Skip(stem.Length + 1).All(c => c >= '0' && c <= '9');
+        }
+
+        private static void RequireUnlinked(string path)
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Cannot migrate a linked profile entry.");
+        }
+
+        private static void Publish(string source, Profile legacy, string target, string previous)
+        {
+            string stage = target + ".stage-" + Guid.NewGuid().ToString("N");
+            Directory.CreateDirectory(stage);
             try
             {
-                if (!Directory.Exists(sourceFolder)) return false;
-                ProbeWritable(targetFolder);
+                // A previously used destination may have preferences but no key. Keep its files
+                // (including unrelated files) and fill only the gaps from the allowlisted source.
+                bool existed = Directory.Exists(target);
+                if (existed) StageEntry(target, stage);
+                foreach (string item in legacy.Personal)
+                {
+                    string to = Path.Combine(stage, item);
+                    if (!File.Exists(to)) StageEntry(Path.Combine(source, item), to);
+                }
 
-                foreach (string dir in Directory.GetDirectories(sourceFolder))
+                var ready = Inspect(stage);
+                var latest = Inspect(source);
+                if (ready.Hosted || legacy.HasIdentity != ready.HasIdentity ||
+                    latest.Hosted != legacy.Hosted || latest.Personal.Count != legacy.Personal.Count ||
+                    latest.Personal.Except(legacy.Personal, StringComparer.OrdinalIgnoreCase).Any() ||
+                    legacy.Personal.Except(ready.Personal, StringComparer.OrdinalIgnoreCase).Any())
+                    throw new IOException("Incomplete profile migration.");
+
+                if (existed)
                 {
-                    string name = Path.GetFileName(dir);
-                    if (IsResetDirName(name)) continue;
-                    CopyDirectoryRecursive(dir, Path.Combine(targetFolder, name));
+                    var current = Inspect(target);
+                    if (current.Hosted || current.HasIdentity) throw new IOException("Profile changed during migration.");
+                    // A previous preferences-only migration can precede recovery of the first key.
+                    if (Directory.Exists(previous)) Directory.Move(previous, previous + "-" + Guid.NewGuid().ToString("N"));
+                    Directory.Move(target, previous);
                 }
-                foreach (string file in Directory.GetFiles(sourceFolder))
+                try { Directory.Move(stage, target); }
+                catch
                 {
-                    string name = Path.GetFileName(file);
-                    if (IsIdentityFileName(name)) continue;
-                    CopyFileIfMissing(file, Path.Combine(targetFolder, name));
+                    if (existed && !Directory.Exists(target)) Directory.Move(previous, target);
+                    throw;
                 }
-                foreach (string dir in Directory.GetDirectories(sourceFolder))
-                {
-                    string name = Path.GetFileName(dir);
-                    if (!IsResetDirName(name)) continue;
-                    CopyDirectoryRecursive(dir, Path.Combine(targetFolder, name));
-                }
-                foreach (string file in Directory.GetFiles(sourceFolder))
-                {
-                    string name = Path.GetFileName(file);
-                    if (!IsIdentityFileName(name)) continue;
-                    CopyFileIfMissing(file, Path.Combine(targetFolder, name));
-                }
-                return true;
             }
-            catch (Exception)
+            finally
             {
-                CleanupPartialProfileMarkers(targetFolder);
-                return false;
+                try { if (Directory.Exists(stage)) Directory.Delete(stage, recursive: true); }
+                catch (Exception) { }
             }
         }
 
-        private static void CopyDirectoryRecursive(string sourceDir, string targetDir)
+        private static void StageEntry(string from, string to)
         {
-            Directory.CreateDirectory(targetDir);
-            foreach (string file in Directory.GetFiles(sourceDir))
-                CopyFileIfMissing(file, Path.Combine(targetDir, Path.GetFileName(file)));
-            foreach (string sub in Directory.GetDirectories(sourceDir))
-                CopyDirectoryRecursive(sub, Path.Combine(targetDir, Path.GetFileName(sub)));
-        }
-
-        private static void CopyFileIfMissing(string sourceFile, string targetFile)
-        {
-            if (File.Exists(targetFile)) return;
-            File.Copy(sourceFile, targetFile, overwrite: false);
-        }
-
-        private static void CleanupPartialProfileMarkers(string folder)
-        {
-            try
+            RequireUnlinked(from);
+            if (Directory.Exists(from))
             {
-                if (!Directory.Exists(folder)) return;
-                foreach (string file in Directory.GetFiles(folder, "coop_identity*"))
-                    try { File.Delete(file); } catch { }
-                foreach (string dir in Directory.GetDirectories(folder, ".coop-reset-*"))
-                    try { Directory.Delete(dir, recursive: true); } catch { }
+                Directory.CreateDirectory(to);
+                foreach (string child in Directory.GetFileSystemEntries(from))
+                    StageEntry(child, Path.Combine(to, Path.GetFileName(child)));
+                return;
             }
-            catch { }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(to));
+            ProbeWrite?.Invoke(to);
+            using var input = new FileStream(from, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var output = new FileStream(to, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            input.CopyTo(output);
+            output.Flush(true);
+            if (output.Length != input.Length) throw new IOException("Incomplete profile copy.");
         }
-
-        private static bool IsIdentityFileName(string name) =>
-            !string.IsNullOrEmpty(name) && name.StartsWith("coop_identity", StringComparison.OrdinalIgnoreCase);
-
-        private static bool IsResetDirName(string name) =>
-            !string.IsNullOrEmpty(name) && name.StartsWith(".coop-reset-", StringComparison.OrdinalIgnoreCase);
 
         private static bool SamePath(string a, string b)
         {
@@ -217,17 +275,6 @@ namespace SailwindCoop.Runtime
             string fa = Path.GetFullPath(a).TrimEnd('\\', '/');
             string fb = Path.GetFullPath(b).TrimEnd('\\', '/');
             return string.Equals(fa, fb, StringComparison.OrdinalIgnoreCase);
-        }
-
-        // The servers already know the character made in this pack. Switching would look like losing it.
-        private static bool HasOwnProfile(string folder)
-        {
-            if (!Directory.Exists(folder)) return false;
-            string worlds = Path.Combine(folder, "embedded-worlds");
-            // After a character reset (SlotCharacterReset) only its archive is left.
-            return Directory.GetFiles(folder, "coop_identity*").Length > 0 ||
-                Directory.GetDirectories(folder, ".coop-reset-*").Length > 0 ||
-                Directory.Exists(worlds) && Directory.GetFileSystemEntries(worlds).Length > 0;
         }
 
         private static bool IsOutside(string gameRoot, string bepInExRoot)

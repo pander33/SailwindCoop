@@ -190,10 +190,8 @@ namespace SailwindCoop.Avatar
 
         private static string ResolveSelectionPath(int slot)
         {
-            // The mod folder belongs to one mod pack, while the player's profile is shared by all of them.
-            if (slot <= 0 && !Runtime.CoopPaths.OutsideGameFolder) return LegacySelectionPath();
-            string cfgDir = !string.IsNullOrWhiteSpace(Runtime.CoopPaths.ProfileRoot) ? Runtime.CoopPaths.ProfileRoot : _modDir;
-            if (string.IsNullOrEmpty(cfgDir)) return "";
+            string cfgDir = CoopPaths.ProfileRoot;
+            if (string.IsNullOrWhiteSpace(cfgDir)) return slot <= 0 ? LegacySelectionPath() : "";
             return Path.Combine(cfgDir, "SailwindCoop",
                 LocalInstanceSlot.FormatSlotFileName(SelectionFile, slot));
         }
@@ -222,7 +220,8 @@ namespace SailwindCoop.Avatar
             try
             {
                 string path = ResolveSelectionPath(slot);
-                if (slot <= 0 && !File.Exists(path)) path = LegacySelectionPath();
+                bool legacy = slot <= 0 && !File.Exists(path);
+                if (legacy) path = LegacySelectionPath();
                 if (string.IsNullOrEmpty(path) || !File.Exists(path)) { CurrentSelection = NpcAppearance.AutoKey; return; }
                 string raw = File.ReadAllText(path).Trim();
                 CurrentSelection = NpcAppearance.NormalizeNpcSelection(raw);
@@ -235,6 +234,7 @@ namespace SailwindCoop.Avatar
                 }
                 else
                 {
+                    if (legacy && !string.IsNullOrEmpty(raw)) SaveSelection();
                     Plugin.Logger?.LogInfo("[AvatarCatalog] Loaded selection: " + CurrentSelection);
                 }
             }

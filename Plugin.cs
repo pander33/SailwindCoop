@@ -90,6 +90,7 @@ namespace SailwindCoop
             if (Runtime.IsolatedUnityQa.FixtureBuild)
                 base.Logger.LogInfo("[UnityQa] Isolated slot root: " + Runtime.IsolatedUnityQa.RequireLockRoot() +
                     "; Steam, LAN discovery and update checks are off; Dedicated numeric loopback only.");
+            Runtime.CoopPaths.SetProductName(Application.productName);
             Instance = this;
             Cfg = new CoopConfig(Config);
             // Enabled by default on develop while testing; revert to false before release.
