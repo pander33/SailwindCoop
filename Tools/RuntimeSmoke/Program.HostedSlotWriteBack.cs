@@ -41,6 +41,29 @@ internal static partial class Program
             Assert(!f.Running && f.Drained, "the session is stopped");
         });
 
+        foreach (bool rollback in new[] { false, true })
+        {
+            Case("retains the exact pre-stop backup across a retry " + (rollback ? "after clock rollback" : "with normal time"), f =>
+            {
+                string stagedSource = Path.Combine(f.Config, "prior-slot.save");
+                var start = DateTime.UtcNow.Date.AddYears(rollback ? 1 : -1);
+                var prior = Enumerable.Range(0, HostedSlotBackup.Keep).Select(i =>
+                {
+                    File.WriteAllBytes(stagedSource, new byte[] { (byte)i, 255 });
+                    return HostedSlotBackup.CreateAt(f.Config, 3, stagedSource, start.AddMinutes(i));
+                }).ToArray();
+                f.Publishing = _ => throw new IOException("injected link failure");
+                Assert(!f.Stop(out _) && File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && prior.All(File.Exists),
+                    "a failed replacement may create a backup but cannot prune or change the slot");
+                string current = f.Backups().Except(prior).Single();
+                f.Publishing = null;
+                Assert(f.Stop(out string why), "retry: " + why);
+                Assert(f.Backups().Length == HostedSlotBackup.Keep && File.ReadAllBytes(current).SequenceEqual(f.Original) &&
+                    !File.Exists(prior[0]) && prior.Skip(1).Select((p, i) => File.ReadAllBytes(p).SequenceEqual(new byte[] { (byte)(i + 1), 255 })).All(b => b) &&
+                    !File.ReadAllBytes(f.Slot).SequenceEqual(f.Original), "wrong recovery point(s) after confirmed slot replacement");
+            });
+        }
+
         Case("the written save holds the owner's game and nothing of an online guest", f =>
         {
             Assert(f.Stop(out string error), "stop: " + error);

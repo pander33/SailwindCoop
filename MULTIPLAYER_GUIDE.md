@@ -99,8 +99,8 @@ Hosting is new and still being tested. Keep backups of worlds you care about.
 
 **To keep progress in your current solo slot**, load that save and choose **Co-op → Host this game**.
 Confirm to save and reload the game and open it to LAN players and Steam friends.
-**Save and stop** writes the shared progress back to the original slot and keeps the previous
-save as a backup.
+**Save and stop** writes the shared progress back to the original slot. It keeps an exact copy of
+the slot it replaced, plus up to four earlier backups of that slot.
 
 **To keep the solo save separate**, use **From Solo...** in the steps below. Continue the
 co-op copy from **Host a world**.

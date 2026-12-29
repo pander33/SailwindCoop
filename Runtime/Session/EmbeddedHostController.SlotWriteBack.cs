@@ -139,7 +139,7 @@ namespace SailwindCoop.Runtime
             catch (Exception e) { LogHostedSlot("The save was written, but its hosting record was not updated: " + e.Message); }
             try { target.Personal?.Delete(); }
             catch (Exception e) { LogHostedSlot("The copy of the owner's journal was not removed: " + e.Message); }
-            try { HostedSlotBackup.Prune(target.ConfigRoot, target.Slot); }
+            try { HostedSlotBackup.Prune(target.ConfigRoot, target.Slot, target.BackupPath); }
             catch (Exception e) { LogHostedSlot("Old save backups were not removed: " + e.Message); }
         }
 
