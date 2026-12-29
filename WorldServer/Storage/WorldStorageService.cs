@@ -254,7 +254,8 @@ namespace SailwindCoop.WorldServer
         }
 
         // The checkpoint is named by its manifest; the operations after it are only in the journal files.
-        private static string StoredStateKey(string world, GenerationManifest checkpoint)
+        private static string StoredStateKey(string world, GenerationManifest checkpoint,
+            IReadOnlyDictionary<string, string> dependencies)
         {
             var state = new StringBuilder(checkpoint.DurableFingerprint());
             string journal = Path.Combine(world, "operations");
@@ -263,7 +264,19 @@ namespace SailwindCoop.WorldServer
                     using (var stream = File.OpenRead(file))
                     using (var hash = SHA256.Create())
                         state.Append('\n').Append(Path.GetFileName(file)).Append(' ').Append(IdentityCrypto.ToHex(hash.ComputeHash(stream)));
+            foreach (var dependency in dependencies.OrderBy(p => p.Key, StringComparer.Ordinal))
+                state.Append('\n').Append(dependency.Key).Append(' ').Append(dependency.Value);
             return CheckpointWriter.ComputeSha256Hex(Encoding.UTF8.GetBytes(state.ToString())).Substring(0, 32);
+        }
+
+        private static bool IsRollbackCut(string copy, GenerationManifest expected, IReadOnlyDictionary<string, string> dependencies)
+        {
+            if (!CheckpointWriter.TryLoadLatestValidReadOnly(copy, out _, out _, out var verified) ||
+                verified.DurableFingerprint() != expected.DurableFingerprint() ||
+                verified.VerifiedWorldStateVersion != expected.VerifiedWorldStateVersion ||
+                !CheckpointWriter.CatalogFilesMatch(copy, dependencies)) return false;
+            try { CheckpointWriter.ReadCheckpointTemplate(copy, verified, out _); return true; }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is InvalidDataException) { return false; }
         }
 
         internal static void BackupBeforeUpgrade(string world, GenerationManifest expected, string reason = null)
@@ -277,17 +290,37 @@ namespace SailwindCoop.WorldServer
             string unique = Guid.NewGuid().ToString("N");
             string target = Path.Combine(CheckpointWriter.UpgradeBackupParent(source), name + unique);
             string staging = target + ".partial";
+            if (!CheckpointWriter.TryLoadLatestValidReadOnly(source, out var saved, out _, out var selected) ||
+                selected.DurableFingerprint() != expected.DurableFingerprint())
+                throw new IOException("Cannot verify the checkpoint to be backed up before upgrade.");
+            var dependencies = CheckpointWriter.RollbackCatalogFiles(source, saved, selected);
             if (reason != null)
             {
                 // A start that fails later runs again and again: copy each state of the world once.
-                string known = Path.Combine(Path.GetDirectoryName(target), name + StoredStateKey(source, expected));
+                string key = StoredStateKey(source, expected, dependencies);
+                string known = Path.Combine(Path.GetDirectoryName(target), name + key);
                 if (!Directory.Exists(known)) target = known;
-                else if (CheckpointWriter.TryLoadLatestValidReadOnly(known, out _, out _, out var copied) &&
-                    copied.DurableFingerprint() == expected.DurableFingerprint() &&
-                    StoredStateKey(known, expected) == StoredStateKey(source, expected)) return;
+                else if (IsRollbackCut(known, expected, dependencies) && StoredStateKey(known, expected, dependencies) == key) return;
             }
             string[] rootFiles = { "current.manifest", "current.manifest.bak", "previous.manifest", "previous.manifest.bak", "template.save", CheckpointWriter.Pro6TemplateName };
             Directory.CreateDirectory(staging);
+
+            void CopyFile(string file, string dest)
+            {
+                if (!CheckpointWriter.IsRegularCheckpointEntry(file))
+                    throw new IOException("Cannot verify linked checkpoint or operations file.");
+                using (var a = File.OpenRead(file))
+                using (var b = new FileStream(dest, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.WriteThrough))
+                using (var hash = SHA256.Create())
+                {
+                    a.CopyTo(b);
+                    b.Flush(true);
+                    a.Position = 0;
+                    b.Position = 0;
+                    if (!hash.ComputeHash(a).SequenceEqual(hash.ComputeHash(b)))
+                        throw new IOException("Pre-upgrade backup checksum mismatch.");
+                }
+            }
 
             void Copy(string dir, string dest)
             {
@@ -296,20 +329,7 @@ namespace SailwindCoop.WorldServer
                 foreach (string file in Directory.GetFiles(dir))
                 {
                     if (dir == source && !rootFiles.Contains(Path.GetFileName(file))) continue;
-                    if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
-                        throw new IOException("Cannot verify linked checkpoint or operations file.");
-                    string copy = Path.Combine(dest, Path.GetFileName(file));
-                    using (var a = File.OpenRead(file))
-                    using (var b = new FileStream(copy, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.WriteThrough))
-                    using (var hash = SHA256.Create())
-                    {
-                        a.CopyTo(b);
-                        b.Flush(true);
-                        a.Position = 0;
-                        b.Position = 0;
-                        if (!hash.ComputeHash(a).SequenceEqual(hash.ComputeHash(b)))
-                            throw new IOException("Pre-upgrade backup checksum mismatch.");
-                    }
+                    CopyFile(file, Path.Combine(dest, Path.GetFileName(file)));
                 }
                 foreach (string child in Directory.GetDirectories(dir))
                 {
@@ -323,18 +343,14 @@ namespace SailwindCoop.WorldServer
             try
             {
                 Copy(source, staging);
-                if (!CheckpointWriter.TryLoadLatestValidReadOnly(staging, out _, out _, out var verified) ||
-                    verified.Generation != expected.Generation || verified.WorldId != expected.WorldId ||
-                    verified.VerifiedWorldStateVersion != expected.VerifiedWorldStateVersion ||
-                    verified.LastOperationId != expected.LastOperationId)
-                    throw new InvalidDataException("Pre-upgrade copy must load the same checkpoint.");
-                if (!string.IsNullOrEmpty(verified.TemplateSha256))
+                foreach (string relative in dependencies.Keys)
                 {
-                    using var file = File.OpenRead(CheckpointWriter.TemplatePath(staging));
-                    using var hash = SHA256.Create();
-                    if (!string.Equals(IdentityCrypto.ToHex(hash.ComputeHash(file)), verified.TemplateSha256, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidDataException("Pre-upgrade template checksum mismatch.");
+                    string dest = Path.Combine(staging, relative);
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                    CopyFile(Path.Combine(source, relative), dest);
                 }
+                if (!IsRollbackCut(staging, expected, dependencies))
+                    throw new InvalidDataException("Pre-upgrade backup must reopen the same checkpoint, template and pinned catalogs.");
                 AtomicSaveFile.MoveDirectory(staging, target);
             }
             catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException)
