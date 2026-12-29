@@ -1,11 +1,74 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using SailwindCoop.Net;
 using SailwindCoop.WorldServer;
 using UnityEngine;
 
 namespace SailwindCoop.Sync
 {
+    public sealed partial class MooringSync
+    {
+        internal static bool TargetsVessel(MooringLinkDto link, ushort target)
+            => link != null && link.IsVesselTarget && link.TargetBoatIndex == target;
+
+        internal static MooringLinkDto[] WithoutVesselTarget(MooringLinkDto[] links, ushort target)
+            => links != null && Array.Exists(links, link => TargetsVessel(link, target))
+                ? Array.FindAll(links, link => !TargetsVessel(link, target))
+                : links;
+
+        private void ForgetIncomingMoorings(ushort target)
+        {
+            // Recoveries outlive their fleet contexts, including boats outside the bubble.
+            foreach (var pair in _recoveries)
+            {
+                if (pair.Key == target || pair.Value.Count == 0) continue;
+                var ledger = pair.Value;
+                foreach (ushort index in new List<ushort>(ledger.Keys))
+                    if (ledger.TryGetValue(index, out var link) && TargetsVessel(link, target))
+                        ledger.Remove(index);
+            }
+        }
+
+        internal static void ReleaseIncomingMoorings(ushort target, Transform retiring)
+        {
+            Instance?.ForgetIncomingMoorings(target);
+            var dedicated = Runtime.CoopBehaviour.Instance?.Dedicated;
+            dedicated?.Handovers?.ForgetIncomingMoorings(target);
+            if (dedicated?.Bubbles != null)
+                foreach (var manifest in dedicated.Bubbles.KnownVesselStates)
+                    if (manifest != null && manifest.BoatIndex != target)
+                        manifest.Moorings = WithoutVesselTarget(manifest.Moorings, target);
+
+            if (retiring == null) return;
+
+            // Moored ropes are reparented to shiftingWorld. Follow the actual spring and
+            // button from the source boat's rope array, including distance-disabled hulls.
+            using (InteractionContext.Begin(InteractionSource.RemoteApply))
+            {
+                foreach (Transform boat in BoatLocator.FindAllBoats())
+                {
+                    if (boat == null || BoatLocator.IndexOf(boat) == target) continue;
+                    ReleaseRopesTo(MooringNodes(boat), retiring);
+                }
+            }
+        }
+
+        private static void ReleaseRopesTo(PickupableBoatMooringRope[] ropes, Transform retiring)
+        {
+            foreach (var rope in ropes)
+            {
+                if (rope == null || !rope.IsMoored()) continue;
+                var spring = GetMooredSpring(rope);
+                var dock = DockFor(rope);
+                if ((spring == null || !spring.transform.IsChildOf(retiring)) &&
+                    (dock == null || !dock.transform.IsChildOf(retiring))) continue;
+                rope.Unmoor();
+                rope.ResetRopePos();
+            }
+        }
+    }
+
     /// <summary>
     /// Handles mooring rope wiring, length adjuster reset, and authoritative mooring/anchor
     /// reconciliation for cloned and vanilla vessels during join, reconnect, and unown flows.
@@ -179,43 +242,94 @@ namespace SailwindCoop.Sync
                    IsBollardOccupiedByOtherHull(ropes.mooringBack, ownRb);
         }
 
-        public static bool MoorToNativeHomeBerthOrAnchor(ushort boatIndex, SaveableObject so)
+        private const float MaxBollardDistanceSq = 22f * 22f;
+
+        private static bool AttachedTo(Transform bollard, Rigidbody body)
         {
-            _ = boatIndex;
-            if (so == null) return false;
-            BoatMooringRopes ropes = so.GetComponent<BoatMooringRopes>();
-            if (ropes == null) ropes = so.GetComponentInChildren<BoatMooringRopes>(true);
+            if (bollard == null || body == null ||
+                !((bollard.position - body.position).sqrMagnitude <= MaxBollardDistanceSq)) return false;
+            var dock = bollard.GetComponent<GPButtonDockMooring>();
+            return dock != null && dock.spring != null && dock.spring.connectedBody == body;
+        }
 
-            bool moored = false;
-            if (ropes != null)
+        internal static bool IsAtNativeHomeBollard(SaveableObject so)
+        {
+            var ropes = so.GetComponentInChildren<BoatMooringRopes>(true);
+            var body = so.GetComponent<Rigidbody>();
+            return ropes != null && (AttachedTo(ropes.mooringFront, body) || AttachedTo(ropes.mooringBack, body));
+        }
+
+        private static bool CanAttach(BoatMooringRopes ropes, Transform bollard, Rigidbody body)
+        {
+            if (ropes == null || bollard == null || body == null || !bollard.gameObject.activeInHierarchy ||
+                !((bollard.position - body.position).sqrMagnitude <= MaxBollardDistanceSq) ||
+                ropes.ropes == null) return false;
+            var dock = bollard.GetComponent<GPButtonDockMooring>();
+            if (dock == null || dock.spring == null || dock.spring.connectedBody != null) return false;
+
+            // Native MoorClosestRope falls back to ropes[0] when none are on deck.
+            // Check the candidate it will actually choose, especially on a partial retry.
+            PickupableBoatMooringRope closest = null;
+            float best = float.PositiveInfinity;
+            foreach (var rope in ropes.ropes)
             {
-                using (InteractionContext.Begin(InteractionSource.RemoteApply))
-                {
-                    if (ropes.mooringFront != null)
-                    {
-                        try { ropes.MoorClosestRope(ropes.mooringFront); } catch { }
-                    }
-                    if (ropes.mooringBack != null)
-                    {
-                        try { ropes.MoorClosestRope(ropes.mooringBack); } catch { }
-                    }
-                }
-                try { moored = ropes.AnyRopeMoored(); } catch { moored = false; }
+                if (rope == null) return false;
+                if (!rope.IsAtInitialPos()) continue;
+                float distance = (rope.transform.position - bollard.position).sqrMagnitude;
+                if (distance >= best) continue;
+                best = distance;
+                closest = rope;
             }
+            return closest != null && best <= MaxBollardDistanceSq && !closest.IsMoored() &&
+                   closest.held == null && closest.GetBoatRigidbody() == body;
+        }
 
-            if (!moored)
+        internal static void AnchorInPlace(SaveableObject so)
+        {
+            var ropes = so.GetComponentInChildren<BoatMooringRopes>(true);
+            ResolveAnchorComponents(so, ropes, out var controller, out var anchor);
+            using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                AnchorSync.ApplyAuthoritativeAnchorState(so.transform, anchor, controller, set: true, length: 0.35f);
+        }
+
+        internal static bool MoorToNativeHomeBerthOrAnchor(SaveableObject so, bool retry = false)
+        {
+            var ropes = so.GetComponentInChildren<BoatMooringRopes>(true);
+            var body = so.GetComponent<Rigidbody>();
+            var front = ropes != null ? ropes.mooringFront : null;
+            var back = ropes != null ? ropes.mooringBack : null;
+            if (retry && !CanAttach(ropes, front, body) && !CanAttach(ropes, back, body))
+                return HomeMooringComplete(ropes, front, back, body);
+
+            using (InteractionContext.Begin(InteractionSource.RemoteApply))
             {
-                ResolveAnchorComponents(so, ropes, out RopeControllerAnchor anchorCtrl, out Anchor anc);
-                if (anc != null || anchorCtrl != null)
+                // The controller joint can own a separate save slot even when so.anchor is null.
+                ResolveAnchorComponents(so, ropes, out var controller, out var anchor);
+                AnchorSync.ApplyAuthoritativeAnchorState(so.transform, anchor, controller, set: false, length: 0f);
+                try
                 {
-                    using (InteractionContext.Begin(InteractionSource.RemoteApply))
-                    {
-                        AnchorSync.ApplyAuthoritativeAnchorState(so.transform, anc, anchorCtrl, set: true, length: 0.35f);
-                    }
+                    if (CanAttach(ropes, front, body)) ropes.MoorClosestRope(front);
+                    if (CanAttach(ropes, back, body)) ropes.MoorClosestRope(back);
                 }
+                catch (Exception ex)
+                {
+                    Plugin.Logger?.LogWarning("[BoatClone] Native home mooring failed for #" + so.sceneIndex + ": " + ex.Message);
+                }
+                if (!AttachedTo(front, body) && !AttachedTo(back, body))
+                    AnchorInPlace(so);
             }
+            return HomeMooringComplete(ropes, front, back, body);
+        }
 
-            return moored;
+        private static bool HomeMooringComplete(BoatMooringRopes ropes, Transform front, Transform back, Rigidbody body)
+        {
+            // AnyRopeMoored also counts a set anchor. Inspect both native springs instead.
+            bool bow = AttachedTo(front, body);
+            bool stern = AttachedTo(back, body);
+            if (!bow && !stern) return false;
+            // A destroyed (Unity-null) berth reference can come back with its island.
+            return ReferenceEquals(front, null) || ReferenceEquals(back, null) || front == back ||
+                   (ropes.ropes != null && ropes.ropes.Length == 1) || (bow && stern);
         }
 
         private static bool IsBollardOccupiedByOtherHull(Transform bollard, Rigidbody ownRb)

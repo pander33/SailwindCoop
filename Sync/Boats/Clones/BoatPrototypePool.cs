@@ -9,6 +9,9 @@ namespace SailwindCoop.Sync
     {
         public Vector3 RealPos;
         public Quaternion Rot;
+
+        internal bool IsNear(Vector3 realPos)
+            => (realPos - RealPos).sqrMagnitude < 7f * 7f;
     }
 
     internal sealed class StockRigSnapshot
@@ -51,6 +54,7 @@ namespace SailwindCoop.Sync
         public int PrototypeCount => _prototypes.Count;
         public int StockRigCount => _stockRigs.Count;
         public int VanillaHomePoseCount => _vanillaHomePoses.Count;
+        internal IEnumerable<int> VanillaHomeSlots => _vanillaHomePoses.Keys;
 
         public bool HasVanillaHomePose(int sceneIndex) => _vanillaHomePoses.ContainsKey(sceneIndex);
 
@@ -59,7 +63,10 @@ namespace SailwindCoop.Sync
 
         public void SetVanillaHomePose(int sceneIndex, Vector3 realPos, Quaternion rot)
         {
-            if (sceneIndex <= 0) return;
+            // Reject invalid floating-origin samples and zero/uninitialized rotations.
+            float norm = rot.x * rot.x + rot.y * rot.y + rot.z * rot.z + rot.w * rot.w;
+            if (sceneIndex <= 0 || !(realPos.sqrMagnitude < float.PositiveInfinity) ||
+                !(norm > 0.99f && norm < 1.01f)) return;
             _vanillaHomePoses[sceneIndex] = new VanillaHomePose { RealPos = realPos, Rot = rot };
         }
 

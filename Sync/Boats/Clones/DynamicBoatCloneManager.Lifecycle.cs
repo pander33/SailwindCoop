@@ -163,9 +163,15 @@ namespace SailwindCoop.Sync
                     if (so == null || IsClonedSceneIndex(sceneIdx) || IsExpectedClone(sceneIdx)) continue;
                     PurchasableBoat pb = so.GetComponent<PurchasableBoat>();
                     if (pb == null || pb.isHouse) continue;
+                    TryCaptureLateVanillaHome((ushort)sceneIdx, so);
 
                     if (vanillaMap.TryGetValue(sceneIdx, out VesselRecord vr) && vr != null)
                     {
+                        if (vr.IsStored)
+                        {
+                            HideStoredVanillaVessel((ushort)sceneIdx, so, pb, shipyard, notifyNetwork: false);
+                            continue;
+                        }
                         UnhideStoredVanillaVessel((ushort)sceneIdx, so);
                         ApplyVesselAppearanceAndDamage(
                             so,
@@ -189,6 +195,7 @@ namespace SailwindCoop.Sync
                     }
                     else
                     {
+                        if (_hiddenStoredVanillaBoats.ContainsKey((ushort)sceneIdx)) continue;
                         if (HasActiveStarterConflict((ushort)sceneIdx, so, vessels))
                         {
                             HideForBerthConflict((ushort)sceneIdx, so, pb, shipyard, notifyNetwork: false);
@@ -419,6 +426,7 @@ namespace SailwindCoop.Sync
         {
             if (so == null) return;
             EnsureReflection();
+            _pendingHomeMoorings.Remove(boatIndex);
             bool conflict = _activeReconcileVessels != null
                 ? HasActiveStarterConflict(boatIndex, so, _activeReconcileVessels)
                 : HasLiveBerthConflict(boatIndex, so);
@@ -427,6 +435,8 @@ namespace SailwindCoop.Sync
                 HideForBerthConflict(boatIndex, so, pb, shipyard, notifyNetwork: notifyNetwork);
                 return;
             }
+            if (IsHiddenStoredVanillaBoat(boatIndex))
+                UnhideStoredVanillaVessel(boatIndex, so);
             ResetVanillaVesselCore(boatIndex, so, pb, shipyard, notifyNetwork: notifyNetwork, restoreToHomeBerth: true);
         }
 
@@ -443,6 +453,7 @@ namespace SailwindCoop.Sync
             bool wasOwned = so.extraSetting;
 
             EvacuateAndDisembarkVessel(boatIndex, so.transform, null, notifyNetwork: notifyNetwork);
+            MooringSync.ReleaseIncomingMoorings(boatIndex, so.transform);
             BoatCloneMooringAnchorBinder.UnmoorAndResetAnchor(boatIndex, so);
 
             if (restoreToHomeBerth || wasOwned)
@@ -578,14 +589,21 @@ namespace SailwindCoop.Sync
                 rb.angularVelocity = Vector3.zero;
             }
 
-            if (_prototypePool.TryGetVanillaHomePose(boatIndex, out VanillaHomePose homePose) && CoordSpace.Ready)
+            _pendingHomeMoorings.Remove(boatIndex);
+            if (!TryGetVanillaHomePose(boatIndex, out VanillaHomePose homePose) || !CoordSpace.Ready)
             {
-                ApplyVesselPoseAndAnchor(so, homePose.RealPos, homePose.Rot, resetAnchorTransform: true);
+                BoatCloneMooringAnchorBinder.AnchorInPlace(so);
+                return;
             }
-
+            ApplyVesselPoseAndAnchor(so, homePose.RealPos, homePose.Rot, resetAnchorTransform: true);
             Physics.SyncTransforms();
-
-            BoatCloneMooringAnchorBinder.MoorToNativeHomeBerthOrAnchor(boatIndex, so);
+            if (!CoordSpace.Ready || !homePose.IsNear(CoordSpace.LocalToReal(so.transform.position)))
+            {
+                BoatCloneMooringAnchorBinder.AnchorInPlace(so);
+                return;
+            }
+            if (!BoatCloneMooringAnchorBinder.MoorToNativeHomeBerthOrAnchor(so))
+                _pendingHomeMoorings.Add(boatIndex);
         }
 
         internal static void DropHeldItemsForVessel(

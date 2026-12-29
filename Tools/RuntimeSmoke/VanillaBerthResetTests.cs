@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.Serialization;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
@@ -9,6 +11,13 @@ internal static class VanillaBerthResetTests
 {
     public static void Run(Action<string, Action> test)
     {
+        test("vanilla sale: missing home or failed placement anchors locally, successful placement stows detached anchor before mooring",
+            () => Program.WithRuntimeAssembly(TestHomePlacement));
+        test("vanilla conflict: remote restore then sale transfers storage, ordinary departure releases only the temporary hide",
+            () => Program.WithRuntimeAssembly(TestConflictLifetime));
+        test("vanilla sale: remove incoming vessel targets from saved handovers without touching adjacent boats or pier hashes",
+            () => Program.WithRuntimeAssembly(TestIncomingMoorings));
+
         test("vanilla home pose pool: stores, retrieves, ignores non-positive indices, and clears on ClearStockRigs", () =>
             Program.WithRuntimeAssembly(asm =>
             {
@@ -70,6 +79,12 @@ internal static class VanillaBerthResetTests
                 try
                 {
                     setPose.Invoke(mgrPool, new[] { (object)40, pos40, rot40 });
+                    setPose.Invoke(mgrPool, new[] { (object)270, pos40, rot40 });
+                    setPose.Invoke(mgrPool, new[] { (object)271, Vec3(float.NaN, 0, 0), rot40 });
+                    setPose.Invoke(mgrPool, new[] { (object)272, pos40, Quat(0, 0, 0, 0) });
+                    var candidates = (HashSet<ushort>)mgrType.GetMethod("VanillaBerthCandidates", staticPriv).Invoke(null, null);
+                    Require(candidates.Contains(270) && !candidates.Contains(271) && !candidates.Contains(272),
+                        "A non-starter home must participate in both spawn paths, invalid poses must not");
                     object[] mgrOut = { 40, null };
                     Require((bool)mgrTryGet.Invoke(null, mgrOut) && Equals(realPosField.GetValue(mgrOut[1]), pos40),
                         "DynamicBoatCloneManager.TryGetVanillaHomePose must expose pool home pose");
@@ -186,16 +201,25 @@ internal static class VanillaBerthResetTests
                     CalledBefore(restoreBerth, "SyncTransforms", "MoorToNativeHomeBerthOrAnchor"),
                 "RestoreVanillaToHomeBerthAndMoor must clear BoatPhysicsSwitcher.paused, move to VanillaHomePose, SyncTransforms, then moor");
 
-            // Verify MoorToNativeHomeBerthOrAnchor moors mooringFront/mooringBack under RemoteApply with 0.35f anchor fallback.
+            var sync = dll.MainModule.GetType("SailwindCoop.Sync.MooringSync");
+            var incoming = Method(sync, "ReleaseIncomingMoorings");
+            var release = Method(sync, "ReleaseRopesTo");
+            Require(CalledBefore(core, "ReleaseIncomingMoorings", "UnmoorAndResetAnchor") &&
+                    Calls(incoming, "ForgetIncomingMoorings") && Calls(incoming, "ReleaseRopesTo") &&
+                    Calls(release, "GetMooredSpring") && CalledBefore(release, "IsChildOf", "Unmoor") &&
+                    CalledBefore(release, "Unmoor", "ResetRopePos"),
+                "Incoming cleat links must be released before moving or hiding the destination");
+
             var moorHome = Method(binder, "MoorToNativeHomeBerthOrAnchor");
+            var fallback = Method(binder, "AnchorInPlace");
             Require(Calls(moorHome, "Begin") &&
-                    Calls(moorHome, "MoorClosestRope") &&
+                    CalledBefore(moorHome, "ApplyAuthoritativeAnchorState", "MoorClosestRope") &&
                     moorHome.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "mooringFront") &&
                     moorHome.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "mooringBack") &&
-                    Calls(moorHome, "AnyRopeMoored") &&
-                    Calls(moorHome, "ApplyAuthoritativeAnchorState") &&
-                    moorHome.Body.Instructions.Any(i => i.OpCode.Code == Code.Ldc_R4 && i.Operand is float fv && Math.Abs(fv - 0.35f) < 0.001f),
-                "MoorToNativeHomeBerthOrAnchor must moor mooringFront/mooringBack inside InteractionContext.Begin and fall back to ApplyAuthoritativeAnchorState(0.35f)");
+                    Calls(moorHome, "HomeMooringComplete") && !Calls(moorHome, "AnyRopeMoored") &&
+                    Calls(moorHome, "AnchorInPlace") && Calls(fallback, "ApplyAuthoritativeAnchorState") &&
+                    fallback.Body.Instructions.Any(i => i.OpCode.Code == Code.Ldc_R4 && i.Operand is float fv && Math.Abs(fv - 0.35f) < 0.001f),
+                "Native home mooring must stow the detached body before attaching, with a 0.35f anchor fallback");
         });
 
         test("hidden vanilla vessels: HideStoredVanillaVessel never occupies bollards while inactive, and conflict unhide restores & re-moors", () =>
@@ -272,13 +296,287 @@ internal static class VanillaBerthResetTests
                 "HasLiveBerthConflict must check bollards and active Dedicated.Bubbles.KnownVesselStates against HomeRealPos");
 
             var hideNear = Method(cloneMgr, "HideConflictingUnownedVanillaStarterNear");
-            Require(Calls(hideNear, "TryResolveVanillaHomeRealPos") && Calls(hideNear, "HideForBerthConflict"),
+            Require(Calls(hideNear, "VanillaBerthCandidates") &&
+                    Calls(Method(cloneMgr, "HideConflictingUnownedStarterVanillaVessels"), "VanillaBerthCandidates") &&
+                    Calls(hideNear, "TryResolveVanillaHomeRealPos") && Calls(hideNear, "HideForBerthConflict"),
                 "HideConflictingUnownedVanillaStarterNear must use HomeRealPos and HideForBerthConflict");
 
+            var tick = Method(cloneMgr, "TickVanillaBerths");
+            Require(Calls(Method(dll.MainModule.GetType("SailwindCoop.Sync.BubbleClientController"), "Tick"), "TickVanillaBerths") &&
+                    CalledBefore(tick, "BerthCheckDue", "ReevaluateConflictHiddenVanillaVesselsLive") &&
+                    CalledBefore(tick, "IsNear", "MoorToNativeHomeBerthOrAnchor") &&
+                    CalledBefore(tick, "HasLiveBerthConflict", "MoorToNativeHomeBerthOrAnchor"),
+                "Ordinary departures and streamed-in bollards need throttled checks on the bubble tick");
             var dispatch = Method(coop, "HandleVesselLifecycleState");
             Require(Calls(dispatch, "ReevaluateConflictHiddenVanillaVesselsLive"),
                 "CoopBehaviour.HandleVesselLifecycleState must re-evaluate conflict-hidden vanilla vessels after removal");
         });
+    }
+
+    private const BindingFlags Hidden = BindingFlags.Static | BindingFlags.NonPublic;
+
+    // Execute the built restore/binder branches headlessly. Substitute engine calls only
+    // in this in-memory copy, keeping the production pose lookup and controller resolution.
+    private static void TestHomePlacement(Assembly _)
+    {
+        using var resolver = new DefaultAssemblyResolver();
+        resolver.AddSearchDirectory(AppDomain.CurrentDomain.BaseDirectory);
+        resolver.AddSearchDirectory(Path.GetDirectoryName(Assembly.Load("Assembly-CSharp").Location));
+        using var dll = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath(), new ReaderParameters { AssemblyResolver = resolver });
+        var module = dll.MainModule;
+        var manager = module.GetType("SailwindCoop.Sync.DynamicBoatCloneManager");
+        var binder = module.GetType("SailwindCoop.Sync.BoatCloneMooringAnchorBinder");
+        var scene = new TypeDefinition("", "BerthScene", Mono.Cecil.TypeAttributes.Public, module.TypeSystem.Object);
+        module.Types.Add(scene);
+        FieldDefinition Field(string name, TypeReference type)
+        {
+            var field = scene.Fields.FirstOrDefault(f => f.Name == name);
+            if (field == null)
+                scene.Fields.Add(field = new FieldDefinition(name, Mono.Cecil.FieldAttributes.Public | Mono.Cecil.FieldAttributes.Static, type));
+            return field;
+        }
+        var trace = Field("trace", module.TypeSystem.String);
+        var concat = module.ImportReference(typeof(string).GetMethod("Concat", new[] { typeof(string), typeof(string) }));
+        void Stub(MethodDefinition caller, string name, Action<ILProcessor, MethodDefinition> emit)
+        {
+            foreach (var instruction in FindCalls(caller, name))
+            {
+                var call = (MethodReference)instruction.Operand;
+                var result = call is GenericInstanceMethod generic ? generic.GenericArguments[0] : call.ReturnType;
+                var stub = new MethodDefinition(name + scene.Methods.Count,
+                    Mono.Cecil.MethodAttributes.Public | Mono.Cecil.MethodAttributes.Static, result);
+                scene.Methods.Add(stub);
+                if (call.HasThis) stub.Parameters.Add(new ParameterDefinition(call.DeclaringType));
+                foreach (var p in call.Parameters) stub.Parameters.Add(new ParameterDefinition(p.ParameterType));
+                var il = stub.Body.GetILProcessor();
+                emit(il, stub);
+                il.Emit(OpCodes.Ret);
+                instruction.OpCode = OpCodes.Call;
+                instruction.Operand = stub;
+            }
+        }
+        void Record(ILProcessor il, string action)
+        {
+            il.Emit(OpCodes.Ldsfld, trace);
+            il.Emit(OpCodes.Ldstr, action);
+            il.Emit(OpCodes.Call, concat);
+            il.Emit(OpCodes.Stsfld, trace);
+        }
+        var restore = Method(manager, "RestoreVanillaToHomeBerthAndMoor");
+        var moor = Method(binder, "MoorToNativeHomeBerthOrAnchor");
+        var fallback = Method(binder, "AnchorInPlace");
+        var resolve = Method(binder, "ResolveAnchorComponents");
+        var complete = Method(binder, "HomeMooringComplete");
+        var live = Method(manager, "ReevaluateConflictHiddenVanillaVesselsLive");
+        var unhide = Method(manager, "UnhideStoredVanillaVessel");
+        var incoming = Method(module.GetType("SailwindCoop.Sync.MooringSync"), "ReleaseRopesTo");
+        foreach (var method in new[] { restore, moor, fallback, resolve, complete, live, unhide, incoming })
+        {
+            Stub(method, "op_Equality", (il, _) => { il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Ceq); });
+            Stub(method, "op_Inequality", (il, _) => { il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Cgt_Un); });
+            foreach (string name in new[] { "GetComponent", "GetComponentInChildren", "GetAnchorController", "get_position",
+                                          "get_Ready", "get_transform", "RegisteredObject", "GetMooredSpring" })
+                Stub(method, name, (il, stub) => il.Emit(OpCodes.Ldsfld, Field(stub.ReturnType.Name, stub.ReturnType)));
+            Stub(method, "get_gameObject", (il, _) => il.Emit(OpCodes.Ldnull));
+            Stub(method, "get_activeSelf", (il, _) => il.Emit(OpCodes.Ldc_I4_1));
+            Stub(method, "SetActive", (il, _) => { });
+            Stub(method, "ApplyAuthoritativeAnchorState", (il, stub) =>
+            {
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Stsfld, Field("appliedAnchor", stub.Parameters[1].ParameterType));
+                il.Emit(OpCodes.Ldarg_3);
+                il.Emit(OpCodes.Stsfld, Field("set", module.TypeSystem.Boolean));
+                il.Emit(OpCodes.Ldarg, stub.Parameters[4]);
+                il.Emit(OpCodes.Stsfld, Field("length", module.TypeSystem.Single));
+                Record(il, "anchor ");
+            });
+        }
+        Stub(live, "BerthSceneReady", (il, _) => il.Emit(OpCodes.Ldc_I4_1));
+        Stub(live, "HasLiveBerthConflict", (il, _) => il.Emit(OpCodes.Ldsfld, Field("occupied", module.TypeSystem.Boolean)));
+        Stub(live, "SetPurchaseUiVisible", (il, _) => Record(il, "sale "));
+        foreach (string name in new[] { "ReleaseIncomingMoorings", "UnmoorAndResetAnchor", "ReefAllSails", "set_isKinematic" })
+            Stub(unhide, name, (il, _) => { });
+        Stub(incoming, "IsMoored", (il, _) => il.Emit(OpCodes.Ldc_I4_1));
+        Stub(incoming, "DockFor", (il, _) => il.Emit(OpCodes.Ldnull));
+        Stub(incoming, "IsChildOf", (il, _) => { il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Ceq); });
+        Stub(incoming, "Unmoor", (il, _) => Record(il, "release "));
+        Stub(incoming, "ResetRopePos", (il, _) => Record(il, "deck "));
+        Stub(restore, "get_isKinematic", (il, _) => il.Emit(OpCodes.Ldc_I4_1));
+        foreach (string name in new[] { "set_velocity", "set_angularVelocity" })
+            Stub(restore, name, (il, _) => { });
+        Stub(restore, "ClearBoatPhysicsPaused", (il, _) => { });
+        Stub(restore, "ApplyVesselPoseAndAnchor", (il, _) => Record(il, "move "));
+        Stub(restore, "SyncTransforms", (il, _) => Record(il, "sync "));
+        Stub(restore, "LocalToReal", (il, _) => il.Emit(OpCodes.Ldarg_0));
+        void Loaded(ILProcessor il, bool attach)
+        {
+            il.Emit(attach ? OpCodes.Ldarg_1 : OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldsfld, Field("Transform", module.TypeSystem.Object));
+            il.Emit(OpCodes.Ceq);
+            il.Emit(OpCodes.Ldsfld, Field("loaded", module.TypeSystem.Boolean));
+            il.Emit(OpCodes.Or);
+        }
+        Stub(moor, "CanAttach", (il, _) => Loaded(il, true));
+        Stub(moor, "MoorClosestRope", (il, _) => Record(il, "rope "));
+        foreach (var method in new[] { moor, complete })
+            Stub(method, "AttachedTo", (il, _) => Loaded(il, false));
+
+        using var bytes = new MemoryStream();
+        dll.Write(bytes);
+        var runtime = Assembly.Load(bytes.ToArray());
+        var native = runtime.GetType(scene.FullName, true);
+        var mgr = runtime.GetType(manager.FullName, true);
+        object Get(string name) => native.GetField(name).GetValue(null);
+        void Set(string name, object value) => native.GetField(name).SetValue(null, value);
+        object Fake(string name)
+        {
+            var fake = FormatterServices.GetUninitializedObject(native.GetField(name).FieldType);
+            Set(name, fake);
+            return fake;
+        }
+        var gear = Fake("BoatMooringRopes");
+        var bow = Fake("Transform");
+        var stern = FormatterServices.GetUninitializedObject(bow.GetType());
+        gear.GetType().GetField("mooringFront").SetValue(gear, bow);
+        gear.GetType().GetField("mooringBack").SetValue(gear, stern);
+        var controller = Fake("RopeControllerAnchor");
+        var joint = controller.GetType().GetField("joint");
+        joint.SetValue(controller, FormatterServices.GetUninitializedObject(joint.FieldType));
+        var detached = Fake("Anchor");
+        var run = mgr.GetMethod(restore.Name, Hidden);
+        var hull = Fake("SaveableObject");
+        var pending = (HashSet<ushort>)mgr.GetField("_pendingHomeMoorings", Hidden).GetValue(null);
+        const ushort slot = 270;
+        void Check(string expected, bool anchored, bool retry)
+        {
+            Set("trace", "");
+            run.Invoke(null, new object[] { slot, hull });
+            Require((string)Get("trace") == expected && (bool)Get("set") == anchored &&
+                    (float)Get("length") == (anchored ? 0.35f : 0f) && Get("appliedAnchor") == detached &&
+                    pending.Contains(slot) == retry, "Unexpected placement or detached anchor sequence: " + Get("trace"));
+        }
+        Set("Boolean", true);
+        Set("loaded", true);
+        Check("anchor ", true, false);
+        var pool = mgr.GetField("_prototypePool", Hidden).GetValue(null);
+        var setPose = pool.GetType().GetMethod("SetVanillaHomePose");
+        var rotation = Activator.CreateInstance(setPose.GetParameters()[2].ParameterType, 0f, 0f, 0f, 1f);
+        var home = Activator.CreateInstance(setPose.GetParameters()[1].ParameterType, 9000f, 0f, 0f);
+        setPose.Invoke(pool, new object[] { (int)slot, home, rotation });
+        Set("Boolean", false);
+        Check("anchor ", true, false);
+        Set("Boolean", true);
+        Check("move sync anchor ", true, false);
+        Set("Vector3", home);
+        Set("loaded", false);
+        Set("Transform", null);
+        Check("move sync anchor anchor ", true, true);
+        var retryMoor = runtime.GetType(binder.FullName, true).GetMethod(moor.Name, Hidden);
+        Set("trace", "");
+        Require(!(bool)retryMoor.Invoke(null, new object[] { hull, true }) && (string)Get("trace") == "",
+            "Distant retry must leave the fallback anchor untouched while bollards are unloaded");
+        Set("Transform", bow);
+        Check("move sync anchor rope ", false, true);
+        Set("loaded", true);
+        Set("trace", "");
+        Require((bool)retryMoor.Invoke(null, new object[] { hull, true }) && (string)Get("trace") == "anchor rope rope ",
+            "Retry must attach once home bollards become available");
+        Check("move sync anchor rope rope ", false, false);
+
+        Fake("PurchasableBoat");
+        var hidden = (Dictionary<ushort, bool>)mgr.GetField("_conflictHiddenStarters", Hidden).GetValue(null);
+        hidden.Add(slot, false);
+        Set("trace", "");
+        Set("occupied", true);
+        mgr.GetMethod(live.Name, Hidden).Invoke(null, null);
+        Require(hidden.ContainsKey(slot) && (string)Get("trace") == "", "Do not wake into an occupied berth");
+        Set("occupied", false);
+        mgr.GetMethod(live.Name, Hidden).Invoke(null, null);
+        Require(!hidden.ContainsKey(slot) && (string)Get("trace") == "move sync anchor rope rope sale ",
+            "Departure must restore and moor the hidden hull before displaying the purchase sign");
+
+        Fake("SpringJoint");
+        var release = runtime.GetType(incoming.DeclaringType.FullName).GetMethod(incoming.Name, Hidden);
+        var ropeType = release.GetParameters()[0].ParameterType.GetElementType();
+        var ropes = Array.CreateInstance(ropeType, 1);
+        ropes.SetValue(FormatterServices.GetUninitializedObject(ropeType), 0);
+        Set("trace", "");
+        release.Invoke(null, new object[] { ropes, stern });
+        Require((string)Get("trace") == "", "An unrelated spring must remain attached");
+        release.Invoke(null, new object[] { ropes, bow });
+        Require((string)Get("trace") == "release deck ", "An incoming spring must be released and returned to its deck");
+    }
+
+    private static void TestConflictLifetime(Assembly asm)
+    {
+        var manager = asm.GetType("SailwindCoop.Sync.DynamicBoatCloneManager", true);
+        object Call(string method, params object[] args) => manager.GetMethod(method, Hidden).Invoke(null, args);
+        var stored = (Dictionary<ushort, bool>)manager.GetField("_hiddenStoredVanillaBoats", Hidden).GetValue(null);
+        var temporary = (Dictionary<ushort, bool>)manager.GetField("_conflictHiddenStarters", Hidden).GetValue(null);
+        const ushort slot = 270;
+        stored.Add(slot, false);
+        stored.Add(40, true);
+        Require(!(bool)Call("BerthCheckDue", 5f), "Explicit storage should never trigger berth scans");
+        Call("HideForBerthConflict", slot, null, null, null, false);
+        Require(!stored.ContainsKey(slot) && !temporary[slot] && stored[40],
+            "Sale before local wake-up must transfer the pre-storage kinematic state");
+        Require(!(bool)Call("BerthCheckDue", 2f) && (bool)Call("BerthCheckDue", 0.5f) &&
+                (bool)Call("SameStarterBerth", 1f, 1f), "An occupied berth must remain hidden on the first scan");
+        Require((bool)Call("BerthCheckDue", 2.5f) && !(bool)Call("SameStarterBerth", 8.1f, 0f),
+            "The next scan must see an ordinary departure without a sale message");
+        object[] take = { slot, null };
+        Require((bool)Call("TakeHiddenVanillaState", take) && !(bool)take[1] && temporary.Count == 0 &&
+                stored[40] && !(bool)Call("BerthCheckDue", 3f), "Restoration must retire just the temporary hide");
+    }
+
+    private static void TestIncomingMoorings(Assembly asm)
+    {
+        var sync = asm.GetType("SailwindCoop.Sync.MooringSync", true);
+        var link = asm.GetType("SailwindCoop.Net.MooringLinkDto", true);
+        var links = Array.CreateInstance(link, 3);
+        for (byte i = 0; i < 3; i++)
+        {
+            object item = Activator.CreateInstance(link);
+            link.GetField("MooringIndex").SetValue(item, i);
+            link.GetField("IsVesselTarget").SetValue(item, i != 1);
+            link.GetField("IsActive").SetValue(item, true);
+            link.GetField("TargetBoatIndex").SetValue(item, (ushort)(i == 2 ? 90 : 40));
+            links.SetValue(item, i);
+        }
+        var kept = (Array)sync.GetMethod("WithoutVesselTarget", Hidden).Invoke(null, new object[] { links, (ushort)40 });
+        Require(kept.Length == 2 && kept.GetValue(0) == links.GetValue(1) && kept.GetValue(1) == links.GetValue(2),
+            "Cached handover must lose only the sold vessel target");
+
+        const BindingFlags instance = BindingFlags.NonPublic | BindingFlags.Instance;
+        var fleet = FormatterServices.GetUninitializedObject(sync);
+        var field = sync.GetField("_recoveries", instance);
+        var ledgers = (System.Collections.IDictionary)Activator.CreateInstance(field.FieldType);
+        field.SetValue(fleet, ledgers);
+        var recovery = asm.GetType("SailwindCoop.Sync.MooringRecovery", true);
+        var ledger = Activator.CreateInstance(recovery);
+        ledgers.Add((ushort)10020, ledger);
+        recovery.GetMethod("Replace", instance).Invoke(ledger, new object[] { links });
+        sync.GetMethod("ForgetIncomingMoorings", instance).Invoke(fleet, new object[] { (ushort)40 });
+        bool Pending(ushort index) => (bool)recovery.GetMethod("ContainsKey", instance).Invoke(ledger, new object[] { index });
+        Require(!Pending(0) && Pending(1) && Pending(2), "An unloaded hull must not retry a retired cleat");
+
+        var handovers = asm.GetType("SailwindCoop.Sync.VesselHandoverClient", true);
+        var client = FormatterServices.GetUninitializedObject(handovers);
+        var pendingField = handovers.GetField("_pendingTakeovers", instance);
+        var pendingList = (System.Collections.IList)Activator.CreateInstance(pendingField.FieldType);
+        pendingField.SetValue(client, pendingList);
+        var itemType = pendingField.FieldType.GetGenericArguments()[0];
+        var itemObj = Activator.CreateInstance(itemType);
+        var snapField = itemType.GetField("Snapshot", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+        var snap = Activator.CreateInstance(snapField.FieldType);
+        snapField.FieldType.GetField("BoatIndex").SetValue(snap, (ushort)10020);
+        snapField.FieldType.GetField("Moorings").SetValue(snap, links);
+        snapField.SetValue(itemObj, snap);
+        pendingList.Add(itemObj);
+        handovers.GetMethod("ForgetIncomingMoorings", instance).Invoke(client, new object[] { (ushort)40 });
+        var remaining = (Array)snapField.FieldType.GetField("Moorings").GetValue(snap);
+        Require(remaining.Length == 2 && remaining.GetValue(0) == links.GetValue(1) && remaining.GetValue(1) == links.GetValue(2),
+            "Pending handover snapshot must drop only the retired vessel cleat target");
     }
 
     private static MethodDefinition Method(TypeDefinition type, string name) => type.Methods.Single(m => m.Name == name);

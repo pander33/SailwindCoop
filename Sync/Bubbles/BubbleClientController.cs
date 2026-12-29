@@ -9,6 +9,19 @@ using UnityEngine;
 
 namespace SailwindCoop.Sync
 {
+    public sealed partial class VesselHandoverClient
+    {
+        internal void ForgetIncomingMoorings(ushort target)
+        {
+            foreach (var takeover in _pendingTakeovers)
+            {
+                var snapshot = takeover.Snapshot;
+                if (snapshot != null && snapshot.BoatIndex != target)
+                    snapshot.Moorings = MooringSync.WithoutVesselTarget(snapshot.Moorings, target);
+            }
+        }
+    }
+
     /// <summary>
     /// Coordinates client-side bubble membership (BubbleAssign), stamped leader request
     /// unwrapping (RelayStampedEnvelope), and 1.5s durable checkpoints (BubbleCheckpoint).
@@ -232,6 +245,7 @@ namespace SailwindCoop.Sync
             _knownVesselStates[manifest.BoatIndex] = manifest;
             if (!manifest.IsDynamicClone)
             {
+                DynamicBoatCloneManager.OnVanillaVesselRegistered(manifest.BoatIndex);
                 if (instantiateNow)
                     DynamicBoatCloneManager.ApplyManifestToVanillaVesselIfLoaded(manifest);
                 else
@@ -242,7 +256,6 @@ namespace SailwindCoop.Sync
                 GameState.playing &&
                 !GameState.currentlyLoading && CoordSpace.Ready)
             {
-                DynamicBoatCloneManager.HideConflictingUnownedVanillaStarterNear(manifest.RealPos, manifest.BoatIndex);
                 DynamicBoatCloneManager.EnsureVesselFromManifest(manifest);
             }
             else
@@ -575,6 +588,7 @@ namespace SailwindCoop.Sync
             {
                 EnsureAssignedClones(_simulatedBoats);
                 EnsureAssignedClones(_slavedBoats);
+                DynamicBoatCloneManager.TickVanillaBerths(dt);
             }
 
             if (sendReliable != null && _authority.HasBubbleAssignment && GameState.playing && !GameState.currentlyLoading)
