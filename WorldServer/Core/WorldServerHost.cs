@@ -536,6 +536,7 @@ namespace SailwindCoop.WorldServer
                 ModApi.ServerPluginDeltaEmitted += BroadcastServerPluginDelta;
                 ModApi.ScopeAuthority = ModAuthorityFor;
                 Economy.FenceModOperations = Checkpoints.FenceModWorldOperations;
+                Economy.FencePlayerHomeDeeds = db => Checkpoints.FenceOptionalFeature(db, PlayerHomeDeeds.Features);
                 Economy.FenceDiceMatches = Checkpoints.FenceDiceMatches;
                 Economy.FenceAdminWallet = db => Checkpoints.FenceOptionalFeature(db, DurableWorldFeatures.AdminWalletV1);
                 Economy.DiceLog = EmitLog;

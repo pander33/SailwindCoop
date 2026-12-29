@@ -25,6 +25,7 @@ internal static partial class Program
         Test("Mod compatibility SDK: current optional registrations under strict pins", TestSdkCurrentOptionalPins);
         Test("Player Home: old client lists cannot create unpaid deeds", PlayerHomeRejectsUnpaidOwnership);
         Test("Player Home: two crews race a deed, checkpoint and reconnect", () => PlayerHomeServerRoundTrip(tempRoot));
+        Test("Player Home: state-only deeds also work on durable worlds without native consumption", () => PlayerHomeServerRoundTrip(tempRoot, false));
         Test("Player Home: legacy schema recovers no partial property and changes no funds", PlayerHomeLegacyProof);
         Test("Player Home: an offline buyer retains title when changing crews", PlayerHomeCrewAccess);
         Test("Mod API v5: durable world operations", () => TestModApiV5WorldOperation(tempRoot));

@@ -163,6 +163,20 @@ namespace SailwindCoop.WorldServer
                 return false;
             }
 
+            bool HasPlayerHome() => Array.Exists(capabilities ?? Array.Empty<ModCapabilityEntry>(),
+                x => string.Equals(x?.Guid, PlayerHomeDeed.Vendor, StringComparison.OrdinalIgnoreCase));
+            bool CompatibleDeeds(ModRegistrationRecord row) => row?.ModId == PlayerHomeDeed.Mod &&
+                string.Equals(row.ModGuid, PlayerHomeDeed.Adapter, StringComparison.Ordinal) && row.SchemaVersion == PlayerHomeDeed.Schema &&
+                (row.Flags & (PlayerHomeDeed.Flag | ModWorldOperationWire.RegistrationFlag)) == (PlayerHomeDeed.Flag | ModWorldOperationWire.RegistrationFlag) &&
+                !SynchronizesItself(incoming, PlayerHomeDeed.Vendor) && HasPlayerHome();
+            if (((_db?.RequiredDurableFeatures ?? DurableWorldFeatures.None) & DurableWorldFeatures.PlayerHomeDeedsV1) != 0 &&
+                HasPlayerHome() && !validatedList.Exists(CompatibleDeeds))
+            {
+                reason = RejectReason.ModVersionMismatch;
+                detail = "This world stores Player Home deeds on the server. Update the co-op adapter before joining with Player Home.";
+                return false;
+            }
+
             bool CompatibleLureAdapter(ModRegistrationRecord row) => SwapLureNativeReady && SwapLureWire.IsCompatible(row) &&
                 capabilities != null && Array.Exists(capabilities, cap => cap != null && cap.Guid == "com.raddude.betterfishing") &&
                 _db?.RequiresNativeConsumption == true && (_db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) == 0;
@@ -399,16 +413,14 @@ namespace SailwindCoop.WorldServer
 
                     if (IsWorldContentRegistration(c)) nFlags |= ModConsumable.WorldContentNegotiatedFlag;
                     if ((c.Flags & ModScopeWire.ScopeAwareRegistration) != 0u) nFlags |= ModScopeWire.ScopesNegotiated;
-                    if (c.ModId != SealCrateWire.ModId && _db?.RequiresNativeConsumption == true &&
+                    // House deeds use a wallet and one state CAS, never native item consumption.
+                    if (c.ModId != SealCrateWire.ModId && (c.ModId == PlayerHomeDeed.Mod ? CompatibleDeeds(c) && _db?.IsDurableCommandWorld == true : _db?.RequiresNativeConsumption == true) &&
                         (_db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) == 0 &&
                         (c.Flags & ModWorldOperationWire.RegistrationFlag) != 0u &&
                         (cfg?.RequireModWorldRecipes != true || HasModWorldRecipe?.Invoke(c.ModId, c.SchemaVersion) == true))
                         nFlags |= ModWorldOperationWire.NegotiatedFlag;
                 }
-                if ((nFlags & ModWorldOperationWire.NegotiatedFlag) != 0 && c.ModId == PlayerHomeDeed.Mod &&
-                    string.Equals(c.ModGuid, PlayerHomeDeed.Adapter, StringComparison.Ordinal) && c.SchemaVersion == PlayerHomeDeed.Schema &&
-                    (c.Flags & PlayerHomeDeed.Flag) != 0 && !SynchronizesItself(incoming, PlayerHomeDeed.Vendor) && Array.Exists(capabilities ?? Array.Empty<ModCapabilityEntry>(),
-                        x => string.Equals(x?.Guid, PlayerHomeDeed.Vendor, StringComparison.OrdinalIgnoreCase)))
+                if ((nFlags & ModWorldOperationWire.NegotiatedFlag) != 0 && CompatibleDeeds(c))
                     nFlags |= PlayerHomeDeed.Flag;
                 negotiated[i] = new NegotiatedModApiEntry
                 {

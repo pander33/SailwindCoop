@@ -55,17 +55,46 @@ internal static partial class Program
             !PlayerHomeDeed.CanUse(owner,oldMate,R(newMate,true)), "Old crew loses access and no stale different-player roster grants it.");
     }
 
-    private static void PlayerHomeServerRoundTrip(string root)
+    private static void PlayerHomeServerRoundTrip(string root, bool nativeConsumption = true)
     {
         const string home="tavern@32220_-5702", legacy="player cabin / Δ", other="east room";
         const uint item=7012;
-        var cfg = new ServerConfig {WorldId="player-home-deeds",WorldName="Deeds",Port=0,UseRealStarterWorld=false,ShareMods=false,
-            DurableCommandWorld=true,DurableNativeConsumptionV1=true,CrewMode=ServerConfig.CrewModeSoloTeams,CheckpointIntervalSeconds=600};
+        var cfg = new ServerConfig {WorldId=nativeConsumption ? "player-home-deeds" : "player-home-deeds-state-only",WorldName="Deeds",Port=0,UseRealStarterWorld=false,ShareMods=false,
+            DurableCommandWorld=true,DurableNativeConsumptionV1=nativeConsumption,CrewMode=ServerConfig.CrewModeSoloTeams,CheckpointIntervalSeconds=600};
         var a=IdentityCrypto.GenerateIdentity(); var b=IdentityCrypto.GenerateIdentity();
         var reg=MakeModRec(PlayerHomeDeed.Adapter,ModRequirementPolicy.ClientOptional); reg.SchemaVersion=1;
         reg.Flags|=Wire.RegistrationFlag | ModScopeWire.ScopeAwareRegistration | PlayerHomeDeed.Flag;
         var t=new ModApiSmokeTransport(); var host=V5Host(root,t,null,cfg);
         var original=PlayerHomeLegacyBlob(legacy);
+        string world=Path.Combine(root,cfg.WorldId), marker=Path.Combine(world,CheckpointWriter.DurableCommandArchiveMarker);
+        var oldDll=Environment.GetEnvironmentVariable("SAILWIND_PLAYERHOME_BASELINE_DLL");
+        void CheckPriorReader(bool shouldOpen)
+        {
+            if (string.IsNullOrEmpty(oldDll)) return; // Real baseline is optional; the ordinary marker tests below always run.
+            // The live host owns its exclusive world.lock. Give the previous binary a stopped
+            // byte-for-byte checkpoint/WAL copy; verify it never modifies any file in that copy.
+            var stopped=Path.Combine(root,"deeds-reader-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(stopped);
+            foreach(var file in Directory.EnumerateFiles(world,"*",SearchOption.AllDirectories))
+            {
+                var rel=Path.GetRelativePath(world,file);
+                if(rel=="world.lock") continue;
+                var dst=Path.Combine(stopped,rel); Directory.CreateDirectory(Path.GetDirectoryName(dst)); File.Copy(file,dst);
+            }
+            File.WriteAllBytes(Path.Combine(stopped,"world.lock"),Array.Empty<byte>());
+            var before=M4FileSnapshot(stopped);
+            var context=new OldServerContext(Path.GetFullPath(oldDll));
+            try
+            {
+                var old=context.LoadFromAssemblyPath(Path.GetFullPath(oldDll));
+                var read=old.GetType("SailwindCoop.WorldServer.CheckpointWriter",true).GetMethod("TryLoadLatestValidReadOnly");
+                object[] args={stopped,null,null,null};
+                Assert((bool)read.Invoke(null,args)==shouldOpen && (args[1]!=null)==shouldOpen,
+                    "Unmodified previous server reader must "+(shouldOpen?"open the prior":"refuse the deed")+" layout.");
+            }
+            finally { context.Unload(); }
+            Assert(M4SameFiles(stopped,before), "The old read never modifies a world file.");
+        }
         var pos=new Vector3(32220,4,-5702);
         uint Join(uint sid,ClientIdentity who, Vector3 at)
         {
@@ -124,11 +153,18 @@ internal static partial class Program
                 BubbleEpoch=host.Clusterer.CurrentBubbles.Values.Single(v=>v.MemberNetIds.Contains(y)).BubbleEpoch});
             Assert(!host.ModApi.TryGetScene(PlayerHomeDeed.Scene(other),PlayerHomeDeed.Mod,1,out _,out _),
                 "A standalone mod-state write cannot install a deed outside its wallet transaction.");
+            Assert(Send(10,x,DeedRequest(other,a.PlayerId,2000)).Status==OperationReceiptStatus.Rejected &&
+                (DurableWorldLayout.Decode(File.ReadAllBytes(marker)) & DurableWorldFeatures.PlayerHomeDeedsV1) == 0,
+                "A declined request without effects must not fence an old Player Home world.");
+            CheckPriorReader(true);
             int before=t.Sent.Count;
             var answer=Send(10,x,qa);
             Assert(answer.Status==OperationReceiptStatus.Applied,"Buy Tavern button terms applied: "+answer.Error);
             Assert(t.Sent.Skip(before).Where(p=>p.SessionId==11).Select(p=>p.Msg).OfType<ModStateDeltaMsg>()
                 .Any(m=>m.Entries.Any(e=>e.EntitySceneKey==PlayerHomeDeed.Scene(home))),"Distant group received the deed, not its stored items.");
+            Assert((DurableWorldLayout.Decode(File.ReadAllBytes(marker)) & PlayerHomeDeeds.Features)==PlayerHomeDeeds.Features,
+                "A successful deed requires a physical downgrade fence, even before checkpoint.");
+            CheckPriorReader(false);
             var loser=Send(11,y,qb); Assert(loser.Status==OperationReceiptStatus.Conflict || loser.Status==OperationReceiptStatus.Rejected,"Only one competing deed.");
             Send(10,x,qa); HasTitle(home,a.PlayerId);
             Assert(pa.Currencies[3]==50 && pb.Currencies[3]==200,"Exactly one wallet charge across duplicate and racing requests.");
@@ -139,10 +175,30 @@ internal static partial class Program
                 "Explicit legacy adoption with no charge.");
             Assert(host.Database.Sidecars[ServerModCompatCoordinator.SidecarPlayerHome].SequenceEqual(original),"Legacy input unchanged.");
             HasTitle(legacy,b.PlayerId);
-            host.WriteEmbeddedCheckpoint(); host.Dispose(); t=new ModApiSmokeTransport(); host=V5Host(root,t,null,cfg);
+            // The previous checkpoint contains no purchase. Recovery must validate the WAL's
+            // deed-specific fence; a plain generic-operation marker no longer suffices.
+            host.SimulateCrashDispose();
+            var stamp=File.ReadAllBytes(marker);
+            File.WriteAllBytes(marker,DurableWorldLayout.Encode(DurableWorldLayout.Decode(stamp) & ~DurableWorldFeatures.PlayerHomeDeedsV1));
+            try { AssertLayoutRefused(()=>{using var bad=V5Host(root,new ModApiSmokeTransport(),null,cfg);}); }
+            finally { File.WriteAllBytes(marker,stamp); }
+            t=new ModApiSmokeTransport(); host=V5Host(root,t,null,cfg);
+            Assert(host.ReplayedWalRecords>0,"A real unapplied deed frame was replayed.");
+            host.WriteEmbeddedCheckpoint(); host.Dispose(); CheckPriorReader(false);
+            t=new ModApiSmokeTransport(); host=V5Host(root,t,null,cfg);
             x=Join(20,a,pos); HasTitle(home,a.PlayerId); HasTitle(legacy,b.PlayerId);
             Assert(Send(20,x,new Wire.Request{Id=qa.Id,StatusOnly=true}).Status==OperationReceiptStatus.Applied &&
                 host.Database.Players[a.PlayerId].Currencies[3]==50,"Cold reconnect: authoritative title and receipt, no second debit.");
+            Assert(t.Sent.Where(p=>p.SessionId==20).Select(p=>p.Msg).OfType<ModStateBaselineMsg>()
+                .SelectMany(m=>m.Entries).Any(e=>e.ModId==PlayerHomeDeed.Mod&&e.EntitySceneKey==PlayerHomeDeed.Scene(home)&&
+                    PlayerHomeDeed.Read(e.Value,out _,out var buyer,out _,out _)&&buyer==a.PlayerId),
+                "Cold reconnect delivered the purchased title on the joining client's actual state baseline.");
+            var legacyClient=IdentityCrypto.GenerateIdentity();
+            AuthenticateModClient(host,t,22,legacyClient,"Old deed reader",Array.Empty<ModRegistrationRecord>(),out bool oldDenied,
+                new[]{V5Cap(PlayerHomeDeed.Vendor,"1.0.0",(ulong)ModFeatures.PlayerHome)},gameVersion:"1.0.7",
+                coreFeatures:HelloExtClientFeatures.NativeConsumptionV1,nativeDomains:NativeDomainContract.Meals);
+            Assert(oldDenied && t.Disconnects.Any(d=>d.Detail.Contains("stores Player Home deeds")),
+                "A client with the old local-only buyer must not silently debit again after canonical purchase.");
             var storage=host.Database.Items[item];
             Assert(storage.Placement==ItemPlacementKind.WorldShore&&storage.LastConfirmedPos==pos&&storage.Amount==3&&
                 storage.Health==.625f&&host.Database.Items.Values.Count(it=>it.ItemId==item)==1,

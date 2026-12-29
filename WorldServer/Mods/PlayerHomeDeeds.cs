@@ -9,6 +9,8 @@ namespace SailwindCoop.WorldServer
 {
     internal static class PlayerHomeDeeds
     {
+        internal const DurableWorldFeatures Features = DurableWorldFeatures.PlayerHomeDeedsV1 | DurableWorldFeatures.ModWorldOperationsV1;
+
         // Old SMC1 lists contain neither a buyer nor item payloads. Treat the entire legacy file as
         // read-only evidence: a corrupt/partial file may not turn a previously paid home into a sale.
         internal static bool ReadLegacy(WorldDatabase db, out HashSet<string> ids)

@@ -17,7 +17,7 @@ namespace SailwindCoop.Sync
         private static FieldInfo _price, _tavern;
         private static readonly HashSet<string> Legacy = new HashSet<string>(StringComparer.Ordinal);
         private static readonly Dictionary<string, GuidType> Owners = new Dictionary<string, GuidType>(StringComparer.Ordinal);
-        private static readonly Dictionary<object, Tavern> Cleared = new Dictionary<object, Tavern>();
+        private static readonly Dictionary<string, Tavern> Cleared = new Dictionary<string, Tavern>(StringComparer.Ordinal);
         private static readonly Dictionary<string, Offer> Offers = new Dictionary<string, Offer>(StringComparer.Ordinal);
         private static string _adoptConfirm;
         private static float _confirmUntil, _nextProjection;
@@ -40,8 +40,7 @@ namespace SailwindCoop.Sync
                 if (change.Scope != ModStateScope.Scene || change.KeyId != PlayerHomeDeed.Key || change.Deleted ||
                     !PlayerHomeDeed.Read(change.Value, out string id, out var owner, out _, out _) ||
                     change.SceneKey != PlayerHomeDeed.Scene(id)) return;
-                Owners[id] = owner;
-                Offers.Remove(id);
+                Owners[id] = owner; // Only the matching receipt, not another buyer's delta, settles our offer.
                 _nextProjection = 0;
             };
         }
@@ -75,8 +74,10 @@ namespace SailwindCoop.Sync
             if (!ClientActive) return true;
             try
             {
-                if (__0 == null || _deeds?.World == null || !ModApiRuntime.HasPlayerHomeDeeds() || !_deeds.World.IsAvailable)
-                { Explain("Waiting for the server to accept house deeds. No money was taken."); return false; }
+                if (__0 == null || _deeds?.World == null || !ModApiRuntime.HasPlayerHomeDeeds())
+                { Explain("This server has not enabled Player Home deeds. No money was taken."); return false; }
+                if (!_deeds.World.IsAvailable)
+                { Explain("Waiting for the world to finish loading. No money was taken."); return false; }
                 string id = IdOf(__0);
                 if (!PlayerHomeDeed.ValidId(id)) { Explain("This home has no usable deed ID."); return false; }
                 if (Owners.TryGetValue(id, out var currentOwner))
@@ -177,13 +178,13 @@ namespace SailwindCoop.Sync
                     bool usable = occupied && CanUse(buyer);
                     if ((bool)_fHomeOwned.GetValue(home) != usable) _fHomeOwned.SetValue(home, usable);
                     var buy = _fHomeBuyButton?.GetValue(home) as Component;
-                    if (buy != null && buy.gameObject.activeSelf == occupied) buy.gameObject.SetActive(!occupied);
+                    if (buy != null && occupied && buy.gameObject.activeSelf) buy.gameObject.SetActive(false);
                     var rest = _fHomeRestButton?.GetValue(home) as GoPointerButton;
                     if (rest != null && rest.unclickable == usable) rest.unclickable = !usable;
                     if (!occupied || !(_tavern.GetValue(home) is Tavern tavern) || tavern == null ||
-                        Cleared.TryGetValue(home, out var old) && old == tavern) continue;
+                        Cleared.TryGetValue(id, out var old) && old == tavern) continue;
                     _clearing = true;
-                    try { _mDisableTavernBusiness.Invoke(plugin, new[] { home }); Cleared[home] = tavern; }
+                    try { _mDisableTavernBusiness.Invoke(plugin, new[] { home }); Cleared[id] = tavern; }
                     finally { _clearing = false; }
                 }
             }

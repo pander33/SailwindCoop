@@ -326,6 +326,14 @@ namespace SailwindCoop.WorldServer
                 if (record.Facts[1] == 66) return DurableWorldFeatures.AdminWalletV1;
                 return DurableWorldFeatures.AdminWorkbenchV1;
             }
+            // The generic reducer is older than Player Home's single-owner semantics. Refusals (v2)
+            // carry no buyer or house effects and do not require a stronger downgrade fence.
+            if (record?.OpKind == (ushort)WalOpKind.ModWorldOperationV1 && record.Facts != null && record.Facts.Length >= 5 && record.Facts[0] == 1)
+            {
+                var f = record.Facts;
+                uint mod = (uint)(f[1] | f[2] << 8 | f[3] << 16 | f[4] << 24);
+                if (mod == PlayerHomeDeed.Mod) return PlayerHomeDeeds.Features;
+            }
             return RequiredFeatureFor((WalOpKind)(record?.OpKind ?? 0));
         }
 
