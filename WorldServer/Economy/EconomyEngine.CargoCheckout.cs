@@ -83,8 +83,8 @@ namespace SailwindCoop.WorldServer
                     return new CargoTradeQuoteMsg { RequestId = request.RequestId, Code = code, Detail = detail };
                 if (delivery != null && !delivery.Covers(actor, request, plan.Port, now))
                     return new CargoTradeQuoteMsg { RequestId = request.RequestId, Code = CargoTxCode.StaleQuote, Detail = CargoTxWire.BulkPlacementRefusal };
-                delivery?.Quoted(now);
                 Guid quoteId = Guid.NewGuid();
+                delivery?.Quoted(quoteId, now);
                 _cargoQuotes[actor] = new LiveCargoQuote { Plan = plan, QuoteId = quoteId, Delivery = delivery,
                     CatalogDigest = catalog.Digest, Expiration = now + CargoQuoteLifetimeMs };
                 var result = new CargoTradeQuoteMsg { RequestId = request.RequestId, QuoteId = quoteId,
@@ -112,7 +112,7 @@ namespace SailwindCoop.WorldServer
 
         internal CargoTradeReceiptMsg CommitCargo(CargoTradeCatalog catalog, Guid actor, Vector3 position,
             CargoTradeCommitMsg commit, long now, out bool applied, out int portId, out Vector3 portPosition,
-            ServerModCompatCoordinator markets = null, Action<EconomyStateMsg> publish = null)
+            ServerModCompatCoordinator markets = null, Action<EconomyStateMsg> publish = null, WorldClientSession buyerSession = null)
         {
             applied = false;
             portId = -1;
@@ -132,6 +132,7 @@ namespace SailwindCoop.WorldServer
                     return Fail(CargoTxCode.Disabled, "Authoritative cargo trading is unavailable.");
                 if (!_cargoQuotes.TryGetValue(actor, out var quote) || quote.QuoteId != commit.QuoteId ||
                     quote.Plan.Request.RequestId != commit.RequestId || now >= quote.Expiration ||
+                    (quote.Delivery != null && !quote.Delivery.ForBuyer(buyerSession)) ||
                     !string.Equals(quote.CatalogDigest, catalog.Digest, StringComparison.Ordinal))
                     return Fail(CargoTxCode.StaleQuote, "This quote expired; request a new quote.");
                 // Consume each quote even on an explicit denial. Retrying an expired or
@@ -139,7 +140,7 @@ namespace SailwindCoop.WorldServer
                 _cargoQuotes.Remove(actor);
                 if (!TryPlanCargo(catalog, actor, position, quote.Plan.Request, out var plan, out var code, out var detail, markets))
                     return Fail(code, detail);
-                if (quote.Delivery != null && !quote.Delivery.Fresh(actor, plan.Request, plan.Port, now))
+                if (quote.Delivery != null && !quote.Delivery.Fresh(commit.QuoteId, actor, plan.Request, plan.Port, now))
                     return Fail(CargoTxCode.StaleQuote, CargoTxWire.BulkPlacementRefusal);
                 if (plan.Revision != quote.Plan.Revision || plan.WarehouseWriter != quote.Plan.WarehouseWriter ||
                     plan.NetCost != quote.Plan.NetCost ||
@@ -207,7 +208,7 @@ namespace SailwindCoop.WorldServer
                     // market, active crew, credit state or next item ID. Recheck before writing facts.
                     if (_receipts.TryGet(actor, commit.RequestId, now, out _) ||
                         !TryPlanCargo(catalog, actor, position, plan.Request, out var current, out _, out _, markets) ||
-                        (quote.Delivery != null && !quote.Delivery.Fresh(actor, current.Request, current.Port, now)) ||
+                        (quote.Delivery != null && !quote.Delivery.Fresh(commit.QuoteId, actor, current.Request, current.Port, now)) ||
                         current.Revision != plan.Revision || current.WarehouseWriter != plan.WarehouseWriter ||
                         current.WalletAtQuote != plan.WalletAtQuote ||
                         current.TreasuryId != plan.TreasuryId || current.NetCost != plan.NetCost ||

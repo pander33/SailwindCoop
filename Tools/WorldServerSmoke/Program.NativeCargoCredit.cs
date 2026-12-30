@@ -172,6 +172,52 @@ internal static partial class Program
                 }
                 finally { live.GameVersion=originalVersion; }
                 var lease=Witness(source,rows);
+                // Repeated previews can reuse the same request and native positions, but not the financial quote.
+                var quote1=server.QuoteSurveyedWarehouse(borrower,lease,order,Now());
+                var quote2=server.QuoteSurveyedWarehouse(borrower,lease,order,Now());
+                Assert(quote1.Code==CargoTxCode.Ok && quote2.Code==CargoTxCode.Ok && quote1.QuoteId!=quote2.QuoteId,
+                    "same logical request may receive a new financial quote");
+                Assert(!lease.Confirm(source,order.RequestId,quote1.QuoteId,rows,Now()),
+                    "a delayed layout measured for the first quote must not validate its replacement");
+                void DeniedWithoutSettlement(CargoTradeQuoteMsg stale)
+                {
+                    tx.Sent.Clear(); SendModWireMsg(server,81,Confirm(server,stale));
+                    var receipt=tx.Sent.Select(x=>x.Msg).OfType<CargoTradeReceiptMsg>().Single();
+                    var snap=server.QueryAuthoritativeCargoMarket(new MarketQueryMsg{PortId=order.PortId});
+                    Assert(receipt.Code!=CargoTxCode.Ok && Wallet(server,first)[0]==10000 &&
+                        server.Database.Items.Count==initialItems && server.Database.LastOperationId==initialOp &&
+                        snap.PortRevision==stale.PortRevision,"rejected layout must not change wallet, items, stock revision or WAL");
+                }
+                DeniedWithoutSettlement(quote2);
+                // Correct identity means the actual live buyer session, not a second representation of the same player.
+                var oldBuyer=new WorldClientSession{PlayerId=borrower.PlayerId};
+                oldBuyer.Routing.RealPos=borrower.Routing.RealPos;
+                Assert(server.QuoteSurveyedWarehouse(oldBuyer,lease,order,Now()).Code!=CargoTxCode.Ok,
+                    "a disconnected buyer session cannot replace the original session by sharing its player identity");
+                var beforeMove=server.QuoteSurveyedWarehouse(borrower,lease,order,Now());
+                Assert(lease.Confirm(source,order.RequestId,beforeMove.QuoteId,rows,Now()),"original physical scene is ready");
+                source.AwaitingPanelLanding=true;
+                Assert(Witness(source,rows)==null && !lease.Confirm(source,order.RequestId,beforeMove.QuoteId,rows,Now()),
+                    "while the renderer is relocating, the previous scene cannot attest a new layout");
+                source.AwaitingPanelLanding=false;
+                borrower.AdvancePlayerPoseEpoch();
+                Assert(!lease.Confirm(source,order.RequestId,beforeMove.QuoteId,rows,Now()),
+                    "returning in the same bubble after a player relocation still changes the purchase scene");
+                DeniedWithoutSettlement(beforeMove);
+                // Simulate the other real peer shopping: the renderer and shopper have independent teleport epochs.
+                foreach (var mover in new[]{source,follower})
+                {
+                    var remote=Buy(false,2);
+                    var observed=server.QualifyWarehouseDelivery(source,follower,server.Database.WorldEpoch,bubble.BubbleId,
+                        bubble.BubbleEpoch,remote,CargoDeliveryRoute.Warehouse,rows,Now());
+                    var held=server.QuoteSurveyedWarehouse(follower,observed,remote,Now());
+                    Assert(held.Code==CargoTxCode.Ok && observed.Confirm(source,remote.RequestId,held.QuoteId,rows,Now()),
+                        "the current simulator can witness a different authenticated shopper");
+                    mover.AdvancePlayerPoseEpoch();
+                    Assert(!observed.Confirm(source,remote.RequestId,held.QuoteId,rows,Now()),
+                        "neither the renderer nor the shopper can carry evidence across its own scene epoch");
+                }
+                lease=Witness(source,rows);
                 Assert(lease!=null && server.QuoteSurveyedWarehouse(borrower,lease,order,Now()).Code==CargoTxCode.Ok &&
                     server.QuoteSurveyedWarehouse(other,lease,order,Now()).Code!=CargoTxCode.Ok,"request belongs to the authenticated buyer and market");
                 var originalCredit = order.Borrow; order.Borrow = false;
@@ -182,14 +228,15 @@ internal static partial class Program
                 Assert(tx.Sent.Select(x=>x.Msg).OfType<CargoTradeReceiptMsg>().Last().Code!=CargoTxCode.Ok && Wallet(server,first)[0]==10000,
                     "cannot commit unconfirmed native geometry");
                 order.RequestId=Guid.NewGuid(); lease=Witness(source,rows);
-                Assert(!lease.Confirm(follower,rows,Now()) && !lease.Confirm(source,duplicate,Now()), "recheck must not switch renderer or layout");
-                Assert(!lease.Confirm(source,rows,Now()),"initial observation cannot count as a post-quote physical recheck");
+                Assert(!lease.Confirm(source,order.RequestId,Guid.Empty,rows,Now()),"initial observation cannot count as a post-quote physical recheck");
                 var q=server.QuoteSurveyedWarehouse(borrower,lease,order,Now());
-                Assert(q.Code==CargoTxCode.Ok && !lease.Confirm(source,rows,Now()+31000) && lease.Confirm(source,rows,Now()),"fresh complete native layout required");
+                Assert(!lease.Confirm(follower,order.RequestId,q.QuoteId,rows,Now()) && !lease.Confirm(source,order.RequestId,q.QuoteId,duplicate,Now()),
+                    "recheck must not switch renderer or layout");
+                Assert(q.Code==CargoTxCode.Ok && !lease.Confirm(source,order.RequestId,q.QuoteId,rows,Now()+31000) && lease.Confirm(source,order.RequestId,q.QuoteId,rows,Now()),"fresh complete native layout required");
                 uint originalSubscription=source.SubscriptionId; source.SubscriptionId++;
-                Assert(!lease.Confirm(source,rows,Now()),"a replacement subscription cannot retain old evidence");
+                Assert(!lease.Confirm(source,order.RequestId,q.QuoteId,rows,Now()),"a replacement subscription cannot retain old evidence");
                 source.SubscriptionId=originalSubscription;
-                Assert(lease.Confirm(source,rows,Now()),"fresh proof re-established in the original fixture session");
+                Assert(lease.Confirm(source,order.RequestId,q.QuoteId,rows,Now()),"fresh proof re-established in the original fixture session");
                 var wrongEpoch=server.QualifyWarehouseDelivery(source,borrower,server.Database.WorldEpoch,bubble.BubbleId,
                     bubble.BubbleEpoch+1,order,CargoDeliveryRoute.Warehouse,rows,Now());
                 Assert(wrongEpoch==null,"same player in a different simulation lease cannot authorize this world operation");
@@ -199,8 +246,17 @@ internal static partial class Program
                     "a new occupant invalidates the old geometry without charging");
                 server.Database.Items.Remove(999);
                 order.RequestId=Guid.NewGuid(); lease=Witness(source,rows); q=server.QuoteSurveyedWarehouse(borrower,lease,order,Now());
-                Assert(q.Code==CargoTxCode.Ok && lease.Confirm(source,rows,Now()),"fresh proof after changed occupancy");
-                var commit=Confirm(server,q); tx.Sent.Clear(); SendModWireMsg(server,81,commit);
+                Assert(q.Code==CargoTxCode.Ok && lease.Confirm(source,order.RequestId,q.QuoteId,rows,Now()),"fresh proof after changed occupancy");
+                var commit=Confirm(server,q);
+                bool foreignApplied;
+                var staleSession=server.Economy.CommitCargo(live,first.PlayerId,borrower.Routing.RealPos,commit,Now(),
+                    out foreignApplied,out _,out _,server.ModCompat,buyerSession:oldBuyer);
+                Assert(!foreignApplied && staleSession.Code!=CargoTxCode.Ok && Wallet(server,first)[0]==10000 &&
+                    server.Database.Items.Count==initialItems && server.Database.LastOperationId==initialOp,
+                    "an obsolete session cannot settle or consume a live buyer's confirmed reservation");
+                Assert(!lease.Confirm(source,order.RequestId,quote1.QuoteId,rows,Now()) &&
+                    !lease.Confirm(source,Guid.NewGuid(),q.QuoteId,rows,Now()),"late or unrelated observations must not revoke the current confirmation");
+                tx.Sent.Clear(); SendModWireMsg(server,81,commit);
                 var result=tx.Sent.Select(x=>x.Msg).OfType<CargoTradeReceiptMsg>().Single();
                 Assert(result.Code==CargoTxCode.Ok && result.GrantedIds.Length==2 && result.GrantedIds[0]!=result.GrantedIds[1] &&
                     Wallet(server,first)[0]==9799, "one two-crate loan commit and exact wallet");

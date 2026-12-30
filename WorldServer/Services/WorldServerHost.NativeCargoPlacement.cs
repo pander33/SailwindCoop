@@ -22,7 +22,7 @@ namespace SailwindCoop.WorldServer
     // until the external book supplies a real read-only observation and a post-confirmation recheck.
     internal sealed class WarehouseDelivery
     {
-        private readonly WorldClientSession _source;
+        private readonly WorldClientSession _source, _buyer;
         private readonly Guid _actor, _request;
         private readonly bool _borrow;
         private readonly byte _currency;
@@ -31,10 +31,11 @@ namespace SailwindCoop.WorldServer
         private readonly Func<bool> _scope;
         private readonly long _created;
         private long? _quoted, _rechecked;
+        private Guid _quotedId;
 
-        internal WarehouseDelivery(WorldClientSession source, Guid actor, CargoTradeQuoteRequestMsg request, CargoTradeCatalog.Port port,
+        internal WarehouseDelivery(WorldClientSession source, WorldClientSession buyer, CargoTradeQuoteRequestMsg request, CargoTradeCatalog.Port port,
             WarehouseUnitPose[] rows, long created, Func<bool> scope)
-        { _source = source; _actor = actor; _request = request.RequestId; _borrow = request.Borrow; _currency = request.Currency; _port = port; _rows = (WarehouseUnitPose[])rows.Clone(); _created = created; _scope = scope; }
+        { _source = source; _buyer = buyer; _actor = buyer.PlayerId; _request = request.RequestId; _borrow = request.Borrow; _currency = request.Currency; _port = port; _rows = (WarehouseUnitPose[])rows.Clone(); _created = created; _scope = scope; }
 
         internal bool Covers(Guid actor, CargoTradeQuoteRequestMsg request, CargoTradeCatalog.Port port, long now) =>
             _actor == actor && request.RequestId == _request && request.Borrow == _borrow && request.Currency == _currency &&
@@ -43,11 +44,14 @@ namespace SailwindCoop.WorldServer
             request.Buys[0].Quantity == _rows.Length && request.Buys[0].Good == _rows[0].Good &&
             now >= _created && now - _created <= 30000 && _scope();
 
-        internal void Quoted(long now) { _quoted = now; _rechecked = null; }
+        internal bool ForBuyer(WorldClientSession buyer) => ReferenceEquals(buyer, _buyer) && _buyer.PlayerId == _actor;
 
-        internal bool Confirm(WorldClientSession sender, WarehouseUnitPose[] current, long now)
+        internal void Quoted(Guid quoteId, long now) { _quotedId = quoteId; _quoted = now; _rechecked = null; }
+
+        internal bool Confirm(WorldClientSession sender, Guid requestId, Guid quoteId, WarehouseUnitPose[] current, long now)
         {
-            if (!ReferenceEquals(sender, _source)) return false;
+            // A re-quote can reuse the request and poses. Its delayed predecessor neither arms nor revokes this quote.
+            if (!ReferenceEquals(sender, _source) || requestId != _request || quoteId == Guid.Empty || quoteId != _quotedId) return false;
             _rechecked = null;
             if (!_quoted.HasValue || now < _quoted.Value || now < _created || now - _created > 30000 || !_scope() ||
                 current == null || current.Length != _rows.Length) return false;
@@ -60,8 +64,8 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        internal bool Fresh(Guid actor, CargoTradeQuoteRequestMsg request, CargoTradeCatalog.Port port, long now) =>
-            _rechecked.HasValue && now >= _rechecked.Value && now - _rechecked.Value <= 1500 && Covers(actor, request, port, now);
+        internal bool Fresh(Guid quoteId, Guid actor, CargoTradeQuoteRequestMsg request, CargoTradeCatalog.Port port, long now) =>
+            quoteId == _quotedId && _rechecked.HasValue && now >= _rechecked.Value && now - _rechecked.Value <= 1500 && Covers(actor, request, port, now);
         internal WarehouseUnitPose At(int index) => _rows[index];
     }
 
@@ -80,7 +84,7 @@ namespace SailwindCoop.WorldServer
 
         internal CargoTradeQuoteMsg QuoteSurveyedWarehouse(WorldClientSession buyer, WarehouseDelivery delivery,
             CargoTradeQuoteRequestMsg request, long now) =>
-            delivery == null || buyer == null || request == null
+            delivery == null || buyer == null || request == null || !delivery.ForBuyer(buyer)
                 ? new CargoTradeQuoteMsg { RequestId = request?.RequestId ?? Guid.Empty, Code = CargoTxCode.Rejected,
                     Detail = CargoTxWire.BulkPlacementRefusal }
                 : Economy.QuoteCargo(IsPaused ? null : _cargoTradeCatalog, buyer.PlayerId, buyer.Routing.RealPos,
@@ -99,7 +103,14 @@ namespace SailwindCoop.WorldServer
                 _cargoTradeCatalog == null || !_cargoTradeCatalog.Ports.TryGetValue(request.PortId, out var port) ||
                 !port.Goods.TryGetValue(request.Buys[0].Good, out var good) || !good.CanBuy) return null;
             uint sourceSubscription = source.SubscriptionId, buyerSubscription = buyer.SubscriptionId;
+            var sourceJoin = source.ScopedJoin; var buyerJoin = buyer.ScopedJoin;
+            uint sourcePose = source.PlayerPoseEpoch, buyerPose = buyer.PlayerPoseEpoch;
+            uint sourceSession = source.SessionId, buyerSession = buyer.SessionId;
+            Guid sourcePlayer = source.PlayerId, buyerPlayer = buyer.PlayerId;
             bool Scope() => Database.WorldEpoch == world && source.Stage == PeerJoinStage.Playing && buyer.Stage == PeerJoinStage.Playing &&
+                !source.IsRelocating && !buyer.IsRelocating && source.PlayerPoseEpoch == sourcePose && buyer.PlayerPoseEpoch == buyerPose &&
+                source.PlayerId == sourcePlayer && buyer.PlayerId == buyerPlayer && source.SessionId == sourceSession && buyer.SessionId == buyerSession &&
+                source.ScopedJoin.Equals(sourceJoin) && buyer.ScopedJoin.Equals(buyerJoin) &&
                 _sessionsByNetId.TryGetValue(source.NetId, out var s) && ReferenceEquals(s, source) &&
                 _sessionsByNetId.TryGetValue(buyer.NetId, out var b) && ReferenceEquals(b, buyer) &&
                 source.SubscriptionId == sourceSubscription && buyer.SubscriptionId == buyerSubscription &&
@@ -136,7 +147,7 @@ namespace SailwindCoop.WorldServer
                 }
                 return count == occupants.Count;
             }
-            return new WarehouseDelivery(source, buyer.PlayerId, request, port, rows, now, Unchanged);
+            return new WarehouseDelivery(source, buyer, request, port, rows, now, Unchanged);
         }
     }
 }
