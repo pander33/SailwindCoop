@@ -183,6 +183,123 @@ internal static partial class Program
         Assert(deckRod.ItemRevision==6&&deckRod.Health==.7f,"real subsequent settled checkpoint carries genuine wear after precise ack");
     }
 
+    private static void TestDormantStockHookRoute(string tempRoot)
+    {
+        var cfg=NativeConsumeConfig("dormant-stock-hook-route");
+        var mod=MakeModRec(SwapLureWire.ModGuid,ModRequirementPolicy.ClientOptional,SwapLureWire.Schema,0x21D1A590u,"1.7.2");
+        mod.Flags|=SwapLureWire.Flag;
+        var caps=new[]{new ModCapabilityEntry{Guid="com.raddude.betterfishing",Version="1.7.2",FeatureFlags=(ulong)ModFeatures.BetterFishing}};
+        var buyer=IdentityCrypto.GenerateIdentity();var plain=IdentityCrypto.GenerateIdentity();var old=IdentityCrypto.GenerateIdentity();
+        var transport=new ModApiSmokeTransport();
+        using var host=new WorldServerHost(Path.Combine(tempRoot,cfg.WorldId),transport,cfg);
+        var pos=EconomyEngine.MerchantAnchor(0);var vessel=host.Database.AddStarterVessel(10,pos);
+        var db=host.Database;
+        const uint rid=20600,sid=20601;
+        var rod=new ItemRecord{ItemId=rid,PrefabIndex=95,IsSold=true,Health=1f,Amount=0f,Placement=ItemPlacementKind.VesselDeck,
+            VesselId=vessel.VesselId,LocalPos=Vector3.zero,OwnerPlayerId=buyer.PlayerId,AccessMode=ItemAccessMode.Personal,
+            ExtraValues=new float[5]};
+        // The published host takes exactly the same private genesis sidecars as the real importer.
+        var genesis=WorldDatabase.CreateDefault(cfg.WorldId);genesis.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);
+        genesis.WorldEpoch=1;genesis.Items[rid]=rod.Clone();SwapLureWal.SeedNativeHostedSlots(genesis,true,new[]{rid});
+        Assert(SwapLureWal.IsPrivateSoloGenesis(genesis)&&SwapLureWal.HasLiveDormantStockSlots(genesis)&&!SwapLureWal.HasLiveCanonicalSlots(genesis),
+            "verified stock-only genesis is dormant, not an active modded slot");
+        db.WorldEpoch=1;db.Items[rid]=rod;
+        host.Checkpoints.FenceOptionalFeature(db,DurableWorldFeatures.SwapLureV1);
+        foreach(var kv in genesis.Sidecars.Where(kv=>SwapLureWal.IsReserved(kv.Key)))db.Sidecars[kv.Key]=kv.Value;
+        var wal=new SwapLureWal(host.WalTx,host.Checkpoints.FenceOptionalFeature);
+        db.GetOrCreatePlayer(plain.PlayerId,"Plain","").SupportPos=pos;
+        db.GetOrCreatePlayer(buyer.PlayerId,"Buyer","").SupportPos=pos;
+        db.GetOrCreatePlayer(old.PlayerId,"Old BF","").SupportPos=pos;
+        uint plainNet=AuthenticateModClient(host,transport,81,plain,"Plain",Array.Empty<ModRegistrationRecord>(),out bool denied,
+            capabilities:Array.Empty<ModCapabilityEntry>(),gameVersion:"1.0.4",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1);
+        Assert(!denied,"modless peer can still join the world carrying only witnessed native hook");
+        SendModWireMsg(host,81,new PlayerStateMsg{NetId=plainNet,Frame=CoordFrame.World,Pos=pos,Rot=Quaternion.identity});host.Tick(host.ClockMs+500L);
+        var oldBubble=host.Clusterer.CurrentBubbles.Values.Single(x=>x.MemberNetIds.Contains(plainNet));
+        Assert(oldBubble.LeaderNetId==plainNet&&oldBubble.SimulatedBoatIndices.Contains(vessel.BoatIndex),"modless peer is elected leader of actual rod scope");
+        SendModWireMsg(host,81,new BubbleCheckpointMsg{BubbleId=oldBubble.BubbleId,BubbleEpoch=oldBubble.BubbleEpoch,Tick=db.ServerTick+100,
+            SettledItems=new[]{new SettledItemPoseDto{ItemId=rid,VesselId=vessel.VesselId,LocalPos=Vector3.zero,LocalRot=Quaternion.identity,
+                ItemRevision=2,Health=.625f,Amount=0f}}});
+        Assert(rod.Health==.625f&&rod.ItemRevision==2&&!wal.GetProjection(rid).Valid,"modless ordinary wear reaches canonical row without a lure ACK");
+        AuthenticateModClient(host,transport,82,old,"Old BF",Array.Empty<ModRegistrationRecord>(),out denied,capabilities:caps,
+            gameVersion:"1.0.4",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1);
+        Assert(denied,"older Better Fishing client without exact transaction guard must not mutate proof");
+        host.OnPeerDisconnected(82,"old BF denied");
+        uint net=AuthenticateModClient(host,transport,80,buyer,"Buyer",new[]{mod},out denied,capabilities:caps,gameVersion:"1.0.4",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1);
+        Assert(!denied,"matching adapter joins while stock witness is dormant");
+        SendModWireMsg(host,80,new PlayerStateMsg{NetId=net,Frame=CoordFrame.World,Pos=pos,Rot=Quaternion.identity});host.Tick(host.ClockMs+500L);
+        db.Items[sid]=HeldConsume(sid,803,buyer.PlayerId,12,0);db.NextItemId=sid+1;
+        void Send(ushort op,byte[] raw)
+        {
+            var session=host.SessionsByNetIdInternal[net];
+            SendModWireMsg(host,80,new ModPacketReliableMsg{ModId=SwapLureWire.ModId,MessageId=op,RoutingTarget=ModRoutingTarget.ToWorldServer,
+                PeerNetId=net,BubbleEpoch=session.Routing.BubbleEpoch,Payload=SwapLureWire.WrapIngress(session.Routing.BubbleId,session.Routing.BubbleEpoch,raw)});
+        }
+        // Move the rod to shore before BOTH request attempts; the only active refusal
+        // between these otherwise-identical attempts is the negotiated roster.
+        rod.VesselId=Guid.Empty;rod.Placement=ItemPlacementKind.WorldShore;rod.LocalPos=pos;rod.ItemRevision++;
+        SwapLureWire.Request Request()=>new SwapLureWire.Request(Guid.NewGuid(),db.WorldEpoch,rid,rod.ItemRevision,sid,1,0);
+        transport.Sent.Clear();Send(SwapLureWire.QueryId,BitConverter.GetBytes(rid));
+        Assert(!transport.Sent.Any(s=>s.Msg is ModPacketReliableMsg m&&m.ModId==SwapLureWire.ModId),"dormant proof publishes no projection or ack obligation");
+        Send(SwapLureWire.RequestId,Request().Encode());
+        Assert(db.Items[sid].Placement==ItemPlacementKind.PlayerHand&&SwapLureWal.HasLiveDormantStockSlots(db),"modless peer still connected blocks first real swap");
+        host.OnPeerDisconnected(81,"plain leaves");host.Tick(host.ClockMs+500L);
+        var apply=Request();transport.Sent.Clear();Send(SwapLureWire.RequestId,apply.Encode());
+        var grant=db.Items.Values.SingleOrDefault(i=>i.PrefabIndex==99&&i.HolderPlayerId==buyer.PlayerId);
+        Assert(grant!=null&&grant.Health==0f&&grant.Amount==12f&&db.Items[sid].Placement==ItemPlacementKind.Tombstone&&
+            wal.GetProjection(rid).Valid&&wal.GetProjection(rid).SlotRevision==1&&wal.GetProjection(rid).LurePrefab==803&&
+            SwapLureWal.HasLiveCanonicalSlots(db)&&!SwapLureWal.HasLiveDormantStockSlots(db),"first qualified swap atomically returns native hook and promotes active slot: rod="+rod.ItemRevision+"/"+rod.Health+
+            " source="+db.Items[sid].Placement+" sessions="+string.Join(",",host.SessionsByNetIdInternal.Values.Select(x=>x.NetId+":"+x.Stage))+
+            " dormant="+SwapLureWal.HasLiveDormantStockSlots(db)+" reply="+transport.Sent.Count(s=>s.Msg is ModPacketReliableMsg m&&m.MessageId==SwapLureWire.ResponseId));
+        Send(SwapLureWire.RequestId,apply.Encode());
+        Assert(db.Items.Values.Count(i=>i.PrefabIndex==99&&i.HolderPlayerId==buyer.PlayerId)==1,"promotion retry does not return a second native hook");
+        AuthenticateModClient(host,transport,81,plain,"Plain",Array.Empty<ModRegistrationRecord>(),out denied,
+            capabilities:Array.Empty<ModCapabilityEntry>(),gameVersion:"1.0.4",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1);
+        Assert(denied,"only a real active slot, not a dormant stock proof, requires adapter for all peers");
+    }
+
+    private static void TestDormantStockHookOldWriterReplay(string root)
+    {
+        var cfg=NativeConsumeConfig("dormant-stock-hook-old-wal");var path=Path.Combine(root,cfg.WorldId);
+        var actor=Guid.NewGuid();const uint rid=20700,sid=20701,emptyRod=20702,nativeHook=20703;
+        uint returned;
+        using(var host=new WorldServerHost(path,new NullTransport(),cfg))
+        {
+            var db=host.Database;db.WorldEpoch=1;db.GetOrCreatePlayer(actor,"Buyer","");
+            var seed=WorldDatabase.CreateDefault(cfg.WorldId);seed.WorldEpoch=1;seed.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);
+            seed.Items[rid]=new ItemRecord{ItemId=rid,PrefabIndex=95,IsSold=true,Health=1f,Placement=ItemPlacementKind.WorldShore,ExtraValues=new float[5]};
+            SwapLureWal.SeedNativeHostedSlots(seed,true,new[]{rid});
+            host.Checkpoints.FenceOptionalFeature(db,DurableWorldFeatures.SwapLureV1);
+            db.Items[rid]=seed.Items[rid].Clone();db.Items[sid]=HeldConsume(sid,805,actor,12,0);
+            db.Items[emptyRod]=new ItemRecord{ItemId=emptyRod,PrefabIndex=95,IsSold=true,Health=0f,Placement=ItemPlacementKind.WorldShore};
+            db.Items[nativeHook]=HeldConsume(nativeHook,99,actor,12,0);db.NextItemId=nativeHook+1;
+            foreach(var kv in seed.Sidecars.Where(kv=>SwapLureWal.IsReserved(kv.Key)))db.Sidecars[kv.Key]=kv.Value;
+            var paired=db.Sidecars.Keys.Single(k=>k.StartsWith("bf_lure_v1_d_",StringComparison.Ordinal));
+            // Corrupt/missing proof never relaxes admission. The old-format slot is a conservative fallback.
+            var corrupted=seed.CloneSnapshot();corrupted.Sidecars[paired]=new byte[]{0};
+            Assert(SwapLureWal.HasLiveCanonicalSlots(corrupted)&&!SwapLureWal.HasLiveDormantStockSlots(corrupted)&&
+                !SwapLureWal.IsPrivateSoloGenesis(corrupted),"damaged provenance cannot create a dormant slot");
+            Assert(host.WriteEmbeddedCheckpoint()!=null,"checkpoint retains the paired genesis proof");
+            var wal=new SwapLureWal(host.WalTx,host.Checkpoints.FenceOptionalFeature);
+            // The previous writer ignores the extra proof and exposes the ordinary slot at 1.
+            // Remove it only in this test's live memory, *after* verifying its cold predecessor,
+            // to produce its exact old-format q1 WAL operation from the same authoritative facts.
+            db.Sidecars.Remove(paired);
+            var q=new SwapLureWire.Request(Guid.NewGuid(),db.WorldEpoch,rid,1,sid,1,1);
+            var applied=wal.Commit(actor,q,10,_=>true);returned=applied.Returned;
+            Assert(applied.Applied&&returned!=0&&applied.Projection.SlotRevision==2,"old-format first swap has q1 predecessor");
+            var nativeFirst=wal.Commit(actor,new SwapLureWire.Request(Guid.NewGuid(),db.WorldEpoch,emptyRod,1,nativeHook,1,0),11,_=>true);
+            Assert(nativeFirst.Applied&&nativeFirst.Projection.LurePrefab==99&&nativeFirst.Projection.SlotRevision==1&&
+                wal.GetProjection(emptyRod).Valid&&!SwapLureWal.HasLiveDormantStockSlots(db),"an actually equipped first hook at revision1 is not dormant");
+            host.SimulateCrashDispose();
+        }
+        using var cold=new WorldServerHost(path,new NullTransport(),cfg);
+        var reload=new SwapLureWal(cold.WalTx);
+        Assert(cold.ReplayedWalRecords==2&&reload.GetProjection(rid).LurePrefab==805&&reload.GetProjection(rid).SlotRevision==2&&
+            cold.Database.Items[returned].PrefabIndex==99&&reload.GetProjection(emptyRod).Valid&&reload.GetProjection(emptyRod).LurePrefab==99&&
+            !SwapLureWal.HasLiveDormantStockSlots(cold.Database)&&SwapLureWal.HasLiveCanonicalSlots(cold.Database),
+            "paired old-writer WAL replay keeps both active slots and the single native refund");
+    }
+
     private static void TestSwapLurePolicy(string tempRoot)
     {
         var cfg=NativeConsumeConfig("swap-lure-policy");

@@ -46,9 +46,9 @@ internal static partial class Program
         for (int i = 0; i < values.Length; i++)
         {
             var p = wal.GetProjection(first + (uint)i);
-            Assert(i < 4 ? p.Valid && p.SlotRevision == 1 && p.LurePrefab == (i==3 ? 99 : 803 + i) &&
+            Assert(i < 3 ? p.Valid && p.SlotRevision == 1 && p.LurePrefab == 803 + i &&
                 p.RodRevision == 1 && p.Amount == 12f && p.Health == 0f : !p.Valid,
-                "only exact native fitted tags and the independently witnessed stock hook become slots, case " + i);
+                "only exact nonzero native fitted tags become active projections before first swap, case " + i);
         }
 
         // Grant is the exact prefab the native release would create, not a reconstruction of
@@ -67,7 +67,7 @@ internal static partial class Program
             db.Items[applied.Returned].HolderPlayerId == actor && applied.Projection.Amount == 3f &&
             applied.Projection.Health == .25f, "exact native grant and incoming properties");
         Assert(wal.Commit(actor, q, 11, _ => true).Returned == applied.Returned, "identical retry");
-        var replaceStock=new SwapLureWire.Request(Guid.NewGuid(),db.WorldEpoch,first+3u,1,stockIncoming,1,1);
+        var replaceStock=new SwapLureWire.Request(Guid.NewGuid(),db.WorldEpoch,first+3u,1,stockIncoming,1,0);
         var stock=wal.Commit(actor,replaceStock,12,_=>true);
         Assert(stock.Applied&&db.Items[stock.Returned].PrefabIndex==99&&db.Items[stock.Returned].Health==0f&&
             db.Items[stock.Returned].Amount==12f&&db.Items[stock.Returned].HolderPlayerId==actor&&stock.Projection.LurePrefab==803,

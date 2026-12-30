@@ -18,14 +18,28 @@ namespace SailwindCoop.WorldServer
         internal SwapLureWal(WalTransactionService tx, Action<WorldDatabase, DurableWorldFeatures> fence = null) { _tx=tx; _fence=fence; }
         public WalOpKind OpKind => WalOpKind.SwapLureV1;
         internal static bool IsReserved(string key) => key != null && key.StartsWith(Prefix,StringComparison.OrdinalIgnoreCase);
-        internal static bool HasLiveCanonicalSlots(WorldDatabase db)
+        internal static bool HasLiveCanonicalSlots(WorldDatabase db) => HasLiveSlots(db, dormant: false);
+        internal static bool HasLiveDormantStockSlots(WorldDatabase db) => HasLiveSlots(db, dormant: true);
+        private static bool HasLiveSlots(WorldDatabase db, bool dormant)
         {
             if(db==null||(db.RequiredDurableFeatures&DurableWorldFeatures.SwapLureV1)==0)return false;
-            return db.Sidecars.Keys.Any(key=>key.StartsWith(Prefix+"s_",StringComparison.OrdinalIgnoreCase)&&
-                uint.TryParse(key.Substring((Prefix+"s_").Length),out uint id)&&db.Items.TryGetValue(id,out var rod)&&
-                rod.PrefabIndex==Wire.RodPrefab&&rod.Placement!=ItemPlacementKind.Tombstone);
+            return db.Sidecars.Any(kv=>kv.Key.StartsWith(Prefix+"s_",StringComparison.OrdinalIgnoreCase)&&
+                uint.TryParse(kv.Key.Substring((Prefix+"s_").Length),out uint id)&&db.Items.TryGetValue(id,out var rod)&&
+                rod.PrefabIndex==Wire.RodPrefab&&rod.Placement!=ItemPlacementKind.Tombstone&&
+                IsDormantStockSlot(db,id,kv.Value)==dormant);
         }
         private static string SlotKey(uint rod) => Prefix+"s_"+rod.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        private static string DormantKey(uint rod) => Prefix+"d_"+rod.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        // The extra proof is written ONLY at verified native genesis. Keep the old-format slot
+        // alongside it so an older server conservatively requires the adapter and never treats
+        // the proof as a legacy unknown rod. An older actual swap replaces the slot with a
+        // higher revision; the former proof can never make that postimage dormant again.
+        private static bool IsDormantStockSlot(WorldDatabase db,uint rod,byte[] savedSlot) =>
+            db.Sidecars.TryGetValue(DormantKey(rod),out var proof)&&savedSlot!=null&&proof.SequenceEqual(savedSlot)&&
+            Wire.TryRead(savedSlot,out Wire.Projection p)&&p.Epoch==db.WorldEpoch&&p.Rod==rod&&
+                p.RodRevision==1&&p.SlotRevision==1&&p.LurePrefab==99&&p.Health==0f&&p.Amount==12f&&p.RodHealth>0f;
+
         // Better Fishing 1.7.2's SaveLure/LoadLure use extraValue0, not the rod's health, to
         // distinguish a vanilla hook (0) from spoon/swimbait/topwater (1/2/3). The native
         // save cannot represent the equipped item's other fields or the operation receipts.
@@ -35,7 +49,8 @@ namespace SailwindCoop.WorldServer
             foreach (var row in detached.Items.Values)
             {
                 if (row.PrefabIndex != Wire.RodPrefab || row.Placement == ItemPlacementKind.Tombstone ||
-                    !detached.Sidecars.TryGetValue(SlotKey(row.ItemId), out var bytes)) continue;
+                    !detached.Sidecars.TryGetValue(SlotKey(row.ItemId), out var bytes) ||
+                    IsDormantStockSlot(detached,row.ItemId,bytes)) continue;
                 if (!Wire.TryRead(bytes, out Wire.Projection slot) || slot.Epoch != detached.WorldEpoch ||
                     slot.Rod != row.ItemId || slot.RodRevision > row.ItemRevision ||
                     row.ExtraValues == null || row.ExtraValues.Length != 5)
@@ -72,13 +87,15 @@ namespace SailwindCoop.WorldServer
             var witnessed = new System.Collections.Generic.HashSet<uint>(stockHooks ?? Array.Empty<uint>());
             var rows = db.Items.Values.Where(r => TryNativeGrant(r, out _, witnessed.Contains(r.ItemId))).ToArray();
             if (rows.Length == 0) return;
-            if (!CheckpointWriter.HasSidecarRoom(db, rows.Length))
+            int dormantCount=rows.Count(r=>witnessed.Contains(r.ItemId)&&r.ExtraValues[0]==0f);
+            if (!CheckpointWriter.HasSidecarRoom(db, rows.Length+dormantCount))
                 throw new InvalidDataException("Too many fitted Better Fishing lures for a complete hosted save.");
             foreach (var row in rows)
             {
                 TryNativeGrant(row, out int prefab, witnessed.Contains(row.ItemId));
-                db.Sidecars.Add(SlotKey(row.ItemId), new Wire.Projection(db.WorldEpoch, row.ItemId,
-                    row.ItemRevision, 1, prefab, 0f, 12f, row.Health).Encode());
+                byte[] slot=new Wire.Projection(db.WorldEpoch,row.ItemId,row.ItemRevision,1,prefab,0f,12f,row.Health).Encode();
+                db.Sidecars.Add(SlotKey(row.ItemId),slot);
+                if(prefab==99)db.Sidecars.Add(DormantKey(row.ItemId),(byte[])slot.Clone());
             }
             db.Sidecars[DurableWorldLayout.FeatureSidecar] = DurableWorldLayout.Encode(db.RequiredDurableFeatures | DurableWorldFeatures.SwapLureV1);
         }
@@ -95,10 +112,16 @@ namespace SailwindCoop.WorldServer
             int count = 0;
             foreach (var kv in db.Sidecars.Where(kv => IsReserved(kv.Key)))
             {
-                if (!Wire.TryRead(kv.Value, out Wire.Projection p) || kv.Key != SlotKey(p.Rod) ||
-                    !db.Items.TryGetValue(p.Rod, out var rod) || !TryNativeGrant(rod, out int prefab, p.LurePrefab == 99) ||
-                    p.Epoch != db.WorldEpoch || p.RodRevision != rod.ItemRevision || p.SlotRevision != 1 ||
-                    p.LurePrefab != prefab || p.Health != 0f || p.Amount != 12f || p.RodHealth != rod.Health) return false;
+                if(!Wire.TryRead(kv.Value,out Wire.Projection p))return false;
+                if(kv.Key==DormantKey(p.Rod))
+                {
+                    if(!db.Sidecars.TryGetValue(SlotKey(p.Rod),out var paired)||!IsDormantStockSlot(db,p.Rod,paired))return false;
+                    continue;
+                }
+                bool dormant=IsDormantStockSlot(db,p.Rod,kv.Value);
+                if(kv.Key!=SlotKey(p.Rod)||!db.Items.TryGetValue(p.Rod,out var rod)||!TryNativeGrant(rod,out int prefab,dormant)||
+                    p.Epoch!=db.WorldEpoch||p.RodRevision!=rod.ItemRevision||p.SlotRevision!=1||p.LurePrefab!=prefab||
+                    p.Health!=0f||p.Amount!=12f||p.RodHealth!=rod.Health)return false;
                 count++;
             }
             // Validate every materialized private genesis slot against its native row, and
@@ -111,10 +134,18 @@ namespace SailwindCoop.WorldServer
         private WorldDatabase Db => _tx.Database;
         internal Wire.Projection GetProjection(uint rod)
         {
+            var stored=GetStoredProjection(rod,out bool dormant);
+            // No projection, ACK or scalar fence for vanilla stock awaiting first real swap.
+            return dormant?default:stored;
+        }
+        private Wire.Projection GetStoredProjection(uint rod,out bool dormant)
+        {
+            dormant=false;
             if(!Db.Items.TryGetValue(rod,out var row)||row.PrefabIndex!=Wire.RodPrefab||row.Placement==ItemPlacementKind.Tombstone)return default;
             if(!Db.Sidecars.TryGetValue(SlotKey(rod),out var bytes))return default;
             if((Db.RequiredDurableFeatures&DurableWorldFeatures.SwapLureV1)==0)throw new InvalidDataException("Unmarked lure sidecar.");
             if(!Wire.TryRead(bytes,out Wire.Projection p)||p.Rod!=rod||p.Epoch!=Db.WorldEpoch)throw new InvalidDataException("Invalid canonical lure slot.");
+            dormant=IsDormantStockSlot(Db,rod,bytes);
             // Rod state (e.g. pose and wear) may have advanced since the last swap.
             return new Wire.Projection(p.Epoch,p.Rod,row.ItemRevision,p.SlotRevision,p.LurePrefab,p.Health,p.Amount,row.Health);
         }
@@ -159,12 +190,13 @@ namespace SailwindCoop.WorldServer
                 var prior=Recall(actor,q); if(prior!=null)return prior;
                 if(_tx.IsReadOnly||_fence==null||(Db.RequiredDurableFeatures&DurableWorldFeatures.AtomicIntentV1)!=0||!CanRecord(q,true))return deny;
                 ItemRecord afterRod=null, afterSource=null, returned=null;
-                var slot=GetProjection(q.Rod);
+                var slot=GetStoredProjection(q.Rod,out bool dormant);
                 if(Db.Items.TryGetValue(q.Rod,out var rod)&&Ordinary(rod)&&rod.PrefabIndex==Wire.RodPrefab&&rod.ItemRevision==q.RodRevision&&
                     (rod.Placement==ItemPlacementKind.WorldShore||rod.Placement==ItemPlacementKind.VesselDeck)&&
-                    Wire.ValidScalar(rod.Health)&&slot.SlotRevision==q.SlotRevision&&
+                    Wire.ValidScalar(rod.Health)&&(dormant?0u:slot.SlotRevision)==q.SlotRevision&&
                     // A legacy equipped rod has no reliable identity/properties. Never guess its prior lure.
-                    (rod.Health<=0f||slot.Valid)&&authorizeRod?.Invoke(rod)==true&&
+                    // A dormant proof is safe only while the ordinary native save field has not become another lure.
+                    (rod.Health<=0f||slot.Valid&&(!dormant||rod.ExtraValues?.Length==5&&rod.ExtraValues[0]==0f))&&authorizeRod?.Invoke(rod)==true&&
                     Db.Items.TryGetValue(q.Incoming,out var source)&&Ordinary(source)&&source.ItemRevision==q.IncomingRevision&&
                     ItemAccessPolicyEngine.CanUse(Db.Players[actor],source)&&Wire.IsLure(source.PrefabIndex)&&source.Placement==ItemPlacementKind.PlayerHand&&source.HolderPlayerId==actor&&
                     Wire.ValidScalar(source.Health)&&Wire.ValidScalar(source.Amount)&&
@@ -209,6 +241,7 @@ namespace SailwindCoop.WorldServer
                 if(returned!=null){Db.Items[returned.ItemId]=returned;Db.NextItemId=Math.Max(Db.NextItemId,returned.ItemId+1);}
                 Db.NextItemId=Math.Max(Db.NextItemId,Math.Max(rod.ItemId,source.ItemId)+1);
                 Db.Sidecars[SlotKey(q.Rod)]=result.Projection.Encode();
+                Db.Sidecars.Remove(DormantKey(q.Rod)); // promotion and receipt share the same WAL effect
             }
             Record(actor,q,result);
         }
@@ -223,11 +256,14 @@ namespace SailwindCoop.WorldServer
                 if(result.Applied)
                 {
                     rod=WorldDatabase.ReadItem(r,7);source=WorldDatabase.ReadItem(r,7);if(result.Returned!=0)returned=WorldDatabase.ReadItem(r,7);
-                    var p=result.Projection;var old=GetProjection(q.Rod);
+                    var p=result.Projection;var old=GetStoredProjection(q.Rod,out bool dormant);
+                    // Older writers conservatively exposed the paired genesis slot as revision 1.
+                    // Their already-durable q1 swap can be replayed, never re-executed by the live route.
+                    bool previousMatches=dormant ? q.SlotRevision==0||q.SlotRevision==old.SlotRevision : q.SlotRevision==old.SlotRevision;
                     if(rod.ItemId!=q.Rod||rod.PrefabIndex!=Wire.RodPrefab||rod.ItemRevision!=q.RodRevision+1||rod.Health!=1f||
                         source.ItemId!=q.Incoming||source.ItemRevision!=q.IncomingRevision+1||source.Placement!=ItemPlacementKind.Tombstone||source.HolderPlayerId!=Guid.Empty||
                         p.Rod!=q.Rod||p.Epoch!=q.Epoch||p.RodRevision!=rod.ItemRevision||p.SlotRevision!=q.SlotRevision+1||
-                        p.RodHealth!=rod.Health||p.LurePrefab!=source.PrefabIndex||p.Health!=source.Health||p.Amount!=source.Amount||old.SlotRevision!=q.SlotRevision||
+                        p.RodHealth!=rod.Health||p.LurePrefab!=source.PrefabIndex||p.Health!=source.Health||p.Amount!=source.Amount||!previousMatches||
                         returned!=null&&(returned.ItemId!=result.Returned||Db.Items.ContainsKey(returned.ItemId)||returned.HolderPlayerId!=record.PlayerId||
                             returned.Placement!=ItemPlacementKind.PlayerHand||returned.PrefabIndex!=old.LurePrefab||returned.Amount!=old.Amount||returned.Health!=old.Health))
                         throw new InvalidDataException("Invalid lure WAL postimages.");

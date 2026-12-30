@@ -28,6 +28,8 @@ internal static partial class Program
         Test("HostThisGame T16: exact former Final versus pending mutations", () => TestFormerLeaderRepeatedLease(root, false, finalTestOnly: true));
         Test("HostThisGame T01: snapshot mutations leave the source world unchanged", TestHostSnapshotIsolation);
         Test("HostThisGame T19: qualified native fitted lure import, refund and cold retry", () => TestQualifiedNativeRodImport(root));
+        Test("HostThisGame T19: dormant stock hook allows a modless leader and promotes only on agreed swap", () => TestDormantStockHookRoute(root));
+        Test("HostThisGame T19: dormant stock hook old-writer WAL replay preserves genuine active revision", () => TestDormantStockHookOldWriterReplay(root));
         Test("HostThisGame T19: atomic lure slot, refusal, retry and WAL replay", () => TestSwapLureWal(root));
         Test("HostThisGame T19: negotiated ModPacket route and baseline", () => TestSwapLureWireRoute(root));
         Test("HostThisGame T19: custody, unknown slot and late projection fences", () => TestSwapLurePolicy(root));
