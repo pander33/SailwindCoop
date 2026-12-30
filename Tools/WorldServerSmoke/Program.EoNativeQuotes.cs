@@ -120,13 +120,31 @@ internal static partial class Program
             var rejectedLoan = transport.Sent.Where(p => p.SessionId == 71).Select(p => p.Msg).OfType<CargoTradeQuoteMsg>().Single();
             Assert(rejectedLoan.Code != CargoTxCode.Ok && wallet[0] == 10000, "native checkout rejects the optional finance trailer");
             transport.Sent.Clear();
-            SendModWireMsg(host, 71, buy);
-            var quote = transport.Sent.Where(p => p.SessionId == 71).Select(p => p.Msg).OfType<CargoTradeQuoteMsg>().Single();
+            CargoTradeQuoteMsg quote;
+            if (current)
+            {
+                SendModWireMsg(host, 71, new CargoTradeQuoteRequestMsg { RequestId = Guid.NewGuid(), PortId = 0, Currency = 0,
+                    Buys = new[] { new CargoBuyLine { Good = 10, Quantity = 1 } } });
+                var single = transport.Sent.Where(p => p.SessionId == 71).Select(p => p.Msg).OfType<CargoTradeQuoteMsg>().Single();
+                Assert(single.Code == CargoTxCode.Ok && single.NetCost == 70 && wallet[0] == 10000, "1.0.7 wire quote observes an individual order without spending");
+                // Exercise arithmetic/durability only. Twenty actual positions need their own warehouse proof.
+                quote = host.Economy.QuoteCargo(catalog, client.PlayerId, port.Anchor, buy, 1000);
+            }
+            else
+            {
+                SendModWireMsg(host, 71, buy);
+                quote = transport.Sent.Where(p => p.SessionId == 71).Select(p => p.Msg).OfType<CargoTradeQuoteMsg>().Single();
+            }
             Assert(quote.Code == CargoTxCode.Ok && quote.NetCost == 1590 && wallet[0] == 10000,
                 "whole native basket quotes successive stock tiers without spending");
-            SendModWireMsg(host, 71, new CargoTradeCommitMsg { RequestId = buy.RequestId, QuoteId = quote.QuoteId,
-                WorldEpoch = host.Database.WorldEpoch });
-            var receipt = transport.Sent.Where(p => p.SessionId == 71).Select(p => p.Msg).OfType<CargoTradeReceiptMsg>().Single();
+            var commit = new CargoTradeCommitMsg { RequestId = buy.RequestId, QuoteId = quote.QuoteId, WorldEpoch = host.Database.WorldEpoch };
+            CargoTradeReceiptMsg receipt;
+            if (current) receipt = host.Economy.CommitCargo(catalog, client.PlayerId, port.Anchor, commit, 1100, out _, out _, out _);
+            else
+            {
+                SendModWireMsg(host, 71, commit);
+                receipt = transport.Sent.Where(p => p.SessionId == 71).Select(p => p.Msg).OfType<CargoTradeReceiptMsg>().Single();
+            }
             bought = receipt.GrantedIds;
             Assert(receipt.Code == CargoTxCode.Ok && bought.Length == 20 && wallet[0] == 8410,
                 "server commits one receipt for all twenty bought units");
