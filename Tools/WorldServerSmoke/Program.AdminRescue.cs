@@ -336,4 +336,71 @@ internal static partial class Program
             replay.Database.Players[player.PlayerId].SupportVesselId == v.VesselId &&
             SimpleJson.GetBool(replay.RunPanelRpc(apply), "idempotent", false), "bundle WAL and summary receipt replay");
     }
+
+    private static void TestRescuePierBundle(string root)
+    {
+        var cfg = new ServerConfig { WorldId = "rescue-pier-bundle", Port = 0 };
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), new NullTransport(), cfg);
+        var db = host.Database;
+        var v = db.AddStarterVessel(40, new Vector3(7079, -32, 38113));
+        v.WaterLevel = 1;
+        var player = db.GetOrCreatePlayer(Guid.NewGuid(), "Captain", "");
+        player.SupportKind = SupportAnchorKind.Vessel;
+        player.SupportVesselId = v.VesselId;
+        player.SupportBoatIndex = v.BoatIndex;
+        player.SupportPos = new Vector3(1, 2, 1);
+        v.OwnerCrewId = player.CrewId;
+        v.OriginalOwnerPlayerId = player.PlayerId;
+        for (uint id = 100; id < 151; id++)
+            db.Items[id] = new ItemRecord { ItemId = id, PrefabIndex = 1,
+                LocalPos = v.RealPos + Vector3.right * (id - 100), Placement = ItemPlacementKind.WorldShore };
+        var target = new Row { ["mode"] = "port", ["portId"] = 21, ["placement"] = "pier",
+            ["includeOfflineCrew"] = true, ["crewDestination"] = "pier",
+            ["includeNearbyItems"] = true, ["itemDestination"] = "pier" };
+        var request = RescueRequest(v.VesselId, "rescue_bundle", target);
+        Row Json(Row row) => SimpleJson.ParseObject(SimpleJson.SerializeObject(row, false));
+        var all = host.RunPanelRpc(Json(request));
+        Assert((bool)all["truncatedItems"] && ((List<string>)all["itemIds"]).Count == 50 &&
+            ((string[])all["blocked"]).Contains("pier_full"), "50 root cap and 40 pier slots");
+        target["itemIds"] = new[] { "102", "103", "104" };
+        var preview = host.RunPanelRpc(Json(request));
+        Assert(((List<Row>)preview["items"]).Count == 3 && ((List<Row>)preview["players"]).Count == 1, "explicit cargo");
+        RescueApply(host, Json(request), preview);
+        var dock = host.Ports.GetAllBerthsForPort(21)[0].ToBerth();
+        Assert(v.RealPos == dock.BoatPos && player.SupportKind == SupportAnchorKind.Shore && player.LastVisitedPort == 21 &&
+            (player.SupportPos - dock.PlayerDockPos).sqrMagnitude <= 1 &&
+            db.Items[100].LocalPos.y == -32 && (db.Items[102].LocalPos - dock.PlayerDockPos).sqrMagnitude <= 1,
+            "only selected cargo and the captain follow to Chronos");
+        v.IsStored = true;
+        v.PrefabIndex = 30;
+        var restore = RescueRequest(v.VesselId, "restore", new Row { ["portId"] = 21, ["placement"] = "pier" });
+        Assert(((string[])host.RunPanelRpc(restore)["blocked"]).Contains("no_free_berth"), "large hull at pier-only port");
+        v.PrefabIndex = 40;
+        v.StorageNote = "held";
+        v.StoredAtUtcMs = 123;
+        v.IsStarterVessel = true;
+        v.WaterLevel = 1;
+        var anchorage = RescueRequest(v.VesselId, "restore", new Row { ["portId"] = 16 });
+        Assert(VesselSpawnService.TryFindSurveyedAnchoragePose(db, 16, 18f, out var anchoragePos, out var anchorageRot,
+            excludeVesselId: v.VesselId, portCatalog: host.Ports), "Sunspire anchorage");
+        RescueApply(host, anchorage, host.RunPanelRpc(anchorage));
+        Assert(!v.IsStored && v.StoredAtUtcMs == 0 && v.StorageNote == "" && v.LastManualRestoreUtcMs > 0 &&
+            v.RealPos == anchoragePos && Math.Abs(Quaternion.Dot(v.Rot, anchorageRot)) > .999f && v.WaterLevel == 0,
+            "restore clears storage and applies the surveyed anchorage rotation");
+        var point = RescueRequest(v.VesselId, "rescue_bundle", new Row { ["mode"] = "point",
+            ["x"] = 250000, ["z"] = 300000, ["drain"] = false, ["repair"] = false });
+        v.WaterLevel = .33f;
+        v.HullDamage = .5f;
+        RescueApply(host, point, host.RunPanelRpc(point));
+        Assert(v.RealPos.x == 250000 && v.RealPos.z == 300000 && v.WaterLevel == .33f && v.HullDamage == .5f,
+            "map point bundle respects optional maintenance");
+        var slots = new List<Vector3>();
+        for (int i = 0; i < 6; i++)
+        {
+            Assert(AdminItemPlacementLayout.TryDeck(999, null, slots, out var slot, out var warning) &&
+                warning == "unknown_hull_use_pier" && !slots.Contains(slot), "bounded mod hull fallback");
+            slots.Add(slot);
+        }
+        Assert(!AdminItemPlacementLayout.TryDeck(999, null, slots, out _, out _), "unknown hull has six slots");
+    }
 }
