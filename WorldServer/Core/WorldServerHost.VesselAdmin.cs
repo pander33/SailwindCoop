@@ -375,7 +375,7 @@ namespace SailwindCoop.WorldServer
                 if (!Guid.TryParseExact(op, "N", out _)) return AdminError("operation");
                 string prior = EconomyEngine.FindAdminReceipt(db, op);
                 if (prior != null)
-                    return prior == expected ? new Row { ["applied"] = true, ["operationId"] = op } : AdminError("conflict");
+                    return prior == expected ? new Row { ["world"] = db.WorldId, ["applied"] = true, ["operationId"] = op } : AdminError("conflict");
             }
             string Player(Guid pid) => db.Players.TryGetValue(pid, out var p) ? p.Name : "";
             object Coord(float f) => IsFinite(f) ? (object)f : null;

@@ -406,7 +406,7 @@ namespace SailwindCoop.WorldServer
         }
 
         // ------------------------------------------------------------------
-        // Stage 5: AdminPlayerEvacuate (CrewMutationSubOp = 45)
+        // AdminPlayerEvacuateToVessel (68) and legacy AdminPlayerEvacuate (45)
         // ------------------------------------------------------------------
 
         internal void CommitAdminPlayerEvacuateToVessel(string operation, string fingerprint, long now,
