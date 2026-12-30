@@ -34,7 +34,8 @@ namespace SailwindCoop.Sync
 
         private static void Patch(Harmony harmony, string method, string prefix) =>
             harmony.Patch(AccessTools.DeclaredMethod(typeof(EconomyUI), method, Type.EmptyTypes),
-                prefix: new HarmonyMethod(typeof(AuthoritativeCargoTradePatches), prefix) { priority = Priority.First });
+                prefix: new HarmonyMethod(typeof(AuthoritativeCargoTradePatches), prefix) { priority = Priority.First },
+                finalizer: new HarmonyMethod(typeof(AuthoritativeCargoTradePatches), nameof(ReleaseBlockedTradeBook)));
 
         internal static bool RequiresAuthoritativeCargo
         {
@@ -54,8 +55,21 @@ namespace SailwindCoop.Sync
                 NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaWarehouse);
         }
 
-        private static bool BeforeBuy(EconomyUI __instance) => BeforeTrade(__instance, true);
-        private static bool BeforeSell(EconomyUI __instance) => BeforeTrade(__instance, false);
+        private static bool BeforeBuy(EconomyUI __instance, out IDisposable __state)
+            => KeepBlockedTradeBook(BeforeTrade(__instance, true), out __state);
+        private static bool BeforeSell(EconomyUI __instance, out IDisposable __state)
+            => KeepBlockedTradeBook(BeforeTrade(__instance, false), out __state);
+
+        // A non-authoritative warehouse may still refuse the click (stale stock / EO
+        // market baseline). HarmonyX runs void vendor prefixes and postfixes even when
+        // this prefix returns false. Claim the book at the actual cancellation decision,
+        // before any such prefix, rather than evaluating the live market a second time.
+        private static bool KeepBlockedTradeBook(bool allowed, out IDisposable __state)
+        {
+            __state = allowed ? null : VirtualCrewCompat.EnterBlockedWarehouseTrade();
+            return allowed;
+        }
+        private static void ReleaseBlockedTradeBook(IDisposable __state) => __state?.Dispose();
 
         private static bool BeforeTrade(EconomyUI ui, bool buy)
         {
