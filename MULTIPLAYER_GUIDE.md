@@ -281,9 +281,14 @@ The Dedicated server controls world time and sleep.
 - World time advances on the server's clock.
 - Time is skipped only when **every eligible player lies down** (a paid tavern night counts):
   whoever lies, sleeps, rested or not. Then every screen goes dark and the server fast-forwards the
-  shared world clock: 4 times normal speed at sea, or 144 times when everyone permits a time skip.
-  At sea the ship sails on at the same rate, so a night asleep covers the distance of a night awake.
-  A full sleep at sea takes about two and a half minutes.
+  shared world clock: adaptively up to **16 times** normal speed in open sea (ramping `4× → 8× → 12× → 16×`),
+  or **144 times** when everyone permits a time skip. At sea the ship sails on at the same rate, so
+  a night asleep covers the distance of a night awake, and a full 4.5-hour sleep takes about
+  40–50 seconds in open ocean. Speed automatically steps down near land or other vessels (`8×`/`4×`/`2×`),
+  during heavy storms or hull flooding (`4×` with real waves), in VR or open menus (`4×`), or if the
+  bubble leader's PC needs a lower rate. Behind the fully black screen, hidden 3D/ocean rendering is
+  paused to keep physics smooth (disable locally with `[Coop] SleepRenderShedding = false`, which
+  caps sea sleep at `8×`).
   Everyone recovers, and everyone gets hungry and thirsty at the same rate. One rested player does
   not wake the others: at sea the sleep ends when the whole crew is rested, at a mooring or ashore
   it lasts the usual length. A crew that is already rested skips time only at a mooring or ashore.
