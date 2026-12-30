@@ -20,6 +20,10 @@ lease on that refusal and releases it in a Harmony finalizer; it never duplicate
 depends on another prefix being invoked after cancellation. A subsequent allowed native sale charges its normal
 commission exactly once. Offline HarmonyX tests use the real released VC prefix/postfix and payroll assembly,
 with a managed surrogate for the native warehouse's in-scene crate lookup.
+An exception in a native fallback warehouse can bypass Virtual Crew's ordinary postfix. The finalizer clears
+only that failed action's native pending receipt when the official trade book is unclaimed; unlike a normal
+native purchase, an unrelated later synchronized crate must not acquire its guessed price. The other direction,
+other book owners and unhosted native play are left alone.
 
 Server-owned per-crate commissions still require a stable server item ID with its committed acquisition cost/currency/FX basis, the commission-eligible roster at sale, and the same-wallet settlement in the cargo transaction. An itemized current sale alone cannot supply its purchase basis. Automatic Supercargo also needs to resume its native sale-completion callbacks exactly once after server acceptance (including rejected or interrupted trades), instead of marking/destroying the crate and paying immediately. The adapter does not invent these facts or charge a second wallet.
 

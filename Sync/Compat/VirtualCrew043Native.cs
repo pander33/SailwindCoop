@@ -18,6 +18,8 @@ namespace SailwindCoop.Sync
         private readonly MethodInfo nativeCapture,nativeToJson,nativeFromJson,nativeRestore;
         private readonly FieldInfo dataId;
         private readonly Func<string,IDisposable> takeTradeBook;
+        private readonly Func<bool> tradeBookTaken;
+        private readonly FieldInfo pendingPurchase,pendingSale;
         private readonly Func<object> getManager;
         private readonly PropertyInfo memberId;
         private readonly FieldInfo[] postings;
@@ -47,13 +49,31 @@ namespace SailwindCoop.Sync
             Type io=Need(a,"ModSaveIO"),save=Need(a,"VirtualCrewSaveData");
             nativeCapture=Method(io,"Capture");nativeToJson=Method(io,"ToJson",save);
             nativeFromJson=Method(io,"FromJson",typeof(string));nativeRestore=Method(io,"Restore",save);
-            var marketLease=Method(a.GetType("SailwindVirtualCrew.Api.CrewTrade",true),"TakeOverTradeBook",typeof(string));
+            var book=a.GetType("SailwindVirtualCrew.Api.CrewTrade",true);
+            var marketLease=Method(book,"TakeOverTradeBook",typeof(string));
             takeTradeBook=(Func<string,IDisposable>)Delegate.CreateDelegate(typeof(Func<string,IDisposable>),marketLease);
+            tradeBookTaken=(Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),Prop(book,"TradeBookTaken").GetGetMethod(true));
+            var pending=Need(a,"CrewPayPatchState");
+            pendingPurchase=Field(pending,"PendingEconomyPurchase");pendingSale=Field(pending,"PendingEconomySale");
+            if(!pendingPurchase.IsStatic||!pendingSale.IsStatic||pendingPurchase.FieldType!=Need(a,"PendingCargoPurchase")||
+                pendingSale.FieldType!=Need(a,"PendingCargoSale"))throw new MissingMemberException("0.4.3 pending warehouse receipts");
             Type hooks=Need(a,"SaveLoadPatches");SaveHook=Method(hooks,"DoSave");LoadHook=Method(hooks,"DoLoad");
             if(getCargo.ReturnType!=cargoDict||toSave.ReturnType!=crewData||SalaryHook.ReturnType!=typeof(int))throw new MissingMemberException("Virtual Crew 0.4.3 bindings");
         }
         internal object Manager=>getManager();
         internal IDisposable EnterServerTradeBook(bool serverOwned) => serverOwned ? takeTradeBook("SailwindCoop") : null;
+        // The native void postfix is not invoked after an exception. In particular,
+        // a pending buy would tag the next RegisterToSave with a guessed cost.
+        // Do not touch the other direction, a solo call, or another book owner's state.
+        internal void FinishWarehouseTrade(IDisposable lease,bool world,bool buy,Exception error)
+        {
+            try
+            {
+                if(world&&error!=null&&lease==null&&!tradeBookTaken())
+                    (buy?pendingPurchase:pendingSale).SetValue(null,null);
+            }
+            finally{lease?.Dispose();}
+        }
         private string Json(object v)=>(string)serialize.Invoke(null,new object[]{v,false});
         private object From(string s,Type t)=>deserialize.Invoke(null,new object[]{s,t});
         internal string LocalSections(string json)
