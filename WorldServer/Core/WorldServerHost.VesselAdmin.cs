@@ -264,8 +264,9 @@ namespace SailwindCoop.WorldServer
         {
             point = new Vector3(SimpleJson.GetFloat(target, xKey, float.NaN), -0.6f,
                 SimpleJson.GetFloat(target, zKey, float.NaN));
-            return IsFinite(point) && Math.Abs(Convert.ToDouble(target[xKey])) <= limit &&
-                   Math.Abs(Convert.ToDouble(target[zKey])) <= limit;
+            return IsFinite(point) &&
+                   Math.Abs(Convert.ToDouble(target[xKey], System.Globalization.CultureInfo.InvariantCulture)) <= limit &&
+                   Math.Abs(Convert.ToDouble(target[zKey], System.Globalization.CultureInfo.InvariantCulture)) <= limit;
         }
 
         private static string ComputeSha256Fingerprint(Row signature)
