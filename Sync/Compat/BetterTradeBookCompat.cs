@@ -13,6 +13,7 @@ namespace SailwindCoop.Sync
         private static bool _adapterReady;
         internal static bool Present => Chainloader.PluginInfos.ContainsKey(Guid);
         internal static AuthoritativeModTradeBook Book { get; private set; }
+        internal static System.Reflection.MethodInfo NativeTrade { get; private set; }
 
         internal static void Install(Harmony harmony)
         {
@@ -35,6 +36,7 @@ namespace SailwindCoop.Sync
             CargoTradeCapture.Install(harmony);
             harmony.Patch(trade, prefix: Hook(nameof(Begin)), finalizer: Hook(nameof(End)));
             harmony.Patch(cycle, prefix: Hook(nameof(BeforeMarketCycle)));
+            NativeTrade = trade;
             _adapterReady = true;
             Plugin.Logger.LogInfo("[Better Trade Book] cargo and market sync enabled");
         }

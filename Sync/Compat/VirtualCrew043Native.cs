@@ -19,7 +19,8 @@ namespace SailwindCoop.Sync
         private readonly FieldInfo dataId;
         private readonly Func<string,IDisposable> takeTradeBook;
         private readonly Func<bool> tradeBookTaken;
-        private readonly FieldInfo pendingPurchase,pendingSale;
+        private readonly Action<ShipItem,int,int> bookPurchase,bookSale;
+        private readonly FieldInfo pendingPurchase,pendingSale,bookTakers;
         private readonly Func<object> getManager;
         private readonly PropertyInfo memberId;
         private readonly FieldInfo[] postings;
@@ -53,6 +54,10 @@ namespace SailwindCoop.Sync
             var marketLease=Method(book,"TakeOverTradeBook",typeof(string));
             takeTradeBook=(Func<string,IDisposable>)Delegate.CreateDelegate(typeof(Func<string,IDisposable>),marketLease);
             tradeBookTaken=(Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),Prop(book,"TradeBookTaken").GetGetMethod(true));
+            bookPurchase=(Action<ShipItem,int,int>)Delegate.CreateDelegate(typeof(Action<ShipItem,int,int>),Method(book,"RecordPurchase",typeof(ShipItem),typeof(int),typeof(int)));
+            bookSale=(Action<ShipItem,int,int>)Delegate.CreateDelegate(typeof(Action<ShipItem,int,int>),Method(book,"RecordSale",typeof(ShipItem),typeof(int),typeof(int)));
+            bookTakers=Field(book,"Takers");
+            if(!typeof(IList).IsAssignableFrom(bookTakers.FieldType))throw new MissingMemberException("VC trade-book ownership");
             var pending=Need(a,"CrewPayPatchState");
             pendingPurchase=Field(pending,"PendingEconomyPurchase");pendingSale=Field(pending,"PendingEconomySale");
             if(!pendingPurchase.IsStatic||!pendingSale.IsStatic||pendingPurchase.FieldType!=Need(a,"PendingCargoPurchase")||
@@ -62,6 +67,12 @@ namespace SailwindCoop.Sync
         }
         internal object Manager=>getManager();
         internal IDisposable EnterServerTradeBook(bool serverOwned) => serverOwned ? takeTradeBook("SailwindCoop") : null;
+        internal bool BookTaken=>tradeBookTaken();
+        internal bool IsSoleBookLease(IDisposable lease)=>lease!=null&&bookTakers.GetValue(null) is IList takers&&
+            takers.Count==1&&ReferenceEquals(takers[0],lease);
+        internal void ClearNativeBookGuess(){pendingPurchase.SetValue(null,null);pendingSale.SetValue(null,null);}
+        internal void RecordNativeBookUnit(ShipItem item,int price,int currency,bool buy)
+        {if(buy)bookPurchase(item,price,currency);else bookSale(item,price,currency);}
         // The native void postfix is not invoked after an exception. In particular,
         // a pending buy would tag the next RegisterToSave with a guessed cost.
         // Do not touch the other direction, a solo call, or another book owner's state.

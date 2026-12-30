@@ -44,6 +44,7 @@ namespace SailwindCoop.Sync
             harmony.Patch(_vc.HireHook,postfix:Hook(nameof(VcChanged)));
             harmony.Patch(_vc.FireHook,postfix:Hook(nameof(VcChanged)));
             InstallServerTradeBookFence(harmony);
+            VcSafe(()=>InstallBetterTradeBookPayroll(harmony));
             _vcHandle=CoopModApi.RegisterMod(new ModRegistrationSpec{ModGuid=Wire.GuidName,DisplayName="Virtual Crew: server roster",ModVersion=Wire.Version,
                 SchemaVersion=Wire.Schema,Requirement=ModRequirementPolicy.ClientOptional,Flags=Wire.Flag});
             _vcHandle.Net.RegisterReliableHandler(Wire.Egress,(ctx,r)=>{if(ctx.Reliable&&ctx.SenderNetId==1)VcReceive(r.ReadRemainingBytes());});
@@ -63,7 +64,8 @@ namespace SailwindCoop.Sync
             }
         }
         private static void VcBeginTradeBook(out IDisposable __state)
-            => __state=_vc.EnterServerTradeBook(AdapterOn && AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo);
+            => __state=AdapterOn && AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo
+                ? _vc.EnterServerTradeBook(true) : BeginNativeBtbBook();
         private static void VcEndTradeBook(IDisposable __state,MethodBase __originalMethod,Exception __exception)
             => _vc.FinishWarehouseTrade(__state,AdapterOn&&CoopBehaviour.Instance?.IsDedicatedWorldContext==true,
                 __originalMethod.Name==nameof(EconomyUI.BuyGood),__exception);
