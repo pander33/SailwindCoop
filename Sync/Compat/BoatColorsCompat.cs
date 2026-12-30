@@ -28,19 +28,32 @@ namespace SailwindCoop.Sync
         public static bool SyncEnabled { get => _syncEnabled && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _syncEnabled = value; }
         private static bool _syncEnabled;
 
+        private const float OutgoingDebounceSeconds = 0.25f;
+
+        private struct PendingOutgoing
+        {
+            public BoatColorStateMsg Message;
+            public float DueAt;
+        }
+
         private static MethodInfo _updateColor;
         private static MethodInfo _resetColor;
         private static FieldInfo _boatMats;
         private static bool _applying;
         private static readonly System.Collections.Generic.Dictionary<string, BoatColorStateMsg> _pendingColors =
             new System.Collections.Generic.Dictionary<string, BoatColorStateMsg>(StringComparer.Ordinal);
+        private static readonly System.Collections.Generic.Dictionary<string, PendingOutgoing> _pendingOutgoing =
+            new System.Collections.Generic.Dictionary<string, PendingOutgoing>(StringComparer.Ordinal);
+        private static readonly System.Collections.Generic.List<string> _flushScratch =
+            new System.Collections.Generic.List<string>();
         private static float _nextPendingPoll;
 
         public static void Tick()
         {
-            if (!Active || _pendingColors.Count == 0) return;
+            if (!Active) return;
             float now = Time.unscaledTime;
-            if (now < _nextPendingPoll) return;
+            if (_pendingOutgoing.Count > 0 && CanSend) SendDue(now);
+            if (_pendingColors.Count == 0 || now < _nextPendingPoll) return;
             _nextPendingPoll = now + 0.5f;
             try
             {
@@ -116,10 +129,58 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private static void QueueColor(BoatColorStateMsg msg, float now)
+        {
+            _pendingColors.Remove(msg.Key);
+            _pendingOutgoing[msg.Key] = new PendingOutgoing { Message = msg, DueAt = now + OutgoingDebounceSeconds };
+        }
+
+        private static BoatColorStateMsg TakeDue(string key, float now)
+        {
+            if (!_pendingOutgoing.TryGetValue(key, out var entry) || now < entry.DueAt) return null;
+            _pendingOutgoing.Remove(key);
+            return entry.Message;
+        }
+
+        private static void SendDue(float now)
+        {
+            _flushScratch.Clear();
+            foreach (var kv in _pendingOutgoing)
+                if (now >= kv.Value.DueAt) _flushScratch.Add(kv.Key);
+            for (int i = 0; i < _flushScratch.Count; i++)
+            {
+                var msg = TakeDue(_flushScratch[i], now);
+                if (msg == null) continue;
+                try
+                {
+                    var mat = MaterialOf(msg.Key);
+                    if (mat != null && Same(mat.color, new Color(msg.R, msg.G, msg.B, msg.A)) && CanSend)
+                        SessionGateway.SendMod(msg, ModFeatures.BoatColors, DeliveryMethod.ReliableOrdered);
+                }
+                catch (Exception e) { Plugin.Logger?.LogWarning("[BoatColorsCompat] Send: " + e.Message); }
+            }
+            _flushScratch.Clear();
+        }
+
+        internal static bool FlushPendingOutgoing()
+        {
+            if (_pendingOutgoing.Count == 0) return false;
+            try
+            {
+                if (!CanSend) return false;
+                SendDue(float.PositiveInfinity);
+                return true;
+            }
+            catch (Exception e) { Plugin.Logger?.LogWarning("[BoatColorsCompat] Flush: " + e.Message); return false; }
+            finally { _pendingOutgoing.Clear(); }
+        }
+
         public static void Reset()
         {
             _applying = false;
             _pendingColors.Clear();
+            _pendingOutgoing.Clear();
+            _flushScratch.Clear();
             _nextPendingPoll = 0f;
         }
 
@@ -160,16 +221,10 @@ namespace SailwindCoop.Sync
                 // Unknown key (boat not cached) changes nothing. Re-applying the current colour is an echo:
                 // BoatColors' EnterBoat postfix loads the boat's colours into its config sliders, whose
                 // SettingChanged calls UpdateColor with the colour already shown.
-                if (!__state.Known || Same(__state.Before, __1)) return;
-                _pendingColors.Remove(__0);
-                SessionGateway.SendMod(new BoatColorStateMsg
-                {
-                    Key = __0,
-                    R = __1.r,
-                    G = __1.g,
-                    B = __1.b,
-                    A = __1.a,
-                }, ModFeatures.BoatColors, DeliveryMethod.ReliableOrdered);
+                // While a send is waiting, even a tiny slider step must replace the colour it carries.
+                if (!__state.Known || (Same(__state.Before, __1) && !_pendingOutgoing.ContainsKey(__0))) return;
+                QueueColor(new BoatColorStateMsg { Key = __0, R = __1.r, G = __1.g, B = __1.b, A = __1.a },
+                    Time.unscaledTime);
             }
             catch (Exception e)
             {
@@ -187,8 +242,10 @@ namespace SailwindCoop.Sync
                 var mat = MaterialOf(__0);
                 if (mat == null) return;
                 Color c = mat.color;
-                if (!__state.Known || Same(__state.Before, c)) return;   // already the default colour
+                // Already the default colour, and nothing else is on its way.
+                if (!__state.Known || (Same(__state.Before, c) && !_pendingOutgoing.ContainsKey(__0))) return;
                 _pendingColors.Remove(__0);
+                _pendingOutgoing.Remove(__0);
                 SessionGateway.SendMod(new BoatColorStateMsg { Key = __0, R = c.r, G = c.g, B = c.b, A = c.a },
                     ModFeatures.BoatColors, DeliveryMethod.ReliableOrdered);
             }
@@ -202,6 +259,7 @@ namespace SailwindCoop.Sync
         {
             if (!Active || msg == null || string.IsNullOrEmpty(msg.Key)) return;
             if (!IsFinite(msg.R) || !IsFinite(msg.G) || !IsFinite(msg.B) || !IsFinite(msg.A)) return;
+            _pendingOutgoing.Remove(msg.Key);
             try
             {
                 var dict = _boatMats?.GetValue(null) as IDictionary;

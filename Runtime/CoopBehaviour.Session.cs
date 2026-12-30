@@ -1568,6 +1568,9 @@ namespace SailwindCoop.Runtime
                 hosting.Fail("The single-player game is no longer open. Hosting stopped.");
                 yield break;
             }
+            // LiteNetLib.Stop closes the peer immediately. Give queued paint a network update
+            // before the final departure checks, while the originating session still owns the world.
+            if (BoatColorsCompat.FlushPendingOutgoing()) yield return new WaitForSecondsRealtime(0.05f);
             StartMenu previousMenu = UnityEngine.Object.FindObjectOfType<StartMenu>();
             // Never destroy a native save iterator. A stopped Embedded world
             // may only wait for the old scene to leave, not resume it as Solo.
@@ -1942,6 +1945,10 @@ namespace SailwindCoop.Runtime
             // GameState.loadingScenes above zero for good. The game's recovery (passed out, the
             // Recover button) waits for it to reach zero and would wait for ever.
             foreach (var island in UnityEngine.Object.FindObjectsOfType<IslandHorizon>()) island.enabled = false;
+            // Snapshot third-party mod prefabs before LoadScene(0) destroys PrefabsDirectory so
+            // mods that guard registration with a one-shot flag keep their slots on the new scene.
+            try { PrefabsDirectoryPatches.CaptureThirdPartyPrefabsBeforeSceneReload(PrefabsDirectory.instance); }
+            catch (System.Exception ex) { Plugin.Logger?.LogWarning("[Prefabs] Snapshot failed: " + ex.Message); }
             // Scene 0 is the game's own first scene; it loads the sea, the title screen comes with it.
             SceneManager.sceneLoaded -= ResetNativeBootSceneState;
             SceneManager.sceneLoaded += ResetNativeBootSceneState;
@@ -1981,6 +1988,7 @@ namespace SailwindCoop.Runtime
             GameState.playerKnownPrices = null;
             GameState.modData = new System.Collections.Generic.Dictionary<string, string>();
             ResetNativeBootTransients();
+            RandomEncountersCompat.OnBootSceneReloaded();
             PlayerNeeds.alcohol = 0f;
             WeatherStorms.totemAttraction = 0f;
             PlayerEmbarkDisembarkTrigger.embarked = false;
@@ -2080,9 +2088,27 @@ namespace SailwindCoop.Runtime
             SessionClock.Reset();
         }
 
+        // Paint waits 250 ms for the last slider step, and Stop closes the socket before LiteNetLib's
+        // thread takes a message queued in the same frame. Call this before the session or its owner
+        // link is released.
+        private void DeliverPendingPaint()
+        {
+            try
+            {
+                if (!BoatColorsCompat.FlushPendingOutgoing()) return;
+                Dedicated?.WaitForQueuedSends();
+                // The in-process server reads its socket only when polled, and its final save does not poll.
+                var link = _ownerJoin;
+                if (link == null) EmbeddedHost?.TickRealtime();
+                else if (link.GuestAdmissionReadyToPoll) link.Poll(EmbeddedHost);
+            }
+            catch (System.Exception e) { Plugin.Logger?.LogWarning("[Coop] Final paint update: " + e.Message); }
+        }
+
         private void TeardownSession(string reason, bool preserveDedicatedFailure = false,
             EmbeddedHostController.OwnerLink ownerLink = null, bool preserveLocalHost = false)
         {
+            DeliverPendingPaint();
             _adminFreeBody?.Teardown();
             _adminBody?.Teardown();
             _adminObservation?.Stop(releaseInput:false,notify:false);

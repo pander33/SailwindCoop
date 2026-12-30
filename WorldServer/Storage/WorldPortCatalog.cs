@@ -193,6 +193,33 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        // Conservative central drop zones, pending live deck surveys. The hull's
+        // +X maps to body +Z (fore/aft), and hull Z spans the beam.
+        public static bool TryGetVanillaDeckBounds(int prefabIndex, out float halfWidthX,
+            out float minZ, out float maxZ, out float deckY)
+        {
+            deckY = 0.5f;
+            float beam;
+            switch (prefabIndex)
+            {
+                case 10: case 40: case 90: halfWidthX = 1.5f; beam = .75f; break;
+                case 20: case 50: case 80: halfWidthX = 2.25f; beam = 1.5f; break;
+                case 30: case 70: halfWidthX = 3f; beam = 1.5f; break;
+                default: halfWidthX = minZ = maxZ = deckY = 0; return false;
+            }
+            minZ = -beam;
+            maxZ = beam;
+            return true;
+        }
+
+        public static bool TryGetVanillaDeckStandPose(int prefabIndex, out Vector3 hullLocalPos)
+        {
+            // Same hull-local player anchor as crew reassignment. Never add the body offset here.
+            bool known = TryGetVanillaDeckBounds(prefabIndex, out _, out _, out _, out _);
+            hullLocalPos = known ? new Vector3(0, 1.8f, 0) : Vector3.zero;
+            return known;
+        }
+
         public static Quaternion NormalizeOrIdentity(Quaternion q)
         {
             float sqr = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;

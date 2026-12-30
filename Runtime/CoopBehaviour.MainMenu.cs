@@ -148,6 +148,12 @@ namespace SailwindCoop.Runtime
             }
             else if (mode == MainMenuExitMode.EmbeddedHost)
             {
+                // The hosted world is saved and stopped below, before LeaveWorld can flush anything.
+                if (BoatColorsCompat.FlushPendingOutgoing())
+                {
+                    yield return new WaitForSecondsRealtime(0.05f);
+                    if (!CanContinueApprovedMainMenuExit(approved)) yield break;
+                }
                 // Menu exit only saves the hosted world. Export is a separate operation.
                 string saveError;
                 if (_ownerJoin != null)

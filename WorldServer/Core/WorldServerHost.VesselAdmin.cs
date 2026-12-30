@@ -22,9 +22,15 @@ namespace SailwindCoop.WorldServer
         {
             "vessels.v1",
             "vessels.detail",
+            "vessels.refloat",
+            "vessels.pier-berth",
+            "vessels.teleport",
+            "vessels.rescue-bundle",
             "vessels.purge.offline",
             "vessels.transfer",
             "items.inspect",
+            "items.nearby",
+            "players.evacuate-vessel",
             "items.move",
             "items.delete.offline",
             "sweep.preview",
@@ -234,9 +240,34 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        // Only ports with surveyed or plugin-registered water-side anchorage poses.
         private static bool HasAnchorage(PortCatalogService ports, int port)
-            => ports != null ? ports.HasSurveyedAnchorage(port) : VesselSpawnService.HasSurveyedAnchorage(port);
+            => ports?.HasAnySurveyedAnchorage(port) ?? VesselSpawnService.HasAnySurveyedAnchorage(port);
+
+        private static bool HasPier(PortCatalogService ports, int port)
+            => ports?.HasAnySurveyedBerth(port) ?? VesselSpawnService.HasAnySurveyedBerth(port);
+
+        // Managed yaw construction also works in the dedicated math shim.
+        private static Quaternion LevelYaw(double radians)
+            => new Quaternion(0, (float)Math.Sin(radians / 2), 0, (float)Math.Cos(radians / 2));
+
+        internal static Quaternion ExtractLevelYaw(Quaternion rot)
+        {
+            rot = WorldPortCatalog.NormalizeOrIdentity(rot);
+            Vector3 forward = rot * Vector3.forward;
+            forward.y = 0;
+            if (forward.sqrMagnitude <= 1e-4f)
+                forward = Vector3.Cross(rot * Vector3.right, Vector3.up);
+            return forward.sqrMagnitude > 1e-4f ? LevelYaw(Math.Atan2(forward.x, forward.z)) : Quaternion.identity;
+        }
+
+        private static bool TryAdminPoint(Row target, string xKey, string zKey, out Vector3 point, double limit = float.MaxValue)
+        {
+            point = new Vector3(SimpleJson.GetFloat(target, xKey, float.NaN), -0.6f,
+                SimpleJson.GetFloat(target, zKey, float.NaN));
+            return IsFinite(point) &&
+                   Math.Abs(Convert.ToDouble(target[xKey], System.Globalization.CultureInfo.InvariantCulture)) <= limit &&
+                   Math.Abs(Convert.ToDouble(target[zKey], System.Globalization.CultureInfo.InvariantCulture)) <= limit;
+        }
 
         private static string ComputeSha256Fingerprint(Row signature)
         {
@@ -274,13 +305,58 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
+        private static Row ClimateStorm(WorldDatabase db, Vector3 pos)
+        {
+            if (!IsFinite(pos) || !db.Sidecars.ContainsKey(ServerModCompatCoordinator.SidecarClimate)) return null;
+            ClimateStateMsg state;
+            try { state = ClimateSaveBaseline.ForExport(db); }
+            catch (Exception e) when (e is IOException || e is InvalidDataException || e is ArgumentException ||
+                                      e is IndexOutOfRangeException) { return null; }
+            if (state == null) return null;
+            double lat = 36 + pos.z / 9000.0, lon = pos.x / 9000.0;
+            double nearest = double.MaxValue;
+            float radius = 0, nearestIntensity = 0, nearestMoisture = 0;
+            float? localIntensity = null;
+            float localMoisture = 0;
+            foreach (var cell in state.Cells)
+            {
+                if (cell.Intensity >= 0 || cell.Radius < 0) continue;
+                long age = (long)db.GameDay - cell.SpawnDay;
+                if (cell.LifespanDays > 0 && (age < 0 || age > cell.LifespanDays)) continue;
+                // Climate.PressureCell stores latitude first and advances by whole game days.
+                if (cell.LifespanDays <= 0) age = 0;
+                double dy = lat - cell.Origin.x - cell.Velocity.x * age;
+                double dx = lon - cell.Origin.y - cell.Velocity.y * age;
+                double distance = Math.Sqrt(dx * dx + dy * dy);
+                if (distance < nearest)
+                {
+                    nearest = distance;
+                    radius = cell.Radius;
+                    nearestIntensity = cell.Intensity;
+                    nearestMoisture = cell.MoistureDelta;
+                }
+                if (distance <= cell.Radius && (!localIntensity.HasValue || cell.Intensity < localIntensity))
+                {
+                    localIntensity = cell.Intensity;
+                    localMoisture = cell.MoistureDelta;
+                }
+            }
+            return nearest == double.MaxValue ? null : new Row
+            {
+                ["lat"] = lat, ["lon"] = lon, ["minIntensity"] = localIntensity ?? nearestIntensity,
+                ["nearestDistanceDeg"] = nearest, ["nearestRadiusDeg"] = radius,
+                ["moisture"] = localIntensity.HasValue ? localMoisture : nearestMoisture,
+                ["covered"] = localIntensity.HasValue
+            };
+        }
+
         private static Row VesselAdmin(
             WorldDatabase db,
             WorldServerHost host,
             Row req,
             PortCatalogService portCatalogOverride = null,
             VesselCatalogService vesselCatalogOverride = null,
-            bool skipAdminBaseline = false, bool previewRidersMayTravel = false)
+            bool skipAdminBaseline = false, bool previewRidersMayTravel = false, bool bundleStep = false)
         {
             PortCatalogService ports = host?.Ports ?? portCatalogOverride;
             VesselCatalogService vesselCatalog = host?.VesselCatalog ?? vesselCatalogOverride ?? VesselCatalogService.Default;
@@ -288,13 +364,19 @@ namespace SailwindCoop.WorldServer
             string mode = Field(req, "mode").Trim().ToLowerInvariant();
             string action = Field(req, "action").Trim().ToLowerInvariant();
             string note = Field(req, "note");
+            if (action == "rescue_bundle" && (mode == "apply" || mode == "preview"))
+            {
+                if (skipAdminBaseline) return AdminError("unsupported");
+                if (host == null) return VesselRescue(db, null, req, ports, vesselCatalog, mode);
+                lock (host.WalTx.SyncRoot) return VesselRescue(db, host, req, ports, vesselCatalog, mode);
+            }
             string op = Field(req, "operationId"), expected = Field(req, "fingerprint");
             if (mode == "apply")
             {
                 if (!Guid.TryParseExact(op, "N", out _)) return AdminError("operation");
                 string prior = EconomyEngine.FindAdminReceipt(db, op);
                 if (prior != null)
-                    return prior == expected ? new Row { ["applied"] = true, ["operationId"] = op } : AdminError("conflict");
+                    return prior == expected ? new Row { ["world"] = db.WorldId, ["applied"] = true, ["operationId"] = op } : AdminError("conflict");
             }
             string Player(Guid pid) => db.Players.TryGetValue(pid, out var p) ? p.Name : "";
             object Coord(float f) => IsFinite(f) ? (object)f : null;
@@ -340,7 +422,13 @@ namespace SailwindCoop.WorldServer
                     ["total"] = count,
                     ["world"] = db.WorldId,
                     ["capabilities"] = GetWorldAdminCapabilities(),
-                    ["ports"] = (ports?.GetAllPorts() ?? WorldPortCatalog.Ports).Where(p => HasAnchorage(ports, p.PortIndex)).Select(p => new Row { ["id"] = p.PortIndex, ["name"] = p.Name }).ToList(),
+                    ["ports"] = (ports?.GetAllPorts() ?? WorldPortCatalog.Ports)
+                        .Where(p => HasAnchorage(ports, p.PortIndex) || HasPier(ports, p.PortIndex))
+                        .Select(p => new Row
+                        {
+                            ["id"] = p.PortIndex, ["name"] = p.Name,
+                            ["hasAnchorage"] = HasAnchorage(ports, p.PortIndex), ["hasPier"] = HasPier(ports, p.PortIndex)
+                        }).ToList(),
                     ["crews"] = db.Crews.Values.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase).Select(c => new Row
                     {
                         ["id"] = c.CrewId.ToString("N"),
@@ -368,13 +456,28 @@ namespace SailwindCoop.WorldServer
                 detail["activeYardVisit"] = detailVessel.ActiveYardVisitId != Guid.Empty;
                 detail["hasLeftStarterHarbour"] = detailVessel.HasLeftStarterHarbour;
                 detail["storedAtUtcMs"] = detailVessel.StoredAtUtcMs;
+                Quaternion rot = WorldPortCatalog.NormalizeOrIdentity(detailVessel.Rot);
+                detail["pitchDeg"] = -Math.Asin(Math.Max(-1, Math.Min(1, (rot * Vector3.forward).y))) * 180 / Math.PI;
+                detail["rollDeg"] = Math.Atan2((rot * Vector3.right).y, (rot * Vector3.up).y) * 180 / Math.PI;
+                detail["tiltDeg"] = VesselIncidentMonitor.Tilt(rot);
+                detail["velY"] = Coord(detailVessel.LinearVel.y);
+                detail["hasCustomRig"] = detailVessel.HasCustomRig;
+                detail["sailCount"] = detailVessel.Sails?.Length ?? 0;
+                var graph = ItemGraphAnalyzer.Build(db, ports, vesselCatalog, host?._liveMissionCargoItemIds, BuildOnlinePlayerSet(host));
+                var nearby = graph.Nodes.Values.Where(n => IsLooseShore(n) && n.Item.ParentItemId == 0 &&
+                    AdminDistance(n.RealPos, detailVessel.RealPos) <= 100).ToList();
+                detail["nearbyLooseItemCount"] = nearby.Count;
+                detail["underwaterItemCount"] = nearby.Count(IsUnderwater);
+                detail["recentAlerts"] = host?.Incidents.Recent(detailVessel.BoatIndex) ?? new List<object>();
+                detail["climateStorm"] = ClimateStorm(db, detailVessel.RealPos);
                 return new Row { ["world"] = db.WorldId, ["vessel"] = detail };
             }
             if ((mode != "preview" && mode != "apply") || note.Length > 240 ||
                 !Guid.TryParse(Field(req, "id"), out Guid id) || !db.Vessels.TryGetValue(id, out var vessel)) return AdminError("invalid");
 
             bool hide = action == "trash" || action == "quarantine";
-            bool move = action == "restore" || action == "recover";
+            bool portMove = action == "restore" || action == "recover";
+            bool move = portMove || action == "refloat" || action == "teleport";
             bool purge = action == "purge";
             bool transfer = action == "transfer";
 
@@ -391,12 +494,15 @@ namespace SailwindCoop.WorldServer
             else if (!(action == "trash" && vessel.StorageKind != 3 ||
                   action == "quarantine" && vessel.StorageKind <= 1 ||
                   action == "restore" && vessel.IsStored ||
+                  action == "refloat" || action == "teleport" ||
                   !vessel.IsStored && (action == "recover" || action == "level" || action == "repair" || action == "drain")))
             {
                 return AdminError("transition");
             }
 
             var blocked = new List<string>();
+            if (move && action != "restore" && vessel.IsStored) blocked.Add("transition");
+            if (action == "refloat" && !IsReasonablePos(vessel.RealPos)) blocked.Add("pose");
             string quarantineBlock=AdminQuarantineVault.HullMutationBlock(db,vessel,action);
             if(quarantineBlock.Length!=0) blocked.Add(quarantineBlock);
             if(host!=null && !host._offlineMaintenanceMode && PendingTradeTouchesVessel(db,id))
@@ -556,27 +662,60 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
-            int portId = SimpleJson.GetInt(req, "port", -1);
+            var target = SubObj(req, "target") ?? new Row();
+            int portId = SimpleJson.GetInt(req, "port", SimpleJson.GetInt(target, "portId", -1));
+            string placement = portMove ? SimpleJson.GetString(target, "placement", "anchorage") : "";
+            string resolvedPlacement = placement, fallbackReason = "";
+            int berthIndex = -1;
+            ushort? conflictBoat = null;
+            double? conflictDistance = null;
             Vector3 berth = Vector3.zero;
+            Quaternion targetRot = Quaternion.identity;
+            bool repair = SimpleJson.GetBool(target, "repair", action == "refloat");
+            bool drain = (!bundleStep && action != "teleport") || SimpleJson.GetBool(target, "drain", true);
+            bool sailsWarning = vessel.RopeLengths?.Any(length => length > 0.05f) == true;
             if (move)
             {
-                if (!HasAnchorage(ports, portId) || !(ports != null ? ports.TryGetPort(portId, out var port) : WorldPortCatalog.TryGetPort(portId, out port))) blocked.Add("port");
-                else
+                float clearance = vesselCatalog.GetHullAnchorageClearance(vessel.PrefabIndex);
+                if (action == "refloat")
                 {
-                    float clearance = VesselSpawnService.GetHullAnchorageClearance(vessel.PrefabIndex, vesselCatalog);
-                    berth = VesselSpawnService.FindPortHarbourAnchoragePose(
-                        db,
-                        port.PortIndex,
-                        clearance,
-                        out _,
-                        excludeVesselId: id,
-                        portCatalog: ports);
+                    if (IsReasonablePos(vessel.RealPos)) berth = new Vector3(vessel.RealPos.x, -0.6f, vessel.RealPos.z);
+                    targetRot = ExtractLevelYaw(vessel.Rot);
+                }
+                else if (action == "teleport")
+                {
+                    if (!TryAdminPoint(target, "x", "z", out berth, 300000)) return AdminError("invalid");
+                    float yaw = SimpleJson.GetFloat(target, "yawDeg", float.NaN);
+                    if (target.ContainsKey("yawDeg") && !IsFinite(yaw)) return AdminError("invalid");
+                    targetRot = IsFinite(yaw) ? LevelYaw((yaw % 360) * Math.PI / 180) : ExtractLevelYaw(vessel.Rot);
+                }
+                else if (placement != "anchorage" && placement != "pier") return AdminError("invalid");
+                else if (!(ports?.TryGetPort(portId, out _) ?? WorldPortCatalog.TryGetPort(portId, out _)))
+                    blocked.Add("port");
+                else if (placement == "pier" && VesselSpawnService.TryFindFreePierBerthForAdmin(
+                    db, portId, out var dock, out berthIndex, out fallbackReason, id, clearance, ports))
+                {
+                    berth = dock.BoatPos;
+                    targetRot = dock.BoatRot;
+                }
+                else if (VesselSpawnService.TryFindSurveyedAnchoragePose(db, portId, clearance, out berth,
+                    out targetRot, excludeVesselId: id, portCatalog: ports, vesselCatalog: vesselCatalog))
+                    resolvedPlacement = "anchorage";
+                else blocked.Add(placement == "pier" ? "no_free_berth" : "port_no_anchorage");
+
+                // A pier uses the surveyed berth radius. Open water uses both hull clearances.
+                if (action == "teleport" || (resolvedPlacement == "anchorage" && HasAnchorage(ports, portId)))
+                {
                     foreach (var other in db.Vessels.Values)
                     {
                         if (other.IsStored || other.VesselId == id) continue;
-                        float required = Math.Max(clearance, VesselSpawnService.GetHullAnchorageClearance(other.PrefabIndex, vesselCatalog));
+                        float required = Math.Max(clearance, vesselCatalog.GetHullAnchorageClearance(other.PrefabIndex));
                         float dx = other.RealPos.x - berth.x, dz = other.RealPos.z - berth.z;
-                        if (dx * dx + dz * dz < required * required) { blocked.Add("occupied"); break; }
+                        if (dx * dx + dz * dz >= required * required || !IsFinite(other.RealPos)) continue;
+                        blocked.Add("occupied");
+                        conflictBoat = other.BoatIndex;
+                        conflictDistance = Math.Sqrt(dx * dx + dz * dz);
+                        break;
                     }
                 }
             }
@@ -622,7 +761,10 @@ namespace SailwindCoop.WorldServer
                 ["owner"] = vessel.OriginalOwnerPlayerId.ToString(), ["crew"] = vessel.OwnerCrewId.ToString(),
                 ["boat"] = boat, ["state"] = vessel.StorageKind, ["last"] = last, ["action"] = action, ["note"] = note,
                 ["port"] = portId, ["items"] = facts, ["shoreX"] = shore.x, ["shoreY"] = shore.y, ["shoreZ"] = shore.z,
-                ["x"] = berth.x, ["y"] = berth.y, ["z"] = berth.z,
+                ["x"] = Math.Round(berth.x, 2), ["y"] = Math.Round(berth.y, 2), ["z"] = Math.Round(berth.z, 2),
+                ["placement"] = placement, ["resolvedPlacement"] = resolvedPlacement, ["berthIndex"] = berthIndex,
+                ["targetRot"] = new[] { targetRot.x, targetRot.y, targetRot.z, targetRot.w },
+                ["repair"] = repair, ["drain"] = drain, ["sailsWarning"] = sailsWarning,
                 ["fallbackVessel"] = fallbackVesselId.ToString("N"), ["fallbackGeneration"] = fallbackVessel?.Generation ?? 0,
                 ["fallbackBoat"] = fallbackVessel?.BoatIndex ?? 0,
                 ["fallbackLocalY"] = fallbackVessel == null ? 0f : 1.8f, ["displacedOffline"] = displacedOffline,
@@ -651,6 +793,12 @@ namespace SailwindCoop.WorldServer
                     ["offlineOnly"] = purge,
                     ["confirmText"] = expectedConfirm,
                     ["aboard"] = aboard.Distinct().ToArray(),
+                    ["placement"] = placement, ["resolvedPlacement"] = resolvedPlacement,
+                    ["fallbackReason"] = fallbackReason, ["berthIndex"] = berthIndex, ["sailsWarning"] = sailsWarning,
+                    ["targetX"] = berth.x, ["targetY"] = berth.y, ["targetZ"] = berth.z,
+                    ["targetPos"] = new[] { berth.x, berth.y, berth.z }, ["targetRot"] = signature["targetRot"],
+                    ["repair"] = repair, ["drain"] = drain,
+                    ["conflictBoatIndex"] = conflictBoat, ["conflictDistanceMeters"] = conflictDistance,
                     ["berthX"] = berth.x, ["berthY"] = berth.y, ["berthZ"] = berth.z,
                     ["offline"] = offline,
                     ["fingerprint"] = fingerprint,
@@ -707,7 +855,16 @@ namespace SailwindCoop.WorldServer
             // validated graph before the WAL can refer to it, even if the process dies immediately.
             if (!skipAdminBaseline)
                 host.WriteAndPruneCheckpoint(adminBaseline: true);
-            host.Economy.CommitAdminVessel(vessel, action, op, fingerprint, note, berth, shore, nowUtcMs);
+            if (move)
+            {
+                var flags = AdminVesselV2Flags.SetPos | AdminVesselV2Flags.SetRot | AdminVesselV2Flags.ZeroVelocity |
+                    AdminVesselV2Flags.ClearMoorings | AdminVesselV2Flags.SetAnchor | AdminVesselV2Flags.ResetBubble;
+                if (drain) flags |= AdminVesselV2Flags.Drain;
+                if (repair) flags |= AdminVesselV2Flags.Repair;
+                if (action == "restore") flags |= AdminVesselV2Flags.ClearStored;
+                host.Economy.CommitAdminVesselV2(vessel, action, op, fingerprint, note, berth, targetRot, flags, nowUtcMs);
+            }
+            else host.Economy.CommitAdminVessel(vessel, action, op, fingerprint, note, berth, shore, nowUtcMs);
             if (host._sessionsById.Count != 0)
                 foreach (var source in linked)
                 {
@@ -729,6 +886,7 @@ namespace SailwindCoop.WorldServer
 
         private void NotifyAdminVessel(VesselRecord v, List<uint> items, string action)
         {
+            if (!v.IsStored) ObserveIncident(v);
             if (_sessionsById.Count == 0) return;
             bool maintenance = action == "repair" || action == "drain" || action == "level";
             if (!maintenance)

@@ -74,6 +74,16 @@ internal static partial class Program
             var stable=ctrl.Methods.Single(m=>m.Name=="get_StableContext").Body.Instructions;
             Assert(stable.Any(i=>i.Operand is FieldReference f&&f.Name=="PendingPanelLanding"));
             Assert(stable.Any(i=>i.Operand is MethodReference mr&&mr.Name=="get_IsRelocating"&&mr.DeclaringType.Name=="VesselRelocationRunner"));
+            // Camera validity depends on the render frame, not locomotion or focus.
+            Assert(!stable.Any(i=>i.Operand is MethodReference r&&(r.Name=="get_Sitting"||
+                r.Name=="get_enabled"||r.Name=="get_isFocused"||r.Name=="get_WorldGameplayPaused")));
+            Assert(!calls.Any(m=>m.DeclaringType.Name=="PlayerSit"&&m.Name=="StandUp"));
+            var tick=ctrl.Methods.Single(m=>m.Name=="Tick").Body.Instructions;
+            int After(string method)=>tick.Last(i=>i.Operand is MethodReference r&&r.Name==method).Offset;
+            Assert(After("RefreshCapabilities")<After("get_isFocused")&&After("get_isFocused")<After("GetAxisRaw"));
+            var seat=types.Single(t=>t.Name=="PlayerSit").Methods.Single(m=>m.Name=="Tick").Body.Instructions;
+            var gate=seat.Single(i=>i.Operand is MethodReference r&&r.Name=="get_AdminObservationInputBlocked");
+            Assert(gate.Offset<seat.First(i=>i.Operand is MethodReference r&&r.Name=="GetKeyDown").Offset);
             var sync=types.Single(t=>t.FullName=="SailwindCoop.Sync.PlayerSync");
             var outgoing=sync.Methods.Single(m=>m.Name=="SendLocalPose").Body.Instructions;
             Assert(outgoing.Any(i=>i.Operand is FieldReference f&&f.Name=="PendingPanelLanding"));

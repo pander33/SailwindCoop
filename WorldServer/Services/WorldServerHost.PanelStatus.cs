@@ -83,7 +83,7 @@ namespace SailwindCoop.WorldServer
                 uptimeSeconds,
                 serverVersion,
                 pinnedMods,
-                BuildLoadedServerPluginsStatus());
+                BuildLoadedServerPluginsStatus(), Incidents.Recent());
             payload["sleepWarpMode"] = _clockWarpMode.ToString();
             payload["sleepWarpRate"] = _clockWarpMultiplier;
             payload["sleepSleepingCount"] = _clockSleepingCount;
@@ -274,7 +274,7 @@ namespace SailwindCoop.WorldServer
             long uptimeSeconds,
             string serverVersion,
             List<object> pinnedMods,
-            List<object> loadedServerPlugins)
+            List<object> loadedServerPlugins, List<object> recentVesselAlerts = null)
         {
             string joinLink = "";
             if (actualPort > 0)
@@ -556,6 +556,8 @@ namespace SailwindCoop.WorldServer
                 { "uptimeSeconds", Math.Max(0L, uptimeSeconds) },
                 { "utcMs", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() },
                 { "worldId", database.WorldId ?? "" },
+                { "worldEpoch", database.WorldEpoch.ToString(CultureInfo.InvariantCulture) },
+                { "recentVesselAlerts", recentVesselAlerts ?? new List<object>(0) },
                 { "worldName", config.WorldName ?? "" },
                 { "bootstrapOrigin", bootstrapOrigin ?? "" },
                 { "startRegion", ServerConfig.FormatRegionName(database.StartRegion) },

@@ -18,6 +18,10 @@ internal static partial class Program
         Test("HHM: delayed replica, vessel rebuild, detach and Classic host acceptance", TestHookClientReplay);
         Test("ModAPI: the server endpoint follows session transitions", TestModServerPeer);
         Test("Encounters: scoped replacement, repeated crossing and fresh restart", TestTransientEncounters);
+        Test("Sail Customization: empty paint removes server key and survives reload", TestSailPaintClearAndReload);
+        Test("Sea Life & RE whales: per-bubble caps isolate bubbles", TestSeaLifePerBubbleAndWhaleIsolation);
+        Test("Postal board: requester map evicts oldest FIFO instead of clearing all", TestPostalRequesterFifoEviction);
+        Test("FurstMate: bounded FIFO survives retries and session replacement", TestPetPurchaseEviction);
         Test("Compat rules: actual owner witness is informational in 107/108", () => TestPlayableOwnerManifest(tempRoot));
         Test("Compat rules: Embedded and configured standalone profile values", () => TestExplicitSimulationProfiles(tempRoot));
         Test("Compat rules: profile admission, optional inventory and legacy handshake", () => TestSimulationRuleAdmission(tempRoot));
@@ -362,5 +366,191 @@ internal static partial class Program
             !registry.IsPeerCompatible(mod, 2, 1), "the server endpoint is peer 1");
         registry.Clear();
         Assert(!registry.IsPeerCompatible(mod, 3, 1) && !registry.HasServerEndpoint(mod), "nothing is left after the session");
+    }
+
+    private static void TestSailPaintClearAndReload()
+    {
+        var db = new WorldDatabase();
+        var compat = new ServerModCompatCoordinator(db, new ServerConfig());
+        var sender = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, BubbleId = 1,
+            NetId = 2, SessionId = 10, ModFeatures = ModFeatures.SailCustomization };
+        var peer = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = false, BubbleId = 1,
+            NetId = 3, SessionId = 11, ModFeatures = ModFeatures.SailCustomization };
+        var transport = new CapturingTransport();
+        var peers = new[] { sender, peer };
+
+        Assert(compat.HandleModMessage(new SailPaintMsg { Key = "boat:10/mast:0/sail:0", Paint = "e:sun" }, sender, transport, peers), "set paint");
+        Assert(compat.HandleModMessage(new SailPaintMsg { Key = "boat:10/mast:1/sail:0", Paint = "e:star" }, sender, transport, peers), "set second sail");
+        transport.Sent.Clear();
+
+        Assert(compat.HandleModMessage(new SailPaintMsg { Key = "boat:10/mast:0/sail:0", Paint = "" }, sender, transport, peers), "clear paint");
+        Assert(transport.Sent.Count == 1 && transport.Sent[0].Msg is SailPaintMsg cleared &&
+            cleared.Key == "boat:10/mast:0/sail:0" && cleared.Paint == "", "clear broadcasts to peers");
+
+        SailPaintMsg[] Baseline() => compat.BuildBaselineMessages(ModFeatures.SailCustomization)
+            .Select(b => b.Message).OfType<SailPaintMsg>().Where(m => !m.BaselineEnd).ToArray();
+        Assert(Baseline().Length == 1 && Baseline()[0].Key == "boat:10/mast:1/sail:0", "cleared key removed from live baseline");
+
+        compat.BindDatabase(db, new ServerConfig());
+        Assert(Baseline().Length == 1 && Baseline()[0].Key == "boat:10/mast:1/sail:0", "cleared key does not resurrect after reload");
+
+        Assert(compat.HandleModMessage(new SailPaintMsg { Key = "boat:10/mast:1/sail:0", Paint = "" }, sender, transport, peers), "clear last paint");
+        compat.BindDatabase(db, new ServerConfig());
+        Assert(Baseline().Length == 0 && compat.BuildBaselineMessages(ModFeatures.SailCustomization)
+            .Select(b => b.Message).OfType<SailPaintMsg>().Any(m => m.BaselineEnd), "an emptied list still ends the baseline after a restart");
+    }
+
+    private static void TestSeaLifePerBubbleAndWhaleIsolation()
+    {
+        var db = new WorldDatabase();
+        var compat = new ServerModCompatCoordinator(db, new ServerConfig());
+
+        // A full bubble keeps the old limit of 256 and does not take room from the others.
+        for (uint bubble = 1; bubble <= 8; bubble++)
+        {
+            var leader = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, BubbleId = bubble,
+                NetId = 10 + bubble, SessionId = 100 + bubble, ModFeatures = ModFeatures.SeaLife };
+            for (uint id = 1; id <= 256; id++)
+            {
+                Assert(compat.HandleModMessage(new SeaLifeMsg
+                {
+                    Action = SeaLifeAction.Spawn,
+                    Tick = 1,
+                    Prefab = "whale",
+                    Scale = Vector3.one,
+                    Spawn = new SeaLifePose { Id = id, Position = new Vector3(bubble * 1000f, 0f, id), Rotation = Quaternion.identity },
+                }, leader, null, null), $"bubble {bubble} entity {id} accepted");
+            }
+            Assert(!compat.HandleModMessage(new SeaLifeMsg
+            {
+                Action = SeaLifeAction.Spawn,
+                Tick = 1,
+                Prefab = "whale",
+                Scale = Vector3.one,
+                Spawn = new SeaLifePose { Id = 257, Position = new Vector3(bubble * 1000f, 0f, 257f), Rotation = Quaternion.identity },
+            }, leader, null, null), $"bubble {bubble} 257th entity rejected by per-bubble cap");
+        }
+
+        var mover = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, BubbleId = 9,
+            NetId = 11, SessionId = 101, ModFeatures = ModFeatures.SeaLife };
+        bool Spawn(uint id) => compat.HandleModMessage(new SeaLifeMsg {
+            Action = SeaLifeAction.Spawn, Prefab = "orca", Scale = Vector3.one,
+            Spawn = new SeaLifePose { Id = id, Rotation = Quaternion.identity }
+        }, mover, null, null);
+        Assert(!Spawn(257), "2048 global entries leave no space in a ninth bubble");
+        compat.OnActiveBubblesChanged(new uint[] { 1, 9 });
+        Assert(Spawn(257) && !Spawn(1), "only topology migration may move an existing source id");
+        compat.OnActiveBubblesChanged(new uint[] { 9 },
+            new System.Collections.Generic.Dictionary<uint, uint> { [9] = mover.NetId }, null, null);
+        var merged = compat.BuildBubbleScopedMessages(ModFeatures.SeaLife, 9)
+            .Select(b => b.Message).OfType<SeaLifeMsg>().Where(m => m.Action == SeaLifeAction.Spawn).ToArray();
+        Assert(merged.Length == 256 && merged.Count(m => m.Prefab == "orca") == 1 && !Spawn(258),
+            "merge reserves residents and removes excess mappings");
+        Assert(compat.HandleModMessage(new SeaLifeMsg { Action = SeaLifeAction.Despawn, DespawnId = 257 },
+            mover, null, null) && Spawn(258), "despawn frees capacity after migration");
+
+        // Whale spawns in bubble 2 must not evict bubble 1's whale.
+        var re1 = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, BubbleId = 1,
+            NetId = 20, SessionId = 200, ModFeatures = ModFeatures.RandomEncounters };
+        var re2 = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, BubbleId = 2,
+            NetId = 21, SessionId = 201, ModFeatures = ModFeatures.RandomEncounters };
+        Assert(compat.HandleModMessage(new EncounterStateMsg { Kind = EncounterSyncKind.WhaleSpawn, Index = 1, X = 111f }, re1, null, null), "b1 whale");
+        for (byte idx = 0; idx < 35; idx++)
+            Assert(compat.HandleModMessage(new EncounterStateMsg { Kind = EncounterSyncKind.WhaleSpawn, Index = idx, X = 200f + idx }, re2, null, null), "b2 whale " + idx);
+
+        var b1Whales = compat.BuildBubbleScopedMessages(ModFeatures.RandomEncounters, 1)
+            .Select(b => b.Message).OfType<EncounterStateMsg>().Where(m => m.Kind == EncounterSyncKind.WhaleSpawn).ToArray();
+        var b2Whales = compat.BuildBubbleScopedMessages(ModFeatures.RandomEncounters, 2)
+            .Select(b => b.Message).OfType<EncounterStateMsg>().Where(m => m.Kind == EncounterSyncKind.WhaleSpawn).ToArray();
+        Assert(b1Whales.Length == 1 && b1Whales[0].X == 111f, "bubble 1 whale preserved despite bubble 2 churn");
+        Assert(b2Whales.Length == 32 && b2Whales[0].Index == 3 && b2Whales[31].Index == 34, "bubble 2 enforces per-bubble FIFO cap 32");
+        for (uint bubble = 3; bubble <= 17; bubble++)
+        {
+            re2.BubbleId = bubble;
+            for (byte slot = 0; slot < 32; slot++)
+                Assert(compat.HandleModMessage(new EncounterStateMsg { Kind = EncounterSyncKind.WhaleSpawn, Index = slot },
+                    re2, null, null), "global whale slot accepted");
+        }
+        int WhaleCount(uint id) => compat.BuildBubbleScopedMessages(ModFeatures.RandomEncounters, id)
+            .Count(b => b.Message is EncounterStateMsg msg && msg.Kind == EncounterSyncKind.WhaleSpawn);
+        Assert(WhaleCount(1) == 0 && Enumerable.Range(2, 16).Sum(id => WhaleCount((uint)id)) == 512,
+            "global capacity evicts the oldest whale only");
+    }
+
+    private static void TestPetPurchaseEviction()
+    {
+        var compat = new ServerModCompatCoordinator(new WorldDatabase(), new ServerConfig());
+        var leader = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, BubbleId = 1,
+            NetId = 2, SessionId = 10, ModFeatures = ModFeatures.FurstMate };
+        var peer = new ModCompatSenderContext { IsPlaying = true, BubbleId = 1,
+            NetId = 3, SessionId = 11, ModFeatures = ModFeatures.FurstMate };
+        var transport = new CapturingTransport();
+        Guid Purchase(int id) => new Guid(id, 0, 0, new byte[8]);
+        void Reply(int id)
+        {
+            var data = new byte[41];
+            data[0] = 6;
+            Purchase(id).ToByteArray().CopyTo(data, 25);
+            Assert(compat.HandleModMessage(new PetStateMsg { Data = data }, leader, transport, new[] { leader, peer }),
+                "purchase reply accepted");
+        }
+        for (int id = 1; id <= 128; id++) compat.RecordPetPurchaseRequester(1, Purchase(id), 11, 3);
+        compat.RecordPetPurchaseRequester(1, Purchase(1), 11, 3);
+        compat.RecordPetPurchaseRequester(1, Purchase(129), 11, 3);
+        Reply(2);
+        Assert(transport.Sent.Count == 0, "oldest unanswered purchase evicted");
+        Reply(1); Reply(1); Reply(3); Reply(129);
+        Assert(transport.Sent.Count == 3, "retry refreshes position and replies route only once");
+        peer.SessionId = 12;
+        Reply(4);
+        Assert(transport.Sent.Count == 3, "reused net id cannot receive a previous session's purchase");
+    }
+
+    private static void TestPostalRequesterFifoEviction()
+    {
+        var db = new WorldDatabase();
+        var compat = new ServerModCompatCoordinator(db, new ServerConfig());
+        for (uint req = 1; req <= 130; req++)
+            compat.RecordPostalBoardRequester(1, req, 1000 + req, 2000 + req);
+
+        var leader = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, BubbleId = 1,
+            NetId = 2, SessionId = 10, ModFeatures = ModFeatures.PostalExpansion };
+        var peer3 = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = false, BubbleId = 1,
+            NetId = 2003, SessionId = 1003, ModFeatures = ModFeatures.PostalExpansion };
+        var peer130 = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = false, BubbleId = 1,
+            NetId = 2130, SessionId = 1130, ModFeatures = ModFeatures.PostalExpansion };
+        var peer1 = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = false, BubbleId = 1,
+            NetId = 2001, SessionId = 1001, ModFeatures = ModFeatures.PostalExpansion };
+        var peers = new[] { leader, peer1, peer3, peer130 };
+        var transport = new CapturingTransport();
+
+        // Request 1 was evicted (oldest of 130 > 128), while 3 and 130 remain intact.
+        compat.HandleModMessage(new PostalBoardMsg { Address = new PostalBoardRequestMsg { Request = 1 } }, leader, transport, peers);
+        Assert(transport.Sent.Count == 0, "oldest evicted request does not route");
+        compat.HandleModMessage(new PostalBoardMsg { Address = new PostalBoardRequestMsg { Request = 3 } }, leader, transport, peers);
+        Assert(transport.Sent.Count == 1 && transport.Sent[0].SessionId == 1003, "non-evicted request 3 still routes");
+        compat.HandleModMessage(new PostalBoardMsg { Address = new PostalBoardRequestMsg { Request = 130 } }, leader, transport, peers);
+        Assert(transport.Sent.Count == 2 && transport.Sent[1].SessionId == 1130, "newest request 130 routes");
+
+        // One request stays unanswered while a thousand others come and go: nothing may pile up behind it.
+        compat = new ServerModCompatCoordinator(db, new ServerConfig());
+        compat.RecordPostalBoardRequester(1, 1, 1001, 2001);
+        for (uint i = 0; i < 1000; i++)
+        {
+            compat.RecordPostalBoardRequester(1, 3, 1003, 2003);
+            compat.HandleModMessage(new PostalBoardMsg { Address = new PostalBoardRequestMsg { Request = 3 } }, leader, transport, peers);
+        }
+        // The reused id 3 is now the newest entry, so filling the map evicts 1 and keeps 3.
+        for (uint req = 1000; req < 1126; req++) compat.RecordPostalBoardRequester(1, req, 1001, 2001);
+        compat.RecordPostalBoardRequester(1, 3, 1003, 2003);
+        compat.RecordPostalBoardRequester(1, 5000, 1001, 2001);
+        transport.Sent.Clear();
+        compat.HandleModMessage(new PostalBoardMsg { Address = new PostalBoardRequestMsg { Request = 1 } }, leader, transport, peers);
+        Assert(transport.Sent.Count == 0, "the oldest unanswered request is the one evicted");
+        compat.HandleModMessage(new PostalBoardMsg { Address = new PostalBoardRequestMsg { Request = 3 } }, leader, transport, peers);
+        Assert(transport.Sent.Count == 1 && transport.Sent[0].SessionId == 1003, "a reused request id keeps its new place in the order");
+        foreach (var field in typeof(ServerModCompatCoordinator).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                     .Where(f => f.Name.StartsWith("_postalTarget", StringComparison.Ordinal)))
+            Assert(((System.Collections.ICollection)field.GetValue(compat)).Count <= 128, field.Name + " stays bounded");
     }
 }

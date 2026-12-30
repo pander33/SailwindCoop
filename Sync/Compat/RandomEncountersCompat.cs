@@ -52,6 +52,9 @@ namespace SailwindCoop.Sync
         private static MethodInfo _mGenerate;
         private static MethodInfo _mLoadEncounter;
         private static MethodInfo _mGetByName;
+        private static MethodInfo _mEncounterRunner;
+        private static MethodInfo _mStormTrigger;
+        private static PropertyInfo _pGenInstance;
         private static PropertyInfo _pIsActive;
         private static PropertyInfo _pTimeRemaining;
 
@@ -80,6 +83,7 @@ namespace SailwindCoop.Sync
         private static Func<GameObject> _assetHull, _assetSmallWreck;
 
         // SeaLifeMod
+        private static MethodInfo _mInstantiateWhales;
         private static MethodInfo _mSpawnWhale;
         private static MethodInfo _mTriggerEntrance;
         private static FieldInfo _fWhaleSpawns;
@@ -91,8 +95,20 @@ namespace SailwindCoop.Sync
         private static bool _hostFogActive;
         private static bool _hostFogClearing;
         private static bool _hostBonanzaActive;
+        private static int _encounterEpoch;
+        private static Vector3 _originalStormWind;
+        private static bool _savedStormWind;
         private static byte _hostStormPhase;
         private static bool _sendFullEffects;
+        // Whales can have overlapping runs and never set IsActive.
+        private sealed class EncounterRun
+        {
+            internal object Encounter;
+            internal IEnumerator Routine;
+            internal MonoBehaviour Generator;
+            internal GameObject Gulls;
+        }
+        private static readonly List<EncounterRun> _runs = new List<EncounterRun>();
 
         // Client applied state
         private static GameObject _clientSeagulls;
@@ -139,7 +155,10 @@ namespace SailwindCoop.Sync
 
                 _mGenerate = AccessTools.Method(_genType, "Generate");
                 _mLoadEncounter = AccessTools.Method(_genType, "LoadEncounter");
+                _pGenInstance = AccessTools.Property(_genType, "Instance");
                 _mGetByName = AccessTools.Method(_regType, "GetByName", new[] { typeof(string) });
+                _mEncounterRunner = AccessTools.Method(encType, "Runner", new[] { typeof(IEnumerator) });
+                _mStormTrigger = _stormType != null ? AccessTools.Method(_stormType, "Trigger", Type.EmptyTypes) : null;
                 _pIsActive = AccessTools.Property(encType, "IsActive");
                 _pTimeRemaining = AccessTools.Property(encType, "TimeRemaining");
 
@@ -168,6 +187,7 @@ namespace SailwindCoop.Sync
                 _assetSmallWreck = ResolveWreckageAsset(assetType, "SmallWreck");
                 if (_seaLifeType != null)
                 {
+                    _mInstantiateWhales = AccessTools.Method(_seaLifeType, "InstantiateWhales", Type.EmptyTypes);
                     _mSpawnWhale = AccessTools.Method(_seaLifeType, "SpawnWhale", new[] { typeof(int), typeof(Vector3) });
                     _mTriggerEntrance = AccessTools.Method(_seaLifeType, "TriggerEntranceAnimation", Type.EmptyTypes);
                     _fWhaleSpawns = AccessTools.Field(_seaLifeType, "_whaleSpawns");
@@ -201,6 +221,13 @@ namespace SailwindCoop.Sync
                     harmony.Patch(_mSpawnWhale, postfix: new HarmonyMethod(typeof(RandomEncountersCompat), nameof(PostSpawnWhale)));
                 if (_mTriggerEntrance != null)
                     harmony.Patch(_mTriggerEntrance, postfix: new HarmonyMethod(typeof(RandomEncountersCompat), nameof(PostTriggerEntrance)));
+                var loader = AccessTools.Method(_genType, "EncounterLoader", Type.EmptyTypes);
+                if (loader != null)
+                    harmony.Patch(loader, postfix: new HarmonyMethod(typeof(RandomEncountersCompat), nameof(PostEncounterLoader)));
+                if (_mEncounterRunner != null)
+                    harmony.Patch(_mEncounterRunner, prefix: new HarmonyMethod(typeof(RandomEncountersCompat), nameof(PreEncounterRunner)));
+                if (_mStormTrigger != null)
+                    harmony.Patch(_mStormTrigger, prefix: new HarmonyMethod(typeof(RandomEncountersCompat), nameof(PreStormTrigger)));
             }
             catch (Exception e)
             {
@@ -218,8 +245,41 @@ namespace SailwindCoop.Sync
             _hostStormPhase = 0;
 
             _sendFullEffects = false;
+            StopHostEncountersOnAuthorityLoss();
             RestoreClientOverrides();
+            ClearWhales();
             ClearWreckage();
+        }
+
+        private static void ClearWhales()
+        {
+            try
+            {
+                if (!(_fWhaleSpawns?.GetValue(null) is IList pool)) return;
+                _pActiveWhales?.SetValue(null, 0, null);
+                foreach (GameObject whale in pool)
+                    if (whale != null && whale.activeSelf) whale.SetActive(false);
+            }
+            catch (Exception e) { Plugin.Logger?.LogWarning("[RandomEncountersCompat] Clear whales: " + e.Message); }
+        }
+
+        internal static void OnBootSceneReloaded()
+        {
+            if (!SyncEnabled) return;
+            try
+            {
+                PruneWaveSources();
+                // RE's generator persists, but its five pooled children of shiftingWorld do not.
+                // Its own initializer waits for the replacement world and audio to be available.
+                if (_mInstantiateWhales == null || _pWhalesReady?.GetValue(null, null) as bool? != true ||
+                    !(_fWhaleSpawns?.GetValue(null) is IList pool) || pool.Count == 0) return;
+                foreach (GameObject whale in pool) if (whale != null) return;
+                var generator = _pGenInstance?.GetValue(null, null) as MonoBehaviour;
+                if (generator == null) return;
+                _pWhalesReady.SetValue(null, false, null);
+                generator.StartCoroutine((IEnumerator)_mInstantiateWhales.Invoke(null, null));
+            }
+            catch (Exception e) { Plugin.Logger?.LogWarning("[RandomEncountersCompat] Reload: " + e.Message); }
         }
 
         private static void ClearWreckage() => _wreckage.Clear(RetireWreckage);
@@ -234,11 +294,14 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (_clientFogMuted || (_fFogCleared != null && !(bool)_fFogCleared.GetValue(null)))
+                // Gaining the role must not strip the effects of an encounter this machine is running itself.
+                if (!OwnsRunningEncounter("Dense Fog") &&
+                    (_clientFogMuted || (_fFogCleared != null && !(bool)_fFogCleared.GetValue(null))))
                     ApplyClientFog(active: false, clearing: true, density: 0f);
                 if (_clientBonanzaActive || _clientSeagulls != null)
                     ApplyClientBonanza(active: false, remainingSec: 0f);
-                if (_savedCrest || _savedLightning || _savedRegion || _clientStormPhase != 0)
+                if (!OwnsRunningEncounter("Intense Storm") &&
+                    (_savedCrest || _savedLightning || _savedRegion || _savedStormWind || _clientStormPhase != 0))
                     ApplyClientStorm(phase: 0);
             }
             catch { }
@@ -253,6 +316,8 @@ namespace SailwindCoop.Sync
                 _sendFullEffects = true;
                 return;
             }
+            if (!Host)
+                StopHostEncountersOnAuthorityLoss();
             // Restore client fog/bonanza/storm overrides on role change while keeping live wreckage in the world.
             RestoreClientOverrides();
             _sendFullEffects = true; // a neutral replacement leader must retire the previous leader's effects
@@ -261,6 +326,125 @@ namespace SailwindCoop.Sync
             _hostFogClearing = false;
             _hostBonanzaActive = false;
             _hostStormPhase = 0;
+        }
+
+        // LoadEncounter starts a separate WaitUntil before it writes TimeRemaining or calls Trigger.
+        // Invalidate that wait on departure, including a loss followed by a quick re-election.
+        private static void PostEncounterLoader(ref IEnumerator __result)
+        {
+            try { if (__result != null) __result = GuardLoader(__result, _encounterEpoch); }
+            catch (Exception e) { Plugin.Logger?.LogWarning("[RandomEncountersCompat] Loader: " + e.Message); }
+        }
+
+        private static IEnumerator GuardLoader(IEnumerator loader, int epoch)
+        {
+            while (epoch == _encounterEpoch && !ClientInSession && loader.MoveNext())
+                yield return loader.Current;
+        }
+
+        private static bool PreEncounterRunner(object __instance, ref IEnumerator __0)
+        {
+            if (ClientInSession) return false;
+            if (!SyncEnabled || __0 == null) return true;
+            try
+            {
+                if (_fogType?.IsInstanceOfType(__instance) == true) PruneWaveSources();
+                var generator = _pGenInstance?.GetValue(null, null) as MonoBehaviour;
+                if (generator == null) return true;
+                var run = new EncounterRun { Encounter = __instance, Generator = generator };
+                run.Routine = TrackRun(run, __0);
+                _runs.Add(run);
+                __0 = run.Routine;
+            }
+            catch (Exception e) { Plugin.Logger?.LogWarning("[RandomEncountersCompat] Runner: " + e.Message); }
+            return true;
+        }
+
+        private static IEnumerator TrackRun(EncounterRun run, IEnumerator native)
+        {
+            bool fishing = _bonanzaType?.IsInstanceOfType(run.Encounter) == true;
+            bool finished = false;
+            try
+            {
+                while (_runs.Contains(run) && !ClientInSession)
+                {
+                    // FishingBonanza dereferences currentBoat every frame. Guard that read directly,
+                    // without inferring a crash from wall time during a pause, sleep or loading.
+                    if (fishing && GameState.currentBoat == null)
+                    {
+                        if (GameState.currentlyLoading || GameState.sleeping || Time.timeScale <= 0f)
+                        {
+                            yield return null;
+                            continue;
+                        }
+                        yield break;
+                    }
+                    if (!native.MoveNext()) { finished = true; break; }
+                    if (fishing && run.Gulls == null)
+                    {
+                        // Only retire the object this iterator created. Other mods also clone Seagulls.
+                        foreach (var field in native.GetType().GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public))
+                            if (field.FieldType == typeof(GameObject) && field.Name.IndexOf("seagulls", StringComparison.OrdinalIgnoreCase) >= 0)
+                                run.Gulls = field.GetValue(native) as GameObject;
+                    }
+                    yield return native.Current;
+                }
+            }
+            finally
+            {
+                if (_runs.Remove(run))
+                {
+                    if (!finished) RetireRun(run);
+                    else if (_stormType?.IsInstanceOfType(run.Encounter) == true) ApplyClientStorm(0);
+                }
+            }
+        }
+
+        private static void PreStormTrigger()
+        {
+            try
+            {
+                if (ClientInSession || !SyncEnabled) return;
+                CaptureStormBaselineIfNeeded();
+                if (!_savedStormWind)
+                {
+                    _originalStormWind = Wind.currentBaseWind;
+                    _savedStormWind = true;
+                }
+            }
+            catch { }
+        }
+
+        private static void RetireRun(EncounterRun run)
+        {
+            try
+            {
+                if (run.Gulls != null) UnityEngine.Object.Destroy(run.Gulls);
+                _pIsActive?.SetValue(run.Encounter, false, null);
+                _pTimeRemaining?.SetValue(run.Encounter, 0f, null);
+                if (_stormType?.IsInstanceOfType(run.Encounter) == true) ApplyClientStorm(0);
+                if (_fogType?.IsInstanceOfType(run.Encounter) == true) ApplyClientFog(false, true, 0f);
+            }
+            catch (Exception e) { Plugin.Logger?.LogWarning("[RandomEncountersCompat] Retire: " + e.Message); }
+        }
+
+        private static void StopHostEncountersOnAuthorityLoss()
+        {
+            _encounterEpoch++;
+            var runs = _runs.ToArray();
+            _runs.Clear();
+            foreach (var run in runs)
+            {
+                try { if (run.Generator != null) run.Generator.StopCoroutine(run.Routine); }
+                catch (Exception e) { Plugin.Logger?.LogWarning("[RandomEncountersCompat] Stop: " + e.Message); }
+                RetireRun(run);
+            }
+        }
+
+        private static bool OwnsRunningEncounter(string name)
+        {
+            var encounter = Host ? GetEncounter(name) : null;
+            return encounter != null && _runs.Exists(run => ReferenceEquals(run.Encounter, encounter));
         }
 
         // Native Generate can start fishing, loot and weather logic, not only
@@ -394,10 +578,10 @@ namespace SailwindCoop.Sync
                 // 2. Fishing Bonanza
                 var bonanza = GetEncounter("Fishing Bonanza");
                 bool bonanzaActive = bonanza != null && (bool)_pIsActive.GetValue(bonanza, null);
+                float rem = bonanza != null && _pTimeRemaining != null ? (float)_pTimeRemaining.GetValue(bonanza, null) : 0f;
                 if (_sendFullEffects || bonanzaActive != _hostBonanzaActive)
                 {
                     _hostBonanzaActive = bonanzaActive;
-                    float rem = bonanza != null && _pTimeRemaining != null ? (float)_pTimeRemaining.GetValue(bonanza, null) : 0f;
                     SessionGateway.SendMod(new EncounterStateMsg
                     {
                         Kind = EncounterSyncKind.FishingBonanza,
@@ -408,6 +592,11 @@ namespace SailwindCoop.Sync
 
                 // 3. Intense Storm
                 byte stormPhase = ReadHostStormPhase();
+                if (stormPhase == 0 && (_savedCrest || _savedLightning || _savedRegion))
+                {
+                    // Upstream restores Weather.currentRegion, which may have changed mid-storm.
+                    ApplyClientStorm(0);
+                }
                 if (_sendFullEffects || stormPhase != _hostStormPhase)
                 {
                     _hostStormPhase = stormPhase;
@@ -462,6 +651,7 @@ namespace SailwindCoop.Sync
                 if (serverPush && msg.Kind == EncounterSyncKind.ClearAll)
                 {
                     ClearWreckage();
+                    if (!Host) ClearWhales();
                     if (!producer) { RestoreClientOverrides(); return; }
                 }
                 if (!ClientActive && !(serverPush && producer)) return;
@@ -511,7 +701,10 @@ namespace SailwindCoop.Sync
                 // Avoid calling Spawn() while audio is already muted: Spawn() snapshots current
                 // AudioSource volumes as the originals, which would permanently overwrite them with 0.
                 if (!_clientFogMuted)
+                {
+                    PruneWaveSources();
                     _mFogSpawn?.Invoke(null, null);
+                }
                 else
                 {
                     _fFogCleared.SetValue(null, false);
@@ -540,13 +733,24 @@ namespace SailwindCoop.Sync
             }
             else
             {
+                bool wasFoggy = !(bool)_fFogCleared.GetValue(null);
                 _fFogCleared.SetValue(null, true);
                 _fClearFog.SetValue(null, false);
                 _fCurFogDensity?.SetValue(null, 0f);
                 _fOrigFogDensity?.SetValue(null, 0f);
-                SetWaveVolumes(mute: false);
+                if (_clientFogMuted || wasFoggy) SetWaveVolumes(mute: false);
                 _clientFogMuted = false;
             }
+        }
+
+        private static void PruneWaveSources()
+        {
+            // The plugin's static dictionary survives a scene reload. Spawn reads every volume.
+            if (!(_fWaveAudioSources?.GetValue(null) is IDictionary sources)) return;
+            var dead = new List<object>();
+            foreach (object key in sources.Keys)
+                if ((key as AudioSource) == null) dead.Add(key);
+            foreach (object key in dead) sources.Remove(key);
         }
 
         private static void SetWaveVolumes(bool mute)
@@ -619,31 +823,10 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static void ApplyClientStorm(byte phase)
+        private static void CaptureStormBaselineIfNeeded()
         {
-            _clientStormPhase = phase;
-            if (phase == 0)
-            {
-                if (_savedLightning && _clientStormLightning != null && _fLightningInterval != null)
-                    _fLightningInterval.SetValue(_clientStormLightning, _origLightningInterval);
-                if (_savedRegion && _clientStormRegion != null && _clientStormRegion.stormWeather != null && _clientStormRegion.stormWeather.particles != null)
-                    _clientStormRegion.stormWeather.particles.rainDensity = _origRainDensity;
-                if (_savedCrest && _clientCrest != null)
-                {
-                    _clientCrest.inertiaWindScale = _origInertiaWindScale;
-                    _fWindSpeedMult?.SetValue(_clientCrest, _origWindSpeedMult);
-                    _fSmallWavesMult?.SetValue(_clientCrest, _origSmallWavesMult);
-                }
-                _savedCrest = false;
-                _savedLightning = false;
-                _savedRegion = false;
-                _clientStormLightning = null;
-                _clientStormRegion = null;
-                _clientCrest = null;
-                return;
-            }
-
-            var crest = (_fOceanUpdaterCrest?.GetValue(null) as OceanUpdaterCrest) ?? UnityEngine.Object.FindObjectOfType<OceanUpdaterCrest>();
+            var crest = _fOceanUpdaterCrest?.GetValue(null) as OceanUpdaterCrest;
+            if (crest == null) crest = UnityEngine.Object.FindObjectOfType<OceanUpdaterCrest>();
             var ws = WeatherStorms.instance;
             var storm = ws != null ? ws.GetCurrentStorm() : null;
             var lightning = storm != null && storm.transform.childCount > 3
@@ -671,7 +854,38 @@ namespace SailwindCoop.Sync
                 _origRainDensity = region.stormWeather.particles.rainDensity;
                 _savedRegion = true;
             }
+        }
 
+        private static void ApplyClientStorm(byte phase)
+        {
+            _clientStormPhase = phase;
+            if (phase == 0)
+            {
+                if (_savedStormWind) Wind.currentBaseWind = _originalStormWind;
+                _savedStormWind = false;
+                if (_savedLightning && _clientStormLightning != null && _fLightningInterval != null)
+                    _fLightningInterval.SetValue(_clientStormLightning, _origLightningInterval);
+                if (_savedRegion && _clientStormRegion != null && _clientStormRegion.stormWeather != null && _clientStormRegion.stormWeather.particles != null)
+                    _clientStormRegion.stormWeather.particles.rainDensity = _origRainDensity;
+                if (_savedCrest && _clientCrest != null)
+                {
+                    _clientCrest.inertiaWindScale = _origInertiaWindScale;
+                    _fWindSpeedMult?.SetValue(_clientCrest, _origWindSpeedMult);
+                    _fSmallWavesMult?.SetValue(_clientCrest, _origSmallWavesMult);
+                }
+                _savedCrest = false;
+                _savedLightning = false;
+                _savedRegion = false;
+                _clientStormLightning = null;
+                _clientStormRegion = null;
+                _clientCrest = null;
+                return;
+            }
+
+            CaptureStormBaselineIfNeeded();
+            var lightning = _clientStormLightning;
+            var region = _clientStormRegion;
+            var crest = _clientCrest;
             if (lightning != null && _fLightningInterval != null)
                 _fLightningInterval.SetValue(lightning, 5f);
             if (region != null && region.stormWeather != null && region.stormWeather.particles != null)

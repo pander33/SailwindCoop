@@ -224,6 +224,7 @@ namespace SailwindCoop.Sync
                     !pose.Net.TryApplyTransition(a.Go.transform, next.Net, pose.LastTick, next.Start, renderTick))
                     pose.Net.ApplyAt(a.Go.transform, renderTick);
                 a.PoseAppliedFrame = Time.frameCount;
+                a.PoseAppliedAt = Time.unscaledTime;
                 a.PlacedZeroLocal = CoordSpace.RealToLocal(Vector3.zero);
                 if (a.WaitingForFirstPose)
                 {

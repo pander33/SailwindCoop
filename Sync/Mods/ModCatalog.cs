@@ -68,6 +68,7 @@ namespace SailwindCoop.Sync
         internal const string ClotheslineGuid = "com.dizzy.sailwind.clothesline";
         internal const string BetterFishingGuid = "com.raddude.betterfishing";
         internal const string EncounterGuid = DedicatedManifestMeta.EncounterGuid;
+        internal const string SeaLifeGuid = "com.yourname.sailwind.sealifeplugin";
         internal const string HooksGuid = DedicatedManifestMeta.HooksGuid;
         internal const string RegionsSection = "Shared world";
         internal const string RegionsKey = "regions.json";
@@ -80,6 +81,13 @@ namespace SailwindCoop.Sync
 #if !THUNDERSTORE
         public const string MarkerFile = MarkerPrefix + "installed.json";
 #endif
+
+        private static string PluginLocation(string root, LoadedPlugin plugin)
+        {
+            string path = plugin.Location;
+            if (!Same(plugin.Guid, SeaLifeGuid) || string.IsNullOrEmpty(path) || Path.IsPathRooted(path)) return path;
+            return TryUnit(root, path, out _, out _) ? Path.GetFullPath(path) : Path.Combine(root, path);
+        }
 
         /// <summary>Where a plugin's mod starts: its top-level folder under <paramref name="pluginsRoot"/>
         /// (<paramref name="folder"/> set), or the DLL itself when it sits directly in the root
@@ -141,7 +149,7 @@ namespace SailwindCoop.Sync
             var excludedUnits = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (LoadedPlugin plugin in plugins)
             {
-                if (!TryUnit(pluginsRoot, plugin.Location, out string folder, out string relative)) continue;
+                if (!TryUnit(pluginsRoot, PluginLocation(pluginsRoot, plugin), out string folder, out string relative)) continue;
                 string key = folder.Length > 0 ? folder + "/" : relative;
                 if (Contains(excludedGuids, plugin.Guid)) excludedUnits.Add(key);
                 if (!units.TryGetValue(key, out var list)) units[key] = list = new List<LoadedPlugin>();
@@ -183,6 +191,8 @@ namespace SailwindCoop.Sync
                                 ModPathRules.IsSafeRelativePath(dll) ? OwnerWitnessOf(loaded.Guid, entry.Folder, dll) : ModPlayableAssets.UnreadableOwner;
                         entry.Plugins[i] = plug;
                     }
+                    if (Array.Exists(entry.Plugins, p => Same(p.Guid, SeaLifeGuid)))
+                        IncludeSeaLifeBundle(entry, pluginsRoot);
                     if (entry.Complete && FixedFolderProblem(entry, null) is string problem)
                     {
                         entry.Complete = false;
@@ -196,6 +206,24 @@ namespace SailwindCoop.Sync
                 }
             }
             return result;
+        }
+
+        // Sea Life reads Paths.PluginPath/SeaLifeMod/assets even when its DLL lives elsewhere.
+        // A split installation can be compared but cannot be installed as one package. The
+        // comparison-only assets row must describe the fixed file, never a DLL sibling.
+        private static void IncludeSeaLifeBundle(ModEntry entry, string pluginsRoot)
+        {
+            if (Same(entry.Folder, "SeaLifeMod")) return;
+            entry.Complete = false;
+            var files = new List<ModListFile>(entry.Files);
+            files.RemoveAll(file => Same(file.Path, "assets"));
+            var asset = new FileInfo(Path.Combine(pluginsRoot, "SeaLifeMod", "assets"));
+            long total = 0;
+            foreach (var file in files) total += file.Size;
+            if (asset.Exists && asset.Length > 0 && asset.Length <= ModLimits.MaxFileBytes &&
+                files.Count < ModLimits.MaxFilesPerMod && total + asset.Length <= ModLimits.MaxModBytes)
+                files.Add(new ModListFile { Path = "assets", Size = (int)asset.Length, Hash = HashFile(asset.FullName) });
+            entry.Files = files.ToArray();
         }
 
         private static ModEntry BuildSingle(string pluginsRoot, string fileName, List<LoadedPlugin> plugins)
@@ -223,6 +251,8 @@ namespace SailwindCoop.Sync
             if (!ModPathRules.IsSafeName(folder)) return null;
             bool scrambledSeas = plugins.Exists(p => Same(p.Guid, ScrambledSeasGuid));
             var requiredAssets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (Same(folder, "SeaLifeMod") && plugins.Exists(p => Same(p.Guid, SeaLifeGuid)))
+                requiredAssets.Add("assets");
             foreach (var plugin in plugins)
                 if (ModPlayableAssets.PathFor(plugin.Guid) is string bundle && TryUnit(pluginsRoot, plugin.Location, out _, out string dll))
                     requiredAssets.Add(SiblingPath(dll, bundle));
@@ -367,8 +397,13 @@ namespace SailwindCoop.Sync
 
         private static bool HasRequiredDlls(ModEntry entry, string pluginsRoot, LoadedPlugin anchor, Dictionary<string, string> actualOwners)
         {
-            if (anchor == null || !TryUnit(pluginsRoot, anchor.Location, out string folder, out string relative)) return true;
-            string anchorName = Path.GetFileName(anchor.Location);
+            if (anchor == null) return true;
+            string location = PluginLocation(pluginsRoot, anchor);
+            bool seaLife = Same(anchor.Guid, SeaLifeGuid);
+            if (!TryUnit(pluginsRoot, location, out string folder, out string relative)) return !seaLife;
+            string anchorName = Path.GetFileName(location);
+            if (seaLife && entry.Plugins.Length == 1 && Array.FindAll(entry.Files, f => IsDll(f.Path)).Length == 1)
+                return File.Exists(location) && new FileInfo(location).Length > 0;
             foreach (ModListFile file in entry.Files)
             {
                 if (!IsDll(file.Path)) continue;
@@ -385,7 +420,7 @@ namespace SailwindCoop.Sync
                     if (path == null && (string.IsNullOrEmpty(entry.Folder) ||
                         string.Equals(Path.GetFileName(file.Path.Replace('/', Path.DirectorySeparatorChar)), anchorName,
                                       StringComparison.OrdinalIgnoreCase)))
-                        path = anchor.Location;
+                        path = location;
                     if (path == null || !File.Exists(path) || new FileInfo(path).Length == 0) return false;
                 }
                 catch { return false; }
@@ -484,7 +519,7 @@ namespace SailwindCoop.Sync
                 string kind = boat ? "boat bundle" : "asset bundle";
                 if (Same(plugin.Guid, ShatteredSeasGuid) && File.Exists(Path.Combine(pluginsRoot, "ClipperSaveCleaner.dll")))
                     return "ClipperSaveCleaner.dll prevents the Veil Piercer from spawning here";
-                if (!Same(entry.Folder, folder))
+                if (!Same(entry.Folder, folder) && (!Same(plugin.Guid, SeaLifeGuid) || entry.Complete))
                     return "the host " + (boat ? "boat " : "") + "package requires folder " + folder;
 
                 // These loaders use fixed paths under BepInEx/plugins, independent of DLL location.
@@ -529,6 +564,12 @@ namespace SailwindCoop.Sync
             {
                 folder = "Crystal Isles Sail Pack";
                 bundles = new[] { "s_topsail_gaff_135" };
+                return true;
+            }
+            if (Same(guid, SeaLifeGuid))
+            {
+                folder = "SeaLifeMod";
+                bundles = new[] { "assets" };
                 return true;
             }
             folder = null;
@@ -657,16 +698,22 @@ namespace SailwindCoop.Sync
             new ModSettingRule("BetterStoves", "com.dixiecapt.sailwind.betterstoves", "Galley Range", "Boiler capacity (units of water)", "needs a restart"),
             new ModSettingRule("BetterStoves", "com.dixiecapt.sailwind.betterstoves", "Galley Range", "Firewood it holds", "needs a restart"),
             new ModSettingRule("BetterStoves", "com.dixiecapt.sailwind.betterstoves", "Galley Range", "Logs burning at once", "takes effect at once"),
-            // Hull repair amounts, cargo condition, and tarp wear affect shared boat, cargo, and tarp state.
+            // Hull repair amounts, plank/pole/pallet physics, cargo condition, and tarp wear affect shared boat, cargo, and tarp state.
             new ModSettingRule("Tent and Plank", "DogEggz.TentandPlank", "Wood plank", "Hammering time", "takes effect at once"),
             new ModSettingRule("Tent and Plank", "DogEggz.TentandPlank", "Wood plank", "Planks needed", "takes effect at once"),
             new ModSettingRule("Tent and Plank", "DogEggz.TentandPlank", "Wood plank", "Hull repaired per plank", "takes effect at once"),
+            new ModSettingRule("Tent and Plank", "DogEggz.TentandPlank", "Wood plank", "Plank weight", "takes effect at once"),
+            new ModSettingRule("Tent and Plank", "DogEggz.TentandPlank", "Wood pole", "Pole weight", "takes effect at once"),
+            new ModSettingRule("Tent and Plank", "DogEggz.TentandPlank", "Wood pallet", "Pallet must be nailed to snap cargo", "takes effect at once"),
+            new ModSettingRule("Tent and Plank", "DogEggz.TentandPlank", "Wood pallet", "Cargo must be nailed to move with pallet", "takes effect at once"),
             new ModSettingRule("Tent and Plank", "DogEggz.TentandPlank", "Canvas", "Tarp wearing", "takes effect at once"),
             new ModSettingRule("Tent and Plank", "DogEggz.TentandPlank", "Cargo", "Enable water damage", "takes effect at once"),
             new ModSettingRule("Tent and Plank", "DogEggz.TentandPlank", "Cargo", "Water damage speed", "takes effect at once"),
             new ModSettingRule("Tent and Plank", "DogEggz.TentandPlank", "Cargo", "Drying speed", "takes effect at once"),
             new ModSettingRule("Tent and Plank", "DogEggz.TentandPlank", "Cargo", "Lantern drying as % covered", "takes effect at once"),
             new ModSettingRule("Tent and Plank", "DogEggz.TentandPlank", "Cargo", "Enable fragile cargo", "takes effect at once"),
+            // Mismatched prefab index breaks shared hammock spawning and lookup across clients.
+            new ModSettingRule("Hanging Hammocks", "fluffyjesus.sailwind.hanginghammock", "3 General", "PrefabIndex", "needs a restart"),
             // PlayerHome claiming, clearing radii and excluded/priced taverns change shared world state.
             new ModSettingRule("Player Home", "com.yourname.playerhome", "Setup", "EnableTavernClaim", "needs a reload"),
             new ModSettingRule("Player Home", "com.yourname.playerhome", "Setup", "DumpPrefabs", "needs a reload"),

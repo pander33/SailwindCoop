@@ -329,6 +329,7 @@ namespace SailwindCoop.WorldServer
                 vr.AnchorLength = snap.Anchor.CurrentLength;
                 vr.HullDamage = snap.Damage.HullDamage;
                 vr.WaterLevel = snap.Damage.WaterLevel;
+                ObserveIncident(vr);
                 vr.Oakum = snap.Damage.Oakum;
                 vr.Moorings.Clear();
                 if (snap.Moorings != null)
@@ -715,6 +716,8 @@ namespace SailwindCoop.WorldServer
                 if (RequiresScopedAuthorityV1) ForgetScopedLease(boatIndex);
                 Handovers.CancelBoat(boatIndex);
                 if (!Database.TryGetVesselByBoatIndex(boatIndex, out VesselRecord vr) || vr == null) return;
+                if (vr.SimState == VesselSimState.Simulated && targetState == VesselSimState.Parked)
+                    ObserveIncident(vr, parked: true);
                 vr.AssignedBubbleId = 0;
                 if (vr.SimState != targetState)
                 {

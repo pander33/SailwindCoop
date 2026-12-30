@@ -17,6 +17,7 @@ namespace SailwindCoop.WorldServer
         internal bool VerifiedPro6 { get; set; }
         public long Generation;
         public long ServerTick;
+        public long CreatedUtcMs;
         public ulong LastOperationId;
         public string WorldStateSha256 = "";
         public string ProfilesSha256 = "";
@@ -40,6 +41,8 @@ namespace SailwindCoop.WorldServer
                 { "SidecarsSha256", SidecarsSha256 ?? "" },
                 { "TemplateSha256", TemplateSha256 ?? "" },
             };
+            // Omit absent timestamps to preserve the canonical proof for legacy World Packs.
+            if (CreatedUtcMs > 0) dict["CreatedUtcMs"] = CreatedUtcMs;
             if (RequiredDurableFeatures != DurableWorldFeatures.None)
                 dict["RequiredDurableFeatures"] = (long)RequiredDurableFeatures;
             return SimpleJson.SerializeObject(dict);
@@ -59,6 +62,7 @@ namespace SailwindCoop.WorldServer
             if (requiredFeatures < 0 || requiredFeatures > uint.MaxValue) throw new InvalidDataException("Invalid checkpoint feature mask.");
             m.RequiredDurableFeatures = (DurableWorldFeatures)requiredFeatures;
             m.Generation = SimpleJson.GetLong(map, "Generation", 0L);
+            m.CreatedUtcMs = SimpleJson.GetLong(map, "CreatedUtcMs", 0L);
             m.ServerTick = SimpleJson.GetLong(map, "ServerTick", 0L);
             string opStr = SimpleJson.GetString(map, "LastOperationId", "0");
             ulong.TryParse(opStr, NumberStyles.None, CultureInfo.InvariantCulture, out m.LastOperationId);
@@ -564,6 +568,7 @@ namespace SailwindCoop.WorldServer
                 WorldId = snapshot.WorldId,
                 SchemaVersion = snapshot.SchemaVersion,
                 Generation = gen,
+                CreatedUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                 ServerTick = snapshot.ServerTick,
                 LastOperationId = snapshot.LastOperationId,
                 WorldStateSha256 = ComputeSha256Hex(worldBytes),
@@ -796,11 +801,34 @@ namespace SailwindCoop.WorldServer
         }
 
         public int PruneOldGenerations(int keepCount, out ulong minRetainedLastOpId)
+            => PruneOldGenerations(keepCount, out minRetainedLastOpId, 0);
+
+        public int PruneOldGenerations(int keepCount, out ulong minRetainedLastOpId, int retainTenMinSlots = 0)
         {
-            lock (_filesGate) return PruneOldGenerationsLocked(keepCount, out minRetainedLastOpId);
+            lock (_filesGate) return PruneOldGenerationsLocked(keepCount, out minRetainedLastOpId, retainTenMinSlots);
         }
 
-        private int PruneOldGenerationsLocked(int keepCount, out ulong minRetainedLastOpId)
+        // The current, incomplete bucket is already covered by the newest generations.
+        // Keep one cut per completed bucket, including when a checkpoint burst fits in a minute.
+        private static void ProtectHistory(List<GenerationEntry> entries, HashSet<long> keep, int slots)
+        {
+            long newestBucket = -1;
+            var selected = new HashSet<long>();
+            for (int i = entries.Count - 1; i >= 0 && selected.Count < slots; i--)
+            {
+                var entry = entries[i];
+                string path = Path.Combine(entry.DirectoryPath, "manifest.json");
+                if (!TryReadManifestFile(path, out var manifest) || manifest.Generation != entry.Generation) continue;
+                long created = manifest.CreatedUtcMs;
+                if (created <= 0) created = new DateTimeOffset(File.GetLastWriteTimeUtc(path)).ToUnixTimeMilliseconds();
+                long bucket = created / 600_000L;
+                if (newestBucket < 0) newestBucket = bucket;
+                if (bucket < newestBucket && bucket >= newestBucket - slots && selected.Add(bucket))
+                    keep.Add(entry.Generation);
+            }
+        }
+
+        private int PruneOldGenerationsLocked(int keepCount, out ulong minRetainedLastOpId, int retainTenMinSlots = 0)
         {
             minRetainedLastOpId = 0UL;
             if (_catalogPublicationFailure != null) throw _catalogPublicationFailure;
@@ -834,6 +862,9 @@ namespace SailwindCoop.WorldServer
             entries.Sort((a, b) => a.Generation.CompareTo(b.Generation));
             for (int i = Math.Max(0, entries.Count - effectiveKeep); i < entries.Count; i++)
                 protectedGens.Add(entries[i].Generation);
+
+            if (retainTenMinSlots > 0 && entries.Count > effectiveKeep)
+                ProtectHistory(entries, protectedGens, Math.Min(12, retainTenMinSlots));
 
             int deleted = 0;
             var retained = new List<GenerationEntry>(entries.Count);

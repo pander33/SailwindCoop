@@ -14,15 +14,26 @@ internal static partial class Program
         var calls = method.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().ToList();
         bool Calls(string owner, string name) =>
             calls.Any(m => m.DeclaringType.Name == owner && m.Name == name);
+        var getFresh = type.Methods.Single(m => m.Name == "GetFreshRemotePositions");
+        var freshCalls = getFresh.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().ToList();
         Assert(!Calls("CoopBehaviour", "get_Net") &&
             Calls("CoopBehaviour", "get_Players") &&
             Calls("SessionGateway", "IsBubbleLeader") &&
-            Calls("SessionGateway", "IsConnected") &&
-            Calls("PlayerSync", "CollectRemotePositions"),
-            "NPC horizon extension must use connected bubble authority and actual remote positions without a Classic carrier");
-        Assert(calls.FindIndex(m => m.Name == "IsConnected") <
-               calls.FindIndex(m => m.Name == "CollectRemotePositions"),
+            Calls("NpcBoatPatches", "GetFreshRemotePositions") &&
+            freshCalls.Any(m => m.DeclaringType.Name == "PlayerSync" && m.Name == "CollectFreshRemotePositions"),
+            "NPC horizon extension must use bubble leader authority (IsGameplayConnected) and fresh remote positions without a Classic carrier");
+        Assert(calls.FindIndex(m => m.Name == "IsBubbleLeader") <
+               calls.FindIndex(m => m.Name == "GetFreshRemotePositions"),
             "the native activation radius must not consult detached remote positions");
+
+        var keepActive = type.Methods.Single(m => m.Name == "UpdateNpcHorizonVisibility");
+        var keepCalls = keepActive.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().ToList();
+        Assert(!keepCalls.Any(m => m.DeclaringType.Name == "CoopBehaviour" && m.Name == "get_Net") &&
+            keepCalls.Any(m => m.DeclaringType.Name == "SessionGateway" && m.Name == "IsBubbleLeader") &&
+            keepCalls.Any(m => m.DeclaringType.Name == "NpcBoatPatches" && m.Name == "GetFreshRemotePositions") &&
+            keepCalls.FindIndex(m => m.Name == "IsBubbleLeader") <
+                keepCalls.FindIndex(m => m.Name == "GetFreshRemotePositions"),
+            "NPC SetHidden keep-awake must require bubble leader authority before consulting remote positions");
 
         var prefix = type.Methods.Single(m => m.Name == "PreUpdateKinematic");
         var checks = prefix.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().ToList();

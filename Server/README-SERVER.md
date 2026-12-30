@@ -435,6 +435,9 @@ Add any of these to `server.config.json` only if needed; non-default values are 
 | `CatchUpMaxPendingDeltas` | int | `2048` | Maximum queued delta messages while a joining client is loading its scene before disconnecting that join attempt. |
 | `CatchUpMaxLoadSeconds` | int | `30` | Maximum seconds allowed for template transfer and for receiving the world snapshot (`>= 5` clamped at runtime). Scene loading always gets at least 125 seconds, which covers every limit of the client. |
 | `TicksPerSecond` | int | `20` | Server simulation loop tick rate (`1..60`). |
+| `MaxSeaSleepRate` | float | `16` | Maximum adaptive clock/physics speed during shared sleep at sea (`1..24`; quantized to `1/2/4/6/8/12/16/20/24`). Set `4` to force conservative legacy sea-sleep pacing. |
+| `MinSeaSleepRate` | float | `4` | Minimum CPU-pacing floor during shared sleep at sea (`1..MaxSeaSleepRate`). Safety limits (land/vessel proximity, heavy storm, fade-in, handover) can still drop below this floor. |
+| `EnableAdaptiveSleepPacing` | bool | `true` | Enables closed-loop CPU pacing from bubble leaders during shared sleep at sea (`false` ignores CPU throttling while still honoring safety/proximity caps). |
 | `TemplateChunkBytes` | int | `16384` | Chunk byte size when streaming `template.save` (`1024..65536`). |
 | `TemplateChunksPerTickPerClient` | int | `16` | Max `TemplateChunk` packets sent per tick per downloading client. |
 | `JoinBootstrapChunkBytes` | int | `32768` | Chunk byte size for compressed `JoinBootstrap` transfer (`1024..65536`). |
@@ -468,7 +471,7 @@ Signal Flares works through `RequiredModGuids` (and `ShareMods` when `AutoRequir
 
 The in-game **F8 -> Settings -> DIAGNOSTICS -> Debug** panel requires an operator identity in `AdminIds` and `[Debug] EnableDebugPanel = true` in that player's BepInEx config. `op` and `deop` update this access during play. A shared `AdminToken` only authorizes the supported remote commands below.
 
-Live server events (authentication, player joins/leaves with `NetId`/`Bubble`/`Online`, rejected connections, and remote admin calls) are printed with timestamps to both stdout and `logs/server.log` (the previous run's log is rotated to `logs/server.prev.log`). The server also writes periodic atomic JSON telemetry snapshots to `logs/server.status.json` (configurable via `--status-file`).
+Live server events (authentication, player joins/leaves with `NetId`/`Bubble`/`Online`, `[SleepWarp]` speed transitions, rejected connections, and remote admin calls) are printed with timestamps to both stdout and `logs/server.log` (the previous run's log is rotated to `logs/server.prev.log`). The server also writes periodic atomic JSON telemetry snapshots to `logs/server.status.json` (configurable via `--status-file`), including `sleepWarpMode` and `sleepWarpRate`.
 
 When running interactively in a terminal (`!Console.IsInputRedirected`), type any of the following commands at stdin:
 

@@ -55,6 +55,13 @@ internal static partial class Program
         // A recovery/removal of the other hull can also increase this hull's
         // generation when its outgoing mooring to that other hull is detached.
         v.Moorings.Add(new MooringLinkDto{IsVesselTarget=true,TargetBoatIndex=other.BoatIndex,IsActive=true,SpringLength=2});
+        foreach (var action in new[] { "refloat", "teleport" })
+        {
+            var request = RescueRequest(other.VesselId, action, new Dictionary<string, object>
+                { ["x"] = 100000, ["z"] = 100000 });
+            Assert(((string[])host.RunVesselAdmin(request)["blocked"]).Any(s => s.Contains("quarantined")),
+                action + " must not detach a quarantined hull's mooring");
+        }
         var indirect=Prepare("vessels.recover",other,port);
         Assert(ClearBlock(indirect)&&!host.AdminRosterApply(indirect).Applied&&v.Generation==vgen&&other.Generation==otherGen&&v.Moorings.Count==1,
             "related hull generation and mooring must be preserved while deck item is hidden");

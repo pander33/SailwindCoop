@@ -26,6 +26,7 @@ namespace SailwindCoop.Sync
         private static bool _syncEnabled;
 
         private static Type _instrumentType;    // LaudMod.InstrumentoItem
+        private static Type _pianoType, _citaraType;
         private static Type _fluteType;         // LaudMod.FlautaItem (the hurdy-gurdy derives from it)
         private static MethodInfo _strike;      // protected void Golpe(int)
         private static MethodInfo _fluteRead;   // protected override void LeerTeclas(bool), FlautaItem
@@ -93,6 +94,8 @@ namespace SailwindCoop.Sync
                 asm = asm ?? AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == AssemblyName);
 
                 _instrumentType = asm?.GetType("LaudMod.InstrumentoItem");
+                _pianoType = asm?.GetType("LaudMod.PianoItem");
+                _citaraType = asm?.GetType("LaudMod.CitaraItem");
                 _fluteType = asm?.GetType("LaudMod.FlautaItem");
                 var gurdyType = asm?.GetType("LaudMod.ZanfonaItem");
                 var dataType = asm?.GetType("LaudMod.Instrumento");
@@ -192,13 +195,25 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private static bool IsLocallyPlayingInstrument(ShipItem item)
+        {
+            if (item == null) return false;
+            if (item.held != null) return true;
+            // Standing instruments in MusicMod 1.4.0 (PianoItem, CitaraItem) are played while placed
+            // on a deck or surface: TocarColocado(true) sets tocando = true while held remains null.
+            if (_playing == null || _remote.ContainsKey(item) ||
+                (_pianoType?.IsInstanceOfType(item) != true && _citaraType?.IsInstanceOfType(item) != true)) return false;
+            try { return (bool)_playing.GetValue(item); }
+            catch { return false; }
+        }
+
         // Capturing local input
 
         private static void StrikePrefix(ShipItem __instance)
         {
             try
             {
-                if (!_applying && __instance != null && __instance.held != null)
+                if (!_applying && IsLocallyPlayingInstrument(__instance))
                     RestoreItemSources(__instance);
             }
             catch (Exception error) { PatchGuard.Fail(Report, error); }
@@ -208,7 +223,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (!CrewMusic.Active || !SyncEnabled || _applying || __instance == null || __instance.held == null) return;
+                if (!CrewMusic.Active || !SyncEnabled || _applying || !IsLocallyPlayingInstrument(__instance)) return;
                 CrewMusic.Send(__instance, CrewNoteKind.Strike, nota, true);
             }
             catch (Exception error) { PatchGuard.Fail(Report, error); }

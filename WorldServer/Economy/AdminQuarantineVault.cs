@@ -127,7 +127,8 @@ namespace SailwindCoop.WorldServer
         internal static string HullMutationBlock(WorldDatabase db,VesselRecord vessel,string action)
         {
             if (vessel==null||!db.Sidecars.ContainsKey(Key)) return "";
-            bool detachesIncoming=action=="recover"||action=="restore"||action=="quarantine"||action=="trash"||action=="purge";
+            bool detachesIncoming=action=="recover"||action=="restore"||action=="refloat"||action=="teleport"||
+                action=="quarantine"||action=="trash"||action=="purge";
             var affected=new HashSet<Guid>{vessel.VesselId};
             if (detachesIncoming)
                 foreach (var other in db.Vessels.Values)

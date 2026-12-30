@@ -558,8 +558,12 @@ namespace SailwindCoop.Sync
         /// <summary>Drive hotkey toggling, automatic stand-up checks, smooth glide, and seat anchor each frame.</summary>
         public void Tick()
         {
+            var coop = CoopBehaviour.Instance;
+            // Space is read directly below, outside the patched GameInput API.
+            // Keep tracking the seat while the observer owns the keys, including on exit.
+            bool poseInput = coop?.AdminObservationInputBlocked != true && !Runtime.CoopKeybinds.SuppressGameplayInput;
             bool toggled = false;
-            if (!Runtime.CoopKeybinds.SuppressGameplayInput)
+            if (poseInput)
             {
                 KeyCode key = Plugin.Cfg.SitKey.Value;
                 if (key != KeyCode.None && Input.GetKeyDown(key) && EmoteAllowed())
@@ -574,7 +578,6 @@ namespace SailwindCoop.Sync
 
             if (!Sitting) return;
 
-            var coop = CoopBehaviour.Instance;
             CharacterController cc = Refs.charController;
             if (!GameState.playing ||
                 GameState.currentlyLoading ||
@@ -613,7 +616,7 @@ namespace SailwindCoop.Sync
 
             bool inputFree = coop != null && !GameState.inCursorMenu && !coop.CoopMenuOpen &&
                              !coop.MenuTypingText &&
-                             !Runtime.CoopKeybinds.SuppressGameplayInput &&
+                             poseInput &&
                              coop.GameMenu?.WorldMenuOpen != true && !coop.WorldGameplayPaused;
             if (inputFree)
             {

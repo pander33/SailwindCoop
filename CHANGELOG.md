@@ -4,6 +4,11 @@ All notable user-facing changes are documented in this file.
 
 ## [Unreleased]
 
+- **Adaptive fast sea sleep (up to 16×):** shared sleep at sea now ramps smoothly from `4×` up to **`16×`** (`4× → 8× → 12× → 16×`) in open ocean by suspending hidden 3D/Crest rendering behind the black sleep screen, using a zero-latency ocean height provider and a moderate `fixedDeltaTime` step (`×2–×3`, still 3.3× finer than vanilla sleep). A full 4.5-hour sea sleep now takes ~40–50 seconds instead of ~2.5 minutes, while keeping distance per game hour, deck cargo, and crew needs accurate.
+- **Automatic sleep safety braking:** shared sea sleep immediately slows down near land or other vessels (`8×` / `4×` / `2×`), during heavy storms or flooding (`4×` with full Crest waves), in VR or open menus (`4×`), during vessel handovers (`1×`), or when a bubble leader's CPU cannot sustain `16×`. Storm and proximity exits use hysteresis and step back up smoothly.
+- **Server & client sleep tuning:** added optional `server.config.json` keys `MaxSeaSleepRate` (default `16`, up to `24`; set `4` for legacy pacing), `MinSeaSleepRate` (default `4`), and `EnableAdaptiveSleepPacing` (default `true`), plus client BepInEx setting `[Coop] SleepRenderShedding` (default `true`). Server logs now record `[SleepWarp]` transitions and `server.status.json` exposes `sleepWarpMode` and `sleepWarpRate`.
+- **Protocol 157:** update the Dedicated server, host, and all clients together.
+
 ## [0.20.2] - 2026-12-29
 
 Stability update on protocol **156**.

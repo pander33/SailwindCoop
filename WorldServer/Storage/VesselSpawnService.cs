@@ -393,62 +393,48 @@ namespace SailwindCoop.WorldServer
             return found;
         }
 
-        public static bool TryFindFreePierBerth(
-            WorldDatabase db,
-            int portIndex,
-            out WorldDatabase.StarterPierBerth berth,
-            Vector3? avoidShowcasePos = null,
-            float avoidRadius = 0f,
-            PortCatalogService portCatalog = null)
+        public static bool HasAnySurveyedAnchorage(int portIndex)
+        {
+            foreach (var grid in AllSurveyedAnchorages)
+                if (grid.PortIndex == portIndex) return true;
+            return false;
+        }
+
+        public static bool HasAnySurveyedBerth(int portIndex) => GetAllPortPierBerths(portIndex).Length != 0;
+
+        public static PierBerthSpec[] GetAllSurveyedBerths(int portIndex)
+            => Array.ConvertAll(GetAllPortPierBerths(portIndex), b => new PierBerthSpec(
+                b.BoatPos, b.BoatRot, b.FirstBollard, b.SecondBollard, b.PlayerDockPos, b.PlayerDockRot));
+
+        public static bool TryFindFreePierBerth(WorldDatabase db, int portIndex,
+            out WorldDatabase.StarterPierBerth berth, Vector3? avoidShowcasePos = null,
+            float avoidRadius = 0f, PortCatalogService portCatalog = null,
+            Guid excludeVesselId = default, float clearanceMeters = 0f)
+            => TryFindFreePierBerthForAdmin(db, portIndex, out berth, out _, out _, excludeVesselId,
+                clearanceMeters, portCatalog, avoidShowcasePos, avoidRadius);
+
+        internal static bool TryFindFreePierBerthForAdmin(WorldDatabase db, int portIndex,
+            out WorldDatabase.StarterPierBerth berth, out int berthIndex, out string unavailableReason,
+            Guid excludeVesselId, float clearanceMeters, PortCatalogService portCatalog,
+            Vector3? avoidShowcasePos = null, float avoidRadius = 0f)
         {
             berth = default;
-            if (db == null) return false;
+            berthIndex = -1;
+            unavailableReason = clearanceMeters > 23f ? "pier_too_small" : "pier_occupied";
+            if (db == null || clearanceMeters > 23f) return false;
 
-            float occSq = PierBerthOccupancyRadius * PierBerthOccupancyRadius;
-            float avoidSq = avoidRadius > 0f ? avoidRadius * avoidRadius : 0f;
-
-            if (portCatalog != null)
+            float radius = clearanceMeters > 18.5f ? 14f : PierBerthOccupancyRadius;
+            var berths = portCatalog?.GetAllBerthsForPort(portIndex) ?? GetAllSurveyedBerths(portIndex);
+            for (int i = 0; i < berths.Count; i++)
             {
-                IReadOnlyList<PierBerthSpec> catalogBerths = portCatalog.GetBerthsForPort(portIndex);
-                for (int i = 0; i < catalogBerths.Count; i++)
-                {
-                    PierBerthSpec spec = catalogBerths[i];
-                    Vector3 candidate = spec.Pos;
-                    if (avoidShowcasePos.HasValue && avoidSq > 0f)
-                    {
-                        float sdx = avoidShowcasePos.Value.x - candidate.x;
-                        float sdz = avoidShowcasePos.Value.z - candidate.z;
-                        if (sdx * sdx + sdz * sdz < avoidSq)
-                            continue;
-                    }
-                    if (!IsPoseOccupied(db, candidate, occSq))
-                    {
-                        berth = spec.ToBerth();
-                        return true;
-                    }
-                }
-                if (catalogBerths.Count > 0)
-                    return false;
-            }
-
-            WorldDatabase.StarterPierBerth[] berths = GetPortPierBerths(portIndex);
-            if (berths.Length == 0) return false;
-
-            for (int i = 0; i < berths.Length; i++)
-            {
-                Vector3 candidate = berths[i].BoatPos;
-                if (avoidShowcasePos.HasValue && avoidSq > 0f)
-                {
-                    float sdx = avoidShowcasePos.Value.x - candidate.x;
-                    float sdz = avoidShowcasePos.Value.z - candidate.z;
-                    if (sdx * sdx + sdz * sdz < avoidSq)
-                        continue;
-                }
-                if (!IsPoseOccupied(db, candidate, occSq))
-                {
-                    berth = berths[i];
-                    return true;
-                }
+                Vector3 candidate = berths[i].Pos;
+                if (avoidShowcasePos.HasValue && avoidRadius > 0 &&
+                    HorizontalDistSq(avoidShowcasePos.Value, candidate) < avoidRadius * avoidRadius) continue;
+                if (IsPoseOccupied(db, candidate, radius * radius, excludeVesselId)) continue;
+                berthIndex = i;
+                berth = berths[i].ToBerth();
+                unavailableReason = "";
+                return true;
             }
             return false;
         }

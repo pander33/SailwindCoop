@@ -76,6 +76,7 @@ namespace SailwindCoop.Sync
                     }
                 }
 
+                NpcBoatPatches.StripInheritedTowableSets(clonedBody);
                 // Assign unique sceneIndices and reset non-serialized mooring fields.
                 Rigidbody clonedHullRb = clonedBody.GetComponent<Rigidbody>();
                 BoatMooringRopes clonedMoorings = clonedBody.GetComponent<BoatMooringRopes>();
@@ -362,6 +363,7 @@ namespace SailwindCoop.Sync
                     }
                 }
                 int strippedRuntime = StripRuntimeOnlyObjects(clonedBody.transform);
+                NpcBoatPatches.StripInheritedTowableSets(clonedBody);
 
                 SaveableObject clonedSaveable = clonedBody.GetComponent<SaveableObject>();
                 if (clonedSaveable == null)

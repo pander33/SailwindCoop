@@ -81,6 +81,22 @@ internal static partial class Program
         Assert(CallIndex(leaveWorld, "HostSaveBusy") >= 0 &&
             CallIndex(leaveWorld, "HostSaveBusy") < CallIndex(leaveWorld, "PrepareToLeaveWorld"),
             "the save fence must be before session teardown");
+        // Debounced BoatColors paint must leave before anything saves, releases or closes the session.
+        int menuPaint = CallIndex(exit, "FlushPendingOutgoing");
+        Assert(menuPaint >= 0 && menuPaint < CallIndex(exit, "TrySaveOwnerForMenu") &&
+            menuPaint < CallIndex(exit, "TrySaveAndStopForMainMenu"), "paint must reach the hosted world before its final save");
+        var teardown = coop.Methods.Single(m => m.Name == "TeardownSession");
+        var quit = coop.Methods.Single(m => m.Name == "OnApplicationQuit");
+        int teardownPaint = CallIndex(teardown, "DeliverPendingPaint"), quitPaint = CallIndex(quit, "DeliverPendingPaint");
+        Assert(teardownPaint >= 0 && teardownPaint < CallIndex(teardown, "ForgetOwnerJoin") &&
+            teardownPaint < CallIndex(teardown, "Stop"), "teardown must deliver paint while the session is intact");
+        Assert(quitPaint >= 0 && quitPaint < CallIndex(quit, "Stop") && quitPaint < CallIndex(quit, "Dispose"),
+            "quitting the game must deliver paint before the session stops");
+        var deliver = coop.Methods.Single(m => m.Name == "DeliverPendingPaint");
+        int sent = CallIndex(deliver, "WaitForQueuedSends");
+        Assert(CallIndex(deliver, "FlushPendingOutgoing") >= 0 && CallIndex(deliver, "FlushPendingOutgoing") < sent &&
+            sent < CallIndex(deliver, "TickRealtime") && sent < CallIndex(deliver, "Poll"),
+            "an in-process server must read the paint after it was sent");
         var prep = coop.Methods.Single(m => m.Name == "PrepareToLeaveWorld");
         Assert(Calls(prep, "RestoreDedicatedSlotState"), "Dedicated borrowed slots must be restored");
 

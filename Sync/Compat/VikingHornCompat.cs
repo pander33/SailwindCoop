@@ -60,7 +60,7 @@ namespace SailwindCoop.Sync
                 var asm = info.Instance != null ? info.Instance.GetType().Assembly : null;
                 asm = asm ?? AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == AssemblyName);
 
-                _hornType = asm?.GetType("HornItem");
+                _hornType = asm?.GetType("HornMod.HornItem") ?? asm?.GetType("HornItem");
                 _lateUpdate = _hornType != null ? AccessTools.DeclaredMethod(_hornType, "ExtraLateUpdate", Type.EmptyTypes) : null;
                 _using = _hornType != null ? AccessTools.Field(_hornType, "usando") : null;
                 _baseVolume = _hornType != null ? AccessTools.Field(_hornType, "volumenOriginal") : null;

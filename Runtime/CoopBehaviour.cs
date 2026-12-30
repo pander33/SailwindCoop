@@ -1340,6 +1340,7 @@ namespace SailwindCoop.Runtime
             CancelHostThisGameOnShutdown();
             FlushOwnerPersonalJournal();
 #endif
+            DeliverPendingPaint();
             SleepPhysics.Clear();
             _adminFreeBody?.Teardown();
             _adminBody?.Teardown();

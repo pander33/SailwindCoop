@@ -103,15 +103,23 @@ namespace SailwindCoop.Runtime
             _body=Refs.charController;_motor=Refs.ovrController;_climb=null;_swim=null;
             _playScene=UnityEngine.SceneManagement.SceneManager.GetActiveScene();
             _embark=UnityEngine.Object.FindObjectOfType<PlayerEmbarkerNew>();
-            if(_body==null||_motor==null||!_body.enabled||_embark==null||Refs.observerMirror==null)return false;
+            if(_body==null||_motor==null||_embark==null||Refs.observerMirror==null)return false;
             foreach(var c in UnityEngine.Object.FindObjectsOfType<PlayerClimb>())
                 if(AdminBodyNative.OwnClimb(c,_body,_motor)){if(_climb!=null)return false;_climb=c;}
             foreach(var s in UnityEngine.Object.FindObjectsOfType<PlayerSwimming>())
                 if(AdminBodyNative.OwnSwim(s,_body)){if(_swim!=null)return false;_swim=s;}
             if(!SameBody)return false;
             // Exit an actual sit/control, not a held inventory item.
-            bool leavingNativeControl=GameState.currentBoat!=null||_coop.Sit?.Sitting==true;
-            if(_coop.Sit?.Sitting==true)_coop.Sit.StandUp(restorePosition:false);
+            bool seated=_coop.Sit?.Sitting==true;
+            bool leavingNativeControl=GameState.currentBoat!=null||seated;
+            if(seated)
+            {
+                if(_coop.WorldGameplayPaused||_coop.Knockdown?.Down==true||GameState.sleeping)return false;
+                _coop.Sit.StandUp(restorePosition:false);
+                if(!SameBody)return false;
+            }
+            // A seated player only regains the capsule after StandUp.
+            if(!_body.enabled)return false;
             if(leavingNativeControl)
                 foreach(var pointer in UnityEngine.Object.FindObjectsOfType<GoPointer>())InputScopePatches.ReleaseClick(pointer);
             if(!AdminBodyNative.DetachForFreeFlight(_embark,_body))return false;

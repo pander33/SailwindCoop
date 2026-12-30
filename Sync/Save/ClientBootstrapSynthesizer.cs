@@ -958,7 +958,7 @@ namespace SailwindCoop.Sync
                 : (portIdx >= -1 && portIdx <= 63 ? portIdx : -1);
 
             var vesselSceneMap = new Dictionary<Guid, int>();
-            ApplyBootstrapObjectsAndPlayer(container, bootstrap, player, vesselSceneMap);
+            ApplyBootstrapObjectsAndPlayer(container, bootstrap, player, vesselSceneMap, coldJoin);
             // Only the transient join image: a belt record can still point at last
             // week's pickup coordinates. Native distance culling caches its first
             // reading before PutInInventory runs, even if the slot later succeeds.
@@ -1856,14 +1856,19 @@ namespace SailwindCoop.Sync
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static SaveBoatCustomizationData TryCloneLiveSceneBoatCustomization(int sceneIdx)
+        private static List<int> TryReadOwnPartOptions(int sceneIdx)
         {
             if (sceneIdx <= 0) return null;
             try
             {
                 if (SaveLoadManager.instance == null) return null;
                 SaveableObject so = SaveLoadManager.instance.GetObject(sceneIdx);
-                return so != null && so.customization != null ? so.customization.GetData() : null;
+                // GetData walks sails (possibly still under construction) and runs third-party save hooks.
+                var parts = so != null ? so.GetComponent<BoatCustomParts>() : null;
+                if (parts == null || parts.availableParts == null) return null;
+                var options = new List<int>(parts.availableParts.Count);
+                foreach (var part in parts.availableParts) options.Add(part.activeOption);
+                return options;
             }
             catch
             {
@@ -1871,40 +1876,57 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static void ApplyVesselCustomizationToSaveObject(SaveObjectData obj, VesselRecord vr, int sceneIdx, Dictionary<string, string> modData)
+        /// <summary>
+        /// Customization that leaves the vessel's own stock rig alone. Vanilla LoadData strips sails only
+        /// for the slots in <c>masts</c>, so an empty array keeps the ones the hull starts with; the parts
+        /// repeat the hull's own options. The template's data must not be used here: that hull may belong
+        /// to another player and carry a refit. Never null: Shipyard Expansion's CleanLoad needs an object.
+        /// </summary>
+        private static SaveBoatCustomizationData KeepOwnStockCustomization()
+            => new SaveBoatCustomizationData { masts = Array.Empty<bool>() };
+
+        // Loading reads parts and colours by fixed index. A joining client's transient save is completed from its
+        // own hull; an export keeps the recorded values, which HostedSlotVerifier compares with the world.
+        internal static List<int> MergePartOptions(IList<int> recorded, List<int> own, bool joining)
+        {
+            var options = recorded != null ? new List<int>(recorded) : new List<int>();
+            if (own == null || !joining && options.Count > 0) return options;
+            if (options.Count > own.Count) options.RemoveRange(own.Count, options.Count - own.Count);
+            for (int i = options.Count; i < own.Count; i++) options.Add(own[i]);
+            return options;
+        }
+
+        private static void ApplyVesselCustomizationToSaveObject(SaveObjectData obj, VesselRecord vr, int sceneIdx,
+            Dictionary<string, string> modData, bool joining)
         {
             if (obj == null || vr == null) return;
             bool hasParts = vr.PartLayout != null && vr.PartLayout.Length > 0;
             bool hasColors = vr.HullColors != null && vr.HullColors.Length > 0;
-            if (!hasParts && !hasColors && !vr.HasCustomRig)
-                return;
-
             if (obj.customization == null)
+                obj.customization = KeepOwnStockCustomization();
+            var data = obj.customization;
+            if (data.sails == null) data.sails = new List<SaveSailData>();
+            // LoadData tests only the length of masts. A saved row with 48 slots and no sails is a hull whose
+            // owner took them all down (the importer records no custom rig for it): it must stay bare.
+            if (vr.HasCustomRig ? data.masts == null || data.masts.Length < 48 : data.masts != null && data.masts.Length > 0 && data.masts.Length < 48)
+                data.masts = new bool[48];
+            else if (data.masts == null)
+                data.masts = Array.Empty<bool>();
+
+            // Shipyard Expansion's ConvertSave precedes CleanLoad and indexes the hull's parts too.
+            data.partActiveOptions = MergePartOptions(hasParts ? vr.PartLayout : (IList<int>)data.partActiveOptions,
+                TryReadOwnPartOptions(sceneIdx), joining);
+            if (hasColors) data.customColors = (int[])vr.HullColors.Clone();
+            // Native BoatCustomColors.LoadColors reads all five entries unconditionally.
+            if (joining && data.customColors != null && data.customColors.Length < 5)
             {
-                int templateSceneIdx = vr.PrefabIndex > 0 ? vr.PrefabIndex : sceneIdx;
-                obj.customization = TryCloneLiveSceneBoatCustomization(templateSceneIdx) ??
-                    new SaveBoatCustomizationData { sails = new List<SaveSailData>() };
+                int[] colors = { -1, -1, -1, -1, -1 };
+                data.customColors.CopyTo(colors, 0);
+                data.customColors = colors;
             }
-            if (obj.customization.sails == null)
-                obj.customization.sails = new List<SaveSailData>();
-            if (obj.customization.masts == null || obj.customization.masts.Length < 48)
-                obj.customization.masts = new bool[48];
-            if (hasParts)
-            {
-                if (obj.customization.partActiveOptions == null)
-                    obj.customization.partActiveOptions = new List<int>();
-                else
-                    obj.customization.partActiveOptions.Clear();
-                obj.customization.partActiveOptions.AddRange(vr.PartLayout);
-            }
-            if (hasColors)
-                obj.customization.customColors = (int[])vr.HullColors.Clone();
             if (vr.HasCustomRig)
             {
-                if (obj.customization.sails == null)
-                    obj.customization.sails = new List<SaveSailData>();
-                else
-                    obj.customization.sails.Clear();
+                data.sails.Clear();
                 if (vr.Sails != null)
                 {
                     for (int i = 0; i < vr.Sails.Length; i++)
@@ -1934,7 +1956,8 @@ namespace SailwindCoop.Sync
             SaveContainer container,
             JoinBootstrapData bootstrap,
             PlayerRecord player,
-            Dictionary<Guid, int> vesselSceneMap)
+            Dictionary<Guid, int> vesselSceneMap,
+            bool joining)
         {
             if (container.savedObjects == null)
                 container.savedObjects = new List<SaveObjectData>();
@@ -1997,7 +2020,7 @@ namespace SailwindCoop.Sync
                     obj.extraValue = vr.WaterLevel;
                     obj.extraValue1 = vr.HullDamage;
                     obj.extraValue2 = vr.Oakum;
-                    ApplyVesselCustomizationToSaveObject(obj, vr, obj.sceneIndex, container.modData);
+                    ApplyVesselCustomizationToSaveObject(obj, vr, obj.sceneIndex, container.modData, joining);
                     vesselSceneMap[vr.VesselId] = obj.sceneIndex;
                 }
                 else
@@ -2019,7 +2042,7 @@ namespace SailwindCoop.Sync
                             null,
                             null,
                             null);
-                        ApplyVesselCustomizationToSaveObject(created, vr, sceneIdx, container.modData);
+                        ApplyVesselCustomizationToSaveObject(created, vr, sceneIdx, container.modData, joining);
                         container.savedObjects.Add(created);
                         usedObjs.Add(created);
                         vesselSceneMap[vr.VesselId] = sceneIdx;
