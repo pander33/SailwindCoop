@@ -139,6 +139,25 @@ namespace SailwindCoop.Sync
 
         private static bool PreDisableTavernBusiness() => !ClientActive || _clearing;
 
+        // A custom placeable house calls Sleep.FallAsleep directly, bypassing Tavern.ClickSleepButton.
+        // home.owned and the button are repainted periodically: never use that stale paint as access.
+        private static bool PreHomeRest(object __0)
+        {
+            if (!ClientActive) return true;
+            try
+            {
+                string id = __0 == null ? null : IdOf(__0);
+                if (id != null && Owners.TryGetValue(id, out var owner) && CanUse(owner))
+                {
+                    if (!(bool)_fHomeOwned.GetValue(__0)) _fHomeOwned.SetValue(__0, true);
+                    return true;
+                }
+                Explain("Only the owner's current crew may rest in this home.");
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[PlayerHomeCompat] Home rest: " + e.Message); }
+            return false;
+        }
+
         private static bool PreTavernRest(Tavern __instance)
         {
             if (!ClientActive || __instance == null) return true;

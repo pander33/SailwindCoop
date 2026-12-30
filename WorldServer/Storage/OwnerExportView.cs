@@ -21,6 +21,8 @@ namespace SailwindCoop.WorldServer
         private const string LegacyPreparedHistoryPrefix = "mission-history:v1:";
 
         internal WorldDatabase Database { get; }
+        private bool _homeFileUnchanged;
+        internal void RequireHostedExportable() => RequireSoloExportableCore(Database, _homeFileUnchanged);
         internal IReadOnlyList<Guid> LeftVessels { get; }
         internal IReadOnlyList<uint> LeftItems { get; }
 
@@ -33,12 +35,14 @@ namespace SailwindCoop.WorldServer
 
         // All Solo export paths share these restrictions, including world-only
         // readers that intentionally select no owner's filtered inventory.
-        internal static void RequireSoloExportable(WorldDatabase source)
+        internal static void RequireSoloExportable(WorldDatabase source) => RequireSoloExportableCore(source, false);
+
+        private static void RequireSoloExportableCore(WorldDatabase source, bool homeFileUnchanged)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             AdminLabFence.RequireOrdinary(source.RequiredDurableFeatures);
             VittlesNativeSave.RequireExportable(source);
-            if ((source.RequiredDurableFeatures & DurableWorldFeatures.PlayerHomeDeedsV1) != 0)
+            if (!homeFileUnchanged && (source.RequiredDurableFeatures & DurableWorldFeatures.PlayerHomeDeedsV1) != 0)
                 throw new InvalidDataException("Player Home deeds cannot be written into this solo slot. Your save was not overwritten. Keep the co-op world or transfer it as a full World Pack.");
             if ((source.RequiredDurableFeatures & RentalWal.Feature) != 0)
                 throw new InvalidDataException("A solo save cannot preserve server rental contracts, their vessels or payments. Keep the complete WorldPack.");
@@ -47,9 +51,23 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("Restore quarantined items before Save and stop or Solo export. Keep the complete stopped LAB backup.");
         }
 
-        internal static OwnerExportView Create(WorldDatabase source, Guid owner)
+        internal static void RequireCarryoverExportable(WorldDatabase old, WorldDatabase fresh, Guid owner) =>
+            RequireSoloExportableCore(old, PlayerHomeDeeds.SameSeededSoloTitles(old, fresh, owner));
+
+        internal static OwnerExportView Create(WorldDatabase source, Guid owner) => CreateCore(source, owner, false);
+
+        internal static OwnerExportView CreateForUnchangedHomeFile(WorldDatabase source, Guid owner, string[] titles)
         {
-            RequireSoloExportable(source);
+            if (!PlayerHomeDeeds.MatchesSoloTitles(source, owner, titles))
+                throw new InvalidDataException("Player Home deeds no longer match the selected solo house file. Your save was not overwritten. Keep the world or use a full World Pack.");
+            var view = CreateCore(source, owner, true);
+            view._homeFileUnchanged = true;
+            return view;
+        }
+
+        private static OwnerExportView CreateCore(WorldDatabase source, Guid owner, bool homeFileUnchanged)
+        {
+            RequireSoloExportableCore(source, homeFileUnchanged);
             WorldDatabase db = source.CloneSnapshot();
 
             // Rule 1: settle host-crew money first; without host_crew, keep only owner's own Currencies + PersonalReserve.

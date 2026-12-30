@@ -55,6 +55,19 @@ internal static partial class Program
                 rows.Add(Row(0, false, -12005f, 7f, 8000f, s, -s));
                 rows.Add(Row(20, true, -12000f, 4f, 8000f, 1f, 0f));
                 objects.SetValue(source, rows);
+                string homeVendor=Environment.GetEnvironmentVariable("SAILWIND_PLAYERHOME_VENDOR_DLL");
+                object floor=null;
+                if (!string.IsNullOrEmpty(homeVendor))
+                {
+                    var pf=save.GetField("savedPrefabs"); var pp=(IList)Activator.CreateInstance(pf.FieldType);
+                    var t=pf.FieldType.GetGenericArguments()[0]; floor=FormatterServices.GetUninitializedObject(t);
+                    void Field(string n, object v)=>t.GetField(n).SetValue(floor,v);
+                    Field("instanceId",7133); Field("prefabIndex",89); Field("itemHealth",.625f); Field("itemAmount",3f);
+                    Field("inventorySlot",-1); Field("itemParentObject",0); Field("itemMissionIndex",-1); Field("isSold",true);
+                    Field("position",Activator.CreateInstance(t.GetField("position").FieldType,200f,3f,100f));
+                    Field("rotation",Activator.CreateInstance(t.GetField("rotation").FieldType,0f,0f,0f,1f));
+                    pp.Add(floor); pf.SetValue(source,pp);
+                }
                 using (var output = File.Create(f.Primary)) new BinaryFormatter().Serialize(output, source);
                 f.Initial[f.Primary] = File.ReadAllBytes(f.Primary);
                 string ownerRoot = Path.Combine(f.ConfigPath, "SailwindCoop", "embedded-worlds");
@@ -104,6 +117,33 @@ internal static partial class Program
                 }
                 var first = Stage(attempt, T08CatalogStorageJson); Activate(first);
                 var firstImage = M5SoloSnapshot(first.Destination);
+                // With the optional genuine vendor DLL, the second run exercises the actual T08
+                // private stage -> delivered -> activated path with the extra required layout bits.
+                const string houseId="tavern@32220_-5702";
+                if (!string.IsNullOrEmpty(homeVendor))
+                {
+                    var vendor=Assembly.LoadFrom(Path.GetFullPath(homeVendor));
+                    var house=Activator.CreateInstance(vendor.GetType("PlayerHome.SaveData",true));
+                    ((IList)house.GetType().GetField("ownedIds").GetValue(house)).Add(houseId);
+                    var warehouse=Activator.CreateInstance(vendor.GetType("PlayerHome.Warehouse",true));
+                    warehouse.GetType().GetField("homeId").SetValue(warehouse,houseId);
+                    var item=Activator.CreateInstance(vendor.GetType("PlayerHome.StoredItem",true));
+                    item.GetType().GetField("prefab").SetValue(item,"test crate");
+                    using (var stream=new MemoryStream()) {
+                        new BinaryFormatter().Serialize(stream,floor);
+                        item.GetType().GetField("blob").SetValue(item,Convert.ToBase64String(stream.ToArray()));
+                    }
+                    ((IList)warehouse.GetType().GetField("items").GetValue(warehouse)).Add(item);
+                    ((IList)house.GetType().GetField("warehouses").GetValue(house)).Add(warehouse);
+                    string dir=Path.Combine(Path.GetDirectoryName(f.Primary),"slot"+M5SoloFixture.Slot);
+                    Directory.CreateDirectory(dir);
+                    string file=Path.Combine(dir,"com.yourname.playerhome.save");
+                    using (var stream=File.Create(file)) new BinaryFormatter().Serialize(stream,house);
+                    f.Initial[file]=File.ReadAllBytes(file);
+                    var pin=plugin.GetType("SailwindCoop.Sync.PlayerHomeSoloPin",true).GetMethod("CaptureNative",AnyMember)
+                        .Invoke(null,new object[]{f.Primary,M5SoloFixture.Slot,house,vendor,source});
+                    pose.GetType().GetProperty("Home",AnyMember).SetValue(pose,pin);
+                }
                 Guid retry = Guid.NewGuid(); var second = Stage(retry, T08CatalogStorageJson);
                 Assert(first.World != second.World && first.Digest == second.Digest && string.Equals(first.Digest, digest, StringComparison.OrdinalIgnoreCase) &&
                     first.Destination != second.Destination, "same digest silently continued the old imported world");
@@ -126,6 +166,8 @@ internal static partial class Program
                 scan.Invoke(null, new object[] { f.StageRoot, ownerRoot, f.Primary, f.Key, M5SoloFixture.Slot, M5SoloFixture.ProfileSlot, f.Owner });
                 Assert(M5SoloSameFiles(interrupted.Stage, interruptedImage), "new confirmation rewrote interrupted T08 evidence");
                 object state = f.Read(second.Stage)[1];
+                if (!string.IsNullOrEmpty(homeVendor)) Assert((bool)f.Core("PlayerHomeDeeds").GetMethod("MatchesSoloTitles",AnyMember)
+                    .Invoke(null,new object[]{state,f.Owner,new[]{houseId}}), "genuine native deed and owner survived actual hosted genesis/delivery/activation");
                 var readResume = f.Core("VanillaOwnerImport").GetMethod("TryReadHostResume", M5SoloStatic);
                 var args = new object[] { state, f.Owner, null };
                 Assert((bool)readResume.Invoke(null, args), "staged owner-only support was not recovered");

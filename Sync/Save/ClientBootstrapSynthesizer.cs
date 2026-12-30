@@ -1509,11 +1509,12 @@ namespace SailwindCoop.Sync
             IReadOnlyList<MissionEntry> crewJournal,
             EconomyStateMsg market,
             bool hostedOwner = false,
-            ClimateStateMsg climate = null, WorldDatabase managedSave = null)
+            ClimateStateMsg climate = null, WorldDatabase managedSave = null, OwnerExportView hostedView = null)
         {
             if (managedSave != null)
             {
-                OwnerExportView.RequireSoloExportable(managedSave);
+                if (hostedOwner && hostedView != null && ReferenceEquals(hostedView.Database, managedSave)) hostedView.RequireHostedExportable();
+                else OwnerExportView.RequireSoloExportable(managedSave);
                 EconomyEngine.RequireNativeCreditExportable(managedSave, bootstrap?.Player?.PlayerId ?? Guid.Empty, projected: true);
             }
             JoinBootstrapData filtered = bootstrap != null ? FilterBootstrapWithoutDynamicClones(bootstrap) : null;

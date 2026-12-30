@@ -59,7 +59,7 @@ namespace SailwindCoop.WorldServer
             string directory = Path.GetFullPath(stagedDirectory);
             if (genesis == null || config == null || genesis.WorldId != config.WorldId ||
                 Path.GetFileName(directory) != WorldPackStagePrefix + genesis.WorldId ||
-                !genesis.IsDurableCommandWorld || !VittlesNativeSave.ValidSoloFeatures(genesis,DedicatedWorldProfile.RequiredFeatures) ||
+                !genesis.IsDurableCommandWorld || !PlayerHomeDeeds.ValidSoloGenesis(genesis, config.ImportOwnerPlayerId) ||
                 genesis.WorldEpoch != 1 || genesis.LastOperationId != 0 || genesis.IsNewWorld ||
                 config.WorldDirectory != "." || config.AdminIds.Count != 0 || config.WhitelistIds.Count != 0 ||
                 config.EnableServerPlugins || !VanillaOwnerImport.IsFreshBoundPrivateTransfer(genesis, config.ImportOwnerPlayerId) ||

@@ -560,6 +560,7 @@ namespace SailwindCoop.Runtime
                     if (!_beforeSaveFrame.Matches(frame))
                         throw new InvalidDataException("Your support vessel changed while saving. Hosting stopped without leaving the world.");
                     _sourcePose = HostThisGameSourcePose.FromSavedPose(_personal, _sourceDigest, frame.Scene, frame.Offset, frame.Rotation);
+                    _sourcePose.Home = PlayerHomeCompat.CaptureSolo(_scope.SlotPath, _scope.Slot, _personal);
                     ModApiRuntime.RequireHostThisGameNativePrefabs(_personal, requireDirectory: true);
                     _prefabApproval = ModApiRuntime.CaptureHostThisGamePrefabApproval(_personal);
                 }
@@ -644,8 +645,12 @@ namespace SailwindCoop.Runtime
                     }
                     finally { _coop._startingHostThisGamePose = null; _coop._startingHostThisGameOwner = false; }
                 }
+                using var homeFile = _sourcePose?.Home?.OpenWitness(_scope.SlotPath);
+                if (homeFile == null && PlayerHomeSoloPin.Exists(_scope.SlotPath, _scope.Slot))
+                    throw new InvalidDataException("The selected Player Home file changed. Open Host this game again.");
                 if (!_link.StartOwner(world, digest, _personal, _scope.QuestCount, Continue, _coop.EmbeddedHost))
                     return false;
+                _coop.EmbeddedHost.SlotTarget.Home = _sourcePose?.Home;
                 // The gateway accepts exactly one canonical loopback connection,
                 // not an already Playing owner or a future reconnect.
                 _acceptedOwner = _coop._ownerJoin;

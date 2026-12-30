@@ -235,6 +235,8 @@ namespace SailwindCoop.WorldServer
             return result;
         }
 
+        private static float Water(ItemRecord item)=>
+            item.PrefabIndex==156||item.PrefabIndex==157||item.PrefabIndex==32707||item.PrefabIndex==32711 ? item.Health:0f;
         private static bool IsBowl(ItemRecord item)=>item.PrefabIndex>=32708&&item.PrefabIndex<=32710;
         private static bool IsVanillaBottle(ItemRecord item)=>
             VanillaItemCatalog.Items.TryGetValue(item.PrefabIndex,out var prefab)&&prefab.Component=="ShipItemBottle";
@@ -315,7 +317,7 @@ namespace SailwindCoop.WorldServer
             {
                 if(!Live(db,pair.Key,out var item)||item.ItemId!=pair.Key||
                     !sourceIds.TryGetValue(pair.Key,out int prefab)||prefab!=item.PrefabIndex)throw Bad();
-                var body=GalleyScopedItem.Pack(item.PrefabIndex,item.PrefabIndex==156?item.Health:0f,0,Encode(pair.Value));
+                var body=GalleyScopedItem.Pack(item.PrefabIndex,Water(item),0,Encode(pair.Value));
                 using var s=new MemoryStream();
                 using(var w=new BinaryWriter(s, System.Text.Encoding.UTF8,true))
                 {w.Write((byte)1);w.Write(db.GameDay*24d+db.TimeOfDay);w.Write(body);}
@@ -348,7 +350,7 @@ namespace SailwindCoop.WorldServer
                 var payload=GalleyScopedItem.Unpack(value.Skip(9).ToArray(),item.PrefabIndex,out float water,out _);
                 // Between authoritative intake and the next item snapshot the old recipe
                 // still has its previous amounts. Do not invent a proportional adjustment.
-                if(water!=(item.PrefabIndex==156?item.Health:0f))throw Bad();
+                if(water!=Water(item))throw Bad();
                 var model=Decode(payload);VerifyComponent(item,model);result.Add(k.EntityUInt,model);
             }
             // Imported native rows that never acquired an authoritative scoped record
@@ -379,6 +381,11 @@ namespace SailwindCoop.WorldServer
         {
             var rows=Rows(db);
             if(rows==null)return new HashSet<uint>();
+            // The late native overlay may contain rows that the original import did not.
+            // Never silently remove a retained, unbound record or an unsupported new store.
+            var liveNative=ParseNative(native);
+            foreach(var row in liveNative)
+                if(retained.ContainsKey(row.Key)&&!rows.ContainsKey(row.Key))throw Bad();
             // Validate all retained IDs before touching any native modData.
             foreach(var row in rows)
                 if(!retained.TryGetValue(row.Key,out int prefab)||prefab!=db.Items[row.Key].PrefabIndex)throw Bad();

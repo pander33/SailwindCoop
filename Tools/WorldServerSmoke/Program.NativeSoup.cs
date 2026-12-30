@@ -73,6 +73,12 @@ internal static partial class Program
         Assert(Reject(()=>Call("Project",projected,new System.Collections.Generic.Dictionary<string,string>(native),new System.Collections.Generic.Dictionary<uint,int>{{42,155}})),"wrong prefab/ID native row refused");
         var invalid=new System.Collections.Generic.Dictionary<string,string>(native){{"Vittles.unknown","42=unqualified"}};
         Assert(Reject(()=>Call("Seed",cold,invalid,nativeIds)),"unknown native records cannot overwrite partial state");
+        Assert(Reject(()=>Call("Project",projected,invalid,nativeIds))&&invalid["Vittles.unknown"]=="42=unqualified",
+            "late native overlay cannot erase an unsupported record");
+        var extraNative=new System.Collections.Generic.Dictionary<string,string>(native){{"Vittles.baked","44"}};
+        var allocated=new System.Collections.Generic.Dictionary<uint,int>(nativeIds){{44,156}};
+        Assert(Reject(()=>Call("Project",projected,extraNative,allocated))&&extraNative["Vittles.baked"]=="44",
+            "retained but unbound native item must not lose state");
     }
 
     private static void TestGalleyItemCodec()
