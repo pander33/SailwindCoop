@@ -115,8 +115,8 @@ namespace SailwindCoop.Sync
                     _vcSettingsLoaded,path=>{VcSafe(VcSample);VcSaveLocalAt(path);});
             });
         }
-        private static void VcSafe(Action action)
-        {try{action();}catch(Exception e){if(!_vcLogFailure){_vcLogFailure=true;Report(e);}}}
+        internal static void VcSafe(Action action)
+        {try{action();}catch(Exception e){if(!_vcLogFailure){_vcLogFailure=true;PatchGuard.Fail(Report,e);}}}
         private static void VcTick()
         {
             if(!VcWorld||!GameState.playing||GameState.currentlyLoading)return;

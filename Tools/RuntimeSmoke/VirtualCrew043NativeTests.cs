@@ -153,6 +153,42 @@ internal static class VirtualCrew043NativeTests
         string mod=Environment.GetEnvironmentVariable("SAILWIND_VCREW043_PLUGIN"),core=Environment.GetEnvironmentVariable("SAILWIND_VCREW043_CORE");
         string btb=Environment.GetEnvironmentVariable("SAILWIND_BTB_DLL");
         if(!string.IsNullOrEmpty(mod)&&!string.IsNullOrEmpty(core)&&!string.IsNullOrEmpty(btb))
+            test("Virtual Crew 0.4.3: a vendor unit failure cannot swallow other confirmed units or replay the batch", () =>
+            {
+                WithReleased(mod,core,(game,vendor,coreAsm,a,t,adapter,compat)=>
+                {
+                    var gameAsm=Assembly.LoadFrom(Path.Combine(game,@"Sailwind_Data\Managed\Assembly-CSharp.dll"));
+                    var itemType=gameAsm.GetType("ShipItem",true);
+                    var crateType=gameAsm.GetType("ShipItemCrate",true);
+                    var cutType=a.GetType("SailwindCoop.Sync.VirtualCrewBookCut",true);
+                    var unitType=cutType.GetNestedType("Unit",Any);
+                    var units=Array.CreateInstance(unitType,3);
+                    var items=Array.CreateInstance(itemType,3);
+                    for(int i=0;i<3;i++)
+                    {
+                        object item=System.Runtime.Serialization.FormatterServices.GetUninitializedObject(crateType);
+                        object unit=Activator.CreateInstance(unitType);
+                        unitType.GetField("Item",Any).SetValue(unit,item);
+                        units.SetValue(unit,i);items.SetValue(item,i);
+                    }
+                    var paid=new System.Collections.Generic.List<int>();
+                    Action<int> settle=id=>{paid.Add(id);if(id==402)throw new InvalidOperationException("test native presentation failure after accounting");};
+                    var uParam=System.Linq.Expressions.Expression.Parameter(unitType,"unit");
+                    var idParam=System.Linq.Expressions.Expression.Parameter(typeof(int),"id");
+                    var callback=System.Linq.Expressions.Expression.Lambda(typeof(Action<,>).MakeGenericType(unitType,typeof(int)),
+                        System.Linq.Expressions.Expression.Invoke(System.Linq.Expressions.Expression.Constant(settle),idParam),uParam,idParam).Compile();
+                    var batch=Guid.NewGuid();
+                    var cut=Activator.CreateInstance(cutType,Any,null,new object[]{units,false,(Func<bool>)(()=>true),callback},null);
+                    var payment=cutType.GetMethod("Bind",Any).Invoke(cut,new object[]{batch,items,new uint[]{401,402,403}});
+                    var paymentType=payment.GetType();
+                    paymentType.GetMethod("Observe",Any).Invoke(payment,new object[]{batch,(byte)1,17UL});
+                    paymentType.GetMethod("Finish",Any).Invoke(payment,null);
+                    paymentType.GetMethod("Finish",Any).Invoke(payment,null);
+                    if(!paid.SequenceEqual(new[]{401,402,403})||!(bool)compat.GetField("_vcLogFailure",Any).GetValue(null))
+                        throw new Exception("native failure lost other settled units, warning or replayed accounting");
+                });
+            });
+        if(!string.IsNullOrEmpty(mod)&&!string.IsNullOrEmpty(core)&&!string.IsNullOrEmpty(btb))
             test("Virtual Crew 0.4.3: released BetterTradeBook native commits use actual units only after successful settlement",()=>
             {
                 WithReleased(mod,core,(game,vendor,coreAsm,a,t,adapter,compat)=>

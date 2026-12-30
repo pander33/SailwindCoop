@@ -43,7 +43,14 @@ namespace SailwindCoop.Sync
                 ids[i]=(int)value;
             }
             return new VirtualCrewBookPayment(id,_current,()=>{
-                for(int i=0;i<_units.Length;i++)_settle(_units[i],ids[i]);
+                // Each unit belongs to the confirmed payment. A vendor exception can occur
+                // after recording its accounting (for example publishing an event); never
+                // replay that unit, but make an independent attempt for every remaining one.
+                for(int i=0;i<_units.Length;i++)
+                {
+                    int index=i;
+                    VirtualCrewCompat.VcSafe(()=>_settle(_units[index],ids[index]));
+                }
             });
         }
     }
