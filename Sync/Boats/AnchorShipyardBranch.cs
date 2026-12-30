@@ -24,12 +24,24 @@ namespace SailwindCoop.Sync
                 start = i;
             }
 
+            // Virtual Crew 0.4.3's existing flotilla transpiler filters the shipyard through
+            // HeldBy(Shipyard, Anchor) before Unity's truth test. Keep that pair intact: the
+            // co-op reset gate must work in either Harmony ordering, not replace the filter.
+            int yardOffset = 11;
+            if (start >= 13 && yard != null && reset != null &&
+                body[start - 13].opcode == OpCodes.Ldsfld && Equals(body[start - 13].operand, yard) &&
+                body[start - 12].opcode == OpCodes.Ldarg_0 &&
+                IsVirtualCrewYardFilter(body[start - 11], yard, reset) &&
+                body[start - 12].labels.Count == 0 && body[start - 12].blocks.Count == 0 &&
+                body[start - 11].labels.Count == 0 && body[start - 11].blocks.Count == 0)
+                yardOffset = 13;
+
             // Both the currentShipyard and rope-limit tests skip the adjacent log and reset.
             // Harmony may assign different labels to branches with the same destination;
             // require both labels on the exact continuation, not equal label tokens.
             if (yard == null || log == null || reset == null || allow == null ||
                 start < 11 || start + 4 >= body.Count || resetCalls != 1 ||
-                body[start - 11].opcode != OpCodes.Ldsfld || !Equals(body[start - 11].operand, yard) ||
+                body[start - yardOffset].opcode != OpCodes.Ldsfld || !Equals(body[start - yardOffset].operand, yard) ||
                 !IsBranch(body[start - 9], OpCodes.Brfalse, OpCodes.Brfalse_S) ||
                 body[start - 2].opcode != OpCodes.Ldc_R4 || !Equals(body[start - 2].operand, 0.01f) ||
                 !IsBranch(body[start - 1], OpCodes.Ble_Un, OpCodes.Ble_Un_S) ||
@@ -53,6 +65,17 @@ namespace SailwindCoop.Sync
                 new CodeInstruction(OpCodes.Brfalse, continuation)
             });
             return body;
+        }
+
+        private static bool IsVirtualCrewYardFilter(CodeInstruction instruction, FieldInfo yard, MethodInfo reset)
+        {
+            if (instruction.opcode != OpCodes.Call || !(instruction.operand is MethodInfo method) ||
+                !method.IsStatic || method.IsGenericMethod || method.ReturnType != yard.FieldType ||
+                method.Name != "HeldBy" || method.DeclaringType?.FullName != "SailwindVirtualCrew.LetShipsUnderOrdersLieAtAnchor" ||
+                method.DeclaringType.Assembly.GetName().Name != "SailwindVirtualCrew") return false;
+            var args = method.GetParameters();
+            return args.Length == 2 && args[0].ParameterType == yard.FieldType &&
+                args[1].ParameterType == reset.DeclaringType;
         }
 
         private static bool IsBranch(CodeInstruction instruction, OpCode longForm, OpCode shortForm)

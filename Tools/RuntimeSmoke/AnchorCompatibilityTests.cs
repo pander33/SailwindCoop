@@ -20,6 +20,67 @@ internal static partial class Program
             VerifyClonedAnchorSupport);
         Test("Native Anchor reset shape and exclusive caller match the shipped game snapshot",
             () => VerifyNativeAnchorSnapshot(args));
+        string crew = Environment.GetEnvironmentVariable("SAILWIND_VCREW043_PLUGIN");
+        if (!string.IsNullOrEmpty(crew))
+            Test("Virtual Crew 0.4.3: shipped transpiler and native anchor shipyard gate compose in either order",
+                () => VerifyVirtualCrewAnchorChain(crew));
+    }
+
+    private static void VerifyVirtualCrewAnchorChain(string crew)
+    {
+        WithRuntimeAssembly(plugin =>
+        {
+            var game = Assembly.LoadFrom(GameAssemblyPath());
+            var vendor = Assembly.LoadFrom(crew).GetType("SailwindVirtualCrew.LetShipsUnderOrdersLieAtAnchor", true);
+            const BindingFlags members = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            var anchor = game.GetType("Anchor", true);
+            var native = anchor.GetMethod("ExtraFixedUpdate", members);
+            var yard = game.GetType("GameState", true).GetField("currentShipyard", members);
+            var reset = anchor.GetMethod("ResetAnchor", members);
+            var patches = plugin.GetType("SailwindCoop.Sync.AnchorPatches", true);
+            var allow = patches.GetMethod("PreShipyardReset", members);
+            var gate = patches.GetMethod("GuardShipyardResetBranch", members);
+            var heldBy = vendor.GetMethod("HeldBy", members);
+            var transpiler = vendor.GetMethod("Transpiler", members);
+            List<C> Original() => HarmonyLib.PatchProcessor.GetOriginalInstructions(native).ToList();
+            List<C> Crew(IEnumerable<C> code) => ((IEnumerable<C>)transpiler.Invoke(null, new object[]{code})).ToList();
+            List<C> Coop(IEnumerable<C> code) => ((IEnumerable<C>)gate.Invoke(null, new object[]{code})).ToList();
+            var raw = Original();
+            int start = raw.FindIndex(i=>Equals(i.operand, AnchorShipyardBranch.ResetLog));
+            var log = (MethodInfo)raw[start+1].operand;
+            Assert(start>=11 && Equals(raw[start-11].operand, yard), "installed native anchor branch");
+            var withCrew = Crew(raw);
+            int index = withCrew.FindIndex(i=>Equals(i.operand, AnchorShipyardBranch.ResetLog));
+            Assert(withCrew.Count == raw.Count+2 && index == start+2 &&
+                Equals(withCrew[index-13].operand,yard) && withCrew[index-12].opcode==R.OpCodes.Ldarg_0 &&
+                withCrew[index-11].opcode==R.OpCodes.Call && Equals(withCrew[index-11].operand,heldBy),
+                "real vendor inserts exactly its current-shipyard filter pair");
+            void Verify(List<C> chain, List<C> input)
+            {
+                int guard=chain.FindIndex(i=>Equals(i.operand,allow));
+                int nativeLog=chain.FindIndex(i=>Equals(i.operand,AnchorShipyardBranch.ResetLog));
+                Assert(chain.Count==input.Count+3 && guard==nativeLog-2 && Equals(chain[guard+1].operand,chain[guard-2].operand) &&
+                    chain.Where((i,n)=>n<guard-1 || n>guard+1).SequenceEqual(input) &&
+                    chain.Count(i=>Equals(i.operand,heldBy))==1 && chain.Count(i=>Equals(i.operand,reset))==1,
+                    "only the new conditional guard changes the vendor-and-native chain");
+            }
+            var crewFirst = AnchorShipyardBranch.AddGate(withCrew,yard,log,reset,allow);
+            Verify(crewFirst,withCrew);
+            Verify(Coop(withCrew), withCrew); // shipped plugin's actual Harmony wrapper
+            // Prove the same result with Coop's transform scheduled before Virtual Crew.
+            var coopFirst = Crew(Coop(raw));
+            int coopGuard=coopFirst.FindIndex(i=>Equals(i.operand,allow));
+            int crewGuard=crewFirst.FindIndex(i=>Equals(i.operand,allow));
+            Assert(coopGuard==crewGuard && coopFirst.Select(i=>i.opcode).SequenceEqual(crewFirst.Select(i=>i.opcode)) &&
+                coopFirst.Where(i=>i.operand is MemberInfo).Select(i=>i.operand)
+                    .SequenceEqual(crewFirst.Where(i=>i.operand is MemberInfo).Select(i=>i.operand)),
+                "supplier and Coop transforms commute without dropping either qualified guard");
+            var unknown=withCrew.ToArray();
+            unknown[index-11]=new C(R.OpCodes.Call,allow);
+            try{ AnchorShipyardBranch.AddGate(unknown,yard,log,reset,allow); }
+            catch(InvalidOperationException){ return; }
+            throw new InvalidOperationException("unrecognized foreign yard filter accepted");
+        });
     }
 
     private static void VerifyAnchorShipyardPolicy()
