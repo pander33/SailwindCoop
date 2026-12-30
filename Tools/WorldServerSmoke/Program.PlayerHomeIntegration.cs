@@ -24,6 +24,41 @@ internal static partial class Program
             OpFlags = ModStateOpFlags.CheckExpectedRevision | ModStateOpFlags.Persistent,
             WritePolicy = ModWritePolicy.TransactionalCasOnly, Value = PlayerHomeDeed.Encode(id, buyer, price, adopt) } } } };
 
+    private static void PlayerHomeHandshakeCapability(string root)
+    {
+        const string world="player-home-legacy-capability-pin";
+        const uint previouslyCollidingBit=NativeContentAdmission.CatalogAware;
+        var old=MakeModRec(PlayerHomeDeed.Adapter,ModRequirementPolicy.ClientOptional, schema:PlayerHomeDeed.Schema);
+        old.Flags=ModScopeWire.ScopeAwareRegistration|Wire.RegistrationFlag|previouslyCollidingBit;
+        var caps=new[]{V5Cap(PlayerHomeDeed.Vendor,"1.0.0",(ulong)ModFeatures.PlayerHome)};
+        var pin=V5LegacyPins(old);
+        var cfg=new ServerConfig {WorldId=world,WorldName=world,Port=0,UseRealStarterWorld=false,ShareMods=false,DurableCommandWorld=true,DurableNativeConsumptionV1=false};
+        var t=new ModApiSmokeTransport();
+        using(var host=V5Host(root,t,null,cfg))
+        {
+            host.Database.Sidecars[ServerModCompatCoordinator.SidecarPinnedCaps]=pin;
+            host.DrainAndSave();
+        }
+        t=new ModApiSmokeTransport();
+        using(var host=V5Host(root,t,null,cfg))
+        {
+            Assert(host.ModCompat.GetPinnedModApisSnapshot().Single().Flags==old.Flags,
+                "A historical registration pin is preserved physically, without inventing a native catalog.");
+            var legacy=IdentityCrypto.GenerateIdentity();
+            Assert(AuthenticateModClient(host,t,10,legacy,"Old deed adapter",new[]{old},out bool denied,caps,gameVersion:"1.0.7",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1,nativeDomains:NativeDomainContract.Meals)==0 &&
+                denied&&t.Disconnects.Any(d=>d.Detail.Contains("stores Player Home deeds")),"The colliding legacy bit alone proves no deed authority.");
+            var modern=old.Clone();modern.Flags=(modern.Flags&~previouslyCollidingBit)|PlayerHomeDeed.Flag;
+            Assert((modern.Flags&NativeContentAdmission.OwnedFlags)==0,"A modern deed offer claims no native catalog.");
+            var buyer=IdentityCrypto.GenerateIdentity();
+            Assert(AuthenticateModClient(host,t,11,buyer,"New deed adapter",new[]{modern},out bool failed,caps,gameVersion:"1.0.7",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1,nativeDomains:NativeDomainContract.Meals)!=0 && !failed,"Current adapter joins with the old pin.");
+            var grant=V5Ack(t,11).EffectiveModApis.Single(x=>x.ModId==PlayerHomeDeed.Mod);
+            Assert((grant.NegotiatedFlags&PlayerHomeDeed.Flag)!=0&&(grant.NegotiatedFlags&Wire.NegotiatedFlag)!=0&&
+                (grant.NegotiatedFlags&previouslyCollidingBit)==0,"Deeds negotiated with their disjoint bit, not a catalog.");
+            Assert(host.Database.Sidecars[ServerModCompatCoordinator.SidecarPinnedCaps].SequenceEqual(pin),
+                "No migration or rewrite of the existing SMC3 pin is needed.");
+        }
+    }
+
     private static void PlayerHomeLegacyProof()
     {
         var db = new WorldDatabase(); Guid a = Guid.NewGuid(); const string id = "room";

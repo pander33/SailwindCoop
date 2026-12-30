@@ -96,6 +96,19 @@ internal static class Program
             Clear(); var rows=new[] {Item("Compass",flip?831:830,changedType), Item("Sextant",flip?830:831)};
             return Map(mod,reverse?rows.Reverse().ToArray():rows);
         }
+        Check("Player Home deed capability survives the real handshake builder without reporting a native catalog",()=>{
+            Clear();
+            var spec=ModApiRuntime.Owner.Spec;
+            uint prior=spec.Flags;
+            try {
+                spec.Flags=PlayerHomeDeed.Flag;
+                var row=ModApiRuntime.BuildHandshakeRecords().Single();
+                return (row.Flags&PlayerHomeDeed.Flag)!=0 &&
+                    (row.Flags&ModWorldOperationWire.RegistrationFlag)!=0 &&
+                    (row.Flags&NativeContentAdmission.OwnedFlags)==0 && row.PrefabFingerprint==0 &&
+                    NativeContentAdmission.OfferCatalog(Array.Empty<ModCapabilityEntry>(),new[]{row},NativeContentAdmission.SdkOffer).Length==0;
+            } finally { spec.Flags=prior; }
+        });
         Check("ID swap changes fingerprint",()=>Catalog(false,false,false)!=Catalog(true,false,false));
         Check("component type is part of catalog",()=>Catalog(false,false,false)!=Catalog(false,false,true));
         Check("order does not change catalog",()=>Catalog(false,false,false)!=0 && Catalog(false,false,false)==Catalog(false,true,false));

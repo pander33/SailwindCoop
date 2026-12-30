@@ -62,6 +62,8 @@ namespace SailwindCoop.Net
         public bool SynchronizesItself { get; set; }
     }
     internal class NegotiatedModApiEntry { public uint ModId, SchemaVersion, NegotiatedFlags, Requirement; }
+    internal class CrewRosterStateMsg { public Guid LocalPlayerId = Guid.Empty, CrewId = Guid.Empty; public CrewFixtureMember[] Members = Array.Empty<CrewFixtureMember>(); }
+    internal class CrewFixtureMember { public Guid PlayerId = Guid.Empty; }
 }
 
 namespace SailwindCoop.ModApi

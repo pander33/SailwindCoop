@@ -12,7 +12,8 @@ namespace SailwindCoop.Net
     {
         internal const string Vendor = "com.yourname.playerhome", Adapter = "com.yourname.playerhome.deeds";
         internal const ushort Schema = 1, Key = 1;
-        internal const uint Flag = 0x10000;
+        // A runtime capability, not a persisted deed schema/feature. 0x10000 belongs to the native catalog.
+        internal const uint Flag = 0x20000u;
         internal static readonly uint Mod = ModIdHasher.ComputeModId(Adapter);
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
 
