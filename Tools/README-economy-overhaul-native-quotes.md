@@ -112,3 +112,22 @@ reject it; current readers reject mixed build/mod/provider provenance. This rema
 **sampled** server-owned price grid, not a simulator, and does not qualify 1.3.3 Council
 prices, cart placement, or cross-profile physical loans. Synthetic packer/restart tests do
 not mean an actual play session or a payable runtime price was observed.
+
+## EO 1.3.3: diagnostic quote evidence, not a catalog
+
+On exact retail 1.0.7 with the released EO 1.3.3, the same optional reference
+directory enables a different observer. A postfix inspects an already returned
+local warehouse preview; it does not call Quote, Execute, or any EO initializer.
+It only records eligible Buy/Sell previews (1–20 units, regular currencies,
+no cart and no remote office) during offline solo play. Each new bounded
+`eo133-PORT-GOOD-ACTION-COUNT.json` contains the FX day/smooth values, start stock,
+Council step and bonus, and each unit's sampled stock, raw price, fee and totals.
+Only buys can be marked independently matched; condition, pledged principal and
+original purchase terms must not be inferred from a seller's displayed payout.
+Up to 256 different samples are collected per run. Existing files are never replaced.
+
+The format is **Eo133CouncilQuoteAuditV1**. It cannot be packed or deployed as
+an EO 1.2.4 grid. The observer never grants a multiplayer capability or writes
+a player/world save. No live evidence is bundled. For the offline arithmetic
+and contract test using the official binaries, see
+[EconomyOverhaulPriceWitness](EconomyOverhaulPriceWitness/README.md).

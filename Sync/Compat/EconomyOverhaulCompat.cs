@@ -177,6 +177,7 @@ namespace SailwindCoop.Sync
             _tradeQuote = AccessTools.Method(T("BulkTrade"), "Quote");
             _tradeUnits = Field("TradeBatch", "Units");
             _tradeCargo = Field("TradeUnit", "Cargo");
+            InstallCouncilPriceObservation(harmony);
 
             // The trade book's own goods.
             bool tradeHookReady = Patch(harmony, "BulkTrade", "Execute", prefix: nameof(TradeBegin), finalizer: nameof(TradeEnd));
