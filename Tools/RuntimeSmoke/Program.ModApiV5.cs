@@ -18,6 +18,7 @@ internal static partial class Program
         Test("World Content admission: no catalog omits only marked packages from 105 and synthesized host requirements", VerifyNoCatalogContentOffer);
         Test("World Content admission: persisted no-catalog Embedded operator requirements must not be waived", VerifyNoCatalogStoredRequirements);
         Test("Mod API v5: a built-in adapter yields to a self-synchronizing or inactive mod", VerifyModApiV5AdapterYield);
+        Test("Player Home: failed native Harmony installation revokes an existing deed registration", VerifyPlayerHomePatchAdmission);
         Test("Mod API v5: one player is responsible for world, place, vessel and item state", VerifyModApiV5Scopes);
         Test("Mod API v5: a state binding saves, catches up and gives way to the server", VerifyModApiV5Binding);
         Test("Mod API: vessel state survives index changes without crossing identities", VerifyVesselMirrorIdentity);
@@ -302,6 +303,42 @@ internal static partial class Program
                 "explicit override config is untouched");
         }
         finally { Directory.Delete(root,true); }
+    });
+
+    private static void VerifyPlayerHomePatchAdmission() => WithRuntimeAssembly(asm =>
+    {
+        Type adapter=asm.GetType("SailwindCoop.Sync.PlayerHomeCompat",true);
+        Type deed=asm.GetType("SailwindCoop.Net.PlayerHomeDeed",true);
+        Type runtime=asm.GetType("SailwindCoop.ModApi.ModApiRuntime",true);
+        var flag=(uint)deed.GetField("Flag",V5Static).GetRawConstantValue();
+        var guid=(string)deed.GetField("Adapter",V5Static).GetRawConstantValue();
+        bool Advertised()
+        {
+            foreach(object row in (Array)runtime.GetMethod("BuildHandshakeRecords",V5Static).Invoke(null,null))
+                if((string)row.GetType().GetField("ModGuid").GetValue(row)==guid)
+                    return ((uint)row.GetType().GetField("Flags").GetValue(row)&flag)!=0;
+            return false;
+        }
+        // The real startup registers the adapter after static reflection resolves, before Harmony
+        // has patched its native guards. Re-create that exact live registration, then trigger
+        // the actual ApplyPatches catch using a Harmony instance with no resolved patch target.
+        var plugin=asm.GetType("SailwindCoop.Plugin",true);
+        var logType=asm.GetType("SailwindCoop.Runtime.CoopLog",true);
+        plugin.GetProperty("Logger",V5Static).SetValue(null,Activator.CreateInstance(logType,new object[]{null,false}));
+        var enabled=adapter.GetField("_syncEnabled",V5Static);
+        enabled.SetValue(null,true);
+        adapter.GetMethod("RegisterDeeds",V5Static).Invoke(null,null);
+        Assert(adapter.GetField("_deeds",V5Static).GetValue(null)!=null,"actual SDK handle exists");
+        Assert(!Advertised(),"reflection and registration without installed guards are not proof");
+        var patchesReady=adapter.GetField("_patchesReady",V5Static);
+        patchesReady.SetValue(null,true); // Simulate an already successful installation before its next attempt.
+        Assert(Advertised(),"a fully installed adapter retains its actual handshake capability");
+
+        var install=adapter.GetMethod("ApplyPatches",V5Static);
+        var harmony=Activator.CreateInstance(install.GetParameters()[0].ParameterType,new object[]{"smoke.playerhome"});
+        install.Invoke(null,new[]{harmony});
+        Assert(!(bool)enabled.GetValue(null)&&!(bool)patchesReady.GetValue(null),"real catch disabled the broken native adapter");
+        Assert(!Advertised(),"BuildHandshakeRecords cannot advertise an adapter whose purchase and storage hooks did not install");
     });
 
     private static void VerifyModApiV5AdapterYield() => WithRuntimeAssembly(asm =>

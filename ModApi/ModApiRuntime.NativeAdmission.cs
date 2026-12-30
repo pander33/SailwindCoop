@@ -177,6 +177,9 @@ namespace SailwindCoop.ModApi
                             (h.Spec.SynchronizesItself ? ModScopeWire.SelfSyncedRegistration : 0u) |
                             (ContentMods.ContainsKey(h.ModId) ? ModConsumable.WorldContentRegistrationFlag : 0u),
                     };
+                    // A stale registration from a partially patched or failed adapter must not pass the world preflight.
+                    if (h.ModGuid == PlayerHomeDeed.Adapter && !PlayerHomeCompat.DeedsReady)
+                        arr[i].Flags &= ~PlayerHomeDeed.Flag;
                     ProveNativeContent(arr[i], requireDirectory);
                 }
                 if (kemy) arr[arr.Length - 1] = KemyNavigationWire.ProvenRegistration();

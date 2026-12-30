@@ -31,6 +31,7 @@ namespace SailwindCoop.Runtime
 namespace SailwindCoop.Sync
 {
     internal static class KemyNavigationCompat { internal static bool Ready() => false; }
+    internal static class PlayerHomeCompat { internal static bool DeedsReady => false; }
 }
 
 namespace SailwindCoop.Net

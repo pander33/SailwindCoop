@@ -22,8 +22,10 @@ namespace SailwindCoop.Sync
 
 
         public static bool IsInstalled { get; private set; }
-        public static bool SyncEnabled { get => _syncEnabled && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _syncEnabled = value; }
-        private static bool _syncEnabled;
+        public static bool SyncEnabled => DeedsReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid);
+        private static bool _syncEnabled, _patchesReady;
+        // Static reflection by itself is not proof that the native debit/save hooks are installed.
+        internal static bool DeedsReady => _syncEnabled && _patchesReady && _deeds != null;
 
         private static Type _pluginType;
         private static FieldInfo _fInstance;
@@ -51,6 +53,7 @@ namespace SailwindCoop.Sync
         public static void Init()
         {
             IsInstalled = false;
+            _patchesReady = false;
             _syncEnabled = false;
             _pluginType = null;
             _fInstance = _fHomes = _fSave = _fWorldReady = _fOwnedIds = null;
@@ -119,10 +122,7 @@ namespace SailwindCoop.Sync
                     _mDisableTavernBusiness != null && _mRestoreItemsFor != null && _mCaptureItemsFor != null &&
                     _mModSaveLoad != null && _mModSaveSave != null && _mOnGameSave != null &&
                     _price?.FieldType == typeof(int) && _tavern?.FieldType == typeof(Tavern);
-                if (_syncEnabled) RegisterDeeds();
-                if (_syncEnabled)
-                    Plugin.Logger.LogInfo("[PlayerHomeCompat] PlayerHome detected; ownership sync enabled.");
-                else
+                if (!_syncEnabled)
                     Plugin.Logger.LogWarning("[PlayerHomeCompat] PlayerHome detected, but required members did not resolve.");
             }
             catch (Exception e)
@@ -134,6 +134,7 @@ namespace SailwindCoop.Sync
 
         public static void ApplyPatches(Harmony harmony)
         {
+            _patchesReady = false;
             if (!_syncEnabled) return;
             try
             {
@@ -159,10 +160,14 @@ namespace SailwindCoop.Sync
                 if (_mModSaveSave != null)
                     harmony.Patch(_mModSaveSave,
                         prefix: new HarmonyMethod(typeof(PlayerHomeCompat), nameof(PreModSaveSave)));
+                RegisterDeeds();
+                _patchesReady = true;
+                Plugin.Logger.LogInfo("[PlayerHomeCompat] PlayerHome detected; ownership sync enabled.");
             }
             catch (Exception e)
             {
                 _syncEnabled = false;
+                _patchesReady = false;
                 Plugin.Logger.LogWarning("[PlayerHomeCompat] Patching threw: " + e.Message);
             }
         }
@@ -170,7 +175,7 @@ namespace SailwindCoop.Sync
         internal static PlayerHomeSoloPin CaptureSolo(string primary, int slot, SaveContainer source)
         {
             object save = null;
-            if (_syncEnabled && _pluginType != null && _fWorldReady != null &&
+            if (DeedsReady && _pluginType != null && _fWorldReady != null &&
                 _mModSaveLoad?.Module.ModuleVersionId == new System.Guid("1fd023b6-d1da-4670-b634-7a64f69e7f91") &&
                 BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var installed) && installed?.Metadata?.Version?.ToString() == "1.0.0" &&
                 _fInstance.GetValue(null) is object plugin && _fWorldReady.GetValue(plugin) is bool ready && ready)
