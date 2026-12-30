@@ -121,6 +121,9 @@ Finish with **Save and stop...**: it saves the world, disconnects everyone, and 
 to the original solo slot while keeping an exact copy of the replaced slot plus up to four earlier backups.
 Friends, their boats, their crews and their items carry over automatically the next time you host that slot.
 If a previous hosted run was not written back, the game asks before loading that save again.
+Choose **Continue hosted game** to recover the hosted world. Review access and guest settings before
+you start it. The defaults are **LAN + Steam friends** and **Host's crew**. Enter a passcode again
+if you want one. Returning players keep their progress and crew when you change the guest start mode.
 
 ## How The Shared World Works
 

@@ -7,7 +7,7 @@ internal static partial class Program
 {
     private static void RunHostThisGamePendingTests(string root)
     {
-        Test("HostThisGame T08: closed staged and delivered imports stop the original selection before saving even after native bytes change", () =>
+        Test("HostThisGame T08: intact legacy imports remain untouched and do not block a fresh host attempt", () =>
             WithVanillaSaveTypes((plugin, save) =>
             {
                 var scan = plugin.GetType("SailwindCoop.Runtime.HostPreviewSoloImport", true)
@@ -24,7 +24,7 @@ internal static partial class Program
                 using (new FileStream(f.Primary, FileMode.Open, FileAccess.Read, FileShare.None))
                 {
                     var before = M5SoloSnapshot(cut.Stage);
-                    M5SoloRefuses(Original, "unfinished Solo import");
+                    Original();
                     Assert(!Directory.Exists(cut.Destination) && M5SoloSameFiles(cut.Stage, before),
                         "Checking a staged import must not deliver, change or remove it.");
                     Check(4, M5SoloFixture.ProfileSlot, Path.Combine(Path.GetDirectoryName(f.Primary), "slot4.save"), f.Key, f.Owner);
@@ -34,9 +34,18 @@ internal static partial class Program
                     using (var pending = f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, cut.SourcePathPin))
                         Assert(f.Deliver(pending) == "Delivered", "Seed a real delivered, still fenced import.");
                     var delivered = M5SoloSnapshot(cut.Destination);
-                    M5SoloRefuses(Original, "unfinished Solo import");
+                    Original();
                     Assert(M5SoloSameFiles(cut.Destination, delivered) && M5SoloSameFiles(cut.Stage, before),
                         "Checking a delivered import must neither activate it nor change the stage.");
+                    string record = Path.Combine(cut.Destination, ".world-pack-solo-import");
+                    byte[] proof = File.ReadAllBytes(record);
+                    File.WriteAllBytes(record, proof.Take(proof.Length - 1).ToArray());
+                    try { M5SoloRefuses(Original, "damaged destination"); }
+                    finally { File.WriteAllBytes(record, proof); }
+                    string activeRecord = Path.Combine(cut.Destination, ".world-pack-activated");
+                    File.Copy(record, activeRecord);
+                    try { M5SoloRefuses(Original, "inconsistent activation"); }
+                    finally { File.Delete(activeRecord); }
                     using (var pending = f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, cut.SourcePathPin))
                         Assert(M5SoloActivate(f, pending) == "Activated", "Seed a real completed import.");
                     var active = M5SoloSnapshot(cut.Destination);

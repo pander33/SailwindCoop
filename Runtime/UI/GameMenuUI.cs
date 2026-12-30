@@ -1789,8 +1789,8 @@ namespace SailwindCoop.Runtime
             CheckAdminScope();
 #if EMBEDDED_HOST
             RefreshRelayJoinPreview();
-            if (_editingHost != null && !ReferenceEquals(_editingHost, _window.ViewHostThisGameConfirmation)) EndHostField();
-            if (!ReferenceEquals(_lanOptions, _window.ViewHostThisGameConfirmation)) _lanOptions = null;
+            if (_editingHost != null && !ReferenceEquals(_editingHost, CurrentHostOptions)) EndHostField();
+            if (!ReferenceEquals(_lanOptions, CurrentHostOptions)) _lanOptions = null;
 #endif
             // The list of games is wanted wherever it is offered: on the title page, and in a world
             // without a session (a guest whose session ended stays in the host's copy and may join again).

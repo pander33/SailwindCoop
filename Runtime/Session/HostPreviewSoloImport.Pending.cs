@@ -78,35 +78,27 @@ namespace SailwindCoop.Runtime
                     world != SoloActiveProof.DeriveReceiptWorldId(slot, owner, f[10].ToLowerInvariant(), f))
                     throw new InvalidDataException("The unfinished Solo import for this slot and profile has a damaged record. Hosting was not started.");
 
-                // A verified, previously attempted T08 copy is distinct from manual From Solo.
-                // Leave it fenced exactly as found, even if its activation never finished.
-                // A new nonce can never select, resume or overwrite these files. Earlier T08
-                // receipts are indistinguishable from manual copies unless the exact slot's
-                // own marker already records their world ID.
+                // Every Host this game run uses a fresh nonce. It never resumes or
+                // overwrites a previous attempt, including the retired manual import.
+                StoppedWorldPackCopy.RequireKnownFence(stage, CheckpointWriter.WorldPackStageMarker);
+                using var stageCatalog = SoloContentCatalogPin.Hold(stage, SoloContentCatalogPin.ReceiptDigest(f), fresh: false);
                 if (f[0] == "SWSO4" || createdWorlds?.Contains(world) == true)
-                {
-                    StoppedWorldPackCopy.RequireKnownFence(stage, CheckpointWriter.WorldPackStageMarker);
-                    using var catalog = SoloContentCatalogPin.Hold(stage, SoloContentCatalogPin.ReceiptDigest(f), fresh: false);
                     continue;
-                }
 
-                // Stage is retained after completion. The exact proof was renamed only on
-                // activation at the destination. A later ordinary transfer/retirement of that
-                // world does not make its original, already-finished import unfinished again.
+                // Old copies may have stopped before delivery or activation. A delivered
+                // copy must still have exactly one matching proof and its offline fence.
                 EmbeddedOwnedWorld.RequireUnlinkedDirectory(destination, allowMissing: true);
-                if (Directory.Exists(destination) &&
-                    !StoppedWorldPackProof.MarkerExists(destination, StoppedWorldPackProof.SoloImportReceipt) &&
-                    !StoppedWorldPackProof.MarkerExists(destination, StoppedWorldPackProof.ActivationPendingMarker))
-                {
-                    byte[] activated = ReadPendingRecord(destination, StoppedWorldPackProof.ActivatedMarker, out bool tooLong);
-                    if (!tooLong && activated != null && receipt.SequenceEqual(activated))
-                    {
-                        StoppedWorldPackCopy.RequireKnownFence(destination, CheckpointWriter.WorldPackStageMarker);
-                        using var catalog = SoloContentCatalogPin.Hold(destination, SoloContentCatalogPin.ReceiptDigest(f), fresh: false);
-                        continue;
-                    }
-                }
-                throw new InvalidOperationException("Finish the unfinished Solo import for this slot and profile before hosting.");
+                if (!Directory.Exists(destination)) continue;
+                bool delivered = StoppedWorldPackProof.MarkerExists(destination, StoppedWorldPackProof.SoloImportReceipt);
+                bool active = StoppedWorldPackProof.MarkerExists(destination, StoppedWorldPackProof.ActivatedMarker);
+                if (delivered == active || StoppedWorldPackProof.MarkerExists(destination, StoppedWorldPackProof.ActivationPendingMarker))
+                    throw new InvalidDataException("A previous Solo import has inconsistent activation records. Hosting was not started.");
+                string proof = delivered ? StoppedWorldPackProof.SoloImportReceipt : StoppedWorldPackProof.ActivatedMarker;
+                byte[] copy = ReadPendingRecord(destination, proof, out bool tooLong);
+                if (tooLong || copy == null || !receipt.SequenceEqual(copy))
+                    throw new InvalidDataException("A previous Solo import has a damaged destination record. Hosting was not started.");
+                StoppedWorldPackCopy.RequireKnownFence(destination, CheckpointWriter.WorldPackStageMarker);
+                using var catalog = SoloContentCatalogPin.Hold(destination, SoloContentCatalogPin.ReceiptDigest(f), fresh: false);
             }
         }
 

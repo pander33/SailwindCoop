@@ -108,7 +108,7 @@ internal static partial class Program
             asked = Open();
             Assert(Of<bool>(asked, "CanContinue") && !Of<bool>(asked, "NeverPlayed") && !Of<bool>(asked, "Diverged") &&
                 Of<Guid>(asked, "World") == cut.World && Of<int>(asked, "HostedDay") == 9 && Of<int>(asked, "SoloDay") == 0, "a played world");
-            Assert(TextOf(asked, null) == "Your last hosted game was not written back to this save.\nContinuing opens it to LAN and Steam friends." &&
+            Assert(TextOf(asked, null) == "Your last hosted game was not written back to this save.\nReview session settings next. Set your passcode again if needed." &&
                 TextOf(asked, "PlayOld") == "Everyone's progress from that hosted game will be left out." &&
                 TextOf(asked, "Continue") == "The solo progress will be replaced when you save and stop. A backup is kept.", "exact texts");
 
@@ -119,7 +119,7 @@ internal static partial class Program
             using (var file = File.Create(f.Primary)) new BinaryFormatter().Serialize(file, solo);
             asked = Open();
             Assert(Of<bool>(asked, "Diverged") && Of<bool>(asked, "CanContinue") && Of<int>(asked, "SoloDay") == 14 && TextOf(asked, null) ==
-                "Your last hosted game was not written back to this save.\nThis save was also played alone since then: day 14 here, day 9 in the hosted game.\nContinuing opens it to LAN and Steam friends.",
+                "Your last hosted game was not written back to this save.\nThis save was also played alone since then: day 14 here, day 9 in the hosted game.\nReview session settings next. Set your passcode again if needed.",
                 "diverged text: " + TextOf(asked, null));
 
             // Exercise the real Continue read after the hosting recorder has made two cuts.
@@ -234,15 +234,25 @@ internal static partial class Program
             Assert(Open() == null, "a damaged link loads as usual");
         }));
 
-        Case("Host and Continue open to LAN and Steam friends", () => WithRuntimeAssembly(asm =>
+        Case("Host and Continue share editable session defaults and reject invalid limits", () => WithRuntimeAssembly(asm =>
         {
             var type = asm.GetType("SailwindCoop.Runtime.HostThisGameOptions", true);
             object options = Activator.CreateInstance(type, true);
             type.GetField("Port", AnyMember).SetValue(options, 7777);
-            object lan = type.GetProperty("Lan", AnyMember).GetValue(options);
+            object[] args = { null };
+            bool Valid() => (bool)type.GetMethod("TryOptions", AnyMember).Invoke(options, args);
+            Assert(Valid(), "default options");
+            object lan = args[0];
             object Lan(string name) => lan.GetType().GetField(name, AnyMember).GetValue(lan);
             Assert(type.GetField("Audience", AnyMember).GetValue(options).ToString() == "DirectAndSteamFriends" &&
                 (int)Lan("ListenPort") == 7777 && (bool)Lan("AdvertiseLan") && (int)Lan("PlayerLimit") == 250, "access");
+            type.GetProperty("LimitText", AnyMember).SetValue(options, "1");
+            Assert(!Valid(), "invalid player limit cannot silently fall back to the default");
+            type.GetProperty("LimitText", AnyMember).SetValue(options, "5");
+            type.GetProperty("PortText", AnyMember).SetValue(options, "23456");
+            Assert(Valid(), "edited options");
+            lan = args[0];
+            Assert((int)Lan("ListenPort") == 23456 && (int)Lan("PlayerLimit") == 5, "edited access");
         }));
 
         Case("the owner's journal survives, refuses damage and is written only when it changed", () => WithVanillaSaveTypes((asm, save) =>
@@ -430,8 +440,15 @@ internal static partial class Program
                 Assert(page.Any(m => UiText(m, label)), "missing " + label);
             var access = coop.NestedTypes.Where(t => t.Name.Contains("DisplayClass")).SelectMany(t => t.Methods)
                 .Where(m => m.Name.Contains("TryContinueHostedSlot") && m.HasBody).ToArray();
-            Assert(access.Any(m => UiCalls(m, "TryStartContinue") && UiCalls(m, "get_Lan") && UiField(m, "Audience", Code.Ldfld)),
-                "a continued game takes the access of an ordinary Host");
+            Assert(UiCalls(UiMethod(menu, "HostedSlotPage"), "HostThisGameConfirmation") &&
+                page.Any(m => UiCalls(m, "ReviewHostedSlotOptions")) && !page.Any(m => UiCalls(m, "ContinueHostedSlot")) &&
+                UiCalls(UiMethod(menu, "ContinueHostedSlot"), "ClearRestoreOptions") &&
+                UiCalls(UiMethod(menu, "CloseHostedSlotPrompt"), "ClearRestoreOptions"),
+                "Continue must review settings before starting and clear the session passcode on exit");
+            Assert(UiCalls(UiMethod(coop, "TryContinueHostedSlot"), "TryOptions") &&
+                access.Any(m => UiCalls(m, "TryStartContinue") && UiField(m, "Audience", Code.Ldfld) &&
+                    UiField(m, "Passcode", Code.Ldfld) && UiField(m, "GuestsStartInHostCrew", Code.Ldfld)),
+                "a continued game uses the approved session access and guest mode");
             var guard = UiMethod(coop, "OpenHostedSlotRestore");
             Assert(UiCalls(guard, "get_HostThisGameTransitionVisible") && UiField(guard, "_loadingDedicatedStagedWorld", Code.Ldfld),
                 "the co-op's own loads never ask");
