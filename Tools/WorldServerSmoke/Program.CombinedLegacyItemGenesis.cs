@@ -49,8 +49,10 @@ internal static partial class Program
         PlayerHomeDeeds.SeedVerifiedSolo(db,key.PlayerId,seeds);
         db.Items[19009]=new ItemRecord{ItemId=19009,ItemRevision=1,PrefabIndex=95,IsSold=true,Health=1,
             Placement=ItemPlacementKind.WorldShore,ExtraValues=new float[]{2,0,0,0,0}};
-        db.NextItemId=19010;
-        SwapLureWal.SeedNativeHostedSlots(db,true);
+        db.Items[19010]=new ItemRecord{ItemId=19010,ItemRevision=1,PrefabIndex=95,IsSold=true,Health=1,
+            Placement=ItemPlacementKind.WorldShore,ExtraValues=new float[5]};
+        db.NextItemId=19011;
+        SwapLureWal.SeedNativeHostedSlots(db,true,new[]{19010u});
         var features=DedicatedWorldProfile.RequiredFeatures|PlayerHomeDeeds.Features|DurableWorldFeatures.SwapLureV1;
         if(soup) features|=DurableWorldFeatures.VittlesScopedItemsV1;
         Assert(db.RequiredDurableFeatures==features && PlayerHomeDeeds.ValidSoloGenesis(db,key.PlayerId) &&
@@ -65,7 +67,9 @@ internal static partial class Program
         RejectHidden(DurableWorldFeatures.SwapLureV1);
         if(soup) RejectHidden(DurableWorldFeatures.VittlesScopedItemsV1);
         var corrupt=db.CloneSnapshot();
-        corrupt.Sidecars[corrupt.Sidecars.Keys.Single(SwapLureWal.IsReserved)]=new byte[]{0};
+        string tagged=corrupt.Sidecars.Keys.Single(k=>SwapLureWal.IsReserved(k)&&
+            SwapLureWire.TryRead(corrupt.Sidecars[k],out SwapLureWire.Projection p)&&p.Rod==19009);
+        corrupt.Sidecars[tagged]=new byte[]{0};
         Assert(!PlayerHomeDeeds.ValidSoloGenesis(corrupt,key.PlayerId),"other valid optional state cannot make a damaged slot acceptable");
 
         string stage=Path.Combine(root,CheckpointWriter.WorldPackStagePrefix+db.WorldId);
@@ -76,8 +80,9 @@ internal static partial class Program
         Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(stage,out var read,out var receipts,out var current) &&
             current.Generation==written.Generation && receipts.Count==0 && read.RequiredDurableFeatures==features &&
             PlayerHomeDeeds.ValidSoloGenesis(read,key.PlayerId) && PlayerHomeDeeds.MatchesSoloTitles(read,key.PlayerId,seeds) &&
-            SwapLureWire.TryRead(read.Sidecars[read.Sidecars.Keys.Single(SwapLureWal.IsReserved)],out SwapLureWire.Projection slot) &&
-            slot.Rod==19009 && slot.LurePrefab==804 && slot.Amount==12 && slot.Health==0,
+            SwapLureWire.TryRead(read.Sidecars[tagged],out SwapLureWire.Projection slot) &&
+            slot.Rod==19009 && slot.LurePrefab==804 && slot.Amount==12 && slot.Health==0&&
+            SwapLureWal.HasLiveDormantStockSlots(read),
             "stopped physical checkpoint reopened with same two deeds, native lure and no invented receipts");
         DedicatedWorldProfile.RequirePlayableCheckpoint(read,current);
         if(soup)

@@ -195,6 +195,12 @@ namespace SailwindCoop.WorldServer
                 detail = "This world contains server-authoritative Better Fishing lures. Update Sailwind Co-op and install Better Fishing to join.";
                 return false;
             }
+            if (SwapLureWal.HasLiveDormantStockSlots(_db) && HasBetterFishing(capabilities) && !validatedList.Exists(CompatibleLureAdapter))
+            {
+                reason = RejectReason.ModVersionMismatch;
+                detail = "This world has verified native hooks. Update the co-op adapter before joining with Better Fishing, or join without Better Fishing.";
+                return false;
+            }
             // This policy is based on canonical saved items, not the joining player's optional inventory.
             bool worldKemy = ConfigNames(cfg, KemyNavigationWire.Guid), worldFlares = ServerRequiresBoxedFlares(cfg);
             if (_db != null)
