@@ -111,7 +111,7 @@ namespace SailwindCoop.WorldServer
                 using var s=new MemoryStream(payload,false);
                 using var r=new BinaryReader(s);
                 int mask=r.ReadInt32();
-                const int transportOnlyBits=(1<<0)|(1<<7)|(1<<11);
+                const int transportOnlyBits=(1<<0)|(1<<7)|(1<<11)|(1<<20);
                 if(mask==0||(mask&~(nativeProjection?Mask:Mask|transportOnlyBits))!=0)throw Bad();
                 if((mask&1)!=0)
                 {
@@ -163,6 +163,7 @@ namespace SailwindCoop.WorldServer
                     }
                     result.Add(f.Bit,value);
                 }
+                if((mask&(1<<20))!=0)result.Add(20,""); // SaltMeat._drying: membership only, never native modData
                 if(s.Position!=s.Length)throw Bad();
                 return result;
             }

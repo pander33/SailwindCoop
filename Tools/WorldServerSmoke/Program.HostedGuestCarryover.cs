@@ -17,6 +17,7 @@ internal static partial class Program
         Test("HostThisGame T11: unqualified Vittles recipe worlds cannot cross a native guest carryover cut", TestCarryoverVittlesFence);
         Test("Vittles native recipes carry guest IDs and VIT1 while the current solo owner wins",TestVittlesNativeCarryover);
         Test("Vittles native recipes refuse a full guest state cut rather than lose the carried recipe",TestVittlesCarryoverCapacity);
+        Test("Vittles native recipes: drying meat stays with the guest across cold rehost and cannot be written to the owner slot",()=>TestVittlesDryingGuest(root));
         Test("Vittles native recipes: unsupported packed guests survive cold rehost, never leak into native owner projection",()=>TestVittlesTransportOnlyGuests(root));
         Test("HostThisGame T11: rules 1-3 players, money and crews", TestCarryoverPlayersAndCrews);
         Test("HostThisGame T11: rules 4-6 boats, numbers, moorings and place", TestCarryoverVessels);
@@ -299,6 +300,61 @@ internal static partial class Program
         Assert(result["StirFry.vittles"].Contains(kept.ItemId+"=rice:4.5")&&result["StirFry.vittles"].Contains(guest.ItemId+"=fish:1.75"),"guest overwrote owner or old owner resurrected");
     }
 
+    private static WorldDatabase ColdVittles(string root,WorldDatabase state,string name)
+    {
+        string path=Path.Combine(root,name);
+        using(var cp=new CheckpointWriter(path))
+        {
+            cp.AcquireWorldLock();cp.CreateFreshDurableCommandLayout(state.RequiredDurableFeatures);
+            cp.WriteCheckpoint(state,Array.Empty<OperationReceiptRecord>());
+        }
+        Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(path,out var cold,out _,out _),"cold physical cut");
+        Assert((cold.RequiredDurableFeatures&DurableWorldFeatures.VittlesScopedItemsV1)!=0,"physical VIT1 retained");
+        return cold;
+    }
+
+    private static void TestVittlesDryingGuest(string root)
+    {
+        const uint guestId=4;
+        var c=CreateCarryWorld();
+        var db=c.Old;
+        // Sailwind 1.0.7 loose pork (39), personally owned by a guest on the host's deck.
+        db.Items[guestId].PrefabIndex=39;
+        db.Items[guestId].Amount=0;
+        db.Items[1].PrefabIndex=156;db.Items[1].Health=3;
+        var ids=VittlesNativeSave.Index(db.Items.Values.Select(i=>new KeyValuePair<int,int>((int)i.ItemId,i.PrefabIndex)));
+        VittlesNativeSave.Seed(db,new Dictionary<string,string>{{"StirFry.vittles","1=rice:2.5"}},ids);
+        // Actual binding wire: SaltMeat._drying membership is bit 20 with no body.
+        byte[] raw=GalleyScopedItem.Pack(39,0,0,BitConverter.GetBytes(1<<20));
+        using var buffer=new MemoryStream();
+        using(var writer=new BinaryWriter(buffer,Encoding.UTF8,true))
+        {writer.Write((byte)1);writer.Write(db.GameDay*24d+db.TimeOfDay);writer.Write(raw);}
+        var payload=buffer.ToArray();
+        var store=new ModStateStore(db);
+        Assert(store.TryWriteState(GalleyScopedItem.ModId,ModStateScope.Item,GalleyScopedItem.Key,Guid.Empty,guestId,"",payload,
+            ModVisibility.Public,ModWritePolicy.ScopeAuthorityOnly,true,false,out uint revision),"guest drying state");
+        store.SaveToSidecar(db);
+        var previous=ColdVittles(root,db,"drying-guest-source");
+        var retained=previous.CloneSnapshot();
+        retained.Items[guestId].OwnerPlayerId=c.Owner.PlayerId;
+        CarryRefuses(()=>OwnerExportView.Create(retained,c.Owner.PlayerId),"Vittles");
+        Assert(!VittlesNativeSave.ValidGenesis(previous),"transport-only flag cannot seed a native slot");
+
+        var view=OwnerExportView.Create(previous,c.Owner.PlayerId);
+        Assert(view.LeftItems.Contains(guestId)&&!view.Database.Items.ContainsKey(guestId),"guest meat must stay outside the native save");
+        var native=new Dictionary<string,string>();
+        VittlesNativeSave.Project(view.Database,native,VittlesNativeSave.Index(view.Database.Items.Values.Select(i=>new KeyValuePair<int,int>((int)i.ItemId,i.PrefabIndex))));
+        Assert(native["StirFry.vittles"]=="1=rice:2.5","owner recipe survives the guest drying flag");
+        var next=NextCarryGenesis(c.OwnerKey,previous);
+        VittlesNativeSave.Seed(next,native,VittlesNativeSave.Index(next.Items.Values.Select(i=>new KeyValuePair<int,int>((int)i.ItemId,i.PrefabIndex))));
+        HostedGuestCarryover.Apply(next,previous,1,c.Owner.PlayerId);
+        next=ColdVittles(root,next,"drying-guest-rehost");
+        var meat=CarriedItem(next,previous,guestId);
+        Assert(meat.PrefabIndex==39 && meat.OwnerPlayerId==c.First.PlayerId &&
+            new ModStateStore(next).TryGetItem(meat.ItemId,GalleyScopedItem.ModId,GalleyScopedItem.Key,out var carried,out uint rev) &&
+            rev==revision && carried.SequenceEqual(payload),"guest drying flag and revision survive remap and cold read exactly");
+    }
+
     private static void TestVittlesTransportOnlyGuests(string root)
     {
         var c=CreateCarryWorld();var db=c.Old;
@@ -335,19 +391,7 @@ internal static partial class Program
         st.SaveToSidecar(db);
         CarryRefuses(()=>VittlesNativeSave.RequireExportable(db),"Vittles");
         Assert(!VittlesNativeSave.ValidGenesis(db),"raw genesis remains strictly native");
-        WorldDatabase Cold(WorldDatabase state,string name)
-        {
-            string path=Path.Combine(root,name);
-            using(var cp=new CheckpointWriter(path))
-            {
-                cp.AcquireWorldLock();cp.CreateFreshDurableCommandLayout(state.RequiredDurableFeatures);
-                cp.WriteCheckpoint(state,Array.Empty<OperationReceiptRecord>());
-            }
-            Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(path,out var cold,out _,out _),"cold physical cut");
-            Assert((cold.RequiredDurableFeatures&DurableWorldFeatures.VittlesScopedItemsV1)!=0,"physical VIT1 retained");
-            return cold;
-        }
-        var previous=Cold(db,"opaque-vittles-source");
+        var previous=ColdVittles(root,db,"opaque-vittles-source");
         var view=OwnerExportView.Create(previous,c.Owner.PlayerId);
         Assert(view.LeftItems.Contains(4u)&&view.LeftItems.Contains(8u),"two opaque guest items actually excluded by owner projection");
         var native=new Dictionary<string,string>();
@@ -356,9 +400,9 @@ internal static partial class Program
         var next=NextCarryGenesis(c.OwnerKey,previous);
         VittlesNativeSave.Seed(next,native,VittlesNativeSave.Index(next.Items.Values.Select(i=>new KeyValuePair<int,int>((int)i.ItemId,i.PrefabIndex))));
         Assert(VittlesNativeSave.ValidGenesis(next),"raw Solo genesis is native-only before the carryover");
-        next=Cold(next,"opaque-vittles-genesis");
+        next=ColdVittles(root,next,"opaque-vittles-genesis");
         HostedGuestCarryover.Apply(next,previous,1,c.Owner.PlayerId);
-        next=Cold(next,"opaque-vittles-carried");
+        next=ColdVittles(root,next,"opaque-vittles-carried");
         var carried=new ModStateStore(next);
         foreach(var entry in new[]{new KeyValuePair<int,byte[]>(32707,skillet),new KeyValuePair<int,byte[]>(32708,bowl)})
         {
@@ -369,7 +413,7 @@ internal static partial class Program
         var invalid=previous.CloneSnapshot();
         var box=invalid.Items[4];box.OwnerPlayerId=c.Owner.PlayerId;
         CarryRefuses(()=>OwnerExportView.Create(invalid,c.Owner.PlayerId),"Vittles");
-        foreach(byte[] malformed in new[]{new byte[]{1,0,0,0,0},BitConverter.GetBytes(1<<20)})
+        foreach(byte[] malformed in new[]{new byte[]{1,0,0,0,0},BitConverter.GetBytes(1<<21),new byte[]{0,0,16,0,1}})
         {
             var damaged=previous.CloneSnapshot();var badState=new ModStateStore(damaged);
             byte[] transport=GalleyScopedItem.Pack(32707,damaged.Items[4].Health,0,malformed);

@@ -44,6 +44,8 @@ try {
     foreach($name in 'kind0','kind1','kind2'){FieldType 'Vittles.SkilletItem' $name 'System.Int32'}
     FieldType 'Vittles.SkilletItem' '_kindE' 'System.Collections.Generic.Dictionary`2<System.Int32,System.Single>'
     FieldType 'Vittles.MindVittles' '_fresh' 'System.Collections.Generic.HashSet`1<System.Int32>'
+    FieldType 'Vittles.MindVittles' '_thin' 'System.Collections.Generic.HashSet`1<System.Int32>'
+    FieldType 'Vittles.SaltMeat' '_drying' 'System.Collections.Generic.HashSet`1<System.Int32>'
     FieldType 'Vittles.Dry' '_onlyRice' 'System.Collections.Generic.Dictionary`2<System.Int32,System.Boolean>'
     foreach($pair in @(@('SkilletIndex',32707),@('WokIndex',32711),@('WoodBowlIndex',32708),@('MetalBowlIndex',32709),@('PorcelainBowlIndex',32710))) {
         $field=$v.MainModule.GetType('Vittles.VittlesPlugin').Fields|Where-Object Name -ceq $pair[0]
