@@ -370,10 +370,13 @@ namespace SailwindCoop.WorldServer
         private static Dictionary<uint,Dictionary<int,string>> Rows(WorldDatabase db,bool nativeProjection=true,
             bool allowPlainWaterDrain=true,HashSet<uint> drainedPlainWater=null)
         {
-            var store=new ModStateStore(db);
+            bool marked=Marked(db);
+            var store=ModStateStore.ReadForNativeProjection(db,marked?GalleyScopedItem.ModId:0u,out bool pruned);
             var keys=store.EnumerateKeys(GalleyScopedItem.ModId,ModStateScope.Item).Where(k=>k.Persistent).ToArray();
-            if(keys.Length==0){if(Marked(db))throw Bad();return null;}
-            if(!Marked(db))throw Bad(); // transitional sidecars had no qualified revision/layout
+            if(keys.Length==0&&!marked)return null;
+            if(!marked || (keys.Length==0&&!pruned))throw Bad();
+            // A proven empty namespace is still authoritative. Continue through imported-row and
+            // late-overlay checks and clear consumed rows from native modData; null means unmanaged.
             var result=new Dictionary<uint,Dictionary<int,string>>();
             foreach(var k in keys)
             {
@@ -394,7 +397,9 @@ namespace SailwindCoop.WorldServer
             }
             // Imported native rows that never acquired an authoritative scoped record
             // are not safe to replace. Preserve their original Solo slot instead.
-            var imported=ParseNative(VanillaExportState.ReadModData(db));
+            var original=VanillaExportState.ReadModData(db);
+            if(pruned && original==null && db.Sidecars.ContainsKey(VanillaExportState.ModDataKey))throw Bad();
+            var imported=ParseNative(original);
             foreach(var row in imported)
                 if(Live(db,row.Key,out _)&&!result.ContainsKey(row.Key))throw Bad();
             return result;

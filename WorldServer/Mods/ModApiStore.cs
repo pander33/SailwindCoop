@@ -194,6 +194,12 @@ namespace SailwindCoop.WorldServer
                 ? Math.Min(_config.ModApiMaxTotalBytes, DefaultMaxTotalBytes)
                 : DefaultMaxTotalBytes;
 
+        private ModStateStore(WorldDatabase db, ServerConfig config)
+        {
+            _db = db ?? throw new ArgumentNullException(nameof(db));
+            _config = config ?? new ServerConfig();
+        }
+
         public ModStateStore(
             WorldDatabase db,
             EconomyEngine economy = null,
@@ -201,13 +207,11 @@ namespace SailwindCoop.WorldServer
             ReceiptCache receipts = null,
             ServerConfig config = null,
             ServerPluginHost plugins = null,
-            Action<string> log = null)
+            Action<string> log = null) : this(db, config)
         {
-            _db = db ?? throw new ArgumentNullException(nameof(db));
             _economy = economy;
             _wal = wal;
             _receipts = receipts;
-            _config = config ?? new ServerConfig();
             _plugins = plugins;
             _log = log;
             LoadFromSidecar(_db);
@@ -1500,10 +1504,21 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        public void LoadFromSidecar(WorldDatabase db)
+        // Ordinary startup recovers what it can. Native export needs a stronger answer:
+        // "no current rows" must not mean the parser discarded an unreadable sidecar.
+        internal static ModStateStore ReadForNativeProjection(WorldDatabase db, uint modId, out bool pruned)
+        {
+            var store = new ModStateStore(db, (ServerConfig)null);
+            pruned = store.ReadSidecar(db, modId);
+            return store;
+        }
+
+        public void LoadFromSidecar(WorldDatabase db) => ReadSidecar(db, 0);
+
+        private bool ReadSidecar(WorldDatabase db, uint provePrunedMod)
         {
             if (db == null || !db.Sidecars.TryGetValue(SidecarKey, out byte[] raw) || raw == null || raw.Length < 10)
-                return;
+                return false;
 
             lock (SyncRoot)
             {
@@ -1513,20 +1528,20 @@ namespace SailwindCoop.WorldServer
                     if (magic != MagicSma1)
                     {
                         _log?.Invoke("[ModApiStore] Warning: ignoring sidecar with invalid SMA1 magic 0x" + magic.ToString("X8"));
-                        return;
+                        return false;
                     }
                     int bodyLen = raw.Length - 8;
                     if (bodyLen < 2)
                     {
                         _log?.Invoke("[ModApiStore] Warning: ignoring truncated SMA1 sidecar (" + raw.Length + " bytes)");
-                        return;
+                        return false;
                     }
                     uint expectedCrc = BitConverter.ToUInt32(raw, raw.Length - 4);
                     uint actualCrc = Crc32.Compute(raw, 4, bodyLen);
                     if (expectedCrc != actualCrc)
                     {
                         _log?.Invoke("[ModApiStore] Warning: ignoring SMA1 sidecar with CRC mismatch (expected 0x" + expectedCrc.ToString("X8") + ", actual 0x" + actualCrc.ToString("X8") + ")");
-                        return;
+                        return false;
                     }
 
                     using (var ms = new MemoryStream(raw, 4, bodyLen, false))
@@ -1536,7 +1551,7 @@ namespace SailwindCoop.WorldServer
                         if (version != FormatVersion)
                         {
                             _log?.Invoke("[ModApiStore] Warning: ignoring SMA1 sidecar with unsupported version " + version);
-                            return;
+                            return false;
                         }
 
                         _entries.Clear();
@@ -1547,13 +1562,17 @@ namespace SailwindCoop.WorldServer
                         _parkedGameHoursByVessel.Clear();
                         _totalBytes = 0L;
 
+                        bool exact = provePrunedMod != 0;
                         int hwCount = ReadBounded(br, ms, 65536, 8);
                         for (int i = 0; i < hwCount; i++)
                         {
                             uint modId = br.ReadUInt32();
                             uint hw = br.ReadUInt32();
+                            if (exact && (modId == 0 || hw == 0 || _highWaterRevisionByMod.ContainsKey(modId))) exact = false;
                             _highWaterRevisionByMod[modId] = hw;
                         }
+                        // A completed removal advances the namespace a second time (creation was revision >= 1).
+                        exact = exact && _highWaterRevisionByMod.TryGetValue(provePrunedMod, out uint historical) && historical >= 2;
 
                         int pvCount = ReadBounded(br, ms, 65536, 24);
                         for (int i = 0; i < pvCount; i++)
@@ -1561,7 +1580,11 @@ namespace SailwindCoop.WorldServer
                             Guid vid = new Guid(br.ReadBytes(16));
                             double hrs = br.ReadDouble();
                             if (vid != Guid.Empty && !double.IsNaN(hrs) && !double.IsInfinity(hrs))
+                            {
+                                if (exact && _parkedGameHoursByVessel.ContainsKey(vid)) exact = false;
                                 _parkedGameHoursByVessel[vid] = hrs;
+                            }
+                            else exact = false;
                         }
 
                         int count = ReadBounded(br, ms, MaxEntriesTotal, 32);
@@ -1575,7 +1598,8 @@ namespace SailwindCoop.WorldServer
                             ushort keyId = br.ReadUInt16();
                             Guid entityGuid = new Guid(br.ReadBytes(16));
                             uint entityUInt = br.ReadUInt32();
-                            string sceneKey = ModIdHasher.SanitizeSceneKey(br.ReadString());
+                            string rawScene = br.ReadString();
+                            string sceneKey = ModIdHasher.SanitizeSceneKey(rawScene);
                             uint rev = br.ReadUInt32();
                             long updatedUtcMs = br.ReadInt64();
                             int valLen = br.ReadInt32();
@@ -1592,8 +1616,15 @@ namespace SailwindCoop.WorldServer
                                 EntityUInt = entityUInt,
                                 EntitySceneKey = scope == ModStateScope.Scene ? sceneKey : "",
                             };
+                            if (exact && (modId == provePrunedMod || schemaVer == 0 || rev == 0 ||
+                                !_highWaterRevisionByMod.TryGetValue(modId, out uint high) || rev > high ||
+                                vis > ModVisibility.BubbleOnly || pol > ModWritePolicy.ScopeAuthorityOnly ||
+                                _entries.ContainsKey(key) || rawScene != key.EntitySceneKey ||
+                                !key.Equals(CanonicalizeKey(modId, scope, keyId, entityGuid, entityUInt, rawScene, out string error)) ||
+                                !string.IsNullOrEmpty(error))) exact = false;
                             ApplyExactRevisionLocked(key, schemaVer, vis, pol, persistent: true, delete: false, fromPlugin: false, val, updatedUtcMs, rev);
                         }
+                        return exact && ms.Position == ms.Length;
                     }
                 }
                 catch (Exception ex)
@@ -1606,6 +1637,7 @@ namespace SailwindCoop.WorldServer
                     _highWaterRevisionByMod.Clear();
                     _parkedGameHoursByVessel.Clear();
                     _totalBytes = 0L;
+                    return false;
                 }
             }
         }

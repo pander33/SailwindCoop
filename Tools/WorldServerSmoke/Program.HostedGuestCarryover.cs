@@ -15,6 +15,8 @@ internal static partial class Program
         Test("HostThisGame T11: only a genesis for this owner accepts guests", TestCarryoverGenesisOnly);
         Test("HostThisGame T11: refusals keep the previous world unchanged", TestCarryoverRefusals);
         Test("HostThisGame T11: unqualified Vittles recipe worlds cannot cross a native guest carryover cut", TestCarryoverVittlesFence);
+        Test("Vittles pruned namespace: native consumption, normal checkpoint pruning and cold export", () => TestVittlesPrunedAfterEating(root));
+        Test("Vittles pruned namespace: damaged proof, unbound native rows and late overlays still refuse", TestVittlesPrunedProof);
         Test("Vittles native recipes carry guest IDs and VIT1 while the current solo owner wins",TestVittlesNativeCarryover);
         Test("Vittles native recipes refuse a full guest state cut rather than lose the carried recipe",TestVittlesCarryoverCapacity);
         Test("Vittles pure water: cold rehost preserves guest volume and scoped cut without resurrecting owner water",()=>TestVittlesPlainWaterCarryover(root));

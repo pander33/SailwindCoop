@@ -156,6 +156,29 @@ internal static partial class Program
             });
         }
 
+        Case("Vittles pruned namespace: Save and stop replaces the same solo slot without restoring the last removed object", f =>
+        {
+            const uint removed = 899;
+            f.CheckpointRemovedVittlesItem(removed);
+            Assert(f.Stop(out string why), "same-slot stop after pruning last Vittles item: " + why);
+            var saved = f.ReadSlot();
+            var ids = ((IEnumerable)f.Get(saved, "savedPrefabs")).Cast<object>().Select(i => (int)f.Get(i, "instanceId")).ToArray();
+            Assert(!f.Running && !ids.Contains((int)removed) && ids.Contains(702) &&
+                f.Backups().Length == 1 && File.ReadAllBytes(f.Backups()[0]).SequenceEqual(f.Original) &&
+                f.Get(f.ReadWorld(), "RequiredDurableFeatures").ToString().Contains("VittlesScopedItemsV1"),
+                "keep unrelated cargo, original slot backup, and the durable compatibility boundary in the stopped world");
+        }, durable:true);
+        Case("Vittles pruned namespace: a remaining native row without a binding keeps the slot and the running world", f =>
+        {
+            const uint removed = 899;
+            f.CheckpointRemovedVittlesItem(removed);
+            var unbound = new Dictionary<string,string>{["Vittles.baked"]="701"};
+            f.Static("SailwindCoop.WorldServer.VanillaExportState", "CaptureModData", new object[]{f.Database, unbound});
+            byte[] originalData = ((byte[])f.Sidecars["vanilla_moddata"]).ToArray();
+            Assert(!f.Stop(out string why) && why.Contains("Vittles") && f.Running && !f.Drained && !f.Recovery &&
+                File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && f.Backups().Length == 0 &&
+                originalData.SequenceEqual((byte[])f.Sidecars["vanilla_moddata"]), "no publication on an unbound live row: " + why);
+        }, durable:true);
         Case("Vittles item binding refuses native Save and stop before replacing the slot", f =>
         {
             f.SeedVittlesBinding(701u);
@@ -760,6 +783,14 @@ internal static partial class Program
             Assert((bool)Core("ModStateStore").GetMethod("TryWriteState").Invoke(state,args),"write real recipe binding");
             // No checkpoint or manual sidecar flush. The owner export capture must include the live write.
             return value;
+        }
+        internal void CheckpointRemovedVittlesItem(uint id)
+        {
+            object pot = AddItem(Database, id, 156, "VesselDeck", OwnerBoat);
+            Set(pot, "Health", 0f);
+            SeedVittlesBinding(id, recipe:true);
+            Set(pot, "Placement", "Tombstone");
+            Invoke(_host, "WriteEmbeddedCheckpoint");
         }
         internal object Database => Get(_host, "Database");
         internal IDictionary Sidecars => (IDictionary)Get(Database, "Sidecars");
