@@ -241,6 +241,7 @@ namespace SailwindCoop.Sync
             DedicatedGameplayPolicy.Apply(cfg);
             var db = ConvertTrustedSolo(trustedLocal, sourceBytes, cfg.WorldId, Guid.Empty, 1UL,
                 fleet, privateOwnerTransfer: true, intendedPrivateRecipient: owner.PlayerId, out byte[] neutralTemplate, sourcePose: sourcePose);
+            sourcePose?.Home?.Seed(db, owner.PlayerId, trustedLocal);
             // Persist required ownership from the actual imported source, including the owner's carried items.
             if (trustedLocal.savedPrefabs != null && trustedLocal.savedPrefabs.Any(row => row != null && KemyNavigationWire.IsPrefab(row.prefabIndex)))
                 cfg.RequiredModGuids.Add(KemyNavigationWire.Guid);
@@ -776,7 +777,7 @@ namespace SailwindCoop.Sync
             LiveSceneExportOverlay liveOverlay)
         {
             WorldDatabase db = view.Database;
-            OwnerExportView.RequireSoloExportable(db);
+            view.RequireHostedExportable();
             if (!db.Players.TryGetValue(owner, out PlayerRecord player))
                 throw new InvalidDataException("The hosted world has no record of its owner.");
             db.Crews.TryGetValue(player.CrewId, out CrewRecord crew);
@@ -784,7 +785,7 @@ namespace SailwindCoop.Sync
             return ClientBootstrapSynthesizer.SynthesizeSaveBytesForExportFromDatabase(templateBytes, bootstrap,
                 currentSlot, liveOverlay, VanillaExportState.ReadModData(db), db.CurrencyRates,
                 VanillaExportState.HasImportedCurrencyRates(db), crew?.SavedMissions ?? new List<MissionEntry>(),
-                ServerModCompatCoordinator.ReadVanillaMarketForExport(db), hostedOwner: true, climate: ClimateSaveBaseline.ForExport(db), managedSave: db);
+                ServerModCompatCoordinator.ReadVanillaMarketForExport(db), hostedOwner: true, climate: ClimateSaveBaseline.ForExport(db), managedSave: db, hostedView: view);
         }
 
         internal static byte[] BuildHostedSaveWithCatalog(OwnerExportView view, Guid owner, byte[] templateBytes, byte[] currentSlot,

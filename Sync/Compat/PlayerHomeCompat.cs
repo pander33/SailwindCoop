@@ -39,6 +39,7 @@ namespace SailwindCoop.Sync
         private static FieldInfo _fDefId;
 
         private static MethodInfo _mTryBuy;
+        private static MethodInfo _mRest;
         private static MethodInfo _mDisableTavernBusiness;
         private static MethodInfo _mRestoreItemsFor;
         private static MethodInfo _mCaptureItemsFor;
@@ -54,7 +55,7 @@ namespace SailwindCoop.Sync
             _pluginType = null;
             _fInstance = _fHomes = _fSave = _fWorldReady = _fOwnedIds = null;
             _fHomeDef = _fHomeOwned = _fHomeIsClaimedTavern = _fHomeBuyButton = _fHomeRestButton = _fDefId = null;
-            _mTryBuy = _mDisableTavernBusiness = _mRestoreItemsFor = _mCaptureItemsFor = null;
+            _mTryBuy = _mRest = _mDisableTavernBusiness = _mRestoreItemsFor = _mCaptureItemsFor = null;
             _mUpdateHomePresence = _mOnGameSave = _mModSaveLoad = _mModSaveSave = null;
 
             try
@@ -85,6 +86,7 @@ namespace SailwindCoop.Sync
                 _fDefId = AccessTools.Field(defType, "id");
 
                 _mTryBuy = AccessTools.Method(_pluginType, "TryBuy", new[] { homeType });
+                _mRest = AccessTools.Method(_pluginType, "Rest", new[] { homeType });
                 _mDisableTavernBusiness = AccessTools.Method(_pluginType, "DisableTavernBusiness", new[] { homeType });
                 _mRestoreItemsFor = AccessTools.Method(_pluginType, "RestoreItemsFor", new[] { homeType });
                 _mCaptureItemsFor = AccessTools.Method(_pluginType, "CaptureItemsFor", new[] { homeType });
@@ -113,7 +115,7 @@ namespace SailwindCoop.Sync
                 _price = AccessTools.Field(defType, "price");
                 _tavern = AccessTools.Field(homeType, "tavern");
                 _syncEnabled = _fInstance != null && _fHomes != null && _fSave != null && _fOwnedIds != null &&
-                    _fHomeDef != null && _fHomeOwned != null && _fDefId != null && _mTryBuy != null &&
+                    _fHomeDef != null && _fHomeOwned != null && _fDefId != null && _mTryBuy != null && _mRest != null &&
                     _mDisableTavernBusiness != null && _mRestoreItemsFor != null && _mCaptureItemsFor != null &&
                     _mModSaveLoad != null && _mModSaveSave != null && _mOnGameSave != null &&
                     _price?.FieldType == typeof(int) && _tavern?.FieldType == typeof(Tavern);
@@ -136,6 +138,7 @@ namespace SailwindCoop.Sync
             try
             {
                 harmony.Patch(_mTryBuy, prefix: new HarmonyMethod(typeof(PlayerHomeCompat), nameof(PreTryBuy)));
+                harmony.Patch(_mRest, prefix: new HarmonyMethod(typeof(PlayerHomeCompat), nameof(PreHomeRest)));
                 harmony.Patch(_mDisableTavernBusiness, prefix: new HarmonyMethod(typeof(PlayerHomeCompat), nameof(PreDisableTavernBusiness)));
                 harmony.Patch(AccessTools.Method(typeof(Tavern), "ClickSleepButton"), prefix: new HarmonyMethod(typeof(PlayerHomeCompat), nameof(PreTavernRest)));
                 if (_mRestoreItemsFor != null)
@@ -162,6 +165,17 @@ namespace SailwindCoop.Sync
                 _syncEnabled = false;
                 Plugin.Logger.LogWarning("[PlayerHomeCompat] Patching threw: " + e.Message);
             }
+        }
+
+        internal static PlayerHomeSoloPin CaptureSolo(string primary, int slot, SaveContainer source)
+        {
+            object save = null;
+            if (_syncEnabled && _pluginType != null && _fWorldReady != null &&
+                _mModSaveLoad?.Module.ModuleVersionId == new System.Guid("1fd023b6-d1da-4670-b634-7a64f69e7f91") &&
+                BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var installed) && installed?.Metadata?.Version?.ToString() == "1.0.0" &&
+                _fInstance.GetValue(null) is object plugin && _fWorldReady.GetValue(plugin) is bool ready && ready)
+                save = _fSave.GetValue(plugin);
+            return PlayerHomeSoloPin.CaptureNative(primary, slot, save, _pluginType?.Assembly, source);
         }
 
         private static bool PreModSaveLoad(PluginInfo __0, ref object __1, ref bool __result)
