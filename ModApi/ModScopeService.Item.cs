@@ -43,7 +43,10 @@ namespace SailwindCoop.ModApi
 			private bool GalleyHand(uint item, out bool self)
 			{
 				self = false;
-				return _owner.ModId == GalleyScopedItem.ModId && ItemSync.Instance != null && ItemSync.Instance.TryGalleyHandAuthority(item, out self);
+				if (_owner.ModId != GalleyScopedItem.ModId) return false;
+				var coop = CoopBehaviour.Instance;
+				return coop?.Items != null && coop.Dedicated != null &&
+					coop.Items.TryGalleyHandAuthority(item, coop.Dedicated.ItemLedger, out self);
 			}
 			public bool RetainsItem(uint item) => GalleyHand(item, out _) || _shore.Contains(item) || _owner.Entities.GetItemSupportBoat(item) != BoatLocator.NoBoat;
 

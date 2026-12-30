@@ -146,7 +146,7 @@ internal sealed class Good
     public int GetMissionIndex() => _mission;
     internal T GetComponent<T>() where T : class => Item as T;
 }
-internal sealed class ShipItem
+internal class ShipItem
 {
     internal bool sold, Purchased;
     internal GameObject GameObject;
@@ -188,7 +188,7 @@ namespace SailwindCoop.Sync
         }
     }
 
-    internal sealed class ItemSync
+    public sealed partial class ItemSync
     {
         internal static ItemSync Instance { get; } = new ItemSync();
         internal bool IsConnectedSession;
