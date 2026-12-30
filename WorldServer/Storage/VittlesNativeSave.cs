@@ -102,7 +102,7 @@ namespace SailwindCoop.WorldServer
         {for(int i=0;i<count;i++)w.Write(Number(parts[i]));}
 
         // Decode the vendor's exact field order, not a Unity or template snapshot.
-        private static Dictionary<int,string> Decode(byte[] payload)
+        private static Dictionary<int,string> Decode(byte[] payload,bool nativeProjection=true)
         {
             var result=new Dictionary<int,string>();
             if(payload==null)return result;
@@ -111,12 +111,27 @@ namespace SailwindCoop.WorldServer
                 using var s=new MemoryStream(payload,false);
                 using var r=new BinaryReader(s);
                 int mask=r.ReadInt32();
-                if(mask==0||(mask&~Mask)!=0)throw Bad();
+                const int transportOnlyBits=(1<<0)|(1<<7)|(1<<11);
+                if(mask==0||(mask&~(nativeProjection?Mask:Mask|transportOnlyBits))!=0)throw Bad();
+                if((mask&1)!=0)
+                {
+                    Number(r.ReadSingle()); // SkilletItem.overcook
+                    for(int i=0;i<3;i++)r.ReadInt32(); // kind0/kind1/kind2
+                    int count=r.ReadUInt16(); // exact _kindE int->float dictionary
+                    if(count>(s.Length-s.Position)/8)throw Bad();
+                    var kinds=new HashSet<int>();
+                    for(int i=0;i<count;i++)
+                    {if(!kinds.Add(r.ReadInt32()))throw Bad();Number(r.ReadSingle());}
+                    result.Add(0,"");
+                }
+                if((mask&(1<<7))!=0)result.Add(7,""); // MindVittles._fresh is a flag set
                 if((mask&(1<<1))!=0)
                     result.Add(1,Floats(r,6)+","+Int(r.ReadInt32())+","+Int(r.ReadInt32())+","+Int(r.ReadInt32())+","+Int(r.ReadInt32())+","+Flag(Bool(r))+","+Int(r.ReadInt32()));
                 if((mask&(1<<2))!=0)result.Add(2,Floats(r,5));
                 foreach(var f in Formats)
                 {
+                    // Bit 11 is the scalar _onlyRice bool, between flour and Bake.
+                    if(f.Bit==12&&(mask&(1<<11))!=0){Bool(r);result.Add(11,"");}
                     if((mask&(1<<f.Bit))==0)continue;
                     string value;
                     switch(f.Bit)
@@ -252,13 +267,22 @@ namespace SailwindCoop.WorldServer
         }
         // Bowl liquid 18 and mug liquid 16 use five direct fields. Packed liquid 17 uses
         // a scene-discovered Slices id map, not the prefab id; do not guess that map.
-        private static void VerifyComponent(ItemRecord item,Dictionary<int,string> model)
+        private static void VerifyComponent(ItemRecord item,Dictionary<int,string> model,bool nativeProjection=true)
         {
+            if(model.ContainsKey(0)&&(item.PrefabIndex!=32707&&item.PrefabIndex!=32711||
+                model.ContainsKey(1)||model.ContainsKey(2)))throw Bad();
             if(model.TryGetValue(1,out string bowl))
             {
                 if(!IsBowl(item)||model.ContainsKey(2))throw Bad();
                 var fields=Parts(bowl,12);int liquid=Liquid(item);
-                if(liquid==17)throw Bad();
+                if(liquid==17)
+                {
+                    // Scoped transport contains the native packed Slices details. It is
+                    // sufficient for a guest to keep the exact live record, but NOT for
+                    // reconstructing those fields from a native standalone save.
+                    if(nativeProjection)throw Bad();
+                    return;
+                }
                 if(liquid!=18)
                 {
                     if(fields.Take(10).Any(v=>Number(v)!=0f)||Flag(fields[10])||Int(fields[11])!=0)throw Bad();
@@ -333,7 +357,7 @@ namespace SailwindCoop.WorldServer
             store.SaveToSidecar(db);
         }
 
-        private static Dictionary<uint,Dictionary<int,string>> Rows(WorldDatabase db)
+        private static Dictionary<uint,Dictionary<int,string>> Rows(WorldDatabase db,bool nativeProjection=true)
         {
             var store=new ModStateStore(db);
             var keys=store.EnumerateKeys(GalleyScopedItem.ModId,ModStateScope.Item).Where(k=>k.Persistent).ToArray();
@@ -351,7 +375,7 @@ namespace SailwindCoop.WorldServer
                 // Between authoritative intake and the next item snapshot the old recipe
                 // still has its previous amounts. Do not invent a proportional adjustment.
                 if(water!=Water(item))throw Bad();
-                var model=Decode(payload);VerifyComponent(item,model);result.Add(k.EntityUInt,model);
+                var model=Decode(payload,nativeProjection);VerifyComponent(item,model,nativeProjection);result.Add(k.EntityUInt,model);
             }
             // Imported native rows that never acquired an authoritative scoped record
             // are not safe to replace. Preserve their original Solo slot instead.
@@ -361,6 +385,10 @@ namespace SailwindCoop.WorldServer
             return result;
         }
         internal static void RequireExportable(WorldDatabase db)=>Rows(db);
+        // Only a scoped cut that preserves its exact rows for retained guests may use
+        // transport-only evidence. Raw native genesis, whole-world export and late native
+        // overlays always retain the strict inverse native representation gate.
+        internal static void RequireScopedCut(WorldDatabase db)=>Rows(db,nativeProjection:false);
 
         // Independent feature proof for the genesis verifier. The caller must also
         // validate every other durable bit (including a Player Home deed proof).
