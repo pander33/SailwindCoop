@@ -123,6 +123,16 @@ internal static partial class Program
             CargoTradeQuoteMsg quote;
             if (current)
             {
+                int itemsBefore=host.Database.Items.Count;
+                ulong opBefore=host.Database.LastOperationId;
+                uint stockBefore=host.QueryAuthoritativeCargoMarket(new MarketQueryMsg{PortId=0}).PortRevision;
+                SendModWireMsg(host,71,buy);
+                var noLayout=transport.Sent.Where(p=>p.SessionId==71).Select(p=>p.Msg).OfType<CargoTradeQuoteMsg>().Single();
+                Assert(noLayout.Code==CargoTxCode.Rejected && noLayout.Detail==CargoTxWire.BulkPlacementRefusal &&
+                    wallet[0]==10000 && host.Database.Items.Count==itemsBefore && host.Database.LastOperationId==opBefore &&
+                    host.QueryAuthoritativeCargoMarket(new MarketQueryMsg{PortId=0}).PortRevision==stockBefore,
+                    "the actual NativeQuotes107V1 negotiated connection may not settle a naked bulk request");
+                transport.Sent.Clear();
                 SendModWireMsg(host, 71, new CargoTradeQuoteRequestMsg { RequestId = Guid.NewGuid(), PortId = 0, Currency = 0,
                     Buys = new[] { new CargoBuyLine { Good = 10, Quantity = 1 } } });
                 var single = transport.Sent.Where(p => p.SessionId == 71).Select(p => p.Msg).OfType<CargoTradeQuoteMsg>().Single();

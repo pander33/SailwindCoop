@@ -85,7 +85,7 @@ namespace SailwindCoop.WorldServer
                 {
                     var receipt = Economy.CommitCargo(IsPaused ? null : (_cargoTradeCatalog ?? _warehouseProfile), sender.PlayerId,
                         sender.Routing.RealPos, commit, context.WallNowMs, out bool applied, out int portId, out var portPosition,
-                        ModCompat, BroadcastWarehouseStock);
+                        ModCompat, BroadcastWarehouseStock, sender);
                     if (applied)
                     {
                         BroadcastWalletStateToCrew(sender.PlayerId);
