@@ -16,9 +16,7 @@ namespace SailwindCoop.Sync
     {
         private static VirtualCrew043Native _vc;
         private static ICoopModHandle _vcHandle;
-        private static DedicatedClientSession _vcClient;
-        private static ulong _vcSession;
-        private static long _vcTicket;
+        private static VirtualCrewLocalBinding _vcBinding;
         private static bool _vcReady, _vcCaptureSoon, _vcInRestore, _vcLogFailure, _vcJournalReady, _vcTouchedNative;
         private static object _vcManager;
         private static Wire.Data _vcOriginal,_vcCut;
@@ -45,11 +43,29 @@ namespace SailwindCoop.Sync
             harmony.Patch(_vc.PostHook,postfix:Hook(nameof(VcChanged)));
             harmony.Patch(_vc.HireHook,postfix:Hook(nameof(VcChanged)));
             harmony.Patch(_vc.FireHook,postfix:Hook(nameof(VcChanged)));
+            InstallServerTradeBookFence(harmony);
             _vcHandle=CoopModApi.RegisterMod(new ModRegistrationSpec{ModGuid=Wire.GuidName,DisplayName="Virtual Crew: server roster",ModVersion=Wire.Version,
                 SchemaVersion=Wire.Schema,Requirement=ModRequirementPolicy.ClientOptional,Flags=Wire.Flag});
             _vcHandle.Net.RegisterReliableHandler(Wire.Egress,(ctx,r)=>{if(ctx.Reliable&&ctx.SenderNetId==1)VcReceive(r.ReadRemainingBytes());});
             _vcHandle.SessionEnded+=_=>VcEnd();
         }
+        // The released mod stages a warehouse trade in a void prefix and settles it in a postfix.
+        // Both can run when Co-op cancels the original BuyGood/SellGood in favor of a server request.
+        // Take its supported book lease for the entire call, including native post-fixes, not for shops or all trading.
+        private static void InstallServerTradeBookFence(Harmony harmony)
+        {
+            foreach(var name in new[]{nameof(EconomyUI.BuyGood),nameof(EconomyUI.SellGood)})
+            {
+                var prefix=Hook(nameof(VcBeginTradeBook));prefix.priority=Priority.First+1;
+                prefix.before=new[]{PluginGuid};
+                harmony.Patch(AccessTools.DeclaredMethod(typeof(EconomyUI),name,Type.EmptyTypes),
+                    prefix:prefix,finalizer:Hook(nameof(VcEndTradeBook)));
+            }
+        }
+        private static void VcBeginTradeBook(out IDisposable __state)
+            => __state=_vc.EnterServerTradeBook(AdapterOn && AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo);
+        private static void VcEndTradeBook(IDisposable __state)=>__state?.Dispose();
+
         // Keep the native port pools intact. A member reinstated by the server can still be present
         // in a locally generated pool; refuse only that duplicate identity, never edit a solo pool.
         private static bool VcCanHire(object __instance,object __0,ref string __1,ref bool __result)
@@ -58,9 +74,38 @@ namespace SailwindCoop.Sync
             if(_vcReady&&!_vc.IsHired(__instance,__0))return true;
             __1=_vcReady?"Already hired.":"Loading the crew roster.";__result=false;return false;
         }
-        private static bool VcBeforeSave(){if(!VcWorld)return true;VcChanged();if(_vcReady&&!_vcInRestore)VcSafe(VcSaveLocal);return false;}
+        private static bool VcBeforeSave(){if(!VcWorld)return true;VcFlushBoundProfile(CoopBehaviour.Instance?.Dedicated);return false;}
         private static bool VcBeforeSalary()=>!VcWorld;
-        private static void VcChanged(){if(_vcInRestore||!VcWorld)return;_vcCaptureSoon=true;if(_vcReady&&_vcManager!=null)VcSafe(VcSample);}
+        private static void VcChanged(){if(_vcInRestore||!VcWorld)return;_vcCaptureSoon=true;if(_vcReady&&VcIsBound(CoopBehaviour.Instance?.Dedicated))VcSafe(VcSample);}
+
+        private static bool VcIsBound(DedicatedClientSession c) => c!=null && _vcBinding!=null &&
+            _vcBinding.SameSession(c,c.WorldId,c.WorldEpoch,c.PlayerId,LocalInstanceSlot.CurrentSlot,c.SessionId,c.JoinTicket);
+
+        // A terminal event or mod-endpoint reset is too late: the session object is reused on reconnect.
+        // The binding is created only after the negotiated world profile has actually been loaded.
+        // Both the staged roster and the vendor settings must target that original captain, never the next one.
+        internal static VirtualCrewLocalBinding BeforeDedicatedStop(DedicatedClientSession c)
+        {
+            if(!VcIsBound(c)||!ReferenceEquals(c,CoopBehaviour.Instance?.Dedicated))return null;
+            var departing=_vcBinding;
+            VcFlushBoundProfile(c);
+            return departing;
+        }
+        // Raw transport reconnects do not always publish SessionEnded. Restore before a replacement can load;
+        // never let an old completion clear a newer binding on the same reusable client.
+        internal static void AfterDedicatedStop(VirtualCrewLocalBinding departing)
+        {
+            if(departing!=null && ReferenceEquals(departing,_vcBinding))VcEnd();
+        }
+        private static void VcFlushBoundProfile(DedicatedClientSession c)
+        {
+            if(_vcBinding==null || _vcInRestore || c==null || !ReferenceEquals(c,CoopBehaviour.Instance?.Dedicated))return;
+            VcSafe(()=>{
+                if(!GameState.playing || GameState.currentlyLoading)return;
+                _vcBinding.Flush(c,_vc.Manager,c.WorldId,c.WorldEpoch,c.PlayerId,LocalInstanceSlot.CurrentSlot,c.SessionId,c.JoinTicket,
+                    _vcSettingsLoaded,path=>{VcSafe(VcSample);VcSaveLocalAt(path);});
+            });
+        }
         private static void VcSafe(Action action)
         {try{action();}catch(Exception e){if(!_vcLogFailure){_vcLogFailure=true;Report(e);}}}
         private static void VcTick()
@@ -70,17 +115,18 @@ namespace SailwindCoop.Sync
             if(client==null||!client.HasPublishedWorldSession||client.PlayerId==Guid.Empty||client.SessionId==0)return;
             VcSafe(()=>
             {
-                if(_vcClient!=client||_vcSession!=client.SessionId||_vcTicket!=client.JoinTicket)
+                if(!VcIsBound(client)||!ReferenceEquals(_vcManager,_vc.Manager))
                 {
                     if(Time.unscaledTime<_vcBindAfter)return;
-                    if(_vcClient!=null)VcEnd();_vcBindAfter=Time.unscaledTime+1f;
+                    if(_vcBinding!=null)VcEnd(restoreNative:false);_vcBindAfter=Time.unscaledTime+1f;
                     var m=_vc.Manager;if(m==null)return;
-                    if(!ReferenceEquals(m,_vcManager)||_vcOriginal==null){_vcOriginal=_vc.CaptureOriginal(m);_vcManager=m;}
+                    VcRememberNative(m);
                     var world=TradeWorldIdentity.DeriveDedicated(client.WorldId,client.WorldEpoch);
                     if(world==Guid.Empty)return;
                     _vcPendingPath=DedicatedProfilePath(Application.persistentDataPath,LocalInstanceSlot.CurrentSlot,world,client.PlayerId)+".pending043";
                     VcRecoverPending();_vcJournalReady=true;VcEnsureLocal();
-                    _vcClient=client;_vcSession=client.SessionId;_vcTicket=client.JoinTicket;
+                    _vcBinding=new VirtualCrewLocalBinding(client,m,client.WorldId,client.WorldEpoch,client.PlayerId,
+                        LocalInstanceSlot.CurrentSlot,client.SessionId,client.JoinTicket,_vcSettingsLoaded);
                 }
                 float now=Time.unscaledTime;
                 if(!_vcJournalReady)VcWritePending();
@@ -103,7 +149,7 @@ namespace SailwindCoop.Sync
         }
         private static void VcSample()
         {
-            if(!_vcReady||_vcInRestore||_vcManager==null)return;
+            if(!_vcReady||_vcInRestore||_vcManager==null||!ReferenceEquals(_vcManager,_vc.Manager))return;
             _vcCaptureSoon=false;_vcNextSample=Time.unscaledTime+20f;
             byte[] body=_vc.Capture(_vcManager);
             if(_vcObserved!=null&&body.SequenceEqual(_vcObserved))return;
@@ -114,7 +160,7 @@ namespace SailwindCoop.Sync
         private static void VcReceive(byte[] bytes)
         {
             var client=CoopBehaviour.Instance?.Dedicated;
-            if(!VcWorld||client!=_vcClient||_vcManager==null||_vcSession!=client.SessionId||_vcTicket!=client.JoinTicket||
+            if(!VcWorld||!VcIsBound(client)||_vcManager==null||!ReferenceEquals(_vcManager,_vc.Manager)||
                 !Wire.ReadPage(bytes,out var page)||page.Epoch!=client.WorldEpoch||page.Exchange!=_vcAwait)return;
             _vcReplyUntil=Time.unscaledTime+15f;
             if(!_vcReply.Receive(page,out var all)||all==null)return;
@@ -197,14 +243,20 @@ namespace SailwindCoop.Sync
         }
         private static FileStream OpenPending(string path)
         {try{return File.OpenRead(path);}catch(FileNotFoundException){return null;}catch(DirectoryNotFoundException){return null;}}
-        private static void VcEnd()
+        private static void VcEnd(bool restoreNative=true)
         {
-            if(_vcManager!=null&&_vcOriginal!=null&&_vcTouchedNative){
-                if(_vcReady&&VcWorld&&_vcClient==CoopBehaviour.Instance?.Dedicated&&_vcSession==_vcClient.SessionId&&_vcTicket==_vcClient.JoinTicket&&ReferenceEquals(_vcManager,_vc.Manager)&&GameState.playing&&!GameState.currentlyLoading){VcSafe(VcSample);VcSafe(VcSaveLocal);}
-                VcSafe(()=>{_vcInRestore=true;try{if(_vcPreviousSettings!=null&&ReferenceEquals(_vcManager,_vc.Manager))_vc.RestoreLocalSettings(_vcPreviousSettings);_vc.Restore(_vcManager,_vcOriginal);}finally{_vcInRestore=false;}});}
+            if(restoreNative&&_vcManager!=null&&_vcOriginal!=null&&_vcTouchedNative)
+                VcSafe(()=>{
+                    if(!ReferenceEquals(_vcManager,_vc.Manager))return;
+                    _vcInRestore=true;
+                    try{
+                        if(_vcPreviousSettings!=null)VcSafe(()=>_vc.RestoreLocalSettings(_vcPreviousSettings));
+                        _vc.Restore(_vcManager,_vcOriginal);
+                    }finally{_vcInRestore=false;}
+                });
             _vcMissingLocal=false;_vcSettingsLoaded=_vcPreserveSettingsBackup=_vcPreviousSettings=null;
-            _vcManager=null;_vcOriginal=_vcCut=null;_vcClient=null;_vcReady=_vcInRestore=_vcLogFailure=_vcCaptureSoon=_vcJournalReady=_vcTouchedNative=false;
-            _vcSession=0;_vcTicket=0;_vcSend?.Dispose();_vcSend=null;_vcBindAfter=_vcNextRead=_vcNextPage=_vcNextOffer=_vcNextSample=_vcReplyUntil=0;
+            _vcManager=null;_vcOriginal=_vcCut=null;_vcBinding=null;_vcReady=_vcInRestore=_vcLogFailure=_vcCaptureSoon=_vcJournalReady=_vcTouchedNative=false;
+            _vcSend?.Dispose();_vcSend=null;_vcBindAfter=_vcNextRead=_vcNextPage=_vcNextOffer=_vcNextSample=_vcReplyUntil=0;
             _vcDesired=_vcNext=_vcObserved=null;_vcIntent=_vcAwait=Guid.Empty;_vcPendingPath=null;_vcExpected=0;
         }
     }

@@ -743,8 +743,11 @@ namespace SailwindCoop.Runtime
             AdminReplies.Clear();
             ResetAdminWorkbench();
             bool resetHouseScene = !SkipDiskStageForLocalHost && !InPlaceReconnectMode;
+            VirtualCrewLocalBinding departingCrew = null;
             try
             {
+                // Capture while the old captain is identifiable, before any scoped state or endpoint is reset.
+                departingCrew = VirtualCrewCompat.BeforeDedicatedStop(this);
                 ReleaseSteamInvite();
                 // Keep the recovery fence until the terminal packet is captured. Resetting
                 // now would send a pre-commit avatar without a stamp on raw transport loss.
@@ -867,7 +870,8 @@ namespace SailwindCoop.Runtime
                 // Invalidate the sender even if a cleanup hook throws. Its
                 // transport callbacks must not report a second terminal event.
                 State = failed ? DedicatedClientState.Failed : DedicatedClientState.Idle;
-                _stopping = false;
+                try { VirtualCrewCompat.AfterDedicatedStop(departingCrew); }
+                finally { _stopping = false; }
             }
         }
 
