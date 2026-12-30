@@ -402,6 +402,7 @@ internal static partial class Program
         Test("Vanilla NPC round robin, stamped authority, reliable ready and legacy relay", () => TestNpcRouting(tempRoot));
         Test("Dedicated EO collateral ownership, receipts and restart", () => TestOwnerBoundCargo(tempRoot));
         Test("Dedicated Economy Overhaul native reference bulk checkout", () => TestEoNativeQuotes(tempRoot));
+        Test("Dedicated Economy Overhaul 1.0.7 witnessed native reference bulk checkout and restart", () => TestEoNativeQuotes(tempRoot, true));
         Test("EO from two single loans to one bulk sale: real packets, first promotion, restart", () => TestNativeCargoCredit(tempRoot, standalone: true, batch: true, viaSingleLoans: true));
         Test("EO batch mixed sale: ordinary crate and exact outstanding debt after cold replay", () => TestNativeCargoCredit(tempRoot, true, true, true, true));
         Test("EO batch collateral sale: exact settlements, no partial surrender, cold replay", () => TestNativeCargoCredit(tempRoot, true, true, true));

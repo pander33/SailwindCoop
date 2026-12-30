@@ -2,16 +2,17 @@ using System;
 using System.IO;
 using System.Linq;
 using SailwindCoop.Net;
+using SailwindCoop.Sync;
 using SailwindCoop.WorldServer;
 using UnityEngine;
 
 internal static partial class Program
 {
-    private static void TestEoNativeQuotes(string temp)
+    private static void TestEoNativeQuotes(string temp, bool current = false)
     {
         const string assembly = CargoPriceGridProvider.ReleasedEoDigest;
         const string settings = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
-        string world = Path.Combine(temp, "eo-native-quote");
+        string world = Path.Combine(temp, current ? "eo-native-quote-107" : "eo-native-quote");
         Directory.CreateDirectory(world);
         string file = Path.Combine(world, CargoTradeCatalog.FileName);
         // Synthetic integer observations only: tests the real host entry path,
@@ -30,14 +31,38 @@ internal static partial class Program
             ""Goods"":[{""Good"":10,""Prefab"":10,""Production"":30,""PurchaseLimit"":0,""BasePrice"":200,""Variation"":1,
             ""Amount"":8,""Health"":1,""MinAmount"":8,""MinHealth"":1,""Buyable"":true,
             ""PriceSteps"":[" + rows + @"]}]}]}";
+        string released = json;
+        string gameVersion = current ? "1.0.7" : "1.0.2";
+        if (current)
+            json = json.Replace("27229928", "27660374").Replace("1.0.2", gameVersion)
+                .Replace(SailwindBuildProfile.Assembly102, SailwindBuildProfile.Assembly107)
+                .Replace("NativeQuotesV2", "NativeQuotes107V1");
         File.WriteAllText(file, json);
+        if (current)
+        {
+            foreach (var invalid in new[] {
+                json.Replace("NativeQuotes107V1", "NativeQuotesV2"),
+                released.Replace("NativeQuotesV2", "NativeQuotes107V1"),
+                json.Replace(assembly, ModCatalog.EconomyOverhaul133Digest),
+                json.Replace("1.2.4", "1.3.3"),
+                json.Replace("27660374", "27456040"),
+            })
+            {
+                string mixed = Path.Combine(world, "unqualified.json");
+                File.WriteAllText(mixed, invalid);
+                bool denied = false;
+                try { CargoTradeCatalog.Read(mixed); } catch (InvalidDataException) { denied = true; }
+                Assert(denied, "a different release pair or relabelled old catalog is never a 1.0.7 native reference");
+            }
+        }
+        var catalog = CargoTradeCatalog.Read(file);
         string conflicting = Path.Combine(world, "credit-cannot-use-native.json");
         File.WriteAllText(conflicting, json.Insert(1, @"""CargoCredit"":{},"));
         bool creditRejected = false;
         try { CargoTradeCatalog.Read(conflicting); }
         catch (InvalidDataException ex) { creditRejected = ex.Message.Contains("Format 2"); }
         Assert(creditRejected, "native quote catalog cannot enable atomic credit with an unproved or legacy profile");
-        foreach (string candidate in new[] {
+        foreach (string candidate in current ? Array.Empty<string>() : new[] {
             json.Replace("27229928", "27456040"), json.Replace("1.0.2", "1.0.3"),
             json.Replace(SailwindBuildProfile.Assembly102, SailwindBuildProfile.Assembly103),
             json.Replace("27229928", "27456040").Replace("1.0.2", "1.0.3")
@@ -55,7 +80,6 @@ internal static partial class Program
             }
             Assert(excluded, "mixed native source or static audit cannot replace an EO quote catalog");
         }
-        var catalog = CargoTradeCatalog.Read(file);
         var port = catalog.Ports[0];
         var settingsConfig = new ServerConfig { WorldId = "eo-native-quote", Port = 0, ShareMods = false,
             AuthoritativeCargoTrade = true, UseRealStarterWorld = false };
@@ -69,10 +93,16 @@ internal static partial class Program
         uint[] bought;
         using (var host = new WorldServerHost(world, transport, settingsConfig))
         {
-            AuthenticateModClient(host, transport, 70, legacy, "Only V1", null, out bool rejected, caps, mode, "1.0.2", assembly, settings);
+            AuthenticateModClient(host, transport, 70, legacy, "Only V1", null, out bool rejected, caps, mode, gameVersion, assembly, settings);
             Assert(rejected, "a legacy EO grid client cannot enter a native checkout catalog");
             caps[0].FeatureFlags |= (ulong)ModFeatures.EconomyNativeQuotes124;
-            uint id = AuthenticateModClient(host, transport, 71, client, "Buyer", null, out rejected, caps, mode, "1.0.2", assembly, settings);
+            if (current)
+            {
+                var oldPeer = IdentityCrypto.GenerateIdentity();
+                AuthenticateModClient(host, transport, 73, oldPeer, "Other source", null, out rejected, caps, mode, gameVersion, ModCatalog.EconomyOverhaul133Digest, settings);
+                Assert(rejected, "current catalog does not accept a mismatched native price source even with the feature bit");
+            }
+            uint id = AuthenticateModClient(host, transport, 71, client, "Buyer", null, out rejected, caps, mode, gameVersion, assembly, settings);
             Assert(!rejected && transport.Sent.Any(s => s.SessionId == 71 && s.Msg is HelloExtAckMsg m &&
                 (m.ServerFlags & (uint)HelloExtServerFlags.EconomyNativeQuotes124) != 0 &&
                 (m.ServerFlags & (uint)HelloExtServerFlags.AtomicCargoCredit) == 0), "opt-in native checkout is not credit authority");

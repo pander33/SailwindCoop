@@ -106,10 +106,17 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("Cargo catalog lacks the game build and assembly provenance.");
             var result = new CargoTradeCatalog { GameBuild = build, GameVersion = gameVersion };
             if (root.TryGetValue("Provider", out var descriptor)) result.PriceGrid = CargoPriceGridProvider.Read(descriptor);
-            if (result.PriceGrid?.NativeQuotes == true &&
-                SailwindBuildProfile.FindCatalog(gameVersion, build, assemblyHash)
-                    ?.Supports(SailwindBuildCapability.EconomyNativeQuotes) != true)
-                throw new InvalidDataException("Native quotes require Sailwind 1.0.2 (build 27229928).");
+            if (result.PriceGrid?.NativeQuotes == true)
+            {
+                var game = SailwindBuildProfile.FindCatalog(gameVersion, build, assemblyHash);
+                if (result.PriceGrid.Witnessed107)
+                {
+                    if (game?.AssemblySha256 != SailwindBuildProfile.Assembly107)
+                        throw new InvalidDataException("Witnessed native quotes require the exact Sailwind 1.0.7 market data.");
+                }
+                else if (game?.Supports(SailwindBuildCapability.EconomyNativeQuotes) != true)
+                    throw new InvalidDataException("Native quotes require Sailwind 1.0.2 (build 27229928).");
+            }
             using (var sha = SHA256.Create()) result.Digest = IdentityCrypto.ToHex(sha.ComputeHash(raw));
             float cap = RequiredNumber(root, "PriceCap", 0.001f, 100000f);
             float positive = RequiredNumber(root, "PositivePriceMult", 0f, 10f);

@@ -11,12 +11,23 @@ namespace SailwindCoop.WorldServer
     {
         internal const string Kind = "PriceGridV1";
         internal const string NativeKind = "NativeQuotesV2";
+        // Separate discriminator: an older reader cannot silently apply a legacy reference.
+        internal const string Witnessed107Kind = "NativeQuotes107V1";
         internal const string ReleasedEoDigest = "77e199fbdc1f6c2c292d213bc62cf548fa330e27cbf841363d5a2649afcbb31f";
         internal const string GameAssemblyDigest = SailwindBuildProfile.Assembly102;
         internal const string EconomyOverhaulGuid = "DogEggz.EconomyOverhaul";
         internal const string EconomyOverhaulVersion = "1.2.4";
         internal string AssemblySha256, SettingsSha256;
-        internal bool MultiMarket, NativeQuotes;
+        internal bool MultiMarket, NativeQuotes, Witnessed107;
+
+        // Provenance is for this optional observed pricing contract, not for admitting a mod to ordinary play.
+        internal static bool SupportsNative124(SailwindBuildProfile game, string eoDigest, bool hasCouncil)
+        {
+            if (game == null || hasCouncil) return false;
+            return game.AssemblySha256 == GameAssemblyDigest ||
+                (game.AssemblySha256 == SailwindBuildProfile.Assembly107 &&
+                 string.Equals(eoDigest, ReleasedEoDigest, StringComparison.OrdinalIgnoreCase));
+        }
         internal int FxDay;
         internal bool RequiresVerifiedCondition => MultiMarket;
 
@@ -76,8 +87,12 @@ namespace SailwindCoop.WorldServer
                 !string.Equals(SimpleJson.GetString(row, "ModGuid", ""), EconomyOverhaulGuid, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Unsupported cargo price provider.");
             string kind = SimpleJson.GetString(row, "Kind", "");
-            bool native = kind == NativeKind;
+            bool witnessed = kind == Witnessed107Kind;
+            bool native = kind == NativeKind || witnessed;
             string assembly = ReadDigest(row, "AssemblySha256");
+            if (witnessed && (assembly != ReleasedEoDigest ||
+                SimpleJson.GetString(row, "ModVersion", "") != EconomyOverhaulVersion))
+                throw new InvalidDataException("The witnessed warehouse provider requires the surveyed ordinary quote contract (EO 1.2.4).");
             if (kind != Kind && !native)
                 throw new InvalidDataException("Unsupported quote provider.");
             int day = native ? SimpleJson.GetInt(row, "FxDay", -1) : 0;
@@ -87,6 +102,7 @@ namespace SailwindCoop.WorldServer
             {
                 FxDay = day,
                 NativeQuotes = native,
+                Witnessed107 = witnessed,
                 MultiMarket = native || SimpleJson.GetBool(row, "MultiMarket", false),
                 AssemblySha256 = assembly,
                 SettingsSha256 = ReadDigest(row, "SettingsSha256")
@@ -97,6 +113,8 @@ namespace SailwindCoop.WorldServer
         {
             if (hello == null || (hello.RequestedMode & HelloExtMsg.ModeFlagCargoPriceGrid) == 0 ||
                 !string.Equals(SettingsSha256, hello.CargoProviderSettings, StringComparison.OrdinalIgnoreCase)) return false;
+            if (Witnessed107 && (hello.GameBuild != "1.0.7" ||
+                !string.Equals(AssemblySha256, hello.CargoProviderAssembly, StringComparison.OrdinalIgnoreCase))) return false;
             ModFeatures required = ModFeatures.SharedMarkets;
             if (RequiresVerifiedCondition)
                 required |= ModFeatures.EconomyOverhaul | ModFeatures.EconomyCargoCondition124;
