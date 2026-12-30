@@ -403,6 +403,7 @@ internal static partial class Program
         Test("Dedicated EO collateral ownership, receipts and restart", () => TestOwnerBoundCargo(tempRoot));
         Test("Dedicated Economy Overhaul native reference bulk checkout", () => TestEoNativeQuotes(tempRoot));
         Test("Dedicated Economy Overhaul 1.0.7 witnessed native reference bulk checkout and restart", () => TestEoNativeQuotes(tempRoot, true));
+        Test("EO physical receipt: current market witness, distinct crates, replay and custody", () => TestNativeCargoCredit(tempRoot, true, true, placement:true));
         Test("EO from two single loans to one bulk sale: real packets, first promotion, restart", () => TestNativeCargoCredit(tempRoot, standalone: true, batch: true, viaSingleLoans: true));
         Test("EO batch mixed sale: ordinary crate and exact outstanding debt after cold replay", () => TestNativeCargoCredit(tempRoot, true, true, true, true));
         Test("EO batch collateral sale: exact settlements, no partial surrender, cold replay", () => TestNativeCargoCredit(tempRoot, true, true, true));
@@ -867,6 +868,7 @@ internal static partial class Program
                 Test("EO 1.2.4 cargo condition authority, legacy framing, restart and late join", TestEoCargoCondition);
                 Test("Dedicated opt-in cargo price grid, strict admission, quote and settlement", () => TestCargoPriceGrid(tempRoot));
                 Test("Dedicated EO atomic credit, owner-bound collateral, wallet and WAL replay", () => TestAtomicCargoCredit(tempRoot));
+                Test("EO physical receipt: current market witness, distinct crates, replay and custody", () => TestNativeCargoCredit(tempRoot, true, true, placement:true));
                 Test("EO from two single loans to one bulk sale: real packets, first promotion, restart", () => TestNativeCargoCredit(tempRoot, standalone: true, batch: true, viaSingleLoans: true));
                 Test("EO batch mixed sale: ordinary crate and exact outstanding debt after cold replay", () => TestNativeCargoCredit(tempRoot, true, true, true, true));
                 Test("EO batch collateral sale: exact settlements, no partial surrender, cold replay", () => TestNativeCargoCredit(tempRoot, true, true, true));

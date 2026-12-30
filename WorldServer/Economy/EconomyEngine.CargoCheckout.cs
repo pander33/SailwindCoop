@@ -55,6 +55,7 @@ namespace SailwindCoop.WorldServer
             public string CatalogDigest;
             public long Expiration;
             public CargoPlan Plan;
+            public WarehouseDelivery Delivery;
         }
 
         // At most one outstanding quote per authenticated actor; quote/status
@@ -71,7 +72,7 @@ namespace SailwindCoop.WorldServer
         }
 
         internal CargoTradeQuoteMsg QuoteCargo(CargoTradeCatalog catalog, Guid actor, Vector3 position,
-            CargoTradeQuoteRequestMsg request, long now, ServerModCompatCoordinator markets = null, bool itemize = false)
+            CargoTradeQuoteRequestMsg request, long now, ServerModCompatCoordinator markets = null, bool itemize = false, WarehouseDelivery delivery = null)
         {
             lock (_txLock)
             {
@@ -80,8 +81,11 @@ namespace SailwindCoop.WorldServer
                         Detail = "This trade already has a server receipt." };
                 if (!TryPlanCargo(catalog, actor, position, request, out var plan, out var code, out var detail, markets))
                     return new CargoTradeQuoteMsg { RequestId = request.RequestId, Code = code, Detail = detail };
+                if (delivery != null && !delivery.Covers(actor, request, plan.Port, now))
+                    return new CargoTradeQuoteMsg { RequestId = request.RequestId, Code = CargoTxCode.StaleQuote, Detail = CargoTxWire.BulkPlacementRefusal };
+                delivery?.Quoted(now);
                 Guid quoteId = Guid.NewGuid();
-                _cargoQuotes[actor] = new LiveCargoQuote { Plan = plan, QuoteId = quoteId,
+                _cargoQuotes[actor] = new LiveCargoQuote { Plan = plan, QuoteId = quoteId, Delivery = delivery,
                     CatalogDigest = catalog.Digest, Expiration = now + CargoQuoteLifetimeMs };
                 var result = new CargoTradeQuoteMsg { RequestId = request.RequestId, QuoteId = quoteId,
                     Code = CargoTxCode.Ok, NetCost = plan.NetCost, PortRevision = plan.Revision, Detail = plan.FinanceDetail };
@@ -135,6 +139,8 @@ namespace SailwindCoop.WorldServer
                 _cargoQuotes.Remove(actor);
                 if (!TryPlanCargo(catalog, actor, position, quote.Plan.Request, out var plan, out var code, out var detail, markets))
                     return Fail(code, detail);
+                if (quote.Delivery != null && !quote.Delivery.Fresh(actor, plan.Request, plan.Port, now))
+                    return Fail(CargoTxCode.StaleQuote, CargoTxWire.BulkPlacementRefusal);
                 if (plan.Revision != quote.Plan.Revision || plan.WarehouseWriter != quote.Plan.WarehouseWriter ||
                     plan.NetCost != quote.Plan.NetCost ||
                     plan.TreasuryId != quote.Plan.TreasuryId || plan.WalletAtQuote != quote.Plan.WalletAtQuote ||
@@ -163,10 +169,15 @@ namespace SailwindCoop.WorldServer
                     while (id <= int.MaxValue && _db.Items.ContainsKey(id)) id++;
                     if (id == 0 || id > int.MaxValue)
                         return Fail(CargoTxCode.Rejected, "No available world item identifiers.");
-                    Vector3 at = plan.Port.Spawn;
+                    Vector3 at = plan.Port.Spawn; Quaternion rotation = plan.Port.Rotation;
+                    if (quote.Delivery != null)
+                    {
+                        var pose = quote.Delivery.At(granted.Count);
+                        at = pose.Real; rotation = pose.Rotation;
+                    }
                     var item = new ItemRecord { ItemId = id, PrefabIndex = good.Prefab,
                         Placement = ItemPlacementKind.WorldShore, LocalPos = at, LastConfirmedPos = at,
-                        LocalRot = plan.Port.Rotation, LastConfirmedRot = plan.Port.Rotation,
+                        LocalRot = rotation, LastConfirmedRot = rotation,
                         Amount = good.Amount, Health = good.Health, LastTickUtcMs = now };
                     // A personal lender and personal wallet require personal collateral,
                     // even when an Embedded host crew shares other purchased items.
@@ -196,6 +207,7 @@ namespace SailwindCoop.WorldServer
                     // market, active crew, credit state or next item ID. Recheck before writing facts.
                     if (_receipts.TryGet(actor, commit.RequestId, now, out _) ||
                         !TryPlanCargo(catalog, actor, position, plan.Request, out var current, out _, out _, markets) ||
+                        (quote.Delivery != null && !quote.Delivery.Fresh(actor, current.Request, current.Port, now)) ||
                         current.Revision != plan.Revision || current.WarehouseWriter != plan.WarehouseWriter ||
                         current.WalletAtQuote != plan.WalletAtQuote ||
                         current.TreasuryId != plan.TreasuryId || current.NetCost != plan.NetCost ||
