@@ -7,6 +7,43 @@ using UnityEngine;
 
 internal partial class Program
 {
+    private static void TestGalleyDirectHandOwner(string root)
+    {
+        const uint pot = 71059, a = 10, b = 11;
+        var owner = IdentityCrypto.GenerateIdentity();
+        var guest = IdentityCrypto.GenerateIdentity();
+        var mod = MakeModRec(GalleyScopedItem.Guid, ModRequirementPolicy.ClientOptional);
+        mod.ModVersion = "1.0.80"; mod.Flags |= ModScopeWire.ScopeAwareRegistration;
+        using var w = new V5World(root, "galley-leader-direct-hand", GalleyScopedItem.Guid);
+        var shore = new Vector3(150,0,0);
+        w.Join(a, owner, shore, mod); w.Step(12);
+        Assert(w.Leader(a) == a, "lone host actually simulates this bubble");
+        w.Host.Database.Items[pot] = HeldConsume(pot, 157, owner.PlayerId, 2, 4);
+        byte[] Recipe(byte tag)
+        {
+            var raw = GalleyScopedItem.Pack(157, 4f, 0, new byte[] { tag, 1, 0, 0, 5, 23, 7 });
+            var value = new byte[9 + raw.Length]; value[0] = 1;
+            BitConverter.GetBytes(35d).CopyTo(value,1); raw.CopyTo(value,9); return value;
+        }
+        OperationReceiptStatus Put(uint actor, uint expected, byte tag) =>
+            w.Write(actor, ModStateScope.Item, 0, item:pot, key:GalleyScopedItem.Key, expected:expected, raw:Recipe(tag));
+        uint Check(byte tag)
+        {
+            Assert(w.Host.ModApi.TryGetItem(pot, w.ModId, GalleyScopedItem.Key, out var saved, out uint rev) &&
+                saved.SequenceEqual(Recipe(tag)), "durable recipe bytes belong to the hand owner");
+            return rev;
+        }
+        Assert(Put(a,0,1) == OperationReceiptStatus.Applied, "lone leader persists the recipe for its own hand: " + w.LastError);
+        uint first = Check(1);
+        w.Join(b, guest, shore + Vector3.right * 5, mod); w.Step(12);
+        Assert(w.Group(a).MemberNetIds.Contains(w.Net(b)), "guest and first player share the same bubble");
+        Assert(Put(b,first,2) == OperationReceiptStatus.Rejected && Check(1) == first, "peer cannot overwrite leader's held recipe");
+        Assert(Put(a,first,3) == OperationReceiptStatus.Applied, "joining a guest did not revoke the actual holder");
+        uint second = Check(3);
+        Assert(second > first && Put(a,first,4) == OperationReceiptStatus.Conflict && Check(3) == second,
+            "even the actual holder cannot overwrite a later recipe revision");
+    }
+
     private static void TestGalleyOldBinary(string root, string old)
     {
         string control=NewPlayableWorld(root,"vittles-old-control");

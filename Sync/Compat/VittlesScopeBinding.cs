@@ -104,12 +104,6 @@ namespace SailwindCoop.Sync
 
     public sealed partial class ItemSync
     {
-        internal bool TryGalleyHandAuthority(uint id, out bool own)
-        {
-            own = false;
-            if (!_byInstanceId.TryGetValue((int)id, out var e) || e.Item == null || e.HolderNetId == 0) return false;
-            own = e.HolderNetId == SessionGateway.LocalNetId(); return true;
-        }
         internal uint GalleyConsumeCut(int id) => _byInstanceId.TryGetValue(id, out var e) ? e.NativeConsumeRevision : 0;
     }
 }

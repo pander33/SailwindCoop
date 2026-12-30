@@ -17,6 +17,19 @@ internal static class ModCompatTests
 
     internal static void Run(Action<string, Action> test, Action<bool, string> assert)
     {
+        ItemSync.TestGalleyHandScope(test, assert);
+        test("Galley hand scope: shipped soup flush publishes custody, confirms the exact recipe, then submits consumption", () =>
+        {
+            using var plugin = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var session = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.DedicatedClientSession");
+            var flush = session.Methods.Single(m => m.Name == "FlushSoupFrames");
+            var calls = flush.Body.Instructions.Select(i => (i.Operand as Mono.Cecil.MethodReference)?.Name).ToList();
+            int publish = calls.IndexOf("TryNativeConsumptionIdentity"), read = calls.IndexOf("TryRead"), submit = calls.IndexOf("TryBeginNativeConsumption");
+            assert(publish >= 0 && publish < read && read < submit, "drink must not precede the hand publication and exact recipe gate");
+            var galley = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.GalleyPotCompat");
+            assert(galley.Methods.Single(m => m.Name == "TryRead").Body.Instructions.Any(i =>
+                i.Operand is Mono.Cecil.MethodReference called && called.Name == "ConfirmedRecipe"), "modded drink skipped its exact recipe");
+        });
         test("Climate join requires every shared setting to match", () =>
         {
             var host = new List<ModSetting>();

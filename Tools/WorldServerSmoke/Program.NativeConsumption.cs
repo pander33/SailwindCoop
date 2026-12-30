@@ -19,6 +19,7 @@ internal static partial class Program
         Test("Galley big pot: #157 survives uncertain WAL flush and retains exactly one receipt", () => TestSoupWal(tempRoot, true, 157));
         Test("Soup survives an uncertain flush as one recipe and one private effect", () => TestSoupWal(tempRoot));
         Test("Soup input keeps real frames under 200-350ms acknowledgements at 60-480 FPS", TestSoupFrameBatch);
+        Test("Galley hand scope: lone holder and same-bubble peer retain exact server recipe authority and revision", () => TestGalleyDirectHandOwner(tempRoot));
         Test("Vittles item binding follows two distant groups through handoff, restart and late join", () => TestGalleyItemGroups(tempRoot));
         Test("Vittles item binding has an exact prefab-checked portable codec for late joins", TestGalleyItemCodec);
         Test("Vittles native recipes: stable native IDs, real scoped rows, owner projection and native reimport", TestNativeVittlesProjection);
