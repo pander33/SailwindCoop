@@ -27,6 +27,8 @@ foreach ($dll in $EconomyDll) {
         try {
             $version = $m.Assembly.Name.Version.ToString()
             Require ($pins[$version] -and $hash -ieq $pins[$version]) 'Unqualified Economy Overhaul build.'
+            Require ((Get-FileHash -LiteralPath (Join-Path $GameDir 'Sailwind_Data/Managed/Assembly-CSharp.dll')).Hash -ieq
+                '87D95676A47E1F31361F7EF46D9E319F38A00DFEF46E77CA9768260D2C96CDE8') 'Stock Sailwind 1.0.7.'
             $r = $m.GetType('EconomyOverhaul.Rentals')
             $panel = $m.GetType('EconomyOverhaul.RentalPanel')
             $rules = $m.GetType('EconomyOverhaul.Rules')
@@ -109,6 +111,19 @@ foreach ($dll in $EconomyDll) {
             Require ((Calls $moored 'System.Boolean EconomyOverhaul.Rentals::AtHomeCleats(PurchasableBoat)') -and
                 $near.Count -eq 1 -and $near[0].Previous.Operand -eq 25 -and (Calls $moored 'System.Boolean BoatMooringRopes::AnyRopeMoored()') -and
                 (Calls $moored 'System.Boolean Anchor::IsSet()')) 'Native fallback is within 25m and physically held by rope or anchor.'
+            $rate = @(Body $r 'Rate')
+            Require (@($rate | Where-Object { $_.OpCode.Name -ceq 'ldfld' -and $_.Operand.FullName -ceq 'System.Single[] CurrencyMarket::currentPrices' }).Count -eq 1 -and
+                @($rate | Where-Object { $_.OpCode.Name -ceq 'ldfld' -and $_.Operand.FullName -ceq 'System.Double[] EconomyOverhaul.FxState::rates' }).Count -eq 1) 'Price source is present native market, otherwise the spot-rate fallback.'
+            $sync = @(Body ($m.GetType('EconomyOverhaul.Fx')) 'Sync')
+            Require (@($sync | Where-Object { $_.OpCode.Name -ceq 'ldfld' -and $_.Operand.FullName -ceq 'System.Double[] EconomyOverhaul.FxState::smooth' -and
+                $_.Next.Next.OpCode.Name -ceq 'ldelem.r8' -and $_.Next.Next.Next.OpCode.Name -ceq 'conv.r4' -and $_.Next.Next.Next.Next.OpCode.Name -ceq 'stelem.r4' }).Count -gt 0) 'Fx.Sync projects smoothed rates to float into currentPrices.'
+            $pixels = @(Body ($m.GetType('EconomyOverhaul.RentalDirt')) 'CleanShare')
+            Require (@($pixels | Where-Object { $_.OpCode.Name -ceq 'ldfld' -and $_.Operand.FullName -ceq 'System.Byte UnityEngine.Color32::a' -and
+                $_.Next.Operand -eq 13 -and $_.Next.Next.OpCode.Name -in 'bgt','bgt.s' }).Count -eq 1) 'Cleaned pixels have alpha <= 13.'
+            $adapter = $m.GetType('EconomyOverhaul.SailDamageCompatibility')
+            Require (@($adapter.Fields | Where-Object Name -cin 'boatSails','fullArea','holeArea','share','warned').Count -eq 5) 'Optional native sail source, pricing and fault guards.'
+            Require (@($adapter.NestedTypes | ForEach-Object {$_.Methods} | Where-Object { $_.HasBody -and $_.Name -clike '<Installed>*' -and
+                (Calls $_.Body.Instructions 'System.Boolean Sail::IsInstalled()') }).Count -eq 1) 'Count only sails whose IsInstalled flag is true.'
             $day = @(Body $r 'AdvanceDay')
             Require (Calls $day 'System.Void EconomyOverhaul.Rentals::ChargeLoans(System.Int32)') 'Unpaid rental first settles vessel loans.'
             Require (@($day | Where-Object { $_.Operand -is [Mono.Cecil.MethodReference] -and $_.Operand.Name -ceq 'ForcedEnd' }).Count -eq 1) 'Unpaid rental goes through native forced recovery.'

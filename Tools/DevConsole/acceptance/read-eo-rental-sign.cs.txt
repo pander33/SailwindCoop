@@ -50,4 +50,12 @@ else {
     if ((bool)sails.GetField("warned",f).GetValue(null)) result["sailDamage"] = "adapter fault; fee unknown";
     else { result["nativeSailFeeBeforeReturnMultiplier"] = fee; result["anyTorn"] = args[2]; }
 }
+// Exercise the rated-return producer on this exact native instance only. Generation=1 below
+// is a local parser fixture, NOT a claimed server identity/lease or a live authority proof.
+var compat = typeof(SailwindCoop.Plugin).Assembly.GetType("SailwindCoop.Sync.EconomyOverhaulCompat",true);
+object[] measured = {boat,save.sceneIndex,save.sceneIndex,(uint)1,currency,null};
+if ((bool)compat.GetMethod("TryReadNativeRentalCondition",f).Invoke(null,measured)) {
+    object[] fee = {boat.price,0};
+    result["measuredConditionFees"] = (bool)measured[5].GetType().GetMethod("TryFees",f).Invoke(measured[5],fee) ? fee[1] : null;
+} else result["measuredConditionFees"] = "unknown";
 return result;

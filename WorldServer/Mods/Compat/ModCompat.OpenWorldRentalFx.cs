@@ -13,6 +13,12 @@ namespace SailwindCoop.WorldServer
         internal bool TryPriceOpenWorldRental(WorldDatabase world, RentalTariff124 sign, out RentalTariff124 quote)
         {
             quote = null;
+            if (!QualifiedRentalMarket(world, sign)) return false;
+            return PriceCurrentSign(sign, out quote);
+        }
+
+        private bool QualifiedRentalMarket(WorldDatabase world, RentalTariff124 sign)
+        {
             if (!ReferenceEquals(world, _db) || sign == null || sign.DurableProfile < 2 ||
                 _eoFleetInvalid || CargoPriceGridActive || !_hasMarket || _marketVanillaStock || !_marketHasFx ||
                 _primaryEconomyNetId == 0 || _marketRevision == 0 || _marketFxDay != _db.GameDay ||
@@ -36,8 +42,22 @@ namespace SailwindCoop.WorldServer
                 if (!Matches(pin.Version) || ((ModFeatures)pin.FeatureFlags & ModFeatures.SharedMarkets) == 0) return false;
                 qualified = true;
             }
-            if (!qualified) return false;
+            return qualified;
+        }
 
+        // EO Rentals.Rate reads CurrencyMarket.currentPrices when that singleton exists.
+        // EO Fx.Sync writes Single(smoothed) there. Only with no singleton does Rate read
+        // Single(spot). An unsynchronised or custom currency market is not a matching witness.
+        internal bool MatchesRentalReturnRate(WorldDatabase world, RentalTariff124 sign, RentalReturnBasis basis)
+        {
+            if (basis == null || !QualifiedRentalMarket(world,sign) || !IsValidPositiveRates(_marketRates)) return false;
+            if (basis.RateSource == RentalRateSource.NativeCurrencyMarket) return (float)_marketSmooth[sign.Currency] == basis.Rate;
+            return basis.RateSource == RentalRateSource.AbsentMarketFallback && (float)_marketRates[sign.Currency] == basis.Rate;
+        }
+
+        private bool PriceCurrentSign(RentalTariff124 sign, out RentalTariff124 quote)
+        {
+            quote = null;
             // Both named releases' base regions use currency index 3 for gold and the
             // region's own index for local coin. A custom region/catalog needs another witness.
             var result = sign.Copy();
