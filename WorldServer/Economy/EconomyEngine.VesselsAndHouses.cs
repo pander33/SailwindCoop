@@ -745,18 +745,19 @@ namespace SailwindCoop.WorldServer
                 float anchorLength = 0f;
                 bool needsInitialDockMooring = false;
 
+                bool reserveCanonicalForHost = HostCrewRecord.Read(_db) is HostCrewRecord hostMark && hostMark.OwnerPlayerId != playerId;
                 _db.TryGetVesselByBoatIndex(primaryBoatIndex, out VesselRecord existingPrimary);
                 bool nearRegionPier = existingPrimary != null &&
                     !existingPrimary.IsStored &&
                     (existingPrimary.RealPos - boatPos).sqrMagnitude <= 250f * 250f;
                 bool assignNewStarterPose = false;
-                if (existingPrimary == null)
+                if (!reserveCanonicalForHost && existingPrimary == null)
                 {
                     createVessel = true;
                     allocatedBoatIndex = primaryBoatIndex;
                     assignNewStarterPose = true;
                 }
-                else if (existingPrimary.OwnerCrewId == Guid.Empty && nearRegionPier)
+                else if (!reserveCanonicalForHost && existingPrimary != null && existingPrimary.OwnerCrewId == Guid.Empty && nearRegionPier)
                 {
                     claimExistingUnowned = true;
                     claimVesselId = existingPrimary.VesselId;

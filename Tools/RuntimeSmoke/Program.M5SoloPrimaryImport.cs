@@ -1161,20 +1161,18 @@ internal static partial class Program
         const string behaviour = "SailwindCoop.Runtime.CoopBehaviour";
         string[] CallersOf(string type, string name) => methods.Where(m => Calls(m, c => c.DeclaringType.FullName == type && c.Name == name))
             .Select(m => m.DeclaringType.FullName + ":" + m.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray();
-        // Two separate owners: a manually confirmed From Solo menu and one confirmed T08 operation.
+        // Only the confirmed Host this game operation may poll the Solo importer from Update.
         // Neither first-profile commit can be reached from OnGUI/Layout or a general background worker.
-        Assert(pollOwners.OrderBy(n => n, StringComparer.Ordinal).SequenceEqual(new[] {
-                behaviour + "/HostingImport:Poll", "SailwindCoop.Runtime.CoopMenuUI:TickSoloImport" }) &&
-            CallersOf("SailwindCoop.Runtime.CoopMenuUI", "TickSoloImport").SequenceEqual(new[] { behaviour + ":Update" }) &&
+        Assert(pollOwners.SequenceEqual(new[] { behaviour + "/HostingImport:Poll" }) &&
             CallersOf(hostFlow + "/IImport", "Poll").SequenceEqual(new[] { hostFlow + ":Tick" }) &&
             CallersOf(hostFlow, "Tick").SequenceEqual(new[] { behaviour + ":TickHostThisGame" }) &&
             CallersOf(behaviour, "TickHostThisGame").SequenceEqual(new[] { behaviour + ":Update" }),
-            "The two exact import owners may poll only their own import from the main-thread Update.");
+            "Only HostingImport may poll the Solo import from the main-thread Update.");
         var twoMenus = new[] { "SailwindCoop.Runtime.CoopMenuUI", "SailwindCoop.Runtime.GameMenuUI" };
         foreach (var menu in twoMenus)
-            Assert(new[] { "OpenSoloImport", "ConfirmSoloImport", "CopyRecovery", "PasteRecovery" }.All(name => methods.Any(m =>
+            Assert(!methods.Any(m =>
                 (m.DeclaringType.FullName == menu || m.DeclaringType.FullName.StartsWith(menu + "/", StringComparison.Ordinal)) &&
-                Calls(m, c => c.DeclaringType.FullName == (name == "CopyRecovery" || name == "PasteRecovery" ? flow : twoMenus[0]) && c.Name == name))),
-                "Both actual menus share the same gated From Solo confirmation and explicit clipboard actions.");
+                new[] { "OpenSoloImport", "ConfirmSoloImport", "CloseSoloImport", "TickSoloImport" }.Contains(m.Name)),
+                "Manual From Solo menu entry points must not remain in " + menu);
     }
 }

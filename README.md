@@ -10,7 +10,7 @@ separate ships across different archipelagos, in a world hosted from your game o
 
 - **Current version:** 0.20.2
 - **Requirements:** Sailwind 1.0.7, BepInEx 5.x, and matching client and Dedicated server builds (protocol 156).
-- **Hosting:** Choose **Co-op → Host a world** in the game, or run `SailwindCoop.Server` on Windows, Linux, or Docker.
+- **Hosting:** Load a solo save and choose **Co-op → Host this game**, or run `SailwindCoop.Server` on Windows, Linux, or Docker.
 - **Project site:** <https://sailwind-mp.online/>
 - **Worlds:** Start in an empty directory or restore a compatible Dedicated backup. Older Open World
   saves are not migrated or replaced. New worlds use the full gameplay profile without feature switches.
@@ -28,9 +28,7 @@ The full edition offers matching server updates in the join prompt and F8 menu.
 2. Start Sailwind, choose **Co-op** and select a public or discovered server or a bookmark, or choose **Join by address**.
 3. Choose a starting location if asked. Leave with **Co-op → Disconnect**. Return with the same client identity to keep your character progress.
 
-**Host from the game (new, still being tested):** start or continue your own co-op world with **Co-op → Host a world** and let friends join over LAN, VPN or Steam. The world runs only while the owner's game is open. See [Hosting From The Game](MULTIPLAYER_GUIDE.md#hosting-from-the-game). A Steam invitation to a Dedicated server is a shortcut to its regular server address.
-
-**Choose where progress goes.** **From Solo...** under **Host a world** creates a separate co-op copy. To keep playing in your original save, load it and choose **Host this game** from the Co-op menu. The game saves and reloads. **Save and stop** writes progress back to that slot and keeps the previous save as a backup.
+**Host from the game (new, still being tested):** load any solo save (or start a New Game in an empty slot) and choose **Co-op → Host this game**. Choose whether new friends spawn together in your crew or pick their own port and starter boat, set Access / Passcode / LAN options, and confirm. The world runs while your game is open, **Save and stop** writes your progress back to that slot (keeping a backup), and friends' progress carries over next time you host. See [Hosting From The Game](MULTIPLAYER_GUIDE.md#hosting-from-the-game). A Steam invitation to a Dedicated server is a shortcut to its regular server address.
 
 **Older Classic releases are separate.** A Classic 0.14.x client or a Classic world is not compatible with 0.20.2. Keep those saves separate. If a server runs another version, the join screen says which one.
 
@@ -144,9 +142,9 @@ Do not mix a manual install with a mod manager profile.
 
 ## How to Play
 
-**Host from the game (new, still being tested):** choose **Co-op -> Host a world**, pick a new or
-saved world and decide who can join: nobody, this PC, LAN / VPN or Steam friends. The world runs
-only while your game is open; finish with **Save and stop...**. See
+**Host from the game (new, still being tested):** load a solo save, choose **Co-op -> Host this game**,
+pick whether friends join your crew or start on their own boat & port, set access/passcode, and confirm.
+The world runs while your game is open; finish with **Save and stop...**. See
 [Hosting From The Game](MULTIPLAYER_GUIDE.md#hosting-from-the-game).
 
 **Dedicated Server:** run `SailwindCoop.Server` on Windows, Linux, or Docker for an always-on

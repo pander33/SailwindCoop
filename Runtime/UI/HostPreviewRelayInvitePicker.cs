@@ -49,7 +49,7 @@ namespace SailwindCoop.Runtime
         private void SnapshotRelayInvitePreview()
         {
             var picker = _previewRelayInvites;
-            bool canInvite = _previewSetup == null && _previewHosting && !PreviewStopping;
+            bool canInvite = _hostThisGameConfirmation == null && _previewHosting && !PreviewStopping;
             if (picker != null && (!canInvite ||
                 !_coop.HostActions.IsRelayInvitePreviewCurrent(picker.Scope, picker.Owner, picker.Offer)))
                 ClosePreviewRelayInvites(picker);
@@ -60,7 +60,7 @@ namespace SailwindCoop.Runtime
 
         internal void OpenPreviewRelayInvites(MainMenuExitApproval scope)
         {
-            if (_previewSetup != null || _previewRelayInvites != null || PreviewStopping) return;
+            if (_hostThisGameConfirmation != null || _previewRelayInvites != null || PreviewStopping) return;
             if (_coop.HostActions.TryOpenRelayInvitePreview(scope, out var host, out var offer, out var friends))
                 _previewRelayInvites = new HostPreviewRelayInvitePicker(scope, host, offer, friends);
             else _status = "The Steam listener or owner session is no longer available.";
@@ -89,7 +89,7 @@ namespace SailwindCoop.Runtime
         internal void SendPreviewRelayInvite(HostPreviewRelayInvitePicker picker)
         {
             if (picker?.Confirming != true || !ReferenceEquals(_previewRelayInvites, picker)) return;
-            if (_previewSetup != null || PreviewStopping) { ClosePreviewRelayInvites(picker); return; }
+            if (_hostThisGameConfirmation != null || PreviewStopping) { ClosePreviewRelayInvites(picker); return; }
             try
             {
                 var recipient = picker.Recipient;

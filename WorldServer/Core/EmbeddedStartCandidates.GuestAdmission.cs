@@ -7,13 +7,14 @@ namespace SailwindCoop.WorldServer
     internal sealed partial class EmbeddedStartCandidates
     {
         // Existing world restrictions always win. Auth still goes through IdentityStore.
-        internal bool TrySetGuestSessionOptions(Ticket ticket, string passcode, int limit)
+        internal bool TrySetGuestSessionOptions(Ticket ticket, string passcode, int limit, bool guestsStartInHostCrew = true)
         {
             if (!CanOpenCandidate(ticket) || (limit != 0 && (limit < 2 || limit > 250))) return false;
             var config = _prepared.Config;
             if (config.MaxClients < 2) return false;
             config.EmbeddedSessionLimit = limit;
             config.EmbeddedSessionPasscode = string.IsNullOrEmpty(config.Passcode) ? passcode : null;
+            config.EmbeddedGuestsStartInHostCrew = guestsStartInHostCrew;
             return true;
         }
 

@@ -1,5 +1,6 @@
 #if EMBEDDED_HOST
 using System;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -17,12 +18,91 @@ namespace SailwindCoop.Runtime
 {
     internal sealed class HostThisGameOptions
     {
+        internal const int Maximum = 250;
+        internal const string LimitRange = "2-250";
+
         internal Audience Audience = Audience.DirectAndSteamFriends;
-        internal int Port, PlayerLimit = 250; // no player field in this menu, so no cap below the technical one
+        internal int Port, PlayerLimit = Maximum;
         internal bool AdvertiseLan = true;
         internal string Passcode = "";
-        internal EmbeddedHostController.EmbeddedLanBindConfig Lan => Audience == Audience.LanGuests || Audience == Audience.DirectAndSteamFriends
-            ? new EmbeddedHostController.EmbeddedLanBindConfig(Port, AdvertiseLan, PlayerLimit) : default;
+        internal bool GuestsStartInHostCrew = true;
+        private string _portText, _limitText;
+        internal string PortText
+        {
+            get => _portText ?? Port.ToString(CultureInfo.InvariantCulture);
+            set => _portText = value ?? "";
+        }
+        internal string LimitText
+        {
+            get => _limitText ?? PlayerLimit.ToString(CultureInfo.InvariantCulture);
+            set => _limitText = value ?? "";
+        }
+        internal bool AllowsGuests => Audience != Audience.OwnerOnly;
+        internal bool UsesLan => Audience == Audience.LanGuests || Audience == Audience.DirectAndSteamFriends;
+        internal bool UsesSteam => Audience == Audience.SteamRelayOnly || Audience == Audience.DirectAndSteamFriends;
+        internal string Access => UsesLan && UsesSteam ? "LAN + Steam friends" :
+            UsesLan ? "LAN / VPN" :
+            UsesSteam ? "Steam friends" :
+            Audience == Audience.LocalGuests ? "This PC" : "Owner only";
+        internal string GuestStartLabel => GuestsStartInHostCrew ? "Host's crew" : "Own boat & port";
+        internal string GuestStartDetails => GuestsStartInHostCrew
+            ? "Friends spawn on your boat in your crew."
+            : "Friends choose their own port and boat.";
+        internal string Details => UsesLan && UsesSteam ? "Join by IP or by Steam invitation." :
+            UsesLan ? "Listens on all interfaces." :
+            UsesSteam ? "Friends join by your Steam invitation. Steam must be running." :
+            Audience == Audience.LocalGuests ? "Only clients on this PC can join." : "No guest connections.";
+        internal string ValidationError => UsesLan && !TryLimit(out _)
+            ? "Enter a player limit of " + LimitRange + ", including you."
+            : "Enter a UDP port from 0 to 65535.";
+
+        internal void ToggleGuestStartMode() => GuestsStartInHostCrew = !GuestsStartInHostCrew;
+
+        internal void NextAccess()
+        {
+            Audience = Audience == Audience.OwnerOnly ? Audience.LocalGuests :
+                Audience == Audience.LocalGuests ? Audience.LanGuests :
+                Audience == Audience.LanGuests ? Audience.SteamRelayOnly :
+                Audience == Audience.SteamRelayOnly ? Audience.DirectAndSteamFriends : Audience.OwnerOnly;
+            AdvertiseLan = false;
+        }
+
+        private bool TryLimit(out int value) =>
+            int.TryParse(LimitText, NumberStyles.None, CultureInfo.InvariantCulture, out value) &&
+            value >= 2 && value <= Maximum;
+
+        private bool TryPort(out int value) =>
+            int.TryParse(PortText, NumberStyles.None, CultureInfo.InvariantCulture, out value) &&
+            value >= 0 && value <= ushort.MaxValue;
+
+        internal bool TryOptions(out EmbeddedHostController.EmbeddedLanBindConfig config)
+        {
+            config = default;
+            if (!UsesLan) return true;
+            if (!TryLimit(out int limit) || !TryPort(out int port)) return false;
+            Port = port;
+            PlayerLimit = limit;
+            config = new EmbeddedHostController.EmbeddedLanBindConfig(port, AdvertiseLan, limit);
+            return config.IsValid;
+        }
+
+        internal string ParchmentDetails(bool valid)
+        {
+            if (!valid) return ValidationError;
+            string saveLine = LeavesEarlierGame
+                ? "Unsaved earlier hosted game will be left out."
+                : "Save & stop writes back; backup is kept.";
+            if (!AllowsGuests) return saveLine + "\n" + Details;
+            string netLine = UsesLan
+                ? "UDP " + Port.ToString(CultureInfo.InvariantCulture) + " · Up to " +
+                  PlayerLimit.ToString(CultureInfo.InvariantCulture) + " · LAN list " + (AdvertiseLan ? "on" : "off")
+                : UsesSteam ? "Steam invite only. Steam must be running." : Details;
+            return saveLine + "\n" + netLine + "\n" + GuestStartDetails;
+        }
+
+        internal EmbeddedHostController.EmbeddedLanBindConfig Lan => UsesLan
+            ? (TryOptions(out var cfg) ? cfg : new EmbeddedHostController.EmbeddedLanBindConfig(Port, AdvertiseLan, PlayerLimit))
+            : default;
         internal HostThisGameSelection Selection;
         internal bool LeavesEarlierGame; // the last hosted game of this save was never written back
     }
@@ -340,7 +420,7 @@ namespace SailwindCoop.Runtime
                 Recovering = GameState.recovering || LocalInstanceSlot.ActiveResetRequiresRecovery || EmbeddedHost?.RecoveryRequired == true,
                 Loading = GameState.currentlyLoading || GameState.changingStartRegion || _leavingWorld || _returningToMainMenu,
                 SaveBusy = _waitingForOwnSave || LocalSaveState.HostSaveBusy() || SavePatches.WorldSaveBusy,
-                ImportBusy = _menuUI?.PreviewSetup?.Import != null || HostPreviewSoloImport.OperationInFlight,
+                ImportBusy = HostPreviewSoloImport.OperationInFlight,
                 CanSave = SaveLoadManager.instance != null && SaveLoadManager.readyToSave,
                 Profile = LocalInstanceSlot.ReadActiveOwnerLease() != null,
                 QuestCount = playing && Quests.instance != null && Quests.instance.currentQuests != null
@@ -471,6 +551,8 @@ namespace SailwindCoop.Runtime
             private readonly Audience _audience;
             private readonly EmbeddedHostController.EmbeddedLanBindConfig _lan;
             private readonly string _passcode;
+            private readonly bool _guestsStartInHostCrew;
+            private readonly bool _optionsValid;
             private readonly HostThisGameLink _link;
             private EmbeddedHostController.OwnerLink _acceptedOwner;
             private SaveContainer _personal;
@@ -483,7 +565,8 @@ namespace SailwindCoop.Runtime
             internal SoloHostRun(CoopBehaviour coop, HostThisGameSelection scope, HostThisGameOptions options)
             {
                 _coop = coop; _scope = scope; _audience = options.Audience; _passcode = options.Passcode ?? "";
-                _lan = options.Lan;
+                _guestsStartInHostCrew = options.GuestsStartInHostCrew;
+                _optionsValid = options.TryOptions(out _lan);
                 _link = HostThisGameLink.ForSelection(scope);
             }
 
@@ -492,7 +575,7 @@ namespace SailwindCoop.Runtime
                 error = null;
                 if (!Current(true) || Quests.instance?.currentQuests?.Length != _scope.QuestCount)
                     error = "The loaded slot, quest list or local profile changed. Open Host this game again.";
-                else if (!EmbeddedHostController.IsValidStandardOwnerStartOptions(_audience, _lan))
+                else if (!_optionsValid || !EmbeddedHostController.IsValidStandardOwnerStartOptions(_audience, _lan))
                     error = "The host access, port or player limit is invalid.";
                 else if (SlotCharacterReset.HasPendingMarker(_scope.Lease.LockPath))
                     error = "Finish local profile recovery first.";
@@ -538,7 +621,7 @@ namespace SailwindCoop.Runtime
                 throw new InvalidDataException("Local World Content changed. Reopen Host this game.");
             }
 
-            public bool TitleIdle => _coop.IsOwnerAtIdleTitle() && _coop._menuUI?.PreviewSetup == null &&
+            public bool TitleIdle => _coop.IsOwnerAtIdleTitle() &&
                 !_coop.EmbeddedHost.RetainsHostedWorld && !_coop.EmbeddedHost.RecoveryRequired;
 
             public void Save(Func<bool> saved, Action title, Action<string> failed)
@@ -641,7 +724,8 @@ namespace SailwindCoop.Runtime
                     try
                     {
                         return _coop.HostActions.TryStartContinue(selected, _audience, _lan, _passcode, source, count,
-                            _carryover?.Status == TaskStatus.RanToCompletion ? _carryover.Result : null);
+                            _carryover?.Status == TaskStatus.RanToCompletion ? _carryover.Result : null,
+                            _guestsStartInHostCrew);
                     }
                     finally { _coop._startingHostThisGamePose = null; _coop._startingHostThisGameOwner = false; }
                 }

@@ -246,7 +246,7 @@ namespace SailwindCoop.Runtime
 
         internal bool TryPrepareStandardEmbeddedOwner(DedicatedClientSession client, PlayableWorldSelection selection,
             out OwnerPreparation preparation, StandardOwnerAudience audience = StandardOwnerAudience.OwnerOnly,
-            EmbeddedLanBindConfig lanConfig = default, string passcode = "")
+            EmbeddedLanBindConfig lanConfig = default, string passcode = "", bool guestsStartInHostCrew = true)
         {
             preparation = null;
             if (IsolatedUnityQa.FixtureBuild || client?.State != DedicatedClientState.Idle ||
@@ -265,7 +265,8 @@ namespace SailwindCoop.Runtime
                     if (!exact.CanConnectNext(client) || !_startCandidates.CanOpenCandidate(ticket) ||
                         (audience != StandardOwnerAudience.OwnerOnly && (!_startCandidates.CanPrepareLocalGuests(ticket) ||
                             !_startCandidates.TrySetGuestSessionOptions(ticket, passcode,
-                                audience == StandardOwnerAudience.SteamRelayOnly ? 250 : lanConfig.PlayerLimit)))) // the Steam menu has no player field
+                                audience == StandardOwnerAudience.SteamRelayOnly ? 250 : lanConfig.PlayerLimit,
+                                guestsStartInHostCrew)))) // the Steam menu has no player field
                         return false;
                     _ownerPreparation = preparation = exact;
                     LastError = "";

@@ -194,7 +194,7 @@ namespace SailwindCoop.Runtime
                     _world = page.World;
                 }
                 if (!NextIsExpected(page.Next)) throw new InvalidOperationException(
-                    "A Solo import is already unfinished or changed. Use From Solo recovery; no server was started.");
+                    "A previous Solo import is unfinished or changed. No server was started.");
                 if (page.Next == ImportStep.Done)
                 {
                     _import.Close(); _import = null;

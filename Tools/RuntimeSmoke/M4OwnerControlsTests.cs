@@ -185,39 +185,49 @@ internal static class M4OwnerControlsTests
         TypeDefinition Runtime(string name) => module.GetType("SailwindCoop.Runtime." + name);
         var window = Runtime("CoopMenuUI");
         var native = Runtime("GameMenuUI");
-        var setup = Runtime("HostPreviewSetup");
-        var gateway = Runtime("EmbeddedHostActionGateway");
+        var options = Runtime("HostThisGameOptions");
         bool Calls(TypeDefinition type, string method, string target) =>
             type.Methods.Single(m => m.Name == method).Body.Instructions.Any(i =>
                 i.Operand is MethodReference call && call.Name == target);
+        System.Collections.Generic.IEnumerable<string> Strings(TypeDefinition type) =>
+            type.Methods.Concat(type.NestedTypes.SelectMany(n => n.Methods))
+                .Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions)
+                .Where(i => i.Operand is string)
+                .Select(i => (string)i.Operand);
         Assert(Calls(Runtime("CoopBehaviour"), "TryStartContinueStandardEmbeddedOwnerWithAudience", "MatchesListing"),
             "Continue must revalidate the displayed checkpoint");
-        Assert(setup != null, "every edition offers Host in its menus");
-        Assert(Calls(window, "DrawSessionOffline", "DrawHostSetup") && Calls(native, "JoinList", "HostSetup") &&
+        Assert(options != null && Runtime("HostPreviewSetup") == null,
+            "Host this game options replace the removed Host a world setup");
+        Assert(!Strings(window).Any(s => s == "Host a world" || s == "From Solo...") &&
+            !Strings(native).Any(s => s == "Host a world" || s == "From Solo..."),
+            "Host a world and From Solo must not appear in either menu");
+        Assert(Calls(window, "DrawSession", "DrawHostThisGameConfirmation") && Calls(native, "Refresh", "HostThisGameConfirmation") &&
             Calls(window, "DrawSession", "StopOwnerRecovery") && Calls(native, "Refresh", "get_RecoveryScope") &&
             Calls(window, "StopOwnerRecovery", "TryCancelOwnerReconnectForStop") &&
             Calls(window, "DrawSessionBubbleHosting", "DrawHostControls") && Calls(native, "Hosting", "HostControls") &&
-            Calls(window, "OpenHostSetup", "TryListOwnedWorlds") && Calls(window, "StartHostPreview", "IsCurrent") &&
-            Calls(window, "StartHostPreview", "TryStartNew") && Calls(window, "StartHostPreview", "TryStartContinue") &&
+            Calls(window, "ConfirmHostThisGame", "TryOptions") && Calls(window, "ConfirmHostThisGame", "TryHostThisGame") &&
             new[] { "Matches", "TrySetSessionLocked", "TrySetWorldPaused", "TryWriteCheckpoint", "TryRequestSaveAndEndSession" }
                 .All(name => Calls(window, "HostCommand", name)), "both host surfaces must reach the same guarded actions");
         Program.WithRuntimeAssembly(asm =>
         {
             const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
-            var type = asm.GetType(setup.FullName, true);
-            var world = asm.GetType("SailwindCoop.WorldServer.EmbeddedOwnedWorldSummary", true);
-            Guid worldId = Guid.NewGuid();
-            var worlds = Array.CreateInstance(world, 1);
-            worlds.SetValue(Activator.CreateInstance(world, hidden, null,
-                new object[] { worldId, worldId.ToString("N"), "Imported", 1L, 1, 12f, true, false, true, "", "" }, null), 0);
-            object model = Activator.CreateInstance(type, hidden, null, new object[] { worlds, null, 1, 7777 }, null);
+            var type = asm.GetType(options.FullName, true);
+            object model = Activator.CreateInstance(type, true);
+            type.GetField("Port", hidden).SetValue(model, 7777);
             object Read(string name) => type.GetProperty(name, hidden).GetValue(model);
             void Next() => type.GetMethod("NextAccess", hidden).Invoke(model, null);
             bool Valid() => (bool)type.GetMethod("TryOptions", hidden).Invoke(model, new object[] { null });
             Assert(Read("Access").Equals("LAN + Steam friends") && Valid() &&
-                (bool)type.GetField("Advertise", hidden).GetValue(model), "a new host defaults to LAN discovery and Steam friends");
-            Assert(Read("StartLabel").Equals("Host new world"), "starts on New");
-            var limit = type.GetField("Limit", hidden);
+                (bool)type.GetField("AdvertiseLan", hidden).GetValue(model), "Host this game defaults to LAN discovery and Steam friends");
+            Assert((bool)type.GetField("GuestsStartInHostCrew", hidden).GetValue(model) &&
+                Read("GuestStartLabel").Equals("Host's crew"), "guests default to starting together in the host's crew");
+            type.GetMethod("ToggleGuestStartMode", hidden).Invoke(model, null);
+            Assert(!(bool)type.GetField("GuestsStartInHostCrew", hidden).GetValue(model) &&
+                Read("GuestStartLabel").Equals("Own boat & port"), "host can switch guests to own boat and chosen port");
+            type.GetMethod("ToggleGuestStartMode", hidden).Invoke(model, null);
+            Assert((bool)type.GetField("GuestsStartInHostCrew", hidden).GetValue(model), "toggle switches back to host crew");
+            var limit = type.GetProperty("LimitText", hidden);
             foreach (string value in new[] { "", "0", "1", "251", "-3", "7.5", " 6" })
             {
                 limit.SetValue(model, value);
@@ -231,30 +241,15 @@ internal static class M4OwnerControlsTests
                     (int)bind[0].GetType().GetField("PlayerLimit", hidden).GetValue(bind[0]) == i,
                     "the host can select exactly " + i + " players including the owner");
             }
-            var worldMax = world.GetProperty("MaxClients", hidden);
-            worldMax.SetValue(worlds.GetValue(0), 3);
-            type.GetMethod("NextWorld", hidden).Invoke(model, null);
-            Assert(Read("StartLabel").Equals("Continue") && Read("Access").Equals("LAN + Steam friends") &&
-                (bool)type.GetField("Advertise", hidden).GetValue(model), "Continue keeps the discovery and friends default");
-            Assert(Valid() && limit.GetValue(model).Equals("250"), "an existing world does not lower the chosen limit");
-            limit.SetValue(model, "251");
-            Assert(!Valid() && ((string)Read("ValidationError")).Contains("2-250"), "only the technical cap is binding");
-            limit.SetValue(model, "4");
-            worldMax.SetValue(worlds.GetValue(0), 1);
-            Assert(!Valid(), "a one-seat world cannot host guests");
-            worldMax.SetValue(worlds.GetValue(0), 9);
-            type.GetMethod("NextWorld", hidden).Invoke(model, null);
-            Assert((bool)type.GetMethod("SelectImported", hidden).Invoke(model, new object[] { worldId }) &&
-                Read("Access").Equals("LAN + Steam friends"), "From Solo keeps the default");
             type.GetField("Passcode", hidden).SetValue(model, "crew");
             Next();
-            Assert(Read("Access").Equals("Owner only") && !(bool)Read("Lan") && !(bool)Read("Steam") &&
-                !(bool)type.GetField("Advertise", hidden).GetValue(model), "the owner may still explicitly close guest access");
+            Assert(Read("Access").Equals("Owner only") && !(bool)Read("UsesLan") && !(bool)Read("UsesSteam") &&
+                !(bool)type.GetField("AdvertiseLan", hidden).GetValue(model), "the owner may still explicitly close guest access");
             Next();
             Assert(Read("Access").Equals("This PC") && Valid(), "local guests must not open LAN");
             Next();
-            var port = type.GetField("Port", hidden);
-            Assert((bool)Read("Lan") && Valid(), "explicit LAN choice");
+            var port = type.GetProperty("PortText", hidden);
+            Assert((bool)Read("UsesLan") && Valid(), "explicit LAN choice");
             foreach (string value in new[] { "", "-1", "65536", "1.5" })
             {
                 port.SetValue(model, value);
@@ -262,28 +257,28 @@ internal static class M4OwnerControlsTests
             }
             port.SetValue(model, "0");
             Assert(Valid(), "explicit auto port");
-            type.GetField("Advertise", hidden).SetValue(model, true);
+            type.GetField("AdvertiseLan", hidden).SetValue(model, true);
             Next();
-            Assert(!((bool)type.GetField("Advertise", hidden).GetValue(model)) && !(bool)Read("Lan"),
+            Assert(!((bool)type.GetField("AdvertiseLan", hidden).GetValue(model)) && !(bool)Read("UsesLan"),
                 "leaving LAN must clear advertisement consent");
-            Assert(Read("Access").Equals("Steam friends") && (bool)Read("Steam") && Valid(), "Steam is one more explicit choice, without a port");
+            Assert(Read("Access").Equals("Steam friends") && (bool)Read("UsesSteam") && Valid(), "Steam is one more explicit choice, without a port");
             Next();
-            Assert(Read("Access").Equals("LAN + Steam friends") && (bool)Read("Lan") && (bool)Read("Steam") && Valid(),
+            Assert(Read("Access").Equals("LAN + Steam friends") && (bool)Read("UsesLan") && (bool)Read("UsesSteam") && Valid(),
                 "mixed offers both carriers");
             Assert(Equals(type.GetField("Passcode", hidden).GetValue(model), "crew"), "access changes preserve the entered passcode");
             port.SetValue(model, "65536");
             Assert(!Valid(), "mixed uses the LAN port validation");
             port.SetValue(model, "7777");
-            type.GetField("Advertise", hidden).SetValue(model, true);
+            type.GetField("AdvertiseLan", hidden).SetValue(model, true);
             limit.SetValue(model, "7");
-            object[] options = { null };
-            Assert((bool)type.GetMethod("TryOptions", hidden).Invoke(model, options), "valid mixed options");
-            var config = options[0];
+            object[] opt = { null };
+            Assert((bool)type.GetMethod("TryOptions", hidden).Invoke(model, opt), "valid mixed options");
+            var config = opt[0];
             Assert((int)config.GetType().GetField("ListenPort", hidden).GetValue(config) == 7777 &&
                 (bool)config.GetType().GetField("AdvertiseLan", hidden).GetValue(config) &&
                 (int)config.GetType().GetField("PlayerLimit", hidden).GetValue(config) == 7, "mixed respects all LAN options");
             Next();
-            Assert(Read("Access").Equals("Owner only") && !(bool)Read("Steam"), "and the list returns to no guests");
+            Assert(Read("Access").Equals("Owner only") && !(bool)Read("UsesSteam"), "and the list returns to no guests");
         });
     }
 
@@ -301,83 +296,84 @@ internal static class M4OwnerControlsTests
         int slots = (int)Constant("Rows"), width = (int)Constant("BodyWidth"), lines = (int)Constant("HostSetupBodyLines");
         Assert(slots == 5 && lines == 3 && (float)Constant("HostSetupBodyY") > (float)Constant("BodyY") &&
             (float)Constant("HostSetupBodyScale") < (float)Constant("BodyScale"), "caption has reserved space above five rows");
-        Assert(Calls(native, "HostSetup", "BuildHostSetupRows") && Calls(native, "HostSetup", "ParchmentDetails") &&
-            UsesField("HostSetup", "_hostSetupLayout") && UsesField("BeginPage", "_hostSetupLayout") &&
+        Assert(Calls(native, "HostThisGameConfirmation", "BuildHostThisGameRows") && Calls(native, "HostThisGameConfirmation", "ParchmentDetails") &&
+            UsesField("HostThisGameConfirmation", "_hostSetupLayout") && UsesField("BeginPage", "_hostSetupLayout") &&
             UsesField("Show", "_hostSetupLayout") && UsesField("Show", "_bodyAnchor") && Calls(native, "Show", "set_anchor"),
-            "use the compact top-anchored layout only in main Host setup, restoring other pages");
-        Assert(Calls(window, "DrawHostSetup", "set_enabled") && Calls(window, "DrawHostSetup", "Height"),
+            "use the compact top-anchored layout in Host this game setup, restoring other pages");
+        Assert(Calls(window, "DrawHostThisGameConfirmation", "set_enabled") && Calls(window, "DrawHostThisGameConfirmation", "Height"),
             "F8 reserves height and disables LAN controls instead of removing them");
         Program.WithRuntimeAssembly(asm =>
         {
             const System.Reflection.BindingFlags inst = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
             const System.Reflection.BindingFlags stat = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
             var menuType = asm.GetType(native.FullName, true);
-            var setupType = asm.GetType("SailwindCoop.Runtime.HostPreviewSetup", true);
-            var worldType = asm.GetType("SailwindCoop.WorldServer.EmbeddedOwnedWorldSummary", true);
-            var worlds = Array.CreateInstance(worldType, 1);
-            Guid id = Guid.NewGuid();
-            const string refusal = "The selected world requires standalone Dedicated because it uses server plugins.";
-            worlds.SetValue(Activator.CreateInstance(worldType, inst, null,
-                new object[] { id, id.ToString("N"), "A very long world name", 1L, 1, 12f, false, false, false, refusal, "" }, null), 0);
-            object setup = Activator.CreateInstance(setupType, inst, null, new object[] { worlds, null, 1, 7777 }, null);
-            var next = setupType.GetMethod("NextAccess", inst);
-            var rowsMethod = menuType.GetMethod("BuildHostSetupRows", stat);
+            var optType = asm.GetType("SailwindCoop.Runtime.HostThisGameOptions", true);
+            object options = Activator.CreateInstance(optType, true);
+            optType.GetField("Port", inst).SetValue(options, 7777);
+            var next = optType.GetMethod("NextAccess", inst);
+            var toggleGuests = optType.GetMethod("ToggleGuestStartMode", inst);
+            var rowsMethod = menuType.GetMethod("BuildHostThisGameRows", stat);
             var wrap = menuType.GetMethod("Wrap", stat);
-            object Read(string name) => setupType.GetProperty(name, inst).GetValue(setup);
-            string Text(bool valid) => (string)setupType.GetMethod("ParchmentDetails", inst).Invoke(setup, new object[] { valid });
+            object Read(string name) => optType.GetProperty(name, inst).GetValue(options);
+            string Text(bool valid) => (string)optType.GetMethod("ParchmentDetails", inst).Invoke(options, new object[] { valid });
             string Wrap(string body) => (string)wrap.Invoke(null, new object[] { body, width, lines });
-            bool Valid() => (bool)setupType.GetMethod("TryOptions", inst).Invoke(setup, new object[] { null });
+            bool Valid() => (bool)optType.GetMethod("TryOptions", inst).Invoke(options, new object[] { null });
             int lanOpens = 0;
             Action noop = () => { };
             Action<Action> change = action => action();
             Assert(Read("Access").Equals("LAN + Steam friends") && Valid() &&
-                (bool)setupType.GetField("Advertise", inst).GetValue(setup), "mixed guest access and LAN discovery are the approved default");
+                (bool)optType.GetField("AdvertiseLan", inst).GetValue(options), "mixed guest access and LAN discovery are the approved default");
             string defaultBody = Text(true);
-            Assert(Wrap(defaultBody) == defaultBody && defaultBody.Contains("LAN list on"),
-                "the new default caption fits without truncation");
-            next.Invoke(setup, null); // Explicitly select Owner only before exercising the complete existing cycle.
+            Assert(Wrap(defaultBody) == defaultBody && defaultBody.Contains("LAN list on") && defaultBody.Contains("your crew"),
+                "the default caption fits without truncation");
+            next.Invoke(options, null); // Explicitly select Owner only before exercising the complete cycle.
             string[] modes = { "Owner only", "This PC", "LAN / VPN", "Steam friends", "LAN + Steam friends" };
             for (int i = 0; i < modes.Length; i++)
             {
-                Assert(Read("Access").Equals(modes[i]) && Valid(), modes[i]);
-                var rows = (Array)rowsMethod.Invoke(null, new object[] { setup, "None", change, noop, noop, (Action)(() => lanOpens++) });
-                Assert(rows.Length == slots, "every mode occupies all five fixed coordinates");
-                object Value(int row, string field) => rows.GetValue(row).GetType().GetField(field, inst).GetValue(rows.GetValue(row));
-                Assert(new[] { "World: New world", "From Solo...", "Access: " + modes[i], "Passcode: None", "LAN settings..." }
-                    .SequenceEqual(Enumerable.Range(0, slots).Select(n => (string)Value(n, "Label"))), "row order must not shift");
-                bool lan = (bool)Read("Lan");
-                Assert((bool)Value(4, "Enabled") == lan && (Value(4, "Action") != null) == lan,
-                    "the same LAN row is disabled and cannot act without LAN");
-                ((Action)Value(4, "Action"))?.Invoke();
-                string body = Text(true);
-                string wrapped = Wrap(body);
-                Assert(wrapped == body && wrapped.Split('\n').Length <= 2 && !body.Contains("New world") &&
-                    body.Contains("UDP 7777") == lan, "every ordinary access caption fits above row zero without truncation: " + modes[i]);
-                if (lan)
+                foreach (bool leavesEarlier in new[] { false, true })
                 {
-                    var port = setupType.GetField("Port", inst);
-                    port.SetValue(setup, "65536");
+                    optType.GetField("LeavesEarlierGame", inst).SetValue(options, leavesEarlier);
+                    foreach (string expectedGuestLabel in new[] { "Host's crew", "Own boat & port" })
+                    {
+                        Assert(Read("Access").Equals(modes[i]) && Valid() && Read("GuestStartLabel").Equals(expectedGuestLabel),
+                            modes[i] + " / " + expectedGuestLabel);
+                        var rows = (Array)rowsMethod.Invoke(null, new object[] { options, "None", change, noop, (Action)(() => lanOpens++), noop });
+                        Assert(rows.Length == slots, "every mode occupies all five fixed coordinates");
+                        object Value(int row, string field) => rows.GetValue(row).GetType().GetField(field, inst).GetValue(rows.GetValue(row));
+                        Assert(new[] { "Guests: " + expectedGuestLabel, "Access: " + modes[i], "Passcode: None", "LAN settings...", "Cancel" }
+                            .SequenceEqual(Enumerable.Range(0, slots).Select(n => (string)Value(n, "Label"))), "row order must not shift");
+                        bool guests = (bool)Read("AllowsGuests");
+                        bool lan = (bool)Read("UsesLan");
+                        Assert((bool)Value(0, "Enabled") == guests && (Value(0, "Action") != null) == guests &&
+                            (bool)Value(2, "Enabled") == guests && (Value(2, "Action") != null) == guests,
+                            "guest and passcode rows are disabled only in Owner only mode");
+                        Assert((bool)Value(3, "Enabled") == lan && (Value(3, "Action") != null) == lan,
+                            "the same LAN row is disabled and cannot act without LAN");
+                        if (!leavesEarlier && expectedGuestLabel == "Host's crew")
+                            ((Action)Value(3, "Action"))?.Invoke();
+                        string body = Text(true);
+                        string wrapped = Wrap(body);
+                        int expectedLines = guests ? 3 : 2;
+                        Assert(wrapped == body && wrapped.Split('\n').Length == expectedLines &&
+                            body.Contains("UDP 7777") == lan && body.Contains("Friends ") == guests,
+                            "every Host this game caption fits above row zero without truncation: " + modes[i] + " / " + expectedGuestLabel);
+                        toggleGuests.Invoke(options, null);
+                    }
+                }
+                if ((bool)Read("UsesLan"))
+                {
+                    var port = optType.GetProperty("PortText", inst);
+                    port.SetValue(options, "07777");
+                    Assert(Valid() && Text(true).Contains("UDP 7777") && !Text(true).Contains("UDP 07777"),
+                        "parsed UDP port drops leading zeros in caption");
+                    port.SetValue(options, "65536");
                     Assert(!Valid() && Text(false) == "Enter a UDP port from 0 to 65535." && Wrap(Text(false)) == Text(false),
                         "invalid port remains visible and blocks starting");
-                    port.SetValue(setup, "7777");
+                    port.SetValue(options, "7777");
                 }
-                next.Invoke(setup, null);
+                next.Invoke(options, null);
             }
             Assert(lanOpens == 2 && Read("Access").Equals(modes[0]), "only the two LAN-enabled modes can open LAN settings");
-            var chooser = setupType.GetField("ChoosingWorld", inst);
-            var passcode = setupType.GetField("Passcode", inst);
-            passcode.SetValue(setup, "private");
-            var buttons = (Array)rowsMethod.Invoke(null, new object[] { setup, "None", change, noop, noop, noop });
-            var worldButton = buttons.GetValue(0);
-            ((Action)worldButton.GetType().GetField("Action", inst).GetValue(worldButton))();
-            Assert((bool)chooser.GetValue(setup) && (int)Read("ChoiceCount") == 2 && Read("Choice").Equals("New world") &&
-                passcode.GetValue(setup).Equals("private"), "opening the list must not change the world or its passcode");
-            setupType.GetMethod("SelectWorld", inst).Invoke(setup, new object[] { 1 });
-            Assert(!(bool)chooser.GetValue(setup) && passcode.GetValue(setup).Equals("") &&
-                Read("Choice").Equals(setupType.GetMethod("WorldLabel", inst).Invoke(setup, new object[] { 1 })),
-                "selecting another world returns to setup without carrying the previous passcode");
-            Assert(!Valid() && Text(false) == refusal && Wrap(refusal).Replace('\n', ' ') == refusal,
-                "the selected world's refusal gets the caption, not truncated network details");
         });
     }
     private static void TestOwnerReconnectPolicy()

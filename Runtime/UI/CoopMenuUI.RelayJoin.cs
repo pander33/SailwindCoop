@@ -15,7 +15,7 @@ namespace SailwindCoop.Runtime
         private EmbeddedRelayInvitations.Review _relayJoinReview;
         private float _relayJoinExpiresAt;
 
-        internal bool CanReceiveRelayInvite => _coop.CanConfirmPrivateRelayJoin && _previewSetup == null &&
+        internal bool CanReceiveRelayInvite => _coop.CanConfirmPrivateRelayJoin && _hostThisGameConfirmation == null &&
             _mode == Mode.Offline && SteamLink.Ready;
 
         private bool CanShowRelayJoin() => _visible && CanReceiveRelayInvite;
@@ -33,6 +33,7 @@ namespace SailwindCoop.Runtime
         internal EmbeddedRelayInvitations.Window OpenRelayJoin(Func<bool> surface)
         {
             if (_relayJoinWindow != null || !surface()) return null;
+            _coop.CancelHostThisGameForTitleAction();
             var lease = LocalInstanceSlot.ReadActiveOwnerLease();
             if (lease == null) return null;
             int revision = _coop.ClientProfileRevision;

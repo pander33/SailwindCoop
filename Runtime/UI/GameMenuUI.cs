@@ -1444,13 +1444,6 @@ namespace SailwindCoop.Runtime
             if (CloseRelayJoinPreview()) { Refresh(); return; }
             if (_editingHost != null) { EndHostField(); Refresh(); return; }
             if (_lanOptions != null) { _lanOptions = null; Refresh(); return; }
-            if (_window.PreviewSetup?.ChoosingWorld == true)
-            {
-                _window.PreviewSetup.ChoosingWorld = false;
-                PlayUiSound(UISounds.buttonBack);
-                Refresh();
-                return;
-            }
             if (_window.CloseHostSetup()) { Refresh(); return; }
             if (_hostControlsOpen) { _hostControlsOpen = false; PlayUiSound(UISounds.buttonBack); Refresh(); return; }
 #endif
@@ -1796,8 +1789,8 @@ namespace SailwindCoop.Runtime
             CheckAdminScope();
 #if EMBEDDED_HOST
             RefreshRelayJoinPreview();
-            if (_editingHost != null && !ReferenceEquals(_editingHost, _window.PreviewSetup)) EndHostField();
-            if (!ReferenceEquals(_lanOptions, _window.PreviewSetup)) _lanOptions = null;
+            if (_editingHost != null && !ReferenceEquals(_editingHost, _window.ViewHostThisGameConfirmation)) EndHostField();
+            if (!ReferenceEquals(_lanOptions, _window.ViewHostThisGameConfirmation)) _lanOptions = null;
 #endif
             // The list of games is wanted wherever it is offered: on the title page, and in a world
             // without a session (a guest whose session ended stays in the host's copy and may join again).
@@ -2230,7 +2223,6 @@ namespace SailwindCoop.Runtime
         private string JoinList(List<Entry> rows, out Entry primary, bool world)
         {
 #if EMBEDDED_HOST
-            if (!world && _window.PreviewSetup != null) return HostSetup(rows, out primary);
             if (!world && _relayJoinWindow != null) return RelayJoinPreview(rows, out primary);
 #endif
             bool canJoin = _window.ViewCanJoin;
@@ -2286,10 +2278,7 @@ namespace SailwindCoop.Runtime
                 if (_window.ViewActiveSuppressedCount > 0)
                     rows.Add(new Entry(_window.ViewCanAutoRelaunch ? "Restore all mods & restart" : "Quit to restore all mods",
                         () => _window.QuitForModChanges(_window.ViewCanAutoRelaunch, restore: true), _window.ViewCanRestart));
-                else
 #endif
-                rows.Add(new Entry("Host a world", () => { CloseRelayJoinPreview(); _window.OpenHostSetup(); Refresh(); },
-                    canJoin && _window.CanOfferHostPreview));
                 if (last.Length > 0) rows.Add(servers);
                 rows.Add(new Entry("Receive Steam invite...", OpenRelayJoinPreview, canJoin && CanUseRelayJoinPreview()));
             }
@@ -2302,7 +2291,7 @@ namespace SailwindCoop.Runtime
                 rows.Add(primary);
                 _titleActions = true;
                 // Keep the destination above the short native blue button, including long LAN names.
-                body = last.Length > 0 ? "Last server\n" + Clip(last, BodyWidth) : "Join a server or host your own world.";
+                body = last.Length > 0 ? "Last server\n" + Clip(last, BodyWidth) : "Join a server, or load a solo save to host.";
                 primary = last.Length > 0 ? new Entry("Join again", _window.JoinSaved, canJoin) : servers;
             }
 #if EMBEDDED_HOST

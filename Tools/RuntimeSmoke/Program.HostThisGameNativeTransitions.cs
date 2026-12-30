@@ -145,9 +145,8 @@ internal static partial class Program
                 "native refusal, save completion or checked title bypasses the request observer");
             var actions = Type("EmbeddedHostActionGateway");
             var menu = Type("CoopMenuUI");
-            Assert(new[] { "TryStartNew", "TryStartContinue" }.All(name => Calls(Find(actions, name), "ClearSlotTargetBeforeOrdinaryStart")) &&
-                Calls(Find(menu, "OpenSoloImport"), "ClearSlotTargetBeforeOrdinaryStart"),
-                "an ordinary New, Continue or From Solo entry leaves stale slot permission in place");
+            Assert(new[] { "TryStartNew", "TryStartContinue" }.All(name => Calls(Find(actions, name), "ClearSlotTargetBeforeOrdinaryStart")),
+                "an ordinary New or Continue entry leaves stale slot permission in place");
 
             var host = Type("EmbeddedHostController");
             var count = Find(host, "TryCountHostedSlotLeftBehind");

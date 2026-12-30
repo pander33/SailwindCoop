@@ -8,7 +8,7 @@ In the removed Classic implementation, the host combined three roles that cannot
 
 | Context | Responsibilities | Where it runs |
 |---|---|---|
-| **`WorldServer`** (`NetId = 1`, no avatar) | Maintains the persistent world, the `VesselId`/`ItemId`/`PlayerId` registry, the write-ahead log (WAL), markets, missions, the shipyard, dice games, the world clock, the storm map, and bubble clustering. It never spawns a player in the world or joins voice chat. | **Mode A (`Host a world`, Embedded):** embedded in the host process using `EmbeddedHostController` and `SteamLink`/UDP. Classic P2P is removed. **Mode B (`Dedicated`):** a standalone `SailwindCoop.Server` console process (`.NET 10`, `net10.0`, Windows/Linux/Docker, no GPU required). |
+| **`WorldServer`** (`NetId = 1`, no avatar) | Maintains the persistent world, the `VesselId`/`ItemId`/`PlayerId` registry, the write-ahead log (WAL), markets, missions, the shipyard, dice games, the world clock, the storm map, and bubble clustering. It never spawns a player in the world or joins voice chat. | **Mode A (`Host this game`, Embedded):** embedded in the host process using `EmbeddedHostController` and `SteamLink`/UDP. Classic P2P is removed. **Mode B (`Dedicated`):** a standalone `SailwindCoop.Server` console process (`.NET 10`, `net10.0`, Windows/Linux/Docker, no GPU required). |
 | **`BubbleLeader`** | The server assigns a `Sailwind.exe` client to simulate physics for an active bubble `(BubbleId, BubbleEpoch)`. It runs `PhysX`, GPU-based `Crest` simulation, and calculations for sail forces, anchors, mooring lines, and loose items within the bubble. It broadcasts `BoatState`/`ControlState` updates and sends periodic `BubbleCheckpoint` messages. | On the lead player's machine in each bubble. If a second crew sails to another archipelago on a separate boat, its bubble gets its own `BubbleLeader`. |
 | **`BubbleMember`** | All other clients in the same `BubbleId`. | On each member's machine. Members keep hulls in the bubble kinematic (`BoatSync` + `NetTransform`), send control commands to the bubble, and use `CrestWaterSync` to synchronize water phases with the leader. |
 
@@ -124,7 +124,7 @@ If the delta queue overflows at step 5 because a client's disk is extremely slow
 | Scenario | Expected behavior |
 |---|---|
 | `SailwindCoop.Server` without Unity or a GPU | Builds for `.NET 10` (`net10.0`), runs on Windows/Linux/Docker, holds `world.lock` with `FileShare.Read`, calls `PollNetwork()` with a `1–2 ms` delay and monotonic `_logicOffsetMs` values, and runs for days with no connections. |
-| `Host a world` with **Steam friends** access | `EmbeddedHostController` starts the chosen co-op world inside the owner's game. Invited friends join through Steam Relay. |
+| `Host this game` with **Steam friends** access | `EmbeddedHostController` starts the hosted world inside the owner's game. Invited friends join through Steam Relay. |
 | Joining a world in motion (`Dedicated`) | A third client joins using a cached `template.save` while two crews sail in different seas. Both crews experience `0 ms` of pause time and no RTT spike. |
 | Spoofed `SenderNetId` or stale `BubbleEpoch` | The server and clients discard packets from earlier epochs. `RelayStampedEnvelope` prevents players from issuing commands as someone else. |
 | Fast reconnect with the same `PlayerId` | The old session closes, held items and controls are released, and the client returns to its own profile and support surface. |
