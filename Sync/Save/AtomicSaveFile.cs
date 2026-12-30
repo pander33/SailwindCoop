@@ -419,7 +419,17 @@ namespace SailwindCoop.Sync
             {
                 try
                 {
-                    CommitOnce(stagedPath, path, preserveBackup, replaceExisting);
+                    // A concurrently open Windows writer can complete after the retry's
+                    // comparison but before File.Replace. Deny writes to the actual old
+                    // file from the final comparison until the rename. Delete sharing is
+                    // required by File.Replace; this is not a guard against a foreign rename.
+                    using (var lease = replaceExisting && Environment.OSVersion.Platform == PlatformID.Win32NT
+                        ? new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete) : null)
+                    {
+                        if (lease != null && !targetUnchanged())
+                            throw new IOException("The current pointer changed before replacement.");
+                        CommitOnce(stagedPath, path, preserveBackup, replaceExisting);
+                    }
                     return;
                 }
                 catch (Exception e) when ((e is IOException || e is UnauthorizedAccessException) &&

@@ -36,6 +36,7 @@ internal static partial class Program
             () => TestEmbeddedStopAfterBackupOpen(root));
         Test("Embedded stop waits out a briefly open pointer and never overwrites a changed one",
             () => TestEmbeddedStopBrieflyLockedPointer(root));
+        Test("Embedded pointer compare and replace cannot race an already open writer", () => TestEmbeddedPointerCompareAndReplace(root));
         Test("Embedded final save still fences a damaged pointer that changed after open",
             () => TestEmbeddedStopAfterBackupOpenChanged(root));
     }
@@ -295,6 +296,56 @@ internal static partial class Program
                     CheckpointWriter.TryLoadCurrentValidReadOnly(world, out _, out _, out var current) &&
                     current.Generation == host.Checkpoints.CurrentGeneration, "a briefly open pointer does not fail the stop");
         }
+    }
+
+    private static void TestEmbeddedPointerCompareAndReplace(string root)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string dir=Path.Combine(root,"pointer-compare-and-replace"); Directory.CreateDirectory(dir);
+        string current=Path.Combine(dir,"current.manifest"), staged=Path.Combine(dir,"staged.manifest"), backup=current+".bak";
+        byte[] old={1}, foreign={2}, proposed={3}, oldBackup={4};
+        File.WriteAllBytes(current,old); File.WriteAllBytes(staged,proposed); File.WriteAllBytes(backup,oldBackup);
+        byte[] ReadShared()
+        {
+            using var stream=new FileStream(current,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+            using var buffer=new MemoryStream(); stream.CopyTo(buffer); return buffer.ToArray();
+        }
+        using var writer=new FileStream(current,FileMode.Open,FileAccess.ReadWrite,FileShare.ReadWrite);
+        int checks=0;
+        bool Unchanged()
+        {
+            bool same=ReadShared().SequenceEqual(old);
+            if(++checks==2)
+            {
+                // The second comparison has already read the old bytes: serialize the race
+                // instead of hoping a Thread.Sleep lands between the comparison and rename.
+                writer.Write(foreign,0,foreign.Length); writer.Flush(true); writer.Dispose();
+            }
+            return same;
+        }
+        bool denied=false;
+        try { AtomicSaveFile.CommitUnchanged(staged,current,false,true,Unchanged); }
+        catch(IOException) { denied=true; }
+        Assert(checks>=2 && denied && File.ReadAllBytes(current).SequenceEqual(foreign) &&
+            File.ReadAllBytes(staged).SequenceEqual(proposed) && File.ReadAllBytes(backup).SequenceEqual(oldBackup),
+            "a writer that completes between the previous comparison and the next replace cannot be overwritten");
+
+        // The real Windows Replace API must work while the read lease denies new writable
+        // opens. Verify the usual current+backup result too, not only the refusal path.
+        bool deniedWriter=false;
+        AtomicSaveFile.CommitUnchanged(staged,current,false,true,()=>
+        {
+            bool same=ReadShared().SequenceEqual(foreign);
+            try
+            {
+                using var competing=new FileStream(current,FileMode.Open,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete);
+            }
+            catch(IOException) { deniedWriter=true; }
+            return same;
+        });
+        Assert(deniedWriter && File.ReadAllBytes(current).SequenceEqual(proposed) &&
+            File.ReadAllBytes(backup).SequenceEqual(foreign) && !File.Exists(staged),
+            "comparison denies write access until the actual replacement and retains the former primary");
     }
 
     private static void TestEmbeddedStopAfterBackupOpenChanged(string root)
