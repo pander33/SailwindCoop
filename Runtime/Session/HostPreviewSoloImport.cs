@@ -85,7 +85,7 @@ namespace SailwindCoop.Runtime
                     setup = FirstProfile.Capture(slot, lease, config, UnityEngine.Application.persistentDataPath, SaveSlots.GetSlotSavePath(slot));
                     return null;
                 }
-                if (owner == null || !owner.IsHeld(config)) throw new InvalidDataException("The selected co-op profile changed. Reopen From Solo.");
+                if (owner == null || !owner.IsHeld(config)) throw new InvalidDataException("The selected co-op profile changed. Open Host this game again.");
                 return new Source(slot, lease.Slot, UnityEngine.Application.persistentDataPath, SaveSlots.GetSlotSavePath(slot),
                     config, owner.KeyPath, owner.PlayerId, owner.PublicKey, owner.WorldRoot, catalogAware, catalogBytes, sourcePose, hostAttempt);
             }
@@ -108,7 +108,7 @@ namespace SailwindCoop.Runtime
             {
                 if (!StoppedWorldPackProof.SupportsActivationVolume(_primary) || !StoppedWorldPackProof.SupportsActivationVolume(_ownerKey) ||
                     !StoppedWorldPackProof.SupportsActivationVolume(_stageRoot))
-                    throw new PlatformNotSupportedException("From Solo requires local Windows NTFS storage.");
+                    throw new PlatformNotSupportedException("Host this game requires local Windows NTFS storage.");
                 // Do not create import roots under the native save directory,
                 // or inside an unrelated identity/world directory.
                 PreparedSoloWorldImport.RequireDistinctInputRoots(_stageRoot, _primary, _ownerKey);
@@ -233,7 +233,7 @@ namespace SailwindCoop.Runtime
 
             private static void Require(Func<bool> current)
             {
-                if (current == null || !current()) throw new InvalidDataException("The slot or profile changed. Reopen From Solo.");
+                if (current == null || !current()) throw new InvalidDataException("The slot or profile changed. Open Host this game again.");
             }
         }
 

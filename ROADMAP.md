@@ -1,19 +1,10 @@
 # Roadmap
 
-What we plan for SailwindCoop **after** the first release with **Host a world** (0.20.0). For what is already done, see the [Changelog](CHANGELOG.md).
+What we plan for SailwindCoop next. For what is already done, see the [Changelog](CHANGELOG.md).
 
 There are no dates here. Plans can change, and fixes for problems found by players come first.
 
 ## Planned
-
-### Copy a co-op world to a solo save
-
-A **Copy to Solo** button in the Host menu. It will turn your co-op world into an ordinary Sailwind save in an empty slot that you choose.
-
-- No existing save will be overwritten, and the co-op world will stay as it is.
-- After copying, the two worlds will be separate: progress in one will not appear in the other.
-
-You do not need this to play alone: open your world with **Host a world**, choose **Owner only** and **Continue**.
 
 ### Mods that change the map
 
@@ -54,7 +45,6 @@ These ideas are not decided yet.
 
 - **Architecture improvements** (deferred) · [Local plan](docs/dedicated/HYBRID_SIMULATION_PLAN.md)
 - **Session rules:** presets for a world, such as who can pause it, how fast food and water run out, whether thrown items knock players down, and whether dice stakes are allowed.
-- **Sleeping with an idle crewmate:** a player who is away from the keyboard would no longer keep the crew from skipping the night together.
 - **Player weight on a boat:** an optional setting for how much each player adds to a boat. The game uses 160 kg per player, which a small boat notices with a crew aboard; a lower value would make the boat sit higher and heel less. Every player would need the same value.
 
 ## For mod authors

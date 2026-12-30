@@ -12,7 +12,7 @@ internal static partial class Program
     private static void RunHostThisGameUiTests()
     {
         const string label = "Host this game";
-        const string prompt = "Your game will be saved and reloaded, then opened to LAN and Steam friends. Save and stop writes the progress back to this save; the old one is kept as a backup.";
+        const string prompt = "Your game will be saved and reloaded for co-op. Save and stop writes your progress back to this save; the old one is kept as a backup.";
 
         Test("HostThisGame T08 UI: visibility policy hides feature, title and co-op, in every slot", () =>
         {
@@ -132,10 +132,11 @@ internal static partial class Program
                     i.Operand is FieldReference f && f.Name == "_hostThisGameConfirmation" &&
                     i.Previous.OpCode.Code == Code.Ldnull),
                 "A copied or already consumed/stale confirmation must not launch again");
-            Assert(UiText(f8Prompt, prompt) && UiText(nativePrompt, prompt) &&
+            Assert(UiText(f8Prompt, prompt) && UiCalls(f8Prompt, "ToggleGuestStartMode") &&
+                UiCalls(nativePrompt, "ParchmentDetails") && UiCalls(nativePrompt, "BuildHostThisGameRows") &&
                 UiCalls(f8Prompt, confirm.Name) &&
                 UiMethods(game).Any(m => UiCalls(m, confirm.Name)),
-                "Both surfaces must render the exact same consent text and reach the same guarded action");
+                "Both surfaces must render the host settings/guest-start controls and reach the same guarded action");
             Assert(UiCalls(UiMethod(window, "DrawSession"), f8Prompt.Name) &&
                 UiCalls(UiMethod(game, "Refresh"), nativePrompt.Name) &&
                 UiCalls(UiMethod(window, "CloseHostSetup"), close.Name),
@@ -155,8 +156,8 @@ internal static partial class Program
                 UiCalls(UiMethod(game, "Refresh"), "get_ViewHostThisGameStatus") &&
                 UiCalls(UiMethod(game, "JoinList"), "get_ViewHostThisGameStatus"),
                 "Both menus must display flow status in the transition and idle/title views");
-            Assert(UiCalls(UiMethod(window, "OpenHostSetup"), "CancelHostThisGameForTitleAction"),
-                "Explicit Host title action must cancel automated import");
+            Assert(UiCalls(UiMethod(window, "OpenRelayJoin"), "CancelHostThisGameForTitleAction"),
+                "Explicit title action must cancel automated import");
         });
 
         WithMenuIL("accepted native LoadGame and StartNewGame notify T08 without intercepting the load", (module, window, game) =>

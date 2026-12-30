@@ -97,31 +97,30 @@ updatable mods from the server. The title of the status overlay shows the editio
 
 Hosting is new and still being tested. Keep backups of worlds you care about.
 
-**To keep progress in your current solo slot**, load that save and choose **Co-op → Host this game**.
-Confirm to save and reload the game and open it to LAN players and Steam friends.
-**Save and stop** writes the shared progress back to the original slot. It keeps an exact copy of
-the slot it replaced, plus up to four earlier backups of that slot.
+1. Load any solo save slot (or start a **New Game** in an empty slot if you want a fresh co-op world),
+   then open the pause menu and choose **Co-op -> Host this game** (or use **Host this game** in the **F8** window).
+2. Configure the session right on the confirmation screen:
+   - **Guests**: choose how new friends enter the world:
+     - **Host's crew** *(default)*: new friends spawn right on your boat (or next to you) and join your crew automatically.
+     - **Own boat & port**: new friends pick their own starting region and get their own starter boat in their own crew (or choose to spawn aboard an online player's boat).
+   - **Access** decides who can join:
+     - **LAN + Steam friends** *(default)*: players can join by IP/LAN or by your Steam invitation.
+     - **Steam friends**: friends you invite with **Invite via Steam**. A friend first opens **Receive
+       Steam invite...** on the **Co-op** page or in the **F8** window. Steam must be running for both of you.
+     - **LAN / VPN**: players who can reach your address. Configure the UDP port, player limit and LAN search
+       in **LAN settings...** (allow the port in your firewall).
+     - **This PC**: only game copies on the same computer.
+     - **Owner only**: nobody else.
+   - **Passcode**: optional password for this hosted session (recommended before using **Open to internet**).
+3. Confirm **Host this game** to save and reload the game into co-op.
+4. While you host, the **Co-op** page of the pause menu has **Save and stop...**, and
+   **World controls...** has **Invite via Steam**, **Lock session**, **Pause world**, **Pass out mode**,
+   **Open to internet** and **Save checkpoint**.
 
-**To keep the solo save separate**, use **From Solo...** in the steps below. Continue the
-co-op copy from **Host a world**.
-
-1. On the title screen choose **Co-op -> Host a world**, or use the same button in the **F8** window.
-2. **World**: choose **New world** or one of your saved worlds. **From Solo...** makes a co-op world
-   from a copy of a solo save; the solo save itself is not changed.
-3. **Access** decides who can join:
-   - **Owner only**: nobody else.
-   - **This PC**: only game copies on the same computer.
-   - **LAN / VPN**: players who can reach your address. Choose the UDP port, the player limit and
-     whether the world is shown in the LAN search. Allow the port in your firewall.
-   - **Steam friends**: friends you invite with **Invite via Steam**. A friend first opens **Receive
-     Steam invite...** on the **Co-op** page or in the **F8** window. Steam must be running for both of you.
-4. Set a **Passcode** if you want one, then choose **Host new world** or **Continue**.
-5. While you host, the **Co-op** page of the pause menu has **Save and stop...**, and
-   **Invite, lock, save...** has **Invite via Steam**, **Lock session**, **Pause world** and
-   **Save checkpoint**.
-
-Finish with **Save and stop...**: it saves the world and disconnects everyone. Next time choose the
-same world and **Continue**.
+Finish with **Save and stop...**: it saves the world, disconnects everyone, and writes your progress back
+to the original solo slot while keeping an exact copy of the replaced slot plus up to four earlier backups.
+Friends, their boats, their crews and their items carry over automatically the next time you host that slot.
+If a previous hosted run was not written back, the game asks before loading that save again.
 
 ## How The Shared World Works
 
@@ -562,7 +561,8 @@ or kick team members, and leave the crew.
 
 ## Server Operators
 
-Dedicated server operators manage the live server from the server console, from remote admin
+Dedicated server operators manage the live server from the server console, from the web management
+panel (including world inspection, unknown-mod reporting, and server notices), from remote admin
 commands, or in-game from **F8 -> Session -> SERVER ADMIN**. Listed operators see the controls
 immediately; if you use a token instead, select **Admin token...** to reveal them. In-game controls
 include **Status**, **Save**, **Pause / Resume**, **Drain**, **Kick**, **Ban** and a command
@@ -672,6 +672,10 @@ Known behaviour with other mods:
   build the same rig at a shipyard.
 - **HMS Leopard**: bell, lower/upper/quarter gunports, cannons and carriages (single and broadside),
   cutter launch/hoist and cutter rowing sync across the crew and on late join.
+- **Postal Expansion (1.1.4–1.1.9)**: shared mail board, letters, express, urgent and golden mail
+  work across the crew (region filters no longer hide offers from crewmates).
+- **Kemy's Furniture (1.8.0–1.8.1)**: shared sinks, portable bilge pumps and shop displays sync
+  across the crew. The Virtual Crew chair markers added in 1.8.1 are local to each player.
 - **Vittles, Better Stoves, Dizzy.Clothesline, BetterPorts, Crystal Isles Sail Pack, MooringLineFix,
   NANDCommand, Sailwind Radio, Custom Paintings, New Beginnings, and Voyage Recorder**: have
   dedicated co-op integration; see [MOD_COMPATIBILITY.md](MOD_COMPATIBILITY.md) for exact scope and
@@ -741,8 +745,8 @@ problem, then attach `BepInEx/LogOutput.log` (or use **Export report** in the sa
 which mod version each machine was running. Review reports and logs before posting them: they may
 include player names, local addresses and Steam IDs. Turning logging on afterwards does not help -
 the log will not contain the moment it broke. Report issues on
-<https://github.com/pander33/SailwindCoop/issues>, or contact pander33 on Discord:
-<https://discord.com/users/314436692498972672>.
+<https://github.com/pander33/SailwindCoop/issues>, or in the Discord channel:
+<https://discord.com/channels/898258030783791164/1586747730343100416>.
 
 ## Known Limitations
 

@@ -9,7 +9,7 @@ internal static class EmbeddedRelayInvitePreviewTests
     private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
     private static void Check(bool value, string message) { if (!value) throw new Exception(message); }
     private static bool IsPreview(AssemblyDefinition dll) =>
-        dll.MainModule.Types.Any(t => t.Name == "HostPreviewSetup") ? true : throw new Exception("this build has no Host menu");
+        dll.MainModule.Types.Any(t => t.Name == "HostThisGameOptions") ? true : throw new Exception("this build has no Host menu");
     private static TypeDefinition Controller(ModuleDefinition module) => module.Types.Single(t => t.Name == "EmbeddedHostController");
     private static MethodDefinition Find(TypeDefinition type, string name) => type.Methods.Single(m => m.Name == name);
     private static string[] Calls(MethodDefinition m) => m.Body.Instructions.Select(i => i.Operand as MethodReference)
@@ -84,16 +84,8 @@ internal static class EmbeddedRelayInvitePreviewTests
             if (!preview) return;
             var menu = module.Types.Single(t => t.Name == "CoopMenuUI");
             var close = Calls(Find(menu, "CloseHostSetup"));
-            Check(close.Contains("ClosePreviewRelayInvites") && close.Contains("CloseSoloImport") &&
-                Calls(Find(menu, "CloseSoloImport")).Contains("Close") &&
-                Calls(Find(menu, "OpenHostSetup")).Contains("CloseHostSetup"),
-                "close the exact Steam offer and the detached import scope on host setup departure");
-            var confirm = Find(menu, "ConfirmSoloImport");
-            int current = Array.IndexOf(Calls(confirm), "get_Current");
-            Check(Calls(Find(menu, "OpenSoloImport")).Contains("ClosePreviewRelayInvites") &&
-                current >= 0 && current < Array.IndexOf(Calls(confirm), "Confirm") &&
-                !Calls(confirm).Contains("StartHostPreview"),
-                "opening Solo clears Steam and only the rendered page can confirm an import");
+            Check(close.Contains("ClosePreviewRelayInvites") && close.Contains("CloseHostThisGameConfirmation"),
+                "close the exact Steam offer and the Host this game prompt on departure");
 
             var host = Controller(module);
             var canOpen = Find(host, "CanOpenRelayInvitePreview");
@@ -103,8 +95,8 @@ internal static class EmbeddedRelayInvitePreviewTests
                 Array.IndexOf(read, "RelayInviteBindingCurrent") < Array.IndexOf(read, "ReadBoundToken"),
                 "the invite button requires a live native binding before reading its token");
             foreach (string method in new[] { "SnapshotRelayInvitePreview", "OpenPreviewRelayInvites", "SendPreviewRelayInvite" })
-                Check(Find(menu, method).Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_previewSetup"),
-                    "no Steam picker work while Solo setup owns the menu: " + method);
+                Check(Find(menu, method).Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_hostThisGameConfirmation"),
+                    "no Steam picker work while Host this game setup owns the menu: " + method);
         });
 
         test("M6 both closed menus share one invitation review and only its Join button can dial", () =>
@@ -166,7 +158,7 @@ internal static class EmbeddedRelayInvitePreviewTests
                 "only an explicit menu action may stage the verified invite; read all context again before displaying it");
             foreach (string method in new[] { "Back", "ResetPageState", "ShowPage", "OpenSettings" })
                 Check(Calls(Find(game, method)).Contains("CloseRelayJoinPreview"), "leave discards the active review: " + method);
-            Check(Calls(Find(window, "SetVisible")).Contains("CloseRelayJoin") && Calls(Find(window, "OpenHostSetup")).Contains("CloseRelayJoin"),
+            Check(Calls(Find(window, "SetVisible")).Contains("CloseRelayJoin"),
                 "leaving the F8 window discards its review");
             var passive = new[] { Find(game, viewMethods[0]), Find(game, viewMethods[1]), open, openInbox, scope, refresh,
                 Find(window, "RelayJoinText"), Find(link, "TryReviewRelayInvite") };

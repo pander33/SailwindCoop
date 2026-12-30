@@ -616,6 +616,7 @@ namespace SailwindCoop.WorldServer
         // Per-launch Embedded restrictions. Never add these to the saved config.
         internal string EmbeddedSessionPasscode;
         internal int EmbeddedSessionLimit;
+        internal bool EmbeddedGuestsStartInHostCrew = true;
         internal string EffectivePasscode => !string.IsNullOrEmpty(Passcode) ? Passcode : EmbeddedSessionPasscode ?? "";
         internal int EmbeddedCapacity => EmbeddedSessionLimit > 0 ? EmbeddedSessionLimit : MaxClients;
         public string AdminToken = "";

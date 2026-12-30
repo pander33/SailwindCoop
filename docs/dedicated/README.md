@@ -1,6 +1,6 @@
 # SailwindCoop dedicated worlds and unified multiplayer: technical design
 
-This is a technical overview of the shared Dedicated and Embedded architecture. For installation, configuration, and current operating guidance, see the [dedicated server guide](../../Server/README-SERVER.md). For setup and joining as a player, use the [Player Guide](../../MULTIPLAYER_GUIDE.md). Sailwind 1.0.7 and matching protocol 144 builds are required. The public client can join Dedicated servers and host a world itself (**Co-op -> Host a world**, over LAN, VPN or Steam Relay); hosting is new and still being tested. Classic P2P is removed. Some implementation details below are historical; verify current protocol and schema values against the source.
+This is a technical overview of the shared Dedicated and Embedded architecture. For installation, configuration, and current operating guidance, see the [dedicated server guide](../../Server/README-SERVER.md). For setup and joining as a player, use the [Player Guide](../../MULTIPLAYER_GUIDE.md). Sailwind 1.0.7 and matching protocol 144 builds are required. The public client can join Dedicated servers and host a solo save itself (**Co-op -> Host this game**, over LAN, VPN or Steam Relay); hosting is new and still being tested. Classic P2P is removed. Some implementation details below are historical; verify current protocol and schema values against the source.
 
 ## Design documents
 
@@ -50,7 +50,7 @@ Instead of separate, incompatible LAN/Steam and dedicated clients, players insta
                      +------------------------------------+
 ```
 
-- **Embedded (`Host a world`):** EmbeddedWorldServer runs the Dedicated world core inside the owner's game. The world is open only while that game runs.
+- **Embedded (`Host this game`):** EmbeddedWorldServer runs the Dedicated world core inside the owner's game. The world is open only while that game runs.
 - **Dedicated hosting (`Dedicated`):** The `SailwindCoop.Server` daemon (~5–10 MB, `.NET 10`, [Server/Dockerfile](../../Server/Dockerfile)) runs around the clock on an inexpensive VPS without a GPU or `UnityEngine`. It loads server plugins in isolation (`Server/Plugins/ServerPluginLoader.cs`). `Thunderstore` clients do not download server binaries.
 - **One-click Steam access to dedicated servers:** Any online player on an open dedicated server can publish its connection address (`+sailwind_coop_join srv:<host>:<port>`) via Steam Rich Presence. Friends can then select “Join Game” in Steam.
 
