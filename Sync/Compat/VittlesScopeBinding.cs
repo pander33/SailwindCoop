@@ -20,7 +20,8 @@ namespace SailwindCoop.Sync
                 Capture = k => {
                     if (!TryBoundItem(k.ItemId, out var item, out var save)) throw new InvalidOperationException("Vittles item is not loaded.");
                     var bytes = CaptureState(item, save.instanceId, strict: true);
-                    GalleyPotProfile? serving = item is ShipItemSoup pot && GalleyPotCompat.TryDescribe(pot, out var p) && p.Mode != 0 ? (GalleyPotProfile?)p : null;
+                    GalleyPotProfile? serving = NativeSoupSlice.IsPot(save.prefabIndex) && item.GetType() == typeof(ShipItemSoup) &&
+                        item is ShipItemSoup pot && GalleyPotCompat.TryDescribe(pot, out var p) && p.Mode != 0 ? (GalleyPotProfile?)p : null;
                     return GalleyScopedItem.Pack(save.prefabIndex, Water(item), ItemSync.Instance.GalleyConsumeCut(save.instanceId), bytes, serving);
                 },
                 Apply = (k, bytes, elapsed) => {
@@ -84,7 +85,7 @@ namespace SailwindCoop.Sync
             uint id = (uint)save.instanceId, cut = ItemSync.Instance.GalleyConsumeCut(save.instanceId);
             byte[] data = CaptureState(pot, save.instanceId, strict: true);
             if (_binding.State.TryGetItem(id, GalleyScopedItem.Key, out byte[] value, out revision) && revision != 0 &&
-                GalleyScopedItem.VerifiedServing(value, pot.currentWater, serving))
+                GalleyScopedItem.VerifiedServing(value, save.prefabIndex, pot.currentWater, serving))
             {
                 var payload = new byte[value.Length - 9]; Buffer.BlockCopy(value, 9, payload, 0, payload.Length);
                 if (GalleyScopedItem.MatchesPrefab(payload, save.prefabIndex))

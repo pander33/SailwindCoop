@@ -223,6 +223,15 @@ internal static partial class Program
             object[] args={801u,mod,(ushort)1,null,0u};
             Assert((bool)store.GetType().GetMethod("TryGetItem").Invoke(store,args)&&((byte[])args[3]).Length>20,"guest recipe no longer durable");
         }, durable:true);
+        Case("Galley big pot: Vittles #157 typed recipe above the small pot capacity survives actual native Save and stop", f =>
+        {
+            f.SeedVittlesBinding(701u, recipe:true, bigPot:true);
+            Assert(f.Stop(out string why), "big-pot native writeback: " + why);
+            var slot = f.ReadSlot();
+            var pot = ((IEnumerable)f.Get(slot, "savedPrefabs")).Cast<object>().Single(o=>(int)f.Get(o,"instanceId")==701);
+            Assert((int)f.Get(pot,"prefabIndex")==157 && (float)f.Get(pot,"itemHealth")==17.5f &&
+                ((IDictionary)f.Get(slot,"modData"))["StirFry.vittles"] as string == "701=rice:2.5", "same native pot quantity and ingredient identity");
+        }, durable:true);
         Case("Vittles native recipes: a guest skillet is not an owner native export blocker", f =>
         {
             f.SeedVittlesBinding(701u, recipe:true);
@@ -655,7 +664,7 @@ internal static partial class Program
             Set(_controller, "_running", true);
         }
 
-        internal byte[] SeedVittlesBinding(uint item,bool recipe=false,bool skillet=false)
+        internal byte[] SeedVittlesBinding(uint item,bool recipe=false,bool skillet=false,bool bigPot=false)
         {
             uint mod=(uint)Static("SailwindCoop.Net.ModIdHasher","ComputeModId",new object[] { "com.pander33.sailwind.vittles.item" });
             // Prepare a real persistent ModApi key in the actual running synthetic host.
@@ -677,7 +686,15 @@ internal static partial class Program
                     else {w.Write(1<<3);w.Write((ushort)1);w.Write("rice");w.Write(2.5f);}
                     model=stream.ToArray();
                 }
-                var packed=(byte[])Static("SailwindCoop.Net.GalleyScopedItem","Pack",new object[]{Get(record,"PrefabIndex"),skillet?1f:0f,0u,model,null});
+                object serving = null;
+                if(bigPot)
+                {
+                    Set(record,"PrefabIndex",157); Set(record,"Health",17.5f);
+                    var profileType=_plugin.GetType("SailwindCoop.Net.GalleyPotProfile",true);
+                    serving=Activator.CreateInstance(profileType, BindingFlags.Instance|BindingFlags.NonPublic, null,
+                        new object[]{(byte)1,0f,0f,0f,0f,0f,0u}, null);
+                }
+                var packed=(byte[])Static("SailwindCoop.Net.GalleyScopedItem","Pack",new object[]{Get(record,"PrefabIndex"),bigPot?17.5f:skillet?1f:0f,0u,model,serving});
                 using(var stream=new MemoryStream())using(var w=new BinaryWriter(stream))
                 {w.Write((byte)1);w.Write(10d);w.Write(packed);value=stream.ToArray();}
             }
