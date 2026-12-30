@@ -25,8 +25,10 @@ namespace SailwindCoop.Sync
             internal ulong Session;internal long JoinTicket;internal uint Bubble, BubbleEpoch, Actor;internal Guid Player; }
         private readonly struct AppliedVisual
         {
-            internal readonly GameObject Object; internal readonly uint Revision;
-            internal AppliedVisual(GameObject obj,uint revision){Object=obj;Revision=revision;}
+            internal readonly ShipItemFishingRod Rod;
+            internal readonly uint SlotRevision, RodRevision;
+            internal AppliedVisual(ShipItemFishingRod rod, Wire.Projection p)
+            { Rod = rod; SlotRevision = p.SlotRevision; RodRevision = p.RodRevision; }
         }
         private static readonly Dictionary<uint,Pending> PendingByRod=new Dictionary<uint,Pending>();
         private static readonly Dictionary<uint,Wire.Projection> Slots=new Dictionary<uint,Wire.Projection>();
@@ -211,8 +213,11 @@ namespace SailwindCoop.Sync
             // Prefer unsent rods, then the least recent retry. The stable dictionary order must
             // never starve the 31st rod just because the first 30 become retry-eligible again.
             uint id=BetterFishingLureContract.NextProjectionAck(Slots.Where(x=>Applied.TryGetValue(x.Key,out var visual)&&
-                visual.Object!=null&&visual.Revision==x.Value.SlotRevision&&ItemSync.Instance.GetTrackedRevision((int)x.Key)>=x.Value.RodRevision).Select(x=>x.Key),AckSentAt,now,3f);
-            if(id==0)return;var p=Slots[id];uint observed=ItemSync.Instance.GetTrackedRevision((int)id);
+                visual.Rod!=null&&visual.SlotRevision==x.Value.SlotRevision&&visual.RodRevision>=x.Value.RodRevision&&ItemSync.Instance.GetTrackedRevision((int)x.Key)>=x.Value.RodRevision).Select(x=>x.Key),AckSentAt,now,3f);
+            if(id==0)return;
+            var p=Slots[id];
+            if (!ItemSync.Instance.TryGetLureRodRevisions(id, Applied[id].Rod, out uint observed, out _) ||
+                observed < p.RodRevision) { Applied.Remove(id); return; }
             SendOnCut(client,Wire.ProjectionAckId,bubble,epoch,Wire.EncodeProjectionAck(p.Rod,p.SlotRevision,observed));
             // A send is not a confirmation: retry fairly, while the server ignores already accepted floors.
             AckSentAt[id]=now;_nextAck=now+0.1f;
@@ -220,23 +225,36 @@ namespace SailwindCoop.Sync
         private static void TryApply(Wire.Projection p)
         {
             if(!_handle.Entities.TryGetItem(p.Rod,out var obj)||obj==null||obj.GetComponent<ShipItemFishingRod>() is not ShipItemFishingRod rod||ItemSync.Instance==null)return;
-            uint current=ItemSync.Instance.GetTrackedRevision((int)p.Rod);
-            if(current<p.RodRevision)return; // Wait for the authoritative ordinary item revision.
-            if(Applied.TryGetValue(p.Rod,out var old)&&old.Object==obj&&old.Revision>=p.SlotRevision)return;
+            Applied.TryGetValue(p.Rod, out var old);
+            if (!ReferenceEquals(old.Rod, rod)) old = default;
+            if (old.SlotRevision == p.SlotRevision && old.RodRevision >= p.RodRevision) return;
+            if (!ItemSync.Instance.TryGetLureRodRevisions(p.Rod, rod, out uint tracked, out uint wear) ||
+                !BetterFishingLureContract.PlanRodProjection(p.SlotRevision, p.RodRevision,
+                    old.SlotRevision, old.RodRevision, tracked, wear, out bool attach, out bool setHealth)) return;
             try
             {
                 var visual=(GameObject)_visuals.GetValue(rod);if(visual==null)return;
-                string key=p.LurePrefab==803?"SpoonLure":p.LurePrefab==804?"SwimbaitLure":p.LurePrefab==805?"TopwaterLure":null;
-                string nativeName="99 fishing hook(Clone)";
-                if(key!=null){var prefab=AccessTools.Property(_items,key)?.GetValue(null,null) as GameObject;if(prefab==null)return;nativeName=prefab.name+"(Clone)";}
-                object[] args={nativeName,visual};
                 using(InteractionContext.Begin(InteractionSource.RemoteApply))
                 {
-                    _attach.Invoke(null,args);_visuals.SetValue(rod,args[1]);
-                    rod.health=p.RodHealth;
-                    ((GameObject)args[1]).SetActive(rod.health>0f);
+                    if (attach)
+                    {
+                        string key=p.LurePrefab==803?"SpoonLure":p.LurePrefab==804?"SwimbaitLure":p.LurePrefab==805?"TopwaterLure":null;
+                        string nativeName="99 fishing hook(Clone)";
+                        if(key!=null){var prefab=AccessTools.Property(_items,key)?.GetValue(null,null) as GameObject;if(prefab==null)return;nativeName=prefab.name+"(Clone)";}
+                        object[] args={nativeName,visual};
+                        _attach.Invoke(null,args);
+                        visual = (GameObject)args[1];
+                        if (visual == null) return;
+                        _visuals.SetValue(rod,visual);
+                    }
+                    if (setHealth)
+                    {
+                        rod.health = p.RodHealth;
+                        ItemSync.Instance.ObserveLureProjectionWear(p.Rod, rod, p.RodRevision, p.RodHealth);
+                    }
+                    visual.SetActive(rod.health > 0f);
                 }
-                Applied[p.Rod]=new AppliedVisual(obj,p.SlotRevision);
+                Applied[p.Rod]=new AppliedVisual(rod,p);
             }
             catch(Exception e){PatchGuard.Fail(ex=>Plugin.Logger.LogWarning("[SwapLureV1] "+ex),e);}
         }

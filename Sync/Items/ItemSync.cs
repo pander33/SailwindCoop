@@ -169,6 +169,8 @@ namespace SailwindCoop.Sync
             public float UnownedPoseResyncAt;
             public ushort UnownedPoseBoat;
             public uint NativeConsumeRevision;
+            // Last canonical wear written to this native rod, not a local pose or identity seed.
+            public uint ConfirmedRodWearRevision;
             public uint ReleasedCargoRevision;
             public float ReleasedCargoUntil;
             public LocalCargoWithdrawalIntent CargoWithdrawal;
@@ -482,6 +484,34 @@ namespace SailwindCoop.Sync
             !_serverBeltIds.Contains(id) && !InPersonalInventory(item) &&
             !_pendingDedicatedBootstrapSpawns.TryGet(id, out _) &&
             !_pendingBootstrapMemberships.TryGet(id, out _);
+
+        private static void ObserveConfirmedRodWear(ItemEntry entry, uint revision, float expectedHealth)
+        {
+            if (entry?.Item is ShipItemFishingRod rod && entry.PrefabIndex == SwapLureWire.RodPrefab &&
+                rod.health.Equals(expectedHealth) && revision > entry.ConfirmedRodWearRevision)
+                entry.ConfirmedRodWearRevision = revision;
+        }
+
+        internal bool TryGetLureRodRevisions(uint id, ShipItemFishingRod rod, out uint tracked, out uint wear)
+        {
+            tracked = wear = 0;
+            if (!SwapLureWire.ValidId(id) || rod == null || _tombstones.Contains((int)id) ||
+                Runtime.CoopBehaviour.Instance?.Dedicated?.ItemLedger?.IsTombstoned(id) == true ||
+                !_byInstanceId.TryGetValue((int)id, out var entry) || entry == null ||
+                !BetterFishingLureContract.MatchesRodBody(id, rod, entry.InstanceId,
+                    entry.PrefabIndex == SwapLureWire.RodPrefab, entry.Item) || !IsCurrentItemEntry(entry)) return false;
+            tracked = GetTrackedRevision((int)id);
+            wear = entry.ConfirmedRodWearRevision;
+            return true;
+        }
+
+        internal void ObserveLureProjectionWear(uint id, ShipItemFishingRod rod, uint revision, float health)
+        {
+            // Keep the witness with the live ItemEntry, not the scope-specific visual cache.
+            // That cache is cleared on leadership changes even if the native body survives.
+            if (TryGetLureRodRevisions(id, rod, out _, out _))
+                ObserveConfirmedRodWear(_byInstanceId[(int)id], revision, health);
+        }
 
         internal uint GetTrackedRevision(int instanceId)
         {
@@ -1060,6 +1090,7 @@ namespace SailwindCoop.Sync
                                     dm.Nailed,
                                     held: wasParked);
                             }
+                            ObserveConfirmedRodWear(live, rev, dm.Health);
                             if (wasParked) FinishBootstrapMembershipVisual(live.Item, 0, -1, forceRestore: true);
                         }
                     }
@@ -1082,6 +1113,7 @@ namespace SailwindCoop.Sync
                             ItemEntry bound = BindClientSpawn(spawned, id, dm.PrefabIndex, confirmedGrant: true);
                             if (bound != null && rev > bound.Revision)
                                 bound.Revision = rev;
+                            if (ReferenceEquals(bound?.Item, spawned)) ObserveConfirmedRodWear(bound, rev, dm.Health);
                         }
                         else if (!handoverRestore && SessionGateway.IsDedicatedActive)
                         {
@@ -1450,6 +1482,7 @@ namespace SailwindCoop.Sync
                                 }
                                 _pendingDedicatedBootstrapSpawns.Remove(id);
                                 ApplyScalarState(live.Item, rec.Amount, rec.Health, sold: true, rec.Nailed);
+                                ObserveConfirmedRodWear(live, rec.ItemRevision, rec.Health);
                                 ApplyMissionIndex(live.Item, id, rec.MissionIndex);
                                 if (spatialReady && attachmentReady)
                                 {
@@ -1528,6 +1561,7 @@ namespace SailwindCoop.Sync
                                     bound.NativeConsumeRevision = rec.NativeConsumeRevision;
                                     bound.Gate.Clear();
                                     ApplyScalarState(spawned, rec.Amount, rec.Health, sold: true, rec.Nailed);
+                                    if (ReferenceEquals(bound.Item, spawned)) ObserveConfirmedRodWear(bound, rec.ItemRevision, rec.Health);
                                     ApplyMissionIndex(spawned, id, rec.MissionIndex);
                                     ItemComponents.RestoreSavedValues(spawned, rec);
                                     ReconcileBootstrapMembership(spawned, id, desiredCrate, cargoPort, rec.DaysInStorage, true, cartAnchor);

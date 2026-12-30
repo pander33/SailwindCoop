@@ -14,6 +14,50 @@ internal static partial class Program
 {
     private static void RunBetterFishingPrefabAliasTests()
     {
+        Test("Better Fishing projection wear: shipped adapter orders mesh and scalar independently",
+            VerifyBetterFishingProjectionWearWiring);
+        Test("Better Fishing projection wear: either arrival order preserves a worn hook and the correct mesh",
+            VerifyBetterFishingProjectionWearOrdering);
+        Test("Better Fishing projection wear: an older ordinary pose cannot undo a new server-confirmed swap", () =>
+        {
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var sync = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+            var code = sync.Methods.Single(m => m.Name == "TryApplyItemState").Body.Instructions.ToList();
+            int mask = code.FindIndex(i => i.Operand is MethodReference m && m.Name == "KeepNewerRodWear");
+            int write = code.FindIndex(i => i.Operand is MethodReference m && m.Name == "ApplyScalarState");
+            Assert(mask >= 0 && mask < write,
+                "a fresh swap accepted ahead of the ordinary gate can be undone by stale pose health");
+            var client = plugin.MainModule.GetType("SailwindCoop.Sync.BetterFishingSwapLureClient");
+            Assert(client.Methods.Single(m => m.Name == "TryApply").Body.Instructions.Any(i => i.Operand is MethodReference m &&
+                m.Name == "ObserveLureProjectionWear"), "the authoritative slot scalar advances the same body's wear witness");
+
+            var rod = new RodWearFixture { Tracked = 10 }; // local high-water ahead of accepted ordinary revision
+            rod.Ordinary(4, 0f); rod.Projection(1, 7, 1f); rod.Ordinary(6, 0f);
+            Assert(rod.Health == 1f && rod.Active && rod.PoseSamples == 2, "stale N6 contributes pose but not health after P7");
+            rod.Ordinary(8, 0f);
+            Assert(rod.Health == 0f && !rod.Active && rod.PoseSamples == 3 && rod.Attachments == 1,
+                "new N8 wear and pose both apply, without reattaching");
+            rod.AppliedSlot = rod.AppliedRod = 0; // bubble route change drops visual metadata only
+            rod.Ordinary(7, 1f);
+            Assert(rod.Health == 0f && !rod.Active && rod.PoseSamples == 4,
+                "a surviving native body keeps its newer wear after route renewal");
+            var replacement = new RodWearFixture { Tracked = 10 };
+            replacement.Ordinary(6, 1f);
+            Assert(replacement.Health == 1f && replacement.Confirmed == 6, "a different body does not inherit the previous wear floor");
+        });
+        Test("Better Fishing projection wear: same-slot refresh and duplicate do not reattach the lure",
+            VerifyBetterFishingProjectionWearRenewal);
+        Test("Better Fishing projection wear: a leader's speculative pose does not veto a newly fitted hook",
+            VerifyBetterFishingProjectionWearLeader);
+        Test("Better Fishing projection wear: recycled id, wrong prefab and missing bodies cannot share a revision", () =>
+        {
+            var body = new FakeRod(); var replacement = new FakeRod();
+            Assert(BetterFishingLureContract.MatchesRodBody(23, body, 23, true, body), "exact rod");
+            Assert(!BetterFishingLureContract.MatchesRodBody(24, body, 23, true, body), "id does not match");
+            Assert(!BetterFishingLureContract.MatchesRodBody(23, body, 23, false, body), "not this prefab");
+            Assert(!BetterFishingLureContract.MatchesRodBody(23, replacement, 23, true, body), "previous body, same id");
+            Assert(!BetterFishingLureContract.MatchesRodBody(23, null, 23, true, null), "missing body");
+        });
         Test("Better Fishing shop mesh contract rewrites MakeShopItem mesh copy and rejects branch labels",
             VerifyBetterFishingShopMeshContract);
         Test("Better Fishing shared-world settings are tracked in ModCatalog",
@@ -28,6 +72,100 @@ internal static partial class Program
             Test("installed Better Fishing DLL, tools bundle, slot registrations and MakeShopItem IL match the pin",
                 () => VerifyBetterFishingPinnedPackage(package));
         else Console.WriteLine("SKIP installed Better Fishing package check: DLL not found");
+    }
+
+    private static void VerifyBetterFishingProjectionWearWiring()
+    {
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var client = plugin.MainModule.GetType("SailwindCoop.Sync.BetterFishingSwapLureClient");
+        var apply = client.Methods.Single(m => m.Name == "TryApply").Body.Instructions;
+        int decision = apply.ToList().FindIndex(i => i.Operand is MethodReference m && m.Name == "PlanRodProjection");
+        int healthWrite = apply.ToList().FindIndex(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stfld &&
+            i.Operand is FieldReference f && f.Name == "health");
+        Assert(decision >= 0 && healthWrite > decision &&
+            apply.Skip(decision + 1).Take(healthWrite - decision - 1).Any(i => i.OpCode.FlowControl == Mono.Cecil.Cil.FlowControl.Cond_Branch),
+            "an older slot visual must not overwrite confirmed ordinary wear on the same rod (unchecked rod.health write)");
+        var sync = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+        var identity = sync.Methods.Single(m => m.Name == "TryGetLureRodRevisions").Body.Instructions;
+        bool Reads(IEnumerable<Mono.Cecil.Cil.Instruction> code, string name) =>
+            code.Any(i => i.Operand is FieldReference f && f.Name == name);
+        bool Calls(IEnumerable<Mono.Cecil.Cil.Instruction> code, string name) =>
+            code.Any(i => i.Operand is MethodReference m && m.Name == name);
+        Assert(Calls(apply.Take(decision), "TryGetLureRodRevisions") && Calls(identity, "IsCurrentItemEntry") && Calls(identity, "MatchesRodBody") &&
+            Reads(identity, "_tombstones") && Reads(identity, "_byInstanceId") && Reads(identity, "Item") &&
+            Reads(identity, "InstanceId") && Reads(identity, "PrefabIndex") && Reads(identity, "ConfirmedRodWearRevision"),
+            "only a current bound body with the exact id/prefab, never a retired object, can contribute wear");
+        Assert(Calls(sync.Methods.Single(m => m.Name == "TryApplyItemState").Body.Instructions, "ObserveConfirmedRodWear") &&
+            Calls(sync.Methods.Single(m => m.Name == "ProjectNativeConsumption").Body.Instructions, "ObserveConfirmedRodWear") &&
+            sync.Methods.SelectMany(m => m.HasBody ? m.Body.Instructions.AsEnumerable() : Enumerable.Empty<Mono.Cecil.Cil.Instruction>()).Any(i =>
+                i.OpCode.Code == Mono.Cecil.Cil.Code.Stfld && i.Operand is FieldReference f && f.Name == "ConfirmedRodWearRevision" &&
+                i.Previous?.OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I4_0) &&
+            Calls(client.Methods.Single(m => m.Name == "PumpProjectionAck").Body.Instructions, "TryGetLureRodRevisions"),
+            "accepted wear is recorded, rematerialized bodies start without the previous one's wear, and leader ACK rechecks the body");
+    }
+
+    private sealed class RodWearFixture
+    {
+        public uint Tracked, Confirmed, AppliedSlot, AppliedRod;
+        public float Health;
+        public int Attachments;
+        public bool Active;
+        public int PoseSamples;
+        public void Ordinary(uint revision, float health)
+        {
+            Tracked = Math.Max(Tracked, revision);
+            ++PoseSamples;
+            if (BetterFishingLureContract.KeepNewerRodWear(Confirmed, revision, Health, ref health)) return;
+            Confirmed = revision; Health = health; Active = Health > 0f; // Native UpdateHook after ordinary apply.
+        }
+        public void Projection(uint slot, uint revision, float health)
+        {
+            if (!BetterFishingLureContract.PlanRodProjection(slot, revision, AppliedSlot, AppliedRod,
+                Tracked, Confirmed, out bool attach, out bool setHealth)) return;
+            if (attach) Attachments++;
+            if (setHealth) { Health = health; Confirmed = revision; }
+            Active = Health > 0f;
+            AppliedSlot = slot; AppliedRod = revision;
+        }
+    }
+
+    private static void VerifyBetterFishingProjectionWearOrdering()
+    {
+        foreach (bool wearFirst in new[] {true, false})
+        {
+            var rod = new RodWearFixture { Tracked = 5, Health = 1f };
+            if (wearFirst) rod.Ordinary(6, 0f);
+            rod.Projection(1, 5, 1f);
+            if (!wearFirst) rod.Ordinary(6, 0f);
+            rod.Projection(1, 5, 1f);
+            Assert(rod.Attachments == 1 && rod.AppliedSlot == 1 && rod.Health == 0f && !rod.Active,
+                "the delayed spoon mesh must remain fitted but invisible after accepted hook wear");
+        }
+    }
+
+    private static void VerifyBetterFishingProjectionWearRenewal()
+    {
+        var rod = new RodWearFixture { Tracked = 4 };
+        rod.Projection(1, 5, 1f);
+        Assert(rod.Attachments == 0 && rod.AppliedSlot == 0, "don't acknowledge before the exact item is ready");
+        rod.Tracked = 5; rod.Projection(1, 5, 1f);
+        rod.Tracked = 6; rod.Projection(1, 6, 0f);
+        Assert(rod.Attachments == 1 && rod.AppliedRod == 6 && rod.Health == 0f && !rod.Active,
+            "a same-slot query can correct wear without allocating another native lure");
+        rod.Ordinary(8, .25f); rod.Projection(1, 7, 1f); rod.Projection(1, 6, 0f);
+        Assert(rod.Attachments == 1 && rod.AppliedRod == 7 && rod.Health == .25f && rod.Active,
+            "even a previously unseen same-slot renewal cannot undo a later authoritative ordinary state");
+    }
+
+    private static void VerifyBetterFishingProjectionWearLeader()
+    {
+        var rod = new RodWearFixture { Tracked = 6 };
+        rod.Ordinary(6, 0f);
+        rod.Projection(1, 5, 1f);
+        rod.Tracked = 10; // locally produced pose/report; the server has not accepted its health
+        rod.Projection(2, 7, 1f); rod.Projection(2, 7, 1f);
+        Assert(rod.AppliedSlot == 2 && rod.AppliedRod == 7 && rod.Attachments == 2 && rod.Health == 1f && rod.Active,
+            "a real swap must enable the new hook, even when the leader is publishing poses ahead of the server");
     }
 
     private static class FakeLurePrefix
