@@ -20,7 +20,7 @@ namespace SailwindCoop.WorldServer
     public sealed partial class EconomyEngine
     {
         internal Action<WorldDatabase> FenceModOperations;
-        internal Action<WorldDatabase> FencePlayerHomeDeeds;
+        internal Action<WorldDatabase> FencePlayerHomeDeeds, FenceRadKnifeWood;
         internal struct ModWorldUpdatedHolder
         {
             internal uint ItemId;
@@ -50,7 +50,7 @@ namespace SailwindCoop.WorldServer
         // Active and busy are observations of the current in-process session/transfer; they are never read from a request.
         internal Wire.Reply TransactModWorldOperation(ModStateStore mods, Guid actor, uint net, ActiveBubble bubble,
             uint mod, ushort schema, Wire.Request request, long now, Func<bool> active, Func<uint,bool> busy, out ModWorldChange change,
-            Func<ushort,bool> vesselBusy = null, bool requireRecipe = false)
+            Func<ushort,bool> vesselBusy = null, bool requireRecipe = false, Func<ItemRecord,bool> radCutWitness = null)
         {
             change=null;
             Wire.Reply Deny(string error,OperationReceiptStatus status=OperationReceiptStatus.Rejected) =>
@@ -83,7 +83,7 @@ namespace SailwindCoop.WorldServer
                     if((context=CaptureRecipe(actor,request,out authorityCut))==null)
                         return Deny("No world rule is available for this operation.");
                 }
-                else if(requireRecipe)
+                else if(requireRecipe && mod!=RadKnifeWood.Mod)
                 {
                     return Deny("No world rule is available for this operation.");
                 }
@@ -113,6 +113,9 @@ namespace SailwindCoop.WorldServer
                 // A refusal by the selected rule is terminal too. Record it only after confirming
                 // the same session, recipe and inputs. A status query must never re-run the rule.
                 recordable=true;
+                bool rad = mod == RadKnifeWood.Mod;
+                if (rad && (schema != 1 || !RadKnifeWoodCut.Permitted(_db,actor,request,radCutWitness)))
+                    return Deny("This is not an available empty container for your held knife.");
                 if (mod == PlayerHomeDeed.Mod && PlayerHomeDeeds.Check(_db, actor, schema, request) is string deedError) return Deny(deedError);
                 if (!authorized) return Deny("The world rule does not authorize these terms.");
                 foreach(var src in request.Consumed.Concat(request.Updated))
@@ -127,7 +130,7 @@ namespace SailwindCoop.WorldServer
                         if (item.HolderPlayerId!=actor)
                             return Deny("The player is not responsible for this item.");
                     }
-                    else if (mods.ScopeAuthority?.Invoke(new ModStateKey {ModId=mod,Scope=ModStateScope.Item,EntityUInt=src.Id})!=net)
+                    else if (!rad && mods.ScopeAuthority?.Invoke(new ModStateKey {ModId=mod,Scope=ModStateScope.Item,EntityUInt=src.Id})!=net)
                         return Deny("The player is not responsible for this item.");
                     if(item.MissionIndex>=0 || IsBoundFreightItem(item) || !item.IsSold ||
                         item.AtomicMissionRecoveryFence || item.AtomicMissionFenceRevision!=0 || item.AtomicMissionFenceLifecycle!=0 ||
@@ -148,6 +151,12 @@ namespace SailwindCoop.WorldServer
                     var item=_db.Items[x.Id].Clone();item.ItemRevision++;item.LastTickUtcMs=now;
                     if(sourceIndex<request.Consumed.Length)
                     {
+                        if(rad)
+                        {
+                            item.LastConfirmedKind=item.VesselId==Guid.Empty?SupportAnchorKind.Shore:SupportAnchorKind.Vessel;
+                            item.LastConfirmedVesselId=item.VesselId;
+                            item.LastConfirmedPos=item.LocalPos; item.LastConfirmedRot=item.LocalRot;
+                        }
                         item.Placement=ItemPlacementKind.Tombstone;item.VesselId=Guid.Empty;item.HolderPlayerId=Guid.Empty;
                         item.ParentItemId=0;item.TombstoneReason="ModWorldOperation";item.LifecycleRevision++;
                     }
@@ -166,7 +175,15 @@ namespace SailwindCoop.WorldServer
                 {
                     if(f.Created[i]==0 || f.Created[i]>=int.MaxValue) return Deny("No available world item ID.");
                     var spawn=request.Created[i];
-                    if(spawn.BoatIndex.HasValue)
+                    if (rad)
+                    {
+                        var id=f.SourceAfter[0].LastConfirmedVesselId;
+                        if(id!=Guid.Empty && (!_db.Vessels.TryGetValue(id,out var ship) || ship.IsStored ||
+                            !bubble.SimulatedBoatIndices.Contains(ship.BoatIndex) || vesselBusy?.Invoke(ship.BoatIndex)==true))
+                            return Deny("The container's vessel is not available.");
+                        f.VesselIds[i]=id;
+                    }
+                    else if(spawn.BoatIndex.HasValue)
                     {
                         if(!_db.TryGetVesselByBoatIndex(spawn.BoatIndex.Value,out var v) || v.IsStored ||
                             !bubble.SimulatedBoatIndices.Contains(v.BoatIndex) || vesselBusy?.Invoke(v.BoatIndex)==true)
@@ -235,10 +252,10 @@ namespace SailwindCoop.WorldServer
                     return FinishRefusal(Deny("World state changed while preparing this operation.",OperationReceiptStatus.Conflict));
                 var result=new Wire.Reply {Id=request.Id, Status=OperationReceiptStatus.Applied, Durable=true,Intent=(byte[])f.Hash.Clone(),Created=f.Created};
                 var facts=EncodeModWorldFacts(f);
-                var required=f.Mod==PlayerHomeDeed.Mod ? PlayerHomeDeeds.Features : DurableWorldFeatures.ModWorldOperationsV1;
+                var required=f.Mod==PlayerHomeDeed.Mod ? PlayerHomeDeeds.Features : f.Mod==RadKnifeWood.Mod ? RadKnifeWoodCut.Features : DurableWorldFeatures.ModWorldOperationsV1;
                 if((_db.RequiredDurableFeatures & required)!=required)
                 {
-                    var fence=f.Mod==PlayerHomeDeed.Mod ? FencePlayerHomeDeeds : FenceModOperations;
+                    var fence=f.Mod==PlayerHomeDeed.Mod ? FencePlayerHomeDeeds : f.Mod==RadKnifeWood.Mod ? FenceRadKnifeWood : FenceModOperations;
                     if(fence==null) return Deny("World storage cannot commit this operation.");
                     fence(_db);
                 }
@@ -308,9 +325,16 @@ namespace SailwindCoop.WorldServer
                     f.Created.Any(x=>_db.Items.ContainsKey(x)) ||
                     !_db.Players.ContainsKey(r.PlayerId) || !ModWorldOperationHistory.HasRoom(_db,r.ClientRequestGuid) ||
                     ModWorldOperationHistory.Find(_db,r.PlayerId,f.Mod,r.ClientRequestGuid,null)!=null) throw new InvalidDataException("Invalid mod operation receipt.");
+                bool rad = f.Mod == RadKnifeWood.Mod;
+                if (rad && (f.SourceAfter.Length != 1 || !RadKnifeWoodCut.Shape(f.Request, f.SourceAfter[0]) ||
+                    !f.SourceAfter[0].IsSold || f.SourceAfter[0].Nailed || f.SourceAfter[0].UnpaidPurchase ||
+                    f.VesselIds.Any(id=>id!=f.SourceAfter[0].LastConfirmedVesselId) ||
+                    f.SourceAfter[0].LastConfirmedKind!=(f.VesselIds[0]==Guid.Empty?SupportAnchorKind.Shore:SupportAnchorKind.Vessel) ||
+                    f.Created.Distinct().Count()!=f.Created.Length))
+                    throw new InvalidDataException("Invalid container cut facts.");
                 for(int i=0;i<f.Created.Length;++i)
-                    if(f.Created[i]==0 || f.Created[i]>=int.MaxValue || f.Request.Created[i].BoatIndex.HasValue != (f.VesselIds[i]!=Guid.Empty) ||
-                        f.VesselIds[i]!=Guid.Empty && (!_db.Vessels.TryGetValue(f.VesselIds[i],out var v) || v.BoatIndex!=f.Request.Created[i].BoatIndex.Value))
+                    if(f.Created[i]==0 || f.Created[i]>=int.MaxValue || !rad && f.Request.Created[i].BoatIndex.HasValue != (f.VesselIds[i]!=Guid.Empty) ||
+                        f.VesselIds[i]!=Guid.Empty && (!_db.Vessels.TryGetValue(f.VesselIds[i],out var v) || !rad && v.BoatIndex!=f.Request.Created[i].BoatIndex.Value))
                         throw new InvalidDataException("Mod operation vessel differs.");
                 var q=f.Request;
                 if(q.ChargeAmount>0)
@@ -400,6 +424,8 @@ namespace SailwindCoop.WorldServer
                 var item=_db.Items[f.Created[i]]; item.Amount=s.Amount; item.LastTickUtcMs=now;
                 item.LastConfirmedKind=vessel==Guid.Empty?SupportAnchorKind.Shore:SupportAnchorKind.Vessel;
                 item.LastConfirmedPos=s.Pos; item.LastConfirmedRot=item.LocalRot;
+                if (f.Mod == RadKnifeWood.Mod)
+                    RadKnifeWoodCut.Apply(item, f.SourceAfter[0], vessel, f.Created.Length, i);
             }
             applyState(now,deltas);
             ModWorldOperationHistory.Record(_db,actor,f.Mod,f.Hash,new Wire.Reply {Id=q.Id,Status=OperationReceiptStatus.Applied, Durable=true,Intent=(byte[])f.Hash.Clone(),Created=f.Created});

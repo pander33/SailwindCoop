@@ -537,6 +537,7 @@ namespace SailwindCoop.WorldServer
                 ModApi.ScopeAuthority = ModAuthorityFor;
                 ModApi.FenceVittlesItems = Checkpoints.FenceOptionalFeature;
                 Economy.FenceModOperations = Checkpoints.FenceModWorldOperations;
+                Economy.FenceRadKnifeWood = db => Checkpoints.FenceOptionalFeature(db, RadKnifeWoodCut.Features);
                 Economy.FencePlayerHomeDeeds = db => Checkpoints.FenceOptionalFeature(db, PlayerHomeDeeds.Features);
                 Economy.FenceDiceMatches = Checkpoints.FenceDiceMatches;
                 Economy.FenceBulkCargoCredit = db => Checkpoints.FenceOptionalFeature(db, DurableWorldFeatures.CargoBatchCreditV1);

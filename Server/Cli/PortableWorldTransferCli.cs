@@ -86,11 +86,16 @@ namespace SailwindCoop.Server
                 // stopped-world lease for this check and snapshot; full WorldPack uses its own path.
                 using var stopped = CheckpointWriter.OpenExistingStoppedWorld(source);
                 if (stopped.HasDurableCommandLayout && (DurableWorldLayout.Decode(CheckpointWriter.ReadVerifiedDurableCommandMarker(source)) &
+                        DurableWorldFeatures.RadKnifeWoodV1) != 0)
+                    throw new InvalidDataException(RadKnifeWoodCut.PortableRefusal);
+                if (stopped.HasDurableCommandLayout && (DurableWorldLayout.Decode(CheckpointWriter.ReadVerifiedDurableCommandMarker(source)) &
                         DurableWorldFeatures.CargoBatchCreditV1) != 0)
                     throw new InvalidDataException(EconomyEngine.BatchCreditTransferRefusal);
                 return PortableWorldTransfer.ReadSnapshotLocked(stopped, config, includeCatalogEvidence: false);
             }
             var db = snapshot.Database;
+            if ((db.RequiredDurableFeatures & DurableWorldFeatures.RadKnifeWoodV1) != 0)
+                throw new InvalidDataException(RadKnifeWoodCut.PortableRefusal);
             if ((db.RequiredDurableFeatures & DurableWorldFeatures.PlayerHomeDeedsV1) != 0)
                 throw new InvalidDataException(PlayerHomeDeeds.PortableRefusal);
             EconomyEngine.RequireNativeCreditExportable(db, Guid.Empty, projected: false); // A legacy single loan has no CB1 marker either.

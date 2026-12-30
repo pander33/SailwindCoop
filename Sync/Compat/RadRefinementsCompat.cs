@@ -28,6 +28,54 @@ namespace SailwindCoop.Sync
         private static MethodInfo _withdrawSwap;
         private static PropertyInfo _swapSlotProp;
         private static float _nextCutUnavailableNotice;
+        private static ModApi.ICoopModHandle _knife;
+        private static readonly HashSet<uint> PendingCuts = new HashSet<uint>();
+
+        private static void RegisterReleasedKnife(Assembly assembly)
+        {
+            if (_knife != null || _cutContainer == null || UnityEngine.Application.version != "1.0.7" ||
+                assembly?.ManifestModule.ModuleVersionId.ToString("D") != "291a3243-3939-4790-8d78-0fe43e70203a" ||
+                !BetterFishingLureContract.ExactFile(assembly.Location, "14ABD24E439C021EDB6AEA286EBC94B52354D3D2A24377A80BC250B17654D567")) return;
+            _knife=ModApi.CoopModApi.RegisterMod(new ModApi.ModRegistrationSpec{ModGuid=RadKnifeWood.Adapter,DisplayName="RadRefinements container cutting",
+                ModVersion="1.10.0",SchemaVersion=1,Requirement=ModRequirementPolicy.ClientOptional,
+                Flags=RadKnifeWood.Flag|ModWorldOperationWire.RegistrationFlag,PrefabFingerprint=RadKnifeWood.Fingerprint});
+            _knife.SessionEnded+=_=>PendingCuts.Clear();
+            _knife.ItemDespawned+=id=>PendingCuts.Remove(id);
+        }
+
+        private static bool TrySubmitCut(ShipItem container)
+        {
+            if (_knife == null || !ModApi.ModApiRuntime.IsRadKnifeNegotiated() || !_knife.World.IsAvailable ||
+                container == null || !_knife.Entities.TryGetItemId(container, out uint id) || id == 0) return false;
+            int n=RadKnifeWood.Count(container.GetPrefabIndex());
+            if (n == 0) return false;
+            var directory=PrefabsDirectory.instance?.directory;
+            var wood=directory!=null && directory.Length>RadKnifeWood.Wood ? directory[RadKnifeWood.Wood] : null;
+            var fuel=wood!=null ? wood.GetComponent<ShipItemStoveFuel>() : null;
+            if (fuel==null || wood.GetComponent<SaveablePrefab>()?.prefabIndex!=RadKnifeWood.Wood || fuel.health!=0f || fuel.amount!=0f) return false;
+            if (PendingCuts.Contains(id)) return true;
+            if (PendingCuts.Count >= 16) return false;
+            var anchor = container.transform.position; var op=System.Guid.NewGuid();
+            PendingCuts.Add(id);
+            try
+            {
+                if (_knife.World.Submit(op, b=>
+                {
+                    b.Consume(id);
+                    for(int i=0;i<n;i++) b.CreateOnShore(RadKnifeWood.Wood,anchor,UnityEngine.Quaternion.identity,0f);
+                }, reply =>
+                {
+                    PendingCuts.Remove(id);
+                    if (reply.Status == OperationReceiptStatus.UnknownOrArchived || reply.Status == OperationReceiptStatus.Pending)
+                        Runtime.CoopBehaviour.Instance?.ShowToast("The cut was not confirmed. Check the container after reconnecting.");
+                    else if (reply.Status != OperationReceiptStatus.Applied && reply.Status != OperationReceiptStatus.DuplicateCached)
+                        Runtime.CoopBehaviour.Instance?.ShowToast("This container was not cut. Check that it is empty and that you are holding a knife.");
+                })) return true;
+            }
+            catch { PendingCuts.Remove(id); throw; }
+            PendingCuts.Remove(id); return false;
+        }
+
 
         public static void Init()
         {
@@ -52,6 +100,7 @@ namespace SailwindCoop.Sync
                 _swapSlotProp = swapType != null ? AccessTools.Property(swapType, "Slot") : null;
 
                 _syncEnabled = _cutContainer != null || _swapItems != null;
+                RegisterReleasedKnife(asm);
                 if (_syncEnabled)
                     Plugin.Logger.LogInfo("[RadRefinementsCompat] RadRefinements detected; KnifeWood/SwapSlot sync enabled.");
                 else
@@ -96,12 +145,17 @@ namespace SailwindCoop.Sync
         private static bool IsClient =>
             ItemSync.Instance?.IsClientSession == true;
 
-        private static bool PreCutContainer(out HashSet<ShipItemStoveFuel> __state)
+        private static bool PreCutContainer(ShipItem __0, out HashSet<ShipItemStoveFuel> __state)
         {
             __state = null;
             if (!ModApi.ModSyncOwnership.AdapterMayRun(Guid)) return true;
             if (SessionGateway.IsDedicatedActive)
             {
+                if (SessionGateway.IsDedicatedPlaying && !InteractionContext.Suppressed)
+                {
+                    try { if (TrySubmitCut(__0)) return false; }
+                    catch (Exception e) { Plugin.Logger.LogWarning("[RadRefinementsCompat] Container cut was not queued: " + e.Message); }
+                }
                 // A separate spawn followed by Consume is not atomic. It also cannot
                 // remove this source via the Dedicated food/hook consumption path.
                 // Do not perform either local effect, even on the bubble simulator.

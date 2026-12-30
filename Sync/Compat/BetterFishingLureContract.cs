@@ -9,6 +9,23 @@ namespace SailwindCoop.Sync
     // interception of just its coroutine cannot prevent changes to rod state.
     internal static class BetterFishingLureContract
     {
+        internal static bool ExactNativeReturn(string dll, string bundle) =>
+            ExactFile(dll, "21D1A5909D9483E978FE1CB40A09DD042A44A057973EBBEFCBF7D7E6E00FACA3") &&
+            ExactFile(bundle, "456D5DD1EA7365A547E9C63EEF35F599C5658EB523D68F10B64CAD5A53E5985E");
+
+        internal static bool ExactFile(string path, string digest)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
+                using (var stream = File.OpenRead(path))
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                    return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "") == digest;
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
         internal static bool IsQualifiedToolsBundle(string path)
         {
             if(string.IsNullOrEmpty(path)||!File.Exists(path))return false;

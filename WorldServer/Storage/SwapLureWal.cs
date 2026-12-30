@@ -43,6 +43,60 @@ namespace SailwindCoop.WorldServer
                 row.ExtraValues[0] = slot.LurePrefab == 99 ? 0f : slot.LurePrefab - 802;
             }
         }
+        // Only a freshly saved source from the exact 1.7.2 adapter qualifies. Its
+        // unequip coroutine instantiates the pristine prefab, which has (health, amount)
+        // = (0,12) for each of the three modded lures. Zero is also the default of an
+        // unrecognized visual: it is not proof of a vanilla hook.
+        private static bool TryNativeGrant(ItemRecord rod, out int prefab)
+        {
+            prefab = 0;
+            if (rod == null || rod.PrefabIndex != Wire.RodPrefab || !Wire.ValidId(rod.ItemId) ||
+                rod.ItemRevision != 1 || !rod.IsSold || rod.Placement == ItemPlacementKind.Tombstone ||
+                !Wire.ValidScalar(rod.Health) || rod.Health <= 0f || rod.ExtraValues?.Length != 5)
+                return false;
+            float tag = rod.ExtraValues[0];
+            if (tag != 1f && tag != 2f && tag != 3f) return false;
+            prefab = 802 + (int)tag;
+            return true;
+        }
+
+        internal static void SeedNativeHostedSlots(WorldDatabase db, bool exactNativeSave)
+        {
+            if (!exactNativeSave || db == null || db.WorldEpoch != 1 || db.LastOperationId != 0 ||
+                db.RequiredDurableFeatures != DedicatedWorldProfile.RequiredFeatures || db.Sidecars.Keys.Any(IsReserved)) return;
+            var rows = db.Items.Values.Where(r => TryNativeGrant(r, out _)).ToArray();
+            if (rows.Length == 0) return;
+            if (!CheckpointWriter.HasSidecarRoom(db, rows.Length))
+                throw new InvalidDataException("Too many fitted Better Fishing lures for a complete hosted save.");
+            foreach (var row in rows)
+            {
+                TryNativeGrant(row, out int prefab);
+                db.Sidecars.Add(SlotKey(row.ItemId), new Wire.Projection(db.WorldEpoch, row.ItemId,
+                    row.ItemRevision, 1, prefab, 0f, 12f, row.Health).Encode());
+            }
+            db.Sidecars[DurableWorldLayout.FeatureSidecar] = DurableWorldLayout.Encode(db.RequiredDurableFeatures | DurableWorldFeatures.SwapLureV1);
+        }
+
+        // The private staging writer admits only the existing baseline or these exact
+        // genesis slots, never historical receipts, arbitrary flags or extra mod grants.
+        internal static bool IsPrivateSoloGenesis(WorldDatabase db)
+        {
+            var features = db.RequiredDurableFeatures;
+            if (features == DedicatedWorldProfile.RequiredFeatures)
+                return !db.Sidecars.Keys.Any(IsReserved);
+            if (features != (DedicatedWorldProfile.RequiredFeatures | DurableWorldFeatures.SwapLureV1)) return false;
+            int count = 0;
+            foreach (var kv in db.Sidecars.Where(kv => IsReserved(kv.Key)))
+            {
+                if (!Wire.TryRead(kv.Value, out Wire.Projection p) || kv.Key != SlotKey(p.Rod) ||
+                    !db.Items.TryGetValue(p.Rod, out var rod) || !TryNativeGrant(rod, out int prefab) ||
+                    p.Epoch != db.WorldEpoch || p.RodRevision != rod.ItemRevision || p.SlotRevision != 1 ||
+                    p.LurePrefab != prefab || p.Health != 0f || p.Amount != 12f || p.RodHealth != rod.Health) return false;
+                count++;
+            }
+            return count > 0 && count == db.Items.Values.Count(r => TryNativeGrant(r, out _));
+        }
+
         private static string ReceiptKey(Guid id) => Prefix+"r_"+id.ToByteArray()[0].ToString("x2",System.Globalization.CultureInfo.InvariantCulture);
         private WorldDatabase Db => _tx.Database;
         internal Wire.Projection GetProjection(uint rod)

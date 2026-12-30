@@ -429,11 +429,13 @@ namespace SailwindCoop.WorldServer
                     if (c.ModId != SealCrateWire.ModId && (c.ModId == PlayerHomeDeed.Mod ? CompatibleDeeds(c) && _db?.IsDurableCommandWorld == true : _db?.RequiresNativeConsumption == true) &&
                         (_db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) == 0 &&
                         (c.Flags & ModWorldOperationWire.RegistrationFlag) != 0u &&
-                        (cfg?.RequireModWorldRecipes != true || HasModWorldRecipe?.Invoke(c.ModId, c.SchemaVersion) == true))
+                        (cfg?.RequireModWorldRecipes != true || RadKnifeWood.Matches(c) || HasModWorldRecipe?.Invoke(c.ModId, c.SchemaVersion) == true))
                         nFlags |= ModWorldOperationWire.NegotiatedFlag;
                 }
                 if ((nFlags & ModWorldOperationWire.NegotiatedFlag) != 0 && CompatibleDeeds(c))
                     nFlags |= PlayerHomeDeed.Flag;
+                if ((nFlags & ModWorldOperationWire.NegotiatedFlag) != 0 && RadKnifeWood.Matches(c))
+                    nFlags |= RadKnifeWood.Flag;
                 negotiated[i] = new NegotiatedModApiEntry
                 {
                     ModId = c.ModId,
