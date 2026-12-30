@@ -306,6 +306,7 @@ namespace SailwindCoop.Sync
                 if (!_byItem.TryGetValue(item, out entry)) return false;
             }
             if (entry.InstanceId != id || entry.Revision > record.ItemRevision) return true;
+            if (action == BeltRepairAction.Insert) ObserveConfirmedRodWear(entry, record.ItemRevision, record.Health);
             entry.InventorySlot = record.SlotKey;
             SetHolder(entry, SessionGateway.LocalNetId());
             _localHeld.Remove(item);

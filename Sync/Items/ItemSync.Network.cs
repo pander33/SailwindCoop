@@ -1259,6 +1259,9 @@ namespace SailwindCoop.Sync
             e.AppliedRemoteState = ownReport || locallyHeld || maskedConsumption ? null : msg;
             e.AppliedLocalRequest = e.LastLocalRequest;
             _pendingBootstrapMemberships.Remove(msg.InstanceId);
+            // AppliedRemoteState is a pose/dedup cache, cleared for a local hand or belt
+            // even when we just installed its exact scalar. Do not lose that wear evidence.
+            if (!ownReport && !maskedConsumption) ObserveConfirmedRodWear(e, msg.Revision, msg.Health);
             ObserveNativeWaterItemState(e, msg, appliedScalars: !ownReport && !maskedConsumption);
             e.ParkedRemoteHand = false;
             e.Gate.Commit(accepted);

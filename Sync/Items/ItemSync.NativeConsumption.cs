@@ -380,6 +380,7 @@ namespace SailwindCoop.Sync
                 entry.NativeConsumeRevision = projection.Revision;
                 entry.AppliedRemoteState = null;
                 ApplyScalarState(entry.Item, projection.Amount, projection.Health, entry.Item.sold, entry.Item.nailed);
+                ObserveConfirmedRodWear(entry, projection.Revision, projection.Health);
                 if (projection.SoupExtras != null && entry.Item is ShipItemSoup pot)
                 {
                     float beforeWater = pot.currentWater;

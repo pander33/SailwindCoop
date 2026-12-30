@@ -489,6 +489,7 @@ namespace SailwindCoop.Sync
                     GetTrackedRevision(msg.InstanceId) <= consumeRevision)
                 {
                     ApplyScalarState(e.Item, msg.Amount, msg.Health, e.Item.sold, e.Item.nailed);
+                    ObserveConfirmedRodWear(e, msg.Revision, msg.Health);
                     if (e.Item is ShipItemSoup pot) ApplyProjectedSoup(pot, msg.Details);
                 }
                 e.NativeConsumeRevision = Math.Max(e.NativeConsumeRevision, consumeRevision);
@@ -1180,6 +1181,7 @@ namespace SailwindCoop.Sync
                 bool isNew = e == null;
                 bool materialized = isNew || !ReferenceEquals(e.Item, item);
                 if (isNew) e = NewItemEntry(item, instanceId, prefabIndex);
+                if (materialized || e.PrefabIndex != prefabIndex) e.ConfirmedRodWearRevision = 0;
                 e.Index = (ushort)i;
                 e.InstanceId = instanceId;
                 e.PrefabIndex = prefabIndex;

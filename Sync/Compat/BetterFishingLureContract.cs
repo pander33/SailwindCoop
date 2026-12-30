@@ -54,6 +54,23 @@ namespace SailwindCoop.Sync
             }
             return next;
         }
+        internal static bool MatchesRodBody(uint rod, object expected, int boundId, bool rodPrefab, object bound) =>
+            rodPrefab && boundId > 0 && (uint)boundId == rod && expected != null && ReferenceEquals(expected, bound);
+
+        // The item high-water includes the leader's own not-yet-accepted poses. It gates
+        // readiness, not wear: only a scalar actually applied to this native rod can beat a
+        // server projection. The slot chooses the mesh; the item revision chooses the wear.
+        internal static bool PlanRodProjection(uint slot, uint revision, uint previousSlot, uint previousRevision,
+            uint tracked, uint appliedWear, out bool attach, out bool setHealth)
+        {
+            attach = setHealth = false;
+            if (slot == 0 || revision == 0 || tracked < revision || previousSlot > slot ||
+                (previousSlot == slot && previousRevision >= revision)) return false;
+            attach = slot != previousSlot;
+            setHealth = appliedWear <= revision;
+            return true;
+        }
+
         internal static bool IsOuterPrefix(MethodInfo method, Type held, Type rod, Type visual)
         {
             if (method == null || !method.IsStatic || method.IsGenericMethod || method.ReturnType != typeof(bool)) return false;

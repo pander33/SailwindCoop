@@ -146,6 +146,7 @@ namespace SailwindCoop.Sync
                 entry.Gate.Commit(gate);
                 entry.WasActive = false;
                 entry.AppliedRemoteState = null;
+                ObserveConfirmedRodWear(entry, revision, msg.Health);
                 _pendingBootstrapMemberships.Remove(id);
                 _pendingDedicatedBootstrapSpawns.Remove(id);
                 if (_pendingStates.TryGetValue(id, out var old) && old.Revision <= revision) _pendingStates.Remove(id);

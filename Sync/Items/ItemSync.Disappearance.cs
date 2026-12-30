@@ -292,6 +292,7 @@ namespace SailwindCoop.Sync
                 _projectionLosses.Remove(id);
                 bound.Revision = Math.Max(bound.Revision, msg.Revision);
                 ApplyScalarState(item, msg.Amount, msg.Health, msg.Sold, msg.Nailed);
+                ObserveConfirmedRodWear(bound, msg.Revision, msg.Health);
                 ApplyMissionIndex(item, id, msg.MissionIndex);
                 ItemComponents.RestoreSavedValues(item, new SailwindCoop.WorldServer.ItemRecord {
                     Amount = msg.Amount, Health = msg.Health, ExtraValues = msg.Extras });
