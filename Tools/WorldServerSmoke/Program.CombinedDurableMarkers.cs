@@ -11,6 +11,9 @@ internal static partial class Program
         var all=DedicatedWorldProfile.RequiredFeatures|DurableWorldLayout.Promotable;
         var wide=all|DurableWorldFeatures.AdminLabV1;
         var marker=DurableWorldLayout.Encode(wide);
+        var lines=System.Text.Encoding.ASCII.GetString(marker).Split('\n');
+        Assert(((uint)all & 0xC0000000u)==0xC0000000u && new[] {"RNB1","RKW1"}.All(s=>lines.Count(x=>x==s)==1),
+            "the independently evolved rental bit 30 and knife bit 31 have distinct, unique physical stamps");
         Assert(marker.Length>256 && marker.Length<=DurableWorldLayout.MaxMarkerBytes &&
             DurableWorldLayout.Decode(marker)==wide,"All combinations of playable features plus LAB round-trip beyond the old 256-byte cap.");
         var bad=new byte[DurableWorldLayout.MaxMarkerBytes+1];

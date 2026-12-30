@@ -108,9 +108,11 @@ namespace SailwindCoop.WorldServer
 
         internal static bool ValidSoloHomeFeatures(WorldDatabase db, Guid owner, DurableWorldFeatures features)
         {
-            if (features == DedicatedWorldProfile.RequiredFeatures) return true;
-            if (owner == Guid.Empty || features != (DedicatedWorldProfile.RequiredFeatures | Features)) return false;
+            // A different valid optional domain must not hide unmarked typed deeds. Ordinary
+            // pre-deed ownerless compatibility rows remain governed by their existing policy.
             var rows = new ModStateStore(db);
+            if (features == DedicatedWorldProfile.RequiredFeatures) return rows.EnumerateKeys(PlayerHomeDeed.Mod).Count==0;
+            if (owner == Guid.Empty || features != (DedicatedWorldProfile.RequiredFeatures | Features)) return false;
             var ids = new List<string>();
             foreach (var key in rows.EnumerateKeys(PlayerHomeDeed.Mod))
             {
