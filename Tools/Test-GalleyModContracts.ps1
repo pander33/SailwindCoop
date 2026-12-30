@@ -36,6 +36,22 @@ try {
     Fields $v Vittles.BowlItem 'foodPerUnit vitPerUnit protPerUnit saltPerUnit heat spoil look k0 k1 k2 cold pie'
     Fields $v Vittles.SoupMug 'foodPerUnit vitPerUnit protPerUnit heat spoil'
     Fields $v Vittles.Dry '_flour _onlyRice'
+    function FieldType($type,$name,$expected) {
+        $field=$v.MainModule.GetType($type).Fields|Where-Object Name -ceq $name
+        Check ($field -and $field.FieldType.FullName -ceq $expected) "transport field $type.$name = $expected"
+    }
+    FieldType 'Vittles.SkilletItem' 'overcook' 'System.Single'
+    foreach($name in 'kind0','kind1','kind2'){FieldType 'Vittles.SkilletItem' $name 'System.Int32'}
+    FieldType 'Vittles.SkilletItem' '_kindE' 'System.Collections.Generic.Dictionary`2<System.Int32,System.Single>'
+    FieldType 'Vittles.MindVittles' '_fresh' 'System.Collections.Generic.HashSet`1<System.Int32>'
+    FieldType 'Vittles.Dry' '_onlyRice' 'System.Collections.Generic.Dictionary`2<System.Int32,System.Boolean>'
+    foreach($pair in @(@('SkilletIndex',32707),@('WokIndex',32711),@('WoodBowlIndex',32708),@('MetalBowlIndex',32709),@('PorcelainBowlIndex',32710))) {
+        $field=$v.MainModule.GetType('Vittles.VittlesPlugin').Fields|Where-Object Name -ceq $pair[0]
+        Check ($field.HasConstant -and $field.Constant -eq $pair[1]) ("transport prefab "+$pair[0])
+    }
+    foreach($name in 'foodPerUnit','vitPerUnit','protPerUnit','saltPerUnit','heat','spoil'){FieldType 'Vittles.BowlItem' $name 'System.Single'}
+    foreach($name in 'look','k0','k1','k2','pie'){FieldType 'Vittles.BowlItem' $name 'System.Int32'}
+    FieldType 'Vittles.BowlItem' 'cold' 'System.Boolean'
     Fields $v Vittles.Bake '_loads'
     Fields $v 'Vittles.Bake/Load' 'kinds salted progress'
     Fields $v Vittles.Jars '_c'

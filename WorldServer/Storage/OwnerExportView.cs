@@ -37,11 +37,12 @@ namespace SailwindCoop.WorldServer
         // readers that intentionally select no owner's filtered inventory.
         internal static void RequireSoloExportable(WorldDatabase source) => RequireSoloExportableCore(source, false);
 
-        private static void RequireSoloExportableCore(WorldDatabase source, bool homeFileUnchanged)
+        private static void RequireSoloExportableCore(WorldDatabase source, bool homeFileUnchanged, bool scopedCut=false)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             AdminLabFence.RequireOrdinary(source.RequiredDurableFeatures);
-            VittlesNativeSave.RequireExportable(source);
+            if (scopedCut) VittlesNativeSave.RequireScopedCut(source);
+            else VittlesNativeSave.RequireExportable(source);
             if (!homeFileUnchanged && (source.RequiredDurableFeatures & DurableWorldFeatures.PlayerHomeDeedsV1) != 0)
                 throw new InvalidDataException("Player Home deeds cannot be written into this solo slot. Your save was not overwritten. Keep the co-op world or transfer it as a full World Pack.");
             if ((source.RequiredDurableFeatures & RentalWal.Feature) != 0)
@@ -52,7 +53,7 @@ namespace SailwindCoop.WorldServer
         }
 
         internal static void RequireCarryoverExportable(WorldDatabase old, WorldDatabase fresh, Guid owner) =>
-            RequireSoloExportableCore(old, PlayerHomeDeeds.SameSeededSoloTitles(old, fresh, owner));
+            RequireSoloExportableCore(old, PlayerHomeDeeds.SameSeededSoloTitles(old, fresh, owner), scopedCut:true);
 
         internal static OwnerExportView Create(WorldDatabase source, Guid owner) => CreateCore(source, owner, false);
 
@@ -67,7 +68,7 @@ namespace SailwindCoop.WorldServer
 
         private static OwnerExportView CreateCore(WorldDatabase source, Guid owner, bool homeFileUnchanged)
         {
-            RequireSoloExportableCore(source, homeFileUnchanged);
+            RequireSoloExportableCore(source, homeFileUnchanged, scopedCut:true);
             WorldDatabase db = source.CloneSnapshot();
 
             // Rule 1: settle host-crew money first; without host_crew, keep only owner's own Currencies + PersonalReserve.
@@ -564,6 +565,9 @@ namespace SailwindCoop.WorldServer
             // Rule 8: clean sidecars referencing removed players, crews, or items.
             SwapLureWal.ProjectNativeRodSlots(db); // only surviving rods in the detached native projection
             CleanSidecars(db, owner, keptMissionCrewId);
+            // The native projection must still reject any kept unrepresentable details.
+            // Left guest rows are untouched in the source and carried under VIT1.
+            VittlesNativeSave.RequireExportable(db);
 
             var leftVessels = new Guid[leftVesselIdSet.Count];
             leftVesselIdSet.CopyTo(leftVessels);

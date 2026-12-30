@@ -223,6 +223,20 @@ internal static partial class Program
             object[] args={801u,mod,(ushort)1,null,0u};
             Assert((bool)store.GetType().GetMethod("TryGetItem").Invoke(store,args)&&((byte[])args[3]).Length>20,"guest recipe no longer durable");
         }, durable:true);
+        Case("Vittles native recipes: a guest skillet is not an owner native export blocker", f =>
+        {
+            f.SeedVittlesBinding(701u, recipe:true);
+            byte[] expected=f.SeedVittlesBinding(801u,skillet:true);
+            Assert(f.Stop(out string why),"pure guest packed skillet must not block owner slot: "+why);
+            var data=(IDictionary)f.Get(f.ReadSlot(),"modData");
+            Assert((string)data["StirFry.vittles"]=="701=rice:2.5","only the owner's qualified native recipe appears");
+            var world=f.ReadWorld();Assert((int)f.Get(f.Item(world,801u),"PrefabIndex")==32707,"guest skillet stayed in old world");
+            var store=Activator.CreateInstance(world.GetType().Assembly.GetType("SailwindCoop.WorldServer.ModStateStore",true),new[]{world,null,null,null,null,null,null});
+            uint mod=(uint)f.Static("SailwindCoop.Net.ModIdHasher","ComputeModId",new object[]{"com.pander33.sailwind.vittles.item"});
+            object[] args={801u,mod,(ushort)1,null,0u};
+            Assert((bool)store.GetType().GetMethod("TryGetItem").Invoke(store,args)&&((byte[])args[3]).SequenceEqual(expected),
+                "guest skillet retained byte-for-byte in the continuing checkpoint");
+        }, durable:true);
         Case("the written save holds the owner's game and nothing of an online guest", f =>
         {
             Assert(f.Stop(out string error), "stop: " + error);
@@ -641,19 +655,29 @@ internal static partial class Program
             Set(_controller, "_running", true);
         }
 
-        internal void SeedVittlesBinding(uint item,bool recipe=false)
+        internal byte[] SeedVittlesBinding(uint item,bool recipe=false,bool skillet=false)
         {
             uint mod=(uint)Static("SailwindCoop.Net.ModIdHasher","ComputeModId",new object[] { "com.pander33.sailwind.vittles.item" });
             // Prepare a real persistent ModApi key in the actual running synthetic host.
             object state=Get(_host,"ModApi"); Type scope=Core("ModStateStore").GetMethod("TryWriteState").GetParameters()[1].ParameterType;
             var parameters=Core("ModStateStore").GetMethod("TryWriteState").GetParameters();
             byte[] value={1,2,3};
-            if(recipe)
+            if(recipe||skillet)
             {
                 byte[] model;
+                var record=Item(Database,item);
                 using(var stream=new MemoryStream())using(var w=new BinaryWriter(stream))
-                {w.Write(1<<3);w.Write((ushort)1);w.Write("rice");w.Write(2.5f);model=stream.ToArray();}
-                var packed=(byte[])Static("SailwindCoop.Net.GalleyScopedItem","Pack",new object[]{Get(Item(Database,item),"PrefabIndex"),0f,0u,model,null});
+                {
+                    if(skillet)
+                    {
+                        Set(record,"PrefabIndex",32707);Set(record,"Health",1f);
+                        w.Write(1);w.Write(.25f);w.Write(1000001);w.Write(0);w.Write(0);
+                        w.Write((ushort)1);w.Write(1000001);w.Write(.5f);
+                    }
+                    else {w.Write(1<<3);w.Write((ushort)1);w.Write("rice");w.Write(2.5f);}
+                    model=stream.ToArray();
+                }
+                var packed=(byte[])Static("SailwindCoop.Net.GalleyScopedItem","Pack",new object[]{Get(record,"PrefabIndex"),skillet?1f:0f,0u,model,null});
                 using(var stream=new MemoryStream())using(var w=new BinaryWriter(stream))
                 {w.Write((byte)1);w.Write(10d);w.Write(packed);value=stream.ToArray();}
             }
@@ -661,6 +685,7 @@ internal static partial class Program
                 Enum.Parse(parameters[7].ParameterType,"Public"),Enum.Parse(parameters[8].ParameterType,"ScopeAuthorityOnly"),true,false,0u };
             Assert((bool)Core("ModStateStore").GetMethod("TryWriteState").Invoke(state,args),"write real recipe binding");
             // No checkpoint or manual sidecar flush. The owner export capture must include the live write.
+            return value;
         }
         internal object Database => Get(_host, "Database");
         internal IDictionary Sidecars => (IDictionary)Get(Database, "Sidecars");
