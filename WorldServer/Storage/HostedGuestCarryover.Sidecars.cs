@@ -148,7 +148,7 @@ namespace SailwindCoop.WorldServer
             Carry(HammockSaveLedger.Key, () => CarryHammocks(w));
             Carry(DurableChartCheckpoint.Sidecar, () => CarryCharts(w));
             Carry(ModStateStore.SidecarKey, () => CarryModState(w));
-            VittlesNativeSave.PreserveCarryoverMarker(w.Fresh,w.Old);
+            VittlesNativeSave.PreserveCarryoverMarker(w.Fresh,w.Old,w.ItemIds);
 
             CarryDebts(w);
             handled.Add(ServerModCompatCoordinator.SidecarFinancedCargo);
