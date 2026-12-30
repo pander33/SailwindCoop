@@ -330,7 +330,7 @@ namespace SailwindCoop.Sync
 
         internal void BindTradeItem(ShipItem item, int id) => _held.Bind(item, id);
 
-        internal static void PublishCargoPurchases(int[] before, ShipItem[] items, VirtualCrewBookCut crewBook=null)
+        internal static void PublishCargoPurchases(int[] before, ShipItem[] items, ITradeBookCut<ShipItem> crewBook=null)
         {
             if (items == null || items.Length == 0) return;
             var delta = CargoTradeDifference(before);
@@ -352,7 +352,7 @@ namespace SailwindCoop.Sync
         }
 
         internal static void PublishCargoSales(int[] before, ShipItem[] items, int[] ids, int[] prefabs,
-            bool saveTradeSale = true, VirtualCrewBookCut crewBook=null)
+            bool saveTradeSale = true, ITradeBookCut<ShipItem> crewBook=null)
         {
             if (items == null || items.Length == 0) return;
             if (SessionGateway.IsDedicatedPlaying && before != null && items.Length > WalletDeltaMsg.MaxTradeItems)
@@ -386,7 +386,7 @@ namespace SailwindCoop.Sync
         }
 
         internal void RecordTrade(int[] before, bool sale, ShipItem[] items, int[] capturedIds = null,
-            VirtualCrewBookCut crewBook=null, Guid cargoBatch=default)
+            ITradeBookCut<ShipItem> crewBook=null, Guid cargoBatch=default)
         {
             if (!SessionGateway.IsDedicatedPlaying || items.Length == 0 || CargoTradeCapture.Active ||
                 InteractionContext.Suppressed || before == null) return;
