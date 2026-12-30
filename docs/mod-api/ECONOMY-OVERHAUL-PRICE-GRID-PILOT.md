@@ -57,3 +57,27 @@ EO/Sailwind binaries and sampled profile. It is an alternative to PriceGridV1,
 not a switch for an already pinned world.
 
 The original grid does not implement live production or demand, trader NPCs, price discovery, changing FX, offices, loans, rentals, cart/bulk trading, valuation of damaged cargo, or mission parity. The [owner-bound collateral mode](ECONOMY-OVERHAUL-CARGO-LOANS.md) cannot be enabled alongside authoritative cargo trade.
+
+### Current retail profile and EO 1.3.3
+
+Retail 1.0.7, Steam build 27660374, has a separate **NativeQuotes107V1**
+sampled-price format for **EO 1.2.4 only**. Native market inputs are verified
+from the actual installed assets; byte identity with the 1.0.2 asset set is
+not assumed. Both native one-unit buy and sell previews are required before
+a reference for a port/good can be packed. Local packer and ledger/restart
+smokes use synthetic observed prices; they do not prove a live transaction,
+physical delivery of multiple crates, or a Unity client session.
+
+The released **EO 1.3.3** computes per-unit supply using a fractional Council
+step (the first sale samples starting stock plus one, not plus one step).
+The buy/sell Council bonus, cargo condition, same-port purchase terms including
+financed principal, regional conversion fees, and the currency's rounding
+rule can all change the result. Execution records Council movements and the
+purchase price/cut. Ordinary native-market synchronization already carries
+office/Council and port-growth data, and there is a separate adapter for the
+original purchase state. In grid mode office updates are deliberately rejected;
+the grid has no atomic server-owned revision tying those inputs, seat/boon
+lookup, same-day FX and pledged item state to each unit of an accepted trade.
+Passing the [offline numeric witness](../../Tools/EconomyOverhaulPriceWitness/README.md)
+does not eliminate this requirement. Do not bind a 1.3.3 client to any 1.2.4
+catalog, or use diagnostic audit files as a quote or as a world migration.
