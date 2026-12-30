@@ -34,6 +34,18 @@ try {
     $hook=Method $out $t.FullName 'InstallOpenWorldCrew' 2
     Check ($m.HasBody -and (Calls $hook 'CoopModApi::RegisterMod(')) 'actual shipping plugin has the optional owner-scoped endpoint'
     Check (@($t.Methods|Where-Object {$_.Name -in @('VcPurseTake','VcPurseBalance','VcEnterSale')}).Count -eq 0) 'the shipping adapter never suppresses a native sale or separately charges its profit share'
+    Check (Calls $hook 'VirtualCrewCompat::InstallServerTradeBookFence(') 'managed market guard is wired into the released binding'
+    $fence=Method $out $t.FullName 'InstallServerTradeBookFence' 1
+    $literals=@($fence.Body.Instructions|Where-Object {$_.OpCode.Code -eq [Mono.Cecil.Cil.Code]::Ldstr}|ForEach-Object Operand)
+    Check ($literals -contains 'BuyGood' -and $literals -contains 'SellGood' -and $literals -contains 'VcBeginTradeBook' -and $literals -contains 'VcEndTradeBook') 'both warehouse actions install the entry and exception-safe terminal hooks'
+    $begin=Method $out $t.FullName 'VcBeginTradeBook' 1
+    Check ((Calls $begin 'AuthoritativeCargoTradePatches::get_RequiresAuthoritativeCargo') -and (Calls $begin 'VirtualCrew043Native::EnterServerTradeBook(')) 'only server-owned checkout takes the official book'
+    foreach($side in @('Buy','Sell')){
+        $prefix=Method $va ("SailwindVirtualCrew.EconomyUi"+$side+"GoodCrewPayPatch") 'Prefix' 1
+        Check (Calls $prefix 'CrewTrade::get_TradeBookTaken()') ("released "+$side+" honors the official book claim before staging")
+    }
+    $post=Method $va 'SailwindVirtualCrew.EconomyUiSellGoodCrewPayPatch' 'Postfix' 0
+    Check (Calls $post 'VirtualCrewManager::RecordCargoSale(') 'released native postfix would settle any uncleared sale even if the original did not run'
     $m=Method $va 'SailwindVirtualCrew.SupercargoTradeService' 'TrySellCargoAtPort' 3
     Check ($m.ReturnType.FullName -eq 'System.Boolean') 'existing supercargo sale entry retained'
 } finally {$va.Dispose();$ca.Dispose();$out.Dispose()}

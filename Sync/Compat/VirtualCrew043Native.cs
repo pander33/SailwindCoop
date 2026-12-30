@@ -14,9 +14,11 @@ namespace SailwindCoop.Sync
     {
         private readonly Type manager, crewData, vesselData, cargoData;
         private readonly MethodInfo serialize, deserialize, toSave, restoreCrew, restorePay, getCargo;
-        private readonly PropertyInfo instance, roster, all, vessels, payroll, salary, shares, unpaid, lastShare;
+        private readonly PropertyInfo roster, all, vessels, payroll, salary, shares, unpaid, lastShare;
         private readonly MethodInfo nativeCapture,nativeToJson,nativeFromJson,nativeRestore;
         private readonly FieldInfo dataId;
+        private readonly Func<string,IDisposable> takeTradeBook;
+        private readonly Func<object> getManager;
         private readonly PropertyInfo memberId;
         private readonly FieldInfo[] postings;
         internal readonly MethodInfo SalaryHook, HireHook, CanHireHook, PostHook, FireHook, PurseRecord, SaveHook, LoadHook;
@@ -27,7 +29,7 @@ namespace SailwindCoop.Sync
         internal VirtualCrew043Native(Assembly a)
         {
             manager=Need(a,"VirtualCrewManager");crewData=Need(a,"CrewmanSaveData");vesselData=Need(a,"VesselSaveData");cargoData=Need(a,"CargoPaySaveData");
-            instance=Prop(manager,"Instance");roster=Prop(manager,"Roster");all=Prop(roster.PropertyType,"All");
+            getManager=(Func<object>)Delegate.CreateDelegate(typeof(Func<object>),Prop(manager,"Instance").GetGetMethod());roster=Prop(manager,"Roster");all=Prop(roster.PropertyType,"All");
             vessels=Prop(manager,"AllVesselsData");payroll=Prop(manager,"Payroll");Type pay=payroll.PropertyType,member=all.PropertyType.GetGenericArguments().Single();
             Type json=pay.Assembly.GetType("SailwindVirtualCrew.Core.Json.JsonData",true);
             serialize=Method(json,"Serialize",typeof(object),typeof(bool));deserialize=Method(json,"Deserialize",typeof(string),typeof(Type));
@@ -45,10 +47,13 @@ namespace SailwindCoop.Sync
             Type io=Need(a,"ModSaveIO"),save=Need(a,"VirtualCrewSaveData");
             nativeCapture=Method(io,"Capture");nativeToJson=Method(io,"ToJson",save);
             nativeFromJson=Method(io,"FromJson",typeof(string));nativeRestore=Method(io,"Restore",save);
+            var marketLease=Method(a.GetType("SailwindVirtualCrew.Api.CrewTrade",true),"TakeOverTradeBook",typeof(string));
+            takeTradeBook=(Func<string,IDisposable>)Delegate.CreateDelegate(typeof(Func<string,IDisposable>),marketLease);
             Type hooks=Need(a,"SaveLoadPatches");SaveHook=Method(hooks,"DoSave");LoadHook=Method(hooks,"DoLoad");
-            if(getCargo.ReturnType!=cargoDict||toSave.ReturnType!=crewData||SalaryHook.ReturnType!=typeof(int)||instance.GetGetMethod()==null)throw new MissingMemberException("Virtual Crew 0.4.3 bindings");
+            if(getCargo.ReturnType!=cargoDict||toSave.ReturnType!=crewData||SalaryHook.ReturnType!=typeof(int))throw new MissingMemberException("Virtual Crew 0.4.3 bindings");
         }
-        internal object Manager=>instance.GetValue(null);
+        internal object Manager=>getManager();
+        internal IDisposable EnterServerTradeBook(bool serverOwned) => serverOwned ? takeTradeBook("SailwindCoop") : null;
         private string Json(object v)=>(string)serialize.Invoke(null,new object[]{v,false});
         private object From(string s,Type t)=>deserialize.Invoke(null,new object[]{s,t});
         internal string LocalSections(string json)
