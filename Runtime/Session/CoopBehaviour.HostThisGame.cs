@@ -100,9 +100,6 @@ namespace SailwindCoop.Runtime
             return saveLine + "\n" + netLine + "\n" + GuestStartDetails;
         }
 
-        internal EmbeddedHostController.EmbeddedLanBindConfig Lan => UsesLan
-            ? (TryOptions(out var cfg) ? cfg : new EmbeddedHostController.EmbeddedLanBindConfig(Port, AdvertiseLan, PlayerLimit))
-            : default;
         internal HostThisGameSelection Selection;
         internal bool LeavesEarlierGame; // the last hosted game of this save was never written back
     }

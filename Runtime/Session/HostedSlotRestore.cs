@@ -15,7 +15,7 @@ namespace SailwindCoop.Runtime
     internal sealed class HostedSlotRestore
     {
         internal const string Question = "Your last hosted game was not written back to this save.";
-        internal const string AccessNote = "Continuing opens it to LAN and Steam friends.";
+        internal const string AccessNote = "Review session settings next. Set your passcode again if needed.";
         internal const string PlayOldWarning = "Everyone's progress from that hosted game will be left out.";
         internal const string ReplaceWarning = "The solo progress will be replaced when you save and stop. A backup is kept.";
 
@@ -169,20 +169,21 @@ namespace SailwindCoop.Runtime
             if (lease != null) HostedSlotRestore.AbandonForNewGame(CoopPaths.ProfileRoot, SaveSlots.currentSlot, lease.Slot);
         }
 
-        internal bool TryContinueHostedSlot(HostedSlotRestore restore, bool replaceDiverged, out string error)
+        internal bool TryContinueHostedSlot(HostedSlotRestore restore, bool replaceDiverged, HostThisGameOptions access, out string error)
         {
             error = "The hosted game could not be started. Try again.";
             if (restore?.CanContinue != true || LocalInstanceSlot.ReadActiveOwnerLease()?.Slot != restore.Profile) return false;
+            if (access == null || !access.TryOptions(out var lan)) return false;
             CancelHostThisGameForTitleAction();
             try
             {
-                var access = new HostThisGameOptions { Port = Plugin.Cfg.Port.Value }; // the same LAN and Steam friends as Host itself
                 SaveContainer personal = restore.ReadPersonal();
                 int quests = Quests.instance?.currentQuests?.Length ?? 0;
                 if (quests == 0) quests = personal.quests?.Length ?? 0;
                 if (!restore.OpenLink().StartLinked(restore.World, replaceDiverged, personal, quests,
-                        (source, count) => HostActions.TryStartContinue(restore.Summary, access.Audience, access.Lan, access.Passcode,
-                            ownerPersonalSource: source, nativeQuestCount: count), EmbeddedHost)) return false;
+                        (source, count) => HostActions.TryStartContinue(restore.Summary, access.Audience, lan, access.Passcode,
+                            ownerPersonalSource: source, nativeQuestCount: count, guestsStartInHostCrew: access.GuestsStartInHostCrew),
+                        EmbeddedHost)) return false;
                 error = "";
                 return true;
             }

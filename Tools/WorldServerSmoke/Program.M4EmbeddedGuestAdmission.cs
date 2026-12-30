@@ -63,6 +63,8 @@ internal static partial class Program
             () => TestEmbeddedNewCapacity(parent));
         Test("Embedded directed first guest spawn is bound to the current published owner and exact support",
             () => TestEmbeddedDirectedGuestSpawn(parent));
+        Test("Embedded independent guest chooses a region and keeps the same crew and boat on reconnect",
+            () => TestEmbeddedIndependentGuestSpawn(parent));
         Test("M4 explicit loopback guest start checks the exact candidate and capacity before opening or binding",
             () => TestM4EmbeddedGuestPreparation(parent));
         Test("M4 owner reserves the first ordinary seat; a full world allows only its scoped owner replacement",
@@ -90,6 +92,39 @@ internal static partial class Program
         Test("M4 canonical LAN bind gates LanHost advertisement on owner publication/lock/stop and ListSummaries is strictly read-only",
             () => TestM4EmbeddedLanBindAndOwnedWorldList(parent));
         Test("M4 session passcode and player limit cannot relax the saved world policy", TestEmbeddedSessionRestrictions);
+    }
+
+    private static void TestEmbeddedIndependentGuestSpawn(string parent)
+    {
+        using var f = new M4EmbeddedGuestHarness(parent, "embedded-independent", maximum: 3);
+        f.Host.Config.EmbeddedGuestsStartInHostCrew = false;
+        f.PublishFirstOwner(out _);
+        var db = f.Host.Database;
+        var owner = db.Players[f.A.PlayerId];
+        var peer = f.Hello(2, f.B);
+        f.Send(peer, new ModSyncResultMsg { Decision = ModSyncDecision.Proceed });
+        f.Send(peer, new TemplateRequestMsg { TemplateSha256 = f.Host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
+        var choices = f.Sent<SpawnOptionsMsg>(2).Single().Options;
+        Assert(choices.Count(o => o.Kind == 0) == 3 && !choices.Any(o => o.Kind == SpawnOptionDto.KindEmbeddedHost),
+            "an admitted independent guest must receive region choices instead of a directed offer");
+        var option = choices.Single(o => o.Kind == 0 && o.Region == 2);
+        f.Send(peer, new SpawnSelectMsg { OptionId = option.OptionId, Kind = option.Kind, Region = option.Region });
+        var guest = db.Players[f.B.PlayerId];
+        var crewId = guest.CrewId;
+        var boat = db.Vessels[db.Crews[crewId].OwnedVesselIds.Single()];
+        Assert(guest.HasCompletedInitialSpawn && crewId != owner.CrewId && boat.IsDynamicClone &&
+            boat.StarterRegion == option.Region && boat.PrefabIndex == option.BoatIndex,
+            "the selected region determines the independent crew's starter hull");
+        Assert(ScopedAuthorityWire.TryKey(ScopedSent(f.Transport.Wire, peer.SessionId, ScopedAuthorityOp.JoinBegin).Single(),
+            out var key), "independent spawn starts bootstrap");
+        ScopedSceneReady(f.Host, key);
+        f.Apply(peer, ScopedFence(f.Transport.Wire, key));
+        f.Host.OnPeerDisconnected(peer.SessionId, "independent-guest-reconnect");
+        var next = f.Hello(3, f.B);
+        f.Apply(next, f.ReachFence(next));
+        Assert(f.Sent<SpawnOptionsMsg>(3).Length == 0 && db.Players[f.B.PlayerId].CrewId == crewId &&
+            db.Crews[crewId].OwnedVesselIds.Single() == boat.VesselId,
+            "reconnect must not repeat the choice or allocate another boat");
     }
 
     private static void TestEmbeddedDirectedGuestSpawn(string parent)

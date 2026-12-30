@@ -8,6 +8,7 @@ namespace SailwindCoop.Runtime
     internal sealed partial class GameMenuUI
     {
         private HostedSlotRestore _hostedSlot;
+        private HostThisGameOptions _hostedSlotOptions;
         private HostedSlotAnswer? _hostedSlotConfirming;
         private string _hostedSlotError = "";
 
@@ -44,6 +45,7 @@ namespace SailwindCoop.Runtime
         private void CloseHostedSlotPrompt(bool backToSlots)
         {
             if (_hostedSlot == null) return;
+            ClearRestoreOptions();
             _hostedSlot = null;
             _hostedSlotConfirming = null;
             _hostedSlotError = "";
@@ -59,7 +61,18 @@ namespace SailwindCoop.Runtime
             _hostWithoutFriends = false;
             if (_hostedSlot == null) return;
             if (_menu != null) CloseHostedSlotPrompt(backToSlots: false);
+            else ClearRestoreOptions();
             _hostedSlot = null;
+        }
+
+        private void ClearRestoreOptions()
+        {
+            if (_hostedSlotOptions == null) return;
+            _hostedSlotOptions.Passcode = "";
+            _hostedSlotOptions = null;
+            _hostedSlotConfirming = null;
+            EndHostField();
+            _lanOptions = null;
         }
 
         private bool BackFromHostedSlotPrompt()
@@ -67,7 +80,14 @@ namespace SailwindCoop.Runtime
             if (_hostedSlot == null) return false;
             PlayUiSound(UISounds.buttonBack);
             _hostedSlotError = "";
-            if (_hostedSlotConfirming != null) { _hostedSlotConfirming = null; Refresh(); }
+            if (_hostedSlotOptions != null)
+            {
+                if (_editingHost != null) EndHostField();
+                else if (_lanOptions != null) _lanOptions = null;
+                else ClearRestoreOptions();
+                Refresh();
+            }
+            else if (_hostedSlotConfirming != null) { _hostedSlotConfirming = null; Refresh(); }
             else CloseHostedSlotPrompt(backToSlots: true);
             return true;
         }
@@ -89,13 +109,23 @@ namespace SailwindCoop.Runtime
             LoadNativeSlot?.Invoke(_menu, new object[] { 0 });
         }
 
-        private void ContinueHostedSlot(bool replace)
+        private void ReviewHostedSlotOptions(bool replace)
         {
             var restore = _hostedSlot;
-            if (restore == null) return;
+            if (restore?.CanContinue != true || _hostedSlotOptions != null) return;
+            _hostedSlotError = "";
             if (restore.Diverged && !replace) { _hostedSlotConfirming = HostedSlotAnswer.Continue; Refresh(); return; }
-            bool started = _coop.TryContinueHostedSlot(restore, replace, out _hostedSlotError);
-            _hostedSlotConfirming = null;
+            _hostedSlotOptions = new HostThisGameOptions { Port = Plugin.Cfg.Port.Value };
+            Refresh();
+        }
+
+        private void ContinueHostedSlot(HostThisGameOptions shown)
+        {
+            var restore = _hostedSlot;
+            if (restore == null || shown == null || !ReferenceEquals(shown, _hostedSlotOptions)) return;
+            bool replace = _hostedSlotConfirming == HostedSlotAnswer.Continue;
+            bool started = _coop.TryContinueHostedSlot(restore, replace, shown, out _hostedSlotError);
+            ClearRestoreOptions();
             if (started) CloseHostedSlotPrompt(backToSlots: false);
             Refresh();
         }
@@ -143,12 +173,14 @@ namespace SailwindCoop.Runtime
 
         private string HostedSlotPage(List<Entry> rows, out Entry primary)
         {
+            if (_hostedSlotOptions != null) return HostThisGameConfirmation(rows, out primary);
             var shown = _hostedSlot;
+            var confirming = _hostedSlotConfirming;
             _heading = "Continue";
             _legacyPromptLayout = true;
             Entry Row(string label, Action action, bool enabled = true) => new Entry(label, () =>
             {
-                if (!ReferenceEquals(shown, _hostedSlot)) return;
+                if (!ReferenceEquals(shown, _hostedSlot) || confirming != _hostedSlotConfirming || _hostedSlotOptions != null) return;
                 PlayUiSound(UISounds.buttonClick);
                 action();
             }, enabled);
@@ -163,13 +195,13 @@ namespace SailwindCoop.Runtime
             if (_hostedSlotConfirming == HostedSlotAnswer.Continue)
             {
                 rows.Add(new Entry("Cancel", Back));
-                primary = Row("Continue hosted game", () => ContinueHostedSlot(replace: true));
+                primary = Row("Continue hosted game", () => ReviewHostedSlotOptions(replace: true));
                 return text;
             }
             rows.Add(Row("Play the old save", () => { _hostedSlotConfirming = HostedSlotAnswer.PlayOld; _hostedSlotError = ""; Refresh(); }));
             if (shown.Unavailable != null) { primary = new Entry("Cancel", Back); return text; }
             rows.Add(new Entry("Cancel", Back));
-            primary = Row("Continue hosted game", () => ContinueHostedSlot(replace: false), shown.CanContinue);
+            primary = Row("Continue hosted game", () => ReviewHostedSlotOptions(replace: false), shown.CanContinue);
             return text;
         }
     }

@@ -11,6 +11,7 @@ namespace SailwindCoop.Runtime
         private HostField _hostField;
         private HostThisGameOptions _editingHost;
         private HostThisGameOptions _lanOptions;
+        private HostThisGameOptions CurrentHostOptions => _hostedSlotOptions ?? _window.ViewHostThisGameConfirmation;
         private MainMenuExitApproval _hostControlsPageScope;
         private bool _hostControlsOpen;
         private string _mainMenuHostedSlotNotice = "";
@@ -34,7 +35,7 @@ namespace SailwindCoop.Runtime
         private void ReadHostField()
         {
             var options = _editingHost;
-            if (options == null || !ReferenceEquals(options, _window.ViewHostThisGameConfirmation) || Input.GetKeyDown(KeyCode.Escape))
+            if (options == null || !ReferenceEquals(options, CurrentHostOptions) || Input.GetKeyDown(KeyCode.Escape))
             {
                 EndHostField();
                 return;
@@ -76,8 +77,9 @@ namespace SailwindCoop.Runtime
 
         private string HostThisGameConfirmation(List<Entry> rows, out Entry primary)
         {
-            var shown = _window.ViewHostThisGameConfirmation;
-            _heading = CoopMenuUI.HostThisGameLabel;
+            var shown = CurrentHostOptions;
+            bool restoring = _hostedSlotOptions != null;
+            _heading = restoring ? "Continue hosted game" : CoopMenuUI.HostThisGameLabel;
             string code = shown.Passcode.Length > 0 ? new string('*', Math.Min(16, shown.Passcode.Length)) : "None";
             if (_editingHost != null)
             {
@@ -93,7 +95,7 @@ namespace SailwindCoop.Runtime
             }
             void Change(Action change)
             {
-                if (!ReferenceEquals(shown, _window.ViewHostThisGameConfirmation)) return;
+                if (!ReferenceEquals(shown, CurrentHostOptions)) return;
                 change();
                 Refresh();
             }
@@ -110,8 +112,17 @@ namespace SailwindCoop.Runtime
             rows.AddRange(BuildHostThisGameRows(shown, code, Change,
                 () => EditHostField(shown, HostField.Passcode),
                 () => _lanOptions = shown,
-                () => { shown.Passcode = ""; _window.CloseHostThisGameConfirmation(); }));
+                () =>
+                {
+                    if (restoring) ClearRestoreOptions();
+                    else { shown.Passcode = ""; _window.CloseHostThisGameConfirmation(); }
+                }));
             bool valid = shown.TryOptions(out _);
+            if (restoring)
+            {
+                primary = new Entry("Continue hosted game", () => ContinueHostedSlot(shown), valid);
+                return shown.ParchmentDetails(valid);
+            }
             primary = new Entry(CoopMenuUI.HostThisGameLabel, () =>
             {
                 // The automated departure must first observe the ready native title.

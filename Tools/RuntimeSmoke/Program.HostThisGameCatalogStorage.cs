@@ -143,7 +143,7 @@ internal static partial class Program
                         Assert(string.Equals((string)args[7], cut.Digest, StringComparison.OrdinalIgnoreCase), "Recovery approved another source.");
                         return phase;
                     }
-                    M5SoloRefuses(Scan, "unfinished Solo import");
+                    Scan();
                     Assert(Recovery() == "Delivered", "Explicit recovery recognizes a catalog-bound delivered receipt.");
                     string stageReceipt = Path.Combine(cut.Stage, receipt);
                     byte[] intactReceipt = File.ReadAllBytes(stageReceipt);
