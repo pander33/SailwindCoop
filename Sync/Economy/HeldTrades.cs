@@ -3,6 +3,16 @@ using System.Collections.Generic;
 
 namespace SailwindCoop.Sync
 {
+    internal interface ITradeBookCut<T>
+    {
+        ITradeBookPayment Bind(Guid id,T[] items,uint[] resolved);
+    }
+    internal interface ITradeBookPayment
+    {
+        void Observe(Guid id,byte status,ulong op);
+        void Finish();
+    }
+
     // Do not mix a vanilla trade with another trade (or a fee) in the frame wallet diff.
     // Unity can destroy a sold object before its pending author request returns, so bind
     // by CLR reference and keep the eventual server ID, never its temporary local ID.
@@ -16,16 +26,28 @@ namespace SailwindCoop.Sync
             internal double Deadline;
             internal T[] Items;
             internal uint[] Ids;
+            internal Guid CargoBatch;
+            internal bool CargoDenied;
+            internal ITradeBookCut<T> Book;
         }
 
         private readonly Queue<Trade> _queue = new Queue<Trade>();
 
-        internal void Add(int[] delta, bool sale, bool shared, double deadline, T[] items, uint[] ids)
+        internal void Add(int[] delta, bool sale, bool shared, double deadline, T[] items, uint[] ids, Guid cargoBatch=default, ITradeBookCut<T> book=null)
         {
             _queue.Enqueue(new Trade
             {
-                Delta = delta, Sale = sale, Shared = shared, Deadline = deadline, Items = items, Ids = ids
+                Delta = delta, Sale = sale, Shared = shared, Deadline = deadline, Items = items, Ids = ids, CargoBatch = cargoBatch, Book = book
             });
+        }
+
+        // A guest's native cargo batch has its own elected leader. This receipt only
+        // releases the item-backed wallet request; it never pays the crew.
+        internal void ResolveBatch(Guid batch,bool accepted)
+        {
+            if(batch==Guid.Empty)return;
+            foreach(var t in _queue) if(t.CargoBatch==batch)
+            {t.CargoBatch=Guid.Empty;t.CargoDenied=!accepted;return;}
         }
 
         internal void Bind(T item, int id)
@@ -42,7 +64,8 @@ namespace SailwindCoop.Sync
             expired = false;
             if (_queue.Count == 0) return false;
             var head = _queue.Peek();
-            if (Array.IndexOf(head.Ids, 0u) >= 0)
+            if (head.CargoDenied) expired = true;
+            else if (head.CargoBatch != Guid.Empty || Array.IndexOf(head.Ids, 0u) >= 0)
             {
                 if (now < head.Deadline) return false;
                 expired = true;

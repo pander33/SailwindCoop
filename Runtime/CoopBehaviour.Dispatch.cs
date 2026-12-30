@@ -71,6 +71,8 @@ namespace SailwindCoop.Runtime
                 return;
             if (type == MsgType.OperationReceipt)
             {
+                if(IsDedicatedPlaying && IsCurrentDedicatedDispatch(fromPeer) && SessionGateway.IsServerPushInDedicated(fromPeer))
+                    WalletSync.Instance?.ObserveNativeBookReceipt((OperationReceiptMsg)msg);
                 SailwindCoop.ModApi.ModApiRuntime.OnOperationReceipt((OperationReceiptMsg)msg);
                 return;
             }

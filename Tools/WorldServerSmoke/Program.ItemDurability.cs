@@ -29,6 +29,37 @@ internal static partial class Program
                 TestIndependentRemoval(root, owned, order);
     }
 
+    private static void TestNativeCrewBookReceipts(string root)
+    {
+        Guid captain=Guid.Empty,confirmed=Guid.Empty,denied=Guid.Empty;int start=0;
+        CrashDurabilityWorld(root,"crew-book-receipts",w=>{
+            captain=w.FollowerId;start=DurableMoney(w.Host,captain);
+            Assert(w.Host.Sessions.TryGetByNetId(w.Follower.AssignedNetId,out var session),"captain session");
+            session.EffectiveModApis=new[]{new NegotiatedModApiEntry{ModId=VirtualCrewPayrollWire.Mod,NegotiatedFlags=VirtualCrewPayrollWire.Flag}};
+            w.Spawn(4300,w.Follower,purchased:true,trade:true);
+            var paid=w.SendTrade(w.Follower,1,-2,4300);confirmed=paid.TradeId;
+            w.Wait(()=>w.Follower.ReceivedWallets.Any(s=>s.AckSeq==1) &&
+                w.Follower.ReceivedReceipts.Any(r=>r.ClientRequestGuid==confirmed));
+            var proof=w.Follower.ReceivedReceipts.Single(r=>r.ClientRequestGuid==confirmed);
+            Assert(proof.OperationId!=0 && proof.Status==(byte)OperationReceiptStatus.DuplicateCached &&
+                DurableMoney(w.Host,captain)==start-2, "balance backed by an actual committed ledger row");
+            Assert(!w.Leader.ReceivedReceipts.Any(r=>r.ClientRequestGuid==confirmed),"receipt crossed owner");
+            // The next ordinary purchase is declined because the captain has
+            // insufficient funds; the existing balance and ledger remain authoritative.
+            w.Spawn(4301,w.Follower,purchased:true,trade:true);
+            int price=DurableMoney(w.Host,captain)+1;
+            var bad=w.SendTrade(w.Follower,2,-price,4301);denied=bad.TradeId;
+            w.Wait(()=>w.Follower.ReceivedWallets.Any(s=>s.AckSeq==2));
+            Assert(!w.Follower.ReceivedReceipts.Any(r=>r.ClientRequestGuid==denied)&&DurableMoney(w.Host,captain)==start-2,
+                "a refused payment received its own positive proof");
+        },h=>{
+            long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            Assert(h.Economy.TryGetExternalCachedReceipt(captain,confirmed,now,out _,out ushort kind)&&kind==(ushort)WalOpKind.WalletDelta &&
+                !h.Economy.TryGetExternalCachedReceipt(captain,denied,now,out _) &&
+                DurableMoney(h,captain)==start-2,"proof did not survive replay or false receipt was persisted");
+        });
+    }
+
     private static void TestCheckpointBetweenTradeLegs(string root)
     {
         Guid actor = Guid.Empty;

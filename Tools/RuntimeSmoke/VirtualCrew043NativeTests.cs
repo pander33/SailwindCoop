@@ -10,6 +10,46 @@ internal static class VirtualCrew043NativeTests
     private const BindingFlags Any = BindingFlags.Static|BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
     internal static void Run(Action<string,Action> test)
     {
+        test("Virtual Crew 0.4.3: BTB waits for its own WAL receipt and hydrated captain; denial, ambiguous ACK and duplicates never pay", () =>
+        {
+            var a=Assembly.Load(File.ReadAllBytes(ItemReliabilityTests.PluginPath()));
+            var cut=a.GetType("SailwindCoop.Sync.VirtualCrewBookPayment")??throw new Exception("native BTB still mutates the book before an authoritative wallet receipt");
+            var id=Guid.NewGuid();var owner=new object();object active=owner;
+            int purse=100,records=0;
+            object New() => Activator.CreateInstance(cut,Any,null,new object[]{id,(Func<bool>)(()=>ReferenceEquals(owner,active)),(Action)(()=>{purse-=7;++records;})},null);
+            void Proof(object t, Guid guid, int status, ulong op)=>cut.GetMethod("Observe",Any).Invoke(t,new object[]{guid,(byte)status,op});
+            void Ack(object t)=>cut.GetMethod("Finish",Any).Invoke(t,null);
+            foreach(var bad in new[]{New(),New(),New(),New()}) {Proof(bad,Guid.NewGuid(),0,17);Proof(bad,id,2,17);Proof(bad,id,0,0);Ack(bad);}
+            var vague=New();Ack(vague);Proof(vague,id,0,17);Ack(vague);
+            var crossed=New();Proof(crossed,id,0,17);active=new object();Ack(crossed);active=owner;Ack(crossed);
+            if(purse!=100||records!=0)throw new Exception("charge on a refused, unconfirmed, stale or already closed order");
+            var good=New();Proof(good,id,1,17);Proof(good,id,0,17);
+            if(records!=0)throw new Exception("charge before the authoritative wallet snapshot");
+            Ack(good);Ack(good);Proof(good,id,0,17);Ack(good);
+            if(purse!=93||records!=1)throw new Exception("committed native book mutation missing or duplicated");
+            using(var il=Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath())){
+                var vc=il.MainModule.GetType("SailwindCoop.Sync.VirtualCrewCompat");
+                var ready=vc.Methods.FirstOrDefault(m=>m.Name=="get_NativeBtbBookReady");
+                if(ready==null||!new[]{"_vcReady","_vcJournalReady","_vcSettingsLoaded"}.All(n=>ready.Body.Instructions.Any(i=>i.Operand is Mono.Cecil.FieldReference f&&f.Name==n))||
+                    !ready.Body.Instructions.Any(i=>i.Operand is Mono.Cecil.MethodReference r&&r.DeclaringType.Name=="VirtualCrewLocalBinding"&&r.Name=="Matches"))
+                    throw new Exception("book not gated by live captain, manager, roster, settings and pending profile");
+                if(vc.Methods.Single(m=>m.Name=="BtbCommitted").Body.Instructions.Any(i=>i.Operand is Mono.Cecil.MethodReference r&&r.Name=="RecordNativeBookUnit"))
+                    throw new Exception("native completion may debit before server authority");
+            }
+        });
+        test("Virtual Crew 0.4.3: guest BTB wallet waits for its matching accepted cargo batch or expires without dispatch", () =>
+        {
+            var holds=new SailwindCoop.Sync.HeldTrades<object>();var type=holds.GetType();
+            var add=type.GetMethods(Any).FirstOrDefault(m=>m.Name=="Add"&&m.GetParameters().Length==8)??throw new Exception("guest has no exact cargo/settlement barrier");
+            var reply=type.GetMethod("ResolveBatch",Any);var batch=Guid.NewGuid();
+            void Add()=>add.Invoke(holds,new object[]{new[]{100},true,false,10d,new[]{new object()},new uint[]{47},batch,null});
+            void Gate(Guid id,bool ok)=>reply.Invoke(holds,new object[]{id,ok});
+            Add();Gate(Guid.NewGuid(),true);
+            if(holds.Take(1,out _,out _))throw new Exception("foreign cargo batch released payment");
+            Gate(batch,false); if(!holds.Take(2,out _,out bool denied)||!denied)throw new Exception("rejected batch sent");
+            Add();if(!holds.Take(11,out _,out bool expired)||!expired)throw new Exception("missing cargo receipt sent");
+            Add();Gate(batch,true);if(!holds.Take(2,out var trade,out bool late)||late||trade.Ids[0]!=47)throw new Exception("accepted known item did not reach wallet");
+        });
         test("Virtual Crew 0.4.3: reordered, crossed and malformed pages cannot replace a private cut", () =>
         {
             var a=Assembly.Load(File.ReadAllBytes(ItemReliabilityTests.PluginPath()));
@@ -113,6 +153,42 @@ internal static class VirtualCrew043NativeTests
         string mod=Environment.GetEnvironmentVariable("SAILWIND_VCREW043_PLUGIN"),core=Environment.GetEnvironmentVariable("SAILWIND_VCREW043_CORE");
         string btb=Environment.GetEnvironmentVariable("SAILWIND_BTB_DLL");
         if(!string.IsNullOrEmpty(mod)&&!string.IsNullOrEmpty(core)&&!string.IsNullOrEmpty(btb))
+            test("Virtual Crew 0.4.3: a vendor unit failure cannot swallow other confirmed units or replay the batch", () =>
+            {
+                WithReleased(mod,core,(game,vendor,coreAsm,a,t,adapter,compat)=>
+                {
+                    var gameAsm=Assembly.LoadFrom(Path.Combine(game,@"Sailwind_Data\Managed\Assembly-CSharp.dll"));
+                    var itemType=gameAsm.GetType("ShipItem",true);
+                    var crateType=gameAsm.GetType("ShipItemCrate",true);
+                    var cutType=a.GetType("SailwindCoop.Sync.VirtualCrewBookCut",true);
+                    var unitType=cutType.GetNestedType("Unit",Any);
+                    var units=Array.CreateInstance(unitType,3);
+                    var items=Array.CreateInstance(itemType,3);
+                    for(int i=0;i<3;i++)
+                    {
+                        object item=System.Runtime.Serialization.FormatterServices.GetUninitializedObject(crateType);
+                        object unit=Activator.CreateInstance(unitType);
+                        unitType.GetField("Item",Any).SetValue(unit,item);
+                        units.SetValue(unit,i);items.SetValue(item,i);
+                    }
+                    var paid=new System.Collections.Generic.List<int>();
+                    Action<int> settle=id=>{paid.Add(id);if(id==402)throw new InvalidOperationException("test native presentation failure after accounting");};
+                    var uParam=System.Linq.Expressions.Expression.Parameter(unitType,"unit");
+                    var idParam=System.Linq.Expressions.Expression.Parameter(typeof(int),"id");
+                    var callback=System.Linq.Expressions.Expression.Lambda(typeof(Action<,>).MakeGenericType(unitType,typeof(int)),
+                        System.Linq.Expressions.Expression.Invoke(System.Linq.Expressions.Expression.Constant(settle),idParam),uParam,idParam).Compile();
+                    var batch=Guid.NewGuid();
+                    var cut=Activator.CreateInstance(cutType,Any,null,new object[]{units,false,(Func<bool>)(()=>true),callback},null);
+                    var payment=cutType.GetMethod("Bind",Any).Invoke(cut,new object[]{batch,items,new uint[]{401,402,403}});
+                    var paymentType=payment.GetType();
+                    paymentType.GetMethod("Observe",Any).Invoke(payment,new object[]{batch,(byte)1,17UL});
+                    paymentType.GetMethod("Finish",Any).Invoke(payment,null);
+                    paymentType.GetMethod("Finish",Any).Invoke(payment,null);
+                    if(!paid.SequenceEqual(new[]{401,402,403})||!(bool)compat.GetField("_vcLogFailure",Any).GetValue(null))
+                        throw new Exception("native failure lost other settled units, warning or replayed accounting");
+                });
+            });
+        if(!string.IsNullOrEmpty(mod)&&!string.IsNullOrEmpty(core)&&!string.IsNullOrEmpty(btb))
             test("Virtual Crew 0.4.3: released BetterTradeBook native commits use actual units only after successful settlement",()=>
             {
                 WithReleased(mod,core,(game,vendor,coreAsm,a,t,adapter,compat)=>
@@ -138,6 +214,7 @@ internal static class VirtualCrew043NativeTests
                     var commitOnce=perClick.GetType().GetMethod("TryCommit",Any);
                     if(!(bool)commitOnce.Invoke(perClick,null)||(bool)commitOnce.Invoke(perClick,null))
                         throw new Exception("second callback after commit/receipt exception");
+                    var recorder=t.GetProperty("Recorder",Any).GetValue(adapter)??throw new Exception("0.4.3 delayed recorder didn't bind");
                     var crewTrade=vendor.GetType("SailwindVirtualCrew.Api.CrewTrade",true);
                     using(var own=(IDisposable)t.GetMethod("EnterServerTradeBook",Any).Invoke(adapter,new object[]{true}))
                     {
@@ -241,6 +318,43 @@ internal static class VirtualCrew043NativeTests
                     if(Record(1,new ArrayList(),3)||cash!=100)throw new Exception("refused native batch debited the wallet");
                     if(!Record(1,new ArrayList(),2)||cash!=96||!Record(1,new ArrayList(),2)||cash!=96)
                         throw new Exception("committed 2+2 native profit share or duplicate");
+                    // Our actual delayed sale adapter handles the native payroll without a live crate.
+                    var unitInfo=a.GetType("SailwindCoop.Sync.VirtualCrewBookCut+Unit",true);
+                    var committed=Activator.CreateInstance(unitInfo);
+                    unitInfo.GetField("Price",Any).SetValue(committed,300);
+                    unitInfo.GetField("Currency",Any).SetValue(committed,3);
+                    purchase.Invoke(pay,new object[]{873,77,200,3,7,"source"});
+                    var relay=a.GetType("SailwindCoop.Sync.VirtualCrewBookPayment",true);
+                    var tid=Guid.NewGuid();
+                    Action project=()=>recorder.GetType().GetMethod("Apply",Any).Invoke(recorder,
+                        new object[]{pay,committed,873,false,10,"destination",new[]{7}});
+                    object Attempt() => Activator.CreateInstance(relay,Any,null,new object[]{tid,(Func<bool>)(()=>true),project},null);
+                    var deny=Attempt();relay.GetMethod("Observe",Any).Invoke(deny,new object[]{tid,(byte)2,0UL});
+                    relay.GetMethod("Finish",Any).Invoke(deny,null);
+                    var map=(IDictionary)payType.GetProperty("Records",Any).GetValue(pay);object entry=map[873];
+                    if(cash!=96||(bool)entry.GetType().GetField("Sold",Any).GetValue(entry))throw new Exception("refused VC sale changed native ledger");
+                    var ok=Attempt();relay.GetMethod("Observe",Any).Invoke(ok,new object[]{tid,(byte)1,456UL});
+                    relay.GetMethod("Finish",Any).Invoke(ok,null);relay.GetMethod("Finish",Any).Invoke(ok,null);
+                    if(cash!=89||(int)entry.GetType().GetField("SaleDay",Any).GetValue(entry)!=10||
+                       (int)entry.GetType().GetField("SharePaid",Any).GetValue(entry)!=7)
+                        throw new Exception("settled real VC ledger must record one payment for ID 873");
+                    // The actual vendor purchase ledger also waits for the proof.
+                    var purchased=Activator.CreateInstance(unitInfo);
+                    unitInfo.GetField("Price",Any).SetValue(purchased,120);
+                    unitInfo.GetField("Currency",Any).SetValue(purchased,2);
+                    unitInfo.GetField("Prefab",Any).SetValue(purchased,77);
+                    Action buy=()=>recorder.GetType().GetMethod("Apply",Any).Invoke(recorder,
+                        new object[]{pay,purchased,874,true,11,"native port",Array.Empty<int>()});
+                    var purchaseRequest=Guid.NewGuid();
+                    var purchaseCut=Activator.CreateInstance(relay,Any,null,new object[]{purchaseRequest,(Func<bool>)(()=>true),buy},null);
+                    relay.GetMethod("Observe",Any).Invoke(purchaseCut,new object[]{purchaseRequest,(byte)1,457UL});
+                    if(map.Contains(874))throw new Exception("a pending payment must not touch the native purchase book");
+                    relay.GetMethod("Finish",Any).Invoke(purchaseCut,null);
+                    entry=map[874];
+                    if(entry==null||(int)entry.GetType().GetField("PurchasePrice",Any).GetValue(entry)!=120||
+                       (int)entry.GetType().GetField("PurchaseDay",Any).GetValue(entry)!=11||
+                       (string)entry.GetType().GetField("PurchasePort",Any).GetValue(entry)!="native port"||cash!=89)
+                        throw new Exception("confirmed purchase must use click facts and the canonical crate ID");
                 });
             });
         if(string.IsNullOrEmpty(mod)||string.IsNullOrEmpty(core)){Console.WriteLine("SKIP Virtual Crew 0.4.3 released managed binder: set SAILWIND_VCREW043_PLUGIN and SAILWIND_VCREW043_CORE.");return;}

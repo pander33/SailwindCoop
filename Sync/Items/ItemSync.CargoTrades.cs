@@ -45,10 +45,11 @@ namespace SailwindCoop.Sync
         internal bool OverlayCargoTrade(TradePurchaseMsg trade) => PendingCargoTrade(trade);
 
         internal void QueueCargoTrade(bool betterTradeBook, IEnumerable<ShipItem> purchased, IEnumerable<TradeSaleCapture> sold,
-            TradeMarketEffect[] market, int[] walletBefore, EconomyDeltaMsg overhaul)
+            TradeMarketEffect[] market, int[] walletBefore, EconomyDeltaMsg overhaul, VirtualCrewBookCut crewBook=null)
         {
             EnsureDedicatedTradeWorld();
             if (!CanQueueCargoTrade) return;
+            bool crewDebit=crewBook!=null && Array.Exists(WalletSync.CargoTradeDifference(walletBefore),n=>n<0);
             var purchases = new List<TradePurchaseLine>();
             foreach (var item in purchased)
             {
@@ -57,6 +58,8 @@ namespace SailwindCoop.Sync
                     purchases.Add(new TradePurchaseLine { Item = new FishCatchMsg(), CargoPort = -1 });
                     continue;
                 }
+                // A sale or disconnect before a confirmed guest purchase must not leave free stock.
+                if(crewDebit)MarkWalletTrade(item,false);
                 int prefab = PrefabIndexOf(item);
                 var author = Guid.NewGuid();
                 if (++_nextRequest == 0) ++_nextRequest;
@@ -85,6 +88,17 @@ namespace SailwindCoop.Sync
                 Overhaul = overhaul,
             };
             ActiveCargoTrades.Pending.Add(trade);
+            // The common guest batch keeps its native market and item semantics. Only
+            // a qualified crew projection needs an item-backed wallet transaction.
+            // Hold the existing local delta (do not send it again as plain cash) until
+            // the elected leader accepts this batch and the server can prove its items.
+            if(crewBook!=null)
+            {
+                var lines=sold.ToArray();
+                var units=lines.Length!=0?lines.Select(s=>s.Item).ToArray():purchased.ToArray();
+                WalletSync.Instance?.RecordTrade(walletBefore,lines.Length!=0,units,
+                    sales.Count!=0?sales.Select(s=>s.Instance).ToArray():null,crewBook,trade.Trade);
+            }
             _cargoTradeDirty = true;
             SendPendingCargoTrades();
         }
@@ -312,6 +326,7 @@ namespace SailwindCoop.Sync
                 ApplyScalarState(item, state.Amount, state.Health, state.Sold, item.nailed);
                 if (state.CargoPort >= 0 && TryApplyCargoMembership(item, state.CargoPort) != ItemApplyStatus.Applied)
                     throw new InvalidOperationException("Trade purchase cart is no longer available");
+                if(purchases[i].Item.WalletTrade)MarkWalletTrade(item,false);
                 RegisterOperationItem(item, state);
             }
             for (int i = 0; i < purchases.Length; i++)
@@ -433,6 +448,14 @@ namespace SailwindCoop.Sync
                     if ((sale.Instance > 0 && sale.Instance == msg.InstanceId) ||
                         (matchByAuthor && sale.Author == author))
                     {
+                        // A rapid purchase/resale can suppress the visible spawn. The exact author
+                        // reply still binds each held wallet leg before the pending author is retired.
+                        if(matchByAuthor && sale.Author==author)
+                        {
+                            var item=_pendingClientItems.Resolve(msg.AuthorRequester,SessionGateway.LocalNetId(),
+                                msg.AuthorRequestId,msg.PrefabIndex,msg.InstanceId);
+                            if(!ReferenceEquals(item,null))WalletSync.Instance?.BindTradeItem(item,msg.InstanceId);
+                        }
                         _deferredCargoSpawns[msg.InstanceId] = msg;
                         return true;
                     }
@@ -503,6 +526,8 @@ namespace SailwindCoop.Sync
             var pending = journal.Pending;
             var trade = pending.Find(batch => batch.World == receipt.World && batch.Trade == receipt.Sale);
             if (trade == null) return false;
+            WalletSync.Instance?.ResolveNativeCargoBatch(trade.Trade,
+                receipt.CargoStatus==CargoTradeReceipt.Committed || receipt.CargoStatus==CargoTradeReceipt.AwaitingSave);
             if (SessionGateway.IsDedicatedActive) _dedicatedTradeProfile.CompleteDispatch(receipt.Sale);
             if (receipt.CargoStatus == CargoTradeReceipt.AwaitingSave ||
                 (SessionGateway.IsDedicatedActive && receipt.CargoStatus == CargoTradeReceipt.Committed))

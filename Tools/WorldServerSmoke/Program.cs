@@ -260,6 +260,7 @@ internal static partial class Program
         Test("Shipyard preview resumes checkpoint stall detection after second boat finishes handover",
             () => TestShipyardPreviewTwoBoatHandoverThenStall(tempRoot));
         Test("Items sent by a leader who was just replaced are created exactly once", () => TestFormerLeaderItems(tempRoot));
+        Test("Virtual Crew BTB: only a committed native item trade sends its captain a matching WAL receipt", () => TestNativeCrewBookReceipts(tempRoot));
         Test("A bought or sold item survives a crash before the next checkpoint", () => TestItemsSurviveCrash(tempRoot));
         Test("Purchase recovery: belt replacement preserves both items", () => TestBeltReplacement(tempRoot));
         Test("Purchase recovery: house and vessel recheck plugin spending", () => TestPurchaseAfterPolicy(tempRoot));
