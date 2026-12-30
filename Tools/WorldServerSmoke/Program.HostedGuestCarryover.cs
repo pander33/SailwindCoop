@@ -17,6 +17,7 @@ internal static partial class Program
         Test("HostThisGame T11: unqualified Vittles recipe worlds cannot cross a native guest carryover cut", TestCarryoverVittlesFence);
         Test("Vittles native recipes carry guest IDs and VIT1 while the current solo owner wins",TestVittlesNativeCarryover);
         Test("Vittles native recipes refuse a full guest state cut rather than lose the carried recipe",TestVittlesCarryoverCapacity);
+        Test("Vittles pure water: cold rehost preserves guest volume and scoped cut without resurrecting owner water",()=>TestVittlesPlainWaterCarryover(root));
         Test("Vittles native recipes: drying meat stays with the guest across cold rehost and cannot be written to the owner slot",()=>TestVittlesDryingGuest(root));
         Test("Vittles native recipes: unsupported packed guests survive cold rehost, never leak into native owner projection",()=>TestVittlesTransportOnlyGuests(root));
         Test("HostThisGame T11: rules 1-3 players, money and crews", TestCarryoverPlayersAndCrews);
@@ -313,6 +314,49 @@ internal static partial class Program
         return cold;
     }
 
+    private static void TestVittlesPlainWaterCarryover(string root)
+    {
+        const uint ownerId=1,guestId=4;
+        const float ownerWater=3.528552f, guestWater=19.9803f;
+        var c=CreateCarryWorld();
+        var db=c.Old;
+        db.InitializeDurableCommandWorld(db.RequiredDurableFeatures|DurableWorldFeatures.VittlesScopedItemsV1);
+        var state=new ModStateStore(db);
+        byte[] Record(uint id,float current,out uint revision)
+        {
+            var item=db.Items[id];
+            item.PrefabIndex=157;item.Health=current;item.Amount=0;item.ExtraValues=new float[5];
+            var raw=GalleyScopedItem.Pack(157,20,0,null,new GalleyPotProfile(1,0,0,0,0,0));
+            using var stream=new MemoryStream();
+            using(var w=new BinaryWriter(stream,Encoding.UTF8,true)){w.Write((byte)1);w.Write(10d);w.Write(raw);}
+            var bytes=stream.ToArray();
+            Assert(state.TryWriteState(GalleyScopedItem.ModId,ModStateScope.Item,GalleyScopedItem.Key,Guid.Empty,id,"",bytes,
+                ModVisibility.Public,ModWritePolicy.ScopeAuthorityOnly,true,false,out revision),"plain water's confirmed scope");
+            return bytes;
+        }
+        Record(ownerId,ownerWater,out _);
+        byte[] guestRecord=Record(guestId,guestWater,out uint guestRevision);
+        state.SaveToSidecar(db);
+        var cold=ColdVittles(root,db,"plain-water-source");
+        Assert(!VittlesNativeSave.ValidGenesis(cold),"stale scoped cut is not proof of native genesis");
+        var view=OwnerExportView.Create(cold,c.Owner.PlayerId);
+        Assert(view.Database.Items[ownerId].Health==ownerWater&&!view.Database.Items.ContainsKey(guestId),"exact owner water; guest left");
+        var retained=VittlesNativeSave.Index(view.Database.Items.Values.Select(i=>new KeyValuePair<int,int>((int)i.ItemId,i.PrefabIndex)));
+        var native=new Dictionary<string,string>{{"OtherMod.keep","original"}};
+        Assert(VittlesNativeSave.Project(view.Database,native,retained).Contains(ownerId)&&
+            native["StirFry.vittles"]==""&&native["OtherMod.keep"]=="original","stale plain water asks for exact physical projection, no hidden recipe");
+        var overlay=new Dictionary<string,string>{{"StirFry.vittles","1=rice:2.5"}};
+        CarryRefuses(()=>VittlesNativeSave.Project(view.Database,overlay,retained),"Vittles");
+        Assert(overlay["StirFry.vittles"]=="1=rice:2.5","contradictory late native recipe is not silently discarded");
+        var next=NextCarryGenesis(c.OwnerKey,cold);
+        VittlesNativeSave.Seed(next,native,VittlesNativeSave.Index(next.Items.Values.Select(i=>new KeyValuePair<int,int>((int)i.ItemId,i.PrefabIndex))));
+        Assert(VittlesNativeSave.ValidGenesis(next),"plain native water requires no opaque recipe row");
+        HostedGuestCarryover.Apply(next,cold,1,c.Owner.PlayerId);
+        next=ColdVittles(root,next,"plain-water-rehost");
+        var kept=CarriedItem(next,cold,guestId);
+        Assert(kept.Health==guestWater && new ModStateStore(next).TryGetItem(kept.ItemId,GalleyScopedItem.ModId,GalleyScopedItem.Key,out var value,out uint revision)&&
+            value.SequenceEqual(guestRecord)&&revision==guestRevision,"guest keeps the exact current water and original scoped cut after cold rehost");
+    }
     private static void TestVittlesDryingGuest(string root)
     {
         const uint guestId=4;

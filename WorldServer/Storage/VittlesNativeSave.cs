@@ -358,7 +358,17 @@ namespace SailwindCoop.WorldServer
             store.SaveToSidecar(db);
         }
 
-        private static Dictionary<uint,Dictionary<int,string>> Rows(WorldDatabase db,bool nativeProjection=true)
+        // A confirmed ordinary serving with no model bytes, nutrients, grog or bonus needs
+        // no proportional recipe correction. Only the canonical native quantity matters.
+        // Never reconstruct a recipe, accept a refill, or treat a stale cut as native genesis.
+        private static bool PlainWaterDrain(ItemRecord item,float previous,byte[] payload,GalleyPotProfile? serving) =>
+            payload==null && NativeSoupSlice.IsPot(item.PrefabIndex) && serving.HasValue &&
+            serving.Value.SameServing(new GalleyPotProfile(1,0,0,0,0,0)) &&
+            previous<=NativeWaterWal.Capacity(item.PrefabIndex) && item.Health>=0 && item.Health<previous &&
+            item.Amount==0 && item.ExtraValues?.Length==5 && item.ExtraValues.All(v=>v==0);
+
+        private static Dictionary<uint,Dictionary<int,string>> Rows(WorldDatabase db,bool nativeProjection=true,
+            bool allowPlainWaterDrain=true,HashSet<uint> drainedPlainWater=null)
         {
             var store=new ModStateStore(db);
             var keys=store.EnumerateKeys(GalleyScopedItem.ModId,ModStateScope.Item).Where(k=>k.Persistent).ToArray();
@@ -372,10 +382,14 @@ namespace SailwindCoop.WorldServer
                     !store.TryGetItem(k.EntityUInt,GalleyScopedItem.ModId,k.KeyId,out var value,out _)||
                     value.Length<22||value[0]!=1)throw Bad();
                 double stamp=BitConverter.ToDouble(value,1);if(double.IsNaN(stamp)||double.IsInfinity(stamp))throw Bad();
-                var payload=GalleyScopedItem.Unpack(value.Skip(9).ToArray(),item.PrefabIndex,out float water,out _);
-                // Between authoritative intake and the next item snapshot the old recipe
-                // still has its previous amounts. Do not invent a proportional adjustment.
-                if(water!=Water(item))throw Bad();
+                var payload=GalleyScopedItem.Unpack(value.Skip(9).ToArray(),item.PrefabIndex,out float water,out _,out var serving);
+                // Between authoritative intake and the next item snapshot, an older recipe
+                // may have its previous amounts. Only an exact pure-water proof has nothing to adjust.
+                if(water!=Water(item))
+                {
+                    if(!allowPlainWaterDrain||!PlainWaterDrain(item,water,payload,serving))throw Bad();
+                    drainedPlainWater?.Add(item.ItemId);
+                }
                 var model=Decode(payload,nativeProjection);VerifyComponent(item,model,nativeProjection);result.Add(k.EntityUInt,model);
             }
             // Imported native rows that never acquired an authoritative scoped record
@@ -397,7 +411,7 @@ namespace SailwindCoop.WorldServer
         {
             try
             {
-                var rows=Rows(db);
+                var rows=Rows(db,allowPlainWaterDrain:false);
                 return rows==null || rows.Count!=0;
             }
             catch(InvalidDataException){return false;}
@@ -408,13 +422,14 @@ namespace SailwindCoop.WorldServer
 
         internal static HashSet<uint> Project(WorldDatabase db,Dictionary<string,string> native,Dictionary<uint,int> retained)
         {
-            var rows=Rows(db);
+            var drainedPlainWater=new HashSet<uint>();
+            var rows=Rows(db,drainedPlainWater:drainedPlainWater);
             if(rows==null)return new HashSet<uint>();
             // The late native overlay may contain rows that the original import did not.
             // Never silently remove a retained, unbound record or an unsupported new store.
             var liveNative=ParseNative(native);
             foreach(var row in liveNative)
-                if(retained.ContainsKey(row.Key)&&!rows.ContainsKey(row.Key))throw Bad();
+                if(retained.ContainsKey(row.Key)&&(!rows.ContainsKey(row.Key)||drainedPlainWater.Contains(row.Key)))throw Bad(); // conflicting late recipe
             // Validate all retained IDs before touching any native modData.
             foreach(var row in rows)
                 if(!retained.TryGetValue(row.Key,out int prefab)||prefab!=db.Items[row.Key].PrefabIndex)throw Bad();
@@ -424,7 +439,8 @@ namespace SailwindCoop.WorldServer
                     .Select(r=>r.Key.ToString(Inv)+(f.Separator=='\0'?"":f.Separator+r.Value[f.Bit]))));
             foreach(var entry in native.Keys.Where(KnownKey).ToArray())native.Remove(entry);
             foreach(var row in staged)native[row.Key]=row.Value;
-            return new HashSet<uint>(rows.Where(row=>row.Value.ContainsKey(1)||row.Value.ContainsKey(2)).Select(row=>row.Key));
+            drainedPlainWater.UnionWith(rows.Where(row=>row.Value.ContainsKey(1)||row.Value.ContainsKey(2)).Select(row=>row.Key));
+            return drainedPlainWater;
         }
 
         internal static void VerifyProjectedComponent(WorldDatabase db,uint id,int prefab,float health,float amount,float[] extras)
