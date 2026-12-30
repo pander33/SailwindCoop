@@ -28,6 +28,8 @@ namespace SailwindCoop.WorldServer
             "vessels.purge.offline",
             "vessels.transfer",
             "items.inspect",
+            "items.nearby",
+            "players.evacuate-vessel",
             "items.move",
             "items.delete.offline",
             "sweep.preview",

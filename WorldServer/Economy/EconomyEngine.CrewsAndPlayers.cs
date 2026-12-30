@@ -1677,6 +1677,9 @@ namespace SailwindCoop.WorldServer
                 case CrewMutationSubOp.AdminHouse:
                     ApplyAdminHouse(br);
                     break;
+                case CrewMutationSubOp.AdminPlayerEvacuateToVessel:
+                    ApplyAdminPlayerEvacuateToVessel(br);
+                    break;
                 case CrewMutationSubOp.AdminPlayerEvacuate:
                     ApplyAdminPlayerEvacuate(br);
                     break;
