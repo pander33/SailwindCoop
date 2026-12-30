@@ -65,7 +65,7 @@ namespace SailwindCoop.WorldServer
                     // Keep the previous operator pilot's limits. A peer may not activate *new*
                     // multi-crate purchases without a real warehouse placement reservation.
                     if (_cargoTradeCatalog != null && request.Buys?.Length == 1 && request.Buys[0].Quantity > 1 &&
-                        (request.Borrow || (_cargoTradeCatalog.PriceGrid?.NativeQuotes != true && request.Buys[0].Quantity > CargoTxWire.Limit)))
+                        (request.Borrow || RequiresNativeWarehouseProof(_cargoTradeCatalog.GameVersion, _cargoTradeCatalog.PriceGrid?.NativeQuotes == true, request.Buys[0].Quantity)))
                     {
                         SendCargoReply(sender, new CargoTradeQuoteMsg { RequestId = request.RequestId,
                             Code = CargoTxCode.Rejected, Detail = CargoTxWire.BulkPlacementRefusal });
@@ -117,6 +117,9 @@ namespace SailwindCoop.WorldServer
                 }
             }
         }
+
+        internal static bool RequiresNativeWarehouseProof(string build, bool nativeQuote, int count) =>
+            count > 1 && (nativeQuote ? build != "1.0.2" : count > CargoTxWire.Limit);
 
         private void BroadcastWarehouseStock(EconomyStateMsg state)
         {

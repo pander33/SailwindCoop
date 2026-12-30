@@ -31,11 +31,11 @@ internal static partial class Program
         finally { ctx.Unload(); }
     }
 
-    private static void TestNativeCargoCredit(string temp, bool standalone = false, bool batch = false, bool batchSale = false, bool mixedSale = false, bool viaSingleLoans = false)
+    private static void TestNativeCargoCredit(string temp, bool standalone = false, bool batch = false, bool batchSale = false, bool mixedSale = false, bool viaSingleLoans = false, bool placement = false)
     {
         const string assembly = CargoPriceGridProvider.ReleasedEoDigest;
         const string settings = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
-        string world = Path.Combine(temp, batch ? (viaSingleLoans ? "native-original-singles-to-bulk-sale" : mixedSale ? "native-batch-mixed-sale" : batchSale ? "native-batch-pledge-sale" : "native-batch-loan") : standalone ? "native-payoff" : "native-cargo-credit");
+        string world = Path.Combine(temp, placement ? "native-witness-poses" : batch ? (viaSingleLoans ? "native-original-singles-to-bulk-sale" : mixedSale ? "native-batch-mixed-sale" : batchSale ? "native-batch-pledge-sale" : "native-batch-loan") : standalone ? "native-payoff" : "native-cargo-credit");
         Directory.CreateDirectory(world);
         string file = Path.Combine(world, CargoTradeCatalog.FileName);
         // Synthetic exact-format EO 1.2.4 terms. Near a rounding boundary the
@@ -134,6 +134,91 @@ internal static partial class Program
             server.Tick(server.ClockMs + 500L);
             Wallet(server, first)[0] = Wallet(server, second)[0] = 10000;
             var actor = server.Database.Players[first.PlayerId];
+            if (placement)
+            {
+                actor.Reputation[0] = 300; server.Database.Players[second.PlayerId].Reputation[0] = 300;
+                var borrower=server.Sessions.ByNetId[a]; var other=server.Sessions.ByNetId[b];
+                var bubble=server.Clusterer.CurrentBubbles.Values.Single(x=>x.MemberNetIds.Contains(a));
+                var source=server.Sessions.ByNetId[bubble.LeaderNetId]; var follower = source == borrower ? other : borrower;
+                long Now()=>DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                var order=Buy(true,2);
+                // Current renderer must supply BOTH actual poses. This fixture supplies measured-like data to the
+                // server seam; it is deliberately not a certificate for any released Unity solver.
+                var pos0=port.Warehouse+new Vector3(-1,0,0); var pos1=port.Warehouse+new Vector3(1,0,0);
+                var turn=new Quaternion(0,1,0,0);
+                var rows=new[]{new WarehouseUnitPose(0,10,pos0,Quaternion.identity),new WarehouseUnitPose(1,10,pos1,turn)};
+                WarehouseDelivery Witness(WorldClientSession s, WarehouseUnitPose[] poses, CargoDeliveryRoute route=CargoDeliveryRoute.Warehouse) =>
+                    server.QualifyWarehouseDelivery(s,borrower,server.Database.WorldEpoch,bubble.BubbleId,bubble.BubbleEpoch,order,route,poses,Now());
+                var none=Array.Empty<WarehouseUnitPose>(); var duplicate=new[]{rows[0],new WarehouseUnitPose(1,10,pos0,turn)};
+                Assert(Witness(follower,rows)==null && Witness(source,none)==null && Witness(source,duplicate)==null &&
+                    Witness(source,rows,CargoDeliveryRoute.HiredCarrier)==null && Witness(source,new[]{rows[1],rows[0]})==null &&
+                    Witness(source,new[]{rows[0],new WarehouseUnitPose(1,10,new Vector3(float.NaN,0,0),turn)})==null &&
+                    Witness(source,new[]{rows[0],new WarehouseUnitPose(1,10,port.Warehouse+new Vector3(200,0,0),turn)})==null &&
+                    Witness(source,new[]{rows[0],new WarehouseUnitPose(1,10,pos1,default)})==null,"not current renderer, stale/missing rows, carrier, bad positions or rotation were accepted");
+                bool NewGuard(string version,int count)=>WorldServerHost.RequiresNativeWarehouseProof(version,true,count);
+                Assert(NewGuard("1.0.7",2) && NewGuard("1.0.7",20) && !NewGuard("1.0.7",1) && !NewGuard("1.0.2",20),"new pool must not inherit historical same-spawn multi-buy");
+                var live=(CargoTradeCatalog)typeof(WorldServerHost).GetField("_cargoTradeCatalog",System.Reflection.BindingFlags.NonPublic|
+                    System.Reflection.BindingFlags.Instance).GetValue(server);
+                // Isolate just the wire guard on this older pricing fixture; do not qualify or enable any 1.0.7 prices here.
+                int initialItems=server.Database.Items.Count; ulong initialOp=server.Database.LastOperationId;
+                string originalVersion=live.GameVersion; live.GameVersion="1.0.7";
+                try
+                {
+                    tx.Sent.Clear(); SendModWireMsg(server,81,Buy(false,2));
+                    var blocked=tx.Sent.Select(x=>x.Msg).OfType<CargoTradeQuoteMsg>().Single();
+                    Assert(blocked.Code==CargoTxCode.Rejected && blocked.Detail==CargoTxWire.BulkPlacementRefusal &&
+                        Wallet(server,first)[0]==10000 && server.Database.Items.Count==initialItems && server.Database.LastOperationId==initialOp,
+                        "ordinary modern packet may not issue stacked crates or charge: "+blocked.Code+" / "+blocked.Detail);
+                }
+                finally { live.GameVersion=originalVersion; }
+                var lease=Witness(source,rows);
+                Assert(lease!=null && server.QuoteSurveyedWarehouse(borrower,lease,order,Now()).Code==CargoTxCode.Ok &&
+                    server.QuoteSurveyedWarehouse(other,lease,order,Now()).Code!=CargoTxCode.Ok,"request belongs to the authenticated buyer and market");
+                var originalCredit = order.Borrow; order.Borrow = false;
+                Assert(server.QuoteSurveyedWarehouse(borrower,lease,order,Now()).Code!=CargoTxCode.Ok,"a cash action cannot reuse credit placement");
+                order.Borrow = originalCredit;
+                var unconfirmed=server.QuoteSurveyedWarehouse(borrower,lease,order,Now());
+                SendModWireMsg(server,81,Confirm(server,unconfirmed));
+                Assert(tx.Sent.Select(x=>x.Msg).OfType<CargoTradeReceiptMsg>().Last().Code!=CargoTxCode.Ok && Wallet(server,first)[0]==10000,
+                    "cannot commit unconfirmed native geometry");
+                order.RequestId=Guid.NewGuid(); lease=Witness(source,rows);
+                Assert(!lease.Confirm(follower,rows,Now()) && !lease.Confirm(source,duplicate,Now()), "recheck must not switch renderer or layout");
+                Assert(!lease.Confirm(source,rows,Now()),"initial observation cannot count as a post-quote physical recheck");
+                var q=server.QuoteSurveyedWarehouse(borrower,lease,order,Now());
+                Assert(q.Code==CargoTxCode.Ok && !lease.Confirm(source,rows,Now()+31000) && lease.Confirm(source,rows,Now()),"fresh complete native layout required");
+                uint originalSubscription=source.SubscriptionId; source.SubscriptionId++;
+                Assert(!lease.Confirm(source,rows,Now()),"a replacement subscription cannot retain old evidence");
+                source.SubscriptionId=originalSubscription;
+                Assert(lease.Confirm(source,rows,Now()),"fresh proof re-established in the original fixture session");
+                var wrongEpoch=server.QualifyWarehouseDelivery(source,borrower,server.Database.WorldEpoch,bubble.BubbleId,
+                    bubble.BubbleEpoch+1,order,CargoDeliveryRoute.Warehouse,rows,Now());
+                Assert(wrongEpoch==null,"same player in a different simulation lease cannot authorize this world operation");
+                server.Database.Items[999]=new ItemRecord{ItemId=999,PrefabIndex=10,Placement=ItemPlacementKind.WorldShore,LocalPos=pos0};
+                SendModWireMsg(server,81,Confirm(server,q));
+                Assert(tx.Sent.Select(x=>x.Msg).OfType<CargoTradeReceiptMsg>().Last().Code!=CargoTxCode.Ok && Wallet(server,first)[0]==10000,
+                    "a new occupant invalidates the old geometry without charging");
+                server.Database.Items.Remove(999);
+                order.RequestId=Guid.NewGuid(); lease=Witness(source,rows); q=server.QuoteSurveyedWarehouse(borrower,lease,order,Now());
+                Assert(q.Code==CargoTxCode.Ok && lease.Confirm(source,rows,Now()),"fresh proof after changed occupancy");
+                var commit=Confirm(server,q); tx.Sent.Clear(); SendModWireMsg(server,81,commit);
+                var result=tx.Sent.Select(x=>x.Msg).OfType<CargoTradeReceiptMsg>().Single();
+                Assert(result.Code==CargoTxCode.Ok && result.GrantedIds.Length==2 && result.GrantedIds[0]!=result.GrantedIds[1] &&
+                    Wallet(server,first)[0]==9799, "one two-crate loan commit and exact wallet");
+                uint firstId=result.GrantedIds[0], secondId=result.GrantedIds[1];
+                void Poses()
+                {
+                    Assert(server.Database.Items[firstId].LocalPos.Equals(pos0) && server.Database.Items[secondId].LocalPos.Equals(pos1) &&
+                        server.Database.Items[secondId].LocalRot.Equals(turn) && server.Economy.IsCargoCreditCollateral(firstId) &&
+                        server.Economy.IsCargoCreditCollateral(secondId), "separate persistent poses, IDs and collateral");
+                }
+                Poses(); tx.Sent.Clear(); SendModWireMsg(server,81,commit);
+                Assert(tx.Sent.Select(x=>x.Msg).OfType<CargoTradeReceiptMsg>().Single().OperationId==result.OperationId &&
+                    Wallet(server,first)[0]==9799,"duplicate confirmation may neither reissue items nor repay twice");
+                server.SimulateCrashDispose(); server=new WorldServerHost(world,new ModApiSmokeTransport(),cfg); Poses();
+                Assert(server.Economy.CargoStatus(first.PlayerId,commit.WorldEpoch,commit.RequestId).OperationId==result.OperationId &&
+                    Wallet(server,first)[0]==9799,"cold state uses canonical items and the original financial receipt");
+                return;
+            }
             if (batch)
             {
                 void CopyFixture(string target)
