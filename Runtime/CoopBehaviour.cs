@@ -911,9 +911,6 @@ namespace SailwindCoop.Runtime
             try
             {
                 _gameMenu?.Tick();
-#if EMBEDDED_HOST
-                _menuUI?.TickSoloImport();
-#endif
             }
             catch (System.Exception e)
             {

@@ -1796,7 +1796,7 @@ namespace SailwindCoop.WorldServer
             => BuildSpawnOptionsMsgForSession(null, joiner);
 
         private bool IsDirectedEmbeddedGuest(WorldClientSession session) =>
-            _embeddedGuestAdmission?.IsGuestSession(session) == true;
+            Config.EmbeddedGuestsStartInHostCrew && _embeddedGuestAdmission?.IsGuestSession(session) == true;
 
         private int DirectedEmbeddedOfferRegion => Math.Max(0, Math.Min(2, Database.StartRegion));
 
@@ -1874,7 +1874,7 @@ namespace SailwindCoop.WorldServer
             var options = new List<SpawnOptionDto>();
             bool isSingle = Config.IsSingleCrewMode;
             var host = HostCrewRecord.Read(Database);
-            bool hostGuest = host != null && host.OwnerPlayerId != joiner.PlayerId;
+            bool hostGuest = host != null && host.OwnerPlayerId != joiner.PlayerId && Config.EmbeddedGuestsStartInHostCrew;
             byte nextOptId = 1;
 
             bool anySpawned = false;
@@ -1998,9 +1998,10 @@ namespace SailwindCoop.WorldServer
                 }
                 else
                 {
-                    bool primaryTaken = Database.TryGetVesselByBoatIndex(primaryBoatIndex, out VesselRecord existingPrim) &&
-                                        existingPrim.OwnerCrewId != Guid.Empty &&
-                                        (!Database.IsNewWorld || anySpawned);
+                    bool primaryTaken = (host != null && host.OwnerPlayerId != joiner.PlayerId) ||
+                                        (Database.TryGetVesselByBoatIndex(primaryBoatIndex, out VesselRecord existingPrim) &&
+                                         existingPrim.OwnerCrewId != Guid.Empty &&
+                                         (!Database.IsNewWorld || anySpawned));
                     bool pierBerthFree = !primaryTaken || Database.TryFindFreeStarterPierBerth(r, out _);
                     subtitle = !primaryTaken
                         ? portName + " - Starter " + hullName + " moored at pier"
@@ -2139,6 +2140,8 @@ namespace SailwindCoop.WorldServer
         {
             if (Database.IsNewWorld || Database.ImportedCurrencyClaimed || Database.Vessels.Count == 0)
                 return false;
+            if (HostCrewRecord.Read(Database) is HostCrewRecord host && host.OwnerPlayerId != joiningPlayerId)
+                return false;
             if (!Config.IsSingleCrewMode && kind == 1)
                 return false;
             if (kind != 1 && region != Database.StartRegion)
@@ -2200,7 +2203,8 @@ namespace SailwindCoop.WorldServer
                 isExtraKnownPrefab: prefab => KemyNavigationWire.IsPrefab(prefab) ? KemyNavigationWire.AllowsImport(session.EffectiveModApis) :
                     IsWorldContentPrefab(prefab) || IsManagedConsumablePrefab(session, prefab),
                 directedEmbeddedOwner: directedEmbeddedOwner,directedEmbeddedFlightFallback:directedEmbeddedFlightFallback,
-                directedEmbeddedFlightSupport:directedEmbeddedFlightSupport))
+                directedEmbeddedFlightSupport:directedEmbeddedFlightSupport,
+                autoJoinHostCrew: Config.EmbeddedGuestsStartInHostCrew))
             {
                 if (!automatic && session.Stage == PeerJoinStage.WaitingSpawnChoice &&
                     Database.Players.TryGetValue(session.PlayerId, out PlayerRecord retry))

@@ -16,6 +16,7 @@ internal static partial class Program
         Test("HostThisGame T02: guest spawn, money, title and replay at every operation", () => HostCrewLedger(root));
         Test("HostThisGame T02: full crew and legacy worlds", () => HostCrewBoundary(root));
         Test("HostThisGame T02: spawn options and owner money menu", () => HostCrewOptionsAndMenu(root));
+        Test("HostThisGame: independent guest start (own boat & port) and WAL replay", () => HostCrewIndependentGuestStart(root));
     }
 
     private static void HostCrewGenesis(string root)
@@ -209,5 +210,122 @@ internal static partial class Program
         while(db.Crews[p.CrewId].MemberPlayerIds.Count<CrewRosterStateMsg.MaxMembers)db.Crews[p.CrewId].MemberPlayerIds.Add(Guid.NewGuid());
         var g=db.GetOrCreatePlayerWithOptions(Guid.NewGuid(),"Overflow","",false,true);
         Assert(e.CompleteInitialPlayerSpawn(g.PlayerId,0,0,Guid.Empty,5,out var boat,out _)&&!boat&&g.CrewId!=p.CrewId&&!g.StarterBoatGranted,"a guest beyond a full crew stays solo and may claim a boat");
+    }
+
+    private static void HostCrewIndependentGuestStart(string root)
+    {
+        var cfg = new ServerConfig
+        {
+            WorldId = Guid.NewGuid().ToString("N"),
+            UseRealStarterWorld = true,
+            EmbeddedGuestsStartInHostCrew = false,
+        };
+        string dir = Path.Combine(root, "host-independent-guest");
+        Guid ownerPlayerId, guestPlayerId, legacyGuestPlayerId, boardingGuestPlayerId, guestBoatId, legacyBoatId, claimedBoatId;
+        WorldDatabase initial;
+        using (var host = new WorldServerHost(dir, new NullTransport(), cfg))
+        {
+            var db = host.Database;
+            var ownerId = IdentityCrypto.GenerateIdentity();
+            EmbeddedWorldOrigin.RecordNew(db, ownerId.PlayerId, IdentityCrypto.ToHex(ownerId.PublicKey));
+            var owner = db.GetOrCreatePlayerWithOptions(ownerId.PlayerId, "Owner", "", false, true);
+            var guest = db.GetOrCreatePlayerWithOptions(Guid.NewGuid(), "SoloGuest", "", false, true);
+            var legacyGuest = db.GetOrCreatePlayerWithOptions(Guid.NewGuid(), "LegacySoloGuest", "", false, true);
+            var boardingGuest = db.GetOrCreatePlayerWithOptions(Guid.NewGuid(), "BoardGuest", "", false, true);
+            ownerPlayerId = owner.PlayerId;
+            guestPlayerId = guest.PlayerId;
+            legacyGuestPlayerId = legacyGuest.PlayerId;
+            boardingGuestPlayerId = boardingGuest.PlayerId;
+            initial = db.CloneSnapshot();
+
+            Assert(host.Economy.CompleteInitialPlayerSpawn(owner.PlayerId, 0, 0, Guid.Empty, 1, out _, out _),
+                "owner spawns first");
+            Assert(!host.Economy.CompleteInitialPlayerSpawn(guest.PlayerId, 0, 2, Guid.Empty, 2, out _, out _, autoJoinHostCrew: false),
+                "independent guest waits until owner's host crew is initialized");
+            Assert(host.Economy.EnsureHostCrew(owner.PlayerId, 2), "owner creates host crew");
+            var ownerBoat = db.Vessels.Values.First(v => v.OwnerCrewId == owner.CrewId);
+
+            var build = typeof(WorldServerHost).GetMethod("BuildSpawnOptionsMsg", BindingFlags.NonPublic | BindingFlags.Instance);
+            var options = (SpawnOptionsMsg)build.Invoke(host, new object[] { guest });
+            var regions = options.Options.Where(o => o.Kind == 0).ToArray();
+            Assert(regions.Length == 3 && regions.All(o => o.BoatIndex != 0 && !string.IsNullOrEmpty(o.HullName) &&
+                o.StarterAmount > 0 && o.Subtitle.Contains("Cloned")),
+                "independent mode offers all three regions with cloned starter boats");
+            Assert(!options.Options.Any(o => o.Kind == SpawnOptionDto.KindEmbeddedHost),
+                "independent mode never emits forced KindEmbeddedHost");
+
+            // Missing/stored vessel on kind=1 must be rejected without minting a starter boat
+            Assert(!host.Economy.CompleteInitialPlayerSpawn(guest.PlayerId, 1, 2, Guid.NewGuid(), 3, out _, out _, autoJoinHostCrew: false),
+                "missing vessel on kind=1 is rejected cleanly");
+
+            int boatsBefore = db.Vessels.Count;
+            Assert(host.Economy.CompleteInitialPlayerSpawn(guest.PlayerId, 0, 2, Guid.Empty, 3,
+                out bool createdBoat, out VesselRecord guestBoat, autoJoinHostCrew: false),
+                "independent guest spawns in chosen region (Aestrin)");
+            Assert(createdBoat && guestBoat != null && db.Vessels.Count == boatsBefore + 1 && guestBoat.IsDynamicClone,
+                "independent guest receives a dynamic clone starter boat, keeping canonical scene indices free for owner");
+            Assert(guest.CrewId != owner.CrewId && guest.StarterBoatGranted &&
+                guestBoat.OwnerCrewId == guest.CrewId && guestBoat.OriginalOwnerPlayerId == guest.PlayerId,
+                "independent guest stays in their own solo crew and owns their starter boat");
+            guestBoatId = guestBoat.VesselId;
+
+            // Legacy character import with autoJoinHostCrew = false
+            var digest = new byte[32];
+            for (int i = 0; i < digest.Length; i++) digest[i] = 0xAA;
+            var legacy = new LegacyCharacterImportDto
+            {
+                ProfileDigest = digest,
+                Currencies = new[] { 10, 20, 30, 40 },
+                Reputation = new[] { 1, 2, 3, 4 },
+                BeltItems = Array.Empty<LegacyBeltItemDto>(),
+            };
+            Assert(host.Economy.CompleteInitialPlayerSpawn(legacyGuest.PlayerId, 0, 1, Guid.Empty, 4,
+                out bool createdLegacyBoat, out VesselRecord legacyBoat, legacyCharacter: legacy, autoJoinHostCrew: false),
+                "legacy independent guest spawns in chosen region (Emerald)");
+            Assert(createdLegacyBoat && legacyBoat != null && legacyBoat.IsDynamicClone &&
+                legacyGuest.CrewId != owner.CrewId && legacyBoat.OwnerCrewId == legacyGuest.CrewId && legacyGuest.Currencies[1] == 20,
+                "legacy independent guest stays in their own solo crew with a cloned boat and imported wallet");
+            legacyBoatId = legacyBoat.VesselId;
+
+            // Guest boarding owner's boat via kind=1 stays solo and keeps StarterBoatGranted=false, then claims a cloned starter boat later
+            Assert(host.Economy.CompleteInitialPlayerSpawn(boardingGuest.PlayerId, 1, 0, ownerBoat.VesselId, 5,
+                out bool boardCreated, out VesselRecord boarded, autoJoinHostCrew: false),
+                "independent guest can spawn aboard owner's vessel via kind=1");
+            Assert(!boardCreated && boarded?.VesselId == ownerBoat.VesselId &&
+                boardingGuest.CrewId != owner.CrewId && !boardingGuest.StarterBoatGranted,
+                "boarding guest stays in own solo crew and keeps starter boat grant");
+            Assert(host.Economy.ClaimStarterBoatLater(boardingGuest.PlayerId, 2, 6, out VesselRecord claimedLater, out _),
+                "boarding guest can claim starter boat later");
+            Assert(claimedLater != null && claimedLater.IsDynamicClone && claimedLater.OwnerCrewId == boardingGuest.CrewId,
+                "ClaimStarterBoatLater in hosted world also allocates a dynamic clone");
+            claimedBoatId = claimedLater.VesselId;
+        }
+
+        // WAL replay must preserve solo crews and cloned boats (never retroactively pull them into host crew)
+        using var replayWal = new WalJournal(dir);
+        replayWal.OpenAndScan(0, out var records);
+        Assert(records.Count == 6, "expected 6 WAL records, got " + records.Count);
+        var replayed = initial.CloneSnapshot();
+        var replayEcon = new EconomyEngine(replayed, replayWal, new ReceiptCache());
+        foreach (var rec in records) replayEcon.ApplyWalReplay(rec);
+        var replayedOwner = replayed.Players[ownerPlayerId];
+        var replayedGuest = replayed.Players[guestPlayerId];
+        var replayedLegacy = replayed.Players[legacyGuestPlayerId];
+        var replayedBoard = replayed.Players[boardingGuestPlayerId];
+        Assert(replayedGuest.CrewId != replayedOwner.CrewId && replayedGuest.StarterBoatGranted &&
+            replayed.Vessels.TryGetValue(guestBoatId, out var rGuestBoat) && rGuestBoat.IsDynamicClone && rGuestBoat.OwnerCrewId == replayedGuest.CrewId,
+            "WAL replay keeps independent guest in their own solo crew with their cloned boat");
+        Assert(replayedLegacy.CrewId != replayedOwner.CrewId && replayedLegacy.StarterBoatGranted &&
+            replayed.Vessels.TryGetValue(legacyBoatId, out var rLegacyBoat) && rLegacyBoat.IsDynamicClone && rLegacyBoat.OwnerCrewId == replayedLegacy.CrewId,
+            "WAL replay keeps legacy independent guest in their own solo crew with their cloned boat");
+        Assert(replayedBoard.CrewId != replayedOwner.CrewId && replayedBoard.StarterBoatGranted &&
+            replayed.Vessels.TryGetValue(claimedBoatId, out var rClaimedBoat) && rClaimedBoat.IsDynamicClone && rClaimedBoat.OwnerCrewId == replayedBoard.CrewId,
+            "WAL replay keeps boarding guest's later claimed boat in their own solo crew");
+
+        // OwnerExportView excludes independent guest boats so Save and stop leaves them in HostLeftBehind
+        var exportView = OwnerExportView.Create(replayed, ownerPlayerId);
+        Assert(exportView.LeftVessels.Contains(guestBoatId) && exportView.LeftVessels.Contains(legacyBoatId) &&
+            exportView.LeftVessels.Contains(claimedBoatId),
+            "Save and stop leaves all independent guest boats in HostLeftBehind");
     }
 }

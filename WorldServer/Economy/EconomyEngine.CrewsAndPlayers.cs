@@ -164,7 +164,8 @@ namespace SailwindCoop.WorldServer
             ItemCatalogService itemCatalog = null,
             Func<int, bool> isExtraKnownPrefab = null,
             Guid directedEmbeddedOwner = default,
-            Vector3? directedEmbeddedFlightFallback = null, AdminFlightGuestSupport? directedEmbeddedFlightSupport = null)
+            Vector3? directedEmbeddedFlightFallback = null, AdminFlightGuestSupport? directedEmbeddedFlightSupport = null,
+            bool autoJoinHostCrew = true)
         {
             createdNewVessel = false;
             affectedVessel = null;
@@ -305,7 +306,7 @@ namespace SailwindCoop.WorldServer
                     claimPrivateImport = false;
                     grantStarterBoat = true;
                 }
-                else if (host != null && host.OwnerPlayerId != playerId)
+                else if (host != null && host.OwnerPlayerId != playerId && autoJoinHostCrew)
                 {
                     // Do not complete a first guest spawn before the owner's imported crew exists.
                     // The owner's next join completes the pending import and enables retry.
@@ -323,6 +324,72 @@ namespace SailwindCoop.WorldServer
                         affectedVessel = crewVessel;
                     }
                     claimPrivateImport = false;
+                }
+                else if (host != null && host.OwnerPlayerId != playerId && !autoJoinHostCrew)
+                {
+                    // Do not complete a first guest spawn before the owner's imported crew exists.
+                    if (host.CrewId == Guid.Empty || !_db.Crews.ContainsKey(host.CrewId)) return false;
+                    // Guests spawning independently choose their own port and starter boat (or join a boat as guest).
+                    // Never claim the owner's private solo import or auto-join the host's crew.
+                    claimPrivateImport = false;
+                    preserveExistingWorldSpawn = false;
+                    if (kind == 1)
+                    {
+                        if (requestedVesselId == Guid.Empty ||
+                            !_db.Vessels.TryGetValue(requestedVesselId, out VesselRecord guestJoinVessel) ||
+                            guestJoinVessel == null || guestJoinVessel.IsStored)
+                            return false;
+                        spawnAboardVessel = true;
+                        spawnVesselId = guestJoinVessel.VesselId;
+                        spawnBoatIdx = guestJoinVessel.BoatIndex;
+                        spawnPos = new Vector3(0f, 1.8f, 0f);
+                        spawnRot = Quaternion.identity;
+                        grantStarterBoat = false;
+                        affectedVessel = guestJoinVessel;
+                    }
+                    else
+                    {
+                        // Always allocate a dynamic clone index for guests in a Host this game world so
+                        // canonical vanilla scene indices (20, 50, 80, ...) remain free for the owner's solo save.
+                        createVessel = true;
+                        createdNewVessel = true;
+                        allocatedBoatIndex = _db.AllocateClonedBoatIndex();
+                        if (allocatedBoatIndex < WorldDatabase.FirstClonedBoatIndex)
+                        {
+                            createdNewVessel = false;
+                            return false;
+                        }
+                        prefabIdx = primaryBoatIndex;
+                        grantStarterBoat = true;
+
+                        VesselSpawnPlan starterPlan = VesselSpawnService.PlanStarterSpawn(_db, clampedRegion, prefabIdx, Ports);
+                        if (!TryRunVesselSpawnPlanningHook(ref starterPlan, prefabIdx, isStarterSpawn: true, out _))
+                        {
+                            createdNewVessel = false;
+                            return false;
+                        }
+                        vesselPos = starterPlan.RealPos;
+                        vesselRot = starterPlan.Rot;
+                        anchorSet = starterPlan.AnchorSet;
+                        anchorLength = starterPlan.AnchorLength;
+                        needsInitialDockMooring = starterPlan.NeedsInitialDockMooring;
+                        if (starterPlan.UsedPierBerth && starterPlan.PierBerth.PlayerDockPos != Vector3.zero)
+                        {
+                            spawnAboardVessel = false;
+                            spawnVesselId = Guid.Empty;
+                            spawnBoatIdx = 0;
+                            spawnPos = starterPlan.PierBerth.PlayerDockPos;
+                            spawnRot = starterPlan.PierBerth.PlayerDockRot;
+                        }
+                        else
+                        {
+                            spawnAboardVessel = true;
+                            spawnVesselId = allocatedVesselId;
+                            spawnBoatIdx = allocatedBoatIndex;
+                            spawnPos = new Vector3(0f, 1.8f, 0f);
+                            spawnRot = Quaternion.identity;
+                        }
+                    }
                 }
                 else if (claimPrivateImport && VanillaOwnerImport.HasHostResume(_db))
                 {
@@ -514,6 +581,7 @@ namespace SailwindCoop.WorldServer
                 string prevCrewName = _db.Crews.TryGetValue(prevCrewId, out CrewRecord prevCrewObj) ? (prevCrewObj?.Name ?? "") : "";
                 if ((_db.Vessels.TryGetValue(claimVesselId, out var held) && held.AdminStored) ||
                     (_db.Vessels.TryGetValue(removeUntouchedStarterId, out var removed) && removed.AdminStored)) return false;
+                bool joinHostCrew = autoJoinHostCrew;
                 if (legacyCharacter != null)
                 {
                     chosenCurrency = isSingle ? new int[4] : (int[])legacyCharacter.Currencies.Clone();
@@ -566,6 +634,7 @@ namespace SailwindCoop.WorldServer
                         bw.Write(grantStarterBoat);
                         bw.Write(false);
                         LegacyCharacterImport.WriteWalPayload(bw, legacyCharacter, _db.WorldId, preparedBeltItems);
+                        if (!joinHostCrew) bw.Write((byte)0);
                     }, () =>
                     {
                         ApplyCompleteInitialSpawn(
@@ -575,7 +644,7 @@ namespace SailwindCoop.WorldServer
                             vesselPos, vesselRot, anchorSet, anchorLength, needsInitialDockMooring,
                             spawnAboardVessel, spawnVesselId, spawnBoatIdx, spawnPos, spawnRot,
                             claimAllUnowned, markImportedClaimed, starterRep, grantStarterBoat, false,
-                            skipSingleTreasuryStarterGrant: true);
+                            skipSingleTreasuryStarterGrant: true, joinHostCrew: joinHostCrew);
                         if (_db.Players.TryGetValue(playerId, out PlayerRecord spawnedPr))
                             LegacyCharacterImport.ApplyToPlayer(_db, spawnedPr, legacyCharacter, preparedBeltItems, markerBytes, isSingle);
                     });
@@ -612,13 +681,15 @@ namespace SailwindCoop.WorldServer
                         for (int i = 0; i < 4; i++) bw.Write(starterRep[i]);
                         bw.Write(grantStarterBoat);
                         bw.Write(claimPrivateImport && !_db.IsNewWorld);
+                        if (!joinHostCrew) bw.Write(false);
                     }, () => ApplyCompleteInitialSpawn(
                         playerId, isSingle, clampedRegion, sceneKey, chosenCurrency,
                         removeUntouchedStarterId, replaceUntouchedStarter, claimExistingUnowned, claimVesselId,
                         createVessel, allocatedVesselId, allocatedBoatIndex, prefabIdx,
                         vesselPos, vesselRot, anchorSet, anchorLength, needsInitialDockMooring,
                         spawnAboardVessel, spawnVesselId, spawnBoatIdx, spawnPos, spawnRot,
-                        claimAllUnowned, markImportedClaimed, starterRep, grantStarterBoat, claimPrivateImport && !_db.IsNewWorld));
+                        claimAllUnowned, markImportedClaimed, starterRep, grantStarterBoat, claimPrivateImport && !_db.IsNewWorld,
+                        joinHostCrew: joinHostCrew));
                 }
 
                 if (createVessel && _db.Vessels.TryGetValue(allocatedVesselId, out VesselRecord createdV))
@@ -1175,11 +1246,13 @@ namespace SailwindCoop.WorldServer
                             grantStarter = br.ReadBoolean();
                     }
                     bool claimPrivateImport = br.BaseStream.Position < br.BaseStream.Length && br.ReadBoolean();
+                    bool joinHostCrew = br.BaseStream.Position >= br.BaseStream.Length || br.ReadBoolean();
                     ApplyCompleteInitialSpawn(
                         playerId, isSingle, region, sceneKey, starterCur,
                         removeStarter, replaceStarter, claimUnowned, claimId,
                         createV, newVid, newBIdx, prefabIdx, vPos, vRot, aSet, aLen, needsMoor,
-                        aboard, sVid, sBIdx, sPos, sRot, claimAll, markImp, rep, grantStarter, claimPrivateImport);
+                        aboard, sVid, sBIdx, sPos, sRot, claimAll, markImp, rep, grantStarter, claimPrivateImport,
+                        joinHostCrew: joinHostCrew);
                     break;
                 }
                 case CrewMutationSubOp.EnsureHostCrew:
@@ -1368,8 +1441,14 @@ namespace SailwindCoop.WorldServer
                     bool grantStarter = br.ReadBoolean();
                     bool claimPrivateImport = br.ReadBoolean();
                     LegacyCharacterImport.ReadWalPayload(br, out LegacyCharacterImportDto legacyDto, out string markerWorldId, out List<ItemRecord> beltItems);
-                    if (br.BaseStream.Position != br.BaseStream.Length)
-                        throw new InvalidDataException("Trailing bytes in CompleteInitialSpawnWithLegacyCharacter WAL record.");
+                    bool joinHostCrew = true;
+                    if (br.BaseStream.Position < br.BaseStream.Length)
+                    {
+                        byte flag = br.ReadByte();
+                        if (flag != 0 || br.BaseStream.Position != br.BaseStream.Length)
+                            throw new InvalidDataException("Trailing bytes in CompleteInitialSpawnWithLegacyCharacter WAL record.");
+                        joinHostCrew = false;
+                    }
                     if (playerId == Guid.Empty || !_db.Players.TryGetValue(playerId, out PlayerRecord pr) ||
                         pr.HasCompletedInitialSpawn || LegacyCharacterImport.HasImported(_db, playerId) ||
                         !WorldContentStarterBeltLedger.HasRoom(_db))
@@ -1402,7 +1481,7 @@ namespace SailwindCoop.WorldServer
                         removeStarter, replaceStarter, claimUnowned, claimId,
                         createV, newVid, newBIdx, prefabIdx, vPos, vRot, aSet, aLen, needsMoor,
                         aboard, sVid, sBIdx, sPos, sRot, claimAll, markImp, rep, grantStarter, claimPrivateImport,
-                        skipSingleTreasuryStarterGrant: true);
+                        skipSingleTreasuryStarterGrant: true, joinHostCrew: joinHostCrew);
                     LegacyCharacterImport.ApplyToPlayer(_db, pr, legacyDto, beltItems, markerBytes, isSingle);
                     break;
                 }
@@ -1864,7 +1943,8 @@ namespace SailwindCoop.WorldServer
             int[] starterReputation = null,
             bool grantStarterBoat = true,
             bool claimPrivateImport = false,
-            bool skipSingleTreasuryStarterGrant = false)
+            bool skipSingleTreasuryStarterGrant = false,
+            bool joinHostCrew = true)
         {
             if (!_db.Players.TryGetValue(playerId, out PlayerRecord pr)) return;
 
@@ -2048,7 +2128,7 @@ namespace SailwindCoop.WorldServer
             if (claimPrivateImport) VanillaOwnerImport.Apply(_db, pr, crew);
             if (grantStarterBoat)
                 pr.StarterBoatGranted = true;
-            JoinHostCrewOnFirstSpawn(pr);
+            if (joinHostCrew) JoinHostCrewOnFirstSpawn(pr);
         }
 
         private void ApplyClaimStarterBoat(

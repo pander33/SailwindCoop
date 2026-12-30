@@ -2,7 +2,7 @@
 
 Paths and commands below are relative to the repository root.
 
-The whole procedure, in order. Steps 5–9 publish outside this machine: do each of them only when
+The whole procedure, in order. Steps 5–10 publish outside this machine: do each of them only when
 the maintainer has asked for it in that session; an earlier go-ahead does not carry over.
 
 **Release texts are English only**: the GitHub release title and notes, the
@@ -27,7 +27,10 @@ host and join, the main settings, troubleshooting. Gameplay detail goes to `MULT
    - Two builds that were ever run on two machines must not share a protocol number if their
      message sets differ: bump `Protocol.Version` in the same change that adds a message.
 
-3. **Write the number everywhere.** All of these, every time:
+3. **Update documentation and write the number everywhere.** Before tagging, make sure project
+   documentation reflects all user-facing and server changes in the release (`README.md`,
+   `MULTIPLAYER_GUIDE.md`, `Server/README-SERVER.md`, `MOD_COMPATIBILITY.md`, `CHANGELOG.md`,
+   and relevant `docs/`), and update the version/protocol number in all of these, every time:
    - `Plugin.cs` — `Version`;
    - `manifest.json` — `version_number` (`pack.ps1` refuses a mismatch);
    - `Server/SailwindCoop.Server.csproj` — `<Version>`, and `Server/Program.cs` fallback version string;
@@ -91,7 +94,19 @@ host and join, the main settings, troubleshooting. Gameplay detail goes to `MULT
    Check it with `gh release view vX.Y.Z`: the tag points at the release commit, expected assets attached, the
    notes have no Russian text.
 
-8. **Thunderstore.** Upload `dist\SailwindCoop-X.Y.Z-thunderstore.zip` by hand at
+8. **Website (`sailwind-mp.online`).** There is no automatic sync from `SailwindCoop` to the
+   website repo (`pander33/SailwindWebsite`). After publishing the GitHub release, update the
+   website documentation and downloads manually in `SailwindWebsite`:
+   - update `downloads/Sailwind-Player-Guide.html` to match the updated `MULTIPLAYER_GUIDE.md`
+     (keep the local `website/downloads/Sailwind-Player-Guide.html` copy in sync if used);
+   - replace `downloads/SailwindCoop-X.Y.Z.zip` with the released Full archive and update
+     `clientVersion` / `protocol` in `build.mjs` and the expected archive name in
+     `.github/workflows/deploy-site.yml`;
+   - push to `SailwindWebsite` `main` (which triggers `deploy-site.yml` to build, deploy to VPS,
+     and verify SHA-256 on `https://sailwind-mp.online/downloads/Sailwind-Player-Guide.html` and
+     `/guide`).
+
+9. **Thunderstore.** Upload `dist\SailwindCoop-X.Y.Z-thunderstore.zip` by hand at
    <https://thunderstore.io/c/sailwind/create/> (team `pander33`, package `SailwindCoop`). There is
    no script for it. Never upload the full archive there: it carries code that downloads mods, which
    Thunderstore forbids (the Steam libraries are allowed and are in both archives). The page text comes from `README.md` and `CHANGELOG.md` inside the
@@ -99,5 +114,5 @@ host and join, the main settings, troubleshooting. Gameplay detail goes to `MULT
    The same archive is uploaded by hand to Nexus Mods (<https://www.nexusmods.com/sailwind/mods/5>);
    its page must name BepInEx 5 as a requirement.
 
-9. **Announce.** The Discord post goes to `dist\discord-post-X.Y.Z.md` and links the GitHub release
+10. **Announce.** The Discord post goes to `dist\discord-post-X.Y.Z.md` and links the GitHub release
    (the full edition) and the Thunderstore page.

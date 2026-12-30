@@ -59,11 +59,12 @@ namespace SailwindCoop.Runtime
 
         internal bool TryStartContinue(EmbeddedOwnedWorldSummary displayed, EmbeddedHostController.StandardOwnerAudience audience,
             EmbeddedHostController.EmbeddedLanBindConfig lanConfig = default, string passcode = "",
-            SaveContainer ownerPersonalSource = null, int nativeQuestCount = 0, HostedCarryoverSource carryover = null)
+            SaveContainer ownerPersonalSource = null, int nativeQuestCount = 0, HostedCarryoverSource carryover = null,
+            bool guestsStartInHostCrew = true)
         {
             _coop.EmbeddedHost?.ClearSlotTargetBeforeOrdinaryStart();
             if (displayed?.CanContinue != true) return false;
-            return _coop.TryStartContinueStandardEmbeddedOwnerWithAudience(displayed, audience, lanConfig, passcode, ownerPersonalSource, nativeQuestCount, carryover);
+            return _coop.TryStartContinueStandardEmbeddedOwnerWithAudience(displayed, audience, lanConfig, passcode, ownerPersonalSource, nativeQuestCount, carryover, guestsStartInHostCrew);
         }
 
         internal bool TrySetSessionLocked(bool locked, out bool effectiveLocked)
@@ -165,7 +166,8 @@ namespace SailwindCoop.Runtime
         internal bool TryStartContinueStandardEmbeddedOwnerWithAudience(EmbeddedOwnedWorldSummary displayed,
             EmbeddedHostController.StandardOwnerAudience audience,
             EmbeddedHostController.EmbeddedLanBindConfig lanConfig = default, string passcode = "",
-            SaveContainer ownerPersonalSource = null, int nativeQuestCount = 0, HostedCarryoverSource carryover = null)
+            SaveContainer ownerPersonalSource = null, int nativeQuestCount = 0, HostedCarryoverSource carryover = null,
+            bool guestsStartInHostCrew = true)
         {
             if (ownerPersonalSource?.quests?.Length > 0 && nativeQuestCount <= 0) return false;
             if (displayed?.CanContinue != true || displayed.WorldGuid == Guid.Empty ||
@@ -179,7 +181,7 @@ namespace SailwindCoop.Runtime
                 !selection.OwnedWorld.MatchesListing(displayed)) return false;
             selection.Carryover = carryover;
             return ReferenceEquals(client, Dedicated) && ReferenceEquals(host, EmbeddedHost) &&
-                host.TryPrepareStandardEmbeddedOwner(client, selection, out var preparation, audience, lanConfig, passcode) &&
+                host.TryPrepareStandardEmbeddedOwner(client, selection, out var preparation, audience, lanConfig, passcode, guestsStartInHostCrew) &&
                 TryStartPreparedOwner(host, preparation, passcode, ownerPersonalSource, nativeQuestCount);
         }
     }

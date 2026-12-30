@@ -722,9 +722,6 @@ namespace SailwindCoop.Runtime
                  (dedicatedCheckingMods && (_modView.Deciding || !string.IsNullOrEmpty(_modView.Text))) ||
                  (dedicatedPlaying && _modView.HasDedicatedLocalMods));
             _viewError = _viewDedicatedFailed ? (_coop.Dedicated.LastError ?? "") : "";
-#if EMBEDDED_HOST
-            if (_mode == Mode.Hosting && _status == StartingWorldMessage) _status = "";
-#endif
             _viewStatus = _status ?? "";
             // Shown even with logging switched off — this is the only surface for an actionable failure.
             _viewNotice = CoopBehaviour.LastNotice ?? "";
@@ -1157,7 +1154,6 @@ namespace SailwindCoop.Runtime
         {
             bool canJoin = _viewCanJoin;
 #if EMBEDDED_HOST
-            if (_previewSetup != null) { DrawHostSetup(); return; }
             if (_relayJoinWindow != null) { DrawRelayJoin(); return; }
             if (ViewHostThisGameStatus.Length != 0) GUILayout.Label(ViewHostThisGameStatus, _text);
             if (ViewHostThisGameVisible)
@@ -1169,8 +1165,6 @@ namespace SailwindCoop.Runtime
                 GUI.enabled = wasEnabled;
                 if (!ViewCanHostThisGame && ViewHostThisGameReason.Length != 0) GUILayout.Label(ViewHostThisGameReason, _muted);
             }
-            if (canJoin && CanOfferHostPreview &&
-                GUILayout.Button("Host a world", _primaryButton, GUILayout.Height(ButtonHeight))) OpenHostSetup();
             if (canJoin && CanReceiveRelayInvite && GUILayout.Button("Receive Steam invite...", _smallButton))
                 OpenRelayJoin(CanShowRelayJoin);
 #endif
