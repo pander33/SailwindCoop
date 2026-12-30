@@ -145,6 +145,7 @@ namespace SailwindCoop.WorldServer
         {
             "list", "detail", "preview", "apply", "operation", "checkpoint",
             "trash", "quarantine", "restore", "recover", "level", "repair", "drain",
+            "refloat", "teleport", "rescue_bundle",
             "purge", "transfer", "move", "set-owner", "delete", "sweep", "batch",
             "unclaim", "reassign", "evacuate", "close",
             "vessel", "item", "house", "player", "dice", "world",

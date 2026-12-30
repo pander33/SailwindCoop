@@ -283,4 +283,57 @@ internal static partial class Program
             "last ten plus six completed buckets including legacy mtime, pruned=" + pruned + ", min=" + min);
         Assert(cp.PruneOldGenerations(10, out _) == 6, "two-argument retention disables thinning");
     }
+
+    private static void TestRescueBundle(string root)
+    {
+        var cfg = new ServerConfig { WorldId = "rescue-bundle", Port = 0 };
+        var world = Path.Combine(root, cfg.WorldId);
+        var host = new WorldServerHost(world, new NullTransport(), cfg);
+        var db = host.Database;
+        var v = db.AddStarterVessel(40, new Vector3(7079, -32.57f, 38113));
+        v.WaterLevel = 1;
+        v.HullDamage = .7f;
+        var player = db.GetOrCreatePlayer(Guid.NewGuid(), "Survivor", "");
+        player.SupportPos = v.RealPos + Vector3.right * 190;
+        player.SupportKind = SupportAnchorKind.Shore;
+        v.OriginalOwnerPlayerId = player.PlayerId;
+        for (uint id = 100; id < 105; id++)
+            db.Items[id] = new ItemRecord { ItemId = id, PrefabIndex = 1,
+                LocalPos = v.RealPos + Vector3.right * (id - 98), Placement = ItemPlacementKind.WorldShore };
+        db.Items[106] = new ItemRecord { ItemId = 106, PrefabIndex = 1,
+            Placement = ItemPlacementKind.Container, ParentItemId = 100 };
+        var target = new Row { ["mode"] = "refloat", ["repair"] = true, ["includeOfflineCrew"] = true,
+            ["crewDestination"] = "deck", ["includeNearbyItems"] = true, ["itemDestination"] = "deck" };
+        var req = RescueRequest(v.VesselId, "rescue_bundle", target);
+        Row apply;
+        try
+        {
+            // WriteAdminBaseline publishes both current and previous pointers from one snapshot.
+            long baseline = host.Checkpoints.CurrentGeneration;
+            var preview = host.RunPanelRpc(req);
+            Assert(((List<Row>)preview["players"]).Count == 1 && ((List<Row>)preview["items"]).Count == 5 &&
+                ((List<string>)preview["itemIds"]).Count == 5 && !(bool)preview["truncatedItems"], "root and crew selection");
+            target["itemIds"] = preview["itemIds"];
+            db.Items[101].LifecycleRevision++;
+            var stale = host.RunPanelRpc(new Row(req) { ["mode"] = "apply", ["fingerprint"] = preview["fingerprint"],
+                ["operationId"] = Guid.NewGuid().ToString("N") });
+            Assert(SimpleJson.GetString(stale, "error", "") == "conflict" && host.Checkpoints.CurrentGeneration == baseline &&
+                v.WaterLevel == 1, "stale cargo blocks before baseline");
+            db.Items[101].LifecycleRevision--;
+            apply = RescueApply(host, req, preview);
+            Assert(host.Checkpoints.CurrentGeneration == baseline + 2 && v.HullDamage == 0 && v.WaterLevel == 0 &&
+                v.RealPos.y == -.6f && player.SupportVesselId == v.VesselId && player.SupportPos.y == 1.8f &&
+                db.Items[106].ParentItemId == 100 && db.Items[106].VesselId == v.VesselId &&
+                db.Items.Values.Where(i => i.ItemId >= 100 && i.ItemId < 105).Select(i => i.LocalPos).Distinct().Count() == 5,
+                "one admin baseline, rescued crew, preserved container and distinct cargo slots");
+            ulong cut = db.LastOperationId;
+            Assert(SimpleJson.GetBool(host.RunPanelRpc(apply), "idempotent", false) && db.LastOperationId == cut &&
+                host.Checkpoints.CurrentGeneration == baseline + 2, "repeat apply is a no-op");
+        }
+        finally { host.SimulateCrashDispose(); }
+        using var replay = new WorldServerHost(world, new NullTransport(), cfg);
+        Assert(replay.ReplayedWalRecords >= 8 && replay.Database.Items[106].VesselId == v.VesselId &&
+            replay.Database.Players[player.PlayerId].SupportVesselId == v.VesselId &&
+            SimpleJson.GetBool(replay.RunPanelRpc(apply), "idempotent", false), "bundle WAL and summary receipt replay");
+    }
 }

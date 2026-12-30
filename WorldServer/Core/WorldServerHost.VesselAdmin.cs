@@ -25,6 +25,7 @@ namespace SailwindCoop.WorldServer
             "vessels.refloat",
             "vessels.pier-berth",
             "vessels.teleport",
+            "vessels.rescue-bundle",
             "vessels.purge.offline",
             "vessels.transfer",
             "items.inspect",
@@ -354,7 +355,7 @@ namespace SailwindCoop.WorldServer
             Row req,
             PortCatalogService portCatalogOverride = null,
             VesselCatalogService vesselCatalogOverride = null,
-            bool skipAdminBaseline = false, bool previewRidersMayTravel = false)
+            bool skipAdminBaseline = false, bool previewRidersMayTravel = false, bool bundleStep = false)
         {
             PortCatalogService ports = host?.Ports ?? portCatalogOverride;
             VesselCatalogService vesselCatalog = host?.VesselCatalog ?? vesselCatalogOverride ?? VesselCatalogService.Default;
@@ -362,6 +363,12 @@ namespace SailwindCoop.WorldServer
             string mode = Field(req, "mode").Trim().ToLowerInvariant();
             string action = Field(req, "action").Trim().ToLowerInvariant();
             string note = Field(req, "note");
+            if (action == "rescue_bundle" && (mode == "apply" || mode == "preview"))
+            {
+                if (skipAdminBaseline) return AdminError("unsupported");
+                if (host == null) return VesselRescue(db, null, req, ports, vesselCatalog, mode);
+                lock (host.WalTx.SyncRoot) return VesselRescue(db, host, req, ports, vesselCatalog, mode);
+            }
             string op = Field(req, "operationId"), expected = Field(req, "fingerprint");
             if (mode == "apply")
             {
@@ -664,7 +671,7 @@ namespace SailwindCoop.WorldServer
             Vector3 berth = Vector3.zero;
             Quaternion targetRot = Quaternion.identity;
             bool repair = SimpleJson.GetBool(target, "repair", action == "refloat");
-            bool drain = SimpleJson.GetBool(target, "drain", true);
+            bool drain = (!bundleStep && action != "teleport") || SimpleJson.GetBool(target, "drain", true);
             bool sailsWarning = vessel.RopeLengths?.Any(length => length > 0.05f) == true;
             if (move)
             {
