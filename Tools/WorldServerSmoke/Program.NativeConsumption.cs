@@ -18,6 +18,8 @@ internal static partial class Program
         Test("Soup input keeps real frames under 200-350ms acknowledgements at 60-480 FPS", TestSoupFrameBatch);
         Test("Vittles item binding follows two distant groups through handoff, restart and late join", () => TestGalleyItemGroups(tempRoot));
         Test("Vittles item binding has an exact prefab-checked portable codec for late joins", TestGalleyItemCodec);
+        Test("Vittles native recipes: stable native IDs, real scoped rows, owner projection and native reimport", TestNativeVittlesProjection);
+        Test("Vittles native recipes: direct bowl and mug extra fields; changed overlay and packed slices fail closed",TestNativeVittlesDirectFields);
         Test("Vittles item binding excludes legacy authorities before or after a recipe-only restart", () => TestGalleyAdmission(tempRoot));
         string oldVittlesReader = Environment.GetEnvironmentVariable("SAILWIND_VITTLES_BASELINE_DLL");
         if (!string.IsNullOrEmpty(oldVittlesReader)) Test("Vittles item binding fences the previous actual server before WAL replay and after checkpoint", () => TestGalleyOldBinary(tempRoot, oldVittlesReader));

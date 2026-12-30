@@ -59,7 +59,7 @@ namespace SailwindCoop.WorldServer
             string directory = Path.GetFullPath(stagedDirectory);
             if (genesis == null || config == null || genesis.WorldId != config.WorldId ||
                 Path.GetFileName(directory) != WorldPackStagePrefix + genesis.WorldId ||
-                !genesis.IsDurableCommandWorld || genesis.RequiredDurableFeatures != DedicatedWorldProfile.RequiredFeatures ||
+                !genesis.IsDurableCommandWorld || !VittlesNativeSave.ValidSoloFeatures(genesis,DedicatedWorldProfile.RequiredFeatures) ||
                 genesis.WorldEpoch != 1 || genesis.LastOperationId != 0 || genesis.IsNewWorld ||
                 config.WorldDirectory != "." || config.AdminIds.Count != 0 || config.WhitelistIds.Count != 0 ||
                 config.EnableServerPlugins || !VanillaOwnerImport.IsFreshBoundPrivateTransfer(genesis, config.ImportOwnerPlayerId) ||
@@ -91,7 +91,7 @@ namespace SailwindCoop.WorldServer
             generatedConfigDigest = ComputeSha256Hex(configBytes);
             AtomicSaveFile.WriteNew(Path.Combine(directory, "server.config.json"),
                 stream => stream.Write(configBytes, 0, configBytes.Length));
-            writer.CreateFreshDurableCommandLayout(DedicatedWorldProfile.RequiredFeatures);
+            writer.CreateFreshDurableCommandLayout(genesis.RequiredDurableFeatures);
             writer.EnsureTemplate(neutralTemplate);
             if (catalogBytes != null)
                 AtomicSaveFile.WriteNew(Path.Combine(directory, WorldContentCatalog.FileName),

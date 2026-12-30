@@ -14,7 +14,8 @@ internal static partial class Program
     {
         Test("HostThisGame T11: only a genesis for this owner accepts guests", TestCarryoverGenesisOnly);
         Test("HostThisGame T11: refusals keep the previous world unchanged", TestCarryoverRefusals);
-        Test("HostThisGame T11: Vittles recipe-only worlds cannot cross a native guest carryover cut", TestCarryoverVittlesFence);
+        Test("HostThisGame T11: unqualified Vittles recipe worlds cannot cross a native guest carryover cut", TestCarryoverVittlesFence);
+        Test("Vittles native recipes carry guest IDs and VIT1 while the current solo owner wins",TestVittlesNativeCarryover);
         Test("HostThisGame T11: rules 1-3 players, money and crews", TestCarryoverPlayersAndCrews);
         Test("HostThisGame T11: rules 4-6 boats, numbers, moorings and place", TestCarryoverVessels);
         Test("HostThisGame T11: rule 7 items, parents, belts and hands", TestCarryoverItems);
@@ -271,6 +272,26 @@ internal static partial class Program
         ok.Old.Sidecars[DurableWorldLayout.FeatureSidecar] = DurableWorldLayout.Encode(
             DedicatedWorldProfile.RequiredFeatures | DurableWorldFeatures.SwapLureV1 | DurableWorldFeatures.DiceMatchesV1);
         HostedGuestCarryover.Apply(genesis, ok.Old, 1, ok.Owner.PlayerId);
+    }
+
+    private static void TestVittlesNativeCarryover()
+    {
+        var c=CreateCarryWorld();
+        c.Old.Items[4].PrefabIndex=156;c.Old.Items[4].Health=3;
+        var ids=VittlesNativeSave.Index(c.Old.Items.Values.Select(i=>new KeyValuePair<int,int>((int)i.ItemId,i.PrefabIndex)));
+        VittlesNativeSave.Seed(c.Old,new Dictionary<string,string>{{"StirFry.vittles","4=fish:1.75;1=rice:2.5"}},ids);
+        var fresh=NextCarryGenesis(c.OwnerKey,c.Old);
+        var kept=fresh.Items.Values.Single(i=>i.PrefabIndex==c.Old.Items[1].PrefabIndex);
+        VittlesNativeSave.Seed(fresh,new Dictionary<string,string>{{"StirFry.vittles",kept.ItemId+"=rice:4.5"}},new Dictionary<uint,int>{{kept.ItemId,kept.PrefabIndex}});
+        Assert(VittlesNativeSave.ValidGenesis(fresh),"qualified VIT1 genesis");
+        HostedGuestCarryover.Apply(fresh,c.Old,1,c.Owner.PlayerId);
+        Assert((fresh.RequiredDurableFeatures&DurableWorldFeatures.VittlesScopedItemsV1)!=0,"carried VIT1 marker");
+        var store=new ModStateStore(fresh);
+        var guest=fresh.Items.Values.Single(i=>i.PrefabIndex==156);
+        Assert(store.TryGetItem(guest.ItemId,GalleyScopedItem.ModId,GalleyScopedItem.Key,out var value,out _)&&value.Length>22,"remapped guest retained");
+        var result=new Dictionary<string,string>();
+        VittlesNativeSave.Project(fresh,result,VittlesNativeSave.Index(fresh.Items.Values.Select(i=>new KeyValuePair<int,int>((int)i.ItemId,i.PrefabIndex))));
+        Assert(result["StirFry.vittles"].Contains(kept.ItemId+"=rice:4.5")&&result["StirFry.vittles"].Contains(guest.ItemId+"=fish:1.75"),"guest overwrote owner or old owner resurrected");
     }
 
     private static void TestCarryoverVittlesFence()

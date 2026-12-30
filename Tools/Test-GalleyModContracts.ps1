@@ -55,5 +55,22 @@ try {
     Methods $v Vittles.SaltMeat @('IsBrine|ShipItemSoup')
     Methods $v Vittles.Dry @('IsDoughPot|ShipItemSoup','RiceDoughPot|ShipItemSoup')
     Methods $v SailwindProvisions.Provisions @('PotState|ShipItemSoup','BeforePotDrink|ShipItemSoup,System.Boolean,UnityEngine.Vector3&','AfterPotDrink|ShipItemSoup,UnityEngine.Vector3')
+    function NativeKey($type,$save,$load,$key) {
+        foreach($method in @($save,$load)) {
+            $m=$v.MainModule.GetType($type).Methods | Where-Object Name -ceq $method | Select-Object -First 1
+            Check ($m.HasBody -and @($m.Body.Instructions|Where-Object {$_.OpCode.Code -eq [Mono.Cecil.Cil.Code]::Ldstr -and $_.Operand -ceq $key}).Count -gt 0) "$type.$method $key"
+        }
+    }
+    foreach($key in @('StirFry.vittles','Vittles.drinks','Vittles.heated','Vittles.baked','Vittles.pies','Vittles.cure','Vittles.thin')) {NativeKey 'Vittles.MindVittles' 'BeforeSaveModData' 'AfterLoadModData' $key}
+    foreach($t in @(@('Dry','flour'),@('Bake','bake'),@('Jars','jars'),@('Hens','hens'),@('SaltMeat','meat'),@('SaltMeat','brine'),@('SaltMeat','casks'),@('SaltMeat','sealed'))) {NativeKey ("Vittles."+$t[0]) 'BeforeSave' 'AfterLoad' ("Vittles."+$t[1])}
+    foreach($pair in @(@('Vittles.BowlItem','Save','Load'),@('Vittles.SoupMug','AfterPrepareSave','AfterPrefabLoad'))) {
+        foreach($index in 0..4) {
+            $field="SavePrefabData::extraValue$index"
+            foreach($n in @($pair[1],$pair[2])) {
+                $m=$v.MainModule.GetType($pair[0]).Methods|Where-Object Name -ceq $n|Select-Object -First 1
+                Check (@($m.Body.Instructions|Where-Object { $_.Operand -is [Mono.Cecil.FieldReference] -and $_.Operand.FullName.Contains($field)}).Count -gt 0) ($pair[0]+"."+$n+" "+$field)
+            }
+        }
+    }
     Write-Output "Galley mod contracts: $passed passed, 0 failed (Vittles 1.0.80, BetterStoves 1.0.20)."
 } finally { $v.Dispose(); $b.Dispose() }
