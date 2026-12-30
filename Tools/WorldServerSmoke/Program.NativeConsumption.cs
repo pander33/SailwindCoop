@@ -14,6 +14,9 @@ internal static partial class Program
         Test("Standalone gameplay accepts only the current complete profile; old worlds remain untouched", () => TestStandardStandaloneConsumption(tempRoot));
         Test("Galley pot: first sip promotes the disk, survives post-flush crash and gives one receipt", () => TestSoupWal(tempRoot, true));
         Test("Galley pot: Vittles recipe, grog and legacy feature absence keep their own semantics", TestGalleyProfiles);
+        Test("Galley big pot: #157 typed serving preserves native ingredient data and excludes special cookware", TestBigPotCodec);
+        Test("Galley big pot: #157 serves across real UDP only with its own recipe", () => TestWideSoupUdp(tempRoot, true, true, 157));
+        Test("Galley big pot: #157 survives uncertain WAL flush and retains exactly one receipt", () => TestSoupWal(tempRoot, true, 157));
         Test("Soup survives an uncertain flush as one recipe and one private effect", () => TestSoupWal(tempRoot));
         Test("Soup input keeps real frames under 200-350ms acknowledgements at 60-480 FPS", TestSoupFrameBatch);
         Test("Vittles item binding follows two distant groups through handoff, restart and late join", () => TestGalleyItemGroups(tempRoot));

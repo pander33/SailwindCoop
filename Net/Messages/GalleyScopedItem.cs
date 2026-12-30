@@ -13,7 +13,7 @@ namespace SailwindCoop.Net
         private const int Header = 13, ServingBytes = 21, Max = 8192, Limit = 8183;
         public static byte[] Pack(int prefab, float water, uint revision, byte[] payload, GalleyPotProfile? serving = null)
         {
-            if (prefab <= 0 || !Water(water) || payload?.Length > Max || (serving.HasValue && (prefab != 156 || !serving.Value.Valid || serving.Value.Mode == 0))) throw Bad();
+            if (prefab <= 0 || !Water(water) || payload?.Length > Max || (serving.HasValue && (!NativeSoupSlice.IsPot(prefab) || !serving.Value.Valid || serving.Value.Mode == 0))) throw Bad();
             using (var stream = new MemoryStream())
             using (var w = new BinaryWriter(stream))
             {
@@ -49,7 +49,7 @@ namespace SailwindCoop.Net
                 int header = Header;
                 if (format > 2)
                 {
-                    if (prefab != 156 || bytes.Length < Header + ServingBytes) throw Bad();
+                    if (!NativeSoupSlice.IsPot(prefab) || bytes.Length < Header + ServingBytes) throw Bad();
                     var p = new GalleyPotProfile(r.ReadByte(),r.ReadSingle(),r.ReadSingle(),r.ReadSingle(),r.ReadSingle(),r.ReadSingle());
                     if (p.Mode == 0 || !p.Valid) throw Bad(); serving = p; header += ServingBytes; format -= 2;
                 }
@@ -67,11 +67,11 @@ namespace SailwindCoop.Net
                 }
             }
         }
-        internal static bool VerifiedServing(byte[] stamped, float sourceWater, GalleyPotProfile advertised)
+        internal static bool VerifiedServing(byte[] stamped, int sourcePrefab, float sourceWater, GalleyPotProfile advertised)
         {
-            if (stamped == null || stamped.Length < 9 + Header + ServingBytes || stamped.Length > Limit + 9 || stamped[0] != 1) return false;
+            if (!NativeSoupSlice.IsPot(sourcePrefab) || stamped == null || stamped.Length < 9 + Header + ServingBytes || stamped.Length > Limit + 9 || stamped[0] != 1) return false;
             // Check the small typed header on every sip, not an 8 KiB model decompression inside the server tick.
-            if ((stamped[9] != 3 && stamped[9] != 4) || BitConverter.ToInt32(stamped,10) != 156 || BitConverter.ToSingle(stamped,14) != sourceWater) return false;
+            if ((stamped[9] != 3 && stamped[9] != 4) || BitConverter.ToInt32(stamped,10) != sourcePrefab || BitConverter.ToSingle(stamped,14) != sourceWater) return false;
             int i = 9 + Header; var p = new GalleyPotProfile(stamped[i],BitConverter.ToSingle(stamped,i+1),BitConverter.ToSingle(stamped,i+5),BitConverter.ToSingle(stamped,i+9),BitConverter.ToSingle(stamped,i+13),BitConverter.ToSingle(stamped,i+17));
             return p.Valid && p.Mode != 0 && p.SameServing(advertised);
         }

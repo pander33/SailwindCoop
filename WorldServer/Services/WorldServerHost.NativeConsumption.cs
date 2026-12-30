@@ -73,10 +73,10 @@ namespace SailwindCoop.WorldServer
                 state.MushroomOperation == 0 && state.MushroomRemaining == 0;
         }
 
-        private bool GalleyRecipeMatches(NativeConsumptionWire.Request request)
+        private bool GalleyRecipeMatches(NativeConsumptionWire.Request request, int sourcePrefab)
         {
             return ModApi != null && ModApi.TryGetItem(request.Item, GalleyScopedItem.ModId, GalleyScopedItem.Key, out var value, out uint revision) &&
-                revision != 0 && revision == request.Galley.StateRevision && GalleyScopedItem.VerifiedServing(value, request.Health, request.Galley);
+                revision != 0 && revision == request.Galley.StateRevision && GalleyScopedItem.VerifiedServing(value, sourcePrefab, request.Health, request.Galley);
         }
 
         private static bool TryComputeSoupBudget(WorldClientSession session, float[] frames, long monotonicMs,
@@ -259,7 +259,7 @@ namespace SailwindCoop.WorldServer
             else if (IsManagedCarrierItem((int)request.Item)) preRefusal = "managed-carrier";
             else if (IsManagedConsumablePrefab(session, source.PrefabIndex)) preRefusal = $"managed-consumable(prefab={source.PrefabIndex})";
             else if (Economy.IsBoundFreightItem(source)) preRefusal = "bound-freight";
-            else if (request.Kind == NativeEatDrinkKind.GalleySoup && request.Galley.Mode != 0 && !GalleyRecipeMatches(request)) preRefusal = "galley-recipe-revision";
+            else if (request.Kind == NativeEatDrinkKind.GalleySoup && request.Galley.Mode != 0 && !GalleyRecipeMatches(request, source.PrefabIndex)) preRefusal = "galley-recipe-revision";
             else if (soup && !TryComputeSoupBudget(session, request.SoupFrames, logicMs, out soupBudgetAfter)) preRefusal = "soup-budget";
 
             if (preRefusal != null)

@@ -91,10 +91,31 @@ internal static partial class Program
         catch (InvalidDataException) { }
     }
 
-    private static void TestSoupWal(string tempRoot, bool galley = false)
+    private static void TestBigPotCodec()
+    {
+        Assert(NativeWaterWal.Capacity(156) == 10f && NativeWaterWal.Capacity(157) == 20f, "actual two native pot capacities");
+        foreach (byte mode in new byte[]{1,2,3})
+        {
+            var profile = new GalleyPotProfile(mode, 0, 0, 0, 0, 0);
+            foreach (var payload in new[]{ new byte[]{1,2}, Enumerable.Repeat((byte)42,8192).ToArray() })
+            {
+                var raw = GalleyScopedItem.Pack(157, 17.5f, 19, payload, profile);
+                var actual = GalleyScopedItem.Unpack(raw,157,out float water,out uint cut,out var serving);
+                Assert(actual.SequenceEqual(payload) && water == 17.5f && cut == 19 && serving.HasValue && serving.Value.SameServing(profile),
+                    "large pot retains full native capacity and serving for both raw and compressed details");
+                var stamp = new byte[9+raw.Length]; stamp[0]=1; raw.CopyTo(stamp,9);
+                Assert(GalleyScopedItem.VerifiedServing(stamp,157,17.5f,profile) && !GalleyScopedItem.VerifiedServing(stamp,156,17.5f,profile), "large-pot source can confirm its typed serving");
+            }
+        }
+        try { GalleyScopedItem.Pack(32707, 1, 0, null, new GalleyPotProfile(1,0,0,0,0,0)); throw new Exception("skillet accepted as ordinary pot"); }
+        catch (InvalidDataException) { }
+    }
+
+    private static void TestSoupWal(string tempRoot, bool galley = false, int prefab = 156)
     {
         Guid actor = Guid.NewGuid(); string id = Guid.NewGuid().ToString("N");
         string dir = Path.Combine(tempRoot, galley ? "galley-crash" : "soup-crash");
+        if (prefab != 156) dir += "-" + prefab;
         var cfg = new ServerConfig { WorldId = id, Port = 0, ShareMods = false };
         WorldServerHost Open() => new WorldServerHost(dir, new NullTransport(), cfg,
             prelockedCheckpoints: null, standardStandaloneWorlds: true);
@@ -104,11 +125,12 @@ internal static partial class Program
             var player = host.Database.GetOrCreatePlayer(actor, "Soup", "");
             player.Food = NativeConsumeBefore.Food; player.Water = NativeConsumeBefore.Water;
             Assert(host.WriteEmbeddedCheckpoint() != null, "pre-action checkpoint");
-            var pot = HeldConsume(10156, 156, actor, 2, 4);
+            var pot = HeldConsume(10156, prefab, actor, 2, 4);
             pot.ExtraValues = new float[] { 2, 0, .1f, 4, 8 }; host.Database.Items[pot.ItemId] = pot;
             request = new NativeConsumptionWire.Request(galley ? NativeEatDrinkKind.GalleySoup : NativeEatDrinkKind.Soup, Guid.NewGuid(),
                 host.Database.WorldEpoch, 21, 0, 1, pot.ItemId, 1, 2, 4, NativeConsumeBefore,
-                Enumerable.Repeat(1f / 1024, NativeSoupSlice.MaxFrames).ToArray());
+                Enumerable.Repeat(1f / 1024, NativeSoupSlice.MaxFrames).ToArray(),
+                prefab == 157 ? new GalleyPotProfile(1,0,0,0,0,0,7) : default);
             var store = new NativeConsumptionWal(host.WalTx, fence: host.Checkpoints.FenceOptionalFeature);
             bool interrupted = false;
             host.Wal.AfterFrameFlushForTest = () => throw new IOException("injected soup crash before apply");
@@ -160,12 +182,12 @@ internal static partial class Program
         Assert(!NativeConsumptionWire.TryRequest(raw,out _),"unknown schema does not become vanilla");
     }
 
-    private static void TestWideSoupUdp(string tempRoot, bool galley = false, bool vittles = false)
+    private static void TestWideSoupUdp(string tempRoot, bool galley = false, bool vittles = false, int prefab = 156)
     {
         var cfg = new ServerConfig { WorldId = Guid.NewGuid().ToString("N"), UseRealStarterWorld = false, ShareMods = false };
         using var tx = new LiteNetLibWorldTransport(10, 10000);
         Assert(tx.Start("127.0.0.1", 0, 4), "bind isolated UDP");
-        using var host = new WorldServerHost(Path.Combine(tempRoot, vittles ? "wide-vittles-udp" : galley ? "wide-galley-udp" : "wide-soup-udp"), tx, cfg,
+        using var host = new WorldServerHost(Path.Combine(tempRoot, (vittles ? "wide-vittles-udp" : galley ? "wide-galley-udp" : "wide-soup-udp") + "-" + prefab), tx, cfg,
             prelockedCheckpoints: null, standardStandaloneWorlds: true);
         using var eater = new TestUdpClient
         {
@@ -196,7 +218,7 @@ internal static partial class Program
         Wait(() => host.Clusterer.CurrentBubbles.Values.Any(b => b.MemberNetIds.Contains(actor.NetId)));
 
         if (galley) Assert((actor.ModFeatures & ModFeatures.GalleyPotV1) != 0, "scoped client negotiated the galley capability");
-        var pot = HeldConsume(12156, 156, actor.PlayerId, 2, 4);
+        var pot = HeldConsume(12156, prefab, actor.PlayerId, 2, 4);
         pot.ExtraValues = new float[] { 2, .5f, .1f, 4, 8 };
         host.Database.Items[pot.ItemId] = pot;
         var lastPublicCopy = new ItemStateMsg { InstanceId = (int)pot.ItemId, Revision = 1, Details = null };
@@ -224,19 +246,32 @@ internal static partial class Program
         {
             Assert((actor.ModFeatures & ModFeatures.VittlesSoup) != 0, "client negotiated Vittles semantics");
             profile = new GalleyPotProfile(1, 0, 0, 0, 0, 0);
-            var model = GalleyScopedItem.Pack(156, 4f, 0, new byte[] { 1, 5 }, profile);
+            if (prefab == 157)
+            {
+                var wrong = GalleyScopedItem.Pack(156, 4f, 0, new byte[]{1,5}, profile);
+                var wrongStamp = new byte[9 + wrong.Length]; wrongStamp[0] = 1; wrong.CopyTo(wrongStamp,9);
+                Assert(host.ModApi.TryWriteState(GalleyScopedItem.ModId,ModStateScope.Item,GalleyScopedItem.Key,Guid.Empty,pot.ItemId,"",wrongStamp,
+                    ModVisibility.Public,ModWritePolicy.ScopeAuthorityOnly,true,false,out uint wrongRev), "install old, wrong-size recipe to check source identity");
+                var wrongSize = new NativeConsumptionWire.Request(NativeEatDrinkKind.GalleySoup,Guid.NewGuid(),host.Database.WorldEpoch,actor.SessionId,
+                    0,2,pot.ItemId,1,2,4,NativeConsumeBefore,new[]{.1f},profile.WithRevision(wrongRev));
+                eater.Peer.Send(Protocol.WriteShared(ConsumeIntent(wrongSize)),PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered);
+                Wait(()=>ReadConsumeReceipt(eater,wrongSize.Id,out _,out _));
+                Assert(ReadConsumeReceipt(eater,wrongSize.Id,out var no,out _) && no == NativeConsumptionWire.Outcome.Refused &&
+                    host.Database.Items[pot.ItemId].ItemRevision == 1 && actor.LastSoupSampleMs == 0, "another pot size cannot authorize any sip or charge time");
+            }
+            var model = GalleyScopedItem.Pack(prefab, 4f, 0, new byte[] { 1, 5 }, profile);
             var stamped = new byte[9+model.Length]; stamped[0]=1; model.CopyTo(stamped,9);
             Assert(host.ModApi.TryWriteState(GalleyScopedItem.ModId,ModStateScope.Item,GalleyScopedItem.Key,Guid.Empty,pot.ItemId,"",stamped,ModVisibility.Public,ModWritePolicy.ScopeAuthorityOnly,true,false,out uint v), "canonical held recipe");
             profile = profile.WithRevision(v);
             var other = new GalleyPotProfile(1, 0, 0, 0, .4f, 0, v);
-            var mismatch = new NativeConsumptionWire.Request(NativeEatDrinkKind.GalleySoup,Guid.NewGuid(),host.Database.WorldEpoch,actor.SessionId,0,2,pot.ItemId,1,2,4,NativeConsumeBefore,new[] { .1f },other);
+            var mismatch = new NativeConsumptionWire.Request(NativeEatDrinkKind.GalleySoup,Guid.NewGuid(),host.Database.WorldEpoch,actor.SessionId,0,3,pot.ItemId,1,2,4,NativeConsumeBefore,new[] { .1f },other);
             eater.Peer.Send(Protocol.WriteShared(ConsumeIntent(mismatch)),PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered);
             Wait(() => ReadConsumeReceipt(eater,mismatch.Id,out _,out _));
             Assert(ReadConsumeReceipt(eater,mismatch.Id,out var mismatchStatus,out _) && mismatchStatus == NativeConsumptionWire.Outcome.Refused &&
-                pot.ItemRevision == 1 && actor.LastSoupSampleMs == 0 && !GalleyScopedItem.VerifiedServing(stamped,3f,profile), "same revision with different serving or water basis cannot charge pot, actor or input budget");
+                pot.ItemRevision == 1 && actor.LastSoupSampleMs == 0 && !GalleyScopedItem.VerifiedServing(stamped,prefab,3f,profile), "same revision with different serving or water basis cannot charge pot, actor or input budget");
         }
         var intent = new NativeConsumptionWire.Request(galley ? NativeEatDrinkKind.GalleySoup : NativeEatDrinkKind.Soup, Guid.NewGuid(), host.Database.WorldEpoch,
-            actor.SessionId, 0, 3, pot.ItemId, 1, 2, 4, NativeConsumeBefore,
+            actor.SessionId, 0, 4, pot.ItemId, 1, 2, 4, NativeConsumeBefore,
             Enumerable.Repeat(1f / 1024, NativeSoupSlice.MaxFrames).ToArray(), profile);
         if (galley) Assert(intent.IsValid, "negotiated ordinary-pot action must be encodable");
         var envelope = ConsumeIntent(intent);
