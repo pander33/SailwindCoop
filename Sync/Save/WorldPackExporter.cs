@@ -46,7 +46,7 @@ namespace SailwindCoop.Sync
             string configPath = Path.Combine(stage, "server.config.json");
             if (!CheckpointWriter.TryLoadLatestValidReadOnly(stage, out WorldDatabase state, out _, out GenerationManifest read) ||
                 read.Generation != 1 || read.Generation != written.Generation || state.WorldEpoch != 1UL ||
-                !state.IsDurableCommandWorld || state.RequiredDurableFeatures != DedicatedWorldProfile.RequiredFeatures ||
+                !state.IsDurableCommandWorld || !VittlesNativeSave.ValidSoloFeatures(state,DedicatedWorldProfile.RequiredFeatures) ||
                 !ServerConfig.TryLoadReadOnlyFromFile(configPath, out ServerConfig cfg, out _) ||
                 !string.Equals(cfg.WorldId, state.WorldId, StringComparison.Ordinal) ||
                 !string.Equals(CheckpointWriter.ComputeSha256Hex(File.ReadAllBytes(CheckpointWriter.TemplatePath(stage))),
@@ -194,7 +194,7 @@ namespace SailwindCoop.Sync
                 });
 
             // Preserve the established generic converter and its public behavior.
-            cp.CreateFreshDurableCommandLayout(DedicatedWorldProfile.RequiredFeatures);
+            cp.CreateFreshDurableCommandLayout(db.RequiredDurableFeatures);
             cp.EnsureTemplate(neutralTemplate);
             return cp.WriteCheckpoint(db.CloneSnapshot(), Array.Empty<OperationReceiptRecord>());
         }
@@ -678,6 +678,8 @@ namespace SailwindCoop.Sync
                 VanillaOwnerImport.Capture(db, ownerState, ownerJournal, privateWallet: privateOwnerTransfer,
                     pendingAssetCrewId: pendingAssetCrew?.CrewId ?? Guid.Empty,
                     openOwner: privateOwnerTransfer && intendedPrivateRecipient == Guid.Empty, hostResume: sourcePose != null);
+            VittlesNativeSave.Seed(db,source.modData,VittlesNativeSave.Index(source.savedPrefabs?.Where(p=>p!=null)
+                .Select(p=>new KeyValuePair<int,int>(p.instanceId,p.prefabIndex))??Enumerable.Empty<KeyValuePair<int,int>>()));
             return db;
         }
 

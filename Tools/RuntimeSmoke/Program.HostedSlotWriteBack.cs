@@ -163,6 +163,66 @@ internal static partial class Program
             Assert(f.Running && !f.Drained && File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && f.Backups().Length == 0,
                 "a refused export leaves the actual synthetic slot and running world intact");
         }, durable: true);
+        string releasedVittles=Environment.GetEnvironmentVariable("SAILWIND_VITTLES1080_DLL");
+        if(!string.IsNullOrEmpty(releasedVittles))
+            Test("Vittles native recipes: real 1.0.80 native map parser and writer retain the exported entries",()=>
+            {
+                string game=Environment.GetEnvironmentVariable("SAILWIND_GAME_DIR")??@"D:\SteamLibrary\steamapps\common\Sailwind";
+                ResolveEventHandler resolver=(s,e)=>{
+                    string name=new AssemblyName(e.Name).Name+".dll";
+                    foreach(string dir in new[]{Path.Combine(game,@"Sailwind_Data\Managed"),Path.Combine(game,@"BepInEx\core"),Path.GetDirectoryName(releasedVittles)})
+                    {string path=Path.Combine(dir,name);if(File.Exists(path))return Assembly.LoadFrom(path);}
+                    return null;
+                };
+                AppDomain.CurrentDomain.AssemblyResolve+=resolver;
+                try
+                {
+                    var vendor=Assembly.LoadFrom(releasedVittles);
+                    var mind=vendor.GetType("Vittles.MindVittles",true);
+                    var flags=BindingFlags.Static|BindingFlags.NonPublic;
+                    var state=new Dictionary<int,Dictionary<string,float>>();
+                    string projected="701=fish:3.25,rice:2.5";
+                    mind.GetMethod("Read",flags).Invoke(null,new object[]{projected,state});
+                    Assert(state.Count==1&&state[701].Count==2&&state[701]["rice"]==2.5f&&state[701]["fish"]==3.25f,"native loader reads exact map");
+                    Assert((string)mind.GetMethod("Write",flags).Invoke(null,new object[]{state,new HashSet<int>{701}})==projected,"native writer keeps the representation");
+                    var gameAsm=Assembly.LoadFrom(Path.Combine(game,@"Sailwind_Data\Managed\Assembly-CSharp.dll"));
+                    var nativeData=gameAsm.GetType("GameState",true).GetField("modData",BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic);
+                    object previous=nativeData.GetValue(null);
+                    var original=new Dictionary<string,string>{
+                        ["Vittles.flour"]="42=7.5",["Vittles.bake"]="42=0.25:0s,1,3s",
+                        ["Vittles.jars"]="42=1,2,3,4,0.5,6,1,0,2,0.25",["Vittles.hens"]="42=4,2,5,6,7,8",
+                        ["Vittles.casks"]="42=1,9",["Vittles.sealed"]="42=1,0.25,2,3,4,salted fish",
+                        ["Vittles.meat"]="42=4,2.5,3.75",["Vittles.brine"]="42"};
+                    var live=new Dictionary<string,string>(original);
+                    try
+                    {
+                        nativeData.SetValue(null,live);
+                        foreach(var name in new[]{"Dry","Bake","Jars","Hens","SaltMeat"})
+                            vendor.GetType("Vittles."+name,true).GetMethod("AfterLoad",flags).Invoke(null,null);
+                        live.Clear();
+                        foreach(var name in new[]{"Dry","Bake","Jars","Hens","SaltMeat"})
+                            vendor.GetType("Vittles."+name,true).GetMethod("BeforeSave",flags).Invoke(null,new object[]{new HashSet<int>{42}});
+                        Assert(live.Count==original.Count&&original.All(k=>live.ContainsKey(k.Key)&&live[k.Key]==k.Value),
+                            "official native save/load of flour, baking, jars, hens and salted meat changed exported records");
+                    }
+                    finally{nativeData.SetValue(null,previous);}
+                }
+                finally{AppDomain.CurrentDomain.AssemblyResolve-=resolver;}
+            });
+        Case("Vittles native recipes are exported in the real hosted slot and the guest recipe stays in the hosted world", f =>
+        {
+            f.SeedVittlesBinding(701u, recipe:true);
+            f.SeedVittlesBinding(801u, recipe:true);
+            Assert(f.Stop(out string why),"native slot projection failed: "+why);
+            var data=(IDictionary)f.Get(f.ReadSlot(),"modData");
+            Assert((string)data["StirFry.vittles"]=="701=rice:2.5","owner recipe not written to native save or guest row leaked");
+            var world=f.ReadWorld();
+            Assert(f.Item(world,801u)!=null,"guest item disappeared");
+            var store=Activator.CreateInstance(world.GetType().Assembly.GetType("SailwindCoop.WorldServer.ModStateStore",true),new[]{world,null,null,null,null,null,null});
+            uint mod=(uint)f.Static("SailwindCoop.Net.ModIdHasher","ComputeModId",new object[]{"com.pander33.sailwind.vittles.item"});
+            object[] args={801u,mod,(ushort)1,null,0u};
+            Assert((bool)store.GetType().GetMethod("TryGetItem").Invoke(store,args)&&((byte[])args[3]).Length>20,"guest recipe no longer durable");
+        }, durable:true);
         Case("the written save holds the owner's game and nothing of an online guest", f =>
         {
             Assert(f.Stop(out string error), "stop: " + error);
@@ -581,13 +641,23 @@ internal static partial class Program
             Set(_controller, "_running", true);
         }
 
-        internal void SeedVittlesBinding(uint item)
+        internal void SeedVittlesBinding(uint item,bool recipe=false)
         {
             uint mod=(uint)Static("SailwindCoop.Net.ModIdHasher","ComputeModId",new object[] { "com.pander33.sailwind.vittles.item" });
             // Prepare a real persistent ModApi key in the actual running synthetic host.
             object state=Get(_host,"ModApi"); Type scope=Core("ModStateStore").GetMethod("TryWriteState").GetParameters()[1].ParameterType;
             var parameters=Core("ModStateStore").GetMethod("TryWriteState").GetParameters();
-            object[] args={ mod, Enum.Parse(scope,"Item"),(ushort)1,Guid.Empty,item,"",new byte[]{1,2,3},
+            byte[] value={1,2,3};
+            if(recipe)
+            {
+                byte[] model;
+                using(var stream=new MemoryStream())using(var w=new BinaryWriter(stream))
+                {w.Write(1<<3);w.Write((ushort)1);w.Write("rice");w.Write(2.5f);model=stream.ToArray();}
+                var packed=(byte[])Static("SailwindCoop.Net.GalleyScopedItem","Pack",new object[]{Get(Item(Database,item),"PrefabIndex"),0f,0u,model,null});
+                using(var stream=new MemoryStream())using(var w=new BinaryWriter(stream))
+                {w.Write((byte)1);w.Write(10d);w.Write(packed);value=stream.ToArray();}
+            }
+            object[] args={ mod, Enum.Parse(scope,"Item"),(ushort)1,Guid.Empty,item,"",value,
                 Enum.Parse(parameters[7].ParameterType,"Public"),Enum.Parse(parameters[8].ParameterType,"ScopeAuthorityOnly"),true,false,0u };
             Assert((bool)Core("ModStateStore").GetMethod("TryWriteState").Invoke(state,args),"write real recipe binding");
             // No checkpoint or manual sidecar flush. The owner export capture must include the live write.

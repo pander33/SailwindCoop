@@ -41,12 +41,7 @@ namespace SailwindCoop.WorldServer
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             AdminLabFence.RequireOrdinary(source.RequiredDurableFeatures);
-            // Native MindVittles.Save uses a separate modData format. A checkpoint binding is not that format;
-            // neither a native save nor a new hosted genesis may silently retain it without its VIT1 layout.
-            if ((source.RequiredDurableFeatures & DurableWorldFeatures.VittlesScopedItemsV1) != 0 ||
-                (source.Sidecars.ContainsKey(ModStateStore.SidecarKey) && new ModStateStore(source, null, null, null)
-                    .EnumerateKeys(GalleyScopedItem.ModId, ModStateScope.Item).Exists(k => k.Persistent)))
-                throw new InvalidDataException("Native Solo export cannot preserve the current Vittles item details. Your save was not overwritten. Keep the hosted world or use a full WorldPack.");
+            VittlesNativeSave.RequireExportable(source);
             if (!homeFileUnchanged && (source.RequiredDurableFeatures & DurableWorldFeatures.PlayerHomeDeedsV1) != 0)
                 throw new InvalidDataException("Player Home deeds cannot be written into this solo slot. Your save was not overwritten. Keep the co-op world or transfer it as a full World Pack.");
             if ((source.RequiredDurableFeatures & RentalWal.Feature) != 0)

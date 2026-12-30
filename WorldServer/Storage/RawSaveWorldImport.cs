@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 
 namespace SailwindCoop.WorldServer
 {
@@ -31,6 +32,7 @@ namespace SailwindCoop.WorldServer
             FleetWarning = parsed.FleetWarning;
             db.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);
             db.WorldEpoch = 1UL;
+            VittlesNativeSave.Seed(db,parsed.ModData,VittlesNativeSave.Index(parsed.Prefabs.Where(p=>p!=null).Select(p=>new System.Collections.Generic.KeyValuePair<int,int>(p.InstanceId,p.PrefabIndex))));
             // Newcomers start at the regional dock, not where the source player stood.
             var starter = WorldDatabase.CreateStarterWorld(worldId, db.StartRegion);
             db.DefaultSpawnPos = starter.DefaultSpawnPos;

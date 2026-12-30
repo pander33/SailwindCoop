@@ -1558,6 +1558,14 @@ namespace SailwindCoop.Sync
             LiveSceneSaveMerger.ApplyOverlay(container, liveOverlay, diskFallback);
             ClimateSaveBaseline.WriteNativeForExport(container.modData, climate, managedSave, importedModData);
             ApplyManagedHammockSave(container, managedSave, originalPrefabs, diskFallback?.savedPrefabs);
+            if (managedSave != null)
+            {
+                var physicalVittles=VittlesNativeSave.Project(managedSave,container.modData,IndexSavedPrefabs(container.savedPrefabs));
+                foreach(var row in container.savedPrefabs)
+                    if(row!=null&&row.instanceId>0&&physicalVittles.Contains((uint)row.instanceId))
+                        VittlesNativeSave.VerifyProjectedComponent(managedSave,(uint)row.instanceId,row.prefabIndex,row.itemHealth,row.itemAmount,
+                            new[]{row.extraValue0,row.extraValue1,row.extraValue2,row.extraValue3,row.extraValue4});
+            }
             ApplyVanillaMarketExport(container, market);
             // The server crew journal represents this player. A current in-game
             // capture takes precedence; an old empty checkpoint does not erase

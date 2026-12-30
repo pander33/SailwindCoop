@@ -63,8 +63,8 @@ namespace SailwindCoop.WorldServer
         internal static void SeedNativeHostedSlots(WorldDatabase db, bool exactNativeSave)
         {
             if (!exactNativeSave || db == null || db.WorldEpoch != 1 || db.LastOperationId != 0 ||
-                (db.RequiredDurableFeatures != DedicatedWorldProfile.RequiredFeatures &&
-                    db.RequiredDurableFeatures != (DedicatedWorldProfile.RequiredFeatures | PlayerHomeDeeds.Features)) || db.Sidecars.Keys.Any(IsReserved)) return;
+                (!VittlesNativeSave.ValidSoloFeatures(db, DedicatedWorldProfile.RequiredFeatures) &&
+                    !VittlesNativeSave.ValidSoloFeatures(db, DedicatedWorldProfile.RequiredFeatures | PlayerHomeDeeds.Features)) || db.Sidecars.Keys.Any(IsReserved)) return;
             var rows = db.Items.Values.Where(r => TryNativeGrant(r, out _)).ToArray();
             if (rows.Length == 0) return;
             if (!CheckpointWriter.HasSidecarRoom(db, rows.Length))

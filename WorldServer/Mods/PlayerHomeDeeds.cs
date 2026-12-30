@@ -43,7 +43,7 @@ namespace SailwindCoop.WorldServer
         internal static void SeedVerifiedSolo(WorldDatabase db, Guid buyer, IEnumerable<string> ids)
         {
             if (db == null || buyer == Guid.Empty || db.LastOperationId != 0 || db.WorldEpoch != 1 ||
-                db.RequiredDurableFeatures != DedicatedWorldProfile.RequiredFeatures)
+                !VittlesNativeSave.ValidSoloFeatures(db,DedicatedWorldProfile.RequiredFeatures))
                 throw new InvalidDataException("A fresh, owner-bound Solo import is required for Player Home deeds.");
             var rows = new ModStateStore(db);
             if (rows.EnumerateKeys(PlayerHomeDeed.Mod).Count != 0 || !ReadLegacy(db,out var legacy) || legacy.Count != 0)
@@ -102,7 +102,7 @@ namespace SailwindCoop.WorldServer
             var actual = db.RequiredDurableFeatures;
             var home = (actual & DurableWorldFeatures.PlayerHomeDeedsV1) != 0 ? Features : DurableWorldFeatures.None;
             var lure = actual & DurableWorldFeatures.SwapLureV1;
-            return actual == (baseline | home | lure) &&
+            return VittlesNativeSave.ValidSoloFeatures(db, baseline | home | lure) &&
                 SwapLureWal.IsPrivateSoloGenesis(db, baseline | lure) && ValidSoloHomeFeatures(db, owner, baseline | home);
         }
 

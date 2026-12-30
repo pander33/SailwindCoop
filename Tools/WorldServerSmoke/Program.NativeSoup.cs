@@ -7,6 +7,80 @@ using SailwindCoop.WorldServer;
 
 internal static partial class Program
 {
+    private static void TestNativeVittlesDirectFields()
+    {
+        var db=WorldDatabase.CreateDefault(Guid.NewGuid().ToString("N"));
+        db.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);
+        db.Items[42]=new ItemRecord{ItemId=42,PrefabIndex=32708,Health=1,Amount=18,ExtraValues=new[]{1f,2f,3f,.25f,.75f}};
+        db.Items[43]=new ItemRecord{ItemId=43,PrefabIndex=100,Health=1,Amount=16,ExtraValues=new[]{4f,5f,6f,.5f,.125f}};
+        db.Items[44]=new ItemRecord{ItemId=44,PrefabIndex=32709,Health=0,Amount=0,ExtraValues=new float[5]};
+        var native=new System.Collections.Generic.Dictionary<string,string>{{"StirFry.vittles","42=fish:2"},{"Vittles.heated",""}};
+        var ids=VittlesNativeSave.Index(db.Items.Values.Select(i=>new System.Collections.Generic.KeyValuePair<int,int>((int)i.ItemId,i.PrefabIndex)));
+        VittlesNativeSave.Seed(db,native,ids);
+        var scoped=new ModStateStore(db);
+        foreach(var id in ids.Keys)
+        {
+            Assert(scoped.TryGetItem(id,GalleyScopedItem.ModId,GalleyScopedItem.Key,out byte[] value,out _),"direct component in real binding");
+            byte[] body=GalleyScopedItem.Unpack(value.Skip(9).ToArray(),db.Items[id].PrefabIndex,out _,out _);
+            Assert((BitConverter.ToInt32(body,0)&(1<<(id==43?2:1)))!=0,"component bit");
+        }
+        var final=VittlesNativeSave.Project(db,native,ids);
+        Assert(final.SetEquals(ids.Keys),"all direct native fields have proof");
+        foreach(var row in db.Items.Values)VittlesNativeSave.VerifyProjectedComponent(db,row.ItemId,row.PrefabIndex,row.Health,row.Amount,row.ExtraValues);
+        bool failed=false;try{VittlesNativeSave.VerifyProjectedComponent(db,42,32708,1,18,new[]{1f,2f,3f,.25f,.74f});}catch(InvalidDataException){failed=true;}
+        Assert(failed,"a late native overlay cannot erase a retained drink");
+        db.Items[42].Amount=17;failed=false;try{VittlesNativeSave.RequireExportable(db);}catch(InvalidDataException){failed=true;}
+        Assert(failed,"dynamic packed slice map must not be guessed from the prefab id");
+    }
+
+    private static void TestNativeVittlesProjection()
+    {
+        var type=typeof(WorldDatabase).Assembly.GetType("SailwindCoop.WorldServer.VittlesNativeSave");
+        Assert(type!=null,"native Vittles recipe import/export still has no qualified codec");
+        var db=WorldDatabase.CreateDefault(Guid.NewGuid().ToString("N"));
+        db.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);
+        db.Items[42]=new ItemRecord{ItemId=42,PrefabIndex=156,Health=4,Amount=2};
+        db.Items[43]=new ItemRecord{ItemId=43,PrefabIndex=156,Health=2,Amount=3};
+        var native=new System.Collections.Generic.Dictionary<string,string>{
+            ["StirFry.vittles"]="42=rice:2.5,fish:3.25;43=fruit:1",["Vittles.drinks"]="42=water:0.625",
+            ["Vittles.heated"]="42",["Vittles.thin"]="43",["Vittles.pies"]="43:1.75",["Vittles.cure"]="42:0.125:2.5",["Vittles.flour"]="43=7.5",
+            ["Vittles.bake"]="42=0.25:0s,1,3s",["Vittles.jars"]="42=1,2,3,4,0.5,6,1,0,2,0.25",
+            ["Vittles.hens"]="43=4,2,5,6,7,8",["Vittles.casks"]="42=1,9",["Vittles.sealed"]="42=1,0.25,2,3,4,salted fish",
+            ["Vittles.meat"]="42=4,2.5,3.75",["Vittles.brine"]="42",["OtherMod.keep"]="original"};
+        var access=System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic;
+        void Call(string method,params object[] args)
+        {
+            try{type.GetMethod(method,access).Invoke(null,args);}
+            catch(System.Reflection.TargetInvocationException ex){throw ex.InnerException;}
+        }
+        var sourceIds=new System.Collections.Generic.Dictionary<uint,int>{{42,156},{43,156}};
+        Call("Seed",db,native,sourceIds);
+        Assert((db.RequiredDurableFeatures&DurableWorldFeatures.VittlesScopedItemsV1)!=0,"seed promotes durable layout");
+        var store=new ModStateStore(db);
+        Assert(store.TryGetItem(42,GalleyScopedItem.ModId,GalleyScopedItem.Key,out var value,out uint rev)&&value.Length>13&&rev>0,"actual scoped row seeded");
+        var nativeIds=new System.Collections.Generic.Dictionary<uint,int>{{42,156}};
+        var projected=db.CloneSnapshot(); projected.Items.Remove(43);
+        var result=new System.Collections.Generic.Dictionary<string,string>(native);
+        Call("Project",projected,result,nativeIds);
+        Assert(result["StirFry.vittles"]=="42=fish:3.25,rice:2.5"&&result["Vittles.drinks"]=="42=water:0.625"&&
+            result["Vittles.heated"]=="42"&&result["Vittles.cure"]=="42:0.125:2.5"&&result["Vittles.pies"]==""&&
+            result["Vittles.thin"]==""&&result["Vittles.hens"]==""&&
+            new[]{"Vittles.bake","Vittles.jars","Vittles.casks","Vittles.sealed","Vittles.meat","Vittles.brine"}.All(k=>result[k]==native[k])&&result["OtherMod.keep"]=="original","owner-native projection leaked guest data or lost recipe");
+        var cold=WorldDatabase.CreateDefault(Guid.NewGuid().ToString("N"));cold.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);
+        cold.Items[42]=db.Items[42];Call("Seed",cold,result,nativeIds);var next=new ModStateStore(cold);
+        Assert(next.TryGetItem(42,GalleyScopedItem.ModId,GalleyScopedItem.Key,out var second,out _)&&second.SequenceEqual(value),"native roundtrip changed canonical bytes");
+        bool Reject(Action action){try{action();return false;}catch(InvalidDataException){return true;}}
+        Assert(Reject(()=>Call("Project",projected,new System.Collections.Generic.Dictionary<string,string>(native),new System.Collections.Generic.Dictionary<uint,int>{{42,155}})),"wrong prefab/ID native row refused");
+        var invalid=new System.Collections.Generic.Dictionary<string,string>(native){{"Vittles.unknown","42=unqualified"}};
+        Assert(Reject(()=>Call("Seed",cold,invalid,nativeIds)),"unknown native records cannot overwrite partial state");
+        Assert(Reject(()=>Call("Project",projected,invalid,nativeIds))&&invalid["Vittles.unknown"]=="42=unqualified",
+            "late native overlay cannot erase an unsupported record");
+        var extraNative=new System.Collections.Generic.Dictionary<string,string>(native){{"Vittles.baked","44"}};
+        var allocated=new System.Collections.Generic.Dictionary<uint,int>(nativeIds){{44,156}};
+        Assert(Reject(()=>Call("Project",projected,extraNative,allocated))&&extraNative["Vittles.baked"]=="44",
+            "retained but unbound native item must not lose state");
+    }
+
     private static void TestGalleyItemCodec()
     {
 
