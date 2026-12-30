@@ -10,6 +10,7 @@ internal static partial class Program
         Test("Storage: signed portable JSON control and pre-checkpoint Rad bit 31 refusal", () => TestLegacyRadPortableBoundary(root));
         Test("HostThisGame: combined Player Home and Better Fishing native genesis keeps both proof domains", () => TestCombinedLegacyItemGenesis(root));
         Test("RadRefinements 1.10.0 native knife: exact authoritative cut and cold replay", () => TestRadKnifeCut(root));
+        Test("native hatchet receipt preserves personal and crew ownership", () => TestNativeChopOwnershipReceipt(root));
         RunVirtualCrew043Tests(root);
         Test("Nearby shore cargo recovery is limited to live current support", TestNearbyShoreHydration);
 

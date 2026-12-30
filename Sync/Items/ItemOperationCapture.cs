@@ -152,11 +152,36 @@ namespace SailwindCoop.Sync
                 prefix: Callback(nameof(PreDrain), Priority.First), finalizer: Callback(nameof(PostDrain), Priority.Last)));
             Install(harmony, hooks, typeof(CookableFood), "InsertIntoCookTrigger", new[] { typeof(StoveCookTrigger) });
             Install(harmony, hooks, typeof(StoveFuelTrigger), "InsertFuel", new[] { typeof(ShipItem) });
-            hooks.Install(typeof(ShipItem), "DestroyItem", Type.EmptyTypes, m => harmony.Patch(m, prefix: Callback(nameof(PreDestroy), Priority.First)));
+            _nativeChopRemovalInstalled = false;
+            _nativeChopRemovalInstalled = hooks.Install(typeof(ShipItem), "DestroyItem", Type.EmptyTypes, m => harmony.Patch(m,
+                prefix: Callback(nameof(PreDestroy), Priority.First), transpiler: Callback(nameof(CaptureNativeChopRemoval), Priority.First)));
             hooks.Install(typeof(Rainbow), "ForceShowRainbow", Type.EmptyTypes, m => harmony.Patch(m, postfix: Callback(nameof(PostRainbow), Priority.Last)));
             PatchHealth.Report("Item results", hooks);
             Plugin.Logger.LogInfo("[ItemOperationPatches] " + hooks.Detail);
         }
+        // Only a receiver replay arms this scope. Enter the original DestroyItem body after other
+        // prefixes (a refusal must stay a refusal), and queue the irreversible Unity removal before
+        // native cleanup can detach/unregister half a source and throw. Ordinary destruction keeps
+        // the original order and target. A later throwing postfix cannot undo a queued destruction.
+        private static bool _nativeChopRemovalInstalled, _nativeChopRemovalMatched;
+        internal static bool NativeChopRemovalBound => _nativeChopRemovalInstalled && _nativeChopRemovalMatched;
+        private static IEnumerable<CodeInstruction> CaptureNativeChopRemoval(IEnumerable<CodeInstruction> instructions)
+        {
+            var code = new List<CodeInstruction>(instructions);
+            bool QueueDestroy(CodeInstruction i) => i.opcode == OpCodes.Call && i.operand is MethodInfo m &&
+                m.DeclaringType == typeof(UnityEngine.Object) && m.Name == "Destroy" && m.GetParameters().Length == 1;
+            int last = code.FindIndex(QueueDestroy);
+            _nativeChopRemovalMatched = last > 0 && last == code.FindLastIndex(QueueDestroy) &&
+                code.Exists(i => i.operand is MethodInfo m && m.DeclaringType == typeof(SaveablePrefab) && m.Name == "Unregister");
+            if (_nativeChopRemovalMatched)
+            {
+                code[last].operand = AccessTools.DeclaredMethod(typeof(ItemSync), nameof(ItemSync.FinishNativeChopRemoval));
+                code.InsertRange(0, new[] { new CodeInstruction(OpCodes.Ldarg_0),
+                    new CodeInstruction(OpCodes.Call, AccessTools.DeclaredMethod(typeof(ItemSync), nameof(ItemSync.BeginNativeChopRemoval))) });
+            }
+            return code;
+        }
+
         internal static bool NativeChopTracking { get; private set; }
         private static IEnumerable<CodeInstruction> CaptureNativeChopCreations(IEnumerable<CodeInstruction> instructions)
         {

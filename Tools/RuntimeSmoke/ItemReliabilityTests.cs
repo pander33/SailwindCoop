@@ -375,6 +375,7 @@ internal static class ItemReliabilityTests
         test("production hatchet waits for authoritative consumption and rejects duplicate conversion sources", VerifyHatchetPath);
         Program.RunRadRefinementsTests();
         test("native hatchet publishes no firewood if a hook fails before source consumption", VerifyInterruptedHatchet);
+        NativeHatchetReceiverTests.Run(test);
         test("crate mutations wait for item and crate bodies on both network paths", VerifyCrateReadiness);
         test("compiled cargo hooks use the actual native debit and a separate rejection notice", VerifyPaidCartHooks);
         test("superseded crate request can acknowledge a newer host state to its original guest", VerifyCancelledCrateRequest);

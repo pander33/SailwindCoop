@@ -381,7 +381,8 @@ namespace SailwindCoop.Sync
             ulong key = ((ulong)msg.Actor << 32) | msg.OperationId;
             if (_operationResults.TryGet(msg.Actor, msg.OperationId, out var retained))
             {
-                if (peer != null && retained != null) peer.Send(retained, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                if (retained != null && SessionGateway.IsDedicatedPlaying && IsNativeChop(msg)) ReplayNativeChopReceipt(retained);
+                else if (peer != null && retained != null) peer.Send(retained, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 return;
             }
             _waitingOperations.TryGetValue(key, out var waiting);
@@ -467,7 +468,8 @@ namespace SailwindCoop.Sync
             }
             if ((msg.WorldEffects & 1) != 0 && Rainbow.instance == null)
             { WaitForOperation(msg, peer, key); return; }
-            if (!PrepareCreatedCrateItems(msg, peer, key, ref waiting)) return;
+            bool nativeChop = IsNativeChop(msg);
+            if (!nativeChop && !PrepareCreatedCrateItems(msg, peer, key, ref waiting)) return;
             var result = new ItemOperationResultMsg
             {
                 Actor = msg.Actor,
@@ -483,12 +485,14 @@ namespace SailwindCoop.Sync
             {
                 using (InteractionContext.Begin(InteractionSource.RemoteApply))
                 {
+                    if (nativeChop && !CommitNativeChop(msg, created, consumed))
+                        result.Status = ItemOperationBody.MissingTarget;
                     if (sealingCrate && !CommitSealedCrate(msg, changed, created, consumed))
                         result.Status = ItemOperationBody.MissingTarget;
                     if (refueling) CommitLegacyLampFuel(lampEntry, fuelEntry, msg, changed, consumed);
                     foreach (var change in msg.Changes)
                     {
-                        if (sealingCrate || refueling) break;
+                        if (nativeChop || sealingCrate || refueling) break;
                         var state = change.Values;
                         var e = HostLookup(state.InstanceId, state.PrefabIndex);
                         if (e?.Item == null) { result.Status = ItemOperationBody.MissingTarget; continue; }
@@ -501,7 +505,7 @@ namespace SailwindCoop.Sync
                             RecordOperationChanged(e, msg.Actor, msg.OperationId, changed);
                         }
                     }
-                    for (int i = 0; !sealingCrate && i < msg.Created.Length; i++)
+                    for (int i = 0; !nativeChop && !sealingCrate && i < msg.Created.Length; i++)
                     {
                         var creation = msg.Created[i];
                         var item = waiting?.StagedCrateItems?[i];
@@ -533,7 +537,7 @@ namespace SailwindCoop.Sync
                     }
                     foreach (int id in msg.Consumed)
                     {
-                        if (sealingCrate || refueling) break;
+                        if (nativeChop || sealingCrate || refueling) break;
                         if (_byInstanceId.TryGetValue(id, out var e) && e.Item != null)
                         { e.Item.DestroyItem(); _destroyingItems.Add(e.Item); }
                         _tombstones.Add(id); consumed.Add(id);
