@@ -515,6 +515,56 @@ internal static class ModSharingTests
                 "reset cannot emit or retain paint");
         });
 
+        test("The last queued message is on the wire before the client socket closes", () => {
+            string game = System.Reflection.Assembly.GetExecutingAssembly()
+                .GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
+                .Cast<System.Reflection.AssemblyMetadataAttribute>().Single(a => a.Key == "GameDir").Value;
+            ResolveEventHandler resolver = (sender, request) => {
+                string file = Path.Combine(game, "Sailwind_Data", "Managed", new System.Reflection.AssemblyName(request.Name).Name + ".dll");
+                return File.Exists(file) ? System.Reflection.Assembly.LoadFrom(file) : null;
+            };
+            System.Reflection.MethodInfo wait;
+            AppDomain.CurrentDomain.AssemblyResolve += resolver;
+            try
+            {
+                wait = System.Reflection.Assembly.LoadFrom(ItemReliabilityTests.PluginPath())
+                    .GetType("SailwindCoop.Runtime.DedicatedClientSession", true).GetMethods(
+                        System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)
+                    .Single(m => m.Name == "WaitForQueuedSends");
+            }
+            finally { AppDomain.CurrentDomain.AssemblyResolve -= resolver; }
+            for (int round = 0; round < 5; round++)
+            {
+                int received = 0;
+                var hostEvents = new LiteNetLib.EventBasedNetListener();
+                hostEvents.ConnectionRequestEvent += request => request.Accept();
+                hostEvents.NetworkReceiveEvent += (from, reader, channel, method) => received += reader.GetByte();
+                var host = new LiteNetLib.NetManager(hostEvents) { IPv6Enabled = false };
+                var client = new LiteNetLib.NetManager(new LiteNetLib.EventBasedNetListener()) { IPv6Enabled = false };
+                try
+                {
+                    Assert(host.Start(System.Net.IPAddress.Loopback, System.Net.IPAddress.IPv6Loopback, 0) && client.Start(), "sockets");
+                    var peer = client.Connect("127.0.0.1", host.LocalPort, "");
+                    bool Until(Func<bool> done)
+                    {
+                        for (int i = 0; i < 300 && !done(); i++)
+                        {
+                            host.PollEvents();
+                            client.PollEvents();
+                            System.Threading.Thread.Sleep(5);
+                        }
+                        return done();
+                    }
+                    Assert(Until(() => peer.ConnectionState == LiteNetLib.ConnectionState.Connected && host.ConnectedPeersCount == 1), "connected");
+                    peer.Send(new byte[] { 7 }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    wait.Invoke(null, new object[] { client, peer });
+                    client.Stop();
+                    Assert(Until(() => received != 0) && received == 7, "round " + round + ": message lost by Stop");
+                }
+                finally { client.Stop(); host.Stop(); }
+            }
+        });
+
         test("Scene reload restores only surviving empty third-party prefab slots", () => {
             var dll = System.Reflection.Assembly.LoadFrom(ItemReliabilityTests.PluginPath());
             var type = dll.GetType("SailwindCoop.Sync.PrefabsDirectoryPatches", true);

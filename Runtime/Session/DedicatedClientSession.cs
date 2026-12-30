@@ -505,6 +505,23 @@ namespace SailwindCoop.Runtime
                 _net.PollEvents();
         }
 
+        // Bounded main-thread wait for the last messages of a session that is about to stop.
+        internal void WaitForQueuedSends()
+        {
+            if (!_stopping && _net != null && IsConnected) WaitForQueuedSends(_net, _serverPeer);
+        }
+
+        internal static void WaitForQueuedSends(NetManager net, NetPeer peer)
+        {
+            // A message leaves the queue before its datagram is written, so always allow a second pass.
+            for (int pass = 0; pass < 6; pass++)
+            {
+                net.TriggerUpdate();
+                System.Threading.Thread.Sleep(10);
+                if (pass > 0 && peer.GetPacketsCountInReliableQueue(PeerExt.InteractiveChannel, true) == 0) return;
+            }
+        }
+
         internal void FlushToServerNow(out BubbleCheckpointMsg checkpoint, out PlayerCharacterStateMsg charState, bool forceCharacter = true)
         {
             checkpoint = null;

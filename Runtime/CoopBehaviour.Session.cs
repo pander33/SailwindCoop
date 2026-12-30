@@ -2088,9 +2088,27 @@ namespace SailwindCoop.Runtime
             SessionClock.Reset();
         }
 
+        // Paint waits 250 ms for the last slider step, and Stop closes the socket before LiteNetLib's
+        // thread takes a message queued in the same frame. Call this before the session or its owner
+        // link is released.
+        private void DeliverPendingPaint()
+        {
+            try
+            {
+                if (!BoatColorsCompat.FlushPendingOutgoing()) return;
+                Dedicated?.WaitForQueuedSends();
+                // The in-process server reads its socket only when polled, and its final save does not poll.
+                var link = _ownerJoin;
+                if (link == null) EmbeddedHost?.TickRealtime();
+                else if (link.GuestAdmissionReadyToPoll) link.Poll(EmbeddedHost);
+            }
+            catch (System.Exception e) { Plugin.Logger?.LogWarning("[Coop] Final paint update: " + e.Message); }
+        }
+
         private void TeardownSession(string reason, bool preserveDedicatedFailure = false,
             EmbeddedHostController.OwnerLink ownerLink = null, bool preserveLocalHost = false)
         {
+            DeliverPendingPaint();
             _adminFreeBody?.Teardown();
             _adminBody?.Teardown();
             _adminObservation?.Stop(releaseInput:false,notify:false);
@@ -2105,7 +2123,6 @@ namespace SailwindCoop.Runtime
             if (_clientCoopWorldLoaded && _inHostWorldCopy)
                 MarkHostWorldDisconnected();
             _clientCoopWorldLoaded = false;
-            BoatColorsCompat.FlushPendingOutgoing(); // Reset() below runs after the link is closed
             NotifyWorldChanging();
             bool destroying = string.Equals(reason, "destroy", System.StringComparison.Ordinal);
             bool preserveDedicatedLoadedWorld = !destroying && !_leavingWorld && GameState.playing && !GameState.currentlyLoading &&
