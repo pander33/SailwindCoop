@@ -535,6 +535,7 @@ namespace SailwindCoop.WorldServer
         public int CheckpointIntervalSeconds = 60;
         /// <summary>Maximum checkpoint generations retained during automatic pruning (0 = keep all; positive values clamped to >= 3).</summary>
         public int CheckpointKeepGenerations = 10;
+        public int CheckpointRetainTenMinSlots = 6;
         // Legacy layout hints for fixture/embedded initialization. Standalone uses its new-world policy and the saved layout.
         public bool? DurableCommandWorld;
         public bool? DurableRescueV1;
@@ -853,6 +854,8 @@ namespace SailwindCoop.WorldServer
             if (AllowOldCharacters != defaults.AllowOldCharacters) dict["AllowOldCharacters"] = AllowOldCharacters;
             if (StoreIdleStarterBoatAfterDays != defaults.StoreIdleStarterBoatAfterDays) dict["StoreIdleStarterBoatAfterDays"] = StoreIdleStarterBoatAfterDays;
             if (CheckpointIntervalSeconds != defaults.CheckpointIntervalSeconds) dict["CheckpointIntervalSeconds"] = CheckpointIntervalSeconds;
+            if (CheckpointRetainTenMinSlots != defaults.CheckpointRetainTenMinSlots)
+                dict["CheckpointRetainTenMinSlots"] = Math.Max(0, Math.Min(12, CheckpointRetainTenMinSlots));
             if (CheckpointKeepGenerations != defaults.CheckpointKeepGenerations) dict["CheckpointKeepGenerations"] = CheckpointKeepGenerations;
             if (DurableCommandWorld.HasValue) dict["DurableCommandWorld"] = DurableCommandWorld.Value;
             if (DurableRescueV1.HasValue) dict["DurableRescueV1"] = DurableRescueV1.Value;
@@ -923,6 +926,8 @@ namespace SailwindCoop.WorldServer
             cfg.PublicEndpoint = SimpleJson.GetString(map, "PublicEndpoint", cfg.PublicEndpoint);
             cfg.MaxClients = Math.Max(1, Math.Min(250, SimpleJson.GetInt(map, "MaxClients", cfg.MaxClients)));
             cfg.CheckpointIntervalSeconds = Math.Max(5, SimpleJson.GetInt(map, "CheckpointIntervalSeconds", cfg.CheckpointIntervalSeconds));
+            cfg.CheckpointRetainTenMinSlots = Math.Max(0, Math.Min(12,
+                SimpleJson.GetInt(map, "CheckpointRetainTenMinSlots", cfg.CheckpointRetainTenMinSlots)));
             int keepGens = SimpleJson.GetInt(map, "CheckpointKeepGenerations", cfg.CheckpointKeepGenerations);
             cfg.CheckpointKeepGenerations = keepGens <= 0 ? 0 : Math.Max(3, keepGens);
             if (map.TryGetValue("DurableCommandWorld", out object durableMode))

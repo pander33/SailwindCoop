@@ -83,7 +83,7 @@ namespace SailwindCoop.WorldServer
                 uptimeSeconds,
                 serverVersion,
                 pinnedMods,
-                BuildLoadedServerPluginsStatus());
+                BuildLoadedServerPluginsStatus(), Incidents.Recent());
             payload["sleepWarpMode"] = _clockWarpMode.ToString();
             payload["sleepWarpRate"] = _clockWarpMultiplier;
             payload["sleepSleepingCount"] = _clockSleepingCount;

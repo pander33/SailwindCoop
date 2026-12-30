@@ -1011,6 +1011,8 @@ internal static partial class Program
             Test("Admin deck teleport native fitting baseline across staging and return", () => TestAdminDeckTeleportLampScope(tempRoot));
             Test("Admin rescue vessel poses, ports and WAL", () => TestRescueBoats(tempRoot));
             Test("Admin rescue item layouts, nearby filters and deck evacuation", () => TestRescueItems(tempRoot));
+            Test("Admin rescue alert hysteresis and Climate diagnostics", () => TestRescueAlerts(tempRoot));
+            Test("Admin rescue thinned generation history and legacy timestamp", () => TestRescueHistory(tempRoot));
             Test("World admin stages 3-5: A1-A6, item inspector/move/delete, clone purge, sweep, batch, houses, players, dice", () => TestWorldAdminStages3to5(tempRoot));
             Test("Panel Workbench reset-player deletes trashed Kakham, cargo and personal clone across restart", () => TestPanelResetPlayer(tempRoot));
             Test("Panel Workbench typed local RPC, previews, receipts, restart and offline refusal", () => TestPanelWorkbench(tempRoot));

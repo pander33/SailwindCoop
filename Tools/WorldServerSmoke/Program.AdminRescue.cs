@@ -194,4 +194,93 @@ internal static partial class Program
         Assert(replay.ReplayedWalRecords > 0 && p.SupportVesselId == v.VesselId && p.SupportBoatIndex == v.BoatIndex &&
             p.SupportKind == SupportAnchorKind.Vessel && p.SupportPos == player.SupportPos, "deck evacuation replay");
     }
+
+    private static void TestRescueAlerts(string root)
+    {
+        var logs = new List<string>();
+        var monitor = new VesselIncidentMonitor(logs.Add);
+        var v = new VesselRecord { BoatIndex = 40, VesselId = Guid.NewGuid(), PrefabIndex = 40,
+            RealPos = new Vector3(7079, -5, 38113), Rot = new Quaternion(0,0,1,0), WaterLevel = .95f };
+        monitor.Observe(v, 0);
+        monitor.Observe(v, 1999);
+        Assert(logs.Count == 3, "tilt must persist");
+        monitor.Observe(v, 2000, true);
+        Assert(logs.Count == 5 && new[] { "Flooding50", "FloodingCritical", "Submerged", "Capsized", "ParkedFlooded" }
+            .All(name => logs.Count(s => s.Contains("event=" + name)) == 1), "one alert per threshold");
+        v.RealPos.y = -2; v.WaterLevel = .2f;
+        monitor.Observe(v, 2500);
+        v.RealPos.y = -5; v.WaterLevel = 1;
+        monitor.Observe(v, 2600);
+        monitor.Observe(v, 4700);
+        Assert(logs.Count == 5, "hysteresis suppresses chatter");
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; i++) monitor.Observe(v, 5000 + i);
+        Assert(GC.GetAllocatedBytesForCurrentThread() == before, "no steady state allocation");
+        for (int i = 0; i < 20; i++)
+        {
+            v.RealPos.y = 0; v.WaterLevel = 0; v.Rot = Quaternion.identity;
+            monitor.Observe(v, 7000 + i * 3000);
+            v.RealPos.y = -5; v.WaterLevel = 1; v.Rot = new Quaternion(0,0,1,0);
+            monitor.Observe(v, 7100 + i * 3000);
+            monitor.Observe(v, 9100 + i * 3000);
+        }
+        Assert(logs.Count == 85 && monitor.Recent().Count == 50 && monitor.Recent(41).Count == 0, "bounded alert ring");
+
+        using var host = new WorldServerHost(Path.Combine(root, "rescue-alerts"), new NullTransport(), new ServerConfig { Port = 0 });
+        var db = host.Database;
+        db.Vessels[v.VesselId] = v;
+        db.VesselByBoatIndex[40] = v.VesselId;
+        host.Incidents.Observe(v, 0);
+        var climate = new ClimateStateMsg { Day = db.GameDay, Cells = new[]
+        {
+            new ClimateCellState { Origin = new Vector2(39.23f, .79f), Velocity = new Vector2(1,0),
+                SpawnDay = db.GameDay - 1, LifespanDays = 2, Intensity = -2, Radius = .1f, MoistureDelta = 3 },
+            new ClimateCellState { SpawnDay = db.GameDay - 4, LifespanDays = 2, Intensity = -9, Radius = 50 }
+        } };
+        var writer = new LiteNetLib.Utils.NetDataWriter();
+        climate.Serialize(writer);
+        using var bytes = new MemoryStream();
+        using var bw = new BinaryWriter(bytes);
+        bw.Write(0x534D4331); bw.Write(writer.Length); bw.Write(writer.CopyData());
+        db.Sidecars["compat:climate"] = bytes.ToArray();
+        var detail = (Row)host.RunPanelRpc(new Row { ["entity"] = "vessel", ["mode"] = "detail",
+            ["id"] = v.VesselId.ToString("N") })["vessel"];
+        var storm = (Row)detail["climateStorm"];
+        Assert((double)storm["nearestDistanceDeg"] < .01 && (float)storm["minIntensity"] == -2 &&
+            (double)detail["tiltDeg"] > 179 && ((List<object>)detail["recentAlerts"]).Count == 3, "active storm, tilt and alerts");
+        var status = host.BuildPanelStatusObject("running", 7777, 0, "test");
+        Assert((string)status["worldEpoch"] == db.WorldEpoch.ToString() &&
+            ((List<object>)status["recentVesselAlerts"]).Count == 3, "status alerts and stable epoch");
+    }
+
+    private static void TestRescueHistory(string root)
+    {
+        Assert(!new ServerConfig().ToJson().Contains("CheckpointRetainTenMinSlots") &&
+            ServerConfig.FromJson("{\"CheckpointRetainTenMinSlots\":18}").CheckpointRetainTenMinSlots == 12 &&
+            ServerConfig.FromJson("{\"CheckpointRetainTenMinSlots\":-2}").CheckpointRetainTenMinSlots == 0, "history config");
+        string dir = Path.Combine(root, "rescue-retention");
+        using var cp = new CheckpointWriter(dir);
+        cp.AcquireWorldLock();
+        var world = WorldDatabase.CreateStarterWorld("rescue-retention");
+        for (int i = 1; i <= 70; i++)
+        {
+            world.LastOperationId = (ulong)i;
+            var manifest = cp.WriteCheckpoint(world, new List<OperationReceiptRecord>());
+            Assert(manifest.CreatedUtcMs > 0, "new generation timestamp");
+            string file = Path.Combine(dir, "generations", i.ToString("D6"), "manifest.json");
+            long stamp = 1_800_000_000_000L + (i - 1) * 60_000L;
+            manifest.CreatedUtcMs = i == 20 ? 0 : stamp;
+            File.WriteAllText(file, manifest.ToJson());
+            if (i == 20)
+            {
+                Assert(!manifest.ToJson().Contains("CreatedUtcMs"), "legacy manifest shape");
+                File.SetLastWriteTimeUtc(file, DateTimeOffset.FromUnixTimeMilliseconds(stamp).UtcDateTime);
+            }
+        }
+        int pruned = cp.PruneOldGenerations(10, out var min, 6);
+        var ids = Directory.GetDirectories(Path.Combine(dir, "generations")).Select(p => int.Parse(Path.GetFileName(p))).OrderBy(x => x);
+        Assert(pruned == 54 && min == 10 && ids.SequenceEqual(new[] { 10,20,30,40,50,60 }.Concat(Enumerable.Range(61,10))),
+            "last ten plus six completed buckets including legacy mtime, pruned=" + pruned + ", min=" + min);
+        Assert(cp.PruneOldGenerations(10, out _) == 6, "two-argument retention disables thinning");
+    }
 }

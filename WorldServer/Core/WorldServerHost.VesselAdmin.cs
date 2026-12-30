@@ -303,6 +303,51 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
+        private static Row ClimateStorm(WorldDatabase db, Vector3 pos)
+        {
+            if (!IsFinite(pos) || !db.Sidecars.ContainsKey(ServerModCompatCoordinator.SidecarClimate)) return null;
+            ClimateStateMsg state;
+            try { state = ClimateSaveBaseline.ForExport(db); }
+            catch (Exception e) when (e is IOException || e is InvalidDataException || e is ArgumentException ||
+                                      e is IndexOutOfRangeException) { return null; }
+            if (state == null) return null;
+            double lat = 36 + pos.z / 9000.0, lon = pos.x / 9000.0;
+            double nearest = double.MaxValue;
+            float radius = 0, nearestIntensity = 0, nearestMoisture = 0;
+            float? localIntensity = null;
+            float localMoisture = 0;
+            foreach (var cell in state.Cells)
+            {
+                if (cell.Intensity >= 0 || cell.Radius < 0) continue;
+                long age = (long)db.GameDay - cell.SpawnDay;
+                if (cell.LifespanDays > 0 && (age < 0 || age > cell.LifespanDays)) continue;
+                // Climate.PressureCell stores latitude first and advances by whole game days.
+                if (cell.LifespanDays <= 0) age = 0;
+                double dy = lat - cell.Origin.x - cell.Velocity.x * age;
+                double dx = lon - cell.Origin.y - cell.Velocity.y * age;
+                double distance = Math.Sqrt(dx * dx + dy * dy);
+                if (distance < nearest)
+                {
+                    nearest = distance;
+                    radius = cell.Radius;
+                    nearestIntensity = cell.Intensity;
+                    nearestMoisture = cell.MoistureDelta;
+                }
+                if (distance <= cell.Radius && (!localIntensity.HasValue || cell.Intensity < localIntensity))
+                {
+                    localIntensity = cell.Intensity;
+                    localMoisture = cell.MoistureDelta;
+                }
+            }
+            return nearest == double.MaxValue ? null : new Row
+            {
+                ["lat"] = lat, ["lon"] = lon, ["minIntensity"] = localIntensity ?? nearestIntensity,
+                ["nearestDistanceDeg"] = nearest, ["nearestRadiusDeg"] = radius,
+                ["moisture"] = localIntensity.HasValue ? localMoisture : nearestMoisture,
+                ["covered"] = localIntensity.HasValue
+            };
+        }
+
         private static Row VesselAdmin(
             WorldDatabase db,
             WorldServerHost host,
@@ -403,6 +448,20 @@ namespace SailwindCoop.WorldServer
                 detail["activeYardVisit"] = detailVessel.ActiveYardVisitId != Guid.Empty;
                 detail["hasLeftStarterHarbour"] = detailVessel.HasLeftStarterHarbour;
                 detail["storedAtUtcMs"] = detailVessel.StoredAtUtcMs;
+                Quaternion rot = WorldPortCatalog.NormalizeOrIdentity(detailVessel.Rot);
+                detail["pitchDeg"] = -Math.Asin(Math.Max(-1, Math.Min(1, (rot * Vector3.forward).y))) * 180 / Math.PI;
+                detail["rollDeg"] = Math.Atan2((rot * Vector3.right).y, (rot * Vector3.up).y) * 180 / Math.PI;
+                detail["tiltDeg"] = VesselIncidentMonitor.Tilt(rot);
+                detail["velY"] = Coord(detailVessel.LinearVel.y);
+                detail["hasCustomRig"] = detailVessel.HasCustomRig;
+                detail["sailCount"] = detailVessel.Sails?.Length ?? 0;
+                var graph = ItemGraphAnalyzer.Build(db, ports, vesselCatalog, host?._liveMissionCargoItemIds, BuildOnlinePlayerSet(host));
+                var nearby = graph.Nodes.Values.Where(n => IsLooseShore(n) && n.Item.ParentItemId == 0 &&
+                    AdminDistance(n.RealPos, detailVessel.RealPos) <= 100).ToList();
+                detail["nearbyLooseItemCount"] = nearby.Count;
+                detail["underwaterItemCount"] = nearby.Count(IsUnderwater);
+                detail["recentAlerts"] = host?.Incidents.Recent(detailVessel.BoatIndex) ?? new List<object>();
+                detail["climateStorm"] = ClimateStorm(db, detailVessel.RealPos);
                 return new Row { ["world"] = db.WorldId, ["vessel"] = detail };
             }
             if ((mode != "preview" && mode != "apply") || note.Length > 240 ||
@@ -819,6 +878,7 @@ namespace SailwindCoop.WorldServer
 
         private void NotifyAdminVessel(VesselRecord v, List<uint> items, string action)
         {
+            if (!v.IsStored) ObserveIncident(v);
             if (_sessionsById.Count == 0) return;
             bool maintenance = action == "repair" || action == "drain" || action == "level";
             if (!maintenance)
