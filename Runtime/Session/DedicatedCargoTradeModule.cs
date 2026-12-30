@@ -242,6 +242,7 @@ namespace SailwindCoop.Runtime
             else AuthoritativeCargoTradePatches.Notify(
                 (msg.NetCost >= 0 ? "Pay " : "Receive ") + Math.Abs((long)msg.NetCost) +
                 (_session.SupportsVanillaWarehouseCheckout ? " in the selected currency. " : " local coins. ") +
+                (msg.TryMerchandiseTotal(out int gross) ? "Goods: " + gross + ". " : "") +
                 (string.IsNullOrEmpty(msg.Detail) ? "" : msg.Detail + " ") + "Press the same trade button again to confirm.");
         }
 
@@ -309,7 +310,9 @@ namespace SailwindCoop.Runtime
             // A receipt confirms the outcome only. Normal server wallet, market and item
             // snapshots project all state, including after reconnect. Never run the vanilla action.
             AuthoritativeCargoTradePatches.Notify(msg.Code == CargoTxCode.Ok
-                ? ConfirmedTradeNotice(msg, terms != null, unsaved)
+                ? ConfirmedTradeNotice(msg, terms != null, unsaved) +
+                    (terms?.Financed == true && !unsaved ? " Goods: " + terms.MerchandiseTotal + "; principal: " + terms.PrincipalTotal +
+                        (terms.Quantity > 0 ? "; interest due: " : "; interest repaid: ") + terms.InterestTotal + "." : "")
                 : msg.Code == CargoTxCode.NotFound ? "No completed trade was found. Request a fresh quote if needed."
                 : "Trade not completed: " + msg.Detail);
             if (EconomyUI.instance != null && EconomyUI.instance.uiActive)
@@ -320,11 +323,9 @@ namespace SailwindCoop.Runtime
         {
             if (msg.GrantedIds.Length == 0 && msg.SoldIds.Length == 0)
                 return "Loan repaid. Your crate is still sealed.";
-            // Finance-adjusted trades only carry the wallet total. Do not invent a merchandise
-            // price, parse localized detail, or resubmit a trade to obtain a cosmetic receipt.
-            if (!string.IsNullOrEmpty(msg.Detail))
-                return "Trade confirmed. No printed receipt: the server did not itemize the cargo price and loan.";
             if (unsaved) return "Trade confirmed, but the receipt could not be saved or displayed.";
+            if (!hadTerms && !string.IsNullOrEmpty(msg.Detail))
+                return "Trade confirmed. No printed receipt: the server did not itemize the cargo price and loan.";
             return hadTerms ? "Trade confirmed by the server." :
                 "Trade confirmed. No printed receipt: the original trade details were unavailable.";
         }

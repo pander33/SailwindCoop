@@ -11,6 +11,51 @@ internal static partial class Program
     {
         const string prefix = "Cargo receipt projection: ";
         RunIntegratedCargoReceiptTest(dir);
+        Test(prefix + "settled financed sale persists gross even when repayment exceeds the sale", () =>
+        {
+            string root = Path.Combine(dir, "financed-native-print"); var world=Guid.NewGuid(); var owner=Guid.NewGuid();
+            var id=Guid.NewGuid(); uint[] sold={402,403};
+            var parts=new[] { new CargoReceiptUnit(70,100,30), new CargoReceiptUnit(40,0,0) };
+            var row=CargoReceiptTerms.CreateFinanced(2,"Gold Rock",8,41,-2,0,20,parts,sold);
+            Assert(row != null, "typed financed merchandise receipt is missing");
+            CargoTradeIntent Open() => CargoTradeIntent.Open(root,1,world,owner,1);
+            Assert(Open().Record(id,Guid.NewGuid(),20,row), "record the original gross 110 and net cost +20");
+            int projections=0;
+            Assert(!Open().FinishConfirmed(id,6,20,Array.Empty<uint>(),sold,false,_=>true) &&
+                Open().FinishConfirmed(id,6,20,Array.Empty<uint>(),sold,true,t=>{
+                    projections++;
+                    return t.MerchandiseTotal==110 && t.PrincipalTotal==100 && t.InterestTotal==30 && t.Unit(0).Wallet(false)==-60 && t.Unit(1).Wallet(false)==40;
+                }) && !Open().Pending && projections==1, "cold status prints gross once, not the loss or principal");
+        });
+
+        Test(prefix + "typed mixed sale prints the native EO wallet groups without consuming an unrelated draft", () => WithRuntimeAssembly(p =>
+        {
+            const BindingFlags hidden=BindingFlags.Static|BindingFlags.NonPublic;
+            Type Net(string n) => p.GetType("SailwindCoop.Net."+n,true);
+            object New(string n) => Activator.CreateInstance(Net(n));
+            void Set(object o,string key,object value) => o.GetType().GetField(key).SetValue(o,value);
+            var request=New("CargoTradeQuoteRequestMsg"); var quote=New("CargoTradeQuoteMsg"); var id=Guid.NewGuid();
+            Set(request,"RequestId",id); Set(request,"PortId",5); Set(quote,"RequestId",id); Set(quote,"QuoteId",Guid.NewGuid());
+            Set(quote,"NetCost",20); Set(quote,"Detail","this text does not contain a number");
+            var rows=Array.CreateInstance(Net("CargoUnitTerm"),2); var offered=Array.CreateInstance(Net("CargoSellLine"),2);
+            for (int i=0;i<2;i++)
+            {
+                var u=New("CargoUnitTerm"); var s=New("CargoSellLine"); uint item=(uint)(44+i);
+                Set(u,"ItemId",item); Set(s,"ItemId",item); Set(u,"Good",4); Set(u,"Price",i==0?70:40);
+                Set(u,"Principal",i==0?100:0); Set(u,"Interest",i==0?30:0); rows.SetValue(u,i); offered.SetValue(s,i);
+            }
+            Set(request,"Sales",offered); Set(quote,"UnitTerms",rows);
+            var projection=p.GetType("SailwindCoop.Runtime.CargoScribeProjection",true);
+            object Capture()=>projection.GetMethod("Describe",hidden).Invoke(null,new object[]{request,quote,5,"Aestrin",6,4});
+            var terms=Capture(); Assert(terms!=null,"real quote captures both the lien and the ordinary unit");
+            var fixture=new CargoNativeReceiptTest(p); var draft=fixture.Apply(null,2,1,7,0,5,6);
+            var result=projection.GetMethod("Apply",hidden).Invoke(null,new object[]{fixture.Printed,draft,terms,20,5,6});
+            Assert(ReferenceEquals(result,draft),"unknown existing native draft stays intact");
+            var page=fixture.Printed.GetValue(0); fixture.Row(page,0,4,-1,-60,0); fixture.Row(page,1,4,-1,40,0);
+            Set(quote,"NetCost",-20); Assert(Capture()==null,"wrong settlement may not print");
+            Set(quote,"NetCost",20); var other=offered.GetValue(0); Set(other,"ItemId",99u); offered.SetValue(other,0);
+            Assert(Capture()==null,"wrong offered ID may not print");
+        }));
         Test(prefix + "commit durably captures native terms before clearing the book", () =>
         {
             using (var asm = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))

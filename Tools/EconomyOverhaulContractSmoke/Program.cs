@@ -233,6 +233,23 @@ try
     EnumValue("TradeSource", "Cargo", 0);
     var bulkExecute = Method("BulkTrade", "Execute", V, "EconomyUI", E + "TradeAction", I);
     var bulkQuote = Method("BulkTrade", "Quote", E + "TradeBatch", "EconomyUI", E + "TradeAction", I);
+    // Geometry is a separate native operation: invoking the whole trade as a dry quote is unsafe.
+    var plan = Method("CargoPlacement","Plan",I,"IslandMarket",ListOf+"Good>",U+"Quaternion",B,B);
+    var place = Method("CargoPlacement","Place",B,"IslandMarket",ListOf+"Good>",I+"&");
+    var ship = bulkExecute.Body.Instructions.Select(i=>i.Operand).OfType<MethodReference>().ToList();
+    bool PlacementCalls(MethodDefinition m,string name) => m.Body.Instructions.Any(i=>i.Operand is MethodReference called && called.Name==name);
+    Check(ship.FindIndex(m=>m.Name=="RegisterToSave") >= 0 &&
+          ship.FindIndex(m=>m.Name=="RegisterToSave") < ship.FindIndex(m=>m.DeclaringType.Name=="CargoPlacement" && m.Name=="Place"),
+          "bulk native execution registers owned items before warehouse placement; it is not a read-only planning API");
+    Check(PlacementCalls(place,"Plan") && PlacementCalls(plan,"RaycastAll") && PlacementCalls(plan,"OverlapBox") && PlacementCalls(plan,"Reachable") &&
+          PlacementCalls(plan,"SetPositionAndRotation") && PlacementCalls(plan,"SyncTransforms"),
+          "each warehouse crate has a separately witnessed reachable position/rotation with live geometry and occupancy");
+    var addUnit=eo.GetType(E+"TradeReceipts")?.Methods.SingleOrDefault(m=>m.Name=="AddUnit");
+    Check(addUnit?.Body.Instructions.Any(i=>i.Operand is FieldReference f && f.Name=="Wallet") == true &&
+          addUnit.Body.Instructions.Any(i=>i.Operand is FieldReference f && f.Name=="tradeTotals") &&
+          addUnit.Body.Instructions.Any(i=>i.Operand is FieldReference f && f.Name=="financed"),
+          "native receipt rows accumulate actual wallet per financed status, not gross merchandise or principal");
+
     Method("BulkTradeUI", "get_CartSelected", B);
     Check(bulkQuote?.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "get_CartSelected" &&
         m.DeclaringType.FullName == E + "BulkTradeUI") == true, "native cart choice is exactly BulkTradeUI.CartSelected");

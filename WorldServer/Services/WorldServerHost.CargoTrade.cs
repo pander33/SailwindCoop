@@ -78,7 +78,8 @@ namespace SailwindCoop.WorldServer
                         return;
                     }
                     SendCargoReply(sender, Economy.QuoteCargo(IsPaused ? null : (_cargoTradeCatalog ?? _warehouseProfile),
-                        sender.PlayerId, sender.Routing.RealPos, request, context.WallNowMs, ModCompat));
+                        sender.PlayerId, sender.Routing.RealPos, request, context.WallNowMs, ModCompat,
+                        (sender.ModFeatures & ModFeatures.CargoUnitReceiptV1) != 0));
                     return;
                 case CargoTradeCommitMsg commit:
                 {

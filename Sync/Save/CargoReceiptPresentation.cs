@@ -28,16 +28,33 @@ namespace SailwindCoop.Sync
 
     // Only the original, displayable single-good trade. The authenticated request/quote/cost
     // and scope are stored by the surrounding intent. No wallet, price or item changes here.
+    internal readonly struct CargoReceiptUnit
+    {
+        internal readonly int Price, Principal, Interest;
+        internal CargoReceiptUnit(int price, int principal, int interest)
+        { Price=price; Principal=principal; Interest=interest; }
+        internal long Wallet(bool buy) => buy ? (long)Price - Principal : (long)Price - Principal - Interest;
+    }
+
     internal sealed class CargoReceiptTerms
     {
         private const int MaxUnits = 20, MaxNameBytes = 512;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
         internal readonly int Port, Day, Good, Quantity, Currency;
         internal readonly string PortName;
+        internal readonly int MerchandiseTotal;
+        internal readonly int PrincipalTotal, InterestTotal;
+        private readonly CargoReceiptUnit[] _units;
+        internal CargoReceiptUnit Unit(int index) => _units[index];
+        private readonly int? _settlementCost;
+        internal bool Financed => _settlementCost.HasValue;
         private readonly uint[] _sales;
 
-        private CargoReceiptTerms(int port, string name, int day, int good, int quantity, int currency, uint[] sales)
+        private CargoReceiptTerms(int port, string name, int day, int good, int quantity, int currency, uint[] sales,
+            int merchandiseTotal = 0, int? settlement = null, CargoReceiptUnit[] units = null, int principal = 0, int interest = 0)
         {
+            MerchandiseTotal = merchandiseTotal; _settlementCost = settlement; _units = units;
+            PrincipalTotal = principal; InterestTotal = interest;
             Port = port; PortName = name; Day = day; Good = good; Quantity = quantity; Currency = currency;
             _sales = (uint[])sales.Clone();
         }
@@ -53,7 +70,28 @@ namespace SailwindCoop.Sync
             return result.ValidCost(netCost) ? result : null;
         }
 
-        internal bool ValidCost(int cost) => cost != int.MinValue && (Quantity > 0 ? cost >= 0 : cost <= 0);
+        internal static CargoReceiptTerms CreateFinanced(int port, string name, int day, int good, int quantity,
+            int currency, int netCost, CargoReceiptUnit[] units, uint[] sales)
+        {
+            if (units == null || quantity == int.MinValue || units.Length != Math.Abs(quantity) || units.Length < 1 || units.Length > MaxUnits) return null;
+            long gross=0, ordinary=0, financed=0, principal=0, interest=0;
+            foreach (var u in units)
+            {
+                if (u.Price < 0 || u.Principal < 0 || u.Interest < 0 || (u.Principal == 0 && u.Interest != 0) ||
+                    (quantity > 0 && u.Principal > u.Price)) return null;
+                gross += u.Price; principal += u.Principal; interest += u.Interest;
+                if (u.Principal == 0) ordinary += u.Wallet(quantity > 0); else financed += u.Wallet(quantity > 0);
+            }
+            if (principal == 0 || principal > int.MaxValue || interest > int.MaxValue || gross > int.MaxValue ||
+                ordinary > int.MaxValue || financed < int.MinValue || financed > int.MaxValue ||
+                (quantity > 0 ? ordinary + financed : -ordinary - financed) != netCost ||
+                Create(port, name, day, good, quantity, currency, quantity > 0 ? (int)gross : -(int)gross, sales) == null) return null;
+            return new CargoReceiptTerms(port, name, day, good, quantity, currency, sales, (int)gross, netCost,
+                (CargoReceiptUnit[])units.Clone(), (int)principal, (int)interest);
+        }
+
+        internal bool ValidCost(int cost) => Financed ? cost == _settlementCost.Value :
+            cost != int.MinValue && (Quantity > 0 ? cost >= 0 : cost <= 0);
 
         private static bool DistinctCargo(uint[] ids)
         {
@@ -80,6 +118,13 @@ namespace SailwindCoop.Sync
                 row.Write(Port); row.Write(Day); row.Write(Good); row.Write(Quantity); row.Write((byte)Currency);
                 row.Write((ushort)name.Length); row.Write(name);
                 foreach (uint id in _sales) row.Write(id);
+                // v2 explicitly treats unknown cosmetic data as nonfinancial: old readers
+                // discard this projection, not the original 80-byte pending/status identity.
+                if (Financed)
+                {
+                    row.Write((byte)1);
+                    foreach (var u in _units) { row.Write(u.Price); row.Write(u.Principal); row.Write(u.Interest); }
+                }
                 row.Flush();
                 var bytes = buffer.ToArray();
                 wr.Write((ushort)bytes.Length); wr.Write(bytes); wr.Write(Crc32.Compute(bytes));
@@ -89,7 +134,7 @@ namespace SailwindCoop.Sync
         internal static CargoReceiptTerms Read(BinaryReader reader, int cost)
         {
             int size = reader.ReadUInt16();
-            if (size == 0 || size > 19 + MaxNameBytes + MaxUnits * 4) throw new InvalidDataException("Invalid receipt length.");
+            if (size == 0 || size > 20 + MaxNameBytes + MaxUnits * 16) throw new InvalidDataException("Invalid receipt length.");
             byte[] body = reader.ReadBytes(size);
             if (body.Length != size || reader.ReadUInt32() != Crc32.Compute(body)) throw new InvalidDataException("Damaged receipt terms.");
             using (var row = new BinaryReader(new MemoryStream(body, false)))
@@ -110,7 +155,17 @@ namespace SailwindCoop.Sync
             if (bytes.Length != length) throw new EndOfStreamException();
             var sales = new uint[quantity < 0 ? -quantity : 0];
             for (int i = 0; i < sales.Length; i++) sales[i] = rd.ReadUInt32();
-            return Create(port, Utf8.GetString(bytes), day, good, quantity, currency, cost, sales) ??
+            string name = Utf8.GetString(bytes);
+            if (rd.BaseStream.Position != rd.BaseStream.Length)
+            {
+                if (rd.BaseStream.Length - rd.BaseStream.Position != 1 + 12 * Math.Abs(quantity) || rd.ReadByte() != 1)
+                    throw new InvalidDataException("Unknown cargo receipt attachment.");
+                var units = new CargoReceiptUnit[Math.Abs(quantity)];
+                for (int i=0; i<units.Length; i++) units[i]=new CargoReceiptUnit(rd.ReadInt32(), rd.ReadInt32(), rd.ReadInt32());
+                return CreateFinanced(port, name, day, good, quantity, currency, cost, units, sales) ??
+                    throw new InvalidDataException("Invalid financed cargo receipt.");
+            }
+            return Create(port, name, day, good, quantity, currency, cost, sales) ??
                 throw new InvalidDataException("Invalid receipt terms.");
         }
     }

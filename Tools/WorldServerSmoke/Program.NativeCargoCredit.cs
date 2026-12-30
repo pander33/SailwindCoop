@@ -7,6 +7,30 @@ using UnityEngine;
 
 internal static partial class Program
 {
+    private static void CheckPriorCargoQuoteReader(string binary, CargoTradeQuoteMsg plain, CargoTradeQuoteMsg upgraded)
+    {
+        // Load both the actual old parser and its own transport library; no server or Unity process.
+        var ctx = new System.Runtime.Loader.AssemblyLoadContext("old-cargo-quote", isCollectible:true);
+        try
+        {
+            var oldWire = ctx.LoadFromAssemblyPath(Path.Combine(Path.GetDirectoryName(binary), "LiteNetLib.dll")).GetType("LiteNetLib.Utils.NetDataReader", true);
+            var oldQuote = ctx.LoadFromAssemblyPath(Path.GetFullPath(binary)).GetType("SailwindCoop.Net.CargoTradeQuoteMsg", true);
+            object Read(CargoTradeQuoteMsg q)
+            {
+                var w = new LiteNetLib.Utils.NetDataWriter(); q.Serialize(w);
+                var target = Activator.CreateInstance(oldQuote);
+                oldQuote.GetMethod("Deserialize").Invoke(target,new[] { Activator.CreateInstance(oldWire,new object[]{w.CopyData()}) });
+                return target;
+            }
+            var value=Read(plain);
+            Assert((int)oldQuote.GetField("NetCost").GetValue(value)==plain.NetCost, "old client must read an ordinary peer's exact quote");
+            bool refused=false;
+            try { Read(upgraded); } catch (System.Reflection.TargetInvocationException ex) when (ex.InnerException is FormatException) { refused=true; }
+            Assert(refused,"old reader rejects an erroneously targeted extension; per-peer filtering is necessary");
+        }
+        finally { ctx.Unload(); }
+    }
+
     private static void TestNativeCargoCredit(string temp, bool standalone = false, bool batch = false, bool batchSale = false, bool mixedSale = false, bool viaSingleLoans = false)
     {
         const string assembly = CargoPriceGridProvider.ReleasedEoDigest;
@@ -83,6 +107,7 @@ internal static partial class Program
             AuthenticateModClient(server, tx, 80, first, "Legacy", null, out bool rejected, new[] { cap }, mode, "1.0.2", assembly, settings, fence);
             Assert(rejected, "native checkout plus old fixed credit support alone is not admitted");
             cap.FeatureFlags |= (ulong)ModFeatures.EconomyNativeCredit124;
+            if (viaSingleLoans) cap.FeatureFlags |= (ulong)ModFeatures.CargoUnitReceiptV1;
             if (standalone) cap.FeatureFlags |= (ulong)ModFeatures.EconomyCreditPayoff124;
             AuthenticateModClient(server, tx, 84, first, "Without mission safeguard", null, out rejected, new[] { cap }, mode, "1.0.2", assembly, settings,
                 (HelloExtClientFeatures)(1u << 3)); // adjacent DeckHandoverFence bit, not mission readiness
@@ -97,7 +122,7 @@ internal static partial class Program
                 (((ModFeatures)m.EffectiveModFeatures & ModFeatures.EconomyCreditPayoff124) != 0) == standalone),
                 "standalone payoff is negotiated for this peer only");
             cap = new ModCapabilityEntry { Guid = cap.Guid, Version = cap.Version,
-                FeatureFlags = cap.FeatureFlags & ~(ulong)ModFeatures.EconomyCreditPayoff124 };
+                FeatureFlags = cap.FeatureFlags & ~(ulong)(ModFeatures.EconomyCreditPayoff124 | ModFeatures.CargoUnitReceiptV1) };
             uint b = AuthenticateModClient(server, tx, 82, second, "Other", null, out rejected, new[] { cap }, mode,
                 "1.0.2", assembly, settings, fence | (HelloExtClientFeatures)(1u << 3));
             Assert(!rejected, "further native credit peers join without rewriting provider pin");
@@ -159,6 +184,19 @@ internal static partial class Program
                     sale.RequestId = Guid.NewGuid(); SendModWireMsg(server,81,sale);
                     var bulkSaleQuote = tx.Sent.Select(p => p.Msg).OfType<CargoTradeQuoteMsg>().Last();
                     Assert(bulkSaleQuote.Code == CargoTxCode.Ok && bulkSaleQuote.NetCost == -5501 && !Fenced(), "merely quoting the sale does not elect a new layout");
+                    Assert(bulkSaleQuote.UnitTerms.Length == 2 && bulkSaleQuote.TryMerchandiseTotal(out int gross) && gross == 14000,
+                        "server did not quote the individual financed crates for the opted-in client");
+                    for (int i = 0; i < 2; i++)
+                    {
+                        var unit = bulkSaleQuote.UnitTerms[i];
+                        Assert(unit.ItemId == ids[i] && unit.Good == 10 && unit.Price == 7000 &&
+                            unit.Principal == (i == 0 ? 2600 : 2399) && unit.Interest == (i == 0 ? 1820 : 1680),
+                            "per-crate market gross, principal and interest follow exact sold IDs");
+                    }
+                    var probe=Buy(true); tx.Sent.Clear(); SendModWireMsg(server,82,probe);
+                    var legacy=tx.Sent.Select(p=>p.Msg).OfType<CargoTradeQuoteMsg>().Single();
+                    Assert(legacy.Code==CargoTxCode.Ok && legacy.UnitTerms.Length==0, "an older second peer never borrows the first peer's receipt capability");
+                    if (!string.IsNullOrEmpty(old)) CheckPriorCargoQuoteReader(old, legacy, bulkSaleQuote);
                     var accept = Confirm(server,bulkSaleQuote);
                     SendModWireMsg(server,81,accept);
                     var sold = tx.Sent.Select(p => p.Msg).OfType<CargoTradeReceiptMsg>().Last();

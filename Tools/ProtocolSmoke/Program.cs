@@ -10,6 +10,30 @@ namespace ProtocolSmoke
 {
     internal static partial class Program
     {
+        private static void TestCargoUnitQuoteWire(List<string> failures)
+        {
+            void Check(bool ok,string message) { if (!ok) failures.Add("Itemized cargo quote: "+message); }
+            var legacy = new CargoTradeQuoteMsg { RequestId=Guid.NewGuid(), QuoteId=Guid.NewGuid(), Code=CargoTxCode.Ok,
+                NetCost=20, PortRevision=3, Detail="Repays cargo credit." };
+            byte[] Raw(CargoTradeQuoteMsg q) { var w=new NetDataWriter(); q.Serialize(w); return w.CopyData(); }
+            CargoTradeQuoteMsg Read(byte[] b) { var q=new CargoTradeQuoteMsg(); q.Deserialize(new NetDataReader(b)); return q; }
+            bool Reject(byte[] b) { try { Read(b); return false; } catch(Exception) { return true; } }
+            var old=Raw(legacy);
+            Check(Read(old).UnitTerms.Length==0,"legacy bytes must remain valid");
+            legacy.UnitTerms=new[]{new CargoUnitTerm{ItemId=43,Good=4,Price=70,Principal=100,Interest=30},
+                new CargoUnitTerm{ItemId=44,Good=4,Price=40}};
+            var framed=Raw(legacy);
+            var decoded=Read(framed);
+            Check(framed.Take(old.Length).SequenceEqual(old) && framed.Length==old.Length+42 &&
+                decoded.TryMerchandiseTotal(out int total) && total==110 && decoded.UnitTerms[1].ItemId==44,"typed bounded rows survive roundtrip, unchanged base prefix");
+            for (int n=old.Length+1;n<framed.Length;n++) Check(Reject(framed.Take(n).ToArray()),"accepted partial unit attachment at "+n);
+            var duplicate=(byte[])framed.Clone(); Array.Copy(duplicate,old.Length+2,duplicate,old.Length+22,4);
+            var unknown=(byte[])framed.Clone(); unknown[old.Length]=2;
+            var wrongNet=(byte[])framed.Clone(); wrongNet[old.Length+2+8]++;
+            Check(Reject(duplicate) && Reject(unknown) && Reject(wrongNet) && Reject(framed.Concat(new byte[]{1}).ToArray()),
+                "duplicate crate, unknown version, inconsistent funds or surplus bytes accepted");
+        }
+
         private static CrestPrewarmVisualMsg NewCrestFixture() => new CrestPrewarmVisualMsg
         {
             SourceBubble = 2, SourceEpoch = 5, SourceLeader = 7, ReceiverBubble = 4,
@@ -748,6 +772,7 @@ namespace ProtocolSmoke
             ItemTemplateWireTests.Run(failures);
             NativeShelfCheckoutWireTests.Run(failures);
             TestWalletTradeWire(failures);
+            TestCargoUnitQuoteWire(failures);
             int wireVersion = Protocol.Version;
             if (wireVersion != 158) failures.Add("the WorldServer protocol is 158");
             TestDeckFenceAndAnchorWire(failures);

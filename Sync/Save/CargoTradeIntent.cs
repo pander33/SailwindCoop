@@ -97,7 +97,7 @@ namespace SailwindCoop.Sync
             bool adjustedForFinance, Func<CargoReceiptTerms, bool> project)
         {
             if (!Pending || request != RequestId || operation == 0 || netCost != NetCost) return false;
-            if (Presentation != null && (adjustedForFinance || !Presentation.Matches(granted, sold) ||
+            if (Presentation != null && (adjustedForFinance != Presentation.Financed || !Presentation.Matches(granted, sold) ||
                 project == null || !project(Presentation))) return false;
             return Resolve(request);
         }
