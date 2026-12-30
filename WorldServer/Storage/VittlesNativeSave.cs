@@ -404,13 +404,25 @@ namespace SailwindCoop.WorldServer
                 item.ExtraValues==null||!item.ExtraValues.SequenceEqual(extras))throw Bad();
         }
 
-        internal static void PreserveCarryoverMarker(WorldDatabase fresh,WorldDatabase old)
+        internal static void PreserveCarryoverMarker(WorldDatabase fresh,WorldDatabase old,IReadOnlyDictionary<uint,uint> carriedIds)
         {
-            // CarryModState already remapped IDs via the exact carried-item map.
-            // Promote the fresh world if it has any carried persistent recipes;
-            // never let state in the new world become readable under the old layout.
             if(!Marked(old))return;
+            var source=new ModStateStore(old);
             var state=new ModStateStore(fresh);
+            // Other cosmetic mod data can be reported as left behind if the merged sidecar
+            // exceeds capacity or fails decoding. VIT1 is different: its item details are
+            // required durable state. The fresh candidate must prove each carried live
+            // item's precise remap, unchanged payload and revision before publishing.
+            foreach(var key in source.EnumerateKeys(GalleyScopedItem.ModId,ModStateScope.Item))
+            {
+                if(!key.Persistent || !carriedIds.TryGetValue(key.EntityUInt,out uint mapped))continue;
+                if(!Live(old,key.EntityUInt,out var from)||from.ItemId!=key.EntityUInt||
+                    !Live(fresh,mapped,out var to)||to.ItemId!=mapped||to.PrefabIndex!=from.PrefabIndex||
+                    !source.TryGetItem(key.EntityUInt,GalleyScopedItem.ModId,key.KeyId,out var expected,out uint oldRevision)||
+                    !state.TryGetItem(mapped,GalleyScopedItem.ModId,key.KeyId,out var actual,out uint newRevision)||
+                    oldRevision!=newRevision||!expected.SequenceEqual(actual))
+                    throw new InvalidDataException("A Vittles recipe of the guests could not be preserved. Keep the previous hosted world or transfer a full WorldPack.");
+            }
             if(state.EnumerateKeys(GalleyScopedItem.ModId,ModStateScope.Item).Any(k=>k.Persistent)&&!Marked(fresh))
                 fresh.InitializeDurableCommandWorld(fresh.RequiredDurableFeatures|DurableWorldFeatures.VittlesScopedItemsV1);
         }

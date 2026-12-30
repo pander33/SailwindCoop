@@ -16,6 +16,7 @@ internal static partial class Program
         Test("HostThisGame T11: refusals keep the previous world unchanged", TestCarryoverRefusals);
         Test("HostThisGame T11: unqualified Vittles recipe worlds cannot cross a native guest carryover cut", TestCarryoverVittlesFence);
         Test("Vittles native recipes carry guest IDs and VIT1 while the current solo owner wins",TestVittlesNativeCarryover);
+        Test("Vittles native recipes refuse a full guest state cut rather than lose the carried recipe",TestVittlesCarryoverCapacity);
         Test("HostThisGame T11: rules 1-3 players, money and crews", TestCarryoverPlayersAndCrews);
         Test("HostThisGame T11: rules 4-6 boats, numbers, moorings and place", TestCarryoverVessels);
         Test("HostThisGame T11: rule 7 items, parents, belts and hands", TestCarryoverItems);
@@ -280,6 +281,8 @@ internal static partial class Program
         c.Old.Items[4].PrefabIndex=156;c.Old.Items[4].Health=3;
         var ids=VittlesNativeSave.Index(c.Old.Items.Values.Select(i=>new KeyValuePair<int,int>((int)i.ItemId,i.PrefabIndex)));
         VittlesNativeSave.Seed(c.Old,new Dictionary<string,string>{{"StirFry.vittles","4=fish:1.75;1=rice:2.5"}},ids);
+        var source=new ModStateStore(c.Old);
+        Assert(source.TryGetItem(4,GalleyScopedItem.ModId,GalleyScopedItem.Key,out var guestBytes,out uint guestRevision),"source scoped recipe");
         var fresh=NextCarryGenesis(c.OwnerKey,c.Old);
         var kept=fresh.Items.Values.Single(i=>i.PrefabIndex==c.Old.Items[1].PrefabIndex);
         VittlesNativeSave.Seed(fresh,new Dictionary<string,string>{{"StirFry.vittles",kept.ItemId+"=rice:4.5"}},new Dictionary<uint,int>{{kept.ItemId,kept.PrefabIndex}});
@@ -288,10 +291,44 @@ internal static partial class Program
         Assert((fresh.RequiredDurableFeatures&DurableWorldFeatures.VittlesScopedItemsV1)!=0,"carried VIT1 marker");
         var store=new ModStateStore(fresh);
         var guest=fresh.Items.Values.Single(i=>i.PrefabIndex==156);
-        Assert(store.TryGetItem(guest.ItemId,GalleyScopedItem.ModId,GalleyScopedItem.Key,out var value,out _)&&value.Length>22,"remapped guest retained");
+        Assert(store.TryGetItem(guest.ItemId,GalleyScopedItem.ModId,GalleyScopedItem.Key,out var value,out uint revision)&&
+            value.SequenceEqual(guestBytes)&&revision==guestRevision,"remapped guest exact bytes and revision retained");
         var result=new Dictionary<string,string>();
         VittlesNativeSave.Project(fresh,result,VittlesNativeSave.Index(fresh.Items.Values.Select(i=>new KeyValuePair<int,int>((int)i.ItemId,i.PrefabIndex))));
         Assert(result["StirFry.vittles"].Contains(kept.ItemId+"=rice:4.5")&&result["StirFry.vittles"].Contains(guest.ItemId+"=fish:1.75"),"guest overwrote owner or old owner resurrected");
+    }
+
+    private static void TestVittlesCarryoverCapacity()
+    {
+        var c=CreateCarryWorld();
+        c.Old.Items[4].PrefabIndex=156;c.Old.Items[4].Health=3;
+        var ids=VittlesNativeSave.Index(c.Old.Items.Values.Select(i=>new KeyValuePair<int,int>((int)i.ItemId,i.PrefabIndex)));
+        VittlesNativeSave.Seed(c.Old,new Dictionary<string,string>{{"StirFry.vittles","4=fish:1.75"}},ids);
+        var fresh=NextCarryGenesis(c.OwnerKey,c.Old);
+        // A syntactically valid fresh SMA1 sidecar at its max row count. The unrelated
+        // records occupy different global mod/key identities and each value is one byte.
+        // Each separate cut is admissible; the merged recipe would exceed the physical bound.
+        using var body=new MemoryStream();using(var w=new BinaryWriter(body,Encoding.UTF8,true))
+        {
+            w.Write(ModStateStore.FormatVersion);w.Write(256);
+            for(uint i=0;i<256;i++){w.Write(i+1000);w.Write(256u);}
+            w.Write(0);w.Write(ModStateStore.MaxEntriesTotal);
+            for(int i=0;i<ModStateStore.MaxEntriesTotal;i++)
+            {
+                w.Write((uint)(1000+i/256));w.Write((ushort)1);w.Write((byte)ModStateScope.Global);
+                w.Write((byte)ModVisibility.Public);w.Write((byte)ModWritePolicy.ScopeAuthorityOnly);w.Write((ushort)(i%256+1));
+                w.Write(Guid.Empty.ToByteArray());w.Write(0u);w.Write("");w.Write((uint)(i%256+1));w.Write(1L);w.Write(1);w.Write((byte)9);
+            }
+        }
+        byte[] raw=body.ToArray();fresh.Sidecars[ModStateStore.SidecarKey]=BitConverter.GetBytes(ModStateStore.MagicSma1)
+            .Concat(raw).Concat(BitConverter.GetBytes(Crc32.Compute(raw))).ToArray();
+        Assert(new ModStateStore(fresh).EnumerateKeys(1000u).Count==256,"valid control before the merge");
+        string previousBytes=CarryBytes(c.Old);
+        // Apply is allowed to change its detached destination on failure; callers throw that
+        // unpublished candidate away. The real source remains untouched, and no new-world
+        // marker may be accepted in place of its lost data.
+        CarryRefuses(()=>HostedGuestCarryover.Apply(fresh,c.Old,1,c.Owner.PlayerId),"Vittles");
+        Assert(CarryBytes(c.Old)==previousBytes,"capacity failure did not change old cookery data");
     }
 
     private static void TestCarryoverVittlesFence()
