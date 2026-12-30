@@ -232,6 +232,47 @@ internal static partial class Program
             Assert((int)f.Get(pot,"prefabIndex")==157 && (float)f.Get(pot,"itemHealth")==17.5f &&
                 ((IDictionary)f.Get(slot,"modData"))["StirFry.vittles"] as string == "701=rice:2.5", "same native pot quantity and ingredient identity");
         }, durable:true);
+        Case("Vittles pure water: depleted native pot keeps exact canonical water and guest scoped row", f =>
+        {
+            const float current=3.528552f, guestCurrent=19.9803f;
+            f.SeedPlainWaterBinding(701u,current,20f);
+            byte[] expected=f.SeedPlainWaterBinding(801u,guestCurrent,20f);
+            Assert(f.Stop(out string why),"pure water native writeback: "+why);
+            var slot=f.ReadSlot();
+            var items=((IEnumerable)f.Get(slot,"savedPrefabs")).Cast<object>().ToDictionary(o=>(int)f.Get(o,"instanceId"));
+            var pot=items[701];
+            Assert((int)f.Get(pot,"prefabIndex")==157 && (float)f.Get(pot,"itemHealth")==current &&
+                (float)f.Get(pot,"itemAmount")==0 && !items.ContainsKey(801),"the native slot keeps the canonical water, never the older recipe volume or guest item");
+            Assert(string.IsNullOrEmpty((string)((IDictionary)f.Get(slot,"modData"))["StirFry.vittles"])&&
+                f.Backups().Length==1&&File.ReadAllBytes(f.Backups()[0]).SequenceEqual(f.Original),"no invented recipe; original backup retained");
+            var world=f.ReadWorld();
+            Assert((float)f.Get(f.Item(world,801u),"Health")==guestCurrent,"guest retains current water in the world");
+            var store=Activator.CreateInstance(world.GetType().Assembly.GetType("SailwindCoop.WorldServer.ModStateStore",true),new[]{world,null,null,null,null,null,null});
+            uint mod=(uint)f.Static("SailwindCoop.Net.ModIdHasher","ComputeModId",new object[]{"com.pander33.sailwind.vittles.item"});
+            object[] args={801u,mod,(ushort)1,null,0u};
+            Assert((bool)store.GetType().GetMethod("TryGetItem").Invoke(store,args)&&((byte[])args[3]).SequenceEqual(expected),
+                "guest's scoped data stays byte-identical across the stopped checkpoint");
+        }, durable:true);
+        Case("Vittles pure water: equal captured volume still exports without a hidden recipe", f =>
+        {
+            f.SeedPlainWaterBinding(701u,17.5f,17.5f);
+            Assert(f.Stop(out string why),"equal plain water: "+why);
+            var pot=((IEnumerable)f.Get(f.ReadSlot(),"savedPrefabs")).Cast<object>().Single(o=>(int)f.Get(o,"instanceId")==701);
+            Assert((float)f.Get(pot,"itemHealth")==17.5f,"exact water in native save");
+        }, durable:true);
+        foreach (string unknown in new[]{"recipe","nutrient","amount","grog","refill","dish bonus"})
+            Case("Vittles pure water: disallow stale " + unknown + " without changing the owner slot", f =>
+            {
+                f.SeedPlainWaterBinding(701u,unknown=="refill"?19f:17f,18f,
+                    unknown=="grog"?(byte)3:(byte)1,unknown=="recipe"?BitConverter.GetBytes(1<<5):null,
+                    unknown=="dish bonus"?.1f:0f);
+                if(unknown=="nutrient")f.Set(f.Item(f.Database,701u),"ExtraValues",new[]{1f,0f,0f,0f,0f});
+                if(unknown=="amount")f.Set(f.Item(f.Database,701u),"Amount",1f);
+                Assert(!f.Stop(out string why)&&why.IndexOf("full WorldPack",StringComparison.OrdinalIgnoreCase)>=0,
+                    "unproven stale record must refuse native writeback: "+why);
+                Assert(f.Running&&!f.Drained&&f.Backups().Length==0&&File.ReadAllBytes(f.Slot).SequenceEqual(f.Original),
+                    "original native bytes and continuing world stay intact");
+            }, durable:true);
         Case("Vittles native recipes: a guest skillet is not an owner native export blocker", f =>
         {
             f.SeedVittlesBinding(701u, recipe:true);
@@ -666,10 +707,6 @@ internal static partial class Program
 
         internal byte[] SeedVittlesBinding(uint item,bool recipe=false,bool skillet=false,bool bigPot=false)
         {
-            uint mod=(uint)Static("SailwindCoop.Net.ModIdHasher","ComputeModId",new object[] { "com.pander33.sailwind.vittles.item" });
-            // Prepare a real persistent ModApi key in the actual running synthetic host.
-            object state=Get(_host,"ModApi"); Type scope=Core("ModStateStore").GetMethod("TryWriteState").GetParameters()[1].ParameterType;
-            var parameters=Core("ModStateStore").GetMethod("TryWriteState").GetParameters();
             byte[] value={1,2,3};
             if(recipe||skillet)
             {
@@ -698,6 +735,26 @@ internal static partial class Program
                 using(var stream=new MemoryStream())using(var w=new BinaryWriter(stream))
                 {w.Write((byte)1);w.Write(10d);w.Write(packed);value=stream.ToArray();}
             }
+            return WriteVittlesBinding(item,value);
+        }
+        internal byte[] SeedPlainWaterBinding(uint item,float current,float captured,byte mode=1,byte[] payload=null,float bonus=0f)
+        {
+            var record=Item(Database,item);
+            Set(record,"PrefabIndex",157);Set(record,"Health",current);Set(record,"Amount",0f);
+            Set(record,"ExtraValues",new float[5]);
+            var profileType=_plugin.GetType("SailwindCoop.Net.GalleyPotProfile",true);
+            object serving=Activator.CreateInstance(profileType, BindingFlags.Instance|BindingFlags.NonPublic, null,
+                new object[]{mode,0f,0f,0f,bonus,0f,0u}, null);
+            var packed=(byte[])Static("SailwindCoop.Net.GalleyScopedItem","Pack",new object[]{157,captured,0u,payload,serving});
+            using(var stream=new MemoryStream())using(var w=new BinaryWriter(stream))
+            {w.Write((byte)1);w.Write(10d);w.Write(packed);return WriteVittlesBinding(item,stream.ToArray());}
+        }
+        private byte[] WriteVittlesBinding(uint item,byte[] value)
+        {
+            uint mod=(uint)Static("SailwindCoop.Net.ModIdHasher","ComputeModId",new object[] { "com.pander33.sailwind.vittles.item" });
+            // Prepare a real persistent ModApi key in the actual running synthetic host.
+            object state=Get(_host,"ModApi"); Type scope=Core("ModStateStore").GetMethod("TryWriteState").GetParameters()[1].ParameterType;
+            var parameters=Core("ModStateStore").GetMethod("TryWriteState").GetParameters();
             object[] args={ mod, Enum.Parse(scope,"Item"),(ushort)1,Guid.Empty,item,"",value,
                 Enum.Parse(parameters[7].ParameterType,"Public"),Enum.Parse(parameters[8].ParameterType,"ScopeAuthorityOnly"),true,false,0u };
             Assert((bool)Core("ModStateStore").GetMethod("TryWriteState").Invoke(state,args),"write real recipe binding");
