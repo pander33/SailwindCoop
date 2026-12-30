@@ -197,6 +197,7 @@ namespace SailwindCoop.Sync
             internal string TargetPath { get; }
             // Publishing gets the new SHA-256 after the last check and before the replacement; a throw
             // keeps the slot. Published follows the replacement and must not throw.
+            internal Func<IDisposable> HoldExternalWitness { get; set; }
             internal Action<string> Publishing;
             internal Action Published;
             internal const string StaleSlotMessage = "The vanilla save slot changed while preparing the export; it was not overwritten.";
@@ -259,6 +260,7 @@ namespace SailwindCoop.Sync
             {
                 if (_temp == null) throw new InvalidOperationException("The prepared slot is no longer available.");
                 using (AcquireVanillaSlotWriter(TargetPath))
+                using (HoldExternalWitness?.Invoke())
                 {
                     if (Publishing != null)
                     {

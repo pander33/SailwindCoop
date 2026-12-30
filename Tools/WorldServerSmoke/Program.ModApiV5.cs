@@ -27,6 +27,7 @@ internal static partial class Program
         Test("Player Home: two crews race a deed, checkpoint and reconnect", () => PlayerHomeServerRoundTrip(tempRoot));
         Test("Player Home: state-only deeds also work on durable worlds without native consumption", () => PlayerHomeServerRoundTrip(tempRoot, false));
         Test("Player Home: legacy schema recovers no partial property and changes no funds", PlayerHomeLegacyProof);
+        Test("Player Home: seeded Solo deed preserves buyer and native wallet, generic exports cannot claim its sidecar", PlayerHomeVerifiedSoloSeed);
         Test("Player Home: an offline buyer retains title when changing crews", PlayerHomeCrewAccess);
         Test("Player Home: partial JSON cannot drop canonical house titles", () => TestPlayerHomePortableLayout(tempRoot));
         Test("Mod API v5: durable world operations", () => TestModApiV5WorldOperation(tempRoot));

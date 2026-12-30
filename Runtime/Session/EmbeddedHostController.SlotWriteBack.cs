@@ -9,6 +9,7 @@ namespace SailwindCoop.Runtime
     // The slot this session was started from. Save and stop writes the owner's game back into it.
     internal sealed class HostedSlotTarget
     {
+        internal PlayerHomeSoloPin Home { get; set; }
         internal int Slot { get; set; }
         internal int Profile { get; set; }
         internal string Path { get; set; }
@@ -45,7 +46,8 @@ namespace SailwindCoop.Runtime
                 return link?.Published == true && MatchesOwnerRoute(link.Owner, link.Ticket, out var scope) &&
                     _publishedOwnerScope.Equals(scope) &&
                     _startCandidates.TryCaptureOwnerPreview(link.Owner.Candidate, out var source) &&
-                    TryCountHostedSlotSnapshot(source, out boats, out items);
+                    (SlotTarget.Home == null ? TryCountHostedSlotSnapshot(source, out boats, out items) :
+                     TryCountQualifiedHome(source, SlotTarget.Home, out boats, out items));
             }
             catch (Exception e) { LogHostedSlot("Could not read the hosted world for the stop preview: " + e.Message); return false; }
         }
@@ -57,6 +59,15 @@ namespace SailwindCoop.Runtime
             var view = OwnerExportView.Create(source.World, source.Owner);
             boats = view.LeftVessels.Count;
             items = view.LeftItems.Count;
+            return true;
+        }
+
+        private static bool TryCountQualifiedHome(OwnerExportSource source, PlayerHomeSoloPin home, out int boats, out int items)
+        {
+            boats = items = 0;
+            if (source?.World == null || source.Owner == Guid.Empty) return false;
+            var view = home.OwnerView(source.World, source.Owner);
+            boats = view.LeftVessels.Count; items = view.LeftItems.Count;
             return true;
         }
 
@@ -88,7 +99,8 @@ namespace SailwindCoop.Runtime
                     OwnerExportSource source = capture();
                     if (HostCrewRecord.Read(source.World)?.OwnerPlayerId != source.Owner)
                         throw new InvalidDataException("This world has no host crew, so it cannot be written into your save.");
-                    view = OwnerExportView.Create(source.World, source.Owner);
+                    using var homeFile = target.Home?.OpenWitness(target.Path);
+                    view = target.Home?.OwnerView(source.World, source.Owner) ?? OwnerExportView.Create(source.World, source.Owner);
                     var staged = AtomicSaveFile.PreparedSlot.Stage(target.Path, keepPersonalBytes: true,
                         current => BuildVerified(target, source, view, current, scene), preserveBackup: false);
                     try
@@ -97,6 +109,7 @@ namespace SailwindCoop.Runtime
                             target.BackupPath = HostedSlotBackup.Create(target.ConfigRoot, target.Slot, target.Path);
                     }
                     catch { staged.Dispose(); throw; }
+                    if (target.Home != null) staged.HoldExternalWitness = () => target.Home.OpenWitness(target.Path);
                     staged.Publishing = target.Publishing;
                     staged.Published = () => FinishHostedSlotWrite(target);
                     return staged;
@@ -111,6 +124,7 @@ namespace SailwindCoop.Runtime
             // These are the bytes Publish compares the slot with, so nothing can slip in between.
             if (!IsSource(target, current)) throw new IOException(ChangedSlotMessage);
             byte[] save = WorldPackExporter.BuildHostedSaveWithCatalog(view, source.Owner, source.TemplateBytes, current, scene, source.Catalog);
+            target.Home?.RequirePublishedItems(WorldPackExporter.ReadTrustedLocalSave(save));
             if (!HostedSlotVerifier.Matches(save, view, out string difference))
                 throw new InvalidDataException("The prepared save does not match the hosted game (" + difference +
                     "). Your save was not overwritten.");

@@ -11,6 +11,7 @@ namespace SailwindCoop.Sync
     // the position and rotation themselves are derived from SaveObjectData, never a later frame.
     internal sealed class HostThisGameSourcePose
     {
+        internal PlayerHomeSoloPin Home { get; set; } // populated synchronously before leaving the confirmed solo scene
         internal readonly string SourceDigest;
         internal readonly int VesselScene;
         internal readonly Vector3 Position;

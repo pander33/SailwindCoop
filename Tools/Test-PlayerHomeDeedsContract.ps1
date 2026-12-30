@@ -37,12 +37,17 @@ try {
     Check (Calls $typed $helper 'Load') 'typed vendor load passes through the intercepted object overload'
     $presence=Method $v $mod 'UpdateHomePresence'
     Check ((Calls $presence $mod 'CaptureItemsFor') -and (Calls $presence $mod 'RestoreItemsFor')) 'storage has separate save and restore boundaries'
+    $rest=Method $v $mod 'Rest'
+    Check ((Calls (Method $v 'PlayerHome.HomeRestButton' 'OnActivate') $mod 'Rest') -and (Calls $rest 'Sleep' 'FallAsleep') -and
+        (Calls $rest 'Tavern' 'ClickSleepButton')) 'ordinary and placeable home buttons share Rest, but placeable homes bypass Tavern'
+    $gate=Method $c $adapter 'PreHomeRest'
+    Check (Calls $gate $adapter 'CanUse') 'the native Rest action rechecks current title/crew, not the last projected button state'
     $buyGuard=Method $c $adapter 'PreTryBuy'
     Check ((Calls $buyGuard 'SailwindCoop.ModApi.IModWorldOperations' 'Submit') -and
         -not (Calls $buyGuard $mod 'TryBuy')) 'network button submits a world operation, never replays vanilla debit'
     $patches=Method $c $adapter 'ApplyPatches'
     $strings=@($patches.Body.Instructions | Where-Object { $_.OpCode.Code -eq 'Ldstr' } | ForEach-Object Operand)
-    foreach ($hook in @('PreTryBuy','PreTavernRest','PreGuestZeroInt','PreModSaveLoad','PreModSaveSave')) {
+    foreach ($hook in @('PreTryBuy','PreHomeRest','PreTavernRest','PreGuestZeroInt','PreModSaveLoad','PreModSaveSave')) {
         Check ($hook -in $strings) "Harmony installs $hook"
     }
     "Player Home native contract: $count passed, 0 failed"

@@ -39,6 +39,24 @@ internal static partial class Program
             Assert(!f.HasLeftBehind(saved) && f.Get(saved,"RequiredDurableFeatures").ToString().Contains("PlayerHomeDeedsV1"),
                 "The continuing checkpoint retains the deed fence and no completed stop.");
         }, durable:true);
+        Case("Player Home: an unchanged house file allows a real same-slot stop without publishing any other file", f =>
+        {
+            string file=f.AttachUnchangedHome("original house");
+            byte[] expected=File.ReadAllBytes(file);
+            Assert(f.Stop(out var reason) && !f.Running, "qualified stop: "+reason);
+            Assert(!File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && File.ReadAllBytes(file).SequenceEqual(expected) &&
+                f.Backups().Length==1 && File.ReadAllBytes(f.Backups()[0]).SequenceEqual(f.Original),
+                "ordinary wallet/progress was published with a backup; the native house was not rewritten");
+        }, durable:true);
+        Case("Player Home: sidecar changed before final publication leaves slot and hosted world available", f =>
+        {
+            string file=f.AttachUnchangedHome("original house"); int checkpoints=0;
+            byte[] outside={2,9,7};
+            f.Checkpoint(()=>{if(++checkpoints==2)File.WriteAllBytes(file,outside);});
+            Assert(!f.Stop(out var reason) && f.Running && !f.Drained && !f.Recovery &&
+                File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && File.ReadAllBytes(file).SequenceEqual(outside),
+                "no stale or partial commit: "+reason);
+        }, durable:true);
         Case("authoritative cargo credit cannot disappear in an ordinary or hosted Solo save", f =>
         {
             const string key = "cargo.v1.credit";
@@ -496,7 +514,7 @@ internal static partial class Program
         internal Exception BuildFailure;
         internal uint Corrupt;
         internal bool UseTarget = true;
-        internal object Personal;
+        internal object Personal, Home;
         private readonly Assembly _plugin;
         private readonly Type _save;
         private readonly object _host, _transport, _controller;
@@ -573,6 +591,7 @@ internal static partial class Program
                 Set(target, "Publishing", (Action<string>)(d => Publishing?.Invoke(d)));
                 Set(target, "Published", (Action)(() => AfterPublish?.Invoke()));
                 if (Personal != null) Set(target, "Personal", Personal);
+                if (Home != null) Set(target, "Home", Home);
                 Set(_controller, "SlotTarget", target);
             }
             Type controller = _controller.GetType();
@@ -668,6 +687,26 @@ internal static partial class Program
         {
             foreach (object crew in ((IDictionary)Get(Database, "Crews")).Values) ((IList)Get(crew, "SavedMissions")).Clear();
             ((IDictionary)Get(Database, "Items")).Remove(704u);
+        }
+
+        internal string AttachUnchangedHome(string id)
+        {
+            PromoteDeeds();
+            Type deed = _plugin.GetType("SailwindCoop.Net.PlayerHomeDeed",true);
+            uint mod=(uint)deed.GetField("Mod",AnyMember).GetValue(null);
+            object state=Get(_host,"ModApi");
+            var fn=state.GetType().GetMethod("TryWriteState"); var pars=fn.GetParameters();
+            object scene=deed.GetMethod("Scene",AnyMember).Invoke(null,new object[]{id});
+            object value=deed.GetMethod("Encode",AnyMember).Invoke(null,new object[]{id,Owner,0,true});
+            object[] args={ mod, Enum.Parse(pars[1].ParameterType,"Scene"),(ushort)1,Guid.Empty,0u,scene,value,
+                Enum.Parse(pars[7].ParameterType,"Public"),Enum.Parse(pars[8].ParameterType,"TransactionalCasOnly"),true,false,0u };
+            Assert((bool)fn.Invoke(state,args),"seed a real scene title");
+            string file=Path.Combine(Path.GetDirectoryName(Slot),"slot3","com.yourname.playerhome.save");
+            Directory.CreateDirectory(Path.GetDirectoryName(file)); byte[] bytes={3,81,5};File.WriteAllBytes(file,bytes);
+            using var sha=SHA256.Create();
+            Home=Activator.CreateInstance(_plugin.GetType("SailwindCoop.Sync.PlayerHomeSoloPin",true),AnyMember,null,
+                new object[]{Slot,file,Convert.ToBase64String(sha.ComputeHash(bytes)),new[]{id},new Dictionary<int,string>()},null);
+            return file;
         }
 
         internal void PromoteDeeds()

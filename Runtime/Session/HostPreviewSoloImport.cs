@@ -147,9 +147,18 @@ namespace SailwindCoop.Runtime
                 return PreparedSoloWorldImport.ReadSourceDigest(native);
             }
 
+            private IDisposable HoldHomeFile()
+            {
+                if (_sourcePose?.Home != null) return _sourcePose.Home.OpenWitness(_primary);
+                if (PlayerHomeSoloPin.Exists(_primary, _slot))
+                    throw new InvalidDataException("This slot has a Player Home file. Load the slot with Player Home and choose Host this game to carry its houses.");
+                return null;
+            }
+
             internal Page Inspect(Func<bool> current)
             {
                 Require(current); CheckInputs();
+                using var homeFile = HoldHomeFile();
                 using var owner = HoldOwner();
                 string digest = SourceDigest();
                 Guid id = PreparedSoloWorldImport.StageWorldId(_slot, _owner, digest, _hostAttempt);
@@ -177,6 +186,7 @@ namespace SailwindCoop.Runtime
             {
                 Require(current);
                 var a = page.Import;
+                using var homeFile = HoldHomeFile();
                 if (a == null || !ReferenceEquals(a.Selected, this)) throw new InvalidDataException("Confirm this exact Solo import.");
                 // The exact primary path, actor AND public key accepted during
                 // preview must remain pinned across the whole confirmed action.

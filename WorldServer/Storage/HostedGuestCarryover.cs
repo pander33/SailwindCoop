@@ -97,7 +97,7 @@ namespace SailwindCoop.WorldServer
 
         private static Work Open(WorldDatabase fresh, WorldDatabase previous, Guid owner)
         {
-            OwnerExportView.RequireSoloExportable(previous);
+            OwnerExportView.RequireCarryoverExportable(previous, fresh, owner);
             if (!Guid.TryParse(previous.WorldId, out Guid source) || source == Guid.Empty)
                 throw new InvalidDataException("The previous hosted world has no valid id.");
             // Features which a world gains while it is played are not in a new import yet; none of their state is carried.

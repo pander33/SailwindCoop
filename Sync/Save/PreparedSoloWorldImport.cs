@@ -198,6 +198,7 @@ namespace SailwindCoop.Sync
                         return path;
                     }
 
+                    using var homeFile = _sourcePose?.Home?.OpenWitness(_primary.Name);
                     byte[] bytes = ReadApprovedBytes(_primary, Preview.SourceDigest);
                     var trustedLocal = WorldPackExporter.ReadTrustedLocalSave(bytes);
                     void Reserve() { RecheckSelection(); CreateFencedStage(path); }
