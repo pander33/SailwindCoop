@@ -12,6 +12,7 @@ namespace SailwindCoop.Sync
     internal sealed class HostThisGameSourcePose
     {
         internal PlayerHomeSoloPin Home { get; set; } // populated synchronously before leaving the confirmed solo scene
+        internal uint[] StockFishingHooks { get; set; } // exact post-save live rod IDs; never inferred from tag zero
         internal readonly string SourceDigest;
         internal readonly int VesselScene;
         internal readonly Vector3 Position;

@@ -641,6 +641,7 @@ namespace SailwindCoop.Runtime
                         throw new InvalidDataException("Your support vessel changed while saving. Hosting stopped without leaving the world.");
                     _sourcePose = HostThisGameSourcePose.FromSavedPose(_personal, _sourceDigest, frame.Scene, frame.Offset, frame.Rotation);
                     _sourcePose.Home = PlayerHomeCompat.CaptureSolo(_scope.SlotPath, _scope.Slot, _personal);
+                    _sourcePose.StockFishingHooks = BetterFishingSwapLureClient.CaptureNativeStockHooks(_personal);
                     ModApiRuntime.RequireHostThisGameNativePrefabs(_personal, requireDirectory: true);
                     _prefabApproval = ModApiRuntime.CaptureHostThisGamePrefabApproval(_personal);
                 }

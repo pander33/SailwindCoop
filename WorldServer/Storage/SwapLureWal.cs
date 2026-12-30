@@ -45,9 +45,10 @@ namespace SailwindCoop.WorldServer
         }
         // Only a freshly saved source from the exact 1.7.2 adapter qualifies. Its
         // unequip coroutine instantiates the pristine prefab, which has (health, amount)
-        // = (0,12) for each of the three modded lures. Zero is also the default of an
-        // unrecognized visual: it is not proof of a vanilla hook.
-        private static bool TryNativeGrant(ItemRecord rod, out int prefab)
+        // = (0,12) for each of the three modded lures or the pristine native hook.
+        // Zero alone is also the default of an unrecognized visual. A stock hook is
+        // admitted only by a separate live witness captured with the exact source save.
+        private static bool TryNativeGrant(ItemRecord rod, out int prefab, bool witnessedStockHook = false)
         {
             prefab = 0;
             if (rod == null || rod.PrefabIndex != Wire.RodPrefab || !Wire.ValidId(rod.ItemId) ||
@@ -55,23 +56,27 @@ namespace SailwindCoop.WorldServer
                 !Wire.ValidScalar(rod.Health) || rod.Health <= 0f || rod.ExtraValues?.Length != 5)
                 return false;
             float tag = rod.ExtraValues[0];
+            if (tag == 0f && witnessedStockHook) { prefab = 99; return true; }
             if (tag != 1f && tag != 2f && tag != 3f) return false;
             prefab = 802 + (int)tag;
             return true;
         }
 
-        internal static void SeedNativeHostedSlots(WorldDatabase db, bool exactNativeSave)
+        internal static void SeedNativeHostedSlots(WorldDatabase db, bool exactNativeSave, uint[] stockHooks = null)
         {
             if (!exactNativeSave || db == null || db.WorldEpoch != 1 || db.LastOperationId != 0 ||
                 (!VittlesNativeSave.ValidSoloFeatures(db, DedicatedWorldProfile.RequiredFeatures) &&
                     !VittlesNativeSave.ValidSoloFeatures(db, DedicatedWorldProfile.RequiredFeatures | PlayerHomeDeeds.Features)) || db.Sidecars.Keys.Any(IsReserved)) return;
-            var rows = db.Items.Values.Where(r => TryNativeGrant(r, out _)).ToArray();
+            // The caller supplies only IDs from the identical fresh post-save source;
+            // require the canonical row's exact prefab, tag, health and genesis revision too.
+            var witnessed = new System.Collections.Generic.HashSet<uint>(stockHooks ?? Array.Empty<uint>());
+            var rows = db.Items.Values.Where(r => TryNativeGrant(r, out _, witnessed.Contains(r.ItemId))).ToArray();
             if (rows.Length == 0) return;
             if (!CheckpointWriter.HasSidecarRoom(db, rows.Length))
                 throw new InvalidDataException("Too many fitted Better Fishing lures for a complete hosted save.");
             foreach (var row in rows)
             {
-                TryNativeGrant(row, out int prefab);
+                TryNativeGrant(row, out int prefab, witnessed.Contains(row.ItemId));
                 db.Sidecars.Add(SlotKey(row.ItemId), new Wire.Projection(db.WorldEpoch, row.ItemId,
                     row.ItemRevision, 1, prefab, 0f, 12f, row.Health).Encode());
             }
@@ -91,12 +96,15 @@ namespace SailwindCoop.WorldServer
             foreach (var kv in db.Sidecars.Where(kv => IsReserved(kv.Key)))
             {
                 if (!Wire.TryRead(kv.Value, out Wire.Projection p) || kv.Key != SlotKey(p.Rod) ||
-                    !db.Items.TryGetValue(p.Rod, out var rod) || !TryNativeGrant(rod, out int prefab) ||
+                    !db.Items.TryGetValue(p.Rod, out var rod) || !TryNativeGrant(rod, out int prefab, p.LurePrefab == 99) ||
                     p.Epoch != db.WorldEpoch || p.RodRevision != rod.ItemRevision || p.SlotRevision != 1 ||
                     p.LurePrefab != prefab || p.Health != 0f || p.Amount != 12f || p.RodHealth != rod.Health) return false;
                 count++;
             }
-            return count > 0 && count == db.Items.Values.Count(r => TryNativeGrant(r, out _));
+            // Validate every materialized private genesis slot against its native row, and
+            // require the full nonzero tagged set even if extra witnessed stock slots exist.
+            return count > 0 && db.Items.Values.Where(r => TryNativeGrant(r, out _))
+                .All(r => db.Sidecars.ContainsKey(SlotKey(r.ItemId)));
         }
 
         private static string ReceiptKey(Guid id) => Prefix+"r_"+id.ToByteArray()[0].ToString("x2",System.Globalization.CultureInfo.InvariantCulture);

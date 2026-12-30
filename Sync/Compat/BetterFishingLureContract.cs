@@ -26,6 +26,14 @@ namespace SailwindCoop.Sync
             catch (UnauthorizedAccessException) { return false; }
         }
 
+        // A zero save tag is ambiguous by itself. Require the precise live rod that the
+        // approved native save just captured and the vanilla visual the published swapper recognizes.
+        internal static bool MatchesStockHook(float tag, float savedHealth, float liveHealth,
+            float savedAmount, float liveAmount, string visualName, bool savedSold, bool liveSold) =>
+            tag == 0f && savedSold && liveSold && savedHealth > 0f && !float.IsInfinity(savedHealth) &&
+            savedHealth == liveHealth && savedAmount == liveAmount && !float.IsInfinity(savedAmount) &&
+            savedAmount >= 0f && string.Equals(visualName, "hook", StringComparison.Ordinal);
+
         internal static bool IsQualifiedToolsBundle(string path)
         {
             if(string.IsNullOrEmpty(path)||!File.Exists(path))return false;

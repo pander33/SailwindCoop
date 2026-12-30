@@ -82,6 +82,46 @@ namespace SailwindCoop.Sync
             NativeSaveReturnQualified = vendor.ManifestModule.ModuleVersionId.ToString("D") == "1158c116-ff6f-4aeb-9ac4-af57afcecc8f" &&
                 BetterFishingLureContract.ExactNativeReturn(vendor.Location, bundle);
         }
+        // Host this game calls this after reading its exact native post-save bytes and
+        // before unloading Solo. Do not repair unknown rods in an archived or live world.
+        internal static uint[] CaptureNativeStockHooks(SaveContainer source)
+        {
+            try { return CaptureNativeStockHooksCore(source); }
+            catch (Exception e) { PatchGuard.Fail(ex => Plugin.Logger.LogWarning("[SwapLureV1] " + ex), e); return Array.Empty<uint>(); }
+        }
+        private static uint[] CaptureNativeStockHooksCore(SaveContainer source)
+        {
+            if (!BetterFishingCompat.Ready || !NativeSaveReturnQualified || source?.savedPrefabs == null ||
+                SaveLoadManager.instance == null || PrefabsDirectory.instance == null) return Array.Empty<uint>();
+            var templates = PrefabsDirectory.instance.directory;
+            var hook = templates != null && templates.Length > 99 && templates[99] != null
+                ? templates[99].GetComponent<ShipItemFishingHook>() : null;
+            var hookSaveable = hook != null ? hook.GetComponent<SaveablePrefab>() : null;
+            // The released SwappingLures code returns this pristine prefab, not the held rod's wear.
+            if (hookSaveable == null || hookSaveable.prefabIndex != 99 || hook.health != 0f || hook.amount != 12f)
+                return Array.Empty<uint>();
+            var live = SaveLoadManager.instance.GetCurrentPrefabs();
+            if (live == null) return Array.Empty<uint>();
+            var liveById = live.Where(p => p != null && p.instanceId > 0).ToLookup(p => p.instanceId);
+            // The import otherwise tolerates duplicate/invalid IDs by allocating substitutes.
+            // No stock proof may accidentally transfer to such a different canonical row.
+            var rowsById = source.savedPrefabs.Where(p => p != null).ToLookup(p => p.instanceId);
+            if (rowsById.Any(g => g.Key <= 0 || g.Count() != 1)) return Array.Empty<uint>();
+            var proved = new List<uint>();
+            foreach (var rows in rowsById)
+            {
+                if (rows.Count() != 1 || liveById[rows.Key].Count() != 1) continue;
+                var row = rows.Single(); var identity = liveById[rows.Key].Single();
+                if (row.prefabIndex != Wire.RodPrefab || identity.prefabIndex != Wire.RodPrefab ||
+                    !Wire.ValidId((uint)row.instanceId)) continue;
+                var rod = identity.GetComponent<ShipItemFishingRod>();
+                if (rod == null) continue;
+                var visual = (GameObject)_visuals.GetValue(rod);
+                if (visual != null && BetterFishingLureContract.MatchesStockHook(row.extraValue0, row.itemHealth,
+                    rod.health, row.itemAmount, rod.amount, visual.name, row.isSold, rod.sold)) proved.Add((uint)row.instanceId);
+            }
+            return proved.ToArray();
+        }
         private static void ScanRods(){foreach(var rod in UnityEngine.Object.FindObjectsOfType<ShipItemFishingRod>())if(Queries.Count<4096&&_handle.Entities.TryGetItemId(rod,out uint id))Queries.Add(id);}
         private static void Clear(){PendingByRod.Clear();Slots.Clear();Applied.Clear();Queries.Clear();ExpectedGrants.Clear();GrantSnapshots.Clear();AckSentAt.Clear();_seenSession=0;_seenTicket=0;_seenBubble=_seenEpoch=0;_nextQuery=_nextAck=0;}
         internal static bool TryRequest(ShipItemFishingRod rod,PickupableItem input)
