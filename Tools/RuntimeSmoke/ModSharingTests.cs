@@ -488,8 +488,7 @@ internal static class ModSharingTests
                 "a DLL sibling must not stand in for the missing fixed host bundle");
         }));
 
-        test("BoatColors coalesces by key, flushes early and discards stale updates on reset", () => {
-            var dll = System.Reflection.Assembly.LoadFrom(ItemReliabilityTests.PluginPath());
+        test("BoatColors coalesces by key, flushes early and discards stale updates on reset", () => Program.WithRuntimeAssembly(dll => {
             var type = dll.GetType("SailwindCoop.Sync.BoatColorsCompat", true);
             var packet = dll.GetType("SailwindCoop.Net.BoatColorStateMsg", true);
             const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Static |
@@ -513,7 +512,38 @@ internal static class ModSharingTests
             Call("Reset");
             Assert(Call("TakeDue", "hull", float.PositiveInfinity) == null && !(bool)Call("FlushPendingOutgoing"),
                 "reset cannot emit or retain paint");
-        });
+        }));
+
+        test("Sail paint: a remote refit protects only that hull until its deadline", () => Program.WithRuntimeAssembly(dll => {
+            var type = dll.GetType("SailwindCoop.Sync.SailCustomizationCompat", true);
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+            var deadlines = (Dictionary<int, float>)type.GetField("RemoteRebuildUntil", flags).GetValue(null);
+            bool Rebuilding(string key, float now) =>
+                (bool)type.GetMethod("Rebuilding", flags).Invoke(null, new object[] { key, now });
+            deadlines[10] = 12.5f;
+            deadlines[100] = 13f;
+            Assert(Rebuilding("10:1:2:0", 11f) && !Rebuilding("20:1:2:0", 11f), "unrelated local removal must go out");
+            Assert(!Rebuilding("10:1:2:0", 12.5f) && Rebuilding("100:1:2:0", 12.5f), "independent deadlines");
+            type.GetMethod("Reset", flags).Invoke(null, null);
+            Assert(!Rebuilding("100:1:2:0", 12.5f), "session reset retires the remote refit");
+        }));
+
+        test("Paint delivery: empty adapter queues still wait for a recent send", () => Program.WithRuntimeAssembly(dll => {
+            var type = dll.GetType("SailwindCoop.Sync.PaintDelivery", true);
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            object Call(string method, params object[] args) => type.GetMethod(method, flags).Invoke(null, args);
+            Assert(!(bool)Call("FlushPendingOutgoing"), "idle session");
+            Call("NoteQueued", System.Diagnostics.Stopwatch.GetTimestamp());
+            Assert((bool)Call("FlushPendingOutgoing"), "Tick already dequeued the paint before disconnect");
+            Assert(!(bool)Call("FlushPendingOutgoing"), "only one wait on the menu-to-teardown path");
+            long start = System.Diagnostics.Stopwatch.Frequency;
+            Call("NoteQueued", start);
+            Assert(!(bool)Call("TakeRecent", start * 2), "old paint must not delay exit");
+            Call("NoteQueued", start);
+            Call("Reset");
+            Assert(!(bool)Call("TakeRecent", start), "next session starts clean");
+        }));
 
         test("The last queued message is on the wire before the client socket closes", () => {
             string game = System.Reflection.Assembly.GetExecutingAssembly()

@@ -424,7 +424,7 @@ namespace SailwindCoop.Runtime
             Offices = new OfficeStateSync();
             Shipyard = new ShipyardSync();
             Shipyard.Dispatch = OnGameMessage;
-            Shipyard.RebuildHull = id => { ShipyardSync.ReleaseControls(id); Controls.InvalidateHull(id); Anchor.InvalidateHull(id); Mooring.InvalidateHull(id); Damage.InvalidateHull(id); Interactions.InvalidateHull(id); SailCustomizationCompat.OnRemoteHullRebuild(); WorldAudioOcclusion.Clear(); };
+            Shipyard.RebuildHull = id => { ShipyardSync.ReleaseControls(id); Controls.InvalidateHull(id); Anchor.InvalidateHull(id); Mooring.InvalidateHull(id); Damage.InvalidateHull(id); Interactions.InvalidateHull(id); WorldAudioOcclusion.Clear(); };
             Mods = new ModSync()
             {
                 ClientLeave = reason => DisconnectSession(reason),

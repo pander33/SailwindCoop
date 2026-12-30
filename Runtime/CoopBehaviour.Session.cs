@@ -1570,7 +1570,7 @@ namespace SailwindCoop.Runtime
             }
             // LiteNetLib.Stop closes the peer immediately. Give queued paint a network update
             // before the final departure checks, while the originating session still owns the world.
-            if (BoatColorsCompat.FlushPendingOutgoing()) yield return new WaitForSecondsRealtime(0.05f);
+            if (PaintDelivery.FlushPendingOutgoing()) yield return new WaitForSecondsRealtime(0.05f);
             StartMenu previousMenu = UnityEngine.Object.FindObjectOfType<StartMenu>();
             // Never destroy a native save iterator. A stopped Embedded world
             // may only wait for the old scene to leave, not resume it as Solo.
@@ -2095,7 +2095,7 @@ namespace SailwindCoop.Runtime
         {
             try
             {
-                if (!BoatColorsCompat.FlushPendingOutgoing()) return;
+                if (!PaintDelivery.FlushPendingOutgoing()) return;
                 Dedicated?.WaitForQueuedSends();
                 // The in-process server reads its socket only when polled, and its final save does not poll.
                 var link = _ownerJoin;
@@ -2210,6 +2210,7 @@ namespace SailwindCoop.Runtime
             VittlesCompat.Reset();
             BetterPortsDockSync.Reset();
             ClotheslineCompat.Reset();
+            PaintDelivery.Reset();
             BoatColorsCompat.Reset();
             TentandPlankCompat.Reset();
             SailorsKeepsakesCompat.Reset();

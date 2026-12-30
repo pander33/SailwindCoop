@@ -97,6 +97,24 @@ internal static partial class Program
         Assert(CallIndex(deliver, "FlushPendingOutgoing") >= 0 && CallIndex(deliver, "FlushPendingOutgoing") < sent &&
             sent < CallIndex(deliver, "TickRealtime") && sent < CallIndex(deliver, "Poll"),
             "an in-process server must read the paint after it was sent");
+        var sync = assembly.MainModule.GetType("SailwindCoop.Sync.ShipyardSync");
+        var paint = assembly.MainModule.GetType("SailwindCoop.Sync.PaintDelivery");
+        var flush = paint.Methods.Single(m => m.Name == "FlushPendingOutgoing");
+        Assert(Calls(flush, "FlushRemovedSails") && Calls(flush, "TakeRecent") &&
+            Calls(paint.Methods.Single(m => m.Name == "Send"), "NoteQueued"),
+            "flush includes same-frame sail removals and paint already handed to the network");
+        foreach (var method in new[] { "BoatColorsCompat.SendDue", "BoatColorsCompat.PostResetColor", "SailCustomizationCompat.Send" })
+        {
+            var parts = method.Split('.');
+            var source = assembly.MainModule.GetType("SailwindCoop.Sync." + parts[0]).Methods.Single(m => m.Name == parts[1]);
+            Assert(source.Body.Instructions.Any(i => i.Operand is MethodReference call &&
+                call.DeclaringType.FullName == paint.FullName && call.Name == "Send"), method + " must track its send");
+        }
+        Assert(Calls(sync.Methods.Single(m => m.Name == "ReplaceConfiguration"), "OnRemoteHullRebuild") &&
+            !sync.Methods.Where(m => m.Name == "CloseHullPreview" || m.Name == "ScheduleRebuild" || m.Name == "CommitLocal")
+                .Any(m => Calls(m, "OnRemoteHullRebuild")) &&
+            !coop.Methods.Any(m => m.HasBody && Calls(m, "OnRemoteHullRebuild")),
+            "closing a local shipyard must not defer sail removal behind a remote refit");
         var prep = coop.Methods.Single(m => m.Name == "PrepareToLeaveWorld");
         Assert(Calls(prep, "RestoreDedicatedSlotState"), "Dedicated borrowed slots must be restored");
 

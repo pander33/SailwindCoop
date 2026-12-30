@@ -332,6 +332,7 @@ namespace SailwindCoop.Sync
                 {
                     ValidateConfiguration(hull, state);
                     ItemComponents.Set(editor, "originalData", Data(state));
+                    SailCustomizationCompat.OnRemoteHullRebuild(hull.Id);
                     // Vanilla applies originalData in CancelOrder. A thrown cancel must
                     // not acknowledge this generation; Harmony only runs the postfix on success.
                     return () =>
@@ -517,6 +518,7 @@ namespace SailwindCoop.Sync
         private void ReplaceConfiguration(Hull hull, RefitBody message, RefitStateMsg previous)
         {
             ValidateConfiguration(hull, message);
+            SailCustomizationCompat.OnRemoteHullRebuild(hull.Id);
             RebuildHull?.Invoke(hull.Id);
             try { ApplyConfiguration(hull, message); }
             catch (Exception fault)
@@ -767,7 +769,10 @@ namespace SailwindCoop.Sync
             using (InteractionContext.Begin(InteractionSource.RemoteApply))
             {
                 if (!string.IsNullOrEmpty(message.ModRig) && message.ModRig != current.ModRig)
+                {
+                    SailCustomizationCompat.OnRemoteHullRebuild(hull.Id);
                     ShipyardExpansionRig.Apply(hull.Custom, message.ModRig);
+                }
                 if (!current.CustomColors.SequenceEqual(message.CustomColors)) ApplyColors(hull, message.CustomColors);
             }
         }

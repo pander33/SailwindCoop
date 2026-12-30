@@ -36,11 +36,28 @@ namespace SailwindCoop.Sync
         private static bool _exitPending;       // the visit ended, its outcome is not compared yet
         private static bool _removalsPending;   // sails taken off during the visit are not cleared yet
         private static Transform _editedRoot;
-        private static float _remoteRebuildUntil;
+        private static readonly Dictionary<int, float> RemoteRebuildUntil = new Dictionary<int, float>();
         private static float _scanAt;
         private static CoopLog.Repeat _faults;
 
-        public static void OnRemoteHullRebuild() => _remoteRebuildUntil = Time.unscaledTime + 2.5f;
+        // Only a received configuration can temporarily detach another player's sails.
+        // Ordinary preview, commit and close notifications also invalidate the hull's controls.
+        internal static void OnRemoteHullRebuild(ushort hull)
+        {
+            if (Ready) RemoteRebuildUntil[hull] = Time.unscaledTime + 2.5f;
+        }
+
+        private static bool Rebuilding(string key, float now)
+        {
+            if (RemoteRebuildUntil.Count == 0) return false;
+            // EmblemStore.SaveKey starts with the vessel's scene index and a colon.
+            int end = key.IndexOf(':');
+            if (end <= 0 || !int.TryParse(key.Substring(0, end), out int hull) ||
+                !RemoteRebuildUntil.TryGetValue(hull, out float until)) return false;
+            if (now < until) return true;
+            RemoteRebuildUntil.Remove(hull);
+            return false;
+        }
 
         public static void Init()
         {
@@ -113,7 +130,7 @@ namespace SailwindCoop.Sync
                 }
                 var previous = new Dictionary<string, Sail>(Installed, StringComparer.Ordinal);
                 Scan();
-                bool remoteRebuilding = Time.unscaledTime < _remoteRebuildUntil;
+                float now = Time.unscaledTime;
                 if (inShipyard)
                 {
                     if (!_inShipyard)
@@ -161,26 +178,26 @@ namespace SailwindCoop.Sync
                         if (!ApplyPending.Contains(pair.Key) || !PreShipyardEditedBoatKeys.Contains(pair.Key)) continue;
                         string actual = ReadCommitted(pair.Value);
                         PreShipyardPaint.TryGetValue(pair.Key, out string before);
-                        if (actual != (before ?? "") && !(remoteRebuilding && actual.Length == 0))
+                        if (actual != (before ?? "") && !(actual.Length == 0 && Rebuilding(pair.Key, now)))
                             ApplyPending.Remove(pair.Key);
                     }
-                    if (!remoteRebuilding)
-                        foreach (var key in PreShipyardPaint.Keys)
-                            if (!Installed.ContainsKey(key) && !ApplyPending.Contains(key) && !PreShipyardEditedBoatKeys.Contains(key))
-                                Paint.Remove(key);
+                    foreach (var key in PreShipyardPaint.Keys)
+                        if (!Installed.ContainsKey(key) && !ApplyPending.Contains(key) &&
+                            !PreShipyardEditedBoatKeys.Contains(key) && !Rebuilding(key, now))
+                            Paint.Remove(key);
                     PreShipyardPaint.Clear();
                 }
 
-                if (_removalsPending && !inShipyard && !remoteRebuilding)
-                    ClearRemovedSails();
+                if (_removalsPending && !inShipyard)
+                    ClearRemovedSails(Installed, now);
 
                 // Prune uninstalled sails so a new plain sail placed at the same slot later does
                 // not inherit a deleted sail's old paint, unless a remote refit is rebuilding the hull.
-                if (!inShipyard && !remoteRebuilding)
+                if (!inShipyard)
                 {
                     foreach (var key in previous.Keys)
                         if (!Installed.ContainsKey(key) && !ApplyPending.Contains(key) &&
-                            !(_removalsPending && PreShipyardEditedBoatKeys.Contains(key)))
+                            !(_removalsPending && PreShipyardEditedBoatKeys.Contains(key)) && !Rebuilding(key, now))
                             Paint.Remove(key);
                 }
 
@@ -199,8 +216,8 @@ namespace SailwindCoop.Sync
 
                     // A sail rebuilt by a remote refit must get the last committed paint before it can
                     // report local changes. Keep the editor's preview until the order is closed.
-                    if (remoteRebuilding && (!previous.TryGetValue(pair.Key, out var old) || old != pair.Value) &&
-                        actual.Length == 0 && known.Length > 0)
+                    if (actual.Length == 0 && known.Length > 0 && Rebuilding(pair.Key, now) &&
+                        (!previous.TryGetValue(pair.Key, out var old) || old != pair.Value))
                     {
                         ApplyPending.Add(pair.Key);
                         continue;
@@ -212,9 +229,32 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Warn("check committed paint", e); }
         }
 
+        // A disconnect can fall between discharge and the next two Tick calls. Never commit
+        // a preview, or infer removals from the disappearing objects of an unloading scene.
+        internal static void FlushRemovedSails()
+        {
+            if (!_inShipyard && !_exitPending && !_removalsPending) return;
+            try { FlushClosedVisit(); }
+            catch (Exception e) { Warn("flush removed sails", e); }
+        }
+
+        private static void FlushClosedVisit()
+        {
+            if (!Active || !SessionGateway.IsGameplayConnected() || !GameState.playing ||
+                GameState.currentlyLoading || _editedRoot == null || !_editedRoot.gameObject.activeInHierarchy)
+                return;
+            var yard = GameState.currentShipyard;
+            if (yard != null && yard.GetCurrentBoat() != null) return;
+            // A failed save can leave the session running. Preserve Tick's previous
+            // snapshot and visit state so it can still finish comparing the two layouts.
+            var current = new Dictionary<string, Sail>(StringComparer.Ordinal);
+            Scan(current);
+            ClearRemovedSails(current, Time.unscaledTime, leaving: true);
+        }
+
         // Tells the server which sails of the edited hull are gone, so their paint cannot come back
         // on a new sail in the same place.
-        private static void ClearRemovedSails()
+        private static void ClearRemovedSails(Dictionary<string, Sail> installed, float now, bool leaving = false)
         {
             // An inactive hull has no sails to find; that is not a removal.
             if (_editedRoot != null && !_editedRoot.gameObject.activeInHierarchy) return;
@@ -223,7 +263,8 @@ namespace SailwindCoop.Sync
                 var pending = _pending.GetValue(null) as IDictionary;
                 foreach (var key in PreShipyardEditedBoatKeys)
                 {
-                    if (Installed.ContainsKey(key)) continue;
+                    if (installed.ContainsKey(key)) continue;
+                    if (Rebuilding(key, now)) return;
                     // An incoming paint during a simultaneous refit may belong to a sail
                     // that is still being rebuilt. Its sender owns that change.
                     if (ApplyPending.Contains(key)) continue;
@@ -234,6 +275,7 @@ namespace SailwindCoop.Sync
                     pending?.Remove(key);
                 }
             }
+            if (leaving) return;
             PreShipyardEditedBoatKeys.Clear();
             _removalsPending = false;
             _editedRoot = null;
@@ -274,7 +316,7 @@ namespace SailwindCoop.Sync
             _exitPending = false;
             _removalsPending = false;
             _editedRoot = null;
-            _remoteRebuildUntil = 0f;
+            RemoteRebuildUntil.Clear();
             _scanAt = 0f;
         }
 
@@ -284,7 +326,11 @@ namespace SailwindCoop.Sync
         {
             installed.Clear();
             foreach (var sail in UnityEngine.Object.FindObjectsOfType<Sail>())
-                if (sail != null && sail.IsInstalled() && _key.Invoke(null, new object[] { sail }) is string key &&
+                // DetachSailFromMast removes the entry immediately, but Unity destroys the
+                // object at frame end. SaveKey alone would still give it a plausible key.
+                if (sail != null && sail.IsInstalled() &&
+                    sail.transform.parent?.GetComponent<Mast>()?.sails?.Contains(sail.gameObject) == true &&
+                    _key.Invoke(null, new object[] { sail }) is string key &&
                     key.Length > 0 && key.Length <= SailPaintMsg.MaxKeyLength)
                     installed[key] = sail;
         }
@@ -355,7 +401,7 @@ namespace SailwindCoop.Sync
         private static void Send(string key, string paint)
         {
             var msg = new SailPaintMsg { Key = key, Paint = paint };
-            SessionGateway.SendMod(msg, ModFeatures.SailCustomization, DeliveryMethod.ReliableOrdered);
+            PaintDelivery.Send(msg, ModFeatures.SailCustomization);
         }
 
         private static void Warn(string step, Exception e)

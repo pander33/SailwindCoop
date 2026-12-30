@@ -155,7 +155,7 @@ namespace SailwindCoop.Sync
                 {
                     var mat = MaterialOf(msg.Key);
                     if (mat != null && Same(mat.color, new Color(msg.R, msg.G, msg.B, msg.A)) && CanSend)
-                        SessionGateway.SendMod(msg, ModFeatures.BoatColors, DeliveryMethod.ReliableOrdered);
+                        PaintDelivery.Send(msg, ModFeatures.BoatColors);
                 }
                 catch (Exception e) { Plugin.Logger?.LogWarning("[BoatColorsCompat] Send: " + e.Message); }
             }
@@ -246,8 +246,8 @@ namespace SailwindCoop.Sync
                 if (!__state.Known || (Same(__state.Before, c) && !_pendingOutgoing.ContainsKey(__0))) return;
                 _pendingColors.Remove(__0);
                 _pendingOutgoing.Remove(__0);
-                SessionGateway.SendMod(new BoatColorStateMsg { Key = __0, R = c.r, G = c.g, B = c.b, A = c.a },
-                    ModFeatures.BoatColors, DeliveryMethod.ReliableOrdered);
+                PaintDelivery.Send(new BoatColorStateMsg { Key = __0, R = c.r, G = c.g, B = c.b, A = c.a },
+                    ModFeatures.BoatColors);
             }
             catch (Exception e)
             {
