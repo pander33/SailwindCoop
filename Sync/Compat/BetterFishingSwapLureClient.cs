@@ -17,6 +17,7 @@ namespace SailwindCoop.Sync
     {
         private static ICoopModHandle _handle;
         internal static bool RegistrationReady { get; private set; }
+        internal static bool NativeSaveReturnQualified { get; private set; }
         private static FieldInfo _visuals;
         private static MethodInfo _attach;
         private static Type _items;
@@ -76,6 +77,10 @@ namespace SailwindCoop.Sync
             _handle.SessionStarted+=_=>{Clear();ScanRods();};
             _handle.NetworkTick+=Tick;
             RegistrationReady=true;
+            // Do not tighten the ordinary structural adapter. Only importing absent legacy
+            // scalar data needs the exact native return coroutine AND serialized prefabs.
+            NativeSaveReturnQualified = vendor.ManifestModule.ModuleVersionId.ToString("D") == "1158c116-ff6f-4aeb-9ac4-af57afcecc8f" &&
+                BetterFishingLureContract.ExactNativeReturn(vendor.Location, bundle);
         }
         private static void ScanRods(){foreach(var rod in UnityEngine.Object.FindObjectsOfType<ShipItemFishingRod>())if(Queries.Count<4096&&_handle.Entities.TryGetItemId(rod,out uint id))Queries.Add(id);}
         private static void Clear(){PendingByRod.Clear();Slots.Clear();Applied.Clear();Queries.Clear();ExpectedGrants.Clear();GrantSnapshots.Clear();AckSentAt.Clear();_seenSession=0;_seenTicket=0;_seenBubble=_seenEpoch=0;_nextQuery=_nextAck=0;}

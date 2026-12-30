@@ -6,6 +6,7 @@ internal static partial class Program
     private static void RunHostThisGameTests(string root)
     {
         RunHostCrewTests(root);
+        Test("RadRefinements 1.10.0 native knife: exact authoritative cut and cold replay", () => TestRadKnifeCut(root));
         RunVirtualCrew043Tests(root);
         Test("Nearby shore cargo recovery is limited to live current support", TestNearbyShoreHydration);
 
@@ -23,6 +24,7 @@ internal static partial class Program
         Test("HostThisGame T16: repeated leadership with exact queue barrier", () => TestFormerLeaderRepeatedLease(root, true));
         Test("HostThisGame T16: exact former Final versus pending mutations", () => TestFormerLeaderRepeatedLease(root, false, finalTestOnly: true));
         Test("HostThisGame T01: snapshot mutations leave the source world unchanged", TestHostSnapshotIsolation);
+        Test("HostThisGame T19: qualified native fitted lure import, refund and cold retry", () => TestQualifiedNativeRodImport(root));
         Test("HostThisGame T19: atomic lure slot, refusal, retry and WAL replay", () => TestSwapLureWal(root));
         Test("HostThisGame T19: negotiated ModPacket route and baseline", () => TestSwapLureWireRoute(root));
         Test("HostThisGame T19: custody, unknown slot and late projection fences", () => TestSwapLurePolicy(root));

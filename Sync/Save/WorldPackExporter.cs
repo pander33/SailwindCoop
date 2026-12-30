@@ -249,6 +249,10 @@ namespace SailwindCoop.Sync
                 cfg.RequiredModGuids.AddRange(ModApi.ModApiRuntime.ImportedLegacyRequirements(trustedLocal.savedPrefabs
                     .Where(row => row != null).Select(row => row.prefabIndex), requireLive: false));
             EmbeddedWorldOrigin.RecordNew(db, owner.PlayerId, owner.PublicKey);
+            // Plain file imports cannot establish which mod authored extraValue0. Host this
+            // game has just run the qualified native save and holds those exact source bytes.
+            if (sourcePose != null)
+                SwapLureWal.SeedNativeHostedSlots(db, BetterFishingCompat.Ready && BetterFishingSwapLureClient.NativeSaveReturnQualified);
             if (catalogVerified)
             {
                 RequireCatalogItemConservation(trustedLocal, db, catalog);

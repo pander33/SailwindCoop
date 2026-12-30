@@ -12,7 +12,8 @@ namespace SailwindCoop.WorldServer
         {
             if (session?.Stage != PeerJoinStage.Playing || q==null || q.Attempt==Guid.Empty) return;
             var elected=Array.Find(session.EffectiveModApis,m=>m!=null && m.ModId==mod && (m.NegotiatedFlags&Wire.NegotiatedFlag)!=0);
-            if(elected==null || mod == PlayerHomeDeed.Mod && (elected.NegotiatedFlags & PlayerHomeDeed.Flag) == 0) return;
+            if(elected==null || mod == RadKnifeWood.Mod && ((elected.NegotiatedFlags & RadKnifeWood.Flag)==0 || !session.IsNativeBuild107) ||
+                mod == PlayerHomeDeed.Mod && (elected.NegotiatedFlags & PlayerHomeDeed.Flag) == 0) return;
             Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId,out var bubble);
             bool Active() => session.Stage==PeerJoinStage.Playing && _sessionsById.TryGetValue(session.SessionId,out var live) &&
                 ReferenceEquals(live,session) && Array.Exists(session.ModApis,m=>m!=null && m.ModId==mod) &&
@@ -35,7 +36,9 @@ namespace SailwindCoop.WorldServer
             }
             bool VesselBusy(ushort boatIndex) => Handovers.HasActiveHandover(boatIndex);
             var result=Economy.TransactModWorldOperation(ModApi,session.PlayerId,session.NetId,bubble,mod,elected.SchemaVersion,
-                q,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),Active,Busy,out var change,VesselBusy,Config?.RequireModWorldRecipes==true);
+                q,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),Active,Busy,out var change,VesselBusy,Config?.RequireModWorldRecipes==true, row =>
+                    bubble != null && IsItemInBubbleScope(row,bubble) && TryMissionCargoWorldPos(row,out var worldPos) &&
+                    (session.Routing.RealPos-worldPos).sqrMagnitude <= 16f && !Busy(row.ItemId));
             result.Attempt=q.Attempt; // In-memory reply only; stored terminals never contain transport correlation.
             _transport.SendToPeer(session.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,
                 new ModPacketReliableMsg {RoutingTarget=ModRoutingTarget.ToSpecificPlayer,PeerNetId=1u,ModId=mod,MessageId=Wire.ResponseId,Payload=Wire.Encode(result)});

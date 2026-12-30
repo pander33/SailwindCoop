@@ -42,6 +42,7 @@ namespace SailwindCoop.WorldServer
         OpenWorldRentalsV1 = 1u << 28,
         VittlesScopedItemsV1 = 1u << 29,
         RentalReturnBasisV1 = 1u << 30,
+        RadKnifeWoodV1 = 1u << 31,
     }
 
     /// <summary>
@@ -101,11 +102,12 @@ namespace SailwindCoop.WorldServer
             new FeatureStamp(DurableWorldFeatures.OpenWorldRentalsV1, "RNT1\n"),
             new FeatureStamp(DurableWorldFeatures.VittlesScopedItemsV1, "VIT1\n"),
             new FeatureStamp(DurableWorldFeatures.RentalReturnBasisV1, "RNB1\n"),
+            new FeatureStamp(DurableWorldFeatures.RadKnifeWoodV1, "RKW1\n"),
         };
 
         // Features that may first be elected on an already playable world, in any order. The disk downgrade
         // fence may lead an older checkpoint by any of them, but never trail a checkpoint.
-        internal const DurableWorldFeatures Promotable = DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.DiceMatchesV1 | DurableWorldFeatures.SwapLureV1 | DurableWorldFeatures.SealCrateV1 | DurableWorldFeatures.AdminWorkbenchV1 | DurableWorldFeatures.AdminQuarantineV1 | DurableWorldFeatures.AdminPlayerVesselMoveV1 | DurableWorldFeatures.AdminWalletV1 | DurableWorldFeatures.GalleyPotV1 | DurableWorldFeatures.VirtualCrewPayrollV1 | DurableWorldFeatures.CargoBatchCreditV1 | DurableWorldFeatures.PlayerHomeDeedsV1 | DurableWorldFeatures.OpenWorldRentalsV1 | DurableWorldFeatures.VittlesScopedItemsV1 | DurableWorldFeatures.RentalReturnBasisV1;
+        internal const DurableWorldFeatures Promotable = DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.DiceMatchesV1 | DurableWorldFeatures.SwapLureV1 | DurableWorldFeatures.SealCrateV1 | DurableWorldFeatures.AdminWorkbenchV1 | DurableWorldFeatures.AdminQuarantineV1 | DurableWorldFeatures.AdminPlayerVesselMoveV1 | DurableWorldFeatures.AdminWalletV1 | DurableWorldFeatures.GalleyPotV1 | DurableWorldFeatures.VirtualCrewPayrollV1 | DurableWorldFeatures.CargoBatchCreditV1 | DurableWorldFeatures.PlayerHomeDeedsV1 | DurableWorldFeatures.OpenWorldRentalsV1 | DurableWorldFeatures.VittlesScopedItemsV1 | DurableWorldFeatures.RentalReturnBasisV1 | DurableWorldFeatures.RadKnifeWoodV1;
 
         internal static bool MarkerCovers(DurableWorldFeatures marker, DurableWorldFeatures checkpoint) =>
             (marker & checkpoint) == checkpoint && (marker & ~checkpoint & ~Promotable) == 0;
@@ -118,6 +120,8 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("Galley pot consumption requires complete native consumption.");
             if ((features & DurableWorldFeatures.RentalReturnBasisV1) != 0 && (features & DurableWorldFeatures.OpenWorldRentalsV1) == 0)
                 throw new InvalidDataException("A rental return bill requires the modern rental layout.");
+            if ((features & DurableWorldFeatures.RadKnifeWoodV1) != 0 && (features & DurableWorldFeatures.ModWorldOperationsV1) == 0)
+                throw new InvalidDataException("Container cutting needs durable mod operations.");
             if ((features & DurableWorldFeatures.PlayerHomeDeedsV1) != 0 && (features & DurableWorldFeatures.ModWorldOperationsV1) == 0)
                 throw new InvalidDataException("Player Home deeds need durable mod operations.");
             if ((features & DurableWorldFeatures.OpenWorldRentalsV1) != 0 && (features & DurableWorldFeatures.AtomicIntentV1) != 0)

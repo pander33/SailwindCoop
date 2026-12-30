@@ -236,6 +236,7 @@ namespace SailwindCoop.WorldServer
         internal bool CanAcceptLivePanelEvacuation => Stage == PeerJoinStage.Playing || Stage == PeerJoinStage.WaitingCatchUpAck;
         internal byte AdminGiveHullMask;
         internal bool AdminGiveNativeBuild107;
+        internal bool IsNativeBuild107 => AdminGiveNativeBuild107; // same authenticated HelloExt.GameBuild
         internal bool AdminBodyFlightReceiver;
         internal AdminBodyFlightLease AdminBodyFlight;
         internal AdminFreeBodyFlightLease AdminFreeBodyFlight;

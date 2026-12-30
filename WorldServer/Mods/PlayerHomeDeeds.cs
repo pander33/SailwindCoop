@@ -98,8 +98,18 @@ namespace SailwindCoop.WorldServer
 
         internal static bool ValidSoloGenesis(WorldDatabase db, Guid owner)
         {
-            if (db.RequiredDurableFeatures == DedicatedWorldProfile.RequiredFeatures) return true;
-            if (owner == Guid.Empty || db.RequiredDurableFeatures != (DedicatedWorldProfile.RequiredFeatures | Features)) return false;
+            var baseline = DedicatedWorldProfile.RequiredFeatures;
+            var actual = db.RequiredDurableFeatures;
+            var home = (actual & DurableWorldFeatures.PlayerHomeDeedsV1) != 0 ? Features : DurableWorldFeatures.None;
+            var lure = actual & DurableWorldFeatures.SwapLureV1;
+            return actual == (baseline | home | lure) &&
+                SwapLureWal.IsPrivateSoloGenesis(db, baseline | lure) && ValidSoloHomeFeatures(db, owner, baseline | home);
+        }
+
+        internal static bool ValidSoloHomeFeatures(WorldDatabase db, Guid owner, DurableWorldFeatures features)
+        {
+            if (features == DedicatedWorldProfile.RequiredFeatures) return true;
+            if (owner == Guid.Empty || features != (DedicatedWorldProfile.RequiredFeatures | Features)) return false;
             var rows = new ModStateStore(db);
             var ids = new List<string>();
             foreach (var key in rows.EnumerateKeys(PlayerHomeDeed.Mod))

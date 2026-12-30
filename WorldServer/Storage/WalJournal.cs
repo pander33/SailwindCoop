@@ -345,6 +345,7 @@ namespace SailwindCoop.WorldServer
                 var f = record.Facts;
                 uint mod = (uint)(f[1] | f[2] << 8 | f[3] << 16 | f[4] << 24);
                 if (mod == PlayerHomeDeed.Mod) return PlayerHomeDeeds.Features;
+                if (mod == RadKnifeWood.Mod) return RadKnifeWoodCut.Features;
             }
             return RequiredFeatureFor((WalOpKind)(record?.OpKind ?? 0));
         }

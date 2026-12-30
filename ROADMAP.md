@@ -25,8 +25,8 @@ The goal is that no mod is blocked and no mod action is refused in the Open Worl
 
 | Mod | What is missing |
 |---|---|
-| **Better Fishing** | Live gameplay acceptance of negotiated lure swaps and hand restoration. The released 1.7.2 adapter already swaps lures; older fitted rods with no canonical slot cannot return an unknown lure. |
-| **RadRefinements** | The old 1.10.0 knife conversion still needs an atomic exchange that preserves the source owner and native wood state. In 1.11.0 the mod removed the knife; use the game's hatchet. |
+| **Better Fishing** | Live acceptance of negotiated lure swaps, hand restoration and rehosting a freshly saved 1.7.2 rod with fitted lure tags 1–3. Existing worlds without a known slot and untagged/ambiguous native saves cannot return an unknown lure. Older mod releases need their own DLL and asset qualification. |
+| **RadRefinements** | Live acceptance of 1.10.0's atomic knife exchange for 41 verified Sailwind 1.0.7 empty container prefabs, including on moving decks. Unknown or unprovably empty items are not treated as containers. In 1.11.0 the mod removed the knife; use the game's hatchet. |
 | **Better Stoves**, **Vittles** | Accept ordinary-pot drinking in-game for Better Stoves 1.0.20 with and without Vittles 1.0.80; atomic serving logic and server tests are implemented. Qualify additional versions. |
 | **Vittles** | Verify in-game multi-group handover, rejoin and item interactions. The item-scoped server persistence is implemented for 1.0.80; a full World Pack carries it, but native Solo/hosted Save and stop and partial JSON cannot yet preserve it. |
 | **Player Home** | Host this game imports previously paid houses and matching floor items. Extend same-slot write-back to new deeds and changed or warehouse-only items: publishing both the native slot and SMH file requires recoverable pairing (including after a closed/restarted host). Verify two-group room access and placement in-game. |
