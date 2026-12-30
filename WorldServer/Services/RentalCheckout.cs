@@ -72,7 +72,8 @@ namespace SailwindCoop.WorldServer
             internal RentalOffer Offer;
             internal long ExpiresAt;
             internal uint Generation;
-            internal ulong Epoch;
+            internal ulong Epoch, AuthorityStamp;
+            internal RentalReturnBasis ReturnBasis;
         }
 
         private readonly WalTransactionService _tx;
@@ -145,7 +146,7 @@ namespace SailwindCoop.WorldServer
                 Expire(now);
                 if (_pending.TryGetValue(session.SessionId, out var prior))
                 {
-                    if (StillPriced(prior.Lease))
+                    if (StillPriced(prior.Lease) && SameReturnEvidence(prior))
                     {
                         if (prior.Offer.Request != intent.Request || prior.Actor != session || !intent.Matches(prior.Lease)) return false;
                         offer = prior.Offer;
@@ -179,15 +180,33 @@ namespace SailwindCoop.WorldServer
                 }
                 next.Day = Db.GameDay;
                 next.Revision = (lease?.Revision ?? 0) + 1;
-                // Cheap authorization and validation before the expensive native check.
-                if (!_ledger.TryPreview(session, next, out int debit) || !SignMatches(session, next, generation))
-                    return false;
+                // The live sign is independent from the payer's UI. Modern returns also require
+                // actual condition and a same-world exchange rate, never just parked + no hull damage.
+                if (!_ledger.CanConfirm(session,next) || !SignMatches(session, next, generation) ||
+                    !CaptureReturn(session, next, generation, out var basis, out var stamp) ||
+                    !_ledger.TryPreview(session, next, out int debit, basis)) return false;
                 offer = new RentalOffer(intent.Request, Guid.NewGuid(), next.Day, debit, next);
                 _pending.Add(session.SessionId, new Pending { Actor = session, Lease = next, Offer = offer,
-                    Epoch = Db.WorldEpoch, Generation = generation, ExpiresAt = now >= long.MaxValue - OfferLifetimeMs ? long.MaxValue : now + OfferLifetimeMs });
+                    Epoch = Db.WorldEpoch, Generation = generation, ReturnBasis = basis, AuthorityStamp = stamp, ExpiresAt = now >= long.MaxValue - OfferLifetimeMs ? long.MaxValue : now + OfferLifetimeMs });
                 return true;
             }
         }
+
+        private bool CaptureReturn(WorldClientSession payer, RentalLease lease, uint generation,
+            out RentalReturnBasis basis, out ulong authorityStamp)
+        {
+            basis = null; authorityStamp = 0;
+            if (lease.Change != RentalChange.Return || lease.Terms.DurableProfile == 1) return true;
+            return _native is IRentalReturnAuthority witness &&
+                witness.TryObserveReturn(payer,lease.Vessel,generation,out basis,out authorityStamp) &&
+                authorityStamp != 0 && basis != null && basis.Generation == generation &&
+                basis.TryFees(lease.Terms.Price,out _) && _market != null &&
+                _market.MatchesRentalReturnRate(Db,lease.Terms,basis);
+        }
+
+        private bool SameReturnEvidence(Pending p) => p.ReturnBasis == null ||
+            CaptureReturn(p.Actor,p.Lease,p.Generation,out var current,out var stamp) &&
+            p.AuthorityStamp == stamp && p.ReturnBasis.Encode().SequenceEqual(current.Encode());
 
         private bool SignMatches(WorldClientSession player, RentalLease lease, uint generation)
         {
@@ -214,8 +233,8 @@ namespace SailwindCoop.WorldServer
                     acceptedDebit != p.Offer.Debit || !SignMatches(session, p.Lease, p.Generation))
                     return null;
                 _pending.Remove(session.SessionId);
-                if (!StillPriced(p.Lease)) return null;
-                var result = _ledger.Confirm(session, intent.Request, p.Lease, acceptedDebit, now);
+                if (!StillPriced(p.Lease) || !SameReturnEvidence(p)) return null;
+                var result = _ledger.Confirm(session, intent.Request, p.Lease, acceptedDebit, now, p.ReturnBasis);
                 if (result != null) view = new RentalView(p.Lease);
                 return result;
             }

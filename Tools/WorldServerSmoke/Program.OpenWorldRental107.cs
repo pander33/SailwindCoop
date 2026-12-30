@@ -9,7 +9,7 @@ using SailwindCoop.WorldServer;
 internal static partial class Program
 {
     // A native sign witness stub only. No Unity, EO save or network endpoint is exercised here.
-    private sealed class RentalSigns : IRentalNativeAuthority
+    private class RentalSigns : IRentalNativeAuthority
     {
         internal readonly HashSet<WorldClientSession> Peers = new HashSet<WorldClientSession>();
         internal byte Release = 3;
@@ -30,7 +30,7 @@ internal static partial class Program
                 SettingsSha256 = settings, Clocks = new short[] {0,9}.Select(p => new EoMarketContinuation.Clock {Port=p}).ToArray() } };
     }
 
-    private static ServerModCompatCoordinator RentalFixtureMarket(WorldDatabase db, bool release133, string settings)
+    private static ServerModCompatCoordinator RentalFixtureMarket(WorldDatabase db, bool release133, string settings, ulong previousRevision = 0)
     {
         var cfg = new ServerConfig {WorldId=db.WorldId, UseRealStarterWorld=false};
         cfg.RequiredModGuids.Add(ModCatalog.EconomyOverhaulGuid + (release133 ? "@1.3.3" : "@1.2.4"));
@@ -39,7 +39,7 @@ internal static partial class Program
             BubbleEpoch=2, ModFeatures=ModFeatures.SharedMarkets | ModFeatures.EconomyOverhaul |
                 (settings==null ? ModFeatures.None : ModFeatures.EoMarketContinuation124), EoMarketSettings=settings };
         result.SetPrimaryEconomyLeader(leader.NetId);
-        Assert(result.HandleModMessage(RentalFx(db.GameDay,0,0.22,settings),leader,new ModApiSmokeTransport(),new[]{leader}),
+        Assert(result.HandleModMessage(RentalFx(db.GameDay,previousRevision,0.22,settings),leader,new ModApiSmokeTransport(),new[]{leader}),
             "accepted current fixture FX from elected producer");
         return result;
     }
@@ -187,6 +187,7 @@ internal static partial class Program
                 db.Vessels[lease.Vessel].OwnerCrewId == lease.Crew && db.Players[payer].Currencies[1] == 900000-21090,
                 "full pack retains exact lease, receipt, charged wallet and vessel");
         }
+        TestRentalBasisPreviousReader(leased, payer);
         string old = Environment.GetEnvironmentVariable("SAILWIND_RENTAL_BASELINE_DLL");
         if (string.IsNullOrEmpty(old)) return;
         Assert(RunOldServer(old,out var report,SmokeBoot(plain.Source)) == 0, "control old binary: " + report);
@@ -305,6 +306,10 @@ internal static partial class Program
             original.Vessels[RentalLease.Decode(original.Sidecars[RentalLease.Prefix + "20"]).Vessel].AnchorSet = true;
             Assert(!wrong.TryOffer(first, new RentalIntent(Guid.NewGuid(),20,true),3999,out _) && wal.LastOperationId == 4,
                 "same scene and settings do not authorize a return under another signed release");
+            original.Players[first.PlayerId].IsOnline = true;
+            original.Players[first.PlayerId].CurrentNetId = first.NetId;
+            Assert(!api.TryOffer(first, new RentalIntent(Guid.NewGuid(),20,true),4000,out _) && wal.LastOperationId == 4,
+                "RNT1 sign identity and a clean server hull do not prove dirt, sail, pledge or the rate for a refund");
             Assert(api.TryStatus(first,new RentalIntent(firstRequest,20,false),4000,out _) &&
                 !api.TryAdvance(4001,out _) && api.Baseline().All(x => x.Charges == 1), "lost reply after restart");
             foreach (var t in rows)

@@ -7,11 +7,13 @@ using UnityEngine;
 namespace SailwindCoop.WorldServer
 {
     // Private to the authority: intentionally no packet handler or advertised capability.
-    // The host must attest EO's unowned/eligible sign, intact sails and absence of
+    // The host must attest EO's unowned/eligible sign, measured condition and absence of
     // collateral; those facts are NOT derivable from VesselRecord or from player input.
     internal sealed class RentalWal : IWalRecordHandler
     {
-        private const byte Tag = 253;
+        private const byte Tag = 253, ReturnBasisTag = 252;
+        internal const DurableWorldFeatures BasisFeature = DurableWorldFeatures.RentalReturnBasisV1;
+        internal static bool HasReturnBasis(byte[] facts) => facts != null && facts.Length > 0 && facts[0] == ReturnBasisTag;
         internal const DurableWorldFeatures Feature = DurableWorldFeatures.OpenWorldRentalsV1;
         internal static bool IsReserved(string key) =>
             key != null && key.StartsWith(RentalLease.Prefix, StringComparison.OrdinalIgnoreCase);
@@ -78,11 +80,12 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        private bool ClearToReturn(RentalLease lease, VesselRecord ship, WorldDatabase.StarterPierBerth home)
+        private bool ClearToReturn(RentalLease lease, VesselRecord ship, WorldDatabase.StarterPierBerth home, RentalReturnBasis basis)
         {
             if (ship.IsStored || ship.AssignedBubbleId != 0 || ship.SimState != VesselSimState.Parked ||
-                ship.ActiveYardVisitId != Guid.Empty || ship.HullDamage != 0 || ship.WaterLevel != 0 ||
-                !(Vector3.Distance(ship.RealPos, home.BoatPos) <= 1f) ||
+                ship.ActiveYardVisitId != Guid.Empty || ship.WaterLevel != 0 ||
+                (basis == null ? ship.HullDamage != 0 : basis.Generation != ship.Generation || basis.HullDamage != ship.HullDamage) ||
+                !(Vector3.Distance(ship.RealPos, home.BoatPos) <= (basis == null ? 1f : 25f)) ||
                 !(ship.AnchorSet || ship.Moorings.Any(m => m != null && m.IsActive && !m.IsVesselTarget)))
                 return false;
             foreach (var p in Db.Players.Values)
@@ -98,7 +101,7 @@ namespace SailwindCoop.WorldServer
 
         // Calculate again, also on replay. Keep the payer personal and fixed, even
         // after a team subsequently enables shared wallets. Never redirect a debt.
-        private bool Prepare(RentalLease next, bool replay, out int debit, out Action apply)
+        private bool Prepare(RentalLease next, bool replay, out int debit, out Action apply, RentalReturnBasis basis = null)
         {
             debit = 0;
             apply = null;
@@ -112,6 +115,8 @@ namespace SailwindCoop.WorldServer
             if (balance < 0) return false;
             bool rent = next.Change == RentalChange.Rent;
             bool returning = next.Change == RentalChange.Return;
+            if (basis != null && (!returning || t.DurableProfile < 2)) return false;
+            if (returning && t.DurableProfile >= 2 && basis == null && !replay) return false;
             if (rent)
             {
                 if (next.Day != t.FxDay || next.Charges != 0 || !Available(next) ||
@@ -138,8 +143,12 @@ namespace SailwindCoop.WorldServer
                 expected.Revision++;
                 if (returning)
                 {
-                    if (!replay && !ClearToReturn(prior, ship, home)) return false;
-                    long amount = (long)Math.Max(prior.Charges == 0 ? 1 : 0, days) * t.Daily - t.Deposit;
+                    if (!replay && !ClearToReturn(prior, ship, home, basis)) return false;
+                    int fees = 0;
+                    // A legacy non-WAL rescue may advance the live generation after the saved
+                    // checkpoint, so replay can see an earlier generation, never a later one.
+                    if (basis != null && (ship.Generation > basis.Generation || !basis.TryFees(t.Price, out fees))) return false;
+                    long amount = (long)Math.Max(prior.Charges == 0 ? 1 : 0, days) * t.Daily + fees - t.Deposit;
                     if (amount > int.MaxValue) return false;
                     debit = (int)amount;
                     expected.Change = RentalChange.Return;
@@ -190,7 +199,7 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        private bool CanConfirm(WorldClientSession session, RentalLease quote)
+        internal bool CanConfirm(WorldClientSession session, RentalLease quote)
         {
             return session != null && session.Stage == PeerJoinStage.Playing && session.NetId != 0 &&
                 session.SessionId != 0 && !string.IsNullOrWhiteSpace(session.IdentityPubKeyHex) &&
@@ -204,19 +213,19 @@ namespace SailwindCoop.WorldServer
                 Vector3.Distance(payer.SupportPos, home.PlayerDockPos) <= 8f;
         }
 
-        internal bool TryPreview(WorldClientSession session, RentalLease lease, out int debit)
+        internal bool TryPreview(WorldClientSession session, RentalLease lease, out int debit, RentalReturnBasis basis = null)
         {
             lock (_tx.SyncRoot)
             {
                 debit = 0;
-                return CanConfirm(session, lease) && lease.Day == Db.GameDay && Prepare(lease, false, out debit, out _);
+                return CanConfirm(session, lease) && lease.Day == Db.GameDay && Prepare(lease, false, out debit, out _, basis);
             }
         }
 
         // A server-side candidate is immutable once quoted; it is not a request DTO.
         // Recreate from the exact bytes reviewed by the authority before checking CAS.
         internal OperationReceiptMsg Confirm(WorldClientSession session, Guid request, RentalLease quote,
-            int acceptedDebit, long nowMs)
+            int acceptedDebit, long nowMs, RentalReturnBasis basis = null)
         {
             lock (_tx.SyncRoot)
             {
@@ -224,7 +233,7 @@ namespace SailwindCoop.WorldServer
                 RentalLease next;
                 try { next = RentalLease.Decode(quote.Encode()); }
                 catch (InvalidDataException) { return null; }
-                return Commit(request, next, acceptedDebit, nowMs);
+                return Commit(request, next, acceptedDebit, nowMs, basis);
             }
         }
 
@@ -267,21 +276,25 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private OperationReceiptMsg Commit(Guid request, RentalLease next, int acceptedDebit, long nowMs)
+        private OperationReceiptMsg Commit(Guid request, RentalLease next, int acceptedDebit, long nowMs, RentalReturnBasis basis = null)
         {
             if (request == Guid.Empty) return null;
             byte[] receipt = Receipt(next, acceptedDebit);
             if (_tx.Receipts.TryGet(next.Payer, request, nowMs, out var old))
                 return old.OpKind == (ushort)OpKind && old.ResultPayload.SequenceEqual(receipt) &&
                     _tx.TryGetCachedReceiptLocked(next.Payer, request, nowMs, out var cached) ? cached : null;
-            if (next.Day != Db.GameDay || !Prepare(next, false, out int debit, out var apply) ||
+            if (next.Day != Db.GameDay || !Prepare(next, false, out int debit, out var apply, basis) ||
                 debit != acceptedDebit) return null;
             if (next.Terms.DurableProfile != 1 &&
                 ((Db.RequiredDurableFeatures & Feature) == 0 || _tx.Wal?.CanWriteDurableFeature(Feature) != true))
                 return null; // No wallet/deposit/clone WAL without a published, qualified layout.
-            byte[] facts = new byte[receipt.Length + 1];
-            facts[0] = Tag;
+            if (basis != null && ((Db.RequiredDurableFeatures & BasisFeature) == 0 ||
+                _tx.Wal?.CanWriteDurableFeature(Feature | BasisFeature) != true)) return null;
+            byte[] trailer = basis?.Encode() ?? Array.Empty<byte>();
+            byte[] facts = new byte[receipt.Length + 1 + trailer.Length];
+            facts[0] = basis == null ? Tag : ReturnBasisTag;
             Buffer.BlockCopy(receipt, 0, facts, 1, receipt.Length);
+            Buffer.BlockCopy(trailer, 0, facts, receipt.Length+1, trailer.Length);
             return _tx.CommitAndReceiptLocked(OpKind, next.Payer, request, nowMs, facts, receipt, operation =>
             {
                 apply();
@@ -294,21 +307,26 @@ namespace SailwindCoop.WorldServer
             lock (_tx.SyncRoot)
             {
                 if (record.OperationId <= Db.LastOperationId) return;
+                const int receiptSize = RentalLease.Size + sizeof(int);
+                bool costed = HasReturnBasis(record.Facts);
                 if (record.OpKind != (ushort)OpKind || record.PlayerId == Guid.Empty || record.ClientRequestGuid == Guid.Empty ||
-                    record.Facts == null || record.Facts.Length != 1 + RentalLease.Size + sizeof(int) || record.Facts[0] != Tag ||
-                    record.Receipt == null || !record.Facts.Skip(1).SequenceEqual(record.Receipt))
+                    record.Facts == null || (costed ? record.Facts.Length <= 1 + receiptSize :
+                        record.Facts.Length != 1 + receiptSize || record.Facts[0] != Tag) ||
+                    record.Receipt?.Length != receiptSize || !record.Facts.Skip(1).Take(receiptSize).SequenceEqual(record.Receipt))
                     throw new InvalidDataException("Invalid rental WAL record.");
+                var basis = costed ? RentalReturnBasis.Decode(record.Facts,1+receiptSize) : null;
                 var next = RentalLease.Decode(record.Receipt.Take(RentalLease.Size).ToArray());
                 bool modern = next.Terms.DurableProfile != 1;
                 if ((modern && (!Db.IsDurableCommandWorld ||
                     (Db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) != 0)) ||
-                    next.Payer != record.PlayerId || !Prepare(next, true, out int debit, out var apply) ||
+                    next.Payer != record.PlayerId || !Prepare(next, true, out int debit, out var apply, basis) ||
                     !record.Receipt.SequenceEqual(Receipt(next, debit)))
                     throw new InvalidDataException("Inconsistent rental WAL transition.");
                 // Live/offline journal scanners verified the physical marker. A crash may
                 // have left the checkpoint one feature behind the first post-fence frame.
-                if (modern && (Db.RequiredDurableFeatures & Feature) == 0)
-                    Db.Sidecars[DurableWorldLayout.FeatureSidecar] = DurableWorldLayout.Encode(Db.RequiredDurableFeatures | Feature);
+                var required = costed ? Feature | BasisFeature : Feature;
+                if (modern && (Db.RequiredDurableFeatures & required) != required)
+                    Db.Sidecars[DurableWorldLayout.FeatureSidecar] = DurableWorldLayout.Encode(Db.RequiredDurableFeatures | required);
                 apply();
                 _tx.Receipts.Add(new OperationReceiptRecord
                 {
