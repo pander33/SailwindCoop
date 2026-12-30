@@ -109,13 +109,12 @@ the signing player's UI can substitute for that contract.
    move the occupants: contract this with vessel/crew/item authority rather than deleting
    a boat or its contents while another group still owns its physics. The current headless
    clean-return/arrears policy does not provide these native behaviors.
-4. Qualify the 1.0.7 market producer, not just its consumer. On this base, client
-   `EconomyOverhaulCompat.NativeMarketContinuationReady` checks the native game hash
-   against `CargoPriceGridProvider.GameAssemblyDigest` (1.0.2). A stock 1.0.7 client
-   therefore does **not** advertise qualified continuation data. The headless tests
-   deliberately provide a simulated elected producer with authenticated settings; they
-   are not proof that the stock client produces those inputs. Do not remove the binary
-   check or substitute an unqualified legacy FX snapshot. Qualify cargo-market profiles
-   without an elected current EO FX source separately.
+4. Qualify the live market producer, not just its consumer. The separate `NativeQuotes107V1`
+   profile now recognizes the exact stock 1.0.7 game with released EO 1.2.4 and requires
+   observed native buy and sell samples; it is not an authoritative rental sign witness.
+   EO 1.3.3 has a separately checked numeric Council/FX contract, but its live Council
+   inputs and market checkout are not enabled in the pilot. Continue to require an elected
+   current EO FX source and authenticated settings; never substitute an unqualified legacy
+   snapshot or a 1.2.4 catalog for 1.3.3.
 5. Confirm real sign, late join, physical return and forced recovery on disposable
    Embedded and Dedicated copies only when game testing is authorized.
