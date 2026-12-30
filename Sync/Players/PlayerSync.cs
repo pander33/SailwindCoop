@@ -26,6 +26,7 @@ namespace SailwindCoop.Sync
             public bool HasLastRecvSample;
             public PoseSegment RenderedPose;
             public int PoseAppliedFrame = -1;
+            public float PoseAppliedAt = float.NegativeInfinity;
             public readonly PlayerPlaybackClock Playback = new PlayerPlaybackClock();
             public double LastClockOffset;
             public double LastCaptureAge;
@@ -439,6 +440,49 @@ namespace SailwindCoop.Sync
             {
                 if (a.Go == null) continue;
                 into.Add(a.Go.transform.position);
+            }
+        }
+
+        internal static Vector3 CompensateOriginShift(Vector3 pos, Vector3 placedZeroLocal,
+            Vector3 currentZeroLocal, bool coordReady)
+            => coordReady ? pos + (currentZeroLocal - placedZeroLocal) : pos;
+
+        internal static bool IsFreshRemotePose(bool hasLastRecvSample, bool waitingForFirstPose,
+            int poseAppliedFrame, float nowUnscaled, float stateAt, float poseAppliedAt,
+            float maxAgeSeconds, Vector3 pos)
+        {
+            if (!hasLastRecvSample || waitingForFirstPose || poseAppliedFrame < 0) return false;
+            if (float.IsNaN(stateAt) || float.IsInfinity(stateAt) || stateAt < 0f) return false;
+            if (float.IsNaN(poseAppliedAt) || float.IsInfinity(poseAppliedAt) || poseAppliedAt < 0f) return false;
+            float recvAge = nowUnscaled - stateAt;
+            float appliedAge = nowUnscaled - poseAppliedAt;
+            if (recvAge < 0f || recvAge > maxAgeSeconds) return false;
+            if (appliedAge < 0f || appliedAge > maxAgeSeconds) return false;
+            return !float.IsNaN(pos.x) && !float.IsInfinity(pos.x) &&
+                   !float.IsNaN(pos.y) && !float.IsInfinity(pos.y) &&
+                   !float.IsNaN(pos.z) && !float.IsInfinity(pos.z);
+        }
+
+        /// <summary>
+        /// Collects only resolved, recently applied remote avatar positions (matching
+        /// <see cref="BoatAuthority"/>'s 5-second freshness window and compensating for
+        /// floating-origin shifts via <c>PlacedZeroLocal</c>) so unresolved or stalled
+        /// avatars cannot activate distant NPC boats.
+        /// </summary>
+        internal void CollectFreshRemotePositions(List<Vector3> into, float maxAgeSeconds = 5f)
+        {
+            if (into == null) return;
+            float now = Time.unscaledTime;
+            bool coordReady = CoordSpace.Ready;
+            Vector3 zeroLocal = coordReady ? CoordSpace.RealToLocal(Vector3.zero) : Vector3.zero;
+            foreach (var a in _remotes.Values)
+            {
+                if (a == null || a.Go == null) continue;
+                Vector3 pos = CompensateOriginShift(a.Go.transform.position, a.PlacedZeroLocal, zeroLocal, coordReady);
+                if (!IsFreshRemotePose(a.HasLastRecvSample, a.WaitingForFirstPose, a.PoseAppliedFrame,
+                    now, a.StateAt, a.PoseAppliedAt, maxAgeSeconds, pos))
+                    continue;
+                into.Add(pos);
             }
         }
 

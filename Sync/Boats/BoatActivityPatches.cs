@@ -167,8 +167,13 @@ namespace SailwindCoop.Sync
                 Transform parent = horizon != null ? horizon.transform.parent : null;
                 __state = parent != null && parent.gameObject.activeSelf;
                 var runtime = CoopBehaviour.Instance;
-                if (runtime == null || horizon == null || newState || GameState.currentlyLoading || !GameState.playing)
+                if (runtime == null || horizon == null || GameState.currentlyLoading || !GameState.playing)
                     return;
+
+                // Evaluate NPC remote-proximity wake even when newState is already true so a
+                // 1000-3000m NPC clears its 10-20s native DistanceCheck cooldown immediately.
+                NpcBoatPatches.UpdateNpcHorizonVisibility(horizon, ref newState);
+                if (newState) return;
 
                 Transform root = parent != null ? parent : horizon.transform;
                 if (ShouldKeepHorizonAwake(runtime, root)) newState = true;

@@ -98,9 +98,12 @@ namespace SailwindCoop.Sync
         {
             public NPCBoatController Controller;
             public Rigidbody Rb;
+            public BoatHorizon Horizon;
             public bool PrevKinematic;
             public RigidbodyInterpolation PrevInterp;
             public bool Engaged;
+            public bool HasAppliedPose;
+            public Vector3 LastAppliedPos;
             public Vector3 Velocity;
             public SlavedSail[] Sails;
             public Vector3 LastPos;
@@ -138,12 +141,14 @@ namespace SailwindCoop.Sync
             if (!SessionGateway.IsConnected())
             {
                 _sent.Clear();
+                NpcBoatPatches.ResetRemoteExtensions();
                 if (_client.Count > 0) ReleaseSlavedBoats();
                 return;
             }
             if (!SessionGateway.IsBubbleLeader())
             {
                 if (_sent.Count > 0) _sent.Clear();
+                NpcBoatPatches.ResetRemoteExtensions();
                 if (!SessionGateway.IsBubbleMember() && _client.Count > 0) ReleaseSlavedBoats();
                 return;
             }
@@ -255,6 +260,7 @@ namespace SailwindCoop.Sync
             // observer deliberately receives no unstamped legacy samples, so
             // retaining those replicas here would suppress native AI forever.
             ReleaseSlavedBoats();
+            NpcBoatPatches.ResetRemoteExtensions();
             _expiredTicks.Clear();
             _sent.Clear();
             _dedicatedBaselineCursor = -1;
@@ -297,7 +303,7 @@ namespace SailwindCoop.Sync
                 if (Refs.charController != null) into.Add(Refs.charController.transform.position);
             }
             catch { }
-            try { Runtime.CoopBehaviour.Instance?.Players?.CollectRemotePositions(into); }
+            try { Runtime.CoopBehaviour.Instance?.Players?.CollectFreshRemotePositions(into); }
             catch { }
         }
 
@@ -319,6 +325,8 @@ namespace SailwindCoop.Sync
             if (horizon != null && horizon.closeToPlayer) return true;
             return WithinActorRadius(c.transform.position, _actorPositions);
         }
+
+        internal static BoatHorizon ResolveHorizon(NPCBoatController c) => ResolveHorizon(null, c);
 
         private static BoatHorizon ResolveHorizon(HostEntry entry, NPCBoatController c)
         {
@@ -474,6 +482,7 @@ namespace SailwindCoop.Sync
             if (c == null) return null;
 
             cb = new ClientBoat { Controller = c, Rb = c.GetComponent<Rigidbody>(),
+                Horizon = ResolveHorizon(null, c),
                 Playback = new PlayerPlaybackClock(MinimumPlaybackDelay) };
             if (cb.Rb != null)
             {
@@ -571,6 +580,19 @@ namespace SailwindCoop.Sync
 
         private float MinimumPlaybackDelay => 1000f / Mathf.Max(1f, SendHz) + 25f;
 
+        private const float FollowerHorizonJumpMetersSq = 250f * 250f;
+
+        internal static bool ShouldRefreshFollowerHorizon(bool hasAppliedPose, bool isActive,
+            Vector3 prevPos, Vector3 newPos, bool hasObserver, Vector3 observerPos, float fullySunkDistance)
+        {
+            if (!hasAppliedPose) return true;
+            if ((newPos - prevPos).sqrMagnitude > FollowerHorizonJumpMetersSq) return true;
+            if (!isActive && hasObserver && fullySunkDistance > 0f &&
+                (newPos - observerPos).sqrMagnitude < fullySunkDistance * fullySunkDistance)
+                return true;
+            return false;
+        }
+
         /// <summary>Ведём корпуса. Отдельным шагом кадра, потому что снапшоты приходят реже кадров.</summary>
         public void ApplyRemote()
         {
@@ -611,12 +633,22 @@ namespace SailwindCoop.Sync
 
             double localNow = _clock.LocalTimeMs;
             double serverNow = localNow + _clock.OffsetMs;
+            Transform observer = null;
+            try { observer = Refs.observerMirror != null ? Refs.observerMirror.transform : null; } catch { }
+            bool hasObserver = observer != null;
+            Vector3 obsPos = hasObserver ? observer.position : Vector3.zero;
             foreach (var cb in _client.Values)
             {
                 if (cb.Controller == null || !cb.Net.HasData) continue;
                 double renderTick = cb.Playback.AdvanceExact(serverNow, localNow, MinimumPlaybackDelay);
                 if (!cb.Net.SampleAt(renderTick, out Vector3 pos, out Quaternion rot, out _, usePositionRecovery: true)) continue;
                 cb.Controller.transform.SetPositionAndRotation(pos, rot);
+                if (cb.Horizon != null && ShouldRefreshFollowerHorizon(cb.HasAppliedPose,
+                    cb.Controller.gameObject.activeInHierarchy, cb.LastAppliedPos, pos,
+                    hasObserver, obsPos, cb.Horizon.fullySunkDistance))
+                    NpcBoatPatches.ClearCooldown(cb.Horizon);
+                cb.LastAppliedPos = pos;
+                cb.HasAppliedPose = true;
             }
         }
 
@@ -675,6 +707,8 @@ namespace SailwindCoop.Sync
         public void Clear()
         {
             ReleaseSlavedBoats();
+            NpcBoatPatches.ResetRemoteExtensions();
+            NpcBoatPatches.InvalidateNpcHorizonCache();
             _staleSlots.Clear();
             _expiredTicks.Clear();
             _sent.Clear();
@@ -715,6 +749,17 @@ namespace SailwindCoop.Sync
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Transform, Rigidbody> BodyCache =
             new System.Runtime.CompilerServices.ConditionalWeakTable<Transform, Rigidbody>();
         private static readonly List<Vector3> _remotePositions = new List<Vector3>(8);
+        private static int _remotePositionsFrame = -1;
+        private static int _remotePositionsPeerCount = -1;
+        private static Vector3 _remotePositionsOriginZero;
+        private static NPCBoatController[] _cachedNpcBoats;
+        private static NPCBoatController[] _cachedNpcSlots;
+        private static int _cachedBoatSetEpoch = -1;
+        private static int _npcCacheCheckedFrame = -1;
+        private static float _cachedNpcHorizonsAt = float.NegativeInfinity;
+        private static readonly HashSet<BoatHorizon> _nativeNpcHorizons = new HashSet<BoatHorizon>();
+        private static readonly HashSet<Rigidbody> _registeredPlayerBodiesScratch = new HashSet<Rigidbody>();
+        private static readonly HashSet<BoatHorizon> _remoteExtendedHorizons = new HashSet<BoatHorizon>();
         private static readonly HashSet<Rigidbody> _slavedSailBodies = new HashSet<Rigidbody>();
         private static readonly AccessTools.FieldRef<Sail, Rigidbody> SailBodyRef = SafeSailBodyRef();
         private static Runtime.CoopLog.Repeat _patchReport;
@@ -792,6 +837,177 @@ namespace SailwindCoop.Sync
             }
         }
 
+        // Only hulls positively registered in SaveLoadManager.npcBoats that are neither
+        // PurchasableBoat nor registered player vessels (by transform or shared Rigidbody) qualify.
+        // In Sailwind 1.0.7 BoatHorizon.NPCBoat is left false on all 12 vanilla NPC boats.
+        internal static bool ClassifyNativeNpcHorizon(bool inNpcRegistry, bool isPurchasable,
+            bool isRegisteredPlayerVessel, bool sharesRegisteredPlayerBody)
+            => inNpcRegistry && !isPurchasable && !isRegisteredPlayerVessel && !sharesRegisteredPlayerBody;
+
+        internal static bool EvaluateHorizonSwitcher(bool isLeader, bool isNativeNpc, bool closeToPlayer,
+            bool wasRemoteExtended, Vector3 at, List<Vector3> actors, bool currentVisible,
+            out bool nextVisible, out bool clearCooldown)
+        {
+            nextVisible = currentVisible;
+            clearCooldown = false;
+            if (!isLeader || !isNativeNpc) return false;
+            bool remoteNear = actors != null && actors.Count > 0 && CrewNearNpc(true, at, actors);
+            if (remoteNear)
+            {
+                if (!currentVisible) nextVisible = true;
+                if (!closeToPlayer) clearCooldown = true;
+                return nextVisible != currentVisible || clearCooldown;
+            }
+            if (closeToPlayer && (wasRemoteExtended || !currentVisible))
+            {
+                clearCooldown = true;
+                return true;
+            }
+            return false;
+        }
+
+        internal static bool ShouldReleaseRemoteExtension(bool isStillNativeNpc, bool locallyClose, bool isCurrentBoat)
+            => isStillNativeNpc && !locallyClose && !isCurrentBoat;
+
+        private static bool NpcSlotsChanged(NPCBoatController[] boats)
+        {
+            if (_cachedNpcSlots == null || _cachedNpcSlots.Length != boats.Length) return true;
+            for (int i = 0; i < boats.Length; i++)
+                if (!ReferenceEquals(_cachedNpcSlots[i], boats[i])) return true;
+            return false;
+        }
+
+        private static bool IsNativeNpcHorizon(BoatHorizon horizon)
+        {
+            if (horizon == null) return false;
+            if (!NpcBoatLocator.TryNetworkBoats(out var boats) || boats.Length == 0)
+            {
+                InvalidateNpcHorizonCache();
+                return false;
+            }
+            int frame = Time.frameCount;
+            if (_npcCacheCheckedFrame != frame)
+            {
+                _npcCacheCheckedFrame = frame;
+                int boatEpoch = BoatLocator.SetEpoch;
+                float now = Time.unscaledTime;
+                if (!ReferenceEquals(_cachedNpcBoats, boats) || _cachedBoatSetEpoch != boatEpoch ||
+                    now - _cachedNpcHorizonsAt >= 1f || NpcSlotsChanged(boats))
+                    RebuildNpcHorizonCache(boats);
+            }
+            return _nativeNpcHorizons.Contains(horizon);
+        }
+
+        private static void RebuildNpcHorizonCache(NPCBoatController[] boats)
+        {
+            _nativeNpcHorizons.Clear();
+            _registeredPlayerBodiesScratch.Clear();
+            _cachedNpcBoats = boats;
+            if (_cachedNpcSlots == null || _cachedNpcSlots.Length != boats.Length)
+                _cachedNpcSlots = new NPCBoatController[boats.Length];
+            Array.Copy(boats, _cachedNpcSlots, boats.Length);
+
+            var playerHulls = BoatLocator.FindAllBoats();
+            for (int i = 0; i < playerHulls.Count; i++)
+            {
+                var hull = playerHulls[i];
+                if (hull == null) continue;
+                var playerBody = BoatSync.FindBody(hull);
+                if (playerBody != null) _registeredPlayerBodiesScratch.Add(playerBody);
+            }
+
+            for (int i = 0; i < boats.Length; i++)
+            {
+                var c = boats[i];
+                if (c == null) continue;
+                var h = NpcBoatSync.ResolveHorizon(c);
+                if (h == null) continue;
+                Transform root = c.transform;
+                Transform ht = h.transform;
+                Rigidbody npcBody = CachedBody(ht != null ? ht.parent : null) ?? c.GetComponent<Rigidbody>();
+                Transform bodyTransform = npcBody != null ? npcBody.transform : null;
+                bool isPurchasable = root.GetComponentInParent<PurchasableBoat>() != null ||
+                                     (ht != null && ht.GetComponentInParent<PurchasableBoat>() != null) ||
+                                     (bodyTransform != null && bodyTransform.GetComponentInParent<PurchasableBoat>() != null);
+                bool isPlayerVessel = BoatLocator.IndexOf(root) != BoatLocator.NoBoat ||
+                                      (ht != null && BoatLocator.IndexOf(ht) != BoatLocator.NoBoat) ||
+                                      (bodyTransform != null && BoatLocator.IndexOf(bodyTransform) != BoatLocator.NoBoat);
+                bool sharesPlayerBody = npcBody != null && _registeredPlayerBodiesScratch.Contains(npcBody);
+                if (ClassifyNativeNpcHorizon(true, isPurchasable, isPlayerVessel, sharesPlayerBody))
+                    _nativeNpcHorizons.Add(h);
+            }
+            _registeredPlayerBodiesScratch.Clear();
+            _cachedBoatSetEpoch = BoatLocator.SetEpoch;
+            _cachedNpcHorizonsAt = Time.unscaledTime;
+        }
+
+        internal static void InvalidateNpcHorizonCache()
+        {
+            _nativeNpcHorizons.Clear();
+            _registeredPlayerBodiesScratch.Clear();
+            _cachedNpcBoats = null;
+            _cachedNpcSlots = null;
+            _cachedBoatSetEpoch = -1;
+            _npcCacheCheckedFrame = -1;
+            _cachedNpcHorizonsAt = float.NegativeInfinity;
+            _remotePositionsFrame = -1;
+            _remotePositionsPeerCount = -1;
+        }
+
+        private static List<Vector3> GetFreshRemotePositions(PlayerSync players)
+        {
+            int frame = Time.frameCount;
+            int peerCount = players.RemoteCount;
+            Vector3 originZero = CoordSpace.Ready ? CoordSpace.RealToLocal(Vector3.zero) : Vector3.zero;
+            if (_remotePositionsFrame != frame || _remotePositionsPeerCount != peerCount ||
+                _remotePositionsOriginZero != originZero)
+            {
+                _remotePositionsFrame = frame;
+                _remotePositionsPeerCount = peerCount;
+                _remotePositionsOriginZero = originZero;
+                _remotePositions.Clear();
+                if (peerCount > 0) players.CollectFreshRemotePositions(_remotePositions);
+            }
+            return _remotePositions;
+        }
+
+        internal static void ResetRemoteExtensions()
+        {
+            _remotePositionsFrame = -1;
+            _remotePositionsPeerCount = -1;
+            if (_remoteExtendedHorizons.Count == 0) return;
+            // Revalidate classification freshly so a hull that became or now shares a registered
+            // player vessel/body is never forced kinematic during remote-extension cleanup.
+            _npcCacheCheckedFrame = -1;
+            _cachedNpcHorizonsAt = float.NegativeInfinity;
+            Transform observer = null;
+            try { observer = Refs.observerMirror != null ? Refs.observerMirror.transform : null; } catch { }
+            Transform currentBoat = null;
+            try { currentBoat = GameState.currentBoat; } catch { }
+            foreach (var h in _remoteExtendedHorizons)
+            {
+                if (h == null) continue;
+                try
+                {
+                    bool stillNpc = IsNativeNpcHorizon(h);
+                    if (!stillNpc) continue;
+                    ClearCooldown(h);
+                    bool locallyClose = observer != null &&
+                        (h.transform.position - observer.position).sqrMagnitude <= ActivationRadius * ActivationRadius;
+                    bool isCurrent = currentBoat != null && currentBoat == h.transform;
+                    if (ShouldReleaseRemoteExtension(stillNpc, locallyClose, isCurrent))
+                    {
+                        h.closeToPlayer = false;
+                        var body = CachedBody(h.transform.parent);
+                        if (body != null && !body.isKinematic)
+                            body.isKinematic = true;
+                    }
+                }
+                catch { }
+            }
+            _remoteExtendedHorizons.Clear();
+        }
+
         // DistanceCheck controls native body physics, not just visibility. Nearby crew only extend
         // the NPC simulation radius; they never grant authority over an ordinary player hull.
         private static bool CrewNearNpc(bool nativeNpc, Vector3 at, List<Vector3> actors)
@@ -802,22 +1018,78 @@ namespace SailwindCoop.Sync
             return false;
         }
 
+        /// <summary>
+        /// Evaluates remote-player proximity in <c>BoatHorizonPerformanceSwitcher.SetHidden</c> for
+        /// native NPC boats on the bubble leader: keeps &gt;3000 m hulls active when a remote sailor
+        /// is within 1000 m, and clears the 10–20 s native <c>DistanceCheck</c> cooldown even when
+        /// <paramref name="newState"/> is already true (1000–3000 m band).
+        /// </summary>
+        internal static void UpdateNpcHorizonVisibility(BoatHorizon horizon, ref bool newState)
+        {
+            if (horizon == null) return;
+            var players = Runtime.CoopBehaviour.Instance?.Players;
+            if (players == null || !SessionGateway.IsBubbleLeader())
+            {
+                if (_remoteExtendedHorizons.Count > 0) ResetRemoteExtensions();
+                return;
+            }
+            if (players.RemoteCount <= 0)
+            {
+                if (_remoteExtendedHorizons.Count > 0) ResetRemoteExtensions();
+                return;
+            }
+            if (!IsNativeNpcHorizon(horizon)) return;
+            bool wasExtended = _remoteExtendedHorizons.Contains(horizon);
+            if (horizon.closeToPlayer && newState && !wasExtended) return;
+
+            var positions = GetFreshRemotePositions(players);
+            if (!EvaluateHorizonSwitcher(true, true, horizon.closeToPlayer, wasExtended,
+                horizon.transform.position, positions, newState, out bool nextVisible, out bool clearCooldown))
+                return;
+            newState = nextVisible;
+            // Retain _remoteExtendedHorizons membership until PostDistanceCheck confirms
+            // DistanceCheck actually ran (shipyard mode pauses BoatHorizon.Update) or
+            // ResetRemoteExtensions explicitly releases it on leadership/session change.
+            if (clearCooldown) ClearCooldown(horizon);
+        }
+
         private static void PostDistanceCheck(BoatHorizon __instance)
         {
             try
             {
-                if (__instance == null || __instance.closeToPlayer) return;
+                if (__instance == null) return;
+                if (__instance.closeToPlayer)
+                {
+                    _remoteExtendedHorizons.Remove(__instance);
+                    return;
+                }
 
                 var coop = Runtime.CoopBehaviour.Instance;
                 var players = coop?.Players;
-                if (players == null || !SessionGateway.IsBubbleLeader() || !SessionGateway.IsConnected()) return;
-
-                _remotePositions.Clear();
-                players.CollectRemotePositions(_remotePositions);
-                if (_remotePositions.Count == 0 || !CrewNearNpc(__instance.NPCBoat, __instance.transform.position, _remotePositions))
+                if (players == null || !SessionGateway.IsBubbleLeader())
+                {
+                    if (_remoteExtendedHorizons.Count > 0) ResetRemoteExtensions();
                     return;
+                }
+
+                bool isNpc = IsNativeNpcHorizon(__instance);
+                if (!isNpc) return;
+
+                if (players.RemoteCount <= 0)
+                {
+                    _remoteExtendedHorizons.Remove(__instance);
+                    return;
+                }
+
+                var positions = GetFreshRemotePositions(players);
+                if (positions.Count == 0 || !CrewNearNpc(isNpc, __instance.transform.position, positions))
+                {
+                    _remoteExtendedHorizons.Remove(__instance);
+                    return;
+                }
 
                 __instance.closeToPlayer = true;
+                _remoteExtendedHorizons.Add(__instance);
                 // Throttle horizon re-check so distant NPC ships aren't scanned every frame.
                 if (_cooldownRef != null) _cooldownRef(__instance) = 0.5f;
                 else if (_cooldownField != null) _cooldownField.SetValue(__instance, 0.5f);

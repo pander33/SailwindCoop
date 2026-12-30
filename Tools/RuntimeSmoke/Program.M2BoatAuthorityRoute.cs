@@ -76,10 +76,39 @@ internal static partial class Program
             Assert(boatMassTick != null && boatMassLookups.Contains(boatMassTick.Name),
                 "BoatActivityPatches.Apply must look up the installed BoatMass tick method: " + (boatMassTick?.Name ?? "<missing>"));
         }
-        var npc = plugin.MainModule.Types.Single(t => t.Name == "NpcBoatPatches").Methods.Single(m => m.Name == "PostDistanceCheck");
-        Assert(Calls(npc, "CrewNearNpc") && npc.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "NPCBoat") &&
-            npc.Body.Instructions.Single(i => (i.Operand as MethodReference)?.Name == "CrewNearNpc").Next.OpCode.FlowControl == Mono.Cecil.Cil.FlowControl.Cond_Branch,
-            "the separate NPC distance postfix may not wake an ordinary player body for a nearby sailor");
+        var npcType = plugin.MainModule.Types.Single(t => t.Name == "NpcBoatPatches");
+        var npc = npcType.Methods.Single(m => m.Name == "PostDistanceCheck");
+        var isNpc = npcType.Methods.Single(m => m.Name == "IsNativeNpcHorizon");
+        var rebuildNpc = npcType.Methods.Single(m => m.Name == "RebuildNpcHorizonCache");
+        var updateVis = npcType.Methods.Single(m => m.Name == "UpdateNpcHorizonVisibility");
+        var resetExt = npcType.Methods.Single(m => m.Name == "ResetRemoteExtensions");
+        var resetIl = resetExt.Body.Instructions.ToList();
+        int resetRevalidateIdx = resetIl.FindIndex(i => (i.Operand as MethodReference)?.Name == "IsNativeNpcHorizon");
+        int resetReleaseIdx = resetIl.FindIndex(i => (i.Operand as MethodReference)?.Name == "ShouldReleaseRemoteExtension");
+        int resetKinIdx = resetIl.FindIndex(i => (i.Operand as MethodReference)?.Name == "set_isKinematic");
+        var preSetHidden = Hook("PreSetHidden");
+        var preSetIl = preSetHidden.Body.Instructions.ToList();
+        int updateVisIdx = preSetIl.FindIndex(i => (i.Operand as MethodReference)?.Name == "UpdateNpcHorizonVisibility");
+        int awakeIdx = preSetIl.FindIndex(i => (i.Operand as MethodReference)?.Name == "ShouldKeepHorizonAwake");
+        int firstNewStateReadIdx = preSetIl.FindIndex(i =>
+            (i.OpCode.Code == Mono.Cecil.Cil.Code.Ldarg_1 ||
+             (i.OpCode.Code == Mono.Cecil.Cil.Code.Ldarg || i.OpCode.Code == Mono.Cecil.Cil.Code.Ldarg_S) &&
+             i.Operand is ParameterDefinition p && p.Index == 1) &&
+            i.Next != null && (i.Next.OpCode.Code == Mono.Cecil.Cil.Code.Ldind_U1 || i.Next.OpCode.Code == Mono.Cecil.Cil.Code.Ldind_I1));
+        bool ChecksComponentInParent(MethodDefinition method, string typeName) =>
+            method.Body.Instructions.Select(i => i.Operand).OfType<GenericInstanceMethod>().Any(m =>
+                m.Name == "GetComponentInParent" && m.GenericArguments.Any(a => a.Name == typeName));
+        Assert(Calls(npc, "IsNativeNpcHorizon") && Calls(npc, "CrewNearNpc") &&
+            npc.Body.Instructions.Single(i => (i.Operand as MethodReference)?.Name == "CrewNearNpc").Next.OpCode.FlowControl == Mono.Cecil.Cil.FlowControl.Cond_Branch &&
+            Calls(isNpc, "TryNetworkBoats") && Calls(isNpc, "RebuildNpcHorizonCache") && Calls(isNpc, "NpcSlotsChanged") &&
+            Calls(rebuildNpc, "ClassifyNativeNpcHorizon") && Calls(rebuildNpc, "IndexOf") &&
+            Calls(rebuildNpc, "FindAllBoats") && Calls(rebuildNpc, "FindBody") &&
+            ChecksComponentInParent(rebuildNpc, "PurchasableBoat") &&
+            updateVisIdx >= 0 && awakeIdx > updateVisIdx && firstNewStateReadIdx > updateVisIdx &&
+            Calls(updateVis, "IsNativeNpcHorizon") && Calls(updateVis, "EvaluateHorizonSwitcher") &&
+            Calls(updateVis, "ResetRemoteExtensions") && !Calls(updateVis, "Remove") &&
+            resetRevalidateIdx >= 0 && resetReleaseIdx > resetRevalidateIdx && resetKinIdx > resetReleaseIdx,
+            "NPC distance postfix, SetHidden hook and reset cleanup must revalidate native NPC classification, exclude shared-body BoatLocator/PurchasableBoat vessels, run before any newState branch, and retain remote-extension tracking until confirmed release");
         Assert(!patches.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
             .Select(i => i.Operand as MethodReference).Any(m => m?.DeclaringType.Name == "CoopNet" || m?.Name == "get_Net"),
             "none of the native horizon or mass hooks may use a Classic carrier");
@@ -139,14 +168,96 @@ internal static partial class Program
                 bool Mass(ushort id) => (bool)hooks.GetMethod("CanAuthorHullPhysics", stat).Invoke(null, new object[] { runtime, id });
                 bool Visible(ushort id) => (bool)hooks.GetMethod("WantsHullVisible", stat).Invoke(null, new object[] { runtime, id, null });
                 Assert(!Mass(19) && !Visible(19), "Solo must not acquire a co-op mass or horizon override");
-                var npcRange = assembly.GetType("SailwindCoop.Sync.NpcBoatPatches", true).GetMethod("CrewNearNpc", stat);
+                var npcPatches = assembly.GetType("SailwindCoop.Sync.NpcBoatPatches", true);
+                var npcRange = npcPatches.GetMethod("CrewNearNpc", stat);
                 var vector = npcRange.GetParameters()[1].ParameterType;
                 object At(float x) => Activator.CreateInstance(vector, x, 0f, 0f);
                 var sailors = (IList)Activator.CreateInstance(npcRange.GetParameters()[2].ParameterType);
                 sailors.Add(At(10f));
                 bool WakeNpc(bool flag, float x) => (bool)npcRange.Invoke(null, new object[] { flag, At(x), sailors });
-                Assert(!WakeNpc(false, 10f) && WakeNpc(true, 10f) && !WakeNpc(true, 1000000f),
-                    "a nearby remote sailor wakes a true NPC, never an ordinary hull; a distant sailor wakes neither");
+                Assert(!WakeNpc(false, 10f) && WakeNpc(true, 10f) && WakeNpc(true, 1010f) && !WakeNpc(true, 1010.1f),
+                    "a nearby remote sailor within 1000m wakes a true NPC, never an ordinary hull; 1000.1m wakes neither");
+
+                // Behavioral tests for NPC classification, 1000-3000m & >3000m switcher wake,
+                // leadership release, fresh-pose gating, origin compensation, and follower horizon refresh.
+                var classify = npcPatches.GetMethod("ClassifyNativeNpcHorizon", stat);
+                bool Classify(bool reg, bool purch, bool player, bool sharedBody) =>
+                    (bool)classify.Invoke(null, new object[] { reg, purch, player, sharedBody });
+                Assert(Classify(true, false, false, false) && !Classify(false, false, false, false) &&
+                    !Classify(true, true, false, false) && !Classify(true, false, true, false) &&
+                    !Classify(true, false, false, true) && !Classify(true, true, true, true),
+                    "only registered native NPC hulls that are neither purchasable nor registered player vessels or shared player bodies qualify");
+
+                var evalSwitcher = npcPatches.GetMethod("EvaluateHorizonSwitcher", stat);
+                bool Eval(bool leader, bool isNpcFlag, bool close, bool wasExt, float npcX, IList list, bool curVis, out bool nextVis, out bool clearCd)
+                {
+                    var args = new object[] { leader, isNpcFlag, close, wasExt, At(npcX), list, curVis, false, false };
+                    bool ch = (bool)evalSwitcher.Invoke(null, args);
+                    nextVis = (bool)args[7];
+                    clearCd = (bool)args[8];
+                    return ch;
+                }
+                var emptySailors = (IList)Activator.CreateInstance(npcRange.GetParameters()[2].ParameterType);
+                // Leader at 1500m (curVis=true, close=false), remote at 500m (x=10 vs npcX=510): must clear cooldown immediately.
+                bool midChanged = Eval(true, true, false, false, 510f, sailors, true, out bool midVis, out bool midCd);
+                Assert(midChanged && midVis && midCd,
+                    "1000-3000m NPC with nearby remote must clear its 10-20s native cooldown immediately");
+                // Leader at 3500m (curVis=false, close=false), remote at 500m: must activate and clear cooldown.
+                bool farChanged = Eval(true, true, false, false, 510f, sailors, false, out bool farVis, out bool farCd);
+                Assert(farChanged && farVis && farCd,
+                    ">3000m NPC with nearby remote must activate and clear cooldown");
+                // Boundary 1000.0m vs 1000.1m.
+                Eval(true, true, false, false, 1010f, sailors, false, out bool exactVis, out bool exactCd);
+                Eval(true, true, false, false, 1010.1f, sailors, false, out bool pastVis, out bool pastCd);
+                Assert(exactVis && exactCd && !pastVis && !pastCd,
+                    "NPC switcher boundary must match exact 1000m activation radius");
+                // Non-leader (follower/disconnected/provisional) never extends.
+                bool folChanged = Eval(false, true, false, false, 510f, sailors, false, out bool folVis, out bool folCd);
+                Assert(!folChanged && !folVis && !folCd,
+                    "non-leader must never extend NPC visibility or cooldown");
+                // Last nearby remote leaves while previously remote-extended: clear cooldown so native DistanceCheck freezes it.
+                bool leftFarChanged = Eval(true, true, true, true, 510f, emptySailors, false, out bool leftFarVis, out bool leftFarCd);
+                bool leftMidChanged = Eval(true, true, true, true, 510f, emptySailors, true, out bool leftMidVis, out bool leftMidCd);
+                Assert(leftFarChanged && !leftFarVis && leftFarCd &&
+                    leftMidChanged && leftMidVis && leftMidCd,
+                    "leaving remote player must expire prior remote extension cleanly in both distance bands");
+
+                var releaseExt = npcPatches.GetMethod("ShouldReleaseRemoteExtension", stat);
+                Assert((bool)releaseExt.Invoke(null, new object[] { true, false, false }) &&
+                    !(bool)releaseExt.Invoke(null, new object[] { false, false, false }) &&
+                    !(bool)releaseExt.Invoke(null, new object[] { true, true, false }) &&
+                    !(bool)releaseExt.Invoke(null, new object[] { true, false, true }),
+                    "authority loss releases only revalidated non-local native NPC extensions without touching player vessels or genuine local proximity");
+
+                var playerSyncType = assembly.GetType("SailwindCoop.Sync.PlayerSync", true);
+                var freshPose = playerSyncType.GetMethod("IsFreshRemotePose", stat);
+                bool Fresh(bool hasSample, bool waiting, int frame, float now, float stateAt, float appliedAt, float x) =>
+                    (bool)freshPose.Invoke(null, new object[] { hasSample, waiting, frame, now, stateAt, appliedAt, 5f, At(x) });
+                Assert(Fresh(true, false, 10, 100f, 96f, 96f, 10f) &&
+                    !Fresh(true, true, 10, 100f, 99f, 99f, 10f) &&
+                    !Fresh(true, false, -1, 100f, 99f, 99f, 10f) &&
+                    !Fresh(false, false, 10, 100f, 99f, 99f, 10f) &&
+                    !Fresh(true, false, 10, 100f, 94.9f, 99f, 10f) &&
+                    !Fresh(true, false, 10, 100f, 99.9f, 94.9f, 10f) &&
+                    !Fresh(true, false, 10, 100f, 99f, float.NegativeInfinity, 10f) &&
+                    !Fresh(true, false, 10, 100f, 99f, 99f, float.NaN),
+                    "only resolved, finite remote poses with both fresh receipt and fresh application within 5 seconds may activate distant NPC boats");
+                var compensate = playerSyncType.GetMethod("CompensateOriginShift", stat);
+                object shifted = compensate.Invoke(null, new object[] { At(100f), At(50f), At(250f), true });
+                object unshifted = compensate.Invoke(null, new object[] { At(100f), At(50f), At(250f), false });
+                Assert(Math.Abs((float)vector.GetField("x").GetValue(shifted) - 300f) < 0.001f &&
+                    Math.Abs((float)vector.GetField("x").GetValue(unshifted) - 100f) < 0.001f,
+                    "origin shift compensation must adjust remote position by (currentZeroLocal - placedZeroLocal) when CoordSpace is ready");
+
+                var followerRefresh = assembly.GetType("SailwindCoop.Sync.NpcBoatSync", true).GetMethod("ShouldRefreshFollowerHorizon", stat);
+                bool Refresh(bool applied, bool active, float prevX, float newX, bool hasObs, float obsX) =>
+                    (bool)followerRefresh.Invoke(null, new object[] { applied, active, At(prevX), At(newX), hasObs, At(obsX), 3000f });
+                Assert(Refresh(false, true, 0f, 0f, true, 0f) &&
+                    Refresh(true, true, 0f, 300f, true, 0f) &&
+                    Refresh(true, false, 900f, 905f, true, 0f) &&
+                    !Refresh(true, true, 900f, 905f, true, 0f) &&
+                    !Refresh(true, false, 3500f, 3505f, true, 0f),
+                    "follower refreshes horizon cooldown on initial placement, large jump, or inactive boat entering visibility range");
                 var coverageType = hooks.GetNestedType("BodyCoverage", BindingFlags.NonPublic);
                 object[] Hull(ushort id, ushort sharedRoot = ushort.MaxValue, bool hullRefit = false, bool rootRefit = false) =>
                     new object[] { runtime, id, sharedRoot, hullRefit, rootRefit };
