@@ -111,6 +111,15 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        private int CountSeaLifeInBubble(uint bubbleId)
+        {
+            int count = 0;
+            foreach (var entry in _seaLife.Values)
+                if (entry != null && entry.BubbleId == bubbleId)
+                    count++;
+            return count;
+        }
+
         private bool HandleSeaLife(SeaLifeMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
         {
             if (!sender.IsBubbleLeader || (sender.ModFeatures & ModFeatures.SeaLife) == 0)
@@ -126,10 +135,15 @@ namespace SailwindCoop.WorldServer
                     var sourceKey = new SeaLifeSourceKey(sender.NetId, msg.Spawn.Id);
                     if (!_seaLifeIdBySource.TryGetValue(sourceKey, out uint serverId) || serverId == 0u)
                     {
-                        if (_seaLife.Count >= MaxActiveEntities)
+                        if (CountSeaLifeInBubble(sender.BubbleId) >= MaxSeaLifePerBubble || _seaLife.Count >= MaxSeaLifeGlobal)
                             return false;
                         serverId = AllocateSeaLifeServerId();
                         _seaLifeIdBySource[sourceKey] = serverId;
+                    }
+                    else if (_seaLife.TryGetValue(serverId, out var previous) && previous.BubbleId != sender.BubbleId)
+                    {
+                        // Only the topology callback can move an existing id and retire old observers.
+                        return false;
                     }
 
                     SeaLifePose remappedPose = msg.Spawn;
@@ -167,11 +181,10 @@ namespace SailwindCoop.WorldServer
                         SeaLifePose p = msg.Poses[i];
                         if (!IsSeaLifePoseValid(p)) return false;
                         if (_seaLifeIdBySource.TryGetValue(new SeaLifeSourceKey(sender.NetId, p.Id), out uint serverId) &&
-                            _seaLife.TryGetValue(serverId, out SeaLifeStoredEntry existing))
+                            _seaLife.TryGetValue(serverId, out SeaLifeStoredEntry existing) && existing.BubbleId == sender.BubbleId)
                         {
                             p.Id = serverId;
                             existing.Tick = msg.Tick;
-                            existing.BubbleId = sender.BubbleId;
                             existing.Pose = p;
                             remappedPoses.Add(p);
                         }
@@ -414,17 +427,26 @@ namespace SailwindCoop.WorldServer
                 case EncounterSyncKind.WhaleSpawn:
                     // The whale entrance sound is an edge, not part of a late join snapshot.
                     if (msg.Flag && msg.Index == 255) break;
-                    // Retain independently reused whale slots; they cannot evict wreckage in any bubble.
+                    // Retain independently reused whale slots per bubble; one bubble cannot evict another's whales.
+                    int bubbleWhales = 0;
+                    int oldestInBubble = -1;
                     for (int i = 0; i < _encounterSpawns.Count; i++)
                     {
                         var entry = _encounterSpawns[i];
-                        if (entry.BubbleId == sender.BubbleId && entry.Msg.Index == msg.Index)
+                        if (entry.BubbleId != sender.BubbleId) continue;
+                        if (entry.Msg.Index == msg.Index)
                         {
                             _encounterSpawns.RemoveAt(i);
-                            break;
+                            i--;
+                            continue;
                         }
+                        if (oldestInBubble < 0) oldestInBubble = i;
+                        bubbleWhales++;
                     }
-                    if (_encounterSpawns.Count >= MaxActiveEntities) _encounterSpawns.RemoveAt(0);
+                    if (bubbleWhales >= MaxWhalesPerBubble && oldestInBubble >= 0)
+                        _encounterSpawns.RemoveAt(oldestInBubble);
+                    else if (_encounterSpawns.Count >= MaxWhalesGlobal)
+                        _encounterSpawns.RemoveAt(0);
                     _encounterSpawns.Add(new EncounterStoredEntry { BubbleId = sender.BubbleId, Msg = CloneEncounter(msg) });
                     break;
                 default:
@@ -474,7 +496,7 @@ namespace SailwindCoop.WorldServer
                 {
                     _petPurchaseTargets.Remove(tKey);
                     ModCompatSenderContext targetPeer = FindPeerInBubble(peers, sender.BubbleId, req.NetId, ModFeatures.FurstMate);
-                    if (targetPeer != null)
+                    if (targetPeer != null && targetPeer.SessionId == req.SessionId)
                         transport?.SendToPeer(targetPeer.SessionId, PeerExt.ChannelFor(msg.Type), DeliveryMethod.ReliableOrdered, msg);
                 }
                 return true;

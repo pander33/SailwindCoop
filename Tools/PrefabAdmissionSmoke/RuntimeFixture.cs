@@ -16,7 +16,7 @@ namespace HarmonyLib
 namespace SailwindCoop
 {
     internal static class Plugin { internal static Log Logger => null; }
-    internal class Log { public void LogWarning(string message) { } }
+    internal class Log { public void LogWarning(string message) { } public void LogInfo(string message) { } }
 }
 
 namespace SailwindCoop.Runtime

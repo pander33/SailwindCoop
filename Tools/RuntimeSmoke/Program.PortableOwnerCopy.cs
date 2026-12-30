@@ -102,6 +102,7 @@ internal static partial class Program
             "Native owner copy lost wallet, needs, mission, house or items.");
         VerifyDetachedDockRopes(plugin, native, pilot, rotation);
         VerifyPortableMarketCopy(plugin, native);
+        VerifyBootstrapStockRig(plugin, type);
         var ships = (IDictionary)Get(import[2], "Vessels");
         Assert(ships.Count == 1 && ((IList)Get(ships.Values.Cast<object>().Single(), "Moorings")).Count == 1,
             "An attached rope incorrectly became a second factory hull.");

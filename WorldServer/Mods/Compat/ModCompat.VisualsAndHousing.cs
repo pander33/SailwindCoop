@@ -34,10 +34,16 @@ namespace SailwindCoop.WorldServer
             if (string.IsNullOrEmpty(msg.Key) || msg.Key.Length > SailPaintMsg.MaxKeyLength ||
                 msg.Paint == null || msg.Paint.Length > SailPaintMsg.MaxPaintLength)
                 return false;
-            if (!_sailPaint.ContainsKey(msg.Key) && _sailPaint.Count >= MaxEntriesPerMap)
-                return false;
-
-            _sailPaint[msg.Key] = msg.Paint;
+            if (msg.Paint.Length == 0)
+            {
+                _sailPaint.Remove(msg.Key);
+            }
+            else
+            {
+                if (!_sailPaint.ContainsKey(msg.Key) && _sailPaint.Count >= MaxEntriesPerMap)
+                    return false;
+                _sailPaint[msg.Key] = msg.Paint;
+            }
             _hasSailPaintBaseline = true;
             SaveSailPaint();
             Broadcast(transport, peers, sender.NetId, ModFeatures.SailCustomization, msg);
@@ -444,9 +450,11 @@ namespace SailwindCoop.WorldServer
             {
                 string key = r.ReadString();
                 string val = r.ReadString();
-                if (!string.IsNullOrEmpty(key)) _sailPaint[key] = val;
+                // Older worlds hold cleared sails as empty values.
+                if (!string.IsNullOrEmpty(key) && !string.IsNullOrEmpty(val)) _sailPaint[key] = val;
             }
-            if (_sailPaint.Count > 0) _hasSailPaintBaseline = true;
+            // An empty list is a baseline too: every sail was cleared, and a joiner must be told so.
+            _hasSailPaintBaseline = true;
         });
 
         private void SaveKeepsakes() => WriteSidecar(SidecarKeepsakes, w =>

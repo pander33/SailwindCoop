@@ -763,6 +763,8 @@ namespace SailwindCoop.Sync
         private static readonly HashSet<Rigidbody> _slavedSailBodies = new HashSet<Rigidbody>();
         private static readonly AccessTools.FieldRef<Sail, Rigidbody> SailBodyRef = SafeSailBodyRef();
         private static Runtime.CoopLog.Repeat _patchReport;
+        private static Type _towableSetType;
+        private static FieldInfo _towableCleatsField;
 
         private static AccessTools.FieldRef<Sail, Rigidbody> SafeSailBodyRef()
         {
@@ -793,8 +795,132 @@ namespace SailwindCoop.Sync
             Runtime.PatchHealth.Report("NpcBoat", ok, 4);
         }
 
-        internal static void ApplyTowableBoats(Harmony harmony) =>
+        internal static void ApplyTowableBoats(Harmony harmony)
+        {
             Runtime.PatchHealth.Report("Towable Boats", TryPatchLast(harmony, "UpdateKinematic", nameof(PostUpdateKinematic)) ? 1 : 0, 1);
+            ApplyTowableCloneGuards(harmony);
+        }
+
+        internal static void StripInheritedTowableSets(GameObject clonedBody)
+        {
+            if (clonedBody == null) return;
+            Type setType = ResolveTowableSetType();
+            if (setType == null) return;
+            try
+            {
+                Component[] existing = clonedBody.GetComponents(setType);
+                // Towable Boats reparents a towed hull's ropes to its tug. Only remove copies
+                // under the clone's cleats, never a rope registered by either native owner list.
+                Transform towing = clonedBody.transform.Find("towing set");
+                var owner = clonedBody.GetComponent<BoatMooringRopes>();
+                if (towing != null && owner != null)
+                {
+                    var set = owner.mooringSet;
+                    foreach (var rope in towing.GetComponentsInChildren<PickupableBoatMooringRope>(true))
+                    {
+                        if (rope == null || (owner.ropes != null && Array.IndexOf(owner.ropes, rope) >= 0)) continue;
+                        var saved = rope.GetComponent<SaveableObject>();
+                        if (saved != null && set != null && set.ropes != null && Array.IndexOf(set.ropes, saved) >= 0) continue;
+                        UnityEngine.Object.DestroyImmediate(rope.gameObject);
+                    }
+                }
+                // The rope of a towed hull holds it by the spring of the tug's cleat, and a copy of that spring
+                // still points at the original hull: it would drag a stranger's boat. Leave each cleat as Unmoor does.
+                if (towing != null)
+                    foreach (var spring in towing.GetComponentsInChildren<SpringJoint>(true))
+                    {
+                        spring.connectedBody = null;
+                        spring.anchor = Vector3.zero;
+                        spring.spring = 0f;
+                        var cleat = spring.GetComponent<Collider>();
+                        if (cleat != null) cleat.enabled = true;
+                    }
+                for (int i = 0; i < existing.Length; i++)
+                    if (existing[i] != null)
+                        UnityEngine.Object.DestroyImmediate(existing[i]);
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger?.LogWarning("[NpcBoatPatches] StripInheritedTowableSets: " + e.Message);
+            }
+        }
+
+        private static Type ResolveTowableSetType()
+        {
+            if (_towableSetType != null) return _towableSetType;
+            try
+            {
+                if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(TowableBoatsGuid, out var info) || info?.Instance == null)
+                    return null;
+                _towableSetType = info.Instance.GetType().Assembly.GetType("TowableBoats.TowingSet");
+                if (_towableSetType != null)
+                    _towableCleatsField = AccessTools.Field(_towableSetType, "cleats");
+            }
+            catch { _towableSetType = null; }
+            return _towableSetType;
+        }
+
+        private static void ApplyTowableCloneGuards(Harmony harmony)
+        {
+            if (harmony == null) return;
+            try
+            {
+                Type setType = ResolveTowableSetType();
+                if (setType == null) return;
+                Assembly asm = setType.Assembly;
+                Type mooringPatchType = asm.GetType("TowableBoats.MooringPatches+MooringSetPatches");
+                MethodInfo addSetMethod = mooringPatchType != null ? AccessTools.Method(mooringPatchType, "MooringComponentPatch") : null;
+                if (addSetMethod != null)
+                    harmony.Patch(addSetMethod, prefix: new HarmonyMethod(typeof(NpcBoatPatches), nameof(PreTowableMooringComponent)));
+                MethodInfo unmoorMethod = AccessTools.Method(setType, "UnmoorAllRopes", Type.EmptyTypes);
+                MethodInfo updateMethod = AccessTools.Method(setType, "UpdateTowedBoats", Type.EmptyTypes);
+                if (_towableCleatsField != null)
+                    foreach (var method in new[] { unmoorMethod, updateMethod })
+                        if (method != null)
+                            harmony.Patch(method, prefix: new HarmonyMethod(typeof(NpcBoatPatches), nameof(PreTowableUnmoorAllRopes)));
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger?.LogWarning("[NpcBoatPatches] TowableBoats clone guard skipped: " + e.Message);
+            }
+        }
+
+        private static bool PreTowableMooringComponent(MooringSet __0)
+        {
+            try
+            {
+                if (_towableSetType == null || __0 == null || __0.transform == null || __0.transform.parent == null)
+                    return true;
+                return __0.transform.parent.GetComponent(_towableSetType) == null;
+            }
+            catch { return true; }
+        }
+
+        private static void PreTowableUnmoorAllRopes(object __instance)
+        {
+            try
+            {
+                if (__instance == null || _towableCleatsField == null) return;
+                var cleats = _towableCleatsField.GetValue(__instance) as Array;
+                if (cleats == null || cleats.Length == 0) return;
+                int liveCount = 0;
+                for (int i = 0; i < cleats.Length; i++)
+                    if ((cleats.GetValue(i) as UnityEngine.Object) != null)
+                        liveCount++;
+                if (liveCount == cleats.Length) return;
+                Type elemType = cleats.GetType().GetElementType();
+                Array pruned = Array.CreateInstance(elemType, liveCount);
+                int dst = 0;
+                for (int i = 0; i < cleats.Length; i++)
+                {
+                    object entry = cleats.GetValue(i);
+                    if ((entry as UnityEngine.Object) != null)
+                        pruned.SetValue(entry, dst++);
+                }
+                _towableCleatsField.SetValue(__instance, pruned);
+            }
+            catch { }
+        }
 
         /// <summary>A postfix that runs after every other mod's postfix on the method.</summary>
         private static bool TryPatchLast(Harmony harmony, string method, string handler)

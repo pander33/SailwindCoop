@@ -78,6 +78,10 @@ namespace SailwindCoop.WorldServer
         private const uint SidecarPinnedCapsMagicV3 = 0x534D4333u; // "SMC3"
         private const int MaxEntriesPerMap = 4096;
         private const int MaxActiveEntities = 256;
+        private const int MaxSeaLifePerBubble = 256;
+        private const int MaxSeaLifeGlobal = 2048;
+        private const int MaxWhalesPerBubble = 32;
+        private const int MaxWhalesGlobal = 512;
         private const int MaxStringChars = 512;
         internal const int MaxStoredPaintingImages = 64;
         private const int MaxStoredPaintingTotalBytes = 16 * 1024 * 1024;
@@ -330,6 +334,7 @@ namespace SailwindCoop.WorldServer
             public uint BubbleId;
             public uint SessionId;
             public uint NetId;
+            public long Order;
         }
 
         private sealed class HookLease
@@ -355,6 +360,8 @@ namespace SailwindCoop.WorldServer
         private readonly Dictionary<uint, uint> _lastSailRepairAckNetByBubble = new Dictionary<uint, uint>();
         private readonly Dictionary<long, Queue<PendingRequester>> _postalTargets = new Dictionary<long, Queue<PendingRequester>>();
         private readonly Dictionary<string, PendingRequester> _petPurchaseTargets = new Dictionary<string, PendingRequester>(StringComparer.Ordinal);
+        private const int MaxPendingRequesters = 128;
+        private long _requesterOrder;
 
         public uint PrimaryEconomyNetId => _primaryEconomyNetId;
         public void SetPrimaryEconomyLeader(uint netId) => SetPrimaryEconomyLeader(netId, null, null);
@@ -738,26 +745,45 @@ namespace SailwindCoop.WorldServer
         public void RecordPostalBoardRequester(uint bubbleId, uint requestId, uint sessionId, uint netId)
         {
             if (bubbleId == 0u || sessionId == 0u || netId == 0u) return;
-            if (_postalTargets.Count >= 128) _postalTargets.Clear();
             long key = ((long)bubbleId << 32) | requestId;
             if (!_postalTargets.TryGetValue(key, out Queue<PendingRequester> q))
             {
+                if (_postalTargets.Count >= MaxPendingRequesters) EvictOldest(_postalTargets, waiting => waiting.Peek().Order);
                 q = new Queue<PendingRequester>();
                 _postalTargets[key] = q;
             }
             if (q.Count < 8)
-                q.Enqueue(new PendingRequester { BubbleId = bubbleId, SessionId = sessionId, NetId = netId });
+                q.Enqueue(new PendingRequester { BubbleId = bubbleId, SessionId = sessionId, NetId = netId, Order = ++_requesterOrder });
+        }
+
+        // Answered requests leave the map at once, so the order lives in the entries: a separate queue
+        // would keep their keys for as long as one older request stays unanswered.
+        private static void EvictOldest<TKey, TValue>(Dictionary<TKey, TValue> map, Func<TValue, long> orderOf)
+        {
+            TKey oldest = default;
+            long min = long.MaxValue;
+            foreach (var entry in map)
+            {
+                long order = orderOf(entry.Value);
+                if (order >= min) continue;
+                min = order;
+                oldest = entry.Key;
+            }
+            if (min != long.MaxValue) map.Remove(oldest);
         }
 
         public void RecordPetPurchaseRequester(uint bubbleId, Guid purchase, uint sessionId, uint netId)
         {
             if (bubbleId == 0u || purchase == Guid.Empty || sessionId == 0u || netId == 0u) return;
-            if (_petPurchaseTargets.Count >= 128) _petPurchaseTargets.Clear();
-            _petPurchaseTargets[$"{bubbleId}:{purchase:N}"] = new PendingRequester
+            string key = $"{bubbleId}:{purchase:N}";
+            if (_petPurchaseTargets.Count >= MaxPendingRequesters && !_petPurchaseTargets.ContainsKey(key))
+                EvictOldest(_petPurchaseTargets, target => target.Order);
+            _petPurchaseTargets[key] = new PendingRequester
             {
                 BubbleId = bubbleId,
                 SessionId = sessionId,
                 NetId = netId,
+                Order = ++_requesterOrder,
             };
         }
 
@@ -819,6 +845,16 @@ namespace SailwindCoop.WorldServer
 
                 var staleSeaLife = new List<KeyValuePair<uint, SeaLifeStoredEntry>>();
                 var migratedSeaLife = new List<KeyValuePair<uint, SeaLifeStoredEntry>>();
+                // Reserve residents first. A leader can already have entries in the new bubble
+                // when its old stream migrates. Losing leaders' entries will be retired below.
+                var residents = new Dictionary<uint, int>();
+                if (activeBubbleByLeader != null)
+                    foreach (var row in _seaLife.Values)
+                        if (activeBubbleByLeader.TryGetValue(row.OwnerNetId, out uint target) && row.BubbleId == target)
+                        {
+                            residents.TryGetValue(target, out int count);
+                            residents[target] = count + 1;
+                        }
                 foreach (var kv in _seaLife)
                 {
                     SeaLifeStoredEntry entry = kv.Value;
@@ -828,6 +864,13 @@ namespace SailwindCoop.WorldServer
                         {
                             if (entry.BubbleId != newBubbleId)
                             {
+                                residents.TryGetValue(newBubbleId, out int count);
+                                if (count >= MaxSeaLifePerBubble)
+                                {
+                                    staleSeaLife.Add(kv);
+                                    continue;
+                                }
+                                residents[newBubbleId] = count + 1;
                                 uint oldBubbleId = entry.BubbleId;
                                 entry.BubbleId = newBubbleId;
                                 migratedSeaLife.Add(new KeyValuePair<uint, SeaLifeStoredEntry>(oldBubbleId, entry));

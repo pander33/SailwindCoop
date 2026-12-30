@@ -443,6 +443,11 @@ internal static class ModSharingTests
             Tuple.Create("com.raddude.randomencounters", "Encounter Types", "Enable fishing bonanza encounters"),
             Tuple.Create("com.raddude.randomencounters", "Encounter Types", "Enable intense storm encounters"),
             Tuple.Create("com.raddude.hookshangmore", "Settings", "Knife hangs down"),
+            Tuple.Create("DogEggz.TentandPlank", "Wood plank", "Plank weight"),
+            Tuple.Create("DogEggz.TentandPlank", "Wood pole", "Pole weight"),
+            Tuple.Create("DogEggz.TentandPlank", "Wood pallet", "Pallet must be nailed to snap cargo"),
+            Tuple.Create("DogEggz.TentandPlank", "Wood pallet", "Cargo must be nailed to move with pallet"),
+            Tuple.Create("fluffyjesus.sailwind.hanginghammock", "3 General", "PrefabIndex"),
         })
         test("Compat rules: shared config " + spec.Item3, () => {
             ModSetting Row(string value) => new ModSetting { Guid = spec.Item1, Section = spec.Item2, Key = spec.Item3, Value = value };
@@ -450,6 +455,106 @@ internal static class ModSharingTests
             Assert(ModCatalog.CompareSettings(new[] { Row("true") }, new[] { Row("True") }).Count == 0, "equal settings");
         });
 
+        test("Sea Life requires fixed SeaLifeMod/assets bundle path", () => WithDirs((host, client, staging) => {
+            const string guid = "com.yourname.sailwind.sealifeplugin", folder = "SeaLifeMod", asset = "assets";
+            string hostFolder = Directory.CreateDirectory(Path.Combine(host, folder)).FullName;
+            File.WriteAllText(Path.Combine(hostFolder, "SeaLifeMod.dll"), "same DLL");
+            File.WriteAllText(Path.Combine(hostFolder, asset), "bundle");
+            CopyDir(hostFolder, Path.Combine(client, "WrongFolder"));
+            var hostPlugin = new LoadedPlugin { Guid = guid, Version = "0.1.20", Location = Path.Combine(hostFolder, "SeaLifeMod.dll") };
+            var guestPlugin = new LoadedPlugin { Guid = guid, Version = "0.1.20", Location = Path.Combine(client, "WrongFolder", "SeaLifeMod.dll") };
+            var hostMods = ModCatalog.Build(host, new[] { hostPlugin }, new string[0], null);
+            ModDiff Compare() => ModCatalog.Compare(hostMods, client, new[] { guestPlugin }).Single();
+            Assert(Compare().Kind == ModDiffKind.Different && Compare().Detail.Contains("missing asset bundle here: SeaLifeMod/assets"), "misplaced SeaLifeMod assets rejected");
+
+            string guestBundle = Path.Combine(Directory.CreateDirectory(Path.Combine(client, folder)).FullName, asset);
+            File.WriteAllText(guestBundle, "bundle");
+            Assert(Compare().Kind == ModDiffKind.Same, "SeaLifeMod/assets accepted when present");
+
+            // The mod reads plugins/SeaLifeMod/assets wherever its DLL is, so a loose DLL is fine.
+            File.Delete(Path.Combine(client, "WrongFolder", asset));
+            Assert(Compare().Kind == ModDiffKind.Same, "a DLL without its own copy of the bundle is accepted");
+            guestPlugin.Location = Path.Combine("WrongFolder", "SeaLifeMod.dll");
+            Assert(Compare().Kind == ModDiffKind.Same, "relative guest DLL path resolves against plugins");
+            File.Copy(hostPlugin.Location, Path.Combine(host, "loose.dll"));
+            hostPlugin.Location = "loose.dll";
+            hostMods = ModCatalog.Build(host, new[] { hostPlugin }, new string[0], null);
+            Assert(!hostMods.Single().Complete && ModPathRules.Validate(hostMods.Single()) == null &&
+                Compare().Kind == ModDiffKind.Same, "a split host install compares without offering a partial install");
+            File.Delete(Path.Combine(hostFolder, asset));
+            File.WriteAllText(Path.Combine(host, asset), "wrong sibling");
+            hostMods = ModCatalog.Build(host, new[] { hostPlugin }, new string[0], null);
+            Assert(Compare().Kind == ModDiffKind.Different && Compare().Detail.Contains("on host"),
+                "a DLL sibling must not stand in for the missing fixed host bundle");
+        }));
+
+        test("BoatColors coalesces by key, flushes early and discards stale updates on reset", () => {
+            var dll = System.Reflection.Assembly.LoadFrom(ItemReliabilityTests.PluginPath());
+            var type = dll.GetType("SailwindCoop.Sync.BoatColorsCompat", true);
+            var packet = dll.GetType("SailwindCoop.Net.BoatColorStateMsg", true);
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+            object Call(string method, params object[] args) => type.GetMethod(method, flags).Invoke(null, args);
+            object Queue(string key, float now)
+            {
+                object msg = Activator.CreateInstance(packet);
+                packet.GetField("Key").SetValue(msg, key);
+                Call("QueueColor", msg, now);
+                return msg;
+            }
+            Queue("hull", 1f);
+            var trim = Queue("trim", 1f);
+            var newest = Queue("hull", 1.125f);
+            Assert(Call("TakeDue", "hull", 1.25f) == null && Call("TakeDue", "trim", 1.25f) == trim, "per-key delay");
+            Assert(Call("TakeDue", "hull", 1.375f) == newest && Call("TakeDue", "hull", 2f) == null, "last value once");
+            var early = Queue("hull", 3f);
+            Assert(Call("TakeDue", "hull", float.PositiveInfinity) == early, "flush bypasses the delay");
+            Queue("hull", 4f);
+            Call("Reset");
+            Assert(Call("TakeDue", "hull", float.PositiveInfinity) == null && !(bool)Call("FlushPendingOutgoing"),
+                "reset cannot emit or retain paint");
+        });
+
+        test("Scene reload restores only surviving empty third-party prefab slots", () => {
+            var dll = System.Reflection.Assembly.LoadFrom(ItemReliabilityTests.PluginPath());
+            var type = dll.GetType("SailwindCoop.Sync.PrefabsDirectoryPatches", true);
+            var plan = type.GetMethod("PlanThirdPartyRestore", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            Assert(plan != null, "PlanThirdPartyRestore method exists");
+            var result = (int[])plan.Invoke(null, new object[] {
+                new[] { 640, 641, 900, 900, 20390, 24560, 450, 999 },
+                (Func<int, bool>)(id => id != 999),           // 999 destroyed on reload
+                (Func<int, bool>)(id => id == 24560),         // 24560 managed by SharedPrefabRegistry
+                (Func<int, bool>)(id => id != 450),           // 450 re-registered by its own mod
+            });
+            Assert(result.SequenceEqual(new[] { 640, 641, 900, 20390 }),
+                "expected surviving empty slots 640,641,900,20390; got " + string.Join(",", result));
+            var again = (int[])plan.Invoke(null, new object[] {
+                result.Concat(new[] { -1, 0, 900 }).ToArray(),
+                (Func<int, bool>)(id => id != 641),
+                (Func<int, bool>)(id => id == 900),
+                (Func<int, bool>)(id => id != 20390),
+            });
+            Assert(again.SequenceEqual(new[] { 640 }), "second reload must revalidate liveness, ownership and conflicts");
+        });
+
+        test("Towable Boats: a cloned tug lets go of the hull its template tows, on both clone paths", () => {
+            using (var plugin = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+            {
+                string[] Calls(string type, string method) => plugin.MainModule.Types.Single(t => t.Name == type)
+                    .Methods.Single(m => m.Name == method).Body.Instructions
+                    .Select(i => (i.Operand as Mono.Cecil.MethodReference)?.Name).Where(n => n != null).ToArray();
+                var strip = Calls("NpcBoatPatches", "StripInheritedTowableSets");
+                // MoorTo sets these on the tug's cleat; Unity keeps the outside hull reference in the copy.
+                foreach (string setter in new[] { "set_connectedBody", "set_anchor", "set_spring", "set_enabled" })
+                    Assert(strip.Contains(setter), "a copied towing spring keeps its " + setter.Substring(4));
+                foreach (string path in new[] { "CloneFromPrototype", "CloneTemplateCore" })
+                {
+                    var calls = Calls("DynamicBoatCloneManager", path);
+                    int cleaned = Array.IndexOf(calls, "StripInheritedTowableSets");
+                    Assert(cleaned >= 0 && cleaned < Array.LastIndexOf(calls, "SetActive"), path + " must clean the copy before waking it");
+                }
+            }
+        });
         test("Shattered Seas requires the fixed bundle path and accepts changed bytes", () => WithDirs((host, client, staging) => {
             const string folder = "Shattered Seas Small", asset = "shroud small";
             string hostFolder = Directory.CreateDirectory(Path.Combine(host, folder)).FullName;

@@ -70,6 +70,9 @@ namespace SailwindCoop.Sync
         internal static bool HasLegacyBindings(string owner) =>
             HasPendingLegacy(owner) || Bindings.Values.Any(row => !row.WorldContent && OwnedBy(row, owner));
 
+        internal static bool IsManagedIndex(int id) =>
+            WorldContentOwners.ContainsKey(id) || Bindings.ContainsKey(id) || PendingLegacyRegistrations.ContainsKey(id);
+
         internal static void DiscardPendingLegacy(string owner)
         {
             foreach (int id in PendingLegacyRegistrations.Where(p => OwnedBy(p.Value, owner)).Select(p => p.Key).ToArray())
