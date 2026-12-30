@@ -6,6 +6,7 @@
     <Compile Include="../../Sync/Items/PrefabsDirectoryPatches.cs" Link="PrefabsDirectoryPatches.cs" />
     <Compile Include="../../ModApi/ModApiRuntime.NativeAdmission.cs" Link="ModApiRuntime.NativeAdmission.cs" />
     <Compile Include="../../Net/Messages/NativeContentAdmission.cs" Link="NativeContentAdmission.cs" />
+    <Compile Include="../../Net/Messages/PlayerHomeDeed.cs" Link="PlayerHomeDeed.cs" />
     <Compile Include="../../Net/Primitives/Crc32.cs" Link="Crc32.cs" />
   </ItemGroup>
 </Project>
