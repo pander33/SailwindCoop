@@ -111,6 +111,138 @@ internal static class VirtualCrew043NativeTests
             finally{Directory.Delete(dir,true);}
         });
         string mod=Environment.GetEnvironmentVariable("SAILWIND_VCREW043_PLUGIN"),core=Environment.GetEnvironmentVariable("SAILWIND_VCREW043_CORE");
+        string btb=Environment.GetEnvironmentVariable("SAILWIND_BTB_DLL");
+        if(!string.IsNullOrEmpty(mod)&&!string.IsNullOrEmpty(core)&&!string.IsNullOrEmpty(btb))
+            test("Virtual Crew 0.4.3: released BetterTradeBook native commits use actual units only after successful settlement",()=>
+            {
+                WithReleased(mod,core,(game,vendor,coreAsm,a,t,adapter,compat)=>
+                {
+                    var book=a.GetType("SailwindCoop.Sync.VirtualCrewBetterTradeBook")??throw new Exception("native BTB executes a guessed VC prefix instead of committed unit callbacks");
+                    var foreign=Assembly.LoadFrom(btb);
+                    var method=foreign.GetType("BetterTradeBook.BulkTrade",true).GetMethod("Execute",Any);
+                    var binding=book.GetMethod("Bind",Any).Invoke(null,new object[]{method});
+                    if(binding==null)throw new Exception("released 1.0.1 must qualify");
+                    var quote=method.DeclaringType.GetMethod("Quote",Any);
+                    if(book.GetMethod("Bind",Any).Invoke(null,new object[]{quote})!=null)throw new Exception("quote redraw is not a committed transaction");
+                    var codes=HarmonyLib.PatchProcessor.GetOriginalInstructions(method);
+                    var output=((System.Collections.Generic.IEnumerable<HarmonyLib.CodeInstruction>)book.GetMethod("InsertCompletion",Any).Invoke(null,new object[]{codes,method})).ToArray();
+                    var call=output.Single(i=>i.operand is MethodInfo m&&m.Name=="BtbCommitted");
+                    int at=Array.IndexOf(output,call);
+                    if(at<5||output[at-5].opcode!=System.Reflection.Emit.OpCodes.Nop||
+                        !output.Take(at).Any(i=>i.operand is FieldInfo field&&field.Name=="Executing"&&i.opcode==System.Reflection.Emit.OpCodes.Stsfld))
+                        throw new Exception("callback inserted outside native post-commit boundary");
+                    using(var sha=System.Security.Cryptography.SHA256.Create())
+                        if(BitConverter.ToString(sha.ComputeHash(method.GetMethodBody().GetILAsByteArray())).Replace("-","")!="3A5ED4532E9B1C38CAC6E60398882087A4B4CA52F0C289DB6801BCDDC6E3FBFB")
+                            throw new Exception("native code digest");
+                    var perClick=Activator.CreateInstance(compat.GetNestedType("BtbTrade",Any),true);
+                    var commitOnce=perClick.GetType().GetMethod("TryCommit",Any);
+                    if(!(bool)commitOnce.Invoke(perClick,null)||(bool)commitOnce.Invoke(perClick,null))
+                        throw new Exception("second callback after commit/receipt exception");
+                    var crewTrade=vendor.GetType("SailwindVirtualCrew.Api.CrewTrade",true);
+                    using(var own=(IDisposable)t.GetMethod("EnterServerTradeBook",Any).Invoke(adapter,new object[]{true}))
+                    {
+                        bool Sole()=>(bool)t.GetMethod("IsSoleBookLease",Any).Invoke(adapter,new object[]{own});
+                        if(!Sole())throw new Exception("sole bridge lease not recognized");
+                        using((IDisposable)crewTrade.GetMethod("TakeOverTradeBook",Any).Invoke(null,new object[]{"foreign.book"}))
+                            if(Sole())throw new Exception("another trade book may pay the same commission");
+                        if(!Sole())throw new Exception("other token release corrupted own lease");
+                    }
+                    // Actual released method's exception exits and successful transaction leave target.
+                    // Detouring this native method in the .NET Framework runner cannot JIT Unity ECalls.
+                    // Inspect the exact real Harmony IL and Cecil branch topology instead.
+                    using(var native=Mono.Cecil.AssemblyDefinition.ReadAssembly(btb))
+                    {
+                        foreach(var name in new[]{"BulkBuyPatch","BulkSellPatch"})
+                        {
+                            var prefix=native.MainModule.GetType("BetterTradeBook."+name).Methods.Single(m=>m.Name=="Prefix");
+                            var il=prefix.Body.Instructions.ToArray();
+                            if(il.Count(i=>i.Operand is Mono.Cecil.MethodReference r&&r.Name=="Execute")==1&&
+                                il[il.Length-2].OpCode.Code==Mono.Cecil.Cil.Code.Ldc_I4_0&&il.Last().OpCode.Code==Mono.Cecil.Cil.Code.Ret)continue;
+                            throw new Exception("not a qualified replacement for the native "+name);
+                        }
+                        var execute=native.MainModule.GetType("BetterTradeBook.BulkTrade").Methods.Single(m=>m.Name=="Execute");
+                        var ops=execute.Body.Instructions;
+                        var success=ops.Single(i=>i.Offset==829);
+                        var terminal=ops.Single(i=>i.Offset==1133);
+                        bool LeavesTo(Mono.Cecil.Cil.Instruction i,Mono.Cecil.Cil.Instruction target)=>
+                            (i.OpCode.Code==Mono.Cecil.Cil.Code.Leave||i.OpCode.Code==Mono.Cecil.Cil.Code.Leave_S)&&ReferenceEquals(i.Operand,target);
+                        if(ops.Single(i=>i.Offset==43).OpCode.Code!=Mono.Cecil.Cil.Code.Ret||
+                            !LeavesTo(ops.Single(i=>i.Offset==668),success)||
+                            !LeavesTo(ops.Single(i=>i.Offset==815),terminal)||
+                            !ops.Any(i=>i.Offset>350&&i.Offset<384&&LeavesTo(i,terminal))||
+                            !execute.Body.ExceptionHandlers.Any(h=>h.HandlerType==Mono.Cecil.Cil.ExceptionHandlerType.Finally&&h.HandlerStart.Offset==822&&h.HandlerEnd.Offset==829))
+                            throw new Exception("native failure branch can reach committed callback");
+                    }
+                    using(var g=Mono.Cecil.AssemblyDefinition.ReadAssembly(Path.Combine(game,@"Sailwind_Data\Managed\Assembly-CSharp.dll")))
+                    using(var vc=Mono.Cecil.AssemblyDefinition.ReadAssembly(mod))
+                    {
+                        var destroy=g.MainModule.GetType("ShipItem").Methods.Single(m=>m.Name=="DestroyItem");
+                        var unregister=g.MainModule.GetType("SaveablePrefab").Methods.Single(m=>m.Name=="Unregister");
+                        if(!destroy.Body.Instructions.Any(i=>i.Operand is Mono.Cecil.MethodReference r&&r.DeclaringType.FullName=="UnityEngine.Object"&&r.Name=="Destroy")||
+                            destroy.Body.Instructions.Any(i=>i.Operand is Mono.Cecil.MethodReference r&&r.Name=="DestroyImmediate")||
+                            unregister.Body.Instructions.Any(i=>i.OpCode.Code==Mono.Cecil.Cil.Code.Stfld&&i.Operand is Mono.Cecil.FieldReference field&&field.Name=="instanceId"))
+                            throw new Exception("native sold item no longer readable until end of frame");
+                        var nativeSale=vc.MainModule.GetType("SailwindVirtualCrew.SupercargoTradeService").Methods.Single(m=>m.Name=="SellCargoAtPort");
+                        int nativeIndex(string name)=>Array.FindIndex(nativeSale.Body.Instructions.ToArray(),i=>i.Operand is Mono.Cecil.MethodReference r&&r.Name==name);
+                        if(nativeIndex("TrySellCargoAtPort")<0||nativeIndex("RecordCargoSale")<=nativeIndex("TrySellCargoAtPort"))
+                            throw new Exception("native VC does not use this post-destruction order");
+                    }
+                    var gameAsm=Assembly.LoadFrom(Path.Combine(game,@"Sailwind_Data\Managed\Assembly-CSharp.dll"));
+                    var good=gameAsm.GetType("Good",true);
+                    var batchType=foreign.GetType("BetterTradeBook.TradeBatch",true);
+                    var unitType=foreign.GetType("BetterTradeBook.TradeUnit",true);
+                    var unitsType=typeof(System.Collections.Generic.List<>).MakeGenericType(unitType);
+                    var batch=System.Runtime.Serialization.FormatterServices.GetUninitializedObject(batchType);
+                    var actionType=batchType.GetField("Action",Any).FieldType;
+                    var units=(IList)Activator.CreateInstance(unitsType);
+                    var first=System.Runtime.Serialization.FormatterServices.GetUninitializedObject(good);
+                    var second=System.Runtime.Serialization.FormatterServices.GetUninitializedObject(good);
+                    object Unit(object cargo,int price)
+                    {
+                        var unit=System.Runtime.Serialization.FormatterServices.GetUninitializedObject(unitType);
+                        unitType.GetField("Cargo",Any).SetValue(unit,cargo);unitType.GetField("Price",Any).SetValue(unit,price);return unit;
+                    }
+                    units.Add(Unit(first,127));units.Add(Unit(second,42));
+                    batchType.GetField("Units",Any).SetValue(batch,units);
+                    batchType.GetField("Count",Any).SetValue(batch,2);batchType.GetField("Currency",Any).SetValue(batch,3);
+                    var callbacks=new System.Collections.Generic.List<string>();
+                    Func<object,int> identity=o=>ReferenceEquals(o,first)?47:ReferenceEquals(o,second)?49:0;
+                    Action<object,int,int,bool> settle=(o,p,c,b)=>callbacks.Add(identity(o)+":"+p+":"+c+":"+b);
+                    bool Record(int direction,IList purchased,int count)=>(bool)book.GetMethod("Record",Any).Invoke(binding,new object[]{batch,purchased,direction,count,identity,settle});
+                    batchType.GetField("Action",Any).SetValue(batch,Enum.ToObject(actionType,1));
+                    if(Record(1,new ArrayList(),3)||callbacks.Count!=0)throw new Exception("wrong native cardinality charged");
+                    units[1]=Unit(first,42);
+                    if(Record(1,new ArrayList(),2)||callbacks.Count!=0)throw new Exception("duplicate physical item charged");
+                    units[1]=Unit(second,42);
+                    if(!Record(1,new ArrayList(),2)||!callbacks.SequenceEqual(new[]{"47:127:3:False","49:42:3:False"}))
+                        throw new Exception("successful sale used guessed amount or a different item");
+                    callbacks.Clear();
+                    batchType.GetField("Action",Any).SetValue(batch,Enum.ToObject(actionType,0));
+                    if(Record(0,new ArrayList{first},2)||callbacks.Count!=0)throw new Exception("incomplete placement recorded purchase basis");
+                    if(!Record(0,new ArrayList{second,first},2)||!callbacks.SequenceEqual(new[]{"49:127:3:True","47:42:3:True"}))
+                        throw new Exception("committed purchase basis must follow actual created unit order");
+                    // Official VC Core uses the exact per-unit cost basis and per-role rounded commission.
+                    int cash=100;
+                    var payType=coreAsm.GetType("SailwindVirtualCrew.Core.CrewPayroll",true);
+                    var ports=payType.GetConstructors().Single().GetParameters();
+                    var purse=new VendorPort(ports[0].ParameterType,(name,args)=>{
+                        if(name=="Balance")return cash;
+                        if(name=="Take"){cash-=(int)args[1];return null;}
+                        if(name=="Record")return null;
+                        throw new Exception(name);
+                    });
+                    var exchange=new VendorPort(ports[1].ParameterType,(name,args)=>name=="Convert"?args[0]:throw new Exception(name));
+                    var pay=Activator.CreateInstance(payType,new[]{purse.GetTransparentProxy(),exchange.GetTransparentProxy()});
+                    var purchase=payType.GetMethod("RecordPurchase",Any);var sale=payType.GetMethod("RecordSale",Any);
+                    purchase.Invoke(pay,new object[]{47,77,100,3,7,"source"});
+                    purchase.Invoke(pay,new object[]{49,77,20,3,7,"source"});
+                    settle=(o,p,c,b)=>sale.Invoke(pay,new object[]{identity(o),p,c,9,new[]{7}});
+                    batchType.GetField("Action",Any).SetValue(batch,Enum.ToObject(actionType,1));
+                    if(Record(1,new ArrayList(),3)||cash!=100)throw new Exception("refused native batch debited the wallet");
+                    if(!Record(1,new ArrayList(),2)||cash!=96||!Record(1,new ArrayList(),2)||cash!=96)
+                        throw new Exception("committed 2+2 native profit share or duplicate");
+                });
+            });
         if(string.IsNullOrEmpty(mod)||string.IsNullOrEmpty(core)){Console.WriteLine("SKIP Virtual Crew 0.4.3 released managed binder: set SAILWIND_VCREW043_PLUGIN and SAILWIND_VCREW043_CORE.");return;}
         test("Virtual Crew 0.4.3: released plugin and Core instantiate the shipping roster, payday and native save bindings", () =>
         {
