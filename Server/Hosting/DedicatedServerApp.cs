@@ -328,6 +328,17 @@ namespace SailwindCoop.Server
                             logger.Info("Panel request failed: " + ex.GetType().Name);
                             response = WorldServerHost.AdminError("failed");
                         }
+                        if (SimpleJson.GetBool(response, "applied", false) ||
+                            (SimpleJson.GetBool(response, "ok", false) &&
+                             string.Equals(SimpleJson.GetString(pending.Body, "mode", ""), "checkpoint", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            try
+                            {
+                                onStatusTick?.Invoke();
+                                lastStatusWriteMs = sw.ElapsedMilliseconds;
+                            }
+                            catch (Exception ex) { logger.Info("Panel status refresh failed: " + ex.GetType().Name); }
+                        }
                         ThreadPool.QueueUserWorkItem(_ => PanelFileRpcHost.PublishResponse(pending, response));
                     }
                     while (commands.TryDequeue(out string cmd))

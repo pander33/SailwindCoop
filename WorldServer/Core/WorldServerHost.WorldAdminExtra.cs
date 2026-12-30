@@ -461,6 +461,7 @@ namespace SailwindCoop.WorldServer
             var previewRows = new List<Row>(ids.Count);
             var blocked = new List<string>();
             int readyCount = 0;
+            var reservedPositions = new List<Vector3>();
 
             for (int i = 0; i < ids.Count; i++)
             {
@@ -482,7 +483,10 @@ namespace SailwindCoop.WorldServer
                     ["note"] = note,
                     ["target"] = targetObj,
                 };
-                Row subPrev = DispatchBuiltInAdminRpc(db, host, cfg, subReq, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride, skipAdminBaseline: true);
+                Row subPrev = targetEntity == "item" && action == "move"
+                    ? ItemAdmin(db, host, subReq, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride,
+                        skipAdminBaseline: true, reservedPositions: reservedPositions)
+                    : DispatchBuiltInAdminRpc(db, host, cfg, subReq, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride, skipAdminBaseline: true);
                 if (subPrev.TryGetValue("error", out object errObj))
                 {
                     string errStr = Convert.ToString(errObj) ?? "invalid";
@@ -501,6 +505,7 @@ namespace SailwindCoop.WorldServer
                     ["ready"] = canRun,
                     ["blocked"] = subBlocked,
                     ["fingerprint"] = subFp,
+                    ["layoutWarning"] = Field(subPrev, "layoutWarning"),
                 });
             }
 
@@ -892,6 +897,23 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        private static bool TryEvacuationPose(PlayerRecord player, VesselRecord vessel, out Vector3 pos, out Quaternion rot)
+        {
+            if (player.SupportKind == SupportAnchorKind.Vessel && player.SupportVesselId == vessel.VesselId &&
+                IsFinite(player.SupportPos) && player.SupportPos.sqrMagnitude < 400f)
+            {
+                pos = player.SupportPos;
+                rot = WorldPortCatalog.NormalizeOrIdentity(player.SupportRot);
+                return true;
+            }
+            rot = Quaternion.identity;
+            return WorldPortCatalog.TryGetVanillaDeckStandPose(vessel.PrefabIndex, out pos);
+        }
+
+        private static bool RescueCrewMember(PlayerRecord player, VesselRecord vessel)
+            => player.PlayerId == vessel.OriginalOwnerPlayerId ||
+                (vessel.OwnerCrewId != Guid.Empty && player.CrewId == vessel.OwnerCrewId);
+
         private static Row PlayerAdmin(
             WorldDatabase db,
             WorldServerHost host,
@@ -977,6 +999,46 @@ namespace SailwindCoop.WorldServer
             Row targetObj = SubObj(req, "target") ?? new Row();
             var blocked = new List<string>();
             bool onlineNow = IsPlayerOnline(playerId);
+
+            if (action == "evacuate" && targetObj.ContainsKey("vesselId"))
+            {
+                if (!Guid.TryParse(Field(targetObj, "vesselId"), out var vid) || !db.Vessels.TryGetValue(vid, out var vessel))
+                    return AdminError("target_vessel");
+                if (onlineNow) blocked.Add("online");
+                if (vessel.IsStored) blocked.Add("target_stored");
+                if (vessel.WaterLevel >= .95f || vessel.RealPos.y < -5f) blocked.Add("vessel_sunk");
+                bool force = SimpleJson.GetBool(targetObj, "forceForeign", false);
+                if (!force && !RescueCrewMember(player, vessel)) blocked.Add("foreign_vessel");
+                if (!TryEvacuationPose(player, vessel, out var pos, out var rot)) blocked.Add("unsupported_deck_frame");
+
+                var plan = new Row
+                {
+                    ["world"] = db.WorldId, ["action"] = action, ["note"] = note, ["playerId"] = playerId.ToString("N"),
+                    ["supportKind"] = (byte)player.SupportKind, ["supportVesselId"] = player.SupportVesselId.ToString("N"),
+                    ["targetVesselId"] = vid.ToString("N"), ["targetBoat"] = vessel.BoatIndex,
+                    ["targetVesselName"] = string.IsNullOrEmpty(vessel.CustomName) ?
+                        (host?.VesselCatalog ?? vesselCatalogOverride ?? VesselCatalogService.Default).DescribeHull(vessel.PrefabIndex) : vessel.CustomName,
+                    ["generation"] = vessel.Generation, ["forceForeign"] = force,
+                    ["hullLocalX"] = pos.x, ["hullLocalY"] = pos.y, ["hullLocalZ"] = pos.z,
+                    ["rotation"] = new[] { rot.x, rot.y, rot.z, rot.w },
+                    ["crewId"] = player.CrewId.ToString("N"), ["ownerCrewId"] = vessel.OwnerCrewId.ToString("N")
+                };
+                string fingerprint = ComputeSha256Fingerprint(plan);
+                if (mode == "preview")
+                {
+                    plan["fingerprint"] = fingerprint;
+                    plan["blocked"] = blocked.ToArray();
+                    plan["player"] = BuildPlayerRow(player);
+                    plan["online"] = onlineNow;
+                    return plan;
+                }
+                if (blocked.Count != 0 || fingerprint != expected) return AdminError("conflict");
+                if (host == null) return new Row { ["ready"] = true };
+                if (!skipAdminBaseline && !isOffline) host.WriteAndPruneCheckpoint(adminBaseline: true);
+                host.Economy.CommitAdminPlayerEvacuateToVessel(op, fingerprint, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                    playerId, vid, vessel.BoatIndex, pos, rot);
+                return new Row { ["applied"] = true, ["operationId"] = op, ["world"] = db.WorldId };
+            }
 
             if (action == "evacuate")
             {

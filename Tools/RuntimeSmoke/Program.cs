@@ -935,10 +935,11 @@ internal static partial class Program
                 var profile = new Dictionary<string, string>();
                 var host = new Dictionary<string, string>();
                 var journal = new TradeSaleJournal();
-                journal.Pending.Add(operation, new TradeSaleJournal.Sale { World = world, Author = author, Prefab = 82 });
+                journal.Pending.Add(operation, new TradeSaleJournal.Sale { World = world, Author = author, Prefab = 82, WalletTrade = true });
                 journal.SaveProfile(profile);
                 journal.LoadProfile(profile);
                 var sale = journal.Pending[operation];
+                Assert(!sale.WalletTrade, "dispatch-only wallet flag must not survive profile reload");
                 Assert(sale.World == world && sale.Author == author && sale.Prefab == 82 && sale.Instance == 0,
                     "an early sale did not survive reconnect");
                 TradeSaleJournal.RecordAuthor(host, world, author, 609);

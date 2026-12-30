@@ -83,6 +83,7 @@ namespace SailwindCoop.WorldServer
             internal List<OperationReceiptRecord> Receipts;
             internal CheckpointKind Kind;
             internal int KeepGenerations;
+            internal int RetainTenMinSlots;
             internal long Started, Captured;
         }
 
@@ -208,6 +209,7 @@ namespace SailwindCoop.WorldServer
             {
                 World = snapshot, Receipts = Receipts.Snapshot(), Kind = kind,
                 KeepGenerations = config.CheckpointKeepGenerations,
+                RetainTenMinSlots = config.CheckpointRetainTenMinSlots,
                 Started = start, Captured = Stopwatch.GetTimestamp(),
             };
         }
@@ -230,7 +232,7 @@ namespace SailwindCoop.WorldServer
                 result.WriteVerificationTicks = Checkpoints.VerificationTicks - previousVerifyTicks;
                 if (cut.KeepGenerations > 0)
                 {
-                    try { Checkpoints.PruneOldGenerations(cut.KeepGenerations, out result.MinRetainedOperation); }
+                    try { Checkpoints.PruneOldGenerations(cut.KeepGenerations, out result.MinRetainedOperation, cut.RetainTenMinSlots); }
                     catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
                     {
                         // Retention is housekeeping, not the durability of an already published checkpoint.

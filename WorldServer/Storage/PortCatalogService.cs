@@ -128,7 +128,21 @@ namespace SailwindCoop.WorldServer
 
         public IReadOnlyList<VesselSpawnService.PierBerthSpec> GetBerthsForPort(int portIndex)
         {
-            VesselSpawnService.PierBerthSpec[] baseBerths = VesselSpawnService.GetSurveyedBerths(portIndex);
+            return MergeBerths(portIndex, VesselSpawnService.GetSurveyedBerths(portIndex));
+        }
+
+        public bool HasAnySurveyedAnchorage(int portIndex) =>
+            _customAnchoragesByPort.ContainsKey(portIndex) || VesselSpawnService.HasAnySurveyedAnchorage(portIndex);
+
+        public bool HasAnySurveyedBerth(int portIndex) =>
+            VesselSpawnService.HasAnySurveyedBerth(portIndex) ||
+            (_extraBerthsByPort.TryGetValue(portIndex, out var extras) && extras.Count != 0);
+
+        public IReadOnlyList<VesselSpawnService.PierBerthSpec> GetAllBerthsForPort(int portIndex)
+            => MergeBerths(portIndex, VesselSpawnService.GetAllSurveyedBerths(portIndex));
+
+        private IReadOnlyList<VesselSpawnService.PierBerthSpec> MergeBerths(int portIndex, VesselSpawnService.PierBerthSpec[] baseBerths)
+        {
             if (!_extraBerthsByPort.TryGetValue(portIndex, out List<VesselSpawnService.PierBerthSpec> extras) || extras.Count == 0)
                 return baseBerths;
 

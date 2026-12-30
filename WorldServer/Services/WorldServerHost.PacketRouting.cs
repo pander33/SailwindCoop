@@ -920,6 +920,7 @@ namespace SailwindCoop.WorldServer
                         if (ApplyVesselPoseSample(vr, session.NetId, fb.Tick, VesselPoseSource.Far,
                             fb.RealPos, fb.Rot, fb.RealVel, null) == VesselPosePart.None)
                             return;
+                        ObserveIncident(vr);
                         RelayHorizonVisual(fbBubble, session, fb, vr);
                     }
                     var list = new List<ActiveBubble>(Clusterer.CurrentBubbles.Values);

@@ -543,6 +543,8 @@ namespace SailwindCoop.WorldServer
             ReplaceHeraldScroll = 63,
             AdminWallet = 64, // legacy replay only, before a physical downgrade fence existed
             AdminWalletFenced = 66, // 65 reserved for player + vessel movement
+            AdminVesselV2 = 67,
+            AdminPlayerEvacuateToVessel = 68,
         }
 
         private void AdvanceOp(ulong opId)

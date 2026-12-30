@@ -406,8 +406,54 @@ namespace SailwindCoop.WorldServer
         }
 
         // ------------------------------------------------------------------
-        // Stage 5: AdminPlayerEvacuate (CrewMutationSubOp = 45)
+        // AdminPlayerEvacuateToVessel (68) and legacy AdminPlayerEvacuate (45)
         // ------------------------------------------------------------------
+
+        internal void CommitAdminPlayerEvacuateToVessel(string operation, string fingerprint, long now,
+            Guid playerId, Guid vesselId, ushort boatIndex, Vector3 hullLocalPos, Quaternion hullLocalRot)
+        {
+            lock (_txLock)
+            {
+                if (FindAdminReceipt(_db, operation) != null) return;
+                byte[] facts = EncodeFacts(w =>
+                {
+                    w.Write(operation);
+                    w.Write(fingerprint);
+                    w.Write(now);
+                    w.Write(playerId.ToByteArray());
+                    w.Write(vesselId.ToByteArray());
+                    w.Write(boatIndex);
+                    w.Write(hullLocalPos.x); w.Write(hullLocalPos.y); w.Write(hullLocalPos.z);
+                    w.Write(hullLocalRot.x); w.Write(hullLocalRot.y); w.Write(hullLocalRot.z); w.Write(hullLocalRot.w);
+                });
+                CommitCrewMutation(playerId, CrewMutationSubOp.AdminPlayerEvacuateToVessel, now, w => w.Write(facts), () =>
+                {
+                    using (var reader = new BinaryReader(new MemoryStream(facts)))
+                        ApplyAdminPlayerEvacuateToVessel(reader);
+                });
+            }
+        }
+
+        private void ApplyAdminPlayerEvacuateToVessel(BinaryReader reader)
+        {
+            string operation = reader.ReadString();
+            string fingerprint = reader.ReadString();
+            reader.ReadInt64();
+            var playerId = new Guid(reader.ReadBytes(16));
+            var vesselId = new Guid(reader.ReadBytes(16));
+            ushort boatIndex = reader.ReadUInt16();
+            var pos = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+            var rot = new Quaternion(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+            if (FindAdminReceipt(_db, operation) != null) return;
+            var player = _db.Players[playerId];
+            player.SupportKind = SupportAnchorKind.Vessel;
+            player.SupportVesselId = vesselId;
+            player.SupportBoatIndex = boatIndex;
+            player.SupportPos = pos;
+            player.SupportRot = WorldPortCatalog.NormalizeOrIdentity(rot);
+            player.IsSleeping = false;
+            RecordAdminReceipt(_db, operation, fingerprint);
+        }
 
         internal void CommitAdminPlayerEvacuate(
             string operationId,

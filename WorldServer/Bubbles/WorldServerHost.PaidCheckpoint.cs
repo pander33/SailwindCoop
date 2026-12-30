@@ -175,6 +175,7 @@ namespace SailwindCoop.WorldServer
             vr.AnchorLength = dto.Anchor.CurrentLength;
             vr.HullDamage = dto.Damage.HullDamage;
             vr.WaterLevel = dto.Damage.WaterLevel;
+            ObserveIncident(vr);
             vr.Oakum = CaulkOakumObservation(vr, producer, tick, dto.Damage.Oakum);
             vr.Moorings.Clear();
             vr.Moorings.AddRange(FilterStoredMoorings(dto.Moorings));
