@@ -33,8 +33,20 @@ namespace SailwindCoop.WorldServer
             public string FinanceDetail = "";
             public uint Revision, WarehouseWriter;
             public Dictionary<int, float> Stock = new Dictionary<int, float>();
+            public readonly List<CargoUnitTerm> UnitTerms = new List<CargoUnitTerm>();
             public List<CargoTradeCatalog.Good> Buys = new List<CargoTradeCatalog.Good>();
             public List<ItemRecord> Sales = new List<ItemRecord>();
+        }
+
+        private static bool SameCargoUnits(CargoPlan a, CargoPlan b)
+        {
+            if (a.UnitTerms.Count != b.UnitTerms.Count) return false;
+            for (int i = 0; i < a.UnitTerms.Count; i++)
+            {
+                var x=a.UnitTerms[i]; var y=b.UnitTerms[i];
+                if (x.ItemId!=y.ItemId || x.Good!=y.Good || x.Price!=y.Price || x.Principal!=y.Principal || x.Interest!=y.Interest) return false;
+            }
+            return true;
         }
 
         private sealed class LiveCargoQuote
@@ -59,7 +71,7 @@ namespace SailwindCoop.WorldServer
         }
 
         internal CargoTradeQuoteMsg QuoteCargo(CargoTradeCatalog catalog, Guid actor, Vector3 position,
-            CargoTradeQuoteRequestMsg request, long now, ServerModCompatCoordinator markets = null)
+            CargoTradeQuoteRequestMsg request, long now, ServerModCompatCoordinator markets = null, bool itemize = false)
         {
             lock (_txLock)
             {
@@ -71,8 +83,15 @@ namespace SailwindCoop.WorldServer
                 Guid quoteId = Guid.NewGuid();
                 _cargoQuotes[actor] = new LiveCargoQuote { Plan = plan, QuoteId = quoteId,
                     CatalogDigest = catalog.Digest, Expiration = now + CargoQuoteLifetimeMs };
-                return new CargoTradeQuoteMsg { RequestId = request.RequestId, QuoteId = quoteId,
+                var result = new CargoTradeQuoteMsg { RequestId = request.RequestId, QuoteId = quoteId,
                     Code = CargoTxCode.Ok, NetCost = plan.NetCost, PortRevision = plan.Revision, Detail = plan.FinanceDetail };
+                if (itemize && plan.ChangesCredit && request.PayoffItemId == 0)
+                {
+                    result.UnitTerms = plan.UnitTerms.ToArray();
+                    // A sale worth more than a native int can still settle financially; it just cannot print.
+                    if (!result.TryMerchandiseTotal(out _)) result.UnitTerms = Array.Empty<CargoUnitTerm>();
+                }
+                return result;
             }
         }
 
@@ -119,7 +138,7 @@ namespace SailwindCoop.WorldServer
                 if (plan.Revision != quote.Plan.Revision || plan.WarehouseWriter != quote.Plan.WarehouseWriter ||
                     plan.NetCost != quote.Plan.NetCost ||
                     plan.TreasuryId != quote.Plan.TreasuryId || plan.WalletAtQuote != quote.Plan.WalletAtQuote ||
-                    !SameCreditTerms(plan, quote.Plan))
+                    !SameCreditTerms(plan, quote.Plan) || !SameCargoUnits(plan, quote.Plan))
                     return Fail(CargoTxCode.StaleQuote, "The market or wallet changed; request a new quote.");
                 uint payoff = plan.Request.PayoffItemId;
                 var sold = new List<ItemRecord>(plan.Sales.Count);
@@ -181,7 +200,7 @@ namespace SailwindCoop.WorldServer
                         current.WalletAtQuote != plan.WalletAtQuote ||
                         current.TreasuryId != plan.TreasuryId || current.NetCost != plan.NetCost ||
                         current.ChangesCredit != plan.ChangesCredit ||
-                        !SameCreditTerms(current, plan) ||
+                        !SameCreditTerms(current, plan) || !SameCargoUnits(current, plan) ||
                         current.Buys.Count != granted.Count || current.Sales.Count != sold.Count ||
                         (granted.Count != 0 && PeekNextItemId() != granted[0].ItemId))
                         return Fail(CargoTxCode.StaleQuote, "The warehouse or wallet changed; request a new quote.");
@@ -397,6 +416,9 @@ namespace SailwindCoop.WorldServer
                     result.FinanceDetail = "Repays cargo credit of " + result.Repaid + " local coins.";
                 }
                 result.Releases?.Add(credit == null ? default : new CreditUnit(credit.Principal, credit.Interest));
+                if (catalog.Credit != null)
+                    result.UnitTerms.Add(new CargoUnitTerm { ItemId=item.ItemId, Good=good.Id, Price=price,
+                        Principal=credit?.Principal ?? 0, Interest=credit?.Interest ?? 0 });
                 state[good.Id] = next; net -= price; result.Sales.Add(item);
             }
             foreach (var line in request.Buys)
@@ -413,6 +435,11 @@ namespace SailwindCoop.WorldServer
                     {
                         if (!TryBorrow(catalog, result, player, loans, price, out detail)) return false;
                         net -= result.Grants[result.Grants.Count - 1].Principal;
+                    }
+                    if (catalog.Credit != null)
+                    {
+                        var unit = request.Borrow ? result.Grants[result.Grants.Count - 1] : default;
+                        result.UnitTerms.Add(new CargoUnitTerm { Good=good.Id, Price=price, Principal=unit.Principal, Interest=unit.Interest });
                     }
                     state[good.Id] = supply - 1f; net += price; result.Buys.Add(good);
                 }

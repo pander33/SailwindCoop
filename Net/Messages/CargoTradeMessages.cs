@@ -93,6 +93,14 @@ namespace SailwindCoop.Net
         }
     }
 
+    // Optional settlement preview. A sale names its existing collateral; a purchase is
+    // ordered exactly like the later GrantedIds. Nothing in this packet moves items or money.
+    public struct CargoUnitTerm
+    {
+        public uint ItemId;
+        public int Good, Price, Principal, Interest;
+    }
+
     public sealed class CargoTradeQuoteMsg : INetMessage
     {
         public Guid RequestId, QuoteId;
@@ -100,18 +108,59 @@ namespace SailwindCoop.Net
         public int NetCost;
         public uint PortRevision;
         public string Detail = "";
+        // Only sent to a client advertising CargoUnitReceiptV1. The default wire bytes and the
+        // separately persisted committed/status reply are unchanged for legacy Protocol 158.
+        public CargoUnitTerm[] UnitTerms = Array.Empty<CargoUnitTerm>();
         public MsgType Type => MsgType.CargoTradeQuote;
+
+        internal bool TryMerchandiseTotal(out int total)
+        {
+            total = 0;
+            if (Code != CargoTxCode.Ok || UnitTerms == null || UnitTerms.Length == 0 || UnitTerms.Length > CargoTxWire.NativeLimit) return false;
+            bool buying = UnitTerms[0].ItemId == 0, financed = false;
+            long gross = 0, net = 0;
+            for (int i = 0; i < UnitTerms.Length; i++)
+            {
+                var u = UnitTerms[i];
+                if (u.Good <= 0 || u.Good != UnitTerms[0].Good || (u.ItemId == 0) != buying ||
+                    u.ItemId > int.MaxValue || u.Price < 0 || u.Principal < 0 || u.Interest < 0 ||
+                    (u.Principal == 0 && u.Interest != 0) || (buying && u.Principal > u.Price)) return false;
+                for (int j = 0; !buying && j < i; j++) if (UnitTerms[j].ItemId == u.ItemId) return false;
+                gross += u.Price;
+                net += buying ? (long)u.Price - u.Principal : (long)u.Principal + u.Interest - u.Price;
+                financed |= u.Principal != 0;
+            }
+            if (!financed || net != NetCost || gross > int.MaxValue) return false;
+            total = (int)gross; return true;
+        }
         public void Serialize(NetDataWriter w)
         {
             CargoTxWire.PutGuid(w, RequestId); CargoTxWire.PutGuid(w, QuoteId);
             w.Put((byte)Code); w.Put(NetCost); w.Put(PortRevision);
             CargoTxWire.Detail(w, Detail);
+            if (UnitTerms != null && UnitTerms.Length != 0)
+            {
+                if (!TryMerchandiseTotal(out _)) throw new FormatException("Invalid itemized cargo quote.");
+                w.Put((byte)1); w.Put(CargoTxWire.Count(UnitTerms.Length));
+                foreach (var u in UnitTerms) { w.Put(u.ItemId); w.Put(u.Good); w.Put(u.Price); w.Put(u.Principal); w.Put(u.Interest); }
+            }
         }
         public void Deserialize(NetDataReader r)
         {
             RequestId = CargoTxWire.ReadGuid(r); QuoteId = CargoTxWire.ReadGuid(r);
             Code = CargoTxWire.ReadCode(r); NetCost = r.GetInt(); PortRevision = r.GetUInt();
-            Detail = CargoTxWire.ReadDetail(r); CargoTxWire.End(r);
+            Detail = CargoTxWire.ReadDetail(r); UnitTerms = Array.Empty<CargoUnitTerm>();
+            if (r.AvailableBytes != 0)
+            {
+                if (r.GetByte() != 1) throw new FormatException("Unknown cargo quote attachment.");
+                int count = CargoTxWire.ReadCount(r);
+                if (count == 0 || r.AvailableBytes != count * 20) throw new FormatException("Incomplete itemized cargo quote.");
+                UnitTerms = new CargoUnitTerm[count];
+                for (int i = 0; i < count; i++) UnitTerms[i] = new CargoUnitTerm { ItemId=r.GetUInt(), Good=r.GetInt(),
+                    Price=r.GetInt(), Principal=r.GetInt(), Interest=r.GetInt() };
+                if (!TryMerchandiseTotal(out _)) throw new FormatException("Invalid itemized cargo quote.");
+            }
+            CargoTxWire.End(r);
         }
     }
 

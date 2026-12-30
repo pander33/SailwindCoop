@@ -14,10 +14,23 @@ namespace SailwindCoop.Runtime
         {
             if (input == null || quote == null || input.RequestId == Guid.Empty || quote.RequestId != input.RequestId ||
                 quote.Code != CargoTxCode.Ok || quote.QuoteId == Guid.Empty || input.PortId != port ||
-                input.PayoffItemId != 0 || input.Borrow || !string.IsNullOrEmpty(quote.Detail) ||
-                input.Buys == null || input.Sales == null) return null;
-            // Credit changes NetCost by the borrowed/repaid balance. With protocol 156 there
-            // is no separate gross price field; never print that balance as the cost of cargo.
+                input.PayoffItemId != 0 || input.Buys == null || input.Sales == null) return null;
+            if (input.Borrow || !string.IsNullOrEmpty(quote.Detail) || quote.UnitTerms?.Length > 0)
+            {
+                // Older servers only told us the final wallet change. Never derive merchandise
+                // value from that number, a translated UI string, or a new price after reconnect.
+                if (string.IsNullOrEmpty(quote.Detail) || !quote.TryMerchandiseTotal(out _)) return null;
+                var rows = quote.UnitTerms;
+                if (rows[0].Good != selectedGood) return null;
+                var units = Array.ConvertAll(rows, u => new CargoReceiptUnit(u.Price, u.Principal, u.Interest));
+                if (input.Borrow && input.Sales.Length == 0 && input.Buys.Length == 1 &&
+                    input.Buys[0].Good == selectedGood && rows.Length == input.Buys[0].Quantity && rows[0].ItemId == 0)
+                    return CargoReceiptTerms.CreateFinanced(port, name, day, selectedGood, rows.Length, input.Currency, quote.NetCost, units, Array.Empty<uint>());
+                if (input.Borrow || input.Buys.Length != 0 || input.Sales.Length != rows.Length) return null;
+                for (int i = 0; i < rows.Length; i++) if (rows[i].ItemId != input.Sales[i].ItemId) return null;
+                return CargoReceiptTerms.CreateFinanced(port, name, day, selectedGood, -rows.Length, input.Currency, quote.NetCost, units,
+                    Array.ConvertAll(input.Sales, s => s.ItemId));
+            }
             if (input.Buys.Length == 1 && input.Sales.Length == 0 && input.Buys[0].Good == selectedGood)
                 return CargoReceiptTerms.Create(port, name, day, selectedGood, input.Buys[0].Quantity,
                     input.Currency, quote.NetCost, Array.Empty<uint>());
@@ -32,6 +45,29 @@ namespace SailwindCoop.Runtime
         {
             if (printed == null || printed.Length != 12 || terms == null || !terms.ValidCost(netCost))
                 throw new ArgumentException("Cannot project a receipt without its exact native trade terms.");
+            if (terms.Financed)
+            {
+                // In both released EO books tradeTotals contains the wallet movement, NOT
+                // merchandise gross. Paid and pledged units are different rows. A pre-existing
+                // native draft may have unknown EO grouping/basis: never coalesce or overwrite it.
+                var receipt = new TradeReceipt { day=terms.Day, portName=terms.PortName };
+                bool firstPledged = terms.Unit(0).Principal != 0, buy = terms.Quantity > 0;
+                long first = 0, second = 0;
+                for (int i = 0; i < Math.Abs(terms.Quantity); i++)
+                {
+                    var u = terms.Unit(i);
+                    int line = (u.Principal != 0) == firstPledged ? 0 : 1;
+                    receipt.goods[line] = terms.Good;
+                    receipt.tradeCurrencies[line] = terms.Currency;
+                    receipt.tradeAmounts[line] += buy ? 1 : -1;
+                    // An intermediate group sum need not fit in int until all its units have settled.
+                    if (line == 0) first += u.Wallet(buy); else second += u.Wallet(buy);
+                }
+                receipt.tradeTotals[0] = checked((int)first);
+                receipt.tradeTotals[1] = checked((int)second);
+                Print(printed, receipt);
+                return draft;
+            }
             int total = Math.Abs(netCost);
             bool originalBook = currentPort == terms.Port && currentDay == terms.Day;
             bool compatibleDraft = draft == null || draft.day < 0 ||

@@ -1191,7 +1191,7 @@ namespace SailwindCoop.WorldServer
                     capsMask |= ModCapabilityMap.ClampClientFlags(entry.Guid, entry.FeatureFlags);
             }
             const ModFeatures perPeerEconomyFeatures = ModFeatures.EoTraderVisual124 | ModFeatures.EoTraderFleet124 | OfficeWagesReceipt.Feature |
-                ModFeatures.EoMarketContinuation124 | ModFeatures.EconomyCreditPayoff124;
+                ModFeatures.EoMarketContinuation124 | ModFeatures.EconomyCreditPayoff124 | ModFeatures.CargoUnitReceiptV1;
             if (_cargoTradeCatalog?.PriceGrid == null &&
                 (capsMask & ModFeatures.EoMarketContinuation124) != 0 &&
                 (hello.CoreFeatures & HelloExtClientFeatures.EoMarketSettings) != 0 &&
@@ -1209,8 +1209,8 @@ namespace SailwindCoop.WorldServer
             bool climateLease = (capsMask & ClimateStateMsg.LeaseFeature) == ClimateStateMsg.LeaseFeature;
             ModFeatures perPeerEconomy = capsMask & perPeerEconomyFeatures;
             if (_cargoTradeCatalog?.Credit?.Native != true)
-                perPeerEconomy &= ~ModFeatures.EconomyCreditPayoff124;
-            capsMask &= ~ModFeatures.EconomyCreditPayoff124;
+                perPeerEconomy &= ~(ModFeatures.EconomyCreditPayoff124 | ModFeatures.CargoUnitReceiptV1);
+            capsMask &= ~(ModFeatures.EconomyCreditPayoff124 | ModFeatures.CargoUnitReceiptV1);
             if (Config.PinFirstClientMods && ModCompat != null)
                 capsMask &= ModCompat.GetEffectiveModFeatures();
             capsMask |= perPeerEconomy;
