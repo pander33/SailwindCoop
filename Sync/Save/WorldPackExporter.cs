@@ -252,7 +252,8 @@ namespace SailwindCoop.Sync
             // Plain file imports cannot establish which mod authored extraValue0. Host this
             // game has just run the qualified native save and holds those exact source bytes.
             if (sourcePose != null)
-                SwapLureWal.SeedNativeHostedSlots(db, BetterFishingCompat.Ready && BetterFishingSwapLureClient.NativeSaveReturnQualified);
+                SwapLureWal.SeedNativeHostedSlots(db, BetterFishingCompat.Ready && BetterFishingSwapLureClient.NativeSaveReturnQualified,
+                    sourcePose.StockFishingHooks);
             if (catalogVerified)
             {
                 RequireCatalogItemConservation(trustedLocal, db, catalog);

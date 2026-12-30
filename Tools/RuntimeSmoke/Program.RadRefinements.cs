@@ -23,6 +23,25 @@ internal static partial class Program
                     output.FindIndex(i => Call(i, "RegisterToSave")) > clone + 1 &&
                     output.FindIndex(i => Call(i, "DestroyItem")) > clone + 1, "wrong or missing native clone witness");
             }));
+        Test("Better Fishing stock hook witness rejects unknown, stale or unpaid native save rows", () => WithVanillaSaveTypes((plugin,save)=>
+        {
+            var contract=plugin.GetType("SailwindCoop.Sync.BetterFishingLureContract",true).GetMethod("MatchesStockHook",AnyMember);
+            bool Match(float tag=0f,float sh=1f,float lh=1f,float sa=0f,float la=0f,string visual="hook",bool ss=true,bool ls=true)
+                => (bool)contract.Invoke(null,new object[]{tag,sh,lh,sa,la,visual,ss,ls});
+            Assert(Match()&&Match(sh:.3f,lh:.3f)&&!Match(tag:1)&&!Match(visual:"unknown")&&!Match(visual:"Hook")&&
+                !Match(sh:0,lh:0)&&!Match(sh:1,lh:.75f)&&!Match(sa:0,la:1)&&!Match(ss:false)&&!Match(ls:false)&&
+                !Match(sh:float.PositiveInfinity,lh:float.PositiveInfinity)&&!Match(sa:float.NaN,la:float.NaN),
+                "stock tag zero is not sufficient; the native visual and exact sold/scalars must agree");
+            using var dll=AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var type=dll.MainModule.GetType("SailwindCoop.Sync.BetterFishingSwapLureClient");
+            var capture=type.Methods.Single(m=>m.Name=="CaptureNativeStockHooksCore");
+            bool Calls(MethodDefinition m,string name)=>m.Body.Instructions.Any(i=>i.Operand is MethodReference r&&r.Name==name);
+            Assert(new[]{"get_NativeSaveReturnQualified","GetCurrentPrefabs","ToLookup","MatchesStockHook"}.All(n=>Calls(capture,n)),
+                "stock proof is tied to exact adapter, live registry and save rows");
+            var exporter=dll.MainModule.GetType("SailwindCoop.Sync.WorldPackExporter");
+            Assert(exporter.Methods.Where(m=>m.Name=="StageVerifiedPrivateSoloCore").Any(m=>Calls(m,"SeedNativeHostedSlots")),
+                "only private fresh Solo staging seeds the canonical slots");
+        }));
         var bf=Environment.GetEnvironmentVariable("SAILWINDCOOP_SMOKE_BF_172_DLL");
         var bundle=Environment.GetEnvironmentVariable("SAILWINDCOOP_SMOKE_BF_172_BUNDLE");
         if (!string.IsNullOrEmpty(bf) && !string.IsNullOrEmpty(bundle))
