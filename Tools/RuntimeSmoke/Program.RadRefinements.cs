@@ -9,6 +9,29 @@ internal static partial class Program
 {
     internal static void RunRadRefinementsTests()
     {
+        Test("installed native hatchet receiver retirement is gated on entry to the original DestroyItem body", () =>
+            WithVanillaSaveTypes((plugin, save) =>
+            {
+                var native = save.Assembly.GetType("ShipItem", true).GetMethod("DestroyItem", AnyMember);
+                var input = PatchProcessor.GetOriginalInstructions(native);
+                var patch = plugin.GetType("SailwindCoop.Sync.ItemOperationPatches", true)
+                    .GetMethod("CaptureNativeChopRemoval", AnyMember);
+                var output = ((IEnumerable<CodeInstruction>)patch.Invoke(null, new object[] { input })).ToList();
+                bool Call(CodeInstruction i, string name) => i.operand is MethodInfo m && m.Name == name;
+                Assert(output.Count == input.Count + 2 && Call(output[1], "BeginNativeChopRemoval") &&
+                    output.FindIndex(i => Call(i, "Unregister")) > 1 &&
+                    output.FindIndex(i => Call(i, "FinishNativeChopRemoval")) > output.FindIndex(i => Call(i, "Unregister")),
+                    "source was mutated before irreversible removal, or normal native cleanup was lost");
+                var patchType = patch.DeclaringType;
+                var installed = patchType.GetField("_nativeChopRemovalInstalled", AnyMember);
+                var isBound = patchType.GetProperty("NativeChopRemovalBound", AnyMember);
+                // A transpiler can match its instructions ahead of a patch installer that
+                // subsequently throws or returns false. Never arm source removal on match alone.
+                Assert(!(bool)installed.GetValue(null) && !(bool)isBound.GetValue(null), "qualified IL alone armed destruction");
+                installed.SetValue(null, true);
+                try { Assert((bool)isBound.GetValue(null), "successfully installed, qualified body not armed"); }
+                finally { installed.SetValue(null, false); }
+            }));
         Test("installed native hatchet tracks the exact return values of its own Instantiate call", () =>
             WithVanillaSaveTypes((plugin, save) =>
             {

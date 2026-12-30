@@ -1092,7 +1092,7 @@ namespace SailwindCoop.Sync
             ShipItemRegistry.Snapshot(buffers.Scene);
             foreach (var item in buffers.Scene)
             {
-                if (item == null || _destroyingItems.Contains(item)) continue;
+                if (item == null || _destroyingItems.Contains(item) || _unpublishedNativeWood?.Contains(item) == true) continue;
                 var saveable = item.GetComponent<SaveablePrefab>();
                 // 0.41.1 registers floating finds during spawn. Older or modded spawners can still leave them without an id.
                 if (isLeader && item.sold && saveable != null && saveable.prefabIndex > 0 &&
