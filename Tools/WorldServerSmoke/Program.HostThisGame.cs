@@ -6,6 +6,7 @@ internal static partial class Program
     private static void RunHostThisGameTests(string root)
     {
         RunHostCrewTests(root);
+        Test("HostThisGame: triple Player Home, Better Fishing and Vittles native genesis survives cold read", () => TestCombinedLegacyItemGenesis(root,true));
         Test("Storage: signed portable JSON control and pre-checkpoint Rad bit 31 refusal", () => TestLegacyRadPortableBoundary(root));
         Test("HostThisGame: combined Player Home and Better Fishing native genesis keeps both proof domains", () => TestCombinedLegacyItemGenesis(root));
         Test("RadRefinements 1.10.0 native knife: exact authoritative cut and cold replay", () => TestRadKnifeCut(root));
