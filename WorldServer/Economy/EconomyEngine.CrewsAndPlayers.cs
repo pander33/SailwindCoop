@@ -1595,6 +1595,9 @@ namespace SailwindCoop.WorldServer
                     ApplyClaimStarterBoat(pid, reg, claimUnowned, claimVid, createV, newVid, newBIdx, prefabIdx, vPos, vRot, aSet, aLen, needsMoor);
                     break;
                 }
+                case CrewMutationSubOp.AdminVesselV2:
+                    ApplyAdminVesselV2(br);
+                    break;
                 case CrewMutationSubOp.AdminVessel:
                     ApplyAdminVessel(br);
                     break;

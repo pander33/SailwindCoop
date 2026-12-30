@@ -853,8 +853,8 @@ namespace SailwindCoop.WorldServer
         private static Vector3 ResolvePortPierDropPos(PortCatalogService ports, PortCatalogEntry port)
         {
             var berths = ports != null
-                ? ports.GetBerthsForPort(port.PortIndex)
-                : VesselSpawnService.GetSurveyedBerths(port.PortIndex);
+                ? ports.GetAllBerthsForPort(port.PortIndex)
+                : VesselSpawnService.GetAllSurveyedBerths(port.PortIndex);
             if (berths != null && berths.Count > 0)
             {
                 Vector3 dockPos = berths[0].ToBerth().PlayerDockPos;

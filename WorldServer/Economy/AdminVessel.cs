@@ -7,6 +7,13 @@ using UnityEngine;
 
 namespace SailwindCoop.WorldServer
 {
+    [Flags]
+    internal enum AdminVesselV2Flags : ushort
+    {
+        SetPos = 1 << 0, SetRot = 1 << 1, ZeroVelocity = 1 << 2, ClearMoorings = 1 << 3,
+        SetAnchor = 1 << 4, Drain = 1 << 5, Repair = 1 << 6, ClearStored = 1 << 7, ResetBubble = 1 << 8
+    }
+
     public sealed partial class EconomyEngine
     {
         internal static bool SupportsVessel(WorldDatabase db, PlayerRecord player, VesselRecord vessel, out bool conflict)
@@ -22,6 +29,81 @@ namespace SailwindCoop.WorldServer
                 return false;
             }
             return hasId ? player.SupportVesselId == vessel.VesselId : hasIndex && indexed == vessel.VesselId;
+        }
+
+        internal void CommitAdminVesselV2(VesselRecord vessel, string action, string operation,
+            string fingerprint, string note, Vector3 pos, Quaternion rot, AdminVesselV2Flags flags, long now)
+        {
+            lock (_txLock)
+            {
+                if (FindAdminReceipt(_db, operation) != null) return;
+                byte[] facts = EncodeFacts(w =>
+                {
+                    w.Write(vessel.VesselId.ToByteArray());
+                    w.Write(action);
+                    w.Write(operation);
+                    w.Write(fingerprint);
+                    w.Write(note ?? "");
+                    w.Write(now);
+                    w.Write(pos.x); w.Write(pos.y); w.Write(pos.z);
+                    w.Write(rot.x); w.Write(rot.y); w.Write(rot.z); w.Write(rot.w);
+                    w.Write((ushort)flags);
+                });
+                CommitCrewMutation(Guid.Empty, CrewMutationSubOp.AdminVesselV2, now, w => w.Write(facts), () =>
+                {
+                    using (var reader = new BinaryReader(new MemoryStream(facts)))
+                        ApplyAdminVesselV2(reader);
+                });
+            }
+        }
+
+        private void ApplyAdminVesselV2(BinaryReader reader)
+        {
+            var id = new Guid(reader.ReadBytes(16));
+            string action = reader.ReadString();
+            string operation = reader.ReadString();
+            string fingerprint = reader.ReadString();
+            reader.ReadString(); // operator note
+            long now = reader.ReadInt64();
+            var pos = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+            var rot = new Quaternion(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+            var flags = (AdminVesselV2Flags)reader.ReadUInt16();
+            if (FindAdminReceipt(_db, operation) != null) return;
+            var v = _db.Vessels[id];
+            if ((flags & AdminVesselV2Flags.SetPos) != 0) v.RealPos = pos;
+            if ((flags & AdminVesselV2Flags.SetRot) != 0) v.Rot = WorldPortCatalog.NormalizeOrIdentity(rot);
+            if ((flags & AdminVesselV2Flags.ZeroVelocity) != 0) v.LinearVel = v.AngularVel = Vector3.zero;
+            if ((flags & AdminVesselV2Flags.ClearMoorings) != 0)
+            {
+                v.Moorings.Clear();
+                foreach (var other in _db.Vessels.Values)
+                    if (other.Moorings.RemoveAll(m => m != null && m.IsVesselTarget && m.TargetBoatIndex == v.BoatIndex) > 0)
+                        other.Generation++;
+            }
+            if ((flags & AdminVesselV2Flags.SetAnchor) != 0)
+            {
+                v.AnchorSet = true;
+                v.AnchorHeld = false;
+                v.AnchorLength = 0.35f;
+            }
+            if ((flags & AdminVesselV2Flags.Drain) != 0) v.WaterLevel = 0;
+            if ((flags & AdminVesselV2Flags.Repair) != 0) v.HullDamage = 0;
+            if ((flags & AdminVesselV2Flags.ClearStored) != 0)
+            {
+                v.StorageKind = 0;
+                v.StoredAtUtcMs = 0;
+                v.StorageNote = "";
+                if (action == "restore" && v.IsStarterVessel) v.LastManualRestoreUtcMs = now;
+            }
+            if ((flags & AdminVesselV2Flags.ResetBubble) != 0)
+            {
+                v.SimState = VesselSimState.Parked;
+                v.AssignedBubbleId = 0;
+                v.NeedsInitialDockMooring = false;
+            }
+            v.Generation++;
+            v.AdminOperation = operation;
+            RecordAdminReceipt(_db, operation, fingerprint);
         }
 
         internal void CommitAdminVessel(VesselRecord vessel, string action, string operation,
