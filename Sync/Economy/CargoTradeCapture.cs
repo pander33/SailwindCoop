@@ -20,6 +20,12 @@ namespace SailwindCoop.Sync
         private static bool _installed;
 
         internal static bool Active => _active != null;
+        private VirtualCrewBookCut _crewBook;
+        internal static void StageNativeBook(VirtualCrewBookCut cut)
+        {
+            if(_active!=null && _active._betterTradeBook && !_active._economyOverhaul && _active._crewBook==null)
+                _active._crewBook=cut;
+        }
 
         internal void RememberMarket(IslandMarket market, int good)
         {
@@ -115,12 +121,14 @@ namespace SailwindCoop.Sync
                 foreach (var purchase in purchases) ItemOwnership.MarkPurchase(purchase);
                 var sales = _knownGoods == null ? _destroyed.ToArray() : Array.Empty<TradeSaleCapture>();
                 if (purchases.Length == 0 && sales.Length == 0) return;
+                var crew=_crewBook;
+                if(crew!=null && !crew.Matches(sales.Length!=0?sales.Select(s=>s.Item).ToArray():purchases,sales.Length==0))crew=null;
                 if (_hosting)
                 {
                     if (sales.Length > 0)
                         WalletSync.PublishCargoSales(_wallet, sales.Select(s => s.Item).ToArray(),
-                            sales.Select(s => s.Instance).ToArray(), sales.Select(s => s.Prefab).ToArray());
-                    else WalletSync.PublishCargoPurchases(_wallet, purchases);
+                            sales.Select(s => s.Instance).ToArray(), sales.Select(s => s.Prefab).ToArray(), crewBook:crew);
+                    else WalletSync.PublishCargoPurchases(_wallet, purchases, crew);
                     if (_betterTradeBook) return; // its existing EndTrade publishes the market
                 }
                 var effects = new List<TradeMarketEffect>();
@@ -140,7 +148,7 @@ namespace SailwindCoop.Sync
                     }
                 }
                 if (_hosting) MarketSync.Instance?.SendCargoTradeMarkets(effects.ToArray());
-                else ItemSync.Instance?.QueueCargoTrade(_betterTradeBook, purchases, sales, effects.ToArray(), _wallet, overhaul);
+                else ItemSync.Instance?.QueueCargoTrade(_betterTradeBook, purchases, sales, effects.ToArray(), _wallet, overhaul, crew);
             }
             catch (Exception error)
             {

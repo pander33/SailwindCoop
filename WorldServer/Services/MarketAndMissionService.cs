@@ -187,6 +187,14 @@ namespace SailwindCoop.WorldServer
                     {
                         if (!_host.TryCompleteTrade(session, msg, now, out bool applied, out bool retireUnpaid) &&
                             now < head.Deadline && queue.Count < 128) return;
+                        // A cumulative wallet ACK covers denials too. For a participating
+                        // captain send the actual existing WAL receipt, ordered immediately
+                        // before the refreshed balance. No extra entry, history or new opcode.
+                        if (applied && Array.Exists(session.EffectiveModApis ?? Array.Empty<NegotiatedModApiEntry>(),
+                            m=>m!=null && m.ModId==VirtualCrewPayrollWire.Mod && (m.NegotiatedFlags&VirtualCrewPayrollWire.Flag)!=0) &&
+                            _host.Economy.TryGetExternalCachedReceipt(session.PlayerId,msg.TradeId,now,out var proof,out ushort kind) &&
+                            kind==(ushort)WalOpKind.WalletDelta)
+                            _host.TransportInternal.SendToPeer(session.SessionId,PeerExt.MarketChannel,DeliveryMethod.ReliableOrdered,proof);
                         if (!applied)
                         {
                             _host.RememberRejectedTrade(session.PlayerId, msg.TradeId);

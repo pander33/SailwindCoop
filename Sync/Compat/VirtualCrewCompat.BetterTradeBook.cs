@@ -15,10 +15,21 @@ namespace SailwindCoop.Sync
         private static IDisposable _btbOuterToken;
         private static BtbTrade _btbActive;
 
-        private static bool NativeBtbEnabled=>_vc!=null&&_btbPayrollPatched&&_btbPayroll!=null&&AdapterOn&&
+        private static bool NativeBtbRoute=>_vc!=null&&_btbPayrollPatched&&_btbPayroll!=null&&AdapterOn&&
             BetterTradeBookCompat.Ready&&!EconomyOverhaulCompat.Present&&!InteractionContext.Suppressed&&
             CoopBehaviour.Instance?.IsDedicatedWorldContext==true&&CoopBehaviour.Instance.IsDedicatedPlaying&&
             !AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo&&ExactBtbPatchStillInstalled();
+
+        private static bool NativeBtbBookReady
+        {
+            get
+            {
+                var c=CoopBehaviour.Instance?.Dedicated;
+                return GameState.playing && !GameState.currentlyLoading && VcWorld && _vcReady && _vcJournalReady && !_vcInRestore && !_vcMissingLocal &&
+                    c!=null && _vcBinding!=null && _vcBinding.Matches(c,_vc.Manager,c.WorldId,c.WorldEpoch,
+                        c.PlayerId,LocalInstanceSlot.CurrentSlot,c.SessionId,c.JoinTicket,_vcSettingsLoaded);
+            }
+        }
 
         private static bool ExactBtbPatchStillInstalled()
         {
@@ -66,7 +77,7 @@ namespace SailwindCoop.Sync
         }
         private static IDisposable BeginNativeBtbBook()
         {
-            if(!NativeBtbEnabled||_vc.BookTaken)return null;
+            if(!NativeBtbRoute||_vc.BookTaken)return null;
             _vc.ClearNativeBookGuess();
             return new BtbOuterLease(_vc.EnterServerTradeBook(true));
         }
@@ -75,6 +86,8 @@ namespace SailwindCoop.Sync
         {
             internal IDisposable Lease,Token;
             internal BtbTrade Previous;
+            internal bool NestedCapture;
+            internal VirtualCrewLocalBinding Captain;
             private bool _committed;
             internal bool TryCommit()
             {if(_committed)return false;_committed=true;return true;}
@@ -86,7 +99,7 @@ namespace SailwindCoop.Sync
             var token=previous!=null?previous.Token:_btbOuterToken;
             // Each Execute has its own completion latch. Even an unqualified
             // nested Execute must not accidentally settle its parent's active cut.
-            if(!NativeBtbEnabled||(token!=null?!_vc.IsSoleBookLease(token):_vc.BookTaken))
+            if(!NativeBtbRoute||(token!=null?!_vc.IsSoleBookLease(token):_vc.BookTaken))
             {
                 if(previous!=null)_btbActive=__state=new BtbTrade{Previous=previous};
                 return;
@@ -97,7 +110,8 @@ namespace SailwindCoop.Sync
                 _vc.ClearNativeBookGuess();
                 token=lease=_vc.EnterServerTradeBook(true);
             }
-            _btbActive=__state=new BtbTrade{Lease=lease,Token=token,Previous=previous};
+            _btbActive=__state=new BtbTrade{Lease=lease,Token=token,Previous=previous,
+                NestedCapture=CargoTradeCapture.Active,Captain=NativeBtbBookReady?_vcBinding:null};
         }
         private static void BtbEnd(BtbTrade __state)
         {
@@ -105,24 +119,38 @@ namespace SailwindCoop.Sync
             try{__state.Lease?.Dispose();}finally{if(ReferenceEquals(_btbActive,__state))_btbActive=__state.Previous;}
         }
 
-        // This is reached only at the native post-commit IL edge (before any
-        // receipt display failure or CargoTradeCapture.Finish). DestroyItem
-        // has detached a sold crate from saving, but Unity destroys it at end
-        // of frame; VC's own Supercargo uses the same native ordering.
+        // A successful BTB Execute proves the local prices only. No bookkeeping or wallet
+        // change until the exact canonical item transaction has a WorldServer WAL receipt.
         private static void BtbCommitted(object batch,IList created,int action,int count)
         {
             var scope=_btbActive;
-            if(scope==null||!NativeBtbEnabled||!_vc.IsSoleBookLease(scope.Token)||!scope.TryCommit())return;
+            if(scope==null||scope.NestedCapture||!NativeBtbRoute||!_vc.IsSoleBookLease(scope.Token)||!scope.TryCommit())return;
+            if(scope.Captain==null||!ReferenceEquals(scope.Captain,_vcBinding)||!NativeBtbBookReady)
+            {
+                Plugin.Logger?.LogWarning("[Virtual Crew] Native trade completed while this captain's crew book was loading; no guessed commission was recorded.");
+                return;
+            }
             try
             {
-                if(!_btbPayroll.Record(batch,created,action,count,
+                var units=new List<VirtualCrewBookCut.Unit>();
+                bool recognized=_btbPayroll.Record(batch,created,action,count,
                     cargo=>{
-                        var item=(cargo as Good)?.GetComponent<ShipItem>();
-                        var save=item?.GetComponent<SaveablePrefab>();
+                        var save=(cargo as Good)?.GetComponent<SaveablePrefab>();
                         return save==null||save.instanceId<=0?0:save.instanceId;
                     },
-                    (cargo,price,currency,buy)=>VcSafe(()=>_vc.RecordNativeBookUnit(((Good)cargo).GetComponent<ShipItem>(),price,currency,buy))))
-                    Plugin.Logger?.LogWarning("[Virtual Crew] Better Trade Book completed with an unrecognized unit; no guessed commission was recorded.");
+                    (cargo,price,currency,buy)=>{
+                        var item=((Good)cargo).GetComponent<ShipItem>();
+                        var save=item.GetComponent<SaveablePrefab>();
+                        units.Add(new VirtualCrewBookCut.Unit{Item=item,Prefab=save.prefabIndex,Price=price,Currency=currency});
+                    });
+                if(recognized && units.Count==count)
+                {
+                    var captain=scope.Captain;
+                    var cut=_vc.Recorder.Capture(_vc.Manager,units.ToArray(),action==0,
+                        ()=>ReferenceEquals(captain,_vcBinding)&&NativeBtbBookReady&&!_vc.BookTaken);
+                    CargoTradeCapture.StageNativeBook(cut);
+                }
+                else Plugin.Logger?.LogWarning("[Virtual Crew] Better Trade Book completed with an unrecognized unit; no guessed commission was recorded.");
             }
             catch(Exception e){Report(e);}
         }

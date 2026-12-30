@@ -26,11 +26,15 @@ namespace SailwindCoop.Sync
             ReferenceEquals(client, _client) && session == _session && ticket == _ticket &&
             epoch == _epoch && captain == _captain && slot == _slot && string.Equals(world, _world, StringComparison.Ordinal);
 
+        internal bool Matches(object client, object manager, string world, ulong epoch, Guid captain,
+            int slot, ulong session, long ticket, string loadedPath) =>
+            ReferenceEquals(manager, _manager) && SameSession(client, world, epoch, captain, slot, session, ticket) &&
+            string.Equals(loadedPath, _path, StringComparison.Ordinal);
+
         internal bool Flush(object client, object manager, string world, ulong epoch, Guid captain,
             int slot, ulong session, long ticket, string loadedPath, Action<string> capture)
         {
-            if (!ReferenceEquals(manager, _manager) || !SameSession(client, world, epoch, captain, slot, session, ticket) ||
-                !string.Equals(loadedPath, _path, StringComparison.Ordinal)) return false;
+            if (!Matches(client, manager, world, epoch, captain, slot, session, ticket, loadedPath)) return false;
             capture(_path);
             return true;
         }

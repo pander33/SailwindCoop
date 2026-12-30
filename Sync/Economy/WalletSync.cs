@@ -317,6 +317,7 @@ namespace SailwindCoop.Sync
             internal uint Seq;
             internal bool WasShared;
             internal int[] Delta;
+            internal ITradeBookPayment CrewBook;
         }
         private int[] _dedicatedBaseline;
         private bool _dedicatedShared;
@@ -329,7 +330,7 @@ namespace SailwindCoop.Sync
 
         internal void BindTradeItem(ShipItem item, int id) => _held.Bind(item, id);
 
-        internal static void PublishCargoPurchases(int[] before, ShipItem[] items)
+        internal static void PublishCargoPurchases(int[] before, ShipItem[] items, VirtualCrewBookCut crewBook=null)
         {
             if (items == null || items.Length == 0) return;
             var delta = CargoTradeDifference(before);
@@ -347,11 +348,11 @@ namespace SailwindCoop.Sync
             // creates a pending author request per item. Capture IDs only after that.
             if (SessionGateway.IsBubbleLeader()) sync?.NotifyClientAuthored(items[0]);
             else foreach (var item in items) sync?.NotifyClientAuthored(item);
-            Instance?.RecordTrade(before, false, items);
+            Instance?.RecordTrade(before, false, items, crewBook:crewBook);
         }
 
         internal static void PublishCargoSales(int[] before, ShipItem[] items, int[] ids, int[] prefabs,
-            bool saveTradeSale = true)
+            bool saveTradeSale = true, VirtualCrewBookCut crewBook=null)
         {
             if (items == null || items.Length == 0) return;
             if (SessionGateway.IsDedicatedPlaying && before != null && items.Length > WalletDeltaMsg.MaxTradeItems)
@@ -361,7 +362,7 @@ namespace SailwindCoop.Sync
                 Runtime.CoopBehaviour.Notice("Trade too large to confirm. Please rejoin to check your inventory.");
                 return;
             }
-            try { Instance?.RecordTrade(before, true, items, ids); }
+            try { Instance?.RecordTrade(before, true, items, ids, crewBook); }
             finally
             {
                 var sync = ItemSync.Instance;
@@ -375,7 +376,17 @@ namespace SailwindCoop.Sync
             }
         }
 
-        internal void RecordTrade(int[] before, bool sale, ShipItem[] items, int[] capturedIds = null)
+        internal void ResolveNativeCargoBatch(Guid batch,bool accepted)=>_held.ResolveBatch(batch,accepted);
+
+        // Only a direct server WAL result can mark an in-flight crew projection.
+        internal void ObserveNativeBookReceipt(OperationReceiptMsg r)
+        {
+            if(r==null||r.ClientRequestGuid==Guid.Empty)return;
+            foreach(var pending in _dedicatedPending) pending.CrewBook?.Observe(r.ClientRequestGuid,r.Status,r.OperationId);
+        }
+
+        internal void RecordTrade(int[] before, bool sale, ShipItem[] items, int[] capturedIds = null,
+            VirtualCrewBookCut crewBook=null, Guid cargoBatch=default)
         {
             if (!SessionGateway.IsDedicatedPlaying || items.Length == 0 || CargoTradeCapture.Active ||
                 InteractionContext.Suppressed || before == null) return;
@@ -398,7 +409,7 @@ namespace SailwindCoop.Sync
                 if (id > 0) ids[i] = (uint)id;
             }
             _dedicatedBaseline ??= _held.WithoutPending(before, _dedicatedShared);
-            _held.Add(delta, sale, _dedicatedShared, Now + 15, items, ids);
+            _held.Add(delta, sale, _dedicatedShared, Now + 15, items, ids, cargoBatch, crewBook);
         }
 
         private Runtime.CoopLog.Repeat _tickFailures;
@@ -507,7 +518,11 @@ namespace SailwindCoop.Sync
         {
             _seq = (_seq + 1u) & 0x7FFFFFFFu;
             if (_seq == 0u) _seq = 1u;
-            _dedicatedPending.Add(new DedicatedPendingDelta { Seq = _seq, WasShared = wasShared, Delta = delta });
+            var pending=new DedicatedPendingDelta { Seq = _seq, WasShared = wasShared, Delta = delta };
+            // Canonical IDs now exist. A bad optional projection must not swallow a payment.
+            if(trade?.Book!=null)
+                try{pending.CrewBook=trade.Book.Bind(trade.Id,trade.Items,trade.Ids);}catch(Exception e){CargoTradeCapture.Report(e);}
+            _dedicatedPending.Add(pending);
             uint wireSeq = wasShared ? (_seq | DedicatedSharedSeqFlag) : _seq;
             SessionGateway.Send(new WalletDeltaMsg
             {
@@ -542,6 +557,10 @@ namespace SailwindCoop.Sync
             if (wallet == null || currency == null) return;
 
             uint rawAck = msg.AckSeq & 0x7FFFFFFFu;
+            List<ITradeBookPayment> crew=null;
+            foreach(var pending in _dedicatedPending)
+                if(pending.Seq<=rawAck && pending.WasShared==msg.Shared && pending.CrewBook!=null)
+                    (crew??(crew=new List<ITradeBookPayment>())).Add(pending.CrewBook);
             _dedicatedPending.RemoveAll(p => p.Seq <= rawAck);
             int[] unsent = new int[wallet.Length];
             if (_dedicatedBaseline != null)
@@ -568,6 +587,8 @@ namespace SailwindCoop.Sync
                 wallet[i] = val + unsent[i];
                 _dedicatedBaseline[i] = val;
             }
+            if(crew!=null)foreach(var payment in crew)
+                try{payment.Finish();}catch(Exception e){CargoTradeCapture.Report(e);}
         }
 
         internal static int[] CargoTradeDifference(int[] before)
