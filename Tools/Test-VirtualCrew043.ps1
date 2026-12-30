@@ -39,7 +39,14 @@ try {
     $literals=@($fence.Body.Instructions|Where-Object {$_.OpCode.Code -eq [Mono.Cecil.Cil.Code]::Ldstr}|ForEach-Object Operand)
     Check ($literals -contains 'BuyGood' -and $literals -contains 'SellGood' -and $literals -contains 'VcBeginTradeBook' -and $literals -contains 'VcEndTradeBook') 'both warehouse actions install the entry and exception-safe terminal hooks'
     $begin=Method $out $t.FullName 'VcBeginTradeBook' 1
-    Check ((Calls $begin 'AuthoritativeCargoTradePatches::get_RequiresAuthoritativeCargo') -and (Calls $begin 'VirtualCrew043Native::EnterServerTradeBook(')) 'only server-owned checkout takes the official book'
+    Check ((Calls $begin 'AuthoritativeCargoTradePatches::get_RequiresAuthoritativeCargo') -and (Calls $begin 'VirtualCrew043Native::EnterServerTradeBook(')) 'early server-owned checkout guard takes the official book'
+    $gate='SailwindCoop.Sync.AuthoritativeCargoTradePatches'
+    foreach($side in 'Buy','Sell'){
+        $entry=Method $out $gate ("Before"+$side) 2
+        Check ((Calls $entry 'AuthoritativeCargoTradePatches::BeforeTrade(') -and (Calls $entry 'AuthoritativeCargoTradePatches::KeepBlockedTradeBook(')) ("actual native "+$side+" cancellation elects the book, even during fallback stock loading")
+    }
+    $finish=Method $out $gate 'ReleaseBlockedTradeBook' 1
+    Check (Calls $finish 'System.IDisposable::Dispose()') 'the central fallback guard releases its lease even when another Harmony patch throws'
     foreach($side in @('Buy','Sell')){
         $prefix=Method $va ("SailwindVirtualCrew.EconomyUi"+$side+"GoodCrewPayPatch") 'Prefix' 1
         Check (Calls $prefix 'CrewTrade::get_TradeBookTaken()') ("released "+$side+" honors the official book claim before staging")

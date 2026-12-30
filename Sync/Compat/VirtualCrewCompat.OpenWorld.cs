@@ -66,6 +66,11 @@ namespace SailwindCoop.Sync
             => __state=_vc.EnterServerTradeBook(AdapterOn && AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo);
         private static void VcEndTradeBook(IDisposable __state)=>__state?.Dispose();
 
+        // The central cargo gate already decided not to execute the native mutation.
+        // No network/ledger action and no vendor wallet changes are allowed for that click.
+        internal static IDisposable EnterBlockedWarehouseTrade()
+            => AdapterOn ? _vc?.EnterServerTradeBook(true) : null;
+
         // Keep the native port pools intact. A member reinstated by the server can still be present
         // in a locally generated pool; refuse only that duplicate identity, never edit a solo pool.
         private static bool VcCanHire(object __instance,object __0,ref string __1,ref bool __result)

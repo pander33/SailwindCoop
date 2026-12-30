@@ -129,6 +129,7 @@ internal static class VirtualCrew043NativeTests
                     if(((MethodInfo)t.GetField(n,Any).GetValue(adapter)).Module.Assembly!=vendor)throw new Exception("unqualified vendor hook: "+n);
             });
         });
+        test("Virtual Crew 0.4.3: Harmony cancellation of native fallback never stages a commission",()=>CheckNativeFallbackPipeline(mod,core));
         test("Virtual Crew 0.4.3: canceled authoritative buy and sale change no wallet or native pending record; exceptions release only our trade book", () =>
         {
             WithReleased(mod,core,(game,vendor,coreAsm,a,t,adapter,compat)=>
@@ -198,6 +199,128 @@ internal static class VirtualCrew043NativeTests
                 }
                 finally{wallet.SetValue(null,original);}
             });
+        });
+    }
+
+    // A real HarmonyX fixture: native engine geometry is replaced by one valid tracked
+    // cargo selection. The same cancellation decision and official VC lease run as in the
+    // shipping patch; actual released Core settles the staged cargo if the void VC postfix
+    // is allowed to see it. No Unity calls when the official prefix observes its lease.
+    private sealed class NativeFallbackFixture
+    {
+        internal static bool Allow,ThrowAfterSelection,ThrowInVendorPrefix;
+        internal static bool TakenByVendor,Stage,VendorPostfix;
+        internal static MethodInfo Decide,Close,NativePrefix,NativePostfix;
+        internal static FieldInfo Pending;
+        internal static Func<bool> BookTaken;
+        internal static Action Settle;
+        internal static int NativeRuns;
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        public void Sell(){NativeRuns++;if(ThrowAfterSelection)throw new OperationCanceledException("native sell");}
+        internal static bool BeforeDecision(out IDisposable __state)
+        {
+            __state=null;
+            // RED executes the pre-fix behavior when the central decision owned no book.
+            if(Decide==null)return Allow;
+            object[] args={Allow,null};
+            bool result=(bool)Decide.Invoke(null,args);__state=(IDisposable)args[1];return result;
+        }
+        internal static void AfterDecision(IDisposable __state)
+        { if(Close!=null)Close.Invoke(null,new object[]{__state}); }
+        internal static void VcStage()
+        {
+            TakenByVendor=BookTaken();
+            Pending.SetValue(null,Activator.CreateInstance(Pending.FieldType,true)); // valid recorded crate
+            if(TakenByVendor)NativePrefix.Invoke(null,new object[]{null});
+            Stage=Pending.GetValue(null)!=null;
+            if(ThrowInVendorPrefix)throw new OperationCanceledException("failed vendor stage");
+        }
+        internal static void VcSettle()
+        {
+            VendorPostfix=true;
+            // The real manager uses Unity components to resolve the crate's SaveablePrefab.
+            // Substitute that lookup only; actual released Core RecordSale drives wallet.
+            if(Pending.GetValue(null)!=null){Settle();Pending.SetValue(null,null);}
+            NativePostfix.Invoke(null,null);
+        }
+    }
+
+    private static void CheckNativeFallbackPipeline(string mod,string core)
+    {
+        WithReleased(mod,core,(game,vendor,coreAsm,a,t,adapter,compat)=>
+        {
+            var api=vendor.GetType("SailwindVirtualCrew.Api.CrewTrade",true);
+            var f=typeof(NativeFallbackFixture);
+            var hooks=vendor.GetType("SailwindVirtualCrew.EconomyUiSellGoodCrewPayPatch",true);
+            var native=a.GetType("SailwindCoop.Sync.AuthoritativeCargoTradePatches",true);
+            NativeFallbackFixture.Decide=native.GetMethod("KeepBlockedTradeBook",Any);
+            NativeFallbackFixture.Close=native.GetMethod("ReleaseBlockedTradeBook",Any);
+            NativeFallbackFixture.NativePrefix=hooks.GetMethod("Prefix",Any);
+            NativeFallbackFixture.NativePostfix=hooks.GetMethod("Postfix",Any);
+            NativeFallbackFixture.Pending=vendor.GetType("SailwindVirtualCrew.CrewPayPatchState",true).GetField("PendingEconomySale",Any);
+            NativeFallbackFixture.BookTaken=()=> (bool)api.GetProperty("TradeBookTaken",Any).GetValue(null);
+            var wallet=Assembly.LoadFrom(Path.Combine(game,@"Sailwind_Data\Managed\Assembly-CSharp.dll")).GetType("PlayerGold",true).GetField("currency",Any);
+            var saved=wallet.GetValue(null); int[] coins={184,93,42,61}; wallet.SetValue(null,(int[])coins.Clone());
+            var original=compat.GetField("_vc",Any).GetValue(null);compat.GetField("_vc",Any).SetValue(null,adapter);
+            var payType=coreAsm.GetType("SailwindVirtualCrew.Core.CrewPayroll",true);
+            var ports=payType.GetConstructors().Single().GetParameters();
+            var purse=new VendorPort(ports[0].ParameterType,(name,args)=>{
+                var current=(int[])wallet.GetValue(null);
+                if(name=="Balance")return current[(int)args[0]];
+                if(name=="Take"){current[(int)args[0]]-=(int)args[1];return null;}
+                if(name=="Record")return null;
+                throw new Exception(name);
+            });
+            var exchange=new VendorPort(ports[1].ParameterType,(name,args)=>name=="Convert"?args[0]:throw new Exception(name));
+            var pay=Activator.CreateInstance(payType,new[]{purse.GetTransparentProxy(),exchange.GetTransparentProxy()});
+            var purchase=payType.GetMethod("RecordPurchase",Any);var sale=payType.GetMethod("RecordSale",Any);
+            var target=f.GetMethod("Sell",Any);
+            var harmony=new HarmonyLib.Harmony("sailwind.smoke.virtualcrew.fallback");
+            try
+            {
+                purchase.Invoke(pay,new object[]{47,77,100,0,3,"source"});
+                NativeFallbackFixture.Settle=()=>sale.Invoke(pay,new object[]{47,250,0,9,new[]{7}});
+                // Match the exact production priority and finalizer owner.
+                harmony.Patch(target,prefix:new HarmonyLib.HarmonyMethod(f.GetMethod("BeforeDecision",Any)){priority=HarmonyLib.Priority.First},
+                    finalizer:new HarmonyLib.HarmonyMethod(f.GetMethod("AfterDecision",Any)));
+                harmony.Patch(target,prefix:new HarmonyLib.HarmonyMethod(f.GetMethod("VcStage",Any)){priority=HarmonyLib.Priority.Normal},
+                    postfix:new HarmonyLib.HarmonyMethod(f.GetMethod("VcSettle",Any)));
+                var run=new NativeFallbackFixture();
+                NativeFallbackFixture.Allow=false;NativeFallbackFixture.NativeRuns=0;
+                run.Sell();
+                if(!NativeFallbackFixture.TakenByVendor||NativeFallbackFixture.Stage||!NativeFallbackFixture.VendorPostfix||
+                    NativeFallbackFixture.NativeRuns!=0||!coins.SequenceEqual((int[])wallet.GetValue(null))||NativeFallbackFixture.BookTaken())
+                    throw new Exception("Market baseline cancellation still booked the tracked crate and changed the wallet");
+                NativeFallbackFixture.Allow=true;run.Sell();run.Sell();
+                if(NativeFallbackFixture.TakenByVendor||NativeFallbackFixture.NativeRuns!=2||
+                    ((int[])wallet.GetValue(null))[0]!=coins[0]-11||NativeFallbackFixture.BookTaken())
+                    throw new Exception("Legitimate native fallback no longer pays its commission exactly once");
+                // The native body can throw. The guard must not convert that into a permanent book claim.
+                NativeFallbackFixture.Allow=false;NativeFallbackFixture.ThrowInVendorPrefix=true;
+                try{run.Sell();throw new Exception("expected vendor selection failure");}
+                catch(OperationCanceledException){}
+                finally{NativeFallbackFixture.ThrowInVendorPrefix=false;}
+                if(NativeFallbackFixture.BookTaken()||((int[])wallet.GetValue(null))[0]!=coins[0]-11)
+                    throw new Exception("exception after canceled decision leaked book or commission");
+                NativeFallbackFixture.Allow=true;
+                NativeFallbackFixture.ThrowAfterSelection=true;
+                try{run.Sell();throw new Exception("expected native selection failure");}
+                catch(OperationCanceledException){}
+                finally{NativeFallbackFixture.ThrowAfterSelection=false;NativeFallbackFixture.Pending.SetValue(null,null);}
+                if(NativeFallbackFixture.BookTaken())throw new Exception("native failure leaked a book lease");
+                // Cancel on the server while another integration holds the same official trade book.
+                using((IDisposable)api.GetMethod("TakeOverTradeBook",Any).Invoke(null,new object[]{"other.mod"}))
+                {
+                    NativeFallbackFixture.Allow=false;run.Sell();
+                    if(!NativeFallbackFixture.BookTaken())throw new Exception("canceled fallback released another mod's book");
+                }
+            }
+            finally
+            {
+                harmony.UnpatchSelf();
+                NativeFallbackFixture.Pending.SetValue(null,null);
+                compat.GetField("_vc",Any).SetValue(null,original);wallet.SetValue(null,saved);
+            }
         });
     }
 
