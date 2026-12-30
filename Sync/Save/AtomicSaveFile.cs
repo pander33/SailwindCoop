@@ -198,6 +198,9 @@ namespace SailwindCoop.Sync
             // Publishing gets the new SHA-256 after the last check and before the replacement; a throw
             // keeps the slot. Published follows the replacement and must not throw.
             internal Func<IDisposable> HoldExternalWitness { get; set; }
+            // An absence witness has no file handle. Revalidate it at the last possible
+            // precommit boundary; this cannot prevent an uncooperative external writer race.
+            internal Action VerifyExternalWitness { get; set; }
             internal Action<string> Publishing;
             internal Action Published;
             internal const string StaleSlotMessage = "The vanilla save slot changed while preparing the export; it was not overwritten.";
@@ -286,6 +289,7 @@ namespace SailwindCoop.Sync
                             changed = !SameFingerprint(_predecessor, current) ||
                                 !SameFingerprint(_cargoPredecessor, ReadCargoFingerprint(TargetPath, current));
                             if (changed) return;
+                            VerifyExternalWitness?.Invoke();
 
                             // Block the exact overlay that would shadow these bytes. A
                             // distinct hash's overlay is inactive before the base commit,

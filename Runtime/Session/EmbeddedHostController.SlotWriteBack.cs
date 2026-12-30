@@ -42,6 +42,7 @@ namespace SailwindCoop.Runtime
             if (SlotTarget == null || RecoveryRequired || _menuStopInProgress || _releasing) return false;
             try
             {
+                using var homeFile = HoldPlayerHomeFile(SlotTarget);
                 var link = _activeOwnerLink;
                 return link?.Published == true && MatchesOwnerRoute(link.Owner, link.Ticket, out var scope) &&
                     _publishedOwnerScope.Equals(scope) &&
@@ -82,6 +83,13 @@ namespace SailwindCoop.Runtime
                 : throw new InvalidOperationException("The hosted world is not ready to be written into the save."),
                 LiveSceneSaveMerger.TryCaptureFromLiveScene);
 
+        private static IDisposable HoldPlayerHomeFile(HostedSlotTarget target)
+        {
+            if (target.Home != null) return target.Home.OpenWitness(target.Path);
+            PlayerHomeSoloPin.RequireAbsent(target.Path, target.Slot);
+            return null;
+        }
+
         // Stage runs on the main thread, after the owner's last state and the continuing checkpoint are safe.
         // The same view makes the save, verifies it and tells the final checkpoint what stayed in the world.
         private HostedSlotWrite BeginHostedSlotWrite(Func<OwnerExportSource> capture, Func<LiveSceneExportOverlay> captureScene)
@@ -99,7 +107,7 @@ namespace SailwindCoop.Runtime
                     OwnerExportSource source = capture();
                     if (HostCrewRecord.Read(source.World)?.OwnerPlayerId != source.Owner)
                         throw new InvalidDataException("This world has no host crew, so it cannot be written into your save.");
-                    using var homeFile = target.Home?.OpenWitness(target.Path);
+                    using var homeFile = HoldPlayerHomeFile(target);
                     view = target.Home?.OwnerView(source.World, source.Owner) ?? OwnerExportView.Create(source.World, source.Owner);
                     var staged = AtomicSaveFile.PreparedSlot.Stage(target.Path, keepPersonalBytes: true,
                         current => BuildVerified(target, source, view, current, scene), preserveBackup: false);
@@ -109,7 +117,10 @@ namespace SailwindCoop.Runtime
                             target.BackupPath = HostedSlotBackup.Create(target.ConfigRoot, target.Slot, target.Path);
                     }
                     catch { staged.Dispose(); throw; }
-                    if (target.Home != null) staged.HoldExternalWitness = () => target.Home.OpenWitness(target.Path);
+                    staged.HoldExternalWitness = () => HoldPlayerHomeFile(target);
+                    // An absent file cannot be opened FileShare.Read. Re-check immediately
+                    // before replacing the native slot, including after the link callback.
+                    if (target.Home == null) staged.VerifyExternalWitness = () => PlayerHomeSoloPin.RequireAbsent(target.Path, target.Slot);
                     staged.Publishing = target.Publishing;
                     staged.Published = () => FinishHostedSlotWrite(target);
                     return staged;

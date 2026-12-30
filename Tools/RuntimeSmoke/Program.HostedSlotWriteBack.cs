@@ -57,6 +57,33 @@ internal static partial class Program
                 File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && File.ReadAllBytes(file).SequenceEqual(outside),
                 "no stale or partial commit: "+reason);
         }, durable:true);
+        Case("Player Home: a previously absent sidecar appearing before staging blocks replacement", f =>
+        {
+            string file=Path.Combine(Path.GetDirectoryName(f.Slot),"slot3","com.yourname.playerhome.save");
+            Directory.CreateDirectory(Path.GetDirectoryName(file)); byte[] outside={5,2,4}; File.WriteAllBytes(file,outside);
+            bool announced=false;f.Publishing=_=>announced=true;
+            Assert(!f.Stop(out var reason) && f.Running && !f.Drained && !f.Recovery && !announced &&
+                File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && File.ReadAllBytes(file).SequenceEqual(outside),
+                "an unpinned sidecar must not be paired with the new primary: "+reason);
+        });
+        Case("Player Home: a previously absent sidecar appearing between stage and publish blocks replacement", f =>
+        {
+            string file=Path.Combine(Path.GetDirectoryName(f.Slot),"slot3","com.yourname.playerhome.save");
+            byte[] outside={9,1,7}; int checkpoints=0; bool announced=false;
+            f.Publishing=_=>announced=true;f.Checkpoint(()=>{if(++checkpoints==2){Directory.CreateDirectory(Path.GetDirectoryName(file));File.WriteAllBytes(file,outside);}});
+            Assert(!f.Stop(out var reason) && f.Running && !f.Drained && !f.Recovery && !announced &&
+                File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && File.ReadAllBytes(file).SequenceEqual(outside),
+                "stage/publish must revalidate absence before announcing replacement: "+reason);
+        });
+        Case("Player Home: a sidecar created by an external publishing callback blocks replacement", f =>
+        {
+            string file=Path.Combine(Path.GetDirectoryName(f.Slot),"slot3","com.yourname.playerhome.save");
+            byte[] outside={8,1,6}; bool appeared=false;
+            f.Publishing=_=>{Directory.CreateDirectory(Path.GetDirectoryName(file));File.WriteAllBytes(file,outside);appeared=true;};
+            Assert(!f.Stop(out var reason) && appeared && f.Running && !f.Drained && !f.Recovery &&
+                File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && File.ReadAllBytes(file).SequenceEqual(outside),
+                "re-check the absent external witness immediately before native commit: "+reason);
+        });
         Case("authoritative cargo credit cannot disappear in an ordinary or hosted Solo save", f =>
         {
             const string key = "cargo.v1.credit";

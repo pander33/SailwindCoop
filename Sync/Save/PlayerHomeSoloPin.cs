@@ -47,6 +47,12 @@ namespace SailwindCoop.Sync
             return StoppedWorldPackProof.MarkerExists(Path.GetDirectoryName(path), Path.GetFileName(path));
         }
 
+        internal static void RequireAbsent(string primary, int slot)
+        {
+            if (Exists(primary, slot))
+                throw Fail("a separate house file appeared after the selected slot was imported");
+        }
+
         private static object Read(object data, string member) =>
             data?.GetType().GetField(member, BindingFlags.Instance | BindingFlags.Public)?.GetValue(data);
         private static IList List(object row, string field, int max)
