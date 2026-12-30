@@ -25,8 +25,8 @@ namespace SailwindCoop.Sync
                 if (_nativeQuoteBinaryReady.HasValue) return _nativeQuoteBinaryReady.Value;
                 try
                 {
-                    bool compatible = TryCargoPilotIdentity(out _, out _) &&
-                        Sha256File(typeof(EconomyUI).Assembly.Location) == CargoPriceGridProvider.GameAssemblyDigest;
+                    bool compatible = TryCargoPilotIdentity(out string release, out _) &&
+                        CargoPriceGridProvider.SupportsNative124(NativeSailwindBuild.ObservedExactProfile, release, _verified133);
                     _nativeQuoteBinaryReady = compatible;
                     return compatible;
                 }
@@ -78,6 +78,8 @@ namespace SailwindCoop.Sync
         private const string ReferenceExportOption = "--sailwind-coop-eo-reference-directory";
         private static string _referenceDirectory;
         private static bool _referenceOptionRead;
+        private static int _retryReferenceKey = -1;
+        private static float _retryReferenceAfter;
         private static readonly HashSet<int> ReferenceAttempts = new HashSet<int>();
 
         // Open a selected trade-book page in a disposable, offline reference
@@ -108,9 +110,10 @@ namespace SailwindCoop.Sync
                     market.currentSupply == null || good >= market.currentSupply.Length || PrefabsDirectory.instance.GetGood(good) == null)
                     return;
                 int key = (port << 8) | good;
-                if (!ReferenceAttempts.Add(key)) return;
+                if ((_retryReferenceKey == key && Time.unscaledTime < _retryReferenceAfter) || !ReferenceAttempts.Add(key)) return;
+                var game = NativeSailwindBuild.ObservedExactProfile;
                 if (!TryCargoPilotIdentity(out string assembly, out string settings) ||
-                    Sha256File(typeof(EconomyUI).Assembly.Location) != CargoPriceGridProvider.GameAssemblyDigest)
+                    !CargoPriceGridProvider.SupportsNative124(game, assembly, _verified133))
                     throw new InvalidDataException("This EO or Sailwind binary is outside the verified observation profile.");
 
                 var spread = AccessTools.DeclaredMethod(T("Rules"), "Spread", new[] { typeof(double) });
@@ -163,6 +166,22 @@ namespace SailwindCoop.Sync
                         throw new InvalidDataException("Raw observation disagrees with the live EO unit quote.");
                     liveBuyCrossChecked = true;
                 }
+                // New 1.0.7 source must witness BOTH actually available native order previews.
+                // No stock movement, handoff or transaction. Ineligible selections can be retried
+                // after the tester changes their disposable warehouse, without reopening the game.
+                bool current = game.AssemblySha256 == SailwindBuildProfile.Assembly107;
+                bool sellChecked = false;
+                if (current)
+                {
+                    var sell = _tradeQuote.Invoke(null, new object[] { ui, Enum.Parse(args[1].ParameterType, "Sell"), 1 });
+                    sellChecked = sell != null && (bool)validGetter.Invoke(sell, null) &&
+                        (long)totalGetter.Invoke(sell, null) == Observe(initial, false);
+                    if (!liveBuyCrossChecked || !sellChecked)
+                    {
+                        _retryReferenceKey = key; _retryReferenceAfter = Time.unscaledTime + 5f;
+                        ReferenceAttempts.Remove(key); return;
+                    }
+                }
                 var stockRows = new List<Dictionary<string, object>>(81);
                 float low = initial, high = initial;
                 for (int i = 0; i < 40; i++) { low -= 1f; high += 1f; }
@@ -184,14 +203,20 @@ namespace SailwindCoop.Sync
                     throw new InvalidDataException("Quote state drifted or has no exact reversible stock window.");
                 var record = new Dictionary<string, object>
                 {
-                    ["Format"] = 2, ["Mode"] = "EO124NativeWarehouse",
-                    ["GameAssemblySha256"] = CargoPriceGridProvider.GameAssemblyDigest,
+                    ["Format"] = 2, ["Mode"] = current ? "EO124WitnessedWarehouse107" : "EO124NativeWarehouse",
+                    ["GameAssemblySha256"] = game.AssemblySha256,
                     ["AssemblySha256"] = assembly, ["SettingsSha256"] = settings,
                     ["PortId"] = port, ["GoodId"] = good, ["PaymentCurrency"] = currency,
                     ["GameDay"] = worldDay, ["FxDay"] = fxDay, ["ReputationLevel"] = feeLevel,
                     ["SmoothedRates"] = smooth, ["InitialStock"] = initial, ["PurchaseLimit"] = limit,
                     ["OriginAllowed"] = allowed, ["LiveBuyCrossChecked"] = liveBuyCrossChecked, ["Rows"] = stockRows,
                 };
+                if (current)
+                {
+                    if (!TryCargoPilotIdentity(out _, out string finalSettings) || finalSettings != settings || fxDay != worldDay)
+                        throw new InvalidDataException("Native settings or FX day changed during price observation.");
+                    record["LiveSellCrossChecked"] = sellChecked;
+                }
                 var credit = ReadNativeCreditReference(port, account, currency, feeLevel, fxDay, smooth);
                 if (credit != null) record["CreditReference"] = credit;
                 string path = Path.Combine(_referenceDirectory, "eo124-port-" + port + "-good-" + good + ".json");

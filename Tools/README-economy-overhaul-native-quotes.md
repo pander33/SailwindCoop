@@ -92,3 +92,23 @@ This is not a headless EO simulation: no live production/demand, FX changes,
 offices, cart delivery, condition-adjusted values or NPC commerce. Automated
 checks use synthetic quote tiers and verified native arithmetic; an offline
 Unity capture and end-to-end game UI test are still required before use.
+
+## Retail 1.0.7 with EO 1.2.4: separately witnessed checkout
+
+For Steam **27660374**, first export the separate non-deployable audit with
+`--audit-build 27660374 --compare-warehouse WorldServer/Economy/VanillaWarehouse102.cs`.
+Use the same explicit disposable offline reference-directory option above. Open a local
+warehouse book with sufficient funds and at least one pristine, unfinanced unit of that same
+good offered for sale: **both** real one-unit buy and sell previews must agree with the
+native reference, with stable settings/stock/FX/reputation on the current FX day. No order
+is executed. An ineligible good can be checked again after changing the setup.
+
+Supply the exact audit and observed files to `New-EconomyOverhaulNativeCatalog.ps1`
+as before. It re-decodes all 15 local inputs with Python/UnityPy, compares the complete
+audit bytes, and then consumes its own fresh result. Use `-EconomyOverhaulDll` if the
+official EO 1.2.4 DLL is in a separate reference directory. The resulting optional
+`NativeQuotes107V1` catalog must not replace an already pinned world. Old readers
+reject it; current readers reject mixed build/mod/provider provenance. This remains a
+**sampled** server-owned price grid, not a simulator, and does not qualify 1.3.3 Council
+prices, cart placement, or cross-profile physical loans. Synthetic packer/restart tests do
+not mean an actual play session or a payable runtime price was observed.

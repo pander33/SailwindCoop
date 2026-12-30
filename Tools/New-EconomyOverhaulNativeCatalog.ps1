@@ -6,6 +6,8 @@ param(
     [Parameter(Mandatory)][string]$BaseCatalog,
     [Parameter(Mandatory)][string[]]$Evidence,
     [Parameter(Mandatory)][string]$OutputPath,
+    [string]$EconomyOverhaulDll,
+    [string]$Python='python',
     [ValidateRange(-1,65535)][int]$CreditPort = -1,
     [Parameter(Mandatory)][switch]$ApproveDisposableReference
 )
@@ -38,13 +40,40 @@ function Number-InRange($Value, [double]$Min, [double]$Max) {
         [double]::IsFinite([double]$Value) -and $Value -ge $Min -and $Value -le $Max
 }
 
-if ((Get-FileHash -LiteralPath (Join-Path $game 'BepInEx/plugins/EconomyOverhaul/EconomyOverhaul.dll')).Hash -ine $eo -or
-    (Get-FileHash -LiteralPath (Join-Path $game 'Sailwind_Data/Managed/Assembly-CSharp.dll')).Hash -ine $gameHash) {
-    throw 'Reference requires the verified EO 1.2.4 and Sailwind 1.0.2 binaries.'
+if (!$EconomyOverhaulDll) { $EconomyOverhaulDll = Join-Path $game 'BepInEx/plugins/EconomyOverhaul/EconomyOverhaul.dll' }
+$observedGame=(Get-FileHash -LiteralPath (Join-Path $game 'Sailwind_Data/Managed/Assembly-CSharp.dll')).Hash.ToLowerInvariant()
+$current = $observedGame -ceq '87d95676a47e1f31361f7ef46d9e319f38a00dfef46e77ca9768260d2c96cde8'
+if ((Get-FileHash -LiteralPath $EconomyOverhaulDll).Hash -ine $eo -or (!$current -and $observedGame -cne $gameHash)) {
+    throw 'Reference requires the verified EO 1.2.4 and exact Sailwind 1.0.2 or 1.0.7 binaries.'
 }
-$catalog = Read-ApprovedFile $BaseCatalog (4MB)
-if ($catalog.Format -ne 1 -or $catalog.GameBuild -cne '27229928' -or
-    $catalog.GameVersion -cne '1.0.2' -or $catalog.AssemblySha256 -ine $gameHash -or $catalog.Contains('Provider')) {
+$mode='EO124NativeWarehouse'
+$kind='NativeQuotesV2'
+if ($current) {
+    $gameHash=$observedGame
+    $kind='NativeQuotes107V1'
+    $mode='EO124WitnessedWarehouse107'
+    # Never turn caller-supplied values with plausible metadata into authority.
+    # Re-extract the original 15 current inputs; consume that private result, not a second read of BaseCatalog.
+    $tmp=[IO.Directory]::CreateTempSubdirectory('sailwind-sources-').FullName
+    $derived=Join-Path $tmp 'static.json'
+    try {
+        & $Python (Join-Path $PSScriptRoot 'export-vanilla-cargo-catalog.py') --game-dir $game --audit-build 27660374 --compare-warehouse (Join-Path $PSScriptRoot '../WorldServer/Economy/VanillaWarehouse102.cs') --output $derived
+        if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $derived -PathType Leaf) -or
+            (Get-Item -LiteralPath $BaseCatalog).Length -gt 4MB -or
+            (Get-FileHash -LiteralPath $derived).Hash -cne (Get-FileHash -LiteralPath $BaseCatalog).Hash) {
+            throw 'The 1.0.7 static audit must match freshly decoded retail market data exactly.'
+        }
+        $catalog=Read-ApprovedFile $derived (4MB)
+        if ($catalog.Format -cne 'SailwindCargoAssetAuditV1' -or $catalog.GameBuild -cne '27660374' -or
+            $catalog.GameVersion -cne '1.0.7' -or $catalog.AssemblySha256 -cne $gameHash) { throw 'Incorrect 1.0.7 static audit.' }
+        $catalog.Format=1
+    } finally {
+        if (Test-Path -LiteralPath $derived) { [IO.File]::Delete($derived) }
+        [IO.Directory]::Delete($tmp, $false)
+    }
+} else { $catalog = Read-ApprovedFile $BaseCatalog (4MB) }
+if (!$current -and ($catalog.Format -ne 1 -or $catalog.GameBuild -cne '27229928' -or
+    $catalog.GameVersion -cne '1.0.2' -or $catalog.AssemblySha256 -ine $gameHash -or $catalog.Contains('Provider'))) {
     throw 'Use an unmodified verified vanilla asset catalog for this build.'
 }
 
@@ -55,7 +84,7 @@ $total = 0
 $creditReference = $null
 foreach ($path in $Evidence) {
     $e = Read-ApprovedFile $path (256KB)
-    if ($e.Format -ne 2 -or $e.Mode -cne 'EO124NativeWarehouse' -or
+    if ($e.Format -ne 2 -or $e.Mode -cne $mode -or
         $e.AssemblySha256 -cne $eo -or $e.GameAssemblySha256 -cne $gameHash -or
         $e.SettingsSha256 -cnotmatch '^[0-9a-f]{64}$' -or $e.SettingsSha256 -ceq ('0' * 64) -or
         !(Integer-InRange $e.PortId 0 65535) -or !(Integer-InRange $e.GoodId 1 255) -or
@@ -66,6 +95,10 @@ foreach ($path in $Evidence) {
         $e.Rows -isnot [array] -or $e.Rows.Count -lt 3 -or $e.Rows.Count -gt 4096) {
         throw 'Invalid native quote reference.'
     }
+    if ($current -and ($e.LiveBuyCrossChecked -isnot [bool] -or !$e.LiveBuyCrossChecked -or
+        $e.LiveSellCrossChecked -isnot [bool] -or !$e.LiveSellCrossChecked -or $e.GameDay -ne $e.FxDay)) {
+        throw 'Current pricing requires both native unit previews and a settled current FX day.'
+    }
     foreach ($rate in $e.SmoothedRates) {
         if (!(Number-InRange $rate 0.00001 10000)) { throw 'Invalid reference currency rate.' }
     }
@@ -74,7 +107,7 @@ foreach ($path in $Evidence) {
         $reference = $profile
         $catalog.FX = [double[]]$e.SmoothedRates
         $catalog.Provider = [ordered]@{
-            Kind = 'NativeQuotesV2'
+            Kind = $kind
             ModGuid = 'DogEggz.EconomyOverhaul'
             ModVersion = '1.2.4'
             AssemblySha256 = $eo
@@ -148,5 +181,5 @@ $raw = [Text.UTF8Encoding]::new($false).GetBytes((ConvertTo-Json -InputObject $c
 if ($raw.Length -gt 4MB) { throw 'Catalog exceeds 4 MiB.' }
 $stream = [IO.File]::Open($target, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
 try { $stream.Write($raw, 0, $raw.Length) } finally { $stream.Dispose() }
-Write-Host "NativeQuotesV2: $($chosen.Count) ports, $total approved quote rows."
+Write-Host "${kind}: $($chosen.Count) ports, $total approved quote rows."
 Write-Host "Catalog SHA256: $((Get-FileHash -LiteralPath $target).Hash.ToLowerInvariant())"

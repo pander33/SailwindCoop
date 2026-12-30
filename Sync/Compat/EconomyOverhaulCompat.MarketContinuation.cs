@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
+using SailwindCoop.Runtime;
 using SailwindCoop.Net;
 using SailwindCoop.WorldServer;
 
@@ -59,8 +60,8 @@ namespace SailwindCoop.Sync
                 if (_nativeContinuationBinary.HasValue) return _nativeContinuationBinary.Value;
                 try
                 {
-                    _nativeContinuationBinary = TryEconomyOverhaulFingerprint(out _, out _) &&
-                        Sha256File(typeof(EconomyUI).Assembly.Location) == CargoPriceGridProvider.GameAssemblyDigest;
+                    _nativeContinuationBinary = TryEconomyOverhaulFingerprint(out string release, out _) &&
+                        CargoPriceGridProvider.SupportsNative124(NativeSailwindBuild.ObservedExactProfile, release, _verified133);
                 }
                 catch (Exception ex) { _nativeContinuationBinary = false; Fault("native market fingerprint", ex); }
                 return _nativeContinuationBinary.Value;

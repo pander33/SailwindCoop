@@ -37,3 +37,13 @@ or a saved world's configured catalog.
 ```powershell
 py .\Tools\export-vanilla-cargo-catalog.py --game-dir "D:\SteamLibrary\steamapps\common\Sailwind" --audit-build 27456040 --compare-warehouse .\WorldServer\Economy\VanillaWarehouse102.cs --output "$env:TEMP\sailwind-1.0.3-market-audit.json"
 ```
+
+## Comparing retail 1.0.7
+
+`--audit-build 27660374` binds all 15 independent retail sources. None of their hashes
+equals its 1.0.2 counterpart. The exporter decodes 32 ports and 62 payable goods (1,984
+port/good combinations). `--compare-warehouse` checks the compiled static Warehouse102
+fields at native float precision; `Tools/Test-CurrentCargoAssetAudit.ps1 -GameDir <game>`
+also checks mislabeled builds, the non-deployable format and overwrite protection. The
+serialized production rates and starting FX are not the current stock, demand, reputation
+or exchange rates of a running world. Do not copy the audit directly into a world.

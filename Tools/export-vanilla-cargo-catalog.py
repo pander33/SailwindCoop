@@ -51,6 +51,27 @@ AUDIT_103_FILES = {
     "sharedassets1.assets": "4e998153631792491342d9e807c6874a852b52edbd21a44b805ae96e37bb932f",
 }
 AUDIT_BUILD = "27456040"
+# Independently surveyed Steam 27660374. The serialized market layout was
+# decoded and compared, not inferred from equal files (all 15 digests differ).
+AUDIT_107_BUILD = "27660374"
+AUDIT_107_FILES = {
+    "Managed/Assembly-CSharp.dll": "87d95676a47e1f31361f7ef46d9e319f38a00dfef46e77ca9768260d2c96cde8",
+    "globalgamemanagers": "7395ccbc74471ebbf79f2cf5ab98a9a080cce365244716e75a74d232329d6361",
+    "sharedassets3.assets": "b3028abb4617cd7098ec6d070c01a9112452a66778ed804dc22343877473b98f",
+    "sharedassets9.assets": "96ebd36b60f67daf6275f13f65083fed7db0b21217badae9a553da31d513c08b",
+    "sharedassets12.assets": "f69d2a6d2f5c606496fd9979b2d305952f4c9c71cd9ec5adf4f5234c12d067c4",
+    "sharedassets13.assets": "c5d57320d47651d9c7bf6a75f0db5adb6fa285eba16e2e986386ae4f3b583540",
+    "sharedassets15.assets": "f125a56ee59312031d1044a06df58975d633da7d988a2796c534044ded1a33f9",
+    "sharedassets16.assets": "08a0b163a23bb15f65bfd041662d1f578e3bf2faf22f98e5cab9083f38e01e6f",
+    "sharedassets18.assets": "6215450362f09ccb69d2d9e55c89aeed8c95041c826d40137e25876c1b6b5dc5",
+    "sharedassets19.assets": "6f1124ac2ccf89556640682f51992f039e1cd73a62ec8358c85c557b7995545a",
+    "sharedassets10.assets": "9cd9ac30e858b6882790e6348d0ebb0cd31b823b17f303c612c93922146f0c71",
+    "level24": "ed1cc123b304a87374b3c677d29687e5a628aabe59af7e700042fee3d2f28f45",
+    "globalgamemanagers.assets": "5e590e36e826366c436f0c3e15e97928c89a2686fd4ba99500318958be74b16b",
+    "sharedassets24.assets": "caa22d273e04da2e74a2197c16f5d5a265807280519d376984913e948ae0472a",
+    "sharedassets1.assets": "ea7e13ab7d8805d0365e5e66ece379c53d39ec6972d58470ef1e9fa409e0561e",
+}
+AUDITS = {AUDIT_BUILD: ("1.0.3", AUDIT_103_FILES), AUDIT_107_BUILD: ("1.0.7", AUDIT_107_FILES)}
 AUDIT_FORMAT = "SailwindCargoAssetAuditV1"
 PORTABLE_ITEM_TYPES = {"ShipItem", "ShipItemCrate", "ShipItemBottle", "ShipItemSalt"}
 
@@ -274,9 +295,9 @@ def digest(path):
 
 
 def export(data, audit_build=None):
-    require(audit_build in (None, AUDIT_BUILD), "unsupported audit build")
-    version, build, source_hashes = (("1.0.3", AUDIT_BUILD, AUDIT_103_FILES) if audit_build else
-                                     ("1.0.2", BUILD, FILES))
+    require(audit_build is None or audit_build in AUDITS, "unsupported audit build")
+    build = audit_build or BUILD
+    version, source_hashes = AUDITS[audit_build] if audit_build else ("1.0.2", FILES)
     for name, expected in source_hashes.items():
         asset = data / name
         require(asset.is_file() and digest(asset) == expected, f"unsupported asset: {name}")
@@ -289,7 +310,7 @@ def export(data, audit_build=None):
     currency_market = scene["CurrencyMarket"][0][1]
     fx = unpack("4f", currency_market, 36)
     if audit_build:
-        # Exact 27456040 layout: MonoBehaviour header, four prices, two
+        # Exact audited release layouts: MonoBehaviour header, four prices, two
         # tuning floats, native exchangeFee at byte 60. Do not infer this
         # fee from the starting rates; VanillaExchange uses its own 0.01f.
         require(len(currency_market) == 64 and one("i", currency_market, 32) == 4 and
@@ -371,7 +392,7 @@ def main():
     parser.add_argument("--game-dir", required=True, type=Path, help="directory containing Sailwind_Data")
     parser.add_argument("--output", required=True, type=Path,
                         help="new catalog JSON (refuses to overwrite)")
-    parser.add_argument("--audit-build", choices=[AUDIT_BUILD],
+    parser.add_argument("--audit-build", choices=sorted(AUDITS),
                         help="read the exact newer assets for comparison; produces a non-deployable JSON")
     parser.add_argument("--compare-warehouse", type=Path,
                         help="also compare against the repository's vanilla Warehouse102 constants (audit only)")
