@@ -238,6 +238,11 @@ internal static class Program
             Check(!Calls(M(free,"Tick"),"AdminBodyShoreAnchor","Restore")&&
                 !M(free,"Tick").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="_deadline"),
                 "LIVE movement has no anchored return or deadline");
+            var takeoff=M(free,"CaptureAndDetach").Body.Instructions;
+            int FirstCall(string name)=>takeoff.First(i=>i.Operand is MethodReference r&&r.Name==name).Offset;
+            Check(FirstCall("get_SameBody")<FirstCall("StandUp")&&FirstCall("StandUp")<FirstCall("get_enabled")&&
+                FirstCall("get_enabled")<FirstCall("DetachForFreeFlight"),
+                "LIVE flight verifies identity, stands up, then requires an enabled capsule before detaching");
             Check(Calls(M(free,"CaptureAndDetach"),"AdminBodyNative","DetachForFreeFlight")&&
                 Calls(M(free,"CaptureAndDetach"),"PlayerSync","ForgetLocalBoatForAdminFlight")&&
                 Calls(M(ps,"CurrentBoat"),"CoopBehaviour","get_AdminFreeBodyDetached"),

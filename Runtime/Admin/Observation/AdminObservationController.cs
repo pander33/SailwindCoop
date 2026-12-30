@@ -17,7 +17,6 @@ namespace SailwindCoop.Runtime
         private Vector3 _real;
         private float _yaw,_pitch,_nextRenew;
         private float _distance=12f;
-        private readonly string _scopeUnavailable="Observation requires a playing session, a stable player and a current admin grant.";
         private CoopLog.Repeat _errors;
         internal AdminObservationController(CoopBehaviour coop) { _coop=coop; }
         internal static bool BlocksGameplayInput => CoopBehaviour.Instance?.AdminObservationInputBlocked == true || CoopBehaviour.Instance?.AdminBodyInputBlocked == true ||
@@ -80,20 +79,24 @@ namespace SailwindCoop.Runtime
             return new AdminObservationScope(grant.RunId,ded.SessionId,ded.WorldEpoch,ded.PlayerPoseEpoch,auth.ActiveBubbleId,auth.ActiveBubbleEpoch,ded.JoinTicket);
         }
         private bool Granted=>_coop.Dedicated?.AdminWorkbench.HasAction("observe.camera")==true;
+        // The camera follows the render frame. Sitting, leaning and world pause can
+        // disable both movement controllers without invalidating that frame.
         private bool StableContext=>!_coop.AdminBodyFlightActive&&_coop.Dedicated?.AdminTeleportInFlight!=true&&AdminObservationInputPatches.Ready&&SessionGateway.IsGameplayConnected()&&_coop.PlayingCoop&&
             _coop.Dedicated!=null&&_coop.Dedicated.PendingPanelLanding==null&&!VesselRelocationRunner.IsRelocating&&
             !GameState.inCursorMenu&&!GameState.recovering&&!GameState.sleeping&&GameState.inBed==null&&
-            !_coop.WorldGameplayPaused&&!_coop.ModalOverlayOpen&&!_coop.MenuTypingText&&!_coop.HostThisGameTransitionVisible&&
-            _coop.GameMenu?.WorldMenuOpen!=true&&_coop.Knockdown?.Down!=true&&_coop.Sit?.Sitting!=true&&_coop.Teleport?.JoiningCrewVessel!=true&&
+            !_coop.ModalOverlayOpen&&!_coop.MenuTypingText&&!_coop.HostThisGameTransitionVisible&&
+            _coop.GameMenu?.WorldMenuOpen!=true&&_coop.Knockdown?.Down!=true&&_coop.Teleport?.JoiningCrewVessel!=true&&
             !BoatCamera.on&&!FreeCamCompat.IsFreeCameraOn&&!FreeCamCompat.IsPhotoModeOpen&&!Settings.VRLookEnabled&&
-            Refs.charController!=null&&Refs.charController.enabled&&Refs.ovrController!=null&&Refs.ovrController.enabled&&CoordSpace.Ready&&Application.isFocused;
+            CoordSpace.Ready;
         private bool TryStart(AdminObservationMode mode,AdminObservationTarget target)
         {
             if(IsActive)return false;
             try
             {
                 if(!AdminObservationInputPatches.Ready){Status="Native input hooks are unavailable.";return false;}
-                if(_release.Blocking||!StableContext||!Granted){Status=_scopeUnavailable;return false;}
+                if(_release.Blocking){Status="Release the camera controls and try again.";return false;}
+                if(!StableContext){Status="Return to the in-game first-person view before observing.";return false;}
+                if(!Granted){Status="Camera permission expired or unavailable. Reopen Admin tools.";return false;}
                 if(!InputScopePatches.CanObserveWithoutReleasingHands()){Status="Finish using your current item or control before observing.";return false;}
                 var body=_coop.Players?.ResolveLocalPlayerBodyNow();
                 var source=Camera.main;
@@ -101,7 +104,7 @@ namespace SailwindCoop.Runtime
                 Transform t=null;
                 if(mode!=AdminObservationMode.Free&&(!TryGetTarget(target,out t)||!NearBody(body,t.position))) {Status="Target is not rendered within 500 m of your body.";return false;}
                 if(!NearBody(body,source.transform.position,AdminObservationBounds.FirstPersonRadius)){Status="Return to your character view first.";return false;}
-                if(!_state.TryStart(mode,target,GetScope(),Granted)){Status=_scopeUnavailable;return false;}
+                if(!_state.TryStart(mode,target,GetScope(),Granted)){Status="Observation session or target changed. Reopen Admin tools.";return false;}
                 _body=body;_source=source;_target=t;
                 _real=CoordSpace.LocalToReal(source.transform.position);
                 Vector3 e=source.transform.eulerAngles; _yaw=mode==AdminObservationMode.Follow && t!=null ? Mathf.DeltaAngle(t.eulerAngles.y,e.y) : e.y; _pitch=Mathf.Clamp(Mathf.DeltaAngle(0,e.x),-85,85);
@@ -133,12 +136,13 @@ namespace SailwindCoop.Runtime
             if(!IsActive){if(_release.Blocking)_release.Tick(SameInputContext,CameraKeysHeld());return;}
             try
             {
-                if(Input.GetKeyDown(KeyCode.Escape)){Stop("Returned to character.");return;}
+                if(Application.isFocused&&Input.GetKeyDown(KeyCode.Escape)){Stop("Returned to character.");return;}
                 if(!_state.RemainsValid(GetScope(),Granted,StableContext)||_camera==null||NativeCamera==null||Camera.main!=_source||
                     _coop.Players?.LocalPlayerBody!=_body||_body==null){Stop("Returned to character: session, permission or camera changed.");return;}
                 if(_state.Mode!=AdminObservationMode.Free&&(!TryGetTarget(_state.Target,out var current)||current!=_target||!NearBody(_body,current.position)))
                 {Stop("Returned to character: observation target left the local view.");return;}
                 if(Time.unscaledTime>=_nextRenew){_nextRenew=Time.unscaledTime+3;_coop.Dedicated.AdminWorkbench.RefreshCapabilities();}
+                if(!Application.isFocused)return;
                 _yaw=Mathf.Repeat(_yaw+Mathf.Clamp(Input.GetAxisRaw("Mouse X"),-20,20)*3f,360f);
                 _pitch=Mathf.Clamp(_pitch-Mathf.Clamp(Input.GetAxisRaw("Mouse Y"),-20,20)*3f,-85,85);
                 TickInspection(); float scroll=Input.mouseScrollDelta.y;
