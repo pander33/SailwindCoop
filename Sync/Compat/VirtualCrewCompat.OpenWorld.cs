@@ -64,7 +64,9 @@ namespace SailwindCoop.Sync
         }
         private static void VcBeginTradeBook(out IDisposable __state)
             => __state=_vc.EnterServerTradeBook(AdapterOn && AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo);
-        private static void VcEndTradeBook(IDisposable __state)=>__state?.Dispose();
+        private static void VcEndTradeBook(IDisposable __state,MethodBase __originalMethod,Exception __exception)
+            => _vc.FinishWarehouseTrade(__state,AdapterOn&&CoopBehaviour.Instance?.IsDedicatedWorldContext==true,
+                __originalMethod.Name==nameof(EconomyUI.BuyGood),__exception);
 
         // The central cargo gate already decided not to execute the native mutation.
         // No network/ledger action and no vendor wallet changes are allowed for that click.

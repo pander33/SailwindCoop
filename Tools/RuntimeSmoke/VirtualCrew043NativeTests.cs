@@ -130,6 +130,7 @@ internal static class VirtualCrew043NativeTests
             });
         });
         test("Virtual Crew 0.4.3: Harmony cancellation of native fallback never stages a commission",()=>CheckNativeFallbackPipeline(mod,core));
+        test("Virtual Crew 0.4.3: a thrown native warehouse call clears only its own pending receipt",()=>CheckWarehouseFailurePipeline(mod,core));
         test("Virtual Crew 0.4.3: canceled authoritative buy and sale change no wallet or native pending record; exceptions release only our trade book", () =>
         {
             WithReleased(mod,core,(game,vendor,coreAsm,a,t,adapter,compat)=>
@@ -138,8 +139,9 @@ internal static class VirtualCrew043NativeTests
                 bool Taken()=>(bool)api.GetProperty("TradeBookTaken",Any).GetValue(null);
                 var state=vendor.GetType("SailwindVirtualCrew.CrewPayPatchState",true);
                 var guarded=t.GetMethod("EnterServerTradeBook",Any)??throw new Exception("native no-original postfix can still book a declined cargo sale");
-                var close=compat.GetMethod("VcEndTradeBook",Any)??throw new Exception("no exception-safe release");
+                var close=t.GetMethod("FinishWarehouseTrade",Any)??throw new Exception("no exception-safe release");
                 IDisposable Enter(bool authoritative)=>(IDisposable)guarded.Invoke(adapter,new object[]{authoritative});
+                void Close(IDisposable lease,bool buy=false,Exception error=null)=>close.Invoke(adapter,new object[]{lease,true,buy,error});
                 var nativeGame=Assembly.LoadFrom(Path.Combine(game,@"Sailwind_Data\Managed\Assembly-CSharp.dll"));
                 var wallet=nativeGame.GetType("PlayerGold",true).GetField("currency",Any);
                 var original=wallet.GetValue(null);int[] coins={184,93,42,61};wallet.SetValue(null,(int[])coins.Clone());
@@ -161,7 +163,7 @@ internal static class VirtualCrew043NativeTests
                             // Harmony still calls the real released postfix when the original was skipped.
                             hook.GetMethod("Postfix",Any).Invoke(null,null);
                         }
-                        finally{close.Invoke(null,new object[]{lease});}
+                        finally{Close(lease,buy);}
                         if(Taken()||!coins.SequenceEqual((int[])wallet.GetValue(null)))throw new Exception("book leaked or native wallet delta != 0");
                     }
                     // Positive control: same tracked, profitable crate through the official Core. A canceled
@@ -191,10 +193,16 @@ internal static class VirtualCrew043NativeTests
                         IDisposable lease=Enter(true);
                         try{throw new OperationCanceledException("failed selection");}
                         catch(OperationCanceledException){}
-                        finally{close.Invoke(null,new object[]{lease});}
+                        finally{Close(lease);}
                         if(!Taken())throw new Exception("disposed another mod's trade-book claim");
                     }
-                    close.Invoke(null,new object[]{null});
+                    // The early authoritative prefix and the later central refusal
+                    // acquire separate official tokens for the same Co-op owner.
+                    var early=Enter(true);var canceled=Enter(true);
+                    Close(early,error:new OperationCanceledException());
+                    if(!Taken())throw new Exception("the early finalizer released the central cancellation's token");
+                    Close(canceled);
+                    Close(null);
                     if(Taken()||Enter(false)!=null)throw new Exception("native fallback suppressed after exception");
                 }
                 finally{wallet.SetValue(null,original);}
@@ -320,6 +328,100 @@ internal static class VirtualCrew043NativeTests
                 harmony.UnpatchSelf();
                 NativeFallbackFixture.Pending.SetValue(null,null);
                 compat.GetField("_vc",Any).SetValue(null,original);wallet.SetValue(null,saved);
+            }
+        });
+    }
+
+    // The released VC stores a guessed purchase in a static field before BuyGood
+    // completes. SaveablePrefab.RegisterToSave consumes this field by prefab ID,
+    // so an exception before registration must not tag an unrelated later grant.
+    private sealed class NativeWarehouseFailure
+    {
+        internal static object Adapter;
+        internal static MethodInfo Finish, OldFinalizer;
+        internal static FieldInfo Purchase, Sale;
+        internal static Func<bool> Taken;
+        internal static bool Throw, World, ForeignStages;
+        internal static int Completed;
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        public void BuyGood(){if(Throw)throw new OperationCanceledException("native failure before registration");Completed++;}
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        public void SellGood(){if(Throw)throw new OperationCanceledException("native failure before settlement");Completed++;}
+        private static FieldInfo Field(MethodBase original)=>original.Name=="BuyGood"?Purchase:Sale;
+        internal static void Stage(MethodBase __originalMethod)
+        {
+            var pending=Field(__originalMethod);
+            pending.SetValue(null,null);
+            if(!Taken()||ForeignStages)pending.SetValue(null,Activator.CreateInstance(pending.FieldType,true));
+        }
+        internal static void Complete(MethodBase __originalMethod)
+        {
+            // Scene-dependent lookup replaced by the corresponding successful native
+            // registration/settlement. Its terminal consumes the released pending field.
+            Field(__originalMethod).SetValue(null,null);
+        }
+        internal static void End(MethodBase __originalMethod,Exception __exception)
+        {
+            if(Finish!=null)Finish.Invoke(Adapter,new object[]{null,World,__originalMethod.Name=="BuyGood",__exception});
+            else OldFinalizer.Invoke(null,new object[]{null}); // actual pre-fix terminal
+        }
+    }
+
+    private static void CheckWarehouseFailurePipeline(string mod,string core)
+    {
+        WithReleased(mod,core,(game,vendor,coreAsm,a,t,adapter,compat)=>
+        {
+            var api=vendor.GetType("SailwindVirtualCrew.Api.CrewTrade",true);
+            var native=vendor.GetType("SailwindVirtualCrew.CrewPayPatchState",true);
+            var f=typeof(NativeWarehouseFailure);
+            NativeWarehouseFailure.Adapter=adapter;
+            NativeWarehouseFailure.Finish=t.GetMethod("FinishWarehouseTrade",Any);
+            NativeWarehouseFailure.OldFinalizer=compat.GetMethod("VcEndTradeBook",Any);
+            NativeWarehouseFailure.Purchase=native.GetField("PendingEconomyPurchase",Any);
+            NativeWarehouseFailure.Sale=native.GetField("PendingEconomySale",Any);
+            NativeWarehouseFailure.Taken=()=>(bool)api.GetProperty("TradeBookTaken",Any).GetValue(null);
+            var harmony=new HarmonyLib.Harmony("sailwind.smoke.virtualcrew.failed-native-warehouse");
+            try
+            {
+                var run=new NativeWarehouseFailure();
+                NativeWarehouseFailure.World=true;
+                NativeWarehouseFailure.Completed=0;
+                foreach(bool buy in new[]{true,false})
+                {
+                    var target=f.GetMethod(buy?"BuyGood":"SellGood",Any);
+                    harmony.Patch(target,prefix:new HarmonyLib.HarmonyMethod(f.GetMethod("Stage",Any)){priority=HarmonyLib.Priority.Normal},
+                        postfix:new HarmonyLib.HarmonyMethod(f.GetMethod("Complete",Any)),
+                        finalizer:new HarmonyLib.HarmonyMethod(f.GetMethod("End",Any)));
+                    var pending=buy?NativeWarehouseFailure.Purchase:NativeWarehouseFailure.Sale;
+                    var opposite=buy?NativeWarehouseFailure.Sale:NativeWarehouseFailure.Purchase;
+                    object untouched=Activator.CreateInstance(opposite.FieldType,true);opposite.SetValue(null,untouched);
+                    Action call=buy?(Action)run.BuyGood:run.SellGood;
+                    void Fail(){try{call();throw new Exception("expected original failure");}catch(OperationCanceledException){}}
+                    NativeWarehouseFailure.Throw=true;
+                    Fail();
+                    if(pending.GetValue(null)!=null||!ReferenceEquals(untouched,opposite.GetValue(null)))
+                        throw new Exception("native exception leaves a pending receipt for an unrelated future registration or clears the opposite action");
+                    NativeWarehouseFailure.Throw=false;call();
+                    if(pending.GetValue(null)!=null||!ReferenceEquals(untouched,opposite.GetValue(null)))
+                        throw new Exception("successful native settlement changed");
+                    NativeWarehouseFailure.Throw=true;
+                    using((IDisposable)api.GetMethod("TakeOverTradeBook",Any).Invoke(null,new object[]{"other.mod"}))
+                    {
+                        NativeWarehouseFailure.ForeignStages=true;Fail();
+                        if(pending.GetValue(null)==null||!NativeWarehouseFailure.Taken())throw new Exception("another trade book's pending receipt was erased");
+                        NativeWarehouseFailure.ForeignStages=false;
+                    }
+                    NativeWarehouseFailure.World=false;Fail();
+                    if(pending.GetValue(null)==null)throw new Exception("Co-op changed unhosted native trade");
+                    pending.SetValue(null,null);opposite.SetValue(null,null);NativeWarehouseFailure.World=true;
+                }
+                if(NativeWarehouseFailure.Completed!=2||NativeWarehouseFailure.Taken())throw new Exception("native success count / book ownership changed");
+            }
+            finally
+            {
+                harmony.UnpatchSelf();
+                NativeWarehouseFailure.Purchase.SetValue(null,null);
+                NativeWarehouseFailure.Sale.SetValue(null,null);
             }
         });
     }

@@ -40,6 +40,10 @@ try {
     Check ($literals -contains 'BuyGood' -and $literals -contains 'SellGood' -and $literals -contains 'VcBeginTradeBook' -and $literals -contains 'VcEndTradeBook') 'both warehouse actions install the entry and exception-safe terminal hooks'
     $begin=Method $out $t.FullName 'VcBeginTradeBook' 1
     Check ((Calls $begin 'AuthoritativeCargoTradePatches::get_RequiresAuthoritativeCargo') -and (Calls $begin 'VirtualCrew043Native::EnterServerTradeBook(')) 'early server-owned checkout guard takes the official book'
+    $terminal=Method $out $t.FullName 'VcEndTradeBook' 3
+    Check (Calls $terminal 'VirtualCrew043Native::FinishWarehouseTrade(') 'actual installed finalizer clears the native failed pending receipt and releases our book'
+    $register=Method $va 'SailwindVirtualCrew.SaveablePrefabRegisterCrewPayPatch' 'Postfix' 1
+    Check (Calls $register 'VirtualCrewManager::RecordCargoPurchase(') 'released registration can record a stale pending purchase'
     $gate='SailwindCoop.Sync.AuthoritativeCargoTradePatches'
     foreach($side in 'Buy','Sell'){
         $entry=Method $out $gate ("Before"+$side) 2
