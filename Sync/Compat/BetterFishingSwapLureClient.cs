@@ -247,7 +247,11 @@ namespace SailwindCoop.Sync
                         if (visual == null) return;
                         _visuals.SetValue(rod,visual);
                     }
-                    if (setHealth) rod.health = p.RodHealth;
+                    if (setHealth)
+                    {
+                        rod.health = p.RodHealth;
+                        ItemSync.Instance.ObserveLureProjectionWear(p.Rod, rod, p.RodRevision, p.RodHealth);
+                    }
                     visual.SetActive(rod.health > 0f);
                 }
                 Applied[p.Rod]=new AppliedVisual(rod,p);

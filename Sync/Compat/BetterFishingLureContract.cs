@@ -57,6 +57,13 @@ namespace SailwindCoop.Sync
         internal static bool MatchesRodBody(uint rod, object expected, int boundId, bool rodPrefab, object bound) =>
             rodPrefab && boundId > 0 && (uint)boundId == rod && expected != null && ReferenceEquals(expected, bound);
 
+        internal static bool KeepNewerRodWear(uint confirmedWear, uint incomingRevision, float currentHealth, ref float health)
+        {
+            if (confirmedWear <= incomingRevision) return false;
+            health = currentHealth;
+            return true;
+        }
+
         // The item high-water includes the leader's own not-yet-accepted poses. It gates
         // readiness, not wear: only a scalar actually applied to this native rod can beat a
         // server projection. The slot chooses the mesh; the item revision chooses the wear.

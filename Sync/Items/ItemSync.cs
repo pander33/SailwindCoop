@@ -505,6 +505,14 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        internal void ObserveLureProjectionWear(uint id, ShipItemFishingRod rod, uint revision, float health)
+        {
+            // Keep the witness with the live ItemEntry, not the scope-specific visual cache.
+            // That cache is cleared on leadership changes even if the native body survives.
+            if (TryGetLureRodRevisions(id, rod, out _, out _))
+                ObserveConfirmedRodWear(_byInstanceId[(int)id], revision, health);
+        }
+
         internal uint GetTrackedRevision(int instanceId)
         {
             if (instanceId <= 0) return 1u;

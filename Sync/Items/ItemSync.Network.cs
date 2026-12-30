@@ -1194,6 +1194,12 @@ namespace SailwindCoop.Sync
             float amount = msg.Amount, health = msg.Health;
             bool maskedConsumption = NativeConsumptionWire.MaskReplicaScalars(e.NativeConsumeRevision,
                 msg.Revision, e.Item.amount, e.Item.health, ref amount, ref health);
+            // The server's lure projection may have already applied newer canonical health
+            // while the ordinary pose gate still lags. Keep other fields and accept the pose.
+            bool maskedRodWear = !ownReport && e.Item is ShipItemFishingRod &&
+                e.PrefabIndex == SwapLureWire.RodPrefab && e.ConfirmedRodWearRevision > msg.Revision &&
+                ModApi.ModApiRuntime.IsSwapLureNegotiated() && IsCurrentItemEntry(e) &&
+                BetterFishingLureContract.KeepNewerRodWear(e.ConfirmedRodWearRevision, msg.Revision, e.Item.health, ref health);
             if (ownReport)
             {
                 if (!maskedConsumption) ApplyWorldOwned(e, msg);
@@ -1256,12 +1262,12 @@ namespace SailwindCoop.Sync
                     attached: msg.Attached);
             EconomyOverhaulCompat.ReceiveCondition(e.InstanceId, e.PrefabIndex, msg.Extras, e.Item);
             if (PlacementPending(e)) _pendingDedicatedBootstrapSpawns.Remove(msg.InstanceId);
-            e.AppliedRemoteState = ownReport || locallyHeld || maskedConsumption ? null : msg;
+            e.AppliedRemoteState = ownReport || locallyHeld || maskedConsumption || maskedRodWear ? null : msg;
             e.AppliedLocalRequest = e.LastLocalRequest;
             _pendingBootstrapMemberships.Remove(msg.InstanceId);
             // AppliedRemoteState is a pose/dedup cache, cleared for a local hand or belt
             // even when we just installed its exact scalar. Do not lose that wear evidence.
-            if (!ownReport && !maskedConsumption) ObserveConfirmedRodWear(e, msg.Revision, msg.Health);
+            if (!ownReport && !maskedConsumption && !maskedRodWear) ObserveConfirmedRodWear(e, msg.Revision, msg.Health);
             ObserveNativeWaterItemState(e, msg, appliedScalars: !ownReport && !maskedConsumption);
             e.ParkedRemoteHand = false;
             e.Gate.Commit(accepted);
