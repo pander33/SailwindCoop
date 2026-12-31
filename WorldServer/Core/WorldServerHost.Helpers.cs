@@ -30,6 +30,7 @@ namespace SailwindCoop.WorldServer
         private sealed class PeerPrewarmState
         {
             public readonly HashSet<ushort> SentBoats = new HashSet<ushort>();
+            public readonly Dictionary<ushort, long> OversizedRetryUntilMs = new Dictionary<ushort, long>();
             public bool WasLeader;
             public uint WaveSourceBubbleId, WaveSourceEpoch;
             public uint WaveTargetLeaderNetId;

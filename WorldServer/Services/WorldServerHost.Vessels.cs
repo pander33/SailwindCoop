@@ -825,7 +825,7 @@ namespace SailwindCoop.WorldServer
             return probe.Length;
         }
 
-        private void SendPrewarmManifestChunks(
+        private bool SendPrewarmManifestChunks(
             WorldClientSession sess,
             bool enqueueIfLoading,
             uint targetLeaderNetId,
@@ -838,9 +838,11 @@ namespace SailwindCoop.WorldServer
             bool includeMissionOwnership = true,
             HashSet<ushort> skippedBoats = null)
         {
-            if (sess == null || manifests == null || manifests.Count == 0) return;
+            if (sess == null || manifests == null || manifests.Count == 0) return false;
             int offset = 0;
             bool firstChunk = true;
+            bool anySkipped = false;
+            bool anySent = false;
             const int maxChunkItems = VesselManifestDto.MaxItems;
             int maxBytes = BubbleWire.MaxEnvelopeBytes;
             while (offset < manifests.Count)
@@ -873,6 +875,7 @@ namespace SailwindCoop.WorldServer
                         chunk.RemoveAt(chunk.Count - 1);
                         if (chunk.Count == 0)
                         {
+                            anySkipped = true;
                             if (next != null) skippedBoats?.Add(next.BoatIndex);
                             EmitLog("[Prewarm] Skipped oversized vessel manifest #" + (next?.BoatIndex ?? 0) +
                                 " exceeding " + maxBytes + " bytes.");
@@ -899,8 +902,10 @@ namespace SailwindCoop.WorldServer
                     EnqueueCatchUp(sess, PeerExt.InteractiveChannel, msg);
                 else
                     _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, msg);
+                anySent = true;
                 firstChunk = false;
             }
+            return anySent && !anySkipped;
         }
 
         private void BroadcastStarterVesselSpawn(VesselRecord vessel, uint? bootstrapSessionId = null)

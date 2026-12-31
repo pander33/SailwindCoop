@@ -245,8 +245,9 @@ namespace SailwindCoop.WorldServer
 
             if (NativeLampSocketRuntime && !SendNativeLampBaseline(s, lease.Bubble, lease.Epoch)) return false;
             if (!TryPrepareStagedPaidVesselOffer(vessel, lease, nowMs, out var paid)) return false;
-            SendPrewarmManifestChunks(s, enqueueIfLoading: false, 0u, 0, 0,
-                new List<VesselManifestDto> { pending.ScopedManifest }, null, null, nowMs);
+            if (!SendPrewarmManifestChunks(s, enqueueIfLoading: false, 0u, 0, 0,
+                new List<VesselManifestDto> { pending.ScopedManifest }, null, null, nowMs))
+                return false;
             _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
                 ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeasePrepare, lease));
             if (paid != null)

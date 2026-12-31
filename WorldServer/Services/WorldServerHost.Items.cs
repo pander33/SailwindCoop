@@ -352,24 +352,25 @@ namespace SailwindCoop.WorldServer
         }
 
         // The leader must know the cargo and its owner before it receives the hand-in or drop on the same ordered
-        // channel. A held item goes out as the holder's public hand, never as a loose world copy.
+        // channel. A held item goes out as the holder's public hand (even for a newly joined leader without
+        // eviction history), never as a loose world copy.
         private void SendMissionCargoIdentity(WorldClientSession leader, ActiveBubble bubble, ItemRecord item)
         {
-            if (leader.EvictedLiveItems?.Contains(item.ItemId) == true)
+            if (item.Placement == ItemPlacementKind.PlayerHand)
             {
-                if (item.Placement == ItemPlacementKind.PlayerHand)
-                {
-                    if (_onlineSessionByPlayerId.TryGetValue(item.HolderPlayerId, out uint sid) && sid != leader.SessionId &&
-                        _sessionsById.TryGetValue(sid, out var holder) && holder.PublicHands != null)
-                        foreach (var sample in holder.PublicHands)
-                            if ((uint)sample.State.InstanceId == item.ItemId &&
-                                TryBuildPublicHandSnapshot(bubble, holder, sample, out var hand, out var owner, allowStaleShorePos: true))
-                            {
-                                SendItemMessageToPeer(leader, hand, owner);
-                                return;
-                            }
-                }
-                else if (item.Placement == ItemPlacementKind.WorldShore)
+                if (_onlineSessionByPlayerId.TryGetValue(item.HolderPlayerId, out uint sid) && sid != leader.SessionId &&
+                    _sessionsById.TryGetValue(sid, out var holder) && holder.PublicHands != null)
+                    foreach (var sample in holder.PublicHands)
+                        if ((uint)sample.State.InstanceId == item.ItemId &&
+                            TryBuildPublicHandSnapshot(bubble, holder, sample, out var hand, out var owner, allowStalePos: true))
+                        {
+                            SendItemMessageToPeer(leader, hand, owner);
+                            return;
+                        }
+            }
+            else if (leader.EvictedLiveItems?.Contains(item.ItemId) == true)
+            {
+                if (item.Placement == ItemPlacementKind.WorldShore)
                 {
                     if (TryReviveEvictedItemForPeer(leader, item, null)) return;
                 }

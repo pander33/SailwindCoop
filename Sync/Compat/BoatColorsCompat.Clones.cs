@@ -142,13 +142,17 @@ namespace SailwindCoop.Sync
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         private static void ResetClones()
         {
+            // Keep still-loaded clones across fast in-place reconnects; DynamicBoatCloneManager.ClearAllClones
+            // calls ReleaseClone on full teardown, while destroyed Unity objects are pruned here.
+            List<ushort> dead = null;
             try
             {
-                foreach (var body in CloneBodies.Values)
-                    if (body != null) ForgetMaterials(body.name);
+                foreach (var pair in CloneBodies)
+                    if (pair.Value == null) (dead ?? (dead = new List<ushort>())).Add(pair.Key);
+                if (dead != null)
+                    for (int i = 0; i < dead.Count; i++) CloneBodies.Remove(dead[i]);
             }
             catch (Exception e) { Plugin.Logger?.LogWarning("[BoatColorsCompat] Reset clones: " + e.Message); }
-            finally { CloneBodies.Clear(); }
         }
 
         internal static void ReleaseClone(GameObject body)

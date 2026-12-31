@@ -886,10 +886,11 @@ namespace SailwindCoop.WorldServer
                 var sentSet = new HashSet<ushort>();
                 for (int i = 0; i < kv.Value.Count; i++)
                     sentSet.Add(kv.Value[i].BoatIndex);
-                coldBoatIndicesByBubbleId[kv.Key] = sentSet;
+                HashSet<ushort> coldSkipped = null;
                 for (int m = 0; m < b.MemberNetIds.Count; m++)
                 {
                     if (!_sessionsByNetId.TryGetValue(b.MemberNetIds[m], out WorldClientSession sess)) continue;
+                    coldSkipped ??= new HashSet<ushort>();
                     SendPrewarmManifestChunks(
                         sess,
                         sess.Stage == PeerJoinStage.LoadingBootstrap,
@@ -899,8 +900,12 @@ namespace SailwindCoop.WorldServer
                         kv.Value,
                         null,
                         null,
-                        nowMs);
+                        nowMs,
+                        skippedBoats: coldSkipped);
                 }
+                if (coldSkipped != null)
+                    foreach (ushort skippedIdx in coldSkipped) sentSet.Remove(skippedIdx);
+                coldBoatIndicesByBubbleId[kv.Key] = sentSet;
             }
 
             // Pass 1: Emit BubbleAssign for every changed bubble before any compat/sidecar/baseline messages.
@@ -1333,7 +1338,8 @@ namespace SailwindCoop.WorldServer
                         for (int v = 0; v < groupVessels.Count; v++)
                         {
                             VesselRecord vr = groupVessels[v];
-                            if (!state.SentBoats.Contains(vr.BoatIndex))
+                            if (!state.SentBoats.Contains(vr.BoatIndex) &&
+                                (!state.OversizedRetryUntilMs.TryGetValue(vr.BoatIndex, out long retryAt) || logicNowMs >= retryAt))
                             {
                                 manifests.Add(BuildVesselManifest(vr));
                                 if (ModApi != null)
@@ -1442,16 +1448,32 @@ namespace SailwindCoop.WorldServer
                         }
                         if (ModApi != null && newBoats != null && newBoats.Count > 0)
                         {
-                            SendModBaselines(sess, ModApi.BuildVesselScopeBaselines(ModBaselineReason.BubblePrewarm, sess.ModApis, newBoats.ToArray(), 0.0, 0.0), PeerExt.InteractiveChannel);
+                            if (skippedPrewarmBoats != null && skippedPrewarmBoats.Count > 0)
+                                newBoats.RemoveAll(b => skippedPrewarmBoats.Contains(b));
+                            if (newBoats.Count > 0)
+                                SendModBaselines(sess, ModApi.BuildVesselScopeBaselines(ModBaselineReason.BubblePrewarm, sess.ModApis, newBoats.ToArray(), 0.0, 0.0), PeerExt.InteractiveChannel);
                         }
                     }
 
                     SendCrestVisualIfCompatible(sess, bubble, currentWaveSrcBubbleId, logicNowMs, state,
                         forceReemit: bubbleHadTransition || becameLeader);
 
+                    if (state.OversizedRetryUntilMs.Count > 0)
+                    {
+                        var staleRetry = new List<ushort>();
+                        foreach (var kvp in state.OversizedRetryUntilMs)
+                            if (!activePrewarmSet.Contains(kvp.Key) ||
+                                (logicNowMs >= kvp.Value && (skippedPrewarmBoats == null || !skippedPrewarmBoats.Contains(kvp.Key))))
+                                staleRetry.Add(kvp.Key);
+                        for (int i = 0; i < staleRetry.Count; i++) state.OversizedRetryUntilMs.Remove(staleRetry[i]);
+                    }
+                    if (skippedPrewarmBoats != null)
+                        foreach (ushort skippedIdx in skippedPrewarmBoats)
+                            state.OversizedRetryUntilMs[skippedIdx] = logicNowMs + 15000L;
+
                     state.SentBoats.Clear();
                     foreach (ushort boatIdx in activePrewarmSet)
-                        if (skippedPrewarmBoats == null || !skippedPrewarmBoats.Contains(boatIdx))
+                        if (!state.OversizedRetryUntilMs.ContainsKey(boatIdx))
                             state.SentBoats.Add(boatIdx);
                     state.WasLeader = isLeader;
                 }

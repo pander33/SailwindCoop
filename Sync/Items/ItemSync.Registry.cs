@@ -1729,7 +1729,7 @@ namespace SailwindCoop.Sync
             int tombstonesSent = 0;
             foreach (int deadId in _tombstones)
             {
-                if (deadId <= 0) continue;
+                if (deadId <= 0 || _serverEvicted.Contains(deadId)) continue;
                 var despawn = new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = deadId };
                 SessionGateway.Send(despawn, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 tombstonesSent++;

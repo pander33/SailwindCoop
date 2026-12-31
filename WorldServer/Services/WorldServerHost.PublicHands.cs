@@ -102,7 +102,7 @@ namespace SailwindCoop.WorldServer
             item.NativeSocket == NativeSocketKind.None && item.VesselId == sample.VesselId;
 
         private bool TryBuildPublicHandSnapshot(ActiveBubble bubble, WorldClientSession holder, PublicHandSample sample,
-            out SpawnObjectMsg snapshot, out ItemOwnershipMsg ownership, bool allowStaleShorePos = false)
+            out SpawnObjectMsg snapshot, out ItemOwnershipMsg ownership, bool allowStalePos = false)
         {
             snapshot = null;
             ownership = null;
@@ -111,20 +111,34 @@ namespace SailwindCoop.WorldServer
                 !TryResolvePublicHandCustody(holder, sample, out var item) ||
                 BlocksNativeLampPlacement(item.ItemId) || IsManagedCarrierItem(state.InstanceId))
                 return false;
+            CoordFrame handFrame = state.Frame;
+            ushort handBoat = state.BoatIndex;
             Vector3 handPos = state.Pos;
+            Vector3 handVel = state.Vel;
+            bool HasUsableHolderPos() => holder.Routing.RealPos != Vector3.zero && IsReasonablePos(holder.Routing.RealPos);
             if (sample.VesselId != Guid.Empty)
             {
                 if (!Database.TryGetVesselByBoatIndex(state.BoatIndex, out var vessel) ||
                     vessel.IsStored || vessel.VesselId != sample.VesselId ||
                     vessel.Generation != sample.VesselGeneration ||
                     !bubble.SimulatedBoatIndices.Contains(state.BoatIndex))
-                    return false;
+                {
+                    if (!allowStalePos || !HasUsableHolderPos())
+                        return false;
+                    handFrame = CoordFrame.World;
+                    handBoat = 0;
+                    handPos = holder.Routing.RealPos;
+                    handVel = Vector3.zero;
+                }
             }
             else if ((holder.Routing.RealPos - state.Pos).sqrMagnitude > PublicHandShoreRadius * PublicHandShoreRadius)
             {
-                if (!allowStaleShorePos || !IsReasonablePos(holder.Routing.RealPos))
+                if (!allowStalePos || !HasUsableHolderPos())
                     return false; // holder moved away from a cached world-frame hand (e.g. recovery/teleport)
+                handFrame = CoordFrame.World;
+                handBoat = 0;
                 handPos = holder.Routing.RealPos;
+                handVel = Vector3.zero;
             }
 
             snapshot = new SpawnObjectMsg
@@ -132,7 +146,7 @@ namespace SailwindCoop.WorldServer
                 Kind = (byte)NetObjKind.Item, IsSnapshot = true,
                 InstanceId = state.InstanceId, PrefabIndex = item.PrefabIndex,
                 HolderNetId = holder.NetId, Tick = state.SampleTick, Revision = item.ItemRevision,
-                Frame = state.Frame, BoatIndex = state.BoatIndex, Pos = handPos, Rot = state.Rot, Vel = state.Vel,
+                Frame = handFrame, BoatIndex = handBoat, Pos = handPos, Rot = state.Rot, Vel = handVel,
                 Sold = true, Amount = item.Amount, Health = item.Health, Nailed = item.Nailed,
                 MissionIndex = LegacyMissionCargoFence.ProjectSlot(Database, item), LightOn = state.LightOn, Details = state.Details, Extras = state.Extras,
             };

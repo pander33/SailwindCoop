@@ -708,11 +708,49 @@ internal static partial class Program
             PortIndex = 0, RequestId = 0x800000A1u, PrepareOnly = true });
         CheckHeldFirst(handIn, MsgType.MissionDeliver, "the leader gets the evicted held crate before its hand-in");
         // Even if the holder walked >32 m along the pier without fresh leader ItemState updates,
-        // SendMissionCargoIdentity still revives the held crate at the holder's current position.
+        // SendMissionCargoIdentity still revives the held crate at the holder's current position with zero velocity.
         Hold(dropped, destPos + new Vector3(50f, 0f, 0f));
         tx.Sent.Clear();
         SendModWireMsg(host, carrierSid, new ItemRequestMsg { Action = ItemAction.Drop, InstanceId = (int)dropped,
             PrefabIndex = prefab, RequestId = 43u, Pos = destPos, Rot = Quaternion.identity });
         CheckHeldFirst(dropped, MsgType.ItemRequest, "the leader gets the evicted held crate before its drop after walking >32m");
+
+        // 5. Even without eviction history (e.g. newly joined leader), a stale boat-frame held crate whose boat left
+        //    the simulated set is still sent at the holder's current world position before delivery/drop.
+        var boatJournal = new MissionEntry { MissionIndex = 3, OriginPort = 9, DestinationPort = 0, GoodPrefabIndex = prefab,
+            GoodCount = 1, TotalPrice = 40, Distance = 2f, DueDay = host.Database.GameDay + 2 };
+        host.Database.Crews[carrier.CrewId].SavedMissions.Add(boatJournal);
+        const uint unEvictedBoatHand = 9108u;
+        var boatHeld = Add(unEvictedBoatHand, ItemPlacementKind.PlayerHand, carrierVessel.VesselId, Vector3.zero);
+        boatHeld.HolderPlayerId = carrier.PlayerId;
+        boatHeld.MissionIndex = boatJournal.MissionIndex;
+        Assert(!Evicted(unEvictedBoatHand), "new leader has no eviction record for this held crate");
+        carrierSession.PublicHands = new System.Collections.Generic.List<PublicHandSample>
+        {
+            new PublicHandSample
+            {
+                Producer = carrierSession.NetId,
+                VesselId = carrierVessel.VesselId,
+                VesselGeneration = carrierVessel.Generation + 1u, // stale generation -> boat frame no longer valid
+                State = new ItemStateMsg
+                {
+                    InstanceId = (int)unEvictedBoatHand, PrefabIndex = prefab, HolderNetId = carrierSession.NetId,
+                    Revision = 2, Frame = CoordFrame.Boat, BoatIndex = carrierVessel.BoatIndex,
+                    Pos = new Vector3(1f, 1f, 1f), Rot = Quaternion.identity, Vel = new Vector3(5f, 0f, 0f),
+                    Sold = true, InventorySlot = -1, CargoPort = -1,
+                },
+            },
+        };
+        tx.Sent.Clear();
+        SendModWireMsg(host, carrierSid, new MissionDeliverMsg { InstanceId = (int)unEvictedBoatHand, PrefabIndex = prefab,
+            PortIndex = 0, RequestId = 0x800000A2u, PrepareOnly = true });
+        var boatSent = tx.Sent.Where(p => p.SessionId == leaderSid && p.Channel == PeerExt.InteractiveChannel).ToList();
+        int boatHandIdx = boatSent.FindIndex(p => p.Msg is SpawnObjectMsg s && s.InstanceId == (int)unEvictedBoatHand &&
+            !s.IsBaselineItem && s.HolderNetId == carrierSession.NetId && s.Frame == CoordFrame.World &&
+            s.BoatIndex == 0 && (s.Pos - destPos).sqrMagnitude < 1f && s.Vel == Vector3.zero);
+        int boatOwnIdx = boatSent.FindIndex(p => p.Msg is ItemOwnershipMsg o && o.ItemId == unEvictedBoatHand && o.MissionIndex == boatJournal.MissionIndex);
+        int boatRelIdx = boatSent.FindIndex(p => p.Msg is RelayStampedEnvelopeMsg e && e.InnerMsgType == MsgType.MissionDeliver);
+        Assert(boatHandIdx >= 0 && boatOwnIdx > boatHandIdx && boatRelIdx > boatOwnIdx,
+            "new leader without eviction history receives world-frame hand fallback for obsolete boat sample");
     }
 }
