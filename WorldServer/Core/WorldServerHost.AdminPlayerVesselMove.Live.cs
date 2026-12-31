@@ -226,7 +226,7 @@ namespace SailwindCoop.WorldServer
                         {
                             if(!ReferenceEquals(RosterPlayingPeer(s.PlayerId),s))continue;
                             try{DisconnectJoinPeer(s.SessionId,RejectReason.SessionLocked,"Reconnect to load your authoritative relocated support.");}
-                            finally{OnPeerDisconnected(s.SessionId,"admin-player-move-arrival");}
+                            finally{OnAdminPeerDisconnected(s.SessionId,"admin-player-move-arrival");}
                         }
                     }
                 }
@@ -274,7 +274,7 @@ namespace SailwindCoop.WorldServer
                 {
                     ClearMoveDecision(s);
                     try{DisconnectJoinPeer(s.SessionId,RejectReason.SessionLocked,"Reconnect to load your current authoritative vessel support.");}
-                    finally{OnPeerDisconnected(s.SessionId,"admin-player-move-stale-projection");}
+                    finally{OnAdminPeerDisconnected(s.SessionId,"admin-player-move-stale-projection");}
                 }
                 return;
             }

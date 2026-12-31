@@ -145,6 +145,24 @@ namespace SailwindCoop.Sync
             _nextScan = _nextRefresh = 0f;
         }
 
+        internal static void OnVesselSold(ushort boat)
+        {
+            if (!SyncEnabled) return;
+            try
+            {
+                bool Match(string key) => SailCustomizationCompat.IsVesselSailKey(key, boat);
+                foreach (string key in _synced.Keys.Where(Match).ToArray()) _synced.Remove(key);
+                foreach (string key in _repairs.Keys.Where(Match).ToArray()) _repairs.Remove(key);
+                foreach (string key in _lastScan.Keys.Where(Match).ToArray()) _lastScan.Remove(key);
+                _known.RemoveWhere(sail => sail == null || Match(Key(sail)));
+                _sails = _sails.Where(sail => sail != null && !Match(Key(sail))).ToArray();
+                if (_pendingBaseline?.Entries != null)
+                    _pendingBaseline.Entries = _pendingBaseline.Entries.Where(e => e != null && !Match(e.Key)).ToArray();
+                if (Model != null && _pending.GetValue(Model) is Dictionary<string, float[]> pending)
+                    foreach (string key in pending.Keys.Where(Match).ToArray()) pending.Remove(key);
+            }
+            catch (Exception e) { PatchGuard.Fail(Report, e); }
+        }
         public static void Reset()
         {
             _synced.Clear();
@@ -340,12 +358,6 @@ namespace SailwindCoop.Sync
                 }
                 else if (packet.ReplaceAll)
                 {
-                    if ((packet.Entries == null || packet.Entries.Length == 0) &&
-                        CoopBehaviour.Instance?.IsInOwnHostedBubbleWorld == true)
-                    {
-                        _baselined = true;
-                        return;
-                    }
                     // Replace the guest's saved damage with the incoming baseline.
                     _applying = true;
                     try { _deserialize.Invoke(Model, new object[] { "" }); }

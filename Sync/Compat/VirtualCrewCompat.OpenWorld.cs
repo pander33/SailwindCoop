@@ -46,7 +46,7 @@ namespace SailwindCoop.Sync
             InstallServerTradeBookFence(harmony);
             VcSafe(()=>InstallBetterTradeBookPayroll(harmony));
             _vcHandle=CoopModApi.RegisterMod(new ModRegistrationSpec{ModGuid=Wire.GuidName,DisplayName="Virtual Crew: server roster",ModVersion=Wire.Version,
-                SchemaVersion=Wire.Schema,Requirement=ModRequirementPolicy.ClientOptional,Flags=Wire.Flag});
+                SchemaVersion=Wire.Schema,Requirement=ModRequirementPolicy.ClientOptional,Flags=Wire.Flag|Wire.GuestSaleFlag});
             _vcHandle.Net.RegisterReliableHandler(Wire.Egress,(ctx,r)=>{if(ctx.Reliable&&ctx.SenderNetId==1)VcReceive(r.ReadRemainingBytes());});
             _vcHandle.SessionEnded+=_=>VcEnd();
         }

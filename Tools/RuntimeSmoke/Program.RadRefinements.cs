@@ -7,8 +7,131 @@ using Mono.Cecil;
 
 internal static partial class Program
 {
+    private sealed class RadHookFixture
+    {
+        internal int Count;
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        public void Cut() => Count++;
+    }
+
+    private static bool RadOtherGuard() => true;
+    private static bool RadCutGuard() => false;
+
     internal static void RunRadRefinementsTests()
     {
+        Test("native hatchet rejects a stale registration even while the native instanceId remains assigned", () =>
+            WithVanillaSaveTypes((plugin, save) =>
+            {
+                var unregister = PatchProcessor.GetOriginalInstructions(save.Assembly.GetType("SaveablePrefab", true).GetMethod("Unregister", AnyMember));
+                Assert(unregister.Any(i => i.operand is MethodInfo m && m.Name == "RemovePrefab") &&
+                    unregister.Any(i => i.operand is MethodInfo m && m.Name == "Remove") &&
+                    !unregister.Any(i => i.opcode == System.Reflection.Emit.OpCodes.Stfld &&
+                        i.operand is FieldInfo f && (f.Name == "instanceId" || f.Name == "registered")),
+                    "native Unregister must remove both memberships without resetting identity fields");
+                using var dll = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+                var method = dll.MainModule.GetType("SailwindCoop.Sync.ItemSync").Methods.Single(m => m.Name == "ChopProductId");
+                bool Reads(string name) => method.Body.Instructions.Any(i => i.Operand is MemberReference r && r.Name == name);
+                Assert(Reads("GetCurrentPrefabs") && Reads("existingInstanceIds") && Reads("HasLiveRegistration"),
+                    "the chop witness accepts stale id/registration fields instead of live native save memberships");
+            }));
+        Test("native hatchet does not confuse a stale or partially registered product with current wood", () =>
+        {
+            var a = new string(new[] { 'a' });
+            var other = new string(new[] { 'a' });
+            var b = new string(new[] { 'b' });
+            var ids = new List<int> { 1, 2 };
+            var saves = new List<string> { a, b };
+            int Id(string row) => row == a ? 1 : 2;
+            int Witness(string row) => SailwindCoop.Sync.NativeChopRegistration.HasLiveRegistration(row, Id(row), saves, ids) ? Id(row) : 0;
+            var chop = new SailwindCoop.Sync.NativeChopBatch<string>();
+            chop.Track(a); chop.Track(b);
+            Assert(chop.AllAddressable(Witness), "the successful path needs two distinct live native rows and ids");
+            saves[0] = other; // unrelated wrapper may retain the same value/id
+            Assert(!chop.AllAddressable(Witness), "an equal but different reference cannot attest the original product");
+            saves[0] = a; ids.Remove(1);
+            Assert(!chop.AllAddressable(Witness), "a prefab without a reserved native id is incomplete");
+            ids.Add(1); saves.RemoveAt(0);
+            int queued = 0;
+            var discarded = new List<string>();
+            Assert(!chop.TryQueueLocalRemoval(Witness, () => queued++) &&
+                !chop.CanPublish(chop.LocalRemovalQueued, discarded.Add) && queued == 0 &&
+                discarded.Count == 2 && ReferenceEquals(discarded[0], a) && ReferenceEquals(discarded[1], b),
+                "a later removal must prevent destruction even though the provisional id still exists");
+        });
+        Test("native hatchet local leader uses original-body confirmation before publishing source removal", () =>
+        {
+            using var dll = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var capture = dll.MainModule.GetType("SailwindCoop.Sync.ItemOperationCapture");
+            var sync = dll.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+            var scope = capture.NestedTypes.Single(t => t.Name == "Scope");
+            bool Calls(MethodDefinition m, string name) =>
+                m.Body.Instructions.Any(i => i.Operand is MethodReference r && r.Name == name);
+            Assert(Calls(capture.Methods.Single(m => m.Name == "Consume"), "ArmLocalChopRemoval") &&
+                Calls(sync.Methods.Single(m => m.Name == "BeginNativeChopRemoval"), "QueueLocalChopRemoval") &&
+                Calls(scope.Methods.Single(m => m.Name == "Dispose"), "SettleLocalChopRemoval") &&
+                sync.Methods.Where(m => m.Name == "RefreshItems").Any(m => Calls(m, "IsProvisionalChopProduct")) &&
+                Calls(sync.Methods.Single(m => m.Name == "BroadcastDespawn"), "IsQueuedLocalChopSource") &&
+                Calls(dll.MainModule.GetType("SailwindCoop.Sync.ItemPatches").Methods.Single(m => m.Name == "PostWarehouseDestroy"),
+                    "IsUncommittedLocalChopSource"),
+                "leader must not publish the source as consumed merely because a prefix ran");
+        });
+        Test("RadRefinements knife capability and session preflight depend on the actual installed cut hook", () =>
+        {
+            using var dll = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var rad = dll.MainModule.GetType("SailwindCoop.Sync.RadRefinementsCompat");
+            var registration = dll.MainModule.GetType("SailwindCoop.ModApi.ModApiRuntime").Methods.Single(m => m.Name == "BuildRegistrationRecords");
+            bool Calls(MethodDefinition m, string name) =>
+                m.Body.Instructions.Any(i => i.Operand is MethodReference r && r.Name == name);
+            Assert(Calls(registration, "get_KnifeCutReady") &&
+                rad.Methods.Any(m => m.Name == "TryPrepareCoop" && Calls(m, "get_KnifeCutReady")) &&
+                rad.Methods.Any(m => m.Name == "get_KnifeCutReady" && Calls(m, "HasInstalledCutGuard")) &&
+                rad.Methods.Any(m => m.Name == "HasInstalledCutGuard" && Calls(m, "GetPatchInfo")),
+                "failed cut installation still advertises the atomic knife route");
+        });
+        Test("RadRefinements actual Harmony cut hook readiness is independent of another installed hook", () =>
+            WithVanillaSaveTypes((plugin, save) =>
+            {
+                var rad = plugin.GetType("SailwindCoop.Sync.RadRefinementsCompat",true);
+                var proof = rad.GetMethod("HasInstalledCutGuard", AnyMember);
+                var target = typeof(RadHookFixture).GetMethod(nameof(RadHookFixture.Cut));
+                var unrelated = typeof(Program).GetMethod(nameof(RadOtherGuard), AnyMember);
+                var expected = typeof(Program).GetMethod(nameof(RadCutGuard), AnyMember);
+                var harmony = new Harmony("sailwindcoop.smoke.rad.cut");
+                bool Ready() => (bool)proof.Invoke(null,new object[]{target, expected});
+                try
+                {
+                    Assert(!Ready(), "detection does not establish readiness");
+                    harmony.Patch(target, prefix:new HarmonyMethod(unrelated));
+                    Assert(!Ready(), "another installed prefix does not establish readiness");
+                    harmony.Patch(target, prefix:new HarmonyMethod(expected));
+                    Assert(Ready(), "the exact installed prefix establishes readiness");
+                    var fixture = new RadHookFixture();
+                    fixture.Cut();
+                    Assert(fixture.Count == 0, "the verified prefix actually intercepts the call");
+                    harmony.Unpatch(target, expected);
+                    Assert(!Ready(), "removal must revoke readiness while unrelated hooks remain");
+                }
+                finally { harmony.UnpatchSelf(); }
+            }));
+        Test("native hatchet local leader cancellation retains the source and discards only its provisional products", () =>
+        {
+            var removed = new List<string>();
+            var batch = new SailwindCoop.Sync.NativeChopBatch<string>();
+            batch.Track("wood1"); batch.Track("wood2");
+            int queues = 0;
+            Assert(!batch.LocalRemovalQueued && !batch.CanPublish(batch.LocalRemovalQueued, removed.Add) &&
+                removed.SequenceEqual(new[]{"wood1","wood2"}) && queues == 0, "a veto cannot publish a cut");
+            removed.Clear();
+            batch = new SailwindCoop.Sync.NativeChopBatch<string>();
+            batch.Track("wood1"); batch.Track("wood2");
+            Assert(!batch.TryQueueLocalRemoval(w => w == "wood1" ? 1 : 0, () => queues++) &&
+                !batch.CanPublish(batch.LocalRemovalQueued, removed.Add) && queues == 0, "a product invalidated by a later prefix prevents destruction");
+            removed.Clear();
+            Assert(batch.TryQueueLocalRemoval(w => w == "wood1" ? 1 : 2, () => queues++) &&
+                batch.TryQueueLocalRemoval(w => 0, () => queues++) && queues == 1 &&
+                batch.CanPublish(batch.LocalRemovalQueued, removed.Add) && removed.Count == 0,
+                "only actual original-body queueing commits the exact batch, including after a later native exception");
+        });
         Test("installed native hatchet receiver retirement is gated on entry to the original DestroyItem body", () =>
             WithVanillaSaveTypes((plugin, save) =>
             {
@@ -16,10 +139,13 @@ internal static partial class Program
                 var input = PatchProcessor.GetOriginalInstructions(native);
                 var patch = plugin.GetType("SailwindCoop.Sync.ItemOperationPatches", true)
                     .GetMethod("CaptureNativeChopRemoval", AnyMember);
-                var output = ((IEnumerable<CodeInstruction>)patch.Invoke(null, new object[] { input })).ToList();
+                var generator = new System.Reflection.Emit.DynamicMethod("chopWitness", typeof(void), Type.EmptyTypes).GetILGenerator();
+                var output = ((IEnumerable<CodeInstruction>)patch.Invoke(null, new object[] { input, generator })).ToList();
                 bool Call(CodeInstruction i, string name) => i.operand is MethodInfo m && m.Name == name;
-                Assert(output.Count == input.Count + 2 && Call(output[1], "BeginNativeChopRemoval") &&
-                    output.FindIndex(i => Call(i, "Unregister")) > 1 &&
+                Assert(output.Count == input.Count + 4 && Call(output[1], "BeginNativeChopRemoval") &&
+                    output[2].opcode == System.Reflection.Emit.OpCodes.Brtrue && output[3].opcode == System.Reflection.Emit.OpCodes.Ret &&
+                    output[4].labels.Contains((System.Reflection.Emit.Label)output[2].operand) &&
+                    output.FindIndex(i => Call(i, "Unregister")) > 3 &&
                     output.FindIndex(i => Call(i, "FinishNativeChopRemoval")) > output.FindIndex(i => Call(i, "Unregister")),
                     "source was mutated before irreversible removal, or normal native cleanup was lost");
                 var patchType = patch.DeclaringType;

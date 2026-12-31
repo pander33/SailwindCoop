@@ -120,6 +120,14 @@ namespace SailwindCoop.WorldServer
         }
 
         public void OnPeerDisconnected(uint sessionId, string reason)
+            => DisconnectSession(sessionId, reason, recordDeparture: true);
+
+        // Only the optional player-facing history is muted. Transport cleanup, reasons
+        // in server diagnostics and authoritative gameplay state remain unchanged.
+        private void OnAdminPeerDisconnected(uint sessionId, string reason)
+            => DisconnectSession(sessionId, reason, recordDeparture: false);
+
+        private void DisconnectSession(uint sessionId, string reason, bool recordDeparture)
         {
             _embeddedGuestAdmission?.RetireServerSession(sessionId, carrierRetainsSeat: _transport is LiteNetLibWorldTransport);
             if (!_sessionsById.TryGetValue(sessionId, out WorldClientSession session))
@@ -242,7 +250,7 @@ namespace SailwindCoop.WorldServer
                 EmitLog("Player \"" + SanitizeForLog(oldName) + "\" left the world (NetId=" + oldNetId +
                     ", reason=" + SanitizeForLog(string.IsNullOrWhiteSpace(reason) ? "disconnect" : reason, 48) +
                     ", Online=" + PlayingCount + "/" + Config.EmbeddedCapacity + ")");
-                if (wasPlaying) History?.Append("left", Guid.Empty, 0, session.PlayerId, oldName, SanitizeForLog(reason));
+                if (wasPlaying && recordDeparture) History?.Append("left", Guid.Empty, 0, session.PlayerId, oldName, SanitizeForLog(reason));
             }
         }
 

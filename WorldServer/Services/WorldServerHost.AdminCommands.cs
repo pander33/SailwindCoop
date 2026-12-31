@@ -677,7 +677,7 @@ namespace SailwindCoop.WorldServer
                     if (uint.TryParse(targetArg, out uint kickNetId) && _sessionsByNetId.TryGetValue(kickNetId, out WorldClientSession kSess))
                     {
                         _transport.DisconnectPeer(kSess.SessionId, RejectReason.SessionLocked, "Kicked by operator.");
-                        OnPeerDisconnected(kSess.SessionId, "admin-kick");
+                        OnAdminPeerDisconnected(kSess.SessionId, "admin-kick");
                         return "Kicked NetId " + kickNetId;
                     }
                     if (IdentityStore.TryNormalizePersistentIdentifier(targetArg, out string normKickId) &&
@@ -695,7 +695,7 @@ namespace SailwindCoop.WorldServer
                             for (int i = 0; i < pidSessions.Count; i++)
                             {
                                 _transport.DisconnectPeer(pidSessions[i].SessionId, RejectReason.SessionLocked, "Kicked by operator.");
-                                OnPeerDisconnected(pidSessions[i].SessionId, "admin-kick");
+                                OnAdminPeerDisconnected(pidSessions[i].SessionId, "admin-kick");
                             }
                             return "Kicked PlayerId " + kickPid.ToString("N");
                         }
@@ -716,7 +716,7 @@ namespace SailwindCoop.WorldServer
                         string targetName = SanitizeForLog(target.EffectivePlayerName);
                         uint targetNetId = target.NetId;
                         _transport.DisconnectPeer(target.SessionId, RejectReason.SessionLocked, "Kicked by operator.");
-                        OnPeerDisconnected(target.SessionId, "admin-kick");
+                        OnAdminPeerDisconnected(target.SessionId, "admin-kick");
                         return targetNetId != 0u
                             ? ("Kicked NetId " + targetNetId + " (\"" + targetName + "\")")
                             : ("Kicked \"" + targetName + "\"");
@@ -737,6 +737,7 @@ namespace SailwindCoop.WorldServer
                          !IdentityStore.TryDerivePlayerIdFromHexKey(resolvedId, out targetPid)) ||
                         targetPid == Guid.Empty)
                         return "Could not resolve target PlayerId.";
+                    using var historyScope = History?.BeginAdminScope(Database);
                     // Pre-validate before disconnecting any online session or stripping crew invites.
                     var toKick = new List<uint>();
                     foreach (var sess in _sessionsById.Values)
@@ -766,7 +767,7 @@ namespace SailwindCoop.WorldServer
                         else
                             _transport.DisconnectPeer(kickSid, RejectReason.SessionLocked,
                                 "Character reset by admin; reconnect to choose a new starting location.");
-                        OnPeerDisconnected(kickSid, "admin-reset-player");
+                        OnAdminPeerDisconnected(kickSid, "admin-reset-player");
                     }
                     if (deferredDisconnects.Count > 0)
                     {
@@ -973,7 +974,7 @@ namespace SailwindCoop.WorldServer
                     for (int i = 0; i < toKick.Count; i++)
                     {
                         _transport.DisconnectPeer(toKick[i], RejectReason.SessionLocked, "Banned by operator.");
-                        OnPeerDisconnected(toKick[i], "admin-ban");
+                        OnAdminPeerDisconnected(toKick[i], "admin-ban");
                     }
                     return "Banned identifier " + banId + note;
                 }
@@ -1191,6 +1192,9 @@ namespace SailwindCoop.WorldServer
                 return sb.ToString();
             }
 
+            // The console changes the same ownership rows as ordinary player crew actions.
+            // Observe earlier player changes first; never suppress the gameplay route itself.
+            using var historyScope = History?.BeginAdminScope(Database);
             if (sub == "rename-boat" || sub == "rename_boat")
             {
                 if (args.Length < 3)
@@ -1504,7 +1508,7 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < toKick.Count; i++)
             {
                 _transport.DisconnectPeer(toKick[i], RejectReason.SessionLocked, "Player is not on the server allowlist.");
-                OnPeerDisconnected(toKick[i], "admin-whitelist");
+                OnAdminPeerDisconnected(toKick[i], "admin-whitelist");
             }
         }
 

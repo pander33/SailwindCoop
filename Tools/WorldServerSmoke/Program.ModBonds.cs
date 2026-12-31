@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Linq;
 using LiteNetLib.Utils;
 using SailwindCoop.ModApi;
@@ -19,6 +20,8 @@ internal static partial class Program
         Test("ModAPI: the server endpoint follows session transitions", TestModServerPeer);
         Test("Encounters: scoped replacement, repeated crossing and fresh restart", TestTransientEncounters);
         Test("Sail Customization: empty paint removes server key and survives reload", TestSailPaintClearAndReload);
+        Test("RE whales: addressed retirement leaves other slots, weather and wreckage alone", TestWhaleRetireScope);
+        Test("RE whales: deferred snapshots survive readiness and clear correctly", TestWhaleReadiness);
         Test("Sea Life & RE whales: per-bubble caps isolate bubbles", TestSeaLifePerBubbleAndWhaleIsolation);
         Test("Postal board: requester map evicts oldest FIFO instead of clearing all", TestPostalRequesterFifoEviction);
         Test("FurstMate: bounded FIFO survives retries and session replacement", TestPetPurchaseEviction);
@@ -400,6 +403,58 @@ internal static partial class Program
             .Select(b => b.Message).OfType<SailPaintMsg>().Any(m => m.BaselineEnd), "an emptied list still ends the baseline after a restart");
     }
 
+    private static void TestWhaleRetireScope()
+    {
+        var compat = new ServerModCompatCoordinator(new WorldDatabase(), new ServerConfig());
+        var leader = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, BubbleId = 1,
+            NetId = 2, SessionId = 10, ModFeatures = ModFeatures.RandomEncounters };
+        var neighbor = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, BubbleId = 2,
+            NetId = 4, SessionId = 12, ModFeatures = ModFeatures.RandomEncounters };
+        foreach (byte slot in new byte[] { 0, 1 })
+            Assert(compat.HandleModMessage(new EncounterStateMsg { Kind = EncounterSyncKind.WhaleSpawn, Index = slot }, leader, null, null), "active whale");
+        Assert(compat.HandleModMessage(new EncounterStateMsg { Kind = EncounterSyncKind.WhaleSpawn, Index = 0 }, neighbor, null, null), "other bubble");
+        Assert(compat.HandleModMessage(new EncounterStateMsg { Kind = EncounterSyncKind.DenseFog, Flag = true }, leader, null, null), "fog");
+        Assert(compat.HandleModMessage(new EncounterStateMsg { Kind = EncounterSyncKind.FishingBonanza, Flag = true, FloatArg = 30 }, leader, null, null), "fishing");
+        Assert(compat.HandleModMessage(new EncounterStateMsg { Kind = EncounterSyncKind.IntenseStorm, Index = 2 }, leader, null, null), "storm");
+        Assert(compat.HandleModMessage(new EncounterStateMsg { Kind = EncounterSyncKind.WreckageSpawn, X = 100 }, leader, null, null), "wreckage");
+        // Existing message shape also decodes this optional enum in older clients.
+        var retired = new EncounterStateMsg { Kind = (EncounterSyncKind)6, Index = 0 };
+        var wire = new NetDataWriter();
+        retired.Serialize(wire);
+        var decoded = new EncounterStateMsg();
+        var reader = new NetDataReader(wire.CopyData());
+        decoded.Deserialize(reader);
+        Assert(reader.AvailableBytes == 0 && decoded.Kind == retired.Kind && decoded.Index == retired.Index, "unchanged encounter packet layout");
+        Assert(compat.HandleModMessage(decoded, leader, null, null), "one whale goes out of range");
+        Assert(compat.HandleModMessage(retired, leader, null, null), "repeat retirement is harmless");
+        EncounterStateMsg[] Baseline(uint bubble) => compat.BuildBubbleScopedMessages(ModFeatures.RandomEncounters, bubble)
+            .Select(b => b.Message).OfType<EncounterStateMsg>().ToArray();
+        var result = Baseline(1);
+        Assert(result.Where(m => m.Kind == EncounterSyncKind.WhaleSpawn).Select(m => m.Index).SequenceEqual(new byte[] { 1 }), "only remaining whale is replayed");
+        Assert(result.Any(m => m.Kind == EncounterSyncKind.DenseFog) && result.Any(m => m.Kind == EncounterSyncKind.FishingBonanza) &&
+            result.Any(m => m.Kind == EncounterSyncKind.IntenseStorm) && result.Any(m => m.Kind == EncounterSyncKind.WreckageSpawn), "independent visuals retained");
+        Assert(Baseline(2).Any(m => m.Kind == EncounterSyncKind.WhaleSpawn && m.Index == 0), "other bubble unaffected");
+    }
+
+    private static void TestWhaleReadiness()
+    {
+        // Reflection keeps this regression test runnable against the pre-fix assembly.
+        var type = typeof(EncounterStateMsg).Assembly.GetType("SailwindCoop.Net.EncounterWhaleInbox");
+        Assert(type != null, "received slots need a deferred inbox");
+        var inbox = Activator.CreateInstance(type, true);
+        const System.Reflection.BindingFlags f = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        object Call(string method, params object[] args) => type.GetMethod(method, f).Invoke(inbox, args);
+        bool ready = false;
+        var placed = new List<byte>();
+        float lastX = -1;
+        Func<EncounterStateMsg, bool> apply = m => { if (!ready) return false; placed.Add(m.Index); lastX = m.X; return true; };
+        void Spawn(byte slot, float x = 0) => Call("Receive", new EncounterStateMsg { Kind = EncounterSyncKind.WhaleSpawn, Index = slot, X = x }, apply);
+        Spawn(0); Spawn(0, 1); Spawn(1); Call("Retire", (byte)1); Spawn(255);
+        ready = true; Call("Retry", apply); Call("Retry", apply);
+        Assert(placed.SequenceEqual(new byte[] { 0 }) && lastX == 1, "latest surviving slot applied once, entrance edge not delayed");
+        ready = false; Spawn(2); Call("Clear"); ready = true; Call("Retry", apply);
+        Assert(placed.Count == 1, "bubble cut discards deferred prior slots");
+    }
     private static void TestSeaLifePerBubbleAndWhaleIsolation()
     {
         var db = new WorldDatabase();

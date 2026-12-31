@@ -553,6 +553,7 @@ namespace SailwindCoop.WorldServer
             AdminItemRestore = 71,
             AdminItemTrashEmpty = 72,
             AdminMissionChange = 73,
+            AdminRescueBundle = 74,
         }
 
         private void AdvanceOp(ulong opId)

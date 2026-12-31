@@ -17,9 +17,110 @@ namespace SailwindCoop.WorldServer
             internal HashSet<Guid> EligiblePlayers;
             internal long Until;
             internal bool Sale;
+            internal GuestSale Guest;
         }
 
         private readonly List<TradeItem> _tradeItems = new List<TradeItem>();
+
+        // A negotiated guest sale is forwarded in the legacy format even to a
+        // new simulator. Preserve the exact canonical rows here until that
+        // simulator's ordinary sale despawn establishes the wallet evidence.
+        // This is transient routing context, not a transaction/history.
+        private sealed class GuestSale
+        {
+            internal ItemRecord Row;
+            internal uint Lifecycle, Bubble, Epoch, Leader;
+            internal Guid Batch;
+            internal WorldClientSession Seller;
+        }
+        private readonly Dictionary<uint, GuestSale> _guestSales = new Dictionary<uint, GuestSale>();
+
+        private void SweepGuestSales()
+        {
+            if (_guestSales.Count == 0) return;
+            List<uint> stale = null;
+            foreach (var pair in _guestSales)
+            {
+                var sale = pair.Value;
+                // An unanswered order must not reserve a live crate across the
+                // seller's disconnect/rejoin. Completed despawns have already
+                // moved into _tradeItems and keep their separate recovery rules.
+                if (!IsCurrentTradeSession(sale.Seller) ||
+                    !Database.Items.TryGetValue(pair.Key, out var item) || !ReferenceEquals(item, sale.Row) ||
+                    item.LifecycleRevision != sale.Lifecycle ||
+                    !Clusterer.CurrentBubbles.TryGetValue(sale.Bubble, out var bubble) ||
+                    bubble.BubbleEpoch != sale.Epoch || bubble.LeaderNetId != sale.Leader)
+                    (stale ?? (stale = new List<uint>())).Add(pair.Key);
+            }
+            if (stale != null) foreach (uint id in stale) _guestSales.Remove(id);
+        }
+
+        private void RejectGuestSale(WorldClientSession source, TradePurchaseMsg batch) =>
+            _transport.SendToPeer(source.SessionId, PeerExt.ChannelFor(MsgType.TradeSaleReceipt), LiteNetLib.DeliveryMethod.ReliableOrdered,
+                new TradeSaleReceiptMsg { World = batch.World, Sale = batch.Trade, CargoStatus = CargoTradeReceipt.Rejected });
+
+        private bool TryArmGuestSale(WorldClientSession source, ActiveBubble bubble, TradePurchaseMsg batch)
+        {
+            if (!batch.WalletBackedSale || batch.Trade == Guid.Empty || batch.Sales.Length == 0 ||
+                batch.Sales.Length > WalletDeltaMsg.MaxTradeItems || source.NetId == bubble.LeaderNetId ||
+                !Array.Exists(source.EffectiveModApis ?? Array.Empty<NegotiatedModApiEntry>(), m =>
+                    m != null && m.ModId == VirtualCrewPayrollWire.Mod &&
+                    (m.NegotiatedFlags & VirtualCrewPayrollWire.GuestSaleFlag) != 0)) return false;
+            SweepGuestSales();
+            var staged = new Dictionary<uint, GuestSale>();
+            foreach (var line in batch.Sales)
+            {
+                if (line.Author != Guid.Empty || line.Instance <= 0 || !Database.Items.TryGetValue((uint)line.Instance, out var row) ||
+                    row.PrefabIndex != line.Prefab || row.Placement == ItemPlacementKind.Tombstone ||
+                    _guestSales.ContainsKey(row.ItemId) || staged.ContainsKey(row.ItemId) ||
+                    !IsItemInBubbleScope(row, bubble)) return false;
+                staged.Add(row.ItemId, new GuestSale { Row = row, Lifecycle = row.LifecycleRevision,
+                    Bubble = bubble.BubbleId, Epoch = bubble.BubbleEpoch, Leader = bubble.LeaderNetId,
+                    Batch = batch.Trade, Seller = source });
+            }
+            int retained = 0;
+            foreach (var t in _tradeItems) if (KeepGuestEvidence(t)) retained++;
+            if (_guestSales.Count + retained + staged.Count > 2048) return false;
+            foreach (var pair in staged) _guestSales.Add(pair.Key, pair.Value);
+            return true;
+        }
+
+        private GuestSale TakeGuestSale(ItemRecord row, ActiveBubble bubble)
+        {
+            if (!_guestSales.TryGetValue(row.ItemId, out var sale)) return null;
+            _guestSales.Remove(row.ItemId);
+            return ReferenceEquals(sale.Row, row) && row.LifecycleRevision == sale.Lifecycle &&
+                bubble.BubbleId == sale.Bubble && bubble.BubbleEpoch == sale.Epoch && bubble.LeaderNetId == sale.Leader
+                ? sale : null;
+        }
+
+        // Ordinary evidence remains valid for 30 seconds. Only the exact sale
+        // already recorded for this live seller and order survives that window.
+        // No persistence or new client eligibility is derived from this context.
+        private bool KeepGuestEvidence(TradeItem t) =>
+            t.Guest != null && IsCurrentTradeSession(t.Guest.Seller) &&
+            Database.Items.TryGetValue(t.Row.ItemId, out var row) && ReferenceEquals(row,t.Row) &&
+            row.BeforeSale != null && row.Placement == ItemPlacementKind.Tombstone &&
+            row.LifecycleRevision == t.Observed.LifecycleRevision;
+
+        private bool SaleEvidenceValid(TradeItem t, WorldClientSession session, WalletDeltaMsg payment, long now) =>
+            t.Until >= now || (KeepGuestEvidence(t) && ReferenceEquals(t.Guest.Seller,session) &&
+                t.Guest.Batch == payment.TradeId);
+
+        internal void RetireGuestSaleEvidence(WorldClientSession session, Guid trade)
+        {
+            _tradeItems.RemoveAll(t=>t.Guest!=null && ReferenceEquals(t.Guest.Seller,session) && t.Guest.Batch==trade);
+        }
+
+        private void RetireGuestSale(ActiveBubble bubble, Guid batch)
+        {
+            List<uint> done = null;
+            foreach (var pair in _guestSales)
+                if (pair.Value.Batch == batch && pair.Value.Bubble == bubble.BubbleId &&
+                    pair.Value.Epoch == bubble.BubbleEpoch && pair.Value.Leader == bubble.LeaderNetId)
+                    (done ?? (done = new List<uint>())).Add(pair.Key);
+            if (done != null) foreach (uint id in done) _guestSales.Remove(id);
+        }
         // A rejection has no WAL mutation. Keep recent terminal outcomes across
         // reconnects so another sequence number cannot retry a rejected payment.
         private readonly Queue<KeyValuePair<Guid, Guid>> _rejectedTrades = new Queue<KeyValuePair<Guid, Guid>>();
@@ -87,11 +188,23 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private void ObserveTradeItem(ActiveBubble bubble, uint id, bool sale, long wallNowMs)
+        private void ObserveTradeItem(ActiveBubble bubble, uint id, bool sale, long wallNowMs, GuestSale guest = null)
         {
             SweepExpiredUnpaidPurchases(wallNowMs);
-            _tradeItems.RemoveAll(t => t.Until < wallNowMs || (t.Row.ItemId == id && t.Sale == sale));
-            if (_tradeItems.Count >= 2048) _tradeItems.RemoveAt(0);
+            _tradeItems.RemoveAll(t => (t.Until < wallNowMs && !KeepGuestEvidence(t)) || (t.Row.ItemId == id && t.Sale == sale));
+            // Keep the ordinary evidence budget independent of the bounded
+            // pending guest sale context (at most another 2048 rows).
+            if (_tradeItems.Count >= 2048)
+            {
+                int ordinary = 0, oldest = -1;
+                for (int i = 0; i < _tradeItems.Count; i++)
+                    if (!KeepGuestEvidence(_tradeItems[i]))
+                    {
+                        if (oldest < 0) oldest = i;
+                        ordinary++;
+                    }
+                if (ordinary >= 2048 && oldest >= 0) _tradeItems.RemoveAt(oldest);
+            }
             var eligible = new HashSet<Guid>();
             if (bubble != null)
             {
@@ -104,7 +217,7 @@ namespace SailwindCoop.WorldServer
             {
                 Row = Database.Items[id], Observed = Database.Items[id].Clone(),
                 Bubble = bubble != null ? bubble.BubbleId : 0u, EligiblePlayers = eligible,
-                Sale = sale, Until = wallNowMs + 30000
+                Sale = sale, Until = wallNowMs + 30000, Guest = guest
             });
         }
 
@@ -150,7 +263,7 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < rows.Length; i++)
             {
                 uint id = payment.TradeItems[i];
-                var evidence = _tradeItems.Find(t => t.Row.ItemId == id && t.Sale == payment.Sale && t.Until >= now);
+                var evidence = _tradeItems.Find(t => t.Row.ItemId == id && t.Sale == payment.Sale && SaleEvidenceValid(t, session, payment, now));
                 if (evidence == null) return false;
                 if (_tradeItems.Exists(t => t.Row.ItemId == id && t.Busy)) return false;
                 selected[i] = evidence;
@@ -192,6 +305,10 @@ namespace SailwindCoop.WorldServer
         {
             long utc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             SweepExpiredUnpaidPurchases(utc);
+            SweepGuestSales();
+            // The original marker lives only as long as its exact seller session
+            // and tombstone. Other existing evidence keeps its old expiry rules.
+            _tradeItems.RemoveAll(t=>t.Guest!=null && !KeepGuestEvidence(t) && t.Until < utc);
             List<WorldClientSession> waiting = null;
             foreach (var session in _sessionsById.Values)
                 if (session.Stage == PeerJoinStage.Playing && session.PendingWalletDeltas.Count != 0)

@@ -1011,6 +1011,10 @@ namespace SailwindCoop.Sync
                                 spd.position = dm.LocalPos;
                                 Quaternion safeLocalRot = SailwindCoop.WorldServer.WorldPortCatalog.NormalizeOrIdentity(dm.LocalRot);
                                 spd.rotation = body != null ? body.rotation * safeLocalRot : safeLocalRot;
+                                if (_restoringItems.TryGetValue(cachedId, out var savedSold) &&
+                                    savedSold.Revision == Math.Max(1u, dm.ItemRevision) && savedSold.PrefabIndex == dm.PrefabIndex &&
+                                    savedSold.Frame == CoordFrame.Boat && savedSold.BoatIndex == boatIndex)
+                                    spd.isSold = savedSold.Sold;
                                 spd.isNailed = dm.Nailed;
                                 spd.itemHealth = dm.Health;
                                 spd.itemAmount = dm.Amount;
@@ -1048,6 +1052,9 @@ namespace SailwindCoop.Sync
                         ColdDeckProjectionSuperseded(dm, id, rev, handoverRestore)) continue;
 
                     ConvertBodyLocalToHullLocal(boat, boatIndex, dm.LocalPos, dm.LocalRot, out Vector3 hullPos, out Quaternion hullRot);
+                    bool hasSoldSnapshot = _restoringItems.TryGetValue(id, out var soldSnapshot) &&
+                        soldSnapshot.Revision == rev && soldSnapshot.PrefabIndex == dm.PrefabIndex &&
+                        soldSnapshot.Frame == CoordFrame.Boat && soldSnapshot.BoatIndex == boatIndex;
 
                     _byInstanceId.TryGetValue(id, out ItemEntry live);
                     bool hasLive = live?.Item != null;
@@ -1074,7 +1081,7 @@ namespace SailwindCoop.Sync
                                  (IsHanging(live.Item) && HasVerifiedNativeLampHook(live.Item, ReadVanillaLampSocketClaim(live.Item))));
                             if (alreadyInPlace)
                             {
-                                ApplyScalarState(live.Item, dm.Amount, dm.Health, sold: true, dm.Nailed);
+                                ApplyScalarState(live.Item, dm.Amount, dm.Health, sold: hasSoldSnapshot ? soldSnapshot.Sold : live.Item.sold, dm.Nailed);
                             }
                             else
                             {
@@ -1087,7 +1094,7 @@ namespace SailwindCoop.Sync
                                     Vector3.zero,
                                     dm.Amount,
                                     dm.Health,
-                                    sold: true,
+                                    sold: hasSoldSnapshot ? soldSnapshot.Sold : live.Item.sold,
                                     dm.Nailed,
                                     held: wasParked);
                             }
@@ -1106,7 +1113,7 @@ namespace SailwindCoop.Sync
                             hullRot,
                             dm.Amount,
                             dm.Health,
-                            sold: true,
+                            sold: !hasSoldSnapshot || soldSnapshot.Sold,
                             dm.Nailed);
                         if (spawned != null)
                         {
@@ -1122,7 +1129,8 @@ namespace SailwindCoop.Sync
                             {
                                 ItemId = dm.ItemId, PrefabIndex = dm.PrefabIndex, ItemRevision = rev,
                                 Placement = ItemPlacementKind.VesselDeck, LocalPos = dm.LocalPos, LocalRot = dm.LocalRot,
-                                Health = dm.Health, Amount = dm.Amount, Nailed = dm.Nailed
+                                Health = dm.Health, Amount = dm.Amount, Nailed = dm.Nailed,
+                                IsSold = !hasSoldSnapshot || soldSnapshot.Sold
                             }, CoordFrame.Boat, boatIndex, 0, ItemAncestorIssue.None);
                         }
                     }
@@ -1484,7 +1492,7 @@ namespace SailwindCoop.Sync
                                     continue;
                                 }
                                 _pendingDedicatedBootstrapSpawns.Remove(id);
-                                ApplyScalarState(live.Item, rec.Amount, rec.Health, sold: true, rec.Nailed);
+                                ApplyScalarState(live.Item, rec.Amount, rec.Health, sold: rec.IsSold, rec.Nailed);
                                 ObserveConfirmedRodWear(live, rec.ItemRevision, rec.Health);
                                 ApplyMissionIndex(live.Item, id, rec.MissionIndex);
                                 if (spatialReady && attachmentReady)
@@ -1498,7 +1506,7 @@ namespace SailwindCoop.Sync
                                         Vector3.zero,
                                         rec.Amount,
                                         rec.Health,
-                                        sold: true,
+                                        sold: rec.IsSold,
                                         rec.Nailed,
                                         held: (rec.ParentItemId != 0u && rec.Placement == SailwindCoop.WorldServer.ItemPlacementKind.Container) || wasParked);
                                     if (houseSo != null && metaParentObj > 0 && !ItemComponents.InStove(live.Item))
@@ -1530,7 +1538,7 @@ namespace SailwindCoop.Sync
                                 wireRot,
                                 rec.Amount,
                                 rec.Health,
-                                sold: true,
+                                sold: rec.IsSold,
                                 rec.Nailed);
                             if (spawned == null)
                             {
@@ -1563,7 +1571,7 @@ namespace SailwindCoop.Sync
                                     bound.Revision = Math.Max(bound.Revision, Math.Max(1u, rec.ItemRevision));
                                     bound.NativeConsumeRevision = rec.NativeConsumeRevision;
                                     bound.Gate.Clear();
-                                    ApplyScalarState(spawned, rec.Amount, rec.Health, sold: true, rec.Nailed);
+                                    ApplyScalarState(spawned, rec.Amount, rec.Health, sold: rec.IsSold, rec.Nailed);
                                     if (ReferenceEquals(bound.Item, spawned)) ObserveConfirmedRodWear(bound, rec.ItemRevision, rec.Health);
                                     ApplyMissionIndex(spawned, id, rec.MissionIndex);
                                     ItemComponents.RestoreSavedValues(spawned, rec);

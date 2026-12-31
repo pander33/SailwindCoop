@@ -52,11 +52,16 @@ namespace SailwindCoop.Runtime
         }
 
         // Null: load as usual. Never throws; every failure is logged and lets the game go on.
-        internal static HostedSlotRestore TryOpen(string configRoot, string slotPath, int nativeSlot, int profile, int backupIndex)
+        internal static HostedSlotRestore TryOpen(string configRoot, string nativeRoot, string observedPath, int nativeSlot, int profile, int backupIndex)
         {
             if (backupIndex != 0 || !HostThisGameFlow.IsNativeSoloSlot(nativeSlot)) return null;
             try
             {
+                // SaveSlots returns forward slashes on Windows. Bind the same canonical primary as a
+                // fresh Host this game, before even a matching digest may close a publishing link.
+                string slotPath = Path.Combine(HostPreviewSoloImport.Source.CanonicalRoot(nativeRoot),
+                    "slot" + nativeSlot.ToString(CultureInfo.InvariantCulture) + ".save");
+                if (!HostPreviewSoloImport.Source.SamePath(slotPath, observedPath)) return null;
                 var link = HostedSlotLink.Read(configRoot, HostThisGameFlow.NumberedSlot(nativeSlot), profile);
                 if (link == null || link.CaptureUnpublished() == null) return null;
                 string digest = Digest(slotPath);
@@ -160,7 +165,8 @@ namespace SailwindCoop.Runtime
             if (HostThisGameTransitionVisible || _loadingDedicatedStagedWorld || GameState.playing) return null;
             var lease = LocalInstanceSlot.ReadActiveOwnerLease();
             int slot = SaveSlots.currentSlot;
-            return lease == null ? null : HostedSlotRestore.TryOpen(CoopPaths.ProfileRoot, SaveSlots.GetSlotSavePath(slot), slot, lease.Slot, backupIndex);
+            return lease == null ? null : HostedSlotRestore.TryOpen(CoopPaths.ProfileRoot,
+                UnityEngine.Application.persistentDataPath, SaveSlots.GetSlotSavePath(slot), slot, lease.Slot, backupIndex);
         }
 
         internal void CloseHostedSlotForNewGame()

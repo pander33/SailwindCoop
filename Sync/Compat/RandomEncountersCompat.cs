@@ -127,6 +127,9 @@ namespace SailwindCoop.Sync
         private static OceanUpdaterCrest _clientCrest;
         private static bool _clientFogMuted;
         private static readonly EncounterWreckageSet<GameObject> _wreckage = new EncounterWreckageSet<GameObject>();
+        private static readonly EncounterWhaleInbox _pendingWhales = new EncounterWhaleInbox();
+        private static readonly HashSet<byte> _publishedWhales = new HashSet<byte>();
+        private static bool _whaleCensusPending = true;
 
         public static void Init()
         {
@@ -253,6 +256,9 @@ namespace SailwindCoop.Sync
 
         private static void ClearWhales()
         {
+            _pendingWhales.Clear();
+            _publishedWhales.Clear();
+            _whaleCensusPending = true;
             try
             {
                 if (!(_fWhaleSpawns?.GetValue(null) is IList pool)) return;
@@ -318,6 +324,9 @@ namespace SailwindCoop.Sync
             }
             if (!Host)
                 StopHostEncountersOnAuthorityLoss();
+            _pendingWhales.Clear();
+            _publishedWhales.Clear();
+            _whaleCensusPending = true;
             // Restore client fog/bonanza/storm overrides on role change while keeping live wreckage in the world.
             RestoreClientOverrides();
             _sendFullEffects = true; // a neutral replacement leader must retire the previous leader's effects
@@ -504,28 +513,55 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (!Active || !Host || _fWhaleSpawns == null) return;
+                if (!Active || !Host || _fWhaleSpawns == null || !SessionGateway.HasRemoteModFeature(ModFeatures.RandomEncounters)) return;
                 var list = _fWhaleSpawns.GetValue(null) as IList;
-                if (list == null || __0 < 0 || __0 >= list.Count) return;
+                if (list == null || __0 < 0 || __0 >= list.Count || __0 >= 255) return;
                 var go = list[__0] as GameObject;
-                if (go == null) return;
-                Vector3 real = CoordSpace.LocalToReal(go.transform.position);
-                SessionGateway.SendMod(new EncounterStateMsg
-                {
-                    Kind = EncounterSyncKind.WhaleSpawn,
-                    Index = (byte)__0,
-                    Flag = false,
-                    FloatArg = go.transform.localScale.x,
-                    X = real.x, Y = real.y, Z = real.z,
-                    Ry = go.transform.eulerAngles.y,
-                }, ModFeatures.RandomEncounters, DeliveryMethod.ReliableOrdered);
+                if (go != null && go.activeSelf) PublishWhale((byte)__0, go);
             }
-            catch (Exception e)
-            {
-                Plugin.Logger.LogWarning("[RandomEncountersCompat] PostSpawnWhale: " + e.Message);
-            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[RandomEncountersCompat] PostSpawnWhale: " + e.Message); }
         }
 
+        private static void PublishWhale(byte slot, GameObject go)
+        {
+            Vector3 real = CoordSpace.LocalToReal(go.transform.position);
+            SessionGateway.SendMod(new EncounterStateMsg
+            {
+                Kind = EncounterSyncKind.WhaleSpawn,
+                Index = slot,
+                FloatArg = go.transform.localScale.x,
+                X = real.x, Y = real.y, Z = real.z,
+                Ry = go.transform.eulerAngles.y,
+            }, ModFeatures.RandomEncounters, DeliveryMethod.ReliableOrdered);
+            _publishedWhales.Add(slot);
+        }
+
+        // The vendor recycles its whale pool through CheckWhaleDistance, not Destroy.
+        // Observe actual active slots rather than asking peers to clear unrelated encounters.
+        private static void ReconcileHostWhales()
+        {
+            if (!SessionGateway.HasRemoteModFeature(ModFeatures.RandomEncounters) ||
+                _pWhalesReady?.GetValue(null, null) as bool? != true ||
+                !(_fWhaleSpawns?.GetValue(null) is IList list)) return;
+            bool full = _whaleCensusPending;
+            for (int i = 0; i < list.Count && i < 255; ++i)
+            {
+                byte slot = (byte)i;
+                var go = list[i] as GameObject;
+                if (go == null) continue;
+                if (go.activeSelf)
+                {
+                    if (full || !_publishedWhales.Contains(slot)) PublishWhale(slot, go);
+                }
+                else if (full || _publishedWhales.Contains(slot))
+                {
+                    _publishedWhales.Remove(slot);
+                    SessionGateway.SendMod(new EncounterStateMsg { Kind = EncounterSyncKind.WhaleRetired, Index = slot },
+                        ModFeatures.RandomEncounters, DeliveryMethod.ReliableOrdered);
+                }
+            }
+            _whaleCensusPending = false;
+        }
         private static void PostTriggerEntrance()
         {
             try
@@ -606,6 +642,7 @@ namespace SailwindCoop.Sync
                         Index = stormPhase,
                     }, ModFeatures.RandomEncounters, DeliveryMethod.ReliableOrdered);
                 }
+                ReconcileHostWhales();
                 _sendFullEffects = false;
             }
             catch (Exception e)
@@ -627,6 +664,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
+                _pendingWhales.Retry(TryApplyClientWhale);
                 if (_clientBonanzaActive && _clientSeagulls != null && GameState.currentBoat != null)
                 {
                     Vector3 target = GameState.currentBoat.position + GameState.currentBoat.up * 40f;
@@ -676,7 +714,11 @@ namespace SailwindCoop.Sync
                         ApplyClientWreckage(msg);
                         break;
                     case EncounterSyncKind.WhaleSpawn:
-                        ApplyClientWhale(msg);
+                        _pendingWhales.Receive(msg, TryApplyClientWhale);
+                        break;
+                    case EncounterSyncKind.WhaleRetired:
+                        _pendingWhales.Retire(msg.Index);
+                        RetireClientWhale(msg.Index);
                         break;
                 }
             }
@@ -929,19 +971,19 @@ namespace SailwindCoop.Sync
             finally { if (!retained) RetireWreckage(go); }
         }
 
-        private static void ApplyClientWhale(EncounterStateMsg msg)
+        private static bool TryApplyClientWhale(EncounterStateMsg msg)
         {
-            if (_pWhalesReady == null || !(bool)_pWhalesReady.GetValue(null, null)) return;
+            if (_pWhalesReady == null || !(bool)_pWhalesReady.GetValue(null, null)) return false;
             if (msg.Flag && msg.Index == 255)
             {
                 _mTriggerEntrance?.Invoke(null, null);
-                return;
+                return true;
             }
             var list = _fWhaleSpawns?.GetValue(null) as IList;
-            if (list == null || msg.Index >= list.Count) return;
+            if (list == null || msg.Index >= list.Count) return false;
             var go = list[msg.Index] as GameObject;
-            if (go == null) return;
-            if (!IsFinite(msg.X) || !IsFinite(msg.Y) || !IsFinite(msg.Z) || !IsFinite(msg.Ry) || !IsFinite(msg.FloatArg)) return;
+            if (go == null) return false;
+            if (!IsFinite(msg.X) || !IsFinite(msg.Y) || !IsFinite(msg.Z) || !IsFinite(msg.Ry) || !IsFinite(msg.FloatArg)) return true;
             bool wasActive = go.activeSelf;
             go.transform.position = CoordSpace.RealToLocal(new Vector3(msg.X, msg.Y, msg.Z));
             go.transform.rotation = Quaternion.Euler(0f, msg.Ry, 0f);
@@ -952,6 +994,19 @@ namespace SailwindCoop.Sync
             {
                 int count = (int)_pActiveWhales.GetValue(null, null);
                 _pActiveWhales.SetValue(null, count + 1, null);
+            }
+            return true;
+        }
+        private static void RetireClientWhale(byte slot)
+        {
+            if (!(_fWhaleSpawns?.GetValue(null) is IList list) || slot >= list.Count) return;
+            var go = list[slot] as GameObject;
+            if (go == null || !go.activeSelf) return;
+            go.SetActive(false);
+            if (_pActiveWhales != null)
+            {
+                int count = (int)_pActiveWhales.GetValue(null, null);
+                _pActiveWhales.SetValue(null, Math.Max(0, count - 1), null);
             }
         }
     }

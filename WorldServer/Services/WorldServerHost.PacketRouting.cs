@@ -596,7 +596,31 @@ namespace SailwindCoop.WorldServer
                             foreach (var line in batch.Sales)
                                 if (IsManagedCarrierItem(line.Instance) || ModCompat?.IsLoanLocked((uint)line.Instance) == true ||
                                     (Database.Items.TryGetValue((uint)line.Instance, out ItemRecord entry) &&
-                                     !Economy.CanSellCargo(sender, entry))) return;
+                                     !Economy.CanSellCargo(sender, entry)))
+                                {
+                                    if (batch.WalletBackedSale) RejectGuestSale(session, batch);
+                                    return;
+                                }
+                            if (batch.WalletBackedSale)
+                            {
+                                if (!TryArmGuestSale(session, reqBubble, batch))
+                                {
+                                    RejectGuestSale(session, batch);
+                                    return;
+                                }
+                                // No old simulator sees the optional tag. The server
+                                // has bound the same sale rows before their normal despawns.
+                                batch.WalletBackedSale = false;
+                                var ordinary = new NetDataWriter();
+                                batch.Serialize(ordinary);
+                                if (!Router.ForwardToBubbleLeader(session.Routing, reqBubble, _routingByNetId,
+                                        type, new ArraySegment<byte>(ordinary.CopyData()), method))
+                                {
+                                    RetireGuestSale(reqBubble, batch.Trade);
+                                    RejectGuestSale(session, batch);
+                                }
+                                return;
+                            }
                         }
                         if (request is TradeSaleMsg sale &&
                             (IsManagedCarrierItem(sale.Instance) || ModCompat?.IsLoanLocked((uint)sale.Instance) == true ||
@@ -870,6 +894,13 @@ namespace SailwindCoop.WorldServer
                                 return;
                             if (dsoMsg.Kind == (byte)NetObjKind.Item && dsoMsg.InstanceId > 0)
                                 MarkFormerLeaderItemChanged((uint)dsoMsg.InstanceId);
+                        }
+                        else if (type == MsgType.TradeSaleReceipt && _guestSales.Count != 0)
+                        {
+                            var receiptReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+                            if (Protocol.ReadBody(type, receiptReader) is TradeSaleReceiptMsg tradeReceipt &&
+                                tradeReceipt.CargoStatus == CargoTradeReceipt.Rejected)
+                                RetireGuestSale(stateBubble, tradeReceipt.Sale);
                         }
                         else if (type == MsgType.ItemState)
                         {

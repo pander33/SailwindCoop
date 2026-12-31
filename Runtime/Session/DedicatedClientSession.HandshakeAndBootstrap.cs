@@ -565,6 +565,17 @@ namespace SailwindCoop.Runtime
         }
 
 
+        // Initial hello flags; the remaining capabilities are negotiated below.
+        internal byte BuildBaseHelloMode(bool hasEncounters, bool hasHooks)
+        {
+            byte mode = 1;
+            // A retained scene is not a mod-admission grant. Embedded also uses the
+            // ordinary client route for both the owner and guests on reconnect.
+            if (!SkipDiskStageForLocalHost || hasEncounters || hasHooks)
+                mode |= HelloExtMsg.ModeFlagModCheck;
+            return mode;
+        }
+
         private void HandleHelloExtAck(HelloExtAckMsg ack)
         {
             if (ack.Mode == 0)
@@ -588,6 +599,11 @@ namespace SailwindCoop.Runtime
                     EndLink("better-fishing-not-ready", betterFishingError);
                     return;
                 }
+                if (!RadRefinementsCompat.TryPrepareCoop(out string radError))
+                {
+                    EndLink("rad-refinements-not-ready", radError);
+                    return;
+                }
                 // Adopt the server's World Content catalog setting: if the server has no catalog,
                 // OnWorldContentHandshake leaves local content packages unnegotiated instead of blocking join.
                 _acceptedNativeGrants = null;
@@ -604,11 +620,9 @@ namespace SailwindCoop.Runtime
                     _secure.Transcript);
                 byte[] sig = IdentityCrypto.Sign(_identity.PrivateKey, hash);
 
-                byte requestedMode = 1;
-                if ((!InPlaceReconnectMode && !SkipDiskStageForLocalHost) ||
-                    BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey(DedicatedManifestMeta.EncounterGuid) ||
-                    BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey(DedicatedManifestMeta.HooksGuid))
-                    requestedMode = (byte)(1 | HelloExtMsg.ModeFlagModCheck);
+                byte requestedMode = BuildBaseHelloMode(
+                    BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey(DedicatedManifestMeta.EncounterGuid),
+                    BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey(DedicatedManifestMeta.HooksGuid));
                 if (Plugin.Cfg != null && Plugin.Cfg.RenderOnlyHorizon.Value &&
                     (ack.ServerFlags & (uint)HelloExtServerFlags.HorizonVisual) != 0u)
                     requestedMode |= HelloExtMsg.ModeFlagHorizonVisual;

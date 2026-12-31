@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using SailwindCoop.Net;
 using SailwindCoop.Server.Contracts;
+using SailwindCoop.Sync;
 using SailwindCoop.WorldServer;
 using UnityEngine;
 
@@ -27,6 +28,170 @@ internal static partial class Program
         foreach (bool owned in new[] { false, true })
             foreach (int order in new[] { 0, 1, 2 })
                 TestIndependentRemoval(root, owned, order);
+    }
+
+    private static void TestGuestCrewSaleAfterReconnect(string root)
+    {
+        Guid captain = Guid.Empty;
+        int balance = 0;
+        CrashDurabilityWorld(root, "guest-sale-reconnect", w =>
+        {
+            captain = w.FollowerId;
+            balance = DurableMoney(w.Host, captain);
+            var first = w.Follower;
+            var leader = w.Leader;
+            void Enable(TestUdpClient client)
+            {
+                Assert(w.Host.Sessions.TryGetByNetId(client.AssignedNetId, out var session),"sale session");
+                session.EffectiveModApis = new[] { new NegotiatedModApiEntry {
+                    ModId = VirtualCrewPayrollWire.Mod, NegotiatedFlags = VirtualCrewPayrollWire.Flag | VirtualCrewPayrollWire.GuestSaleFlag } };
+            }
+            TradePurchaseMsg Order() => new TradePurchaseMsg
+            {
+                World = TradeWorldIdentity.DeriveDedicated(w.Host.Database.WorldId,w.Host.Database.WorldEpoch),
+                Trade = Guid.NewGuid(), BetterTradeBook = true,
+                Sales = new[] { new TradeSaleLine { Instance = 4300, Prefab = 55 } },
+                PersonalWallet = new[] {10,0,0,0}
+            }.ForWalletBackedSale(new uint[]{4300});
+            Enable(first);
+            w.Spawn(4300, first, purchased:true);
+            uint beforeRevision = w.Host.Database.Items[4300].LifecycleRevision;
+            uint bubbleId = leader.BubbleId, epoch = leader.BubbleEpoch;
+            first.Send(Order());
+            w.Wait(()=>leader.StampedEnvelopes.Any(e=>e.InnerMsgType==MsgType.TradePurchase));
+
+            // The seller leaves before the simulator removed this crate. The
+            // original request never completed, and the same captain returns.
+            first.Net.Stop();
+            PumpUntilAll(()=>w.Host.PlayingCount==1,5000,w.Host,leader);
+            using var returning = new TestUdpClient(first.Identity);
+            JoinReturningClient(w.Host, ((LiteNetLibWorldTransport)w.Host.TransportInternal).BoundPort,
+                w.Host.Config, returning, "Returning captain", leader);
+            PumpUntilAll(()=>w.Host.PlayingCount==2 && returning.BubbleId==bubbleId,5000,w.Host,leader,returning);
+            Assert(leader.BubbleId==bubbleId && leader.BubbleEpoch==epoch && leader.LeaderNetId==leader.AssignedNetId,
+                "fixture must retain the original leader and epoch");
+            Assert(w.Host.Database.Items[4300].LifecycleRevision==beforeRevision && !w.Gone(4300),
+                "sale did not despawn before disconnect");
+            w.Attach(w.Host,leader,returning);
+            Assert(w.FollowerId==captain,"returning player must be the same captain");
+            Enable(returning);
+            int relays = leader.StampedEnvelopes.Count(e=>e.InnerMsgType==MsgType.TradePurchase);
+            var retry = Order();
+            returning.Send(retry);
+            w.Wait(()=>leader.StampedEnvelopes.Count(e=>e.InnerMsgType==MsgType.TradePurchase)>relays ||
+                returning.ReceivedAll.OfType<TradeSaleReceiptMsg>().Any(r=>r.Sale==retry.Trade && r.CargoStatus==CargoTradeReceipt.Rejected));
+            Assert(leader.StampedEnvelopes.Count(e=>e.InnerMsgType==MsgType.TradePurchase)==relays+1,
+                "abandoned sale still blocks a normal order after rejoin");
+            w.Remove(4300);
+            returning.Send(new WalletDeltaMsg { Seq=1, Delta=new[]{10,0,0,0}, Sale=true,
+                TradeId=retry.Trade, TradeItems=new uint[]{4300} });
+            w.Wait(()=>returning.ReceivedWallets.Any(s=>s.AckSeq==1));
+            Assert(DurableMoney(w.Host,captain)==balance+10,"returning captain's sale is credited");
+        }, h=>Assert(h.Database.Items[4300].Placement==ItemPlacementKind.Tombstone &&
+            DurableMoney(h,captain)==balance+10,"returning captain's sale survives restart"));
+    }
+
+    private static void TestGuestCrewSaleCheckpoint(string root)
+    {
+        Guid captain = Guid.Empty;
+        int balance = 0;
+        foreach (int outcome in new[] { 0, 1, 2, 3, 4, 5, 6 })
+        {
+            bool paid = outcome == 1 || outcome == 5, qualified = outcome != 3 && outcome != 6, cancelled = outcome == 4;
+            CrashDurabilityWorld(root, "guest-crew-sale-" + outcome, w =>
+            {
+                captain = w.FollowerId;
+                balance = DurableMoney(w.Host, captain);
+                Assert(w.Host.Sessions.TryGetByNetId(w.Follower.AssignedNetId, out var session), "guest seller session");
+                session.EffectiveModApis = qualified ? new[] { new NegotiatedModApiEntry {
+                    ModId = VirtualCrewPayrollWire.Mod, NegotiatedFlags = VirtualCrewPayrollWire.Flag | VirtualCrewPayrollWire.GuestSaleFlag } } :
+                    Array.Empty<NegotiatedModApiEntry>();
+                w.Spawn(4300, w.Follower, purchased:true);
+                var order = new TradePurchaseMsg
+                {
+                    World = TradeWorldIdentity.DeriveDedicated(w.Host.Database.WorldId, w.Host.Database.WorldEpoch),
+                    Trade = Guid.NewGuid(), BetterTradeBook = true,
+                    Sales = new[] { new TradeSaleLine { Instance = 4300, Prefab = 55 } },
+                    PersonalWallet = new[] { 10, 0, 0, 0 }
+                };
+                // The actual relay must strip the new marker, so the legacy leader receives
+                // ordinary bytes exactly as it did for an unmarked batch.
+                var oldPayload = new LiteNetLib.Utils.NetDataWriter();
+                order.Serialize(oldPayload);
+                if (qualified)
+                {
+                    if (outcome == 0)
+                    {
+                        // An old listing for a missing crate gets an ordinary terminal
+                        // refusal, without poisoning the next independent sale.
+                        var gone = order.ForWalletBackedSale(new uint[] { 4301 });
+                        gone.Trade = Guid.NewGuid(); w.Follower.Send(gone);
+                        w.Wait(()=>w.Follower.ReceivedAll.OfType<TradeSaleReceiptMsg>().Any(r=>r.World==gone.World &&
+                            r.Sale==gone.Trade && r.CargoStatus==CargoTradeReceipt.Rejected));
+                        Assert(w.Follower.ReceivedChannelMessages.Any(p=>p.Type==MsgType.TradeSaleReceipt &&
+                            p.Channel==PeerExt.ChannelFor(MsgType.TradeSaleReceipt)),"refusal used a different channel than normal receipts");
+                        Assert(!w.Leader.StampedEnvelopes.Any(e=>e.InnerMsgType==MsgType.TradePurchase),"missing crate forwarded");
+                    }
+                    // A resale before its purchase grant arrived may still have the
+                    // native author in the journal. Only its final ID goes to the leader.
+                    order.Sales[0].Author = Guid.NewGuid(); order.Sales[0].Instance = 0;
+                    order = order.ForWalletBackedSale(new uint[] { 4300 });
+                }
+                w.Follower.Send(order);
+                w.Wait(()=>w.Leader.StampedEnvelopes.Any(e=>e.InnerMsgType==MsgType.TradePurchase));
+                var relayed = w.Leader.StampedEnvelopes.First(e=>e.InnerMsgType==MsgType.TradePurchase);
+                Assert(relayed.InnerPayload.SequenceEqual(oldPayload.CopyData()), "legacy simulator received a changed trade format");
+                if (cancelled)
+                {
+                    w.Leader.Send(new TradeSaleReceiptMsg { World=order.World, Sale=order.Trade, CargoStatus=CargoTradeReceipt.Rejected });
+                    w.Wait(()=>w.Follower.StampedEnvelopes.Any(e=>e.InnerMsgType==MsgType.TradeSaleReceipt) ||
+                        w.Follower.ReceivedAll.OfType<TradeSaleReceiptMsg>().Any(r=>r.Sale==order.Trade));
+                }
+                w.Remove(4300); // after a cancellation this is an unrelated ordinary despawn
+                w.Checkpoint();
+                if(outcome == 5 || outcome == 6)
+                {
+                    // Advance only the managed settlement clock, not the live server process.
+                    long delayed = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 31000;
+                    var payment = new WalletDeltaMsg { Seq=1, Delta=new[]{10,0,0,0}, Sale=true,
+                        TradeId=order.Trade, TradeItems=new uint[]{4300} };
+                    bool terminal = w.Host.TryCompleteTrade(session,payment,delayed,out bool confirmed,out _);
+                    if(qualified)
+                    {
+                        Assert(terminal && confirmed,"same-session guest sale lost its exact evidence before delayed payment");
+                        Assert(w.Host.TryCompleteTrade(session,payment,delayed,out confirmed,out _) && confirmed &&
+                            DurableMoney(w.Host,captain)==balance+10,"late payment counted twice or was lost");
+                    }
+                    else Assert(!terminal && !confirmed && DurableMoney(w.Host,captain)==balance,
+                        "ordinary sale without negotiated context changed its 30 second lifetime");
+                }
+                else if(paid)
+                {
+                    var payment = w.SendTrade(w.Follower,1,10,4300);
+                    w.Wait(()=>w.Follower.ReceivedWallets.Any(s=>s.AckSeq==1));
+                    int replies = w.Follower.ReceivedWallets.Count(s=>s.AckSeq==1);
+                    w.Follower.Send(payment);
+                    w.Wait(()=>w.Follower.ReceivedWallets.Count(s=>s.AckSeq==1)>replies);
+                    Assert(DurableMoney(w.Host,captain)==balance+10,"repeated confirmation did not credit again");
+                }
+                else if (outcome == 2)
+                {
+                    using(w.Host.Events.Subscribe<EconomyOpValidatingEvent>(ev =>
+                    {
+                        if (ev.OpKind == (ushort)WalOpKind.WalletDelta) ev.Verdict=PluginHookVerdict.Deny("ordinary policy refused payment");
+                    }))
+                    {
+                        w.SendTrade(w.Follower,1,10,4300);
+                        w.Wait(()=>w.Follower.ReceivedWallets.Any(s=>s.AckSeq==1));
+                    }
+                }
+            }, h =>
+            {
+                Assert(DurableMoney(h,captain)==balance+(paid?10:0), "sale proceeds must be durable exactly once");
+                Assert((h.Database.Items[4300].Placement==ItemPlacementKind.Tombstone)==(paid || !qualified || cancelled),
+                    "an unconfirmed guest sale must restore its item after restart");
+            },reopen:true);
+        }
     }
 
     private static void TestNativeCrewBookReceipts(string root)
@@ -434,9 +599,10 @@ internal static partial class Program
         }
     }
 
-    private static void TestSoldClonePaint(string root)
+    private static void TestSoldClonePaint(string root, bool checkpointWhileVacant = false)
     {
-        Guid sold = Guid.Empty, kept = Guid.Empty, stored = Guid.Empty;
+        Guid sold = Guid.Empty, kept = Guid.Empty, stored = Guid.Empty, replacement = Guid.Empty;
+        string soldSail = null, keptSail = null, storedSail = null;
         string Prefix(Guid id) => "vessel:" + id.ToString("N");
         string[] Parts = { " hull", " cabin", " trim" };
         void Check(WorldServerHost host)
@@ -446,6 +612,7 @@ internal static partial class Program
             Assert(!host.Database.Vessels.ContainsKey(sold) && host.Database.Vessels.ContainsKey(kept),
                 "only the sold clone should be gone");
             Assert(host.Database.Vessels[stored].IsStored, "stored hull must not be deleted");
+            if (replacement != Guid.Empty) Assert(host.Database.Vessels[replacement].BoatIndex == 10030, "replacement used the sold slot");
             foreach (string part in Parts)
             {
                 Assert(!paint.ContainsKey(Prefix(sold) + part), "sold clone's color survives: " + part);
@@ -464,8 +631,15 @@ internal static partial class Program
                 for (int c = 0; c < 4; c++) sidecar.ReadSingle();
             }
             Assert(persisted.SetEquals(paint.Keys), "the persisted paint sidecar must match the baseline");
+            var sails = host.ModCompat.BuildBaselineMessages(ModFeatures.SailCustomization | ModFeatures.SailDamage)
+                .Select(x => x.Message).ToArray();
+            var emblems = sails.OfType<SailPaintMsg>().Where(m => !m.BaselineEnd).Select(m => m.Key).ToArray();
+            var damage = sails.OfType<SailDamageMsg>().SelectMany(m => m.Entries).Select(e => e.Key).ToArray();
+            Assert(!emblems.Contains(soldSail) && emblems.Contains(keptSail) && emblems.Contains(storedSail), "sale retires only that hull's emblems");
+            Assert(!damage.Contains(soldSail) && !damage.Contains(soldSail.Replace(':', '/')) &&
+                damage.Contains(keptSail) && damage.Contains(storedSail), "sale retires only that hull's sail damage");
         }
-        CrashDurabilityWorld(root, "sold-clone-paint", w =>
+        CrashDurabilityWorld(root, checkpointWhileVacant ? "vacant-sail-checkpoint" : "sold-clone-paint", w =>
         {
             var h = w.Host;
             var seller = w.FollowerId;
@@ -497,6 +671,23 @@ internal static partial class Program
                 Paint(Prefix(stored) + part, 0, 0, 1);
             }
             Paint("BOAT dhow small (10) hull", 0.25f, 0, 0);
+            soldSail = a.BoatIndex + ":0:233:0";
+            keptSail = b.BoatIndex + ":0:233:0";
+            storedSail = starter.BoatIndex + ":0:233:0";
+            sender.IsBubbleLeader = true;
+            sender.BubbleId = 1;
+            sender.ModFeatures |= ModFeatures.SailCustomization | ModFeatures.SailDamage;
+            foreach (string key in new[] { soldSail, keptSail, storedSail })
+            {
+                Assert(h.ModCompat.HandleModMessage(new SailPaintMsg { Key = key, Paint = "e:sun" }, sender, null, null), "fixture sail emblem");
+                Assert(h.ModCompat.HandleModMessage(new SailDamageMsg { Entries = new[] { new SailDamageEntry
+                    { Key = key, Values = new[] { 0.5f, 0f, 0f, 0f, 0f, 0f } } } }, sender, null, null), "fixture sail damage");
+            }
+            // A repair may have been forwarded, but not acknowledged, before the sale.
+            var former = new ModCompatSenderContext { SessionId = 3, NetId = 4, IsPlaying = true,
+                BubbleId = 1, BubbleEpoch = 1, ModFeatures = sender.ModFeatures };
+            SailDamageEntry Row(string key) => new SailDamageEntry { Key = key, Values = new[] { 0.75f, 0f, 0f, 0f, 0f, 0f } };
+            h.ModCompat.HandleModMessage(new SailDamageMsg { Entries = new[] { Row(soldSail) } }, former, null, null);
             w.Checkpoint();
             w.Follower.Send(new CrewActionRequestMsg { Action = CrewActionKind.SellVessel,
                 TargetBoatIndex = a.BoatIndex, TargetVesselId = sold });
@@ -505,6 +696,56 @@ internal static partial class Program
             Assert(!h.ModCompat.HandleModMessage(new BoatColorStateMsg { Key = Prefix(sold) + " hull", R = 1, A = 1 },
                 sender, null, null), "late paint cannot recreate the palette of a sold hull");
             Check(h);
+            // A crewmate submitted these before the sale; delivery is after the slot is vacant.
+            // Other ships' entries in the same sampling tick must still reach observers.
+            var peer = new ModCompatSenderContext { SessionId = 2, NetId = 3, IsPlaying = true,
+                BubbleId = 1, BubbleEpoch = 1, ModFeatures = sender.ModFeatures };
+            sender.BubbleEpoch = 1;
+            var peers = new[] { sender, peer, former };
+            var wire = new CapturingTransport { CaptureEnvelopePayload = true };
+            var gone = Row(soldSail.Replace(':', '/'));
+            var sibling = Row(keptSail);
+            var locker = Row(storedSail);
+            var unknown = Row("10030:legacy:key");
+            var liveKeys = new[] { sibling.Key, locker.Key, unknown.Key };
+            var batch = new SailDamageMsg { Entries = new[] { gone, sibling, locker, unknown } };
+            h.ModCompat.HandleModMessage(new SailPaintMsg { Key = soldSail, Paint = "e:moon" }, peer, wire, peers);
+            Assert(wire.Sent.Count == 0, "delayed emblem for a vacant clone slot must not be forwarded");
+            Assert(h.ModCompat.HandleModMessage(batch, peer, wire, peers), "mixed repair");
+            var envelope = wire.Sent.Select(p => p.Msg).OfType<RelayStampedEnvelopeMsg>().Single();
+            var forwarded = new SailDamageMsg();
+            forwarded.Deserialize(new LiteNetLib.Utils.NetDataReader(envelope.InnerPayload));
+            Assert(forwarded.Entries.Select(e => e.Key).SequenceEqual(liveKeys), "only existing and legacy repairs reach the leader");
+            wire.Sent.Clear();
+            h.ModCompat.HandleModMessage(new SailDamageMsg { RepairAck = true, Entries = batch.Entries }, sender, wire, peers);
+            Assert(wire.Sent.Any(p => p.SessionId == peer.SessionId && p.Msg is SailDamageMsg ack &&
+                ack.RepairAck && ack.Entries.Select(e => e.Key).SequenceEqual(liveKeys)), "mixed repair ack keeps its original recipient");
+            h.ModCompat.HandleModMessage(batch, sender, null, peers); // publish the actual state after repair
+            var latest = h.ModCompat.BuildBaselineMessages(ModFeatures.SailDamage).Select(p => p.Message)
+                .OfType<SailDamageMsg>().SelectMany(m => m.Entries).ToDictionary(e => e.Key);
+            Assert(!latest.ContainsKey(gone.Key) && liveKeys.All(k => latest[k].Values[0] == 0.75f),
+                "a delayed damage batch cannot restore the sold entry or lose a valid sibling, stored or unparsed key");
+            Check(h);
+            if (checkpointWhileVacant) w.Checkpoint();
+            Assert(h.Economy.PurchaseCloneVessel(seller, 10, a.BoatIndex, 2500, new Vector3(port.X, 0, port.Z),
+                Quaternion.identity, now + 2, out var c, out error), "reuse sold clone slot: " + error);
+            replacement = c.VesselId;
+            Assert(replacement != sold, "new vessel identity");
+            Check(h);
+            // Once the slot really is occupied again, do not blacklist it. The native
+            // key can be identical to one on the old hull.
+            wire.Sent.Clear();
+            var freshRepair = new[] { Row(soldSail) };
+            h.ModCompat.HandleModMessage(new SailDamageMsg { Entries = freshRepair }, peer, wire, peers);
+            h.ModCompat.HandleModMessage(new SailDamageMsg { Entries = freshRepair, RepairAck = true }, sender, wire, peers);
+            Assert(wire.Sent.Single(p => p.Msg is SailDamageMsg m && m.RepairAck).SessionId == peer.SessionId,
+                "old repair on the sold hull must not claim the new sailor's acknowledgement");
+            h.ModCompat.HandleModMessage(new SailPaintMsg { Key = soldSail, Paint = "e:star" }, sender, null, null);
+            h.ModCompat.HandleModMessage(new SailDamageMsg { Entries = new[] { Row(soldSail) } }, sender, null, null);
+            var active = h.ModCompat.BuildBaselineMessages(ModFeatures.SailCustomization | ModFeatures.SailDamage).Select(p => p.Message).ToArray();
+            Assert(active.OfType<SailPaintMsg>().Any(m => m.Key == soldSail && m.Paint == "e:star") &&
+                active.OfType<SailDamageMsg>().SelectMany(m => m.Entries).Any(e => e.Key == soldSail && e.Values[0] == 0.75f),
+                "ordinary updates work for the new hull in the reused slot");
         }, Check, reopen: true);
     }
 
@@ -748,8 +989,8 @@ internal static partial class Program
         var observe = typeof(WorldServerHost).GetMethod("ObserveTradeItem",
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
         long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        observe.Invoke(host, new object[] { bubble, 7001u, false, nowMs });
-        observe.Invoke(host, new object[] { bubble, 7001u, true, nowMs });
+        observe.Invoke(host, new object[] { bubble, 7001u, false, nowMs, null });
+        observe.Invoke(host, new object[] { bubble, 7001u, true, nowMs, null });
         var fakePayment = new WalletDeltaMsg
         {
             Seq = 1, Delta = new[] { -5, 0, 0, 0 }, TradeId = Guid.NewGuid(), TradeItems = new uint[] { 7001 }, Sale = false,

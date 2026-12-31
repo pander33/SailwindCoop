@@ -35,6 +35,27 @@ namespace SailwindCoop.Net
         public int[] SharedWallet = Array.Empty<int>();
         public int[] PersonalWallet = Array.Empty<int>();
         internal bool PersonalWalletUnknown;
+        // Network-only optional marker for a guest's exact item-backed payment.
+        // Never set on the saved local profile or forward to a legacy leader.
+        internal bool WalletBackedSale;
+        private const byte WalletBackedSaleTag = 0xD9;
+
+        internal TradePurchaseMsg ForWalletBackedSale(uint[] ids)
+        {
+            if (ids == null || ids.Length != Sales.Length) throw new ArgumentException("Missing sale identities.");
+            var copy = (TradePurchaseMsg)MemberwiseClone();
+            copy.Sales = (TradeSaleLine[])Sales.Clone();
+            for (int i = 0; i < ids.Length; i++)
+            {
+                if (ids[i] == 0) throw new ArgumentException("Unbound sale identity.");
+                // A legacy leader resolves Author *instead of* Instance. Its local
+                // mapping must not override the server-assigned ID in this order.
+                copy.Sales[i].Author = Guid.Empty;
+                copy.Sales[i].Instance = checked((int)ids[i]);
+            }
+            copy.WalletBackedSale = true;
+            return copy;
+        }
         public EconomyDeltaMsg Overhaul;
         // Older versions appended this marker to Classic EO orders, and profiles may still hold them.
         // Nothing sets it now; a marked order is neither sent nor applied.
@@ -86,6 +107,12 @@ namespace SailwindCoop.Net
                 writer.Put(ClassicCart);
                 writer.Put(ClassicOffice);
             }
+            if (WalletBackedSale)
+            {
+                if (!BetterTradeBook || Overhaul != null || ClassicCurrency != -1 || Purchases.Length != 0 ||
+                    Sales.Length == 0) throw new InvalidDataException("Invalid wallet-backed native sale.");
+                writer.Put(WalletBackedSaleTag);
+            }
         }
 
         public void Deserialize(NetDataReader reader) => Read(reader, profile: false);
@@ -136,6 +163,13 @@ namespace SailwindCoop.Net
             ClassicCurrency = -1;
             ClassicCart = -1;
             ClassicOffice = 0;
+            WalletBackedSale = false;
+            if (!profile && reader.AvailableBytes == 1)
+            {
+                if (reader.GetByte() != WalletBackedSaleTag || !BetterTradeBook || Overhaul != null ||
+                    Purchases.Length != 0 || Sales.Length == 0) throw new InvalidDataException("Invalid wallet-backed native sale.");
+                WalletBackedSale = true;
+            }
             if (reader.AvailableBytes > (profile ? 1 : 0))
             {
                 byte tag = reader.GetByte();

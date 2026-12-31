@@ -991,11 +991,12 @@ namespace SailwindCoop.WorldServer
                 {
                     bool sellable = rec.MissionIndex < 0 && rec.Placement != ItemPlacementKind.Container &&
                         rec.Placement != ItemPlacementKind.Tombstone;
-                    if (sellable && dso.WalletTrade) rec.BeforeSale = rec.Clone();
+                    var guestSale = TakeGuestSale(rec, stateBubble);
+                    if (sellable && (dso.WalletTrade || guestSale != null)) rec.BeforeSale = rec.Clone();
                     rec.Placement = ItemPlacementKind.Tombstone;
                     rec.TombstoneReason = "BubbleDespawn";
                     rec.LifecycleRevision++;
-                    if (sellable) ObserveTradeItem(stateBubble, iid, sale: true, wallNowMs);
+                    if (sellable) ObserveTradeItem(stateBubble, iid, sale: true, wallNowMs, guestSale);
                 }
                 ModCompat?.RemoveCompatItemDetails(iid);
                 Events?.Publish(new SailwindCoop.Server.Contracts.ItemDespawnedEvent

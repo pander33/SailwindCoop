@@ -40,7 +40,7 @@ namespace SailwindCoop.Sync
         private sealed class PendingEmbark
         {
             internal Transform Hull;
-            internal Collider Neighbor;
+            internal readonly ItemEmbarkNeighbors<Collider> Neighbors = new ItemEmbarkNeighbors<Collider>();
             internal bool Recheck;
         }
 
@@ -92,9 +92,9 @@ namespace SailwindCoop.Sync
             bool shifting = CoordSpace.ShiftingThisFrame;
             var own = valid && foreign && !held ? OwnEmbark(item, shifting) : null;
             var decision = ItemEmbarkPolicy.Enter(valid, foreign, held, own != null, shifting);
+            var pending = valid && foreign ? PendingFor(item, true) : null;
+            if (pending != null) pending.Neighbors.Remember(other);
             if (decision != Decision.KeepOwn) return decision == Decision.Vanilla;
-            var pending = PendingFor(item, true);
-            pending.Neighbor = other;
             pending.Recheck |= shifting;
             StayedEmbark.Set(item, own);
             item.frameCounter = 0;
@@ -109,7 +109,7 @@ namespace SailwindCoop.Sync
             if (!tagged && !matches) return true; // includes vanilla house triggers
             bool own = item.currentActualBoat != null && other.transform.parent == item.currentActualBoat;
             var pending = PendingFor(item);
-            if (pending != null && pending.Neighbor == other) pending.Neighbor = null;
+            pending?.Neighbors.Forget(other);
             if (!ItemEmbarkPolicy.ShouldResolveExit(!tagged || ValidItemTrigger(other), matches, own) ||
                 RemoteBoatMembership(item)) return false;
             if (item.currentActualBoat == null) return true;
@@ -145,9 +145,16 @@ namespace SailwindCoop.Sync
             bool held = item.held != null;
             bool shifting = CoordSpace.ShiftingThisFrame;
             var own = held && foreign ? null : OwnEmbark(item, shifting);
-            var neighbor = foreign ? stayed : pending?.Neighbor;
-            bool insideNeighbor = !(held && foreign) && own == null && !shifting && ValidItemTrigger(neighbor) &&
-                neighbor.transform.parent != item.currentActualBoat && IsItemInEmbarkCollider(item, neighbor);
+            if (foreign)
+            {
+                pending = PendingFor(item, true);
+                pending.Neighbors.Remember(stayed);
+            }
+            Collider neighbor = null;
+            if (!(held && foreign) && own == null && !shifting && pending != null)
+                neighbor = pending.Neighbors.FindOverlap(candidate => ValidItemTrigger(candidate) &&
+                    candidate.transform.parent != item.currentActualBoat && IsItemInEmbarkCollider(item, candidate));
+            bool insideNeighbor = neighbor != null;
             var decision = ItemEmbarkPolicy.Resolve(held, foreign, own != null, shifting, insideNeighbor);
             switch (decision)
             {
@@ -155,16 +162,15 @@ namespace SailwindCoop.Sync
                     return true;
                 case Decision.KeepOwn:
                     if (shifting || exiting || foreign)
-                    {
                         pending = PendingFor(item, true);
-                        if (foreign) pending.Neighbor = stayed;
-                    }
                     if (pending != null) pending.Recheck = shifting || exiting;
                     StayedEmbark.Set(item, own);
                     item.frameCounter = 0;
                     return false;
                 default:
-                    _pendingEmbarks?.Remove(item);
+                    // Until vanilla actually changes currentActualBoat, another
+                    // neighbor may enter or leave during its fixed-update grace.
+                    if (decision == Decision.Leave) _pendingEmbarks?.Remove(item);
                     StayedEmbark.Set(item, decision == Decision.Transfer ? neighbor : null);
                     // Skip the exit callback (we already resolved its target), but let
                     // ExtraFixedUpdate apply vanilla grace, shipyard and disembark rules.

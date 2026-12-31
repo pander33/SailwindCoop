@@ -54,13 +54,16 @@ internal static partial class Program
         {
             var cfg=CrewConfig("virtual-crew-handshake");var transport=new ModApiSmokeTransport();
             using var host=new WorldServerHost(Path.Combine(root,cfg.WorldId),transport,cfg);
-            var record=MakeModRec(Wire.GuidName,ModRequirementPolicy.ClientOptional,Wire.Schema,0u,"0.4.3");record.Flags=Wire.Flag;
+            var record=MakeModRec(Wire.GuidName,ModRequirementPolicy.ClientOptional,Wire.Schema,0u,"0.4.3");record.Flags=Wire.Flag|Wire.GuestSaleFlag;
+            var legacyRecord=MakeModRec(Wire.GuidName,ModRequirementPolicy.ClientOptional,Wire.Schema,0u,"0.4.3");legacyRecord.Flags=Wire.Flag;
             var caps=new[]{new ModCapabilityEntry{Guid=Wire.Vendor,Version="0.4.3",FeatureFlags=(ulong)ModFeatures.VirtualCrewTrade}};
             var a=IdentityCrypto.GenerateIdentity();var b=IdentityCrypto.GenerateIdentity();var different=IdentityCrypto.GenerateIdentity();
             uint na=AuthenticateModClient(host,transport,79,a,"Captain",new[]{record},out bool denied,capabilities:caps,gameVersion:"1.0.7");
-            Assert(!denied&&host.SessionsByNetIdInternal[na].EffectiveModApis.Any(e=>e.ModId==record.ModId&&(e.NegotiatedFlags&Wire.Flag)!=0),"0.4.3 is negotiated");
-            uint nb=AuthenticateModClient(host,transport,80,b,"Away",new[]{record},out denied,capabilities:caps,gameVersion:"1.0.7");
-            Assert(!denied,"second captain");
+            Assert(!denied&&host.SessionsByNetIdInternal[na].EffectiveModApis.Any(e=>e.ModId==record.ModId&&
+                (e.NegotiatedFlags&(Wire.Flag|Wire.GuestSaleFlag))==(Wire.Flag|Wire.GuestSaleFlag)),"0.4.3 guest sale is negotiated");
+            uint nb=AuthenticateModClient(host,transport,80,b,"Away",new[]{legacyRecord},out denied,capabilities:caps,gameVersion:"1.0.7");
+            Assert(!denied&&host.SessionsByNetIdInternal[nb].EffectiveModApis.Any(e=>e.ModId==record.ModId&&
+                (e.NegotiatedFlags&(Wire.Flag|Wire.GuestSaleFlag))==Wire.Flag),"legacy captain remains on its original route");
             uint nx=AuthenticateModClient(host,transport,81,different,"Optional",Array.Empty<ModRegistrationRecord>(),out denied,gameVersion:"1.0.7");
             Assert(!denied&&!host.SessionsByNetIdInternal[nx].EffectiveModApis.Any(e=>(e.NegotiatedFlags&Wire.Flag)!=0),"an unmodded guest joins normally");
             SendModWireMsg(host,79,new PlayerStateMsg{NetId=na,Frame=CoordFrame.World,Pos=new UnityEngine.Vector3(50,0,50),Rot=UnityEngine.Quaternion.identity});

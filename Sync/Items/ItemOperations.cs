@@ -1188,7 +1188,9 @@ namespace SailwindCoop.Sync
             if (product == null) return 0;
             var item = product.GetComponent<ShipItem>();
             var save = product.GetComponent<SaveablePrefab>();
-            return item != null && HasStableIdentity(item, save) ? save.instanceId : 0;
+            if (item == null || !HasStableIdentity(item, save)) return 0;
+            return NativeChopRegistration.HasLiveRegistration(save, save.instanceId,
+                SaveLoadManager.instance?.GetCurrentPrefabs(), SaveablePrefab.existingInstanceIds) ? save.instanceId : 0;
         }
 
         internal static void DiscardInterruptedChop(UnityEngine.GameObject product)

@@ -78,17 +78,35 @@ namespace SailwindCoop.WorldServer
                 ["crates"] = new Row { ["live"] = m.Cargo.Live, ["held"] = m.Cargo.Held, ["hidden"] = m.Cargo.Hidden, ["missing"] = m.Cargo.Missing },
                 ["problems"] = m.Problems,
             };
-            Row ContractRow(ContractRecord c) => new Row
+            Row ContractRow(ContractRecord c)
             {
-                ["id"] = c.ContractId.ToString("N"), ["crew"] = db.Crews.TryGetValue(c.CrewId, out CrewRecord owner) ? owner.Name ?? "" : PlayerName(c.OwnerPlayerId),
-                ["crewId"] = c.CrewId == Guid.Empty ? "" : c.CrewId.ToString("N"), ["kind"] = "contract", ["source"] = "contract",
-                ["good"] = names.DescribeItem(c.GoodPrefabIndex), ["delivered"] = c.DeliveredCount, ["total"] = c.GoodCount,
-                ["from"] = PortName(c.OriginPortId), ["to"] = PortName(c.DestinationPortId),
-                ["dueDay"] = c.DueDay, ["daysLeft"] = deadlines ? (object)(c.DueDay - db.GameDay) : null, ["price"] = c.TotalPrice,
-                ["crates"] = new Row { ["live"] = c.CargoItemIds.Count(i => db.Items.TryGetValue(i, out ItemRecord r) && r.Placement != ItemPlacementKind.Tombstone),
-                    ["held"] = 0, ["hidden"] = 0, ["missing"] = 0 },
-                ["problems"] = Array.Empty<string>(),
-            };
+                bool hasPhysicalCargo = c.CargoItemIds != null && c.CargoItemIds.Count > 0;
+                int live = 0, held = 0, hidden = 0;
+                if (hasPhysicalCargo)
+                    foreach (uint itemId in c.CargoItemIds.Distinct())
+                    {
+                        if (!db.Items.TryGetValue(itemId, out ItemRecord item) || item == null || item.Placement == ItemPlacementKind.Tombstone) continue;
+                        if (MissionCargo.IsHeld(db, MissionCargo.Outermost(db, item), out _)) held++;
+                        else if (db.IsItemAnchoredToStoredVessel(item)) hidden++;
+                        else live++;
+                    }
+                return new Row
+                {
+                    ["id"] = c.ContractId.ToString("N"), ["crew"] = db.Crews.TryGetValue(c.CrewId, out CrewRecord owner) ? owner.Name ?? "" : PlayerName(c.OwnerPlayerId),
+                    ["crewId"] = c.CrewId == Guid.Empty ? "" : c.CrewId.ToString("N"), ["kind"] = "contract", ["source"] = "contract",
+                    ["good"] = names.DescribeItem(c.GoodPrefabIndex), ["delivered"] = c.DeliveredCount, ["total"] = c.GoodCount,
+                    ["from"] = PortName(c.OriginPortId), ["to"] = PortName(c.DestinationPortId),
+                    ["dueDay"] = c.DueDay, ["daysLeft"] = deadlines ? (object)(c.DueDay - db.GameDay) : null, ["price"] = c.TotalPrice,
+                    ["crates"] = new Row
+                    {
+                        ["live"] = hasPhysicalCargo ? (object)live : null,
+                        ["held"] = hasPhysicalCargo ? (object)held : null,
+                        ["hidden"] = hasPhysicalCargo ? (object)hidden : null,
+                        ["missing"] = hasPhysicalCargo ? (object)Math.Max(0, c.GoodCount - c.DeliveredCount - live - held - hidden) : null,
+                    },
+                    ["problems"] = Array.Empty<string>(),
+                };
+            }
 
             if (mode == "list")
             {

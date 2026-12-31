@@ -84,16 +84,22 @@ namespace SailwindCoop.WorldServer
                 return true;
             }
             dst.Placement = ItemPlacementKind.WorldShore;
-            var berths = ports?.GetAllBerthsForPort(portId) ?? VesselSpawnService.GetAllSurveyedBerths(portId);
-            Vector3 along = berths.Count > 0 ? berths[0].Rot * Vector3.forward : Vector3.right;
+            var berths = (ports?.GetAllBerthsForPort(portId) ?? VesselSpawnService.GetAllSurveyedBerths(portId))
+                .Where(b => TryPierDockPos(b, out _)).ToList();
+            if (berths.Count == 0)
+            {
+                blocked.Add("port");
+                return true;
+            }
             var occupied = AdminItemPlacementLayout.Occupied(db, Guid.Empty, exceptItem);
-            bool placed = AdminItemPlacementLayout.TryPier(ResolvePortPierDropPos(ports, port), along, occupied, reserved, out dst.Pos);
-            // A whole hull is unloaded along every berth of the port, not only the first one.
+            TryPierDockPos(berths[0], out Vector3 firstDock);
+            bool placed = AdminItemPlacementLayout.TryPier(firstDock, berths[0].Rot * Vector3.forward,
+                occupied, reserved, out dst.Pos);
+            // A whole hull is unloaded along every verified berth of the port, not only the first one.
             for (int b = 1; !placed && b < berths.Count && SimpleJson.GetBool(target, "allBerths", false); b++)
             {
-                Vector3 dock = berths[b].ToBerth().PlayerDockPos;
-                placed = IsFinite(dock) && dock != Vector3.zero && AdminItemPlacementLayout.TryPier(
-                    dock + Vector3.up * .5f, berths[b].Rot * Vector3.forward, occupied, reserved, out dst.Pos);
+                TryPierDockPos(berths[b], out Vector3 dock);
+                placed = AdminItemPlacementLayout.TryPier(dock, berths[b].Rot * Vector3.forward, occupied, reserved, out dst.Pos);
             }
             if (!placed) blocked.Add("pier_full");
             if (!IsFinite(dst.Pos)) blocked.Add("pose");
@@ -303,7 +309,8 @@ namespace SailwindCoop.WorldServer
                     ["world"] = db.WorldId, ["total"] = trash.Count, ["offset"] = offset, ["limit"] = limit,
                     ["itemRows"] = AdminItemTrash.CountRows(trash), ["limitRows"] = AdminItemTrash.MaxRows,
                     ["rows"] = trash.AsEnumerable().Reverse().Skip(offset).Take(limit).Select(EntryRow).ToList(),
-                    ["ports"] = (ports?.GetAllPorts() ?? WorldPortCatalog.Ports).Select(p => new Row { ["id"] = p.PortIndex, ["name"] = p.Name }).ToList(),
+                    ["ports"] = (ports?.GetAllPorts() ?? WorldPortCatalog.Ports).Where(p => TryResolvePortPierDropPos(ports, p, out _))
+                        .Select(p => new Row { ["id"] = p.PortIndex, ["name"] = p.Name }).ToList(),
                     ["vessels"] = db.Vessels.Values.Where(v => !v.IsStored).OrderBy(v => v.BoatIndex).Select(v => new Row
                     {
                         ["id"] = v.VesselId.ToString("N"), ["boat"] = v.BoatIndex, ["storage"] = v.StorageKind,

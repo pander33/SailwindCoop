@@ -119,6 +119,7 @@ namespace SailwindCoop.Sync
         private readonly StagedReceipt _receipt;
         private readonly StoppedWorldPackCopy.FencedSoloImage _image;
         private CheckpointWriter _stage;
+        private bool _activationVerified;
         private FileStream _identity;
         private bool _delivering;
         internal Intent Preview { get; }
@@ -261,7 +262,7 @@ namespace SailwindCoop.Sync
                     if (!_target.Exists)
                         throw new InvalidDataException("Deliver the exact fenced Solo destination before activating it.");
                     using var target = CheckpointWriter.OpenExistingStoppedWorld(_target.WorldDirectory);
-                    if (IsAlreadyActive(target)) return ActivationOutcome.AlreadyActive;
+                    if (IsAlreadyActive(target)) { _activationVerified = true; return ActivationOutcome.AlreadyActive; }
 
                     // Hold both stopped leases continuously. The physical
                     // fence is not removed; a single immutable proof rename
@@ -283,6 +284,7 @@ namespace SailwindCoop.Sync
                         throw new InvalidDataException("The Solo activation committed, but post-commit verification failed (" +
                             ex.Message + "). Verify the activated world again to reconcile.", ex);
                     }
+                    _activationVerified = true;
                     return ActivationOutcome.Activated;
                 }
                 finally
@@ -293,6 +295,43 @@ namespace SailwindCoop.Sync
             }
         }
 
+        // Only a completed fresh Host-this-game attempt is disposable. The full destination
+        // was already verified by Activate; recheck it and the exact stage while stopped.
+        // The original native slot, active destination and old recovery stages are not removed.
+        internal bool TryRetireCompletedHostStage()
+        {
+            lock (_gate)
+            {
+                if (!_activationVerified || _stage != null || _delivering || !_ownerStillSelected() ||
+                    !Encoding.ASCII.GetString(_receipt.Bytes).StartsWith("SWSO4\n", StringComparison.Ordinal)) return false;
+                string stage = Preview.StageDirectory, parent = Path.GetDirectoryName(stage);
+                string retired = Path.Combine(parent, ".solo-completed-" + Preview.WorldId.ToString("N"));
+                try
+                {
+                    if (stage != PreparedSoloWorldImport.ReservedStagePath(parent, Preview.WorldId) ||
+                        !string.Equals(Path.GetDirectoryName(Path.GetFullPath(retired)), Path.GetFullPath(parent), EmbeddedLocalOwnerPin.PathComparison)) return false;
+                    EmbeddedOwnedWorld.RequireUnlinkedDirectory(stage, allowMissing: false);
+                    using var target = CheckpointWriter.OpenExistingStoppedWorld(Preview.Destination);
+                    var proof = SoloActiveProof.ReadIfCompleted(Preview.Destination);
+                    if (proof == null || !proof.MatchesReceipt(_receipt.Bytes)) return false;
+                    target.ReadStoppedEmbeddedCurrent(out var db, out var current, verifyTemplate: true);
+                    proof.VerifySelectedCheckpoint(db, current);
+                    using (var original = CheckpointWriter.OpenExistingStoppedWorld(stage))
+                        _image.RequireSame(ReadExactImage(original, stage));
+                    if (!_ownerStillSelected()) return false;
+                    Directory.Move(stage, retired); // Never move/replace an existing directory.
+                    // The verified image is now outside the staging enumeration, in our exact private
+                    // cleanup name. Use the existing no-link-following retirement helper.
+                    HostedWorldRetention.DeleteTree(retired);
+                    return true;
+                }
+                catch (Exception e)
+                {
+                    Plugin.Logger?.LogWarning("[Hosted slot] Completed Solo staging copy was retained: " + e.Message);
+                    return false;
+                }
+            }
+        }
         private bool IsAlreadyActive(CheckpointWriter target)
         {
             var completed = SoloActiveProof.ReadIfCompleted(target.RequireSoloImportStoppedLease());

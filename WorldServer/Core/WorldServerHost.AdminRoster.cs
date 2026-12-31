@@ -316,7 +316,7 @@ namespace SailwindCoop.WorldServer
                         foreach (var s in RosterSessions(t.Id))
                         {
                             _transport.DisconnectPeer(s.SessionId,RejectReason.SessionLocked,ban?"Banned by operator.":"Kicked by operator.");
-                            OnPeerDisconnected(s.SessionId,ban?"admin-ban":"admin-kick");
+                            OnAdminPeerDisconnected(s.SessionId,ban?"admin-ban":"admin-kick");
                         }
                     }
                     return new AdminRosterResult{Applied=true,Message="Moderation applied."+note};

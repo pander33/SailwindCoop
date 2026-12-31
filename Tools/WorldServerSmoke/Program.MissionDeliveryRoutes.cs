@@ -586,6 +586,15 @@ internal static partial class Program
         Vector3 prewarmPos = destPos + new Vector3(2000f, 0f, 0f);
         var leaderVessel = host.Database.AddStarterVessel(10, destPos);
         var carrierVessel = host.Database.AddStarterVessel(10, prewarmPos);
+        // The hull can be announced as early as authentication. Seed this row
+        // before any manifest so the first compact prewarm is also exercised.
+        const uint unsoldDeck = 9160u;
+        host.Database.Items[unsoldDeck] = new ItemRecord
+        {
+            ItemId = unsoldDeck, PrefabIndex = prefab, IsSold = false, ItemRevision = 2,
+            Placement = ItemPlacementKind.VesselDeck, VesselId = carrierVessel.VesselId,
+            LocalPos = new Vector3(1f, 0f, 0f), LocalRot = Quaternion.identity,
+        };
         var features = HelloExtClientFeatures.MissionPortPolicy |
             HelloExtClientFeatures.PreparedMissionDelivery | HelloExtClientFeatures.CrewPreparedMissionDelivery |
             HelloExtClientFeatures.ReleasedMissionDelivery | HelloExtClientFeatures.PreparedMissionReputationFence |
@@ -630,7 +639,7 @@ internal static partial class Program
 
         const uint crate = 9101u, child = 9102u, dead = 9103u;
         Add(crate, ItemPlacementKind.VesselDeck, carrierVessel.VesselId, Vector3.zero);
-        Add(child, ItemPlacementKind.Container, carrierVessel.VesselId, Vector3.zero, crate);
+        Add(child, ItemPlacementKind.Container, carrierVessel.VesselId, Vector3.zero, crate).IsSold = false;
         Add(dead, ItemPlacementKind.VesselDeck, carrierVessel.VesselId, Vector3.zero);
         long now = host.ClockMs + 2000L;
         host.Tick(now);
@@ -639,6 +648,8 @@ internal static partial class Program
             tx.Sent.Any(p => p.SessionId == leaderSid && p.Msg is BubblePrewarmMsg m &&
                 m.IncomingVessels.Any(v => v.BoatIndex == carrierVessel.BoatIndex)),
             "the approaching boat is already prewarmed for a separate area leader");
+        Assert(Restored(unsoldDeck) >= 0 && !((SpawnObjectMsg)tx.Sent[Restored(unsoldDeck)].Msg).Sold,
+            "compact prewarm manifest is supplemented with the exact unsold deck baseline");
 
         // 1. Every removal of a live row is remembered, whichever server path sent it. A removal of a dead row is final.
         host.Database.Items[dead].Placement = ItemPlacementKind.Tombstone;
@@ -651,6 +662,10 @@ internal static partial class Program
         Assert(Restored(crate) >= 0 && Restored(child) > Restored(crate) && Restored(dead) < 0 &&
             !Evicted(crate) && !Evicted(child),
             "cargo evicted after the prewarm returns without a new boat manifest");
+        Assert(((SpawnObjectMsg)tx.Sent[Restored(crate)].Msg).Sold &&
+            !((SpawnObjectMsg)tx.Sent[Restored(child)].Msg).Sold &&
+            !host.Database.Items[child].IsSold,
+            "restoring visible cargo must preserve both sold flags in the original durable rows");
         tx.Sent.Clear();
         host.Tick(now += 2000L);
         Assert(Restored(crate) < 0 && Restored(child) < 0, "a restored item is not restored again");

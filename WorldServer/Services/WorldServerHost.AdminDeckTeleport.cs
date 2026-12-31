@@ -415,7 +415,7 @@ namespace SailwindCoop.WorldServer
                 _deckTeleports.Remove(a);a.AdminDirectTeleportPending=false;a.AdminDeckTravelFence=false;
                 ClearDeckRoute(a);ResolveDeckReceipt(p,AdminWorkbenchCode.Unknown,"Source routing requires reconnect.");
                 DisconnectJoinPeer(a.SessionId,RejectReason.SessionLocked,"Reconnect to your original support.");
-                OnPeerDisconnected(a.SessionId,"admin-deck-return");
+                OnAdminPeerDisconnected(a.SessionId,"admin-deck-return");
             }
         }
         private void TickAdminDeckTeleports(long now)

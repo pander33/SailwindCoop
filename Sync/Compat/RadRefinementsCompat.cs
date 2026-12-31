@@ -31,6 +31,35 @@ namespace SailwindCoop.Sync
         private static ModApi.ICoopModHandle _knife;
         private static readonly HashSet<uint> PendingCuts = new HashSet<uint>();
 
+        // The claim is about the actually installed native guard, independently of
+        // belt swapping. Registration of the exact vendor build alone is insufficient.
+        internal static bool KnifeCutReady
+        {
+            get
+            {
+                if (_cutContainer == null || !ModApi.ModSyncOwnership.AdapterMayRun(Guid)) return false;
+                try
+                {
+                    var prefix = AccessTools.DeclaredMethod(typeof(RadRefinementsCompat), nameof(PreCutContainer));
+                    return HasInstalledCutGuard(_cutContainer, prefix);
+                }
+                catch { return false; }
+            }
+        }
+
+        private static bool HasInstalledCutGuard(MethodInfo target, MethodInfo prefix) =>
+            target != null && prefix != null && Harmony.GetPatchInfo(target)?.Prefixes.Any(p => p.PatchMethod == prefix) == true;
+
+        internal static bool TryPrepareCoop(out string reason)
+        {
+            reason = null;
+            // 1.11 removed KnifeWood; an independent self-syncing adapter owns its
+            // own native methods. Neither of those needs this built-in cut guard.
+            if (_cutContainer == null || !ModApi.ModSyncOwnership.AdapterMayRun(Guid) || KnifeCutReady) return true;
+            reason = "RadRefinements container cutting could not be synchronized. Restart with compatible mod hooks before joining or hosting.";
+            return false;
+        }
+
         private static void RegisterReleasedKnife(Assembly assembly)
         {
             if (_knife != null || _cutContainer == null || UnityEngine.Application.version != "1.0.7" ||
@@ -45,7 +74,7 @@ namespace SailwindCoop.Sync
 
         private static bool TrySubmitCut(ShipItem container)
         {
-            if (_knife == null || !ModApi.ModApiRuntime.IsRadKnifeNegotiated() || !_knife.World.IsAvailable ||
+            if (_knife == null || !KnifeCutReady || !ModApi.ModApiRuntime.IsRadKnifeNegotiated() || !_knife.World.IsAvailable ||
                 container == null || !_knife.Entities.TryGetItemId(container, out uint id) || id == 0) return false;
             int n=RadKnifeWood.Count(container.GetPrefabIndex());
             if (n == 0) return false;
@@ -122,6 +151,14 @@ namespace SailwindCoop.Sync
                     harmony.Patch(_cutContainer,
                         prefix: new HarmonyMethod(typeof(RadRefinementsCompat), nameof(PreCutContainer)) { priority = Priority.First },
                         postfix: new HarmonyMethod(typeof(RadRefinementsCompat), nameof(PostCutContainer)));
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[RadRefinementsCompat] Container cut hook: " + e.Message);
+            }
+            bool swapReady = false;
+            try
+            {
                 if (_swapItems != null)
                     harmony.Patch(_swapItems,
                         prefix: new HarmonyMethod(typeof(RadRefinementsCompat), nameof(PreSwapItems)),
@@ -134,12 +171,13 @@ namespace SailwindCoop.Sync
                     harmony.Patch(_withdrawSwap,
                         prefix: new HarmonyMethod(typeof(RadRefinementsCompat), nameof(PreSwapSlotItem)),
                         postfix: new HarmonyMethod(typeof(RadRefinementsCompat), nameof(PostSwapSlotItem)));
+                swapReady = _swapItems != null;
             }
             catch (Exception e)
             {
-                _syncEnabled = false;
-                Plugin.Logger.LogWarning("[RadRefinementsCompat] Patching threw: " + e.Message);
+                Plugin.Logger.LogWarning("[RadRefinementsCompat] Belt swap hooks: " + e.Message);
             }
+            _syncEnabled = KnifeCutReady || swapReady;
         }
 
         private static bool IsClient =>

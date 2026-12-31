@@ -110,6 +110,10 @@ namespace SailwindCoop.Runtime
                     }
                     else if (!interrupted && IsMissing(end)) continue; // no proof of completed world removal
                     OwnerPersonalJournal.Delete(OwnerPersonalJournal.PathFor(configRoot, slot, profile, id), id);
+                    // The retired world's original house proof has no remaining consumer.
+                    // Keep the cooperating writer lock name, and keep the end marker until all
+                    // owner-file cleanup succeeds so an interrupted removal can be retried.
+                    File.Delete(PlayerHomeSoloPin.HostedPinPath(configRoot, slot, profile, id));
                     File.Delete(end);
                     Log("Removed the old hosted world " + id.ToString("N") + ".");
                 }
@@ -132,7 +136,7 @@ namespace SailwindCoop.Runtime
         }
 
         // A link inside the folder is removed itself, never what it points at.
-        private static void DeleteTree(string directory)
+        internal static void DeleteTree(string directory)
         {
             if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) == 0)
             {

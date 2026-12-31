@@ -32,6 +32,7 @@ namespace SailwindCoop.Sync
 {
     internal static class KemyNavigationCompat { internal static bool Ready() => false; }
     internal static class PlayerHomeCompat { internal static bool DeedsReady => false; }
+    internal static class RadRefinementsCompat { internal static bool KnifeCutReady; }
 }
 
 namespace SailwindCoop.Net
@@ -51,7 +52,17 @@ namespace SailwindCoop.Net
         internal const uint WorldContentRegistrationFlag = 0x80, WorldContentNegotiatedFlag = 0x80;
         internal static bool IsCompatible(ModRegistrationRecord row) => false;
     }
-    internal static class ModIdHasher { internal static uint ComputeModId(string guid) => throw new NotSupportedException(); }
+    // The smoke record uses raw requirement values; the linked RadKnifeWood contract
+    // compares its optional requirement and hashes the actual adapter GUID.
+    internal static class ModRequirementPolicy { internal const uint ClientOptional = 0; }
+    internal static class ModIdHasher
+    {
+        internal static uint ComputeModId(string guid)
+        {
+            uint crc = Crc32.Compute(System.Text.Encoding.UTF8.GetBytes(guid.Trim().ToLowerInvariant()));
+            return crc == 0 ? 1u : crc;
+        }
+    }
     internal static class HelloExtMsg { internal const int MaxClientModApis = 64, MaxCapabilities = 128; }
     internal static class ModScopeWire { internal const uint SelfSyncedRegistration = 4, ScopeAwareRegistration = 8; }
     internal static class ModWorldOperationWire { internal const uint RegistrationFlag = 16; }
@@ -72,8 +83,9 @@ namespace SailwindCoop.ModApi
     internal interface ICoopModHandle { uint ModId { get; } string ModGuid { get; } }
     internal sealed class ModHandle : ICoopModHandle
     {
-        public uint ModId => 1;
-        public string ModGuid => "fixture.tools";
+        public uint ModId { get; }
+        public string ModGuid { get; }
+        public ModHandle(uint id = 1, string guid = "fixture.tools") { ModId = id; ModGuid = guid; }
         public uint SchemaVersion => 1;
         public readonly ModRegistrationRecord Spec = new() { ModVersion = "1.0", Requirement = 2, ConfigFingerprint = 456 };
     }
@@ -106,6 +118,10 @@ namespace SailwindCoop.ModApi
         internal static void ResetFixture()
         {
             Owner.Spec.PrefabFingerprint = 0;
+            OrderedHandles.RemoveAll(h => !ReferenceEquals(h, Owner));
+            HandlesById.Remove(RadKnifeWood.Mod);
+            HandlesByGuid.Remove(RadKnifeWood.Adapter);
+            SailwindCoop.Sync.RadRefinementsCompat.KnifeCutReady = false;
             IsInSession = _sessionActiveFlag = Runtime.CoopBehaviour.Instance.RestoringHostThisGamePrefabs = false;
             Runtime.CoopBehaviour.Instance.Destroyed = false;
             ContentMods.Clear();
@@ -122,6 +138,19 @@ namespace SailwindCoop.ModApi
             Owner.Spec.PrefabFingerprint = package.Fingerprint;
         }
         internal static uint DepartureFingerprint() => BuildRegistrationRecords(false)[0].PrefabFingerprint;
+        internal static ModRegistrationRecord[] FixtureDepartureRecords() => BuildRegistrationRecords(false);
+        internal static ModHandle FixtureRadKnife()
+        {
+            var handle = new ModHandle(RadKnifeWood.Mod, RadKnifeWood.Adapter);
+            handle.Spec.Flags = RadKnifeWood.Flag;
+            handle.Spec.ModVersion = "1.10.0";
+            handle.Spec.PrefabFingerprint = RadKnifeWood.Fingerprint;
+            handle.Spec.Requirement = ModRequirementPolicy.ClientOptional;
+            OrderedHandles.Add(handle);
+            HandlesById.Add(handle.ModId, handle);
+            HandlesByGuid.Add(handle.ModGuid, handle);
+            return handle;
+        }
         private static bool HasConsumableRegistration(string guid) => false;
         private static bool VerifiedConsumableStock() => false;
         private static void RebindConsumableTemplatesLocked(PrefabsDirectory directory) => OnRebindHook?.Invoke();

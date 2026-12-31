@@ -1441,7 +1441,7 @@ namespace SailwindCoop.WorldServer
                 {
                     string safeReason = string.IsNullOrWhiteSpace(reason) ? "Disconnected by server plugin." : SanitizeForLog(reason, 128);
                     _host._transport.DisconnectPeer(sess.SessionId, RejectReason.SessionLocked, safeReason);
-                    _host.OnPeerDisconnected(sess.SessionId, "plugin-kick");
+                    _host.OnAdminPeerDisconnected(sess.SessionId, "plugin-kick");
                 }
             }
 

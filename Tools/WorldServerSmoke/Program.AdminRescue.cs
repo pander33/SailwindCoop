@@ -286,9 +286,15 @@ internal static partial class Program
 
     private static void TestRescueBundle(string root)
     {
-        var cfg = new ServerConfig { WorldId = "rescue-bundle", Port = 0 };
+        TestRescueBundle(root, interrupted: false);
+        TestRescueBundle(root, interrupted: true);
+    }
+
+    private static void TestRescueBundle(string root, bool interrupted)
+    {
+        var cfg = new ServerConfig { WorldId = Guid.NewGuid().ToString("N"), Port = 0 };
         var world = Path.Combine(root, cfg.WorldId);
-        var host = new WorldServerHost(world, new NullTransport(), cfg);
+        var host = new WorldServerHost(world, new NullTransport(), cfg, prelockedCheckpoints: null, standardStandaloneWorlds: true);
         var db = host.Database;
         var v = db.AddStarterVessel(40, new Vector3(7079, -32.57f, 38113));
         v.WaterLevel = 1;
@@ -320,21 +326,89 @@ internal static partial class Program
             Assert(SimpleJson.GetString(stale, "error", "") == "conflict" && host.Checkpoints.CurrentGeneration == baseline &&
                 v.WaterLevel == 1, "stale cargo blocks before baseline");
             db.Items[101].LifecycleRevision--;
-            apply = RescueApply(host, req, preview);
-            Assert(host.Checkpoints.CurrentGeneration == baseline + 2 && v.HullDamage == 0 && v.WaterLevel == 0 &&
-                v.RealPos.y == -.6f && player.SupportVesselId == v.VesselId && player.SupportPos.y == 1.8f &&
-                db.Items[106].ParentItemId == 100 && db.Items[106].VesselId == v.VesselId &&
-                db.Items.Values.Where(i => i.ItemId >= 100 && i.ItemId < 105).Select(i => i.LocalPos).Distinct().Count() == 5,
-                "one admin baseline, rescued crew, preserved container and distinct cargo slots");
-            ulong cut = db.LastOperationId;
-            Assert(SimpleJson.GetBool(host.RunPanelRpc(apply), "idempotent", false) && db.LastOperationId == cut &&
-                host.Checkpoints.CurrentGeneration == baseline + 2, "repeat apply is a no-op");
+            apply = new Row(req) { ["mode"] = "apply", ["fingerprint"] = preview["fingerprint"], ["operationId"] = Guid.NewGuid().ToString("N") };
+            ulong before = db.LastOperationId;
+            if (interrupted)
+            {
+                host.Wal.AfterFrameFlushForTest = () => throw new IOException("injected termination after rescue WAL flush");
+                bool failed = false;
+                try { host.RunPanelRpc(apply); } catch (IOException) { failed = true; }
+                Assert(failed && host.RequiresStorageRecovery && v.WaterLevel == 1 && db.Items[106].VesselId == Guid.Empty &&
+                    player.SupportVesselId == Guid.Empty && EconomyEngine.FindAdminReceipt(db, (string)apply["operationId"]) == null,
+                    "no partial world before reducer");
+            }
+            else
+            {
+                Assert(SimpleJson.GetBool(host.RunPanelRpc(apply), "applied", false), "bundle applied");
+                Assert(db.LastOperationId == before + 1, "one durable rescue transaction");
+                Assert(host.Checkpoints.CurrentGeneration == baseline + 2 && v.HullDamage == 0 && v.WaterLevel == 0 &&
+                    v.RealPos.y == -.6f && player.SupportVesselId == v.VesselId && player.SupportPos.y == 1.8f &&
+                    db.Items[106].ParentItemId == 100 && db.Items[106].VesselId == v.VesselId &&
+                    db.Items.Values.Where(i => i.ItemId >= 100 && i.ItemId < 105).Select(i => i.LocalPos).Distinct().Count() == 5,
+                    "one admin baseline, rescued crew, preserved container and distinct cargo slots");
+                ulong cut = db.LastOperationId;
+                Assert(SimpleJson.GetBool(host.RunPanelRpc(apply), "idempotent", false) && db.LastOperationId == cut &&
+                    host.Checkpoints.CurrentGeneration == baseline + 2, "repeat apply is a no-op");
+            }
         }
         finally { host.SimulateCrashDispose(); }
-        using var replay = new WorldServerHost(world, new NullTransport(), cfg);
-        Assert(replay.ReplayedWalRecords >= 8 && replay.Database.Items[106].VesselId == v.VesselId &&
+        if (interrupted && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("SAILWIND_RESCUE_BASELINE_DLL")))
+        {
+            // Run the previous released reducer on this test-only world, not a real save.
+            string previous = Environment.GetEnvironmentVariable("SAILWIND_RESCUE_BASELINE_DLL");
+            string config = Path.Combine(root, "rescue-baseline.config.json");
+            cfg.Save(config);
+            var before = M4FileSnapshot(world);
+            int exit = RunOldServer(previous, out string output, new[] { "--config", config }.Concat(SmokeBoot(world)).ToArray());
+            string changed = ChangedFiles(world, before);
+            Assert(exit != 0 && output.Contains("unsupported facts format") && changed == "", "old reader refuses the compound facts without writes: " + output + " changed " + changed);
+            Console.WriteLine("  exact pre-rescue baseline refused unsupported WAL, exit=" + exit + ", changed files=0");
+        }
+        using var replay = new WorldServerHost(world, new NullTransport(), cfg, prelockedCheckpoints: null, standardStandaloneWorlds: true);
+        Assert(replay.ReplayedWalRecords == 1 && replay.Database.Items[106].VesselId == v.VesselId &&
+            replay.Database.Items[106].ParentItemId == 100 && replay.Database.Vessels[v.VesselId].WaterLevel == 0 &&
             replay.Database.Players[player.PlayerId].SupportVesselId == v.VesselId &&
-            SimpleJson.GetBool(replay.RunPanelRpc(apply), "idempotent", false), "bundle WAL and summary receipt replay");
+            EconomyEngine.FindAdminReceipt(replay.Database, (string)apply["operationId"]) == (string)apply["fingerprint"] &&
+            SimpleJson.GetBool(replay.RunPanelRpc(apply), "idempotent", false), "one complete rescue replays, even after flush-before-apply");
+    }
+
+    // The pre-bundle writer serialized hull/player/cargo and its final receipt separately.
+    // These are its unchanged entry points. Do not infer completion of a legacy partial rescue.
+    private static void TestLegacyRescueReplay(string root)
+    {
+        var cfg = new ServerConfig { WorldId = Guid.NewGuid().ToString("N"), Port = 0 };
+        string world = Path.Combine(root, cfg.WorldId);
+        var host = new WorldServerHost(world, new NullTransport(), cfg, prelockedCheckpoints: null, standardStandaloneWorlds: true);
+        var ship = host.Database.AddStarterVessel(40, NearSunspire(20));
+        var player = AddShorePlayer(host, "Survivor", ship.RealPos);
+        ship.OriginalOwnerPlayerId = player.PlayerId;
+        ship.WaterLevel = .8f;
+        const uint crate = 700, child = 701;
+        host.Database.Items[crate] = new ItemRecord { ItemId = crate, PrefabIndex = 1, Placement = ItemPlacementKind.WorldShore, LocalPos = ship.RealPos };
+        host.Database.Items[child] = new ItemRecord { ItemId = child, PrefabIndex = 1, Placement = ItemPlacementKind.Container, ParentItemId = crate };
+        string operation = NewOp(), fingerprint = "legacy-rescue";
+        var apply = RescueRequest(ship.VesselId, "rescue_bundle", new Row { ["mode"] = "refloat" });
+        apply["mode"] = "apply"; apply["operationId"] = operation; apply["fingerprint"] = fingerprint;
+        try
+        {
+            Assert(host.Checkpoints.WriteAdminBaseline(host.Database.CloneSnapshot(), host.Receipts.Snapshot()) != null, "legacy baseline");
+            host.Economy.CommitAdminVesselV2(ship, "refloat", NewOp(), "hull", "", ship.RealPos, ship.Rot, AdminVesselV2Flags.Drain, WorkflowNow);
+            host.Economy.CommitAdminPlayerEvacuateToVessel(NewOp(), "crew", WorkflowNow, player.PlayerId, ship.VesselId, ship.BoatIndex,
+                Vector3.up, Quaternion.identity);
+            host.Economy.CommitAdminItemMove(NewOp(), "cargo", WorkflowNow, crate, ItemPlacementKind.VesselDeck, ship.VesselId, 0,
+                "", Vector3.right, Quaternion.identity, true, new uint[] { crate, child });
+            host.Economy.CommitAdminReceiptOnly(operation, fingerprint, WorkflowNow);
+        }
+        finally { host.SimulateCrashDispose(); }
+
+        using var replay = new WorldServerHost(world, new NullTransport(), cfg, prelockedCheckpoints: null, standardStandaloneWorlds: true);
+        Assert(replay.ReplayedWalRecords == 4 && replay.Database.Vessels[ship.VesselId].WaterLevel == 0 &&
+            replay.Database.Players[player.PlayerId].SupportVesselId == ship.VesselId && replay.Database.Items[child].ParentItemId == crate &&
+            replay.Database.Items[child].VesselId == ship.VesselId && EconomyEngine.FindAdminReceipt(replay.Database, operation) == fingerprint,
+            "legacy hull, player, item and summary frames still replay");
+        ulong cut = replay.Database.LastOperationId;
+        Assert(SimpleJson.GetBool(replay.RunPanelRpc(apply), "idempotent", false) && replay.Database.LastOperationId == cut,
+            "legacy summary still deduplicates a retried rescue");
     }
 
     private static void TestRescuePierBundle(string root)

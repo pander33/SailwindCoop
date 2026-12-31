@@ -43,6 +43,9 @@ namespace SailwindCoop.Sync
             // have removed a product). Do not retire a real source for unaddressable wood.
             if (_active.Chop != null && before.InstanceId == _active.CreationFrame.InstanceId &&
                 !_active.Chop.AllAddressable(ItemSync.ChopProductId)) return false;
+            // For a local leader, reaching a prefix is not proof of native destruction.
+            if (_active.Chop != null && before.InstanceId == _active.CreationFrame.InstanceId &&
+                !_active.DeferConsumption) return _active.ArmLocalChopRemoval(item);
             _active.Dead.Add(before.InstanceId);
             // Leave the guest's source intact until the host confirms its removal.
             if (_active.DeferConsumption) return false;
@@ -87,6 +90,39 @@ namespace SailwindCoop.Sync
             _active?.Chop?.Track(product);
             return product;
         }
+        internal static bool QueueLocalChopRemoval(ShipItem item)
+        {
+            var scope = _active;
+            if (scope == null || scope.Chop == null || scope.DeferConsumption ||
+                !scope.Before.TryGetValue(item, out var before) || before.InstanceId != scope.CreationFrame.InstanceId) return true;
+            return scope.QueueLocalChopRemoval(item);
+        }
+
+        // Registration callbacks can refresh the registry synchronously. A provisional
+        // product must not escape before the local call publishes the correlated result.
+        internal static bool IsProvisionalChopProduct(ShipItem item)
+        {
+            var chop = _active?.Chop;
+            if (chop == null || item == null) return false;
+            foreach (var product in chop.Products)
+                if (ReferenceEquals(product, item.gameObject)) return true;
+            return false;
+        }
+
+        internal static bool IsQueuedLocalChopSource(int id) =>
+            _active?.Chop?.LocalRemovalQueued == true && _active.CreationFrame.InstanceId == id;
+
+        internal static bool IsUncommittedLocalChopSource(ShipItem item)
+        {
+            var scope = _active;
+            return scope?.Chop != null && !scope.DeferConsumption && !scope.Chop.LocalRemovalQueued &&
+                item != null && scope.Before.TryGetValue(item, out var before) &&
+                before.InstanceId == scope.CreationFrame.InstanceId;
+        }
+
+        internal static bool IsLocalChopQueued(UnityEngine.Object target) =>
+            _active?.Chop?.LocalRemovalQueued == true && ReferenceEquals(target, _active.LocalChopObject);
+
         internal sealed class Scope : IDisposable
         {
             internal string Label;
@@ -105,12 +141,53 @@ namespace SailwindCoop.Sync
             internal byte WorldEffects;
             internal float TotemAttraction;
             private bool _disposed;
+            private ShipItem _localChopSource;
+            internal GameObject LocalChopObject;
+            private Action _localChopCleanup;
+            internal bool ArmLocalChopRemoval(ShipItem item)
+            {
+                if (!ItemOperationPatches.NativeChopRemovalBound) return false;
+                _localChopSource = item;
+                return true;
+            }
+            internal bool QueueLocalChopRemoval(ShipItem item)
+            {
+                if (!ReferenceEquals(item, _localChopSource) || item == null ||
+                    Chop.Products.Count != item.firewoodAmount) return false;
+                if (!ItemSync.TryPrepareLocalChopCleanup(item, CreationFrame.InstanceId, out var cleanup)) return false;
+                var go = item.gameObject;
+                if (!Chop.TryQueueLocalRemoval(ItemSync.ChopProductId, () => UnityEngine.Object.Destroy(go))) return false;
+                LocalChopObject = go;
+                _localChopCleanup = cleanup;
+                ItemSync.Instance?.MarkOperationDestroy(item);
+                return true;
+            }
+            internal void SettleLocalChopRemoval()
+            {
+                if (Chop?.LocalRemovalQueued != true) return;
+                // The original body queued the exact source even if native cleanup or
+                // a postfix threw later. Never roll its products back in that case.
+                Dead.Add(CreationFrame.InstanceId);
+                try { _localChopCleanup?.Invoke(); }
+                catch (Exception ex) { Plugin.Logger?.LogWarning("[ItemSync] Local hatchet cleanup: " + ex.Message); }
+            }
+            internal void Cancel()
+            {
+                _disposed = true;
+                if (_active == this) _active = null;
+            }
             public void Dispose()
             {
                 if (_disposed) return;
                 _disposed = true;
-                if (_active == this) _active = null;
-                if (Chop != null && !Chop.CanPublish(Dead.Contains(CreationFrame.InstanceId), ItemSync.DiscardInterruptedChop)) return;
+                bool publish;
+                try
+                {
+                    SettleLocalChopRemoval();
+                    publish = Chop == null || Chop.CanPublish(Dead.Contains(CreationFrame.InstanceId), ItemSync.DiscardInterruptedChop);
+                }
+                finally { if (_active == this) _active = null; }
+                if (!publish) return;
                 ItemSync.Instance?.SendOperation(Before, Dead, Original, Hull, Label, WorldEffects, TotemAttraction,
                     CreationFrame, RefuelLamp, RefuelSource, SoupIngredient, SaltSource, SaltTarget, Chop);
             }
@@ -159,25 +236,29 @@ namespace SailwindCoop.Sync
             PatchHealth.Report("Item results", hooks);
             Plugin.Logger.LogInfo("[ItemOperationPatches] " + hooks.Detail);
         }
-        // Only a receiver replay arms this scope. Enter the original DestroyItem body after other
+        // A receiver replay or an exact local chop arms this scope. Enter the original DestroyItem body after other
         // prefixes (a refusal must stay a refusal), and queue the irreversible Unity removal before
         // native cleanup can detach/unregister half a source and throw. Ordinary destruction keeps
         // the original order and target. A later throwing postfix cannot undo a queued destruction.
         private static bool _nativeChopRemovalInstalled, _nativeChopRemovalMatched;
         internal static bool NativeChopRemovalBound => _nativeChopRemovalInstalled && _nativeChopRemovalMatched;
-        private static IEnumerable<CodeInstruction> CaptureNativeChopRemoval(IEnumerable<CodeInstruction> instructions)
+        private static IEnumerable<CodeInstruction> CaptureNativeChopRemoval(IEnumerable<CodeInstruction> instructions, ILGenerator generator)
         {
             var code = new List<CodeInstruction>(instructions);
             bool QueueDestroy(CodeInstruction i) => i.opcode == OpCodes.Call && i.operand is MethodInfo m &&
                 m.DeclaringType == typeof(UnityEngine.Object) && m.Name == "Destroy" && m.GetParameters().Length == 1;
             int last = code.FindIndex(QueueDestroy);
-            _nativeChopRemovalMatched = last > 0 && last == code.FindLastIndex(QueueDestroy) &&
+            _nativeChopRemovalMatched = last > 0 && code[0].blocks.Count == 0 && last == code.FindLastIndex(QueueDestroy) &&
                 code.Exists(i => i.operand is MethodInfo m && m.DeclaringType == typeof(SaveablePrefab) && m.Name == "Unregister");
             if (_nativeChopRemovalMatched)
             {
                 code[last].operand = AccessTools.DeclaredMethod(typeof(ItemSync), nameof(ItemSync.FinishNativeChopRemoval));
+                Label originalBody = generator.DefineLabel();
+                code[0].labels.Add(originalBody);
                 code.InsertRange(0, new[] { new CodeInstruction(OpCodes.Ldarg_0),
-                    new CodeInstruction(OpCodes.Call, AccessTools.DeclaredMethod(typeof(ItemSync), nameof(ItemSync.BeginNativeChopRemoval))) });
+                    new CodeInstruction(OpCodes.Call, AccessTools.DeclaredMethod(typeof(ItemSync), nameof(ItemSync.BeginNativeChopRemoval))),
+                    new CodeInstruction(OpCodes.Brtrue, originalBody),
+                    new CodeInstruction(OpCodes.Ret) });
             }
             return code;
         }
@@ -282,6 +363,15 @@ namespace SailwindCoop.Sync
                 state = ItemOperationCapture.Begin(type.Name + "." + name,
                     type == typeof(ShipItemKnife) || type == typeof(ShipItemTobaccoPack) || chopping,
                     completion, first, second, requiresTarget: chopping);
+                if (chopping && state != null && !state.DeferConsumption && Application.version == "1.0.7" &&
+                    (state.Chop == null || !NativeChopRemovalBound))
+                {
+                    state.Cancel();
+                    state = null;
+                    run = false;
+                    NotificationUi.instance?.ShowNotification("The container cannot be cut while the item hooks are unavailable.");
+                    return;
+                }
                 if (state != null && name == "LoadFuel")
                 {
                     state.RefuelLamp = first as ShipItemLight;

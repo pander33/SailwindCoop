@@ -110,12 +110,17 @@ internal static partial class Program
                         (Guid)M5SoloField(preview, "WorldId"), (string)M5SoloField(preview, "SourceDigest"),
                         (string)M5SoloField(preview, "SourcePathPin"));
                 }
-                void Activate(M5SoloDeliveryFixture cut)
+                void Activate(M5SoloDeliveryFixture cut, bool retire = false)
                 {
                     using (var delivery = M5SoloPrepareActivation(f, cut)) Assert(f.Deliver(delivery) == "Delivered", "fresh attempt delivery");
-                    using (var activation = M5SoloPrepareActivation(f, cut)) Assert(M5SoloActivate(f, activation) == "Activated", "fresh attempt activation");
+                    using (var activation = M5SoloPrepareActivation(f, cut))
+                    {
+                        Assert(M5SoloActivate(f, activation) == "Activated", "fresh attempt activation");
+                        if(retire) Assert((bool)activation.GetType().GetMethod("TryRetireCompletedHostStage",AnyMember).Invoke(activation,null) &&
+                            !Directory.Exists(cut.Stage) && Directory.Exists(cut.Destination), "verified fresh stage alone is retired");
+                    }
                 }
-                var first = Stage(attempt, T08CatalogStorageJson); Activate(first);
+                var first = Stage(attempt, T08CatalogStorageJson); Activate(first, retire:true);
                 var firstImage = M5SoloSnapshot(first.Destination);
                 // With the optional genuine vendor DLL, the second run exercises the actual T08
                 // private stage -> delivered -> activated path with the extra required layout bits.
@@ -163,6 +168,25 @@ internal static partial class Program
                 var interruptedImage = M5SoloSnapshot(interrupted.Stage);
                 var noCatalog = File.ReadAllText(Path.Combine(interrupted.Stage, ".world-pack-solo-import"), Encoding.ASCII).Split('\n');
                 Assert(noCatalog[0] == "SWSO4" && noCatalog[13] == "-", "canonical missing catalog sentinel");
+                // Model the retained evidence left by earlier successful host attempts. Preflight
+                // checks only the receipt and fence; no historic world snapshot is needed here.
+                var derive=f.Core("SoloActiveProof").GetMethod("DeriveHostAttemptWorldId",AnyMember);
+                var pinPath=f.Core("StoppedWorldPackProof").GetMethod("PathPin",AnyMember);
+                string Pin(string path)=>(string)pinPath.Invoke(null,new object[]{path});
+                for(int i=0;i<257;i++)
+                {
+                    var history=(string[])noCatalog.Clone(); Guid nonce=Guid.NewGuid();
+                    Guid id=(Guid)derive.Invoke(null,new object[]{M5SoloFixture.Slot,f.Owner,history[10].ToLowerInvariant(),nonce});
+                    history[4]=id.ToString("N");history[14]=nonce.ToString("N");
+                    string stage=Path.Combine(f.StageRoot,".world-pack-stage-"+id.ToString("N")), dest=Path.Combine(ownerRoot,id.ToString("N"));
+                    history[7]=Pin(stage);history[9]=Pin(dest);Directory.CreateDirectory(stage);Directory.CreateDirectory(dest);
+                    string proof=string.Join("\n",history);
+                    File.WriteAllText(Path.Combine(stage,".world-pack-solo-import"),proof,Encoding.ASCII);
+                    File.WriteAllText(Path.Combine(dest,".world-pack-activated"),proof,Encoding.ASCII);
+                    const string fence=".world-pack-staged";
+                    File.Copy(Path.Combine(interrupted.Stage,fence),Path.Combine(stage,fence));
+                    File.Copy(Path.Combine(interrupted.Stage,fence),Path.Combine(dest,fence));
+                }
                 scan.Invoke(null, new object[] { f.StageRoot, ownerRoot, f.Primary, f.Key, M5SoloFixture.Slot, M5SoloFixture.ProfileSlot, f.Owner });
                 Assert(M5SoloSameFiles(interrupted.Stage, interruptedImage), "new confirmation rewrote interrupted T08 evidence");
                 object state = f.Read(second.Stage)[1];

@@ -91,34 +91,49 @@ internal static partial class Program
         using var host = WorkflowEmptyWorld(root, "history-actions", out var cfg, c => c.StoreIdleStarterBoatAfterDays = 7);
         var db = host.Database;
         string file = HistoryFile(root, cfg.WorldId);
+        // Existing history from an earlier version stays intact.
+        const string oldLine = "{\"kind\":\"admin\",\"utcMs\":1,\"text\":\"old command\"}";
+        Directory.CreateDirectory(Path.GetDirectoryName(file));
+        File.WriteAllText(file, oldLine + "\n");
         host.History = new WorldEventHistory(file, null);
-        List<Row> New(ref int seen) { host.History.Flush(); var rows = HistoryRows(file); var fresh = rows.Skip(seen).ToList(); seen = rows.Count; return fresh; }
-        int at = 0;
+        int at = 1;
+        List<Row> New()
+        {
+            // Periodic ownership checks must not bring a recorded change back as a gameplay event.
+            host.History.ObserveOwnership(db);
+            host.History.Flush();
+            var rows = HistoryRows(file);
+            var fresh = rows.Skip(at).ToList();
+            at = rows.Count;
+            return fresh;
+        }
         var ship = WorkflowBoat(db, NearSunspire(100), "Anna", 0);
         var other = WorkflowBoat(db, NearSunspire(200), "Boris", 0);
         db.Players[ship.OriginalOwnerPlayerId].Currencies[0] = 5;
 
-        // A player did this before the admin came; it is not the work of the admin.
+        // A player did this before the admin came; it must not be lost.
         host.History.ObserveOwnership(db);
         ship.PrivateControls = true;
         var transfer = new Row { ["entity"] = "vessel", ["mode"] = "preview", ["action"] = "transfer", ["id"] = ship.VesselId.ToString("N"),
             ["target"] = new Row { ["crewId"] = other.OwnerCrewId.ToString("N") } };
         var apply = RescueApply(host, transfer, host.RunPanelRpc(transfer));
-        var rows = New(ref at);
+        var rows = New();
         string op = (string)apply["operationId"];
-        Assert(rows.Count >= 3 && (string)rows[0]["kind"] == "access" && !rows[0].ContainsKey("op") && rows.Skip(1).All(r => (string)r["op"] == op && (string)r["vesselId"] == ship.VesselId.ToString("N")) &&
-            rows.Count(r => (string)r["kind"] == "admin" && Text(r) == "vessel.transfer") == 1 && rows.Count(r => (string)r["kind"] == "crew") == 1, "transfer " + Kinds(rows));
-        host.RunPanelRpc(apply);
+        Assert(ship.OwnerCrewId == other.OwnerCrewId && EconomyEngine.FindAdminReceipt(db, op) == (string)apply["fingerprint"], "transfer and receipt");
+        Assert(rows.Count == 1 && (string)rows[0]["kind"] == "access" && !rows[0].ContainsKey("op"), "player event only: " + Kinds(rows));
+        Assert(SimpleJson.GetBool(host.RunPanelRpc(apply), "applied", false), "repeat applies from receipt");
         host.RunPanelRpc(new Row { ["mode"] = "checkpoint" });
         host.RunPanelRpc(new Row(transfer) { ["mode"] = "apply", ["operationId"] = Guid.NewGuid().ToString("N"), ["fingerprint"] = "wrong" });
-        Assert(New(ref at).Count == 0 && host.History.Operation == "", "a repeat, a save and a refusal write nothing");
+        Assert(New().Count == 0, "a repeat, a save and a refusal write nothing");
 
         // Several objects, one operation.
         LooseCrate(db, 300, NearSunspire(20)); LooseCrate(db, 301, NearSunspire(20));
         var batch = new Row { ["entity"] = "batch", ["mode"] = "preview", ["action"] = "trash", ["target"] = new Row { ["entity"] = "item" }, ["ids"] = new List<object> { "300", "301" } };
-        op = (string)RescueApply(host, batch, host.RunPanelRpc(batch))["operationId"];
-        rows = New(ref at);
-        Assert(rows.Count == 2 && rows.All(r => (string)r["kind"] == "admin" && Text(r) == "item.trash" && (string)r["op"] == op) && rows.Select(r => (string)r["name"]).OrderBy(x => x).SequenceEqual(new[] { "300", "301" }), "batch " + Kinds(rows));
+        var appliedBatch = RescueApply(host, batch, host.RunPanelRpc(batch));
+        Assert(db.Items[300].Placement == ItemPlacementKind.Tombstone && db.Items[301].Placement == ItemPlacementKind.Tombstone &&
+            EconomyEngine.FindAdminReceipt(db, (string)appliedBatch["operationId"]) == (string)appliedBatch["fingerprint"] && New().Count == 0,
+            "trash commits without an event");
+
         var idle = Enumerable.Range(0, 3).Select(i =>
         {
             var v = WorkflowBoat(db, Vector3.zero, "Idle" + i, 90, 20);
@@ -129,26 +144,121 @@ internal static partial class Program
         var sweep = new Row { ["entity"] = "sweep", ["mode"] = "preview" };
         var preview = host.RunPanelRpc(sweep);
         sweep["ids"] = ((List<string>)preview["ids"]).Cast<object>().ToList();
-        op = Guid.NewGuid().ToString("N");
-        var reply = host.RunPanelRpc(new Row(sweep) { ["mode"] = "apply", ["operationId"] = op, ["fingerprint"] = preview["fingerprint"] });
-        rows = New(ref at);
-        var admin = rows.Where(r => (string)r["kind"] == "admin").ToList();
-        Assert(SimpleJson.GetInt(reply, "appliedCount", 0) == 3 && admin.Count == 3 && admin.All(r => (string)r["op"] == op && Text(r) == "sweep") && idle.All(v => admin.Any(r => (string)r["vesselId"] == v.VesselId.ToString("N"))), "sweep " + Kinds(rows));
+        var appliedSweep = new Row(sweep) { ["mode"] = "apply", ["operationId"] = Guid.NewGuid().ToString("N"), ["fingerprint"] = preview["fingerprint"] };
+        var reply = host.RunPanelRpc(appliedSweep);
+        Assert(SimpleJson.GetInt(reply, "appliedCount", 0) == 3 && idle.All(v => v.IsStored) &&
+            EconomyEngine.FindAdminReceipt(db, (string)appliedSweep["operationId"]) == (string)appliedSweep["fingerprint"] && New().Count == 0,
+            "sweep commits without an event");
 
         idle[0].CustomName = "Ghost";
         var hide = HideRequest(idle[0], "trash", "with");
         var asks = host.RunPanelRpc(hide);
         hide["confirm"] = asks["confirmText"]; // the last ship of its owner
-        RescueApply(host, hide, asks);
-        rows = New(ref at);
-        Assert(rows.Count(r => Text(r) == "vessel.trash" && (string)r["name"] == "Ghost" && (string)r["vesselId"] == idle[0].VesselId.ToString("N")) == 1, "trash " + Kinds(rows));
+        var appliedHide = RescueApply(host, hide, asks);
+        Assert(idle[0].AdminStored && EconomyEngine.FindAdminReceipt(db, (string)appliedHide["operationId"]) == (string)appliedHide["fingerprint"] &&
+            New().Count == 0, "ship trash commits without an event");
 
         // A player.
         Guid boris = other.OriginalOwnerPlayerId;
         var evacuate = new Row { ["entity"] = "player", ["mode"] = "preview", ["action"] = "evacuate", ["id"] = boris.ToString("N"), ["target"] = new Row { ["vesselId"] = other.VesselId.ToString("N") } };
-        RescueApply(host, evacuate, host.RunPanelRpc(evacuate));
-        rows = New(ref at);
-        Assert(rows.Count == 1 && Text(rows[0]) == "player.evacuate" && (string)rows[0]["playerId"] == boris.ToString("N") && (string)rows[0]["name"] == "Boris", "player " + Kinds(rows));
+        var appliedEvac = RescueApply(host, evacuate, host.RunPanelRpc(evacuate));
+        Assert(db.Players[boris].SupportKind == SupportAnchorKind.Vessel && db.Players[boris].SupportVesselId == other.VesselId &&
+            EconomyEngine.FindAdminReceipt(db, (string)appliedEvac["operationId"]) == (string)appliedEvac["fingerprint"] &&
+            New().Count == 0, "player evacuation commits without an event");
+
+        // The same server-owned operation can also run without the panel RPC wrapper.
+        bool restricted = !other.PrivateControls;
+        var access = new Row { ["entity"] = "vessel", ["mode"] = "preview", ["action"] = "access", ["id"] = other.VesselId.ToString("N"),
+            ["target"] = new Row { ["restricted"] = restricted } };
+        var appliedAccess = new Row(access) { ["mode"] = "apply", ["fingerprint"] = host.RunVesselAdmin(access)["fingerprint"],
+            ["operationId"] = Guid.NewGuid().ToString("N") };
+        Assert(SimpleJson.GetBool(host.RunVesselAdmin(appliedAccess), "applied", false) && other.PrivateControls == restricted &&
+            EconomyEngine.FindAdminReceipt(db, (string)appliedAccess["operationId"]) == (string)appliedAccess["fingerprint"] &&
+            New().Count == 0, "direct administration commits without an event");
+        // Afterwards the next player action is visible, and the historical line was never rewritten.
+        other.PrivateControls = !other.PrivateControls;
+        rows = New();
+        Assert(Kinds(rows) == "access" && !rows[0].ContainsKey("op") && File.ReadLines(file).First() == oldLine, "ordinary history stays");
+        Guid shipId = ship.VesselId, ownerCrew = other.OwnerCrewId, otherId = other.VesselId;
+        host.Dispose();
+        using var replay = new WorldServerHost(Path.Combine(root, cfg.WorldId), new NullTransport(), cfg);
+        replay.History = new WorldEventHistory(file, null);
+        replay.History.ObserveOwnership(replay.Database);
+        replay.History.Flush();
+        Assert(replay.Database.Vessels[shipId].OwnerCrewId == ownerCrew && replay.Database.Items[300].Placement == ItemPlacementKind.Tombstone &&
+            EconomyEngine.FindAdminReceipt(replay.Database, op) == (string)apply["fingerprint"] &&
+            SimpleJson.GetBool(replay.RunPanelRpc(apply), "applied", false), "receipt and world after restart");
+        replay.Database.Vessels[otherId].PrivateControls = !replay.Database.Vessels[otherId].PrivateControls;
+        replay.History.ObserveOwnership(replay.Database);
+        replay.History.Flush();
+        var all = HistoryRows(file);
+        Assert(all.Count == at + 1 && Kinds(all.Skip(1)) == "access,access,access" &&
+            all.Skip(1).All(r => !r.ContainsKey("op")) && File.ReadLines(file).First() == oldLine, "history after restart");
+    }
+
+    private static void TestAdminHistoryConsoleCrew(string root)
+    {
+        using var host = WorkflowEmptyWorld(root, "history-cli-crew", out var cfg);
+        var db = host.Database;
+        var a = WorkflowBoat(db, NearSunspire(101), "Anna", 0);
+        var b = WorkflowBoat(db, NearSunspire(202), "Boris", 0);
+        var c = WorkflowBoat(db, NearSunspire(303), "Cara", 0);
+        var player = new PlayerRecord { PlayerId = Guid.NewGuid(), Name = "Dana" };
+        db.Players[player.PlayerId] = player;
+        string file = HistoryFile(root, cfg.WorldId);
+        host.History = new WorldEventHistory(file, null);
+        host.History.ObserveOwnership(db);
+
+        a.PrivateControls = !a.PrivateControls; // An ordinary action waiting for the periodic scan.
+        string assignment = host.ExecuteAdminCommand("crew assign-boat " + a.BoatIndex + " " + b.OwnerCrewId.ToString("N"));
+        Assert(a.OwnerCrewId == b.OwnerCrewId, "console assignment: " + assignment);
+        string joined = host.ExecuteAdminCommand("crew join " + player.PlayerId.ToString("N") + " " + b.OwnerCrewId.ToString("N"));
+        Assert(player.CrewId == b.OwnerCrewId, "console crew join: " + joined);
+        string left = host.ExecuteAdminCommand("crew leave " + player.PlayerId.ToString("N"));
+        Assert(player.CrewId != Guid.Empty && player.CrewId != b.OwnerCrewId, "console crew leave: " + left);
+        string reset = host.ExecuteAdminCommand("reset-player " + c.OriginalOwnerPlayerId.ToString("N"));
+        Assert(!db.Vessels.ContainsKey(c.VesselId), "console reset: " + reset);
+        host.History.ObserveOwnership(db);
+        host.History.Flush();
+        Assert(Kinds(HistoryRows(file)) == "access", "only preceding player action, got " + Kinds(HistoryRows(file)));
+
+        // Same transaction as accepting an ordinary crew invitation.
+        Assert(host.Economy.JoinCrew(player.PlayerId, b.OwnerCrewId, WorkflowNow, out string why), why);
+        host.Dispose();
+        using var replay = new WorldServerHost(Path.Combine(root, cfg.WorldId), new NullTransport(), cfg);
+        Assert(replay.Database.Vessels[a.VesselId].OwnerCrewId == b.OwnerCrewId &&
+            !replay.Database.Vessels.ContainsKey(c.VesselId) && replay.Database.Players[player.PlayerId].CrewId == b.OwnerCrewId,
+            "both administrative and gameplay state persisted");
+        replay.History = new WorldEventHistory(file, null);
+        replay.History.ObserveOwnership(replay.Database);
+        replay.History.Flush();
+        Assert(Kinds(HistoryRows(file)) == "access,player_crew", "only ordinary crew change survives restart: " + Kinds(HistoryRows(file)));
+    }
+
+    private static void TestAdminHistoryConsoleDeparture(string root)
+    {
+        var cfg = new ServerConfig { WorldId = "history-cli-departure", Port = 0, ShareMods = false, UseRealStarterWorld = false,
+            AccessChangesSessionOnly = true, CrewMode = ServerConfig.CrewModeSoloTeams };
+        var wire = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), wire, cfg);
+        string file = HistoryFile(root, cfg.WorldId);
+        host.History = new WorldEventHistory(file, null);
+        host.History.ObserveOwnership(host.Database);
+        uint Join(uint sid, string name)
+        {
+            uint net = AuthenticateModClient(host, wire, sid, IdentityCrypto.GenerateIdentity(), name, null, out bool denied, gameVersion: "1.0.3");
+            Assert(!denied && net != 0, "join " + name);
+            return net;
+        }
+        uint k = Join(80, "K"); var ban = Join(81, "B"); Join(82, "S");
+        string kicked = host.ExecuteAdminCommand("kick " + k);
+        string banned = host.ExecuteAdminCommand("ban " + ban);
+        Assert(!host.SessionsByIdInternal.ContainsKey(80) && !host.SessionsByIdInternal.ContainsKey(81), kicked + "; " + banned);
+        host.OnPeerDisconnected(82, "client-disconnect");
+        host.History.Flush();
+        var departures = HistoryRows(file).Where(r => (string)r["kind"] == "left").ToList();
+        Assert(departures.Count == 1 && (string)departures[0]["name"] == "S" && Text(departures[0]) == "client-disconnect",
+            "ordinary disconnect only: " + string.Join(",", departures.Select(Text)));
     }
 
     private static void TestAdminHistoryFile(string root)

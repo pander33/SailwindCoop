@@ -425,7 +425,7 @@ namespace SailwindCoop.WorldServer
                         nFlags |= KemyNavigationWire.Flag;
                     if (CompatibleLureAdapter(c)) nFlags |= SwapLureWire.Flag;
                     if (_db?.IsDurableCommandWorld==true && VirtualCrewPayrollWire.Matches(c,capabilities))
-                        nFlags |= VirtualCrewPayrollWire.Flag;
+                        nFlags |= VirtualCrewPayrollWire.Flag | (c.Flags & VirtualCrewPayrollWire.GuestSaleFlag);
                     if (SealCrateNativeReady && SealCrateWire.IsCompatible(c) && ExactBetterFishing(capabilities) && _db?.RequiresNativeConsumption==true &&
                         (_db.RequiredDurableFeatures&DurableWorldFeatures.AtomicIntentV1)==0) nFlags |= SealCrateWire.Flag;
 

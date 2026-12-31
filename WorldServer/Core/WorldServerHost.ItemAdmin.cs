@@ -110,7 +110,7 @@ namespace SailwindCoop.WorldServer
             ItemCatalogService itemCatalogOverride = null,
             bool skipAdminBaseline = false, List<Vector3> reservedPositions = null,
             ItemGraphSnapshot sharedGraph = null, List<Action<string, long>> plannedMoves = null, TrashPlan plannedTrash = null,
-            ServerConfig cfgOverride = null, List<EconomyEngine.ShoreMove> plannedAshore = null)
+            ServerConfig cfgOverride = null, List<EconomyEngine.ShoreMove> plannedAshore = null, List<EconomyEngine.RescueCargoMove> plannedRescue = null)
         {
             PortCatalogService ports = host?.Ports ?? portCatalogOverride;
             VesselCatalogService vesselCatalog = host?.VesselCatalog ?? vesselCatalogOverride ?? VesselCatalogService.Default;
@@ -336,6 +336,7 @@ namespace SailwindCoop.WorldServer
                         ["missionCargo"] = graph.MissionCargo,
                     },
                     ["ports"] = (ports?.GetAllPorts() ?? WorldPortCatalog.Ports)
+                        .Where(p => TryResolvePortPierDropPos(ports, p, out _))
                         .Select(p => new Row { ["id"] = p.PortIndex, ["name"] = p.Name })
                         .ToList(),
                     ["vessels"] = db.Vessels.Values
@@ -750,6 +751,8 @@ namespace SailwindCoop.WorldServer
                 reservedPositions?.Add(newPos);
                 plannedMoves?.Add(CommitMove);
                 plannedAshore?.Add(new EconomyEngine.ShoreMove { Root = itemId, Pos = newPos, Rot = newRot, Subtree = subtree });
+                plannedRescue?.Add(new EconomyEngine.RescueCargoMove { Root = itemId, Placement = newPlacement, Vessel = newVesselId,
+                    Pos = newPos, Rot = newRot, Subtree = subtree });
             }
             if (mode == "preview" && action == "set-owner" && blocked.Count == 0) plannedMoves?.Add(CommitOwner);
             if (mode == "preview" && action == "trash" && blocked.Count == 0) plannedTrash?.Add(NewTrashEntry(db, subtree, note));
@@ -878,6 +881,24 @@ namespace SailwindCoop.WorldServer
                 ["applied"] = true, ["operationId"] = op, ["world"] = db.WorldId,
                 ["id"] = itemId, ["deleted"] = subtree.Count,
             };
+        }
+
+        // Only surveyed, finite player docks are valid destinations for a pier operation.
+        private static bool TryResolvePortPierDropPos(PortCatalogService ports, PortCatalogEntry port, out Vector3 pos)
+        {
+            var berths = ports?.GetAllBerthsForPort(port.PortIndex) ?? VesselSpawnService.GetAllSurveyedBerths(port.PortIndex);
+            foreach (var berth in berths)
+                if (TryPierDockPos(berth, out pos)) return true;
+            pos = default;
+            return false;
+        }
+
+        private static bool TryPierDockPos(VesselSpawnService.PierBerthSpec berth, out Vector3 pos)
+        {
+            if (berth == null) { pos = default; return false; }
+            Vector3 dock = berth.ToBerth().PlayerDockPos;
+            pos = dock + Vector3.up * .5f;
+            return IsFinite(pos) && dock != Vector3.zero;
         }
 
         private static Vector3 ResolvePortPierDropPos(PortCatalogService ports, PortCatalogEntry port)

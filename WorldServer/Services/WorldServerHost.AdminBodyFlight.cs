@@ -190,7 +190,7 @@ namespace SailwindCoop.WorldServer
             if(expired!=null)foreach(uint id in expired)
             {
                 DisconnectJoinPeer(id,RejectReason.SessionLocked,"Flight restoration was not acknowledged; reconnect from your shore anchor.");
-                OnPeerDisconnected(id,"body-flight-restore");
+                OnAdminPeerDisconnected(id,"body-flight-restore");
             }
         }
         private PoseResult BodyProjection(WorldClientSession s,PlayerStateMsg msg)

@@ -1768,6 +1768,9 @@ namespace SailwindCoop.WorldServer
                 case CrewMutationSubOp.AdminItemTrashEmpty:
                     ApplyAdminItemTrashEmpty(br);
                     break;
+                case CrewMutationSubOp.AdminRescueBundle:
+                    ApplyAdminRescueBundle(br);
+                    break;
                 case CrewMutationSubOp.AdminMissionChange:
                     ApplyAdminMissionChange(br);
                     break;

@@ -31,8 +31,7 @@ namespace SailwindCoop.WorldServer
         private Dictionary<Guid, Guid> _crews;
         private bool _failed, _exists;
 
-        /// <summary>The admin action that causes what is written now, or empty.</summary>
-        internal string Operation { get; set; } = "";
+        private bool _suppressRecording;
 
         internal WorldEventHistory(string file, Action<string> log, long maxBytes = 4194304)
         {
@@ -52,12 +51,12 @@ namespace SailwindCoop.WorldServer
 
         internal void Append(string kind, Guid vessel, ushort boat, Guid player, string name, string text)
         {
+            if (_suppressRecording) return;
             var row = new Row { ["utcMs"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), ["kind"] = kind };
             if (vessel != Guid.Empty) row["vesselId"] = vessel.ToString("N");
             if (boat != 0) row["boat"] = (int)boat;
             if (player != Guid.Empty) row["playerId"] = player.ToString("N");
             if (!string.IsNullOrEmpty(name)) row["name"] = OneLine(name);
-            if (!string.IsNullOrEmpty(Operation)) row["op"] = Operation;
             if (!string.IsNullOrEmpty(text)) row["text"] = OneLine(text);
             _waiting.Add(SimpleJson.SerializeObject(row, false));
             if (_waiting.Count > MaxWaiting) _waiting.RemoveRange(0, _waiting.Count - MaxWaiting);
@@ -151,6 +150,37 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        /// <summary>Remember ordinary changes before the command, then absorb its effects into
+        /// the observation baseline without recording any history. Nested applies share the scope.</summary>
+        internal readonly struct AdminScope : IDisposable
+        {
+            private readonly WorldEventHistory _history;
+            private readonly WorldDatabase _db;
+
+            internal AdminScope(WorldEventHistory history, WorldDatabase db)
+            {
+                _db = db;
+                _history = history._suppressRecording ? null : history;
+                if (_history == null) return;
+                _history.ObserveOwnership(db);
+                _history._suppressRecording = true;
+            }
+
+            public void Dispose()
+            {
+                if (_history == null) return;
+                try { _history.ObserveOwnership(_db); }
+                finally { _history._suppressRecording = false; }
+            }
+        }
+
+        internal AdminScope BeginAdminScope(WorldDatabase db) => new AdminScope(this, db);
+
+        internal T WithoutRecording<T>(WorldDatabase db, Func<T> run)
+        {
+            using (BeginAdminScope(db)) return run();
+        }
+
         public void Dispose() => Flush();
     }
 
@@ -193,46 +223,7 @@ namespace SailwindCoop.WorldServer
                 Math.Round((float)alert["waterLevel"] * 100f).ToString(System.Globalization.CultureInfo.InvariantCulture));
         }
 
-        /// <summary>Runs an admin action and writes one line for everything it was applied to.</summary>
-        private Row RecordAdminAction(Row request, Func<Row> run)
-        {
-            string op = Field(request, "operationId");
-            if (History == null || Field(request, "mode").Trim().ToLowerInvariant() != "apply" || EconomyEngine.FindAdminReceipt(Database, op) != null) return run();
-            string entity = Field(request, "entity").Trim().ToLowerInvariant(), action = Field(request, "action").Trim().ToLowerInvariant();
-            if (entity.Length == 0) entity = "vessel";
-            if (entity == "batch")
-            {
-                entity = Field(SubObj(request, "target") ?? new Row(), "entity").Trim().ToLowerInvariant();
-                if (entity.Length == 0) entity = Field(request, "targetEntity").Trim().ToLowerInvariant();
-            }
-            History.ObserveOwnership(Database); // what players did before is not the work of the admin
-            History.Operation = op;
-            try
-            {
-                Row reply = run();
-                if (reply == null || !SimpleJson.GetBool(reply, "applied", false)) return reply;
-                var done = new List<string>();
-                if (reply.TryGetValue("results", out object results) && results is System.Collections.IEnumerable rows)
-                {
-                    foreach (object item in rows)
-                        if (item is Row row && Field(row, "status") == "applied" && !SimpleJson.GetBool(row, "idempotent", false)) done.Add(Field(row, "id"));
-                }
-                else if (!SimpleJson.GetBool(reply, "idempotent", false)) done.Add(Field(request, "id"));
-                foreach (string id in done)
-                {
-                    string what = action.Length > 0 ? entity + "." + action : entity;
-                    Guid.TryParse(id, out Guid guid);
-                    if (Database.Vessels.TryGetValue(guid, out VesselRecord ship)) History.Append("admin", guid, ship.BoatIndex, Guid.Empty, WorldEventHistory.Label(ship), what);
-                    else if (guid != Guid.Empty && Database.Players.TryGetValue(guid, out PlayerRecord player)) History.Append("admin", Guid.Empty, 0, guid, player.Name, what);
-                    else History.Append("admin", Guid.Empty, 0, Guid.Empty, id, what);
-                }
-                return reply;
-            }
-            finally
-            {
-                History.ObserveOwnership(Database);
-                History.Operation = "";
-            }
-        }
+        private T WithoutAdminHistory<T>(Func<T> run)
+            => History == null ? run() : History.WithoutRecording(Database, run);
     }
 }

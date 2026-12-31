@@ -66,7 +66,7 @@ internal static class VirtualCrew043NativeTests
                     }
             });
         });
-        test("Virtual Crew 0.4.3: guest BTB wallet waits for its matching accepted cargo batch or expires without dispatch", () =>
+        test("Virtual Crew 0.4.3: guest BTB wallet waits for its matching terminal cargo batch even after its original deadline", () =>
         {
             var holds=new SailwindCoop.Sync.HeldTrades<object>();var type=holds.GetType();
             var add=type.GetMethods(Any).FirstOrDefault(m=>m.Name=="Add"&&m.GetParameters().Length==8)??throw new Exception("guest has no exact cargo/settlement barrier");
@@ -76,8 +76,88 @@ internal static class VirtualCrew043NativeTests
             Add();Gate(Guid.NewGuid(),true);
             if(holds.Take(1,out _,out _))throw new Exception("foreign cargo batch released payment");
             Gate(batch,false); if(!holds.Take(2,out _,out bool denied)||!denied)throw new Exception("rejected batch sent");
-            Add();if(!holds.Take(11,out _,out bool expired)||!expired)throw new Exception("missing cargo receipt sent");
+            Add();if(holds.Take(11,out _,out _))throw new Exception("pending batch lost before its terminal response");
+            Gate(batch,true);Gate(batch,true);if(!holds.Take(12,out var delayed,out bool expired)||expired||delayed.Ids[0]!=47||holds.Take(13,out _,out _))throw new Exception("late success must dispatch exactly once");
             Add();Gate(batch,true);if(!holds.Take(2,out var trade,out bool late)||late||trade.Ids[0]!=47)throw new Exception("accepted known item did not reach wallet");
+        });
+        test("Virtual Crew 0.4.3: an unresolved cargo result cannot block another independently confirmed item payment", () =>
+        {
+            var holds=new SailwindCoop.Sync.HeldTrades<object>();
+            var first=Guid.NewGuid();var next=Guid.NewGuid();
+            var unresolved=new object();
+            holds.Add(new[]{10},true,false,15d,new[]{unresolved},new uint[]{0},first);
+            holds.Add(new[]{7},true,false,15d,new[]{new object()},new uint[]{47},next);
+            holds.ResolveBatch(next,true);
+            if(!holds.Take(32,out var paid,out bool expired)||expired||paid.Ids[0]!=47)
+                throw new Exception("unresolved cargo batch blocked another confirmed item payment");
+            if(holds.WithoutPending(new[]{110})[0]!=100||holds.Take(33,out _,out _))
+                throw new Exception("pending sale leaked into ordinary cash");
+            holds.ResolveBatch(first,true);
+            holds.Add(new[]{3},true,false,50d,new[]{new object()},new uint[]{53});
+            if(!holds.Take(34,out paid,out expired)||expired||paid.Ids[0]!=53)
+                throw new Exception("late accepted cargo awaiting its grant blocked ordinary trading");
+            holds.Bind(unresolved,62);
+            if(!holds.Take(35,out paid,out expired)||expired||paid.Ids[0]!=62||holds.Take(36,out _,out _))
+                throw new Exception("original cargo payment missing or repeated");
+        });
+        test("Virtual Crew 0.4.3: a sale never overtakes an unresolved purchase of the same cargo", () =>
+        {
+            foreach(bool canonical in new[]{false,true})
+            {
+                var holds=new SailwindCoop.Sync.HeldTrades<object>();var buy=Guid.NewGuid();var sell=Guid.NewGuid();
+                var purchase=new object();var resale=canonical?new object():purchase;
+                holds.Add(new[]{-10},false,false,10d,new[]{purchase},new uint[]{canonical?44u:0u},buy);
+                holds.Add(new[]{12},true,false,10d,new[]{resale},new uint[]{44},sell);
+                holds.ResolveBatch(sell,true);
+                if(holds.Take(31,out _,out _))throw new Exception("resale overtook unpaid purchase");
+                holds.Bind(purchase,44);holds.ResolveBatch(buy,true);
+                if(!holds.Take(32,out var debit,out bool expired)||debit.Sale||expired||
+                    !holds.Take(32,out var credit,out expired)||!credit.Sale||expired)throw new Exception("related wallet order was not preserved");
+            }
+        });
+        test("Virtual Crew 0.4.3: purchase funded by a pending sale waits while independent payment proceeds", () =>
+        {
+            var holds=new SailwindCoop.Sync.HeldTrades<object>();var sale=Guid.NewGuid();var buy=Guid.NewGuid();
+            holds.Add(new[]{100,0},true,false,15d,new[]{new object()},new uint[]{40},sale);
+            holds.Add(new[]{-60,0},false,false,15d,new[]{new object()},new uint[]{41},buy);
+            holds.Add(new[]{0,-8},false,false,15d,new[]{new object()},new uint[]{42});
+            if(!holds.WaitsForPurchaseFunds(buy,new[]{10,20},false)||
+                holds.WaitsForPurchaseFunds(buy,new[]{70,20},false))
+                throw new Exception("native purchase dispatch should wait only when its pending credit is needed");
+            holds.ResolveBatch(buy,true);
+            if(!holds.Take(32,out var independent,out bool expired,new[]{10,20})||expired||independent.Ids[0]!=42)
+                throw new Exception("debit overtook the sale which funds it, or unrelated debit was blocked");
+            if(holds.Take(33,out _,out _,new[]{10,12}))throw new Exception("spending proceeds before sale settles");
+            holds.ResolveBatch(sale,true);
+            if(!holds.Take(40,out var credit,out expired,new[]{10,12})||expired||credit.Ids[0]!=40||credit.Id!=sale)
+                throw new Exception("delayed credit missing");
+            if(!holds.Take(40,out var debit,out expired,new[]{110,12})||expired||debit.Ids[0]!=41)
+                throw new Exception("funded purchase missing");
+            var earlier=Guid.NewGuid();
+            holds.Add(new[]{30,0},true,false,15d,new[]{new object()},new uint[]{50},earlier);
+            holds.Add(new[]{-5,0},false,false,15d,new[]{new object()},new uint[]{51});
+            if(!holds.Take(41,out debit,out expired,new[]{10,12})||expired||debit.Ids[0]!=51)
+                throw new Exception("purchase using existing same-currency money was delayed");
+        });
+        test("Virtual Crew 0.4.3: unsent sale waits for its own canonical grants from first dispatch eligibility", () =>
+        {
+            var holds=new SailwindCoop.Sync.HeldTrades<object>();var batch=Guid.NewGuid();
+            var a=new object();var b=new object();
+            holds.Add(new[]{12},true,false,15d,new[]{a,b},new uint[]{0,0},batch);
+            if(holds.BoundSaleIds(batch,720,out bool expired)!=null||expired)throw new Exception("timer started at click");
+            holds.Bind(a,48);holds.Bind(new object(),99);
+            if(holds.BoundSaleIds(batch,749,out expired)!=null||expired)throw new Exception("wrong grant selected");
+            holds.Bind(b,52);
+            var ids=holds.BoundSaleIds(batch,749.5,out expired);
+            if(expired||ids==null||!ids.SequenceEqual(new uint[]{48,52}))throw new Exception("canonical IDs do not match exact sold objects");
+            ids[0]=99;
+            if(holds.BoundSaleIds(batch,800,out expired)[0]!=48||expired)throw new Exception("bound payment modified by outgoing order");
+            var unsent=Guid.NewGuid();var neverGranted=new object();
+            holds.Add(new[]{7},true,false,15d,new[]{neverGranted},new uint[]{0},unsent);
+            holds.BoundSaleIds(unsent,810,out _);
+            if(holds.BoundSaleIds(unsent,841,out expired)!=null||!expired)throw new Exception("unsent missing grant blocks future orders indefinitely");
+            holds.ResolveBatch(unsent,false);holds.Bind(neverGranted,73);
+            if(!holds.Take(842,out _,out expired)||!expired||holds.HasBatch(unsent))throw new Exception("unsubmitted sale revived after rejection");
         });
         test("Virtual Crew 0.4.3: reordered, crossed and malformed pages cannot replace a private cut", () =>
         {

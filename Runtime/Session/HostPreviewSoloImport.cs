@@ -228,6 +228,7 @@ namespace SailwindCoop.Runtime
                     return new Page(Step.Activate, "Copy delivered. Activate this world for ordinary Continue?", a);
                 }
                 next.Activate(next.Preview);
+                if (_hostAttempt != Guid.Empty) next.TryRetireCompletedHostStage();
                 return new Page(Step.Done, "World ready. Select Continue when you want to host. No server has started.", a);
             }
 

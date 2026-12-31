@@ -529,6 +529,19 @@ internal static class ModSharingTests
             Assert(!Rebuilding("100:1:2:0", 12.5f), "session reset retires the remote refit");
         }));
 
+        test("Sold sail keys match the complete hull slot in either native format", () => Program.WithRuntimeAssembly(dll => {
+            var type = dll.GetType("SailwindCoop.Sync.SailCustomizationCompat", true);
+            var method = type.GetMethod("IsVesselSailKey", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            bool Match(string key) => (bool)method.Invoke(null, new object[] { key, (ushort)10030 });
+            Assert(Match("10030:1:233:0") && Match("10030/1/233/0"), "both vendor formats");
+            Assert(!Match("10031:10030:233:0") && !Match("1003/1/10030/0") && !Match("10:1:233:10030"), "unrelated hulls stay intact");
+            using var module = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var behaviour = module.MainModule.GetType("SailwindCoop.Runtime.CoopBehaviour");
+            var calls = behaviour.Methods.Single(m => m.Name == "HandleVesselLifecycleState").Body.Instructions
+                .Select(i => i.Operand as Mono.Cecil.MethodReference).Where(m => m != null && m.Name == "OnVesselSold")
+                .Select(m => m.DeclaringType.Name).ToArray();
+            Assert(calls.Contains("SailCustomizationCompat") && calls.Contains("SailDamageCompat"), "sale retires both client adapters");
+        }));
         test("Paint delivery: empty adapter queues still wait for a recent send", () => Program.WithRuntimeAssembly(dll => {
             var type = dll.GetType("SailwindCoop.Sync.PaintDelivery", true);
             const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;

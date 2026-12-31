@@ -536,6 +536,7 @@ Who receives the ships, houses, money, belt and character of the save:
 
 Not carried over: hull dirt and paint textures, and the port prices the player had already seen. Exchange rates come from the game of the first player who simulates the market. A save made by the co-op mod itself can be refused if it contains extra copies of a boat.
 
+> **World Pack version compatibility:** Use the same updated Co-op build for transfer, activation and the first start. Checkpoints written by builds with generation creation timestamps include that timestamp in the verified activation fingerprint. An older reader that omits it can refuse a newly activated World Pack while its current checkpoint is still the activation cut, even if the required feature bits otherwise match. Do not downgrade that world in place; update the receiving build or use a pre-transfer backup compatible with the older build. Older manifests without the timestamp retain their original fingerprint when read by the updated build.
 ### Export World Pack
 
 The same world can also be prepared in the game:

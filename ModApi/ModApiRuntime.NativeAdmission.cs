@@ -180,6 +180,8 @@ namespace SailwindCoop.ModApi
                     // A stale registration from a partially patched or failed adapter must not pass the world preflight.
                     if (h.ModGuid == PlayerHomeDeed.Adapter && !PlayerHomeCompat.DeedsReady)
                         arr[i].Flags &= ~PlayerHomeDeed.Flag;
+                    if (h.ModGuid == RadKnifeWood.Adapter && !RadRefinementsCompat.KnifeCutReady)
+                        arr[i].Flags &= ~RadKnifeWood.Flag;
                     ProveNativeContent(arr[i], requireDirectory);
                 }
                 if (kemy) arr[arr.Length - 1] = KemyNavigationWire.ProvenRegistration();

@@ -185,7 +185,7 @@ namespace SailwindCoop.WorldServer
             {
                 string safeReason = string.IsNullOrWhiteSpace(reason) ? "Disconnected by server." : SanitizeForLog(reason, 128);
                 _transport.DisconnectPeer(sess.SessionId, RejectReason.SessionLocked, safeReason);
-                OnPeerDisconnected(sess.SessionId, "plugin-kick");
+                OnAdminPeerDisconnected(sess.SessionId, "plugin-kick");
             }
         }
 
@@ -206,7 +206,7 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < toKick.Count; i++)
             {
                 _transport.DisconnectPeer(toKick[i], RejectReason.SessionLocked, safeReason);
-                OnPeerDisconnected(toKick[i], "plugin-ban");
+                OnAdminPeerDisconnected(toKick[i], "plugin-ban");
             }
         }
     }

@@ -198,6 +198,7 @@ namespace SailwindCoop.WorldServer
                         if (!applied)
                         {
                             _host.RememberRejectedTrade(session.PlayerId, msg.TradeId);
+                            if (msg.Sale) _host.RetireGuestSaleEvidence(session,msg.TradeId);
                             if (retireUnpaid || (!msg.Sale && now >= head.Deadline))
                                 _host.RetireRejectedUnpaidPurchase(session, msg, now);
                             _host.SendGameplayNoticeExternal(session.NetId, 0u, GameplayNoticeKind.ActionUnavailable,

@@ -797,6 +797,21 @@ namespace SailwindCoop.WorldServer
                     !Database.Items.TryGetValue(dm.ItemId, out ItemRecord item) || item == null ||
                     item.Placement == ItemPlacementKind.Tombstone)
                     continue;
+                // Deck manifests are deliberately compact and carry no sold
+                // flag. Supply the exact baseline when that default is false.
+                if (!item.IsSold && item.Placement == ItemPlacementKind.VesselDeck &&
+                    item.VesselId == manifest.VesselId &&
+                    Database.Vessels.TryGetValue(manifest.VesselId, out var vessel))
+                {
+                    var snapshot = BuildDirectItemSpawnMsg(item, vessel);
+                    snapshot.Tick = Database.ServerTick;
+                    sess.ScopedJoinItems?.Add(item.ItemId);
+                    ClearPeerEvictedLiveItem(sess, item.ItemId);
+                    if (enqueueIfLoading)
+                        EnqueueCatchUp(sess, channel, snapshot);
+                    else
+                        _transport.SendToPeer(sess.SessionId, channel, DeliveryMethod.ReliableOrdered, snapshot);
+                }
                 if (LegacyMissionCargoFence.ProjectSlot(Database, item) < 0)
                     continue;
                 var ownership = BuildOwnershipMessage(item);

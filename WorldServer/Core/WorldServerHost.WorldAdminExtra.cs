@@ -1022,6 +1022,7 @@ namespace SailwindCoop.WorldServer
                     ["limit"] = limit,
                     ["rows"] = rows,
                     ["ports"] = (ports?.GetAllPorts() ?? WorldPortCatalog.Ports)
+                        .Where(p => TryResolvePortPierDropPos(ports, p, out _))
                         .Select(p => new Row { ["id"] = p.PortIndex, ["name"] = p.Name })
                         .ToList(),
                 };
@@ -1099,7 +1100,8 @@ namespace SailwindCoop.WorldServer
                 {
                     if (near.PlayerId == playerId) blocked.Add("self");
                     else if (!knownPos) blocked.Add("targetPosition");
-                    foundPort = ports != null ? ports.FindNearestPort(distancePos, out portEntry, out _) : WorldPortCatalog.FindNearestPort(distancePos, out portEntry, out _);
+                    int nearest = NearestPierPort(ports, distancePos);
+                    foundPort = ports != null ? ports.TryGetPort(nearest, out portEntry) : WorldPortCatalog.TryGetPort(nearest, out portEntry);
                     if (!foundPort)
                     {
                         portEntry = WorldPortCatalog.Ports[0];
@@ -1119,11 +1121,12 @@ namespace SailwindCoop.WorldServer
                         refPos = s.Routing.RealPos;
                     else if (player.SupportKind == SupportAnchorKind.Vessel && db.Vessels.TryGetValue(player.SupportVesselId, out VesselRecord vr) && vr != null && IsFinite(vr.RealPos))
                         refPos = vr.RealPos;
-                    foundPort = ports != null ? ports.FindNearestPort(refPos, out portEntry, out _) : WorldPortCatalog.FindNearestPort(refPos, out portEntry, out _);
-                    if (!foundPort) portEntry = WorldPortCatalog.Ports[0];
+                    int nearest = NearestPierPort(ports, refPos);
+                    foundPort = ports != null ? ports.TryGetPort(nearest, out portEntry) : WorldPortCatalog.TryGetPort(nearest, out portEntry);
+                    if (!foundPort) blocked.Add("port");
                 }
 
-                Vector3 shorePos = ResolvePortPierDropPos(ports, portEntry);
+                if (!TryResolvePortPierDropPos(ports, portEntry, out Vector3 shorePos)) blocked.Add("port");
                 string sceneKey = portEntry.Region == 1 ? "Emerald" : portEntry.Region == 2 ? "Aestrin" : "AlAnkh";
                 double distance = knownPos
                     ? Math.Sqrt(Math.Pow(distancePos.x - (double)shorePos.x, 2) + Math.Pow(distancePos.z - (double)shorePos.z, 2)) : -1;

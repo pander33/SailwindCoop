@@ -304,7 +304,9 @@ namespace SailwindCoop.Sync
                 _hostHeldFromBelt.Remove(e.Item);
                 CancelPendingDynamic(e.Item);
             }
-            if (_operationApplying) return;
+            // A re-entrant registry scan during native cleanup may retire the local
+            // binding, but the complete cut's result owns the server removal.
+            if (_operationApplying || ItemOperationCapture.IsQueuedLocalChopSource(e.InstanceId)) return;
             SessionGateway.Send(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = e.InstanceId, WalletTrade = IsWalletTrade(e.Item, true) },
                            LiteNetLib.DeliveryMethod.ReliableOrdered);
 
@@ -1165,7 +1167,8 @@ namespace SailwindCoop.Sync
             ShipItemRegistry.Snapshot(buffers.Scene);
             foreach (var item in buffers.Scene)
             {
-                if (item == null || _destroyingItems.Contains(item) || _unpublishedNativeWood?.Contains(item) == true) continue;
+                if (item == null || _destroyingItems.Contains(item) || _unpublishedNativeWood?.Contains(item) == true ||
+                    ItemOperationCapture.IsProvisionalChopProduct(item)) continue;
                 var saveable = item.GetComponent<SaveablePrefab>();
                 // 0.41.1 registers floating finds during spawn. Older or modded spawners can still leave them without an id.
                 if (isLeader && item.sold && saveable != null && saveable.prefabIndex > 0 &&

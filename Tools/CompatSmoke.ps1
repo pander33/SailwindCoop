@@ -72,6 +72,8 @@ public class ShipItem {
  public bool SkipDestroy, ThrowAfterDestroy;
  public void DestroyItem() {
   if (SkipDestroy) { ItemPatches.CompleteWarehouseFixture(this,false); return; }
+  // The actual chop guard returns from the original body after the prefix phase.
+  if (ItemOperationCapture.IsUncommittedLocalChopSource(this)) { ItemPatches.CompleteWarehouseFixture(this,true); return; }
   Destroyed=true; Save.instanceId=0;
   ItemPatches.CompleteWarehouseFixture(this,true);
   if (ThrowAfterDestroy) throw new InvalidOperationException("fixture UI failed after native destruction");
@@ -211,6 +213,12 @@ namespace SailwindCoop.Sync {
   internal static bool TryFallbackTrade(EconomyUI ui)=>AllowFallbackTrade(ui);
  }
  internal static class InteractionContext { internal static bool Suppressed; internal static bool HasInput=>false; }
+ // Native chop itself is exercised by RuntimeSmoke. In this warehouse-only fixture
+ // model an active veto on one exact source; ordinary sales have no chop scope.
+ internal static class ItemOperationCapture {
+  internal static ShipItem UncommittedLocalChopSource;
+  internal static bool IsUncommittedLocalChopSource(ShipItem item)=>item!=null && ReferenceEquals(item,UncommittedLocalChopSource);
+ }
  internal static class DedicatedCargoTradeModule { internal static bool PayoffModifier; }
 }
 namespace SailwindCoop.Runtime {
@@ -798,6 +806,17 @@ public static class CompatChecks {
     !tradeSync.Marked.Contains(skippedGoods) &&
     tradeSync.GameplayNativeRemovals.SequenceEqual(new[]{selectedGoods}),
     "vanilla sale never publishes a skipped native destruction");
+ var vetoedGoods=new ShipItem{Save=new SaveablePrefab{instanceId=128,prefabIndex=12}};
+ ItemOperationCapture.UncommittedLocalChopSource=vetoedGoods;
+ try {
+  MarketPatches.StartFixture(true);
+  ItemPatches.DestroyWarehouseFixture(vetoedGoods);
+  MarketPatches.EndFixture();
+ } finally { ItemOperationCapture.UncommittedLocalChopSource=null; }
+ Check(!vetoedGoods.Destroyed && vetoedGoods.Save.instanceId==128 &&
+    tradeSync.Sold.SequenceEqual(new[]{126}) && !tradeSync.Marked.Contains(vetoedGoods) &&
+    tradeSync.GameplayNativeRemovals.SequenceEqual(new[]{selectedGoods}),
+    "vanilla sale never records an original-body chop veto as successful native destruction");
  EconomyOverhaulCompat.Present=true;
  var modGoods=new ShipItem{Save=new SaveablePrefab{instanceId=129,prefabIndex=12},sold=true};
  ItemPatches.DestroyWarehouseFixture(modGoods);

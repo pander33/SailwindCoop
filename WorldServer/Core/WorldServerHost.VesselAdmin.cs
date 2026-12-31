@@ -135,7 +135,8 @@ namespace SailwindCoop.WorldServer
         {
             if (RequiresStorageRecovery) return AdminError("storageRecoveryRequired");
             if (IsDraining) return AdminError("busy");
-            return RecordAdminAction(request, () => RoutePanelRpc(request));
+            return Field(request, "mode").Trim().Equals("apply", StringComparison.OrdinalIgnoreCase)
+                ? WithoutAdminHistory(() => RoutePanelRpc(request)) : RoutePanelRpc(request);
         }
 
         private Row RoutePanelRpc(Row request)
@@ -201,6 +202,17 @@ namespace SailwindCoop.WorldServer
             VesselCatalogService vesselCatalogOverride = null,
             ItemCatalogService itemCatalogOverride = null,
             bool skipAdminBaseline = false, List<Vector3> reservedPositions = null)
+        {
+            if (host?.History != null && Field(req, "mode").Trim().Equals("apply", StringComparison.OrdinalIgnoreCase))
+                return host.WithoutAdminHistory(() => DispatchBuiltInAdminRpcCore(db, host, cfg, req, portCatalogOverride,
+                    vesselCatalogOverride, itemCatalogOverride, skipAdminBaseline, reservedPositions));
+            return DispatchBuiltInAdminRpcCore(db, host, cfg, req, portCatalogOverride,
+                vesselCatalogOverride, itemCatalogOverride, skipAdminBaseline, reservedPositions);
+        }
+
+        private static Row DispatchBuiltInAdminRpcCore(WorldDatabase db, WorldServerHost host, ServerConfig cfg, Row req,
+            PortCatalogService portCatalogOverride, VesselCatalogService vesselCatalogOverride,
+            ItemCatalogService itemCatalogOverride, bool skipAdminBaseline, List<Vector3> reservedPositions)
         {
             if (db == null || req == null) return AdminError("invalid");
             string mode = Field(req, "mode").Trim().ToLowerInvariant();
@@ -1154,7 +1166,7 @@ namespace SailwindCoop.WorldServer
                 Attached = item.Placement == ItemPlacementKind.Fixture,
                 CargoPort = TryExtractCargoInventorySlot(item.SceneKey, out int slot) && slot >= 100 ? slot - 100 : -1,
                 MissionIndex = LegacyMissionCargoFence.ProjectSlot(Database, item),
-                Sold = true,
+                Sold = item.IsSold,
                 Nailed = item.Nailed,
                 Health = item.Health,
                 Amount = item.Amount,

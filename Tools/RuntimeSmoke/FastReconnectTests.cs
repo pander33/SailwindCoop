@@ -29,6 +29,42 @@ internal static class FastReconnectTests
                 Assert(!FastReconnectPolicy.IsOfflineWindowOpen(closed), "offline window allowed " + closed);
         });
 
+        // Exercise the actual flags used by the compiled ordinary hello, not a harness
+        // which sends a hardcoded ModeFlagModCheck regardless of the retained scene.
+        foreach (bool inPlace in new[] { false, true })
+        foreach (bool skipLocal in new[] { false, true })
+        foreach (bool encounter in new[] { false, true })
+        foreach (bool hooks in new[] { false, true })
+            test("H10 ordinary hello mode: inPlace=" + inPlace + " skipLocal=" + skipLocal +
+                " encounter=" + encounter + " hooks=" + hooks, () => withRuntime(plugin =>
+                {
+                    const BindingFlags all = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                    var session = plugin.GetType("SailwindCoop.Runtime.DedicatedClientSession", true);
+                    var context = plugin.GetType("SailwindCoop.Sync.CoopSessionContext", true);
+                    object client = Activator.CreateInstance(session, Activator.CreateInstance(context), null, null, null);
+                    session.GetProperty("SkipDiskStageForLocalHost", all).SetValue(client, skipLocal);
+                    if (inPlace)
+                        session.GetMethod("ArmInPlaceReconnect", all).Invoke(client, new object[] {
+                            Guid.NewGuid().ToString("N"), Guid.NewGuid(), new string('a',64), 1UL, 0.0 });
+                    byte modFlag = (byte)plugin.GetType("SailwindCoop.Net.HelloExtMsg", true)
+                        .GetField("ModeFlagModCheck").GetRawConstantValue();
+                    byte mode = (byte)session.GetMethod("BuildBaseHelloMode", all)
+                        .Invoke(client, new object[] { encounter, hooks });
+                    // Owners and guests of an Embedded world enter through the ordinary
+                    // authenticated client route, just like standard Dedicated clients.
+                    byte expected = (byte)(1 | (!skipLocal || encounter || hooks ? modFlag : 0));
+                    Assert(mode == expected, "ordinary hello must retain the mandatory mod check on reconnect; expected " +
+                        expected + ", got " + mode);
+                    Assert((bool)session.GetProperty("InPlaceReconnectMode", all).GetValue(client) == inPlace,
+                        "negotiating mods must not alter the retained scene mode");
+                    using var assembly = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+                    var method = Method(assembly.MainModule.GetType(session.FullName), "HandleHelloExtAck");
+                    Assert(Calls(method, "BuildBaseHelloMode") &&
+                        method.Body.Instructions.Any(i => i.Operand is FieldReference field && field.Name == "RequestedMode" &&
+                            field.DeclaringType.Name == "HelloExtMsg" && i.OpCode == OpCodes.Stfld),
+                        "the real signed hello carries this decision");
+                }));
+
         test("Retained guest copy drops old host-private rows without changing the saved source",
             () => withRuntime(VerifyClassicGuestSnapshot));
         test("WorldServer reserves the Escape clock during joining but holds gameplay until publication",

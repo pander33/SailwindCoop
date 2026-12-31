@@ -109,6 +109,25 @@ internal static class Program
                     NativeContentAdmission.OfferCatalog(Array.Empty<ModCapabilityEntry>(),new[]{row},NativeContentAdmission.SdkOffer).Length==0;
             } finally { spec.Flags=prior; }
         });
+        Check("Rad knife readiness controls both real admission builders without mutating its registration",()=>{
+            var handle = ModApiRuntime.FixtureRadKnife();
+            bool Ready(bool expected)
+            {
+                var hello = ModApiRuntime.BuildHandshakeRecords();
+                var departure = ModApiRuntime.FixtureDepartureRecords();
+                return new[]{hello, departure}.All(rows =>
+                    rows.Length == 2 && RadKnifeWood.Matches(rows.Single(r => r.ModGuid == RadKnifeWood.Adapter)) == expected &&
+                    (((rows.Single(r => r.ModGuid == RadKnifeWood.Adapter).Flags & RadKnifeWood.Flag) != 0) == expected) &&
+                    rows.Single(r => r.ModGuid == RadKnifeWood.Adapter).PrefabFingerprint == RadKnifeWood.Fingerprint &&
+                    rows.Single(r => r.ModGuid == mod).Flags == (ModScopeWire.ScopeAwareRegistration | ModWorldOperationWire.RegistrationFlag)) &&
+                    (handle.Spec.Flags & RadKnifeWood.Flag) != 0;
+            }
+            if (!Ready(false)) return false;
+            RadRefinementsCompat.KnifeCutReady = true;
+            if (!Ready(true)) return false;
+            RadRefinementsCompat.KnifeCutReady = false;
+            return Ready(false);
+        });
         Check("ID swap changes fingerprint",()=>Catalog(false,false,false)!=Catalog(true,false,false));
         Check("component type is part of catalog",()=>Catalog(false,false,false)!=Catalog(false,false,true));
         Check("order does not change catalog",()=>Catalog(false,false,false)!=0 && Catalog(false,false,false)==Catalog(false,true,false));

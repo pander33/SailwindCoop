@@ -81,6 +81,9 @@ namespace SailwindCoop.WorldServer
         }
 
         internal AdminRosterResult AdminRosterApplySpawn(AdminRosterSpawnPrepared p)
+            => WithoutAdminHistory(() => AdminRosterApplySpawnCore(p));
+
+        private AdminRosterResult AdminRosterApplySpawnCore(AdminRosterSpawnPrepared p)
         {
             AdminRosterResult Fail(string message)=>new AdminRosterResult{Error=message};
             if(p==null || p.Preview.Blocked.Length!=0)return Fail("blocked preview");

@@ -68,6 +68,21 @@ internal static partial class Program
         }
 
         NearestTo(b.SupportPos, "shore");
+        Assert(host.Ports.TryGetPort(33, out var unsurveyed) && host.Ports.GetAllBerthsForPort(33).Count == 0, "Saffron has no surveyed dock");
+        var bad = new Row { ["portId"] = 33 };
+        var unavailable = PanelCall(host, "preview", "evacuate", a.PlayerId, bad);
+        var originalPosition = a.SupportPos;
+        ulong originalCut = host.Database.LastOperationId;
+        Assert(Blocked(unavailable, "port") && !Applied(PanelCall(host, "apply", "evacuate", a.PlayerId, bad,
+            NewOp(), (string)unavailable["fingerprint"])) && a.SupportPos == originalPosition && host.Database.LastOperationId == originalCut,
+            "a known port without a verified dock cannot move a player");
+        var originalTarget = b.SupportPos;
+        b.SupportPos = new Vector3(unsurveyed.X, 0, unsurveyed.Z);
+        var available = PanelCall(host, "preview", "evacuate", a.PlayerId, near);
+        int destination = Convert.ToInt32(available["portId"]);
+        Assert(IsClear(available) && destination != 33 && host.Ports.GetAllBerthsForPort(destination).Count != 0,
+            "automatic evacuation skips a closer port without a pier");
+        b.SupportPos = originalTarget;
         var preview = PanelCall(host, "preview", "evacuate", a.PlayerId, near);
         Assert((string)((Row)preview["player"])["id"] == a.PlayerId.ToString("N") && (string)preview["world"] == host.Database.WorldId,
             "preview names the moved player and the world");

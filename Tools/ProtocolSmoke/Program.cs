@@ -2041,6 +2041,32 @@ namespace ProtocolSmoke
         private static void TestCargoTradeJournal(List<string> failures)
         {
             TestClassicCarrierStorage(failures);
+            var ordinarySale = new TradePurchaseMsg
+            {
+                Trade = Guid.NewGuid(), World = Guid.NewGuid(), BetterTradeBook = true,
+                Sales = new[] { new TradeSaleLine { Instance = 12, Prefab = 55 } },
+                PersonalWallet = new[] { 10, 0, 0, 0 }
+            };
+            // A quick resale may still have the purchase's author instead of its
+            // canonical ID in the local journal. A legacy leader resolves author first.
+            // Never send both identities, and never modify the persisted original.
+            var pendingSale = new TradePurchaseMsg { BetterTradeBook = true,
+                Sales = new[] { new TradeSaleLine { Author = Guid.NewGuid(), Prefab = 55 } } };
+            var resolved = pendingSale.ForWalletBackedSale(new uint[] { 91 }).Sales.Single();
+            if (resolved.Instance != 91 || resolved.Author != Guid.Empty || pendingSale.Sales[0].Author == Guid.Empty ||
+                pendingSale.Sales[0].Instance != 0) failures.Add("Native sale: legacy simulator could select a stale author instead of its canonical ID");
+            var extendedSale = ordinarySale.ForWalletBackedSale(new uint[] { 12 });
+            byte[] ordinaryBytes = Protocol.Write(ordinarySale).CopyData(), extendedBytes = Protocol.Write(extendedSale).CopyData();
+            var decoded = Protocol.ReadBody(MsgType.TradePurchase, new NetDataReader(extendedBytes, 1, extendedBytes.Length)) as TradePurchaseMsg;
+            if (decoded == null || !decoded.WalletBackedSale || ordinarySale.WalletBackedSale ||
+                extendedBytes.Length != ordinaryBytes.Length + 1 || !ordinaryBytes.SequenceEqual(extendedBytes.Take(ordinaryBytes.Length)))
+                failures.Add("Native sale: optional negotiated attachment does not preserve original wire prefix");
+            else
+            {
+                decoded.WalletBackedSale = false;
+                if (!Protocol.Write(decoded).CopyData().SequenceEqual(ordinaryBytes))
+                    failures.Add("Native sale: ordinary simulator wire changes when attachment is removed");
+            }
             var order = new TradePurchaseMsg
             {
                 Trade = Guid.NewGuid(), World = Guid.NewGuid(), ClassicCurrency = 3, ClassicCart = 2, ClassicOffice = 18,

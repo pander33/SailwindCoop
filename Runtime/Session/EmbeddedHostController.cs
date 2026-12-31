@@ -137,6 +137,7 @@ namespace SailwindCoop.Runtime
             if (ModSessionFilter.IsActive) { LastError = "Restore all mods before hosting."; return false; }
 #endif
             if (!BetterFishingCompat.TryPrepareCoop(out string betterFishingError)) { LastError=betterFishingError; return false; }
+            if (!RadRefinementsCompat.TryPrepareCoop(out string radError)) { LastError=radError; return false; }
             if (RecoveryRequired || _releasing || _menuStopInProgress) return false;
             try
             {
@@ -162,6 +163,7 @@ namespace SailwindCoop.Runtime
             if (ModSessionFilter.IsActive) { LastError = "Restore all mods before hosting."; return false; }
 #endif
             if (!BetterFishingCompat.TryPrepareCoop(out string betterFishingError)) { LastError=betterFishingError; return false; }
+            if (!RadRefinementsCompat.TryPrepareCoop(out string radError)) { LastError=radError; return false; }
             if (_disposed || RecoveryRequired || _releasing || _menuStopInProgress ||
                 _running || _host != null || _transport != null ||
                 !_startCandidates.TryPrepare(worldDirectory, selection, out ticket)) return false;
@@ -341,6 +343,7 @@ namespace SailwindCoop.Runtime
                     VerifySlotChoice(targetWorldDir, expectedCheckpoint);
                 bool standaloneFreshSeed = resetExistingWorld || (!hasSave && !hasCheckpoint);
                 if (!BetterFishingCompat.TryPrepareCoop(out string betterFishingError)) throw new InvalidOperationException(betterFishingError);
+                if (!RadRefinementsCompat.TryPrepareCoop(out string radError)) throw new InvalidOperationException(radError);
                 ServerConfig cfg = PrepareServerConfig(targetWorldDir, port, worldName, overrideConfig, ownerIdentity, standaloneFreshSeed, resetExistingWorld);
                 cfg.ValidateDurableCommandSource(targetWorldDir);
                 if ((resetExistingWorld || shouldReexport) && cfg.DurableCommandWorld == true)

@@ -158,17 +158,43 @@ namespace SailwindCoop.Sync
 
         // Invoked at the entry of the qualified original native body, not by a prefix.
         // A preceding mod veto therefore cannot destroy a source or produce a success receipt.
-        internal static void BeginNativeChopRemoval(ShipItem item)
+        internal static bool BeginNativeChopRemoval(ShipItem item)
         {
-            if (!ReferenceEquals(item, _nativeChopRetiring) || !ReferenceEquals(_nativeChopQueued, null)) return;
+            if (!ReferenceEquals(item, _nativeChopRetiring))
+                return ItemOperationCapture.QueueLocalChopRemoval(item);
+            if (!ReferenceEquals(_nativeChopQueued, null)) return true;
             var go = item.gameObject;
             UnityEngine.Object.Destroy(go);
             _nativeChopQueued = go;
+            return true;
         }
 
         internal static void FinishNativeChopRemoval(UnityEngine.Object target)
         {
-            if (!ReferenceEquals(target, _nativeChopQueued) || ReferenceEquals(target, null)) UnityEngine.Object.Destroy(target);
+            if ((!ReferenceEquals(target, _nativeChopQueued) || ReferenceEquals(target, null)) &&
+                !ItemOperationCapture.IsLocalChopQueued(target)) UnityEngine.Object.Destroy(target);
+        }
+
+        // Capture the exact native membership before the irreversible step. On an
+        // interrupted original body, clean only this source, as for the receiver path.
+        internal static bool TryPrepareLocalChopCleanup(ShipItem item, int id, out Action cleanup)
+        {
+            cleanup = null;
+            var save = item.GetComponent<SaveablePrefab>();
+            var prefs = SaveLoadManager.instance?.GetCurrentPrefabs();
+            if (save == null || save.instanceId != id || prefs == null) return false;
+            var boat = item.currentActualBoat;
+            var body = item.itemRigidbodyC;
+            var mass = boat != null && boat.parent != null ? boat.parent.GetComponent<BoatMass>() : null;
+            cleanup = () => {
+                prefs.RemoveAll(p => ReferenceEquals(p, save));
+                if (!prefs.Exists(p => p != null && p.instanceId == id))
+                    SaveablePrefab.existingInstanceIds?.Remove(id);
+                // Native BoatMass.RemoveItem removes this exact reference from a list;
+                // a second removal after successful native cleanup is harmless.
+                if (mass != null && body != null) mass.RemoveItem(body);
+            };
+            return true;
         }
 
         private static bool TryRetireNativeChop(ItemEntry source)

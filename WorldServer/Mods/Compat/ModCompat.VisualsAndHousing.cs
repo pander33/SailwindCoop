@@ -29,6 +29,31 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        // Both vendor save keys have four numeric components. Only an unoccupied
+        // allocated-clone slot proves this is late mail; scene and opaque legacy keys
+        // have no such guarantee. Stored boats still have their durable record.
+        private static bool TryReadCloneSailSlot(string key, out ushort slot)
+        {
+            if (!TryFindBoatNumber(key, out int start, out int end, out slot) || start != 0 || end >= key.Length ||
+                slot < WorldDatabase.FirstClonedBoatIndex ||
+                (slot - WorldDatabase.FirstClonedBoatIndex) % WorldDatabase.ClonedBoatIndexStride != 0)
+                return false;
+            char separator = key[end];
+            if (separator != ':' && separator != '/') return false;
+            for (int component = 1; component <= 3; component++)
+            {
+                if (end >= key.Length || key[end++] != separator) return false;
+                if (end < key.Length && key[end] == '-') end++;
+                int digits = end;
+                while (end < key.Length && IsDigit(key[end])) end++;
+                if (end == digits) return false;
+            }
+            return end == key.Length;
+        }
+
+        private bool IsVacantCloneSail(string key) =>
+            TryReadCloneSailSlot(key, out ushort slot) && !_db.TryGetVesselByBoatIndex(slot, out _);
+
         private bool HandleSailPaint(SailPaintMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
         {
             if ((sender.ModFeatures & ModFeatures.SailCustomization) == 0 || msg.BaselineEnd)
@@ -36,6 +61,7 @@ namespace SailwindCoop.WorldServer
             if (string.IsNullOrEmpty(msg.Key) || msg.Key.Length > SailPaintMsg.MaxKeyLength ||
                 msg.Paint == null || msg.Paint.Length > SailPaintMsg.MaxPaintLength)
                 return false;
+            if (IsVacantCloneSail(msg.Key)) return true;
             if (msg.Paint.Length == 0)
             {
                 _sailPaint.Remove(msg.Key);
@@ -189,12 +215,14 @@ namespace SailwindCoop.WorldServer
 
         private bool HandleSailDamage(SailDamageMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
         {
-            if ((sender.ModFeatures & ModFeatures.SailDamage) == 0 || msg.Entries == null)
+            if ((sender.ModFeatures & ModFeatures.SailDamage) == 0 || msg.Entries == null ||
+                (!sender.IsBubbleLeader && (msg.ReplaceAll || msg.RepairAck)))
                 return false;
             if (msg.Entries.Length > MaxEntriesPerMap)
                 return false;
 
             var entryKeys = new HashSet<string>(StringComparer.Ordinal);
+            bool hasRetired = false;
             for (int i = 0; i < msg.Entries.Length; i++)
             {
                 SailDamageEntry e = msg.Entries[i];
@@ -204,12 +232,28 @@ namespace SailwindCoop.WorldServer
                 for (int j = 0; j < SailDamageEntry.ValueCount; j++)
                     if (!IsFinite(e.Values[j]) || e.Values[j] < 0f || e.Values[j] > 1f)
                         return false;
+                if (IsVacantCloneSail(e.Key))
+                {
+                    hasRetired = true;
+                    continue;
+                }
                 entryKeys.Add(e.Key);
+            }
+            if (hasRetired)
+            {
+                if (entryKeys.Count == 0)
+                {
+                    // The authoritative delta normally consumes its preceding unicast ack.
+                    if (sender.IsBubbleLeader && !msg.ReplaceAll && !msg.RepairAck)
+                        _lastSailRepairAckNetByBubble.Remove(sender.BubbleId);
+                    return true;
+                }
+                msg = new SailDamageMsg { Entries = Array.FindAll(msg.Entries, e => entryKeys.Contains(e.Key)),
+                    ReplaceAll = msg.ReplaceAll, RepairAck = msg.RepairAck };
             }
 
             if (!sender.IsBubbleLeader)
             {
-                if (msg.ReplaceAll || msg.RepairAck) return false;
                 if (_sailRepairTargets.Count >= 128) _sailRepairTargets.Dequeue();
                 _sailRepairTargets.Enqueue(new SailRepairTarget
                 {
@@ -370,6 +414,59 @@ namespace SailwindCoop.WorldServer
         }
 
 
+        internal void ForgetSoldVesselSails(ushort boat)
+        {
+            if (PruneStringKeyedMapByBoat(_sailPaint, boat, out _)) SaveSailPaint();
+            if (PruneStringKeyedMapByBoat(_sailDamage, boat, out _)) SaveSailDamage();
+            // An in-flight repair for the retired sail must not claim an acknowledgement
+            // for a different sailor when this slot is bought again.
+            for (int i = _sailRepairTargets.Count; i > 0; i--)
+            {
+                var target = _sailRepairTargets.Dequeue();
+                if (target.Keys == null || target.Keys.RemoveWhere(key =>
+                    TryReadCloneSailSlot(key, out ushort slot) && slot == boat) == 0 || target.Keys.Count != 0)
+                    _sailRepairTargets.Enqueue(target);
+            }
+        }
+
+        // The WAL sale must clear the same keys even if the process dies before the live
+        // coordinator is notified, or if WAL replay later buys a different hull in this slot.
+        internal static void ForgetPersistedSoldVesselSails(WorldDatabase db, ushort boat)
+        {
+            if (boat == 0) return;
+            PruneSailSidecar(db, SidecarSailPaint, boat, true);
+            PruneSailSidecar(db, SidecarSailDamage, boat, false);
+        }
+
+        private static void PruneSailSidecar(WorldDatabase db, string sidecar, ushort boat, bool paint)
+        {
+            if (!db.Sidecars.TryGetValue(sidecar, out byte[] blob) || blob == null) return;
+            ReadSidecar(db, sidecar, r =>
+            {
+                int count = ReadBoundedCount(r, MaxEntriesPerMap);
+                using var ms = new MemoryStream();
+                using var w = new BinaryWriter(ms, Encoding.UTF8);
+                w.Write(SidecarMagic);
+                w.Write(count);
+                int kept = 0;
+                for (int i = 0; i < count; ++i)
+                {
+                    long start = r.BaseStream.Position;
+                    string key = r.ReadString();
+                    if (paint) r.ReadString();
+                    else for (int j = 0; j < SailDamageEntry.ValueCount; ++j) r.ReadSingle();
+                    if (TryFindBoatNumber(key, out _, out _, out ushort slot) && slot == boat) continue;
+                    w.Write(blob, (int)start, (int)(r.BaseStream.Position - start));
+                    ++kept;
+                }
+                // Never rewrite a partially read or unknown trailing format.
+                if (kept == count || r.BaseStream.Position != r.BaseStream.Length) return;
+                ms.Position = sizeof(uint);
+                w.Write(kept);
+                w.Flush();
+                db.Sidecars[sidecar] = ms.ToArray();
+            });
+        }
         internal int ForgetVesselPaint(Guid vesselId)
         {
             if (vesselId == Guid.Empty) return 0;
@@ -573,7 +670,7 @@ namespace SailwindCoop.WorldServer
                 }
                 if (valid) _sailDamage[key] = vals;
             }
-            if (_sailDamage.Count > 0) _hasSailDamageBaseline = true;
+            _hasSailDamageBaseline = true; // An explicit empty sidecar also replaces stale local damage.
         });
 
         private void LoadPlayerHomes()

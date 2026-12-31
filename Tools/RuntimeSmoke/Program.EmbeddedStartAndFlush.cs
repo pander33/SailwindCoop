@@ -124,11 +124,18 @@ internal static partial class Program
             Assert(endpoint >= 0 && Call("get_IsRunning") > endpoint && owner > Call("get_IsRunning") &&
                 loopback > owner && serverConfig > loopback && passcode > serverConfig && clientConnect > passcode,
                 "embedded host passcode must be sourced from the running host and sent only to its bound loopback endpoint");
-            var ownerBootstrap = Calls(Find("SailwindCoop.Runtime.DedicatedClientSession", "HandleHelloExtAck"));
-            Assert(!ownerBootstrap.Any(c => c.Name == "get_IsLocalEmbeddedOwner") &&
-                ownerBootstrap.Count(c => c.Name == "get_SkipDiskStageForLocalHost") == 3 &&
-                ownerBootstrap.Any(c => c.Name == "get_InPlaceReconnectMode"),
-                "cold owner and guest use common mod/history negotiation; existing in-place scene guards remain");
+            const string dedicatedType = "SailwindCoop.Runtime.DedicatedClientSession";
+            var ownerBootstrap = Calls(Find(dedicatedType, "HandleHelloExtAck"));
+            var helloMode = Calls(Find(dedicatedType, "BuildBaseHelloMode"));
+            Assert(ownerBootstrap.Count(c => c.Name == "BuildBaseHelloMode" && c.DeclaringType.FullName == dedicatedType) == 1 &&
+                !ownerBootstrap.Concat(helloMode).Any(c => c.Name == "get_IsLocalEmbeddedOwner") &&
+                ownerBootstrap.Count(c => c.Name == "get_SkipDiskStageForLocalHost") == 2 &&
+                helloMode.Count(c => c.Name == "get_SkipDiskStageForLocalHost") == 1 &&
+                !helloMode.Any(c => c.Name == "get_InPlaceReconnectMode") &&
+                ownerBootstrap.Any(c => c.Name == "get_InPlaceReconnectMode") &&
+                ownerBootstrap.Any(c => c.Name == "DedicatedTemplateMatches") &&
+                ownerBootstrap.Any(c => c.Name == "DedicatedEpochMatches"),
+                "cold and reconnecting owner and guest use common mod/history negotiation; existing in-place scene guards remain");
             const string behaviour = "SailwindCoop.Runtime.CoopBehaviour";
             Assert(!Calls(Find(behaviour, "StartEmbeddedBubbleHostSession")).Any(c => c.Name == "TeardownSession"),
                 "the public rehost command must not tear down the current session before typed preflight");

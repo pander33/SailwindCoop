@@ -137,6 +137,22 @@ internal static partial class Program
         Assert(RpcError(host.RunPanelRpc(new Row { ["entity"] = "mission", ["mode"] = "detail", ["id"] = MissionId(crew, 0) })) == "invalid" &&
             RpcError(host.RunPanelRpc(Attach("x", 1))) == "invalid" && RpcError(host.RunPanelRpc(MissionAsk("rebind", id))) == "invalid" &&
             RpcError(host.RunPanelRpc(MissionAsk("other", id))) == "invalid", "wrong requests");
+
+        // Seed the physical contract after checking unrelated cargo candidates.
+        ContractRecord known = db.Contracts[contract];
+        known.GoodCount = 5; known.DeliveredCount = 1;
+        known.CargoItemIds = new List<uint> { 600, 601, 602, 603, 604 };
+        LooseCrate(db, 600, shore);
+        var heldContract = LooseCrate(db, 601, shore); heldContract.Placement = ItemPlacementKind.PlayerHand; heldContract.HolderPlayerId = ship.OriginalOwnerPlayerId;
+        var hiddenContract = LooseCrate(db, 602, shore); hiddenContract.Placement = ItemPlacementKind.VesselDeck; hiddenContract.VesselId = ship.VesselId;
+        ship.StorageKind = 1;
+        var delivered = LooseCrate(db, 604, shore); delivered.Placement = ItemPlacementKind.Tombstone; delivered.TombstoneReason = "MissionDeliver";
+        Row Counts() => (Row)Mission(host, contract.ToString("N"))["crates"];
+        Row counts = Counts();
+        Assert((int)counts["live"] == 1 && (int)counts["held"] == 1 && (int)counts["hidden"] == 1 && (int)counts["missing"] == 1,
+            "contract cargo categories exclude delivered and distinguish held, stored, missing");
+        known.CargoItemIds.Clear(); // a plugin contract without server-tracked physical crate IDs
+        Assert(Counts().Values.All(value => value == null), "unknown physical contract cargo is not zero");
     }
 
     private static void TestMissionAttach(string root)

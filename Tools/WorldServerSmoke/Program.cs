@@ -265,11 +265,14 @@ internal static partial class Program
             () => TestShipyardPreviewTwoBoatHandoverThenStall(tempRoot));
         Test("Items sent by a leader who was just replaced are created exactly once", () => TestFormerLeaderItems(tempRoot));
         Test("Virtual Crew BTB: only a committed native item trade sends its captain a matching WAL receipt", () => TestNativeCrewBookReceipts(tempRoot));
+        Test("Virtual Crew BTB: guest native sale survives checkpoint before wallet", () => TestGuestCrewSaleCheckpoint(tempRoot));
+        Test("Virtual Crew BTB: abandoned guest sale permits ordinary sale after rejoin", () => TestGuestCrewSaleAfterReconnect(tempRoot));
         Test("A bought or sold item survives a crash before the next checkpoint", () => TestItemsSurviveCrash(tempRoot));
         Test("Purchase recovery: belt replacement preserves both items", () => TestBeltReplacement(tempRoot));
         Test("Purchase recovery: house and vessel recheck plugin spending", () => TestPurchaseAfterPolicy(tempRoot));
         Test("Vessel sale rechecks ownership after nested policy sale", () => TestNestedSale(tempRoot));
         Test("BoatColors sold clone paint is removed live and after WAL replay, retaining stored and sibling paint", () => TestSoldClonePaint(tempRoot));
+        Test("BoatColors sold clone paint and damage stay absent across a vacant-slot checkpoint and reuse", () => TestSoldClonePaint(tempRoot, checkpointWhileVacant: true));
         Test("Dedicated vessel motion is ordered across Far, checkpoint and handover", () => TestVesselPoseOrder(tempRoot));
         Test("Dedicated prewarm chooses one wave source across active neighbors", () => TestSingleWavePrewarmSource(tempRoot));
         Test("Dedicated atomic Crest clock reaches only current opted-in followers", () => TestAtomicFollowerCrestRouting(tempRoot));
@@ -1043,6 +1046,7 @@ internal static partial class Program
             Test("Admin rescue alert hysteresis and Climate diagnostics", () => TestRescueAlerts(tempRoot));
             Test("Admin rescue thinned generation history and legacy timestamp", () => TestRescueHistory(tempRoot));
             Test("Admin rescue bundle preview, conflict, apply and idempotent replay", () => TestRescueBundle(tempRoot));
+            Test("Admin rescue bundle: pre-bundle WAL replay", () => TestLegacyRescueReplay(tempRoot));
             Test("Admin rescue port bundle JSON, capacity limits and selected cargo", () => TestRescuePierBundle(tempRoot));
             Test("Admin hide with cargo: stored together only on an explicit choice", () => TestVesselHideWithCargo(tempRoot));
             Test("Admin hide cargo ashore: pier unload, conflict, replay", () => TestVesselHideCargoAshore(tempRoot));
@@ -1074,6 +1078,8 @@ internal static partial class Program
             Test("Admin mission: cancel", () => TestMissionCancel(tempRoot));
             Test("Admin history: ships and players", () => TestAdminHistory(tempRoot));
             Test("Admin history: admin actions", () => TestAdminHistoryActions(tempRoot));
+            Test("Admin history: console crew/reset preserves player changes", () => TestAdminHistoryConsoleCrew(tempRoot));
+            Test("Admin history: console moderation preserves ordinary departures", () => TestAdminHistoryConsoleDeparture(tempRoot));
             Test("Admin history: file", () => TestAdminHistoryFile(tempRoot));
             Test("World admin stages 3-5: A1-A6, item inspector/move/delete, clone purge, sweep, batch, houses, players, dice", () => TestWorldAdminStages3to5(tempRoot));
             Test("Panel Workbench reset-player deletes trashed Kakham, cargo and personal clone across restart", () => TestPanelResetPlayer(tempRoot));

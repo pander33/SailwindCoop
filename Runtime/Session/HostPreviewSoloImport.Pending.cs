@@ -36,7 +36,8 @@ namespace SailwindCoop.Runtime
                 throw new InvalidDataException("The selected local co-op profile changed.");
         }
 
-        // At most the owned browser's 256 candidate directories, tiny identity/activation records
+        // Scan tiny identity/activation records, never count completed or foreign attempts
+        // against the limit for unresolved legacy copies.
         // and a fixed fence. No current slot bytes, world images, stopped
         // leases, or paths obtained from a receipt. A receipt can *refuse*, never grant a start.
         internal static void RequireNoPendingReceipt(string stageRoot, string worldRoot, string nativePath,
@@ -53,10 +54,13 @@ namespace SailwindCoop.Runtime
             string sourcePin = StoppedWorldPackProof.PathPin(nativePath), keyPin = StoppedWorldPackProof.PathPin(keyPath);
             string slotText = slot.ToString(CultureInfo.InvariantCulture), profileText = profile.ToString(CultureInfo.InvariantCulture);
             int inspected = 0;
+            void CountIncomplete()
+            {
+                if (++inspected > limit) throw new InvalidDataException("There are too many unfinished private Solo copies to check safely before hosting.");
+            }
             foreach (string entry in Directory.EnumerateDirectories(stageRoot, prefix + "*", SearchOption.TopDirectoryOnly))
             {
-                if (++inspected > limit)
-                    throw new InvalidDataException("There are too many private Solo copies to check safely before hosting.");
+
                 string name = Path.GetFileName(entry);
                 if (!name.StartsWith(prefix, StringComparison.Ordinal) || !Guid.TryParseExact(name.Substring(prefix.Length), "N", out var world) ||
                     world == Guid.Empty || name != prefix + world.ToString("N") ||
@@ -88,11 +92,12 @@ namespace SailwindCoop.Runtime
                 // Old copies may have stopped before delivery or activation. A delivered
                 // copy must still have exactly one matching proof and its offline fence.
                 EmbeddedOwnedWorld.RequireUnlinkedDirectory(destination, allowMissing: true);
-                if (!Directory.Exists(destination)) continue;
+                if (!Directory.Exists(destination)) { CountIncomplete(); continue; }
                 bool delivered = StoppedWorldPackProof.MarkerExists(destination, StoppedWorldPackProof.SoloImportReceipt);
                 bool active = StoppedWorldPackProof.MarkerExists(destination, StoppedWorldPackProof.ActivatedMarker);
                 if (delivered == active || StoppedWorldPackProof.MarkerExists(destination, StoppedWorldPackProof.ActivationPendingMarker))
                     throw new InvalidDataException("A previous Solo import has inconsistent activation records. Hosting was not started.");
+                if (delivered) CountIncomplete();
                 string proof = delivered ? StoppedWorldPackProof.SoloImportReceipt : StoppedWorldPackProof.ActivatedMarker;
                 byte[] copy = ReadPendingRecord(destination, proof, out bool tooLong);
                 if (tooLong || copy == null || !receipt.SequenceEqual(copy))

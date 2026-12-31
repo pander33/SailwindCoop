@@ -128,8 +128,37 @@ namespace SailwindCoop.Sync
                 if (!PendingCargoTrade(trade)) continue;
                 // Keep batches in order. Never resubmit the head over Dedicated, even if
                 // the server changes leaders before our next BubbleAssign arrives.
+                // Keep a purchase that depends on a pending native sale out of the
+                // simulator until its credit is dispatched. Its grant/payment window
+                // starts at actual publication, not while waiting for the earlier sale.
+                if (trade.Purchases.Length != 0 && WalletSync.Instance?.NativePurchaseWaitsForFunds(trade.Trade) == true &&
+                    SailwindCoop.ModApi.ModApiRuntime.IsVirtualCrewGuestSaleNegotiated()) break;
+                var wire = trade;
+                if (trade.Sales.Length != 0 && WalletSync.Instance?.HasNativeCargoBatch(trade.Trade) == true &&
+                    SailwindCoop.ModApi.ModApiRuntime.IsVirtualCrewGuestSaleNegotiated())
+                {
+                    var ids = WalletSync.Instance.BoundNativeCargoSaleIds(trade.Trade, out bool expired);
+                    if (ids == null)
+                    {
+                        if (expired)
+                        {
+                            // No server outcome exists: the unbound order never left
+                            // this client. Park it without inventing a network receipt.
+                            WalletSync.Instance.ResolveNativeCargoBatch(trade.Trade, false);
+                            foreach (var sale in trade.Sales) _pendingClientItems.CancelSold(sale.Author);
+                            var journal = ActiveCargoTrades;
+                            DedicatedItemPolicy.StageForReconciliation(true, journal.Pending, journal.NeedsReconciliation, trade);
+                            _cargoTradeDirty = !PersistTradeProfile();
+                            _nextCargoTradeRetry = 0f;
+                            ReplayDeferredCargoSpawns(null);
+                            Runtime.CoopBehaviour.Notice("The sale was not sent: an item ID was not confirmed. Rejoin to refresh your cargo.");
+                        }
+                        break;
+                    }
+                    wire = trade.ForWalletBackedSale(ids);
+                }
                 if (!_dedicatedTradeProfile.TryBeginDispatch(trade.Trade, Time.unscaledTime)) break;
-                SessionGateway.Send(trade, DeliveryMethod.ReliableOrdered);
+                SessionGateway.Send(wire, DeliveryMethod.ReliableOrdered);
                 break; // Preserve purchase/sale order across reconnects and technical waits.
             }
         }
@@ -525,6 +554,10 @@ namespace SailwindCoop.Sync
             if (journal == null) return false;
             var pending = journal.Pending;
             var trade = pending.Find(batch => batch.World == receipt.World && batch.Trade == receipt.Sale);
+            // Review rows are never redispatched. Only a still-held payment in
+            // this very session can complete a late, exact result on that row.
+            if (trade == null && WalletSync.Instance?.HasNativeCargoBatch(receipt.Sale) == true)
+                trade = journal.NeedsReconciliation.Find(batch => batch.World == receipt.World && batch.Trade == receipt.Sale);
             if (trade == null) return false;
             WalletSync.Instance?.ResolveNativeCargoBatch(trade.Trade,
                 receipt.CargoStatus==CargoTradeReceipt.Committed || receipt.CargoStatus==CargoTradeReceipt.AwaitingSave);
@@ -553,7 +586,7 @@ namespace SailwindCoop.Sync
                 bool dedicated = SessionGateway.IsDedicatedActive;
                 if (DedicatedItemPolicy.CanReverseRejectedCargoWallet(dedicated, !trade.PersonalWalletUnknown))
                     WalletSync.ReversePersonalCargoTrade(trade.PersonalWallet);
-                else journal.NeedsReconciliation.Add(trade);
+                else if (!journal.NeedsReconciliation.Contains(trade)) journal.NeedsReconciliation.Add(trade);
                 foreach (var line in trade.Purchases)
                 {
                     var item = _pendingClientItems.Reject(line.Item.RequestId);

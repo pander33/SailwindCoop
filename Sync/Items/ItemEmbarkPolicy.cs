@@ -1,5 +1,30 @@
+using System;
+using System.Collections.Generic;
+
 namespace SailwindCoop.Sync
 {
+    // Each suppressed trigger stays eligible until its own exit. Check geometry
+    // again when leaving the current hull rather than trusting old overlap.
+    internal sealed class ItemEmbarkNeighbors<T> where T : class
+    {
+        private readonly List<T> _active = new List<T>(2);
+
+        internal void Remember(T candidate)
+        {
+            _active.Remove(candidate);
+            _active.Add(candidate);
+        }
+
+        internal void Forget(T candidate) => _active.Remove(candidate);
+
+        internal T FindOverlap(Predicate<T> overlaps)
+        {
+            for (int i = _active.Count - 1; i >= 0; i--)
+                if (overlaps(_active[i])) return _active[i];
+            return null;
+        }
+    }
+
     // Rank the whole hull before requiring overlap. A point inside only the player
     // volume is outside the item deck, even if the player volume was enumerated first.
     internal static class ItemEmbarkPolicy

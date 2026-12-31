@@ -10,7 +10,7 @@ namespace SailwindCoop.Net
     {
         internal const string GuidName="com.pander33.sailwind.virtualcrew.payroll", Vendor="com.zorkinian.virtualcrew", Version="0.4.3";
         internal const ushort Schema=1, Ingress=0xfc60, Egress=0xfc61;
-        internal const uint Flag=0x100000;
+        internal const uint Flag=0x100000, GuestSaleFlag=0x200000;
         internal static readonly uint Mod=ModIdHasher.ComputeModId(GuidName);
         internal const int MaxBody=512*1024, PartBytes=12*1024;
         internal static bool HasVendor(ModCapabilityEntry[] caps)=>caps!=null&&Array.Exists(caps,c=>c!=null&&string.Equals(c.Guid,Vendor,StringComparison.OrdinalIgnoreCase));

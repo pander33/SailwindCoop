@@ -376,6 +376,10 @@ namespace SailwindCoop.Sync
             }
         }
 
+        internal bool HasNativeCargoBatch(Guid batch) => _held.HasBatch(batch);
+        internal bool NativePurchaseWaitsForFunds(Guid batch) =>
+            _held.WaitsForPurchaseFunds(batch, _dedicatedBaseline, _dedicatedShared);
+        internal uint[] BoundNativeCargoSaleIds(Guid batch, out bool expired) => _held.BoundSaleIds(batch, Now, out expired);
         internal void ResolveNativeCargoBatch(Guid batch,bool accepted)=>_held.ResolveBatch(batch,accepted);
 
         // Only a direct server WAL result can mark an in-flight crew projection.
@@ -487,7 +491,7 @@ namespace SailwindCoop.Sync
             if (!Ready || Runtime.CoopBehaviour.Instance?.Dedicated?.HoldsNativeRescueWallet == true) return;
             int[] wallet = PlayerGold.currency;
             if (wallet == null) return;
-            while (_held.Take(Now, out var trade, out bool expired))
+            while (_held.Take(Now, out var trade, out bool expired, _dedicatedBaseline, _dedicatedShared))
             {
                 if (expired)
                 {

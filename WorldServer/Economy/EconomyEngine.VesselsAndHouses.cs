@@ -1622,6 +1622,7 @@ namespace SailwindCoop.WorldServer
                 vesselPos = vr.RealPos;
                 if (_db.VesselByBoatIndex.TryGetValue(vr.BoatIndex, out Guid mapped) && mapped == vesselId)
                     _db.VesselByBoatIndex.Remove(vr.BoatIndex);
+                ServerModCompatCoordinator.ForgetPersistedSoldVesselSails(_db, soldBoatIdx);
                 _db.Vessels.Remove(vesselId);
             }
 

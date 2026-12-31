@@ -70,7 +70,9 @@ internal static partial class Program
                 answer == null ? null : Enum.Parse(asm.GetType("SailwindCoop.Runtime.HostedSlotAnswer", true), answer) });
             object Open(int slot = native, int who = profile, int backup = 0)
             {
-                object restore = open.Invoke(null, new object[] { f.ConfigPath, f.Primary, slot, who, backup });
+                object restore = open.Invoke(null, new object[] { f.ConfigPath,
+                    Path.GetDirectoryName(f.Primary).Replace(Path.DirectorySeparatorChar, '/'),
+                    f.Primary.Replace(Path.DirectorySeparatorChar, '/'), slot, who, backup });
                 for (int i = 0; restore != null && Of<bool>(restore, "Checking"); i++)
                 {
                     Assert(i < 600, "the world was not read in time");

@@ -886,7 +886,9 @@ namespace SailwindCoop.Sync
 
         private static void PostWarehouseDestroy(ShipItem __instance, bool __runOriginal, DestroyBefore __state)
         {
-            if (!__runOriginal) return;
+            // The local chop transpiler can veto at original-body entry after
+            // Harmony's runOriginal flag was already set. No source/fuel was lost.
+            if (!__runOriginal || ItemOperationCapture.IsUncommittedLocalChopSource(__instance)) return;
             bool warehouseSale = _warehouseSale != null && ReferenceEquals(__instance, _warehouseSale.Item);
             if (warehouseSale) _warehouseSale.Destroyed = true;
             try

@@ -207,6 +207,7 @@ namespace SailwindCoop.Runtime
         private readonly int _slot, _profile;
         private readonly HostedSlotLink _link;
         private bool _reopenIdentical;
+        internal PlayerHomeSoloPin Home { get; set; }
 
         internal static HostThisGameLink ForSelection(HostThisGameSelection scope) =>
             new HostThisGameLink(scope.ConfigRoot, HostThisGameFlow.NumberedSlot(scope.Slot), scope.Lease.Slot, scope.SlotPath);
@@ -252,6 +253,7 @@ namespace SailwindCoop.Runtime
                 throw new InvalidDataException(EmbeddedHostController.ChangedSlotMessage);
             CheckNewWorld(world);
             var prior = _link.CaptureUnpublished();
+            Home?.SaveHostedPin(_config, _slot, _profile, world, _path);
             _link.Begin(world, digest);
             _link.Write(_config); // No listener or owner connection without a durable Open.
             try
@@ -283,7 +285,7 @@ namespace SailwindCoop.Runtime
 
         private HostedSlotTarget Target(Guid world, string digest) => new HostedSlotTarget
         {
-            Slot = _slot, Profile = _profile, Path = _path, ConfigRoot = _config, SourceDigest = digest, Publishing = Publishing, Published = Published,
+            Home = Home, Slot = _slot, Profile = _profile, Path = _path, ConfigRoot = _config, SourceDigest = digest, Publishing = Publishing, Published = Published,
             Personal = new OwnerPersonalRecorder(OwnerPersonalJournal.PathFor(_config, _slot, _profile, world), world),
         };
 
@@ -301,6 +303,7 @@ namespace SailwindCoop.Runtime
             var decision = _link.WorldId == world ? _link.Decide(digest) : HostedSlotDecision.None;
             if (decision == HostedSlotDecision.None)
                 throw new InvalidOperationException("The last hosted game of this save changed. Open Continue again.");
+            Home = PlayerHomeSoloPin.ReadHostedPin(_config, _slot, _profile, world, _path);
             HostedSlotLink.Unpublished prior = null;
             if (decision == HostedSlotDecision.OfferRestoreDiverged)
             {
@@ -730,9 +733,9 @@ namespace SailwindCoop.Runtime
                 using var homeFile = _sourcePose?.Home?.OpenWitness(_scope.SlotPath);
                 if (homeFile == null && PlayerHomeSoloPin.Exists(_scope.SlotPath, _scope.Slot))
                     throw new InvalidDataException("The selected Player Home file changed. Open Host this game again.");
+                _link.Home = _sourcePose?.Home;
                 if (!_link.StartOwner(world, digest, _personal, _scope.QuestCount, Continue, _coop.EmbeddedHost))
                     return false;
-                _coop.EmbeddedHost.SlotTarget.Home = _sourcePose?.Home;
                 // The gateway accepts exactly one canonical loopback connection,
                 // not an already Playing owner or a future reconnect.
                 _acceptedOwner = _coop._ownerJoin;

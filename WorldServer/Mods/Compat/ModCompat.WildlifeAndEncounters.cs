@@ -424,6 +424,9 @@ namespace SailwindCoop.WorldServer
                 case EncounterSyncKind.WreckageSpawn:
                     if (!GetOrCreateEncounterState(sender.BubbleId).Wreckage.Add(CloneEncounter(msg), 0, null)) return true;
                     break;
+                case EncounterSyncKind.WhaleRetired:
+                    _encounterSpawns.RemoveAll(e => e.BubbleId == sender.BubbleId && e.Msg.Index == msg.Index);
+                    break;
                 case EncounterSyncKind.WhaleSpawn:
                     // The whale entrance sound is an edge, not part of a late join snapshot.
                     if (msg.Flag && msg.Index == 255) break;

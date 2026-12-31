@@ -1058,6 +1058,7 @@ namespace SailwindCoop.Net
         IntenseStorm = 3,
         WreckageSpawn = 4,
         WhaleSpawn = 5,
+        WhaleRetired = 6, // optional addressed retirement; older readers ignore this kind
     }
 
     /// <summary>RandomEncounters host -> client synchronized encounter effects, wreckage and whales.</summary>
@@ -1096,6 +1097,34 @@ namespace SailwindCoop.Net
         }
     }
 
+    // While the vendor pool waits for scene/audio, keep the current state per slot. The
+    // entrance sound is an edge (255), not state, and must never play after a delayed replay.
+    internal sealed class EncounterWhaleInbox
+    {
+        private readonly System.Collections.Generic.Dictionary<byte, EncounterStateMsg> _slots =
+            new System.Collections.Generic.Dictionary<byte, EncounterStateMsg>();
+        private readonly System.Collections.Generic.List<byte> _applied = new System.Collections.Generic.List<byte>();
+
+        internal void Receive(EncounterStateMsg message, Func<EncounterStateMsg, bool> apply)
+        {
+            if (message.Index == 255) { apply(message); return; }
+            if (apply(message)) _slots.Remove(message.Index);
+            else _slots[message.Index] = message;
+        }
+
+        internal void Retry(Func<EncounterStateMsg, bool> apply)
+        {
+            if (_slots.Count == 0) return;
+            _applied.Clear();
+            foreach (var pair in _slots)
+                if (apply(pair.Value)) _applied.Add(pair.Key);
+            foreach (byte slot in _applied) _slots.Remove(slot);
+            _applied.Clear();
+        }
+
+        internal void Retire(byte slot) => _slots.Remove(slot);
+        internal void Clear() { _slots.Clear(); _applied.Clear(); }
+    }
     public sealed class EncounterStateMsg : INetMessage
     {
         public EncounterSyncKind Kind;

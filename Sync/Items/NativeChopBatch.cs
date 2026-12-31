@@ -37,6 +37,19 @@ namespace SailwindCoop.Sync
         }
     }
 
+    // Native Unregister removes the save row and reserved id but leaves its fields intact.
+    // A provisional chop must therefore witness both live memberships, not just an id.
+    internal static class NativeChopRegistration
+    {
+        internal static bool HasLiveRegistration<T>(T save, int id, List<T> rows, List<int> ids) where T : class
+        {
+            if (ReferenceEquals(save, null) || id <= 0 || rows == null || ids == null || !ids.Contains(id)) return false;
+            foreach (var row in rows)
+                if (ReferenceEquals(row, save)) return true;
+            return false;
+        }
+    }
+
     internal sealed class NativeChopBatch<T>
     {
         internal readonly List<T> Products = new List<T>();
@@ -53,6 +66,19 @@ namespace SailwindCoop.Sync
                 try { id = idOf(product); } catch (Exception) { return false; }
                 if (id <= 0 || !ids.Add(id)) return false;
             }
+            return true;
+        }
+
+        internal bool LocalRemovalQueued { get; private set; }
+
+        // Only the original native body calls this. Recheck the products after the
+        // remaining DestroyItem prefixes ran; a cancelled prefix never reaches here.
+        internal bool TryQueueLocalRemoval(Func<T, int> idOf, Action queue)
+        {
+            if (LocalRemovalQueued) return true;
+            if (!AllAddressable(idOf)) return false;
+            queue();
+            LocalRemovalQueued = true;
             return true;
         }
 

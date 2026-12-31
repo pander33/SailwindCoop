@@ -139,6 +139,77 @@ namespace SailwindCoop.Sync
         private static bool Floor(SavePrefabData row) => row.instanceId > 0 && row.prefabIndex > 0 &&
             row.isSold && row.itemParentObject <= 0 && row.crateId <= 0 && row.inventorySlot < 0 && row.chartData == null;
 
+        // Local continuation proof, separate from the version-1 slot link. A world ID is allocated
+        // only once; it is recorded before Begin and never replaced on rebase or a failed stop.
+        internal static string HostedPinPath(string config, int slot, int profile, Guid world) =>
+            Path.ChangeExtension(OwnerPersonalJournal.PathFor(config, slot, profile, world), ".home-pin");
+
+        internal void SaveHostedPin(string config, int slot, int profile, Guid world, string primary)
+        {
+            using var home = OpenWitness(primary);
+            string path = HostedPinPath(config, slot, profile, world);
+            using var stream = new MemoryStream();
+            using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, true))
+            {
+                writer.Write("SWHP1"); writer.Write(world.ToByteArray()); writer.Write(slot); writer.Write(profile);
+                writer.Write(StoppedWorldPackProof.PathPin(primary)); writer.Write(_digest);
+                writer.Write(_titles.Length);
+                foreach (string title in _titles) writer.Write(title);
+                writer.Write(_items.Count);
+                foreach (var item in _items.OrderBy(p => p.Key)) { writer.Write(item.Key); writer.Write(item.Value); }
+            }
+            byte[] bytes = stream.ToArray();
+            using var sha = SHA256.Create();
+            byte[] checksum = sha.ComputeHash(bytes);
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            using (AtomicSaveFile.AcquireVanillaSlotWriter(path))
+            {
+                if (File.Exists(path)) throw Fail("the hosted house proof already exists");
+                AtomicSaveFile.Write(path, output => { output.Write(bytes, 0, bytes.Length); output.Write(checksum, 0, checksum.Length); }, preserveBackup: false);
+            }
+        }
+
+        internal static PlayerHomeSoloPin ReadHostedPin(string config, int slot, int profile, Guid world, string primary)
+        {
+            string path = HostedPinPath(config, slot, profile, world);
+            if (!File.Exists(path)) return null; // Legacy links must not acquire trust in current vendor bytes.
+            using var file = PreparedSoloWorldImport.OpenPrimary(path);
+            if (file.Length < 64 || file.Length > 1024 * 1024) throw Fail("the hosted house proof is unreadable");
+            using var reader = new BinaryReader(file);
+            byte[] bytes = reader.ReadBytes((int)file.Length - 32), checksum = reader.ReadBytes(32);
+            using var sha = SHA256.Create();
+            if (!sha.ComputeHash(bytes).SequenceEqual(checksum)) throw Fail("the hosted house proof changed");
+            using var payload = new MemoryStream(bytes, false);
+            using var r = new BinaryReader(payload);
+            if (r.ReadString() != "SWHP1" || new Guid(r.ReadBytes(16)) != world || r.ReadInt32() != slot || r.ReadInt32() != profile ||
+                r.ReadString() != StoppedWorldPackProof.PathPin(primary)) throw Fail("the hosted house proof belongs to another import");
+            string DigestToken()
+            {
+                string value = r.ReadString();
+                if (value.Length != 44 || Convert.FromBase64String(value).Length != 32) throw Fail("the hosted house proof has an invalid digest");
+                return value;
+            }
+            string digest = DigestToken();
+            int n = r.ReadInt32();
+            if (n < 0 || n > PlayerHomeStateMsg.MaxIds) throw Fail("the hosted house proof has an invalid title count");
+            var titles = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < n; i++)
+            {
+                string title = r.ReadString();
+                if (!PlayerHomeDeed.ValidId(title) || !titles.Add(title)) throw Fail("the hosted house proof has an invalid title");
+            }
+            n = r.ReadInt32();
+            if (n < 0 || n > MaxItems) throw Fail("the hosted house proof has an invalid item count");
+            var items = new Dictionary<int, string>();
+            for (int i = 0; i < n; i++)
+            {
+                int id = r.ReadInt32(); string token = DigestToken();
+                if (id <= 0 || items.ContainsKey(id)) throw Fail("the hosted house proof has an invalid item ID");
+                items.Add(id, token);
+            }
+            if (payload.Position != payload.Length) throw Fail("the hosted house proof contains unexpected data");
+            return new PlayerHomeSoloPin(primary, Sidecar(primary, slot - 1), digest, titles.OrderBy(x => x, StringComparer.Ordinal).ToArray(), items);
+        }
         internal IDisposable OpenWitness(string primary)
         {
             if (!string.Equals(primary, _primary, EmbeddedLocalOwnerPin.PathComparison)) throw Fail("this is not the approved house slot");

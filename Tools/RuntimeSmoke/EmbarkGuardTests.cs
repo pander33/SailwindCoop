@@ -37,6 +37,36 @@ internal static partial class Program
                 "outside both decks vanilla must be able to exit to water");
         });
 
+        Test("Item embark keeps every active neighbor through overlapping enter and exit", () =>
+        {
+            // Exercise the same ledger as the compiled ShipItem guard without Unity physics.
+            foreach (bool reverse in new[] { false, true })
+            {
+                var neighbors = new ItemEmbarkNeighbors<object>();
+                var first = new object(); var second = new object();
+                if (reverse) { neighbors.Remember(second); neighbors.Remember(first); }
+                else { neighbors.Remember(first); neighbors.Remember(second); }
+                neighbors.Forget(second);
+                Assert(ReferenceEquals(neighbors.FindOverlap(c => c == first), first),
+                    "B1 must survive enter B2, exit B2, and exit A in either order");
+                Assert(neighbors.FindOverlap(c => false) == null, "stale geometry cannot transfer cargo");
+                neighbors.Remember(second);
+                Assert(ReferenceEquals(neighbors.FindOverlap(c => c == first), first),
+                    "one non-overlapping candidate cannot hide an overlapping candidate");
+                neighbors.Forget(first); neighbors.Forget(second);
+                Assert(neighbors.FindOverlap(c => true) == null, "leaving every neighbor must allow falling overboard");
+            }
+            using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+            {
+                var sync = plugin.MainModule.Types.Single(t => t.Name == "ItemSync");
+                bool Calls(string method, string call) => sync.Methods.Single(m => m.Name == method)
+                    .Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == call);
+                Assert(Calls("AllowEmbarkEnter", "Remember") && Calls("AllowEmbarkExit", "Forget") &&
+                    Calls("ResolveEmbark", "FindOverlap"),
+                    "retain B1 after B2 enters/exits; do not reduce the neighbors to the last trigger");
+            }
+        });
+
         Test("Item embark preserves a second own volume and defers origin-shift exits", () =>
         {
             Assert(ItemEmbarkPolicy.ShouldResolveExit(true, false, true) &&
@@ -96,6 +126,29 @@ internal static partial class Program
                     "handover must restore support, set visual pose, sync trigger, then place proxy");
             }
         });
+
+        Test("Direct restore preserves the authoritative sold flag through record projection", () => WithRuntimeAssembly(asm =>
+        {
+            var spawnType = asm.GetType("SailwindCoop.Net.SpawnObjectMsg", true);
+            var restore = asm.GetType("SailwindCoop.Sync.DirectItemRestoreRecord", true)
+                .GetMethod("FromSnapshot", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            var placement = asm.GetType("SailwindCoop.WorldServer.ItemPlacementKind", true);
+            foreach (bool sold in new[] { false, true })
+            {
+                var snapshot = Activator.CreateInstance(spawnType);
+                spawnType.GetField("Sold").SetValue(snapshot, sold);
+                object row = restore.Invoke(null, new[] { snapshot, Enum.Parse(placement, "VesselDeck") });
+                Assert((bool)row.GetType().GetField("IsSold").GetValue(row) == sold,
+                    "restored record must retain the saved sold flag " + sold);
+            }
+            using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+            {
+                var sync = plugin.MainModule.Types.Single(t => t.Name == "ItemSync");
+                var reconcile = sync.Methods.Single(m => m.Name == "ReconcileDedicatedBootstrapItemsInPlace");
+                Assert(reconcile.Body.Instructions.Count(i => i.Operand is FieldReference f && f.Name == "IsSold") >= 4,
+                    "in-place/new/deferred projection must use the authoritative IsSold field");
+            }
+        }));
 
         Test("EmbarkMembershipTracker reverts to boat A after brushing and exiting passing boat B", () =>
         {

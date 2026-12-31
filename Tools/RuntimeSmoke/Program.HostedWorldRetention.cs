@@ -24,6 +24,9 @@ internal static partial class Program
             string Removing(Guid id) => Path.Combine(worlds, ".owned-removing-" + id.ToString("N"));
             string Journal(Guid id) => (string)asm.GetType("SailwindCoop.Runtime.OwnerPersonalJournal", true).GetMethod("PathFor", AnyMember)
                 .Invoke(null, new object[] { f.ConfigPath, slot, profile, id });
+            string HomePin(Guid id) => (string)asm.GetType("SailwindCoop.Sync.PlayerHomeSoloPin", true).GetMethod("HostedPinPath", AnyMember)
+                .Invoke(null, new object[] { f.ConfigPath, slot, profile, id });
+            string HomePinLock(Guid id) => HomePin(id) + ".coop-write.lock";
             Guid NewWorld(string key = null)
             {
                 object owned = f.Core("EmbeddedOwnedWorld").GetMethod("SelectNew", M5SoloStatic).Invoke(null, new object[] { worlds, key ?? f.Key });
@@ -43,6 +46,8 @@ internal static partial class Program
                 api.Call(link, "Write", f.ConfigPath);
                 File.WriteAllText(Journal(world), "journal");
                 File.WriteAllText(Journal(world) + ".bak", "previous cut");
+                File.WriteAllText(HomePin(world), "original house witness");
+                File.WriteAllText(HomePinLock(world), "");
             }
             void Run() => type.GetMethod("Run", AnyMember).Invoke(null, new object[] { f.ConfigPath, slot, profile, worlds, f.Key });
             List<Guid> Known() => api.Field<List<Guid>>(api.Read(f.ConfigPath, slot, profile), "CreatedWorlds");
@@ -64,24 +69,24 @@ internal static partial class Program
                 Hosted(ids[i], writtenBack: i == 0); // only the first was ever written back
                 Run();
             }
-            Assert(ids.All(id => Directory.Exists(Folder(id)) && File.Exists(Journal(id))),
+            Assert(ids.All(id => Directory.Exists(Folder(id)) && File.Exists(Journal(id)) && File.Exists(HomePin(id))),
                 "the source of the friends and worlds which no save holds stay: " + string.Join(",", ids.Select(id => Directory.Exists(Folder(id)))));
 
             // The next written-back game frees the old source. It is running, damaged, open or half removed.
             Guid played = NewWorld();
             Hosted(played, writtenBack: true);
             using (File.Open(Path.Combine(Folder(ids[0]), "world.lock"), FileMode.Open, FileAccess.Read, FileShare.None)) Run();
-            Assert(Directory.Exists(Folder(ids[0])), "a running world stays");
+            Assert(Directory.Exists(Folder(ids[0])) && File.Exists(HomePin(ids[0])), "a running world and its house proof stay");
             string pointer = Path.Combine(Folder(ids[0]), "current.manifest");
             byte[] manifest = File.ReadAllBytes(pointer);
             DateTime written = File.GetLastWriteTimeUtc(pointer);
             File.WriteAllText(pointer, "{}");
             Run();
-            Assert(Directory.Exists(Folder(ids[0])), "a world which cannot be identified stays");
+            Assert(Directory.Exists(Folder(ids[0])) && File.Exists(HomePin(ids[0])), "a world which cannot be identified and its house proof stay");
             File.WriteAllBytes(pointer, manifest);
             File.SetLastWriteTimeUtc(pointer, written);
             using (File.Open(pointer, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) Run();
-            Assert(Directory.Exists(Folder(ids[0])) && File.ReadAllBytes(pointer).SequenceEqual(manifest), "an open file stops the removal before anything is deleted");
+            Assert(Directory.Exists(Folder(ids[0])) && File.ReadAllBytes(pointer).SequenceEqual(manifest) && File.Exists(HomePin(ids[0])), "an open file stops the removal before anything is deleted");
             Directory.Move(Folder(ids[0]), Removing(ids[0]));
             File.Delete(Path.Combine(Removing(ids[0]), "current.manifest"));
             // The world can be removed while a scanner holds the journal's backup.
@@ -90,10 +95,17 @@ internal static partial class Program
             {
                 Run();
                 Assert(!Directory.Exists(Removing(ids[0])) && File.Exists(Journal(ids[0]) + ".bak"),
-                    "only journal cleanup stays pending");
+                    "only owner-file cleanup stays pending");
+                Assert(File.Exists(HomePin(ids[0])), "the original proof stays until owner-file cleanup succeeds");
+            }
+            using (File.Open(HomePin(ids[0]), FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Run();
+                Assert(File.Exists(HomePin(ids[0])) && Known().Contains(ids[0]), "a held house proof can be retried");
             }
             Run();
-            Assert(!Directory.Exists(Removing(ids[0])) && !File.Exists(Journal(ids[0])) && !File.Exists(Journal(ids[0]) + ".bak"), "an interrupted removal is finished");
+            Assert(!Directory.Exists(Removing(ids[0])) && !File.Exists(Journal(ids[0])) && !File.Exists(Journal(ids[0]) + ".bak") &&
+                !File.Exists(HomePin(ids[0])) && File.Exists(HomePinLock(ids[0])), "an interrupted removal retires the house proof without removing its cooperating lease name");
             Run();
             Assert(!Known().Contains(ids[0]) && Known().Contains(ids[1]), "a removed world is forgotten at the next stop");
 
@@ -103,11 +115,12 @@ internal static partial class Program
             f.MakeIdentity(foreignKey);
             Guid foreign = NewWorld(foreignKey), untouched = NewWorld();
             foreach (Guid id in new[] { foreign, untouched, NewWorld(), NewWorld(), NewWorld() }) { Hosted(id, writtenBack: true); Run(); }
-            Assert(Directory.Exists(Folder(played)) && File.Exists(Journal(played)), "a world played from the ordinary list was removed");
-            Assert(Directory.Exists(Folder(foreign)), "a world of another owner stays");
+            Assert(Directory.Exists(Folder(played)) && File.Exists(Journal(played)) && File.Exists(HomePin(played)), "a world played from the ordinary list or its house proof was removed");
+            Assert(Directory.Exists(Folder(foreign)) && File.Exists(HomePin(foreign)), "a world of another owner and its house proof stay");
             Assert(!Directory.Exists(Folder(untouched)) && !File.Exists(Journal(untouched)) &&
-                Directory.GetFiles(Path.GetDirectoryName(Journal(untouched)), "*" + untouched.ToString("N") + "*").Length == 0, "an old world whose progress is in the save goes");
-            Assert(Known().Skip(Known().Count - 3).All(id => Directory.Exists(Folder(id))), "the newest three stay");
+                Directory.GetFiles(Path.GetDirectoryName(Journal(untouched)), "*" + untouched.ToString("N") + "*")
+                    .SequenceEqual(new[] { HomePinLock(untouched) }), "an old world whose progress is in the save goes, including its house proof");
+            Assert(Known().Skip(Known().Count - 3).All(id => Directory.Exists(Folder(id)) && File.Exists(HomePin(id))), "the newest three and their house proofs stay");
             Assert(Directory.Exists(Folder(unrelated)), "a world of the ordinary list is never touched");
 
             object last = api.Read(f.ConfigPath, slot, profile);

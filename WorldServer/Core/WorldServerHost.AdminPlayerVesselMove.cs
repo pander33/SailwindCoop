@@ -167,6 +167,9 @@ namespace SailwindCoop.WorldServer
         }
 
         internal AdminRosterResult ApplyAdminPlayerMove(AdminPlayerMovePrepared p,bool staged=false)
+            => WithoutAdminHistory(() => ApplyAdminPlayerMoveCore(p,staged));
+
+        private AdminRosterResult ApplyAdminPlayerMoveCore(AdminPlayerMovePrepared p,bool staged)
         {
             AdminRosterResult Fail(string why)=>new AdminRosterResult{Error=why};
             if(p?.Facts==null||p.Preview.Blocked.Length!=0)return Fail("blocked preview");

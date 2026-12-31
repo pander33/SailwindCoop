@@ -255,6 +255,8 @@ internal static partial class Program
         ship.StorageKind = 0;
         Assert(Blocks(host.RunPanelRpc(TrashRestore(entry, new Row { ["kind"] = "container", ["parentItemId"] = 1 }))).Contains("target_unsupported"), "a pier or a deck");
         Assert(Blocks(host.RunPanelRpc(TrashRestore(entry, new Row { ["kind"] = "port_pier", ["portId"] = 9999 }))).Contains("port"), "a real port");
+        Assert(Blocks(host.RunPanelRpc(TrashRestore(entry, new Row { ["kind"] = "port_pier", ["portId"] = 33 }))).Contains("port") &&
+            TrashEntries(host).Count == 1, "a known port without any surveyed pier cannot receive items");
         Assert(RpcError(host.RunPanelRpc(TrashRestore("x", deck))) == "invalid" && RpcError(host.RunPanelRpc(TrashRestore(Guid.NewGuid().ToString("N"), deck))) == "invalid", "a real entry");
         var preview = host.RunPanelRpc(TrashRestore(entry, deck));
         Assert(Warnings(preview).SequenceEqual(new[] { "owner_gone" }), "the owner is gone");

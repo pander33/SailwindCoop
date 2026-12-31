@@ -22,6 +22,55 @@ internal static partial class Program
                 body(f);
             }));
 
+        foreach(int slot in new[]{0,5})
+            Test("HostThisGame T05: actual linked target writes native slot "+slot, () => WithVanillaSaveTypes((plugin, save) =>
+            {
+                using var f = new HostedSlotFixture(plugin, save, Path.Combine(root,"host-native-slot-"+Guid.NewGuid().ToString("N")), nativeSlot:slot);
+                f.BindActualTarget(cold:false);
+                Assert(f.Stop(out var reason) && !f.Running, "real target stop: "+reason);
+                Assert(!File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && f.Backups().Length==1 && File.ReadAllBytes(f.Backups()[0]).SequenceEqual(f.Original), "native primary and backup");
+            }));
+        foreach (int slot in new[] { 0, 5 })
+            foreach (bool withHome in new[] { false, true })
+                Test("HostThisGame T05 H04: cold Continue and stop from Unity path, slot " + slot + (withHome ? " with house" : " without house"),
+                    () => WithVanillaSaveTypes((plugin, save) =>
+                    {
+                        using var f = new HostedSlotFixture(plugin, save, Path.Combine(root, "cold-" + Guid.NewGuid().ToString("N")),
+                            durable: withHome, nativeSlot: slot);
+                        string sidecar = withHome ? f.AttachUnchangedHome("original house") : null;
+                        byte[] witness = withHome ? File.ReadAllBytes(sidecar) : null;
+                        f.BindActualTarget(cold: true);
+                        Assert(File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && f.Backups().Length == 0,
+                            "Continue must not write the native slot or its backups");
+                        Assert(f.Stop(out var reason) && !f.Running, "same-slot stop after cold Continue: " + reason);
+                        Assert(!File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && f.Backups().Length == 1 &&
+                            File.ReadAllBytes(f.Backups()[0]).SequenceEqual(f.Original), "only the reviewed primary and its backup");
+                        if (withHome) Assert(File.ReadAllBytes(sidecar).SequenceEqual(witness), "the separate house was rewritten");
+                    }));
+        foreach (string alias in new[] { "other-root", "other-leaf", "dot-segment" })
+            Test("HostThisGame T05 H04: " + alias + " cannot close the real slot's publishing link", () => WithVanillaSaveTypes((plugin, save) =>
+            {
+                using var f = new HostedSlotFixture(plugin, save, Path.Combine(root, "other-" + Guid.NewGuid().ToString("N")));
+                string nativeRoot = Path.GetDirectoryName(f.Slot);
+                string wrong = alias == "other-root" ? Path.Combine(f.Config, "other", Path.GetFileName(f.Slot))
+                    : alias == "other-leaf" ? Path.Combine(nativeRoot, "slot2.save")
+                    : Path.Combine(nativeRoot, ".", Path.GetFileName(f.Slot));
+                if (alias != "dot-segment")
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(wrong));
+                    File.WriteAllBytes(wrong, f.Original); // matching bytes must not publish the real slot link
+                }
+                var api = new SlotLinkApi(plugin);
+                object link = api.New(4, 0);
+                api.Call(link, "Begin", Guid.NewGuid(), new string('a', 64));
+                api.Call(link, "MarkPublishing", f.SourceDigest);
+                api.Call(link, "Write", f.Config);
+                string marker = Path.Combine(f.Config, "SailwindCoop", "host-links", "slot4-p0.json");
+                byte[] before = File.ReadAllBytes(marker);
+                Assert(f.OpenFromUnityPath(wrong, 3) == null && File.ReadAllBytes(marker).SequenceEqual(before) &&
+                    File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && f.Backups().Length == 0,
+                    "an unselected path with identical bytes changed the real slot or its recovery link");
+            }));
         Case("Player Home deeds keep both solo files untouched on Save and stop", f =>
         {
             f.PromoteDeeds();
@@ -47,6 +96,32 @@ internal static partial class Program
             Assert(!File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && File.ReadAllBytes(file).SequenceEqual(expected) &&
                 f.Backups().Length==1 && File.ReadAllBytes(f.Backups()[0]).SequenceEqual(f.Original),
                 "ordinary wallet/progress was published with a backup; the native house was not rewritten");
+        }, durable:true);
+        Case("Player Home cold Continue restores original accepted house proof", f =>
+        {
+            string file=f.AttachUnchangedHome("original house");
+            byte[] expected=File.ReadAllBytes(file);
+            f.BindActualTarget(cold:true);
+            Assert(f.Stop(out var reason) && !f.Running, "cold hosted stop: "+reason);
+            Assert(!File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && File.ReadAllBytes(file).SequenceEqual(expected) &&
+                f.Backups().Length==1 && File.ReadAllBytes(f.Backups()[0]).SequenceEqual(f.Original), "native primary and unchanged house after cold Continue");
+        }, durable:true);
+        Case("Player Home cold Continue refuses changed original house file", f =>
+        {
+            string file=f.AttachUnchangedHome("original house"); byte[] changed={6,1,7};
+            f.BindActualTarget(cold:true,beforeCold:()=>File.WriteAllBytes(file,changed));
+            Assert(!f.Stop(out var reason) && reason.Contains("house file changed") && f.Running && !f.Drained && !f.Recovery &&
+                File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && File.ReadAllBytes(file).SequenceEqual(changed) && f.Backups().Length==0,
+                "the original pin, rather than the replacement house file, governs cold stop: "+reason);
+        }, durable:true);
+        Case("Player Home cold Continue preserves the original archived item proof", f =>
+        {
+            f.AttachUnchangedHome("original house");
+            var items=(Dictionary<int,string>)f.Get(f.Home,"_items");
+            items.Add(98765,Convert.ToBase64String(new byte[32]));
+            f.BindActualTarget(cold:true);
+            Assert(!f.Stop(out var reason) && reason.Contains("stored item no longer") && f.Running &&
+                File.ReadAllBytes(f.Slot).SequenceEqual(f.Original), "cold stop cannot discard the accepted item proof: "+reason);
         }, durable:true);
         Case("Player Home: sidecar changed before final publication leaves slot and hosted world available", f =>
         {
@@ -693,7 +768,7 @@ internal static partial class Program
         private readonly Type _save;
         private readonly object _host, _transport, _controller;
 
-        internal HostedSlotFixture(Assembly plugin, Type save, string root, bool durable = false)
+        internal HostedSlotFixture(Assembly plugin, Type save, string root, bool durable = false, int nativeSlot = 3)
         {
             _plugin = plugin;
             _save = save;
@@ -702,7 +777,7 @@ internal static partial class Program
             Owner = (Guid)identity[1];
             Config = root;
             World = Path.Combine(root, "world");
-            Slot = Path.Combine(root, "saves", "slot3.save");
+            Slot = Path.Combine(root, "saves", "slot" + nativeSlot + ".save");
             Directory.CreateDirectory(Path.GetDirectoryName(Slot));
             object old = OldSave();
             using (var stream = new MemoryStream())
@@ -805,6 +880,48 @@ internal static partial class Program
             return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
         }
 
+        internal object OpenFromUnityPath(string observed, int nativeSlot)
+        {
+            object prompt = Static("SailwindCoop.Runtime.HostedSlotRestore", "TryOpen",
+                new object[] { Config, Path.GetDirectoryName(Slot).Replace(Path.DirectorySeparatorChar, '/'),
+                    observed.Replace(Path.DirectorySeparatorChar, '/'), nativeSlot, 0, 0 });
+            if (prompt != null) Assert(System.Threading.SpinWait.SpinUntil(() => !(bool)Get(prompt, "Checking"), 10000),
+                "the restore inspection did not finish");
+            return prompt;
+        }
+        // Construct the actual T08 Target through the public host flow. A separate idle controller
+        // models the startup gateway; the fixture's running controller then executes the real stop.
+        internal void BindActualTarget(bool cold, Action beforeCold = null)
+        {
+            int nativeSlot = int.Parse(Path.GetFileNameWithoutExtension(Slot).Substring(4));
+            var selectionType = _plugin.GetType("SailwindCoop.Runtime.HostThisGameSelection",true);
+            object scope = FormatterServices.GetUninitializedObject(selectionType);
+            var lease = Activator.CreateInstance(_plugin.GetType("SailwindCoop.Runtime.LocalInstanceSlot+Lease",true),AnyMember,null,new object[]{0,null,"fixture"},null);
+            Set(scope,"Slot",nativeSlot);Set(scope,"Lease",lease);Set(scope,"SlotPath",Slot);Set(scope,"ConfigRoot",Config);
+            var type = _plugin.GetType("SailwindCoop.Runtime.HostThisGameLink",true);
+            var idle = Activator.CreateInstance(_controller.GetType());
+            var source=ReadSlot();
+            var box=Activator.CreateInstance(typeof(T08Continue<>).MakeGenericType(source.GetType()), new object[]{(Func<object,int,bool>)((sc,n)=>true)});
+            var start=type.GetMethod("StartOwner",AnyMember);
+            var gateway=Delegate.CreateDelegate(start.GetParameters()[4].ParameterType,box,"Invoke");
+            object binding=type.GetMethod("ForSelection",AnyMember).Invoke(null,new[]{scope});
+            var world=Guid.Parse((string)Get(Database,"WorldId"));
+            if(Home!=null)Set(binding,"Home",Home);
+            Assert((bool)start.Invoke(binding,new object[]{world,SourceDigest,source,7,gateway,idle}),"fresh linked target");
+            if(cold)
+            {
+                beforeCold?.Invoke();
+                idle=Activator.CreateInstance(_controller.GetType());
+                // The native menu supplies forward slashes on Windows, even for an absolute drive path.
+                object prompt = OpenFromUnityPath(Slot, nativeSlot);
+                Assert(prompt != null, "cold Continue must find the original slot link");
+                source = Invoke(prompt, "ReadPersonal");
+                binding = Invoke(prompt, "OpenLink");
+                Assert((bool)type.GetMethod("StartLinked",AnyMember).Invoke(binding,new object[]{world,false,source,7,gateway,idle}),"cold linked target");
+            }
+            _target=Get(idle,"SlotTarget");
+            Set(_controller,"SlotTarget",_target);
+        }
         // The same reversible stop as the controller's, with the owner's authenticated capture replaced by the live database.
         internal bool Stop(out string error)
         {
@@ -928,7 +1045,7 @@ internal static partial class Program
             object[] args={ mod, Enum.Parse(pars[1].ParameterType,"Scene"),(ushort)1,Guid.Empty,0u,scene,value,
                 Enum.Parse(pars[7].ParameterType,"Public"),Enum.Parse(pars[8].ParameterType,"TransactionalCasOnly"),true,false,0u };
             Assert((bool)fn.Invoke(state,args),"seed a real scene title");
-            string file=Path.Combine(Path.GetDirectoryName(Slot),"slot3","com.yourname.playerhome.save");
+            string file=Path.Combine(Path.GetDirectoryName(Slot),Path.GetFileNameWithoutExtension(Slot),"com.yourname.playerhome.save");
             Directory.CreateDirectory(Path.GetDirectoryName(file)); byte[] bytes={3,81,5};File.WriteAllBytes(file,bytes);
             using var sha=SHA256.Create();
             Home=Activator.CreateInstance(_plugin.GetType("SailwindCoop.Sync.PlayerHomeSoloPin",true),AnyMember,null,

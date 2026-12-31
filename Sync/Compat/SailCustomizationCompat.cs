@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Linq;
 using BepInEx.Bootstrap;
 using HarmonyLib;
 using LiteNetLib;
@@ -302,6 +303,32 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Warn("receive committed paint", e); }
         }
 
+        // Both vendor save-key formats start with the vessel scene index. Match the entire first
+        // numeric component, never the mast, sail prefab or counter of a different hull.
+        internal static bool IsVesselSailKey(string key, ushort boat)
+        {
+            if (string.IsNullOrEmpty(key) || boat == 0) return false;
+            int end = key.IndexOfAny(new[] { ':', '/' });
+            return end > 0 && ushort.TryParse(key.Substring(0, end), out ushort slot) && slot == boat;
+        }
+
+        internal static void OnVesselSold(ushort boat)
+        {
+            if (!Ready) return;
+            try
+            {
+                bool Match(string key) => IsVesselSailKey(key, boat);
+                foreach (string key in Paint.Keys.Where(Match).ToArray()) Paint.Remove(key);
+                foreach (string key in Installed.Keys.Where(Match).ToArray()) Installed.Remove(key);
+                foreach (string key in PreShipyardPaint.Keys.Where(Match).ToArray()) PreShipyardPaint.Remove(key);
+                PreShipyardEditedBoatKeys.RemoveWhere(Match);
+                ApplyPending.RemoveWhere(Match);
+                RemoteRebuildUntil.Remove(boat);
+                if (_pending.GetValue(null) is IDictionary pending)
+                    foreach (string key in pending.Keys.OfType<string>().Where(Match).ToArray()) pending.Remove(key);
+            }
+            catch (Exception e) { Warn("retire sold sail paint", e); }
+        }
         public static void Reset()
         {
             Paint.Clear();

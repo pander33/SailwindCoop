@@ -458,6 +458,8 @@ namespace SailwindCoop.Runtime
             _passcode = passcode ?? "";
             if (!SailwindCoop.Sync.BetterFishingCompat.TryPrepareCoop(out string betterFishingError))
                 return ConnectFailed("better-fishing-not-ready", betterFishingError);
+            if (!SailwindCoop.Sync.RadRefinementsCompat.TryPrepareCoop(out string radError))
+                return ConnectFailed("rad-refinements-not-ready", radError);
             _cachedCapabilities = CollectCapabilitiesWithRuntimeFlags();
             ResetPerConnectSessionFields();
 
