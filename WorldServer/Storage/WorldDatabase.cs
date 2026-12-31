@@ -703,35 +703,34 @@ namespace SailwindCoop.WorldServer
             item.LocalRot = item.LastConfirmedRot = rot;
         }
 
-        public bool IsItemAttachedToVessel(ItemRecord item, Guid vesselId)
+        public bool IsItemAttachedToVessel(ItemRecord item, Guid vesselId) =>
+            vesselId != Guid.Empty && AttachedVessel(item) == vesselId;
+
+        /// <summary>The ship that carries the item directly or inside its containers; empty for hands, belts and the shore.</summary>
+        internal Guid AttachedVessel(ItemRecord item)
         {
-            if (item == null || vesselId == Guid.Empty) return false;
             ItemRecord cur = item;
-            var visited = new HashSet<uint>();
+            HashSet<uint> visited = null;
             for (int depth = 0; depth < 8 && cur != null; depth++)
             {
                 if (cur.Placement == ItemPlacementKind.Tombstone ||
                     cur.Placement == ItemPlacementKind.PlayerHand ||
                     cur.Placement == ItemPlacementKind.PlayerBelt)
-                    return false;
+                    return Guid.Empty;
                 if (cur.ParentItemId != 0u &&
-                    visited.Add(cur.ItemId) &&
+                    (visited ??= new HashSet<uint>()).Add(cur.ItemId) &&
                     Items.TryGetValue(cur.ParentItemId, out ItemRecord parent) &&
                     parent != null)
                 {
                     cur = parent;
                     continue;
                 }
-                return cur.VesselId == vesselId &&
-                       (cur.Placement == ItemPlacementKind.VesselDeck ||
-                        cur.Placement == ItemPlacementKind.Container ||
-                        cur.Placement == ItemPlacementKind.Fixture);
+                break;
             }
             return cur != null &&
-                   cur.VesselId == vesselId &&
                    (cur.Placement == ItemPlacementKind.VesselDeck ||
                     cur.Placement == ItemPlacementKind.Container ||
-                    cur.Placement == ItemPlacementKind.Fixture);
+                    cur.Placement == ItemPlacementKind.Fixture) ? cur.VesselId : Guid.Empty;
         }
 
         public WorldDatabase() : this(0) { }

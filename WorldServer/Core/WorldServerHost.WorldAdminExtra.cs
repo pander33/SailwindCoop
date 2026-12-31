@@ -128,40 +128,7 @@ namespace SailwindCoop.WorldServer
                     continue;
                 }
 
-                bool occupiedOrCrewOnline = false;
-                if (sessions != null)
-                {
-                    foreach (WorldClientSession s in sessions.Values)
-                    {
-                        if (s == null) continue;
-                        if (s.AboardBoatIndex == v.BoatIndex) { occupiedOrCrewOnline = true; break; }
-                        if (s.PlayerId != Guid.Empty && db.Players.TryGetValue(s.PlayerId, out PlayerRecord spr) && spr != null)
-                        {
-                            if (spr.CrewId == v.OwnerCrewId || (spr.SupportKind == SupportAnchorKind.Vessel && spr.SupportVesselId == v.VesselId))
-                            {
-                                occupiedOrCrewOnline = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                long latestActivityMs = 0L;
-                bool anyMemberOnline = occupiedOrCrewOnline;
-                if (v.OriginalOwnerPlayerId != Guid.Empty && db.Players.TryGetValue(v.OriginalOwnerPlayerId, out PlayerRecord origP) && origP != null && origP.CrewId == v.OwnerCrewId)
-                {
-                    if (sessions != null && origP.IsOnline) anyMemberOnline = true;
-                    latestActivityMs = Math.Max(latestActivityMs, origP.LastSeenUtcMs);
-                }
-                for (int m = 0; m < ownerCrew.MemberPlayerIds.Count; m++)
-                {
-                    if (db.Players.TryGetValue(ownerCrew.MemberPlayerIds[m], out PlayerRecord mpr) && mpr != null)
-                    {
-                        if (sessions != null && mpr.IsOnline) { anyMemberOnline = true; break; }
-                        if (mpr.LastSeenUtcMs > latestActivityMs) latestActivityMs = mpr.LastSeenUtcMs;
-                    }
-                }
-                latestActivityMs = Math.Max(latestActivityMs, v.LastManualRestoreUtcMs);
+                long latestActivityMs = VesselActivityMs(db, sessions, v, out bool anyMemberOnline);
                 if (latestActivityMs > 0L && wallNowMs > latestActivityMs)
                     cand.InactiveDays = Math.Round((wallNowMs - latestActivityMs) / 86400000.0, 2);
 

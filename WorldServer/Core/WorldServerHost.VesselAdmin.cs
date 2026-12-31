@@ -29,6 +29,7 @@ namespace SailwindCoop.WorldServer
             "vessels.purge.offline",
             "vessels.transfer",
             "vessels.cargo-choice",
+            "vessels.table",
             "items.inspect",
             "items.nearby",
             "players.evacuate-vessel",
@@ -414,15 +415,20 @@ namespace SailwindCoop.WorldServer
                 int offset = Math.Max(0, SimpleJson.GetInt(req, "offset", 0));
                 int limit = Math.Max(1, Math.Min(50, SimpleJson.GetInt(req, "limit", 50)));
                 int storage = SimpleJson.GetInt(req, "storage", -1);
+                var itemCounts = CountAttachedItems(db);
+                var sorted = SortVessels(db, host, Field(req, "sort").Trim().ToLowerInvariant(), itemCounts);
+                if (sorted == null) return AdminError("invalid");
                 var rows = new List<Row>();
                 int count = 0;
-                foreach (var v in db.Vessels.Values.OrderBy(x => x.BoatIndex))
+                foreach (var v in sorted)
                 {
                     if (storage >= 0 && storage != v.StorageKind) continue;
                     var row = Summary(v);
                     if (query.Length > 0 && !new[] { "id", "boat", "name", "hull", "owner", "ownerId", "crew", "crewId" }
                         .Any(k => Convert.ToString(row[k]).IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)) continue;
-                    if (count++ >= offset && rows.Count < limit) rows.Add(row);
+                    if (count++ < offset || rows.Count >= limit) continue;
+                    AddVesselTableFields(row, db, host, ports, v, itemCounts);
+                    rows.Add(row);
                 }
                 return new Row
                 {
@@ -450,17 +456,11 @@ namespace SailwindCoop.WorldServer
             {
                 if (!Guid.TryParse(Field(req, "id"), out Guid detailId) || !db.Vessels.TryGetValue(detailId, out var detailVessel))
                     return AdminError("invalid");
-                int attachedCount = 0;
-                foreach (var it in db.Items.Values)
-                {
-                    if (it != null && it.Placement != ItemPlacementKind.Tombstone && db.IsItemAttachedToVessel(it, detailId))
-                        attachedCount++;
-                }
                 var detail = Summary(detailVessel);
-                detail["attachedItems"] = attachedCount;
+                AddVesselTableFields(detail, db, host, ports, detailVessel, CountAttachedItems(db));
+                detail["attachedItems"] = detail["items"];
                 detail["generation"] = detailVessel.Generation;
                 detail["prefabIndex"] = detailVessel.PrefabIndex;
-                detail["privateControls"] = detailVessel.PrivateControls;
                 detail["activeYardVisit"] = detailVessel.ActiveYardVisitId != Guid.Empty;
                 detail["hasLeftStarterHarbour"] = detailVessel.HasLeftStarterHarbour;
                 detail["storedAtUtcMs"] = detailVessel.StoredAtUtcMs;
