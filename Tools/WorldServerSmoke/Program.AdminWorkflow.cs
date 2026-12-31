@@ -188,4 +188,229 @@ internal static partial class Program
         for (int i = 0; i < 30; i++) { host.Tick(6000 + i * 10); System.Threading.Thread.Sleep(5); }
         Assert(saved.Count == 2, "one request is one save");
     }
+
+    private static WorldServerHost WorkflowEmptyWorld(string root, string name, out ServerConfig cfg, Action<ServerConfig> tune = null)
+    {
+        cfg = new ServerConfig { WorldId = name, Port = 0, CrewMode = ServerConfig.CrewModeSoloTeams };
+        tune?.Invoke(cfg);
+        var host = new WorldServerHost(Path.Combine(root, name), new NullTransport(), cfg);
+        host.Database.Vessels.Clear();
+        host.Database.VesselByBoatIndex.Clear();
+        host.Database.Items.Clear();
+        return host;
+    }
+
+    private static Row Attention(WorldServerHost host)
+    {
+        var reply = host.RunPanelRpc(new Row { ["entity"] = "attention", ["mode"] = "list" });
+        Assert(!reply.ContainsKey("error"), "attention list " + SimpleJson.SerializeObject(reply, false));
+        return reply;
+    }
+
+    private static Row Problem(Row list, object id) => ((List<Row>)list["rows"]).SingleOrDefault(r => (string)r["id"] ==
+        (id is Guid g ? g.ToString("N") : id.ToString()));
+
+    // "code+also,also", or "" for an object without a row.
+    private static string Codes(Row list, object id)
+    {
+        Row row = Problem(list, id);
+        if (row == null) return "";
+        var also = (string[])row["also"];
+        return (string)row["code"] + (also.Length == 0 ? "" : "+" + string.Join(",", also));
+    }
+
+    private static void TestWorkflowAttentionShips(string root)
+    {
+        using var host = WorkflowEmptyWorld(root, "workflow-attention", out var cfg);
+        var db = host.Database;
+        Assert(WorldServerHost.GetWorldAdminCapabilities().Contains("attention.v1"), "capability");
+        Assert(RpcError(host.RunPanelRpc(new Row { ["entity"] = "attention", ["mode"] = "preview" })) == "invalid", "read only");
+        Assert(((List<Row>)Attention(host)["rows"]).Count == 0, "an empty world has no problems");
+
+        VesselRecord Boat(string owner, double days, Action<VesselRecord> tune = null)
+        {
+            var v = WorkflowBoat(db, NearSunspire(12000), owner, days);
+            v.HasLeftStarterHarbour = true;
+            tune?.Invoke(v);
+            return v;
+        }
+        // The case from the live server: both boats left the harbour, the same player joined twice.
+        var older = Boat("Anna", 40.5);
+        var newer = Boat(" ANNA ", 30);
+        var list = Attention(host);
+        Assert(Codes(list, older.VesselId) == "vessel_duplicate+vessel_idle", "the older one is offered: " + SimpleJson.SerializeObject(list, false));
+        Assert(Codes(list, newer.VesselId) == "vessel_idle", "the newer one stays");
+        var row = Problem(list, older.VesselId);
+        Assert((int)row["severity"] == 2 && (string)row["entity"] == "vessel" && (string)row["action"] == "quarantine" &&
+            Convert.ToInt32(row["boat"]) == older.BoatIndex && Convert.ToInt32(row["other"]) == newer.BoatIndex &&
+            (string)row["otherId"] == newer.VesselId.ToString("N") && (string)row["owner"] == "Anna", "the row names both ships");
+        Assert(Math.Abs((double)row["days"] - 40.5) < .1 && ((string)row["place"]).Contains(" km ") && ((string)row["title"]).Length > 0, "place and days");
+        Assert((int)((Row)list["counts"])["vessel_duplicate"] == 1 && (int)((Row)list["counts"])["vessel_idle"] == 1 && !(bool)list["truncated"], "totals");
+
+        // Equal activity: the smaller number stays. Three boats of one player: two rows, both name the newest.
+        db.Players[newer.OriginalOwnerPlayerId].LastSeenUtcMs = db.Players[older.OriginalOwnerPlayerId].LastSeenUtcMs;
+        list = Attention(host);
+        Assert(Codes(list, older.VesselId) == "vessel_idle" && Codes(list, newer.VesselId).StartsWith("vessel_duplicate"), "a tie keeps the smaller number");
+        var third = Boat("anna", 1);
+        list = Attention(host);
+        Assert(new[] { older, newer }.All(v => Codes(list, v.VesselId).StartsWith("vessel_duplicate") &&
+            Convert.ToInt32(Problem(list, v.VesselId)["other"]) == third.BoatIndex) && Codes(list, third.VesselId) == "", "three boats");
+        older.StorageKind = 2;
+        Assert(Codes(Attention(host), older.VesselId) == "", "a stored ship is no problem");
+        older.StorageKind = 0;
+
+        // Somebody is here, or the ship is in a shipyard.
+        older.ActiveYardVisitId = Guid.NewGuid();
+        Assert(Codes(Attention(host), older.VesselId) == "", "a shipyard visit");
+        older.ActiveYardVisitId = Guid.Empty;
+        var peer = new WorldClientSession { SessionId = 29, NetId = 2, PlayerId = older.OriginalOwnerPlayerId, Stage = PeerJoinStage.Playing };
+        host.Sessions.ById.Add(peer.SessionId, peer);
+        list = Attention(host);
+        Assert(Codes(list, older.VesselId) == "" && Convert.ToInt32(Problem(list, newer.VesselId)["other"]) == older.BoatIndex,
+            "an online owner counts as the newest activity");
+        host.Sessions.ById.Remove(peer.SessionId);
+        foreach (var v in new[] { older, newer, third }) v.StorageKind = 2;
+
+        // Players without a name are not each other's duplicates.
+        var blank1 = Boat("", 1); var blank2 = Boat("  ", 1);
+        list = Attention(host);
+        Assert(Codes(list, blank1.VesselId) == "" && Codes(list, blank2.VesselId) == "", "empty names");
+        blank2.OriginalOwnerPlayerId = blank1.OriginalOwnerPlayerId;
+        Assert(((List<Row>)Attention(host)["rows"]).Count == 1, "but one player with two boats is");
+        blank1.StorageKind = blank2.StorageKind = 2;
+
+        // Idle.
+        var idle = Boat("Boris", 13);
+        Assert(Codes(Attention(host), idle.VesselId) == "", "13 days");
+        db.Players[idle.OriginalOwnerPlayerId].LastSeenUtcMs = WorkflowNow - 14 * WorkflowDayMs - 1000;
+        Assert(Codes(Attention(host), idle.VesselId) == "vessel_idle" && (int)Problem(Attention(host), idle.VesselId)["severity"] == 1, "14 days");
+        cfg.StoreIdleStarterBoatAfterDays = 30;
+        Assert(Codes(Attention(host), idle.VesselId) == "", "the server setting is longer");
+        db.Players[idle.OriginalOwnerPlayerId].LastSeenUtcMs = WorkflowNow - 30 * WorkflowDayMs - 1000;
+        Assert(Codes(Attention(host), idle.VesselId) == "vessel_idle", "30 days");
+        cfg.StoreIdleStarterBoatAfterDays = 7;
+        idle.IsStarterVessel = false;
+        Assert(Codes(Attention(host), idle.VesselId) == "", "a bought ship is not an idle starter");
+        idle.IsStarterVessel = true;
+        db.Players[idle.OriginalOwnerPlayerId].LastSeenUtcMs = 0;
+        Assert(Codes(Attention(host), idle.VesselId) == "", "unknown activity is not idle");
+        idle.StorageKind = 2;
+
+        // No owner: the owner and the crew are both gone.
+        var lone = Boat("Vera", 1);
+        db.Players.Remove(lone.OriginalOwnerPlayerId);
+        Assert(Codes(Attention(host), lone.VesselId) == "", "the crew still has a member");
+        db.Crews[lone.OwnerCrewId].MemberPlayerIds.Clear();
+        Assert(Codes(Attention(host), lone.VesselId) == "vessel_no_owner", "nobody is left");
+        lone.StorageKind = 2;
+
+        // Water and place.
+        var wet = Boat("Gleb", 1);
+        wet.WaterLevel = .5f;
+        Assert(Codes(Attention(host), wet.VesselId) == "vessel_flooding" && (string)Problem(Attention(host), wet.VesselId)["action"] == "drain", "flooding");
+        peer.PlayerId = Guid.NewGuid(); peer.AboardBoatIndex = wet.BoatIndex;
+        host.Sessions.ById.Add(peer.SessionId, peer);
+        Assert(Codes(Attention(host), wet.VesselId) == "", "somebody aboard can pump");
+        wet.WaterLevel = .95f;
+        Assert(Codes(Attention(host), wet.VesselId) == "vessel_sunk", "a sunk ship is listed anyway");
+        host.Sessions.ById.Remove(peer.SessionId);
+        wet.WaterLevel = 0; wet.RealPos.y = -4.5f;
+        Assert(Codes(Attention(host), wet.VesselId) == "vessel_sunk" && (string)Problem(Attention(host), wet.VesselId)["action"] == "rescue_bundle", "under water");
+        wet.RealPos.y = 5000f;
+        db.Items[900] = new ItemRecord { ItemId = 900, PrefabIndex = 1, VesselId = wet.VesselId, Placement = ItemPlacementKind.VesselDeck, LocalRot = Quaternion.identity };
+        list = Attention(host);
+        Assert(Codes(list, wet.VesselId) == "vessel_outlier" && (string)Problem(list, wet.VesselId)["action"] == "recover" &&
+            Codes(list, 900) == "", "the ship is lost, not every item on it");
+        wet.RealPos.x = float.NaN; wet.WaterLevel = 1;
+        list = Attention(host);
+        Assert(Codes(list, wet.VesselId) == "vessel_outlier+vessel_sunk" && (string)Problem(list, wet.VesselId)["place"] == "" &&
+            Problem(list, wet.VesselId)["x"] == null, "no position");
+        SimpleJson.SerializeObject(list, false);
+
+        // The worst comes first, ships in the order of their numbers.
+        foreach (var v in new[] { older, newer, third }) v.StorageKind = 0;
+        var rows = (List<Row>)Attention(host)["rows"];
+        Assert(rows.Select(r => (int)r["severity"]).SequenceEqual(rows.Select(r => (int)r["severity"]).OrderByDescending(x => x)) &&
+            (string)rows[0]["id"] == wet.VesselId.ToString("N") && Convert.ToInt32(rows[1]["boat"]) < Convert.ToInt32(rows[2]["boat"]), "order");
+
+        host.ExecuteAdminCommand("save");
+        var stopped = WorldServerHost.OfflineVesselAdmin(Path.Combine(root, cfg.WorldId), cfg, new Row { ["entity"] = "attention", ["mode"] = "list" });
+        Assert(((List<Row>)stopped["rows"]).Select(r => r["id"]).SequenceEqual(rows.Select(r => r["id"])), "the same list for a stopped world " +
+            SimpleJson.SerializeObject(stopped, false));
+
+        using var single = WorkflowEmptyWorld(root, "workflow-attention-single", out _, c => c.CrewMode = ServerConfig.CrewModeSingleCrew);
+        WorkflowBoat(single.Database, NearSunspire(100), "Anna", 40);
+        var ownerless = WorkflowBoat(single.Database, NearSunspire(100), "Anna", 40);
+        ownerless.OriginalOwnerPlayerId = ownerless.OwnerCrewId = Guid.Empty;
+        Assert(((List<Row>)Attention(single)["rows"]).Count == 0, "one shared crew has no owners to miss");
+    }
+
+    private static void TestWorkflowAttentionItems(string root)
+    {
+        using var host = WorkflowEmptyWorld(root, "workflow-attention-items", out _);
+        var db = host.Database;
+        var boat = WorkflowBoat(db, NearSunspire(100), "Anna", 0);
+        ItemRecord Item(uint id, uint parent = 0, float y = 1)
+            => db.Items[id] = new ItemRecord { ItemId = id, PrefabIndex = 1, ParentItemId = parent, LocalRot = Quaternion.identity,
+                Placement = parent == 0 ? ItemPlacementKind.WorldShore : ItemPlacementKind.Container,
+                LocalPos = parent == 0 ? NearSunspire(50) + new Vector3(0, y, 0) : Vector3.zero };
+
+        Item(10);
+        Assert(((List<Row>)Attention(host)["rows"]).Count == 0, "an ordinary item");
+        Item(20, 0, 8008.7f); Item(21, 20); Item(22, 20); Item(23, 21);
+        db.Items[20].OwnerPlayerId = boat.OriginalOwnerPlayerId;
+        var list = Attention(host);
+        var row = Problem(list, 20);
+        Assert(Codes(list, 20) == "item_lost" && ((List<Row>)list["rows"]).Count == 1 && (int)row["severity"] == 3 &&
+            (string)row["entity"] == "item" && (string)row["action"] == "move" && (string)row["owner"] == "Anna" &&
+            ((string)row["title"]).Length > 0 && Math.Abs((double)row["y"] - 8008.7) < 1, "a lost crate once " + SimpleJson.SerializeObject(list, false));
+        db.Items.Clear();
+
+        Item(30, 999); Item(31, 30);                                      // missing parent
+        Item(40).Placement = ItemPlacementKind.Tombstone; Item(41, 40);   // parent is gone
+        Item(52, 51); Item(50, 52); Item(51, 50); Item(53, 51);           // cycle with one more inside
+        var ghost = Item(60); ghost.Placement = ItemPlacementKind.VesselDeck; ghost.VesselId = Guid.NewGuid();
+        Item(70).LocalPos.x = float.NaN;
+        var deep = Item(80); deep.Placement = ItemPlacementKind.VesselDeck; deep.VesselId = boat.VesselId; deep.LocalPos.y = -5000;
+        var hand = Item(90, 0, 8000); hand.Placement = ItemPlacementKind.PlayerHand; hand.HolderPlayerId = boat.OriginalOwnerPlayerId;
+        Item(91, 90).LocalPos.x = float.NaN;
+        Item(92, 0, 8000); db.Players[boat.OriginalOwnerPlayerId].BeltItemIds[0] = 92;
+        list = Attention(host);
+        Assert(string.Join(",", ((List<Row>)list["rows"]).Select(r => (string)r["id"])) == "30,41,50,60,70,80",
+            "one row for each cause " + SimpleJson.SerializeObject(list, false));
+        boat.StorageKind = 2;
+        Assert(Codes(Attention(host), 80) == "", "not on a stored ship");
+        Item(95, 0, 8000).SceneKey = "inv:101";
+        Assert(Codes(Attention(host), 95) == "", "the carrier's storage has no place in the world");
+
+        db.Items.Clear();
+        for (uint i = 1001; i <= 1150; i++) Item(i, 0, 5000);
+        list = Attention(host);
+        Assert(((List<Row>)list["rows"]).Count == 100 && (bool)list["truncated"] && (int)((Row)list["counts"])["item_lost"] == 150, "at most 100 rows, full totals");
+    }
+
+    private static void TestWorkflowAttentionSpeed(string root)
+    {
+        using var host = WorkflowEmptyWorld(root, "workflow-attention-speed", out _);
+        var db = host.Database;
+        var boats = new List<VesselRecord>();
+        for (int i = 0; i < 200; i++) boats.Add(WorkflowBoat(db, NearSunspire(100 + i * 5), "Player " + i % 150, i % 60));
+        for (uint i = 1; i <= 20000; i++)
+        {
+            bool inside = i % 4 != 0;
+            db.Items[i] = new ItemRecord { ItemId = i, PrefabIndex = 1, LocalRot = Quaternion.identity, ParentItemId = inside ? i - i % 4 + 4 : 0,
+                VesselId = inside ? Guid.Empty : boats[(int)(i / 4) % 200].VesselId,
+                Placement = inside ? ItemPlacementKind.Container : ItemPlacementKind.VesselDeck };
+        }
+        var ms = new List<double>();
+        for (int i = 0; i < 25; i++)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            Attention(host);
+            if (i >= 5) ms.Add(watch.Elapsed.TotalMilliseconds);
+        }
+        ms.Sort();
+        Console.WriteLine($"  attention list, 200 ships and 20000 items: median {ms[10]:0.0} ms, worst {ms[19]:0.0} ms");
+        Assert(ms[10] < 40, "the list must not hold the game thread: " + ms[10]);
+    }
 }

@@ -31,6 +31,7 @@ namespace SailwindCoop.WorldServer
             "vessels.cargo-choice",
             "vessels.table",
             "vessels.access",
+            "attention.v1",
             "items.inspect",
             "items.nearby",
             "players.evacuate-vessel",
@@ -76,6 +77,7 @@ namespace SailwindCoop.WorldServer
                 case "house":
                 case "player":
                 case "dice":
+                case "attention":
                     return true;
                 default:
                     return false;
@@ -240,6 +242,8 @@ namespace SailwindCoop.WorldServer
                     return PlayerAdmin(db, host, req, portCatalogOverride, vesselCatalogOverride, skipAdminBaseline);
                 case "dice":
                     return DiceAdmin(db, host, req);
+                case "attention":
+                    return AttentionAdmin(db, host, cfg, req, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride);
                 default:
                     return AdminError("unsupported");
             }
